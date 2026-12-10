@@ -320,7 +320,7 @@ Output:
 ```text
 Usage:
     typelisp expand <file.tl> [--at <line>:<column>] [--generated-declarations] [--types] [--max-bytes <n>] [--max-depth <n>] [--target <target>] [--cfg <name>...] [--stdlib-root <dir>...]
-    typelisp expand [<file.tl>] --manifest-path <typelisp.pkg> [--at <line>:<column>] [--generated-declarations] [--types] [--max-bytes <n>] [--max-depth <n>]
+    typelisp expand [<file.tl>] --manifest-path <typelisp.pkg> [--dependency-macros-from-source] [--at <line>:<column>] [--generated-declarations] [--types] [--max-bytes <n>] [--max-depth <n>]
 
 Summary:
     Check a source file and show the checked expansion of the innermost macro
@@ -331,8 +331,11 @@ Summary:
     The expansion is the production expansion the check used; inspecting it
     never builds the inspected source or runs code. Each invocation reports the route that ran its
     transformer, native TLCI code, source CTFE, or unknown once more native
-    macros ran than the route journal holds; the route never changes the
+    invocations ran than the route journal holds; the route never changes the
     expansion. Generated declarations list the invocations nested inside them.
+    --dependency-macros-from-source loads the package's dependencies from
+    source, so their macros run in source CTFE; comparing the two reports
+    checks the native TLCI route against source CTFE.
 
 Options:
     --message-format <human|json>  Write versioned macro records to stdout in json mode
@@ -342,6 +345,7 @@ Options:
     --generated-declarations       List the declarations invocations generated
     --types                        List generated declarations with their resolved types
     --manifest-path <file>         Inspect a source of this package, the entry by default
+    --dependency-macros-from-source Run the dependencies' macros in source CTFE
     --target <target>              linux-x86_64 or windows-x86_64
     --cfg <name>                   Enable a compile-time cfg predicate name
     --backend-mode <mode>          Validate scalar, sse2, avx2, or avx512; no code is emitted
@@ -474,7 +478,7 @@ Options:
 
 ```text
 Usage:
-    typelisp lint [<file.tl>...] [--check | --baseline <file> | --generate-baseline <file>] [--format <rich|flat>] [--deprecated-string-concat] [--redundant-function-name] [--redundant-begin] [--manual-result-propagation] [--prefer-dotted-field] [--name-case] [--manifest-path <typelisp.pkg>] [--profile dev|release] [--release] [--locked|--offline|--frozen|--update-lock] [--target <target>] [--cfg <name>...] [--stdlib-root <dir>...] [--extra-tli <file>...] [--baseline-ratchet <report|stale>] [--baseline-root <dir>] [--baseline-package <name>] [--baseline-generated <path>...]
+    typelisp lint [<file.tl>...] [--check | --baseline <file> | --generate-baseline <file>] [--format <rich|flat>] [--deprecated-string-concat] [--redundant-function-name] [--redundant-begin] [--manual-result-propagation] [--prefer-dotted-field] [--name-case] [--manifest-path <typelisp.pkg>] [--profile dev|release] [--release] [--locked|--offline|--frozen|--update-lock] [--target <target>] [--cfg <name>...] [--stdlib-root <dir>...] [--extra-tli <file>...] [--baseline-ratchet <report|stale>] [--baseline-root <dir>] [--baseline-package <name>] [--baseline-generated <path>...] [--fix | --fix-dry-run] [--fix-include-maybe-incorrect]
 
 Summary:
     Lint source files or every source in a package.
@@ -488,6 +492,9 @@ Options:
     --baseline-package <name>       Set the portable package identity
     --baseline-generated <path>     Mark a package-relative source as generated (repeatable)
     --check                        Exit non-zero for findings (incompatible with an active baseline)
+    --fix                          Apply the offered fixes, formatted and rechecked, in one transaction
+    --fix-dry-run                  Print the diff --fix would apply; exit 1 when it would change a file
+    --fix-include-maybe-incorrect  Also apply fixes marked maybe-incorrect
     --format <rich|flat>           Rich source diagnostics (default) or stable line output
     --deprecated-string-concat     Enable staged string concat deprecation lint
     --redundant-function-name      Enable staged redundant module-prefix lint
@@ -658,23 +665,54 @@ Options:
 ```text
 Usage:
     typelisp toolchain discover-linux --driver <path> --dialect <gcc|clang> --scratch <dir> --runtime-floor <ver> [--profile-id <id>] [--out-dir <dir>]
+    typelisp toolchain import-windows --vc-lib <dir> --ucrt-lib <dir> --um-lib <dir> --linker <path> --archiver <path> --toolset-version <v> --sdk-version <v> [options]
+    typelisp toolchain discover-windows --sdk-root <dir> (--vs-root <dir> | --vswhere <path> --scratch <dir>) [options]
+
+Commands:
+    discover-linux    Probe one x86-64 Linux GCC or Clang driver in a clean
+                      environment, print the discovered import request, then
+                      import it and print one sealed profile fingerprint or
+                      unsupported reason per output mode
+    import-windows    Pin explicit x64 MSVC/UCRT library roots and tools (VS,
+                      SDK or xwin-style trees) and print the imported profiles;
+                      nothing is executed
+    discover-windows  Derive those roots from one Visual Studio installation,
+                      named directly or selected through a caller-named vswhere,
+                      and one Windows SDK root, then import them
 
 Summary:
-    Run bounded, clean-environment probes of one installed x86-64 Linux GCC or
-    Clang driver, print the discovered import request, then hand it to the
-    explicit Linux importer and print one sealed profile fingerprint or
-    unsupported reason per output mode. PATH is never searched and no command
-    the driver emits is executed. Probes run in a new private directory inside
-    --scratch, removed afterwards; nothing else in --scratch is written. The
-    libc runtime floor is declared by the caller, never discovered.
+    PATH is never searched. Probes run with an empty environment in a new
+    private directory inside --scratch, removed afterwards; nothing else in
+    --scratch is written. Discovery never picks the newest of several
+    installations or SDK versions: name one exactly.
+    No command a Linux driver emits is executed. The libc runtime floor of
+    discover-linux is declared by the caller, never discovered.
 
 Options:
-    --driver <path>                Absolute path of the driver to probe
-    --dialect <gcc|clang>          Declared driver command-line dialect
-    --scratch <dir>                Existing absolute directory to hold the private probe directory
-    --runtime-floor <ver>          Declared libc runtime floor, MAJOR.MINOR[.PATCH]
-    --profile-id <id>              Profile id prefix (default linux-<dialect>)
-    --out-dir <dir>                Existing directory to write each sealed profile frame into
+    --driver <path>                discover-linux: absolute path of the driver to probe
+    --dialect <gcc|clang>          discover-linux: declared driver command-line dialect
+    --scratch <dir>                Existing absolute directory for private probe files
+    --runtime-floor <ver>          discover-linux: declared libc runtime floor, MAJOR.MINOR[.PATCH]
+    --out-dir <dir>                discover-linux: existing directory to write each sealed profile frame into
+    --vc-lib <dir>                 import-windows: VC toolset lib/x64 directory
+    --ucrt-lib <dir>               import-windows: SDK UCRT x64 library directory
+    --um-lib <dir>                 import-windows: SDK UM x64 library directory
+    --compiler <path>              import-windows: compiler identity to pin
+    --linker <path>                import-windows: linker identity to pin
+    --archiver <path>              import-windows: archiver identity to pin
+    --assembler <path>             import-windows: assembler identity to pin
+    --vs-root <dir>                discover-windows: Visual Studio installation
+    --vswhere <path>               discover-windows: trusted vswhere.exe to run
+    --instance <id|path>           discover-windows: vswhere instance to select
+    --prerelease                   discover-windows: admit prerelease instances
+    --sdk-root <dir>               discover-windows: Windows SDK root
+    --arch <x64>                   discover-windows: host and target architecture
+    --probe-crt                    discover-windows: run the four CRT probes
+    --family <msvc|llvm>           Tool family (default msvc)
+    --toolset-version <v>          Exact VC toolset version
+    --sdk-version <v>              Exact Windows SDK version
+    --crt-modes <list>             Comma list of md, mdd, mt, mtd (default all)
+    --profile-id <id>              Profile id prefix (default linux-<dialect> or windows-msvc)
 ```
 
 ## typelisp tree

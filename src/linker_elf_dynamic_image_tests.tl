@@ -23,6 +23,12 @@
 (import stdlib.iterator)
 (import stdlib.string)
 (import stdlib.test)
+(import stdlib.hashmap)
+(import (hashmap.hashmap String i64) as names)
+
+(include-bin
+  tls-lib-sframe
+  "../tests/fixtures/elf-dynamic-image/tls-lib-sframe.o.in")
 
 (define r-64 : i64
   1)
@@ -995,38 +1001,82 @@
           "validator accepts the image"))]
     [(Err why) (test.assert-owned-string-eq why "" "link aligned copy PIE")]))
 
-;; An input `.sframe` table fails closed: the image has no .sframe or
-;; PT_GNU_SFRAME to carry it, and dropping it would lose unwind metadata.
+;; #11280: a gcc object with default unwind tables, GNU SFrame v3 and TLS
+;; (tests/fixtures/elf-dynamic-image) links into a DSO through the real input
+;; path: the merged .eh_frame behind a sorted .eh_frame_hdr (PT_GNU_EH_FRAME),
+;; the merged .sframe (PT_GNU_SFRAME) and PT_TLS. Without its header the
+;; image is rejected.
 (test
-  dynamic-image-rejects-sframe-input
+  dynamic-image-dso-carries-unwind-sframe-and-tls
   (let
     [g : graph.Graph (graph.new)]
-    [text : i64 (section! (&mut g) ".text" input.code 32)]
-    [_frames : i64 (section! (&mut g) ".sframe" input.sframe 64)]
-    [_start : i64 (symbol! (&mut g) "_start" text 0 2)]
-    [names : (__tl_dyn-array String) (__tl_make-array "puts" "stdout")]
+    [groups : names.Map (names.with-capacity 8)]
     [rows : (__tl_dyn-array bind.Provider) (providers)]
+    (match (input.add-object! (&mut g) (&mut groups) (& tls-lib-sframe) true)
+      [(Ok) unit]
+      [(Err why) (test.assert-owned-string-eq why "" "read the object")])
     (graph.resolve-winners! (&mut g))
     (match (image.link!
       (&mut g)
       (&
         (bind.Policy
-          (bind.Pie)
+          (bind.Dso)
           false
-          true
-          (bind.ExportReferenced)
+          false
+          (bind.ExportAll)
           (__tl_make-array String 0)))
-      (slice-view rows 0 2)
-      (& (selection (& names)))
-      (& (pie-plan))
-      "_start")
-      [(Ok _) (test.assert-true false "an .sframe input linked")]
-      [(Err why)
-        (test.assert-true
-          (string.contains
-            (& why)
-            "dynamic image: .sframe: SFrame is not written into a dynamic image")
-          why)])))
+      (slice-view rows 0 0)
+      (& (selection (& (__tl_make-array String 0))))
+      (& (dso-plan))
+      "")
+      [(Ok i)
+        (let
+          [hdr : image.ImageSection (section-of (& i) ".eh_frame_hdr")]
+          [frames : image.ImageSection (section-of (& i) ".eh_frame")]
+          [sframe : image.ImageSection (section-of (& i) ".sframe")]
+          [eh : i64 (segment-of (& i) image.pt-gnu-eh-frame)]
+          [table : i64 (segment-of (& i) image.pt-gnu-sframe)]
+          [missing : (__tl_dyn-array u8)
+            (bytes-of (& i.bytes) 0 (array-length i.bytes))]
+          [policy : validate.Policy
+            (validate.Policy
+              (validate.Shared)
+              ""
+              (__tl_make-array "libc.so.6")
+              (validate.NoRunpath)
+              true
+              true)]
+          (test.assert-true (>= (segment-of (& i) 7) 0) "PT_TLS")
+          (test.assert-true (>= eh 0) "PT_GNU_EH_FRAME")
+          (test.assert-i64-eq
+            (array-ref i.segments eh).address
+            hdr.address
+            "PT_GNU_EH_FRAME is .eh_frame_hdr")
+          (test.assert-i64-eq
+            (cast (array-ref i.bytes hdr.offset) : i64)
+            1
+            ".eh_frame_hdr version")
+          (test.assert-true
+            (> (le.read-u32 (& i.bytes) (+ hdr.offset 8)) 0)
+            "search table rows")
+          (test.assert-true (> frames.size 0) "merged .eh_frame")
+          (test.assert-true (>= table 0) "PT_GNU_SFRAME")
+          (test.assert-i64-eq
+            (array-ref i.segments table).address
+            sframe.address
+            "PT_GNU_SFRAME is .sframe")
+          (test.assert-owned-string-eq
+            (validate.failure-text
+              (& (validate.validate (& i.bytes) (& policy))))
+            ""
+            "accepted")
+          (le.set-u32! (&mut missing) (+ 64 (* eh 56)) 0)
+          (test.assert-true
+            (reports?
+              (& (validate.validate (& missing) (& policy)))
+              ".eh_frame without PT_GNU_EH_FRAME")
+            "missing PT_GNU_EH_FRAME rejected"))]
+      [(Err why) (test.assert-owned-string-eq why "" "link the DSO")])))
 
 ;; GOT/PLT lowering and relaxation (#8294) and .rela.dyn order (#8295).
 (define r-gotpcrel : i64
@@ -1873,3 +1923,363 @@
                       (>= s.address hi)
                       (string.copy (& s.name))))))))))]
     [(Err why) (test.assert-owned-string-eq why "" "link mixed")]))
+
+(define r-dtpoff32 : i64
+  21)
+(define r-tlsgd : i64
+  19)
+(define r-tlsld : i64
+  20)
+(define r-gottpoff : i64
+  22)
+(define r-tpoff32 : i64
+  23)
+
+;; A thread-local (STT_TLS) symbol, global or file-local.
+(define (tls-symbol!
+  [g : (&mut graph.Graph)]
+  [name : (& str)]
+  [section : i64]
+  [value : i64]
+  [global : bool]) : i64
+  (let
+    [index : i64 g.symbols.len]
+    (match (graph.add-symbol!
+      g
+      (graph.LinkSymbol
+        (string.copy name)
+        section
+        value
+        global
+        false
+        true
+        false
+        (bit-or
+          (if global
+            16
+            0)
+          6)
+        0
+        4))
+      [(Ok) unit]
+      [(Err why) (test.assert-owned-string-eq why "" "add TLS symbol")])
+    index))
+
+(define (code!
+  [g : (&mut graph.Graph)]
+  [section : i64]
+  [at : i64]
+  [bytes : (& (Slice i64))]) : unit
+  (for [k (iterator.range 0 (length bytes))]
+    (set!
+      (array-ref (array-ref g.sections.slots section).bytes (+ at k))
+      (cast (array-ref bytes k) : u8))))
+
+(define (bytes-are?
+  [data : (& (__tl_dyn-array u8))]
+  [at : i64]
+  [bytes : (& (Slice i64))]) : bool
+  (all? [k (iterator.range 0 (length bytes))]
+    (= (cast (array-ref data (+ at k)) : i64) (array-ref bytes k))))
+
+(define (segment-of [i : (& image.DynamicImage)] [kind : i64]) : i64
+  (for [k (iterator.range 0 (array-length i.segments))]
+    (when
+      (= (loader.segment-type (array-ref i.segments k).segment) kind)
+      (return k)))
+  -1)
+
+;; The .dynsym index of `name`, or -1.
+(define (symbol-index [i : (& image.DynamicImage)] [name : (& str)]) : i64
+  (for [k (iterator.range 0 (array-length i.symbols))]
+    (when (string.eq (& (array-ref i.symbols k).name) name) (return k)))
+  -1)
+
+;; A PIE whose `-fPIC` code reaches `tv` (.tdata) through the
+;; general-dynamic, initial-exec and local-dynamic sequences and `tb` (.tbss)
+;; by local-exec and DTPOFF32, with a function address in .data.rel.ro.
+(define (link-tls-pie) : image.ImageResult
+  (let
+    [g : graph.Graph (graph.new)]
+    [text : i64 (section! (&mut g) ".text" input.code 64)]
+    [tdata : i64 (section! (&mut g) ".tdata" input.tdata 8)]
+    [tbss : i64 (section! (&mut g) ".tbss" input.tbss 32)]
+    [relro : i64 (section! (&mut g) ".data.rel.ro" input.data 8)]
+    [start : i64 (symbol! (&mut g) "_start" text 0 2)]
+    [tv : i64 (tls-symbol! (&mut g) "tv" tdata 4 true)]
+    [tb : i64 (tls-symbol! (&mut g) "tb" tbss 8 false)]
+    [get : i64 (symbol! (&mut g) "__tls_get_addr" graph.undefined 0 0)]
+    [rows : (__tl_dyn-array bind.Provider) (providers)]
+    (code! (&mut g) text 0 (& (array 102 72 141 61 0 0 0 0 102 102 72 232)))
+    (code! (&mut g) text 16 (& (array 72 139 5)))
+    (code! (&mut g) text 32 (& (array 72 141 61 0 0 0 0 232)))
+    (edge! (&mut g) text 4 tv r-tlsgd -4)
+    (edge! (&mut g) text 12 get r-plt32 -4)
+    (edge! (&mut g) text 19 tv r-gottpoff -4)
+    (edge! (&mut g) text 24 tb r-tpoff32 0)
+    (edge! (&mut g) text 35 tv r-tlsld -4)
+    (edge! (&mut g) text 40 get r-plt32 -4)
+    (edge! (&mut g) text 48 tb r-dtpoff32 0)
+    (edge! (&mut g) relro 0 start r-64 0)
+    (graph.resolve-winners! (&mut g))
+    (image.link!
+      (&mut g)
+      (&
+        (bind.Policy
+          (bind.Pie)
+          false
+          true
+          (bind.ExportReferenced)
+          (__tl_make-array String 0)))
+      (slice-view rows 0 0)
+      (& (selection (& (__tl_make-array String 0))))
+      (& (pie-plan))
+      "_start")))
+
+;; #11280: the PIE relaxes every TLS sequence to local-exec against a PT_TLS
+;; template that opens PT_GNU_RELRO with .data.rel.ro. The thread-pointer
+;; offset of an address A is (A - start) - round_up(memsz, align): .tdata
+;; holds 8 bytes at 16-byte alignment and .tbss 32 after it, so memsz is 48,
+;; `tv` (.tdata + 4) is at -44 and `tb` (.tbss + 8) at -24.
+(test
+  dynamic-image-pie-relaxes-tls-and-protects-relro-data
+  (match (link-tls-pie)
+    [(Ok i)
+      (let
+        [text : image.ImageSection (section-of (& i) ".text")]
+        [tdata : image.ImageSection (section-of (& i) ".tdata")]
+        [tbss : image.ImageSection (section-of (& i) ".tbss")]
+        [relro-data : image.ImageSection (section-of (& i) ".data.rel.ro")]
+        [tls : i64 (segment-of (& i) 7)]
+        [relro : i64 (segment-of (& i) loader.pt-gnu-relro)]
+        [t : i64 text.offset]
+        (test.assert-true (>= tls 0) "PT_TLS")
+        (test.assert-i64-eq tdata.flags 1027 ".tdata is SHF_TLS")
+        (test.assert-i64-eq tbss.kind 8 ".tbss is SHT_NOBITS")
+        (test.assert-i64-eq
+          (array-ref i.segments tls).address
+          tdata.address
+          "PT_TLS starts at .tdata")
+        (test.assert-i64-eq (array-ref i.segments tls).file-size 8 "template")
+        (test.assert-i64-eq
+          (array-ref i.segments tls).memory-size
+          48
+          "template and zeroed block")
+        (test.assert-i64-eq (array-ref i.segments tls).alignment 16 "align")
+        (test.assert-i64-eq
+          (array-ref i.segments relro).address
+          tdata.address
+          "RELRO opens with the TLS template")
+        (test.assert-true
+          (<=
+            (+ relro-data.address relro-data.size)
+            (+
+              (array-ref i.segments relro).address
+              (array-ref i.segments relro).memory-size))
+          ".data.rel.ro inside RELRO")
+        (test.assert-true
+          (>= (symbol-relocation (& i.relocations) image.r-relative 0 true) 0)
+          ".data.rel.ro takes R_X86_64_RELATIVE")
+        ;; GD: mov %fs:0,%rax; lea tv@tpoff(%rax),%rax.
+        (test.assert-true
+          (bytes-are?
+            (& i.bytes)
+            t
+            (& (array 100 72 139 4 37 0 0 0 0 72 141 128)))
+          "general-dynamic relaxed")
+        (test.assert-i64-eq (pc32-at (& i.bytes) (+ t 12)) -44 "tv@tpoff")
+        ;; IE: mov $tv@tpoff,%rax.
+        (test.assert-true
+          (bytes-are? (& i.bytes) (+ t 16) (& (array 72 199 192)))
+          "initial-exec relaxed")
+        (test.assert-i64-eq (pc32-at (& i.bytes) (+ t 19)) -44 "IE tv@tpoff")
+        (test.assert-i64-eq (pc32-at (& i.bytes) (+ t 24)) -24 "tb@tpoff")
+        ;; LD: mov %fs:0,%rax behind data16 prefixes; DTPOFF32 is @tpoff.
+        (test.assert-true
+          (bytes-are?
+            (& i.bytes)
+            (+ t 32)
+            (& (array 102 102 102 100 72 139 4 37 0 0 0 0)))
+          "local-dynamic relaxed")
+        (test.assert-i64-eq (pc32-at (& i.bytes) (+ t 48)) -24 "tb@dtpoff")
+        (test.assert-false
+          (has-section? (& i) ".plt")
+          "no __tls_get_addr call remains")
+        (test.assert-owned-string-eq (first-reason (& i.bytes)) "" "accepted")
+        ;; PT_TLS off its alignment, and RELRO ending before .data.rel.ro.
+        (let
+          [misaligned : (__tl_dyn-array u8)
+            (bytes-of (& i.bytes) 0 (array-length i.bytes))]
+          [uncovered : (__tl_dyn-array u8)
+            (bytes-of (& i.bytes) 0 (array-length i.bytes))]
+          (le.set-u64! (&mut misaligned) (+ (+ 64 (* tls 56)) 48) 4096)
+          (le.set-u64! (&mut misaligned) (+ (+ 64 (* tls 56)) 16) 4)
+          (le.set-u64! (&mut misaligned) (+ (+ 64 (* tls 56)) 24) 4)
+          (le.set-u64! (&mut misaligned) (+ (+ 64 (* tls 56)) 8) 4)
+          (le.set-u64! (&mut uncovered) (+ (+ 64 (* relro 56)) 40) 0)
+          (test.assert-true
+            (reports?
+              (& (validate.validate (& misaligned) (& (pie-policy))))
+              "PT_TLS alignment or address invalid")
+            "misaligned PT_TLS rejected")
+          (test.assert-true
+            (reports?
+              (& (validate.validate (& uncovered) (& (pie-policy))))
+              ".data.rel.ro outside RELRO")
+            ".data.rel.ro outside RELRO rejected")))]
+    [(Err why) (test.assert-owned-string-eq why "" "link TLS PIE")]))
+
+;; A DSO: general-dynamic access to the exported `tv`, local-dynamic access
+;; to file-local `tl`, and initial-exec access to `tl`.
+(define (link-tls-dso [tpoff : bool]) : image.ImageResult
+  (let
+    [g : graph.Graph (graph.new)]
+    [text : i64 (section! (&mut g) ".text" input.code 64)]
+    [tdata : i64 (section! (&mut g) ".tdata" input.tdata 16)]
+    [_api : i64 (symbol! (&mut g) "api" text 0 2)]
+    [tv : i64 (tls-symbol! (&mut g) "tv" tdata 4 true)]
+    [tl : i64 (tls-symbol! (&mut g) "tl" tdata 8 false)]
+    [get : i64 (symbol! (&mut g) "__tls_get_addr" graph.undefined 0 0)]
+    [rows : (__tl_dyn-array bind.Provider) (providers)]
+    (edge! (&mut g) text 4 tv r-tlsgd -4)
+    (edge! (&mut g) text 12 get r-plt32 -4)
+    (edge! (&mut g) text 19 tl r-gottpoff -4)
+    (edge! (&mut g) text 35 tl r-tlsld -4)
+    (edge! (&mut g) text 40 get r-plt32 -4)
+    (edge! (&mut g) text 48 tl r-dtpoff32 0)
+    (when tpoff (edge! (&mut g) text 56 tl r-tpoff32 0))
+    (graph.resolve-winners! (&mut g))
+    (image.link!
+      (&mut g)
+      (&
+        (bind.Policy
+          (bind.Dso)
+          false
+          true
+          (bind.ExportAll)
+          (__tl_make-array String 0)))
+      (slice-view rows 0 0)
+      (& (selection (& (__tl_make-array String 0))))
+      (& (dso-plan))
+      "")))
+
+;; #11280: a DSO keeps the dynamic TLS models: a GOT pair with symbolic
+;; DTPMOD64/DTPOFF64 for the preemptible `tv`, the module's DTPMOD64 pair for
+;; local-dynamic access, a TPOFF64 word for initial-exec access (DT_FLAGS
+;; gains DF_STATIC_TLS) and `tv`'s .dynsym value as its template offset.
+(test
+  dynamic-image-dso-tls-models
+  (match (link-tls-dso false)
+    [(Ok i)
+      (let
+        [got : image.ImageSection (section-of (& i) ".got")]
+        [text : image.ImageSection (section-of (& i) ".text")]
+        [tv : i64 (symbol-index (& i) "tv")]
+        [gd : i64
+          (symbol-relocation (& i.relocations) image.r-dtpmod64 tv true)]
+        [off : i64
+          (symbol-relocation (& i.relocations) image.r-dtpoff64 tv true)]
+        [ld : i64 (symbol-relocation (& i.relocations) image.r-dtpmod64 0 true)]
+        [ie : i64 (find-relocation (& i.relocations) image.r-tpoff64)]
+        (test.assert-true (> tv 0) "tv exported")
+        (test.assert-i64-eq
+          (cast (array-ref i.symbols tv).symbol.value : i64)
+          4
+          "STT_TLS value is the template offset")
+        (test.assert-true (and (>= gd 0) (>= off 0)) "GD pair rows")
+        (test.assert-i64-eq
+          (+ (array-ref i.relocations gd).offset 8)
+          (array-ref i.relocations off).offset
+          "GD pair is adjacent")
+        (test.assert-i64-eq
+          (pc32-at (& i.bytes) (+ text.offset 4))
+          (- (array-ref i.relocations gd).offset (+ text.address 8))
+          "TLSGD reaches the pair")
+        (test.assert-true (>= ld 0) "LD module row")
+        (test.assert-i64-eq
+          (pc32-at (& i.bytes) (+ text.offset 35))
+          (- (array-ref i.relocations ld).offset (+ text.address 39))
+          "TLSLD reaches the module pair")
+        (test.assert-i64-eq
+          (pc32-at (& i.bytes) (+ text.offset 48))
+          8
+          "DTPOFF32 is the template offset")
+        (test.assert-true (>= ie 0) "TPOFF64 row")
+        (test.assert-i64-eq (array-ref i.relocations ie).symbol 0 "IE local")
+        (test.assert-i64-eq (array-ref i.relocations ie).addend 8 "IE offset")
+        (test.assert-true
+          (and
+            (>= (array-ref i.relocations ie).offset got.address)
+            (< (array-ref i.relocations ie).offset (+ got.address got.size)))
+          "TLS words in .got")
+        (test.assert-i64-eq
+          (bit-and (dynamic-value (& i) dynamic.dt-flags) 16)
+          16
+          "DF_STATIC_TLS"))]
+    [(Err why) (test.assert-owned-string-eq why "" "link TLS DSO")])
+  (match (link-tls-dso true)
+    [(Ok _) (test.assert-true false "local-exec TLS in a DSO linked")]
+    [(Err why)
+      (test.assert-true
+        (string.contains (& why) "local-exec TLS access in a shared object")
+        "local-exec TLS in a DSO is rejected")]))
+
+;; Review of #11280: a profile may turn RELRO off. A DSO with .data.rel.ro
+;; then links without PT_GNU_RELRO, and the validator does not ask for one.
+(test
+  dynamic-image-dso-relro-data-without-relro
+  (let
+    [g : graph.Graph (graph.new)]
+    [text : i64 (section! (&mut g) ".text" input.code 32)]
+    [relro : i64 (section! (&mut g) ".data.rel.ro" input.data 8)]
+    [api : i64 (symbol! (&mut g) "api" text 0 2)]
+    [rows : (__tl_dyn-array bind.Provider) (providers)]
+    [plan : loader.LoaderPlan
+      (loader.LoaderPlan
+        true
+        (bind.Dso)
+        ""
+        "libdemo.so.1"
+        ""
+        dynamic.df-bind-now
+        dynamic.df-1-now
+        false
+        false
+        (loader.shared-segments false))]
+    (edge! (&mut g) relro 0 api r-64 0)
+    (graph.resolve-winners! (&mut g))
+    (match (image.link!
+      (&mut g)
+      (&
+        (bind.Policy
+          (bind.Dso)
+          false
+          false
+          (bind.ExportAll)
+          (__tl_make-array String 0)))
+      (slice-view rows 0 0)
+      (& (selection (& (__tl_make-array String 0))))
+      (& plan)
+      "")
+      [(Ok i)
+        (test.assert-true (has-section? (& i) ".data.rel.ro") ".data.rel.ro")
+        (test.assert-i64-eq
+          (segment-of (& i) loader.pt-gnu-relro)
+          -1
+          "no PT_GNU_RELRO")
+        (test.assert-owned-string-eq
+          (validate.failure-text
+            (&
+              (validate.validate
+                (& i.bytes)
+                (&
+                  (validate.Policy
+                    (validate.Shared)
+                    ""
+                    (__tl_make-array "libc.so.6")
+                    (validate.NoRunpath)
+                    false
+                    true)))))
+          ""
+          "accepted without RELRO")]
+      [(Err why) (test.assert-owned-string-eq why "" "link without RELRO")])))

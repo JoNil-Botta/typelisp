@@ -6,8 +6,9 @@
 # PT_INTERP before every PT_LOAD (executable only), PT_DYNAMIC, PT_GNU_RELRO,
 # DT_NEEDED, BIND_NOW/NOW(/PIE), DT_DEBUG only in the executable, DT_SONAME
 # only in the DSO, GOT/PLT and copy relocations and versioned imports. The
-# writer itself has passed each image through the #7447 validator. An input
-# with unwind tables, which the image cannot carry yet, must be rejected.
+# writer itself has passed each image through the #7447 validator. Objects
+# built with default flags (unwind tables, __thread data) link and run too:
+# PT_GNU_EH_FRAME, PT_TLS and the TLS relocations (#11280).
 set -eu
 ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT"
@@ -88,15 +89,71 @@ readelf -lW -d -r --dyn-syms -V "$WORK/copy" > "$WORK/copy.readelf"
 expect "$WORK/copy.readelf" 'R_X86_64_COPY .* stdout@GLIBC_2\.2\.5'
 expect "$WORK/copy.readelf" 'OBJECT +GLOBAL DEFAULT +[0-9]+ stdout@GLIBC_2\.2\.5'
 
-# Unwind tables are not written yet: an object with .eh_frame fails closed.
-gcc -O1 -fPIE -c -x c "$SRC/dynamic-run.c.in" -o "$WORK/unwind.o"
-if "$WORK/oracle" --dynamic-link pie "$WORK/unwind" _start "$WORK/unwind.o" \
-    "$LIBC" "$LDSO" 2> "$WORK/unwind.err"; then
-    fail "an object with .eh_frame linked"
-fi
-grep -q 'dynamic image: \.eh_frame: unwind tables are not written' "$WORK/unwind.err" \
-    || fail "no .eh_frame diagnostic: $(cat "$WORK/unwind.err")"
-[ ! -e "$WORK/unwind" ] || fail "a rejected link wrote an image"
+# Default-flag gcc and clang PIEs (#11280): unwind tables, their own
+# __thread data and initial-exec access to a GNU-linked DSO's, a second
+# thread starting from the TLS template, and an _Unwind_Backtrace walk through
+# PT_GNU_EH_FRAME. The -fPIC objects take the general- and local-dynamic
+# sequences, which the PIE relaxes, so no __tls_get_addr call remains.
+CLANG=$(command -v clang || true)
+[ -n "$CLANG" ] || CLANG=/usr/lib/llvm-18/bin/clang
+[ -x "$CLANG" ] || fail "clang is not installed"
+LIBGCC_S=$(gcc -print-file-name=libgcc_s.so.1)
+[ -f "$LIBGCC_S" ] || fail "gcc finds no libgcc_s.so.1 ($LIBGCC_S)"
+gcc -O1 -fPIC -c -x c "$SRC/dynamic-tls-provider.c.in" -o "$WORK/tlsprov.o"
+ld -shared "$WORK/tlsprov.o" -soname libtlsprov.so -o "$WORK/libtlsprov.so"
+for cc in gcc "$CLANG"; do
+    for pic in "" -fPIC; do
+        name=tls-$(basename "$cc")$pic
+        "$cc" -O1 $pic -c -x c "$SRC/dynamic-tls-run.c.in" -o "$WORK/$name.o"
+        "$WORK/oracle" --dynamic-link pie "$WORK/$name" _start "$WORK/$name.o" \
+            "$LIBC" "$LDSO" "$WORK/libtlsprov.so" "$LIBGCC_S"
+        status=0
+        LD_LIBRARY_PATH="$WORK" "$WORK/$name" > "$WORK/$name.out" || status=$?
+        [ "$status" -eq 42 ] \
+            || fail "$name exited with $status, expected 42: $(cat "$WORK/$name.out")"
+        readelf -lW -r --dyn-syms "$WORK/$name" > "$WORK/$name.readelf"
+        expect "$WORK/$name.readelf" '^  TLS +0x'
+        expect "$WORK/$name.readelf" '^  GNU_EH_FRAME +0x'
+        expect "$WORK/$name.readelf" 'R_X86_64_TPOFF64 .* prov_tls'
+        reject "$WORK/$name.readelf" 'R_X86_64_DTP|__tls_get_addr'
+    done
+done
+
+# Default-flag gcc and clang DSOs (#11280): general-dynamic access to an
+# exported __thread variable, local-dynamic and initial-exec (DF_STATIC_TLS)
+# access to local ones, .data.rel.ro under PT_GNU_RELRO and an unwinder walk
+# through the DSO's PT_GNU_EH_FRAME, used by a system-linked executable that
+# reads the DSO's variable by initial-exec access. The checked-in object of
+# the same source carries GNU SFrame v3 (tests/fixtures/elf-dynamic-image):
+# PT_GNU_SFRAME.
+tls_dso() {
+    "$WORK/oracle" --dynamic-link dso "$1/libdyn.so.1" - "$1/lib.o" "$LIBC" "$LDSO" \
+        "$LIBGCC_S"
+    readelf -lW -S -d -r --dyn-syms "$1/libdyn.so.1" > "$1/dso.readelf"
+    expect "$1/dso.readelf" '^  TLS +0x'
+    expect "$1/dso.readelf" '^  GNU_EH_FRAME +0x'
+    expect "$1/dso.readelf" '\(FLAGS\) +BIND_NOW STATIC_TLS'
+    expect "$1/dso.readelf" 'R_X86_64_DTPMOD64 .* lib_tls'
+    expect "$1/dso.readelf" 'R_X86_64_DTPOFF64 .* lib_tls'
+    expect "$1/dso.readelf" 'R_X86_64_TPOFF64'
+    expect "$1/dso.readelf" 'TLS +GLOBAL DEFAULT +[0-9]+ lib_tls'
+    expect "$1/dso.readelf" '\] \.data\.rel\.ro +PROGBITS'
+    gcc -O1 -x c "$SRC/dynamic-tls-user.c.in" -x none -o "$1/user" "$1/libdyn.so.1" \
+        -Wl,-rpath-link,"$1"
+    status=0
+    LD_LIBRARY_PATH="$1" "$1/user" || status=$?
+    [ "$status" -eq 53 ] || fail "$(basename "$1") user exited with $status, expected 53"
+}
+for cc in gcc "$CLANG"; do
+    dir="$WORK/tls-dso-$(basename "$cc")"
+    mkdir -p "$dir"
+    "$cc" -O1 -fPIC -c -x c "$SRC/dynamic-tls-lib.c.in" -o "$dir/lib.o"
+    tls_dso "$dir"
+done
+mkdir -p "$WORK/tls-dso-sframe"
+cp tests/fixtures/elf-dynamic-image/tls-lib-sframe.o.in "$WORK/tls-dso-sframe/lib.o"
+tls_dso "$WORK/tls-dso-sframe"
+expect "$WORK/tls-dso-sframe/dso.readelf" '^  GNU_SFRAME +0x'
 
 # DSO against a GNU-linked provider, then linked and dlopened by the system.
 gcc -O1 -fPIC -c -x c "$SRC/dynamic-provider.c.in" -o "$WORK/provider.o"
@@ -136,9 +193,6 @@ cmp -s "$WORK/run" "$WORK/run.again" || fail "PIE bytes differ between identical
 # the two local data words are the RELATIVE rows DT_RELACOUNT counts. The same
 # object also links as a lazy PIE, and the libc PIE above as a lazy PIE whose
 # PLT ld.so resolves on first call.
-CLANG=$(command -v clang || true)
-[ -n "$CLANG" ] || CLANG=/usr/lib/llvm-18/bin/clang
-[ -x "$CLANG" ] || fail "clang is not installed"
 command -v objdump >/dev/null 2>&1 || fail "objdump is not installed"
 "$CLANG" -fPIE -O2 -fno-plt -fno-asynchronous-unwind-tables -c -x c \
     "$SRC/dynamic-gotpcrelx.c.in" -o "$WORK/gotpcrelx.o"
@@ -183,4 +237,4 @@ readelf -lW -d -r "$WORK/lazy" > "$WORK/lazy.readelf"
 expect "$WORK/lazy.readelf" 'R_X86_64_JUMP_SLOT +0+ puts@GLIBC_2\.2\.5'
 expect "$WORK/lazy.readelf" '\(PLTGOT\)'
 reject "$WORK/lazy.readelf" 'GNU_RELRO|BIND_NOW|Flags: NOW'
-echo "ELF dynamic image oracle: PIE and DSO images load and run."
+echo "ELF dynamic image oracle: PIE and DSO images, with TLS and unwind tables, load and run."

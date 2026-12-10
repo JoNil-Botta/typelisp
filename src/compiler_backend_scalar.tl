@@ -18029,6 +18029,96 @@
             dst-reg
             ")\n")]))))
 
+;; Extract the exact XMM clobber bitmask (`1 << N` for `%xmmN`, rotating
+;; `%xmm2-5` range by leading byte count, 0 for an empty body, or -1
+;; fail-closed) from a canonical copy-thunk key (`bytes|src|dst|dst-bias|xmm`).
+(define (compiler-backend-copy-thunk-key-xmm-mask
+  [key : (& str)]
+  [body : (& str)]) : i64
+  (if (= (string.string-length body) 0)
+    0
+    (let
+      [klen : i64 (string.string-length key)]
+      [data : (Ptr u8)
+        (unsafe
+          (string-data key))]
+      [bar : i64 (- klen 1)]
+      (while (and
+        (>= bar 0)
+        (!= (be_state.compiler-backend-peephole-byte-at data bar) 124))
+        (-= bar 1))
+      (let
+        [s : i64 (+ bar 1)]
+        [len : i64 (- klen s)]
+        (cond
+          [(not
+              (and
+                (>= len 5)
+                (= (be_state.compiler-backend-peephole-byte-at data s) 37)
+                (=
+                  (be_state.compiler-backend-peephole-byte-at data (+ s 1))
+                  120)
+                (=
+                  (be_state.compiler-backend-peephole-byte-at data (+ s 2))
+                  109)
+                (=
+                  (be_state.compiler-backend-peephole-byte-at data (+ s 3))
+                  109)))
+            -1]
+          [(or (= len 5) (= len 6))
+            (let
+              [d0 : i64
+                (be_state.compiler-backend-peephole-byte-at data (+ s 4))]
+              (cond
+                [(or (< d0 48) (> d0 57)) -1]
+                [(= len 5) (shl 1 (- d0 48))]
+                [else
+                  (let
+                    [d1 : i64
+                      (be_state.compiler-backend-peephole-byte-at data (+ s 5))]
+                    (if (or (< d1 48) (> d1 57))
+                      -1
+                      (let
+                        [reg : i64 (+ (* (- d0 48) 10) (- d1 48))]
+                        (if (< reg 16)
+                          (shl 1 reg)
+                          -1))))]))]
+          [(and
+              (= len 7)
+              (= (be_state.compiler-backend-peephole-byte-at data (+ s 4)) 50)
+              (= (be_state.compiler-backend-peephole-byte-at data (+ s 5)) 45)
+              (= (be_state.compiler-backend-peephole-byte-at data (+ s 6)) 53))
+            (let
+              [i : i64 0]
+              [bytes : i64 0]
+              [ok : bool true]
+              (while (and
+                ok
+                (< i bar)
+                (!= (be_state.compiler-backend-peephole-byte-at data i) 124))
+                (let
+                  [ch : i64 (be_state.compiler-backend-peephole-byte-at data i)]
+                  (if (and (>= ch 48) (<= ch 57))
+                    (set!
+                      bytes
+                      (if (< bytes 64)
+                        (+ (* bytes 10) (- ch 48))
+                        64))
+                    (set! ok false)))
+                (+= i 1))
+              (cond
+                [(or
+                    (not ok)
+                    (= i 0)
+                    (<= bytes 0)
+                    (!= (be_state.compiler-backend-peephole-byte-at data i) 124))
+                  -1]
+                [(>= bytes 64) 60]
+                [(>= bytes 48) 28]
+                [(>= bytes 32) 12]
+                [else 4]))]
+          [else -1])))))
+
 ;; Register `key`'s thunk (its instruction text is `body`) and return the
 ;; symbol to call. The index is the registration order, so the symbols and the
 ;; emitted program text depend only on emission order.
@@ -18047,6 +18137,10 @@
           [index : i64 (compiler-backend-state-copy-thunk-count backend-state)]
           [bodies : (__tl_dyn-array String)
             (compiler-backend-state-copy-thunk-bodies backend-state)]
+          [xmm-mask : i64
+            (compiler-backend-copy-thunk-key-xmm-mask (& key) (& body))]
+          [masks : (__tl_dyn-array i64)
+            (be_state.compiler-backend-state-copy-thunk-xmm-masks backend-state)]
           (if (< index (array-length bodies))
             (set! (array-ref bodies index) body)
             (begin
@@ -18054,6 +18148,13 @@
               (compiler-backend-state-set-copy-thunk-bodies!
                 backend-state
                 bodies)))
+          (if (< index (array-length masks))
+            (set! (array-ref masks index) xmm-mask)
+            (begin
+              (__tl_array-push! masks xmm-mask)
+              (be_state.compiler-backend-state-set-copy-thunk-xmm-masks!
+                backend-state
+                masks)))
           (backend_string_i64_map.insert-ref! (&mut seen) key index)
           (compiler-backend-state-set-copy-thunks! backend-state seen)
           (compiler-backend-state-set-copy-thunk-count!

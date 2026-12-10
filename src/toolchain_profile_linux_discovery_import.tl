@@ -21,7 +21,7 @@
 ;# immediately before calling the importer: a file that changed after
 ;# discovery, a tool included, fails the import.
 (import toolchain_profile_linux_discovery_types as d)
-(import toolchain_profile_linux_discovery as discovery)
+(import toolchain_profile_host as host)
 (import cli_option_core as cli_option)
 (import toolchain_profile_linux_import_types as t)
 (import toolchain_profile_linux_import_core as import_core)
@@ -1586,7 +1586,7 @@
 
 (define (mode-status-text [reason : (& str)] [status : (& t.LinuxModeStatus)]) : String
   (if (not (empty? reason))
-    (str_cat.str-cat "unsupported " (discovery.quoted reason))
+    (str_cat.str-cat "unsupported " (host.quoted reason))
     (match status
       [(ModeProfile _ frame identity)
         (str_cat.str-cat
@@ -1611,7 +1611,7 @@
         "import translation "
         (string.int->string (cast translation-version : i64))
         " profile "
-        (discovery.quoted (& planned.request.profile-id))
+        (host.quoted (& planned.request.profile-id))
         " runtime-floor "
         (floor-text (& planned.request.runtime-floor))
         "\n"))
@@ -1624,7 +1624,7 @@
           "root "
           (string.copy (& root.root-id))
           " "
-          (discovery.quoted (& root.host-path))
+          (host.quoted (& root.host-path))
           "\n")))
     (for [i (iterator.range 0 (array-length (& planned.files)))]
       (let
@@ -1637,7 +1637,7 @@
             " "
             (string.copy (& (array-ref planned.request.files i).root-id))
             " "
-            (discovery.quoted (& file.relative))
+            (host.quoted (& file.relative))
             " size "
             (string.int->string (cast file.size : i64))
             " sha256 "
@@ -1660,7 +1660,7 @@
           out
           (str_cat.str-cat
             "  conventions "
-            (discovery.quoted (& (array-ref planned.conventions i)))
+            (host.quoted (& (array-ref planned.conventions i)))
             "\n"))))
     (text_buf.render out)))
 
@@ -1677,7 +1677,7 @@
             "mode "
             (import_core.mode-key i)
             " unsupported "
-            (discovery.quoted (& (array-ref planned.reasons i)))
+            (host.quoted (& (array-ref planned.reasons i)))
             "\n"))))
     (text_buf.render out)))
 

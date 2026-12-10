@@ -190,16 +190,19 @@
             (Ok
               (Prepared (- g.sections.len 2) (- g.sections.len 1) output.rows)))]))))
 
+;; `text-start` is the placed code class's file offset and `base` the address
+;; offset 0 maps to: the static image base, or 0 in a PIE or DSO.
 (define (relocate!
   [g : (&mut g graph.Graph)]
-  [p : (& layout.Plan)]
+  [text-start : i64]
+  [base : i64]
   [prepared : (& Prepared)]) : graph.Status
   (when
     (>= prepared.section 0)
     (let
       [section : (&mut g graph.LinkSection)
         (&mut (array-ref g.sections.slots prepared.section))]
-      [text : i64 (array-ref p.ranges input.code).start]
+      [text : i64 text-start]
       (for [i (iterator.range 0 (array-length prepared.rows))]
         (let
           [row : eh.CompilerEhFrameRow (array-ref prepared.rows i)]
@@ -211,10 +214,8 @@
           (le.set-u32! (&mut section.bytes) field pc))))
     (let
       [frame : i64
-        (+
-          layout.image-base
-          (array-ref g.sections.slots prepared.section).offset)]
-      [text : i64 (+ layout.image-base (array-ref p.ranges input.code).start)]
+        (+ base (array-ref g.sections.slots prepared.section).offset)]
+      [text : i64 (+ base text-start)]
       [count : i64 (array-length prepared.rows)]
       [rows : (__tl_dyn-array eh.CompilerEhFrameRow)
         (__tl_make-array eh.CompilerEhFrameRow count)]
@@ -232,7 +233,7 @@
               (+ frame row.fde-address)))))
       (match (eh.compiler-eh-frame-encode-header
         (& rows)
-        (+ layout.image-base header.offset)
+        (+ base header.offset)
         frame
         (& limits))
         [(Err error) (return (Err error.message))]

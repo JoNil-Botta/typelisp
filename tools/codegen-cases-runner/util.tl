@@ -5,6 +5,8 @@
 (import stdlib.env)
 (import stdlib.fs)
 (import stdlib.io)
+(import stdlib.sort)
+(import (sort.vec String) as string_sort)
 (import stdlib.str_cat)
 (import stdlib.string)
 (import stdlib.vector)
@@ -40,9 +42,6 @@
 (define (is-blank-byte? [b : i64]) : bool
   (or (= b 32) (= b 9)))
 
-(define (is-space-byte? [b : i64]) : bool
-  (or (= b 32) (= b 9) (= b 10) (= b 13) (= b 11) (= b 12)))
-
 (define (is-digit-byte? [b : i64]) : bool
   (and (>= b 48) (<= b 57)))
 
@@ -58,9 +57,6 @@
 (define (is-alnum-byte? [b : i64]) : bool
   (or (is-alpha-byte? b) (is-digit-byte? b)))
 
-(define (is-xdigit-byte? [b : i64]) : bool
-  (or (is-digit-byte? b) (and (>= b 97) (<= b 102)) (and (>= b 65) (<= b 70))))
-
 (define (ascii-lower-byte [b : i64]) : i64
   (if (is-upper-byte? b)
     (+ b 32)
@@ -72,35 +68,13 @@
     b))
 
 (define (starts-with? [text : (& text str)] [prefix : (& prefix str)]) : bool
-  (let
-    [tlen : i64 (string.string-length text)]
-    [plen : i64 (string.string-length prefix)]
-    (if (< tlen plen)
-      false
-      (let
-        [i : i64 0]
-        [ok : bool true]
-        (while (and ok (< i plen))
-          (if (!= (byte-at text i) (byte-at prefix i))
-            (set! ok false)
-            (set! i (+ i 1))))
-        ok))))
+  (string.is-string-prefix-at text prefix 0))
 
 (define (ends-with? [text : (& text str)] [suffix : (& suffix str)]) : bool
-  (let
-    [tlen : i64 (string.string-length text)]
-    [slen : i64 (string.string-length suffix)]
-    (if (< tlen slen)
-      false
-      (let
-        [offset : i64 (- tlen slen)]
-        [i : i64 0]
-        [ok : bool true]
-        (while (and ok (< i slen))
-          (if (!= (byte-at text (+ offset i)) (byte-at suffix i))
-            (set! ok false)
-            (set! i (+ i 1))))
-        ok))))
+  (string.is-string-prefix-at
+    text
+    suffix
+    (- (string.string-length text) (string.string-length suffix))))
 
 (define (index-of-byte-from [text : (& text str)] [start : i64] [target : i64]) : i64
   (let
@@ -110,7 +84,7 @@
     (while (and (= found -1) (< i n))
       (if (= (byte-at text i) target)
         (set! found i)
-        (set! i (+ i 1))))
+        (+= i 1)))
     found))
 
 (define (index-of-str-from
@@ -140,11 +114,11 @@
                 (while (and eq (< j nlen))
                   (if (!= (byte-at haystack (+ i j)) (byte-at needle j))
                     (set! eq false)
-                    (set! j (+ j 1))))
+                    (+= j 1)))
                 (if eq
                   (set! found i)
-                  (set! i (+ i 1))))
-              (set! i (+ i 1))))
+                  (+= i 1)))
+              (+= i 1)))
           found)])))
 
 (define (strip-cr [line : (& line str)]) : String
@@ -159,7 +133,7 @@
     [n : i64 (string.string-length text)]
     [i : i64 0]
     (while (and (< i n) (is-blank-byte? (byte-at text i)))
-      (set! i (+ i 1)))
+      (+= i 1))
     (string.substring text i (- n i))))
 
 (define (trim-blanks [text : (& text str)]) : String
@@ -168,10 +142,21 @@
     [start : i64 0]
     [end : i64 n]
     (while (and (< start end) (is-blank-byte? (byte-at text start)))
-      (set! start (+ start 1)))
+      (+= start 1))
     (while (and (> end start) (is-blank-byte? (byte-at text (- end 1))))
-      (set! end (- end 1)))
+      (-= end 1))
     (string.substring text start (- end start))))
+
+(define (svec-has? [v : (& v svec.Vec)] [target : (& target str)]) : bool
+  (let
+    [n : i64 (svec.len v)]
+    [i : i64 0]
+    [found : bool false]
+    (while (and (not found) (< i n))
+      (if (string.eq (svec.get v i "") target)
+        (set! found true)
+        (+= i 1)))
+    found))
 
 (define (split-lines [text : (& text str)]) : svec.Vec
   (let
@@ -184,8 +169,8 @@
         (begin
           (svec.push-ref! (&mut out) (string.substring text start (- i start)))
           (set! start (+ i 1))
-          (set! i (+ i 1)))
-        (set! i (+ i 1))))
+          (+= i 1))
+        (+= i 1)))
     (when
       (< start n)
       (svec.push-ref! (&mut out) (string.substring text start (- n start))))
@@ -198,11 +183,11 @@
     [i : i64 0]
     (while (< i n)
       (while (and (< i n) (is-blank-byte? (byte-at text i)))
-        (set! i (+ i 1)))
+        (+= i 1))
       (let
         [start : i64 i]
         (while (and (< i n) (not (is-blank-byte? (byte-at text i))))
-          (set! i (+ i 1)))
+          (+= i 1))
         (when
           (> i start)
           (svec.push-ref! (&mut out) (string.substring text start (- i start))))))
@@ -246,7 +231,7 @@
             (if (is-digit-byte? b)
               (begin
                 (set! acc (+ (* acc 10) (- b 48)))
-                (set! i (+ i 1)))
+                (+= i 1))
               (set! ok false))))
         (ParsedI64 ok acc)))))
 
@@ -277,7 +262,7 @@
       (let
         [next-pi : i64 (+ pi 1)]
         (while (and (< next-pi plen) (= (byte-at pat next-pi) 42))
-          (set! next-pi (+ next-pi 1)))
+          (+= next-pi 1))
         (if (>= next-pi plen)
           true
           (let
@@ -286,7 +271,7 @@
             (while (and (not matched) (<= k tlen))
               (if (glob-match-at pat next-pi plen text k tlen)
                 (set! matched true)
-                (set! k (+ k 1))))
+                (+= k 1)))
             matched)))]
     [(>= ti tlen) false]
     [(= (byte-at pat pi) 63)
@@ -312,11 +297,11 @@
         (when
           (and (< j plen) (or (= (byte-at pat j) 33) (= (byte-at pat j) 94)))
           (set! neg true)
-          (set! j (+ j 1)))
+          (+= j 1))
         (when
           (and (< j plen) (= (byte-at pat j) 93))
           (when (= tb 93) (set! hit true))
-          (set! j (+ j 1)))
+          (+= j 1))
         (while (and (< j plen) (not closed))
           (if (= (byte-at pat j) 93)
             (set! closed true)
@@ -328,10 +313,10 @@
                 (when
                   (and (>= tb (byte-at pat j)) (<= tb (byte-at pat (+ j 2))))
                   (set! hit true))
-                (set! j (+ j 3)))
+                (+= j 3))
               (begin
                 (when (= tb (byte-at pat j)) (set! hit true))
-                (set! j (+ j 1))))))
+                (+= j 1)))))
         (if closed
           (let
             [ok : bool
@@ -375,7 +360,7 @@
               b
               95)
             : u8)))
-      (set! i (+ i 1)))
+      (+= i 1))
     (bbc.byte-buf-builder-finish-string (& out))))
 
 ;; Convert backslashes to forward slashes.
@@ -394,7 +379,7 @@
               47
               b)
             : u8)))
-      (set! i (+ i 1)))
+      (+= i 1))
     (bbc.byte-buf-builder-finish-string (& out))))
 
 ;; Convert forward slashes to backslashes (for Windows lld-link / cygpath -aw).
@@ -413,7 +398,7 @@
               92
               b)
             : u8)))
-      (set! i (+ i 1)))
+      (+= i 1))
     (bbc.byte-buf-builder-finish-string (& out))))
 
 ;; Trim trailing slashes from a directory prefix while keeping roots (`/` or `C:/`) intact.
@@ -429,7 +414,7 @@
           (is-alpha-byte? (byte-at path 0))
           (= (byte-at path 1) 58)))
       (or (= (byte-at path (- end 1)) 47) (= (byte-at path (- end 1)) 92)))
-      (set! end (- end 1)))
+      (-= end 1))
     (string.substring path 0 end)))
 
 (define (is-win-drive-path? [path : (& path str)]) : bool
@@ -503,7 +488,7 @@
                         47
                         b)
                       : u8)))
-                (set! i (+ i 1)))))
+                (+= i 1))))
           (bbc.byte-buf-builder-finish-string (& out)))]
       [(and
           (> (string.string-length msys-root) 0)
@@ -596,14 +581,6 @@
             (string.copy val)))]
       [else (string.copy val)])))
 
-(define (to-win-backslash-path
-  [path : (& path str)]
-  [root : (& root str)]
-  [native-root : (& native-root str)]) : String
-  (let
-    [mixed : String (to-native-path path root native-root)]
-    (slashes-to-back (& mixed))))
-
 ;; Pure-string conversion from Windows drive path (`D:/a/...` or `D:\a\...`) to
 ;; MSYS2 POSIX path (`/d/a/...`). Leaves already-POSIX and relative paths intact.
 (define (to-msys-posix-path [path : (& path str)]) : String
@@ -631,7 +608,7 @@
                   47
                   b)
                 : u8)))
-          (set! i (+ i 1)))
+          (+= i 1))
         (bbc.byte-buf-builder-finish-string (& out)))
       (slashes-to-forward path))))
 
@@ -662,7 +639,7 @@
               (= (+ i 2) n)
               (bbc.byte-buf-builder-push (&mut out) (cast 47 : u8)))
             (set! seg-start false)
-            (set! i (+ i 2))]
+            (+= i 2)]
           [(and
             seg-start
             (< (+ i 2) n)
@@ -676,21 +653,21 @@
               (&mut out)
               (cast (byte-at raw (+ i 2)) : u8))
             (set! seg-start false)
-            (set! i (+ i 3))]
+            (+= i 3)]
           [(= b 59)
             ;; Existing `;` separator.
             (bbc.byte-buf-builder-push (&mut out) (cast 59 : u8))
             (set! seg-start true)
-            (set! i (+ i 1))]
+            (+= i 1)]
           [(= b 58)
             ;; Non-drive `:` is a POSIX PATH separator -> `;`.
             (bbc.byte-buf-builder-push (&mut out) (cast 59 : u8))
             (set! seg-start true)
-            (set! i (+ i 1))]
+            (+= i 1)]
           [else
             (bbc.byte-buf-builder-push (&mut out) (cast b : u8))
             (set! seg-start false)
-            (set! i (+ i 1))])))
+            (+= i 1)])))
     (bbc.byte-buf-builder-finish-string (& out))))
 
 (define (win-fs-path [path : (& path str)]) : String
@@ -721,14 +698,14 @@
     (while (and
       (> end 1)
       (or (= (byte-at path (- end 1)) 47) (= (byte-at path (- end 1)) 92)))
-      (set! end (- end 1)))
+      (-= end 1))
     (let
       [i : i64 (- end 1)]
       [slash : i64 -1]
       (while (and (= slash -1) (>= i 0))
         (if (or (= (byte-at path i) 47) (= (byte-at path i) 92))
           (set! slash i)
-          (set! i (- i 1))))
+          (-= i 1)))
       (cond
         [(< slash 0) "."]
         [(= slash 0) "/"]
@@ -743,7 +720,7 @@
     (while (and (= slash -1) (>= i 0))
       (if (or (= (byte-at path i) 47) (= (byte-at path i) 92))
         (set! slash i)
-        (set! i (- i 1))))
+        (-= i 1)))
     (let
       [base : String (string.substring path (+ slash 1) (- n (+ slash 1)))]
       [blen : i64 (string.string-length (& base))]
@@ -795,7 +772,7 @@
                       [child : String
                         (str_cat.str-cat (string.copy (& npath)) "/" name)]
                       (rm-rf! (& child)))
-                    (set! i (+ i 1))))]
+                    (+= i 1)))]
               [(fs.ErrIoStringVector _) unit])
             (fs.try-remove-dir-if-exists (& npath))
             unit)
@@ -966,7 +943,7 @@
         [(CopyStepOk) (set! done true)]
         [(CopyStepFailed step error)
           (if (copy-retry-after-pause? (& error) attempt)
-            (set! attempt (+ attempt 1))
+            (+= attempt 1)
             (begin
               (set!
                 result
@@ -1014,7 +991,7 @@
                       [cdst : String
                         (str_cat.str-cat (string.copy (& ndst)) "/" name)]
                       (set! result (copy-recursive-result (& csrc) (& cdst))))
-                    (set! i (+ i 1)))
+                    (+= i 1))
                   result)]))
           (copy-file-result (& nsrc) (& ndst)))])))
 
@@ -1072,7 +1049,7 @@
               [cand : String (str_cat.str-cat d "/" (string.copy name))]
               [hit : String (probe-executable-candidate (& cand))]
               (when (> (string.string-length (& hit)) 0) (set! found hit)))))
-        (set! i (+ i 1)))
+        (+= i 1))
       found)))
 
 (define (resolve-executable [name : (& name str)]) : String
@@ -1092,7 +1069,7 @@
     [i : i64 0]
     (while (< i n)
       (set! h (* (bit-xor h (cast (byte-at text i) : u64)) prime))
-      (set! i (+ i 1)))
+      (+= i 1))
     (let
       [hex : String "0123456789abcdef"]
       [out : bbc.ByteBufBuilder (bbc.byte-buf-builder-with-capacity 16)]
@@ -1104,7 +1081,7 @@
           (bbc.byte-buf-builder-push
             (&mut out)
             (cast (byte-at (& hex) nib) : u8)))
-        (set! shift (- shift 4)))
+        (-= shift 4))
       (bbc.byte-buf-builder-finish-string (& out)))))
 
 ;; VarTable: CCV_* variable store with '-' normalized to '_'.
@@ -1123,7 +1100,7 @@
               95
               b)
             : u8)))
-      (set! i (+ i 1)))
+      (+= i 1))
     (bbc.byte-buf-builder-finish-string (& out))))
 
 (define (valid-var-name? [name : (& name str)]) : bool
@@ -1138,7 +1115,7 @@
           (let
             [b : i64 (byte-at name i)]
             (if (or (is-alnum-byte? b) (= b 95) (= b 45))
-              (set! i (+ i 1))
+              (+= i 1)
               (set! ok false))))
         ok))))
 
@@ -1159,7 +1136,7 @@
         (begin
           (svec.set-ref! (&mut vars.values) i (string.copy value))
           (set! found true))
-        (set! i (+ i 1))))
+        (+= i 1)))
     (when
       (not found)
       (svec.push-ref! (&mut vars.keys) key)
@@ -1177,7 +1154,7 @@
         (begin
           (set! found (svec.get (& vars.values) i ""))
           (set! done true))
-        (set! i (+ i 1))))
+        (+= i 1)))
     found))
 
 ;; Expand {{name}} placeholders (matching cc_expand in verify-codegen-cases.sh).
@@ -1272,54 +1249,6 @@
                     (set! pos (+ close 2))))))))))
     (bbc.byte-buf-builder-finish-string (& out))))
 
-;; Byte-lexicographical string comparison matching LC_ALL=C sort.
-(define (str-byte-less? [a : (& a str)] [b : (& b str)]) : bool
-  (let
-    [la : i64 (string.string-length a)]
-    [lb : i64 (string.string-length b)]
-    [n : i64
-      (if (< la lb)
-        la
-        lb)]
-    [i : i64 0]
-    [decided : bool false]
-    [res : bool false]
-    (while (and (not decided) (< i n))
-      (let
-        [ba : i64 (bit-and (byte-at a i) 255)]
-        [bb : i64 (bit-and (byte-at b i) 255)]
-        (cond
-          [(< ba bb)
-            (set! res true)
-            (set! decided true)]
-          [(> ba bb)
-            (set! res false)
-            (set! decided true)]
-          [else (set! i (+ i 1))])))
-    (if decided
-      res
-      (< la lb))))
-
-(define (sort-strings-c! [v : (&mut v svec.Vec)]) : unit
-  (let
-    [n : i64 (svec.len v)]
-    [i : i64 1]
-    (while (< i n)
-      (let
-        [key : String (svec.get v i "")]
-        [j : i64 (- i 1)]
-        [shifting : bool true]
-        (while (and shifting (>= j 0))
-          (let
-            [cur : String (svec.get v j "")]
-            (if (str-byte-less? (& key) (& cur))
-              (begin
-                (svec.set-ref! v (+ j 1) cur)
-                (set! j (- j 1)))
-              (set! shifting false))))
-        (svec.set-ref! v (+ j 1) key))
-      (set! i (+ i 1)))))
-
 ;; Expand positional .cases file and directory arguments in LC_ALL=C sorted order.
 ;; Rejects missing paths, empty directories, nested directories, symlinks, and
 ;; non-.cases stray entries.
@@ -1364,7 +1293,7 @@
                         [m : i64 (svec.len (& names))]
                         [j : i64 0]
                         [dir-count : i64 0]
-                        (sort-strings-c! (&mut names))
+                        (string_sort.sort! (&mut names) sort.string-less?)
                         (while (and ok (< j m))
                           (let
                             [name : String (svec.get (& names) j "")]
@@ -1404,7 +1333,7 @@
                                       (if (fs.file-kind-regular? ekind)
                                         (begin
                                           (svec.push-ref! (&mut out) full)
-                                          (set! dir-count (+ dir-count 1)))
+                                          (+= dir-count 1))
                                         (begin
                                           (set! ok false)
                                           (set!
@@ -1423,7 +1352,7 @@
                                           (string.copy (& dir-clean))
                                           " contains non-regular entry: "
                                           name))]))]))
-                          (set! j (+ j 1)))
+                          (+= j 1))
                         (when
                           (and ok (= dir-count 0))
                           (set! ok false)
@@ -1437,5 +1366,5 @@
                 (set!
                   err
                   (str_cat.str-cat "case input cannot be a symlink: " arg))])]))
-      (set! i (+ i 1)))
+      (+= i 1))
     (CaseInputsResult ok err out)))

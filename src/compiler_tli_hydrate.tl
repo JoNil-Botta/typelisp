@@ -56,7 +56,7 @@
   [bytes : (& bytes (__tl_dyn-array u8))]
   [build : (& build str)]
   [target : (& target str)]) : codec.TliDirectoryResult
-  (codec.tli-decode-directory-for bytes build target))
+  (codec.tli-decode-directory-for bytes build target codec.TliTrust.Verify))
 
 (define (tli-catalog-open-from-directory
   [directory-result : codec.TliDirectoryResult]
@@ -105,7 +105,7 @@
   [target : (& target str)]
   [cfg-digest : (& (Array u8 32))]) : TliCatalogResult
   (tli-catalog-open-from-directory
-    (codec.tli-decode-directory-for-lazy bytes build target)
+    (codec.tli-decode-directory-for bytes build target codec.TliTrust.Lazy)
     cfg-digest))
 
 (define (tli-catalog-directory [catalog : (& catalog TliCatalog)]) : (&

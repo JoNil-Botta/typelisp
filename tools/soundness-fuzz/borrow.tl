@@ -59,7 +59,7 @@
     p))
 
 (define (fresh-id! [g : (&mut g gen.GenState)]) : i64
-  (set! g.names (+ g.names 1))
+  (+= g.names 1)
   g.names)
 
 ;; The context inside a new live borrow of `mask`; `id` names the reference
@@ -552,9 +552,9 @@
         (gen-b-body! g (&mut m) c 2 0 count)
         (when (= j (- nfn 1)) (force-violation! g (&mut m) c))
         (set! out (gen.mix out (place_cf.fn-close! g (& m))))
-        (set! hits (+ hits m.hits)))
+        (+= hits m.hits))
       (+= j 1))
-    (place_cf.emit-main! g (& ks) nfn)
+    (gen.emit-main! g (& ks) nfn "hits")
     (place_cf.expect-text out hits)))
 
 (define (generate [state : gen.GenState]) : gen.Case

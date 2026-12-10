@@ -1,0 +1,3 @@
+path	required	advisory	reason
+src/tests/lint_fix_smoke.tl	stage2-native-integration-corpus	@corpus	lint --fix and --fix-dry-run batches: files and package mode, recheck refusals, rollback and crash recovery.
+tests/integration/manifest.d/c245-lint-fix.manifest	stage2-native-integration-corpus	@corpus	Registers the lint fix smoke on Linux.

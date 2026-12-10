@@ -21,7 +21,7 @@
             (unless
               (= (array-ref report.log index) (array-ref expected index))
               (return false))
-            (set! index (+ index 1))))
+            (+= index 1)))
         true))))
 
 (define (accepted-log?
@@ -156,9 +156,9 @@
                             initial
                             code)
                           (return false)))
-                      (set! code (+ code 1))))
-                  (set! initial (+ initial 1)))))
-            (set! manual (+ manual 1)))))
+                      (+= code 1)))
+                  (+= initial 1))))
+            (+= manual 1))))
       true)))
 
 (define (controls?) : bool
@@ -357,7 +357,7 @@
                         (model.slot-index action.owner action.field))
                       (array-ref positions index)))
                   (return false))
-                (set! index (+ index 1)))))
+                (+= index 1))))
           true))]
     [_ false]))
 
@@ -492,7 +492,7 @@
                 "ownership-cleanup-model construction mismatch: case={}"
                 code)
               (return false)))
-          (set! code (+ code 1))))
+          (+= code 1)))
       true)))
 
 (define (bounds?) : bool
@@ -518,7 +518,7 @@
             (model.Event.CleanupField model.Owner.Outer model.Field.Left))
           (set! (array-ref tokens index) (+ index 1))
           (set! (array-ref positions index) (* 4 (+ 2 (* index 2))))
-          (set! index (+ index 1))))
+          (+= index 1)))
       (set! (array-ref trace 127) model.Event.Exit)
       (and
         (accepted-actions?

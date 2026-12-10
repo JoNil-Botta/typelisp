@@ -11,6 +11,7 @@
 # callback runs mode 1 during process attach; the entry runs both.
 #
 # Exit 42 is success. Otherwise:
+#   1       the TLS callback's dispatch never returned to it
 #   2       the TLS callback did not run
 #   20      fewer than six frames captured
 #   21..26  frame 0..5 is not the expected return address
@@ -43,6 +44,7 @@ on_attach:
     cmpl $1, %edx
     jne attach_done
     movl $1, mode(%rip)
+    movl $1, attach_result(%rip)
     call outer
     movl %eax, attach_result(%rip)
 attach_done:
@@ -80,6 +82,9 @@ outer:
     .seh_endprologue
     call framed
 ret_outer:
+    # A return address on an epilog would hide the handler: Windows reports
+    # no handler for a frame whose PC is in its epilog. MSVC pads the same way.
+    nop
     addq $40, %rsp
     retq
     .seh_handler handler, @except
@@ -117,6 +122,7 @@ middle_body:
     movl $0x5252, %ebx
     call deepest
 ret_middle:
+    nop
     addq $32, %rsp
     popq %rbx
     retq

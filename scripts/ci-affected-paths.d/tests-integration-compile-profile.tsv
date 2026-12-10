@@ -1,0 +1,20 @@
+path	required	advisory	reason
+tests/integration/compile_profile_cross_file_single_compilation.tl	stage2-compile-profile-verifier	@corpus	Direct fixture input in verify-compile-profile.sh.
+tests/integration/compile_profile_ctfe_splice_delta.tl	stage2-compile-profile-verifier	@corpus	Direct fixture input in verify-compile-profile.sh.
+tests/integration/compile_profile_generated_import_inert.tl	stage2-compile-profile-verifier	@corpus	Direct fixture input in verify-compile-profile.sh.
+tests/integration/compile_profile_generated_import.tl	stage2-compile-profile-verifier	@corpus	Direct fixture input in verify-compile-profile.sh.
+tests/integration/compile_profile_generated_replay_lazy.tl	stage2-compile-profile-verifier	@corpus	Direct fixture input in verify-compile-profile.sh.
+tests/integration/compile_profile_layout_spec.tl	stage2-compile-profile-verifier	@corpus	Direct fixture input in verify-compile-profile.sh.
+tests/integration/compile_profile_macro_detach_unchanged.tl	stage2-compile-profile-verifier	@corpus	Direct fixture input in verify-compile-profile.sh.
+tests/integration/compile_profile_macro_detail.tl	stage2-compile-profile-verifier	@corpus	Direct fixture input in verify-compile-profile.sh.
+tests/integration/compile_profile_macro_pool_prepare.tl	stage2-compile-profile-verifier	@corpus	Direct fixture input in verify-compile-profile.sh.
+tests/integration/compile_profile_module_view_release.tl	stage2-compile-profile-verifier	@corpus	Direct fixture input in verify-compile-profile.sh.
+tests/integration/compile_profile_nested_peak_reset.tl	stage2-compile-profile-verifier	@corpus	Direct fixture input in verify-compile-profile.sh.
+tests/integration/compile_profile_optimizer_escape.tl	stage2-compile-profile-verifier	@corpus	Direct fixture input in verify-compile-profile.sh.
+tests/integration/compile_profile_result_import.tl	stage2-compile-profile-verifier	@corpus	Direct fixture input in verify-compile-profile.sh.
+tests/integration/compile_profile_vector_core.tl	stage2-compile-profile-verifier	@corpus	Direct fixture input in verify-compile-profile.sh.
+tests/integration/compile_profile_vector_five_core.tl	stage2-compile-profile-verifier	@corpus	Direct fixture input in verify-compile-profile.sh.
+tests/integration/compile_profile_vector_full.tl	stage2-compile-profile-verifier	@corpus	Direct fixture input in verify-compile-profile.sh.
+tests/integration/compile_profile_vector_one_core.tl	stage2-compile-profile-verifier	@corpus	Direct fixture input in verify-compile-profile.sh.
+tests/integration/compile_profile_vector_struct_full.tl	stage2-compile-profile-verifier	@corpus	Direct fixture input in verify-compile-profile.sh.
+tests/integration/compiler_arena_debug.tl	compiler-arena-debug-native-matrix	@corpus	Direct fixture input in verify-compiler-arena-debug.sh.

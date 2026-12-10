@@ -285,16 +285,18 @@
     out))
 
 ;; Whether a GOT slot for `target` takes an R_X86_64_RELATIVE: a local
-;; definition. A .dynsym symbol takes GLOB_DAT; an absolute symbol holds its
-;; value and an undefined one (a weak reference bound to zero) holds 0, both
-;; without a relocation.
+;; definition, a linker boundary among them. A .dynsym symbol takes GLOB_DAT;
+;; an absolute symbol holds its value and an undefined one (a weak reference
+;; bound to zero) holds 0, both without a relocation.
 (define (got-relative?
   [g : (& r graph.Graph)]
   [p : (& r bind.Plan)]
   [target : i64]) : bool
-  (and
-    (not (bind.dynsym? p target))
-    (>= (array-ref g.symbols.slots target).section 0)))
+  (let
+    [section : i64 (array-ref g.symbols.slots target).section]
+    (and
+      (not (bind.dynsym? p target))
+      (or (>= section 0) (> (layout.boundary-class section) 0)))))
 
 ;; A copied symbol's alignment, as GNU ld takes it: the lowest set bit of the
 ;; provider's st_value, at least 8 and at most a page.
@@ -905,6 +907,8 @@
       [(>= copy 0) (+ l.copy-start copy)]
       [(>= sym.section 0)
         (+ (array-ref g.sections.slots sym.section).offset sym.value)]
+      [(= (layout.boundary-class sym.section) input.data)
+        (layout.array-boundary (& l.arrays) sym.section)]
       [(= sym.section graph.absolute) sym.value]
       [else 0])))
 
@@ -1602,6 +1606,23 @@
     (match (reject-tables g)
       [(Ok) unit]
       [(Err why) (return (Err why))])
+    ;; GNU's linker boundaries; `address-of` resolves only the constructor
+    ;; arrays' and section-relative ones, so any other fails closed here.
+    (match (layout.provide-boundaries! g)
+      [(Ok) (graph.resolve-winners! g)]
+      [(Err why) (return (fail why))])
+    (for [i (iterator.range 0 g.symbols.len)]
+      (let
+        [sym : (& r graph.LinkSymbol) (& (array-ref g.symbols.slots i))]
+        [class : i64 (layout.boundary-class sym.section)]
+        (when
+          (and (> class 0) (!= class input.data))
+          (return
+            (fail
+              (cat.str-cat
+                "linker boundary "
+                (string.copy (& sym.name))
+                " has no address in a dynamic image"))))))
     ;; The static writer's merged unwind and SFrame tables, sized before
     ;; layout and relocated once the code is placed.
     (let

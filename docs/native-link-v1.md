@@ -75,7 +75,12 @@ an explicit entry policy. A freestanding executable requires the dedicated
 be relabeled as compiler startup. Non-freestanding
 runtime files require exact content identities and a nonzero runtime floor.
 V1 ordered file inputs admit object/archive/shared/import-library kinds. A
-linker script needs a future typed contract rather than an opaque input option.
+profile input may be as-needed (GNU ld/lld `--as-needed`: DT_NEEDED only when
+it resolves a reference) only when its file is a shared object; its event
+carries the same state, and the external plan brackets it with `--as-needed`
+and `--no-as-needed`. An explicit interpreter's relative path is the runtime
+PT_INTERP spelling `/` + relative, never a host path beneath its root binding.
+A linker script needs a future typed contract rather than an opaque input option.
 
 ## API and classification
 
@@ -153,8 +158,9 @@ retain order and duplicates. A profile identity is SHA-256 over its kind-2
 canonical frame; the profile contains no circular self-digest. A semantic
 fingerprint hashes the complete validated kind-3 frame.
 
-The profile schema is version 2 (tool rows, search roots and the non-PIE
-dynamic output); the manifest schema stays version 1. Both accept extension
+The profile schema is version 2 (tool rows, search roots, the non-PIE
+dynamic output and the as-needed state of a profile input); the manifest
+schema stays version 1, its profile input event carrying the same state. Both accept extension
 version 0 only. #8195's IFUNC contract,
 final ELF loader policy, SFrame dialect and Windows fiber/CET runtime records
 require an explicit version/extension design; no extra bytes or capability

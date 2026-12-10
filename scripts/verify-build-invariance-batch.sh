@@ -527,11 +527,21 @@ bounded_pool_require_complete "$POOL"
 # A lock that is never released is reported instead of waited on forever.
 : > "$POOL/lock"
 reject bounded_pool_require_complete "$POOL"
-BOUNDED_POOL_LOCK_SECONDS=1
+# A taken lock always holds its owner record, so an ownerless one (#11242)
+# fails at once with its path and age instead of timing out on no owner.
+lock_started=$(date +%s)
 reject bounded_pool_claim "$POOL"
+grep -q "pool lock has no owner record (modified [0-9T:Z-]*); lock: $POOL/lock" "$WORKDIR/stderr"
 reject bounded_pool_finish "$POOL" full-a 0
-BOUNDED_POOL_LOCK_SECONDS=60
+test "$(grep -c unknown "$WORKDIR/stderr")" -eq 0
+test $(($(date +%s) - lock_started)) -le 5
+test "$(find "$POOL" -maxdepth 1 -name 'lock.*' | wc -l | tr -d ' ')" -eq 0
 rm -f -- "${POOL:?}/lock"
+# An acquired lock is complete from its first appearance and leaves no record.
+bounded_pool_lock "$POOL" "$$" "worker 6 (pid $$) claiming a job"
+test "$(cat "$POOL/lock")" = "$$ worker 6 (pid $$) claiming a job"
+test "$(find "$POOL" -maxdepth 1 -name 'lock.*' | wc -l | tr -d ' ')" -eq 0
+bounded_pool_unlock "$POOL"
 # A worker that died holding the lock can never release it: waiters fail at
 # once and name it instead of waiting out the timeout.
 sh -c 'exit 0' &

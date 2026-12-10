@@ -31,6 +31,6 @@
 (defmacro (str-cat-name [name : Expr]) : String
   (if (string.eq (type-kind (comptime.expr-type name)) "ref")
     `(unsafe
-      (string-from-bytes (string-data ,name) (__tl_string_length ,name)))
+      (string-from-bytes (string-data ,name) (string.string-length ,name)))
     `(unsafe
       (ptr-read (ptr-addr-of ,name)))))

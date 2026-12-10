@@ -3420,58 +3420,6 @@
                     (string.copy other-p)))
                 1])))))))
 
-;; Self-test entry point for `same-metric` without invoking the compiler.
-(define (check-same-metric-asm
-  [mine-asm : (& mine-asm str)]
-  [other-p : (& other-p str)]
-  [label : (& label str)]
-  [aname : (& aname str)]) : i64
-  (let
-    [st : VariantState
-      (VariantState
-        "self-test"
-        ""
-        ""
-        "same-metric"
-        1
-        "default"
-        "-"
-        "-"
-        "-"
-        "-"
-        ""
-        ""
-        ""
-        ""
-        0
-        false
-        0
-        0
-        0
-        0
-        0
-        0
-        true
-        0
-        ""
-        (string.copy mine-asm)
-        true
-        ""
-        ""
-        ""
-        ""
-        ""
-        false
-        0
-        ""
-        (svec.new)
-        ""
-        (util.var-table-new)
-        (svec.new)
-        (bbc.byte-buf-builder-new)
-        (bbc.byte-buf-builder-new))]
-    (eval-same-metric! (&mut st) other-p label aname)))
-
 ;; Run a named plugin (`check` or `setup`). Returns 0 pass, 1 fail, 2 skip.
 (define (run-plugin!
   [cfg : (& cfg RunnerConfig)]

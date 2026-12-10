@@ -794,15 +794,15 @@
       (LetBindingList (ast.clone-ast-let-binding-list bindings))]
     [(TypeInfo ty) (TypeInfo (ast.clone-ast-type ty))]
     [(TypeInfoBox ty) (TypeInfoBox (ast.clone-ast-type ty))]
-    [(TypeInfoList types) (TypeInfoList (ast.clone-ast-type-list types))]
+    [(TypeInfoList types) (TypeInfoList (ast.ast-type-list-slice types 0))]
     [(TypeField name ty) (TypeField (string.copy name) (ast.clone-ast-type ty))]
     [(TypeFieldList fields)
       (TypeFieldList (clone-ctfe-reflect-field-list fields))]
     [(TypeVariantPayload ty) (TypeVariantPayload (ast.clone-ast-type ty))]
     [(TypeVariantPayloadList types)
-      (TypeVariantPayloadList (ast.clone-ast-type-list types))]
+      (TypeVariantPayloadList (ast.ast-type-list-slice types 0))]
     [(TypeVariant name payloads)
-      (TypeVariant (string.copy name) (ast.clone-ast-type-list payloads))]
+      (TypeVariant (string.copy name) (ast.ast-type-list-slice payloads 0))]
     [(TypeVariantList variants)
       (TypeVariantList (clone-ctfe-reflect-variant-list variants))]))
 
@@ -1470,7 +1470,7 @@
         [(Variant name payload)
           (set!
             (array-ref slots index)
-            (Variant name (ast.clone-ast-type-list payload)))
+            (Variant name (ast.ast-type-list-slice payload 0)))
           unit]))
     (CtfeReflectVariantList slots items.len)))
 
@@ -2553,6 +2553,10 @@
     [pools : ast.AstNodePoolContext (ctfe-env-pools env)]
     (ast.ast-node-pool-context-type-segment-bases (& pools))))
 
+;: A builder copy of type list `list` of the env's own type pool.
+(define (ctfe-env-type-list [env : (& env CtfeEnv)] [list : i64]) : ast.AstTypeList
+  (ast.ast-type-list-from-store (ctfe-env-type-bases env) list))
+
 ;: The items of lifetime list `list` of the env's own type pool.
 (define (ctfe-env-lifetimes [env : (& env CtfeEnv)] [list : i64]) : ast.AstLifetimeList
   (ast.ast-lifetime-list-from-store (ctfe-env-type-bases env) list))
@@ -2563,7 +2567,10 @@
   [lifetimes : (& lifetimes ast.AstLifetimeList)]) : i64
   (let
     [pools : ast.AstNodePoolContext (ctfe-env-pools env)]
-    (ast.ast-lifetime-list-intern-with-pools (& pools) lifetimes)))
+    (ast.ast-id-list-intern-with-pools
+      (& pools)
+      (& lifetimes.slots)
+      lifetimes.len)))
 
 ;: Intern `ty` in the env's own type pool and return its AstTypeId. Type ids
 ;; are only meaningful inside the pool that issued them, so an AstExpr built
@@ -4923,15 +4930,22 @@
     [(Func args ret)
       (ast.ast-ty-func-with-pools
         pools
-        (ctfe-reflect-resolve-type-list-with-pools pools infos args)
+        (ctfe-reflect-resolve-type-list-with-pools
+          pools
+          infos
+          (& (ast.ast-node-pool-context-type-list pools args)))
         (&
           (ctfe-reflect-resolve-type-with-pools
             pools
             infos
             (ast.ast-node-pool-context-type-get pools ret))))]
     [(Tuple elems)
-      (ast.ast-ty-tuple
-        (ctfe-reflect-resolve-type-list-with-pools pools infos elems))]
+      (ast.ast-ty-tuple-with-pools
+        pools
+        (ctfe-reflect-resolve-type-list-with-pools
+          pools
+          infos
+          (& (ast.ast-node-pool-context-type-list pools elems))))]
     [(or (Array elem _) (DynArray elem) (Box elem) (Region _ elem) (Ref _ elem)
          (MutRef _ elem) (Ptr elem) (MutPtr elem) (Slice elem) (CFunc elem _)
          (Invalidate _ elem))
@@ -5226,7 +5240,11 @@
     [(Func args ret)
       (str_cat.str-cat
         "fn_"
-        (ctfe-type-list-key-with-pools session pools infos (& (deref args)))
+        (ctfe-type-list-key-with-pools
+          session
+          pools
+          infos
+          (& (ast.ast-node-pool-context-type-list pools args)))
         (ctfe-type-key-child session pools infos ret))]
     [(CFunc signature mode)
       (str_cat.str-cat
@@ -5236,7 +5254,11 @@
     [(Tuple elems)
       (str_cat.str-cat
         "tuple_"
-        (ctfe-type-list-key-with-pools session pools infos (& (deref elems))))]
+        (ctfe-type-list-key-with-pools
+          session
+          pools
+          infos
+          (& (ast.ast-node-pool-context-type-list pools elems))))]
     [(Array elem count)
       (str_cat.str-cat
         "array_"
@@ -5642,7 +5664,8 @@
             0
             (&
               (ctfe-value-list2
-                (TypeInfoList (deref params))
+                (TypeInfoList
+                  (ast.ast-node-pool-context-type-list pools params))
                 (TypeInfoBox (ast.ast-node-pool-context-type-get pools ret))))
             env)
           (No))]
@@ -5651,7 +5674,9 @@
           (ctfe-match-pattern-list-at
             args
             0
-            (& (ctfe-value-list1 (TypeInfoList (deref elems))))
+            (&
+              (ctfe-value-list1
+                (TypeInfoList (ast.ast-node-pool-context-type-list pools elems))))
             env)
           (No))]
       [(or (Struct _) (StructArgs _ _))
@@ -6025,7 +6050,14 @@
     [(or (I64) (U64) (F64) (Func _ _) (Box _) (Ptr _) (MutPtr _) (CFunc _ _))
       (CtfeTypeLayout 8 8)]
     [(Tuple elems)
-      (ctfe-tuple-layout pools layouts memo (& (deref elems)) 0 0 1)]
+      (ctfe-tuple-layout
+        pools
+        layouts
+        memo
+        (& (ast.ast-node-pool-context-type-list pools elems))
+        0
+        0
+        1)]
     [(or (I32) (U32) (F32)) (CtfeTypeLayout 4 4)]
     [(or (I16) (U16)) (CtfeTypeLayout 2 2)]
     [(or (I8) (U8) (Bool) (Char)) (CtfeTypeLayout 1 1)]
@@ -6163,7 +6195,11 @@
           [index : i64 0]
           (while (and
             (= (string.string-length found) 0)
-            (< index (ast.ast-type-list-len (& (deref elems)))))
+            (<
+              index
+              (ast.ast-type-list-store-len
+                (ast.ast-node-pool-context-type-segment-bases (& pools))
+                elems)))
             (set!
               found
               (ctfe-opaque-foreign-by-value-name
@@ -6172,7 +6208,7 @@
                   (ast.ast-node-pool-context-type-get
                     pools
                     (ast.ast-type-list-get
-                      (& (deref elems))
+                      (& (ast.ast-node-pool-context-type-list pools elems))
                       index
                       (ast.ast-type-id-fallback))))))
             (+= index 1))
@@ -6629,11 +6665,15 @@
       (match (ctfe-reflect-resolve-type pools infos ty)
         [(Tuple elems)
           (if (string.eq name "tuple-element-count")
-            (Ok (I64 (ast.ast-type-list-len (& (deref elems)))))
+            (Ok
+              (I64
+                (ast.ast-type-list-store-len
+                  (ast.ast-node-pool-context-type-segment-bases (& pools))
+                  elems)))
             (ctfe-reflection-type-result
               name
               (ctfe-type-list-ref-with-pools
-                (& (deref elems))
+                (& (ast.ast-node-pool-context-type-list pools elems))
                 pools
                 infos
                 index)))]
@@ -6673,14 +6713,18 @@
         [(Func params ret)
           (cond
             [(string.eq name "function-param-count")
-              (Ok (I64 (ast.ast-type-list-len (& (deref params)))))]
+              (Ok
+                (I64
+                  (ast.ast-type-list-store-len
+                    (ast.ast-node-pool-context-type-segment-bases (& pools))
+                    params)))]
             [(string.eq name "function-return-type")
               (Ok (Type (ast.ast-node-pool-context-type-get pools ret)))]
             [else
               (ctfe-reflection-type-result
                 name
                 (ctfe-type-list-ref-with-pools
-                  (& (deref params))
+                  (& (ast.ast-node-pool-context-type-list pools params))
                   pools
                   infos
                   index))])]
@@ -7635,16 +7679,23 @@
   [signature : (& ast.AstType)]
   [tail : (& ast.AstType)]) : bool
   (match signature
-    [(Func params result)
+    [(Func param-list result)
       (match tail
-        [(Func expected-params expected-result)
+        [(Func expected-list expected-result)
           (let
-            [n : i64 (ast.ast-type-list-len expected-params)]
+            [params : ast.AstTypeList (ctfe-env-type-list env param-list)]
+            [expected-params : ast.AstTypeList
+              (ctfe-env-type-list env expected-list)]
+            [n : i64 (ast.ast-type-list-len (& expected-params))]
             [pools : ast.AstNodePoolContext (ctfe-env-pools env)]
             [bases : i64 (ast.ast-node-pool-context-type-segment-bases pools)]
             [fallback : i64 (ast.ast-type-id-fallback)]
-            (unless (= (ast.ast-type-list-len params) (+ n 1)) (return false))
-            (match (ctfe-ty-get env (ast.ast-type-list-get params 0 fallback))
+            (unless
+              (= (ast.ast-type-list-len (& params)) (+ n 1))
+              (return false))
+            (match (ctfe-ty-get
+              env
+              (ast.ast-type-list-get (& params) 0 fallback))
               [(Ref _ target)
                 (unless
                   (ast.ast-type-abi-eq-with-seg-bases?
@@ -7660,11 +7711,11 @@
                   [arg : ast.AstType
                     (ctfe-ty-get
                       env
-                      (ast.ast-type-list-get params (+ i 1) fallback))]
+                      (ast.ast-type-list-get (& params) (+ i 1) fallback))]
                   [want : ast.AstType
                     (ctfe-ty-get
                       env
-                      (ast.ast-type-list-get expected-params i fallback))]
+                      (ast.ast-type-list-get (& expected-params) i fallback))]
                   (unless
                     (match (& arg)
                       [(MutRef _ a)
@@ -7705,11 +7756,11 @@
   [tail : (& ast.AstType)]) : bool
   (match signature
     [(Func params _)
-      (if (= (ast.ast-type-list-len params) 0)
+      (if (= (ast.ast-type-list-store-len (ctfe-env-type-bases env) params) 0)
         false
         (match (ctfe-ty-get
           env
-          (ast.ast-type-list-get params 0 (ast.ast-type-id-fallback)))
+          (ast.ast-type-list-store-get (ctfe-env-type-bases env) params 0))
           [(Ref _ target-id)
             (let
               [target : ast.AstType (ctfe-ty-get env target-id)]
@@ -7940,12 +7991,12 @@
   [value-type : (& ast.AstType)]) : bool
   (match signature
     [(Func params ret)
-      (if (= (ast.ast-type-list-len params) 1)
+      (if (= (ast.ast-type-list-store-len (ctfe-env-type-bases env) params) 1)
         (let
           [parameter : ast.AstType
             (ctfe-ty-get
               env
-              (ast.ast-type-list-get params 0 (ast.ast-type-id-fallback)))]
+              (ast.ast-type-list-store-get (ctfe-env-type-bases env) params 0))]
           (match parameter
             [(Ref _ inner)
               (and
@@ -11226,7 +11277,7 @@
             (Ok (ctfe-generated-string-value (string.copy name)) fuel)]
           [(= field cbi.compiler-builtin-id-fix-payloads)
             (Ok
-              (TypeVariantPayloadList (ast.clone-ast-type-list payloads))
+              (TypeVariantPayloadList (ast.ast-type-list-slice payloads 0))
               fuel)]
           [else (ctfe-comptime-field-error field expr)])]
       [_
@@ -12497,7 +12548,7 @@
         (ctfe-builtin "->")
         (&
           (ctfe-func-type-to-expr-list-at
-            (& (deref args))
+            (& (ctfe-env-type-list env args))
             (& (ctfe-ty-get env ret))
             env
             0))
@@ -12523,7 +12574,11 @@
     [(Tuple elems)
       (ctfe-type-syntax-call-id
         (ctfe-builtin "Tuple")
-        (& (ctfe-type-list-to-expr-list-at (& (deref elems)) env 0))
+        (&
+          (ctfe-type-list-to-expr-list-at
+            (& (ctfe-env-type-list env elems))
+            env
+            0))
         env)]
     [(Array elem count)
       (ctfe-type-syntax-call-id
@@ -12722,7 +12777,7 @@
                         (ast.ast-type-cons-with-pools
                           (ctfe-env-pools env)
                           (& arg-ty)
-                          (& (deref tail-args)))
+                          (& (ctfe-env-type-list env tail-args)))
                         (& (ctfe-ty-get env ret)))
                       next-fuel)]
                   [_ (ctfe-type-expr-error origin)])]
@@ -13008,7 +13063,9 @@
                     env
                     fuel)
                     [(Ok elems next-fuel)
-                      (Ok (ast.ast-ty-tuple elems) next-fuel)]
+                      (Ok
+                        (ast.ast-ty-tuple-with-pools (ctfe-env-pools env) elems)
+                        next-fuel)]
                     [(Err diag) (Err diag)])]
                 [else (ctfe-type-expr-error origin)]))]
           [_ (ctfe-type-expr-error origin)]))]
@@ -13115,7 +13172,12 @@
   [fuel : i64]) : ResultCtfeQuoteType
   (match ty
     [(Func args ret)
-      (match (ctfe-quote-type-list-at args env origin fuel 0)
+      (match (ctfe-quote-type-list-at
+        (& (ctfe-env-type-list env args))
+        env
+        origin
+        fuel
+        0)
         [(Ok quoted-args args-fuel)
           (match (ctfe-quote-type
             (& (ctfe-ty-get env ret))
@@ -13132,8 +13194,16 @@
             [(Err diag) (Err diag)])]
         [(Err diag) (Err diag)])]
     [(Tuple elems)
-      (match (ctfe-quote-type-list-at elems env origin fuel 0)
-        [(Ok quoted next-fuel) (Ok (ast.ast-ty-tuple quoted) next-fuel)]
+      (match (ctfe-quote-type-list-at
+        (& (ctfe-env-type-list env elems))
+        env
+        origin
+        fuel
+        0)
+        [(Ok quoted next-fuel)
+          (Ok
+            (ast.ast-ty-tuple-with-pools (ctfe-env-pools env) quoted)
+            next-fuel)]
         [(Err diag) (Err diag)])]
     [(or (Array elem _) (DynArray elem) (Box elem) (Region _ elem) (Ref _ elem)
          (MutRef _ elem) (Ptr elem) (MutPtr elem) (Slice elem) (CFunc elem _)

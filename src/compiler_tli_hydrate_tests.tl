@@ -728,12 +728,15 @@
               (when
                 pool-owned
                 (test.assert-i64-eq
-                  (ast.ast-type-list-len (& (deref items)))
+                  (ast.ast-type-list-len (& (ast.ty-node-type-list items)))
                   1
                   "varargs tail tuple length after the job ends")
                 (test.assert-true
                   (ast.ty-node-shallow-eq?
-                    (ast.ast-type-list-get (& (deref items)) 0 0)
+                    (ast.ast-type-list-get
+                      (& (ast.ty-node-type-list items))
+                      0
+                      0)
                     (& (ast.AstType.U8)))
                   "varargs tail tuple member after the job ends")))]
           [_ (io.panic "expected a pooled varargs tuple")])]

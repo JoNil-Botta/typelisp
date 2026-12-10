@@ -261,11 +261,14 @@
               lives))))]
     [(Func params ret)
       (tli.TliType.Func
-        (tli-extract-types-in ctx roots (& (__tl-box-place params)))
+        (tli-extract-types-in
+          ctx
+          roots
+          (& (tc.tc-context-type-list ctx params)))
         (box (tli-extract-child-in ctx roots ret)))]
     [(Tuple items)
       (tli.TliType.Tuple
-        (tli-extract-types-in ctx roots (& (__tl-box-place items))))]
+        (tli-extract-types-in ctx roots (& (tc.tc-context-type-list ctx items))))]
     [(Array elem count)
       (tli.TliType.Array (box (tli-extract-child-in ctx roots elem)) count)]
     [(CFunc signature mode)
@@ -1804,7 +1807,7 @@
   (let
     [params : i64
       (match sig
-        [(Func args _) args.len]
+        [(Func args _) (ast.ty-node-list-len args)]
         [_ 0])]
     [ret : ast.AstType
       (match sig
@@ -2861,7 +2864,7 @@
                         (tli-extract-extern-params
                           ctx
                           roots
-                          (& (__tl-box-place params))
+                          (& (tc.tc-context-type-list ctx params))
                           abi)
                         (tli-extract-type-in
                           ctx
@@ -4021,7 +4024,7 @@
     (let
       [ret-copy : ast.AstType
         (ir.compiler-ir-clone-type pools (ast.ty-node-persist ret))]
-      (ast.ast-ty-func list (& ret-copy)))))
+      (ast.ast-ty-func-with-pools pools list (& ret-copy)))))
 
 (define (tli-partition-intern-symbol!
   [interns : (&mut intern.InternCompatState)]

@@ -70,7 +70,11 @@
       (let
         [params : ast.AstTypeList (ast.ast-type-list-with-capacity 1)]
         (ast.ast-type-list-push (&mut params) node)
-        (set! root (ast.AstType.Func (box params) node))))
+        (set!
+          root
+          (ast.AstType.Func
+            (ast.ast-id-list-intern (& params.slots) params.len)
+            node))))
     (ast.ast-lifetime-list-push (&mut lifetimes) lifetime)
     (ast.ast-field-def-list-push
       (&mut fields)

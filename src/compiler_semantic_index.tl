@@ -2849,9 +2849,16 @@
   (:cold) : unit
   (match ty
     [(Func args ret)
-      (walk-type-list! state args (ast.ast-type-id-fallback))
+      (walk-type-list!
+        state
+        (& (tc.tc-context-type-list (walk-context state) args))
+        (ast.ast-type-id-fallback))
       (walk-type-id! state ret)]
-    [(Tuple elems) (walk-type-list! state elems (ast.ast-type-id-fallback))]
+    [(Tuple elems)
+      (walk-type-list!
+        state
+        (& (tc.tc-context-type-list (walk-context state) elems))
+        (ast.ast-type-id-fallback))]
     [(or (Array elem _) (DynArray elem) (Box elem) (Region _ elem) (Ref _ elem)
          (MutRef _ elem))
       (walk-type-id! state elem)]

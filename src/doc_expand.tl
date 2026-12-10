@@ -272,7 +272,9 @@
     [(Func args-box ret)
       (str_cat.str-cat
         "(-> "
-        (doc-ast-type-list-source ctx (deref args-box))
+        (doc-ast-type-list-source
+          ctx
+          (ast.ast-type-list-from-store ctx.type-segment-bases args-box))
         " "
         (doc-ast-type-id-source ctx ret)
         ")")]
@@ -286,7 +288,9 @@
     [(Tuple elems-box)
       (str_cat.str-cat
         "(Tuple "
-        (doc-ast-type-list-source ctx (deref elems-box))
+        (doc-ast-type-list-source
+          ctx
+          (ast.ast-type-list-from-store ctx.type-segment-bases elems-box))
         ")")]
     [(Array elem size)
       (str_cat.str-cat

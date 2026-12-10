@@ -2172,7 +2172,7 @@
   (match actual
     [(Tuple elems-box)
       (let
-        [elems : ast.AstTypeList (deref elems-box)]
+        [elems : ast.AstTypeList (ast.ty-node-type-list elems-box)]
         (and
           (= (ast.ast-type-list-len (& elems)) 2)
           (match (ast.ast-node-pool-context-type-get

@@ -4031,16 +4031,18 @@
                     (Struct raw-name-id)
                     (StructArgs
                       raw-name-id
-                      (ast.ast-lifetime-list-intern-with-pools
+                      (ast.ast-id-list-intern-with-pools
                         (& pools)
-                        (& lifetimes))))
+                        (& lifetimes.slots)
+                        lifetimes.len)))
                   (if (ast.ast-lifetime-list-empty? (& lifetimes))
                     (Enum raw-name-id)
                     (EnumArgs
                       raw-name-id
-                      (ast.ast-lifetime-list-intern-with-pools
+                      (ast.ast-id-list-intern-with-pools
                         (& pools)
-                        (& lifetimes)))))))]
+                        (& lifetimes.slots)
+                        lifetimes.len))))))]
           [(Str _)
             (Err
               (parse-kind-message
@@ -4195,7 +4197,7 @@
           [(= tag (compiler-parse-tag-ty-tuple))
             (let
               [elems (try (parse-ast-type-list-result dispatch pools rest))]
-              (Ok (ast.ast-ty-tuple elems)))]
+              (Ok (ast.ast-ty-tuple-with-pools pools elems)))]
           [(= tag (compiler-parse-tag-ty-array))
             (match (reader.sexpr-view rest)
               [(List (slice _))
@@ -4309,9 +4311,10 @@
               (Ok
                 (VarArgs
                   head-id
-                  (ast.ast-lifetime-list-intern-with-pools
+                  (ast.ast-id-list-intern-with-pools
                     (& pools)
-                    (& lifetimes)))))]))]
+                    (& lifetimes.slots)
+                    lifetimes.len))))]))]
     [_ (Err (parse-kind-message (MalformedForm) "parse: expected type"))]))
 
 (define (compiler-parse-semantic-type-list-origins!
@@ -12304,13 +12307,6 @@
     [type-start : i64 (ast.ast-node-pool-context-type-len pools)]
     [origin-mark : CompilerParseOriginCheckpoint
       (compiler-parse-origin-checkpoint out.origin-storage)]
-    [previous : i64
-      (match modules
-        [(Pending _)
-          (ast.ast-parsed-type-payload-arena-swap!
-            (& pools)
-            (arena.tl_arena_current))]
-        [(Current) -1])]
     [result : ResultParseAstDeclVecDiagnostic
       (parse-ast-program-forms-diagnostic-into-vec
         path
@@ -12321,11 +12317,6 @@
         (unsafe
           (ptr-addr-of out.semantic-origins))
         (&mut out))]
-    (match modules
-      [(Pending _)
-        (ast.ast-parsed-type-payload-arena-swap! (& pools) previous)
-        unit]
-      [(Current) unit])
     (match result
       [(Ok)
         (match modules
@@ -12343,7 +12334,6 @@
                 (unsafe
                   (arena.from-raw-handle
                     (ast.ast-node-pool-context-payload-arena pools)))
-                (ast.ast-persist-parsed-type-payloads! pools type-start)
                 (ast.ast-persist-parsed-expr-payloads! pools start)))]
           [(Current) unit])
         (Ok (parse-ast-decl-vec-to-pool-list (& out) pools))]

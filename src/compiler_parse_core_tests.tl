@@ -1710,7 +1710,8 @@
                     (match ty
                       [(Func args ret)
                         (let
-                          [args-list : ast.AstTypeList (deref args)]
+                          [args-list : ast.AstTypeList
+                            (ast.ty-node-type-list args)]
                           (and
                             (= (ast.ast-type-list-len (& args-list)) 1)
                             (compiler-parse-type-ptr-i64?
@@ -1776,7 +1777,8 @@
                     (match ty
                       [(Func args ret)
                         (let
-                          [args-list : ast.AstTypeList (deref args)]
+                          [args-list : ast.AstTypeList
+                            (ast.ty-node-type-list args)]
                           (and
                             (= (ast.ast-type-list-len (& args-list)) 1)
                             (match (ast.ty-node-get
@@ -1813,7 +1815,7 @@
         (match ty
           [(Func args ret)
             (let
-              [args-list : ast.AstTypeList (deref args)]
+              [args-list : ast.AstTypeList (ast.ty-node-type-list args)]
               (and
                 (= (compiler-parse-type-list-count args-list) 3)
                 (match (ast.ty-node-get ret)
@@ -1852,7 +1854,7 @@
         (match ty
           [(Func args ret)
             (let
-              [args-list : ast.AstTypeList (deref args)]
+              [args-list : ast.AstTypeList (ast.ty-node-type-list args)]
               (and
                 (= (compiler-parse-type-list-count args-list) 1)
                 (match (ast.ty-node-get ret)
@@ -1893,7 +1895,7 @@
         (match ty
           [(Func args ret)
             (let
-              [args-list : ast.AstTypeList (deref args)]
+              [args-list : ast.AstTypeList (ast.ty-node-type-list args)]
               (and
                 (= (compiler-parse-type-list-count args-list) 2)
                 (compiler-parse-i64-type? (ast.ty-node-get ret))
@@ -2089,7 +2091,7 @@
                 (compiler-parse-type-invalidate?
                   (ast.ty-node-get
                     (ast.ast-type-list-get
-                      (& (deref args))
+                      (& (ast.ty-node-type-list args))
                       0
                       (ast.ast-type-id-fallback)))
                   (ci.intern "q"))]

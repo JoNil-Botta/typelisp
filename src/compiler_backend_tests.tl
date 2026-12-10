@@ -8781,7 +8781,7 @@ high:
           [ty
             (ast.AstType.StructArgs
               cbi.compiler-builtin-id-arena-type
-              (ast.ast-lifetime-list-intern (& lifetimes)))]
+              (ast.ast-id-list-intern (& lifetimes.slots) lifetimes.len))]
           (be_operand.compiler-backend-type-size 0 ty))
         8))))
 
@@ -9793,10 +9793,12 @@ high:
     [struct-args-root : ast.AstType
       (StructArgs
         root-qualified-id
-        (ast.ast-lifetime-list-intern (& lifetimes)))]
+        (ast.ast-id-list-intern (& lifetimes.slots) lifetimes.len))]
     [enum-qualified : ast.AstType (Enum qualified-id)]
     [enum-args-qualified : ast.AstType
-      (EnumArgs qualified-id (ast.ast-lifetime-list-intern (& lifetimes)))]
+      (EnumArgs
+        qualified-id
+        (ast.ast-id-list-intern (& lifetimes.slots) lifetimes.len))]
     [opaque-struct : ast.AstType (Struct opaque-id)]
     [qualified-type-id : i64
       (ast.ast-node-pool-reader-type-push (& enum-qualified))]
@@ -35540,7 +35542,7 @@ entry:
       (ast.ast-type-cons (& pointer-type) (& (ast.ast-type-list-new)))]
     [callee-type : ast.AstType
       (ast.ast-ty-func
-        (ast.clone-ast-type-list (& reader-types))
+        (ast.ast-type-list-slice (& reader-types) 0)
         (& (ast.AstType.I64)))]
     [tail : ir.CompilerIrInstr
       (if (= route 2)

@@ -267,7 +267,7 @@
             (&mut args)
             (ast.ast-type-list-get (& types) i (ast.ast-type-id-fallback))))
         (Func
-          (box args)
+          (ast.ast-id-list-intern (& args.slots) args.len)
           (ast.ast-type-list-get
             (& types)
             (- count 1)

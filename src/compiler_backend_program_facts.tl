@@ -616,7 +616,7 @@
           signature))]
     [(Func args ret-ty)
       (Some
-        (deref args)
+        (compiler_ast_types.ast-type-list-from-store type-segment-bases args)
         (compiler_ast_types.ast-type-segment-bases-get
           type-segment-bases
           ret-ty))]
@@ -634,13 +634,17 @@
           [(Func args _)
             (compiler-backend-type-list-has-aggregate?
               type-segment-bases
-              (deref args))]
+              (&
+                (compiler_ast_types.ast-type-list-from-store
+                  type-segment-bases
+                  args)))]
           [_ false])
         false)]
     [fixed-count : i64
       (if (compiler_ast_types.ast-extern-abi-c-varargs? (& abi))
         (match ty
-          [(Func args _) (compiler-backend-type-list-count (deref args))]
+          [(Func args _)
+            (compiler_ast_types.ast-type-list-store-len type-segment-bases args)]
           [_ -1])
         -1)]
     (+
@@ -2009,17 +2013,19 @@
       (for [position
         (iterator.range
           0
-          (compiler_ast_types.ast-type-list-len (& (deref args))))]
+          (compiler_ast_types.ast-type-list-store-len
+            index.type-segment-bases
+            args))]
         (unless
           (compiler-backend-typelisp-extern-layout-known?
             index
             (&
               (compiler_ast_types.ast-type-segment-bases-get
                 index.type-segment-bases
-                (compiler_ast_types.ast-type-list-get
-                  (& (deref args))
-                  position
-                  (compiler_ast_types.ast-type-id-fallback)))))
+                (compiler_ast_types.ast-type-list-store-get
+                  index.type-segment-bases
+                  args
+                  position))))
           (return false)))
       (compiler-backend-typelisp-extern-layout-known?
         index

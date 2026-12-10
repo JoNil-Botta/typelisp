@@ -147,7 +147,9 @@
         (= (ast.ast-type-list-get (& same-types) 1 -1) ret-id)
         (match (tc_core.tc-lifetime-subst-type
           Nil
-          (ast.AstType.Func (box fn-args) ret-id))
+          (ast.AstType.Func
+            (ast.ast-id-list-intern (& fn-args.slots) fn-args.len)
+            ret-id))
           [(Func _ ret) (= ret ret-id)]
           [_ false])))))
 

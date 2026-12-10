@@ -162,7 +162,7 @@
     [(Func args ret)
       (str_cat.str-cat
         "fn_"
-        (spec-type-list-key (& (deref args)))
+        (spec-type-list-key (& (ast.ty-node-type-list args)))
         "_to_"
         (spec-type-key (ast.ty-node-get ret)))]
     [(CFunc signature mode)
@@ -172,7 +172,9 @@
         "_"
         (spec-type-key (ast.ty-node-get signature)))]
     [(Tuple elems)
-      (str_cat.str-cat "tuple_" (spec-type-list-key (& (deref elems))))]
+      (str_cat.str-cat
+        "tuple_"
+        (spec-type-list-key (& (ast.ty-node-type-list elems))))]
     [(Array elem count)
       (str_cat.str-cat
         "array_"

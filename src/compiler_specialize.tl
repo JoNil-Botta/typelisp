@@ -301,6 +301,10 @@
 (define (spec-owner-type-get [owner : (& owner SpecOwnerContext)] [id : i64]) : ast.AstType
   (ast.ast-node-pool-context-type-get (& (array-ref owner.pools 0)) id))
 
+;: A builder copy of type list `list` of the owner's type pool.
+(define (spec-owner-type-list [owner : (& owner SpecOwnerContext)] [list : i64]) : ast.AstTypeList
+  (ast.ast-node-pool-context-type-list (array-ref owner.pools 0) list))
+
 ;: Item `index` of lifetime list `list` of the owner's type pool, or -1 past
 ;: its end.
 (define (spec-owner-lifetime-get
@@ -1583,7 +1587,9 @@
     [(Func args ret)
       (str_cat.str-cat
         "fn_"
-        (spec-type-list-key-with-owner owner (& (deref args)))
+        (spec-type-list-key-with-owner
+          owner
+          (& (spec-owner-type-list owner args)))
         "_to_"
         (spec-type-key-with-owner owner (& (spec-owner-type-get owner ret))))]
     [(CFunc signature mode)
@@ -1597,7 +1603,9 @@
     [(Tuple elems)
       (str_cat.str-cat
         "tuple_"
-        (spec-type-list-key-with-owner owner (& (deref elems))))]
+        (spec-type-list-key-with-owner
+          owner
+          (& (spec-owner-type-list owner elems))))]
     [(Array elem count)
       (str_cat.str-cat
         "array_"
@@ -1914,7 +1922,9 @@
     [(Func args ret)
       (let
         [arg-key : SpecStructuralKey
-          (spec-type-list-structural-key-with-owner owner (& (deref args)))]
+          (spec-type-list-structural-key-with-owner
+            owner
+            (& (spec-owner-type-list owner args)))]
         [ret-key : SpecStructuralKey
           (spec-type-structural-key-with-owner
             owner
@@ -1938,7 +1948,9 @@
     [(Tuple elems)
       (let
         [elem-key : SpecStructuralKey
-          (spec-type-list-structural-key-with-owner owner (& (deref elems)))]
+          (spec-type-list-structural-key-with-owner
+            owner
+            (& (spec-owner-type-list owner elems)))]
         (spec-structural-node-with-owner
           owner
           -120
@@ -3846,23 +3858,27 @@
         (,push (&mut ,out) ,item)
         (set! ,ch true)))))
 
-(define (spec-substitute-type-list-if-changed-with-owner
+;: Substitute every item of type list `list` of the owner's type pool. An
+;: unchanged list keeps its id; a changed one is interned in the owner's pool.
+(define (spec-substitute-type-list-id-with-owner
   [owner : (& owner SpecOwnerContext)]
-  [types : (& ast.AstTypeList)]
-  [subs : (& subs SpecTypeSubst)]
-  [changed? : (&mut ch bool)]) : ast.AstTypeList
+  [list : i64]
+  [subs : (& subs SpecTypeSubst)]) : i64
   (let
-    [out : ast.AstTypeList (ast.ast-type-list-with-capacity 0)]
+    [pools : ast.AstNodePoolContext (array-ref owner.pools 0)]
+    [bases : i64 (ast.ast-node-pool-context-type-segment-bases (& pools))]
+    [len : i64 (ast.ast-type-list-store-len bases list)]
+    [out : (__tl_dyn-array i64) (ast.ast-id-slots-with-capacity len)]
     [ch : bool false]
-    [i : i64 0]
-    (while (< i types.len)
+    (for [i (iterator.range 0 len)]
       (let
-        [orig : i64 (ast.ast-type-list-get types i (ast.ast-type-id-fallback))]
+        [orig : i64 (ast.ast-type-list-store-get bases list i)]
         [m : i64 (spec-substitute-type-id-with-owner owner orig subs)]
-        (spec-copy-push! type ch out types i (!= m orig) m))
-      (set! i (+ i 1)))
-    (when ch (set! (deref changed?) true))
-    out))
+        (set! (array-ref out i) m)
+        (when (!= m orig) (set! ch true))))
+    (if ch
+      (ast.ast-id-list-intern-with-pools (& pools) (& out) len)
+      list)))
 
 (define (spec-substitute-param-list-if-changed-with-owner
   [owner : (& owner SpecOwnerContext)]
@@ -3941,34 +3957,18 @@
     (match ty
       [(Func args ret)
         (let
-          [ch : bool false]
-          [m-args : ast.AstTypeList
-            (spec-substitute-type-list-if-changed-with-owner
-              owner
-              args
-              subs
-              (&mut ch))]
+          [m-args : i64
+            (spec-substitute-type-list-id-with-owner owner args subs)]
           [m-ret : i64 (spec-substitute-type-id-with-owner owner ret subs)]
-          (if (or ch (!= m-ret ret))
-            (Some
-              (Func
-                (box
-                  (if ch
-                    m-args
-                    (ast.clone-ast-type-list args)))
-                m-ret))
+          (if (or (!= m-args args) (!= m-ret ret))
+            (Some (Func m-args m-ret))
             No))]
       [(Tuple elems)
         (let
-          [ch : bool false]
-          [m-elems : ast.AstTypeList
-            (spec-substitute-type-list-if-changed-with-owner
-              owner
-              elems
-              subs
-              (&mut ch))]
-          (if ch
-            (Some (Tuple (box m-elems)))
+          [m-elems : i64
+            (spec-substitute-type-list-id-with-owner owner elems subs)]
+          (if (!= m-elems elems)
+            (Some (Tuple m-elems))
             No))]
       [(Array elem count)
         (spec-subst-ty-1-post owner subs elem ast.AstType.Array count)]

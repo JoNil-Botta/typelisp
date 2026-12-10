@@ -95,9 +95,7 @@
       (ast.ast-node-pool-context-new-with-capacities 4 1)]
     [scalar : i64 (ast.ast-node-pool-context-type-push pools I64)]
     [_function : i64
-      (ast.ast-node-pool-context-type-push
-        pools
-        (Func (box (ast.ast-type-list-new)) scalar))]
+      (ast.ast-node-pool-context-type-push pools (Func 0 scalar))]
     [_pointer : i64
       (ast.ast-node-pool-context-type-push pools (CFunc 1 NonNull))]
     [reader : codec.SurfaceAstReader

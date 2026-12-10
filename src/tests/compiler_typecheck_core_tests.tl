@@ -4195,11 +4195,15 @@
   [ty : ast.AstType]) : bool
   (match ty
     [(Func args ret)
-      (if (tc-type-list-needs-resolution-with-bases? type-bases (deref args))
+      (if (tc-type-list-needs-resolution-with-bases?
+        type-bases
+        (ast.ty-node-type-list args))
         true
         (tc-type-needs-resolution-id-with-bases? type-bases ret))]
     [(Tuple elems)
-      (tc-type-list-needs-resolution-with-bases? type-bases (deref elems))]
+      (tc-type-list-needs-resolution-with-bases?
+        type-bases
+        (ast.ty-node-type-list elems))]
     [(Array elem _) (tc-type-needs-resolution-id-with-bases? type-bases elem)]
     [(DynArray elem) (tc-type-needs-resolution-id-with-bases? type-bases elem)]
     [(Slice elem) (tc-type-needs-resolution-id-with-bases? type-bases elem)]
@@ -4607,15 +4611,22 @@
         [(Func args ret)
           (ast.ast-ty-func-with-pools
             pools
-            (tc-resolve-type-list-with-pools ctx pools (deref args))
+            (tc-resolve-type-list-with-pools
+              ctx
+              pools
+              (ast.ast-node-pool-context-type-list pools args))
             (&
               (tc-resolve-type-with-pools
                 ctx
                 pools
                 (ast.ast-node-pool-context-type-get pools ret))))]
         [(Tuple elems)
-          (Tuple
-            (box (tc-resolve-type-list-with-pools ctx pools (deref elems))))]
+          (ast.ast-ty-tuple-with-pools
+            pools
+            (tc-resolve-type-list-with-pools
+              ctx
+              pools
+              (ast.ast-node-pool-context-type-list pools elems)))]
         [(Array elem len)
           (ast.ast-ty-array-with-pools
             pools
@@ -7045,8 +7056,14 @@
                 (match (ast.ty-node-get out)
                   [(Tuple elems)
                     (=
-                      (ast.ast-type-list-get (& (deref elems)) 0 -1)
-                      (ast.ast-type-list-get (& (deref elems)) 1 -2))]
+                      (ast.ast-type-list-get
+                        (& (ast.ty-node-type-list elems))
+                        0
+                        -1)
+                      (ast.ast-type-list-get
+                        (& (ast.ty-node-type-list elems))
+                        1
+                        -2))]
                   [_ false]))
               (set! ok false))))))
     ok))
@@ -11876,9 +11893,9 @@
           ;; Prime name/predicate caches so this measures list construction.
           (tc_core.tc-resolve-type-list
             ctx
-            (ast.clone-ast-type-list (& source)))
+            (ast.ast-type-list-slice (& source) 0))
           (let
-            [input : ast.AstTypeList (ast.clone-ast-type-list (& source))]
+            [input : ast.AstTypeList (ast.ast-type-list-slice (& source) 0)]
             [before : i64 (profile.alloc-total)]
             [resolved : ast.AstTypeList
               (tc_core.tc-resolve-type-list ctx input)]
@@ -11929,12 +11946,12 @@
             (let
               [nested : ast.AstType
                 (ast.ast-ty-func
-                  (ast.clone-ast-type-list (& source))
-                  (& (ast.ast-ty-tuple (ast.clone-ast-type-list (& source)))))]
+                  (ast.ast-type-list-slice (& source) 0)
+                  (& (ast.ast-ty-tuple (ast.ast-type-list-slice (& source) 0))))]
               [actual : ast.AstType (tc_core.tc-resolve-type ctx nested)]
               [expected : ast.AstType
                 (ast.ast-ty-func
-                  (ast.clone-ast-type-list (& resolved))
+                  (ast.ast-type-list-slice (& resolved) 0)
                   (& (ast.ast-ty-tuple resolved)))]
               (test.assert-true
                 (ast.ast-type-eq? actual expected)

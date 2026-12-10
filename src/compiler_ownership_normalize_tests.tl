@@ -1505,7 +1505,7 @@
         (normalize-test-flat-list
           variances
           lender?
-          (& (deref elems))
+          (& (ast.ty-node-type-list elems))
           inv?
           out
           outer)]
@@ -1513,7 +1513,7 @@
         (normalize-test-flat-list
           variances
           lender?
-          (& (deref args))
+          (& (ast.ty-node-type-list args))
           true
           out
           -1)
@@ -1996,7 +1996,7 @@
     [list : ast.AstTypeList (ast.ast-type-list-new)]
     (ast.ast-type-list-push (&mut list) a)
     (ast.ast-type-list-push (&mut list) b)
-    (normalize-test-shape-type (ast.AstType.Tuple (box list)))))
+    (normalize-test-shape-type (ast.ast-ty-tuple list))))
 
 (define (normalize-test-shape-lifetimes [count : i64]) : i64
   (let
@@ -2005,7 +2005,7 @@
     (while (< index count)
       (ast.ast-lifetime-list-push (&mut list) (normalize-test-shape-name))
       (set! index (+ index 1)))
-    (ast.ast-lifetime-list-intern (& list))))
+    (ast.ast-id-list-intern (& list.slots) list.len)))
 
 ;; A random type of at most `depth` type edges over lifetimes 1..5; `flip?`
 ;; swaps `&` and `&mut` (the same shape with other variances). `pool` holds
@@ -2064,7 +2064,7 @@
               (normalize-test-shape-random (- depth 1) flip? pool))
             (normalize-test-shape-type
               (ast.AstType.Func
-                (box args)
+                (ast.ast-id-list-intern (& args.slots) args.len)
                 (normalize-test-shape-random (- depth 1) flip? pool))))]
         [(= pick 8)
           (normalize-test-shape-type
@@ -2698,7 +2698,9 @@
       (match (norm.normalize-shape-add!
         (&mut many)
         (& variances)
-        (ast.AstType.VarArgs 0 (ast.ast-lifetime-list-intern (& lifetimes))))
+        (ast.AstType.VarArgs
+          0
+          (ast.ast-id-list-intern (& lifetimes.slots) lifetimes.len)))
         [(norm.NormalizeInt.Ok id)
           (while (and ok (< pass 200))
             (match (norm.normalize-shape-universal-add! (&mut many) id)
@@ -2726,7 +2728,7 @@
       (match (norm.normalize-shape-add!
         (&mut wide)
         (& variances)
-        (ast.AstType.VarArgs 0 (ast.ast-lifetime-list-intern (& last))))
+        (ast.AstType.VarArgs 0 (ast.ast-id-list-intern (& last.slots) last.len)))
         [(norm.NormalizeInt.Ok id)
           (set! before wide.work-used)
           (match (norm.normalize-shape-universal-add! (&mut wide) id)

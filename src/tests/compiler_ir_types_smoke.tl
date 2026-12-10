@@ -1214,9 +1214,13 @@
     [args : ast.AstType
       (VarArgs
         name
-        (ast.ast-lifetime-list-intern-with-pools
-          (& pools)
-          (& (ast.ast-lifetime-cons life (& (ast.ast-lifetime-list-new))))))]
+        (let
+          [lives : ast.AstLifetimeList
+            (ast.ast-lifetime-cons life (& (ast.ast-lifetime-list-new)))]
+          (ast.ast-id-list-intern-with-pools
+            (& pools)
+            (& lives.slots)
+            lives.len)))]
     [nested : ast.AstType
       (ast.ast-ty-slice-with-pools
         pools

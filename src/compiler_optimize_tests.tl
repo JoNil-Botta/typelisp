@@ -5554,17 +5554,20 @@
         [nominal : ast.AstType
           (StructArgs
             (opt-test-symbol "retained")
-            (ast.ast-lifetime-list-intern-with-pools (& job) (& lifetimes)))]
+            (ast.ast-id-list-intern-with-pools
+              (& job)
+              (& lifetimes.slots)
+              lifetimes.len))]
         [array : ast.AstType (ast.ast-ty-array-with-pools job (& nominal) 4)]
         [boxed : ast.AstType (ast.ast-ty-box-with-pools job (& array))]
         [reference : ast.AstType (ast.ast-ty-ref-with-pools job 71 (& boxed))]
         [tuple : ast.AstType
-          (Tuple
-            (box
-              (ast.ast-type-cons-with-pools
-                job
-                (& reference)
-                (& (ast.ast-type-list-new)))))]
+          (ast.ast-ty-tuple-with-pools
+            job
+            (ast.ast-type-cons-with-pools
+              job
+              (& reference)
+              (& (ast.ast-type-list-new))))]
         [function : ast.AstType
           (ast.ast-ty-func-with-pools
             job

@@ -521,10 +521,7 @@
       (codec.surface-ast-write-i64! (&mut out) 3)
       (codec.surface-ast-write-i64! (&mut out) 0)
       (codec.surface-ast-write-type! (&mut out) (&mut context) (& (I64)))
-      (codec.surface-ast-write-type!
-        (&mut out)
-        (&mut context)
-        (& (Func (box (ast.ast-type-list-new)) 0)))
+      (codec.surface-ast-write-type! (&mut out) (&mut context) (& (Func 0 0)))
       (codec.surface-ast-write-type!
         (&mut out)
         (&mut context)
@@ -1250,7 +1247,7 @@
           (match (ast.ast-node-pool-context-type-get pools signature)
             [(Func args result)
               (let
-                [items : ast.AstTypeList (deref args)]
+                [items : ast.AstTypeList (ast.ty-node-type-list args)]
                 (and
                   (= (ast.ast-type-list-len (& items)) 1)
                   (match (ast.ast-node-pool-context-type-get

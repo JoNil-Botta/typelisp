@@ -2168,7 +2168,11 @@
               ops
               ops-count
               type-tuple
-              (string.int->string (ast.ast-type-list-len elems-box)))
+              (string.int->string
+                (ast.ast-type-list-store-len
+                  (ast.ast-node-pool-context-type-segment-bases
+                    (& context.pools))
+                  elems-box)))
             (+ elem-opened 1))))]
     ;; Quasiquoted `,T` in type position is represented by the parser as the
     ;; internal `(unquote T)` VarArgs sentinel. Mirror interpreted quote
@@ -2257,12 +2261,16 @@
 (define (native-template-type-list-ops
   [context : (& context TlciNativeSourceContext)]
   [params : (& params ast.AstMacroParamList)]
-  [types : (& types ast.AstTypeList)]
+  [types : i64]
   [index : i64]
   [ops : (&mut ops (__tl_dyn-array String))]
   [ops-count : (&mut ops-count (__tl_dyn-array i64))])
   (:cold) : i64
-  (if (>= index (ast.ast-type-list-len types))
+  (if (>=
+    index
+    (ast.ast-type-list-store-len
+      (ast.ast-node-pool-context-type-segment-bases (& context.pools))
+      types))
     0
     (let
       [head-opened : i64
@@ -2271,7 +2279,10 @@
           params
           (ast.ast-node-pool-context-type-get
             context.pools
-            (ast.ast-type-list-get types index (ast.ast-type-id-fallback)))
+            (ast.ast-type-list-store-get
+              (ast.ast-node-pool-context-type-segment-bases (& context.pools))
+              types
+              index))
           ops
           ops-count)]
       (if (< head-opened 0)

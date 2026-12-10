@@ -22944,42 +22944,47 @@
                             [_ unit]))]))])]))])
     count))
 
+(define (compiler-lower-test-count-float-mul-add-for-mode
+  [src : String]
+  [mode : lower.CompilerLowerMode]) : i64
+  (let
+    [request : lower.CompilerLowerRequest (lower.compiler-lower-request mode)]
+    (svec.push-ref! (&mut request.stdlib-roots) "stdlib")
+    (match (lower.lower-compiler-source-with-request "<source>" src (& request))
+      [(Ok prog _ _) (compiler-lower-test-count-float-mul-add (& prog))]
+      [(Err _) -1])))
+
 (cfg
   test
   (test
     lower-float-mul-add-modes-and-defdispatch-fma
     (let
       [src : String
-        "(define (fma64 [a : f64] [b : f64] [c : f64]) : f64 (__tl_float_mul_add a b c))
-(define (fma32 [a : f32] [b : f32] [c : f32]) : f32 (__tl_float_mul_add a b c))
-(define (main) : i64 (cast (fma64 2.0 3.0 4.0) : i64))"]
+        "(import stdlib.math)
+(define (main) : i64
+  (+ (cast (math.f64-mul-add 2.0 3.0 4.0) : i64)
+     (cast (math.f32-mul-add (cast 2.0 : f32) (cast 3.0 : f32) (cast 4.0 : f32)) : i64)))"]
       [scalar-count : i64
-        (match (lower.lower-compiler-source-with-mode
+        (compiler-lower-test-count-float-mul-add-for-mode
           (string.copy (& src))
-          (lower.CompilerLowerMode.Scalar))
-          [(Ok prog _ _) (compiler-lower-test-count-float-mul-add (& prog))]
-          [(Err _) -1])]
+          (lower.CompilerLowerMode.Scalar))]
       [avx2-count : i64
-        (match (lower.lower-compiler-source-with-mode
+        (compiler-lower-test-count-float-mul-add-for-mode
           (string.copy (& src))
-          (lower.CompilerLowerMode.Avx2))
-          [(Ok prog _ _) (compiler-lower-test-count-float-mul-add (& prog))]
-          [(Err _) -1])]
+          (lower.CompilerLowerMode.Avx2))]
       [avx512-count : i64
-        (match (lower.lower-compiler-source-with-mode
+        (compiler-lower-test-count-float-mul-add-for-mode
           src
-          (lower.CompilerLowerMode.Avx512))
-          [(Ok prog _ _) (compiler-lower-test-count-float-mul-add (& prog))]
-          [(Err _) -1])]
+          (lower.CompilerLowerMode.Avx512))]
       (test.assert-i64-eq scalar-count 0 "Scalar mode emits zero FloatMulAdd")
       (test.assert-i64-eq
         avx2-count
-        2
-        "Avx2 mode emits FloatMulAdd for f64 and f32")
+        4
+        "Avx2 mode emits FloatMulAdd for f64 and f32 wrappers and call sites")
       (test.assert-i64-eq
         avx512-count
-        2
-        "Avx512 mode emits FloatMulAdd for f64 and f32")
+        4
+        "Avx512 mode emits FloatMulAdd for f64 and f32 wrappers and call sites")
       ;; OSXSAVE (bit 27) without FMA3 (bit 12) must not satisfy defdispatch leaf1 ECX mask.
       (let
         [req : i64 lower.lower-dispatch-leaf1-ecx-required-feature-mask]

@@ -1,4 +1,5 @@
 surface:__tl_float_from_bits	stdlib.math	(__tl_float_from_bits (cast 0 : u64))
+surface:__tl_float_mul_add	stdlib.math	(__tl_float_mul_add (cast 1 : f64) (cast 2 : f64) (cast 3 : f64))
 surface:__tl_float_sqrt	stdlib.math	(__tl_float_sqrt (cast 4 : f64))
 surface:__tl_float_to_bits	stdlib.math	(__tl_float_to_bits (cast 0 : f64))
 surface:__tl_string_eq	stdlib.string	(__tl_string_eq "a" "a")

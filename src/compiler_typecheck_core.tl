@@ -73982,7 +73982,12 @@
               22]
             [(and
                 (cbi.compiler-builtin-typecheck-float-mul-add-id? name-id)
-                (tc-private-intrinsic-unshadowed-id? ctx env name-id))
+                (tc-private-intrinsic-unshadowed-id? ctx env name-id)
+                (let
+                  [provider : i64 (tc-context-provider-id ctx)]
+                  (or
+                    (= provider (ctfe_support.ctfe-provider-admitted))
+                    (= provider (cload.compiler-load-provider-stdlib)))))
               23]
             [(>= (tc-cpu-query-spelling-kind name-id) 0)
               (let

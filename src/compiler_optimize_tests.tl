@@ -21,6 +21,7 @@
 (import compiler_intern as ci)
 (import compiler_intern_state as cis)
 (import compiler_float as cfloat)
+(import compiler_float_tests as cfloat_tests)
 (import compiler_profile_state as profile_state)
 (import stdlib.io)
 (import stdlib.byte_buf)
@@ -8094,7 +8095,7 @@
     ;; U64 count, preserving the all-ones U64 lhs.
     (unless (= (opt-mov-dst-i64-value-instr-seq pos 23 0) (- 0 1)) (return 16))
     (unless (= (opt-count-arith-instr-seq neg) 4) (return 17))
-    (unless (cfloat.compiler-float-self-test) (return 18))
+    (unless (cfloat_tests.compiler-float-self-test) (return 18))
     (unless (compiler-optimize-float-fold-ok?) (return 19))
     (unless
       (and

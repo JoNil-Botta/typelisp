@@ -171,15 +171,6 @@
           (CompilerFiniteCastNoResult)))]
     [_ (CompilerFiniteCastNoResult)]))
 
-(define (compiler-finite-cast-u64-f32-bits-eq? [value : u64] [want : u32]) : bool
-  (match (compiler-finite-cast-fold
-    (CompilerFiniteCastInputI64 (cast value : i64))
-    (U64)
-    (F32))
-    [(CompilerFiniteCastResultF32 rounded)
-      (= (compiler-float-f32-bits (cast rounded : f32)) want)]
-    [_ false]))
-
 (define (compiler-finite-cast-float-in-target-range?
   [value : f64]
   [to-ty : (& ast.AstType)]) : bool
@@ -307,38 +298,3 @@
   (match (compiler-float-parse-f32-bits text)
     [(CompilerFloatSomeBits bits) (= bits want)]
     [(CompilerFloatNoBits) false]))
-
-(define (compiler-float-self-test) : bool
-  (and
-    (compiler-float-parse-bits-eq? "0.1" 0x3fb999999999999a)
-    (compiler-float-parse-bits-eq? "0.10000000000000001" 0x3fb999999999999a)
-    (compiler-float-parse-bits-eq? "0.10000000000000002" 0x3fb999999999999b)
-    (compiler-float-parse-bits-eq? "9007199254740993.0" 0x4340000000000000)
-    (compiler-float-parse-bits-eq? "1e+17" 0x4376345785d8a000)
-    (compiler-float-parse-bits-eq? "1e-05" 0x3ee4f8b588e368f1)
-    (compiler-float-parse-bits-eq? "-0" (shl (cast 1 : u64) 63))
-    (compiler-float-parse-f32-bits-eq? "1.0" 0x3f800000)
-    (compiler-float-parse-f32-bits-eq? "0.1" 0x3dcccccd)
-    (compiler-float-parse-f32-bits-eq? "0.10000000149011612" 0x3dcccccd)
-    (compiler-float-parse-f32-bits-eq? "-0" 0x80000000)
-    (compiler-finite-cast-u64-f32-bits-eq?
-      (cast 9223372586610589695 : u64)
-      (cast 0x5f000000 : u32))
-    (compiler-finite-cast-u64-f32-bits-eq?
-      (cast 9223372586610589696 : u64)
-      (cast 0x5f000000 : u32))
-    (compiler-finite-cast-u64-f32-bits-eq?
-      (cast 9223372586610589697 : u64)
-      (cast 0x5f000001 : u32))
-    (match (compiler-float-parse-f64-bits "1e+309")
-      [(CompilerFloatSomeBits _) false]
-      [(CompilerFloatNoBits) true])
-    (match (compiler-float-parse-f32-bits "3.5e+38")
-      [(CompilerFloatSomeBits _) false]
-      [(CompilerFloatNoBits) true])
-    (compiler-float-decimal-syntax? "1e+309")
-    (not (compiler-float-decimal-syntax? "not-a-float"))
-    (not (compiler-float-decimal-syntax? "1."))
-    (match (compiler-float-parse-f64 "not-a-float")
-      [(CompilerFloatSomeF64 _) false]
-      [(CompilerFloatNoF64) true])))

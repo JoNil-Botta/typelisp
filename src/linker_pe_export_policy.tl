@@ -370,26 +370,25 @@
 
 ;: Classify `DLL.symbol` or `DLL.#ordinal`. The module part is a basename:
 ;: no drive, slash, backslash or traversal can be spelled in it.
+;: An error is a predicate about the forwarder; it never repeats the text.
 (define (forwarder [text : (& str)] [max-bytes : i64]) : ResultForward
   (let
     [n (string.string-length text)]
     [dot : i64 -1]
     (for [i (iterator.range 0 n)]
       (when (and (< dot 0) (= (string.string-ref text i) '.')) (set! dot i)))
-    (unless (printable? text) (return (Err "a forwarder is printable ASCII")))
+    (unless (printable? text) (return (Err "is not printable ASCII")))
     (when
       (or (<= dot 0) (= dot (- n 1)))
-      (return
-        (Err
-          "a forwarder needs a nonempty DLL and export name around its first `.`")))
+      (return (Err "needs a nonempty DLL and export name around its first `.`")))
     (when
       (or (> dot max-bytes) (> (- n (+ dot 1)) max-bytes))
       (return
         (Err
           (cat.str-cat
-            "a forwarder's DLL basename and export name are each at most "
+            "exceeds "
             (string.int->string max-bytes)
-            " bytes"))))
+            " bytes in its DLL basename or export name"))))
     (let
       [dll (string.substring text 0 dot)]
       [rest (string.substring text (+ dot 1) (- n (+ dot 1)))]
@@ -398,13 +397,13 @@
           [c (string.string-ref text i)]
           (when
             (not (basename-byte? c))
-            (return (Err "a forwarder names a DLL basename, not a path")))))
+            (return (Err "names a path, not a DLL basename")))))
       (if (= (string.string-ref (& rest) 0) '#')
         (let
           [ordinal (forward-ordinal (& rest))]
           (if (< ordinal 0)
             (Err
-              "a forwarder `#ordinal` is a decimal 1..65535 without leading zeros")
+              "has a `#ordinal` that is not a decimal 1..65535 without leading zeros")
             (Ok (Forward dll "" ordinal))))
         (Ok (Forward dll rest -1))))))
 
@@ -690,6 +689,7 @@
     [public : (& d str) (& first.public)]
     [target ""]
     [package-target false]
+    [target-from : i64 -1]
     [ordinal ex.unset]
     [noname false]
     [private false]
@@ -742,7 +742,8 @@
           (> (string.string-length (& d.target)) 0)
           (cond
             [(= (string.string-length (& target)) 0)
-              (set! target (string.copy (& d.target)))]
+              (set! target (string.copy (& d.target)))
+              (set! target-from k)]
             [(not (string.eq (& target) (& d.target)))
               (return
                 (Err (conflict decls order from to "target" target-value)))]
@@ -805,9 +806,11 @@
                   (cat.str-cat
                     "export `"
                     (string.copy public)
-                    "`: forwarder `"
-                    local-target
-                    "`: "
+                    "`: forwarder ("
+                    (ex.origin-text
+                      (&
+                        (array-ref decls.slots (array-ref order target-from)).origin))
+                    ") "
                     why))))])
         (set! resolved (Local local-target)))
       (Ok

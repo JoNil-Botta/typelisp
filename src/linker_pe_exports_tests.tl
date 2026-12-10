@@ -262,16 +262,16 @@
         "a = \"k.with space\"\n")]
     [messages : (Array String 10)
       (array
-        "a forwarder needs a nonempty DLL and export name around its first `.`"
-        "a forwarder needs a nonempty DLL and export name around its first `.`"
-        "a forwarder needs a nonempty DLL and export name around its first `.`"
-        "a forwarder names a DLL basename, not a path"
-        "a forwarder names a DLL basename, not a path"
-        "a forwarder `#ordinal` is a decimal 1..65535 without leading zeros"
-        "a forwarder `#ordinal` is a decimal 1..65535 without leading zeros"
-        "a forwarder `#ordinal` is a decimal 1..65535 without leading zeros"
-        "a forwarder `#ordinal` is a decimal 1..65535 without leading zeros"
-        "a forwarder is printable ASCII")]
+        "export `a`: forwarder (x.def:2:3) needs a nonempty DLL and export name around its first `.`"
+        "export `a`: forwarder (x.def:2:3) needs a nonempty DLL and export name around its first `.`"
+        "export `a`: forwarder (x.def:2:3) needs a nonempty DLL and export name around its first `.`"
+        "export `a`: forwarder (x.def:2:3) names a path, not a DLL basename"
+        "export `a`: forwarder (x.def:2:3) names a path, not a DLL basename"
+        "export `a`: forwarder (x.def:2:3) has a `#ordinal` that is not a decimal 1..65535 without leading zeros"
+        "export `a`: forwarder (x.def:2:3) has a `#ordinal` that is not a decimal 1..65535 without leading zeros"
+        "export `a`: forwarder (x.def:2:3) has a `#ordinal` that is not a decimal 1..65535 without leading zeros"
+        "export `a`: forwarder (x.def:2:3) has a `#ordinal` that is not a decimal 1..65535 without leading zeros"
+        "export `a`: forwarder (x.def:2:3) is not printable ASCII")]
     (for [i (iterator.range 0 10)]
       (let
         [text (cat.str-cat "EXPORTS\n  " (string.copy (& (array-ref cases i))))]
@@ -426,7 +426,7 @@
       [(Err d)
         (test.assert-string-eq
           (& (ex.messages (& d)))
-          "export `f`: forwarder `k.abcdefghijk`: a forwarder's DLL basename and export name are each at most 10 bytes"
+          "export `f`: forwarder (a.obj: section 4 .drectve bytes 0..23) exceeds 10 bytes in its DLL basename or export name"
           "forwarder name one byte over the budget")])
     (match (policy.normalize
       (& long-dll)
@@ -435,7 +435,7 @@
       [(Err d)
         (test.assert-string-eq
           (& (ex.messages (& d)))
-          "export `f`: forwarder `abcdefghijk.x`: a forwarder's DLL basename and export name are each at most 10 bytes"
+          "export `f`: forwarder (a.obj: section 4 .drectve bytes 0..23) exceeds 10 bytes in its DLL basename or export name"
           "forwarder DLL one byte over the budget")]))
   (let
     [s

@@ -141,6 +141,26 @@
     (padded o.line)
     (padded o.column)))
 
+;; Raw input in a diagnostic: at most `quote-limit` bytes (backed off to a
+;; UTF-8 boundary), then how many bytes were left out.
+(define quote-limit : i64
+  64)
+
+(define (bounded [text : (& str)]) : String
+  (let
+    [n (string.string-length text)]
+    [cut quote-limit]
+    (when (<= n quote-limit) (return (string.copy text)))
+    (while (and
+      (> cut 0)
+      (= (bit-and (cast (string.string-ref text cut) : i64) 0xc0) 0x80))
+      (-= cut 1))
+    (cat.str-cat
+      (string.substring text 0 cut)
+      "…(+"
+      (string.int->string (- n cut))
+      " bytes)")))
+
 (define (printable? [text : (& str)]) : bool
   (let
     [n (string.string-length text)]
@@ -266,13 +286,14 @@
               (Err
                 (cat.str-cat
                   "unsupported /EXPORT field `"
-                  (string.copy f)
+                  (bounded f)
                   "`; admitted are @ordinal, NONAME and DATA")))])))
     (Ok decl)))
 
 ;; ---------------------------------------------------------------------------
 ;; Merging.
-;; Render every specified value of one field across a group, in origin order.
+;; Every origin that specifies one field across a group, in origin order, with
+;; its value when that value is short (a target is named by origin only).
 (define (conflict
   [decls : (& d decl_vec.Vec)]
   [order : (& o (__tl_dyn-array i64))]
@@ -294,17 +315,23 @@
       (let
         [d : (& d ExportDecl) (& (array-ref decls.slots (array-ref order k)))]
         [v (value d)]
-        (when
-          (> (string.string-length (& v)) 0)
-          (set!
-            text
-            (cat.str-cat text " " v " (" (ex.origin-text (& d.origin)) ")")))))
+        (cond
+          [(string.eq (& v) "") unit]
+          [(string.eq (& v) "=")
+            (set!
+              text
+              (cat.str-cat text " (" (ex.origin-text (& d.origin)) ")"))]
+          [else
+            (set!
+              text
+              (cat.str-cat text " " v " (" (ex.origin-text (& d.origin)) ")"))])))
     (ex.diag (Conflict) public text)))
 
+;; "=" marks a written target without repeating its unbounded text.
 (define (target-value [d : (& ExportDecl)]) : String
   (if (= (string.string-length (& d.target)) 0)
     ""
-    (cat.str-cat "`" (string.copy (& d.target)) "`")))
+    "="))
 
 (define (ordinal-value [d : (& ExportDecl)]) : String
   (if (= d.ordinal ex.unset)
@@ -436,10 +463,7 @@
           (ex.diag
             (InvalidDll)
             name
-            (cat.str-cat
-              "DLL name `"
-              (string.copy name)
-              "` is not printable ASCII")))))
+            (cat.str-cat "DLL name `" (bounded name) "` is not printable ASCII")))))
     (for [i (iterator.range 0 n)]
       (let
         [c (string.string-ref name i)]
@@ -453,7 +477,7 @@
                 name
                 (cat.str-cat
                   "DLL name `"
-                  (string.copy name)
+                  (bounded name)
                   "` must be a basename, not a path")))))))
     (when
       (or (= dot 0) (= dot (- n 1)))
@@ -464,7 +488,7 @@
             name
             (cat.str-cat
               "DLL name `"
-              (string.copy name)
+              (bounded name)
               "` needs a stem and extension")))))
     (Ok
       (if (< dot 0)
@@ -501,9 +525,9 @@
             (& manifest)
             (cat.str-cat
               "DLL name `"
-              (string.copy (& manifest))
+              (bounded (& manifest))
               "` (manifest) differs from LIBRARY `"
-              (string.copy (& sources.def.library-name.text))
+              (bounded (& sources.def.library-name.text))
               "` ("
               (string.copy (& sources.def.source))
               ":"
@@ -605,7 +629,7 @@
                       ".."
                       (string.int->string r.end)
                       ": /EXPORT:"
-                      (string.copy payload)
+                      (bounded payload)
                       ": "
                       why)))]))]
         [_ unit]))
@@ -695,19 +719,6 @@
     [private false]
     [kind ex.unset]
     [origins (origin_vec.new)]
-    (unless
-      (printable? public)
-      (return
-        (Err
-          (ex.diag
-            (InvalidName)
-            public
-            (cat.str-cat
-              "export name `"
-              (string.copy public)
-              "` ("
-              (ex.origin-text (& first.origin))
-              ") is not printable ASCII")))))
     (when
       (> (string.string-length public) limits.max-name-bytes)
       (return
@@ -721,6 +732,19 @@
               ") exceeds "
               (string.int->string limits.max-name-bytes)
               " bytes")))))
+    (unless
+      (printable? public)
+      (return
+        (Err
+          (ex.diag
+            (InvalidName)
+            public
+            (cat.str-cat
+              "export name `"
+              (bounded public)
+              "` ("
+              (ex.origin-text (& first.origin))
+              ") is not printable ASCII")))))
     (when
       (> (- to from) limits.max-origins)
       (return
@@ -812,7 +836,25 @@
                         (array-ref decls.slots (array-ref order target-from)).origin))
                     ") "
                     why))))])
-        (set! resolved (Local local-target)))
+        (begin
+          (when
+            (> (string.string-length (& local-target)) limits.max-name-bytes)
+            (return
+              (Err
+                (ex.diag
+                  (InvalidName)
+                  public
+                  (cat.str-cat
+                    "export `"
+                    (string.copy public)
+                    "`: target ("
+                    (ex.origin-text
+                      (&
+                        (array-ref decls.slots (array-ref order target-from)).origin))
+                    ") exceeds "
+                    (string.int->string limits.max-name-bytes)
+                    " bytes")))))
+          (set! resolved (Local local-target))))
       (Ok
         (ex.Export
           (export_row.CoffExport

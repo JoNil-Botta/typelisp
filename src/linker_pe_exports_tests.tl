@@ -122,7 +122,7 @@
     (add-directive! (&mut s) "foo=b")
     (expect-error
       s
-      "export `foo`: conflicting target: `a` (x.def:2:3) `b` (a.obj: section 4 .drectve bytes 0..13)"
+      "export `foo`: conflicting target: (x.def:2:3) (a.obj: section 4 .drectve bytes 0..13)"
       "target conflict"))
   ;; An unwritten NONAME or PRIVATE is no constraint: a dllexport /EXPORT
   ;; coalesces with a NONAME .def entry.
@@ -173,7 +173,7 @@
     (add-directive! (&mut s) "abc=y")
     (expect-error
       s
-      "export `abc`: conflicting target: `x` (x.def:3:3) `y` (a.obj: section 4 .drectve bytes 100..113)\nexport `zed`: conflicting ordinal: @1 (x.def:2:3) @2 (a.obj: section 4 .drectve bytes 0..14)"
+      "export `abc`: conflicting target: (x.def:3:3) (a.obj: section 4 .drectve bytes 100..113)\nexport `zed`: conflicting ordinal: @1 (x.def:2:3) @2 (a.obj: section 4 .drectve bytes 0..14)"
       "aggregated diagnostics"))
   ;; :export-symbol and other link-visible globals are not sources: only the
   ;; declared names appear.
@@ -437,6 +437,41 @@
           (& (ex.messages (& d)))
           "export `f`: forwarder (a.obj: section 4 .drectve bytes 0..23) exceeds 10 bytes in its DLL basename or export name"
           "forwarder DLL one byte over the budget")]))
+  ;; A local target obeys the same budget as a public name.
+  (let
+    [s (policy.sources "l")]
+    (add-directive! (&mut s) "f=abcdefghijk")
+    (match (policy.normalize (& s) (& (policy.ExportLimits 10 10 10 10 100 10)))
+      [(Ok _) (test.assert-true false "local target budget")]
+      [(Err d)
+        (test.assert-string-eq
+          (& (ex.messages (& d)))
+          "export `f`: target (a.obj: section 4 .drectve bytes 0..21) exceeds 10 bytes"
+          "local target one byte over the budget")]))
+  ;; The forwarder error names the declaration that wrote the right-hand
+  ;; side, not the first declaration of the name.
+  (let
+    [s (with-def "l" "EXPORTS\n  f\n")]
+    (add-directive! (&mut s) "f=.bad")
+    (expect-error
+      s
+      "export `f`: forwarder (a.obj: section 4 .drectve bytes 0..14) needs a nonempty DLL and export name around its first `.`"
+      "forwarder error names the writing origin"))
+  ;; Raw input in a diagnostic is cut at 64 bytes.
+  (let
+    [s (policy.sources "l")]
+    [field (x-name 100)]
+    (add-directive! (&mut s) (& (cat.str-cat "f," (string.copy (& field)))))
+    (expect-error
+      s
+      (&
+        (cat.str-cat
+          "a.obj: section 4 .drectve bytes 0..110: /EXPORT:f,"
+          (x-name 62)
+          "…(+38 bytes): unsupported /EXPORT field `"
+          (x-name 64)
+          "…(+36 bytes)`; admitted are @ordinal, NONAME and DATA"))
+      "long input is truncated in diagnostics"))
   (let
     [s
       (with-def

@@ -705,7 +705,7 @@
         (n.Supported (n.Implemented))
         (n.Unsupported (n.RequiresTargetConsumer)))]
     [(or (n.SharedInputs) (n.VersionMaps) (n.Ifunc) (n.Dwarf)
-         (n.OutputStaticPie) (n.OutputPie) (n.OutputElfDso))
+         (n.OutputStaticPie) (n.OutputPie) (n.OutputDynamic) (n.OutputElfDso))
       (n.Unsupported (n.TargetMismatch))]
     [(n.OutputFreestandingStatic) (n.Unsupported (n.CompilerFreestandingOnly))]
     [_
@@ -771,8 +771,8 @@
       (__tl_make-array n.ProfileInput 4)]
     [identities : (__tl_dyn-array String) (__tl_make-array String 1)]
     [capabilities : (__tl_dyn-array n.CapabilityRow)
-      (__tl_make-array n.CapabilityRow 34)]
-    [kinds : (Array n.CapabilityKind 34) (admit.capability-kinds)]
+      (__tl_make-array n.CapabilityRow 35)]
+    [kinds : (Array n.CapabilityKind 35) (admit.capability-kinds)]
     [image : n.WindowsImagePolicy
       (clone.deep (profiles.freestanding-profile (n.WindowsX86_64)).windows)]
     [next : i64 0]
@@ -803,7 +803,7 @@
             (clone.deep (array-ref positions k))
             (string.copy (& (array-ref request.files file).id))
             (n.ProfileRowOrigin (string.copy (& id)) "inputs" (cast k : u64))))))
-    (for [k (iterator.range 0 34)]
+    (for [k (iterator.range 0 35)]
       (let
         [kind : n.CapabilityKind (clone.deep (array-ref kinds k))]
         [value : n.CapabilitySupport
@@ -826,7 +826,7 @@
         (n.GuiSubsystem)))
     (when (= output 4) (set! image.image-base (cast 6442450944 : u64)))
     (n.NativeToolchainProfile
-      (cast 1 : u32)
+      n.profile-schema-version
       (cast 0 : u32)
       id
       request.profile-version
@@ -839,6 +839,8 @@
       roots
       files
       inputs
+      (__tl_make-array n.ProfileTool 0)
+      (__tl_make-array n.ProfileSearchRoot 0)
       identities
       (n.RuntimeEntry (output-entry output))
       (n.CrtStartup

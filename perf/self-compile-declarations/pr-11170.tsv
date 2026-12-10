@@ -1,0 +1,1 @@
+self_compile/compile_cli_opt1	-8500	Reuse typecheck-recorded TcCheckedExprTypeFact entries across lowering tc-expr/binop/unop/match/call/tail-call paths (-81.59% lowering tc-infer-selected-inner entries; local fixed-input opt1 -1.150 G / -9830 ppm, opt2 -1.150 G; byte-identical opt0/opt1/opt2 assembly, -3 shared-views, no work skipped).

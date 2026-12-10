@@ -16,6 +16,7 @@
 (import linker_version_map as version_map)
 (import linker_elf_dso_reader as dso)
 (import linker_elf_dso_select as select)
+(import native_link_manifest_types as native)
 (import stdlib.vector)
 (import stdlib.hashmap)
 (import (hashmap.hashmap String i64) as names)
@@ -45,7 +46,10 @@
   (symbolic bool)
   ;; Whether an executable may take copy relocations for DSO data.
   (copy-relocs bool)
-  (exports Exports))
+  (exports Exports)
+  ;; With `ExportNames`, the runtime symbols exported beside the records:
+  ;; `cdylib-runtime-exports` of the profile's runtime family (#11106).
+  (runtime-exports (__tl_dyn-array String)))
 
 ;; Provider kinds, from the providing DSO's st_type.
 (define provider-function : i64
@@ -361,16 +365,47 @@
 
 ;; The graph symbol whose row stands for `index`: its winner, or for an
 ;; unresolved global the first symbol of that name.
-(define (canonical [b : (& (Builder g))] [index : i64]) : i64
+(define (canonical-in
+  [g : (& graph.Graph)]
+  [unresolved : (& names.Map)]
+  [index : i64]) : i64
   (let
-    [winner : i64 (graph.resolved b.g index)]
+    [winner : i64 (graph.resolved g index)]
     (if (>= winner 0)
       winner
       (names.lookup-value-or
         (names.get-borrowed
-          (& b.unresolved)
-          (& (array-ref b.g.symbols.slots index).name))
+          unresolved
+          (& (array-ref g.symbols.slots index).name))
         index))))
+
+(define (canonical [b : (& (Builder g))] [index : i64]) : i64
+  (canonical-in b.g (& b.unresolved) index))
+
+;; Unresolved globals: the first graph symbol of each name.
+(define (unresolved-names [g : (& l graph.Graph)]) : names.Map
+  (let
+    [out : names.Map (names.with-capacity 64)]
+    (for [i (iterator.range 0 g.symbols.len)]
+      (let
+        [s : (& l graph.LinkSymbol) (& (array-ref g.symbols.slots i))]
+        (when
+          (and
+            s.global
+            (< (graph.resolved g i) 0)
+            (not (names.contains-borrowed? (& out) (& s.name))))
+          (names.insert-ref! (&mut out) (string.copy (& s.name)) i))))
+    out))
+
+;; Per graph symbol, the symbol whose plan row stands for it, for consumers
+;; that walk the graph's edges after planning.
+(define (canonical-symbols [g : (& graph.Graph)]) : (__tl_dyn-array i64)
+  (let
+    [unresolved : names.Map (unresolved-names g)]
+    [out : (__tl_dyn-array i64) (__tl_make-array i64 g.symbols.len)]
+    (for [i (iterator.range 0 g.symbols.len)]
+      (set! (array-ref out i) (canonical-in g (& unresolved) i)))
+    out))
 
 (define (lookup [map : (& names.Map)] [name : (& str)]) : i64
   (names.lookup-value-or (names.get-borrowed map name) -1))
@@ -783,6 +818,18 @@
           [(elf.GotPc32) true]
           [_ false])
         (Ok form-direct)]
+      ;; S + A - GOT holds only for an address fixed relative to the image.
+      [(match kind
+          [(elf.GotOff64) true]
+          [_ false])
+        (if (and (not dynamic) defined (!= s.section graph.absolute))
+          (Ok local)
+          (Err
+            (fail-at
+              b
+              edge.symbol
+              section
+              "GOT-relative offset of a symbol not bound within the output")))]
       [else
         (Err
           (fail-at
@@ -809,7 +856,14 @@
                     (set!
                       (array-ref b.rows target)
                       (bit-or (array-ref b.rows target) (shl 1 (+ 16 form)))))]
-                [(Err why) (return (Err why))])
+                [(Err why)
+                  (return
+                    (Err
+                      (cat.str-cat
+                        why
+                        " (offset "
+                        (string.int->string e.offset)
+                        ")")))])
               (try (scan-edge! b i e)))
             (set! edge e.next))))))
   (Ok))
@@ -841,7 +895,7 @@
         (names.with-capacity 64)
         (names.with-capacity 64)
         (names.with-capacity 64)
-        (names.with-capacity 64)
+        (unresolved-names g)
         marked
         (__tl_make-array i64 n)
         (__tl_make-array u8 g.edges.len)
@@ -869,15 +923,14 @@
             (string.copy (& (array-ref list i)))
             i))]
       [_ unit])
-    (for [i (iterator.range 0 n)]
-      (let
-        [s : (& l graph.LinkSymbol) (& (array-ref g.symbols.slots i))]
-        (when
-          (and
-            s.global
-            (< (graph.resolved g i) 0)
-            (not (names.contains-borrowed? (& b.unresolved) (& s.name))))
-          (names.insert-ref! (&mut b.unresolved) (string.copy (& s.name)) i))))
+    (match (& policy.exports)
+      [(ExportNames _)
+        (for [i (iterator.range 0 (array-length policy.runtime-exports))]
+          (names.insert-ref!
+            (&mut b.exports)
+            (string.copy (& (array-ref policy.runtime-exports i)))
+            i))]
+      [_ unit])
     ;; gABI: internal over hidden over protected over default.
     (for [i (iterator.range 0 n)]
       (let
@@ -955,7 +1008,11 @@
               aliases)]
           (match (& policy.exports)
             [(ExportNames list)
-              (match (check-exports (& result) g list)
+              (match (check-exports
+                (& result)
+                g
+                list
+                (& policy.runtime-exports))
                 [(Ok) (Ok result)]
                 [(Err why) (Err why)])]
             [_ (Ok result)]))))))
@@ -1065,22 +1122,49 @@
       (when (and (= a.symbol symbol) a.relocated) (return false))))
   true)
 
-;; A DSO's exported definitions are exactly its export records: an injected
-;; export and a missing one each fail. Runtime symbols beyond the records have
-;; no defined list yet (#11106). Copy relocations are definitions only
-;; in an executable.
+;; The runtime symbols a TypeLisp cdylib exports beyond its C export records
+;; (#11106), by the profile's runtime family. The list is empty for every
+;; family: the TypeLisp runtime is linked into the DSO with hidden
+;; visibility, ld.so and the host call nothing in it by name (no init hook,
+;; no personality routine, no TLS descriptor resolver), and a C runtime
+;; exports its own symbols from its own DSO, never from the cdylib.
+(define (cdylib-runtime-exports [runtime : (& native.RuntimeFamily)]) : (__tl_dyn-array
+    String)
+  (match runtime
+    [(or (native.CompilerFreestanding) (native.GlibcRuntime)
+         (native.MuslRuntime) (native.MsvcRuntime) (native.UcrtRuntime))
+      (__tl_make-array String 0)]))
+
+;; A DSO's exported definitions are exactly its export records plus the
+;; profile's runtime exports (`cdylib-runtime-exports`): an injected export
+;; and a missing one each fail, and a runtime export may not repeat a record.
+;; Copy relocations are definitions only in an executable.
 (define (check-exports
   [p : (& Plan)]
   [g : (& l graph.Graph)]
-  [records : (& (__tl_dyn-array String))]) : graph.Status
+  [records : (& (__tl_dyn-array String))]
+  [runtime : (& (__tl_dyn-array String))]) : graph.Status
   (let
+    [count : i64 (+ (array-length records) (array-length runtime))]
     [wanted : names.Map (names.with-capacity 64)]
-    [seen : (__tl_dyn-array bool) (__tl_make-array bool (array-length records))]
+    [all : (__tl_dyn-array String) (__tl_make-array String count)]
+    [seen : (__tl_dyn-array bool) (__tl_make-array bool count)]
     (for [i (iterator.range 0 (array-length records))]
-      (names.insert-ref!
-        (&mut wanted)
-        (string.copy (& (array-ref records i)))
-        i))
+      (set! (array-ref all i) (string.copy (& (array-ref records i)))))
+    (for [i (iterator.range 0 (array-length runtime))]
+      (set!
+        (array-ref all (+ (array-length records) i))
+        (string.copy (& (array-ref runtime i)))))
+    (for [i (iterator.range 0 count)]
+      (when
+        (>= (lookup (& wanted) (& (array-ref all i))) 0)
+        (return
+          (Err
+            (cat.str-cat
+              "dynamic binding: "
+              (string.copy (& (array-ref all i)))
+              ": export named twice by the records and runtime exports"))))
+      (names.insert-ref! (&mut wanted) (string.copy (& (array-ref all i))) i))
     (for [i (iterator.range 0 (array-length p.dynsym))]
       (let
         [symbol : i64 (array-ref p.dynsym i)]
@@ -1096,15 +1180,17 @@
                   (cat.str-cat
                     "dynamic binding: "
                     (string.copy (& s.name))
-                    ": exported but absent from the export records"))))
+                    ": exported but absent from the export records and runtime exports"))))
             (set! (array-ref seen at) true)))))
-    (for [i (iterator.range 0 (array-length records))]
+    (for [i (iterator.range 0 count)]
       (unless
         (array-ref seen i)
         (return
           (Err
             (cat.str-cat
               "dynamic binding: "
-              (string.copy (& (array-ref records i)))
-              ": export record has no exported definition")))))
+              (string.copy (& (array-ref all i)))
+              (if (< i (array-length records))
+                ": export record has no exported definition"
+                ": runtime export has no exported definition"))))))
     (Ok)))

@@ -950,6 +950,7 @@
 ;: Indicate whether to enumerate, skip dispatch or close after preflight failure.
 (defenum EnumerationStart
   (:lifetimes ctl cancel-life)
+  (:must-use)
   (Enumerate (EnumerationCall ctl cancel-life))
   (SkipEnumeration Failure)
   (AbortEnumeration Failure))
@@ -1058,6 +1059,7 @@
 ;: Indicate whether to sign, skip dispatch or close after preflight failure.
 (defenum SigningStart
   (:lifetimes ctl cancel-life)
+  (:must-use)
   (Sign i64 (SigningCall ctl cancel-life))
   (SkipSigning Failure)
   (AbortSigning Failure))

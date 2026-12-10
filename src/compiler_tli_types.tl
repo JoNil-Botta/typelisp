@@ -7,7 +7,7 @@
 (define tli-magic : i64
   0x00494c54)
 (define tli-schema-version : i64
-  9)
+  10)
 (define tli-header-size : i64
   144)
 
@@ -262,8 +262,14 @@
 ;; value of its parameter types may reach it.
 (define tli-fn-arena-callback : i64
   32768)
+
+;; The function's safe code reaches a call through a function value of a
+;; signature its `spawn-call-set` cannot name: a spawned-task check routes it
+;; to every callback.
+(define tli-fn-spawn-calls-any : i64
+  65536)
 (define tli-fn-effect-flags-mask : i64
-  65535)
+  131071)
 (define tli-macro-uses-expr-type : i64
   16)
 (define tli-compact-body-has-ir : i64
@@ -287,6 +293,15 @@
   ;; The module record's `global-write-sets` row listing the globals the
   ;; function writes, else -1.
   (global-write-set i64)
+  ;; The `global-write-sets` rows listing the globals the function writes and
+  ;; reads as a spawned-task check sees it, `unsafe` code exempt, else -1
+  ;; (#11179).
+  (spawn-write-set i64)
+  (spawn-read-set i64)
+  ;; The record's `arena-call-sets` row naming the `(-> params ret)`
+  ;; signatures of the calls through function values the function's safe
+  ;; code reaches, transitively, else -1 (#11168).
+  (spawn-call-set i64)
   (call-memory i64)
   (call-clean u8)
   (return-alias i64)
@@ -371,12 +386,13 @@
   (values (__tl_dyn-array TliValueDecl))
   (macros (__tl_dyn-array TliMacroHandle))
   (dispatches (__tl_dyn-array TliDispatchDecl))
-  ;; Each distinct `(-> params unit)` call signature of an arena-store bucket
-  ;; a summary reaches, once; a consumer recomputes each bucket from it.
+  ;; Each distinct call signature a summary reaches, once: `(-> params unit)`
+  ;; for an arena-store bucket, whose consumer recomputes the bucket from the
+  ;; parameters, and `(-> params ret)` for a spawn call set.
   (arena-call-types (__tl_dyn-array TliType))
   ;; Each distinct set of `arena-call-types` indices a summary reaches, once.
   (arena-call-sets (__tl_dyn-array (__tl_dyn-array i64)))
-  ;; Each distinct non-empty list of globals a summary writes, once.
+  ;; Each distinct non-empty list of globals a summary writes or reads, once.
   (global-write-sets (__tl_dyn-array (__tl_dyn-array TliGlobalWrite)))
   (templates TliTemplatePayload))
 

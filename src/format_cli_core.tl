@@ -4,13 +4,13 @@
 ;; the formatter tests can run the `fmt` command without duplicating a `main`.
 (import stdlib.iterator)
 (import stdlib.str_cat_runtime as str_cat)
-(import stdlib.byte_buf)
 (import stdlib.clone)
 (import stdlib.io)
 (import stdlib.string)
 (import stdlib.vector)
 (import (vector.vector String) as fmt_svec)
 (import cli_option_core as cli_option)
+(import source_text_core as source_text)
 (import compiler_diagnostic as cdiag)
 (import format_tokens as tokens)
 (import format_rules)
@@ -31,47 +31,19 @@
   (Ok FmtConfig)
   (Err String))
 
-(defenum ResultFmtWrite
-  (:must-use)
-  (Ok)
-  (Err String))
-
-(define (fmt-write-error-message [path : String] [error : io.IoError])
-  (:cold) : String
-  (str_cat.str-cat "fmt: failed to write " path ": " (io.error-message error)))
-
-(define (fmt-try-write-formatted-file [path : String] [formatted : String])
-  (:cold) : ResultFmtWrite
-  (match (io.try-write-file (& path) (byte_buf.str-as-bytes (& formatted)))
-    [(OkIoUnit) Ok]
-    [(ErrIoUnit error) (Err (fmt-write-error-message path error))]))
-
-(define (fmt-write-formatted-file [path : String] [formatted : String])
-  (:cold) : i64
-  (match (fmt-try-write-formatted-file path formatted)
-    [(Ok) 0]
-    [(Err message)
-      (io.print-error
-        (cdiag.compiler-diagnostic-tool-message
-          (ToolWrite)
-          (str_cat.str-cat message "\n")))
-      1]))
-
 (define (fmt-source-error-message
   [path : String]
   [err : tokens.FormatSourceError])
   (:cold) : String
-  (let
-    [span : tokens.FormatSourceSpan (tokens.format-source-error-span err)]
-    (cdiag.compiler-diagnostic-render-tool-source
-      (&
-        (cdiag.compiler-diagnostic-tool
-          (FmtParse)
-          (cdiag.compiler-diagnostic-simple
-            path
-            (tokens.format-source-span-start-line span)
-            (tokens.format-source-span-start-col span)
-            (tokens.format-source-error-message err)))))))
+  (cdiag.compiler-diagnostic-render-tool-source
+    (&
+      (cdiag.compiler-diagnostic-tool
+        (FmtParse)
+        (cdiag.compiler-diagnostic-simple
+          path
+          err.span.start-line
+          err.span.start-col
+          err.message)))))
 
 (define (fmt-config-from [start : i64] [count : i64])
   (:cold) : ResultFmtConfig
@@ -218,13 +190,6 @@
         [file-status : i64
           (cond
             [(not file.changed) file.status]
-            ;; Windows lacks the rooted file identity, attribute and guard
-            ;; operations (#7560), durable namespace publication and owned
-            ;; entry reopen/cleanup (#7410, #7109), and a directory reopen
-            ;; (#10683) that rewrite_tx needs, so each file is still written
-            ;; on its own there, without stale-input detection or rollback.
-            [(cfg windows true false)
-              (fmt-write-formatted-file path file.formatted)]
             [else
               (fmt_cvec.push-ref!
                 (&mut changes)
@@ -253,7 +218,8 @@
     has-manifest)
     [(Err failure)
       (io.print-error
-        (package_source_core.package-source-render-tool-failure failure))
+        (source_text.ensure-trailing-newline
+          (package_source_core.package-source-render-tool-failure failure)))
       1]
     [(Ok source-set)
       (match (target_cfg.compiler-target-cfg-conflict
@@ -264,12 +230,13 @@
         [(None) (fmt-files check source-set.sources 0)]
         [(OpposingAlias alias target required-target)
           (io.print-error
-            (load.compiler-load-render-package-diagnostic
-              (load.compiler-package-target-cfg-diagnostic
-                (& source-set.manifest-path)
-                alias
-                target
-                required-target)))
+            (source_text.ensure-trailing-newline
+              (load.compiler-load-render-package-diagnostic
+                (load.compiler-package-target-cfg-diagnostic
+                  (& source-set.manifest-path)
+                  alias
+                  target
+                  required-target))))
           1])]))
 
 ;; Run the `fmt` command over arguments starting at `start` (the index of the

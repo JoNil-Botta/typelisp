@@ -1,0 +1,2 @@
+{"path":"tests/spmd/masked_move_fault_suppression.tl","owner":"decl-v1/6:define4:main","rule":"noncanonical-boolean-expression","kind":"tokens-v1","anchor":"2CE/1/1:(12/3:not1/1:(12/1:=12/19:source-guard-status11/1:02/1:)2/1:)","provenance":"editable-source","occurrence":0}
+{"path":"tests/spmd/masked_move_fault_suppression.tl","owner":"decl-v1/6:define4:main","rule":"noncanonical-boolean-expression","kind":"tokens-v1","anchor":"2CE/1/1:(12/3:not1/1:(12/1:=12/24:destination-guard-status11/1:02/1:)2/1:)","provenance":"editable-source","occurrence":0}

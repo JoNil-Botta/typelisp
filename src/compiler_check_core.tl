@@ -393,6 +393,16 @@
               (compiler-check-diagnostics-with-fallback-path (deref diag) path))
             (compiler-check-advisories-for-job job-state)))])))
 
+;; A load that reported several independent failures returns the last one and
+;; keeps all of them for the session to take; check reports every one.
+(define (compiler-check-load-diagnostics
+  [diag : (Box cdiag.CompilerDiagnostic)])
+  (:cold) : (Box cdiag.CompilerDiagnosticList)
+  (box
+    (compiler_load.compiler-load-session-take-load-diagnostics
+      (& compiler_load.compiler-load-active-session-state)
+      (__tl-box-place diag))))
+
 (define (compiler-check-loaded-with-prelude
   [path : String]
   [prelude-decls : ast.AstDeclList]
@@ -449,7 +459,7 @@
       (begin
         (cfg compile-profile (compiler-check-profile-finish "load"))
         (Err
-          (cdiag.compiler-diagnostic-list-box-single diag)
+          (compiler-check-load-diagnostics diag)
           (compiler-check-advisories-for-job job-state)))]))
 
 (define (compiler-check-entry-parse
@@ -559,7 +569,7 @@
       (begin
         (cfg compile-profile (compiler-check-profile-finish "load"))
         (Err
-          (cdiag.compiler-diagnostic-list-box-single diag)
+          (compiler-check-load-diagnostics diag)
           (compiler-check-advisories-for-job job-state)))]))
 
 (define (compiler-check-file-with-roots
@@ -886,7 +896,7 @@
                 (begin
                   (cfg compile-profile (compiler-check-profile-finish "load"))
                   (Err
-                    (cdiag.compiler-diagnostic-list-box-single diag)
+                    (compiler-check-load-diagnostics diag)
                     (compiler-check-advisories-for-job job-state)))])]
           (compiler-check-package-finish-tli-and-deps!)
           result)])))
@@ -1113,7 +1123,7 @@
                 (begin
                   (cfg compile-profile (compiler-check-profile-finish "load"))
                   (Err
-                    (cdiag.compiler-diagnostic-list-box-single diag)
+                    (compiler-check-load-diagnostics diag)
                     (compiler-check-advisories-for-job job-state)))])]
           (compiler_load.compiler-load-tli-release!)
           result)])))

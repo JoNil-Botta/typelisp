@@ -1,0 +1,2 @@
+{"path":"src/compiler_archive_tests.tl","owner":"decl-v1/4:test33:owned-long-name-table-diagnostics","rule":"unknown-string-escape","kind":"tokens-v1","anchor":"2:\\01/13/5:\"x\\0\"","provenance":"editable-source","occurrence":0}
+{"path":"src/compiler_archive_tests.tl","owner":"decl-v1/6:define26:assert-second-symbol-error","rule":"redundant-reborrow","kind":"tokens-v1","anchor":"1/1/1:(12/1:&12/4:data2/1:)","provenance":"editable-source","occurrence":0}

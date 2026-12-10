@@ -347,6 +347,45 @@
           false
           "(define (outer)"))]))
 
+;; Doctest collects an import alias's examples from the occurrence `typelisp
+;; doc` publishes: the first documented one. An undocumented earlier occurrence
+;; does not count, and other aliases keep their own examples.
+(define (doc-test-duplicate-alias-ok?) : bool
+  (match (doc_test.doc-test-extract-source
+    "(import string as text)
+;: Published.
+;: ```typelisp
+;: (define first : i64 1)
+;: ```
+(import string as text)
+;: Duplicate.
+;: ```typelisp
+;: (define duplicate : i64 2)
+;: ```
+(import string as text)
+;: Other alias.
+;: ```typelisp
+;: (define other : i64 3)
+;: ```
+(import string as words)
+")
+    [(Extraction examples errors)
+      (and
+        (= (doc_test.doc-test-error-list-count errors) 0)
+        (= (doc_test.doc-test-example-list-count examples) 2)
+        (doc-test-example-ok?
+          (doc_test.doc-test-example-list-ref examples 0)
+          1
+          3
+          false
+          "(define first")
+        (doc-test-example-ok?
+          (doc_test.doc-test-example-list-ref examples 1)
+          2
+          13
+          false
+          "(define other"))]))
+
 (define (doc-test-legacy-item-smoke-ok?) : bool
   (match (doc_test.doc-test-extract-source
     ";: Legacy item docs
@@ -455,6 +494,9 @@
       (unless
         (doc-test-in-form-comments-ok?)
         (return (io.panic "doc-test: in-form doc comment smoke mismatch")))
+      (unless
+        (doc-test-duplicate-alias-ok?)
+        (return (io.panic "doc-test: duplicate import alias smoke mismatch")))
       (unless
         (doc-test-legacy-item-smoke-ok?)
         (return (io.panic "doc-test: legacy item smoke mismatch")))
@@ -948,7 +990,7 @@ typecheck: return type mismatch"))]
           (compiler_load.compiler-pkg-deps-empty))]
       (and
         (doc_test.doc-test-run-report-ok? (& report))
-        (= (doc_test.doc-test-run-report-count report) 3)))))
+        (= (doc_test.doc-test-run-report-count-ref (& report)) 3)))))
 
 (define (doc-test-advisory-list-single [diagnostic : cdiag.CompilerDiagnostic]) : cdiag.CompilerAdvisoryList
   (let

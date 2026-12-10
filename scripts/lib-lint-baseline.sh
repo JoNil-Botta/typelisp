@@ -1,25 +1,62 @@
 # lib-lint-baseline.sh - shared repository lint-baseline helpers for the lint
 # gates (docs/lint-baselines.md). Source after ROOT is set.
 
-LINT_BASELINE="$ROOT/scripts/typelisp-source-lint-baseline.jsonl"
+# The baseline is sharded per source: the rows of repository path P live in
+# $LINT_BASELINE/P.jsonl, without the artifact header, in canonical order. A
+# change to one source's debt touches only that source's shard.
+LINT_BASELINE="$ROOT/scripts/typelisp-source-lint-baseline.d"
+LINT_BASELINE_HEADER='{"version":1,"package":"typelisp"}'
 
-# lint_baseline_select LIST OUT: write the baseline rows for the sources named
-# in LIST (one repository-relative path per line) to OUT. Succeeds only when at
-# least one row applies; the chunk then checks against OUT instead of --check.
+# lint_baseline_select LIST OUT: assemble the baseline artifact for the sources
+# named in LIST (one repository-relative path per line) in OUT. Succeeds only
+# when at least one row applies; the chunk then checks against OUT instead of
+# --check. Canonical order sorts rows by path first, so shards are joined in
+# byte order of their paths.
 lint_baseline_select() {
-    [ -f "$LINT_BASELINE" ] || return 1
     rm -f "$2"
-    awk -F '"' -v out="$2" '
-        FILENAME == ARGV[1] { if ($0 != "") chunk[$0] = 1; next }
-        FNR == 1 { header = $0; next }
-        ($4 in chunk) {
-            if (!rows++) print header > out
-            print > out
-        }
-        END { exit rows ? 0 : 1 }
-    ' "$1" "$LINT_BASELINE"
+    printf '%s\n' "$LINT_BASELINE_HEADER" > "$2.tmp"
+    LC_ALL=C sort -u "$1" | while IFS= read -r _select_path; do
+        [ -z "$_select_path" ] || [ ! -f "$LINT_BASELINE/$_select_path.jsonl" ] ||
+            cat "$LINT_BASELINE/$_select_path.jsonl"
+    done >> "$2.tmp"
+    if [ "$(wc -l < "$2.tmp")" -gt 1 ]; then
+        mv "$2.tmp" "$2"
+    else
+        rm -f "$2.tmp"
+        return 1
+    fi
 }
 
+# lint_baseline_write ARTIFACT DIR: replace the shard directory DIR with the
+# rows of ARTIFACT (a canonical artifact with the repository header), one shard
+# per path. A source without rows has no shard, so shards that become empty are
+# deleted.
+lint_baseline_write() {
+    IFS= read -r _write_header < "$1" || _write_header=
+    if [ "$_write_header" != "$LINT_BASELINE_HEADER" ]; then
+        echo "lint_baseline_write: $1: unexpected header: $_write_header" >&2
+        return 1
+    fi
+    rm -rf "$2.tmp"
+    mkdir -p "$2.tmp" || return 1
+    tail -n +2 "$1" | cut -d '"' -f 4 | uniq | while IFS= read -r _write_path; do
+        mkdir -p "$(dirname "$2.tmp/$_write_path")" || exit 1
+    done || { rm -rf "$2.tmp"; return 1; }
+    tail -n +2 "$1" | awk -F '"' -v dir="$2.tmp" '
+        $4 != path {
+            if ($4 in written) {
+                print "lint_baseline_write: rows of " $4 " are not contiguous" > "/dev/stderr"
+                exit 1
+            }
+            if (shard != "") close(shard)
+            path = $4
+            written[path] = 1
+            shard = dir "/" path ".jsonl"
+        }
+        { print > shard }
+    ' || { rm -rf "$2.tmp"; return 1; }
+    rm -rf "$2" && mv "$2.tmp" "$2"
+}
 
 # lint_baseline_clean STDOUT: baseline mode lets warnings pass, so succeed only
 # when the summary reports no new and no unbaselineable finding.

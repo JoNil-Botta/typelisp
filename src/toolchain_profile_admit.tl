@@ -17,8 +17,8 @@
   (Admitted n.NativeToolchainProfile (__tl_dyn-array u8) n.ContentIdentity)
   (AdmitRejected String String))
 
-;: Every v1 capability kind in canonical order.
-(define (capability-kinds) : (Array n.CapabilityKind 34)
+;: Every capability kind in canonical order.
+(define (capability-kinds) : (Array n.CapabilityKind 35)
   (array
     (n.ObjectInputs)
     (n.ArchiveInputs)
@@ -53,7 +53,8 @@
     (n.OutputArchive)
     (n.OutputElfDso)
     (n.OutputPeDll)
-    (n.OutputImportLibrary)))
+    (n.OutputImportLibrary)
+    (n.OutputDynamic)))
 
 ;: The last `/`-separated component of a normalized relative path.
 (define (leaf [text : (& s str)]) : String

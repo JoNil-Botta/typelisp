@@ -976,3 +976,42 @@
           (test.assert-true
             (and (not validation.ok) located)
             "resolved profile defaults and runtime-family contracts cannot remain implicit"))))))
+
+(test
+  native-link-profile-tool-and-search-root-rows
+  (let
+    [input : n.NativeLinkSemanticInput (support.sample false)]
+    [limits : core.NativeLinkLimits (core.default-limits)]
+    [identity : n.ContentIdentity
+      (n.ContentIdentity (cast 1 : u32) (make-array u8 32))]
+    (set!
+      input.profile.tools
+      (__tl_make-array
+        (n.ProfileTool
+          "ld"
+          (n.LinkerRole)
+          "nowhere"
+          "bin/ld"
+          (cast 1 : u64)
+          identity)
+        (n.ProfileTool
+          "ld"
+          (n.LinkerRole)
+          "nowhere"
+          "../ld"
+          (cast 1 : u64)
+          identity)))
+    (set!
+      input.profile.search-roots
+      (__tl_make-array (n.ProfileSearchRoot "nowhere" "/usr/lib")))
+    (let
+      [checked : core.NativeLinkValidation (core.validate (& input) (& limits))]
+      (test.assert-true
+        (support.has-reason? (& checked) (core.UnknownRoot))
+        "tool and search-root rows name declared roots")
+      (test.assert-true
+        (support.has-reason? (& checked) (core.InvalidPath))
+        "tool and search-root paths are normalized and relative")
+      (test.assert-true
+        (support.has-reason? (& checked) (core.DuplicateKey))
+        "tool ids are unique"))))

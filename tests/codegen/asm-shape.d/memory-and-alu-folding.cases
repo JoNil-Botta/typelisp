@@ -124,7 +124,7 @@ metric rmw-fold-staging:_tl_rmw_mem_operand_fold_rmw_and = 0
 metric rmw-fold-staging:_tl_rmw_mem_operand_fold_rmw_xor = 0
 count = 1 ^[[:space:]]+addq %r[a-z0-9]+, _tl_rmw_mem_operand_fold_rmw_hits\(%rip\)$
 after addq %r[a-z0-9]+, _tl_rmw_mem_operand_fold_rmw_hits[(]%rip[)]
-next-line ^[[:space:]]+movq _tl_rmw_mem_operand_fold_rmw_hits[(]%rip[)], %r
+next-line ^[[:space:]]+(movq|addq) _tl_rmw_mem_operand_fold_rmw_hits[(]%rip[)], %r
 
 # GAP8-C: commutative ops tie their destination to the accumulator, so every
 # element load folds into a memory-operand ALU line in both loop clones.

@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/cli/loader-partial-diagnostics.cases	stage2-loader-partial-diagnostics	@corpus	Loader partial diagnostics cases.

@@ -765,3 +765,98 @@ stdout empty
 stderr contains doc: module `stdlib.vector.generated.i64` has conflicting module docs
 test "$(cat "{{dir}}/conflict.md")" = "previous output"
 cwd -
+
+# Doc, doctest, fmt and config show errors end with a newline, as expand does.
+case doc-usage-error-newline
+file malformed.pkg
+(package
+  (name "x"
+  (bogus 1))
+end-file
+step doc-unknown-flag
+run doc --bogus
+exit 1
+stdout empty
+stderr contains doc: unknown flag --bogus
+sh test "$(tail -c 1 "{{stderr}}" | od -An -tu1 | tr -d '[:space:]')" = 10
+step doc-test-unknown-flag
+run doc --test --target linux-x86_64
+exit 1
+stdout empty
+stderr contains doc: unknown flag --target
+sh test "$(tail -c 1 "{{stderr}}" | od -An -tu1 | tr -d '[:space:]')" = 10
+step doc-test-batch-conflict
+run doc --test --batch list.txt --manifest-path typelisp.pkg
+exit 1
+stdout empty
+stderr contains doc: cannot combine --batch with --manifest-path
+sh test "$(tail -c 1 "{{stderr}}" | od -An -tu1 | tr -d '[:space:]')" = 10
+step doc-missing-manifest
+run doc --manifest-path "{{dir}}/missing.pkg"
+exit 1
+stdout empty
+stderr contains invalid package manifest
+sh test "$(tail -c 1 "{{stderr}}" | od -An -tu1 | tr -d '[:space:]')" = 10
+step doc-load-missing-source
+run doc --load "{{dir}}/missing.tl" "{{dir}}/missing.md"
+exit 1
+stdout empty
+stderr contains cannot read
+sh test "$(tail -c 1 "{{stderr}}" | od -An -tu1 | tr -d '[:space:]')" = 10
+step fmt-missing-manifest
+run fmt --manifest-path "{{dir}}/missing.pkg"
+exit 1
+stdout empty
+stderr contains invalid package manifest
+sh test "$(tail -c 1 "{{stderr}}" | od -An -tu1 | tr -d '[:space:]')" = 10
+step doc-malformed-manifest
+run doc --manifest-path "{{dir}}/malformed.pkg"
+exit 1
+stdout empty
+stderr contains invalid package manifest
+sh test "$(tail -c 1 "{{stderr}}" | od -An -tu1 | tr -d '[:space:]')" = 10
+sh test "$(tail -c 2 "{{stderr}}" | od -An -tu1 | tr -d '[:space:]')" != 1010
+step fmt-malformed-manifest
+run fmt --manifest-path "{{dir}}/malformed.pkg"
+exit 1
+stdout empty
+stderr contains invalid package manifest
+sh test "$(tail -c 1 "{{stderr}}" | od -An -tu1 | tr -d '[:space:]')" = 10
+sh test "$(tail -c 2 "{{stderr}}" | od -An -tu1 | tr -d '[:space:]')" != 1010
+step config-show-missing-manifest
+run config show --manifest-path "{{dir}}/missing.pkg"
+exit 1
+stdout empty
+stderr contains invalid package manifest
+sh test "$(tail -c 1 "{{stderr}}" | od -An -tu1 | tr -d '[:space:]')" = 10
+
+# Doctest runs an import alias's examples once, from the occurrence `typelisp
+# doc` publishes: the first documented one.
+case doc-test-duplicate-import-alias
+file dup_alias.tl
+;# Module docs.
+
+;: Published alias.
+;: ```typelisp
+;: (define first : i64 1)
+;: ```
+(import string as text)
+
+;: Duplicate alias.
+;: ```typelisp
+;: (define duplicate : i64 2)
+;: ```
+(import string as text)
+
+(define (main) : i64 0)
+end-file
+step doc-test-duplicate-import-alias
+run doc --test "{{dir}}/dup_alias.tl"
+stderr empty
+stdout contains Doc tests passed: 1 example(s)
+step doc-duplicate-import-alias
+run doc "{{dir}}/dup_alias.tl" "{{dir}}/dup_alias.md"
+stderr empty
+in file {{dir}}/dup_alias.md
+contains Published alias.
+not-contains Duplicate alias.

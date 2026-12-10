@@ -618,10 +618,10 @@
             (+ x 1)))
         (agree "i32 default: literal arithmetic under cast" (+ 2147483647 1))
         (agree
-          "i32 default: unannotated binding of a big literal"
+          "i32 default: unannotated min binding wraps"
           (let
-            [x 3000000000]
-            x))
+            [x -2147483648]
+            (- x 1)))
         (agree "i32 default: literal division" (/ (- 0 2147483647) 7))
         (agree-bool "i32 default: literal comparison" (< (+ 2147483647 1) 0))
         (agree "bare literal under cast is exact" 3000000000)

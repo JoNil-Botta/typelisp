@@ -3752,16 +3752,13 @@
   [module-id : i64]
   [handle-index-offset : i64]) : CompilerRegistries
   (let
-    [enclosing-arena : i64 (arena.tl_arena_current)]
-    [index-arena : i64 (arena.tl_arena_make)]
-    [_switch-to-index : unit
-      (unsafe
-        (arena.tl_arena_set index-arena))]
-    [decl-index : ModuleDeclIndex
-      (compiler-symbols-build-module-decl-index all-decls)]
-    [_restore-enclosing : unit
-      (unsafe
-        (arena.tl_arena_set enclosing-arena))]
+    ;; The index only serves the alias walk below; the registries it feeds stay
+    ;; in the caller's arena.
+    [index-arena : arena.Arena (arena.make)]
+    [decl-index
+      (in-arena
+        index-arena
+        (compiler-symbols-build-module-decl-index all-decls))]
     [result : CompilerRegistries
       (let
         [cur-registries : CompilerRegistries registries]
@@ -3794,8 +3791,7 @@
               [(Module next-module) (set! cur-module-id next-module)]
               [_ unit])))
         cur-registries)]
-    (unsafe
-      (arena.tl_arena_destroy index-arena))
+    (arena.destroy-safe! index-arena)
     result))
 
 (define (build-compiler-registry-aliases-list

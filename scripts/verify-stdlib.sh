@@ -518,7 +518,7 @@ stdlib/tests/crypto_aes_work_inline.tl|pass|-
 stdlib/tests/crypto_aes_key_reuse_reject.tl|fail|use of moved value `key`
 stdlib/tests/crypto_aes_variant_reject.tl|fail|argument 1 type mismatch
 stdlib/tests/crypto_aes_clone_reject.tl|fail|gen-clone: unsupported cleanup-owning type struct_24_stdlibZ2ecrypto_aes_core14_Aes128Schedule at clone.deep
-stdlib/tests/crypto_aes_format_reject.tl|fail|format: unsupported nominal type struct_24_stdlibZ2ecrypto_aes_core14_Aes256Schedule
+stdlib/tests/crypto_aes_format_reject.tl|fail|format: unsupported nominal type Aes256Schedule defined in module stdlib.crypto_aes_core
 stdlib/tests/crypto_aes_raw_reject.tl|fail|cannot hold by value the opaque type stdlib.crypto_secret/SecretStorage
 stdlib/tests/crypto_aes_rounds_reject.tl|fail|encrypt-checked! requires unsafe context
 stdlib/tests/crypto_aes_composed_reject.tl|fail|encrypt-composed-128! requires unsafe context

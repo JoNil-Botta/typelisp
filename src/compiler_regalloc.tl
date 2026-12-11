@@ -13238,9 +13238,6 @@
 (define compiler-reg-block-weights-frequency? : bool
   true)
 
-(define (compiler-reg-block-weights-set-frequency! [on : bool]) : unit
-  (set! compiler-reg-block-weights-frequency? on))
-
 ;; Iterative DFS from block 0 over the successor CSR: `post` receives the
 ;; postorder, `edge-back` marks (1) every edge that closed on a block still on
 ;; the stack. Returns the number of blocks visited.
@@ -38945,20 +38942,6 @@
     type-info
     (compiler-reg-assignment-table-empty)))
 
-(define (compiler-reg-plan-function-scalar-cold-with-type-segment-bases-for-abi-with-types-and-advisory-sink
-  [type-segment-bases : i64]
-  [target-abi : cabi.CompilerRegTargetAbi]
-  [func : (& ir.CompilerIrFunction)]
-  [forced-spill-from : i64]
-  [type-info : CompilerRegVarTypes]
-  [_advisory-sink : cdiag.CompilerAdvisorySink]) : CompilerRegPlan
-  (compiler-reg-plan-function-scalar-cold-with-type-segment-bases-for-abi-with-types
-    type-segment-bases
-    target-abi
-    func
-    forced-spill-from
-    type-info))
-
 (define (compiler-reg-plan-function-scalar-cold-for-abi-with-types
   [target-abi : cabi.CompilerRegTargetAbi]
   [func : (& ir.CompilerIrFunction)]
@@ -45646,67 +45629,6 @@
             mask
             (compiler-reg-scratch-location-mask (& (array-ref items var)))))))
     mask))
-
-(define (compiler-reg-scratch-borrow-cost
-  [target-abi : cabi.CompilerRegTargetAbi]
-  [plan : (& CompilerRegPlan)]
-  [vars : i64]
-  [seq : (& ir.CompilerIrBlockSeq)]
-  [weights : (& (__tl_dyn-array i64))]) : i64
-  (let
-    [assignments : CompilerRegAssignmentTable
-      (compiler-reg-plan-assignments plan)]
-    [index : CompilerRegIntervalIndex
-      (compiler-reg-interval-index-build
-        (&
-          (compiler-reg-plan-intervals
-            (owned_view.compiler-owned-reference-shared-view plan)))
-        vars)]
-    [candidates : i64
-      (bit-or
-        (compiler-reg-scratch-borrow-volatile-mask target-abi)
-        (bit-and
-          (compiler-reg-scratch-borrow-csr-mask target-abi)
-          (compiler-reg-scratch-plan-home-mask assignments vars)))]
-    [window : i64 (/ (compiler-reg-scratch-borrow-window) 2)]
-    [count : i64 (ir.compiler-ir-block-seq-count seq)]
-    [instruction : i64 0]
-    [total : i64 0]
-    (for [block (iterator.range 0 count)]
-      (match (ir.compiler-ir-block-seq-ref seq block)
-        [(Block _ instrs)
-          (let
-            [slots : (__tl_dyn-array ir.CompilerIrInstr) instrs.slots]
-            [len : i64 instrs.len]
-            [weight : i64
-              (if (< block (array-length weights))
-                (array-ref weights block)
-                1)]
-            (for [i (iterator.range 0 len)]
-              (let
-                [demand : i64
-                  (compiler-reg-scratch-borrow-demand
-                    assignments
-                    (& (array-ref slots i)))]
-                (if (> demand 0)
-                  (if (=
-                    (bit-and
-                      candidates
-                      (bit-xor
-                        (compiler-reg-scratch-occupied-mask
-                          assignments
-                          index
-                          vars
-                          instruction
-                          (+ instruction window))
-                        -1))
-                    0)
-                    (+= total (* 2 (* demand weight)))
-                    unit)
-                  unit)
-                (+= instruction 1)))
-            unit)]))
-    total))
 
 (define (compiler-reg-caller-save-remap-fill!
   [remap : (&mut remap (__tl_dyn-array i64))]

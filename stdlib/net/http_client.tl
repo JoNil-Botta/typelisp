@@ -87,9 +87,10 @@
 ;# plaintext. A TLS failure names the `tls-handshake` phase, or
 ;# `tls-unsupported-certificate` when the server's chain needs an algorithm
 ;# this client does not implement; a body cut off without close_notify is
-;# incomplete and never pooled. A client whose `tls` is `connector.HttpTlsOff` returns `ClientUnsupportedTransport` for `https`
-;# without opening a connection. Errors carry categories and canonical
-;# origins only.
+;# incomplete and never pooled. A client whose `tls` is
+;# `connector.HttpTlsOff` returns `ClientUnsupportedTransport` for `https`
+;# without opening a connection. Errors carry categories and canonical origins
+;# only.
 ;#
 ;# ```typelisp
 ;# (import stdlib.net.http_client as client)

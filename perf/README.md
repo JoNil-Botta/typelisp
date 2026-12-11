@@ -609,14 +609,20 @@ only the change that moves a counter has to refresh its row:
   improvement is *inherited* when main's reference row, at the same sizes, is
   itself beyond the band and the PR's value is within the same tolerance of
   main's. An inherited row passes with a notice. Any other improvement fails
-  as `IMPROVEMENT (refresh the row)`, and so does every improvement when no
-  reference is found (local runs, API errors), exactly as before. A number
+  as `IMPROVEMENT (refresh the row)` when the reference is main's measurement
+  of the tested base itself (and in local runs). Against an older reference,
+  or none (a coalesced run never publishes one and is not counted in the 20),
+  main may have moved since, so the improvement is not attributed to the PR:
+  it is reported and passes with a notice. A number
   main measures beyond the band is also held to main from above: rising more
   than the tolerance above main's value fails as `REGRESSION against main`,
   so a stale row cannot absorb a regression.
 - The ratchet holds on main: the workflow's `Compiler scaling ratchet` job runs
-  `--main-check` on main's own record and fails while any row is outside its
-  band, a stale improvement included, until a PR refreshes the row. It also
+  `--main-check` on main's own record against the rows and, held from above
+  like a PR, against the previous main reference. Once main measures a number
+  beyond its band, that measurement is its budget: a later main commit back at
+  the row's old value fails as `REGRESSION against main`. A stale improvement
+  is a warning until a PR refreshes the row. The job also
   fails when main published no record (a failed scaling measurement is
   reported by the measure job but never fails it), so the self_compile and
   insn-exec references never depend on compiler scaling.

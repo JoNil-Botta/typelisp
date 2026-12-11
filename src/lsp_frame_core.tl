@@ -2951,7 +2951,8 @@
   [policy : (& lint_policy.LintPolicyResolution)]
   [session : i64]) : lint_driver_core.SelfhostLintSyntax
   ;; Never let a prior request's unsafe-surface cache survive into this one,
-  ;; and leave no cache pointer into the session after the pass.
+  ;; and leave neither an enabled classifier nor a cache pointer into the
+  ;; session after the pass.
   (lsp-in-compiler-session
     session
     (lint_driver_core.selfhost-lint-unsafe-surface-cache-reset!)
@@ -2964,6 +2965,7 @@
           stdlib-roots
           cfgs
           policy)]
+      (lint.lint-unused-unsafe-classifier-disable!)
       (lint_driver_core.selfhost-lint-unsafe-surface-cache-release!)
       syntax)))
 

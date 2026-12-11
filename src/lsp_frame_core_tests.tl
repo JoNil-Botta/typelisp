@@ -3760,6 +3760,13 @@
         (& (lsp.lsp-frame-memory-copy-stdout))
         "\"code\":\"unused-unsafe\"")
       (io.panic "a warned unused-unsafe rule did not run or publish"))
+    ;; The syntax pass leaves no classifier table or surface cache pointing
+    ;; into the session it ran in.
+    (unless
+      (and
+        (= lint_driver.selfhost-lint-unsafe-surface-cache-arena 0)
+        (not lint.lint-unused-unsafe-classifier-enabled))
+      (io.panic "an analysis left the unsafe classifier or its cache live"))
     (lsp.lsp-server-state-destroy! state)
     (tc.tc-job-state-retire-owned-storage! job)
     (lsp.lsp-frame-memory-reset!)

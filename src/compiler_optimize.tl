@@ -63201,6 +63201,7 @@
 (defstruct OptUnrollShape
   (loop-label i64)
   (pred-label i64)
+  (copies i64)
   (phi-count i64)
   (cond-index i64)
   (cond-var i64)
@@ -64709,6 +64710,7 @@
   (blocks (& blocks ir.CompilerIrBlockList))
   (label i64)
   (instrs (& instrs ir.CompilerIrInstrSeq))
+  (copies i64)
   (phi-count i64)
   (cond-var i64)
   (cond-index i64)
@@ -64738,6 +64740,58 @@
           false))]
     [_ false]))
 
+;; A unit increment between non-negative i64 literals reaches the exclusive
+;; bound without wrapping. An upper bound alone cannot pay for extra copies.
+;; Keep two whole groups and no scalar residue when the exit can skip the
+;; tail. Limit one load/store pair to half the compute group, below the
+;; threshold for doubling a private sum chain. More memory streams keep the
+;; small factor because their live bases compete for registers across copies.
+(define (opt-unroll-trip-copies
+  [ctx : (OptUnrollShapeCtx blocks instrs)]
+  [seed : (& ir.CompilerIrValue)]
+  [bound : (& ir.CompilerIrValue)]
+  [iphi-ty : (& ast.AstType)]
+  [ity : (& ast.AstType)]) : i64
+  (unless
+    (and
+      (= ctx.copies (opt-unroll-load-store-group-copies))
+      (= ctx.mode 0)
+      (opt-i64-type? iphi-ty)
+      (opt-i64-type? ity))
+    (return ctx.copies))
+  (let
+    [start : i64
+      (match seed
+        [(I64 s) s]
+        [_ (return ctx.copies)])]
+    [end : i64
+      (match bound
+        [(I64 b) b]
+        [_ (return ctx.copies)])]
+    (when (or (< start 0) (<= end start)) (return ctx.copies))
+    (let
+      [trips : i64 (- end start)]
+      [last : i64 (- (ir.compiler-ir-instr-seq-count ctx.instrs) 1)]
+      [body : i64 (- last ctx.phi-count)]
+      [k : i64 (/ (opt-unroll-group-copies) 2)]
+      [accesses : i64 0]
+      ;; The mixed class already requires at least one of each.
+      (for [pos (iterator.range ctx.phi-count last)]
+        (match (ir.compiler-ir-instr-seq-borrow ctx.instrs pos)
+          [(or (Load _ _ _) (StorePtr _ _ _) (StoreOwned _ _ _))
+            (+= accesses 1)]
+          [_ unit]))
+      (when (> accesses 2) (return ctx.copies))
+      (while (>= k (* 2 ctx.copies))
+        (when
+          (and
+            (>= trips (* 2 k))
+            (<= (* k body) (opt-unroll-const-max-instrs))
+            (= (% trips k) 0))
+          (return k))
+        (-= k 1))))
+  ctx.copies)
+
 (define (opt-unroll-shape-finish
   [ctx : (OptUnrollShapeCtx blocks instrs)]
   [iphi : i64]
@@ -64749,10 +64803,8 @@
   [step : i64]) : OptUnrollMaybeShape
   (let
     [copies : i64
-      (opt-unroll-body-copies
-        (& ctx.instrs.slots)
-        ctx.phi-count
-        (- (ir.compiler-ir-instr-seq-count ctx.instrs) 1))]
+      (opt-unroll-trip-copies ctx (& seed) (& bound) (& iphi-ty) (& ity))]
+    [_k : unit (opt-unroll-trace-k! copies)]
     [reason : i64
       (cond
         [(opt-cfg-block-exists?
@@ -64826,6 +64878,7 @@
             (OptUnrollShape
               ctx.label
               pred-label
+              copies
               ctx.phi-count
               ctx.cond-index
               ctx.cond-var
@@ -64929,6 +64982,7 @@
 ;; compare is.
 (defstruct OptUnrollLatchScan
   (label i64)
+  (copies i64)
   (phi-count i64)
   (last i64)
   (cond-var i64)
@@ -64951,6 +65005,7 @@
             blocks
             scan.label
             instrs
+            scan.copies
             scan.phi-count
             scan.cond-var
             scan.cond-index
@@ -64965,6 +65020,7 @@
   [blocks : (& ir.CompilerIrBlockList)]
   [label : i64]
   [instrs : (& ir.CompilerIrInstrSeq)]
+  [copies : i64]
   [phi-count : i64]
   [last : i64]
   [cond-var : i64]) : OptUnrollMaybeShape
@@ -64987,7 +65043,7 @@
               (+ last 1)
               (opt_i64_i64_map.with-capacity 32))]
           [scan : OptUnrollLatchScan
-            (OptUnrollLatchScan label phi-count last cond-var cond-index)]
+            (OptUnrollLatchScan label copies phi-count last cond-var cond-index)]
           ;; Lt is normally ascending. An invariant on the left identifies
           ;; the reversed strict descending spelling, floor < inext.
           [mode : i64
@@ -65114,8 +65170,7 @@
 
 ;; The cascade only ever refines a group the class already chose, and only
 ;; when that group is strictly coarser than the cascade factor: the
-;; load-and-store class (K=2) and the word-merge tier (K=4) keep their own
-;; factors.
+;; store-bearing classes are excluded by opt-unroll-cascade-body-ok?.
 (define (opt-unroll-cascade-count [copies : i64]) : i64
   (if (> copies (opt-unroll-cascade-copies))
     (opt-unroll-cascade-copies)
@@ -65165,7 +65220,7 @@
       [_ unit]))
   false)
 
-;; Why the load-and-store class gets K=2 rather than the K above. The refusal
+;; Why the load-and-store class defaults to K=2. The refusal
 ;; recorded on opt-unroll-body-instr-ok? is not about unrolling stores as such;
 ;; it is about the SIXTEEN-copy clone of a body that keeps a container pointer
 ;; and a loaded value live across every store, on loops whose trip counts are
@@ -65189,7 +65244,8 @@
 ;; The refusal is `opt-unroll-short-remainder?`, stated with its trip-count
 ;; argument beside the bound oracle below. It applies to THIS class and to the
 ;; word-merge tier, both of which are per-trip trades of the same shape; the
-;; x16 class and the cascade keep their admission untouched.
+;; x16 class and the cascade keep their admission untouched. Only an
+;; exact range can raise this default (opt-unroll-trip-copies).
 (define (opt-unroll-load-store-group-copies) : i64
   2)
 
@@ -65202,7 +65258,7 @@
 ;; recorded above is per EXTRA copy, so anything that doubles the clone again
 ;; re-opens it for the very bodies it was chosen for. This tier therefore
 ;; WIDENS nothing; it carves out a shape whose per-copy pressure is bounded by
-;; construction and leaves every other load-and-store body at 2.
+;; construction and leaves every other load-and-store body at the default.
 ;;
 ;; The shape: a pure WORD MERGE. Every memory access in the body is a 64-bit
 ;; integer load or store through a Gep over 64-bit integer elements, and every
@@ -65306,9 +65362,7 @@
         (+= count 1)))
     count))
 
-;; Body copies the rewrite emits, or 0 for a body no class admits. The shape
-;; scan refuses a 0 and the rewrite sizes both its copy loop and its guard's
-;; `bound - K` from the same answer, so admission and factor can never diverge.
+;; Class factor before trip sizing, or 0 for a body no class admits.
 (define (opt-unroll-body-copies
   [slots : (& (__tl_dyn-array ir.CompilerIrInstr))]
   [index : i64]
@@ -65333,8 +65387,7 @@
 ;; The body clauses of the shape, as the code of the FIRST one that refuses
 ;; (`ok` when the body is admitted), so the tracer names exactly the clause the
 ;; pass decided on and there is no second copy of the list to drift from. The
-;; class factor is recorded on the way past: it is what the line's `k=` reports
-;; and what the rewrite will size its clone and its guard from.
+;; class factor is recorded for early refusals, then refined with the counter.
 (define (opt-unroll-shape-scan
   [blocks : (& ir.CompilerIrBlockList)]
   [label : i64]
@@ -65376,7 +65429,14 @@
         [else (opt-unroll-reason-ok)])]
     (if (not (= reason (opt-unroll-reason-ok)))
       (opt-unroll-trace-refuse reason)
-      (opt-unroll-shape-counter blocks label instrs phi-count last cond-var))))
+      (opt-unroll-shape-counter
+        blocks
+        label
+        instrs
+        copies
+        phi-count
+        last
+        cond-var))))
 
 ;; B's self-loop latch: B holds at least `min-count` instructions and ends in
 ;; `branch (Var c) B X` with X another block. Answers c and the exit X.
@@ -65753,32 +65813,14 @@
             [_ false])])]
     [_ false]))
 
-;; Is this admitted shape one of the small tiers running a provably short
-;; remainder? The class factor is read from the same call the rewrite sizes its
-;; clone with, so admission and refusal can never disagree about which tier a
-;; body is in.
+;; Only ascending small tiers can have the byte-tail seed 8 * (n / 8).
 (define (opt-unroll-short-remainder?
   [blocks : (& ir.CompilerIrBlockList)]
-  [block : (& block ir.CompilerIrBlock)]
   [shape : (& OptUnrollShape)]) : bool
-  (match block
-    [(Block _ instrs)
-      (let
-        [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
-        [copies : i64
-          (opt-unroll-body-copies (& instrs.slots) shape.phi-count (- count 1))]
-        (and
-          ;; UNR-2: ASCENDING only. What `opt-unroll-short-remainder-seed?`
-          ;; recognises is the ascending byte-tail seed `8 * (n / 8)` against
-          ;; an ascending bound, and there is no descending spelling of it to
-          ;; recognise; asking it about a descending loop would be reading the
-          ;; two ends of the range the wrong way round.
-          (> shape.step 0)
-          (<= copies (opt-unroll-cascade-copies))
-          (opt-unroll-short-remainder-seed?
-            blocks
-            (& shape.seed)
-            (& shape.bound))))]))
+  (and
+    (> shape.step 0)
+    (<= shape.copies (opt-unroll-cascade-copies))
+    (opt-unroll-short-remainder-seed? blocks (& shape.seed) (& shape.bound))))
 
 ;; --- rewrite -----------------------------------------------------------------
 (define (opt-bce-version-alloc-var [cell : (&mut cell (__tl_dyn-array i64))]) : i64
@@ -67670,8 +67712,7 @@
     [(Block _ instrs)
       (let
         [last : i64 (- (ir.compiler-ir-instr-seq-count instrs) 1)]
-        [base : i64
-          (opt-unroll-body-copies (& instrs.slots) shape.phi-count last)]
+        [base : i64 shape.copies]
         (if (and
           (> base (opt-unroll-cascade-copies))
           (opt-unroll-body-has-bounds-check?
@@ -72335,7 +72376,7 @@
                     (cond
                       [(opt-loop-block-tainted? (& block))
                         (opt-unroll-trace-note! (opt-unroll-reason-addr-taken))]
-                      [(opt-unroll-short-remainder? blocks (& block) (& shape))
+                      [(opt-unroll-short-remainder? blocks (& shape))
                         (opt-unroll-trace-note!
                           (opt-unroll-reason-short-remainder))]
                       [else

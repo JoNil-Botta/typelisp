@@ -43100,6 +43100,110 @@ exit:
     42
     "the unrolled group falls out into a check that leaves for the exit when no trip remains, with the exit's reads merged"))
 
+(define (opt-unroll-test-trip-group
+  [seed : String]
+  [bound : String]
+  [step : String]
+  [expected : i64]) : unit
+  (let
+    [input
+      (irt.func
+        (str_cat.str-cat
+          "function @increment(n=%0:i64, data=%1:i64) -> i64 vars 8 {
+entry:
+  jump body
+body:
+  %2 = phi ["
+          seed
+          ", entry], [%6, body] : i64
+  %3 = gep %1, %2 : u8
+  %4 = load %3 : u8
+  %5 = add %4, 1 : u8
+  store_ptr %3, %5 : u8
+  %6 = add %2, "
+          step
+          " : i64
+  %7 = lt %6, "
+          bound
+          " : i64
+  branch %7, body, exit
+exit:
+  return %6
+}"))]
+    [out
+      (opt.opt-unroll-function
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (& input))]
+    [blocks (opt.opt-function-blocks out)]
+    (test.assert-true
+      (opt.opt-verify-ok? (& (opt.opt-verify-function (& out))))
+      "valid load/store loop after unroll")
+    (test.assert-i64-eq
+      (opt-unroll-test-count-store-ptr-in-block
+        blocks
+        (ir.compiler-ir-label "body__unroll_body"))
+      expected
+      "one store per copy, or no clone")
+    (test.assert-i64-eq
+      (opt-unroll-done-test-offset (& blocks))
+      (if (< expected 0)
+        -1
+        (- expected 1))
+      "guard admits a complete group with a zero-trip exit")))
+
+(test
+  unroll-load-store-trip-groups
+  (let
+    [two-loads
+      (irt.func
+        "function @merge(a=%0:i64, b=%1:i64) -> i64 vars 10 {
+entry:
+  jump body
+body:
+  %2 = phi [0, entry], [%8, body] : i64
+  %3 = gep %0, %2 : u32
+  %4 = load %3 : u32
+  %5 = gep %1, %2 : u32
+  %6 = load %5 : u32
+  %7 = add %4, %6 : u32
+  store_ptr %3, %7 : u32
+  %8 = add %2, 1 : i64
+  %9 = lt %8, 16 : i64
+  branch %9, body, exit
+exit:
+  return %8
+}")]
+    [merge
+      (opt.opt-unroll-function
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (& two-loads))]
+    (test.assert-i64-eq
+      (opt-unroll-done-test-offset (& (opt.opt-function-blocks merge)))
+      1
+      "a second load keeps the two-copy group even at sixteen trips")
+    (opt-unroll-test-trip-group "0" "8" "1" 4)
+    (opt-unroll-test-trip-group "3" "15" "1" 6)
+    (opt-unroll-test-trip-group
+      "9223372036854775791"
+      "9223372036854775807"
+      "1"
+      8)
+    (opt-unroll-test-trip-group "0" "7" "1" 2)
+    (opt-unroll-test-trip-group "0" "17" "1" 2)
+    (opt-unroll-test-trip-group "0" "%0" "1" 2)
+    (opt-unroll-test-trip-group "-8" "8" "1" 2)
+    ;; Subtracting these endpoints without checking order would yield 16.
+    (opt-unroll-test-trip-group
+      "9223372036854775807"
+      "-9223372036854775793"
+      "1"
+      2)
+    (opt-unroll-test-trip-group "0" "2" "1" -1)
+    (opt-unroll-test-trip-group "0" "16" "2" -1)
+    (opt.opt-unroll-set-icache-scale! 4)
+    (opt-unroll-test-trip-group "0" "16" "1" 4)
+    (opt.opt-unroll-set-icache-scale! 0)))
+
 (define (opt-unroll-descending-test-body [mode : i64]) : ir.CompilerIrInstrSeq
   (opt-test-instrs
     (irt.instr "%3 = phi [%2, entry], [%9, body] : i64")

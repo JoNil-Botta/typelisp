@@ -459,7 +459,10 @@
   ;; Facts about the slot's declaration. Bits 0-1, its top-level move kind:
   ;; 0 unknown, 1 Copyable, 2 MoveOnly. Bits 2-3, whether a value of it can
   ;; hold a bare arena handle (`tc-nominal-can-hold-arena-handle?`): 0 unknown,
-  ;; 4 yes, 8 no. Every store of a key into a slot resets its facts, so a fact
+  ;; 4 yes, 8 no. Bits 4-5, whether it is a sealed handle
+  ;; (`tc-sealed-handle-nominal?`): 16 yes, 32 no. Bits 6-7, whether a value of
+  ;; it leaves a scratch form by value (`tc-clone-out-copy-value-nominal?`):
+  ;; 64 yes, 128 no. Every store of a key into a slot resets its facts, so a fact
   ;; is only ever read beside the key and stamp it was classified under.
   (move-kinds-address i64)
   (symbols-owner i64)
@@ -52357,7 +52360,7 @@
   [symbols : (& symbols csym.CompilerSymbols)]
   [lookup-id : i64]
   [kind : i64]) : unit
-  (tc-type-handle-cache-bits-set! nominal-state symbols lookup-id 60 kind))
+  (tc-type-handle-cache-bits-set! nominal-state symbols lookup-id 252 kind))
 
 (define (tc-type-handle-cache-lookup-id
   [nominal-state : TcNominalCacheState]
@@ -58175,7 +58178,7 @@
               nominal-state
               (tc-context-symbols-ref (& ctx))
               name-id
-              51
+              243
               (if answer
                 4
                 8)))
@@ -96217,6 +96220,42 @@
             stack
             (+ index 1)))])))
 
+(define (tc-clone-out-copy-value-nominal-cache!
+  [ctx : TcContext]
+  [name-id : i64]
+  [stack : TcNameIdList]
+  [answer : bool]) : bool
+  ;; A yes holds on every path. A no is final only for a walk from no
+  ;; enclosing nominal, since one cut off by `stack` is partial. Rebind the
+  ;; slot first: the walk through payload nominals may have displaced it.
+  (when
+    (or
+      answer
+      (match stack
+        [(Nil) true]
+        [_ false]))
+    (let
+      [nominal-state : TcNominalCacheState
+        (tc-job-state-nominal-cache (tc-context-job-state ctx))]
+      [_ : i64
+        (tc-type-handle-lookup-id
+          nominal-state
+          (tc-context-symbols-ref (& ctx))
+          name-id
+          tc-type-handle-lookup-caller-move-kind)]
+      (tc-type-handle-cache-bits-set!
+        nominal-state
+        (tc-context-symbols-ref (& ctx))
+        name-id
+        63
+        (if answer
+          64
+          128))))
+  answer)
+
+;; Only a query without lifetime arguments whose declaration was found is
+;; cached, in the nominal's type-handle slot (bits 6-7), so the answer resets
+;; with that slot's key and the symbol table's stamp.
 (define (tc-clone-out-copy-value-nominal?
   [ctx : TcContext]
   [name-id : i64]
@@ -96225,63 +96264,96 @@
   (let
     [nominal-state : TcNominalCacheState
       (tc-job-state-nominal-cache (tc-context-job-state ctx))]
-    [handle : i64
-      (tc-type-handle-lookup-id
-        nominal-state
-        (tc-context-symbols-ref (& ctx))
-        name-id
-        tc-type-handle-lookup-caller-move-kind)]
-    (if (not (csym.compiler-symbols-handle-found? handle))
-      false
-      (let
-        [kind : i64 (csym.compiler-symbol-handle-kind handle)]
-        [nominal-id : i64 (tc-nominal-owner-id-or ctx handle name-id)]
-        (cond
-          [(or
-              (< nominal-id 0)
-              (tc-arena-nominal-name-id? name-id)
-              (tc-arena-nominal-name-id? nominal-id)
-              (not
-                (or
-                  (= kind (csym.compiler-symbol-kind-defstruct))
-                  (= kind (csym.compiler-symbol-kind-defenum))))
-              (tc-name-id-list-contains stack nominal-id))
-            false]
-          [else
+    [cacheable? : bool (ast.ast-lifetime-list-empty? lifetimes)]
+    [cached : i64
+      (if cacheable?
+        (tc-type-handle-cache-bits
+          nominal-state
+          (tc-context-symbols-ref (& ctx))
+          name-id
+          192)
+        0)]
+    (cond
+      [(= cached 64) true]
+      [(= cached 128) false]
+      [else
+        (let
+          [handle : i64
+            (tc-type-handle-lookup-id
+              nominal-state
+              (tc-context-symbols-ref (& ctx))
+              name-id
+              tc-type-handle-lookup-caller-move-kind)]
+          (if (not (csym.compiler-symbols-handle-found? handle))
+            false
             (let
-              [owner-ctx : TcContext
-                (tc-context-with-nominal-owner-index-module
-                  ctx
-                  (csym.compiler-symbol-handle-index handle))]
-              [next-stack : TcNameIdList (tc-name-id-list-add stack nominal-id)]
-              (match (csym.compiler-symbols-decl-at-index
-                (tc-context-symbols-ref (& owner-ctx))
-                (csym.compiler-symbol-handle-index handle))
-                [(Ok decl)
-                  (match decl
-                    [(or (DefStruct _ _ _ cleanup fields)
-                         (DefStructLifetimes _ _ _ _ cleanup fields))
-                      (and
-                        (not (ast.ast-struct-cleanup? cleanup))
-                        (tc-clone-out-copy-value-nominal-types?
-                          owner-ctx
-                          nominal-id
-                          lifetimes
-                          (tc-field-type-list owner-ctx (& fields))
-                          next-stack))]
-                    [(or (DefEnum _ _ cleanup variants)
-                         (DefEnumLifetimes _ _ _ cleanup variants))
-                      (and
-                        (not (ast.ast-enum-cleanup? cleanup))
-                        (tc-clone-out-copy-value-enum-variants?
-                          owner-ctx
-                          nominal-id
-                          lifetimes
-                          (& variants)
-                          next-stack
-                          0))]
-                    [_ false])]
-                [(Err _) false]))])))))
+              [kind : i64 (csym.compiler-symbol-handle-kind handle)]
+              [nominal-id : i64 (tc-nominal-owner-id-or ctx handle name-id)]
+              (cond
+                [(or
+                    (< nominal-id 0)
+                    (tc-arena-nominal-name-id? name-id)
+                    (tc-arena-nominal-name-id? nominal-id)
+                    (not
+                      (or
+                        (= kind (csym.compiler-symbol-kind-defstruct))
+                        (= kind (csym.compiler-symbol-kind-defenum))))
+                    (tc-name-id-list-contains stack nominal-id))
+                  false]
+                [else
+                  (let
+                    [owner-ctx : TcContext
+                      (tc-context-with-nominal-owner-index-module
+                        ctx
+                        (csym.compiler-symbol-handle-index handle))]
+                    [next-stack : TcNameIdList
+                      (tc-name-id-list-add stack nominal-id)]
+                    (match (csym.compiler-symbols-decl-at-index
+                      (tc-context-symbols-ref (& owner-ctx))
+                      (csym.compiler-symbol-handle-index handle))
+                      [(Ok decl)
+                        (match decl
+                          [(or (DefStruct _ _ _ cleanup fields)
+                               (DefStructLifetimes _ _ _ _ cleanup fields))
+                            (let
+                              [answer : bool
+                                (and
+                                  (not (ast.ast-struct-cleanup? cleanup))
+                                  (tc-clone-out-copy-value-nominal-types?
+                                    owner-ctx
+                                    nominal-id
+                                    lifetimes
+                                    (tc-field-type-list owner-ctx (& fields))
+                                    next-stack))]
+                              (if cacheable?
+                                (tc-clone-out-copy-value-nominal-cache!
+                                  ctx
+                                  name-id
+                                  stack
+                                  answer)
+                                answer))]
+                          [(or (DefEnum _ _ cleanup variants)
+                               (DefEnumLifetimes _ _ _ cleanup variants))
+                            (let
+                              [answer : bool
+                                (and
+                                  (not (ast.ast-enum-cleanup? cleanup))
+                                  (tc-clone-out-copy-value-enum-variants?
+                                    owner-ctx
+                                    nominal-id
+                                    lifetimes
+                                    (& variants)
+                                    next-stack
+                                    0))]
+                              (if cacheable?
+                                (tc-clone-out-copy-value-nominal-cache!
+                                  ctx
+                                  name-id
+                                  stack
+                                  answer)
+                                answer))]
+                          [_ false])]
+                      [(Err _) false]))]))))])))
 
 (define (tc-clone-out-copy-value-with-stack?
   [ctx : TcContext]
@@ -102383,7 +102455,7 @@
       nominal-state
       (tc-context-symbols-ref (& ctx))
       name-id
-      15
+      207
       fact)))
 
 (define (tc-sealed-handle-fields?

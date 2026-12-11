@@ -11,7 +11,7 @@
 (import compiler_linux_asm_reader as reader)
 (import compiler_linux_asm_symbols as sym)
 (import compiler_object_archive as archive)
-(import compiler_x64_encode_operands as op)
+(import compiler_x64_encode_bytes as enc)
 (import compiler_x64_mir_debug as mir_dbg)
 (import stdlib.arena)
 (import stdlib.byte_buf)
@@ -194,6 +194,10 @@
   52)
 (define mir-op-alu-mr : i64
   53)
+
+;; One past the last opcode.
+(define mir-op-count : i64
+  54)
 (define mir-alu-add : i64
   0)
 (define mir-alu-sub : i64
@@ -610,8 +614,13 @@
   (thunk-bodies mir_strings.Vec))
 
 (define (mir-fn-builder-new) : MirFnBuilder
+  (mir-fn-builder-with-capacity 4))
+
+;; A builder sized for `capacity` instructions up front, so lowering a whole
+;; function does not regrow and recopy its instruction vector.
+(define (mir-fn-builder-with-capacity [capacity : i64]) : MirFnBuilder
   (MirFnBuilder
-    (mir_instrs.new)
+    (mir_instrs.with-capacity capacity)
     (mir_i64s.new)
     (mir_strings.new)
     (mir_rows.new)
@@ -1119,164 +1128,641 @@
                   entry))))))))
   (Ok unit))
 
-(define (mir-emit-op0! [image : (&mut asm.Image)] [name : (& str)]) : asm.Status
+;; Direct x86-64 machine code for one MIR instruction, encoded from its typed
+;; fields without mnemonic text or operand structs. `fixup-at` is the offset
+;; of a trailing 32-bit field for symbol `fn-syms[imm]`, or -1: RIP-relative
+;; when `fixup-pc`, else a sign-extended absolute address. Labels, direct
+;; branches and calls stay on the layout's label, branch and rel32 APIs.
+;; `compiler_x64_mir_encode_tests` checks every form against the AT&T text
+;; encoder byte for byte.
+(defstruct MirCode
+  (bytes (Array u8 16))
+  (len i64)
+  (fixup-at i64)
+  (fixup-pc bool)
+  (valid bool))
+
+(define (mir-code-new) : MirCode
+  (MirCode (make-array u8 16) 0 -1 true true))
+
+(define (mir-code-byte! [c : (&mut MirCode)] [byte : i64]) : unit
+  (set! (array-ref c.bytes c.len) (cast (bit-and byte 0xff) : u8))
+  (+= c.len 1))
+
+(define (mir-code-le! [c : (&mut MirCode)] [value : i64] [width : i64]) : unit
   (let
-    [ops : (Array op.Operand 4)
-      (array
-        (op.empty-operand)
-        (op.empty-operand)
-        (op.empty-operand)
-        (op.empty-operand))]
-    (asm.emit-encoded! image name (& ops) 0)))
+    [i : i64 0]
+    (while (< i width)
+      (mir-code-byte! c (shr value (* i 8)))
+      (+= i 1))))
 
-(define (mir-emit-op1!
-  [image : (&mut asm.Image)]
-  [name : (& str)]
-  [a : op.Operand]) : asm.Status
-  (let
-    [ops : (Array op.Operand 4)
-      (array a (op.empty-operand) (op.empty-operand) (op.empty-operand))]
-    (asm.emit-encoded! image name (& ops) 1)))
-
-(define (mir-emit-op2!
-  [image : (&mut asm.Image)]
-  [name : (& str)]
-  [a : op.Operand]
-  [b : op.Operand]) : asm.Status
-  (let
-    [ops : (Array op.Operand 4)
-      (array a b (op.empty-operand) (op.empty-operand))]
-    (asm.emit-encoded! image name (& ops) 2)))
-
-(define (mir-emit-op3!
-  [image : (&mut asm.Image)]
-  [name : (& str)]
-  [a : op.Operand]
-  [b : op.Operand]
-  [c : op.Operand]) : asm.Status
-  (let
-    [ops : (Array op.Operand 4) (array a b c (op.empty-operand))]
-    (asm.emit-encoded! image name (& ops) 3)))
-
-(define (mir-alu-name [alu : i64] [width : i64]) : String
-  (cond
-    [(= alu mir-alu-add)
-      (cond
-        [(= width 1) "addb"]
-        [(= width 2) "addw"]
-        [(= width 4) "addl"]
-        [else "addq"])]
-    [(= alu mir-alu-sub)
-      (cond
-        [(= width 1) "subb"]
-        [(= width 2) "subw"]
-        [(= width 4) "subl"]
-        [else "subq"])]
-    [(= alu mir-alu-and)
-      (cond
-        [(= width 1) "andb"]
-        [(= width 2) "andw"]
-        [(= width 4) "andl"]
-        [else "andq"])]
-    [(= alu mir-alu-or)
-      (cond
-        [(= width 1) "orb"]
-        [(= width 2) "orw"]
-        [(= width 4) "orl"]
-        [else "orq"])]
-    [(= alu mir-alu-adc) "adcq"]
-    [else
-      (cond
-        [(= width 1) "xorb"]
-        [(= width 2) "xorw"]
-        [(= width 4) "xorl"]
-        [else "xorq"])]))
-
-(define (mir-shift-name [kind : i64] [width : i64]) : String
-  (cond
-    [(= kind mir-shift-shl)
-      (cond
-        [(= width 1) "shlb"]
-        [(= width 2) "shlw"]
-        [(= width 4) "shll"]
-        [else "shlq"])]
-    [(= kind mir-shift-shr)
-      (cond
-        [(= width 1) "shrb"]
-        [(= width 2) "shrw"]
-        [(= width 4) "shrl"]
-        [else "shrq"])]
-    [(= kind mir-shift-sar)
-      (cond
-        [(= width 1) "sarb"]
-        [(= width 2) "sarw"]
-        [(= width 4) "sarl"]
-        [else "sarq"])]
-    [else (cond [(= width 4) "rorl"] [else "rorq"])]))
-
-(define (mir-setcc-name [cc : i64]) : String
-  (match cc
-    [2 "setb"]
-    [3 "setae"]
-    [4 "sete"]
-    [5 "setne"]
-    [6 "setbe"]
-    [7 "seta"]
-    [12 "setl"]
-    [13 "setge"]
-    [14 "setle"]
-    [_ "setg"]))
-
-(define (mir-cmovcc-name [cc : i64]) : String
-  (match cc
-    [2 "cmovbq"]
-    [3 "cmovaeq"]
-    [4 "cmoveq"]
-    [5 "cmovneq"]
-    [6 "cmovbeq"]
-    [7 "cmovaq"]
-    [12 "cmovlq"]
-    [13 "cmovgeq"]
-    [14 "cmovleq"]
-    [_ "cmovgq"]))
-
-(define (mir-mem-operand [base : i64] [idx : i64] [scale : i64] [disp : i64]) : op.Operand
-  (if (= idx mir-no-reg)
-    (op.mem-base-disp base disp)
-    (op.mem-sib-disp base idx scale disp)))
-
-(define (mir-cmp-name [width : i64]) : String
-  (cond
-    [(= width 1) "cmpb"]
-    [(= width 2) "cmpw"]
-    [(= width 4) "cmpl"]
-    [else "cmpq"]))
-
-(define (mir-emit-load-mem!
-  [image : (&mut asm.Image)]
-  [mem : op.Operand]
-  [dst : i64]
+;; An immediate or displacement field that must fit `width` bytes, either as
+;; a sign-extended value or as any bit pattern of the field.
+(define (mir-code-field!
+  [c : (&mut MirCode)]
+  [value : i64]
   [width : i64]
-  [signed-flag : i64]) : asm.Status
-  (cond
-    [(= width 8) (mir-emit-op2! image "movq" mem (op.reg-operand dst 8))]
-    [(= width 4)
-      (if (!= signed-flag 0)
-        (mir-emit-op2! image "movslq" mem (op.reg-operand dst 8))
-        (mir-emit-op2! image "movl" mem (op.reg-operand dst 4)))]
-    [(= width 2)
-      (if (!= signed-flag 0)
-        (mir-emit-op2! image "movswq" mem (op.reg-operand dst 8))
-        (mir-emit-op2! image "movzwl" mem (op.reg-operand dst 4)))]
-    [else
-      (if (!= signed-flag 0)
-        (mir-emit-op2! image "movsbq" mem (op.reg-operand dst 8))
-        (mir-emit-op2! image "movzbl" mem (op.reg-operand dst 4)))]))
+  [signed : bool]) : unit
+  (if (if signed
+    (enc.signed-fit? value width)
+    (enc.bit-pattern-fit? value width))
+    (mir-code-le! c value width)
+    (set! c.valid false)))
 
-(define (pick-name [c : bool] [a : (& str)] [b : (& str)]) : String
-  (if c
-    (string.copy a)
-    (string.copy b)))
+;; The operation-sized immediate: 64-bit operations sign-extend 32 bits.
+(define (mir-code-imm! [c : (&mut MirCode)] [value : i64] [width : i64]) : unit
+  (mir-code-field!
+    c
+    value
+    (if (< width 4)
+      width
+      4)
+    (= width 8)))
+
+(define (mir-reg-bit [reg : i64]) : i64
+  (bit-and (shr reg 3) 1))
+
+;; Operand-size prefix, REX, the 0x0f escape and the opcode byte. `rex` holds
+;; the R/X/B bits, width 8 adds REX.W, and `byte-rex` forces an empty REX for
+;; the spl/bpl/sil/dil byte registers.
+(define (mir-code-op!
+  [c : (&mut MirCode)]
+  [width : i64]
+  [rex : i64]
+  [byte-rex : bool]
+  [map : i64]
+  [opcode : i64]) : unit
+  (let
+    [r : i64
+      (if (= width 8)
+        (+ rex 8)
+        rex)]
+    (when (= width 2) (mir-code-byte! c 0x66))
+    (when (or (> r 0) byte-rex) (mir-code-byte! c (+ 0x40 r)))
+    (when (> map 0) (mir-code-byte! c 0x0f))
+    (mir-code-byte! c opcode)))
+
+;; Opcode with the register in its low three bits.
+(define (mir-code-plus-r!
+  [c : (&mut MirCode)]
+  [width : i64]
+  [opcode : i64]
+  [reg : i64]) : unit
+  (when (> reg 15) (set! c.valid false))
+  (mir-code-op! c width (mir-reg-bit reg) false 0 (+ opcode (bit-and reg 7))))
+
+;; Register-direct ModRM. `reg` is a register or an opcode-extension digit;
+;; `reg-byte` / `rm-byte` mark width-1 register operands. Register numbers
+;; above 15 have no legacy encoding.
+(define (mir-code-rr!
+  [c : (&mut MirCode)]
+  [width : i64]
+  [map : i64]
+  [opcode : i64]
+  [reg : i64]
+  [reg-byte : bool]
+  [rm : i64]
+  [rm-byte : bool]) : unit
+  (when (or (> reg 15) (> rm 15)) (set! c.valid false))
+  (mir-code-op!
+    c
+    width
+    (+ (* 4 (mir-reg-bit reg)) (mir-reg-bit rm))
+    (or (and reg-byte (>= reg 4)) (and rm-byte (>= rm 4)))
+    map
+    opcode)
+  (mir-code-byte! c (+ 0xc0 (+ (* (bit-and reg 7) 8) (bit-and rm 7)))))
+
+;; Memory ModRM for `disp(base,idx,1<<scale)`. `idx` = `mir-no-reg` has no
+;; index (%rsp cannot be one). Base -1 selects `sym(%rip)` and base -2 the
+;; absolute `sym(,idx,1<<scale)`, each with a 32-bit symbol field. Register
+;; numbers above 15 have no legacy encoding.
+(define (mir-code-mem!
+  [c : (&mut MirCode)]
+  [width : i64]
+  [map : i64]
+  [opcode : i64]
+  [reg : i64]
+  [reg-byte : bool]
+  [base : i64]
+  [idx : i64]
+  [scale : i64]
+  [disp : i64]) : unit
+  (when (> reg 15) (set! c.valid false))
+  (let
+    [rex-r : i64 (* 4 (mir-reg-bit reg))]
+    [byte-rex : bool (and reg-byte (>= reg 4))]
+    [reg-field : i64 (* (bit-and reg 7) 8)]
+    (cond
+      [(= base -1)
+        (mir-code-op! c width rex-r byte-rex map opcode)
+        (mir-code-byte! c (+ reg-field 5))
+        (set! c.fixup-at c.len)
+        (mir-code-le! c 0 4)]
+      [(< base 0)
+        (when (or (= idx 4) (> idx 15)) (set! c.valid false))
+        (mir-code-op!
+          c
+          width
+          (+ rex-r (* 2 (mir-reg-bit idx)))
+          byte-rex
+          map
+          opcode)
+        (mir-code-byte! c (+ reg-field 4))
+        (mir-code-byte! c (+ (* scale 64) (+ (* (bit-and idx 7) 8) 5)))
+        (set! c.fixup-at c.len)
+        (set! c.fixup-pc false)
+        (mir-code-le! c 0 4)]
+      [else
+        (let
+          [b : i64 (bit-and base 7)]
+          [has-idx : bool (!= idx mir-no-reg)]
+          [use-sib : bool (or has-idx (= b 4))]
+          [disp-width : i64
+            (cond
+              [(and (= disp 0) (!= b 5)) 0]
+              [(enc.signed-fit? disp 1) 1]
+              [else 4])]
+          (when
+            (or (> base 15) (= idx 4) (and has-idx (> idx 15)))
+            (set! c.valid false))
+          (mir-code-op!
+            c
+            width
+            (+
+              rex-r
+              (+
+                (if has-idx
+                  (* 2 (mir-reg-bit idx))
+                  0)
+                (mir-reg-bit base)))
+            byte-rex
+            map
+            opcode)
+          (mir-code-byte!
+            c
+            (+
+              (*
+                (if (= disp-width 4)
+                  2
+                  disp-width)
+                64)
+              (+
+                reg-field
+                (if use-sib
+                  4
+                  b))))
+          (when
+            use-sib
+            (mir-code-byte!
+              c
+              (if has-idx
+                (+ (* scale 64) (+ (* (bit-and idx 7) 8) b))
+                (+ 0x20 b))))
+          (cond
+            [(= disp-width 1) (mir-code-byte! c disp)]
+            [(= disp-width 4) (mir-code-field! c disp 4 true)]
+            [else (begin)]))])))
+
+;; The sign-extended imm8 form of the 0x83 group, also for 16/32-bit
+;; immediates that only differ in their high ones.
+(define (mir-short-imm? [imm : i64] [width : i64]) : bool
+  (and
+    (> width 1)
+    (or
+      (enc.signed-fit? imm 1)
+      (and
+        (< width 8)
+        (let
+          [limit : i64 (shl (cast 1 : i64) (* width 8))]
+          (and (>= imm (- limit 128)) (< imm limit)))))))
+
+(define (mir-group-imm-opcode [width : i64] [short : bool]) : i64
+  (cond [(= width 1) 0x80] [short 0x83] [else 0x81]))
+
+(define (mir-code-group-imm!
+  [c : (&mut MirCode)]
+  [short : bool]
+  [imm : i64]
+  [width : i64]) : unit
+  (if short
+    (mir-code-byte! c imm)
+    (mir-code-imm! c imm width)))
+
+;; `op $imm, %reg` of the 0x80 group, with the short accumulator form.
+(define (mir-code-group-imm-reg!
+  [c : (&mut MirCode)]
+  [width : i64]
+  [group : i64]
+  [imm : i64]
+  [reg : i64]) : unit
+  (let
+    [short : bool (mir-short-imm? imm width)]
+    (if (and (not short) (= reg 0))
+      (mir-code-op!
+        c
+        width
+        0
+        false
+        0
+        (+
+          (* group 8)
+          (if (= width 1)
+            4
+            5)))
+      (mir-code-rr!
+        c
+        width
+        0
+        (mir-group-imm-opcode width short)
+        group
+        false
+        reg
+        (= width 1)))
+    (mir-code-group-imm! c short imm width)))
+
+(define (mir-code-group-imm-mem!
+  [c : (&mut MirCode)]
+  [width : i64]
+  [group : i64]
+  [imm : i64]
+  [base : i64]
+  [idx : i64]
+  [scale : i64]
+  [disp : i64]) : unit
+  (let
+    [short : bool (mir-short-imm? imm width)]
+    (mir-code-mem!
+      c
+      width
+      0
+      (mir-group-imm-opcode width short)
+      group
+      false
+      base
+      idx
+      scale
+      disp)
+    (mir-code-group-imm! c short imm width)))
+
+(define (mir-code-load!
+  [c : (&mut MirCode)]
+  [width : i64]
+  [signed : bool]
+  [dst : i64]
+  [base : i64]
+  [idx : i64]
+  [scale : i64]
+  [disp : i64]) : unit
+  (cond
+    [(= width 8) (mir-code-mem! c 8 0 0x8b dst false base idx scale disp)]
+    [(= width 4)
+      (if signed
+        (mir-code-mem! c 8 0 0x63 dst false base idx scale disp)
+        (mir-code-mem! c 4 0 0x8b dst false base idx scale disp))]
+    [(= width 2)
+      (if signed
+        (mir-code-mem! c 8 1 0xbf dst false base idx scale disp)
+        (mir-code-mem! c 4 1 0xb7 dst false base idx scale disp))]
+    [signed (mir-code-mem! c 8 1 0xbe dst false base idx scale disp)]
+    [else (mir-code-mem! c 4 1 0xb6 dst false base idx scale disp)]))
+
+;; Byte stores and moves for widths other than 2, 4 and 8.
+(define (mir-store-width [width : i64]) : i64
+  (if (or (= width 8) (= width 4) (= width 2))
+    width
+    1))
+
+(define (mir-code-store-reg!
+  [c : (&mut MirCode)]
+  [width : i64]
+  [src : i64]
+  [base : i64]
+  [idx : i64]
+  [scale : i64]
+  [disp : i64]) : unit
+  (let
+    [w : i64 (mir-store-width width)]
+    (mir-code-mem!
+      c
+      w
+      0
+      (if (= w 1)
+        0x88
+        0x89)
+      src
+      (= w 1)
+      base
+      idx
+      scale
+      disp)))
+
+(define (mir-alu-group [alu : i64]) : i64
+  (cond
+    [(= alu mir-alu-add) 0]
+    [(= alu mir-alu-sub) 5]
+    [(= alu mir-alu-and) 4]
+    [(= alu mir-alu-or) 1]
+    [(= alu mir-alu-adc) 2]
+    [else 6]))
+
+(define (mir-shift-group [kind : i64]) : i64
+  (cond
+    [(= kind mir-shift-shl) 4]
+    [(= kind mir-shift-shr) 5]
+    [(= kind mir-shift-sar) 7]
+    [else 1]))
+
+;; Condition codes outside b/ae/e/ne/be/a/l/ge/le select g.
+(define (mir-condition [cc : i64]) : i64
+  (if (or (and (>= cc 2) (<= cc 7)) (and (>= cc 12) (<= cc 14)))
+    cc
+    15))
+
+(define (mir-byte-lane [width : i64]) : i64
+  (if (= width 1)
+    0
+    1))
+
+;; Encode every non-branch MIR opcode; anything else leaves `c` invalid.
+(define (mir-encode-instr! [c : (&mut MirCode)] [ins : (& MirInstr)]) : unit
+  (let
+    [opcode : i64 (cast ins.op : i64)]
+    [width : i64 (cast ins.width : i64)]
+    [cc : i64 (cast ins.cc : i64)]
+    [dst : i64 (cast ins.dst : i64)]
+    [src1 : i64 (cast ins.src1 : i64)]
+    [src2 : i64 (cast ins.src2 : i64)]
+    [scale : i64 (cast ins.scale : i64)]
+    [flags : i64 (cast ins.flags : i64)]
+    [imm : i64 ins.imm]
+    [byte : bool (= width 1)]
+    [lane : i64 (mir-byte-lane width)]
+    ;; store-i / cmp-mi / test-mi pack a displacement beside the immediate.
+    [disp : i64
+      (if (!= flags 0)
+        (mir-unpack-disp imm)
+        0)]
+    [val : i64
+      (if (!= flags 0)
+        (mir-unpack-imm imm width)
+        imm)]
+    (cond
+      ;; `adc` is spelled `adcq`: its register operands must be 64-bit.
+      [(and
+          (or
+            (= opcode mir-op-alu-rr)
+            (= opcode mir-op-alu-ri)
+            (= opcode mir-op-alu-rm)
+            (= opcode mir-op-alu-rm-sym)
+            (= opcode mir-op-alu-mr))
+          (= cc mir-alu-adc)
+          (!= width 8))
+        (set! c.valid false)]
+      [(= opcode mir-op-mov-rr)
+        (mir-code-rr!
+          c
+          (if (= width 4)
+            4
+            8)
+          0
+          0x89
+          src1
+          false
+          dst
+          false)]
+      [(= opcode mir-op-mov-ri)
+        (cond
+          [(and (= imm 0) (= flags 0))
+            (mir-code-rr! c 4 0 0x31 dst false dst false)]
+          [(and (>= imm 0) (<= imm 4294967295))
+            (mir-code-plus-r! c 4 0xb8 dst)
+            (mir-code-le! c imm 4)]
+          [(enc.signed-fit? imm 4)
+            (mir-code-rr! c 8 0 0xc7 0 false dst false)
+            (mir-code-le! c imm 4)]
+          [else
+            (mir-code-plus-r! c 8 0xb8 dst)
+            (mir-code-le! c imm 8)])]
+      [(= opcode mir-op-mov-zx)
+        (if byte
+          (mir-code-rr! c 4 1 0xb6 dst false src1 true)
+          (mir-code-rr! c 4 1 0xb7 dst false src1 false))]
+      [(= opcode mir-op-mov-sx)
+        (cond
+          [byte (mir-code-rr! c 8 1 0xbe dst false src1 true)]
+          [(= width 2) (mir-code-rr! c 8 1 0xbf dst false src1 false)]
+          [else (mir-code-rr! c 8 0 0x63 dst false src1 false)])]
+      [(= opcode mir-op-load)
+        (mir-code-load! c width (!= flags 0) dst src1 src2 scale imm)]
+      [(= opcode mir-op-load-sym)
+        (mir-code-load! c width (!= flags 0) dst -1 mir-no-reg 0 0)]
+      [(= opcode mir-op-store-r)
+        (mir-code-store-reg! c width src2 src1 dst scale imm)]
+      [(= opcode mir-op-store-sym)
+        (mir-code-store-reg! c width src2 -1 mir-no-reg 0 0)]
+      [(= opcode mir-op-store-i)
+        (let
+          [w : i64 (mir-store-width width)]
+          (mir-code-mem!
+            c
+            w
+            0
+            (if (= w 1)
+              0xc6
+              0xc7)
+            0
+            false
+            src1
+            dst
+            scale
+            disp)
+          (mir-code-imm! c val w))]
+      [(= opcode mir-op-lea-sym)
+        (mir-code-mem! c 8 0 0x8d dst false -1 mir-no-reg 0 0)]
+      [(= opcode mir-op-lea-idx)
+        (mir-code-mem! c 8 0 0x8d dst false src1 src2 scale imm)]
+      [(= opcode mir-op-alu-rr)
+        (mir-code-rr!
+          c
+          width
+          0
+          (+ (* (mir-alu-group cc) 8) lane)
+          src1
+          byte
+          dst
+          byte)]
+      [(= opcode mir-op-alu-ri)
+        (mir-code-group-imm-reg! c width (mir-alu-group cc) imm dst)]
+      [(= opcode mir-op-alu-rm)
+        (mir-code-mem!
+          c
+          width
+          0
+          (+ (* (mir-alu-group cc) 8) (+ lane 2))
+          dst
+          byte
+          src1
+          src2
+          scale
+          imm)]
+      [(= opcode mir-op-alu-rm-sym)
+        (mir-code-mem!
+          c
+          width
+          0
+          (+ (* (mir-alu-group cc) 8) (+ lane 2))
+          dst
+          byte
+          -1
+          mir-no-reg
+          0
+          0)]
+      [(= opcode mir-op-alu-mr)
+        (mir-code-mem!
+          c
+          width
+          0
+          (+ (* (mir-alu-group cc) 8) lane)
+          dst
+          byte
+          src1
+          src2
+          scale
+          imm)]
+      [(= opcode mir-op-alu-mi)
+        (mir-code-group-imm-mem!
+          c
+          (if (= cc mir-alu-adc)
+            8
+            width)
+          (mir-alu-group cc)
+          (mir-unpack-imm imm width)
+          src1
+          src2
+          scale
+          (mir-unpack-disp imm))]
+      [(= opcode mir-op-imul-rm-sym)
+        (if byte
+          (set! c.valid false)
+          (mir-code-mem! c width 1 0xaf dst false -1 mir-no-reg 0 0))]
+      [(= opcode mir-op-muldiv)
+        (if (or (= width 4) (= width 8))
+          (mir-code-rr!
+            c
+            width
+            0
+            0xf7
+            (if (< cc 3)
+              (+ 4 cc)
+              7)
+            false
+            src1
+            false)
+          (set! c.valid false))]
+      [(= opcode mir-op-cxt)
+        (when (= width 8) (mir-code-byte! c 0x48))
+        (mir-code-byte! c 0x99)]
+      [(= opcode mir-op-load-sym-idx)
+        (if (= width 4)
+          (mir-code-mem! c 4 0 0x8b dst false -2 src2 scale 0)
+          (mir-code-mem! c 8 1 0xbf dst false -2 src2 scale 0))]
+      [(= opcode mir-op-jmp-r) (mir-code-rr! c 4 0 0xff 4 false src1 false)]
+      [(= opcode mir-op-imul-rr)
+        (if byte
+          (set! c.valid false)
+          (mir-code-rr! c width 1 0xaf dst false src1 false))]
+      [(= opcode mir-op-imul-ri)
+        (if byte
+          (set! c.valid false)
+          (let
+            [short : bool (mir-short-imm? imm width)]
+            (mir-code-rr!
+              c
+              width
+              0
+              (if short
+                0x6b
+                0x69)
+              dst
+              false
+              src1
+              false)
+            (mir-code-group-imm! c short imm width)))]
+      [(= opcode mir-op-shift-imm)
+        (cond
+          [(and (= cc mir-shift-ror) (< width 4)) (set! c.valid false)]
+          [(= imm 1)
+            (mir-code-rr!
+              c
+              width
+              0
+              (+ 0xd0 lane)
+              (mir-shift-group cc)
+              false
+              dst
+              byte)]
+          [else
+            (mir-code-rr!
+              c
+              width
+              0
+              (+ 0xc0 lane)
+              (mir-shift-group cc)
+              false
+              dst
+              byte)
+            (mir-code-field! c imm 1 false)])]
+      [(= opcode mir-op-shift-cl)
+        (if (and (= cc mir-shift-ror) (< width 4))
+          (set! c.valid false)
+          (mir-code-rr!
+            c
+            width
+            0
+            (+ 0xd2 lane)
+            (mir-shift-group cc)
+            false
+            dst
+            byte))]
+      [(= opcode mir-op-neg) (mir-code-rr! c 8 0 0xf7 3 false dst false)]
+      [(= opcode mir-op-not) (mir-code-rr! c 8 0 0xf7 2 false dst false)]
+      [(= opcode mir-op-inc)
+        (mir-code-rr! c width 0 (+ 0xfe lane) 0 false dst byte)]
+      [(= opcode mir-op-dec)
+        (mir-code-rr! c width 0 (+ 0xfe lane) 1 false dst byte)]
+      [(= opcode mir-op-cmp-rr)
+        (mir-code-rr! c width 0 (+ 0x38 lane) src2 byte src1 byte)]
+      [(= opcode mir-op-cmp-ri) (mir-code-group-imm-reg! c width 7 imm src1)]
+      [(= opcode mir-op-cmp-mr)
+        (mir-code-mem! c width 0 (+ 0x38 lane) dst byte src1 src2 scale imm)]
+      [(= opcode mir-op-cmp-mi)
+        (mir-code-group-imm-mem! c width 7 val src1 src2 scale disp)]
+      [(= opcode mir-op-test-rr)
+        (mir-code-rr! c width 0 (+ 0x84 lane) src2 byte src1 byte)]
+      [(= opcode mir-op-test-ri)
+        (if (= src1 0)
+          (mir-code-op! c width 0 false 0 (+ 0xa8 lane))
+          (mir-code-rr! c width 0 (+ 0xf6 lane) 0 false src1 byte))
+        (mir-code-imm! c imm width)]
+      [(= opcode mir-op-test-mi)
+        (mir-code-mem! c width 0 (+ 0xf6 lane) 0 false src1 dst scale disp)
+        (mir-code-imm! c val width)]
+      [(= opcode mir-op-setcc)
+        (mir-code-rr! c 1 1 (+ 0x90 (mir-condition cc)) 0 false dst true)]
+      [(= opcode mir-op-cmovcc)
+        (mir-code-rr! c 8 1 (+ 0x40 (mir-condition cc)) dst false src1 false)]
+      [(= opcode mir-op-xorps-zero)
+        (mir-code-rr! c 16 1 0x57 dst false dst false)]
+      [(= opcode mir-op-load-xmm)
+        (mir-code-mem! c 16 1 0x10 dst false src1 src2 scale imm)]
+      [(= opcode mir-op-store-xmm)
+        (mir-code-mem! c 16 1 0x11 src2 false src1 dst scale imm)]
+      [(= opcode mir-op-push-r) (mir-code-plus-r! c 4 0x50 src1)]
+      [(= opcode mir-op-pop-r) (mir-code-plus-r! c 4 0x58 dst)]
+      [(= opcode mir-op-ret) (mir-code-byte! c 0xc3)]
+      [(= opcode mir-op-leave) (mir-code-byte! c 0xc9)]
+      [else (set! c.valid false)])))
 
 ;; Local label `k` (rebased to a unit-wide label count at commit).
 (define (mir-local-name [k : i64]) : String
@@ -1289,396 +1775,58 @@
   [fn-syms : (& mir_strings.Vec)]) : asm.Status
   (let
     [opcode : i64 (cast ins.op : i64)]
-    [width : i64 (cast ins.width : i64)]
-    [cc : i64 (cast ins.cc : i64)]
-    [dst : i64 (cast ins.dst : i64)]
-    [src1 : i64 (cast ins.src1 : i64)]
-    [src2 : i64 (cast ins.src2 : i64)]
-    [scale : i64 (cast ins.scale : i64)]
-    [flags : i64 (cast ins.flags : i64)]
-    [imm : i64 ins.imm]
     (cond
-      [(= opcode mir-op-mov-rr)
-        (if (= width 4)
-          (mir-emit-op2!
-            image
-            "movl"
-            (op.reg-operand src1 4)
-            (op.reg-operand dst 4))
-          (mir-emit-op2!
-            image
-            "movq"
-            (op.reg-operand src1 8)
-            (op.reg-operand dst 8)))]
-      [(= opcode mir-op-mov-ri)
-        (cond
-          [(and (= imm 0) (= flags 0))
-            (mir-emit-op2!
-              image
-              "xorl"
-              (op.reg-operand dst 4)
-              (op.reg-operand dst 4))]
-          [(and (>= imm 0) (<= imm 4294967295))
-            (mir-emit-op2!
-              image
-              "movl"
-              (op.imm-operand imm)
-              (op.reg-operand dst 4))]
-          [(and (>= imm (- 0 2147483648)) (<= imm 2147483647))
-            (mir-emit-op2!
-              image
-              "movq"
-              (op.imm-operand imm)
-              (op.reg-operand dst 8))]
-          [else
-            (mir-emit-op2!
-              image
-              "movabsq"
-              (op.imm-operand imm)
-              (op.reg-operand dst 8))])]
-      [(= opcode mir-op-mov-zx)
-        (if (= width 1)
-          (mir-emit-op2!
-            image
-            "movzbl"
-            (op.reg-operand src1 1)
-            (op.reg-operand dst 4))
-          (mir-emit-op2!
-            image
-            "movzwl"
-            (op.reg-operand src1 2)
-            (op.reg-operand dst 4)))]
-      [(= opcode mir-op-mov-sx)
-        (cond
-          [(= width 1)
-            (mir-emit-op2!
-              image
-              "movsbq"
-              (op.reg-operand src1 1)
-              (op.reg-operand dst 8))]
-          [(= width 2)
-            (mir-emit-op2!
-              image
-              "movswq"
-              (op.reg-operand src1 2)
-              (op.reg-operand dst 8))]
-          [else
-            (mir-emit-op2!
-              image
-              "movslq"
-              (op.reg-operand src1 4)
-              (op.reg-operand dst 8))])]
-      [(= opcode mir-op-load)
-        (mir-emit-load-mem!
-          image
-          (mir-mem-operand src1 src2 scale imm)
-          dst
-          width
-          flags)]
-      [(= opcode mir-op-load-sym)
-        (mir-emit-load-mem!
-          image
-          (op.mem-rip-sym (string.copy (& (array-ref fn-syms.slots imm))))
-          dst
-          width
-          flags)]
-      [(= opcode mir-op-store-r)
-        (let
-          [mem (mir-mem-operand src1 dst scale imm)]
-          (cond
-            [(= width 8)
-              (mir-emit-op2! image "movq" (op.reg-operand src2 8) mem)]
-            [(= width 4)
-              (mir-emit-op2! image "movl" (op.reg-operand src2 4) mem)]
-            [(= width 2)
-              (mir-emit-op2! image "movw" (op.reg-operand src2 2) mem)]
-            [else (mir-emit-op2! image "movb" (op.reg-operand src2 1) mem)]))]
-      [(= opcode mir-op-store-i)
-        (let
-          [disp : i64
-            (if (!= flags 0)
-              (mir-unpack-disp imm)
-              0)]
-          [val : i64
-            (if (!= flags 0)
-              (mir-unpack-imm imm width)
-              imm)]
-          [mem (mir-mem-operand src1 dst scale disp)]
-          (cond
-            [(= width 8) (mir-emit-op2! image "movq" (op.imm-operand val) mem)]
-            [(= width 4) (mir-emit-op2! image "movl" (op.imm-operand val) mem)]
-            [(= width 2) (mir-emit-op2! image "movw" (op.imm-operand val) mem)]
-            [else (mir-emit-op2! image "movb" (op.imm-operand val) mem)]))]
-      [(= opcode mir-op-lea-sym)
-        (mir-emit-op2!
-          image
-          "leaq"
-          (op.mem-rip-sym (string.copy (& (array-ref fn-syms.slots imm))))
-          (op.reg-operand dst 8))]
-      [(= opcode mir-op-lea-idx)
-        (mir-emit-op2!
-          image
-          "leaq"
-          (mir-mem-operand src1 src2 scale imm)
-          (op.reg-operand dst 8))]
-      [(= opcode mir-op-alu-rr)
-        (mir-emit-op2!
-          image
-          (mir-alu-name cc width)
-          (op.reg-operand src1 width)
-          (op.reg-operand dst width))]
-      [(= opcode mir-op-alu-ri)
-        (mir-emit-op2!
-          image
-          (mir-alu-name cc width)
-          (op.imm-operand imm)
-          (op.reg-operand dst width))]
-      [(= opcode mir-op-alu-rm)
-        (mir-emit-op2!
-          image
-          (mir-alu-name cc width)
-          (mir-mem-operand src1 src2 scale imm)
-          (op.reg-operand dst width))]
-      [(= opcode mir-op-alu-rm-sym)
-        (mir-emit-op2!
-          image
-          (mir-alu-name cc width)
-          (op.mem-rip-sym (string.copy (& (array-ref fn-syms.slots imm))))
-          (op.reg-operand dst width))]
-      [(= opcode mir-op-imul-rr)
-        (mir-emit-op2!
-          image
-          (cond [(= width 2) "imulw"] [(= width 4) "imull"] [else "imulq"])
-          (op.reg-operand src1 width)
-          (op.reg-operand dst width))]
-      [(= opcode mir-op-imul-ri)
-        (mir-emit-op3!
-          image
-          (cond [(= width 2) "imulw"] [(= width 4) "imull"] [else "imulq"])
-          (op.imm-operand imm)
-          (op.reg-operand src1 width)
-          (op.reg-operand dst width))]
-      [(= opcode mir-op-shift-imm)
-        (mir-emit-op2!
-          image
-          (mir-shift-name cc width)
-          (op.imm-operand imm)
-          (op.reg-operand dst width))]
-      [(= opcode mir-op-shift-cl)
-        (mir-emit-op2!
-          image
-          (mir-shift-name cc width)
-          (op.reg-operand 1 1)
-          (op.reg-operand dst width))]
-      [(= opcode mir-op-neg)
-        (mir-emit-op1! image "negq" (op.reg-operand dst 8))]
-      [(= opcode mir-op-not)
-        (mir-emit-op1! image "notq" (op.reg-operand dst 8))]
-      [(= opcode mir-op-cmp-rr)
-        (mir-emit-op2!
-          image
-          (mir-cmp-name width)
-          (op.reg-operand src2 width)
-          (op.reg-operand src1 width))]
-      [(= opcode mir-op-cmp-ri)
-        (mir-emit-op2!
-          image
-          (mir-cmp-name width)
-          (op.imm-operand imm)
-          (op.reg-operand src1 width))]
-      [(= opcode mir-op-cmp-mr)
-        (mir-emit-op2!
-          image
-          (mir-cmp-name width)
-          (op.reg-operand dst width)
-          (mir-mem-operand src1 src2 scale imm))]
-      [(= opcode mir-op-cmp-mi)
-        (let
-          [disp : i64
-            (if (!= flags 0)
-              (mir-unpack-disp imm)
-              0)]
-          [val : i64
-            (if (!= flags 0)
-              (mir-unpack-imm imm width)
-              imm)]
-          (mir-emit-op2!
-            image
-            (mir-cmp-name width)
-            (op.imm-operand val)
-            (mir-mem-operand src1 src2 scale disp)))]
-      [(= opcode mir-op-xorps-zero)
-        (mir-emit-op2!
-          image
-          "xorps"
-          (op.reg-operand dst 16)
-          (op.reg-operand dst 16))]
-      [(= opcode mir-op-load-xmm)
-        (mir-emit-op2!
-          image
-          "movups"
-          (mir-mem-operand src1 src2 scale imm)
-          (op.reg-operand dst 16))]
-      [(= opcode mir-op-jmp-r)
-        (let
-          [target : op.Operand (op.reg-operand src1 8)]
-          (set! target.indirect true)
-          (mir-emit-op1! image "jmp" target))]
+      [(= opcode mir-op-jmp)
+        (asm.emit-branch-direct! image 0xeb (array-ref block-labels ins.imm))]
       [(= opcode mir-op-label)
         (asm.define-label-id!
           image
-          (sym.named! (&mut image.table) (& (array-ref fn-syms.slots imm))))]
+          (sym.named! (&mut image.table) (& (array-ref fn-syms.slots ins.imm))))]
       [(= opcode mir-op-blk-label) (Ok unit)]
-      [(= opcode mir-op-alu-mi)
-        (mir-emit-op2!
-          image
-          (mir-alu-name cc width)
-          (op.imm-operand (mir-unpack-imm imm width))
-          (mir-mem-operand src1 src2 scale (mir-unpack-disp imm)))]
-      [(= opcode mir-op-alu-mr)
-        (mir-emit-op2!
-          image
-          (mir-alu-name cc width)
-          (op.reg-operand dst width)
-          (mir-mem-operand src1 src2 scale imm))]
-      [(= opcode mir-op-imul-rm-sym)
-        (mir-emit-op2!
-          image
-          (cond [(= width 2) "imulw"] [(= width 4) "imull"] [else "imulq"])
-          (op.mem-rip-sym (string.copy (& (array-ref fn-syms.slots imm))))
-          (op.reg-operand dst width))]
-      [(= opcode mir-op-muldiv)
-        (mir-emit-op1!
-          image
-          (cond
-            [(= cc 0) (pick-name (= width 8) "mulq" "mull")]
-            [(= cc 1) (pick-name (= width 8) "imulq" "imull")]
-            [(= cc 2) (pick-name (= width 8) "divq" "divl")]
-            [else (pick-name (= width 8) "idivq" "idivl")])
-          (op.reg-operand src1 width))]
-      [(= opcode mir-op-cxt)
-        (mir-emit-op0! image (pick-name (= width 8) "cqto" "cltd"))]
       [(= opcode mir-op-jcc-local)
         (asm.emit-branch-direct!
           image
-          (+ 0x70 cc)
-          (sym.intern! (&mut image.table) (& (mir-local-name imm))))]
+          (+ 0x70 (cast ins.cc : i64))
+          (sym.intern! (&mut image.table) (& (mir-local-name ins.imm))))]
       [(= opcode mir-op-local)
         (asm.define-label-id!
           image
-          (sym.intern! (&mut image.table) (& (mir-local-name imm))))]
-      [(= opcode mir-op-load-sym-idx)
-        (let
-          [mem : op.Operand (op.mem-sib-disp 0 src2 scale 0)]
-          (set! mem.base -1)
-          (set! mem.expression (string.copy (& (array-ref fn-syms.slots imm))))
-          (if (= width 4)
-            (mir-emit-op2! image "movl" mem (op.reg-operand dst 4))
-            (mir-emit-op2! image "movswq" mem (op.reg-operand dst 8))))]
-      [(= opcode mir-op-store-xmm)
-        (mir-emit-op2!
-          image
-          "movups"
-          (op.reg-operand src2 16)
-          (mir-mem-operand src1 dst scale imm))]
-      [(= opcode mir-op-test-rr)
-        (mir-emit-op2!
-          image
-          (cond
-            [(= width 1) "testb"]
-            [(= width 2) "testw"]
-            [(= width 4) "testl"]
-            [else "testq"])
-          (op.reg-operand src2 width)
-          (op.reg-operand src1 width))]
-      [(= opcode mir-op-test-ri)
-        (mir-emit-op2!
-          image
-          (cond
-            [(= width 1) "testb"]
-            [(= width 2) "testw"]
-            [(= width 4) "testl"]
-            [else "testq"])
-          (op.imm-operand imm)
-          (op.reg-operand src1 width))]
-      [(= opcode mir-op-setcc)
-        (mir-emit-op1! image (mir-setcc-name cc) (op.reg-operand dst 1))]
-      [(= opcode mir-op-cmovcc)
-        (mir-emit-op2!
-          image
-          (mir-cmovcc-name cc)
-          (op.reg-operand src1 8)
-          (op.reg-operand dst 8))]
-      [(= opcode mir-op-jmp)
-        (asm.emit-branch-direct! image 0xeb (array-ref block-labels imm))]
+          (sym.intern! (&mut image.table) (& (mir-local-name ins.imm))))]
       [(= opcode mir-op-jcc)
-        (asm.emit-branch-direct! image (+ 0x70 cc) (array-ref block-labels imm))]
-      [(= opcode mir-op-ret) (mir-emit-op0! image "ret")]
-      [(= opcode mir-op-push-r)
-        (mir-emit-op1! image "pushq" (op.reg-operand src1 8))]
-      [(= opcode mir-op-pop-r)
-        (mir-emit-op1! image "popq" (op.reg-operand dst 8))]
-      [(= opcode mir-op-leave) (mir-emit-op0! image "leave")]
+        (asm.emit-branch-direct!
+          image
+          (+ 0x70 (cast ins.cc : i64))
+          (array-ref block-labels ins.imm))]
       [(= opcode mir-op-call-sym)
-        (let
-          [sid : i64
-            (sym.named! (&mut image.table) (& (array-ref fn-syms.slots imm)))]
-          (asm.emit-call-direct! image sid))]
+        (asm.emit-call-direct!
+          image
+          (sym.named! (&mut image.table) (& (array-ref fn-syms.slots ins.imm))))]
       [(= opcode mir-op-jmp-sym)
-        (let
-          [sid : i64
-            (sym.named! (&mut image.table) (& (array-ref fn-syms.slots imm)))]
-          (asm.emit-jmp-sym-direct! image sid))]
-      [(= opcode mir-op-inc)
-        (mir-emit-op1!
+        (asm.emit-jmp-sym-direct!
           image
-          (cond
-            [(= width 1) "incb"]
-            [(= width 2) "incw"]
-            [(= width 4) "incl"]
-            [else "incq"])
-          (op.reg-operand dst width))]
-      [(= opcode mir-op-dec)
-        (mir-emit-op1!
-          image
-          (cond
-            [(= width 1) "decb"]
-            [(= width 2) "decw"]
-            [(= width 4) "decl"]
-            [else "decq"])
-          (op.reg-operand dst width))]
-      [(= opcode mir-op-store-sym)
+          (sym.named! (&mut image.table) (& (array-ref fn-syms.slots ins.imm))))]
+      [else
         (let
-          [mem : op.Operand
-            (op.mem-rip-sym (string.copy (& (array-ref fn-syms.slots imm))))]
-          (cond
-            [(= width 8)
-              (mir-emit-op2! image "movq" (op.reg-operand src2 8) mem)]
-            [(= width 4)
-              (mir-emit-op2! image "movl" (op.reg-operand src2 4) mem)]
-            [(= width 2)
-              (mir-emit-op2! image "movw" (op.reg-operand src2 2) mem)]
-            [else (mir-emit-op2! image "movb" (op.reg-operand src2 1) mem)]))]
-      [(= opcode mir-op-test-mi)
-        (let
-          [disp : i64
-            (if (!= flags 0)
-              (mir-unpack-disp imm)
-              0)]
-          [val : i64
-            (if (!= flags 0)
-              (mir-unpack-imm imm width)
-              imm)]
-          (mir-emit-op2!
+          [code (mir-code-new)]
+          (mir-encode-instr! (&mut code) ins)
+          (unless
+            code.valid
+            (return
+              (Err
+                (str_cat.str-cat
+                  "mir: unencodable instruction opcode "
+                  (string.int->string opcode)))))
+          (asm.emit-code!
             image
-            (cond
-              [(= width 1) "testb"]
-              [(= width 2) "testw"]
-              [(= width 4) "testl"]
-              [else "testq"])
-            (op.imm-operand val)
-            (mir-mem-operand src1 dst scale disp)))]
-      [else (Err "mir: unsupported instruction opcode")])))
+            (& code.bytes)
+            code.len
+            code.fixup-at
+            code.fixup-pc
+            (if (< code.fixup-at 0)
+              -1
+              (sym.named!
+                (&mut image.table)
+                (& (array-ref fn-syms.slots ins.imm))))))])))
 
 (define (mir-select-function-section!
   [image : (&mut asm.Image)]
@@ -1775,7 +1923,6 @@
 (define (mir-emit-function!
   [image : (&mut asm.Image)]
   [unwind-state : (&mut unwind.Unwind)]
-  [fn-idx : i64]
   [object-unit : (& MirObjectUnit)]
   [fn-unit : (& MirFunctionUnit)]) : asm.Status
   (try (mir-select-function-section! image fn-unit))
@@ -1854,16 +2001,9 @@
                   (return (Err "mir: invalid branch block target")))
                 (when
                   (< (array-ref block-labels target) 0)
-                  (let
-                    [lbl : String
-                      (string.concat4-borrowed
-                        ".Lmir_f"
-                        (& (string.int->string fn-idx))
-                        "_b"
-                        (& (string.int->string target)))]
-                    (set!
-                      (array-ref block-labels target)
-                      (sym.intern! (&mut image.table) (& lbl))))))))))
+                  (set!
+                    (array-ref block-labels target)
+                    (sym.temporary! (&mut image.table)))))))))
       (for [b (iterator.range 0 bcount)]
         (when
           (>= (array-ref block-labels b) 0)
@@ -1908,15 +2048,7 @@
                   (>= ri row-end)
                   (return (Err "mir: abort call without row")))
                 (let
-                  [lid : i64
-                    (sym.intern!
-                      (&mut image.table)
-                      (&
-                        (string.concat4-borrowed
-                          ".Lmir_f"
-                          (& (string.int->string fn-idx))
-                          "_r"
-                          (& (string.int->string ri)))))]
+                  [lid : i64 (sym.temporary! (&mut image.table))]
                   (try (asm.define-label-id! image lid))
                   (set! (array-ref row-labels (- ri fn-unit.row-start)) lid)
                   (+= ri 1)))
@@ -1985,7 +2117,6 @@
       (mir-emit-function!
         image
         unwind-state
-        i
         object-unit
         (& (array-ref object-unit.fn-units.slots i)))))
   (Ok unit))

@@ -654,145 +654,122 @@
   [plan : bs.CompilerBackendRuntimePlan]
   [pi : bs.CompilerBackendProgramIndex]
   [vars : i64]
-  [ret-unit : bool]
   [has-spans? : bool]
-  [last? : bool]
   [ins : (& ir.CompilerIrInstr)]) : bool
-  (let
-    [is-t : bool
-      (match ins
-        [(or (Jump _) (Branch _ _ _) (TotalEnumBranch _ _ _) (Return _)
-             (TailCall _ _ _) (Switch _ _ _ _) (TotalEnumSwitch _ _ _ _ _))
-          true]
-        [_ false])]
-    (when (!= last? is-t) (return false))
-    (match ins
-      [(Mov d s ty)
+  ;; `instr-shape-ok?` already accepted the kind, operator and placement.
+  (match ins
+    [(Mov d s ty)
+      (and (var-ok? d vars) (sval-ok? s vars) (!= (ty-of bases pi ty false) 0))]
+    [(Pack d ws _)
+      (and
+        (var-ok? d vars)
+        (= ws.len 2)
+        (sval-ok? (& (array-ref ws.slots 0)) vars)
+        (sval-ok? (& (array-ref ws.slots 1)) vars))]
+    [(Word d src idx ty)
+      (and
+        (var-ok? d vars)
+        (or (= idx 0) (= idx 1))
+        (tok? bases pi ty)
+        (match src
+          [(Var sid) (var-ok? sid vars)]
+          [_ false]))]
+    [(Alloc d _) (var-ok? d vars)]
+    [(AddrOf d src sw)
+      (let
+        [w : i64 (pick (> sw 0) sw 1)]
+        (and (var-ok? d vars) (var-ok? src vars) (>= (+ (- src w) 1) 0)))]
+    [(Phi d inputs ty)
+      (when
+        (or (not (var-ok? d vars)) (= (ty-of bases pi ty true) 0))
+        (return false))
+      (for [k (it.range 0 inputs.len)]
+        (unless
+          (sval-ok? (& (array-ref inputs.slots (+ inputs.start k)).value) vars)
+          (return false)))
+      true]
+    [(Call d name args ty)
+      (and
+        (var-ok? d vars)
+        (call-ok? bases tp st plan pi vars has-spans? name args ty))]
+    [(TailCall name args ty)
+      (call-ok? bases tp st plan pi vars has-spans? name args ty)]
+    [(Store g v ty)
+      (and
+        (sval-ok? v vars)
+        (tok? bases pi ty)
+        (not (bs.compiler-backend-inline-aggregate-global? st g)))]
+    [(BinOp d op l r ty)
+      (let
+        [t : i64 (ty-of bases pi ty false)]
         (and
           (var-ok? d vars)
-          (sval-ok? s vars)
-          (!= (ty-of bases pi ty false) 0))]
-      [(Pack d ws _)
-        (and
-          (var-ok? d vars)
-          (= ws.len 2)
-          (sval-ok? (& (array-ref ws.slots 0)) vars)
-          (sval-ok? (& (array-ref ws.slots 1)) vars))]
-      [(Word d src idx ty)
-        (and
-          (var-ok? d vars)
-          (or (= idx 0) (= idx 1))
-          (tok? bases pi ty)
-          (match src
-            [(Var sid) (var-ok? sid vars)]
-            [_ false]))]
-      [(Alloc d _) (var-ok? d vars)]
-      [(AddrOf d src sw)
-        (let
-          [w : i64 (pick (> sw 0) sw 1)]
-          (and (var-ok? d vars) (var-ok? src vars) (>= (+ (- src w) 1) 0)))]
-      [(Phi d inputs ty)
-        (when
-          (or (not (var-ok? d vars)) (= (ty-of bases pi ty true) 0))
-          (return false))
-        (for [k (it.range 0 inputs.len)]
-          (unless
-            (sval-ok?
-              (& (array-ref inputs.slots (+ inputs.start k)).value)
-              vars)
-            (return false)))
-        true]
-      [(Call d name args ty)
-        (and
-          (var-ok? d vars)
-          (call-ok? bases tp st plan pi vars has-spans? name args ty))]
-      [(TailCall name args ty)
-        (call-ok? bases tp st plan pi vars has-spans? name args ty)]
-      [(Store g v ty)
-        (and
-          (sval-ok? v vars)
-          (tok? bases pi ty)
-          (not (bs.compiler-backend-inline-aggregate-global? st g)))]
-      [(BinOp d op l r ty)
-        (let
-          [t : i64 (ty-of bases pi ty false)]
-          (and
-            (var-ok? d vars)
-            (val-ok? l vars)
-            (val-ok? r vars)
-            (!= t 0)
-            (not (grp? t))
-            (match op
-              [(or (ShlOther) (ShrOther)) false]
-              [(Rotr)
-                (match r
-                  [(I64 c)
-                    (and
-                      (or (= (ty-w t) 4) (= (ty-w t) 8))
-                      (= (ty-s t) 0)
-                      (> c 0)
-                      (< c (* (ty-w t) 8)))]
-                  [_ false])]
-              [_ true])))]
-      [(UnOp d op s ty)
-        (and
-          (var-ok? d vars)
-          (val-ok? s vars)
-          (tok? bases pi ty)
+          (val-ok? l vars)
+          (val-ok? r vars)
+          (!= t 0)
+          (not (grp? t))
           (match op
-            [(or (Neg) (Not) (BitNot)) true]
-            [_ false]))]
-      [(Select sp)
-        (and
-          (= sp.lanes 0)
-          (var-ok? sp.dst vars)
-          (val-ok? (& sp.mask) vars)
-          (val-ok? (& sp.on-true) vars)
-          (val-ok? (& sp.on-false) vars)
-          (tok? bases pi (& sp.ty)))]
-      [(Load d p ty)
-        (and (var-ok? d vars) (ptr-ok? p vars) (gtok? bases pi ty))]
-      [(or (StorePtr p v ty) (StoreOwned p v ty))
-        (and (ptr-ok? p vars) (sval-ok? v vars) (gtok? bases pi ty))]
-      [(Gep d base off ety)
-        (let
-          [esz : i64 (bo.compiler-backend-type-size bases ety)]
-          (and
-            (var-ok? d vars)
-            (> esz 0)
-            (ptr-ok? base vars)
-            (match off
-              [(Var oid) (and (var-ok? oid vars) (>= (scale-shift esz) 0))]
-              [(I64 n) (imm32? (* n esz))]
-              [_ false])))]
-      [(Cast d s fty tty)
+            [(Rotr)
+              (match r
+                [(I64 c)
+                  (and
+                    (or (= (ty-w t) 4) (= (ty-w t) 8))
+                    (= (ty-s t) 0)
+                    (> c 0)
+                    (< c (* (ty-w t) 8)))]
+                [_ false])]
+            [_ true])))]
+    [(UnOp d op s ty)
+      (and (var-ok? d vars) (val-ok? s vars) (tok? bases pi ty))]
+    [(Select sp)
+      (and
+        (var-ok? sp.dst vars)
+        (val-ok? (& sp.mask) vars)
+        (val-ok? (& sp.on-true) vars)
+        (val-ok? (& sp.on-false) vars)
+        (tok? bases pi (& sp.ty)))]
+    [(Load d p ty) (and (var-ok? d vars) (ptr-ok? p vars) (gtok? bases pi ty))]
+    [(or (StorePtr p v ty) (StoreOwned p v ty))
+      (and (ptr-ok? p vars) (sval-ok? v vars) (gtok? bases pi ty))]
+    [(Gep d base off ety)
+      (let
+        [esz : i64 (bo.compiler-backend-type-size bases ety)]
         (and
           (var-ok? d vars)
-          (tok? bases pi fty)
-          (tok? bases pi tty)
-          (val-ok? s vars))]
-      [(Bitcast d s fty tty)
-        (let
-          [ft : i64 (ty-of bases pi fty false)]
-          [tt : i64 (ty-of bases pi tty false)]
-          [fw : i64 (ty-w ft)]
-          (and
-            (var-ok? d vars)
-            (or (= fw 4) (= fw 8))
-            (= fw (ty-w tt))
-            (!= (bit-and ft 48) 0)
-            (!= (bit-and tt 48) 0)
-            (val-ok? s vars)))]
-      [(BoundsCheck i l _) (and (val-ok? i vars) (val-ok? l vars))]
-      [(CopyBytes d s n) (and (ptr-ok? d vars) (ptr-ok? s vars) (<= n 1024))]
-      [(or (Switch i _ _ _) (TotalEnumSwitch i _ _ _ _)) (val-ok? i vars)]
-      [(Jump _) true]
-      [(or (Branch c _ _) (TotalEnumBranch c _ _)) (val-ok? c vars)]
-      [(Return mv)
-        (match mv
-          [(No) ret-unit]
-          [(Some v) (sval-ok? v vars)])]
-      [_ false])))
+          (> esz 0)
+          (ptr-ok? base vars)
+          (match off
+            [(Var oid) (and (var-ok? oid vars) (>= (scale-shift esz) 0))]
+            [(I64 n) (imm32? (* n esz))]
+            [_ false])))]
+    [(Cast d s fty tty)
+      (and
+        (var-ok? d vars)
+        (tok? bases pi fty)
+        (tok? bases pi tty)
+        (val-ok? s vars))]
+    [(Bitcast d s fty tty)
+      (let
+        [ft : i64 (ty-of bases pi fty false)]
+        [tt : i64 (ty-of bases pi tty false)]
+        [fw : i64 (ty-w ft)]
+        (and
+          (var-ok? d vars)
+          (or (= fw 4) (= fw 8))
+          (= fw (ty-w tt))
+          (!= (bit-and ft 48) 0)
+          (!= (bit-and tt 48) 0)
+          (val-ok? s vars)))]
+    [(BoundsCheck i l _) (and (val-ok? i vars) (val-ok? l vars))]
+    [(CopyBytes d s n) (and (ptr-ok? d vars) (ptr-ok? s vars) (<= n 1024))]
+    [(or (Switch i _ _ _) (TotalEnumSwitch i _ _ _ _)) (val-ok? i vars)]
+    [(Jump _) true]
+    [(or (Branch c _ _) (TotalEnumBranch c _ _)) (val-ok? c vars)]
+    [(Return mv)
+      (match mv
+        [(No) true]
+        [(Some v) (sval-ok? v vars)])]
+    [_ false]))
 
 ;; Framed and calling functions route through MIR at -O1 only. At -O2 the MIR
 ;; lowering still lacks legacy patterns (rip-relative global operands, push vs
@@ -852,6 +829,43 @@
       true]
     [_ false]))
 
+;; The opcode-kind half of `instr-ok?`: terminator placement and the kinds and
+;; operators MIR lowers, with no type, value or call check. Most rejected
+;; functions fail here, before any `instr-ok?` work.
+(define (instr-shape-ok?
+  [ret-unit : bool]
+  [last? : bool]
+  [ins : (& ir.CompilerIrInstr)]) : bool
+  (match ins
+    [(or (Jump _) (Branch _ _ _) (TotalEnumBranch _ _ _) (TailCall _ _ _)
+         (Switch _ _ _ _) (TotalEnumSwitch _ _ _ _ _))
+      last?]
+    [(Return mv)
+      (and
+        last?
+        (match mv
+          [(No) ret-unit]
+          [(Some _) true]))]
+    [(or (Mov _ _ _) (Pack _ _ _) (Word _ _ _ _) (Alloc _ _) (AddrOf _ _ _)
+         (Phi _ _ _) (Call _ _ _ _) (Store _ _ _) (Load _ _ _) (StorePtr _ _ _)
+         (StoreOwned _ _ _) (Gep _ _ _ _) (Cast _ _ _ _) (Bitcast _ _ _ _)
+         (BoundsCheck _ _ _) (CopyBytes _ _ _))
+      (not last?)]
+    [(BinOp _ op _ _ _)
+      (and
+        (not last?)
+        (match op
+          [(or (ShlOther) (ShrOther)) false]
+          [_ true]))]
+    [(UnOp _ op _ _)
+      (and
+        (not last?)
+        (match op
+          [(or (Neg) (Not) (BitNot)) true]
+          [_ false]))]
+    [(Select sp) (and (not last?) (= sp.lanes 0))]
+    [_ false]))
+
 (define (precheck?
   [bases : i64]
   [tp : bs.CompilerBackendTargetPolicy]
@@ -865,6 +879,8 @@
   (when
     (or (bs.compiler-backend-state-debug-info? st) tp.shared-object)
     (return false))
+  ;; Cheapest rejects first: id compares, then the instruction shape scan,
+  ;; then per-instruction types and calls, and symbol-text scans last.
   (match func
     [(Function name params ret-ty vars raw-blocks fn-abi cold?)
       (when
@@ -872,40 +888,19 @@
           (< vars 0)
           (and (not framed?) (or cold? (> params.len 6)))
           (not (ir.compiler-ir-function-abi-ordinary? fn-abi))
-          (bo.compiler-backend-index-c-export? pi name)
-          (bsc.compiler-backend-spmd-varying-return-function? st name)
-          (bsc.compiler-backend-spmd-mask-return-function? st name)
-          (bsc.compiler-backend-spmd-symbol-prefix?
-            st
-            name
-            "__tl_spmd_ret_uniform_")
-          (bsc.compiler-backend-optional-runtime-function? st name)
           (bc.compiler-backend-tls-current-arena-call-id? name)
           (cbi.compiler-builtin-backend-tl-alloc-id? name)
           (= name cbi.compiler-builtin-id-tl-alloc-global)
           (= (ir.compiler-ir-symbol-id name) cbi.compiler-builtin-id-fix-main)
           (str.eq sym "main")
-          (bf.compiler-backend-inline-memory-call-name? sym))
+          (bo.compiler-backend-index-c-export? pi name))
         (return false))
       (let
         [rt : i64 (ty-of bases pi ret-ty true)]
-        [raw : String (bs.compiler-backend-symbol-text-index pi name)]
+        [ret-unit : bool (!= (bit-and rt 128) 0)]
         (when
-          (or
-            (= rt 0)
-            (str.eq (& raw) "main")
-            (crypto-sym? sym (& raw))
-            (and (not framed?) (not (leaf-ty? bases ret-ty))))
+          (or (= rt 0) (and (not framed?) (not (leaf-ty? bases ret-ty))))
           (return false))
-        (for [p (it.range 0 params.len)]
-          (match (& (array-ref params.slots p))
-            [(Param _ pty pid)
-              (when
-                (or
-                  (= (ty-of bases pi pty false) 0)
-                  (not (var-ok? pid vars))
-                  (and (not framed?) (not (leaf-ty? bases pty))))
-                (return false))]))
         (match raw-blocks
           [(Array seq)
             (when (<= seq.len 0) (return false))
@@ -916,27 +911,55 @@
                   (let
                     [seen-non-phi : bool false]
                     (for [i (it.range 0 ins.len)]
-                      (match (& (array-ref ins.slots i))
-                        [(Phi _ _ _) (when seen-non-phi (return false))]
-                        [_ (set! seen-non-phi true)])
-                      (unless
-                        (and
-                          (or
-                            framed?
-                            (leaf-instr? bases pi (& (array-ref ins.slots i))))
-                          (instr-ok?
-                            bases
-                            tp
-                            st
-                            plan
-                            pi
-                            vars
-                            (!= (bit-and rt 128) 0)
-                            has-spans?
-                            (= (+ i 1) ins.len)
-                            (& (array-ref ins.slots i))))
-                        (return false))))]))
-            true]))]))
+                      (let
+                        [instr : (& fn ir.CompilerIrInstr)
+                          (& (array-ref ins.slots i))]
+                        (match instr
+                          [(Phi _ _ _) (when seen-non-phi (return false))]
+                          [_ (set! seen-non-phi true)])
+                        (unless
+                          (and
+                            (instr-shape-ok? ret-unit (= (+ i 1) ins.len) instr)
+                            (or framed? (leaf-instr? bases pi instr)))
+                          (return false)))))]))
+            (for [p (it.range 0 params.len)]
+              (match (& (array-ref params.slots p))
+                [(Param _ pty pid)
+                  (when
+                    (or
+                      (= (ty-of bases pi pty false) 0)
+                      (not (var-ok? pid vars))
+                      (and (not framed?) (not (leaf-ty? bases pty))))
+                    (return false))]))
+            (for [b (it.range 0 seq.len)]
+              (match (& (array-ref seq.slots b))
+                [(Block _ ins)
+                  (for [i (it.range 0 ins.len)]
+                    (unless
+                      (instr-ok?
+                        bases
+                        tp
+                        st
+                        plan
+                        pi
+                        vars
+                        has-spans?
+                        (& (array-ref ins.slots i)))
+                      (return false)))]))]))
+      (let
+        [raw : String (bs.compiler-backend-symbol-text-index pi name)]
+        (not
+          (or
+            (bsc.compiler-backend-spmd-varying-return-function? st name)
+            (bsc.compiler-backend-spmd-mask-return-function? st name)
+            (bsc.compiler-backend-spmd-symbol-prefix?
+              st
+              name
+              "__tl_spmd_ret_uniform_")
+            (bsc.compiler-backend-optional-runtime-function? st name)
+            (bf.compiler-backend-inline-memory-call-name? sym)
+            (str.eq (& raw) "main")
+            (crypto-sym? sym (& raw)))))]))
 
 (define (direct-tail-ok?
   [fa : abi.CompilerRegTargetAbi]
@@ -1120,6 +1143,16 @@
             (set! (array-ref ppos p) n)
             (+= n (pick g 2 1))
             (when (and g (> n rcnt)) (return -1)))]))
+    n))
+
+;; Room for the MIR of `seq`: about two machine instructions per IR
+;; instruction plus the prologue and epilogue.
+(define (mir-capacity-hint [seq : (& ir.CompilerIrBlockSeq)]) : i64
+  (let
+    [n : i64 16]
+    (for [b (it.range 0 seq.len)]
+      (match (& (array-ref seq.slots b))
+        [(Block _ ins) (+= n (* 2 ins.len))]))
     n))
 
 (define (scan-fn
@@ -6422,7 +6455,8 @@
                 (if scan.var-shift?
                   (shift-bounds-for use-vars params use-blocks)
                   (__tl_make-array i64 0))]
-              [b : mo.MirFnBuilder (mo.mir-fn-builder-new)]
+              [b : mo.MirFnBuilder
+                (mo.mir-fn-builder-with-capacity (mir-capacity-hint seq))]
               (when (> sub-bytes 2147483640) (return (None)))
               (for [v (it.range 0 use-vars)]
                 (if (>= (array-ref dparam v) 0)

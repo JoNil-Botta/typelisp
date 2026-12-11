@@ -5,7 +5,6 @@
 (import compiler_linux_asm_symbols as sym)
 (import compiler_x64_encode as x64)
 (import compiler_x64_encode_bytes as enc)
-(import compiler_x64_encode_operands as op)
 (import stdlib.arena)
 (import stdlib.byte_buf_core as buf)
 (import stdlib.byte_le)
@@ -739,38 +738,43 @@
       (sym.constant effective-size))
     (Ok unit)))
 
-(define (emit-encoded!
+;; Append one instruction's pre-encoded bytes. `field-at` is the offset of a
+;; trailing 32-bit field resolved against `sym-id` (RIP-relative when
+;; `pc-relative`, else sign-extended absolute), or -1.
+(define (emit-code!
   [image : (&mut img Image)]
-  [name : (& str)]
-  [ops : (& (Array op.Operand 4))]
-  [count : i64]) : Status
+  [bytes : (& (Array u8 16))]
+  [len : i64]
+  [field-at : i64]
+  [pc-relative : bool]
+  [sym-id : i64]) : Status
   (let
     [s : (&mut img Section) (&mut (array-ref image.items.slots image.current))]
     (when (= s.ty 8) (return (Err "instruction in NOBITS section")))
+    (buf.byte-buf-builder-reserve (&mut s.raw) len)
     (let
-      [instruction : enc.X64EncodedInstruction
-        (try (x64.x64-encode-operands! (&mut s.raw) name ops count))]
+      [at : i64 s.raw.len]
+      [field-off : i64 (+ (- at s.start) field-at)]
       [i : i64 0]
-      (while (< i instruction.fixup-count)
-        (let
-          [f (& (array-ref instruction.fixups i))]
-          [sym-id : i64 (sym.named! (&mut image.table) (& f.expression))]
-          (when (< sym-id 0) (return (Err "invalid assembly symbol")))
-          (fields.push-ref!
-            (&mut s.fixups)
-            (Field
-              s.runs.len
-              (- f.field-offset s.start)
-              f.width
-              (- f.instruction-end f.field-offset)
-              9
-              (match f.intent
-                [(Absolute) (Absolute)]
-                [(SignedAbsolute) (SignedAbsolute)]
-                [(PcRelative) (PcRelative)]
-                [(BranchRelative) (BranchRelative)])
-              (sym.symbol-expr sym-id 0))))
+      (while (< i len)
+        (set! (array-ref s.raw.slots (+ at i)) (array-ref bytes i))
         (+= i 1))
+      (set! s.raw.len (+ at len))
+      (when
+        (>= field-at 0)
+        (when (< sym-id 0) (return (Err "invalid assembly symbol")))
+        (fields.push-ref!
+          (&mut s.fixups)
+          (Field
+            s.runs.len
+            field-off
+            4
+            (- len field-at)
+            9
+            (if pc-relative
+              (enc.X64RelocationIntent.PcRelative)
+              (enc.X64RelocationIntent.SignedAbsolute))
+            (sym.symbol-expr sym-id 0))))
       (Ok unit))))
 
 (define (emit-branch-direct!

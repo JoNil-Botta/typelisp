@@ -436,10 +436,10 @@
                         (compiler-spmd-numeric-binop-at op-index)]
                       [decision : CompilerSpmdNumericDecision
                         (compiler-spmd-numeric-binary-decision
-                          (ast.clone-ast-type (& source))
+                          (deref (& source))
                           (if (compiler-spmd-numeric-comparison-op? op)
                             (Bool)
-                            (ast.clone-ast-type (& source)))
+                            (deref (& source)))
                           context
                           backend
                           op)]
@@ -451,7 +451,7 @@
                     (let
                       [decision : CompilerSpmdNumericDecision
                         (compiler-spmd-numeric-conversion-decision
-                          (ast.clone-ast-type (& source))
+                          (deref (& source))
                           (compiler-spmd-numeric-lane-at destination-index)
                           context
                           backend)]

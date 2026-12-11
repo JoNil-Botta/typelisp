@@ -768,10 +768,9 @@
     [(String text identity) (String (string.copy text) identity)]
     [(Name text identity) (Name (string.copy text) identity)]
     [(Unit) Unit]
-    [(Type ty) (Type (ast.clone-ast-type ty))]
-    [(Expr node ty) (Expr node (ast.clone-ast-type ty))]
-    [(CapturedExpr node ty pools)
-      (CapturedExpr node (ast.clone-ast-type ty) pools)]
+    [(Type ty) (Type ty)]
+    [(Expr node ty) (Expr node ty)]
+    [(CapturedExpr node ty pools) (CapturedExpr node ty pools)]
     [(ExprList items) (ExprList (ast.clone-ast-expr-list items))]
     [(CapturedExprList items pools)
       (CapturedExprList (ast.clone-ast-expr-list items) pools)]
@@ -792,13 +791,13 @@
     [(LetBinding binding) (LetBinding (ast.clone-ast-let-binding binding))]
     [(LetBindingList bindings)
       (LetBindingList (ast.clone-ast-let-binding-list bindings))]
-    [(TypeInfo ty) (TypeInfo (ast.clone-ast-type ty))]
-    [(TypeInfoBox ty) (TypeInfoBox (ast.clone-ast-type ty))]
+    [(TypeInfo ty) (TypeInfo ty)]
+    [(TypeInfoBox ty) (TypeInfoBox ty)]
     [(TypeInfoList types) (TypeInfoList (ast.ast-type-list-slice types 0))]
-    [(TypeField name ty) (TypeField (string.copy name) (ast.clone-ast-type ty))]
+    [(TypeField name ty) (TypeField (string.copy name) ty)]
     [(TypeFieldList fields)
       (TypeFieldList (clone-ctfe-reflect-field-list fields))]
-    [(TypeVariantPayload ty) (TypeVariantPayload (ast.clone-ast-type ty))]
+    [(TypeVariantPayload ty) (TypeVariantPayload ty)]
     [(TypeVariantPayloadList types)
       (TypeVariantPayloadList (ast.ast-type-list-slice types 0))]
     [(TypeVariant name payloads)
@@ -1174,7 +1173,7 @@
                           (&
                             (ctfe-caller-origin-expr-type-inner-with-pools
                               pools
-                              (ast.clone-ast-type ty))))
+                              (deref ty))))
                           node
                           inner)]
                       [_ inner]))
@@ -1325,10 +1324,8 @@
   [ty : (& ast.AstType)]) : ast.AstType
   (let
     [inner : ast.AstType
-      (ctfe-caller-origin-expr-type-inner-with-pools
-        pools
-        (ast.clone-ast-type ty))]
-    (match (ast.clone-ast-type (& inner))
+      (ctfe-caller-origin-expr-type-inner-with-pools pools (deref ty))]
+    (match (deref (& inner))
       [(Region name captured)
         (if (= name (ctfe-captured-expr-type-id))
           (ast.ast-node-pool-context-type-get pools captured)
@@ -1476,9 +1473,7 @@
     (for [index (iterator.range 0 items.len)]
       (match (& (array-ref items.slots index))
         [(Field name ty opaque?)
-          (set!
-            (array-ref slots index)
-            (Field name (ast.clone-ast-type ty) opaque?))
+          (set! (array-ref slots index) (Field name ty opaque?))
           unit]))
     (CtfeReflectFieldList slots items.len items.foreign?)))
 
@@ -3837,20 +3832,13 @@
   [env : CtfeEnv]) : CtfeEnv
   (match pattern
     [(Binding name)
-      (ctfe-env-extend-typed-id
-        env
-        name
-        (Unit)
-        (ast.clone-ast-type scrutinee-ty))]
+      (ctfe-env-extend-typed-id env name (Unit) (deref scrutinee-ty))]
     [(Var name maybe-ty)
       (ctfe-env-extend-typed-id
         env
         name
         (Unit)
-        (ctfe-binding-type
-          (& maybe-ty)
-          (ast.clone-ast-type scrutinee-ty)
-          (& env)))]
+        (ctfe-binding-type (& maybe-ty) (deref scrutinee-ty) (& env)))]
     [(Or alternatives-box)
       (ctfe-int-static-pattern-list-env
         (& (deref alternatives-box))
@@ -4090,7 +4078,7 @@
   (match ty
     [(F32) (ast.AstMaybeType.Some (F32))]
     [(or (I8) (U8) (I16) (U16) (U32) (I64) (U64))
-      (ast.AstMaybeType.Some (ast.clone-ast-type ty))]
+      (ast.AstMaybeType.Some (deref ty))]
     [(Region _ inner) (ctfe-literal-context-type (& (ast.ty-node-get inner)))]
     [_ (ast.AstMaybeType.No)]))
 
@@ -4642,8 +4630,8 @@
   (ctfe-finite-cast-result
     (cfloat.compiler-finite-cast-fold
       (ctfe-finite-cast-input value from-ty ty)
-      (ast.clone-ast-type from-ty)
-      (ast.clone-ast-type ty))
+      (deref from-ty)
+      (deref ty))
     expr
     fuel))
 
@@ -5012,7 +5000,7 @@
     [(Slice _) (Slice child)]
     [(CFunc _ mode) (CFunc child mode)]
     [(Invalidate _ _) (ast.ast-ty-invalidate-id lifetime child)]
-    [_ (ast.clone-ast-type ty)]))
+    [_ (deref ty)]))
 
 (define (ctfe-reflect-resolve-type
   [pools : ast.AstNodePoolContext]
@@ -5054,14 +5042,14 @@
     [(or (Struct name) (Enum name) (Var name))
       (match (ctfe-reflect-info-canonical-type-lookup infos name)
         [(Some canonical) canonical]
-        [(No) (ast.clone-ast-type ty)])]
+        [(No) (deref ty)])]
     [(or (StructArgs name lifetimes) (EnumArgs name lifetimes)
          (VarArgs name lifetimes))
       (match (ctfe-reflect-info-canonical-type-lookup infos name)
         [(Some (Struct canonical)) (StructArgs canonical lifetimes)]
         [(Some (Enum canonical)) (EnumArgs canonical lifetimes)]
-        [_ (ast.clone-ast-type ty)])]
-    [_ (ast.clone-ast-type ty)]))
+        [_ (deref ty)])]
+    [_ (deref ty)]))
 
 ;; Nominal resolution without a whole-list clone: the map lookup and the
 ;; canonical-id field read both work through shared views, so a nested type-key
@@ -5137,7 +5125,7 @@
       (ctfe-type-beneath-qualifiers
         pools
         (& (ast.ast-node-pool-context-type-get pools inner)))]
-    [_ (ast.clone-ast-type ty)]))
+    [_ (deref ty)]))
 
 (define (ctfe-reflect-info-for-type-with-pools
   [pools : ast.AstNodePoolContext]
@@ -5717,7 +5705,7 @@
     [resolved : ast.AstType (ctfe-reflect-resolve-type pools infos ty)]
     [kind : String
       (ctfe-type-kind-with-reflections-and-pools pools infos (& resolved))]
-    (match (ast.clone-ast-type (& resolved))
+    (match (deref (& resolved))
       [(Array elem count)
         (if (ctfe-pattern-variant-name? (& env) variant "Array")
           (ctfe-match-pattern-list-at
@@ -7785,7 +7773,7 @@
                   (ast.ast-type-abi-eq-with-seg-bases?
                     bases
                     (ctfe-ty-get env target)
-                    (ast.clone-ast-type receiver))
+                    (deref receiver))
                   (return false))]
               [_ (return false)])
             (let
@@ -9052,8 +9040,7 @@
                 [else
                   (ctfe-env-adopt-active-pools! (& env))
                   (let
-                    [produced : ast.AstType
-                      (ast.clone-ast-type (& clause.init-produced))]
+                    [produced : ast.AstType (deref (& clause.init-produced))]
                     [pools : ast.AstNodePoolContext (ctfe-env-pools env)]
                     [init-node : i64
                       (ctfe-caller-origin-expr-node-with-pools
@@ -9485,10 +9472,7 @@
                     expr
                     (Expr
                       fold.node
-                      (ctfe-expr-if-result-type
-                        env
-                        (ast.clone-ast-type when-true-ty)
-                        when-false-ty))))
+                      (ctfe-expr-if-result-type env when-true-ty when-false-ty))))
                 (ctfe-expr-list-fold-if-terminal-type-error expr))]
             [_
               (ctfe-eval-error
@@ -9528,10 +9512,7 @@
                     expr
                     (CapturedExpr
                       fold.node
-                      (ctfe-expr-if-result-type
-                        env
-                        (ast.clone-ast-type when-true-ty)
-                        when-false-ty)
+                      (ctfe-expr-if-result-type env when-true-ty when-false-ty)
                       build-pools)))
                 (ctfe-expr-list-fold-if-terminal-type-error expr))]
             [_
@@ -10660,7 +10641,7 @@
                   child
                   (if (string.eq name "expr-if-cond")
                     (Bool)
-                    (ast.clone-ast-type ty))
+                    (deref ty))
                   pools
                   captured?)
                 fuel))]
@@ -10668,7 +10649,7 @@
             (Ok
               (ctfe-direct-inspector-expr-result
                 node
-                (ast.clone-ast-type ty)
+                (deref ty)
                 pools
                 captured?)
               fuel)])])))
@@ -11405,8 +11386,7 @@
               fuel)]
           [(= field cbi.compiler-builtin-id-fix-init)
             (let
-              [produced : ast.AstType
-                (ast.clone-ast-type (& clause.init-produced))]
+              [produced : ast.AstType (deref (& clause.init-produced))]
               (Ok
                 (Expr
                   (ctfe-caller-origin-expr-node-with-pools
@@ -11429,12 +11409,11 @@
         (cond
           [(= field cbi.compiler-builtin-id-fix-name)
             (Ok (ctfe-generated-string-value (string.copy name)) fuel)]
-          [(= field cbi.compiler-builtin-id-fix-ty)
-            (Ok (TypeInfo (ast.clone-ast-type ty)) fuel)]
+          [(= field cbi.compiler-builtin-id-fix-ty) (Ok (TypeInfo ty) fuel)]
           [else (ctfe-comptime-field-error field expr)])]
       [(TypeVariantPayload ty)
         (if (= field cbi.compiler-builtin-id-fix-ty)
-          (Ok (TypeInfo (ast.clone-ast-type ty)) fuel)
+          (Ok (TypeInfo ty) fuel)
           (ctfe-comptime-field-error field expr))]
       [(TypeVariant name payloads)
         (cond
@@ -12255,7 +12234,7 @@
                     pools
                     node
                     then-branch)
-                  (ast.clone-ast-type (& ty)))
+                  (deref (& ty)))
                 (Expr
                   (ctfe-expr-rewrap-macro-expansions-with-pools
                     pools
@@ -12328,12 +12307,10 @@
   (match (ast.clone-ast-pattern (& pattern))
     [(Wildcard) (Matched env)]
     [(Binding name)
-      (Matched
-        (ctfe-env-extend-typed-id env name value (ast.clone-ast-type value-ty)))]
+      (Matched (ctfe-env-extend-typed-id env name value (deref value-ty)))]
     [(Var name maybe-ty)
       (let
-        [ty : ast.AstType
-          (ctfe-binding-type (& maybe-ty) (ast.clone-ast-type value-ty) env)]
+        [ty : ast.AstType (ctfe-binding-type (& maybe-ty) (deref value-ty) env)]
         (Matched
           (ctfe-env-extend-typed-id
             env
@@ -13464,7 +13441,7 @@
     [(Struct name) (Ok (Struct (ctfe-quote-name-id env name)) fuel)]
     [(Enum name) (Ok (Enum (ctfe-quote-name-id env name)) fuel)]
     [(Var name) (ctfe-quote-type-var name env fuel)]
-    [_ (Ok (ast.clone-ast-type ty) fuel)]))
+    [_ (Ok (deref ty) fuel)]))
 
 (define (ctfe-quote-maybe-type
   [maybe-ty : (& ast.AstMaybeType)]

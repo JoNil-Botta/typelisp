@@ -2118,8 +2118,7 @@
   [_lease : (& lease (TypedBodyLease intern))]
   [index : i64]) : TypedTypeValueResult
   (if (typed-index-ok? (& store) index store.type-count)
-    (TypedTypeValueResult.Ok
-      (ast.clone-ast-type (& (array-ref store.types index).value)))
+    (TypedTypeValueResult.Ok (deref (& (array-ref store.types index).value)))
     (TypedTypeValueResult.Err (typed-index-error (& store)))))
 
 ;; A borrowed view of one type record's canonical value, read in place. Like

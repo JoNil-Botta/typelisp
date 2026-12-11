@@ -5833,7 +5833,7 @@
             (ast.ast-type-eq-with-seg-bases?
               bases
               (ast.ast-type-segment-bases-get bases phys-ret-id)
-              (ast.clone-ast-type (& decl.physical-result)))))
+              (deref (& decl.physical-result)))))
           false
           (let
             [i : i64 0]
@@ -6001,8 +6001,7 @@
                       signature
                       (match (& storage)
                         [(CompilerIrReturnStorage.Some boxed)
-                          (ast.clone-ast-type
-                            (& (deref boxed).source-signature))]
+                          (deref (& (deref boxed).source-signature))]
                         [(CompilerIrReturnStorage.None) signature]))]
                   (compiler-ir-return-storage-index-add!
                     bases
@@ -6043,7 +6042,7 @@
             ;; Clone all owned enum/list/Box payloads, preserving those
             ;; IDs; appending remapped nodes here would mutate a snapshot
             ;; independently of the live producer's cursor.
-            (ast.clone-ast-type (& item.signature))
+            (deref (& item.signature))
             item.c-abi?
             (clone-compiler-ir-return-storage (& item.storage))))
         (set! i (+ i 1))))
@@ -7806,7 +7805,7 @@
       (MutRef region (compiler-ir-clone-type-id pools memo inner))]
     [(Ptr elem) (Ptr (compiler-ir-clone-type-id pools memo elem))]
     [(MutPtr elem) (MutPtr (compiler-ir-clone-type-id pools memo elem))]
-    [_ (ast.clone-ast-type ty)]))
+    [_ (deref ty)]))
 
 ;; An unallocated memo: most types reach no compound node twice, so the first
 ;; insert pays for the table.
@@ -7861,7 +7860,7 @@
       (let
         [memo : ir_i64_i64_map.Map (compiler-ir-type-memo-empty)]
         (compiler-ir-clone-type-memo pools (&mut memo) ty))]
-    [_ (ast.clone-ast-type ty)]))
+    [_ (deref ty)]))
 
 (define (compiler-ir-clone-type-list-into
   [pools : ast.AstNodePoolContext]
@@ -8130,7 +8129,7 @@
     [(ast.AstExternAbi.C) ast.AstExternAbi.C]
     [(ast.AstExternAbi.CVarargsOpen) ast.AstExternAbi.CVarargsOpen]
     [(ast.AstExternAbi.CVarargsTyped inner)
-      (ast.AstExternAbi.CVarargsTyped (ast.clone-ast-type inner))]
+      (ast.AstExternAbi.CVarargsTyped inner)]
     [(ast.AstExternAbi.TypeLisp) ast.AstExternAbi.TypeLisp]))
 
 (define (clone-ast-extern-link-input [item : (& ast.AstExternLinkInput)]) : ast.AstExternLinkInput
@@ -8192,7 +8191,7 @@
 
 (define (clone-compiler-ir-spmd-call-arg [arg : (& CompilerIrSpmdCallArg)]) : CompilerIrSpmdCallArg
   (match arg
-    [(Arg class value ty) (Arg class value (ast.clone-ast-type ty))]))
+    [(Arg class value ty) (Arg class value ty)]))
 
 (define (clone-compiler-ir-spmd-call-arg-seq
   [seq : (& CompilerIrSpmdCallArgSeq)]) : CompilerIrSpmdCallArgSeq
@@ -8209,12 +8208,12 @@
   [result : (& CompilerIrSpmdCallResult)]) : CompilerIrSpmdCallResult
   (match result
     [(Unit) (Unit)]
-    [(Value dst class ty) (Value dst class (ast.clone-ast-type ty))]))
+    [(Value dst class ty) (Value dst class ty)]))
 
 (define (clone-compiler-ir-c-abi-return-slot
   [slot : (& CompilerIrCAbiReturnSlot)]) : CompilerIrCAbiReturnSlot
   (match slot
-    [(Slot ty offset) (Slot (ast.clone-ast-type ty) offset)]))
+    [(Slot ty offset) (Slot ty offset)]))
 
 (define (clone-compiler-ir-c-abi-return-slot-seq
   [seq : (& CompilerIrCAbiReturnSlotSeq)]) : CompilerIrCAbiReturnSlotSeq
@@ -8275,10 +8274,9 @@
         ordinal
         (match role
           [(ActiveMask) (ActiveMask)]
-          [(Source source class source-ty)
-            (Source source class (ast.clone-ast-type source-ty))]
+          [(Source source class source-ty) (Source source class source-ty)]
           [(IndexBase) (IndexBase)])
-        (ast.clone-ast-type ty))]))
+        ty)]))
 
 (define (clone-compiler-ir-spmd-private-param-seq
   [seq : (& CompilerIrSpmdPrivateParamSeq)]) : CompilerIrSpmdPrivateParamSeq
@@ -8310,10 +8308,7 @@
       [(Appended ordinal) (Appended ordinal)])
     (match (& abi.result)
       [(Unit) (Unit)]
-      [(Value class ty)
-        (Value
-          (compiler-ir-clone-spmd-value-class class)
-          (ast.clone-ast-type ty))])))
+      [(Value class ty) (Value (compiler-ir-clone-spmd-value-class class) ty)])))
 
 (define (clone-compiler-ir-return-storage-convention
   [convention : (& CompilerIrReturnStorageConvention)]) : CompilerIrReturnStorageConvention
@@ -8329,10 +8324,10 @@
     abi.index
     abi.bytes
     abi.alignment
-    (ast.clone-ast-type (& abi.output))
-    (ast.clone-ast-type (& abi.physical-result))
+    (deref (& abi.output))
+    (deref (& abi.physical-result))
     (ast.ast-type-list-slice (& abi.physical-params) 0)
-    (ast.clone-ast-type (& abi.source-signature))))
+    (deref (& abi.source-signature))))
 
 (define (clone-compiler-ir-return-storage
   [storage : (& CompilerIrReturnStorage)]) : CompilerIrReturnStorage
@@ -8360,28 +8355,22 @@
 
 (define (clone-compiler-ir-instr [instr : (& CompilerIrInstr)]) : CompilerIrInstr
   (match instr
-    [(Mov dst value ty) (Mov dst value (ast.clone-ast-type ty))]
-    [(Alloc dst ty) (Alloc dst (ast.clone-ast-type ty))]
+    [(Mov dst value ty) (Mov dst value ty)]
+    [(Alloc dst ty) (Alloc dst ty)]
     [(AddrOf dst src words) (AddrOf dst src words)]
-    [(Gep dst base offset ty) (Gep dst base offset (ast.clone-ast-type ty))]
-    [(Load dst src ty) (Load dst src (ast.clone-ast-type ty))]
-    [(StoreOwned dst value ty) (StoreOwned dst value (ast.clone-ast-type ty))]
-    [(StorePtr dst value ty) (StorePtr dst value (ast.clone-ast-type ty))]
+    [(Gep dst base offset ty) (Gep dst base offset ty)]
+    [(Load dst src ty) (Load dst src ty)]
+    [(StoreOwned dst value ty) (StoreOwned dst value ty)]
+    [(StorePtr dst value ty) (StorePtr dst value ty)]
     [(CopyBytes dst src size) (CopyBytes dst src size)]
     [(BoundsCheck index len ok-label) (BoundsCheck index len ok-label)]
-    [(Cast dst value from-ty to-ty)
-      (Cast dst value (ast.clone-ast-type from-ty) (ast.clone-ast-type to-ty))]
-    [(Bitcast dst value from-ty to-ty)
-      (Bitcast
-        dst
-        value
-        (ast.clone-ast-type from-ty)
-        (ast.clone-ast-type to-ty))]
+    [(Cast dst value from-ty to-ty) (Cast dst value from-ty to-ty)]
+    [(Bitcast dst value from-ty to-ty) (Bitcast dst value from-ty to-ty)]
     [(BinOp dst op lhs rhs ty)
-      (BinOp dst (clone-compiler-ir-bin-op op) lhs rhs (ast.clone-ast-type ty))]
-    [(UnOp dst op value ty) (UnOp dst op value (ast.clone-ast-type ty))]
-    [(LaneId dst lanes ty) (LaneId dst lanes (ast.clone-ast-type ty))]
-    [(Splat dst value lanes ty) (Splat dst value lanes (ast.clone-ast-type ty))]
+      (BinOp dst (clone-compiler-ir-bin-op op) lhs rhs ty)]
+    [(UnOp dst op value ty) (UnOp dst op value ty)]
+    [(LaneId dst lanes ty) (LaneId dst lanes ty)]
+    [(Splat dst value lanes ty) (Splat dst value lanes ty)]
     [(VectorBinOp payload)
       (ir-instr-vector-bin-op
         payload.dst
@@ -8389,7 +8378,7 @@
         (deref (& payload.lhs))
         (deref (& payload.rhs))
         payload.lanes
-        (ast.clone-ast-type (& payload.ty)))]
+        (deref (& payload.ty)))]
     [(VectorUnOp payload)
       (ir-instr-vector-un-op-masked
         payload.dst
@@ -8397,7 +8386,7 @@
         (deref (& payload.src))
         (deref (& payload.mask))
         payload.lanes
-        (ast.clone-ast-type (& payload.ty)))]
+        (deref (& payload.ty)))]
     [(VectorPrefix payload)
       (ir-instr-vector-prefix
         payload.dst
@@ -8411,9 +8400,8 @@
         (deref (& payload.src))
         (deref (& payload.carry))
         payload.lanes
-        (ast.clone-ast-type (& payload.ty)))]
-    [(VectorReduce dst op value lanes ty)
-      (VectorReduce dst op value lanes (ast.clone-ast-type ty))]
+        (deref (& payload.ty)))]
+    [(VectorReduce dst op value lanes ty) (VectorReduce dst op value lanes ty)]
     [(VectorCompare payload)
       (ir-instr-vector-compare
         payload.dst
@@ -8421,7 +8409,7 @@
         (deref (& payload.lhs))
         (deref (& payload.rhs))
         payload.lanes
-        (ast.clone-ast-type (& payload.ty)))]
+        (deref (& payload.ty)))]
     [(MaskBinOp dst op lhs rhs lanes) (MaskBinOp dst op lhs rhs lanes)]
     [(MaskNot dst value lanes) (MaskNot dst value lanes)]
     [(MaskReduce dst op value lanes) (MaskReduce dst op value lanes)]
@@ -8432,23 +8420,22 @@
         (deref (& payload.on-true))
         (deref (& payload.on-false))
         payload.lanes
-        (ast.clone-ast-type (& payload.ty)))]
+        (deref (& payload.ty)))]
     [(FloatMulAdd payload)
       (ir-instr-float-mul-add
         payload.dst
         (deref (& payload.a))
         (deref (& payload.b))
         (deref (& payload.c))
-        (ast.clone-ast-type (& payload.ty)))]
-    [(VectorLoad dst base index lanes ty)
-      (VectorLoad dst base index lanes (ast.clone-ast-type ty))]
+        (deref (& payload.ty)))]
+    [(VectorLoad dst base index lanes ty) (VectorLoad dst base index lanes ty)]
     [(VectorStore payload)
       (ir-instr-vector-store
         (deref (& payload.base))
         (deref (& payload.index))
         (deref (& payload.value))
         payload.lanes
-        (ast.clone-ast-type (& payload.ty)))]
+        (deref (& payload.ty)))]
     [(PredicatedStore payload)
       (ir-instr-predicated-store
         (deref (& payload.base))
@@ -8456,7 +8443,7 @@
         (deref (& payload.value))
         (deref (& payload.mask))
         payload.lanes
-        (ast.clone-ast-type (& payload.ty)))]
+        (deref (& payload.ty)))]
     [(PredicatedLoad payload)
       (ir-instr-predicated-load
         payload.dst
@@ -8464,7 +8451,7 @@
         (deref (& payload.index))
         (deref (& payload.mask))
         payload.lanes
-        (ast.clone-ast-type (& payload.ty)))]
+        (deref (& payload.ty)))]
     [(GatherLoad payload)
       (ir-instr-gather-load
         payload.dst
@@ -8473,7 +8460,7 @@
         (deref (& payload.index))
         payload.lane-offset
         payload.lanes
-        (ast.clone-ast-type (& payload.ty)))]
+        (deref (& payload.ty)))]
     [(VectorShuffle payload)
       (ir-instr-vector-shuffle
         payload.dst
@@ -8482,7 +8469,7 @@
         (deref (& payload.selector-high))
         (deref (& payload.active-lanes))
         payload.lanes
-        (ast.clone-ast-type (& payload.ty)))]
+        (deref (& payload.ty)))]
     [(TailMask dst index limit lanes) (TailMask dst index limit lanes)]
     [(EntryArgc dst) (EntryArgc dst)]
     [(EntryArgv dst) (EntryArgv dst)]
@@ -8491,19 +8478,19 @@
     [(Xgetbv dst index) (Xgetbv dst index)]
     [(Syscall dst args) (Syscall dst (clone-compiler-ir-call-args args))]
     [(Call dst name args ty)
-      (Call dst name (clone-compiler-ir-call-args args) (ast.clone-ast-type ty))]
+      (Call dst name (clone-compiler-ir-call-args args) ty)]
     [(CallIndirect payload)
       (ir-instr-call-indirect
         payload.dst
         (deref (& payload.callee))
         (clone-compiler-ir-call-args (& payload.args))
-        (ast.clone-ast-type (& payload.ty)))]
+        (deref (& payload.ty)))]
     [(CallIndirectC payload)
       (ir-instr-call-indirect-c
         payload.dst
         (deref (& payload.callee))
         (clone-compiler-ir-call-args (& payload.args))
-        (ast.clone-ast-type (& payload.ty)))]
+        (deref (& payload.ty)))]
     [(CallCAbiStoreResult payload)
       (ir-instr-call-cabi-store-result
         (deref (& payload.base))
@@ -8530,23 +8517,18 @@
         (clone-compiler-ir-spmd-call-result (& payload.result))
         (clone-compiler-ir-spmd-call-origin (& payload.origin)))]
     [(TailCall name args ty)
-      (TailCall name (clone-compiler-ir-call-args args) (ast.clone-ast-type ty))]
-    [(Store name value ty) (Store name value (ast.clone-ast-type ty))]
+      (TailCall name (clone-compiler-ir-call-args args) ty)]
+    [(Store name value ty) (Store name value ty)]
     [(Jump label) (Jump label)]
     [(Branch cond true-label false-label) (Branch cond true-label false-label)]
     [(TotalEnumBranch cond true-label false-label)
       (TotalEnumBranch cond true-label false-label)]
     [(Return value) (Return value)]
-    [(Phi dst inputs ty)
-      (Phi dst (clone-compiler-ir-phi-input-seq inputs) (ast.clone-ast-type ty))]
-    [(Pack dst values ty)
-      (Pack dst (clone-compiler-ir-value-seq values) (ast.clone-ast-type ty))]
-    [(Word dst value index ty) (Word dst value index (ast.clone-ast-type ty))]
+    [(Phi dst inputs ty) (Phi dst (clone-compiler-ir-phi-input-seq inputs) ty)]
+    [(Pack dst values ty) (Pack dst (clone-compiler-ir-value-seq values) ty)]
+    [(Word dst value index ty) (Word dst value index ty)]
     [(TailCallIndirect callee args ty)
-      (TailCallIndirect
-        callee
-        (clone-compiler-ir-call-args args)
-        (ast.clone-ast-type ty))]
+      (TailCallIndirect callee (clone-compiler-ir-call-args args) ty)]
     [(Switch value default-label cases min-tag)
       (Switch
         value
@@ -8591,7 +8573,7 @@
 
 (define (clone-compiler-ir-param [param : (& CompilerIrParam)]) : CompilerIrParam
   (match param
-    [(Param name ty id) (Param (string.copy name) (ast.clone-ast-type ty) id)]))
+    [(Param name ty id) (Param (string.copy name) ty id)]))
 
 (define (clone-compiler-ir-param-seq [seq : (& CompilerIrParamSeq)]) : CompilerIrParamSeq
   (let
@@ -8609,7 +8591,7 @@
       (Function
         name
         (clone-compiler-ir-param-seq params)
-        (ast.clone-ast-type ret)
+        ret
         vars
         (clone-compiler-ir-block-list blocks)
         (clone-compiler-ir-function-abi function-abi)
@@ -8628,11 +8610,7 @@
 (define (clone-compiler-ir-global [global : (& CompilerIrGlobal)]) : CompilerIrGlobal
   (match global
     [(Global name ty value storage)
-      (Global
-        name
-        (ast.clone-ast-type ty)
-        value
-        (compiler-ir-global-storage-clone storage))]))
+      (Global name ty value (compiler-ir-global-storage-clone storage))]))
 
 (define (clone-compiler-ir-global-seq [seq : (& CompilerIrGlobalSeq)]) : CompilerIrGlobalSeq
   (let
@@ -8663,7 +8641,7 @@
         name-id
         source-name-id
         (string.copy name)
-        (ast.clone-ast-type ty)
+        ty
         (clone-ast-extern-abi abi)
         symbol-id
         (clone-ast-extern-link-input-list links)
@@ -8687,7 +8665,7 @@
   [decl : (& CompilerIrReturnStorageDeclaration)]) : CompilerIrReturnStorageDeclaration
   (CompilerIrReturnStorageDeclaration
     decl.name
-    (ast.clone-ast-type (& decl.signature))
+    (deref (& decl.signature))
     decl.c-abi?
     (clone-compiler-ir-return-storage (& decl.storage))))
 
@@ -13113,8 +13091,8 @@
               (Source
                 index
                 (compiler-ir-clone-spmd-value-class class)
-                (ast.clone-ast-type (& ty)))
-              (ast.clone-ast-type (& ty))))]))
+                (deref (& ty)))
+              (deref (& ty))))]))
     (CompilerIrSpmdPrivateAbi
       (V1)
       callee
@@ -13125,9 +13103,7 @@
       (match result
         [(Unit) (Unit)]
         [(Value _ class ty)
-          (Value
-            (compiler-ir-clone-spmd-value-class class)
-            (ast.clone-ast-type (& ty)))]))))
+          (Value (compiler-ir-clone-spmd-value-class class) (deref (& ty)))]))))
 
 ;; Test support: a same-program SPMD call carrying the descriptor
 ;; `compiler-ir-test-spmd-private-abi` derives from its own payload.

@@ -1304,7 +1304,7 @@
 
 (define (ffi-abi-fn-decl-ret [decl : (& ast.AstDecl)]) : ast.AstType
   (match decl
-    [(DefFn _ _ _ ret _ _) (ast.clone-ast-type (& ret))]
+    [(DefFn _ _ _ ret _ _) (deref (& ret))]
     [(Unsafe inner) (ffi-abi-fn-decl-ret (& (deref inner)))]
     [_ (Unit)]))
 
@@ -1377,7 +1377,7 @@
                     (match (ffi-abi-admit
                       ctx
                       (&mut build)
-                      (ast.clone-ast-type (& param-ty))
+                      (deref (& param-ty))
                       ffi-abi-position-param)
                       [(Ok ty) (ffi_type_vec.push-ref! (&mut types) ty)]
                       [(Err message)

@@ -2200,8 +2200,7 @@
             (ast.AstImportedSpmdMetadata.Inline
               (ast.clone-ast-param-list
                 (& (array-ref facts.spmd-inline-entries.slots cached).params))
-              (ast.clone-ast-type
-                (& (array-ref facts.spmd-inline-entries.slots cached).ret))
+              (deref (& (array-ref facts.spmd-inline-entries.slots cached).ret))
               (array-ref facts.spmd-inline-entries.slots cached).body-id))))
       (let
         [caller-arena : i64 (arena.tl_arena_current)]
@@ -2237,8 +2236,7 @@
           (ast.AstImportedSpmdMetadata.Inline
             (ast.clone-ast-param-list
               (& (array-ref facts.spmd-inline-entries.slots new-slot).params))
-            (ast.clone-ast-type
-              (& (array-ref facts.spmd-inline-entries.slots new-slot).ret))
+            (deref (& (array-ref facts.spmd-inline-entries.slots new-slot).ret))
             (array-ref facts.spmd-inline-entries.slots new-slot).body-id))))))
 
 (define (tli-hydrated-facts-resolve-spmd-inline-from-ptr!

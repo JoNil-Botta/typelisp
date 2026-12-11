@@ -625,7 +625,7 @@
             (box
               (ir.CompilerIrInstrVectorComparePayload
                 dst
-                (ir-text-binop index (ast.clone-ast-type (& ty)))
+                (ir-text-binop index (deref (& ty)))
                 lhs
                 rhs
                 lanes
@@ -665,7 +665,7 @@
             (box
               (ir.CompilerIrInstrVectorBinOpPayload
                 dst
-                (ir-text-binop index (ast.clone-ast-type (& ty)))
+                (ir-text-binop index (deref (& ty)))
                 lhs
                 rhs
                 lanes
@@ -702,12 +702,7 @@
           [lhs : ir.CompilerIrValue (ir-text-value! cur)]
           [rhs : ir.CompilerIrValue (ir-text-comma-value! cur)]
           [ty : ast.AstType (ir-text-typed! cur)]
-          (BinOp
-            dst
-            (ir-text-binop binop (ast.clone-ast-type (& ty)))
-            lhs
-            rhs
-            ty))]
+          (BinOp dst (ir-text-binop binop (deref (& ty))) lhs rhs ty))]
       [(>= unop 0)
         (let
           [value : ir.CompilerIrValue (ir-text-value! cur)]

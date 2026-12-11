@@ -117651,7 +117651,36 @@
             [(Err diag) (Err diag)])]
         [(Err diag) (Err diag)]))))
 
+;; ARG-ID is ARG-EXPR's id, or -1 when it was read by value; a diagnostic
+;; left unlocated is located at it.
 (define (macro-validated-type-arg
+  [ctx : TcContext]
+  [decls : ast.AstDeclList]
+  [fallback-module : String]
+  [fallback-module-id : i64]
+  [macro-name : String]
+  [param-name : i64]
+  [type-kinds : (& type-kinds ast.AstMacroTypeKindList)]
+  [arg-id : i64]
+  [arg-expr : ast.AstExpr]) : ResultMacroTypeArg
+  (match (macro-validated-type-arg-unlocated
+    ctx
+    decls
+    fallback-module
+    fallback-module-id
+    macro-name
+    param-name
+    type-kinds
+    arg-expr)
+    [(Err diag)
+      (Err
+        (ctfe_support.ctfe-diagnostic-fill-expr-id-span
+          diag
+          (tc-context-pools-ref (& ctx))
+          arg-id))]
+    [(Ok ty) (Ok ty)]))
+
+(define (macro-validated-type-arg-unlocated
   [ctx : TcContext]
   [decls : ast.AstDeclList]
   [fallback-module : String]
@@ -117699,6 +117728,7 @@
   [param-name : i64]
   [ty : ast.AstType]
   [type-kinds : ast.AstMacroTypeKindList]
+  [head-id : i64]
   [head-expr : ast.AstExpr]
   [env : ctfe_support.CtfeEnv]
   [fuel : i64]
@@ -117716,6 +117746,7 @@
               macro-name
               param-name
               (& type-kinds)
+              head-id
               head-expr))]
         (Ok
           (str_cat.str-cat
@@ -117904,6 +117935,7 @@
                   param-name
                   ty
                   type-kinds
+                  (ast.ast-expr-list-get args ai 0)
                   head-expr
                   env
                   cur-fuel
@@ -130087,6 +130119,7 @@
               macro-name
               name
               (& type-kinds)
+              arg-id
               arg-expr))]
         (Ok (Type resolved-ty)))]
     [(tc-macro-module-param-kind? (& ty))

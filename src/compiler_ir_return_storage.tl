@@ -704,7 +704,7 @@
       (ir.compiler-ir-return-storage-type-valid?
         bases
         catalog.type-count
-        (ir.compiler-ir-global-shared-view callee-type)
+        callee-type
         (&mut budget)
         64)
       (return
@@ -740,7 +740,7 @@
                               decl.c-abi?
                               (ast.ast-type-eq-with-seg-bases?
                                 bases
-                                (ir.compiler-ir-global-shared-view signature)
+                                signature
                                 (ir.compiler-ir-return-storage-foreign-signature
                                   bases
                                   decl.signature)))

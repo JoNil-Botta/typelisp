@@ -563,11 +563,7 @@
   [ty : ast.AstType])
   (:cold) : ResultReplString
   (let
-    [body
-      (try
-        (repl-display-body
-          (owned_view.compiler-owned-shared-view ty)
-          expr-source))]
+    [body (try (repl-display-body ty expr-source))]
     (Ok
       (str_cat.str-cat
         "(import stdlib.io)\n(import stdlib.string)\n"

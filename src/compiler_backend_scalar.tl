@@ -7012,8 +7012,7 @@
   [rhs : (& compiler_ir_types.CompilerIrValue)]
   [result-ty-ref : (& compiler_ast_types.AstType)]) : compiler_ast_types.AstType
   (let
-    [result-ty : compiler_ast_types.AstType
-      (owned_view.compiler-owned-reference-shared-view result-ty-ref)]
+    [result-ty : compiler_ast_types.AstType (deref result-ty-ref)]
     (if (compiler_ir_types.compiler-ir-binop-compare? op)
       ;; New comparison IR records the operand type directly. Keep the old Bool
       ;; inference fallback for hand-authored optimizer/backend fixtures while
@@ -10629,8 +10628,7 @@
   [planned-neg : String]
   [backend-state : be_state.CompilerBackendState]) : String
   (let
-    [ty : compiler_ast_types.AstType
-      (owned_view.compiler-owned-reference-shared-view ty-ref)]
+    [ty : compiler_ast_types.AstType (deref ty-ref)]
     [size : i64 (be_operand.compiler-backend-type-size type-segment-bases ty)]
     [lhs : String (compiler-backend-register-part staging-reg size)]
     [rhs : String (compiler-backend-register-part rhs-reg size)]
@@ -10967,9 +10965,7 @@
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (let
     [count-ty : compiler_ast_types.AstType
-      (compiler_ir_types.compiler-ir-binop-rhs-type
-        op
-        (be_state.compiler-backend-global-shared-view ty))]
+      (compiler_ir_types.compiler-ir-binop-rhs-type op ty)]
     [mnemonic : String
       (compiler-backend-binop-shift-mnemonic type-segment-bases op ty)]
     [lhs-asm
@@ -11026,9 +11022,7 @@
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (let
     [count-ty : compiler_ast_types.AstType
-      (compiler_ir_types.compiler-ir-binop-rhs-type
-        op
-        (be_state.compiler-backend-global-shared-view operand-ty))]
+      (compiler_ir_types.compiler-ir-binop-rhs-type op operand-ty)]
     [dst-home : String
       (compiler-backend-var-register-home backend-state assignments dst)]
     [lhs-home : String
@@ -12491,9 +12485,7 @@
           type-segment-bases
           (string.>int
             (string.substring imm 1 (- (string.string-length imm) 1)))
-          (compiler_ir_types.compiler-ir-binop-rhs-type
-            op
-            (owned_view.compiler-owned-reference-shared-view ty))
+          (compiler_ir_types.compiler-ir-binop-rhs-type op (deref ty))
           ty)]
       [(No) false])
     false))
@@ -13771,9 +13763,7 @@
     [operand-ty : compiler_ast_types.AstType
       (compiler-backend-binop-operand-ty types global-types op lhs rhs ty)]
     [result-ty : compiler_ast_types.AstType
-      (compiler_ir_types.compiler-ir-binop-result-type
-        (& op)
-        (be_state.compiler-backend-global-shared-view ty))]
+      (compiler_ir_types.compiler-ir-binop-result-type (& op) ty)]
     [dst-home : String
       (compiler-backend-var-register-home backend-state assignments dst)]
     (if float?

@@ -1246,9 +1246,10 @@
   ;; key, body or table outlives the emission that registered it.
   (copy-thunk-arena i64)
   (copy-thunk-mark i64)
-  ;; The caller owns the complete native link and has supplied no foreign
-  ;; objects or link options. Assembly and library requests leave this false.
-  (closed-executable bool)
+  ;; The caller owns the complete native link of an entry program without a
+  ;; CRT entry or debug info, and has supplied no foreign objects or link
+  ;; options. Assembly and library requests leave this false.
+  (closed-link bool)
   (debug-info bool)
   (archive-runtime bool)
   (library-object bool)
@@ -1536,16 +1537,29 @@
   (unsafe
     (deref (compiler-backend-state-view state)).shared-object-code-model))
 
+;; A closed link above -O0 runs the closed-image passes that every optimized
+;; level shares: typed MIR identical-function folding
+;; (compiler_x64_mir_shrink). -O0 is the fast-compile path.
+(define (compiler-backend-state-closed-link? [state : CompilerBackendState]) : bool
+  (unsafe
+    (and
+      (deref (compiler-backend-state-view state)).closed-link
+      (not (deref (compiler-backend-state-view state)).unoptimized))))
+
+;; A closed link at full optimization (-O2/-Os, `opt_level.opt-level-full?`):
+;; whole-image machine outlining, folding and layout.
 (define (compiler-backend-state-closed-executable?
   [state : CompilerBackendState]) : bool
-  (unsafe
-    (deref (compiler-backend-state-view state)).closed-executable))
+  (and
+    (compiler-backend-state-closed-link? state)
+    (unsafe
+      (not (deref (compiler-backend-state-view state)).opt1))))
 
-(define (compiler-backend-state-set-closed-executable!
+(define (compiler-backend-state-set-closed-link!
   [state : CompilerBackendState]
   [enabled : bool]) : unit
   (unsafe
-    (set! (deref (compiler-backend-state-ptr state)).closed-executable enabled)))
+    (set! (deref (compiler-backend-state-ptr state)).closed-link enabled)))
 
 (define (compiler-backend-state-archive-runtime? [state : CompilerBackendState]) : bool
   (unsafe

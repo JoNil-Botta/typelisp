@@ -8895,6 +8895,13 @@
     items
     (lower-id-set-push (lower-id-set-copy (& items) 1) name)))
 
+(define (lower-id-set-union [left : (& LowerIdSet)] [right : (& LowerIdSet)]) : LowerIdSet
+  (let
+    [out : LowerIdSet (lower-id-set-copy left right.len)]
+    (for [index (iterator.range 0 right.len)]
+      (set! out (lower-id-set-insert out (array-ref right.slots index))))
+    out))
+
 ;; Push on an exclusively owned set, reusing its backing array. Popping just shrinks `len`,
 ;; which is why the spare tail slot is overwritten in place when it exists.
 (define (lower-id-set-push [items : LowerIdSet] [name : i64]) : LowerIdSet
@@ -9781,7 +9788,13 @@
 (defstruct LowerSpmdInlineChildren
   (ids ast.AstExprList)
   (structural ast.AstExprChildList)
-  (bitcast-mode i64))
+  (bitcast-mode i64)
+  ;; The module the rewritten expression is lowered in.
+  (home-module-id i64)
+  ;; Whether the walk is inside a spliced helper body, and the names the code
+  ;; around that body binds.
+  (in-helper bool)
+  (caller-names LowerIdSet))
 
 (define (lower-spmd-inline-expr-list
   [ctx : tc_core.TcContext]
@@ -9934,9 +9947,14 @@
   [args : ast.AstExprList]
   [body : ast.AstExpr]
   [origin : i64]
+  [caller-shadowed : (& LowerIdSet)]
   [children : (&mut children LowerSpmdInlineChildren)]) : ResultLowerAstExpr
   (let
     [staged : ast.AstLetBindingList (ast.ast-let-binding-list-with-capacity 0)]
+    [outer-in-helper : bool children.in-helper]
+    [outer-names : LowerIdSet (lower-id-set-copy (& children.caller-names) 0)]
+    [caller-names : LowerIdSet
+      (lower-id-set-union (& children.caller-names) caller-shadowed)]
     [helper-subst
       (try
         (lower-spmd-inline-build-subst-at
@@ -9965,6 +9983,8 @@
     (compiler-lower-function-state-inline-helper-stack-set!
       function-state
       (lower-id-set-insert-ref (& previous) handle))
+    (set! children.in-helper true)
+    (set! children.caller-names caller-names)
     (set!
       result
       (let
@@ -9981,6 +10001,8 @@
     (compiler-lower-function-state-inline-helper-stack-set!
       function-state
       previous)
+    (set! children.in-helper outer-in-helper)
+    (set! children.caller-names outer-names)
     (let
       [rewritten (try result)]
       (if (= (ast.ast-let-binding-list-len (& staged)) 0)
@@ -10639,6 +10661,15 @@
           subst
           shadowed
           children))]
+    ;; A call that stays a call still names its own module's callee.
+    [kept-func : ast.AstExpr
+      (lower-spmd-inline-free-var
+        ctx
+        env
+        type-env
+        (& func)
+        (& shadowed)
+        children)]
     (when
       (= children.bitcast-mode 2)
       (return
@@ -10656,7 +10687,7 @@
               ctx
               kind
               (ast.ast-expr-list-get (& rewritten-args) 0 0))
-            (lower-spmd-preserve-call ctx func rewritten-args)))))
+            (lower-spmd-preserve-call ctx kept-func rewritten-args)))))
     (when
       (= children.bitcast-mode 1)
       (return
@@ -10686,6 +10717,7 @@
                     rewritten-args
                     body
                     origin
+                    (& shadowed)
                     children)]
                 (set! children.bitcast-mode 1)
                 (match res
@@ -10695,7 +10727,7 @@
                         (lower-context-expr-push ctx res-expr)
                         (tc_core.tc-context-type-push-value ctx ret)))]
                   [(Err err) (Err err)])))]
-          [_ (lower-spmd-preserve-call ctx func rewritten-args)])))
+          [_ (lower-spmd-preserve-call ctx kept-func rewritten-args)])))
     (let
       [helper
         (try
@@ -10709,20 +10741,24 @@
       (match helper
         [(Some name params _ body)
           (if (lower-spmd-helper-out-of-line?-ref ctx (& body))
-            (lower-spmd-preserve-call ctx func rewritten-args)
-            (lower-spmd-inline-helper-body
-              ctx
-              function-state
-              env
-              type-env
-              name
-              params
-              rewritten-args
-              body
-              origin
-              children))]
+            (lower-spmd-preserve-call ctx kept-func rewritten-args)
+            (let
+              [helper-ctx : tc_core.TcContext
+                (lower-spmd-helper-context ctx name)]
+              (lower-spmd-inline-helper-body
+                helper-ctx
+                function-state
+                env
+                (lower-spmd-helper-type-env helper-ctx type-env)
+                name
+                params
+                rewritten-args
+                body
+                origin
+                (& shadowed)
+                children)))]
         [(or (Scalar) (Imported _ _ _ _ _))
-          (lower-spmd-preserve-call ctx func rewritten-args)]
+          (lower-spmd-preserve-call ctx kept-func rewritten-args)]
         [(No)
           (let
             [rewritten-func : ast.AstExpr
@@ -10783,7 +10819,10 @@
       (LowerSpmdInlineChildren
         (ast.ast-expr-list-empty-shared)
         (ast.ast-expr-child-list-with-capacity 0)
-        0)]
+        0
+        (tc_core.tc-context-module-id ctx)
+        false
+        (lower-id-set-empty))]
     (lower-spmd-inline-expr-with-children
       ctx
       function-state
@@ -10806,7 +10845,10 @@
       (LowerSpmdInlineChildren
         (ast.ast-expr-list-empty-shared)
         (ast.ast-expr-child-list-with-capacity 0)
-        1)]
+        1
+        (tc_core.tc-context-module-id ctx)
+        false
+        (lower-id-set-empty))]
     (lower-spmd-inline-expr-with-children
       ctx
       function-state
@@ -10816,6 +10858,75 @@
       (& (lower-spmd-inline-subst-empty))
       shadowed
       (&mut children))))
+
+;; EXPR as the spliced expression spells it. A spliced helper body is lowered
+;; in the caller's module and scope, where the helper's own spelling can name
+;; another declaration or a local. Such a free name becomes a macro global of
+;; its declaration's module, as it would be in macro output.
+(define (lower-spmd-inline-free-var
+  [ctx : tc_core.TcContext]
+  [env : sym_i64_env.SymI64Env]
+  [type-env : tc_core.TcTypeEnv]
+  [expr : (& ast.AstExpr)]
+  [shadowed : (& LowerIdSet)]
+  [children : (& LowerSpmdInlineChildren)]) : ast.AstExpr
+  (match (ast.ast-expr-unspan-with-segment-bases
+    (tc_core.tc-context-expr-bases ctx)
+    expr)
+    [(Var name)
+      (let
+        [session : cis.InternStructuralSessionHandle
+          (tc_core.tc-context-structural-session ctx)]
+        [first-dot : i64 (tc_core.tc-name-first-dot-id session name)]
+        [head : i64
+          (if (< first-dot 0)
+            name
+            (ci.intern-leading-dot-id name))]
+        (when
+          (or
+            (not children.in-helper)
+            (lower-id-set-contains? shadowed head)
+            (tc_core.macro-hygiene-global-id? session name)
+            (and
+              (= (tc_core.tc-context-module-id ctx) children.home-module-id)
+              (not (lower-id-set-contains? (& children.caller-names) head))
+              (not (lower-spmd-name-locally-bound? env type-env head))))
+          (return (lower-clone-ast-expr expr)))
+        (let
+          [symbols : (& ctx csym.CompilerSymbols)
+            (tc_core.tc-context-symbols ctx)]
+          [handle : i64
+            (if (< first-dot 0)
+              (tc_core.tc-value-declaration-handle ctx name)
+              (tc_core.tc-move-value-symbol-handle-id ctx name))]
+          (when
+            (not (csym.compiler-symbols-handle-found? handle))
+            (return (lower-clone-ast-expr expr)))
+          (let
+            [decl-index : i64 (csym.compiler-symbols-handle-decl-index handle)]
+            ;; An import can rename an item, but never an enum variant.
+            [decl-name : i64
+              (cond
+                [(!=
+                    (csym.compiler-symbol-handle-kind handle)
+                    (csym.compiler-symbol-kind-enum-variant))
+                  (csym.compiler-symbols-decl-name-id-at-index
+                    symbols
+                    decl-index)]
+                [(< first-dot 0) name]
+                [else (ci.intern-dotted-final-id name)])]
+            (if (< decl-name 0)
+              (lower-clone-ast-expr expr)
+              (Var
+                (tc_core.macro-hygiene-global-id
+                  session
+                  (csym.compiler-symbols-owner-module-id-at-index-or
+                    symbols
+                    decl-index
+                    (tc_core.tc-context-module-id ctx))
+                  decl-name
+                  false))))))]
+    [_ (lower-clone-ast-expr expr)]))
 
 (define (lower-spmd-inline-expr-with-children
   [ctx : tc_core.TcContext]
@@ -10835,7 +10946,15 @@
       [(Var name)
         (match (lower-spmd-inline-subst-lookup subst name)
           [(Some value) (Ok value)]
-          [(No) (Ok expr)])]
+          [(No)
+            (Ok
+              (lower-spmd-inline-free-var
+                ctx
+                env
+                type-env
+                (& expr)
+                (& shadowed)
+                children))])]
       [(ForeachActive _ _) (Ok expr)]
       [(Call func-box args)
         (let
@@ -18426,7 +18545,6 @@
 (define (lower-string-concat-legacy-call-id?
   [ctx : tc_core.TcContext]
   [env : sym_i64_env.SymI64Env]
-  [state : LowerState]
   [type-env : tc_core.TcTypeEnv]
   [source-id : i64]
   [name-id : i64]) : bool
@@ -18449,7 +18567,7 @@
           (if (= source-id cbi.compiler-builtin-id-string-append)
             "string-append"
             "string-concat"))
-        (lower-stdlib-string-helper-unshadowed-id? ctx env state name-id)))))
+        (lower-stdlib-string-helper-unshadowed-id? ctx env name-id)))))
 
 (define (lower-string-concat-public-target? [name : (& name str)]) : bool
   ;; Dotted imports resolve to module-key names before direct-call lowering.
@@ -18526,7 +18644,6 @@
 (define (lower-string-concat-call-source?
   [ctx : tc_core.TcContext]
   [env : sym_i64_env.SymI64Env]
-  [state : LowerState]
   [type-env : tc_core.TcTypeEnv]
   [name-id : i64]) : bool
   (let
@@ -18538,13 +18655,7 @@
     (and
       (not (tc_core.tc-dotted-local-field-name-id? ctx type-env source-id))
       (or
-        (lower-string-concat-legacy-call-id?
-          ctx
-          env
-          state
-          type-env
-          source-id
-          name-id)
+        (lower-string-concat-legacy-call-id? ctx env type-env source-id name-id)
         (match (lower-source-name-lookup-key-id ctx type-env source-id)
           [(Ok lookup-name) (lower-string-concat-public-target? lookup-name)]
           [(Err _) false])))))
@@ -18584,7 +18695,6 @@
                   (lower-string-concat-legacy-call-id?
                     ctx
                     env
-                    state
                     type-env
                     raw-name-id
                     name)
@@ -22292,10 +22402,14 @@
 (define (lower-symbol-function-value-id?
   [ctx : tc_core.TcContext]
   [name-id : i64]) : bool
-  (tc_core.tc-global-function-symbol? ctx (lower-value-handle-id ctx name-id)))
+  (tc_core.tc-global-function-symbol?
+    ctx
+    (tc_core.tc-value-declaration-handle ctx name-id)))
 
 (define (lower-extern-value-decl-id? [ctx : tc_core.TcContext] [name-id : i64]) : bool
-  (lower-extern-value-decl-handle? ctx (lower-value-handle-id ctx name-id)))
+  (lower-extern-value-decl-handle?
+    ctx
+    (tc_core.tc-value-declaration-handle ctx name-id)))
 
 (define (lower-extern-value-decl-handle?
   [ctx : tc_core.TcContext]
@@ -22336,7 +22450,7 @@
       (csym.compiler-symbols-handle-found? local-id)
       (return (Ok (Expr state (Var local-id) ty))))
     (let
-      [handle : i64 (lower-value-handle-id ctx name-id)]
+      [handle : i64 (tc_core.tc-value-declaration-handle ctx name-id)]
       (cond
         [(lower-extern-value-decl-handle? ctx handle)
           (match (lower-state-alloc-var state)
@@ -24999,56 +25113,30 @@
   (csym.compiler-symbols-handle-found?
     (lower-top-level-value-handle-id ctx name-id)))
 
-;; The value declaration a non-local NAME-ID names. The bare spelling alone can
-;; reach another module's same-named declaration (#11529).
-(define (lower-value-handle-id [ctx : tc_core.TcContext] [name-id : i64]) : i64
-  (csym.compiler-symbols-lookup-value-id-or
-    (tc_core.tc-context-symbols ctx)
-    (tc_core.tc-value-declaration-key-id ctx name-id)
-    (csym.compiler-symbols-missing-handle)))
-
 ;; A bare `stdlib.string` helper spelling (`string-concat`, `string-eq`, ...)
-;; is shadowed only by a local or by the definition an ordinary call of that
-;; spelling reaches through the lowering name cache: one the current module
-;; declares, or one it imports unqualified (`m.*`, `m.item`), which resolves to
-;; that module's key.
+;; is shadowed only by a local or by the definition the current module gives
+;; that spelling: one it declares or imports unqualified (`m.*`, `m.item`).
 ;; The runtime prelude's private helpers (its `string-concat` implements the
 ;; `tl_string_concat` ABI) and stdlib.string's own definitions are what the
-;; spelling names, not shadows of it. An unresolved bare name in the root file
-;; also reaches other modules' bare alias keys; the root can name those
-;; definitions only qualified, so they do not shadow either.
+;; spelling names, not shadows of it.
 (define (lower-stdlib-string-helper-unshadowed-id?
   [ctx : tc_core.TcContext]
   [env : sym_i64_env.SymI64Env]
-  [state : LowerState]
   [name-id : i64]) : bool
   (and
     (not (sym_i64_env.sym-i64-contains-id env name-id))
     (let
-      [data : (Box LowerStateData) (lower-state-box state)]
-      [names (& (__tl-project-field (__tl-box-place data) names))]
-      [resolved-id : i64
-        (lower-name-cache-resolve-logical-id names name-id name-id)]
-      [handle : i64 (lower-top-level-value-handle-id ctx resolved-id)]
+      [handle : i64 (tc_core.tc-value-declaration-handle ctx name-id)]
+      [owner : i64
+        (if (csym.compiler-symbols-handle-found? handle)
+          (csym.compiler-symbols-owner-module-id-at-index-or
+            (tc_core.tc-context-symbols ctx)
+            (csym.compiler-symbols-handle-decl-index handle)
+            -1)
+          cbi.compiler-builtin-id-runtime-module)]
       (or
-        (not (csym.compiler-symbols-handle-found? handle))
-        (let
-          [owner : i64
-            (csym.compiler-symbols-owner-module-id-at-index-or
-              (tc_core.tc-context-symbols ctx)
-              (csym.compiler-symbol-handle-index handle)
-              -1)]
-          [module : String (tc_core.tc-context-module ctx)]
-          (or
-            (= owner cbi.compiler-builtin-id-runtime-module)
-            (= owner cbi.compiler-builtin-id-fix-stdlib_dot_string)
-            (and
-              (= (string.string-length module) 0)
-              (not (csym.compiler-symbol-root-module-id? owner))
-              (not
-                (tc_core.tc-name-qualified-id?
-                  (tc_core.tc-context-structural-session ctx)
-                  resolved-id)))))))))
+        (= owner cbi.compiler-builtin-id-runtime-module)
+        (= owner cbi.compiler-builtin-id-fix-stdlib_dot_string)))))
 
 (define (lower-top-level-callable-defined-id?
   [ctx : tc_core.TcContext]
@@ -25068,7 +25156,7 @@
   [ctx : tc_core.TcContext]
   [lookup-id : i64]) : bool
   (let
-    [handle : i64 (lower-value-handle-id ctx lookup-id)]
+    [handle : i64 (tc_core.tc-value-declaration-handle ctx lookup-id)]
     (if (csym.compiler-symbols-handle-found? handle)
       (let
         [kind : i64 (csym.compiler-symbol-handle-kind handle)]
@@ -25082,7 +25170,7 @@
   [ctx : tc_core.TcContext]
   [lookup-id : i64]) : bool
   (let
-    [handle : i64 (lower-value-handle-id ctx lookup-id)]
+    [handle : i64 (tc_core.tc-value-declaration-handle ctx lookup-id)]
     (and
       (csym.compiler-symbols-handle-found? handle)
       (=
@@ -34554,7 +34642,7 @@
     [(lower-c-abi-runtime-handle-extern? name) false]
     [else
       (let
-        [handle : i64 (lower-value-handle-id ctx name-id)]
+        [handle : i64 (tc_core.tc-value-declaration-handle ctx name-id)]
         (and
           (csym.compiler-symbols-handle-found? handle)
           (=
@@ -37804,22 +37892,6 @@
     [(ast.AstType.Never) (ast.AstType.Never)]
     [_ contextual]))
 
-;; The symbol-table spelling of a root-defined global. Root rows are bare.
-(define (lower-hygiene-root-source-id [ctx : tc_core.TcContext] [name-id : i64]) : i64
-  (if (or
-    (not cis.intern-root-macro-global-issued)
-    (< name-id (ci.intern-structural-key-base)))
-    name-id
-    (let
-      [source : i64
-        (cis.intern-macro-global-source-id-or-neg
-          (tc_core.tc-context-structural-session ctx)
-          name-id
-          4)]
-      (if (< source 0)
-        name-id
-        source))))
-
 ;; Whether a call names a constructor. A root identity naming an entry value is
 ;; never one, whichever struct elsewhere shares its spelling.
 (define (lower-constructor-callee-id?
@@ -38828,7 +38900,6 @@
   (if (lower-string-eq-helper-call-id?
     scope.ctx
     scope.env
-    state
     scope.type-env
     source-id
     source-id)
@@ -38849,7 +38920,6 @@
 (define (lower-string-eq-helper-call-id?
   [ctx : tc_core.TcContext]
   [env : sym_i64_env.SymI64Env]
-  [state : LowerState]
   [type-env : tc_core.TcTypeEnv]
   [source-id : i64]
   [name-id : i64]) : bool
@@ -38887,7 +38957,7 @@
             cbi.compiler-builtin-id-string-eq
             "string-eq")]
         [else false])
-      (lower-stdlib-string-helper-unshadowed-id? ctx env state name-id))))
+      (lower-stdlib-string-helper-unshadowed-id? ctx env name-id))))
 
 (define (lower-private-string-to-int-helper-call-id?
   [ctx : tc_core.TcContext]
@@ -40313,7 +40383,6 @@
                           (lower-string-eq-helper-call-id?
                             scope.ctx
                             scope.env
-                            state
                             scope.type-env
                             source-id
                             name-id)
@@ -40336,7 +40405,6 @@
                             (lower-string-concat-legacy-call-id?
                               scope.ctx
                               scope.env
-                              state
                               scope.type-env
                               source-id
                               name-id))
@@ -69725,7 +69793,7 @@
   [ctx : tc_core.TcContext]
   [name-id : i64]) : bool
   (let
-    [handle : i64 (lower-value-handle-id ctx name-id)]
+    [handle : i64 (tc_core.tc-value-declaration-handle ctx name-id)]
     (and
       (csym.compiler-symbols-handle-found? handle)
       (=
@@ -69738,7 +69806,7 @@
   [ctx : tc_core.TcContext]
   [name-id : i64]) : bool
   (let
-    [handle : i64 (lower-value-handle-id ctx name-id)]
+    [handle : i64 (tc_core.tc-value-declaration-handle ctx name-id)]
     (and
       (csym.compiler-symbols-handle-found? handle)
       (=
@@ -71237,7 +71305,6 @@
               (lower-string-concat-call-source?
                 scope.ctx
                 scope.env
-                state
                 scope.type-env
                 name))
             (lower-return-expr scope state origin-id ret-ty sret-var)]
@@ -77282,7 +77349,9 @@
                                   (csym.compiler-symbols-lookup-value-id-or
                                     (tc_core.tc-context-symbols decl-ctx)
                                     logical-id
-                                    (lower-value-handle-id decl-ctx name))
+                                    (tc_core.tc-value-declaration-handle
+                                      decl-ctx
+                                      name))
                                   (& params)
                                   (& ret)
                                   body

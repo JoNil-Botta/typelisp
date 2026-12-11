@@ -9,3 +9,15 @@ spmd_helper_shadow_first|all|0,1,2|tests/integration/fn_value_global_shadow/spmd
 spmd_helper_shadow_last|all|0,1,2|tests/integration/fn_value_global_shadow/spmd_globals_last.tl|42|-|-|shadow_globals.tl shadow_funs.tl shadow_macro.tl|-
 extern_value_global_shadow_first|all|0,1,2|tests/integration/fn_value_global_shadow/extern_globals_first.tl|42|-|-|shadow_globals.tl shadow_extern.tl benchmarks/extern_data_memory/baseline.c|stage-stdlib
 extern_value_global_shadow_last|all|0,1,2|tests/integration/fn_value_global_shadow/extern_globals_last.tl|42|-|-|shadow_globals.tl shadow_extern.tl benchmarks/extern_data_memory/baseline.c|stage-stdlib
+foreach_helper_module_first|all|0,1,2|tests/integration/fn_value_global_shadow/helper_module_first.tl|42|-|-|helper_decoy.tl helper_user.tl helper_lib.tl helper_math.tl|-
+foreach_helper_module_last|all|0,1,2|tests/integration/fn_value_global_shadow/helper_module_last.tl|42|-|-|helper_decoy.tl helper_user.tl helper_lib.tl helper_math.tl|-
+foreach_helper_entry_first|all|0,1,2|tests/integration/fn_value_global_shadow/helper_entry_first.tl|42|-|-|helper_decoy.tl helper_lib.tl helper_math.tl|-
+foreach_helper_entry_last|all|0,1,2|tests/integration/fn_value_global_shadow/helper_entry_last.tl|42|-|-|helper_decoy.tl helper_lib.tl helper_math.tl|-
+entry_star_shadow_first|all|0,1,2|tests/integration/fn_value_global_shadow/star_first.tl|42|-|-|shadow_globals.tl shadow_funs.tl|-
+entry_star_shadow_last|all|0,1,2|tests/integration/fn_value_global_shadow/star_last.tl|42|-|-|shadow_globals.tl shadow_funs.tl|-
+entry_star_shadow_transitive|all|0,1,2|tests/integration/fn_value_global_shadow/star_transitive.tl|42|-|-|transitive_funs.tl shadow_globals.tl|-
+entry_star_prelude_names|all|0,1,2|tests/integration/fn_value_global_shadow/star_prelude.tl|42|-|-|prelude_names.tl|-
+entry_flat_shadow_first|all|0,1,2|tests/integration/fn_value_global_shadow/flat_first.tl|42|-|-|flat_decoy.tl flat_gen.tl|-
+entry_flat_shadow_last|all|0,1,2|tests/integration/fn_value_global_shadow/flat_last.tl|42|-|-|flat_decoy.tl flat_gen.tl|-
+implicit_string_helper_shadow_first|all|0,1,2|tests/integration/fn_value_global_shadow/implicit_first.tl|42|-|-|implicit_decoy.tl implicit_user.tl|-
+implicit_string_helper_shadow_last|all|0,1,2|tests/integration/fn_value_global_shadow/implicit_last.tl|42|-|-|implicit_decoy.tl implicit_user.tl|-

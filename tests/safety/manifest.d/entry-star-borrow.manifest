@@ -1,0 +1,5 @@
+# #11529: the borrow check reads the effects of the entry file's `.*` import, not
+# of another module's same-named function.
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+entry_star_borrow_first_reject|check-fail|tests/safety/entry_star_borrow_first_reject.tl|-|error[E0222]: typecheck: cannot call `reset` while global `cell` is borrowed: it may assign `cell`
+entry_star_borrow_last_reject|check-fail|tests/safety/entry_star_borrow_last_reject.tl|-|error[E0222]: typecheck: cannot call `reset` while global `cell` is borrowed: it may assign `cell`

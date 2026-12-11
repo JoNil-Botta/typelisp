@@ -20559,10 +20559,7 @@
       [handle : i64
         (if (csym.compiler-symbols-handle-found? moved)
           moved
-          (csym.compiler-symbols-lookup-value-id-or
-            (tc-context-symbols ctx)
-            key
-            (csym.compiler-symbols-missing-handle)))]
+          (tc-value-declaration-handle ctx key))]
       (if (and
         (csym.compiler-symbols-handle-found? handle)
         (or
@@ -50581,11 +50578,7 @@
         [(Err _) false])
       (let
         [symbols : (& ctx csym.CompilerSymbols) (tc-context-symbols ctx)]
-        [handle : i64
-          (csym.compiler-symbols-lookup-value-id-or
-            symbols
-            base-id
-            (csym.compiler-symbols-missing-handle))]
+        [handle : i64 (tc-stdlib-string-bare-helper-handle ctx base-id)]
         (tc-stdlib-string-helper-declaration-wrapper? ctx symbols handle base))
       (tc-stdlib-string-qualified-helper-id?
         (tc-context-structural-session ctx)
@@ -79167,28 +79160,80 @@
           (tc-call-builtin-name ctx env raw-name arg-count)]
         (= builtin.arm 23)))))
 
-;; The symbol-table key of the value declaration NAME-ID names in this module. A
-;; macro global names its definition module's declaration. A plain name names
-;; the current module's declaration or unaliased import: its bare alias belongs
-;; to whichever module registered the spelling first (#11529). A name the module
-;; does not bind keeps its spelling.
-(define (tc-value-declaration-key-id [ctx : TcContext] [name-id : i64]) : i64
+;; The handle of the implicit `stdlib.string` helper BASE-ID, whose bare spelling
+;; needs no unqualified import, in the module that defines it.
+(define (tc-stdlib-string-bare-helper-handle [ctx : TcContext] [base-id : i64]) : i64
+  (csym.compiler-symbols-lookup-value-in-module-id-or
+    (tc-context-symbols ctx)
+    cbi.compiler-builtin-id-fix-stdlib_dot_string
+    base-id
+    (csym.compiler-symbols-lookup-value-in-module-id-or
+      (tc-context-symbols ctx)
+      cbi.compiler-builtin-id-runtime-module
+      base-id
+      (csym.compiler-symbols-missing-handle))))
+
+;; The handle of the value declaration NAME-ID names in this module, or the
+;; missing handle. A macro global names its definition module's declaration. A
+;; plain name names the current module's declaration or unqualified import, or
+;; an implicit `stdlib.string` helper. No other module answers for it: a bare
+;; key is the entry module's own (#11529). Any other id is already a key.
+(define (tc-value-declaration-handle [ctx : TcContext] [name-id : i64]) : i64
   (let
+    [symbols : (& ctx csym.CompilerSymbols) (tc-context-symbols ctx)]
     [session : cis.InternStructuralSessionHandle
       (tc-context-structural-session ctx)]
+    [missing : i64 (csym.compiler-symbols-missing-handle)]
     (cond
       [(macro-hygiene-global-id? session name-id)
-        (tc-env-name-key-id session name-id)]
+        (csym.compiler-symbols-lookup-value-id-or
+          symbols
+          (tc-env-name-key-id session name-id)
+          missing)]
       [(or
-          (csym.compiler-symbol-root-module-id? (tc-context-module-id ctx))
-          (tc-name-qualified-id? session name-id))
-        name-id]
-      [(csym.compiler-symbols-handle-found?
-          (csym.compiler-symbols-lookup-value-in-module-id-or
-            (tc-context-symbols ctx)
-            (tc-context-module-id ctx)
-            name-id
-            (csym.compiler-symbols-missing-handle)))
+          (not (ci.intern-renderable-id? name-id))
+          (tc-name-qualified-id? session name-id)
+          (>= (tc-name-first-dot-id session name-id) 0))
+        (csym.compiler-symbols-lookup-value-id-or symbols name-id missing)]
+      [else
+        (let
+          [handle : i64
+            (csym.compiler-symbols-lookup-value-in-module-id-or
+              symbols
+              (tc-context-module-id ctx)
+              name-id
+              missing)]
+          (if (or
+            (csym.compiler-symbols-handle-found? handle)
+            (not
+              (cbi.compiler-builtin-typecheck-stdlib-string-bare-helper-id?
+                name-id)))
+            handle
+            (tc-stdlib-string-bare-helper-handle ctx name-id)))])))
+
+;; The canonical symbol-table key of the value declaration NAME-ID names. A name
+;; that names none becomes a key of this module, which finds nothing.
+(define (tc-value-declaration-key-id [ctx : TcContext] [name-id : i64]) : i64
+  (let
+    [symbols : (& ctx csym.CompilerSymbols) (tc-context-symbols ctx)]
+    [handle : i64 (tc-value-declaration-handle ctx name-id)]
+    [decl-index : i64
+      (if (csym.compiler-symbols-handle-found? handle)
+        (csym.compiler-symbols-handle-decl-index handle)
+        -1)]
+    [decl-name : i64
+      (if (< decl-index 0)
+        -1
+        (csym.compiler-symbols-decl-name-id-at-index symbols decl-index))]
+    (cond
+      [(>= decl-name 0)
+        (csym.compiler-symbol-module-key-id-by-id
+          (csym.compiler-symbols-owner-module-id-at-index-or
+            symbols
+            decl-index
+            (tc-context-module-id ctx))
+          decl-name)]
+      [(ci.intern-renderable-id? name-id)
         (csym.compiler-symbol-module-key-id-by-id
           (tc-context-module-id ctx)
           name-id)]
@@ -146052,10 +146097,7 @@
   [owner-name : i64]
   [name : i64]) : i64
   (if (tc-forwarding-plain-name? ctx name)
-    (csym.compiler-symbols-lookup-value-id-or
-      (tc-context-symbols ctx)
-      (tc-cleanup-field-helper-name ctx owner-name name)
-      (csym.compiler-symbols-missing-handle))
+    (tc-value-declaration-handle ctx (tc-cleanup-field-helper-name ctx owner-name name))
     (csym.compiler-symbols-missing-handle)))
 
 ;; Whether `name` is a source name as written: inside the intern pool and not
@@ -146364,10 +146406,7 @@
           (let
             [symbols : (& ctx csym.CompilerSymbols) (tc-context-symbols ctx)]
             [handle : i64
-              (csym.compiler-symbols-lookup-value-id-or
-                symbols
-                lookup-name
-                (csym.compiler-symbols-missing-handle))]
+              (tc-value-declaration-handle ctx lookup-name)]
             (or
               (not (csym.compiler-symbols-handle-found? handle))
               (tc-opaque-foreign-index?

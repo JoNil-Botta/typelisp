@@ -1358,18 +1358,15 @@
   [module-id : i64]
   [name-id : i64]
   [handle : i64]) : ResultCompilerSymbols
-  (let
-    [key-id : i64 (compiler-symbol-module-key-id-by-id module-id name-id)]
-    [next
-      (try
-        (compiler-symbols-add-value-id symbols key-id module-id name-id handle))]
-    (if (compiler-symbols-comptime-module-id? module-id)
-      (Ok next)
-      (Ok
-        (compiler-symbols-add-value-alias-key-id
-          (& next)
-          (compiler-symbol-name-id-key name-id)
-          handle)))))
+  ;; A value is keyed by its own module only. Its bare name is visible where an
+  ;; unqualified import binds it under the importer's key (bare for the entry
+  ;; module), never globally (#11529).
+  (compiler-symbols-add-value-id
+    symbols
+    (compiler-symbol-module-key-id-by-id module-id name-id)
+    module-id
+    name-id
+    handle))
 
 (define (compiler-symbols-comptime-module-id? [module-id : i64]) : bool
   (and
@@ -1476,21 +1473,12 @@
             module-id
             qualified-name-id
             handle))]
-      [with-flat
-        (try
-          (compiler-symbols-add-variant-flat-value-alias-key-in-module-id
-            (& next)
-            flat-key-id
-            module-id
-            name-id
-            handle))]
-      (if (compiler-symbols-comptime-module-id? module-id)
-        (Ok with-flat)
-        (Ok
-          (compiler-symbols-add-value-alias-key-id
-            (& with-flat)
-            (compiler-symbol-name-id-key name-id)
-            handle))))))
+      (compiler-symbols-add-variant-flat-value-alias-key-in-module-id
+        (& next)
+        flat-key-id
+        module-id
+        name-id
+        handle))))
 
 (define (compiler-symbols-add-variant-values-in-module-id
   [symbols : CompilerSymbols]

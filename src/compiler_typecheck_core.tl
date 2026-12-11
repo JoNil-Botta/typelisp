@@ -135746,7 +135746,7 @@
                 (let
                   [ninner : i64
                     (try
-                      (macro-reapply-expected-node
+                      (macro-reapply-expected-bare
                         ctx
                         env
                         decls
@@ -135763,352 +135763,341 @@
                             ninner
                             span)]
                         [(No) ninner]))))]))
-          (match (tc-context-expr-get ctx expr-id)
-            [(MacroExpansion inner-box provenance-id macro-name-id)
-              (let
-                [state : TcMacroCallSiteState
-                  (tc-job-state-macro-call-sites (tc-context-job-state ctx))]
-                [saved : i64 (tc-macro-call-site-state-expansion-path-id state)]
-                [origin : i64 (macro-expansion-origin-path-id provenance-id)]
-                (when
-                  (>= origin 0)
-                  (tc-macro-call-site-state-set-expansion-path-id! state origin))
-                (match (tc-macro-unsafe-enter-expansion! ctx env macro-name-id)
-                  [(TcMacroUnsafeEnterResult inner-env unsafe-save)
-                    (let
-                      [result : ResultMacroExpr
-                        (macro-reapply-expected-node
-                          ctx
-                          inner-env
-                          decls
-                          depth
-                          inner-box
-                          expected)]
-                      (tc-macro-unsafe-leave! ctx unsafe-save)
-                      (tc-macro-call-site-state-set-expansion-path-id!
-                        state
-                        saved)
-                      (match result
-                        [(Ok ninner)
-                          (if (= ninner inner-box)
-                            (Ok expr-id)
-                            (Ok
-                              (ast.ast-expr-macro-expansion
-                                ninner
-                                (ast.ast-unchecked-syntax-origin provenance-id)
-                                macro-name-id)))]
-                        [(Err error) (Err error)]))]))]
-            [(CloneOut form-box _)
-              (macro-reapply-clone-out
-                ctx
-                env
-                decls
-                depth
-                form-box
-                (TcMaybeAstSourceSpan.No)
-                expected)]
-            [(If cond-box then-box else-box)
-              (let
-                [nthen : i64
-                  (try
-                    (macro-reapply-expected-node
-                      ctx
-                      env
-                      decls
-                      depth
-                      then-box
-                      (macro-clone-maybe-type (& expected))))]
-                [nelse : i64
-                  (try
-                    (macro-reapply-expected-node
-                      ctx
-                      env
-                      decls
-                      depth
-                      else-box
-                      expected))]
-                (if (and (= nthen then-box) (= nelse else-box))
-                  (Ok expr-id)
-                  (Ok (ast.ast-expr-if cond-box nthen nelse))))]
-            [(Let let-box)
-              (match (deref let-box)
-                [(Let bindings body-box)
-                  (if (not (macro-expr-tail-has-clone-out? ctx body-box))
+          (macro-reapply-expected-bare ctx env decls depth expr-id expected)))]))
+
+;; The node EXPR-ID itself, its own source views aside.
+(define (macro-reapply-expected-bare
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [decls : (& decls ast.AstDeclList)]
+  [depth : i64]
+  [expr-id : i64]
+  [expected : ast.AstMaybeType]) : ResultMacroExpr
+  (match (tc-context-expr-get ctx expr-id)
+    [(MacroExpansion inner-box provenance-id macro-name-id)
+      (let
+        [state : TcMacroCallSiteState
+          (tc-job-state-macro-call-sites (tc-context-job-state ctx))]
+        [saved : i64 (tc-macro-call-site-state-expansion-path-id state)]
+        [origin : i64 (macro-expansion-origin-path-id provenance-id)]
+        (when
+          (>= origin 0)
+          (tc-macro-call-site-state-set-expansion-path-id! state origin))
+        (match (tc-macro-unsafe-enter-expansion! ctx env macro-name-id)
+          [(TcMacroUnsafeEnterResult inner-env unsafe-save)
+            (let
+              [result : ResultMacroExpr
+                (macro-reapply-expected-node
+                  ctx
+                  inner-env
+                  decls
+                  depth
+                  inner-box
+                  expected)]
+              (tc-macro-unsafe-leave! ctx unsafe-save)
+              (tc-macro-call-site-state-set-expansion-path-id! state saved)
+              (match result
+                [(Ok ninner)
+                  (if (= ninner inner-box)
                     (Ok expr-id)
-                    (match (tc-macro-quiet-probe
-                      ctx
-                      env
-                      ResultTcEnv
-                      (tc-let-bindings-at ctx env (& bindings) 0))
-                      [(Ok body-env)
-                        (let
-                          [nbody : i64
-                            (try
-                              (macro-reapply-expected-node
-                                ctx
-                                body-env
-                                decls
-                                depth
-                                body-box
-                                expected))]
-                          (if (= nbody body-box)
-                            (Ok expr-id)
-                            (Ok (ast.ast-expr-let bindings nbody))))]
-                      [(Err _) (Ok expr-id)]))])]
-            [(or (Begin exprs) (Unsafe exprs) (WithRegion _ exprs))
-              (macro-reapply-expected-list-tail
-                ctx
-                env
-                decls
-                depth
-                expr-id
-                (& exprs)
-                expected)]
-            [(InArena arena-box exprs)
-              (if (= exprs.len 0)
-                (Ok expr-id)
-                (let
-                  [last-id : i64
-                    (ast.ast-expr-list-get (& exprs) (- exprs.len 1) 0)]
-                  (if (not (macro-expr-tail-has-clone-out? ctx last-id))
-                    (Ok expr-id)
-                    (match (tc-macro-quiet-probe
-                      ctx
-                      env
-                      ResultTcType
-                      (tc-expr-id ctx env arena-box))
-                      [(Ok arena-ty)
-                        (let
-                          [body-env : TcTypeEnv
-                            (tc-in-arena-body-env
-                              ctx
-                              env
-                              (tc-context-expr-get ctx arena-box)
-                              arena-ty)]
-                          [_publish2 : unit
-                            (tc-context-publish-newer-pools! ctx)]
-                          [nexprs : ast.AstExprList
-                            (try
-                              (macro-reapply-expected-exprs-tail
-                                ctx
-                                body-env
-                                decls
-                                depth
-                                (& exprs)
-                                expected))]
-                          (Ok (ast.ast-expr-in-arena arena-box nexprs)))]
-                      [(Err _) (Ok expr-id)]))))]
-            [(WithResource wr-box)
-              (match (deref wr-box)
-                [(WithResource bindings body)
-                  (if (or
-                    (= body.len 0)
-                    (not
-                      (macro-expr-tail-has-clone-out?
-                        ctx
-                        (ast.ast-expr-list-get (& body) (- body.len 1) 0))))
-                    (Ok expr-id)
-                    (match (tc-macro-quiet-probe
-                      ctx
-                      env
-                      ResultTcEnv
-                      (tc-resource-bindings-at ctx env (& bindings) 0))
-                      [(Ok body-env)
-                        (let
-                          [nbody : ast.AstExprList
-                            (try
-                              (macro-reapply-expected-exprs-tail
-                                ctx
-                                body-env
-                                decls
-                                depth
-                                (& body)
-                                expected))]
-                          (Ok
-                            (ast.ast-node-push
-                              (WithResource
-                                (box
-                                  (ast.AstWithResource.WithResource
-                                    bindings
-                                    nbody))))))]
-                      [(Err _) (Ok expr-id)]))])]
-            [(Match match-box)
-              (match (deref match-box)
-                [(Match scrut-box arms)
-                  (if (not (macro-arms-tail-has-clone-out? ctx (& arms) 0))
-                    (Ok expr-id)
-                    (match (tc-macro-quiet-probe
-                      ctx
-                      env
-                      ResultTcType
-                      (tc-expr-id ctx env scrut-box))
-                      [(Ok scrut-ty)
-                        (let
-                          [narms : ast.AstMatchArmList
-                            (ast.ast-match-arm-list-with-capacity arms.len)]
-                          [_
-                            (try
-                              (macro-reapply-expected-arms-into
-                                ctx
-                                env
-                                decls
-                                depth
-                                (& scrut-ty)
-                                (& arms)
-                                0
-                                expected
-                                (&mut narms)))]
-                          (Ok (ast.ast-expr-match scrut-box narms)))]
-                      [(Err _) (Ok expr-id)]))])]
-            [(Tuple exprs)
-              (match expected
-                [(Some expected-ty)
-                  (match (tc-type-strip-region
-                    (tc-resolve-type ctx expected-ty))
-                    [(Tuple elems)
-                      (let
-                        [nexprs : ast.AstExprList
-                          (try
-                            (macro-reapply-expected-exprs-with-types
-                              ctx
-                              env
-                              decls
-                              depth
-                              (& (ast.ty-node-type-list elems))
-                              false
-                              -1
-                              (& exprs)))]
-                        (Ok (ast.ast-node-push (Tuple nexprs))))]
-                    [_ (Ok expr-id)])]
-                [(No) (Ok expr-id)])]
-            [(or (Array exprs) (DynArray exprs))
-              (match (macro-array-elem-expected
-                ctx
-                (& (tc-context-expr-get ctx expr-id))
-                expected)
-                [(Some elem-ty)
-                  (let
-                    [nexprs : ast.AstExprList
-                      (try
-                        (macro-reapply-expected-exprs-each
-                          ctx
-                          env
-                          decls
-                          depth
-                          (& exprs)
-                          (ast.AstMaybeType.Some elem-ty)))]
                     (Ok
-                      (ast.ast-node-push
-                        (macro-list-form-with
-                          (& (tc-context-expr-get ctx expr-id))
-                          nexprs))))]
-                [(No) (Ok expr-id)])]
-            [(Box inner-box)
-              (match expected
-                [(Some expected-ty)
-                  (match (tc-type-strip-region
-                    (tc-resolve-type ctx expected-ty))
-                    [(Box elem-id)
-                      (let
-                        [ninner : i64
-                          (try
-                            (macro-reapply-expected-node
-                              ctx
-                              env
-                              decls
-                              depth
-                              inner-box
-                              (ast.AstMaybeType.Some
-                                (tc-context-type-get ctx elem-id))))]
-                        (if (= ninner inner-box)
-                          (Ok expr-id)
-                          (Ok (ast.ast-expr-box ninner))))]
-                    [_ (Ok expr-id)])]
-                [(No) (Ok expr-id)])]
-            [(Lambda lambda-box)
-              (match (deref lambda-box)
-                [(Lambda params maybe-ret body-box)
-                  (match (& maybe-ret)
-                    [(Some _) (Ok expr-id)]
-                    [(No)
-                      (if (not (macro-expr-tail-has-clone-out? ctx body-box))
-                        (Ok expr-id)
-                        (match expected
-                          [(Some expected-ty)
-                            (match (tc-type-strip-region
-                              (tc-resolve-type ctx expected-ty))
-                              [(Func _ ret-id)
-                                (let
-                                  [ret-ty : ast.AstType
-                                    (tc-context-type-get ctx ret-id)]
-                                  [body-env : TcTypeEnv
-                                    (tc-bind-return-type
-                                      (tc-bind-plain-params
-                                        ctx
-                                        (tc-clear-unsafe-context
-                                          (tc-clear-loop-target env))
-                                        (& params))
-                                      (deref (& ret-ty)))]
-                                  [unsafe-save : TcMacroUnsafeSave
-                                    (tc-macro-unsafe-enter-lambda! ctx)]
-                                  [nbody-result : ResultMacroExpr
-                                    (macro-reapply-expected-node
-                                      ctx
-                                      body-env
-                                      decls
-                                      depth
-                                      body-box
-                                      (ast.AstMaybeType.Some ret-ty))]
-                                  [_unsafe-restore : unit
-                                    (tc-macro-unsafe-leave! ctx unsafe-save)]
-                                  [nbody : i64 (try nbody-result)]
-                                  (if (= nbody body-box)
-                                    (Ok expr-id)
-                                    (Ok
-                                      (ast.ast-expr-lambda
-                                        params
-                                        maybe-ret
-                                        nbody))))]
-                              [_ (Ok expr-id)])]
-                          [(No) (Ok expr-id)]))])])]
-            [(Call func-box args)
-              (if (not (macro-call-callee-bare-variant? ctx func-box))
+                      (ast.ast-expr-macro-expansion
+                        ninner
+                        (ast.ast-unchecked-syntax-origin provenance-id)
+                        macro-name-id)))]
+                [(Err error) (Err error)]))]))]
+    [(CloneOut form-box _)
+      (macro-reapply-clone-out
+        ctx
+        env
+        decls
+        depth
+        form-box
+        (TcMaybeAstSourceSpan.No)
+        expected)]
+    [(If cond-box then-box else-box)
+      (let
+        [nthen : i64
+          (try
+            (macro-reapply-expected-node
+              ctx
+              env
+              decls
+              depth
+              then-box
+              (macro-clone-maybe-type (& expected))))]
+        [nelse : i64
+          (try
+            (macro-reapply-expected-node ctx env decls depth else-box expected))]
+        (if (and (= nthen then-box) (= nelse else-box))
+          (Ok expr-id)
+          (Ok (ast.ast-expr-if cond-box nthen nelse))))]
+    [(Let let-box)
+      (match (deref let-box)
+        [(Let bindings body-box)
+          (if (not (macro-expr-tail-has-clone-out? ctx body-box))
+            (Ok expr-id)
+            (match (tc-macro-quiet-probe
+              ctx
+              env
+              ResultTcEnv
+              (tc-let-bindings-at ctx env (& bindings) 0))
+              [(Ok body-env)
+                (let
+                  [nbody : i64
+                    (try
+                      (macro-reapply-expected-node
+                        ctx
+                        body-env
+                        decls
+                        depth
+                        body-box
+                        expected))]
+                  (if (= nbody body-box)
+                    (Ok expr-id)
+                    (Ok (ast.ast-expr-let bindings nbody))))]
+              [(Err _) (Ok expr-id)]))])]
+    [(or (Begin exprs) (Unsafe exprs) (WithRegion _ exprs))
+      (macro-reapply-expected-list-tail
+        ctx
+        env
+        decls
+        depth
+        expr-id
+        (& exprs)
+        expected)]
+    [(InArena arena-box exprs)
+      (if (= exprs.len 0)
+        (Ok expr-id)
+        (let
+          [last-id : i64 (ast.ast-expr-list-get (& exprs) (- exprs.len 1) 0)]
+          (if (not (macro-expr-tail-has-clone-out? ctx last-id))
+            (Ok expr-id)
+            (match (tc-macro-quiet-probe
+              ctx
+              env
+              ResultTcType
+              (tc-expr-id ctx env arena-box))
+              [(Ok arena-ty)
+                (let
+                  [body-env : TcTypeEnv
+                    (tc-in-arena-body-env
+                      ctx
+                      env
+                      (tc-context-expr-get ctx arena-box)
+                      arena-ty)]
+                  [_publish2 : unit (tc-context-publish-newer-pools! ctx)]
+                  [nexprs : ast.AstExprList
+                    (try
+                      (macro-reapply-expected-exprs-tail
+                        ctx
+                        body-env
+                        decls
+                        depth
+                        (& exprs)
+                        expected))]
+                  (Ok (ast.ast-expr-in-arena arena-box nexprs)))]
+              [(Err _) (Ok expr-id)]))))]
+    [(WithResource wr-box)
+      (match (deref wr-box)
+        [(WithResource bindings body)
+          (if (or
+            (= body.len 0)
+            (not
+              (macro-expr-tail-has-clone-out?
+                ctx
+                (ast.ast-expr-list-get (& body) (- body.len 1) 0))))
+            (Ok expr-id)
+            (match (tc-macro-quiet-probe
+              ctx
+              env
+              ResultTcEnv
+              (tc-resource-bindings-at ctx env (& bindings) 0))
+              [(Ok body-env)
+                (let
+                  [nbody : ast.AstExprList
+                    (try
+                      (macro-reapply-expected-exprs-tail
+                        ctx
+                        body-env
+                        decls
+                        depth
+                        (& body)
+                        expected))]
+                  (Ok
+                    (ast.ast-node-push
+                      (WithResource
+                        (box (ast.AstWithResource.WithResource bindings nbody))))))]
+              [(Err _) (Ok expr-id)]))])]
+    [(Match match-box)
+      (match (deref match-box)
+        [(Match scrut-box arms)
+          (if (not (macro-arms-tail-has-clone-out? ctx (& arms) 0))
+            (Ok expr-id)
+            (match (tc-macro-quiet-probe
+              ctx
+              env
+              ResultTcType
+              (tc-expr-id ctx env scrut-box))
+              [(Ok scrut-ty)
+                (let
+                  [narms : ast.AstMatchArmList
+                    (ast.ast-match-arm-list-with-capacity arms.len)]
+                  [_
+                    (try
+                      (macro-reapply-expected-arms-into
+                        ctx
+                        env
+                        decls
+                        depth
+                        (& scrut-ty)
+                        (& arms)
+                        0
+                        expected
+                        (&mut narms)))]
+                  (Ok (ast.ast-expr-match scrut-box narms)))]
+              [(Err _) (Ok expr-id)]))])]
+    [(Tuple exprs)
+      (match expected
+        [(Some expected-ty)
+          (match (tc-type-strip-region (tc-resolve-type ctx expected-ty))
+            [(Tuple elems)
+              (let
+                [nexprs : ast.AstExprList
+                  (try
+                    (macro-reapply-expected-exprs-with-types
+                      ctx
+                      env
+                      decls
+                      depth
+                      (& (ast.ty-node-type-list elems))
+                      false
+                      -1
+                      (& exprs)))]
+                (Ok (ast.ast-node-push (Tuple nexprs))))]
+            [_ (Ok expr-id)])]
+        [(No) (Ok expr-id)])]
+    [(or (Array exprs) (DynArray exprs))
+      (match (macro-array-elem-expected
+        ctx
+        (& (tc-context-expr-get ctx expr-id))
+        expected)
+        [(Some elem-ty)
+          (let
+            [nexprs : ast.AstExprList
+              (try
+                (macro-reapply-expected-exprs-each
+                  ctx
+                  env
+                  decls
+                  depth
+                  (& exprs)
+                  (ast.AstMaybeType.Some elem-ty)))]
+            (Ok
+              (ast.ast-node-push
+                (macro-list-form-with
+                  (& (tc-context-expr-get ctx expr-id))
+                  nexprs))))]
+        [(No) (Ok expr-id)])]
+    [(Box inner-box)
+      (match expected
+        [(Some expected-ty)
+          (match (tc-type-strip-region (tc-resolve-type ctx expected-ty))
+            [(Box elem-id)
+              (let
+                [ninner : i64
+                  (try
+                    (macro-reapply-expected-node
+                      ctx
+                      env
+                      decls
+                      depth
+                      inner-box
+                      (ast.AstMaybeType.Some (tc-context-type-get ctx elem-id))))]
+                (if (= ninner inner-box)
+                  (Ok expr-id)
+                  (Ok (ast.ast-expr-box ninner))))]
+            [_ (Ok expr-id)])]
+        [(No) (Ok expr-id)])]
+    [(Lambda lambda-box)
+      (match (deref lambda-box)
+        [(Lambda params maybe-ret body-box)
+          (match (& maybe-ret)
+            [(Some _) (Ok expr-id)]
+            [(No)
+              (if (not (macro-expr-tail-has-clone-out? ctx body-box))
                 (Ok expr-id)
                 (match expected
-                  [(No) (Ok expr-id)]
                   [(Some expected-ty)
-                    (match (tc-macro-quiet-probe
-                      ctx
-                      env
-                      ResultTcType
-                      (let
-                        [_retarget : ResultTcUnit
-                          (tc-expected-call-variant-retarget!
+                    (match (tc-type-strip-region
+                      (tc-resolve-type ctx expected-ty))
+                      [(Func _ ret-id)
+                        (let
+                          [ret-ty : ast.AstType
+                            (tc-context-type-get ctx ret-id)]
+                          [body-env : TcTypeEnv
+                            (tc-bind-return-type
+                              (tc-bind-plain-params
+                                ctx
+                                (tc-clear-unsafe-context
+                                  (tc-clear-loop-target env))
+                                (& params))
+                              (deref (& ret-ty)))]
+                          [unsafe-save : TcMacroUnsafeSave
+                            (tc-macro-unsafe-enter-lambda! ctx)]
+                          [nbody-result : ResultMacroExpr
+                            (macro-reapply-expected-node
+                              ctx
+                              body-env
+                              decls
+                              depth
+                              body-box
+                              (ast.AstMaybeType.Some ret-ty))]
+                          [_unsafe-restore : unit
+                            (tc-macro-unsafe-leave! ctx unsafe-save)]
+                          [nbody : i64 (try nbody-result)]
+                          (if (= nbody body-box)
+                            (Ok expr-id)
+                            (Ok (ast.ast-expr-lambda params maybe-ret nbody))))]
+                      [_ (Ok expr-id)])]
+                  [(No) (Ok expr-id)]))])])]
+    [(Call func-box args)
+      (if (not (macro-call-callee-bare-variant? ctx func-box))
+        (Ok expr-id)
+        (match expected
+          [(No) (Ok expr-id)]
+          [(Some expected-ty)
+            (match (tc-macro-quiet-probe
+              ctx
+              env
+              ResultTcType
+              (let
+                [_retarget : ResultTcUnit
+                  (tc-expected-call-variant-retarget!
+                    ctx
+                    env
+                    func-box
+                    expected-ty)]
+                (tc-call-target-expr-id ctx env func-box)))
+              [(Ok fn-ty)
+                (match (tc-type-strip-region (tc-resolve-type ctx fn-ty))
+                  [(Func params _)
+                    (let
+                      [nargs : ast.AstExprList
+                        (try
+                          (macro-reapply-expected-exprs-with-types
                             ctx
                             env
-                            func-box
-                            expected-ty)]
-                        (tc-call-target-expr-id ctx env func-box)))
-                      [(Ok fn-ty)
-                        (match (tc-type-strip-region
-                          (tc-resolve-type ctx fn-ty))
-                          [(Func params _)
-                            (let
-                              [nargs : ast.AstExprList
-                                (try
-                                  (macro-reapply-expected-exprs-with-types
-                                    ctx
-                                    env
-                                    decls
-                                    depth
-                                    (& (ast.ty-node-type-list params))
-                                    true
-                                    -1
-                                    (& args)))]
-                              (Ok (ast.ast-expr-call func-box nargs)))]
-                          [_ (Ok expr-id)])]
-                      [(Err _) (Ok expr-id)])]))]
-            [_ (Ok expr-id)])))]))
+                            decls
+                            depth
+                            (& (ast.ty-node-type-list params))
+                            true
+                            -1
+                            (& args)))]
+                      (Ok (ast.ast-expr-call func-box nargs)))]
+                  [_ (Ok expr-id)])]
+              [(Err _) (Ok expr-id)])]))]
+    [_ (Ok expr-id)]))
 
 ;; Expand EXPR-ID with a lazily computed expected type: try without computing
 ;; the expected type unless a direct scratch form is at the root. If a nested

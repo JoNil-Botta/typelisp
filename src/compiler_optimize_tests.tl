@@ -43883,7 +43883,7 @@ exit:
 ;; --- masked index with a loop-invariant mask ---------------------------------
 ;;
 ;; Five shapes over the shared `(n, len, base)` params, where `base` plays the
-;; MASK. Two drive the single-block pass, three the multi-block one; all go
+;; MASK. Two are single-block self-loops, three span several blocks; all go
 ;; through `opt.opt-bce-version-function`, so what they state is the pass verdict
 ;; (guard block present, fast clone check-free) rather than an internal.
 ;;
@@ -44806,8 +44806,8 @@ exit:
       ;; A zero scale does not involve the counter at all and still rejects.
       [(not (= (ir.compiler-ir-block-list-count zero-out) 3)) 26]
       ;; a LONE scale-1 variable-base check clears the RE-COSTED
-      ;; guard-economics gate (one eliminable check; see the re-cost note at
-      ;; opt-bce-version-guard-conds, where the guard this buys came down to
+      ;; guard-economics gate (one eliminable check; see
+      ;; opt-bce-mb-guard-conds-ranged, where the guard this buys is priced at
       ;; ~7 instructions): entry, guard, fast, slow loop, exit, with a
       ;; check-free clone, the check kept in the slow loop, and no division.
       [(not (= (ir.compiler-ir-block-list-count base-counter-out) 5)) 27]
@@ -74209,10 +74209,9 @@ return 0" true)
 ;; loop there is: `entry` preheads `header` (the counter phi and the loop test),
 ;; `header` branches to `body` (the checks and the increments, closing the back
 ;; edge with a plain `Jump`) or to `exit` (a one-input phi carrying the counter
-;; out). The natural loop is two blocks, so the single-block pass leaves it to
-;; the multi-block one, and its preheader is outside every loop, so no phase or
-;; region clause is in the way -- what each variant exercises is exactly the
-;; clause it is built for.
+;; out). The natural loop is two blocks, and its preheader is outside every
+;; loop, so no phase or region clause is in the way -- what each variant
+;; exercises is exactly the clause it is built for.
 ;;
 ;;   0  DERIVED, positive. `cursor = phi(0, cursor + 3)` and the two checks
 ;;      `base + cursor` and `base + cursor + 1`, which is the strength-reduced
@@ -75857,7 +75856,7 @@ return 0" true)
             [(Result next _) next])]
         (opt.opt-function-blocks func))]
     ;; (d) the versioning unlock: the promoted bound is an invariant Var, which
-    ;; is what `opt-bce-version-invariant-operand` accepts
+    ;; is what `opt-bce-mb-invariant-operand` accepts
     [version-fixture : ir.CompilerIrFunction
       (opt-lp-test-version-function symbols)]
     [version-functions : ir.CompilerIrFunctionSeq
@@ -85208,8 +85207,8 @@ done:
               (Div))
             1))
         31]
-      ;; The call is the only difference: the call-free twin versions too (in
-      ;; the single-block pass), so this pair isolates the admission rather
+      ;; The call is the only difference: the call-free twin versions too, so
+      ;; this pair isolates the admission rather
       ;; than the derivation.
       [(not (opt-bce-mask-has-block? callfree-loop "loop__bce_guard")) 32]
       [(not (= (opt-bce-mask-block-checks callfree-loop "loop__bce_fast") 0))

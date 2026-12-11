@@ -62607,8 +62607,8 @@
 ;;   B: phis...; body...; inext = iphi - 1; c = inext >= floor; Branch c B EXIT
 ;;
 ;; (`inext > floor` and the reversed operand orders `floor <= inext` /
-;; `floor < inext` too), which is exactly what ALIAS-1's versioner admits in
-;; `opt-bce-version-shape-counter`. The guard mirrors term for term:
+;; `floor < inext` too), which is the descending latch ALIAS-1's versioner
+;; reads in `opt-bce-mb-counter-direction`. The guard mirrors term for term:
 ;;
 ;;   ngroup = floor + K;  gok = (ngroup >= floor) and (seed >= ngroup)
 ;;
@@ -62965,7 +62965,7 @@
   (set! opt-unroll-trace-k copies))
 
 ;; Record the clause and hand back the `No` the clause was going to return
-;; anyway -- the versioner's `opt-bce-trace-refuse-shape`, for this pass.
+;; anyway -- the versioner's `opt-bce-trace-refuse-mb-shape`, for this pass.
 (define (opt-unroll-trace-refuse [reason : i64]) : OptUnrollMaybeShape
   (opt-unroll-trace-note! reason)
   (No))
@@ -64386,9 +64386,9 @@
 ;; rewrite is about to emit:
 ;;
 ;;  * UNIT MAGNITUDE. Every guard here states that the K-th counter value from
-;;    `seed` is exactly `seed +- K`, and only a unit step makes that true. The
-;;    versioner's descending arm refuses a non-unit magnitude for the same
-;;    reason under a different name (opt-bce-version-shape-step).
+;;    `seed` is exactly `seed +- K`, and only a unit step makes that true. (The
+;;    versioner admits any literal step, opt-bce-mb-counter-literal-step, but
+;;    its guard reasons about the SET of trip values, not the K-th one.)
 ;;  * DIRECTION AGREEMENT with the latch. An incrementing counter latched by
 ;;    `>= floor` is not a counted loop at all, and neither is a decrementing
 ;;    one latched by `< bound`; the latch fixed `mode`, so the step must agree
@@ -74531,10 +74531,10 @@
 ;;
 ;;   * T = scale*counter + k2 with a literal scale > 1 -- induction lowering
 ;;     has not (or not yet) strength-reduced the multiply. Scale 1 is admitted
-;;     under the guard-economics gate at opt-bce-version-guard-conds: one guard
-;;     per loop entry cannot pay for one removed check per trip on pico-trip
-;;     loops, so the form is gated on the loop having an eliminable check at
-;;     all;
+;;     under the guard-economics gate at opt-bce-mb-guard-conds-ranged: one
+;;     guard per loop entry cannot pay for one removed check per trip on
+;;     pico-trip loops, so the form is gated on the loop having an eliminable
+;;     check at all;
 ;;   * T = dphi + k2 with dphi a derived induction phi (invariant init d0,
 ;;     literal step > 1) -- the shape induction lowering leaves behind for
 ;;     `B + scale*counter + k` once the multiply becomes the phi's step.
@@ -76532,7 +76532,7 @@
 ;; see that call's dst. Without it the clone would re-define the ORIGINAL var:
 ;; the fresh-id pass would skip the dst (an SSA violation), the loop-def set
 ;; would report the result loop-INVARIANT to opt-bce-mb-invariant-operand and to
-;; opt-bce-fold-invariant-operand (unsound -- a per-iteration value would be
+;; opt-bce-guard-invariant-operand (unsound -- a per-iteration value would be
 ;; treated as a guard-provable constant), and the escape / exit-wiring scans
 ;; would miss an outside use of it (the fast clone's remapped def would never
 ;; reach that use). The shared accessor keeps its meaning for the unroller;
@@ -83748,13 +83748,13 @@
                       (or
                         (opt-binop-eq (& op) (& (Lt)))
                         (opt-binop-eq (& op) (& (Le))))
-                      (opt-bce-fold-counter-operand? body-blocks iphi lhs))
+                      (opt-bce-guard-counter-operand? body-blocks iphi lhs))
                     (opt-bce-mb-upper-candidate body-blocks bound (& rhs))]
                   [(and
                       (or
                         (opt-binop-eq (& op) (& (Gt)))
                         (opt-binop-eq (& op) (& (Ge))))
-                      (opt-bce-fold-counter-operand? body-blocks iphi rhs))
+                      (opt-bce-guard-counter-operand? body-blocks iphi rhs))
                     (opt-bce-mb-upper-candidate body-blocks bound (& lhs))]
                   [else (No)]))]
             [_ (No)])])]
@@ -83764,7 +83764,7 @@
   [body-blocks : (& ir.CompilerIrBlockList)]
   [bound : (& ir.CompilerIrValue)]
   [value : (& ir.CompilerIrValue)]) : ir.CompilerIrMaybeValue
-  (match (opt-bce-fold-invariant-operand body-blocks value)
+  (match (opt-bce-guard-invariant-operand body-blocks value)
     [(No) (No)]
     [(Some canon)
       (match (& canon)
@@ -85125,10 +85125,10 @@
 ;; --- guard-conjunct helpers ---------------------------------------------------
 ;; Conjunct-walk depth. The And chain is one node per emitted condition and a
 ;; loop derives a handful; this only bounds a malformed chain.
-(define (opt-bce-fold-conjunct-fuel) : i64
+(define (opt-bce-guard-conjunct-fuel) : i64
   64)
 
-(define (opt-bce-fold-counter-operand?
+(define (opt-bce-guard-counter-operand?
   [body-blocks : (& body-blocks ir.CompilerIrBlockList)]
   [iphi : i64]
   [value : (& value ir.CompilerIrValue)]) : bool
@@ -85139,7 +85139,7 @@
 ;; A compare operand's canonical invariant spelling: a literal, or a var that no
 ;; loop block defines once in-loop copies are resolved away. Anything the loop
 ;; itself computes is not invariant and never matches a guard conjunct.
-(define (opt-bce-fold-invariant-operand
+(define (opt-bce-guard-invariant-operand
   [body-blocks : (& body-blocks ir.CompilerIrBlockList)]
   [value : (& ir.CompilerIrValue)]) : ir.CompilerIrMaybeValue
   (match value
@@ -87920,7 +87920,7 @@
               (& instrs)
               uses
               (& cond)
-              (opt-bce-fold-conjunct-fuel)
+              (opt-bce-guard-conjunct-fuel)
               (&mut leaves)
               (&mut count))]
           [_ (return false)])

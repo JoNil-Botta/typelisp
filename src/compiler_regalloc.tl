@@ -172,49 +172,6 @@
     representations
     ir.CompilerIrRepresentationIndex))
 
-(define (compiler-reg-var-types-extend-carriers
-  [base : CompilerRegVarTypes]
-  [old-vars : i64]
-  [selected : (& (__tl_dyn-array i64))]
-  [selected-count : i64]) : CompilerRegVarTypes
-  (let
-    [new-vars : i64 (+ old-vars selected-count)]
-    [old-present : (__tl_dyn-array i64) (compiler-reg-var-types-present base)]
-    [old-items : (__tl_dyn-array ast.AstType)
-      (compiler-reg-var-types-items base)]
-    [old-len : i64 (array-length old-present)]
-    [copy-len : i64
-      (if (< old-len old-vars)
-        old-len
-        old-vars)]
-    [present : (__tl_dyn-array i64) (__tl_make-array i64 new-vars)]
-    [items : (__tl_dyn-array ast.AstType)
-      (__tl_make-array ast.AstType new-vars)]
-    (for [i (iterator.range 0 copy-len)]
-      (let
-        [p : i64 (array-ref old-present i)]
-        (set! (array-ref present i) p)
-        (when
-          (!= p 0)
-          (set!
-            (array-ref items i)
-            (ast.clone-ast-type (& (array-ref old-items i)))))))
-    (for [j (iterator.range 0 selected-count)]
-      (let
-        [v : i64 (array-ref selected j)]
-        [c : i64 (+ old-vars j)]
-        (when
-          (and (>= v 0) (< v old-len) (!= (array-ref old-present v) 0))
-          (set! (array-ref present c) 1)
-          (set!
-            (array-ref items c)
-            (ast.clone-ast-type (& (array-ref old-items v)))))))
-    (compiler-reg-var-types-new
-      present
-      items
-      (compiler-reg-var-types-representations base)
-      (compiler-reg-var-types-metrics base))))
-
 (defenum CompilerRegMaybeType
   (No)
   (Some ast.AstType))
@@ -13202,24 +13159,6 @@
     (- 0 1)
     (array-ref spans (+ (* 2 h) 1))))
 
-;; The header of the loop whose span is exactly [lo, hi], or -1 when no loop
-;; occupies that span. A consumer that recovered a region from instruction
-;; POINTS rather than from the nest needs the header back to re-prove
-;; admission, and the span identifies it: two loops with the same first and
-;; last block are the same loop.
-(define (compiler-reg-loop-span-header
-  [spans : (& spans (__tl_dyn-array i64))]
-  [count : i64]
-  [lo : i64]
-  [hi : i64]) : i64
-  (for [index (iterator.range 0 count)]
-    (when
-      (and
-        (= (compiler-reg-loop-span-lo spans index) lo)
-        (= (compiler-reg-loop-span-hi spans index) hi))
-      (return index)))
-  (- 0 1))
-
 ;; The first consumer of the producer above: one level for every loop a block
 ;; is in. The level saturates, so the order the headers arrive in cannot move
 ;; the answer -- a block lands on min(cap, how many loops contain it) whichever
@@ -14237,27 +14176,6 @@
               flags
               vals
               cells-clean)])])))
-
-(define (compiler-reg-rewrite-remat-any-spilled?
-  [assignments : CompilerRegAssignmentTable]
-  [coalesce : (& coalesce CompilerRegCoalesceMap)]
-  [flags : (& flags (__tl_dyn-array i64))]
-  [vars : i64]) : bool
-  (let
-    [parents : (__tl_dyn-array i64) coalesce.parents]
-    [merged-roots : live.CompilerLiveI64Set
-      (compiler-reg-coalesce-merged-root-set coalesce)]
-    [flen : i64 (array-length flags)]
-    (for [v (iterator.range 0 vars)]
-      (when
-        (and
-          (< v flen)
-          (= (array-ref flags v) 1)
-          (not (compiler-reg-coalesce-var-nonsingleton? parents merged-roots v)))
-        (when
-          (compiler-reg-assignment-table-is-spill? assignments v)
-          (return true))))
-    false))
 
 (define (compiler-reg-rewrite-remat-apply!
   [assignments : CompilerRegAssignmentTable]
@@ -15421,28 +15339,6 @@
           [(Block _ instrs) (* 2 (ir.compiler-ir-instr-seq-count instrs))])))
     (set! (array-ref points n) acc)
     points))
-
-;; Single-entry gate for the region [lo..end]: every block in it EXCEPT the
-;; header `h` has ALL of its predecessors inside the region, so the only way in
-;; is `h`. The header is skipped by identity and not by position, which is what
-;; makes the gate hold for a rotated loop whose header sits in the middle -- or
-;; at the end -- of its own span; with `lo` = `h` the skip lands on the first
-;; block and the walk is [h+1..end].
-(define (compiler-reg-loop-phi-mb-body-entered-inside?
-  [ranges : (& ranges (__tl_dyn-array i64))]
-  [lo : i64]
-  [end : i64]
-  [h : i64]) : bool
-  (for [b (iterator.range lo (+ end 1))]
-    (unless
-      (or
-        (= b h)
-        (and
-          (< (+ (* 2 b) 1) (array-length ranges))
-          (>= (array-ref ranges (* 2 b)) lo)
-          (<= (array-ref ranges (+ (* 2 b) 1)) end)))
-      (return false)))
-  true)
 
 ;; ---------------------------------------------------------------------------
 ;; M-G2b -- per-call-region split via the WIDENED caller-saved rescue.
@@ -16976,18 +16872,6 @@
             (+= cnt 1)))))
     cnt))
 
-;; Mark GP register-eligible spilled scalars below `limit` (shared with P3c).
-(define (compiler-reg-call-hole-mark-eligible!
-  [tsb : i64]
-  [ti : CompilerRegVarTypes]
-  [assign : CompilerRegAssignmentTable]
-  [inelig : (& live.CompilerLiveI64Set)]
-  [lim : i64]
-  [flags : (&mut flags (__tl_dyn-array bool))]) : i64
-  (let
-    [empty : (__tl_dyn-array bool) (__tl_make-array bool 0)]
-    (reg-ch-mark-cands! tsb Linux ti assign inelig lim false flags (&mut empty))))
-
 (define (compiler-reg-call-hole-ref-weights!
   [refs : (&mut refs (__tl_dyn-array i64))]
   [seq : (& seq ir.CompilerIrBlockSeq)]
@@ -18175,10 +18059,6 @@
       (compiler-reg-call-hole-entry-weight weights)
       vars
       plan)))
-
-(define (compiler-reg-function-params [func : ir.CompilerIrFunction]) : ir.CompilerIrParamSeq
-  (match func
-    [(Function _ params _ _ _ _ _) params]))
 
 (define (compiler-reg-call-hole-entry-weight
   [weights : (& weights (__tl_dyn-array i64))]) : i64
@@ -20029,10 +19909,6 @@
 (define (compiler-reg-loop-park-max-loop-sites) : i64
   32)
 
-;; Loops that may park in one function; the verify mask is one i64 word.
-(define (compiler-reg-loop-park-max-loops) : i64
-  32)
-
 ;; Loop headers examined per function -- the compile-time bound, since every
 ;; header costs a backward member walk.
 (define (compiler-reg-loop-park-max-headers) : i64
@@ -20832,14 +20708,6 @@
         (set! (array-ref order out) (array-ref nest.headers best))
         (+= out 1)))
     out))
-
-(define (compiler-reg-loop-park-fill-bool-array
-  [items : (&mut items (__tl_dyn-array bool))]
-  [value : bool]) : unit
-  (let
-    [count : i64 (array-length items)]
-    (for [index (iterator.range 0 count)]
-      (set! (array-ref items index) value))))
 
 ;; ---------------------------------------------------------------------------
 ;; The rewrite.

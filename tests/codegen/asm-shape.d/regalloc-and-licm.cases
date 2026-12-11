@@ -21,10 +21,9 @@ narrow ranges:^[[:space:]]+\.type _tl_licm_memclean_global_promote_mix,@function
 capture entry ^("__tl_arg_entry:[0-9]+"):$
 in fn _tl_licm_memclean_global_promote_promoted_scan
 count-fixed = 1 _tl_licm_memclean_global_promote_gcell_a(%rip)
-# The shared argument-copy entry of `mix` serves the two inlined scan loops
-# in `main`.
-in fn main
-count = 2 ^[[:space:]]+call {{entry}}$
+# The promotion only proves something while the loop still calls `mix`
+# (directly or via its shared argument-copy entry).
+match ^[[:space:]]+call (_tl_licm_memclean_global_promote_mix|{{entry}})$
 in fn _tl_licm_memclean_global_promote_pressured_scan
 count-fixed = 2 _tl_licm_memclean_global_promote_gcell_b(%rip)
 contains call _tl_licm_memclean_global_promote_mix

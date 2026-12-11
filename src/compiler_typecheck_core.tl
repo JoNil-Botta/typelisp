@@ -16216,63 +16216,20 @@
     [checks : (__tl_dyn-array typed.TypedOccurrenceId)
       (tc-selected-no-occurrences)]
     [cursor : TcNameIdList owners]
+    ;; `-2`: every active atomic owner, for a callee that may rewind one
+    ;; unnamed (#11304). In a lambda the outer users are checked where the
+    ;; lambda is called instead, since that call may rewind too.
+    [implied : TcNameIdList
+      (if (tc-name-id-list-contains owners -2)
+        (tc-selected-active-atomic-owners ctx env bindings)
+        Nil)]
+    [pending? : bool true]
+    [strict? : bool true]
     (while (not (tc-name-id-list-empty? cursor))
       (let
         [owner : i64 (tc-name-id-list-head cursor)]
         (set! cursor (tc-name-id-list-rest cursor))
         (cond
-          ;; Every atomic owner a callee may rewind without naming it: the
-          ;; active region's, and each one this body reaches that has no
-          ;; local binder (#11304).
-          [(= owner -2)
-            (match (tc-active-region env)
-              [(Some reg)
-                (set!
-                  cursor
-                  (tc-name-id-list-add
-                    cursor
-                    (tc-arena-region-owner-id env reg)))]
-              [(No) unit])
-            (let
-              [cands : TcNameIdList Nil]
-              (for [i
-                (iterator.range 0 (array-length bindings.atomic-owner-ids))]
-                (set!
-                  cands
-                  (tc-name-id-list-add
-                    cands
-                    (array-ref bindings.atomic-owner-ids i))))
-              (when
-                (tc-type-env-scoped-runtime-active? env)
-                (let
-                  [carrier : TcTypeEnvScopedCarrier
-                    (tc-type-env-scoped-runtime-current env)]
-                  (for [k
-                    (iterator.range
-                      0
-                      (+ (tc-scoped-carrier-top-index (& carrier)) 1))]
-                    (let
-                      [slot : (& carrier TcTypeEnvScopedSlot)
-                        (& (array-ref carrier.sidecar.stack.slots k))]
-                      (when
-                        (tc-thread-safe-user-type? ctx (& slot.ty))
-                        (set!
-                          cands
-                          (tc-type-active-atomic-owners-into
-                            ctx
-                            env
-                            (& slot.ty)
-                            cands)))))))
-              (while (not (tc-name-id-list-empty? cands))
-                (let
-                  [o : i64 (tc-name-id-list-head cands)]
-                  (when
-                    (=
-                      (array-length
-                        (tc-selected-atomic-owner-binders ctx env bindings o))
-                      0)
-                    (set! cursor (tc-name-id-list-add cursor o))))
-                (set! cands (tc-name-id-list-rest cands))))]
           [(and (>= owner 0) (tc-atomic-arena-owner-any-active-id? env owner))
             (match (tc-selected-atomic-owner-binder!
               ctx
@@ -16328,7 +16285,7 @@
                             slot.generation)
                             [(TcSelectedBinder.Unrepresented)
                               (when
-                                (= (tc-env-lambda-level env) 0)
+                                strict?
                                 (return TcSelectedReleaseChecks.Unrepresented))]
                             [(TcSelectedBinder.Found user)
                               (match (tc-selected-op!
@@ -16350,8 +16307,42 @@
                                   (return TcSelectedReleaseChecks.Unrepresented)]
                                 [(TcSelectedPatternResult.Err message)
                                   (return (TcSelectedReleaseChecks.Err message))])]))))))])]
-          [else unit])))
+          [else unit])
+        (when
+          (and pending? (tc-name-id-list-empty? cursor))
+          (set! pending? false)
+          (set! cursor implied)
+          (set! strict? (= (tc-env-lambda-level env) 0)))))
     (TcSelectedReleaseChecks.Ok checks)))
+
+;; The atomic owners that may have thread users here: each with a thread
+;; users marker, and each a thread handle in scope holds (#11304).
+(define (tc-selected-active-atomic-owners
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [bindings : (& bindings TcSelectedBindings)]) : TcNameIdList
+  (let
+    [out : TcNameIdList Nil]
+    (for [i (iterator.range 0 (array-length bindings.atomic-owner-ids))]
+      (set!
+        out
+        (tc-name-id-list-add out (array-ref bindings.atomic-owner-ids i))))
+    (when
+      (tc-type-env-scoped-runtime-active? env)
+      (let
+        [carrier : TcTypeEnvScopedCarrier
+          (tc-type-env-scoped-runtime-current env)]
+        (for [k
+          (iterator.range 0 (+ (tc-scoped-carrier-top-index (& carrier)) 1))]
+          (let
+            [slot : (& carrier TcTypeEnvScopedSlot)
+              (& (array-ref carrier.sidecar.stack.slots k))]
+            (when
+              (tc-thread-safe-user-type? ctx (& slot.ty))
+              (set!
+                out
+                (tc-type-active-atomic-owners-into ctx env (& slot.ty) out)))))))
+    out))
 
 ;; The release checks of atomic arena `owner` with the sink handed back, or
 ;; the finished result when they cannot be published.
@@ -23488,24 +23479,6 @@
             (when
               tc-atomic-arena-owner-seen?
               (let
-                [ah : TcNameIdList
-                  (tc-arg-atomic-owners-into
-                    ctx
-                    env
-                    (tc-arg-place-root ctx arg-id)
-                    (& got)
-                    (if constructor?
-                      Nil
-                      (tc-clone-name-id-list (& summary.atomic-handle-owners))))]
-                (if constructor?
-                  (unless
-                    (tc-name-id-list-empty? ah)
-                    (tc-type-join-regions-into!
-                      env
-                      constructed
-                      (& (tc-tag-regions ah (ast.AstType.String)))))
-                  (set! summary.atomic-handle-owners ah)))
-              (let
                 [ref-want? : bool
                   (match (tc-type-strip-region
                     (tc-resolve-type-ref ctx (& want)))
@@ -24779,7 +24752,6 @@
             (if invalidates?
               args.len
               0))
-          Nil
           Nil)]
       [checked-escape? : bool (and represented? (or lifetime? (not foreign?)))]
       [discharge? : bool
@@ -25017,19 +24989,9 @@
                                           ctx
                                           env
                                           func-id)
-                                        key)
-                                      foreign?))
+                                        key)))
                                     (tc-name-id-list-add
-                                      (tc-name-id-list-add-all
-                                        (tc-clone-name-id-list (& ended.brands))
-                                        (if (and indirect? closure?)
-                                          (tc-arg-atomic-owners-into
-                                            ctx
-                                            env
-                                            -1
-                                            (& callee-ty)
-                                            summary.atomic-handle-owners)
-                                          summary.atomic-handle-owners))
+                                      (tc-clone-name-id-list (& ended.brands))
                                       -2)
                                     (tc-clone-name-id-list (& ended.brands)))]
                                 [published : (TcSelectedResult
@@ -58146,46 +58108,7 @@
   (first-arg i64)
   (send-type ast.AstMaybeType)
   (invalidate-types ast.AstTypeList)
-  (lost-thread-owners TcNameIdList)
-  (atomic-handle-owners TcNameIdList))
-
-(define (tc-arg-place-root [ctx : TcContext] [arg-id : i64]) : i64
-  (tc-selected-place-root-name
-    ctx
-    (match (ast.ast-expr-unspan (& (tc-context-expr-get ctx arg-id)))
-      [(ast.AstExpr.Borrow _ _ p) p]
-      [_ arg-id])))
-
-(define (tc-handle-atomic-owners-into
-  [ctx : TcContext]
-  [env : TcTypeEnv]
-  [ty : (& ty ast.AstType)]
-  [out : TcNameIdList]) : TcNameIdList
-  (if (tc-type-arena-handle? ctx (ast.clone-ast-type ty) Nil true)
-    (tc-type-active-atomic-owners-into ctx env ty out)
-    out))
-
-;; The active atomic owners a callee can rewind through a value of type `ty`
-;; whose place is rooted at local `root` (-1: none): the handle's owners, and
-;; the root itself or the owners of its handle (#11304).
-(define (tc-arg-atomic-owners-into
-  [ctx : TcContext]
-  [env : TcTypeEnv]
-  [root : i64]
-  [ty : (& ty ast.AstType)]
-  [out : TcNameIdList]) : TcNameIdList
-  (let
-    [acc : TcNameIdList (tc-handle-atomic-owners-into ctx env ty out)]
-    (if (< root 0)
-      acc
-      (let
-        [acc : TcNameIdList
-          (if (tc-atomic-arena-owner-active-id? env root)
-            (tc-name-id-list-add acc (tc-arena-owner-identity ctx env root))
-            acc)]
-        (match (tc-lookup-id env root)
-          [(Ok rty) (tc-handle-atomic-owners-into ctx env (& rty) acc)]
-          [_ acc])))))
+  (lost-thread-owners TcNameIdList))
 
 (define (tc-call-collect-owners!
   [ctx : TcContext]
@@ -58198,7 +58121,11 @@
       (let
         [cursor : TcNameIdList (tc-type-collect-regions actual)]
         [out : TcNameIdList Nil]
-        [root : i64 (tc-arg-place-root ctx arg-id)]
+        [place-id : i64
+          (match (ast.ast-expr-unspan (& (tc-context-expr-get ctx arg-id)))
+            [(ast.AstExpr.Borrow _ _ place) place]
+            [_ arg-id])]
+        [root : i64 (tc-selected-place-root-name ctx place-id)]
         (while (not (tc-name-id-list-empty? cursor))
           (let
             [region : i64 (tc-name-id-list-head cursor)]
@@ -76869,21 +76796,13 @@
                   tc-atomic-arena-owner-seen?
                   (tc-callee-may-with-escape?
                     ctx
-                    (tc-selected-global-callee-key ctx env cleanup-box)
-                    false))
+                    (tc-selected-global-callee-key ctx env cleanup-box)))
                 (set!
                   current
                   (tc-selected-after-value-release-checks
                     ctx
                     env
-                    (tc-name-id-list-add
-                      (tc-arg-atomic-owners-into
-                        ctx
-                        env
-                        name
-                        (& (ast.AstType.Unit))
-                        Nil)
-                      -2)
+                    (tc-name-id-list-add Nil -2)
                     typed.TypedSyntax.Generated
                     source
                     current)))))])
@@ -103444,9 +103363,9 @@
     [(Some name) (tc-global-effect-write-name! ctx collector node bound name)]
     [(No) unit]))
 
-;; The plain graph's key of a `with-escape` that rewinds an arena the
-;; function did not take with `(:invalidate)`: a call that reaches it while
-;; an atomic arena is shared must check the arena released first (#11304).
+;; The plain graph's key of a `with-escape` that rewinds an arena other than
+;; the function's own `arena.make` scratch: a call that reaches it while an
+;; atomic arena is shared must check the arena released first (#11304).
 (define (tc-escape-rewind-key [indirect : i64]) : i64
   (+ indirect 2))
 
@@ -103465,11 +103384,51 @@
         collector.address-only
         (tc-global-effect-graph-add-write! (&mut collector.graph) node k)))))
 
-(define (tc-callee-may-with-escape?
+;; Whether `with-escape` operand `id` names a local of this body bound to
+;; `(arena.make)`: a fresh ordinary arena no caller shares (#11304).
+(define (tc-global-effect-local-make-arena?
   [ctx : TcContext]
-  [key : i64]
-  [foreign? : bool]) : bool
-  (when foreign? (return true))
+  [collector : (& collector TcGlobalEffectCollector)]
+  [bound : TcNameIdList]
+  [id : i64]) : bool
+  (let
+    [bases : i64 (tc-context-expr-segment-bases ctx)]
+    [name : i64
+      (tc-expr-var-name-id-ref bases (& (tc-context-expr-get ctx id)))]
+    [index : i64 (- collector.bindings.len 1)]
+    (while (and (>= name 0) (>= index collector.params))
+      (match (ast.ast-let-binding-list-get
+        (& collector.bindings)
+        index
+        (ast.ast-let-binding-fallback))
+        [(Binding local _ init)
+          (when
+            (= local name)
+            (return
+              (and
+                (>= init 0)
+                (match (ast.ast-expr-unspan (& (tc-context-expr-get ctx init)))
+                  [(ast.AstExpr.Call func args)
+                    (let
+                      [handle : i64
+                        (tc-global-effect-handle
+                          ctx
+                          bound
+                          (tc-expr-var-name-id-ref
+                            bases
+                            (& (tc-context-expr-get ctx func))))]
+                      (and
+                        (= args.len 0)
+                        (csym.compiler-symbols-handle-found? handle)
+                        (tc-sync-stdlib-function?
+                          ctx
+                          (csym.compiler-symbol-handle-index handle)
+                          "stdlib.arena/make")))]
+                  [_ false]))))])
+      (-= index 1))
+    false))
+
+(define (tc-callee-may-with-escape? [ctx : TcContext] [key : i64]) : bool
   (let
     [st : (MutPtr TcGlobalCallEffects) (tc-global-call-effects-ensure! ctx)]
     [n : i64
@@ -103483,13 +103442,27 @@
           key)
           [(Ok d)
             (match (ast.ast-decl-unwrapped (& d))
-              [(or (DefFn _ _ _ _ _ _) (DefDispatch _ _ _)) key]
+              ;; A struct or enum names its generated cleanup.
+              [(or (DefFn _ _ _ _ _ _) (DefDispatch _ _ _) (DefStruct _ _ _ _ _)
+                   (DefStructLifetimes _ _ _ _ _ _) (DefEnum _ _ _ _)
+                   (DefEnumLifetimes _ _ _ _ _))
+                key]
+              ;; A safe C extern is the FFI trust boundary; a `.tli` function
+              ;; without a summary fails closed.
               [(Extern _ _ _ _ _)
-                (if (<
-                  (tc-tli-hydrated-fn-summary-flags
+                (if (and
+                  (<
+                    (tc-tli-hydrated-fn-summary-flags
+                      ctx
+                      (tc-tli-hydrated-decl-canonical-id ctx key))
+                    0)
+                  (tc-tli-hydrated-symbol?
                     ctx
-                    (tc-tli-hydrated-decl-canonical-id ctx key))
-                  0)
+                    (csym.compiler-symbols-owner-module-id-at-index-or
+                      (tc-context-symbols ctx)
+                      key
+                      cbi.compiler-builtin-id-fix-empty)
+                    key))
                   (return true)
                   key)]
               [_ (return true)])]
@@ -106023,7 +105996,9 @@
           (& items))
         (-= collector.scoped 1)]
       [(WithEscape scratch items)
-        (tc-global-effect-mark-with-escape! collector node)
+        (unless
+          (tc-global-effect-local-make-arena? ctx collector bound scratch)
+          (tc-global-effect-mark-with-escape! collector node))
         (tc-global-effect-scan! ctx collector node bound scratch false)
         (+= collector.scoped 1)
         (tc-global-effect-scan-list! ctx collector node bound (& items))

@@ -1012,6 +1012,8 @@ entry_fn:
       (match (mir_obj.mir-emit-all-functions!
         (&mut parser.image)
         (&mut parser.unwind)
+        (&mut parser.debug)
+        (&mut parser.codeview)
         (& ou))
         [(Ok _) unit]
         [(Err reason) (io.panic reason)])
@@ -1074,6 +1076,8 @@ entry_fn:
       (match (mir_obj.mir-emit-all-functions!
         (&mut parser.image)
         (&mut parser.unwind)
+        (&mut parser.debug)
+        (&mut parser.codeview)
         (& ou))
         [(Ok _) unit]
         [(Err reason) (io.panic reason)])

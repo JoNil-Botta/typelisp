@@ -31,7 +31,9 @@
 (import stdlib.vector)
 (import (vector.vector String) as svec)
 
-;: Version of the fixed probe matrix.
+;: Version of the fixed probe matrix. It keys stored profiles
+;: (`toolchain_profile_store`): any change to discovery must bump it, or users
+;: keep the profiles the old discovery produced.
 (define probe-matrix-version : u32
   1)
 

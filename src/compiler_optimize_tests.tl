@@ -15925,6 +15925,67 @@
           (not (opt-cold-infer-test-cold? (& out) "looped"))
           (not (opt-cold-infer-test-cold? (& out) "address_taken"))))]))
 
+;; The flag `b`, reached only from hand-cold `c`, leaves the inline stage with.
+(define (opt-cold-infer-inline-test-cold? [entry : String] [level : i64]) : bool
+  (match (irt.program
+    (str_cat.str-cat
+      entry
+      "function @c() -> i64 vars 1 cold {
+       entry:
+         %0 = call b() : i64
+         return %0
+       }
+       function @b() -> i64 vars 0 {
+       entry:
+         return 7
+       }"))
+    [(Program _ functions _ _)
+      (opt-cold-infer-test-cold?
+        (&
+          (opt-test-inline-program-functions
+            (ast.ast-node-pool-reader-type-segment-bases)
+            functions
+            level))
+        "b")]))
+
+;; The inliner infers before it plans a site, except at -Os and in a program
+;; without `main`; an exported callee stays hot.
+(define (compiler-optimize-cold-infer-inline-ok?) : bool
+  (let
+    [entry : String
+      "function @main() -> i64 vars 1 {
+       entry:
+         %0 = call c() : i64
+         return %0
+       }
+       "]
+    [exported : i64 (opt-test-symbol "exported")]
+    (and
+      (opt-cold-infer-inline-test-cold? (string.copy (& entry)) 2)
+      (not (opt-cold-infer-inline-test-cold? entry 3))
+      (not (opt-cold-infer-inline-test-cold? "" 2))
+      (match (irt.program
+        "function @main() -> i64 vars 1 cold {
+         entry:
+           %0 = call exported() : i64
+           return %0
+         }
+         function @exported() -> i64 vars 0 {
+         entry:
+           return 7
+         }")
+        [(Program globals functions _ _)
+          (not
+            (opt-cold-infer-test-cold?
+              (&
+                (opt.opt-infer-cold-functions
+                  (& globals)
+                  (&
+                    (ir.compiler-ir-extern-seq1
+                      (opt-mod-ref-test-extern exported exported true)))
+                  functions))
+              "exported"))]))))
+
 ;; A plain callee reached only from cold `c` becomes cold, but an SPMD kernel at
 ;; the same site stays hot: cold size code generation never runs a kernel.
 (define (compiler-optimize-cold-infer-spmd-ok?) : bool
@@ -16001,6 +16062,7 @@
     [(not (compiler-optimize-callgraph-sorted-rows-ok?)) 3]
     [(not (compiler-optimize-cold-infer-ok?)) 4]
     [(not (compiler-optimize-cold-infer-spmd-ok?)) 5]
+    [(not (compiler-optimize-cold-infer-inline-ok?)) 6]
     [else 42]))
 
 (define (opt-inline-frame-params) : ir.CompilerIrParamSeq

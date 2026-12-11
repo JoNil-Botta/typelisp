@@ -3368,6 +3368,12 @@
         (& payload.mask)
         (& payload.on-true)
         (& payload.on-false))]
+    [(FloatMulAdd payload)
+      (compiler-backend-collect-3-values!
+        collections
+        (& payload.a)
+        (& payload.b)
+        (& payload.c))]
     [(VectorStore payload)
       (compiler-backend-collect-3-values!
         collections

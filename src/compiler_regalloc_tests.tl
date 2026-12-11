@@ -22955,3 +22955,56 @@
     (test.assert-true
       (compiler-reg-color-sv-two-copies-and-redef-ok?)
       "M-B2 same-value shares verified multi-copies and refuses loop-redef, type mismatch, and ineligible vars")))
+
+(cfg
+  test
+  (test
+    regalloc-float-mul-add-class-and-destructive-tie
+    (let
+      [func : ir.CompilerIrFunction
+        (irt.func
+          "function @fma_reg(a=%0:f64, b=%1:f64, c=%2:f64) -> f64 vars 4 {
+         entry:
+           %3 = float_mul_add %0, %1, %2 : f64
+           return %3
+         }")]
+      [plan : reg.CompilerRegPlan
+        (reg.compiler-reg-plan-function-scalar-cold-for-abi Linux (& func) 4)]
+      (match (& plan)
+        [(Plan assignments _ _ _ _)
+          (let
+            [loc0 (reg.compiler-reg-assignment-lookup assignments 0)]
+            [loc1 (reg.compiler-reg-assignment-lookup assignments 1)]
+            [loc2 (reg.compiler-reg-assignment-lookup assignments 2)]
+            [loc3 (reg.compiler-reg-assignment-lookup assignments 3)]
+            [reg0 : i64
+              (match (& loc0)
+                [(Some (Register id)) id]
+                [_ -1])]
+            [reg1 : i64
+              (match (& loc1)
+                [(Some (Register id)) id]
+                [_ -1])]
+            [reg2 : i64
+              (match (& loc2)
+                [(Some (Register id)) id]
+                [_ -1])]
+            [reg3 : i64
+              (match (& loc3)
+                [(Some (Register id)) id]
+                [_ -1])]
+            (test.assert-true
+              (cabi.compiler-abi-xmm-register-id? reg0)
+              "arg a assigned xmm register")
+            (test.assert-true
+              (cabi.compiler-abi-xmm-register-id? reg1)
+              "arg b assigned xmm register")
+            (test.assert-true
+              (cabi.compiler-abi-xmm-register-id? reg2)
+              "arg c assigned xmm register")
+            (test.assert-true
+              (cabi.compiler-abi-xmm-register-id? reg3)
+              "dst assigned xmm register")
+            (test.assert-true
+              (and (!= reg0 reg1) (!= reg0 reg2) (!= reg1 reg2))
+              "all three live float inputs receive distinct xmm registers"))]))))

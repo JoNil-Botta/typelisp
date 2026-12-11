@@ -4,6 +4,7 @@
 (import stdlib.iterator)
 (import stdlib.io)
 (import stdlib.string)
+(import stdlib.str_cat_runtime as str_cat)
 (import compiler_intern as ci)
 (import stdlib.comptime)
 (cfg test (import stdlib.test))
@@ -51,7 +52,8 @@
 ;;
 ;; Slots are append-only; a slot without a row is retired or reserved and stays
 ;; -1. Loading makes one `compiler-builtin-load-id-rows!` call per 16 rows, each
-;; row `slot:spelling|`; chunks keep the comptime string building short.
+;; row `slot:spelling|`; chunks keep the comptime string building short. Two
+;; rows sharing a slot panic the first load, which every compiler run does.
 (defmacro (compiler-builtin-id-table [which : comptime.Expr]) : Decls
   (let
     [fixed? : bool
@@ -219,6 +221,11 @@
             294
             "tl_tlci_call_macro_entry")
           (id compiler-builtin-id-tl-private-float-sqrt 296 "__tl_float_sqrt")
+          ;; Slot 329 belongs to `tl_alloc_tail` (#11383).
+          (id
+            compiler-builtin-id-tl-private-float-mul-add
+            330
+            "__tl_float_mul_add")
           (id
             compiler-builtin-id-tl-private-float-to-bits
             297
@@ -1296,12 +1303,14 @@
   [insert-missing : bool]
   [rows : String]) : unit
   ;; Rows are `slot:spelling|`. Only the slot digits are read byte by byte;
-  ;; the spelling is skipped with one byte search to its `|`.
+  ;; the spelling is skipped with one byte search to its `|`. A fresh state's
+  ;; slots are -1, so a slot that already holds an id has two table rows.
   (let
     [limit : i64 (string.string-length rows)]
     [index : i64 0]
     (while (< index limit)
       (let
+        [start : i64 index]
         [colon : i64 (string.index-of-byte rows index 58)]
         [bar : i64 (string.index-of-byte rows (+ colon 1) 124)]
         [slot : i64 0]
@@ -1310,6 +1319,13 @@
             slot
             (+ (* slot 10) (- (cast (string.string-ref rows index) : i64) 48)))
           (set! index (+ index 1)))
+        (when
+          (>= (array-ref ids slot) 0)
+          (io.panic
+            (&
+              (str_cat.str-cat
+                "compiler builtin IDs: two table rows share slot "
+                (string.substring-view rows start (- colon start))))))
         (set!
           (array-ref ids slot)
           (if insert-missing
@@ -2195,6 +2211,10 @@
   (compiler-builtin-refresh!)
   (= name-id compiler-builtin-id-tl-private-float-sqrt))
 
+(define (compiler-builtin-lower-float-mul-add-id? [name-id : i64]) : bool
+  (compiler-builtin-refresh!)
+  (= name-id compiler-builtin-id-tl-private-float-mul-add))
+
 (define (compiler-builtin-lower-float-to-bits-id? [name-id : i64]) : bool
   (compiler-builtin-refresh!)
   (= name-id compiler-builtin-id-tl-private-float-to-bits))
@@ -2221,9 +2241,10 @@
       compiler-builtin-id-tl-private-string-ref
       compiler-builtin-id-tl-private-string-eq
       compiler-builtin-id-tl-private-string-to-int)
-    (compiler-builtin-id-any3?
+    (compiler-builtin-id-any4?
       name-id
       compiler-builtin-id-tl-private-float-sqrt
+      compiler-builtin-id-tl-private-float-mul-add
       compiler-builtin-id-tl-private-float-to-bits
       compiler-builtin-id-tl-private-float-from-bits)))
 
@@ -2257,6 +2278,9 @@
 
 (define (compiler-builtin-typecheck-float-sqrt-id? [name-id : i64]) : bool
   (compiler-builtin-lower-float-sqrt-id? name-id))
+
+(define (compiler-builtin-typecheck-float-mul-add-id? [name-id : i64]) : bool
+  (compiler-builtin-lower-float-mul-add-id? name-id))
 
 (define (compiler-builtin-typecheck-float-bitcast-id? [name-id : i64]) : bool
   (compiler-builtin-lower-float-bitcast-id? name-id))

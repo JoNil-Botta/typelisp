@@ -56136,3 +56136,153 @@ entry:
   (test.assert-true
     (compiler-backend-copy-bytes-spilled-dst-keeps-src-home-ok?)
     "spilled copy_bytes dst scratch must not reuse the source home"))
+
+(test
+  backend-float-mul-add-forms-and-targets
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [st : be_state.CompilerBackendState
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    ;; dst == a -> vfmadd213sd c, b, a
+    [h-213a : regalloc.CompilerRegAssignmentTable
+      (reg-homes "%0=%xmm0 %1=%xmm1 %2=%xmm2 %3=%xmm0")]
+    ;; dst == b -> vfmadd213sd c, a, b
+    [h-213b : regalloc.CompilerRegAssignmentTable
+      (reg-homes "%0=%xmm0 %1=%xmm1 %2=%xmm2 %3=%xmm1")]
+    ;; dst == a, b spilled, c reg -> vfmadd132sd -16(%rbp), c, a
+    [h-132 : regalloc.CompilerRegAssignmentTable
+      (reg-homes "%0=%xmm0 %1=spill:-16 %2=%xmm2 %3=%xmm0")]
+    ;; dst == c -> vfmadd231sd b, a, c
+    [h-231 : regalloc.CompilerRegAssignmentTable
+      (reg-homes "%0=%xmm0 %1=%xmm1 %2=%xmm2 %3=%xmm2")]
+    ;; dst spilled -> vfmadd + movsd to stack
+    [h-spill : regalloc.CompilerRegAssignmentTable
+      (reg-homes "%0=%xmm0 %1=%xmm1 %2=%xmm2 %3=spill:-24")]
+    (match (be_scalar.compiler-backend-emit-float-mul-add
+      h-213a
+      3
+      (Var 0)
+      (Var 1)
+      (Var 2)
+      (F64)
+      st)
+      [(Ok asm)
+        (test.assert-true
+          (string.eq asm "    vfmadd213sd %xmm2, %xmm1, %xmm0\n")
+          "dst==a emits zero-copy vfmadd213sd")]
+      [(Err _) (test.assert-true false "dst==a f64 emit failed")])
+    (match (be_scalar.compiler-backend-emit-float-mul-add
+      h-213b
+      3
+      (Var 0)
+      (Var 1)
+      (Var 2)
+      (F32)
+      st)
+      [(Ok asm)
+        (test.assert-true
+          (string.eq asm "    vfmadd213ss %xmm2, %xmm0, %xmm1\n")
+          "dst==b emits zero-copy vfmadd213ss")]
+      [(Err _) (test.assert-true false "dst==b f32 emit failed")])
+    (match (be_scalar.compiler-backend-emit-float-mul-add
+      h-132
+      3
+      (Var 0)
+      (Var 1)
+      (Var 2)
+      (F64)
+      st)
+      [(Ok asm)
+        (test.assert-true
+          (string.eq asm "    vfmadd132sd -16(%rbp), %xmm2, %xmm0\n")
+          "dst==a with spilled b emits zero-copy vfmadd132sd")]
+      [(Err _) (test.assert-true false "dst==a b-mem emit failed")])
+    (match (be_scalar.compiler-backend-emit-float-mul-add
+      h-231
+      3
+      (Var 0)
+      (Var 1)
+      (Var 2)
+      (F64)
+      st)
+      [(Ok asm)
+        (test.assert-true
+          (string.eq asm "    vfmadd231sd %xmm1, %xmm0, %xmm2\n")
+          "dst==c emits zero-copy vfmadd231sd")]
+      [(Err _) (test.assert-true false "dst==c emit failed")])
+    (match (be_scalar.compiler-backend-emit-float-mul-add
+      h-spill
+      3
+      (Var 0)
+      (Var 1)
+      (Var 2)
+      (F64)
+      st)
+      [(Ok asm)
+        (test.assert-true
+          (and (asm-has? asm "    vfmadd") (asm-has? asm ", -24(%rbp)\n"))
+          "spilled dst emits vfmadd and stores to stack slot")]
+      [(Err _) (test.assert-true false "spilled dst emit failed")])))
+
+(test
+  backend-float-mul-add-commuted-and-staged-operands
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [st : be_state.CompilerBackendState
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    ;; dst == c, only b in a register -> a/b swap, vfmadd231sd a-mem, b, c
+    [h-231-b : regalloc.CompilerRegAssignmentTable
+      (reg-homes "%0=spill:-16 %1=%xmm1 %2=%xmm2 %3=%xmm2")]
+    ;; dst apart, only a in a register -> a/b swap, b loaded into dst
+    [h-213-a : regalloc.CompilerRegAssignmentTable
+      (reg-homes "%0=%xmm4 %1=spill:-16 %2=spill:-24 %3=%xmm3")]
+    ;; b has no r/m form (a GPR home) and c sits in the scratch fallback
+    ;; %xmm2: b's scratch must not clobber c before the vfmadd reads it.
+    [h-staged : regalloc.CompilerRegAssignmentTable
+      (reg-homes "%0=spill:-16 %1=%rbx %2=%xmm2 %3=%xmm3")]
+    (match (be_scalar.compiler-backend-emit-float-mul-add
+      h-231-b
+      3
+      (Var 0)
+      (Var 1)
+      (Var 2)
+      (F64)
+      st)
+      [(Ok asm)
+        (test.assert-true
+          (string.eq asm "    vfmadd231sd -16(%rbp), %xmm1, %xmm2\n")
+          "dst==c with only b in a register emits zero-copy vfmadd231sd")]
+      [(Err _) (test.assert-true false "dst==c b-reg emit failed")])
+    (match (be_scalar.compiler-backend-emit-float-mul-add
+      h-213-a
+      3
+      (Var 0)
+      (Var 1)
+      (Var 2)
+      (F64)
+      st)
+      [(Ok asm)
+        (test.assert-true
+          (asm-has?
+            asm
+            "-16(%rbp), %xmm3\n"
+            "    vfmadd213sd -24(%rbp), %xmm4, %xmm3\n")
+          "only a in a register loads b into dst and multiplies by a")]
+      [(Err _) (test.assert-true false "a-reg emit failed")])
+    (match (be_scalar.compiler-backend-emit-float-mul-add
+      h-staged
+      3
+      (Var 0)
+      (Var 1)
+      (Var 2)
+      (F64)
+      st)
+      [(Ok asm)
+        (test.assert-true
+          (and
+            (asm-has? asm "-16(%rbp), %xmm3\n" "    vfmadd213sd %xmm2, %xmm")
+            (asm-lacks? asm "%rbx, %xmm2\n" "%xmm2, %xmm2, %xmm3"))
+          "b's scratch register stays off c's register")]
+      [(Err _) (test.assert-true false "staged b emit failed")])))

@@ -11424,6 +11424,30 @@
               [_ false])))]
       [_ false])))
 
+(define (lower-reach-add-float-mul-add-exact-fallbacks!
+  [all-functions : (& all-functions lower_i64_i64_map.Map)]
+  [names : (& names LowerNameCache)]
+  [state : (&mut state LowerReachState)]) : unit
+  ;; Scalar/SSE2 lowering turns `__tl_float_mul_add` into a call to
+  ;; `f64-mul-add-exact` or `f32-mul-add-exact`. Keep both reachable whenever
+  ;; the intrinsic appears so AST-level dead-function pruning never drops them.
+  (let
+    [interns : ci.InternCompatState (lower-name-cache-interns names)]
+    [keys : (Array String 4)
+      (array
+        "stdlib.math.f64-mul-add-exact"
+        "f64-mul-add-exact"
+        "stdlib.math.f32-mul-add-exact"
+        "f32-mul-add-exact")]
+    (for [i (iterator.range 0 4)]
+      (let
+        [key-id : i64
+          (ci.intern-compat-state-intern (&mut interns) (& (array-ref keys i)))]
+        [logical-id : i64 (lower-name-cache-resolve-logical-id names key-id -1)]
+        (when
+          (>= logical-id 0)
+          (lower-reach-add-logical! all-functions state logical-id))))))
+
 (define (lower-reach-add-source-id!
   [all-functions : (& all-functions lower_i64_i64_map.Map)]
   [names : (& names LowerNameCache)]
@@ -11460,6 +11484,9 @@
         hygiene-logical-id
         (lower-name-cache-resolve-logical-id names mapped-source-id -1))]
     (lower-reach-add-logical! all-functions state logical-id)
+    (when
+      (= mapped-source-id cbi.compiler-builtin-id-tl-private-float-mul-add)
+      (lower-reach-add-float-mul-add-exact-fallbacks! all-functions names state))
     ;; Most names are no runtime prelude helper; classify the name once.
     (if (< (lower-runtime-prelude-string-helper-id session source-id) 0)
       (unless
@@ -18499,6 +18526,21 @@
 (define (lower-float-bitcast-public-target? [name : (& name str)]) : bool
   (> (lower-float-bitcast-public-target-kind name) 0))
 
+(define (lower-float-mul-add-public-target? [name : (& name str)]) : bool
+  ;; Public stdlib wrappers lower to `FloatMulAdd` in FMA3 vector modes even
+  ;; when hydrated from a scalar prebuilt stdlib `.tli`. Match their resolved
+  ;; module identity so aliases qualify while same-shaped user functions stay
+  ;; ordinary calls.
+  (or
+    (string.eq name "stdlib.math/f64-mul-add")
+    (string.eq name "math.tl::stdlib.math/f64-mul-add")
+    (string.eq name "stdlib/math.tl::stdlib.math/f64-mul-add")
+    (string.eq name "stdlib\\math.tl::stdlib.math/f64-mul-add")
+    (string.eq name "stdlib.math/f32-mul-add")
+    (string.eq name "math.tl::stdlib.math/f32-mul-add")
+    (string.eq name "stdlib/math.tl::stdlib.math/f32-mul-add")
+    (string.eq name "stdlib\\math.tl::stdlib.math/f32-mul-add")))
+
 (define (lower-string-concat-public-source-name? [name : (& name str)]) : bool
   ;; These canonical spellings dominate compiler source and must not re-run
   ;; dotted-import resolution at every node of one deep tree. A local binding
@@ -25171,6 +25213,126 @@
   (if (cbi.compiler-builtin-lower-tls-current-arena-read-id? name-id)
     (lower-tls-current-arena-read-call state args result-ty)
     (lower-tls-current-arena-set-call scope state args result-ty)))
+
+;; The `f64-mul-add-exact`/`f32-mul-add-exact` symbol scalar lowering calls
+;; for `__tl_float_mul_add`; -1 when the name cache has neither spelling.
+(define (lower-float-mul-add-fallback-symbol
+  [state : LowerState]
+  [result-ty : (& ast.AstType)]) : i64
+  (let
+    [f32? : bool
+      (match result-ty
+        [(ast.AstType.F32) true]
+        [_ false])]
+    [dotted-key : String
+      (if f32?
+        "stdlib.math.f32-mul-add-exact"
+        "stdlib.math.f64-mul-add-exact")]
+    [local-key : String
+      (if f32?
+        "f32-mul-add-exact"
+        "f64-mul-add-exact")]
+    [interns : ci.InternCompatState
+      (compiler-lower-state-interns (lower-state-owner state))]
+    [data : (Box LowerStateData) (lower-state-box state)]
+    [names (& (__tl-project-field (__tl-box-place data) names))]
+    [dotted-id : i64
+      (ci.intern-compat-state-intern (&mut interns) (& dotted-key))]
+    [dotted-logical : i64
+      (lower-name-cache-resolve-logical-id names dotted-id -1)]
+    [dotted-sym : i64
+      (if (>= dotted-logical 0)
+        (lower-name-cache-lookup-symbol-id names dotted-logical -1)
+        -1)]
+    (if (>= dotted-sym 0)
+      dotted-sym
+      (let
+        [local-id : i64
+          (ci.intern-compat-state-intern (&mut interns) (& local-key))]
+        [local-sym : i64 (lower-name-cache-lookup-symbol-id names local-id -1)]
+        local-sym))))
+
+(define (lower-float-mul-add-call
+  [scope : LowerExprScope]
+  [state : LowerState]
+  [args : ast.AstExprList]
+  [result-ty : (& ast.AstType)]
+  [origin : i64]) : ResultLowerExpr
+  (if (= args.len 3)
+    (let
+      [arg0 : i64 (ast.ast-expr-list-get (& args) 0 0)]
+      [arg1 : i64 (ast.ast-expr-list-get (& args) 1 0)]
+      [arg2 : i64 (ast.ast-expr-list-get (& args) 2 0)]
+      [lowered0 (try (lower-expr-expected-id scope state arg0 result-ty arg0))]
+      (match lowered0
+        [(Expr state0 val0 _)
+          (let
+            [lowered1
+              (try (lower-expr-expected-id scope state0 arg1 result-ty arg1))]
+            (match lowered1
+              [(Expr state1 val1 _)
+                (let
+                  [lowered2
+                    (try
+                      (lower-expr-expected-id scope state1 arg2 result-ty arg2))]
+                  (match lowered2
+                    [(Expr state2 val2 _)
+                      (match (lower-state-alloc-var state2)
+                        [(Alloc allocated var-id)
+                          (let
+                            [fma? : bool
+                              (lower-mode-fma? (lower-state-mode allocated))]
+                            [fallback : i64
+                              (if fma?
+                                -1
+                                (lower-float-mul-add-fallback-symbol
+                                  allocated
+                                  result-ty))]
+                            [instr : ir.CompilerIrInstr
+                              (if fma?
+                                (ir.ir-instr-float-mul-add
+                                  var-id
+                                  val0
+                                  val1
+                                  val2
+                                  (ast.clone-ast-type result-ty))
+                                (let
+                                  [call-args : (__tl_dyn-array
+                                    ir.CompilerIrValue)
+                                    (__tl_make-array ir.CompilerIrValue 3)]
+                                  (set! (array-ref call-args 0) val0)
+                                  (set! (array-ref call-args 1) val1)
+                                  (set! (array-ref call-args 2) val2)
+                                  (Call
+                                    var-id
+                                    fallback
+                                    (ir.CompilerIrCallArgs.Array call-args)
+                                    (ast.clone-ast-type result-ty))))]
+                            ;; The reach pass keeps the fallback alive through
+                            ;; the same name-cache lookups, so a miss has no
+                            ;; emitted symbol to call.
+                            (when
+                              (and (not fma?) (< fallback 0))
+                              (return
+                                (Err
+                                  (lower-err-at-id
+                                    scope.ctx
+                                    origin
+                                    "lower: __tl_float_mul_add fallback stdlib.math mul-add-exact is not loaded"))))
+                            (Ok
+                              (Expr
+                                (lower-state-emit-at-id
+                                  scope.ctx
+                                  allocated
+                                  instr
+                                  origin)
+                                (Var var-id)
+                                (ast.clone-ast-type result-ty))))])]))]))]))
+    (Err
+      (lower-err-at-id
+        scope.ctx
+        origin
+        "lower: __tl_float_mul_add expects exactly three arguments"))))
 
 ;; Whether `func` names the `__tl_float_sqrt` builtin, resolved the way
 ;; ordinary call lowering resolves a builtin spelling.
@@ -40113,6 +40275,18 @@
                           args
                           result-ty
                           origin)]
+                      [(and
+                          (lower-mode-fma? (lower-state-mode state))
+                          (or
+                            (lower-float-mul-add-public-target? name)
+                            (lower-float-mul-add-public-target?
+                              (& lowered-name))))
+                        (lower-float-mul-add-call
+                          scope
+                          state
+                          args
+                          (& result-ty)
+                          origin)]
                       ;; Typecheck gives such a call no builtin spelling
                       ;; (`tc-builtin-call-name-id`), so none of the
                       ;; spelling-based arms below may claim it.
@@ -40323,6 +40497,15 @@
                           builtin-available
                           (cbi.compiler-builtin-lower-float-sqrt-id? name-id))
                         (lower-float-sqrt-call
+                          scope
+                          state
+                          args
+                          (& result-ty)
+                          origin)]
+                      [(and
+                          builtin-available
+                          (cbi.compiler-builtin-lower-float-mul-add-id? name-id))
+                        (lower-float-mul-add-call
                           scope
                           state
                           args
@@ -50056,6 +50239,11 @@
 (define (lower-mode-avx512? [mode : CompilerLowerMode]) : bool
   (match (lower-mode-simd mode)
     [(Avx512) true]
+    [_ false]))
+
+(define (lower-mode-fma? [mode : CompilerLowerMode]) : bool
+  (match (lower-mode-simd mode)
+    [(or (Avx2) (Avx512)) true]
     [_ false]))
 
 (define (lower-spmd-numeric-backend [mode : CompilerLowerMode]) : spmd_numeric.CompilerSpmdNumericBackend
@@ -75386,6 +75574,9 @@
         (ir.compiler-ir-label "cached")
         resolve-label))))
 
+(define lower-dispatch-leaf1-ecx-required-feature-mask : i64
+  ;; CPUID.1:ECX OSXSAVE bit 27 (134217728) and FMA3 bit 12 (4096).
+  134221824)
 (define lower-dispatch-avx512-required-feature-mask : i64
   ;; CPUID.7.0:EBX AVX512F bit 16, AVX512DQ bit 17, AVX512BW bit 30.
   1073938432)
@@ -75439,9 +75630,14 @@
             osxsave-mask-var
             BitAnd
             (Var leaf1-ecx-var)
-            (I64 134217728)
+            (I64 lower-dispatch-leaf1-ecx-required-feature-mask)
             (I64))
-          (BinOp osxsave-ok-var Ne (Var osxsave-mask-var) (I64 0) (I64))
+          (BinOp
+            osxsave-ok-var
+            Eq
+            (Var osxsave-mask-var)
+            (I64 lower-dispatch-leaf1-ecx-required-feature-mask)
+            (I64))
           (Branch (Var osxsave-ok-var) xcr0-label fallback-label))))
     (ir.compiler-ir-block-builder-push!
       (&mut blocks)

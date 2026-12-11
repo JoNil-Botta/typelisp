@@ -63,6 +63,12 @@
 (define (zmm-enabled?) : bool
   (= (bit-and (xcr0) 0xe6) 0xe6))
 
+;: CPUID.1:ECX bit 12 = FMA (FMA3).
+(define (has-fma?) : bool
+  (let
+    [r1 : (Tuple i32 i32 i32 i32) (cpuid 1 0)]
+    (= (bit-and (shr (cast (tuple-ref r1 2) : i64) 12) 1) 1)))
+
 ;: CPUID.7.0:EBX bit 5 = AVX2.
 (define (has-avx2?) : bool
   (if (>= (max-leaf) 7)
@@ -95,11 +101,10 @@
       (= (bit-and (shr (cast (tuple-ref r7 1) : i64) 30) 1) 1))
     false))
 
-;: AVX2 is runnable when the CPU advertises it and the OS has enabled YMM state.
+;: AVX2 is runnable when the CPU advertises AVX2 and FMA3 and the OS has
+;: enabled YMM state. The AVX2 backend may emit scalar `vfmadd`.
 (define (runs-avx2?) : bool
-  (if (has-avx2?)
-    (ymm-enabled?)
-    false))
+  (and (has-avx2?) (has-fma?) (ymm-enabled?)))
 
 ;: AVX-512 Foundation is runnable when advertised and ZMM/opmask state is enabled.
 (define (runs-avx512f?) : bool
@@ -121,9 +126,9 @@
 
 ;: The compiler's AVX-512 backend is runnable only when every extension it may
 ;: emit is available. DQ is required for i64/u64 `vpmullq`; BW is required for
-;: byte/word lane operations.
+;: byte/word lane operations; FMA3 is required for scalar `vfmadd`.
 (define (runs-avx512?) : bool
-  (and (runs-avx512bw?) (runs-avx512dq?)))
+  (and (runs-avx512bw?) (runs-avx512dq?) (has-fma?)))
 
 ;: Inline test failure helper.
 (define (test-fail) : unit
@@ -143,7 +148,7 @@
   ;; "runnable" always implies the underlying CPUID feature bit.
   (test-assert
     (if (runs-avx2?)
-      (has-avx2?)
+      (and (has-avx2?) (has-fma?))
       true))
   (test-assert
     (if (runs-avx512f?)
@@ -167,17 +172,16 @@
       true))
   (test-assert
     (if (runs-avx512?)
-      (and (runs-avx512bw?) (runs-avx512dq?))
+      (and (runs-avx512bw?) (runs-avx512dq?) (has-fma?))
       true))
   ;; XCR0 ZMM enablement (0xe6) is a superset of YMM enablement (0x6).
   (test-assert
     (if (zmm-enabled?)
       (ymm-enabled?)
       true))
-  ;; AVX-512F requires AVX2, so a runnable AVX-512F host is always a runnable
-  ;; AVX2 host.
+  ;; AVX-512 backend contract implies AVX2 backend contract (both require FMA3).
   (test-assert
-    (if (runs-avx512f?)
+    (if (runs-avx512?)
       (runs-avx2?)
       true))
   ;; A runnable ISA requires OS XSAVE enablement.

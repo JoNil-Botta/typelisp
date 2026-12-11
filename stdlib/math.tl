@@ -3857,6 +3857,32 @@
             precision
             exponent-bits))])))
 
+;: Exact pure-integer binary64 fused multiply-add fallback (`a * b + c`
+;: rounded once to `f64`). Called by the scalar backend when FMA3 is absent
+;: and by the compiler's exact constant folder.
+(define (f64-mul-add-exact [a : f64] [b : f64] [c : f64]) : f64
+  (stdlib.math.f64-from-bits
+    (math-fma-bits
+      (stdlib.math.f64-to-bits a)
+      (stdlib.math.f64-to-bits b)
+      (stdlib.math.f64-to-bits c)
+      53
+      11)))
+
+;: Exact pure-integer binary32 fused multiply-add fallback (`a * b + c`
+;: rounded once to `f32`). Called by the scalar backend when FMA3 is absent
+;: and by the compiler's exact constant folder.
+(define (f32-mul-add-exact [a : f32] [b : f32] [c : f32]) : f32
+  (stdlib.math.f32-from-bits
+    (cast
+      (math-fma-bits
+        (cast (stdlib.math.f32-to-bits a) : u64)
+        (cast (stdlib.math.f32-to-bits b) : u64)
+        (cast (stdlib.math.f32-to-bits c) : u64)
+        24
+        8)
+      : u32)))
+
 ;: Return `a * b + c` computed as if with unbounded precision and rounded
 ;: once to `f64` (round to nearest, ties to even).
 ;:
@@ -3869,32 +3895,24 @@
 ;: payload of a NaN result are not part of the contract. When the exact value
 ;: is zero the result is negative zero only if the product is a negative zero
 ;: and `c` is negative zero; nonzero terms that cancel exactly give positive
-;: zero. A nonzero exact value that underflows to zero keeps its sign. The
-;: implementation is pure integer arithmetic: it allocates nothing and uses no
-;: runtime, libc, libm, or FMA instruction, so every target returns the same
-;: bits.
+;: zero. A nonzero exact value that underflows to zero keeps its sign. Vector
+;: backend modes with FMA3 lower `__tl_float_mul_add` to hardware `vfmadd`;
+;: scalar mode calls `f64-mul-add-exact`. Every mode returns bit-identical
+;: results (modulo NaN payload).
 (define (f64-mul-add [a : f64] [b : f64] [c : f64]) : f64
-  (stdlib.math.f64-from-bits
-    (math-fma-bits
-      (stdlib.math.f64-to-bits a)
-      (stdlib.math.f64-to-bits b)
-      (stdlib.math.f64-to-bits c)
-      53
-      11)))
+  (cfg
+    compiler-float-mul-add-intrinsic
+    (__tl_float_mul_add a b c)
+    (f64-mul-add-exact a b c)))
 
 ;: Binary32 fused multiply-add: `a * b + c` rounded once to `f32`.
 ;:
 ;: Behavior matches `f64-mul-add` at binary32 precision.
 (define (f32-mul-add [a : f32] [b : f32] [c : f32]) : f32
-  (stdlib.math.f32-from-bits
-    (cast
-      (math-fma-bits
-        (cast (stdlib.math.f32-to-bits a) : u64)
-        (cast (stdlib.math.f32-to-bits b) : u64)
-        (cast (stdlib.math.f32-to-bits c) : u64)
-        24
-        8)
-      : u32)))
+  (cfg
+    compiler-float-mul-add-intrinsic
+    (__tl_float_mul_add a b c)
+    (f32-mul-add-exact a b c)))
 
 ;: Return the fused multiply-add of three `f64` or three `f32` expressions,
 ;: preserving their type.

@@ -8050,6 +8050,105 @@
       "(define (__tl_float_sqrt [value : i64]) : i64 value)
 (define (main) : i64 (__tl_float_sqrt 4))")))
 
+(define (compiler-typecheck-stdlib-math-source-check?
+  [src : String]
+  [want-error : String]) : bool
+  (tc_core.compiler-typecheck-reset-file-state!)
+  (let
+    [stdlib-roots : svec.Vec (svec.new)]
+    [_push : unit (svec.push-ref! (&mut stdlib-roots) "stdlib")]
+    [_note : unit
+      (load.compiler-load-session-state-note-configured-stdlib-roots!
+        (& load.compiler-load-active-session-state)
+        (& stdlib-roots))]
+    [cfgs : sym_i64_env.SymI64Env
+      (tc_api.typecheck-compiler-source-language-cfgs)]
+    [ok : bool
+      (match (load.compiler-load-source-with-paths-and-roots-cfg
+        "stdlib/math.tl"
+        (& src)
+        (sym_i64_env.sym-i64-empty)
+        (& stdlib-roots)
+        cfgs)
+        [(Ok decls paths _ _)
+          (match (tc_api.typecheck-compiler-program-with-paths
+            (ast.ast-program decls)
+            paths)
+            [(Ok _) (= (string.string-length (& want-error)) 0)]
+            [(Err diag)
+              (if (= (string.string-length (& want-error)) 0)
+                false
+                (let
+                  [first : cdiag.CompilerDiagnostic
+                    (cdiag.compiler-diagnostic-list-first (deref diag))]
+                  (compiler-typecheck-diagnostic-matches? (& first) want-error)))])]
+        [(Err _) false])]
+    (load.compiler-load-session-state-embedded-provenance-reset!
+      (& load.compiler-load-active-session-state))
+    (tc_core.compiler-typecheck-reset-file-state!)
+    ok))
+
+(define (compiler-typecheck-float-mul-add-tests-ok?) : bool
+  (and
+    (compiler-typecheck-stdlib-math-source-check?
+      "(define (fma64 [a : f64] [b : f64] [c : f64]) : f64 (__tl_float_mul_add a b c))
+(define (fma32 [a : f32] [b : f32] [c : f32]) : f32 (__tl_float_mul_add a b c))
+(define (main) : i64
+  (let
+    [r64 : f64 (comptime (__tl_float_mul_add 1.0000000009313226 1.0000000009313226 -1.0))]
+    [r32 : f32 (comptime (__tl_float_mul_add (cast 1.00006103515625 : f32) (cast 1.00006103515625 : f32) (cast -1.0 : f32)))]
+    (if (= (fma64 2.0 3.0 4.0) 10.0)
+      (if (= (fma32 (cast 2.0 : f32) (cast 3.0 : f32) (cast 4.0 : f32)) (cast 10.0 : f32))
+        (if (> r64 0.0)
+          (if (> r32 (cast 0.0 : f32)) 0 1)
+          1)
+        1)
+      1)))"
+      "")
+    (compiler-typecheck-stdlib-math-source-check?
+      "(define (main) : i64 (__tl_float_mul_add 2 3 4))"
+      "typecheck: __tl_float_mul_add expects f64 or f32")
+    (compiler-typecheck-stdlib-math-source-check?
+      "(define (main) : f64 (__tl_float_mul_add 2.0 3.0))"
+      "typecheck: __tl_float_mul_add expects exactly three arguments")
+    (compiler-typecheck-stdlib-math-source-check?
+      "(define (main) : f64 (__tl_float_mul_add 2.0 3.0 4.0 5.0))"
+      "typecheck: __tl_float_mul_add expects exactly three arguments")
+    (compiler-typecheck-stdlib-math-source-check?
+      "(define (main) : f64 (__tl_float_mul_add 2.0 (cast 3.0 : f32) 4.0))"
+      "typecheck: __tl_float_mul_add operands must have the same float type")
+    (compiler-typecheck-stdlib-math-source-check?
+      "(define (main) : f32 (__tl_float_mul_add (cast 2.0 : f32) (cast 3.0 : f32) (cast 4.0 : f64)))"
+      "typecheck: __tl_float_mul_add operands must have the same float type")
+    ;; No lane-wise SPMD lowering: foreach admits uniform operands only.
+    (compiler-typecheck-stdlib-math-source-check?
+      "(define (main) : i64
+  (let
+    [a : f64 3.0]
+    [out : (Array f64 4) (array 0.0 0.0 0.0 0.0)]
+    (foreach ([i : i64 0 4]) (set! (array-ref out i) (__tl_float_mul_add a 2.0 1.0)))
+    0))"
+      "")
+    (compiler-typecheck-stdlib-math-source-check?
+      "(define (main) : i64
+  (let
+    [xs : (Array f64 4) (array 1.0 2.0 3.0 4.0)]
+    [out : (Array f64 4) (array 0.0 0.0 0.0 0.0)]
+    (foreach ([i : i64 0 4])
+      (set! (array-ref out i) (__tl_float_mul_add (array-ref xs i) 2.0 1.0)))
+    0))"
+      "typecheck: foreach calls with varying arguments are not supported")
+    (compiler-typecheck-error-ok?
+      "(define (main) : f64 (__tl_float_mul_add 2.0 3.0 4.0))"
+      "typecheck: unbound name __tl_float_mul_add")
+    (compiler-typecheck-error-ok?
+      "(module stdlib.math)
+(define (main) : f64 (__tl_float_mul_add 2.0 3.0 4.0))"
+      "typecheck: unbound name __tl_float_mul_add")
+    (compiler-typecheck-ok?
+      "(define (__tl_float_mul_add [a : i64] [b : i64] [c : i64]) : i64 (+ (* a b) c))
+(define (main) : i64 (__tl_float_mul_add 2 3 4))")))
+
 (define (compiler-typecheck-float-bitcast-tests-ok?) : bool
   (and
     (compiler-typecheck-stdlib-ok?
@@ -10440,6 +10539,9 @@
   (if (compiler-typecheck-float-sqrt-tests-ok?)
     unit
     (io.panic "typecheck: float sqrt intrinsic tests failed"))
+  (if (compiler-typecheck-float-mul-add-tests-ok?)
+    unit
+    (io.panic "typecheck: float mul-add intrinsic tests failed"))
   (if (compiler-typecheck-float-bitcast-tests-ok?)
     unit
     (io.panic "typecheck: float bitcast intrinsic tests failed"))

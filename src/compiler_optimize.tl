@@ -1859,6 +1859,41 @@
         [(No) (No)])]
     [(No) (No)]))
 
+(define (opt-fold-float-mul-add
+  [a : (& OptKnownConst)]
+  [b : (& OptKnownConst)]
+  [c : (& OptKnownConst)]
+  [ty : (& ast.AstType)]) : ir.CompilerIrMaybeValue
+  ;; Always evaluate through the exact integer reference routine
+  ;; (`stdlib.math.math-fma-bits`), never host `a * b + c`.
+  (match a
+    [(SomeConst (F64 a-bits) _)
+      (match b
+        [(SomeConst (F64 b-bits) _)
+          (match c
+            [(SomeConst (F64 c-bits) _)
+              (match ty
+                [(F64)
+                  (Some
+                    (F64
+                      (cfloat.compiler-float-f64-mul-add-bits
+                        a-bits
+                        b-bits
+                        c-bits)))]
+                [(F32)
+                  (Some
+                    (F64
+                      (cast
+                        (cfloat.compiler-float-f32-mul-add-bits
+                          (cast a-bits : u32)
+                          (cast b-bits : u32)
+                          (cast c-bits : u32))
+                        : u64)))]
+                [_ (No)])]
+            [_ (No)])]
+        [_ (No)])]
+    [_ (No)]))
+
 (define (opt-fold-float-binop
   [op : (& ir.CompilerIrBinOp)]
   [lhs : (& ir.CompilerIrValue)]
@@ -3508,6 +3543,16 @@
         [(No)
           (opt-const-unbind! env dst)
           (UnOp dst op v ty)])]
+    [(FloatMulAdd (box (fields dst a b c ty)))
+      (match (opt-fold-float-mul-add
+        (& (opt-resolve-known env (& a) ty))
+        (& (opt-resolve-known env (& b) ty))
+        (& (opt-resolve-known env (& c) ty))
+        (& ty))
+        [(Some folded) (opt-fold-mov env dst folded ty)]
+        [(No)
+          (opt-const-unbind! env dst)
+          (ir.ir-instr-float-mul-add dst a b c ty)])]
     [_ (opt-fold-shared-instr env instr)]))
 
 (define (opt-strength-instr!
@@ -3761,6 +3806,10 @@
       (opt-update-value-use! (& payload.mask) ,update ,@contexts)
       (opt-update-value-use! (& payload.on-true) ,update ,@contexts)
       (opt-update-value-use! (& payload.on-false) ,update ,@contexts)]
+    [(ir.CompilerIrInstr.FloatMulAdd payload)
+      (opt-update-value-use! (& payload.a) ,update ,@contexts)
+      (opt-update-value-use! (& payload.b) ,update ,@contexts)
+      (opt-update-value-use! (& payload.c) ,update ,@contexts)]
     [(ir.CompilerIrInstr.VectorStore payload)
       (opt-update-value-use! (& payload.base) ,update ,@contexts)
       (opt-update-value-use! (& payload.index) ,update ,@contexts)
@@ -4886,6 +4935,7 @@
     [(VectorPrefix payload) (not (opt-used-array-contains items payload.dst))]
     [(VectorCompare payload) (not (opt-used-array-contains items payload.dst))]
     [(Select payload) (not (opt-used-array-contains items payload.dst))]
+    [(FloatMulAdd payload) (not (opt-used-array-contains items payload.dst))]
     [_ false]))
 
 (define (opt-instr-dead-array?
@@ -7975,7 +8025,32 @@
     ir.CompilerIrValue
     ir.CompilerIrValue
     i64
+    ast.AstType)
+  (FloatMulAddKey
+    ir.CompilerIrValue
+    ir.CompilerIrValue
+    ir.CompilerIrValue
     ast.AstType))
+
+;; Canonical ordering for the two multiplicands `(a, b)` of `FloatMulAdd`.
+;; Only `a` and `b` commute; the addend `c` never commutes with `a` or `b`.
+(define (opt-float-mul-add-ab-swap?
+  [a : (& ir.CompilerIrValue)]
+  [b : (& ir.CompilerIrValue)]) : bool
+  (match a
+    [(Var va)
+      (match b
+        [(Var vb) (> va vb)]
+        [_ false])]
+    [(F64 ba)
+      (match b
+        [(Var _) true]
+        [(F64 bb) (> ba bb)]
+        [_ false])]
+    [_
+      (match b
+        [(or (Var _) (F64 _)) true]
+        [_ false])]))
 
 ;; The table is one mutable store per block walk (#5731). No older table is
 ;; retained: every step hands back the handle it was given. Keys are stored once,
@@ -7991,7 +8066,7 @@
 ;; missed -- so entry order never decides a lookup.
 (import (vector.vector OptExprKey core) as opt_expr_key_vec)
 
-;; Each row owns three reverse links. Splicing out a row unlinks its other
+;; Each row owns four reverse links. Splicing out a row unlinks its other
 ;; variables too, so a later definition never walks dead dependents.
 (define opt-no-reverse-var : i64
   -9223372036854775808)
@@ -8027,7 +8102,7 @@
     [link : i64 (opt-stamped-slot-get (& index.heads) var)]
     (if (< link 0)
       -1
-      (/ link 3))))
+      (/ link 4))))
 
 (define (opt-reverse-link!
   [index : (&mut OptReverseRows)]
@@ -8059,13 +8134,28 @@
   [second : i64]
   [third : i64]) : unit
   (let
-    [at : i64 (* row 3)]
+    [at : i64 (* row 4)]
     (opt-reverse-link! index at first)
     (opt-reverse-link! index (+ at 1) second)
-    (opt-reverse-link! index (+ at 2) third)))
+    (opt-reverse-link! index (+ at 2) third)
+    (opt-reverse-link! index (+ at 3) opt-no-reverse-var)))
+
+(define (opt-reverse-row-link4!
+  [index : (&mut OptReverseRows)]
+  [row : i64]
+  [first : i64]
+  [second : i64]
+  [third : i64]
+  [fourth : i64]) : unit
+  (let
+    [at : i64 (* row 4)]
+    (opt-reverse-link! index at first)
+    (opt-reverse-link! index (+ at 1) second)
+    (opt-reverse-link! index (+ at 2) third)
+    (opt-reverse-link! index (+ at 3) fourth)))
 
 (define (opt-reverse-row-unlink! [index : (&mut OptReverseRows)] [row : i64]) : unit
-  (for [at (iterator.range (* row 3) (+ (* row 3) 3))]
+  (for [at (iterator.range (* row 4) (+ (* row 4) 4))]
     (let
       [var : i64 (array-ref index.links.slots at).var]
       [previous : i64 (array-ref index.links.slots at).previous]
@@ -8271,7 +8361,15 @@
         row
         dst
         (opt-reverse-value-var lhs)
-        (opt-reverse-value-var rhs))]))
+        (opt-reverse-value-var rhs))]
+    [(FloatMulAddKey a b c _)
+      (opt-reverse-row-link4!
+        index
+        row
+        dst
+        (opt-reverse-value-var a)
+        (opt-reverse-value-var b)
+        (opt-reverse-value-var c))]))
 
 ;; Most expression tables have only a few live entries. Keep their
 ;; invalidation work bounded and build the reverse links on first promotion.
@@ -8801,7 +8899,15 @@
             (hash.i64 lanes)
             (hash.combine
               (hash.i64 (opt-binop-tag op))
-              (hash.combine (opt-value-hash (& lhs)) (opt-value-hash (& rhs)))))))]))
+              (hash.combine (opt-value-hash (& lhs)) (opt-value-hash (& rhs)))))))]
+    [(FloatMulAddKey a b c ty)
+      (hash.combine
+        9
+        (hash.combine
+          (opt-type-hash type-segment-bases ty)
+          (hash.combine
+            (opt-value-hash a)
+            (hash.combine (opt-value-hash b) (opt-value-hash c)))))]))
 
 (define (opt-type-list-hash-at
   [type-segment-bases : i64]
@@ -9437,6 +9543,7 @@
       (VectorPrefix = vector-prefix value value = type)
       (VectorCompare = binop value value = type)
       (Select = value value value = type)
+      (FloatMulAdd = value value value type)
       (PredicatedLoad = value value value = type)
       (GatherLoad = value value value flag = type)
       (VectorShuffle = value value maybe-value value = type)
@@ -9564,7 +9671,8 @@
       (WordKey value = type)
       (SplatKey value = type)
       (VectorBinKey binop value value = type)
-      (VectorCompareKey binop value value = type))))
+      (VectorCompareKey binop value value = type)
+      (FloatMulAddKey value value value type))))
 
 (define (opt-expr-lookup
   [type-segment-bases : i64]
@@ -9620,7 +9728,12 @@
       (opt-value-is-var? v var)]
     [(or (BinKey _ lhs rhs _) (CpuIdKey lhs rhs _) (VectorBinKey _ lhs rhs _ _)
          (VectorCompareKey _ lhs rhs _ _))
-      (or (opt-value-is-var? lhs var) (opt-value-is-var? rhs var))]))
+      (or (opt-value-is-var? lhs var) (opt-value-is-var? rhs var))]
+    [(FloatMulAddKey a b c _)
+      (or
+        (opt-value-is-var? a var)
+        (opt-value-is-var? b var)
+        (opt-value-is-var? c var))]))
 
 (define (opt-expr-remove-row! [content : (&mut OptExprState)] [row : i64]) : unit
   (let
@@ -9748,6 +9861,25 @@
           (ast.clone-ast-type (& payload.ty)))
         payload.dst
         (Bool))]
+    [(FloatMulAdd payload)
+      (let
+        [swap? : bool (opt-float-mul-add-ab-swap? (& payload.a) (& payload.b))]
+        [first : ir.CompilerIrValue
+          (if swap?
+            (deref (& payload.b))
+            (deref (& payload.a)))]
+        [second : ir.CompilerIrValue
+          (if swap?
+            (deref (& payload.a))
+            (deref (& payload.b)))]
+        (Some
+          (FloatMulAddKey
+            first
+            second
+            (deref (& payload.c))
+            (ast.clone-ast-type (& payload.ty)))
+          payload.dst
+          (ast.clone-ast-type (& payload.ty))))]
     [_ (No)]))
 
 ;; --- block-local copy propagation -------------------------------------------
@@ -10003,8 +10135,8 @@
                 (& (array-ref s.slots index.top))))
             (set! index.previous.len n)
             (when
-              (> index.reverse.links.len (* n 3))
-              (set! index.reverse.links.len (* n 3)))
+              (> index.reverse.links.len (* n 4))
+              (set! index.reverse.links.len (* n 4)))
             (when (> index.packs.links.len n) (set! index.packs.links.len n)))
           (set! index.top n))
         (set! s.index (Indexed state))]
@@ -10086,7 +10218,7 @@
   [var : i64]) : bool
   (let
     [link : i64 (opt-stamped-slot-get (& index.heads) var)]
-    (while (and (>= link 0) (>= (/ link 3) count))
+    (while (and (>= link 0) (>= (/ link 4) count))
       (set! link (array-ref index.links.slots link).next))
     (>= link 0)))
 
@@ -12810,12 +12942,13 @@
          (UnOp _ _ _ _) (LaneId _ _ _) (Splat _ _ _ _) (VectorBinOp _)
          (VectorUnOp _) (VectorPrefix _) (VectorReduce _ _ _ _ _)
          (VectorCompare _) (MaskBinOp _ _ _ _ _) (MaskNot _ _ _)
-         (MaskReduce _ _ _ _) (Select _) (VectorLoad _ _ _ _ _) (VectorStore _)
-         (PredicatedStore _) (PredicatedLoad _) (GatherLoad _) (VectorShuffle _)
-         (TailMask _ _ _ _) (EntryArgc _) (EntryArgv _) (EntryEnvp _)
-         (CpuId _ _ _ _) (Xgetbv _ _) (Syscall _ _) (Jump _) (Branch _ _ _)
-         (TotalEnumBranch _ _ _) (Return _) (Phi _ _ _) (Pack _ _ _)
-         (Word _ _ _ _) (Switch _ _ _ _) (TotalEnumSwitch _ _ _ _ _))
+         (MaskReduce _ _ _ _) (Select _) (FloatMulAdd _) (VectorLoad _ _ _ _ _)
+         (VectorStore _) (PredicatedStore _) (PredicatedLoad _) (GatherLoad _)
+         (VectorShuffle _) (TailMask _ _ _ _) (EntryArgc _) (EntryArgv _)
+         (EntryEnvp _) (CpuId _ _ _ _) (Xgetbv _ _) (Syscall _ _) (Jump _)
+         (Branch _ _ _) (TotalEnumBranch _ _ _) (Return _) (Phi _ _ _)
+         (Pack _ _ _) (Word _ _ _ _) (Switch _ _ _ _)
+         (TotalEnumSwitch _ _ _ _ _))
       (Plain)]))
 
 (define (opt-verify-param-def-set-from
@@ -13840,6 +13973,11 @@
             default-label
             trap-label))
         (opt-verify-uses uses defs doms block-id pos instr check-dominance?))]
+    [(FloatMulAdd payload)
+      (match (& payload.ty)
+        [(or (F64) (F32))
+          (opt-verify-uses uses defs doms block-id pos instr check-dominance?)]
+        [_ (Err "optimizer verify: float_mul_add requires f64 or f32")])]
     [_ (opt-verify-uses uses defs doms block-id pos instr check-dominance?)]))
 
 ;; Every use in one block's instruction sequence. `contextual?` names the
@@ -17878,7 +18016,12 @@
   (SplatKey ir.CompilerIrValue i64 ast.AstType)
   ;; Word `index` of a group var, in the call-free span its last two fields
   ;; name (opt-global-key-in-span): a block id and the calls before it there.
-  (WordKey ir.CompilerIrValue i64 ast.AstType i64 i64))
+  (WordKey ir.CompilerIrValue i64 ast.AstType i64 i64)
+  (FloatMulAddKey
+    ir.CompilerIrValue
+    ir.CompilerIrValue
+    ir.CompilerIrValue
+    ast.AstType))
 
 (defenum OptMaybeGlobalExprKey
   (No)
@@ -17983,6 +18126,15 @@
             (= acalls bcalls)
             (opt-value-eq (& av) (& bv))
             (opt-type-eq type-segment-bases aty (& bty)))]
+        [_ false])]
+    [(FloatMulAddKey aa ab ac aty)
+      (match b
+        [(FloatMulAddKey ba bb bc bty)
+          (and
+            (opt-value-eq aa ba)
+            (opt-value-eq ab bb)
+            (opt-value-eq ac bc)
+            (opt-type-eq type-segment-bases aty bty))]
         [_ false])]))
 
 (define (opt-global-expr-key-hash
@@ -18046,7 +18198,15 @@
             (hash.i64 index)
             (hash.combine
               (opt-value-hash (& value))
-              (opt-type-hash type-segment-bases (& ty))))))]))
+              (opt-type-hash type-segment-bases (& ty))))))]
+    [(FloatMulAddKey a b c ty)
+      (hash.combine
+        8
+        (hash.combine
+          (opt-type-hash type-segment-bases ty)
+          (hash.combine
+            (opt-value-hash a)
+            (hash.combine (opt-value-hash b) (opt-value-hash c)))))]))
 
 ;; Key operands must hold a single unchanging value for the fact's lifetime.
 ;; An `CompilerIrValue.Global` operand is a hidden LOAD of a mutable global (the backend
@@ -18100,6 +18260,35 @@
     [(Word _ src index ty)
       (if (opt-copy-safe-source? src)
         (Some (WordKey src index (ast.clone-ast-type ty) (- 0 1) 0))
+        (No))]
+    [(FloatMulAdd payload)
+      (if (and
+        (or
+          (opt-copy-safe-source? (& payload.a))
+          (opt-value-f64? (& payload.a)))
+        (or
+          (opt-copy-safe-source? (& payload.b))
+          (opt-value-f64? (& payload.b)))
+        (or
+          (opt-copy-safe-source? (& payload.c))
+          (opt-value-f64? (& payload.c))))
+        (let
+          [swap? : bool
+            (opt-float-mul-add-ab-swap? (& payload.a) (& payload.b))]
+          [first : ir.CompilerIrValue
+            (if swap?
+              (deref (& payload.b))
+              (deref (& payload.a)))]
+          [second : ir.CompilerIrValue
+            (if swap?
+              (deref (& payload.a))
+              (deref (& payload.b)))]
+          (Some
+            (FloatMulAddKey
+              first
+              second
+              (deref (& payload.c))
+              (ast.clone-ast-type (& payload.ty)))))
         (No))]
     [_ (No)]))
 
@@ -18939,7 +19128,12 @@
         (opt-addr-taken-value? addr-taken offset))]
     [(or (MovKey value _) (CastKey value _ _) (UnKey _ value _)
          (SplatKey value _ _) (WordKey value _ _ _ _))
-      (opt-addr-taken-value? addr-taken value)]))
+      (opt-addr-taken-value? addr-taken value)]
+    [(FloatMulAddKey a b c _)
+      (or
+        (opt-addr-taken-value? addr-taken a)
+        (opt-addr-taken-value? addr-taken b)
+        (opt-addr-taken-value? addr-taken c))]))
 
 (define (opt-global-fact-bucket-capacity [count : i64]) : i64
   (let
@@ -18971,6 +19165,8 @@
           dst
           earlier
           (ir.compiler-ir-binop-result-type op (ast.clone-ast-type ty))))]
+    [(FloatMulAdd payload)
+      (Some (Mov dst earlier (ast.clone-ast-type (& payload.ty))))]
     [_ (No)]))
 
 ;; The late And-branch rewrite clones shared pure compares into its source and
@@ -19020,8 +19216,9 @@
   [v : (& ir.CompilerIrValue)]) : bool
   (and (opt-copy-safe-source? v) (not (opt-addr-taken-value? addr-taken v))))
 
-;; Returns `dst` if `instr` is one of the 7 CSE-eligible pure forms with
-;; copy-safe (or f64 for Mov/Splat) non-address-taken operands; else MIN_I64.
+;; Returns `dst` if `instr` is one of the 8 CSE-eligible pure forms with
+;; copy-safe (or f64 for Mov/Splat/FloatMulAdd) non-address-taken operands;
+;; else MIN_I64.
 (define (opt-global-instr-probe-dst
   [addr-taken : (& addr-taken (__tl_dyn-array bool))]
   [instr : (& ir.CompilerIrInstr)]) : i64
@@ -19043,6 +19240,22 @@
       [(or (Cast dst src _ _) (UnOp dst _ src _) (Word dst src _ _))
         (if (opt-global-val-ok? addr-taken src)
           dst
+          none)]
+      [(FloatMulAdd payload)
+        (if (and
+          (or
+            (opt-copy-safe-source? (& payload.a))
+            (opt-value-f64? (& payload.a)))
+          (not (opt-addr-taken-value? addr-taken (& payload.a)))
+          (or
+            (opt-copy-safe-source? (& payload.b))
+            (opt-value-f64? (& payload.b)))
+          (not (opt-addr-taken-value? addr-taken (& payload.b)))
+          (or
+            (opt-copy-safe-source? (& payload.c))
+            (opt-value-f64? (& payload.c)))
+          (not (opt-addr-taken-value? addr-taken (& payload.c))))
+          payload.dst
           none)]
       [_ none])))
 
@@ -19091,6 +19304,24 @@
         (hash.combine
           (hash.combine (hash.i64 block) (hash.i64 calls))
           (hash.combine (hash.i64 index) (opt-global-vt-hash bases v ty))))]
+    [(FloatMulAdd payload)
+      (let
+        [swap? : bool (opt-float-mul-add-ab-swap? (& payload.a) (& payload.b))]
+        [ha : i64
+          (opt-value-hash
+            (if swap?
+              (& payload.b)
+              (& payload.a)))]
+        [hb : i64
+          (opt-value-hash
+            (if swap?
+              (& payload.a)
+              (& payload.b)))]
+        (hash.combine
+          8
+          (hash.combine
+            (hash.combine ha hb)
+            (opt-global-vt-hash bases (& payload.c) (& payload.ty)))))]
     [_ 0]))
 
 (define (opt-global-vt-eq
@@ -19152,6 +19383,19 @@
             (= ablock bblock)
             (= acalls bcalls)
             (opt-global-vt-eq bases av bv at bt))]
+        [_ false])]
+    [(FloatMulAdd ap)
+      (match b
+        [(FloatMulAdd bp)
+          (and
+            (or
+              (and
+                (opt-value-eq (& ap.a) (& bp.a))
+                (opt-value-eq (& ap.b) (& bp.b)))
+              (and
+                (opt-value-eq (& ap.a) (& bp.b))
+                (opt-value-eq (& ap.b) (& bp.a))))
+            (opt-global-vt-eq bases (& ap.c) (& bp.c) (& ap.ty) (& bp.ty)))]
         [_ false])]
     [_ false]))
 
@@ -30151,6 +30395,24 @@
           (& cfg.loop.loop-defs)
           hoisted
           (& src)))]
+    [(FloatMulAdd payload)
+      (and
+        (opt-used-array-contains (& cfg.loop.hot-uses) payload.dst)
+        (opt-licm-global-value-invariant?
+          (& cfg.loop.globals)
+          (& cfg.loop.loop-defs)
+          hoisted
+          (& payload.a))
+        (opt-licm-global-value-invariant?
+          (& cfg.loop.globals)
+          (& cfg.loop.loop-defs)
+          hoisted
+          (& payload.b))
+        (opt-licm-global-value-invariant?
+          (& cfg.loop.globals)
+          (& cfg.loop.loop-defs)
+          hoisted
+          (& payload.c)))]
     [(VectorBinOp payload)
       (and
         (opt-used-array-contains (& cfg.loop.hot-uses) payload.dst)
@@ -30373,7 +30635,7 @@
 (define (opt-licm-header-check-prefix-safe? [instr : (& ir.CompilerIrInstr)]) : bool
   (match instr
     [(or (Phi _ _ _) (Mov _ _ _) (Cast _ _ _ _) (Bitcast _ _ _ _) (Word _ _ _ _)
-         (Gep _ _ _ _) (UnOp _ _ _ _) (Splat _ _ _ _))
+         (Gep _ _ _ _) (UnOp _ _ _ _) (FloatMulAdd _) (Splat _ _ _ _))
       true]
     [(BinOp _ op _ rhs _) (ir.compiler-ir-binop-speculatable? (& op) (& rhs))]
     [_ false]))
@@ -49667,6 +49929,31 @@
     [(Unknown) (Unknown)]
     [(Overdefined) (Overdefined)]))
 
+(define (opt-sccp-fold-float-mul-add-value
+  [a : OptSccpValue]
+  [b : OptSccpValue]
+  [c : OptSccpValue]
+  [ty : ast.AstType]) : OptSccpValue
+  (match a
+    [(Const av aty)
+      (match b
+        [(Const bv bty)
+          (match c
+            [(Const cv cty)
+              (match (opt-fold-float-mul-add
+                (& (SomeConst av aty))
+                (& (SomeConst bv bty))
+                (& (SomeConst cv cty))
+                (& ty))
+                [(Some folded) (Const folded ty)]
+                [(No) (Overdefined)])]
+            [(Unknown) (Unknown)]
+            [(Overdefined) (Overdefined)])]
+        [(Unknown) (Unknown)]
+        [(Overdefined) (Overdefined)])]
+    [(Unknown) (Unknown)]
+    [(Overdefined) (Overdefined)]))
+
 (define (opt-sccp-phi-input-value
   [state : (& (OptSccpAnalysis index))]
   [value : (& ir.CompilerIrValue)]
@@ -49761,6 +50048,17 @@
           op
           (opt-sccp-value state (& value) ty)
           (ast.ty-node-persist ty)))]
+    [(FloatMulAdd payload)
+      (let
+        [ty : ast.AstType (ast.ty-node-persist (& payload.ty))]
+        (opt-sccp-state-bind!
+          state
+          payload.dst
+          (opt-sccp-fold-float-mul-add-value
+            (opt-sccp-value state (& payload.a) (& ty))
+            (opt-sccp-value state (& payload.b) (& ty))
+            (opt-sccp-value state (& payload.c) (& ty))
+            ty)))]
     [(Phi dst inputs ty)
       (opt-sccp-state-bind!
         state
@@ -50002,6 +50300,12 @@
         env
         dst
         (ast.ty-node-persist ty)
+        (opt-sccp-rewrite-operands rw env instr))]
+    [(FloatMulAdd payload)
+      (opt-sccp-rewrite-scalar-def
+        env
+        payload.dst
+        (ast.ty-node-persist (& payload.ty))
         (opt-sccp-rewrite-operands rw env instr))]
     [(BinOp dst op lhs rhs ty)
       ;; sccp substitutes Const lattice values into operands, but a wide
@@ -54397,7 +54701,7 @@
 (define (opt-dom-load-instr-candidate? [instr : (& ir.CompilerIrInstr)]) : bool
   (match instr
     [(or (Load _ _ _) (Gep _ _ _ _) (Cast _ _ _ _) (BinOp _ _ _ _ _)
-         (UnOp _ _ _ _) (Splat _ _ _ _) (Word _ _ _ _))
+         (UnOp _ _ _ _) (FloatMulAdd _) (Splat _ _ _ _) (Word _ _ _ _))
       true]
     [_ false]))
 
@@ -54413,6 +54717,11 @@
       (opt-gvn-value-stable? sources value)]
     [(SplatKey value _ _)
       (or (opt-value-f64? value) (opt-gvn-value-stable? sources value))]
+    [(FloatMulAddKey a b c _)
+      (and
+        (or (opt-value-f64? a) (opt-gvn-value-stable? sources a))
+        (or (opt-value-f64? b) (opt-gvn-value-stable? sources b))
+        (or (opt-value-f64? c) (opt-gvn-value-stable? sources c)))]
     [(MovKey _ _) false]))
 
 ;; Whether block `id` is `def` or sees its expressions: `inherit` holds the
@@ -61249,6 +61558,11 @@
           [(No) false])
         (opt-scan-strength-identity? op l r))]
     [(UnOp _ _ v _) (opt-scan-literal? v)]
+    [(FloatMulAdd payload)
+      (and
+        (opt-scan-literal? (& payload.a))
+        (opt-scan-literal? (& payload.b))
+        (opt-scan-literal? (& payload.c)))]
     [(Cast _ src from-ty to-ty)
       (or (opt-scan-literal? src) (opt-int-cast-as-mov? (& from-ty) (& to-ty)))]
     [(MaskBinOp _ _ lhs rhs _) (opt-value-eq (& lhs) (& rhs))]
@@ -61305,6 +61619,19 @@
             (opt-value-eq (& apayload.lhs) (& bpayload.lhs))
             (opt-value-eq (& apayload.rhs) (& bpayload.rhs)))]
         [_ false])]
+    [(FloatMulAdd apayload)
+      (match b
+        [(FloatMulAdd bpayload)
+          (and
+            (opt-value-eq (& apayload.c) (& bpayload.c))
+            (or
+              (and
+                (opt-value-eq (& apayload.a) (& bpayload.a))
+                (opt-value-eq (& apayload.b) (& bpayload.b)))
+              (and
+                (opt-value-eq (& apayload.a) (& bpayload.b))
+                (opt-value-eq (& apayload.b) (& bpayload.a)))))]
+        [_ false])]
     [_ false]))
 
 ;; Nested-loop duplicate scan over the first `limit` instructions; block sizes
@@ -61316,8 +61643,8 @@
     (let
       [instr (& (array-ref slots outer))]
       (match instr
-        [(or (BinOp _ _ _ _ _) (UnOp _ _ _ _) (CpuId _ _ _ _) (Xgetbv _ _)
-             (Splat _ _ _ _) (VectorBinOp _) (VectorCompare _))
+        [(or (BinOp _ _ _ _ _) (UnOp _ _ _ _) (FloatMulAdd _) (CpuId _ _ _ _)
+             (Xgetbv _ _) (Splat _ _ _ _) (VectorBinOp _) (VectorCompare _))
           (for [inner (iterator.range (+ outer 1) limit)]
             (when
               (opt-scan-cse-key-eq instr (& (array-ref slots inner)))
@@ -63019,10 +63346,10 @@
     ;; Pure compute/load loops (arithmetic recurrences, sums, reductions,
     ;; scans) are the long-trip shapes where unrolling pays.
     [(or (Mov _ _ _) (Cast _ _ _ _) (Bitcast _ _ _ _) (BinOp _ _ _ _ _)
-         (UnOp _ _ _ _) (Gep _ _ _ _) (Load _ _ _) (LaneId _ _ _)
-         (Splat _ _ _ _) (VectorBinOp _) (VectorUnOp _) (VectorReduce _ _ _ _ _)
-         (VectorCompare _) (MaskBinOp _ _ _ _ _) (Select _)
-         (VectorLoad _ _ _ _ _) (BoundsCheck _ _ _))
+         (UnOp _ _ _ _) (FloatMulAdd _) (Gep _ _ _ _) (Load _ _ _)
+         (LaneId _ _ _) (Splat _ _ _ _) (VectorBinOp _) (VectorUnOp _)
+         (VectorReduce _ _ _ _ _) (VectorCompare _) (MaskBinOp _ _ _ _ _)
+         (Select _) (VectorLoad _ _ _ _ _) (BoundsCheck _ _ _))
       true]
     [_ false]))
 
@@ -69887,6 +70214,7 @@
     [(VectorUnOp payload-box) (deref payload-box).dst]
     [(VectorCompare payload-box) (deref payload-box).dst]
     [(Select payload-box) (deref payload-box).dst]
+    [(FloatMulAdd payload-box) (deref payload-box).dst]
     [_ fallback]))
 
 (define (opt-unroll-const-reseed-body-defs
@@ -70417,6 +70745,7 @@
     [(or (Mov _ _ ty) (Cast _ _ _ ty) (Bitcast _ _ _ ty) (UnOp _ _ _ ty)
          (Load _ _ ty))
       (Some ty)]
+    [(FloatMulAdd (box payload)) (Some payload.ty)]
     ;; A Gep's type is its element type; its result is an address.
     [(Gep _ _ _ _) (Some (reg.compiler-reg-addr-of-result-type))]
     [(BinOp _ op _ _ ty) (Some (ir.compiler-ir-binop-result-type (& op) ty))]
@@ -91370,6 +91699,7 @@
                           (set!
                             (array-ref gp? dst)
                             (opt-phi-pre-gp-type? (& payload.ty)))]
+                        [(FloatMulAdd _) (set! (array-ref gp? dst) false)]
                         [(or (VectorLoad _ _ _ _ _) (GatherLoad _)
                              (VectorShuffle _) (VectorBinOp _) (VectorUnOp _)
                              (Splat _ _ _ _) (PredicatedLoad _)
@@ -102952,8 +103282,8 @@
 (define (opt-bg-filler? [instr : (& instr ir.CompilerIrInstr)]) : bool
   (match instr
     [(or (Mov _ _ _) (AddrOf _ _ _) (Gep _ _ _ _) (Load _ _ _) (Cast _ _ _ _)
-         (Bitcast _ _ _ _) (UnOp _ _ _ _) (Select _) (Pack _ _ _)
-         (Word _ _ _ _))
+         (Bitcast _ _ _ _) (UnOp _ _ _ _) (FloatMulAdd _) (Select _)
+         (Pack _ _ _) (Word _ _ _ _))
       true]
     [(BinOp _ op _ _ _) (opt-successor-sink-binop? (& op))]
     [_ false]))
@@ -110239,9 +110569,10 @@
     ;; loop-free tier does not read a self-recursive caller as loop-free
     ;; (opt-inline-caller-loop-free?).
     [(or (Mov _ _ _) (Gep _ _ _ _) (Load _ _ _) (Cast _ _ _ _) (Bitcast _ _ _ _)
-         (BinOp _ _ _ _ _) (UnOp _ _ _ _) (Pack _ _ _) (Word _ _ _ _)
-         (Call _ _ _ _) (CallIndirect _) (CallIndirectC _) (BoundsCheck _ _ _)
-         (StorePtr _ _ _) (StoreOwned _ _ _) (CopyBytes _ _ _) (Store _ _ _))
+         (BinOp _ _ _ _ _) (UnOp _ _ _ _) (FloatMulAdd _) (Pack _ _ _)
+         (Word _ _ _ _) (Call _ _ _ _) (CallIndirect _) (CallIndirectC _)
+         (BoundsCheck _ _ _) (StorePtr _ _ _) (StoreOwned _ _ _)
+         (CopyBytes _ _ _) (Store _ _ _))
       true]
     [_ false]))
 
@@ -110255,6 +110586,7 @@
       (>= dst np)]
     [(CallIndirect payload) (>= payload.dst np)]
     [(CallIndirectC payload) (>= payload.dst np)]
+    [(FloatMulAdd payload) (>= payload.dst np)]
     ;; INL-5: the write to a module global CELL -- the lowering of
     ;; `(set! <global> v)`, and the SINGLE-BLOCK tier's admission of it. (The
     ;; multiblock whitelist above carries the same admission.)
@@ -110367,7 +110699,8 @@
 (define (opt-inline-pure-instr? [instr : (& instr ir.CompilerIrInstr)]) : bool
   (match instr
     [(or (Mov _ _ _) (Cast _ _ _ _) (Bitcast _ _ _ _) (BinOp _ _ _ _ _)
-         (UnOp _ _ _ _) (Pack _ _ _) (Word _ _ _ _) (Select _) (Return _))
+         (UnOp _ _ _ _) (FloatMulAdd _) (Pack _ _ _) (Word _ _ _ _) (Select _)
+         (Return _))
       true]
     [_ false]))
 
@@ -110875,6 +111208,11 @@
       (and
         (opt-inline-compact-ir-value-ok? (& payload.callee))
         (opt-inline-compact-ir-call-args-ok? (& payload.args)))]
+    [(FloatMulAdd payload)
+      (and
+        (opt-inline-compact-ir-value-ok? (& payload.a))
+        (opt-inline-compact-ir-value-ok? (& payload.b))
+        (opt-inline-compact-ir-value-ok? (& payload.c)))]
     [(Phi _ inputs _)
       (let
         [ok : bool true]
@@ -111846,8 +112184,8 @@
 (define (opt-inline-tiny-predicate-instr-ok? [instr : (& ir.CompilerIrInstr)]) : bool
   (match instr
     [(or (Mov _ _ _) (Gep _ _ _ _) (Load _ _ _) (Cast _ _ _ _) (Bitcast _ _ _ _)
-         (BinOp _ _ _ _ _) (UnOp _ _ _ _) (Word _ _ _ _) (Branch _ _ _)
-         (TotalEnumBranch _ _ _) (Return _) (Jump _))
+         (BinOp _ _ _ _ _) (UnOp _ _ _ _) (FloatMulAdd _) (Word _ _ _ _)
+         (Branch _ _ _) (TotalEnumBranch _ _ _) (Return _) (Jump _))
       true]
     [(Phi dst _ _) (>= dst 0)]
     [_ false]))
@@ -115584,6 +115922,10 @@
     [(CallIndirectC payload)
       (opt-inline-live-note-value! tr (& payload.callee) pos)
       (opt-inline-live-note-args! tr (& payload.args) pos)]
+    [(FloatMulAdd payload)
+      (opt-inline-live-note-value! tr (& payload.a) pos)
+      (opt-inline-live-note-value! tr (& payload.b) pos)
+      (opt-inline-live-note-value! tr (& payload.c) pos)]
     [(TailCallIndirect callee args _)
       (opt-inline-live-note-value! tr callee pos)
       (opt-inline-live-note-args! tr args pos)]
@@ -115912,6 +116254,16 @@
       (set!
         acc.arith-mask
         (bit-or acc.arith-mask (opt-inline-param-bit v acc.np)))]
+    [(FloatMulAdd payload)
+      (set!
+        acc.arith-mask
+        (bit-or
+          acc.arith-mask
+          (bit-or
+            (opt-inline-param-bit (& payload.a) acc.np)
+            (bit-or
+              (opt-inline-param-bit (& payload.b) acc.np)
+              (opt-inline-param-bit (& payload.c) acc.np)))))]
     [(Gep _ a b _)
       (let
         [am : i64 (opt-inline-param-bit a acc.np)]
@@ -128607,6 +128959,10 @@
       (opt-len-eq-refuse-value! ctx taint bad (& (deref payload-box).mask))
       (opt-len-eq-refuse-value! ctx taint bad (& (deref payload-box).on-true))
       (opt-len-eq-refuse-value! ctx taint bad (& (deref payload-box).on-false))]
+    [(FloatMulAdd payload-box)
+      (opt-len-eq-refuse-value! ctx taint bad (& (deref payload-box).a))
+      (opt-len-eq-refuse-value! ctx taint bad (& (deref payload-box).b))
+      (opt-len-eq-refuse-value! ctx taint bad (& (deref payload-box).c))]
     [(Pack _ values _)
       (for [index (iterator.range 0 values.len)]
         (opt-len-eq-refuse-value!

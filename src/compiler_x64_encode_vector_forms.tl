@@ -38,7 +38,7 @@
   (opcode u8)
   (fields Fields))
 
-(define vector-forms : (Array VectorForm 477)
+(define vector-forms : (Array VectorForm 489)
   (array
     (VectorForm "addpd" "mx xx" (Legacy) 1 1 0 0x58 (Fields 1 0 -1 -1 0 1 0))
     (VectorForm "addps" "mx xx" (Legacy) 1 0 0 0x58 (Fields 1 0 -1 -1 0 1 0))
@@ -575,6 +575,114 @@
       1
       0x3b
       (Fields 1 2 -1 0 -1 1 2))
+    (VectorForm
+      "vfmadd132sd"
+      "mxx xxx"
+      (Vex)
+      2
+      1
+      1
+      0x99
+      (Fields 2 0 1 -1 0 1 0))
+    (VectorForm
+      "vfmadd132sd"
+      "mxx xxx"
+      (Evex)
+      2
+      1
+      1
+      0x99
+      (Fields 2 0 1 -1 0 8 2))
+    (VectorForm
+      "vfmadd132ss"
+      "mxx xxx"
+      (Vex)
+      2
+      1
+      0
+      0x99
+      (Fields 2 0 1 -1 0 1 0))
+    (VectorForm
+      "vfmadd132ss"
+      "mxx xxx"
+      (Evex)
+      2
+      1
+      0
+      0x99
+      (Fields 2 0 1 -1 0 4 2))
+    (VectorForm
+      "vfmadd213sd"
+      "mxx xxx"
+      (Vex)
+      2
+      1
+      1
+      0xa9
+      (Fields 2 0 1 -1 0 1 0))
+    (VectorForm
+      "vfmadd213sd"
+      "mxx xxx"
+      (Evex)
+      2
+      1
+      1
+      0xa9
+      (Fields 2 0 1 -1 0 8 2))
+    (VectorForm
+      "vfmadd213ss"
+      "mxx xxx"
+      (Vex)
+      2
+      1
+      0
+      0xa9
+      (Fields 2 0 1 -1 0 1 0))
+    (VectorForm
+      "vfmadd213ss"
+      "mxx xxx"
+      (Evex)
+      2
+      1
+      0
+      0xa9
+      (Fields 2 0 1 -1 0 4 2))
+    (VectorForm
+      "vfmadd231sd"
+      "mxx xxx"
+      (Vex)
+      2
+      1
+      1
+      0xb9
+      (Fields 2 0 1 -1 0 1 0))
+    (VectorForm
+      "vfmadd231sd"
+      "mxx xxx"
+      (Evex)
+      2
+      1
+      1
+      0xb9
+      (Fields 2 0 1 -1 0 8 2))
+    (VectorForm
+      "vfmadd231ss"
+      "mxx xxx"
+      (Vex)
+      2
+      1
+      0
+      0xb9
+      (Fields 2 0 1 -1 0 1 0))
+    (VectorForm
+      "vfmadd231ss"
+      "mxx xxx"
+      (Evex)
+      2
+      1
+      0
+      0xb9
+      (Fields 2 0 1 -1 0 4 2))
     (VectorForm
       "vgatherqpd"
       "xsx yty"

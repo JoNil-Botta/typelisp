@@ -433,6 +433,58 @@
       [(Admitted _) unit]
       [_ (io.panic "repair retry did not publish an admitted entry")])))
 
+(define (transaction-abandon [staging-path : (& str)] [name : (& str)]) : String
+  (let
+    [path : String (fs.path-join staging-path name)]
+    (package-cache-expect-ok (fs.try-mkdir (& path)) "create stage: ")
+    (package-cache-expect-ok
+      (cache.package-cache-write-file (& path) "partial" "fixture")
+      "write stage: ")
+    path))
+
+;; A lease file that nothing locks is what a killed process leaves. Claiming a
+;; stage removes exactly those stages: a live one and one without a lease,
+;; which an older compiler may still be filling, both stay.
+(define (transaction-sweep
+  [staging : (& rooted.Directory)]
+  [staging-path : (& str)]) : unit
+  (let
+    [abandoned : String (transaction-abandon staging-path "dep-0-1")]
+    [unleased : String (transaction-abandon staging-path "dep-0-2")]
+    [lease : String (cache.package-cache-lease-path (& abandoned))]
+    (package-cache-expect-ok
+      (cache.package-cache-write-file staging-path "dep-0-1.lease" "")
+      "write lease: ")
+    (with
+      ([live (transaction-stage staging staging-path) tx.drop-stage])
+      (let
+        [live-path : String (string.copy (tx.stage-path (& live)))]
+        (transaction-require
+          (and
+            (not (io.file-exists? (string.copy (& abandoned))))
+            (not (io.file-exists? (string.copy (& lease)))))
+          "an abandoned stage was not removed")
+        (with
+          ([next (transaction-stage staging staging-path) tx.drop-stage])
+          (transaction-require
+            (and
+              (io.file-exists? (string.copy (& live-path)))
+              (io.file-exists? (string.copy (& unleased))))
+            "a stage that may be live was removed")
+          (transaction-finish (&mut next) staging))
+        (transaction-finish (&mut live) staging)
+        (transaction-require
+          (and
+            (not (io.file-exists? (string.copy (& live-path))))
+            (not
+              (io.file-exists? (cache.package-cache-lease-path (& live-path)))))
+          "a finished stage left its lease behind")))
+    (match (rooted.remove-entry-tree! staging "dep-0-2")
+      [status
+        (transaction-require
+          (rooted.ok? status.operation)
+          "remove the unleased fixture stage")])))
+
 (define changed-path : String
   "")
 (define change-on-repair : bool
@@ -735,6 +787,7 @@
         (& destination-path)
         key
         true)
+      (transaction-sweep (& staging) (& staging-path))
       (transaction-repair
         (& staging)
         (& staging-path)

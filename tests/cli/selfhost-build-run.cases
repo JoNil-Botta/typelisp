@@ -627,8 +627,7 @@ same "{{winner}}/.typelisp-cache-inventory" "{{dir}}/winner-inventory"
 # A fixture process exits itself inside a claimed stage, before the transaction
 # unwinds: the unreferenced stage and its sentinel survive and no complete entry
 # exists. A later ordinary fetch of the same key, in its own process against
-# the same cache, publishes a valid entry and leaves the abandoned stage
-# untouched.
+# the same cache, publishes a valid entry and removes the abandoned stage.
 step package-graph-github-cache-abrupt-exit
 sh CCV_crash_root=$(cc_native_path "{{dir}}/crash")
 exec env PATH="{{dir}}/no-git" "{{dir}}/cache-fetch-smoke{{exe}}" abrupt-exit "{{crash_root}}"
@@ -654,9 +653,7 @@ sh CCV_entry=$(dirname "{{marker}}")
 test -f "{{entry}}/.typelisp-cache-inventory"
 test -f "{{entry}}/typelisp.pkg"
 test -f "{{entry}}/src/lib.tl"
-test -d "{{stage}}"
-test "$(cat "{{sentinel}}")" = "benign abrupt exit sentinel"
-test "$(find "{{cache_root}}/_staging" -mindepth 1 -maxdepth 1 -type d | wc -l)" -eq 1
+test -z "$(find "{{cache_root}}/_staging" -mindepth 1 -print -quit)"
 
 step selfhost-cli-package-graph-github-cache-first
 exec env XDG_CONFIG_HOME="{{dir}}/gh/config" APPDATA="{{dir}}/gh/config" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0

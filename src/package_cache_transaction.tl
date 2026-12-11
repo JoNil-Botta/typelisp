@@ -56,18 +56,30 @@
   (Committed)
   (Finished))
 
+(defenum StageLease
+  (Held fs.FsFileLock)
+  (Ended))
+
 (defstruct Stage
   (:cleanup drop-stage)
   (directory rooted.Directory (:opaque) (:owned))
   (name String (:opaque))
   (path String (:opaque))
-  (state StageState (:opaque)))
+  (state StageState (:opaque))
+  (lease StageLease (:opaque)))
 
 (defenum ResultStage
   (:cleanup drop-result-stage)
   (:must-use)
   (Ok Stage (:owned))
   (Err String))
+
+(defenum StageClaim
+  (:cleanup drop-stage-claim)
+  (:must-use)
+  (Claimed Stage (:owned))
+  (Taken)
+  (Failed String))
 
 (defenum Admission
   (:must-use)
@@ -161,15 +173,95 @@
     "-"
     (string.int->string attempt)))
 
-(define (begin-attempt
-  [parent : (& rooted.Directory)]
-  [parent-path : (& str)]
-  [cancel : (-> Checkpoint bool)]
-  [attempt : i64]) : ResultStage
-  (when (cancel Begin) (return (Err (cancel-message Begin))))
-  (when (> attempt 64) (return (Err "cache stage collision limit reached")))
+;; A stage is live while its `<stage>.lease` file is locked. The lease is
+;; taken before the directory exists, and the system releases it when its
+;; process dies, so a lease that can be locked names an abandoned stage. A
+;; stage without a lease is an older compiler's and is left alone. Leases are
+;; created, swept and deleted only under the `_staging.lock` guard, so a name
+;; never gets a second lease file while the first one is still locked.
+(define (lock-staging [staging-path : (& str)]) : fs.ResultFsFileLock
+  (fs.file-lock-acquire
+    (& (str_cat.str-cat-scoped (string.copy staging-path) ".lock"))))
+
+(define (release-error [action : (& str)] [lock : fs.FsFileLock]) : String
+  (match (fs.file-lock-release lock)
+    [(OkIoUnit) ""]
+    [(ErrIoUnit error)
+      (str_cat.str-cat-scoped
+        (string.copy action)
+        ": "
+        (io.error-message error))]))
+
+;; Caller holds the staging guard. Windows deletes a locked file only once it
+;; is closed, so release first.
+(define (drop-lease! [lease : fs.FsFileLock] [stage-path : (& str)]) : String
   (let
-    [name : String (stage-component attempt)]
+    [released : String (release-error "release cache stage lease" lease)]
+    [removed : String
+      (match (fs.try-remove-file-if-exists
+        (& (cache.package-cache-lease-path stage-path)))
+        [(OkIoUnit) ""]
+        [(ErrIoUnit error)
+          (str_cat.str-cat-scoped
+            "remove cache stage lease: "
+            (io.error-message error))])]
+    (join-errors (& released) (& removed))))
+
+;; Remove one abandoned stage, then its lease. A stage that cannot be removed
+;; keeps its lease file, so a later fetch tries again.
+(define (sweep-stage!
+  [parent : (& rooted.Directory)]
+  [name : (& str)]
+  [path : (& str)]) : unit
+  (match (fs.file-lock-try-acquire (& (cache.package-cache-lease-path path)))
+    [(LockedFsFileTryLock lease)
+      (let
+        [gone : bool
+          (match (fs.try-file-kind-no-follow path)
+            [(ErrFsFileKind (IoNotFound _)) true]
+            [(ErrFsFileKind _) false]
+            [(OkFsFileKind _)
+              (rooted.ok? (rooted.remove-entry-tree! parent name).operation)])]
+        [_ : String
+          (if gone
+            (drop-lease! lease path)
+            (release-error "release cache stage lease" lease))]
+        unit)]
+    [_ unit]))
+
+;; Caller holds the staging guard. Cleanup is best effort: no failure here
+;; stops the fetch that found the leftovers.
+(define (sweep-stages! [parent : (& rooted.Directory)] [parent-path : (& str)]) : unit
+  (match (fs.try-read-dir parent-path)
+    [(ErrIoStringVector _) unit]
+    [(OkIoStringVector entries)
+      (for [i (iterator.range 0 (fs.string-vector-len (& entries)))]
+        (let
+          [entry : String (fs.string-vector-get (& entries) i "")]
+          [stem : i64 (- (string.string-length (& entry)) 6)]
+          (when
+            (and
+              (> stem 4)
+              (string.is-string-prefix-at (& entry) "dep-" 0)
+              (string.is-string-prefix-at (& entry) ".lease" stem))
+            (let
+              [name : String (string.substring (& entry) 0 stem)]
+              [path : String (fs.path-join parent-path (& name))]
+              [problem : String
+                (cache.package-cache-guard-path-error
+                  (& (cache.package-cache-lease-path (& path))))]
+              (when
+                (string.eq (& problem) "")
+                (sweep-stage! parent (& name) (& path)))))))]))
+
+;; Create the leased directory `name`. Any outcome but `Claimed` gives the
+;; lease up again.
+(define (claim-stage
+  [parent : (& rooted.Directory)]
+  [name : String]
+  [path : String]
+  [lease : fs.FsFileLock]) : StageClaim
+  (let
     ;; Defer cancellation between exclusive creation and handle acquisition.
     ;; Linux mkdirat can succeed before a handle is available.
     [rollback : rooted.Outcome rooted.Closed]
@@ -180,40 +272,83 @@
         (&mut rollback)
         rooted.never-cancelled)]
     [status : rooted.Status (rooted.directory-status (& dir))]
-    (match rollback
-      [(Closed) unit]
-      [_
-        (rooted.drop-directory dir)
-        (let
-          [failure : String (status-error "claim cache stage" status)]
+    (when
+      (rooted.ok? status.operation)
+      (return (Claimed (Stage dir name path Active (Held lease)))))
+    (rooted.drop-directory dir)
+    (let
+      [unleased : String (drop-lease! lease (& path))]
+      [rolled-back : String
+        (match rollback
+          [(Closed) ""]
+          [_
+            (status-error
+              "roll back cache stage claim"
+              (rooted.Status rollback rooted.Closed))])]
+      [taken : bool
+        (match status.operation
+          [(AlreadyExists)
+            (match status.close
+              [(or (Ok) (Closed)) true]
+              [_ false])]
+          [_ false])]
+      [cleanup : String (join-errors (& rolled-back) (& unleased))]
+      (if (and taken (string.eq (& cleanup) ""))
+        (Taken)
+        (Failed
+          (join-errors
+            (& (status-error "claim cache stage" status))
+            (& cleanup)))))))
+
+(define (begin-attempt
+  [parent : (& rooted.Directory)]
+  [parent-path : (& str)]
+  [cancel : (-> Checkpoint bool)]) : ResultStage
+  (for [attempt (iterator.range 1 65)]
+    (when (cancel Begin) (return (Err (cancel-message Begin))))
+    (let
+      [name : String (stage-component attempt)]
+      [path : String (fs.path-join parent-path (& name))]
+      [lease-path : String (cache.package-cache-lease-path (& path))]
+      [problem : String (cache.package-cache-guard-path-error (& lease-path))]
+      (unless
+        (string.eq (& problem) "")
+        (return (Err (str_cat.str-cat-scoped "lease cache stage: " problem))))
+      (match (fs.file-lock-try-acquire (& lease-path))
+        ;; Another live stage of this name: this process's own or, where
+        ;; several systems share the cache, one of a process with its ID.
+        [(BusyFsFileTryLock) unit]
+        [(ErrFsFileTryLock error)
           (return
             (Err
-              (join-errors
-                (& failure)
-                (&
-                  (status-error
-                    "roll back cache stage claim"
-                    (rooted.Status rollback rooted.Closed)))))))])
-    (match status.operation
-      [(Ok)
-        (let
-          [path : String (fs.path-join parent-path (& name))]
-          (Ok (Stage dir name path Active)))]
-      [(AlreadyExists)
-        (rooted.drop-directory dir)
-        (match status.close
-          [(or (Ok) (Closed))
-            (begin-attempt parent parent-path cancel (+ attempt 1))]
-          [_ (Err (status-error "claim cache stage" status))])]
-      [_
-        (rooted.drop-directory dir)
-        (Err (status-error "claim cache stage" status))])))
+              (str_cat.str-cat-scoped
+                "lease cache stage: "
+                (io.error-message error))))]
+        [(LockedFsFileTryLock lease)
+          (match (claim-stage parent name path lease)
+            [(Claimed stage) (return (Ok stage))]
+            [(Taken) unit]
+            [(Failed reason) (return (Err reason))])])))
+  (Err "cache stage collision limit reached"))
 
+;; Remove abandoned stages, then claim a fresh one.
 (define (begin
   [parent : (& rooted.Directory)]
   [parent-path : (& str)]
   [cancel : (-> Checkpoint bool)]) : ResultStage
-  (begin-attempt parent parent-path cancel 1))
+  (when (cancel Begin) (return (Err (cancel-message Begin))))
+  (match (lock-staging parent-path)
+    [(ErrFsFileLock error)
+      (Err
+        (str_cat.str-cat-scoped "lock cache stages: " (io.error-message error)))]
+    [(OkFsFileLock guard)
+      (sweep-stages! parent parent-path)
+      (let
+        [claimed : ResultStage (begin-attempt parent parent-path cancel)]
+        ;; The lock ends with its handle even when the release reports an
+        ;; error, so the claimed stage stays valid.
+        [_ : String (release-error "unlock cache stages" guard)]
+        claimed)]))
 
 (define (open-parent [root : (& rooted.Directory)] [name : (& str)]) : rooted.Directory
   (let
@@ -232,6 +367,25 @@
 (define (stage-directory [stage : (& stage Stage)]) : (& stage rooted.Directory)
   (& stage.directory))
 
+;; End the lease of a stage. After a failed removal the lease file stays, so a
+;; later fetch removes the stage.
+(define (finish-lease! [stage : (&mut Stage)] [gone : bool]) : String
+  (match (replace! stage.lease (Ended))
+    [(Ended) ""]
+    [(Held lease)
+      (unless gone (return (release-error "release cache stage lease" lease)))
+      (match (lock-staging (& (fs.dirname (& stage.path))))
+        [(OkFsFileLock guard)
+          (let
+            [dropped : String (drop-lease! lease (& stage.path))]
+            (join-errors
+              (& dropped)
+              (& (release-error "unlock cache stages" guard))))]
+        [(ErrFsFileLock error)
+          (str_cat.str-cat-scoped
+            "lock cache stages: "
+            (io.error-message error))])]))
+
 (define (finish! [stage : (&mut Stage)] [parent : (& rooted.Directory)]) : String
   (let
     [cleanup : String
@@ -246,14 +400,18 @@
         [(Committed) ""]
         [(Finished) (return "")])]
     (set! stage.state Finished)
-    (join-errors
-      (& cleanup)
-      (&
-        (status-error
-          "cache stage"
-          (rooted.Status
-            rooted.Ok
-            (rooted.close-directory! (&mut stage.directory))))))))
+    (let
+      [closed : String
+        (join-errors
+          (& cleanup)
+          (&
+            (status-error
+              "cache stage"
+              (rooted.Status
+                rooted.Ok
+                (rooted.close-directory! (&mut stage.directory))))))]
+      [unleased : String (finish-lease! stage (string.eq (& cleanup) ""))]
+      (join-errors (& closed) (& unleased)))))
 
 (define (quarantine
   [parent : (& rooted.Directory)]

@@ -935,6 +935,7 @@
                             owner
                             (lower.lower-compiler-program-with-decl-paths-mode-cache-and-state
                               owner
+                              (load.compiler-load-dirname (& main-path))
                               (string.copy (& main-path))
                               (ast.ast-program decls)
                               paths

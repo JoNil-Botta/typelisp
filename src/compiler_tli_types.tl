@@ -273,8 +273,14 @@
 ;; call through a function value of its signature may reach it (#11283).
 (define tli-fn-spawn-callback : i64
   131072)
+
+;; The function reaches a `with-escape` that rewinds an arena other than its
+;; own local `arena.make` scratch: a caller must release a shared atomic
+;; arena first (#11304).
+(define tli-fn-with-escape : i64
+  262144)
 (define tli-fn-effect-flags-mask : i64
-  262143)
+  524287)
 (define tli-macro-uses-expr-type : i64
   16)
 (define tli-compact-body-has-ir : i64

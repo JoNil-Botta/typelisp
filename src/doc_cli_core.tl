@@ -376,6 +376,7 @@
                   decls
                   (ast.clone-ast-decl-path-list paths)
                   stdlib-roots
+                  (& (compiler_load.compiler-load-dirname (& input-path)))
                   pools
                   expand-interns)
                   [(Ok modules) modules]

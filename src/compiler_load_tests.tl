@@ -1501,6 +1501,53 @@
       [(Ok _ _ _ _) true]
       [_ false])))
 
+;; A moduleless source beside a nested importer is named below its own load's
+;; entry directory, never below an earlier load's (#11301): after an entry load
+;; rooted at ROOT, a plain load of `lib/main.tl` names `lib/a/helper.tl`
+;; `a.helper`, not `lib.a.helper`.
+(define (compiler-load-moduleless-identity-root-per-load-ok?) : bool
+  (let
+    [root : String "target/exp/compiler-load-identity-root"]
+    [top : String (str_cat.str-cat (string.copy (& root)) "/top.tl")]
+    [lib-main : String (str_cat.str-cat (string.copy (& root)) "/lib/main.tl")]
+    (load.compiler-load-test-mkdir "target/exp")
+    (load.compiler-load-test-mkdir (& root))
+    (load.compiler-load-test-mkdir
+      (& (str_cat.str-cat (string.copy (& root)) "/lib")))
+    (load.compiler-load-test-mkdir
+      (& (str_cat.str-cat (string.copy (& root)) "/lib/a")))
+    (compiler-load-write-file-text
+      (string.copy (& top))
+      "(define (main) : i64 0)")
+    (compiler-load-write-file-text
+      (string.copy (& lib-main))
+      "(import a.user as x)
+(define (main) : i64 (x.use))")
+    (compiler-load-write-file-text
+      (str_cat.str-cat (string.copy (& root)) "/lib/a/user.tl")
+      "(import helper as h)
+(define (use) : i64 (h.value))")
+    (compiler-load-write-file-text
+      (str_cat.str-cat (string.copy (& root)) "/lib/a/helper.tl")
+      "(define (value) : i64 1)")
+    (match (load.compiler-load-entry-file-with-paths-and-roots-cfg
+      (& top)
+      (sym_i64_env.sym-i64-empty)
+      (& (svec.new))
+      (sym_i64_env.sym-i64-empty))
+      [(Ok _ _ _ _) unit]
+      [(Err _) (return false)])
+    (match (load.compiler-load-file-with-paths-and-roots
+      (& lib-main)
+      (sym_i64_env.sym-i64-empty)
+      (& (svec.new)))
+      [(Ok _ _ _ seen)
+        (and
+          (sym_i64_env.sym-i64-contains-id seen (ci.intern "a.helper"))
+          (not
+            (sym_i64_env.sym-i64-contains-id seen (ci.intern "lib.a.helper"))))]
+      [(Err _) false])))
+
 ;; The diagnostics kept from a failed load never reach a later failure in the
 ;; same session, even untaken: a load whose entry does not exist, and a
 ;; source-text load whose entry does not parse, each report only their own.
@@ -7321,6 +7368,9 @@
   (unless
     (compiler-load-partial-buffer-not-stale-ok?)
     (return (io.panic "compiler-load: stale partial buffer")))
+  (unless
+    (compiler-load-moduleless-identity-root-per-load-ok?)
+    (return (io.panic "compiler-load: moduleless identity root leaked")))
   (unless
     (compiler-load-seen-module-ok?)
     (return (io.panic "compiler-load: seen module smoke mismatch")))

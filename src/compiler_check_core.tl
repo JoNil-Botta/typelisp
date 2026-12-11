@@ -395,6 +395,7 @@
           (ast.ast-program decls)
           paths
           stdlib-roots
+          (compiler_load.compiler-load-dirname (& path))
           cfgs
           cache-scope
           (ast.ast-node-pool-context-capture-active)

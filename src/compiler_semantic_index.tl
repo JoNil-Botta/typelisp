@@ -6330,6 +6330,7 @@
               (ast.ast-program decls)
               paths
               stdlib-roots
+              (& (cload.compiler-load-dirname (& path)))
               cfgs
               cache-scope)]
           (set!

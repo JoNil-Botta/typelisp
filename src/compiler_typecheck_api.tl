@@ -1,6 +1,7 @@
 ;; compiler_typecheck_api.tl - Public typechecker API used by compiler tools.
 (import compiler_owned_view as owned_view)
 (import stdlib.vector)
+(import stdlib.string)
 (import (vector.vector String) as svec)
 (import compiler_typecheck_core as tc_core)
 (import compiler_load as load)
@@ -39,6 +40,9 @@
   (program ast.AstProgram)
   (paths ast.AstDeclPathList)
   (stdlib-roots svec.Vec)
+  ;; The directory of the load's entry, which generated imports name their
+  ;; moduleless sources below (`compiler-load-source-identity`).
+  (source-root String)
   (cfgs sym_i64_env.SymI64Env)
   (cache-scope String)
   (pools ast.AstNodePoolContext)
@@ -52,6 +56,7 @@
   [program : ast.AstProgram]
   [paths : ast.AstDeclPathList]
   [stdlib-roots : svec.Vec]
+  [source-root : (& str)]
   [cfgs : sym_i64_env.SymI64Env]
   [cache-scope : String])
   (:cold) : TypecheckRequest
@@ -66,6 +71,7 @@
       program
       paths
       stdlib-roots
+      (string.copy source-root)
       cfgs
       cache-scope
       pools
@@ -83,11 +89,18 @@
   [program : ast.AstProgram]
   [paths : ast.AstDeclPathList]
   [stdlib-roots : svec.Vec]
+  [source-root : (& str)]
   [cfgs : sym_i64_env.SymI64Env]
   [cache-scope : String])
   (:cold) : tc_core.ResultCompilerTypecheck
   (typecheck-compiler-request
-    (typecheck-request-serial program paths stdlib-roots cfgs cache-scope)))
+    (typecheck-request-serial
+      program
+      paths
+      stdlib-roots
+      source-root
+      cfgs
+      cache-scope)))
 
 (define (typecheck-compiler-program-with-paths
   [program : ast.AstProgram]
@@ -97,6 +110,7 @@
     program
     paths
     (svec.new)
+    ""
     (typecheck-compiler-source-language-cfgs)
     (tc_core.tc-prefix-default-cache-scope)))
 
@@ -116,6 +130,7 @@
   [program : (& ast.AstProgram)]
   [paths : (& ast.AstDeclPathList)]
   [stdlib-roots : svec.Vec]
+  [source-root : (& str)]
   [cfgs : sym_i64_env.SymI64Env]
   [pools : ast.AstNodePoolContext]
   [intern-state : (&mut ci.InternCompatState)]
@@ -148,6 +163,7 @@
               generated-paths
               pools
               stdlib-roots
+              source-root
               cfgs
               (owned_view.compiler-owned-reference-shared-view intern-state))]
           [macro-result : tc_core.ResultMacroExpand (post-expand expanded)]
@@ -213,6 +229,7 @@
   [program : ast.AstProgram]
   [paths : ast.AstDeclPathList]
   [stdlib-roots : svec.Vec]
+  [source-root : (& str)]
   [pools : ast.AstNodePoolContext]
   [intern-state : ci.InternCompatState])
   (:cold) : ResultCompilerDocExpand
@@ -229,6 +246,7 @@
         (& program)
         (& paths)
         stdlib-roots
+        source-root
         (typecheck-compiler-source-language-cfgs)
         pools
         (&mut intern-state)
@@ -282,6 +300,7 @@
             program
             paths
             stdlib-roots
+            source-root
             cfgs
             cache-scope
             pools
@@ -300,6 +319,7 @@
                 (& program)
                 (& paths)
                 (owned_view.compiler-owned-shared-view stdlib-roots)
+                (& source-root)
                 cfgs
                 pools
                 (&mut intern-state)
@@ -342,11 +362,18 @@
   [program : ast.AstProgram]
   [paths : ast.AstDeclPathList]
   [stdlib-roots : svec.Vec]
+  [source-root : (& str)]
   [cfgs : sym_i64_env.SymI64Env]
   [cache-scope : String])
   (:cold) : tc_core.ResultCompilerTypecheckChecked
   (typecheck-compiler-request-checked
-    (typecheck-request-serial program paths stdlib-roots cfgs cache-scope)))
+    (typecheck-request-serial
+      program
+      paths
+      stdlib-roots
+      source-root
+      cfgs
+      cache-scope)))
 
 (define (typecheck-compiler-program-with-paths-checked
   [program : ast.AstProgram]
@@ -356,6 +383,7 @@
     program
     paths
     (svec.new)
+    ""
     (typecheck-compiler-source-language-cfgs)
     (tc_core.tc-prefix-default-cache-scope)))
 

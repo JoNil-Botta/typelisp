@@ -375,6 +375,86 @@
             [_ false])]
         [_ false]))))
 
+;; An equal type is one record (`typed.typed-type-add!`). Hundreds of attempts
+;; that add a fresh type and roll it back leave stale slots behind: the slot
+;; table stays bounded and at most half full, a rolled-back record is never
+;; returned (its handle stays refused), and an older equal record survives.
+(define (typed-test-type-dedupe?) : bool
+  (let
+    [intern-state : ci.InternCompatState
+      (ci.intern-compat-state-capture-active)]
+    [lease : (typed.TypedBodyLease intern-state)
+      (typed-test-lease (& intern-state) (cast 23 : u64))]
+    [store : typed.TypedStore (typed-test-store (& lease))]
+    [origin : typed.TypedOriginId (typed-test-origin! (&mut store) (& lease))]
+    [first : typed.TypedTypeId
+      (typed-test-type! (&mut store) (& lease) ast.AstType.I64)]
+    [again : typed.TypedTypeId
+      (typed-test-type! (&mut store) (& lease) ast.AstType.I64)]
+    [ok : bool
+      (and
+        (= first.handle.index again.handle.index)
+        (= first.handle.serial again.handle.serial))]
+    [round : i64 0]
+    (while (< round 400)
+      (let
+        [attempt : typed.TypedAttemptId
+          (typed-test-attempt!
+            (&mut store)
+            (& lease)
+            typed.TypedMode.Executable)]
+        [count : i64 store.type-count]
+        [fresh : typed.TypedTypeId
+          (typed-test-type! (&mut store) (& lease) (ast.AstType.Struct round))]
+        [old : typed.TypedTypeId
+          (typed-test-type! (&mut store) (& lease) ast.AstType.I64)]
+        [repeat : typed.TypedTypeId
+          (typed-test-type! (&mut store) (& lease) (ast.AstType.Struct round))]
+        (set!
+          ok
+          (and
+            ok
+            (= fresh.handle.index count)
+            (= repeat.handle.serial fresh.handle.serial)
+            (= old.handle.serial first.handle.serial)))
+        (typed-test-finish! (&mut store) (& lease) attempt false)
+        ;; The rolled-back record is refused; re-adding it mints a new one.
+        (let
+          [retry : typed.TypedAttemptId
+            (typed-test-attempt!
+              (&mut store)
+              (& lease)
+              typed.TypedMode.Executable)]
+          [stale? : bool
+            (typed-test-unknown-type-use? (&mut store) (& lease) fresh origin)]
+          [minted : typed.TypedTypeId
+            (typed-test-type! (&mut store) (& lease) (ast.AstType.Struct round))]
+          (set!
+            ok
+            (and
+              ok
+              stale?
+              (= minted.handle.index count)
+              (!= minted.handle.serial fresh.handle.serial)
+              (<= (array-length store.type-slots) 32)
+              (< (* 2 store.type-slots-used) (array-length store.type-slots))))
+          (typed-test-finish! (&mut store) (& lease) retry false)))
+      (set! round (+ round 1)))
+    (let
+      [live : i64 store.type-count]
+      [node : typed.TypedOccurrenceId
+        (typed-test-literal!
+          (&mut store)
+          (& lease)
+          first
+          origin
+          typed.TypedSyntax.Generated
+          5)]
+      (and
+        ok
+        (= live 1)
+        (typed-test-node-type? (&mut store) (& lease) node first 5)))))
+
 (define (typed-test-query-and-budget?) : bool
   (let
     [intern-state : ci.InternCompatState
@@ -1156,8 +1236,9 @@
         (array-ref attempts index)
         (typed-test-attempt! (&mut store) (& lease) typed.TypedMode.Executable))
       (let
-        [child-type : typed.TypedTypeId
-          (typed-test-type! (&mut store) (& lease) ast.AstType.I64)]
+        ;; A distinct type each round: an equal one shares its record.
+        [_record : typed.TypedTypeId
+          (typed-test-type! (&mut store) (& lease) (ast.AstType.Struct index))]
         [child-origin : typed.TypedOriginId
           (typed-test-origin! (&mut store) (& lease))]
         (set!
@@ -1165,7 +1246,7 @@
           (typed-test-literal!
             (&mut store)
             (& lease)
-            child-type
+            type
             child-origin
             typed.TypedSyntax.Generated
             index)))
@@ -2013,6 +2094,9 @@
   (test.assert-true
     (typed-test-call-arity?)
     "typed occurrence: canonical Func/CFunc arity")
+  (test.assert-true
+    (typed-test-type-dedupe?)
+    "typed occurrence: one record per type, bounded slots under rollback")
   (test.assert-true
     (typed-test-growing?)
     "typed occurrence: charged growth, retained handles and rollback")

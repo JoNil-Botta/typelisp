@@ -7,7 +7,7 @@
 ;;
 ;;   * the clone whitelist has to admit a direct call, and the clone has to
 ;;     rebase that call's dst and substitute its arguments like any other
-;;     instruction (opt-bce-mb-body-instr-ok?, opt-bce-mb-clone-instr) -- so
+;;     instruction (opt-bce-mb-body-instr-ok?, opt-bce-mb-clone-instrs) -- so
 ;;     the fast clone holds its OWN copy of the call;
 ;;   * the guard has to be allowed to read the descriptor LENGTHS once, which
 ;;     needs a per-callee proof that nothing the call does can move a

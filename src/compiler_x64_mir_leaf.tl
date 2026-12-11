@@ -1546,6 +1546,22 @@
               [_ unit]))
           (par-flush! b ctx pi (&mut pm) (ctx-free-mask ctx)))])))
 
+;; Whether the edge into `dst-bi` needs any move. A coalesced edge emits
+;; nothing, so its branch goes straight to the block instead of through a
+;; trampoline that would only `jmp` there.
+(define (phi-edge-moves?
+  [ctx : (& c LeafCtx)]
+  [pi : bs.CompilerBackendProgramIndex]
+  [seq : (& c ir.CompilerIrBlockSeq)]
+  [from-lbl : i64]
+  [dst-bi : i64]) : bool
+  (when (<= (array-ref ctx.blk-phi-end dst-bi) 0) (return false))
+  (let
+    [probe : mo.MirFnBuilder (mo.mir-fn-builder-new)]
+    (or
+      (not (emit-phi-edge! (&mut probe) ctx pi seq from-lbl dst-bi))
+      (> probe.instrs.len 0))))
+
 (define (emit-phi-br!
   [b : (&mut mo.MirFnBuilder)]
   [ctx : (& c LeafCtx)]
@@ -1560,8 +1576,8 @@
   (let
     [mtb : i64 (+ tb ctx.boff)]
     [mfb : i64 (+ fb ctx.boff)]
-    [tp? : bool (> (array-ref ctx.blk-phi-end tb) 0)]
-    [fp? : bool (> (array-ref ctx.blk-phi-end fb) 0)]
+    [tp? : bool (phi-edge-moves? ctx pi seq from-lbl tb)]
+    [fp? : bool (phi-edge-moves? ctx pi seq from-lbl fb)]
     [nxt : i64 (+ cur 1)]
     (cond
       [(and (not tp?) (not fp?))
@@ -2603,6 +2619,65 @@
       [_ unit]))
   -2)
 
+;; `d = add x, c` used only as the index of the next `Gep`, itself fused into
+;; its `Load`/`Store`, becomes the displacement `c * size` of that access.
+(define (try-fold-add-gep!
+  [b : (&mut mo.MirFnBuilder)]
+  [ctx : (& c LeafCtx)]
+  [pi : bs.CompilerBackendProgramIndex]
+  [seq : (& c ir.CompilerIrBlockSeq)]
+  [tramps : (&mut phi_tramps.Vec)]
+  [from-lbl : i64]
+  [instrs : (& c ir.CompilerIrInstrSeq)]
+  [ii : i64]
+  [cur : i64]
+  [dst : i64]
+  [op : (& ir.CompilerIrBinOp)]
+  [lhs : (& c ir.CompilerIrValue)]
+  [rhs : (& c ir.CompilerIrValue)]
+  [t : i64]) : i64
+  (when
+    (or
+      (!= (ty-w t) 8)
+      (!= (array-ref ctx.uses dst) 1)
+      (>= (+ ii 2) instrs.len))
+    (return -2))
+  (match op
+    [(Add) unit]
+    [_ (return -2)])
+  (let
+    [c : i64
+      (match (const-val (resolve-val ctx rhs))
+        [(Some n) n]
+        [(None) (return -2)])]
+    [x : ir.CompilerIrValue
+      (match (resolve-val ctx lhs)
+        [(Var xid) (ir.CompilerIrValue.Var xid)]
+        [_ (return -2)])]
+    (match (& (array-ref instrs.slots (+ ii 1)))
+      [(Gep g base off ety)
+        (match (resolve-val ctx off)
+          [(Var oid) (when (!= oid dst) (return -2))]
+          [_ (return -2)])
+        (let
+          [addr : MirAddr (try-gep-addr ctx base (& x) ety)]
+          [disp : i64 (* c (bo.compiler-backend-type-size ctx.bases ety))]
+          (when (or (not addr.ok) (not (imm32? disp))) (return -2))
+          (set! addr.disp disp)
+          (try-fuse-addr-consumer!
+            b
+            ctx
+            pi
+            seq
+            tramps
+            from-lbl
+            instrs
+            (+ ii 1)
+            cur
+            g
+            addr))]
+      [_ -2])))
+
 (define (emit-cast!
   [b : (&mut mo.MirFnBuilder)]
   [ctx : (& c LeafCtx)]
@@ -2899,6 +2974,24 @@
         [dr : i64 (array-ref ctx.regs dst)]
         [t : i64 (cty ctx pi ty)]
         (when (reg-skip? dr) (return (+ ii 1)))
+        (let
+          [fused : i64
+            (try-fold-add-gep!
+              b
+              ctx
+              pi
+              seq
+              tramps
+              from-lbl
+              instrs
+              ii
+              cur
+              dst
+              op
+              lhs
+              rhs
+              t)]
+          (when (!= fused -2) (return fused)))
         (cond
           [(ir.compiler-ir-binop-compare? op)
             (let

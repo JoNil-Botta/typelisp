@@ -22,6 +22,7 @@
 (import stdlib.arena)
 (import stdlib.clone)
 (import cli_option_core as cli_option)
+(import cli_event_core as events)
 (import stdlib.byte_buf)
 (import stdlib.fs)
 (import stdlib.io)
@@ -151,29 +152,6 @@
   (allocation.compiler-allocation-profile-arena-bump-bytes
     (arena.tl_arena_current)))
 
-;: Peak resident set size in KiB (`getrusage` `ru_maxrss`) of this process
-;: (`who` 0) or of its largest reaped descendant, the probes included (-1);
-;: -1 when unavailable.
-(cfg
-  (not windows)
-  (define (peak-rss-kib [who : i64]) : i64
-    (let
-      [usage : (__tl_dyn-array i64) (__tl_make-array i64 18)]
-      (if (=
-        (unsafe
-          (syscall
-            98
-            who
-            (io.linux-ptr-arg (ptr-cast (__tl_array-data usage) : (Ptr u8)))))
-        0)
-        (array-ref usage 4)
-        -1))))
-
-(cfg
-  windows
-  (define (peak-rss-kib [_who : i64]) : i64
-    -1))
-
 ;: The metrics line. Allocation is the net bytes the command arena gained
 ;: since `start-bytes`; per-object counts exist only in allocation-profile
 ;: builds.
@@ -184,9 +162,9 @@
   (str_cat.str-cat
     (metrics-head request run)
     " peak-rss-kib "
-    (string.int->string (peak-rss-kib 0))
+    (string.int->string (events.peak-rss-kib 0))
     " child-peak-rss-kib "
-    (string.int->string (peak-rss-kib -1))
+    (string.int->string (events.peak-rss-kib -1))
     " alloc-bytes "
     (string.int->string (- (arena-bytes) start-bytes))
     "\n"))

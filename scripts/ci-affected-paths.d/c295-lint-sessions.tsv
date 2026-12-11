@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/cli/public-check-lint-sessions.cases	stage2-public-tool-cli-transcripts-4	-	check and build share their sessions with configured lint (#11444).

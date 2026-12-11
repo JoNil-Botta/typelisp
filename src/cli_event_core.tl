@@ -492,6 +492,28 @@
       (string-field out encoding-key "base64")]))
 
 ;; The disabled sentinel avoids clock reads and scratch work in ordinary mode.
+;: Peak resident set size in KiB (`getrusage` `ru_maxrss`) of this process
+;: (`who` 0) or of its largest reaped descendant (-1); -1 when unavailable.
+(cfg
+  (not windows)
+  (define (peak-rss-kib [who : i64]) : i64
+    (let
+      [usage : (__tl_dyn-array i64) (__tl_make-array i64 18)]
+      (if (=
+        (unsafe
+          (syscall
+            98
+            who
+            (io.linux-ptr-arg (ptr-cast (__tl_array-data usage) : (Ptr u8)))))
+        0)
+        (array-ref usage 4)
+        -1))))
+
+(cfg
+  windows
+  (define (peak-rss-kib [_who : i64]) : i64
+    -1))
+
 (define (compiler-phase-start) : i64
   (if (compiler-telemetry?)
     (with-scratch (time.ms-or (time.monotonic-ms) -1))

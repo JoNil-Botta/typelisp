@@ -11229,7 +11229,7 @@
           (not cleared.enabled)
           (= cleared.current-block -1)
           (string.eq cleared.current-path "")
-          (string.eq cleared.target-path ""))))))
+          (= (array-length cleared.target-paths) 0))))))
 
 (define (tc-unused-unsafe-state-isolation-ok?) : bool
   (let
@@ -11270,7 +11270,8 @@
           data-b.enabled
           (= data-b.current-block -1)
           (string.eq data-b.current-path path-b)
-          (string.eq data-b.target-path path-b))))))
+          (= (array-length data-b.target-paths) 1)
+          (string.eq (& (array-ref data-b.target-paths 0)) (& path-b)))))))
 
 (define (tc-unused-unsafe-state-isolation-self-test) : bool
   (and
@@ -18567,10 +18568,15 @@
             [_ (io.panic "immediate lambda fixture must parse")])]
         [recorder : facts.CompilerSemanticFactRecorder
           (facts.compiler-semantic-fact-recorder-new
-            (string.copy (& path))
-            false
-            false
-            (& (__tl_make-array i64 0)))]
+            (&
+              (__tl_make-array
+                (facts.CompilerSemanticFactSource
+                  (string.copy (& path))
+                  (__tl_make-array i64 0)
+                  (__tl_make-array i64 0)
+                  (__tl_make-array i64 0)
+                  false)))
+            false)]
         (tc_core.tc-job-state-set-parser-control!
           job
           (parser.compiler-parse-state-control-addr (& parse-state)))

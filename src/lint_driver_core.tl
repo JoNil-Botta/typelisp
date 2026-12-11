@@ -1483,77 +1483,164 @@
   (baseline-file i64)
   (propagation lint_manual_result.ManualResultScan)
   (coverage lint_match_coverage.CoverageScan)
-  (reborrow lint_reborrow.ReborrowScan))
+  (reborrow lint_reborrow.ReborrowScan)
+  ;; Its unused-unsafe findings come from the check's unsafe tracking: the
+  ;; syntax classifier could not decide some of its blocks. They follow its
+  ;; first `syntax-count` findings, as in lint's own result.
+  (track-unsafe bool)
+  (syntax-count i64))
 
+;: The index of the batch of `path` among the `count` at `first`, trying
+;: `hint` first, or -1.
+(define (selfhost-lint-batch-index
+  [first : (Ptr SelfhostLintMustUseBatch)]
+  [count : i64]
+  [path : (& str)]
+  [hint : i64]) : i64
+  (when
+    (and (>= hint 0) (selfhost-lint-batch-path? first hint path))
+    (return hint))
+  (for [index (iterator.range 0 count)]
+    (when (selfhost-lint-batch-path? first index path) (return index)))
+  -1)
+
+(define (selfhost-lint-batch-path?
+  [first : (Ptr SelfhostLintMustUseBatch)]
+  [index : i64]
+  [path : (& str)]) : bool
+  (let
+    [batch : SelfhostLintMustUseBatch
+      (unsafe
+        (ptr-read (ptr-offset first index)))]
+    (string.eq (& batch.path) path)))
+
+;: Collect every batch named by the address and count at `address` from one
+;: check's facts: one pass assigns each must-use fact to its source's batch.
 (define (selfhost-lint-collect-must-use!
   [address : i64]
   [facts : (& facts semantic.CompilerSemanticFacts)]) : unit
   (let
-    [batch : (MutPtr SelfhostLintMustUseBatch)
+    [cell : (Ptr i64)
       (unsafe
-        (int->ptr (cast address : u64) : (MutPtr SelfhostLintMustUseBatch)))]
-    [state : SelfhostLintMustUseBatch
+        (int->ptr (cast address : u64) : (Ptr i64)))]
+    [first : (Ptr SelfhostLintMustUseBatch)
       (unsafe
-        (ptr-read (ptr-cast batch : (Ptr SelfhostLintMustUseBatch))))]
-    [owner : arena.Arena
+        (int->ptr (cast (ptr-read cell) : u64) : (Ptr SelfhostLintMustUseBatch)))]
+    [count : i64
       (unsafe
-        (arena.from-raw-handle (arena.raw-handle state.owner)))]
-    [resolutions
-      (baseline.resolutions facts (& state.path) (!= state.baseline-file 0))]
-    [candidates
-      (baseline.binding-candidates state.baseline-file facts (& state.path))]
-    [findings : lint_core.LintFindings state.findings]
-    (in-arena
-      owner
-      (for [index
-        (iterator.range
-          0
-          (semantic.compiler-semantic-facts-expression-count facts))]
-        (match (semantic.compiler-semantic-facts-expression-at facts index)
-          [(semantic.CompilerSemanticFactLookup.Found fact)
-            (match (selfhost-lint-must-use-finding (& fact))
-              [(Found finding)
+        (ptr-read (ptr-offset cell 1)))]
+    [expressions : i64
+      (semantic.compiler-semantic-facts-expression-count facts)]
+    ;; Per expression fact, 1 + the batch its must-use finding belongs to, or 0.
+    [owners : (__tl_dyn-array i64) (__tl_make-array i64 expressions)]
+    ;; Per batch, how many findings it owns.
+    [owned : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+    [hint : i64 -1]
+    [baselines : bool false]
+    (for [index (iterator.range 0 expressions)]
+      (match (semantic.compiler-semantic-facts-expression-at facts index)
+        [(semantic.CompilerSemanticFactLookup.Found fact)
+          (match (selfhost-lint-must-use-finding (& fact))
+            [(Found finding)
+              (set!
+                hint
+                (selfhost-lint-batch-index first count (& finding.path) hint))
+              (set! (array-ref owners index) (+ hint 1))
+              (when (>= hint 0) (+= (array-ref owned hint) 1))]
+            [(Missing) unit])]
+        [(semantic.CompilerSemanticFactLookup.Missing) unit]))
+    (for [index (iterator.range 0 count)]
+      (when
+        (!=
+          (unsafe
+            (ptr-read (ptr-offset first index))).baseline-file
+          0)
+        (set! baselines true)))
+    (let
+      ;; Resolutions are keyed by checked expression, so one map serves every
+      ;; source.
+      [resolutions (baseline.resolutions facts "" baselines)]
+      (for [index (iterator.range 0 count)]
+        (let
+          [batch : (MutPtr SelfhostLintMustUseBatch)
+            (unsafe
+              (ptr-cast
+                (ptr-offset first index)
+                : (MutPtr SelfhostLintMustUseBatch)))]
+          [state : SelfhostLintMustUseBatch
+            (unsafe
+              (ptr-read (ptr-cast batch : (Ptr SelfhostLintMustUseBatch))))]
+          [owner : arena.Arena
+            (unsafe
+              (arena.from-raw-handle (arena.raw-handle state.owner)))]
+          [owned? : bool (> (array-ref owned index) 0)]
+          ;; Binding candidates read the source's text; only a source with a
+          ;; finding to key needs them.
+          [candidates
+            (baseline.binding-candidates
+              (if owned?
+                state.baseline-file
+                0)
+              facts
+              (& state.path))]
+          [findings : lint_core.LintFindings state.findings]
+          (in-arena
+            owner
+            (when
+              owned?
+              (for [fact-index (iterator.range 0 expressions)]
                 (when
-                  (string.eq (& finding.path) (& state.path))
-                  (when
-                    (!= state.baseline-file 0)
-                    (baseline.record-semantic!
-                      state.baseline-file
-                      facts
-                      (& fact)
-                      (& resolutions)
-                      (& candidates)))
-                  (set!
-                    findings
-                    (lint_core.lint-findings-add
-                      (selfhost-lint-must-use-to-finding finding)
-                      findings)))]
-              [(Missing) unit])]
-          [(semantic.CompilerSemanticFactLookup.Missing) unit]))
-      (when
-        state.propagation.enabled
-        (set!
-          findings
-          (lint_manual_result.manual-result-collect
-            facts
-            (& state.path)
-            (& state.propagation)
-            findings)))
-      (when
-        state.coverage.enabled
-        (set!
-          findings
-          (lint_match_coverage.coverage-collect
-            facts
-            (& state.coverage)
-            findings)))
-      (when
-        state.reborrow.enabled
-        (set!
-          findings
-          (lint_reborrow.reborrow-collect facts (& state.reborrow) findings))))
-    (unsafe
-      (set! (deref batch).findings findings))))
+                  (= (array-ref owners fact-index) (+ index 1))
+                  (match (semantic.compiler-semantic-facts-expression-at
+                    facts
+                    fact-index)
+                    [(semantic.CompilerSemanticFactLookup.Found fact)
+                      (match (selfhost-lint-must-use-finding (& fact))
+                        [(Found finding)
+                          (when
+                            (!= state.baseline-file 0)
+                            (baseline.record-semantic!
+                              state.baseline-file
+                              facts
+                              (& fact)
+                              (& resolutions)
+                              (& candidates)))
+                          (set!
+                            findings
+                            (lint_core.lint-findings-add
+                              (selfhost-lint-must-use-to-finding finding)
+                              findings))]
+                        [(Missing) unit])]
+                    [(semantic.CompilerSemanticFactLookup.Missing) unit]))))
+            (when
+              state.propagation.enabled
+              (set!
+                findings
+                (lint_manual_result.manual-result-collect
+                  facts
+                  (& state.path)
+                  (& state.propagation)
+                  findings)))
+            (when
+              state.coverage.enabled
+              (set!
+                findings
+                (lint_match_coverage.coverage-collect
+                  facts
+                  (& state.path)
+                  (& state.coverage)
+                  findings)))
+            (when
+              state.reborrow.enabled
+              (set!
+                findings
+                (lint_reborrow.reborrow-collect
+                  facts
+                  (& state.path)
+                  (& state.reborrow)
+                  findings))))
+          (unsafe
+            (set! (deref batch).findings findings)))))))
 
 (define (selfhost-lint-package-check-graph
   [cfgs : sym_i64_env.SymI64Env]
@@ -1622,13 +1709,21 @@
     (lint_reborrow.reborrow-scan-disabled)))
 
 ;; Must-use findings of a check another surface runs (`check`, LSP), collected
-;; with lint's own recorder and conversion. Findings land in the arena that is
-;; current when the collector is made.
+;; with lint's own recorder and conversion, one batch per collected source.
+;; Findings land in the arena that is current when the collector is made.
 (defstruct SelfhostLintMustUseCollector
   (batch (__tl_dyn-array SelfhostLintMustUseBatch))
-  ;; The prepared lint baseline run and this source's file in it, or 0.
+  ;; The address and count of `batch`, which the check's consumer reads.
+  (batches (__tl_dyn-array i64))
+  ;; Each collected source's text.
+  (texts lint_svec.Vec)
+  ;; The prepared lint baseline run and each source's file in it, or 0.
   (baseline i64)
-  (file (__tl_dyn-array baseline.File)))
+  (file (__tl_dyn-array baseline.File))
+  ;; The unused-unsafe tracker of the observed check while it tracks the
+  ;; collected sources, or 0.
+  (unsafe
+    i64))
 
 (define (selfhost-lint-must-use-batch-empty [path : String]) : SelfhostLintMustUseBatch
   (SelfhostLintMustUseBatch
@@ -1638,7 +1733,9 @@
     0
     (lint_manual_result.manual-result-scan-disabled)
     (lint_match_coverage.coverage-scan-disabled)
-    (lint_reborrow.reborrow-scan-disabled)))
+    (lint_reborrow.reborrow-scan-disabled)
+    false
+    0))
 
 (define (selfhost-lint-must-use-collector [path : (& str)]) : SelfhostLintMustUseCollector
   (selfhost-lint-must-use-baseline-collector path 0 ""))
@@ -1649,47 +1746,195 @@
   [path : (& str)]
   [run : i64]
   [source : (& str)]) : SelfhostLintMustUseCollector
+  (selfhost-lint-sources-collector
+    (__tl_make-array
+      (SelfhostLintCollectedSource
+        (string.copy path)
+        (string.copy source)
+        (selfhost-lint-syntax-none)))
+    run))
+
+;; One source a collector collects: its path, its text and its syntax lint,
+;; whose findings the collected ones follow and whose scans the check reads.
+(defstruct SelfhostLintCollectedSource
+  (path String)
+  (text String)
+  (syntax SelfhostLintSyntax))
+
+;: A collector of every source in `sources`, whose findings `run`, a prepared
+;: lint baseline or 0, keys from the whole-file facts of their one check.
+(define (selfhost-lint-sources-collector
+  [sources : (__tl_dyn-array SelfhostLintCollectedSource)]
+  [run : i64]) : SelfhostLintMustUseCollector
   (let
-    [file (baseline.file-storage run path source)]
-    [batch : SelfhostLintMustUseBatch
-      (selfhost-lint-must-use-batch-empty (string.copy path))]
-    (when
-      (!= run 0)
-      (set!
-        batch.baseline-file
-        (unsafe
-          (cast (ptr->int (__tl_array-data file)) : i64))))
-    (SelfhostLintMustUseCollector (__tl_make-array batch) run file)))
+    [count : i64 (array-length sources)]
+    ;; Each batch keys its baseline debt into its file here, so `file` is
+    ;; complete before any batch takes its address.
+    [file : (__tl_dyn-array baseline.File) (__tl_make-array baseline.File 0)]
+    [_files : unit
+      (when
+        (!= run 0)
+        (for [index (iterator.range 0 count)]
+          (__tl_array-push!
+            file
+            (baseline.file
+              run
+              (& (array-ref sources index).path)
+              (& (array-ref sources index).text)))))]
+    [batch : (__tl_dyn-array SelfhostLintMustUseBatch)
+      (__tl_make-array SelfhostLintMustUseBatch 0)]
+    [texts : lint_svec.Vec (lint_svec.new)]
+    (for [index (iterator.range 0 count)]
+      (lint_svec.push-ref!
+        (&mut texts)
+        (string.copy (& (array-ref sources index).text)))
+      (let
+        [source : SelfhostLintCollectedSource
+          (replace!
+            (array-ref sources index)
+            (SelfhostLintCollectedSource "" "" (selfhost-lint-syntax-none)))]
+        [syntax : SelfhostLintSyntax source.syntax]
+        [syntax-count : i64 syntax.findings.len]
+        (__tl_array-push!
+          batch
+          (SelfhostLintMustUseBatch
+            (arena.current)
+            (string.copy (& source.path))
+            syntax.findings
+            (if (= run 0)
+              0
+              (unsafe
+                (cast
+                  (ptr->int (ptr-offset (__tl_array-data file) index))
+                  : i64)))
+            syntax.propagation
+            syntax.coverage
+            syntax.reborrow
+            (> syntax.unknown-unsafe 0)
+            syntax-count))))
+    (let
+      [batches : (__tl_dyn-array i64) (selfhost-lint-batches (& batch))]
+      (SelfhostLintMustUseCollector batch batches texts run file 0))))
+
+;: The consumer context of the check that collects `batch`: its address and
+;: count.
+(define (selfhost-lint-batches
+  [batch : (& (__tl_dyn-array SelfhostLintMustUseBatch))]) : (__tl_dyn-array
+    i64)
+  (__tl_make-array
+    (unsafe
+      (cast (ptr->int (__tl_array-data (deref batch))) : i64))
+    (array-length (deref batch))))
 
 ;: The observation to pass to the check whose discards `collector` collects.
 ;: The check's facts live in the arena whose raw handle is `facts-arena`; the
 ;: caller owns it and retires it after the check.
 (define (selfhost-lint-must-use-observation
   [collector : (& SelfhostLintMustUseCollector)]
-  [path : (& str)]
   [facts-arena : i64]) : compiler_check_core.CompilerCheckObservation
   (let
-    [propagation : (__tl_dyn-array i64)
-      (lint_manual_result.manual-result-ranges
-        (& (array-ref collector.batch 0).propagation))]
-    [coverage : (__tl_dyn-array i64)
-      (lint_match_coverage.coverage-positions
-        (& (array-ref collector.batch 0).coverage))]
-    [reborrow : (__tl_dyn-array i64)
-      (lint_reborrow.reborrow-positions
-        (& (array-ref collector.batch 0).reborrow))]
+    [count : i64 (array-length collector.batch)]
+    [sources : (__tl_dyn-array semantic.CompilerSemanticFactSource)
+      (__tl_make-array semantic.CompilerSemanticFactSource count)]
+    (for [index (iterator.range 0 count)]
+      (set!
+        (array-ref sources index)
+        (semantic.CompilerSemanticFactSource
+          (string.copy (& (array-ref collector.batch index).path))
+          (lint_manual_result.manual-result-ranges
+            (& (array-ref collector.batch index).propagation))
+          (lint_match_coverage.coverage-positions
+            (& (array-ref collector.batch index).coverage))
+          (lint_reborrow.reborrow-positions
+            (& (array-ref collector.batch index).reborrow))
+          (baseline.generated? (array-ref collector.batch index).baseline-file))))
     (semantic.compiler-semantic-check-observation
-      path
+      (& sources)
       (unsafe
         (arena.from-raw-handle facts-arena))
-      (baseline.generated? (array-ref collector.batch 0).baseline-file)
       (= collector.baseline 0)
-      (& propagation)
-      (& coverage)
-      (& reborrow)
       (unsafe
-        (cast (ptr->int (__tl_array-data collector.batch)) : i64))
+        (cast (ptr->int (__tl_array-data collector.batches)) : i64))
       selfhost-lint-collect-must-use!)))
+
+;: The number of sources `collector` collects.
+(define (selfhost-lint-collector-count
+  [collector : (& SelfhostLintMustUseCollector)]) : i64
+  (array-length collector.batch))
+
+;: Record on `state`, the tracker of the check `collector` observes, the
+;: unsafe blocks of every collected source whose blocks the syntax classifier
+;: could not decide.
+(define (selfhost-lint-collector-track-unsafe!
+  [collector : (&mut SelfhostLintMustUseCollector)]
+  [state : tc.TcUnusedUnsafeState]) : unit
+  (for [index (iterator.range 0 (array-length collector.batch))]
+    (when
+      (array-ref collector.batch index).track-unsafe
+      (let
+        [path : String (string.copy (& (array-ref collector.batch index).path))]
+        (if (= collector.unsafe 0)
+          (begin
+            (tc.tc-unused-unsafe-tracking-reset! state path)
+            (set! collector.unsafe state.address))
+          (tc.tc-unused-unsafe-track-path! state path))))))
+
+;: End the tracking `selfhost-lint-collector-track-unsafe!` began: after a
+;: successful check, each tracked source's unused unsafe blocks join its
+;: findings, as `typelisp lint` reports them.
+(define (selfhost-lint-collector-finish-unsafe!
+  [collector : (&mut SelfhostLintMustUseCollector)]
+  [checked? : bool]) : unit
+  (when (= collector.unsafe 0) (return unit))
+  (let
+    [state : tc.TcUnusedUnsafeState (tc.TcUnusedUnsafeState collector.unsafe)]
+    (set! collector.unsafe 0)
+    (when
+      checked?
+      (for [index (iterator.range 0 (array-length collector.batch))]
+        (when
+          (array-ref collector.batch index).track-unsafe
+          (let
+            [findings : lint_core.LintFindings
+              (replace!
+                (array-ref collector.batch index).findings
+                (lint_core.lint-findings-empty))]
+            [syntax-count : i64 (array-ref collector.batch index).syntax-count]
+            [out : lint_core.LintFindings (lint_core.lint-findings-empty)]
+            (for [at (iterator.range 0 syntax-count)]
+              (set!
+                out
+                (lint_core.lint-findings-add
+                  (lint_core.lint-findings-ref (& findings) at)
+                  out)))
+            (set!
+              out
+              (selfhost-lint-unused-unsafe-findings-from
+                state
+                (& (array-ref collector.batch index).path)
+                0
+                out))
+            (for [at (iterator.range syntax-count findings.len)]
+              (set!
+                out
+                (lint_core.lint-findings-add
+                  (lint_core.lint-findings-ref (& findings) at)
+                  out)))
+            (set! (array-ref collector.batch index).findings out)))))
+    (tc.tc-unused-unsafe-tracking-clear! state)))
+
+;: The findings collected for source `index` of `text`, filtered as lint
+;: filters its own.
+(define (selfhost-lint-must-use-collector-take!
+  [collector : (&mut SelfhostLintMustUseCollector)]
+  [index : i64]
+  [text : (& str)]) : lint_core.LintFindings
+  (let
+    [batch : SelfhostLintMustUseBatch
+      (replace!
+        (array-ref collector.batch index)
+        (selfhost-lint-must-use-batch-empty ""))]
+    (selfhost-lint-filter-derived-origins (& batch.path) text batch.findings)))
 
 ;: The collected findings, filtered as lint filters its own.
 (define (selfhost-lint-must-use-collector-finish!
@@ -1703,52 +1948,67 @@
       (array-ref collector.batch 0)
       (selfhost-lint-must-use-batch-empty "")).findings))
 
+;: The path and text of collected source `index`.
+(define (selfhost-lint-collector-path
+  [collector : (& SelfhostLintMustUseCollector)]
+  [index : i64]) : String
+  (string.copy (& (array-ref collector.batch index).path)))
+
+(define (selfhost-lint-collector-text
+  [collector : (& SelfhostLintMustUseCollector)]
+  [index : i64]) : String
+  (lint_svec.get (& collector.texts) index ""))
+
+;: The findings collected for source `index`, followed by a surface's `own`
+;: findings of the same check (LSP's tracked unused-unsafe blocks), composed
+;: as lint composes one source: with a baseline, recorded debt drops out
+;: first.
+(define (selfhost-lint-collector-source-result
+  [collector : (&mut SelfhostLintMustUseCollector)]
+  [index : i64]
+  [own : lint_core.LintFindings]
+  [policy : (& lint_policy.LintPolicyResolution)]) : lint_result.LintResult
+  (let
+    [text : String (selfhost-lint-collector-text collector index)]
+    [findings : lint_core.LintFindings
+      (selfhost-lint-findings-append
+        (selfhost-lint-must-use-collector-take! collector index (& text))
+        own)]
+    (selfhost-lint-baseline-result
+      collector.baseline
+      (&mut collector.file)
+      index
+      (& text)
+      findings
+      policy)))
+
 ;: The collected findings composed as lint composes them: with a baseline,
 ;: recorded debt drops out before the result is composed.
 (define (selfhost-lint-must-use-collector-result
   [collector : SelfhostLintMustUseCollector]
-  [path : (& str)]
-  [text : (& str)]
   [policy : (& lint_policy.LintPolicyResolution)]) : lint_result.LintResult
   (selfhost-lint-collector-result
     collector
-    path
-    text
     (lint_core.lint-findings-empty)
     policy))
 
-;: The findings `collector` collected (with its seeded syntax findings) and a
-;: surface's `own` findings of the same check (LSP's tracked unused-unsafe
-;: blocks), composed once as lint composes one source.
+;: The findings a one-source `collector` collected (with its seeded syntax
+;: findings) and a surface's `own` findings of the same check, composed once
+;: as lint composes one source.
 (define (selfhost-lint-collector-result
   [collector : SelfhostLintMustUseCollector]
-  [path : (& str)]
-  [text : (& str)]
   [own : lint_core.LintFindings]
   [policy : (& lint_policy.LintPolicyResolution)]) : lint_result.LintResult
   (let
-    [run : i64 collector.baseline]
-    [file collector.file]
-    (selfhost-lint-baseline-result
-      run
-      (&mut file)
-      text
-      (selfhost-lint-findings-append
-        (selfhost-lint-must-use-collector-finish!
-          (SelfhostLintMustUseCollector
-            collector.batch
-            0
-            (__tl_make-array baseline.File 0))
-          path
-          text)
-        own)
-      policy)))
+    [owned : SelfhostLintMustUseCollector collector]
+    (selfhost-lint-collector-source-result (&mut owned) 0 own policy)))
 
 ;: `findings` of the source `text` composed once under `policy`; under the
-;: baseline `run` (or 0), the debt `file` records drops out first.
+;: baseline `run` (or 0), the debt its file `index` records drops out first.
 (define (selfhost-lint-baseline-result
   [run : i64]
   [file : (&mut (__tl_dyn-array baseline.File))]
+  [index : i64]
   [text : (& str)]
   [findings : lint_core.LintFindings]
   [policy : (& lint_policy.LintPolicyResolution)]) : lint_result.LintResult
@@ -1759,7 +2019,10 @@
       result
       (selfhost-lint-compose-source
         text
-        (baseline.unrecorded run (&mut (array-ref (deref file) 0)) (& result))
+        (baseline.unrecorded
+          run
+          (&mut (array-ref (deref file) index))
+          (& result))
         policy))))
 
 ;: The unused blocks of `path` that another surface's check tracked on `job`,
@@ -1893,7 +2156,11 @@
               0)
             propagation
             coverage
-            reborrow))]
+            reborrow
+            false
+            0))]
+      ;; The address and count of `batch`, which the check's consumer reads.
+      [batches : (__tl_dyn-array i64) (selfhost-lint-batches (& batch))]
       [checked : compiler_check_core.ResultCompilerCheck
         (if track-must-use?
           (let
@@ -1936,7 +2203,7 @@
                   coverage-positions
                   reborrow-positions
                   (unsafe
-                    (cast (ptr->int (__tl_array-data batch)) : i64))
+                    (cast (ptr->int (__tl_array-data batches)) : i64))
                   selfhost-lint-collect-must-use!))]
             (arena.destroy-safe! owner)
             result)
@@ -2401,6 +2668,15 @@
   (coverage lint_match_coverage.CoverageScan)
   (reborrow lint_reborrow.ReborrowScan))
 
+;: No syntax findings and no scans.
+(define (selfhost-lint-syntax-none) : SelfhostLintSyntax
+  (SelfhostLintSyntax
+    (lint_core.lint-findings-empty)
+    0
+    (lint_manual_result.manual-result-scan-disabled)
+    (lint_match_coverage.coverage-scan-disabled)
+    (lint_reborrow.reborrow-scan-disabled)))
+
 (define (selfhost-lint-program-syntax
   [path : (& str)]
   [source : (& str)]
@@ -2649,11 +2925,12 @@
       (set! selfhost-lint-file-surface-parse surface-parse)
       result)))
 
-;: Seed `collector` with the syntax findings of the source it collects, and
+;: Seed a one-source `collector` with the syntax findings of its source, and
 ;: collect the semantic rules `syntax` scanned that source for.
 (define (selfhost-lint-collector-add-syntax!
   [collector : (&mut SelfhostLintMustUseCollector)]
   [syntax : SelfhostLintSyntax]) : unit
+  (set! (array-ref collector.batch 0).syntax-count syntax.findings.len)
   (set! (array-ref collector.batch 0).findings syntax.findings)
   (set! (array-ref collector.batch 0).propagation syntax.propagation)
   (set! (array-ref collector.batch 0).coverage syntax.coverage)
@@ -2695,34 +2972,10 @@
             stdlib-roots
             cfgs
             policy)]
-        [(Err _)
-          (SelfhostLintSyntax
-            (lint_core.lint-findings-empty)
-            0
-            (lint_manual_result.manual-result-scan-disabled)
-            (lint_match_coverage.coverage-scan-disabled)
-            (lint_reborrow.reborrow-scan-disabled))])]
+        [(Err _) (selfhost-lint-syntax-none)])]
     (lint_core.lint-unused-unsafe-classifier-disable!)
     (selfhost-lint-unsafe-surface-cache-release!)
     syntax))
-
-;: The composed syntax lint of a checked package closure's source other than
-;: its entry.
-(define (selfhost-lint-source-syntax-result
-  [path : (& str)]
-  [source : (& str)]
-  [stdlib-roots : (& lint_svec.Vec)]
-  [cfgs : sym_i64_env.SymI64Env]
-  [policy : (& lint_policy.LintPolicyResolution)]
-  [run : i64]) : lint_result.LintResult
-  (let
-    [file (baseline.file-storage run path source)]
-    (selfhost-lint-baseline-result
-      run
-      (&mut file)
-      source
-      (selfhost-lint-source-syntax path source stdlib-roots cfgs policy).findings
-      policy)))
 
 (define (selfhost-lint-source-with-roots-and-all-options-with-cfg
   [path : (& str)]
@@ -5060,6 +5313,50 @@
           [entry-only : lint_svec.Vec (lint_svec.new)]
           (lint_svec.push-ref! (&mut entry-only) entry-path)
           entry-only)])))
+
+;: The sources a configured `check` or `build` lints in its package: lint's
+;: production sources, the entry's import closure over the package's
+;: discovered sources found parse-only, or the entry alone when discovery
+;: fails.
+(define (selfhost-lint-package-closure
+  [manifest-path : (& str)]
+  [manifest-dir : (& str)]
+  [manifest : (& compiler_load.CompilerPkgManifest)]
+  [roots : (& lint_svec.Vec)]
+  [values : (& compiler_load.ResolvedCompilerValues)]) : lint_svec.Vec
+  (match (package_source_core.package-source-scan-manifest-for
+    "check"
+    manifest-path
+    manifest-dir
+    (& manifest.entry))
+    [(Ok sources)
+      (let
+        [invocation : SelfhostLintInvocation
+          (selfhost-lint-default-invocation false)]
+        (set!
+          invocation.target
+          (target_cfg.clone-compiler-target-cfg (& values.target)))
+        (set! invocation.cfgs (lint_svec.clone-vec (& values.cfgs)))
+        (set! invocation.debug values.debug)
+        (selfhost-lint-package-production-sources
+          (&
+            (package_source_core.PackageSourceSet
+              (string.copy manifest-path)
+              (string.copy manifest-dir)
+              (compiler_load.clone-compiler-pkg-manifest manifest)
+              sources))
+          roots
+          (& invocation)))]
+    [(Err _)
+      (let
+        [entry-only : lint_svec.Vec (lint_svec.new)]
+        (lint_svec.push-ref!
+          (&mut entry-only)
+          (compiler_load.compiler-load-normalize-path
+            (compiler_load.compiler-load-join-root-path
+              (string.copy manifest-dir)
+              (string.copy (& manifest.entry)))))
+        entry-only)]))
 
 ;: The check context of one package source: a production source checks in the
 ;: normal view and fails lint on a load error; any other source is test

@@ -351,7 +351,8 @@
   (enabled bool)
   (current-block i64)
   (current-path String)
-  (target-path String)
+  ;; The sources whose unsafe blocks are recorded.
+  (target-paths (__tl_dyn-array String))
   (excluded-functions TcUnusedUnsafeExcludedFunctions)
   (block-len i64)
   (block-spans (__tl_dyn-array ast.AstSourceSpan))
@@ -968,7 +969,7 @@
         false
         -1
         ""
-        ""
+        (__tl_make-array String 0)
         TcUnusedUnsafeExcludedFunctions.None
         0
         (__tl_make-array ast.AstSourceSpan 0)
@@ -3759,10 +3760,11 @@
   (context i64)
   (callback (-> i64 TcContext TcTypeEnv TcSemanticEvent unit))
   (active-context TcContext)
-  (source-path String)
+  ;; The sources a source-limited observer observes; none observes all.
+  (source-paths (__tl_dyn-array String))
   (discard-only bool)
   ;; The last provenance a source-limited observer compared against its
-  ;; source, and whether it was a different file.
+  ;; sources, and whether it named none of them.
   (provenance i64)
   (provenance-skips bool))
 
@@ -3781,7 +3783,7 @@
           context
           callback
           (TcContext 0 (TcJobState 0) 0 0 0 0 0)
-          ""
+          (__tl_make-array String 0)
           false
           -1
           true)))
@@ -3791,6 +3793,7 @@
           (ptr->int (__tl_array-data cell)))
         : i64))))
 
+;; Add `path` to the sources the observer observes.
 (define (tc-semantic-observer-limit-to-source!
   [observer : TcSemanticObserver]
   [path : String]) : unit
@@ -3800,7 +3803,14 @@
         (int->ptr
           (cast observer.address : u64)
           : (MutPtr TcSemanticObserverData))]
-      (set! (deref cell).source-path path))))
+      [paths : (__tl_dyn-array String) (deref cell).source-paths]
+      (__tl_array-push! paths path)
+      (set! (deref cell).source-paths paths))))
+
+(define (tc-path-listed? [paths : (& (__tl_dyn-array String))] [path : (& str)]) : bool
+  (for [index (iterator.range 0 (array-length paths))]
+    (when (string.eq (& (array-ref paths index)) path) (return true)))
+  false)
 
 (define (tc-semantic-observer-set-discard-only!
   [observer : TcSemanticObserver]
@@ -3844,7 +3854,7 @@
     (!= observer.address 0)
     (let
       [data (tc-state-cell-read observer.address TcSemanticObserverData)]
-      (string.eq (& data.source-path) ""))))
+      (= (array-length data.source-paths) 0))))
 
 ;; Whether a source-limited observer skips the declaration checked at `path`
 ;; in `ctx`. A package build checks package-owned paths; the declaration's
@@ -3859,8 +3869,8 @@
     (let
       [data (tc-state-cell-read observer.address TcSemanticObserverData)]
       (and
-        (not (string.eq (& data.source-path) ""))
-        (not (string.eq (& data.source-path) path))
+        (> (array-length data.source-paths) 0)
+        (not (tc-path-listed? (& data.source-paths) path))
         (let
           [provenance : i64 (tc-context-provider-provenance-id ctx)]
           (cond
@@ -3870,8 +3880,8 @@
               (let
                 [skips : bool
                   (not
-                    (string.eq
-                      (& data.source-path)
+                    (tc-path-listed?
+                      (& data.source-paths)
                       (& (ci.intern-str provenance))))]
                 (unsafe
                   (let
@@ -39327,9 +39337,46 @@
     (unsafe
       (set! (deref data).current-block -1)
       (set! (deref data).current-path "")
-      (set! (deref data).target-path path)
+      ;; The state owns its targets, whatever arena is current.
+      (set!
+        (deref data).target-paths
+        (in-arena
+          (arena.from-raw-handle (deref data).fixed-storage-arena)
+          (__tl_make-array path)))
       (set! (deref data).block-len 0)
       (set! (deref data).enabled true))))
+
+;; The source a tracker attributes the declaration checked at `path` to: a
+;; package build checks package-owned paths, and the declaration's provenance
+;; names the tracked source file.
+(define (tc-unused-unsafe-source-path
+  [state : TcUnusedUnsafeState]
+  [ctx : TcContext]
+  [path : String]) : String
+  ;; Every declaration of every check asks; only a tracked check reads more.
+  (unless (tc-unused-unsafe-tracking-enabled? state) (return path))
+  (let
+    [provenance : i64 (tc-context-provider-provenance-id ctx)]
+    [targets : (__tl_dyn-array String)
+      (unsafe
+        (deref (tc-unused-unsafe-state-view state)).target-paths)]
+    (if (or (< provenance 0) (tc-path-listed? (& targets) (& path)))
+      path
+      (ci.intern-str provenance))))
+
+;; Also record the unsafe blocks of `path` while tracking is on.
+(define (tc-unused-unsafe-track-path!
+  [state : TcUnusedUnsafeState]
+  [path : String]) : unit
+  (let
+    [data : (MutPtr TcUnusedUnsafeStateData) (tc-unused-unsafe-state-ptr state)]
+    (unsafe
+      (let
+        [paths : (__tl_dyn-array String) (deref data).target-paths]
+        (in-arena
+          (arena.from-raw-handle (deref data).fixed-storage-arena)
+          (__tl_array-push! paths path))
+        (set! (deref data).target-paths paths)))))
 
 (define (tc-unused-unsafe-tracking-clear! [state : TcUnusedUnsafeState]) : unit
   (let
@@ -39341,7 +39388,11 @@
       (set! (deref data).enabled false)
       (set! (deref data).current-block -1)
       (set! (deref data).current-path "")
-      (set! (deref data).target-path "")))
+      (set!
+        (deref data).target-paths
+        (in-arena
+          (arena.from-raw-handle (deref data).fixed-storage-arena)
+          (__tl_make-array String 0)))))
   (unsafe
     (set! (deref (tc-unused-unsafe-state-ptr state)).block-len 0)))
 
@@ -39511,7 +39562,7 @@
     [data : TcUnusedUnsafeStateData (tc-unused-unsafe-state-data state)]
     [prev : i64 data.current-block]
     (if data.enabled
-      (if (string.eq data.current-path data.target-path)
+      (if (tc-path-listed? (& data.target-paths) (& data.current-path))
         (match span
           [(Some real-span)
             (let
@@ -149912,7 +149963,10 @@
                   [prev-path : String
                     (tc-unused-unsafe-set-current-path!
                       unused-unsafe
-                      (tc-global-shared-view decl-path))]
+                      (tc-unused-unsafe-source-path
+                        unused-unsafe
+                        decl-ctx
+                        (tc-global-shared-view decl-path)))]
                   [prev-selected-path : String
                     (tc-selected-source-path-set!
                       decl-ctx

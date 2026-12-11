@@ -3085,7 +3085,6 @@
               (compiler_check_core.CompilerCheckObserver.Observed
                 (lint_driver_core.selfhost-lint-must-use-observation
                   (& collector)
-                  path
                   (arena.raw-handle facts-arena)))
               compiler_check_core.CompilerCheckObserver.Unobserved)
             track-unsafe?
@@ -3104,8 +3103,6 @@
         [lint-result : lint_result.LintResult
           (lint_driver_core.selfhost-lint-collector-result
             collector
-            path
-            text
             unsafe-findings
             (& config.policy))]
         [lint-diags : json.JsonSeq

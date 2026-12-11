@@ -113373,6 +113373,12 @@
   ;; `macro-type-literal-body-bases` (#9633). Reset with the provider caches.
   (macro-type-literal-bodies tc_i64_i64_map.Map)
   (macro-type-literal-body-bases i64)
+  ;; The transformer bodies, by expression id in the pools at
+  ;; `macro-inert-body-bases`, in which no macro call can fire, each with the
+  ;; `macro-inert-body-stamp` it was read under. Cleared when the macro name
+  ;; set changes, and with the provider caches.
+  (macro-inert-bodies tc_i64_i64_map.Map)
+  (macro-inert-body-bases i64)
   ;; Canonical dependency-catalog route metrics. The fixed cell belongs to the
   ;; TcJobState's lazy macro-walk storage, so interleaved jobs and resets never
   ;; observe or erase one another's verification counters.
@@ -113537,6 +113543,8 @@
     (tc_i64_i64_map.with-capacity 16)
     -1
     (cast 0 : u64)
+    (tc_i64_i64_map.with-capacity 16)
+    0
     (tc_i64_i64_map.with-capacity 16)
     0
     (__tl_make-array i64 13)
@@ -121648,6 +121656,7 @@
       (tc-macro-walk-field state macro-expand-macro-name-set)]
     (macro-name-set-rebuild! state names (&mut set))
     (tc-macro-walk-set! state macro-expand-macro-name-set set)
+    (macro-inert-bodies-clear! state)
     (ctfe_support.ctfe-visible-macro-names-reset-for-state!
       (tc-macro-ctfe-state state))
     (let
@@ -130562,6 +130571,7 @@
     (tc_i64_i64_map.clear-ref! (&mut providers))
     (tc_i64_i64_map.clear-ref! (&mut modules))
     (tc_i64_i64_map.clear-ref! (&mut bodies))
+    (macro-inert-bodies-clear! state)
     (tc-macro-walk-set! state macro-provider-cache providers)
     (tc-macro-walk-set! state macro-type-literal-bodies bodies)
     (tc-macro-walk-set! state macro-opaque-module-providers modules)
@@ -132799,7 +132809,7 @@
       [eval-body : ast.AstExpr
         (if (or
           (< body-id 0)
-          (macro-expr-id-might-fire?
+          (macro-body-might-fire?
             (tc-context-macro-state ctx)
             (tc-context-expr-bases ctx)
             body-id))
@@ -141142,6 +141152,64 @@
         (let
           [ids : ast.AstExprList (ast.ast-expr-child-ids node)]
           (macro-expr-list-might-fire? state expr-bases (& ids)))])))
+
+;; The flags that can make a name pending once set (both only ever turn on).
+(define (macro-inert-body-stamp) : i64
+  (+
+    1
+    (if cis.intern-expression-names-issued?
+      1
+      0)
+    (if ctfe_support.ctfe-reflected-root-names-issued
+      2
+      0)))
+
+(define (macro-inert-bodies-clear! [state : TcMacroState]) : unit
+  (let
+    [bodies : tc_i64_i64_map.Map (tc-macro-walk-field state macro-inert-bodies)]
+    (tc_i64_i64_map.clear-ref! (&mut bodies))
+    (tc-macro-walk-set! state macro-inert-bodies bodies)))
+
+;; `macro-expr-id-might-fire?` of a transformer body, which every expansion
+;; of its macro asks. A body read as unable to fire is remembered when the
+;; read met no pending name: its answer then rests on the body, the macro
+;; name set and the stamp's flags alone, so an unchanged stamp repeats it.
+(define (macro-body-might-fire?
+  [state : TcMacroState]
+  [bases : i64]
+  [body-id : i64]) : bool
+  (let
+    [bodies : tc_i64_i64_map.Map (tc-macro-walk-field state macro-inert-bodies)]
+    [stamp : i64 (macro-inert-body-stamp)]
+    (unless
+      (= (tc-macro-walk-field state macro-inert-body-bases) bases)
+      (tc_i64_i64_map.clear-ref! (&mut bodies))
+      (tc-macro-walk-set! state macro-inert-body-bases bases))
+    (if (= (tc_i64_i64_map.get-value-or (& bodies) body-id -1) stamp)
+      (begin
+        (tc-macro-walk-set! state macro-inert-bodies bodies)
+        false)
+      (let
+        [observed : bool (tc-macro-walk-field state macro-expression-observed)]
+        [_reset : unit
+          (tc-macro-walk-set! state macro-expression-observed false)]
+        [fires : bool (macro-expr-id-might-fire? state bases body-id)]
+        [pending : bool (tc-macro-walk-field state macro-expression-observed)]
+        (tc-macro-walk-set!
+          state
+          macro-expression-observed
+          (or observed pending))
+        (unless
+          (or fires pending)
+          (when
+            (tc_i64_i64_map.needs-grow? (&mut bodies))
+            (in-arena
+              (unsafe
+                (arena.from-raw-handle (tc-macro-state-owner-arena state)))
+              (tc_i64_i64_map.grow! (&mut bodies))))
+          (tc_i64_i64_map.insert-ref! (&mut bodies) body-id stamp))
+        (tc-macro-walk-set! state macro-inert-bodies bodies)
+        fires))))
 
 ;; Decl-level companion to `macro-expr-id-might-fire?`. Returns true only for the
 ;; value-bearing decl kinds whose entire macro-expandable surface is a single

@@ -20602,6 +20602,9 @@
   [name : i64]) : ResultLowerExpr
   (let
     [arm-body : i64 (lower-state-deferred-arm-body state)]
+    (when
+      (lower-bind-payload-snapshot-slot? ctx state arm-body (& resolved) name)
+      (return (lower-bind-payload-snapshot-slot ctx state base offset resolved)))
     (if (and
       (>= arm-body 0)
       (lower-deferred-copy-type?
@@ -20634,6 +20637,112 @@
         offset
         resolved
         scrut-reg-group?))))
+
+;; A register-resident Copy aggregate matched through a shared reference and
+;; borrowed in its arm is bound as a snapshot slot: one `CopyBytes` from the
+;; payload into fresh storage the binding owns, whose address every borrow
+;; reuses (a view place) and from which every read loads. The by-value form
+;; would load the words at the bind and store them again into a fresh slot at
+;; each borrow. The snapshot is taken at the bind, so a later write to the
+;; scrutinee's storage never reaches the binding; the optimizer's read-only
+;; copy elision (`copy_fwd`) may still retarget the slot at the payload when
+;; nothing can write that storage before the slot's last use.
+(define (lower-bind-payload-snapshot-slot?
+  [ctx : tc_core.TcContext]
+  [state : LowerState]
+  [arm-body : i64]
+  [resolved : (& ast.AstType)]
+  [name : i64]) : bool
+  (and
+    (>= arm-body 0)
+    (lower-type-inline-struct-or-enum? ctx resolved)
+    (lower-type-register-resident? ctx resolved)
+    (tc_core.tc-borrowed-binding-by-value? ctx (deref resolved))
+    (not
+      (compiler-lower-function-state-name-written?
+        (lower-state-function-state state)
+        name))
+    (= (lower-snapshot-slot-scan ctx arm-body name) 1)))
+
+(define (lower-bind-payload-snapshot-slot
+  [ctx : tc_core.TcContext]
+  [state : LowerState]
+  [base : (& ir.CompilerIrValue)]
+  [offset : i64]
+  [resolved : ast.AstType]) : ResultLowerExpr
+  (let
+    [size : i64 (lower-type-size ctx (& resolved))]
+    (match (try (lower-reserve-inline-storage state size (& resolved)))
+      [(LowerExpr.Expr slot-state slot _)
+        (match (lower-gep-byte slot-state base offset)
+          [(LowerExpr.Expr src-state src _)
+            (match slot
+              [(ir.CompilerIrValue.Var slot-var)
+                (ResultLowerExpr.Ok
+                  (LowerExpr.Expr
+                    (lower-state-pattern-place-mark
+                      (lower-copy-bytes-compact src-state (& slot) 0 src 0 size)
+                      slot-var
+                      2)
+                    slot
+                    resolved))]
+              [_
+                (ResultLowerExpr.Err
+                  (lower-err
+                    "lower: snapshot slot did not materialize a variable"))])])])))
+
+;; Whether an arm body shared-borrows `name` (1), mentions it inside a lambda
+;; (2: the snapshot form is refused), or neither (0). Call-site auto-borrows
+;; are read from the checked expressions, where they are explicit borrows.
+(define (lower-snapshot-slot-scan
+  [ctx : tc_core.TcContext]
+  [id : i64]
+  [name : i64]) : i64
+  (let
+    [semantic : i64 (lower-context-semantic-id (& ctx) id)]
+    [expr : ast.AstExpr
+      (if (< semantic 0)
+        (lower-context-expr-get ctx id)
+        (tc_core.tc-context-expr-get ctx semantic))]
+    (match (& expr)
+      [(ast.AstExpr.Borrow false _ place)
+        (if (lower-snapshot-slot-var-place? ctx place name)
+          1
+          (lower-snapshot-slot-scan ctx place name))]
+      [(ast.AstExpr.Lambda _)
+        (if (lower-deferred-copy-mentions? ctx expr name)
+          2
+          0)]
+      [_
+        (let
+          [children : ast.AstExprList (ast.ast-expr-child-ids expr)]
+          [index : i64 0]
+          [code : i64 0]
+          (while (and (< code 2) (< index children.len))
+            (set!
+              code
+              (bit-or
+                code
+                (lower-snapshot-slot-scan
+                  ctx
+                  (ast.ast-expr-list-get (& children) index -1)
+                  name)))
+            (+= index 1))
+          code)])))
+
+(define (lower-snapshot-slot-var-place?
+  [ctx : tc_core.TcContext]
+  [id : i64]
+  [name : i64]) : bool
+  (let
+    [semantic : i64 (lower-context-semantic-id (& ctx) id)]
+    [expr : ast.AstExpr
+      (if (< semantic 0)
+        (lower-context-expr-get ctx id)
+        (tc_core.tc-context-expr-get ctx semantic))]
+    (match (ast.ast-expr-unspan expr)
+      [(ast.AstExpr.Var var) (= var name)]
+      [_ false])))
 
 ;; A scalar that a deferred Copy binding may read from its address at each use.
 (define (lower-deferred-copy-type? [ty : ast.AstType]) : bool

@@ -1353,16 +1353,6 @@
           decl-index
           -1)))))
 
-;; Whether the declaration at `decl-index` came from a macro expansion.
-(define (compiler-symbols-decl-generated?
-  [symbols : (& symbols CompilerSymbols)]
-  [decl-index : i64]) : bool
-  (let
-    [decls : (__tl_dyn-array ast.AstDecl) (compiler-symbols-decls symbols)]
-    (match (ast.ast-decl-generated-meta (& (array-ref decls decl-index)))
-      [(No) false]
-      [_ true])))
-
 (define (compiler-symbols-add-value-in-module-id
   [symbols : (& CompilerSymbols)]
   [module-id : i64]

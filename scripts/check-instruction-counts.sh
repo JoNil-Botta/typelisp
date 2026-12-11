@@ -774,7 +774,8 @@ insn_download_artifact() {
 #   Sets INSN_REF_STATUS to ok, queued, in_progress, absent, rejected or api-error,
 #   INSN_REF_PROVEN_BUILDABLE to yes/no (yes when the producing reference job
 #   succeeded and published a structurally valid, provenance- and tree-verified
-#   hosted record for COMMIT), and INSN_REF_RUN / INSN_REF_ATTEMPT.
+#   hosted record for COMMIT), INSN_REF_RUN / INSN_REF_ATTEMPT, and
+#   INSN_REF_COALESCED to yes when sc_run_coalesced.
 insn_resolve_reference() {
     _irr_commit=$1
     _irr_head_meta=$2
@@ -783,6 +784,7 @@ insn_resolve_reference() {
     : > "$_irr_dest/reasons"
     INSN_REF_RUN=
     INSN_REF_ATTEMPT=
+    INSN_REF_COALESCED=no
     INSN_REF_PROVEN_BUILDABLE=no
     if ! insn_api "repos/$GITHUB_REPOSITORY/actions/workflows/$(basename "$SC_REFERENCE_WORKFLOW")/runs?event=push&branch=main&head_sha=$_irr_commit&per_page=50" \
         "$_irr_dest/runs.json"; then
@@ -812,6 +814,9 @@ insn_resolve_reference() {
         INSN_REF_STATUS=api-error
         echo "reference: invalid jobs JSON for run $INSN_REF_RUN" >> "$_irr_dest/reasons"
         return 0
+    fi
+    if sc_run_coalesced "$(printf '%s' "$_irr_sel" | cut -f4)" "$_irr_dest/jobs.json"; then
+        INSN_REF_COALESCED=yes
     fi
     INSN_REF_ATTEMPT=$(printf '%s' "$_irr_jobstate" | cut -f1)
     _irr_jobstatus=$(printf '%s' "$_irr_jobstate" | cut -f2)
@@ -1503,132 +1508,174 @@ insn_cmd_main_check() {
     fi
     _icmc_out=target/insn-exec/main-check
     rm -rf -- "$_icmc_out"
-    mkdir -p "$_icmc_out"
+    mkdir -p "$_icmc_out/measured"
 
     # Fetch HEAD's own insn-exec-reference from this run's `measure` job.
     insn_fetch_head_reference "$_icmc_c" "$_icmc_out" || insn_fail "main-check: $INSN_HEAD_ERR"
-    _icmc_head_rec=$INSN_HEAD_REC
+    _icmc_cases=$(all_instruction_cases_csv) || exit 1
 
-    # Resolve parent P's TypeLisp reference (wait if pending; allow pre-cutover legacy baseline).
-    _icmc_waited=0
-    while :; do
-        _icmc_pdir="$_icmc_out/parent-$_icmc_waited"
-        insn_resolve_reference "$_icmc_p" "$_icmc_head_rec" "$_icmc_pdir"
+    # A merge burst cancels the push runs it supersedes before their `measure`
+    # starts (sc_run_coalesced), so no run checked those merges: measure each
+    # once on this runner and check it against its own parent under its own
+    # declarations, exactly as its own run would have.
+    _icmc_skipped=
+    while insn_resolve_reference "$_icmc_p" "$INSN_HEAD_REC" "$_icmc_out/run-$_icmc_p" &&
+        [ "$INSN_REF_COALESCED" = yes ]; do
+        _icmc_skipped="$_icmc_p $_icmc_skipped"
+        _icmc_p=$(insn_first_parent "$_icmc_p") || insn_fail "main-check: no parent of skipped merge $_icmc_p"
+    done
+    _icmc_rc=0
+    for _icmc_s in $_icmc_skipped; do
+        insn_log "main-check: checking skipped merge $_icmc_s (its push run was coalesced)"
+        insn_run_fallback "$_icmc_s" "$_icmc_c" "$_icmc_cases" "$_icmc_out/measured/$_icmc_s.tsv" head-fallback ||
+            insn_fail "main-check: measuring skipped merge $_icmc_s failed"
+        insn_main_check_commit "$_icmc_s" "$_icmc_out/measured/$_icmc_s.tsv" \
+            "$(insn_filter_base_cases "$_icmc_s" "$_icmc_cases")" "$_icmc_out/skipped-$_icmc_s" "$_icmc_out/measured" || _icmc_rc=1
+    done
+    insn_main_check_commit "$_icmc_c" "$INSN_HEAD_REC" "$_icmc_cases" "$_icmc_out" "$_icmc_out/measured" || _icmc_rc=1
+    return "$_icmc_rc"
+}
+
+# insn_main_check_commit C HEAD_REC CASES OUT MEASURED  ->  check merge C's
+#   record against its first parent P under C's own declarations; P's record is
+#   MEASURED/P.tsv when P is a skipped merge, else P's reference or a fallback.
+insn_main_check_commit() {
+    _imcc_c=$1
+    _imcc_head_rec=$2
+    _imcc_valid_cases=$3
+    _imcc_out=$4
+    _imcc_measured=$5
+    _imcc_p=$(git rev-parse "$_imcc_c^1")
+    _imcc_co=$(git rev-parse HEAD)
+    mkdir -p "$_imcc_out"
+
+    # Resolve parent P's TypeLisp reference (wait if pending; allow pre-cutover
+    # legacy baseline), unless P is a skipped merge this run already measured.
+    _imcc_waited=0
+    INSN_REF_STATUS=measured
+    while [ ! -f "$_imcc_measured/$_imcc_p.tsv" ]; do
+        _imcc_pdir="$_imcc_out/parent-$_imcc_waited"
+        insn_resolve_reference "$_imcc_p" "$_imcc_head_rec" "$_imcc_pdir"
         if [ "$INSN_REF_STATUS" = ok ]; then break; fi
-        if git cat-file -e "$_icmc_p:perf/insn-exec-baseline.tsv" 2>/dev/null; then break; fi
-        _icmc_delay=$(sc_reference_poll_delay "$INSN_REF_STATUS" "$_icmc_waited" \
+        if git cat-file -e "$_imcc_p:perf/insn-exec-baseline.tsv" 2>/dev/null; then break; fi
+        _imcc_delay=$(sc_reference_poll_delay "$INSN_REF_STATUS" "$_imcc_waited" \
             "$INSN_WAIT_SECONDS" "$INSN_POLL_SECONDS") || break
-        insn_log "main-check: parent $_icmc_p insn-exec reference is $INSN_REF_STATUS; waiting ${_icmc_delay}s"
-        sleep "$_icmc_delay"
-        _icmc_waited=$((_icmc_waited + _icmc_delay))
+        insn_log "main-check: parent $_imcc_p insn-exec reference is $INSN_REF_STATUS; waiting ${_imcc_delay}s"
+        sleep "$_imcc_delay"
+        _imcc_waited=$((_imcc_waited + _imcc_delay))
     done
 
-    _icmc_valid_cases=$(all_instruction_cases_csv) || exit 1
-    _icmc_base_tl="$_icmc_out/parent-tl.tsv"
-    _icmc_eff_p=$_icmc_p
-    if [ "$INSN_REF_STATUS" = ok ]; then
-        cp "$_icmc_pdir/record.tsv" "$_icmc_base_tl"
-        _icmc_base_src="reference run $INSN_REF_RUN attempt $INSN_REF_ATTEMPT"
-    elif extract_legacy_tl_baseline "$_icmc_p" "$_icmc_base_tl"; then
-        _icmc_base_src="pre-cutover legacy baseline at $_icmc_p"
-        insn_log "main-check: using pre-cutover legacy TypeLisp baseline at $_icmc_p"
+    _imcc_base_tl="$_imcc_out/parent-tl.tsv"
+    _imcc_eff_p=$_imcc_p
+    _imcc_used_fallback=0
+    if [ "$INSN_REF_STATUS" = measured ]; then
+        cp "$_imcc_measured/$_imcc_p.tsv" "$_imcc_base_tl"
+        _imcc_used_fallback=1
+        _imcc_base_src="in-place measurement on ledger runner (push run coalesced)"
+    elif [ "$INSN_REF_STATUS" = ok ]; then
+        cp "$_imcc_pdir/record.tsv" "$_imcc_base_tl"
+        _imcc_base_src="reference run $INSN_REF_RUN attempt $INSN_REF_ATTEMPT"
+    elif extract_legacy_tl_baseline "$_imcc_p" "$_imcc_base_tl"; then
+        _imcc_base_src="pre-cutover legacy baseline at $_imcc_p"
+        insn_log "main-check: using pre-cutover legacy TypeLisp baseline at $_imcc_p"
     elif [ "$INSN_REF_STATUS" = rejected ] || [ "$INSN_REF_STATUS" = absent ] || [ "$INSN_REF_STATUS" = queued ]; then
-        insn_log "main-check: no usable parent insn-exec reference for $_icmc_p ($INSN_REF_STATUS):"
-        sed 's/^/  /' "$_icmc_pdir/reasons" >&2
+        insn_log "main-check: no usable parent insn-exec reference for $_imcc_p ($INSN_REF_STATUS):"
+        sed 's/^/  /' "$_imcc_pdir/reasons" >&2
         [ "${TYPELISP_SELF_COMPILE_TOOLS_READY:-}" = true ] ||
             insn_fail "main-check: fallback measurement requires Linux instruction-count tools (TYPELISP_SELF_COMPILE_TOOLS_READY=true)"
-        _icmc_orig_ref_status=$INSN_REF_STATUS
-        _icmc_orig_ref_buildable=${INSN_REF_PROVEN_BUILDABLE:-no}
-        _icmc_used_fallback=0
-        if insn_run_fallback "$_icmc_p" "$_icmc_c" "$_icmc_valid_cases" "$_icmc_base_tl" parent-fallback; then
-            _icmc_used_fallback=1
-            _icmc_base_src="in-place fallback on ledger runner (parent reference $_icmc_orig_ref_status)"
-        elif [ "$_icmc_orig_ref_buildable" = yes ]; then
-            insn_fail "main-check: fallback measurement of $_icmc_p failed (commit has a valid hosted reference that differs only in measurement identity; refusing to walk past buildable parent)"
-        elif [ "$_icmc_orig_ref_status" = queued ]; then
-            insn_fail "main-check: fallback measurement of $_icmc_p failed (parent reference queued)"
+        _imcc_orig_ref_status=$INSN_REF_STATUS
+        _imcc_orig_ref_buildable=${INSN_REF_PROVEN_BUILDABLE:-no}
+        if insn_run_fallback "$_imcc_p" "$_imcc_co" "$_imcc_valid_cases" "$_imcc_base_tl" parent-fallback; then
+            _imcc_used_fallback=1
+            _imcc_base_src="in-place fallback on ledger runner (parent reference $_imcc_orig_ref_status)"
+        elif [ "$_imcc_orig_ref_buildable" = yes ]; then
+            insn_fail "main-check: fallback measurement of $_imcc_p failed (commit has a valid hosted reference that differs only in measurement identity; refusing to walk past buildable parent)"
+        elif [ "$_imcc_orig_ref_status" = queued ]; then
+            insn_fail "main-check: fallback measurement of $_imcc_p failed (parent reference queued)"
         else
-            insn_walk_unbuildable_base "$_icmc_p" "$_icmc_c" "$_icmc_valid_cases" "$_icmc_head_rec" \
-                "$_icmc_base_tl" "$_icmc_out/unbuildable-walk" parent-fallback
-            _icmc_eff_p=$INSN_EFF_BASE
-            _icmc_base_src=$INSN_EFF_SRC
-            _icmc_used_fallback=$INSN_EFF_FROM_FALLBACK
-        fi
-        if [ "$_icmc_used_fallback" -eq 1 ] && ! insn_records_comparable "$_icmc_head_rec" "$_icmc_base_tl" >/dev/null 2>&1; then
-            insn_log "main-check: ledger runner identity differs from measure job; measuring $_icmc_c in place for comparability"
-            _icmc_head_rec="$_icmc_out/head-fallback.tsv"
-            insn_run_fallback "$_icmc_c" "$_icmc_c" "$_icmc_valid_cases" "$_icmc_head_rec" head-fallback ||
-                insn_fail "main-check: fallback measurement of $_icmc_c failed"
-            _icmc_base_src="$_icmc_base_src (head re-measured on ledger runner)"
+            insn_walk_unbuildable_base "$_imcc_p" "$_imcc_co" "$_imcc_valid_cases" "$_imcc_head_rec" \
+                "$_imcc_base_tl" "$_imcc_out/unbuildable-walk" parent-fallback
+            _imcc_eff_p=$INSN_EFF_BASE
+            _imcc_base_src=$INSN_EFF_SRC
+            _imcc_used_fallback=$INSN_EFF_FROM_FALLBACK
         fi
     else
-        sed 's/^/  /' "$_icmc_pdir/reasons" >&2
-        insn_fail "main-check: no usable parent insn-exec reference for $_icmc_p ($INSN_REF_STATUS)"
+        sed 's/^/  /' "$_imcc_pdir/reasons" >&2
+        insn_fail "main-check: no usable parent insn-exec reference for $_imcc_p ($INSN_REF_STATUS)"
+    fi
+    if [ "$_imcc_used_fallback" -eq 1 ] && ! insn_records_comparable "$_imcc_head_rec" "$_imcc_base_tl" >/dev/null 2>&1; then
+        insn_log "main-check: ledger runner identity differs from measure job; measuring $_imcc_c in place for comparability"
+        _imcc_head_rec="$_imcc_out/head-fallback.tsv"
+        insn_run_fallback "$_imcc_c" "$_imcc_co" "$_imcc_valid_cases" "$_imcc_head_rec" head-fallback ||
+            insn_fail "main-check: fallback measurement of $_imcc_c failed"
+        _imcc_base_src="$_imcc_base_src (head re-measured on ledger runner)"
     fi
 
-    # Check declarations added by this merge commit.
-    _icmc_decl_parsed="$_icmc_out/decl-parsed.tsv"
-    : > "$_icmc_decl_parsed"
-    _icmc_decl_probs=
-    git diff --name-status -M "$_icmc_p" "$_icmc_c" -- "$INSN_DECL_DIR" > "$_icmc_out/declarations.diff"
+    # Check declarations added by this merge commit, as of this commit.
+    _imcc_decl_parsed="$_imcc_out/decl-parsed.tsv"
+    : > "$_imcc_decl_parsed"
+    _imcc_decl_probs=
+    git diff --name-status -M "$_imcc_p" "$_imcc_c" -- "$INSN_DECL_DIR" > "$_imcc_out/declarations.diff"
 
-    if [ -s "$_icmc_out/declarations.diff" ]; then
-        _icmc_pr=
-        _icmc_sel=
-        if insn_api "repos/$GITHUB_REPOSITORY/commits/$_icmc_c/pulls" "$_icmc_out/pulls.json"; then
-            _icmc_sel=$(sc_merged_prs "$_icmc_out/pulls.json" "$_icmc_c")
+    if [ -s "$_imcc_out/declarations.diff" ]; then
+        _imcc_pr=
+        _imcc_sel=
+        if insn_api "repos/$GITHUB_REPOSITORY/commits/$_imcc_c/pulls" "$_imcc_out/pulls.json"; then
+            _imcc_sel=$(sc_merged_prs "$_imcc_out/pulls.json" "$_imcc_c")
         fi
-        if [ -z "$_icmc_sel" ] && insn_api "repos/$GITHUB_REPOSITORY/pulls?state=closed&base=main&sort=updated&direction=desc&per_page=100" "$_icmc_out/closed-pulls.json"; then
-            _icmc_sel=$(sc_merged_prs "$_icmc_out/closed-pulls.json" "$_icmc_c")
+        if [ -z "$_imcc_sel" ] && insn_api "repos/$GITHUB_REPOSITORY/pulls?state=closed&base=main&sort=updated&direction=desc&per_page=100" "$_imcc_out/closed-pulls.json"; then
+            _imcc_sel=$(sc_merged_prs "$_imcc_out/closed-pulls.json" "$_imcc_c")
         fi
-        if [ -n "$_icmc_sel" ] && [ "$(printf '%s\n' "$_icmc_sel" | wc -l | tr -d ' ')" -eq 1 ]; then
-            _icmc_pr=$(printf '%s' "$_icmc_sel" | cut -f1)
+        if [ -n "$_imcc_sel" ] && [ "$(printf '%s\n' "$_imcc_sel" | wc -l | tr -d ' ')" -eq 1 ]; then
+            _imcc_pr=$(printf '%s' "$_imcc_sel" | cut -f1)
         fi
-        if [ -z "$_icmc_pr" ]; then
+        if [ -z "$_imcc_pr" ]; then
             # Fail closed: require GitHub PR attribution rather than trusting the filename alone.
-            _icmc_decl_probs="cannot attribute $INSN_DECL_DIR change on $_icmc_c to a single merged PR"
+            _imcc_decl_probs="cannot attribute $INSN_DECL_DIR change on $_imcc_c to a single merged PR"
         else
-            _icmc_own="$INSN_DECL_DIR/pr-$_icmc_pr.tsv"
-            _icmc_b_has_own=no
-            git cat-file -e "$_icmc_p:$_icmc_own" 2>/dev/null && _icmc_b_has_own=yes
-            _icmc_decl_probs=$(insn_declaration_diff_check "$_icmc_pr" "$_icmc_out/declarations.diff" "$_icmc_b_has_own") || true
-            if [ -z "$_icmc_decl_probs" ] && [ -L "$_icmc_own" ]; then
-                _icmc_decl_probs="declaration file must not be a symlink: $_icmc_own"
-            elif [ -z "$_icmc_decl_probs" ] && [ -f "$_icmc_own" ]; then
-                if ! _icmc_parsed=$(insn_declaration_parse "$_icmc_own" "$_icmc_valid_cases"); then
-                    _icmc_decl_probs="malformed $_icmc_own: $_icmc_parsed"
+            _imcc_own="$INSN_DECL_DIR/pr-$_imcc_pr.tsv"
+            _imcc_b_has_own=no
+            git cat-file -e "$_imcc_p:$_imcc_own" 2>/dev/null && _imcc_b_has_own=yes
+            _imcc_decl_probs=$(insn_declaration_diff_check "$_imcc_pr" "$_imcc_out/declarations.diff" "$_imcc_b_has_own") || true
+            _imcc_mode=$(git ls-tree "$_imcc_c" -- "$_imcc_own" | cut -d ' ' -f1)
+            if [ -z "$_imcc_decl_probs" ] && [ "$_imcc_mode" = 120000 ]; then
+                _imcc_decl_probs="declaration file must not be a symlink: $_imcc_own"
+            elif [ -z "$_imcc_decl_probs" ] && [ -n "$_imcc_mode" ]; then
+                git show "$_imcc_c:$_imcc_own" > "$_imcc_out/own.tsv"
+                if ! _imcc_parsed=$(insn_declaration_parse "$_imcc_out/own.tsv" "$_imcc_valid_cases"); then
+                    _imcc_decl_probs="malformed $_imcc_own: $_imcc_parsed"
                 else
-                    printf '%s\n' "$_icmc_parsed" > "$_icmc_decl_parsed"
+                    printf '%s\n' "$_imcc_parsed" > "$_imcc_decl_parsed"
                 fi
             fi
         fi
     fi
 
-    _icmc_new=$(new_cases_between "$_icmc_eff_p" "$_icmc_valid_cases")
-    _icmc_res="$_icmc_out/result.tsv"
-    printf 'metric\tbase_ir\thead_ir\tdelta\tpct\tstatus\tdeclared_max_ir\tsuite\tbase_commit\thead_commit\tbase_source\n' > "$_icmc_res"
+    _imcc_new=$(new_cases_between "$_imcc_eff_p" "$_imcc_valid_cases")
+    _imcc_res="$_imcc_out/result.tsv"
+    printf 'metric\tbase_ir\thead_ir\tdelta\tpct\tstatus\tdeclared_max_ir\tsuite\tbase_commit\thead_commit\tbase_source\n' > "$_imcc_res"
 
-    _icmc_rc=0
-    if ! compare_tl_counts "$_icmc_base_tl" "$_icmc_head_rec" "$_icmc_decl_parsed" \
-        "$_icmc_valid_cases" "$_icmc_new" "$_icmc_res" all "$_icmc_eff_p" "$_icmc_c" "$_icmc_base_src" \
-        > "$_icmc_out/diff.txt"; then
-        _icmc_rc=1
+    _imcc_rc=0
+    if ! compare_tl_counts "$_imcc_base_tl" "$_imcc_head_rec" "$_imcc_decl_parsed" \
+        "$_imcc_valid_cases" "$_imcc_new" "$_imcc_res" all "$_imcc_eff_p" "$_imcc_c" "$_imcc_base_src" \
+        > "$_imcc_out/diff.txt"; then
+        _imcc_rc=1
     fi
-    if [ -n "$_icmc_decl_probs" ]; then
-        printf '%s\n' "$_icmc_decl_probs" | sed 's/^/[ir-check] declaration: /' >&2
-        _icmc_rc=1
+    if [ -n "$_imcc_decl_probs" ]; then
+        printf '%s\n' "$_imcc_decl_probs" | sed 's/^/[ir-check] declaration: /' >&2
+        _imcc_rc=1
     fi
 
-    cat "$_icmc_out/diff.txt"
+    cat "$_imcc_out/diff.txt"
     insn_summary "### insn-exec main vs main^1"
     insn_summary ""
-    insn_summary "Comparing \`$_icmc_c\` against \`$_icmc_eff_p\` ($_icmc_base_src)"
-    if [ "$_icmc_rc" -eq 0 ]; then
-        insn_log "main-check passed: $_icmc_c vs $_icmc_eff_p"
+    insn_summary "Comparing \`$_imcc_c\` against \`$_imcc_eff_p\` ($_imcc_base_src)"
+    if [ "$_imcc_rc" -eq 0 ]; then
+        insn_log "main-check passed: $_imcc_c vs $_imcc_eff_p"
     else
-        insn_log "main-check FAILED: $_icmc_c regressed vs $_icmc_eff_p"
+        insn_log "main-check FAILED: $_imcc_c regressed vs $_imcc_eff_p"
     fi
-    return "$_icmc_rc"
+    return "$_imcc_rc"
 }
 
 # --- host-independent self-tests --------------------------------------------
@@ -2051,9 +2098,17 @@ self_test() {
         _mc_mode=ok
         _mc_head_a=100
         _mc_fb_calls=0
+        _mc_s1=none _mc_s2=none
+        _mc_s_jobs='{"jobs":[]}'
 
         insn_api() {
             case "$1" in
+                # Coalesced commits: run 300 was cancelled (before `measure` started).
+                *"head_sha=$_mc_s1"* | *"head_sha=$_mc_s2"*)
+                    _mc_x=${1#*head_sha=} && _mc_x=${_mc_x%%&*}
+                    printf '{"workflow_runs":[{"id":300,"run_number":3,"run_attempt":1,"status":"completed","conclusion":"cancelled","event":"push","head_branch":"main","head_sha":"%s","path":"%s","repository":{"full_name":"test/repo"},"head_repository":{"full_name":"test/repo"}}]}\n' "$_mc_x" "$SC_REFERENCE_WORKFLOW" > "$2"
+                    return 0
+                    ;;
                 "repos/test/repo/actions/runs/200/artifacts"*)
                     printf '{"artifacts":[{"id":201,"name":"%s","expired":false,"workflow_run":{"id":200}}]}\n' "$INSN_REF_ARTIFACT" > "$2"
                     return 0
@@ -2070,6 +2125,13 @@ self_test() {
                     ;;
                 "repos/test/repo/actions/runs/100/jobs"*)
                     printf '{"jobs":[{"run_attempt":1,"name":"%s","status":"completed","conclusion":"success"}]}\n' "$SC_REFERENCE_JOB_NAME" > "$2"
+                    return 0
+                    ;;
+                "repos/test/repo/actions/runs/300/jobs"*) printf '%s\n' "$_mc_s_jobs" > "$2"; return 0 ;;
+                "repos/test/repo/commits/"*"/pulls")
+                    _mc_x=${1#repos/test/repo/commits/} && _mc_x=${_mc_x%/pulls}
+                    [ -f "$SELF_TEST_DIR/mc-pr-$_mc_x" ] || return 1
+                    printf '[{"number":%s,"merge_commit_sha":"%s","merged_at":"t","base":{"ref":"main"},"head":{"sha":"h"}}]\n' "$(cat "$SELF_TEST_DIR/mc-pr-$_mc_x")" "$_mc_x" > "$2"
                     return 0
                     ;;
                 "repos/test/repo/actions/runs/100/artifacts"*)
@@ -2096,8 +2158,10 @@ self_test() {
         insn_run_fallback() {
             _mc_fb_calls=$((_mc_fb_calls + 1))
             printf '%s\n' "$_mc_fb_calls" > "$SELF_TEST_DIR/mc-fb-calls"
+            printf '%s ' "$1" >> "$SELF_TEST_DIR/mc-fb-commits"
             mkdir -p "$(dirname -- "$4")"
-            _st_write_rec "$4" "$1" "$_mc_ptree" 200 "valgrind-3.23.0" 100 500 "$5"
+            # shellcheck disable=SC2046
+            _st_write_rec "$4" "$1" "$_mc_ptree" 200 "valgrind-3.23.0" $(cat "$SELF_TEST_DIR/mc-ir-$1" 2>/dev/null || echo 100 500) "$5"
         }
 
         # 10a. --prepare: parent ok -> needs-tools=no
@@ -2163,6 +2227,32 @@ self_test() {
         : > "$GITHUB_OUTPUT"
         insn_cmd_main_check_prepare >/dev/null 2>&1 || exit 1
         grep -qxF 'needs-tools=no' "$GITHUB_OUTPUT" || { echo "prepare pre-cutover wanted needs-tools=no" >&2; exit 1; }
+
+        # 10j. A burst coalesced c0 -> s1 (declares +5 Ir on a) -> s2 -> h: each
+        # skipped merge is measured once and checked exactly against its own
+        # parent under its own declarations ("a h" Ir per measured commit).
+        git -c advice.detachedHead=false checkout -q "$_mc_c"
+        mkdir -p "$INSN_DECL_DIR"
+        printf 'benchmark/typelisp/a\t+5\tskipped merge\n' > "$INSN_DECL_DIR/pr-7.tsv"
+        git add "$INSN_DECL_DIR" && git commit -q -m s1 && _mc_s1=$(git rev-parse HEAD)
+        echo 7 > "$SELF_TEST_DIR/mc-pr-$_mc_s1"
+        git commit -q --allow-empty -m s2 && _mc_s2=$(git rev-parse HEAD)
+        git commit -q --allow-empty -m head
+        _mc_p=$_mc_c _mc_ptree=$_mc_ctree _mc_c=$(git rev-parse HEAD) _mc_ctree=$(git rev-parse 'HEAD^{tree}') _mc_mode=ok _mc_head_a=105
+        _mc_burst() { # S1_IR S2_IR WANT_RC WANT_MEASURED MESSAGE
+            echo "$1" > "$SELF_TEST_DIR/mc-ir-$_mc_s1" && echo "$2" > "$SELF_TEST_DIR/mc-ir-$_mc_s2"
+            : > "$SELF_TEST_DIR/mc-fb-commits" && _mc_rc=0
+            (insn_cmd_main_check) >/dev/null 2>&1 || _mc_rc=1
+            [ "$_mc_rc $(cat "$SELF_TEST_DIR/mc-fb-commits")" = "$3 $4" ] || { echo "main-check $5" >&2; exit 1; }
+        }
+        _mc_burst "105 500" "105 500" 0 "$_mc_s1 $_mc_s2 " "did not pass a burst measuring each skipped merge once"
+        _mc_burst "106 500" "105 500" 1 "$_mc_s1 $_mc_s2 " "passed a skipped merge beyond its own declaration"
+        _mc_burst "105 505" "105 500" 1 "$_mc_s1 $_mc_s2 " "let a later improvement mask an undeclared regression"
+        _mc_burst "100 500" "105 500" 1 "$_mc_s1 $_mc_s2 " "let an unused declaration cover a later regression"
+        # 10k. A measurement that started and was then cancelled is not
+        # coalesced: s2 is measured in place as h's parent and s1 is not walked to.
+        _mc_s_jobs=$(printf '{"jobs":[{"run_attempt":1,"name":"%s","status":"completed","conclusion":"cancelled","started_at":"t","steps":[{"name":"Set up job"}]}]}' "$SC_REFERENCE_JOB_NAME")
+        _mc_burst "105 500" "105 500" 0 "$_mc_s2 " "walked past a started-then-cancelled measurement"
     ) || { echo "self-test main-check prepare/fallback failed" >&2; _st_status=1; }
 
     # 11. Unbuildable-base first-parent ancestor fallback (finalize-ci and main-check).

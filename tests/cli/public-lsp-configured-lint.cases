@@ -1,0 +1,39 @@
+# LSP publishes the configured lint result `typelisp lint` reports for the
+# package (#7336): the manifest's level decides the severity, and a finding the
+# package baseline records as debt is not published while a new one is.
+do none
+target -
+opt -
+
+case lsp-configured-lint-baseline
+file typelisp.pkg
+(package (name "debt") (version "1") (kind "bin") (entry "main.tl")
+  (lint (rule single-begin deny) (baseline generate "debt.txt")))
+end-file
+file main.tl
+(define (old) : i64
+  (begin 1))
+
+(define (main) : i64 (old))
+end-file
+file lsp-frames.sh
+set -eu
+root=$1
+frame() {
+  printf 'Content-Length: %s\r\n\r\n%s' "$(printf %s "$1" | wc -c | tr -d ' ')" "$1"
+}
+frame "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"rootUri\":\"$root\"}}"
+frame "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"$root/main.tl\",\"version\":1,\"text\":\"(define (old) : i64\\n  (begin 1))\\n\\n(define (fresh) : i64\\n  (begin 2))\\n\\n(define (main) : i64 (+ (old) (fresh)))\"}}}"
+frame '{"jsonrpc":"2.0","id":2,"method":"shutdown","params":null}'
+end-file
+sh cd "{{dir}}" && { "{{compiler}}" lint > /dev/null 2>&1 || true; }
+sh test -s "{{dir}}/debt.txt"
+sh printf '(package (name "debt") (version "1") (kind "bin") (entry "main.tl")\n  (lint (rule single-begin deny) (baseline check "debt.txt")))\n' > "{{dir}}/typelisp.pkg"
+sh CCV_root_uri="file:///$(printf %s "{{native-dir}}" | sed 's|^/||')"
+sh sh "{{dir}}/lsp-frames.sh" "{{root-uri}}" > "{{dir}}/lsp.in"
+run lsp < "{{dir}}/lsp.in"
+stderr empty
+stdout contains "uri":"{{root-uri}}/main.tl","diagnostics":[{"range":{"start":{"line":4,"character":2}
+stdout match "start":\{"line":4,"character":2\}[^}]*\}[^}]*\},"severity":1,"source":"typelisp-lint","code":"single-begin"
+stdout not-contains "start":{"line":1,"character":2}
+stdout not-contains "code":"lint-config"

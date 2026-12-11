@@ -483,14 +483,6 @@
 (define (compiler-backend-copy-address [disp : i64] [reg : (& str)]) : String
   (be_operand.compiler-backend-mem-base-address disp reg))
 
-(define (compiler-backend-call-args-count
-  [args : compiler_ir_types.CompilerIrCallArgs]) : i64
-  (match args
-    [(Nil) 0]
-    [(One _) 1]
-    [(Two _) 2]
-    [(or (Array values) (Sret values _)) (array-length values)]))
-
 (define (compiler-backend-call-arg-at
   [args : (& args compiler_ir_types.CompilerIrCallArgs)]
   [index : i64]) : compiler_ir_types.CompilerIrValue
@@ -3351,7 +3343,11 @@
         (& payload.lhs)
         (& payload.rhs))]
     [(VectorUnOp payload)
-      (compiler-backend-collect-value-collections! collections (& payload.src))]
+      (compiler-backend-collect-value-collections! collections (& payload.src))
+      (match (& payload.mask)
+        [(Some mask)
+          (compiler-backend-collect-value-collections! collections mask)]
+        [(No) unit])]
     [(VectorPrefix payload)
       (compiler-backend-collect-2-values!
         collections

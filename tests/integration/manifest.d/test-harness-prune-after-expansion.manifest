@@ -1,0 +1,6 @@
+# Native integration cases: test-harness pruning runs after macro expansion
+# (#11196, #11204).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+expr_var_test_roots_computed|all|-|tests/integration/expr_var_test_roots/entry_computed.tl|42|-|-|-|stage-stdlib
+hashmap_debug_test_root|all|-|tests/integration/hashmap_debug_test_root/entry.tl|42|-|-|-|stage-stdlib

@@ -1,3 +1,3 @@
 # Native integration case: PE marking leaves no import row, .pdata or .xdata for dead code.
 # Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
-linker_pe_gc|all|-|tests/integration/linker_pe/gc_cases.tl|42|-|-|linker_pe_resolve.tl linker_pe_imports.tl linker_pe_input.tl linker_static_graph.tl linker_gc_core.tl|stage-stdlib
+linker_pe_gc|all|-|tests/integration/linker_pe/gc_cases.tl|42|-|-|linker_pe_resolve.tl linker_pe_imports.tl linker_pe_input.tl linker_coff_resolve_core.tl linker_static_graph.tl linker_gc_core.tl|stage-stdlib

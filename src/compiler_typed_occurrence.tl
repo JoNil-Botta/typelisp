@@ -2164,6 +2164,20 @@
         (typed-fresh-at (& store) index (array-ref store.binders index).serial)))
     (TypedBinderResult.Err (typed-index-error (& store)))))
 
+(define (typed-projection-count!
+  [store : (&mut store TypedStore)]
+  [_lease : (& lease (TypedBodyLease intern))]) : TypedCountResult
+  (typed-count-result store store.projection-count))
+
+;; A borrowed view of one projection record, by its index in record order.
+(define (typed-projection-view-at!
+  [store : (&mut store TypedStore)]
+  [_lease : (& lease (TypedBodyLease intern))]
+  [index : i64]) : (TypedProjectionView store)
+  (if (typed-index-ok? store index store.projection-count)
+    (TypedProjectionView.Ok (& (array-ref store.projections index)))
+    (TypedProjectionView.Err (typed-index-error store))))
+
 (define (typed-projection-get!
   [store : (&mut store TypedStore)]
   [_lease : (& lease (TypedBodyLease intern))]

@@ -186,51 +186,59 @@
     (string.eq reg exclude1)
     (string.eq reg exclude2)))
 
+(define (compiler-backend-vector-temp-unsaved-callee?
+  [backend-state : be_state.CompilerBackendState]
+  [assignments : compiler_regalloc.CompilerRegAssignmentTable]
+  [home : i64]) : bool
+  (let
+    [index : i64 (compiler_abi.compiler-abi-register-vector-family-index home)]
+    (and
+      (be_state.compiler-backend-current-fn-win64? backend-state)
+      (>= index 6)
+      (< index 16)
+      (not
+        (be_operand.compiler-backend-callee-needs-save?
+          backend-state
+          assignments
+          (compiler_abi.compiler-abi-xmm-register-id index))))))
+
 (define (compiler-backend-vector-temp-zmm-iter
   [backend-state : be_state.CompilerBackendState]
-  [starts : (__tl_dyn-array i64)]
-  [ends : (__tl_dyn-array i64)]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
-  [vars : i64]
-  [point : i64]
   [exclude0 : (& str)]
   [exclude1 : (& str)]
   [exclude2 : (& str)]
-  [role : String]
-  [candidates : (__tl_dyn-array i64)]
-  [i : i64]) : be_state.ResultBackendReg
-  (if (>= i (array-length candidates))
-    (Err (str_cat.str-cat "backend: no free AVX-512 vector temp for " role))
+  [allow-unsaved-callee : bool]
+  [candidates : (& (__tl_dyn-array i64))]) : i64
+  (for [i (iterator.range 0 (array-length candidates))]
     (let
       [home : i64 (array-ref candidates i)]
-      [reg : String (be_operand.compiler-backend-vector-home-to-zmm home)]
-      (if (and
-        (not
-          (compiler-backend-vector-temp-zmm-excluded?
-            reg
-            exclude0
-            exclude1
-            exclude2))
-        (not
-          (be_operand.compiler-backend-plan-uses-reg?
-            backend-state
-            assignments
-            home)))
-        (Ok reg)
-        (compiler-backend-vector-temp-zmm-iter
-          backend-state
-          starts
-          ends
-          assignments
-          vars
-          point
-          exclude0
-          exclude1
-          exclude2
-          role
-          candidates
-          (+ i 1))))))
+      (when
+        (and
+          (not
+            (compiler-backend-vector-temp-zmm-excluded?
+              (& (be_operand.compiler-backend-vector-home-to-zmm home))
+              exclude0
+              exclude1
+              exclude2))
+          (not
+            (be_operand.compiler-backend-plan-uses-reg?
+              backend-state
+              assignments
+              home))
+          (or
+            allow-unsaved-callee
+            (not
+              (compiler-backend-vector-temp-unsaved-callee?
+                backend-state
+                assignments
+                home))))
+        (return home))))
+  -1)
 
+;; Win64 keeps xmm6..xmm15 callee-saved, but the prologue saves only the
+;; plan's homes. A temp prefers a register that is volatile or already saved;
+;; an unsaved callee-saved one is bracketed by an emergency save instead.
 (define (compiler-backend-vector-temp-zmm
   [backend-state : be_state.CompilerBackendState]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
@@ -238,24 +246,42 @@
   [exclude1 : (& str)]
   [exclude2 : (& str)]
   [role : String]) : be_state.ResultBackendReg
-  (compiler-backend-vector-temp-zmm-iter
-    backend-state
-    (be_state.compiler-backend-function-scratch-i64-array
-      (be_state.compiler-backend-state-function-state backend-state)
-      be_state.compiler-backend-scratch-i64-array-scavenge-starts)
-    (be_state.compiler-backend-function-scratch-i64-array
-      (be_state.compiler-backend-state-function-state backend-state)
-      be_state.compiler-backend-scratch-i64-array-scavenge-ends)
-    assignments
-    0
-    (be_state.compiler-backend-function-state-emission-point
-      (be_state.compiler-backend-state-function-state backend-state))
-    exclude0
-    exclude1
-    exclude2
-    role
-    (compiler-backend-vector-temp-candidates)
-    0))
+  (let
+    [candidates : (__tl_dyn-array i64)
+      (compiler-backend-vector-temp-candidates)]
+    [saved : i64
+      (compiler-backend-vector-temp-zmm-iter
+        backend-state
+        assignments
+        exclude0
+        exclude1
+        exclude2
+        false
+        (& candidates))]
+    [home : i64
+      (if (>= saved 0)
+        saved
+        (compiler-backend-vector-temp-zmm-iter
+          backend-state
+          assignments
+          exclude0
+          exclude1
+          exclude2
+          true
+          (& candidates)))]
+    (cond
+      [(< home 0)
+        (Err (str_cat.str-cat "backend: no free AVX-512 vector temp for " role))]
+      [else
+        (when
+          (compiler-backend-vector-temp-unsaved-callee?
+            backend-state
+            assignments
+            home)
+          (be_operand.compiler-backend-emergency-add-id!
+            (be_state.compiler-backend-state-function-state backend-state)
+            home))
+        (Ok (be_operand.compiler-backend-vector-home-to-zmm home))])))
 
 (define (compiler-backend-function-state-rax-forward-pending-var
   [backend-state : be_state.CompilerBackendState]) : i64
@@ -2046,6 +2072,7 @@
   [dst : i64]
   [op : compiler_ir_types.CompilerIrUnOp]
   [src : compiler_ir_types.CompilerIrValue]
+  [mask : compiler_ir_types.CompilerIrMaybeValue]
   [lanes : i64]
   [elem-ty : compiler_ast_types.AstType]
   [instr-diag : compiler_diagnostic.CompilerDiagnostic]
@@ -2058,46 +2085,160 @@
         (be_state.compiler-backend-instr-error
           instr-diag
           (compiler-backend-mode-unsupported mode "vector unary op"))
-        (match (if (be_state.compiler-backend-mode-sse2? mode)
-          (simd-input-register
-            mode
-            assignments
-            src
-            "src"
-            elem-ty
-            0
-            backend-state)
-          (compiler-backend-vector-memory-or-register-use
-            assignments
-            src
-            "src"
-            (compiler-backend-mode-width mode)
-            backend-state))
-          [(Ok (Use src-asm src-op))
-            (let
-              [dst-reg
-                (simd-try-operand
-                  instr-diag
-                  (simd-output-register
-                    mode
+        (match mask
+          [(No)
+            (match (if (be_state.compiler-backend-mode-sse2? mode)
+              (simd-input-register
+                mode
+                assignments
+                src
+                "src"
+                elem-ty
+                0
+                backend-state)
+              (compiler-backend-vector-memory-or-register-use
+                assignments
+                src
+                "src"
+                (compiler-backend-mode-width mode)
+                backend-state))
+              [(Ok (Use src-asm src-op))
+                (let
+                  [dst-reg
+                    (simd-try-operand
+                      instr-diag
+                      (simd-output-register
+                        mode
+                        assignments
+                        dst
+                        "unop dst"
+                        backend-state))]
+                  (Ok
+                    (simd-asm
+                      (parts src-asm)
+                      (insn mnemonic src-op dst-reg)
+                      (parts
+                        (compiler-backend-vector-store-dst
+                          assignments
+                          dst
+                          (compiler-backend-mode-width mode)
+                          elem-ty
+                          dst-reg
+                          backend-state)))))]
+              [(Err message)
+                (be_state.compiler-backend-instr-error instr-diag message)])]
+          [(Some mask-val)
+            (if (match mode
+              [(Avx512) true]
+              [_ false])
+              (match (be_operand.compiler-backend-avx512-mask-register-use
+                assignments
+                mask-val
+                "unop mask"
+                lanes
+                "%k7"
+                backend-state)
+                [(Ok (Use mask-asm mask-reg))
+                  (match (compiler-backend-vector-memory-or-register-use
                     assignments
-                    dst
-                    "unop dst"
-                    backend-state))]
-              (Ok
-                (simd-asm
-                  (parts src-asm)
-                  (insn mnemonic src-op dst-reg)
-                  (parts
-                    (compiler-backend-vector-store-dst
+                    src
+                    "src"
+                    (compiler-backend-mode-width mode)
+                    backend-state)
+                    [(Ok (Use src-asm src-op))
+                      (let
+                        [dst-reg
+                          (simd-try-operand
+                            instr-diag
+                            (simd-output-register
+                              mode
+                              assignments
+                              dst
+                              "unop dst"
+                              backend-state))]
+                        (Ok
+                          (simd-asm
+                            (parts mask-asm src-asm)
+                            (insn
+                              mnemonic
+                              src-op
+                              (parts dst-reg "{" mask-reg "}{z}"))
+                            (parts
+                              (compiler-backend-vector-store-dst
+                                assignments
+                                dst
+                                (compiler-backend-mode-width mode)
+                                elem-ty
+                                dst-reg
+                                backend-state)))))]
+                    [(Err message)
+                      (be_state.compiler-backend-instr-error instr-diag message)])]
+                [(Err message)
+                  (be_state.compiler-backend-instr-error instr-diag message)])
+              (let
+                [sse2? : bool (be_state.compiler-backend-mode-sse2? mode)]
+                [width : String (compiler-backend-mode-width mode)]
+                (match (be_operand.compiler-backend-vector-register-use
+                  assignments
+                  mask-val
+                  "unop mask"
+                  (& width)
+                  (& (compiler_ast_types.AstType.I8))
+                  (if sse2?
+                    "%xmm0"
+                    "%ymm0")
+                  backend-state)
+                  [(Ok (Use mask-asm mask-reg))
+                    (match (simd-input-register
+                      mode
                       assignments
-                      dst
-                      (compiler-backend-mode-width mode)
+                      src
+                      "src"
                       elem-ty
-                      dst-reg
-                      backend-state)))))]
-          [(Err message)
-            (be_state.compiler-backend-instr-error instr-diag message)])))
+                      1
+                      backend-state)
+                      [(Ok (Use src-asm src-reg))
+                        (let
+                          [dst-reg
+                            (simd-try-operand
+                              instr-diag
+                              (simd-output-register
+                                mode
+                                assignments
+                                dst
+                                "unop dst"
+                                backend-state))]
+                          [sanitize-asm : String
+                            (if sse2?
+                              (if (and
+                                (string.eq dst-reg mask-reg)
+                                (not (string.eq dst-reg src-reg)))
+                                (simd-asm (insn "pand" src-reg dst-reg))
+                                (simd-asm
+                                  (parts
+                                    (if (string.eq dst-reg src-reg)
+                                      ""
+                                      (simd-op2 "movdqa" src-reg dst-reg)))
+                                  (insn "pand" mask-reg dst-reg)))
+                              (simd-asm (insn "vpand" mask-reg src-reg dst-reg)))]
+                          (Ok
+                            (simd-asm
+                              (parts mask-asm src-asm sanitize-asm)
+                              (insn mnemonic dst-reg dst-reg)
+                              (parts
+                                (compiler-backend-vector-store-dst
+                                  assignments
+                                  dst
+                                  width
+                                  elem-ty
+                                  dst-reg
+                                  backend-state)))))]
+                      [(Err message)
+                        (be_state.compiler-backend-instr-error
+                          instr-diag
+                          message)])]
+                  [(Err message)
+                    (be_state.compiler-backend-instr-error instr-diag message)])))])))
     (compiler-backend-mode-shape-diagnostic
       mode
       type-segment-bases

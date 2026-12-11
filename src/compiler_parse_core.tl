@@ -2414,8 +2414,8 @@
 
 ;; Recovery is explicit: Parsed may carry a partial program together with one
 ;; or more syntax diagnostics, while Fatal means lexing failed or the root
-;; exhausted its diagnostic budget. Callers must not treat Parsed as successful unless the
-;; diagnostic list is empty.
+;; exhausted its diagnostic budget before the end of the file. Callers must not
+;; treat Parsed as successful unless the diagnostic list is empty.
 (defenum ResultAstProgramRecovery
   (:must-use)
   (Parsed ast.AstProgram (Box cdiag.CompilerDiagnosticList))
@@ -12154,13 +12154,13 @@
             (ptr-addr-of out.semantic-origins))
           (&mut out)
           (&mut diagnostics))]
+      ;; A parse that reached the end of the file is complete; the checker
+      ;; applies the budget to its errors together with the type errors.
       (when
-        (= diagnostics.len limit)
-        (when
-          truncated
-          (cdiag.compiler-diagnostic-list-push!
-            (&mut diagnostics)
-            (cdiag.compiler-diagnostic-parse-budget-summary limit)))
+        truncated
+        (cdiag.compiler-diagnostic-list-push!
+          (&mut diagnostics)
+          (cdiag.compiler-diagnostic-parse-budget-summary limit))
         (return (Fatal (box diagnostics))))
       (Parsed
         (ast.ast-program (parse-ast-decl-vec-to-list (& out)))

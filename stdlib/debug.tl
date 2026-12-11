@@ -238,6 +238,39 @@
         (match (comptime.expr-list-nth info 0)
           [(comptime.Expr.Int n) (set! status n)]
           [_ unit])
+        ;; Status 5: a generated Map/Set rendered on demand by stdlib.format.
+        (if (if (= status 0)
+          nominal
+          false)
+          (let
+            [module : String (type-nominal-module node)]
+            [length : i64 (__tl_string_length module)]
+            (match (type-nominal-name node)
+              ["Map"
+                (if (> length 25)
+                  (if (string.eq
+                    (comptime.string-slice module 0 25)
+                    "stdlib.hashmap.generated.")
+                    (set! status 5)
+                    unit)
+                  unit)]
+              ["Set"
+                (if (> length 21)
+                  (if (string.eq
+                    (comptime.string-slice module 0 21)
+                    "stdlib.set.generated.")
+                    (set! status 5)
+                    unit)
+                  unit)]
+              [_ unit]))
+          unit)
+        (if (= status 5)
+          (set!
+            info
+            (comptime.expr-list-cons
+              (comptime.expr-int 5)
+              (comptime.expr-list-empty)))
+          unit)
         (set!
           hooks
           (comptime.expr-list-cons
@@ -742,6 +775,8 @@
     [info : ExprList (comptime.expr-call-args hook)]
     (match (comptime.expr-list-nth info 0)
       [(comptime.Expr.Int status)
+        ;; Macro CTFE runs before cond is available.
+        ;; lint-allow: nested-if-ladder
         (if (= status 0)
           (let
             [id-list : ExprList (comptime.expr-call-args ids)]
@@ -793,15 +828,17 @@
                 ,@children)))
           (if (= (comptime.expr-list-length info) 2)
             `(,(comptime.expr-list-nth info 1) ,value ,sink ,context)
-            `(begin
-              (stdlib.format.debug-owner-dispatch!
-                ,T
-                ,(comptime.expr-int status)
-                unit
-                (deref ,value)
-                ,sink
-                ,context)
-              (stdlib.format.formatter-result ,sink))))]
+            (if (= status 5)
+              `(stdlib.format.debug-unordered! ,T ,value ,sink ,context)
+              `(begin
+                (stdlib.format.debug-owner-dispatch!
+                  ,T
+                  ,(comptime.expr-int status)
+                  unit
+                  (deref ,value)
+                  ,sink
+                  ,context)
+                (stdlib.format.formatter-result ,sink)))))]
       [_ (comptime.comptime-error "debug: invalid owner hook descriptor")])))
 
 ;: Emit a depth-guarded builder entry for its preselected child writer.

@@ -83,18 +83,6 @@
   (No)
   (DocDeclInfo DocItemKind String))
 
-(define (doc-kind-tag [kind : DocItemKind])
-  (:cold) : i64
-  (match kind
-    [(Define) 1]
-    [(Function) 2]
-    [(Extern) 3]
-    [(DefEnum) 4]
-    [(DefStruct) 5]
-    [(DefMacro) 6]
-    [(GeneratedImport) 7]
-    [(ImportAlias) 8]))
-
 (define (doc-kind-name [kind : DocItemKind])
   (:cold) : String
   (match kind
@@ -107,20 +95,10 @@
     [(GeneratedImport) "generated-module-import"]
     [(ImportAlias) "import-alias"]))
 
-(define (doc-item-name [item : DocItem])
-  (:cold) : String
-  (match item
-    [(Item _ name _ _ _) name]))
-
 (define (doc-item-signature [item : DocItem])
   (:cold) : String
   (match item
     [(Item _ _ _ signature _) signature]))
-
-(define (doc-item-source-line [item : DocItem])
-  (:cold) : i64
-  (match item
-    [(Item _ _ _ _ source-line) source-line]))
 
 (define (doc-item-fallback)
   (:cold) : DocItem
@@ -136,10 +114,6 @@
         (string.copy doc-text)
         (string.copy signature)
         source-line)]))
-
-(define (doc-item-list-count [items : (& items doc_item_vec.Vec)])
-  (:cold) : i64
-  (doc_item_vec.len (& items)))
 
 (define (doc-item-list-ref [items : (& items doc_item_vec.Vec)] [index : i64])
   (:cold) : DocItem
@@ -196,30 +170,6 @@
       (+= body-start 1))
     (string.substring src body-start (- line-end body-start))))
 
-(define (doc-scan-string-end [src : (& src str)] [start : i64] [n : i64])
-  (:cold) : i64
-  (let
-    [i : i64 (+ start 1)]
-    [escaped : bool false]
-    [keep : bool true]
-    (while keep
-      (if (< i n)
-        (let
-          [c : char (string.string-ref src i)]
-          (cond
-            [escaped
-              (set! escaped false)
-              (+= i 1)]
-            [(= c '\\')
-              (set! escaped true)
-              (+= i 1)]
-            [(= c '"')
-              (+= i 1)
-              (set! keep false)]
-            [else (+= i 1)]))
-        (set! keep false)))
-    i))
-
 (define (doc-scan-form-end [src : (& src str)] [start : i64] [n : i64])
   (:cold) : i64
   (let
@@ -235,7 +185,12 @@
               (set!
                 i
                 (source_text.next-line-start src (source_text.line-end src i)))]
-            [(= c '"') (set! i (doc-scan-string-end src i n))]
+            [(= c '"')
+              (set!
+                i
+                (match (lexer.scan-str-end-result src (+ i 1) n)
+                  [(Ok close) (+ close 1)]
+                  [(Err _) n]))]
             [(= c '\'')
               (set! i (source_text.source-text-skip-char-literal src i n))]
             [(or (= c '(') (= c '['))

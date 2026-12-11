@@ -10,6 +10,7 @@
 (import linker_pe_layout as layout)
 (import linker_pe_base_reloc as reloc)
 (import linker_pe_icf as icf)
+(import linker_pe_unwind as unwind)
 (import linker_pe_verify as verify)
 (import linker_pe_codeview as cv)
 (import linker_pe_pdb as pdb)
@@ -61,7 +62,9 @@
   (tls layout.TlsClaim)
   (thunk i64)
   (relocations reloc.Table)
-  (selection Selection))
+  (selection Selection)
+  ;; The claimed data directories; a later writer claims its slot here.
+  (directories layout.Directories))
 
 (defenum ResultImage
   (Ok VerifiedImage)
@@ -332,6 +335,7 @@
   (let
     [imports (try (imp.layout! g s))]
     [tls (try (prepare-tls! g))]
+    [_ (try (unwind.check g))]
     [_ (try (ex.bind! g exports))]
     ;; Every base relocation site exists before layout, so the `.reloc`
     ;; header is reserved before any file offset is fixed.
@@ -400,6 +404,7 @@
       (try (layout.place-reloc! (&mut p) reserve? (reloc.size (& relocations))))
       (let
         [out (__tl_make-array u8 p.file-size)]
+        [dirs (layout.directories)]
         [image-exports
           (ex.image-exports g exports (& (layout.class-rvas (& p))))]
         (for [i (iterator.range 1 g.sections.len)]
@@ -446,12 +451,49 @@
           (& relocations.bytes)
           0
           (reloc.size (& relocations)))
+        (try
+          (layout.claim!
+            (&mut dirs)
+            layout.export-slot
+            image-exports.rva
+            image-exports.size))
+        (when
+          (> imports.descriptors 0)
+          (let
+            [id (array-ref p.sections input.idata).rva]
+            (try
+              (layout.claim!
+                (&mut dirs)
+                layout.import-slot
+                id
+                imports.descriptors))
+            (try
+              (layout.claim!
+                (&mut dirs)
+                layout.iat-slot
+                (+ id imports.iat)
+                imports.iat-size))))
+        (try
+          (layout.claim-span!
+            (&mut dirs)
+            layout.resource-slot
+            (& p)
+            input.resource))
+        (try
+          (layout.claim-span!
+            (&mut dirs)
+            layout.exception-slot
+            (& p)
+            input.pdata))
+        (try (layout.claim-span! (&mut dirs) reloc.directory (& p) input.reloc))
+        (when
+          (> claim.address 0)
+          (try (layout.claim! (&mut dirs) layout.tls-slot claim.address 40)))
         (layout.headers!
           (&mut out)
           (& p)
           entry
-          (& imports)
-          claim.address
+          (& dirs)
           (& relocations.rebase)
           (& image-exports))
         (verify.sort-functions!
@@ -484,7 +526,8 @@
               (if inspect?
                 (Selected
                   (box (SelectedLayout (replace! (deref g) (graph.new)) p)))
-                (Omitted)))))))))
+                (Omitted))
+              dirs)))))))
 
 (defenum ResultGraph
   (Ok graph.Graph)
@@ -538,8 +581,7 @@
         (try
           (resolve.admit!
             g
-            (&mut libs.keys)
-            (& libs.paths)
+            (&mut libs.policy)
             inspect
             (input.primary)
             (buf.to-array contents)))])
@@ -739,7 +781,8 @@
               (& (deref selected).graph)
               (& (deref selected).plan)
               record
-              (& raw.slots))
+              (& raw.slots)
+              (&mut image.directories))
               [(Ok) unit]
               [(Err message) (return (Err (msf.failed message)))])])
         (Ok (DebugInfo lines raw)))]

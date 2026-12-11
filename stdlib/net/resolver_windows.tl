@@ -19,6 +19,7 @@
 
 ;: A complete Windows resolver or the common construction error.
 (defenum OpenResult
+  (:must-use)
   (Opened Resolver)
   (OpenFailed resolver.ResolveError))
 

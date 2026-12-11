@@ -1,0 +1,477 @@
+# Prebuilt (--extra-tli) and source parity for direct calls of hydrated global
+# function values (#11127) and spawned-task callback escape through global
+# initializers and unsafe blocks (#11283). Run by scripts/verify-public-tools.sh.
+do none
+target -
+opt -
+
+# Direct calls of a hydrated global function value (initialized with either a
+# lambda or a named writer function) reject with E0222 on both routes, while a
+# safe non-writing global callback of a distinct signature is accepted on both.
+case direct-global-fn-value-borrow-extra-tli
+file lib/vg.tl
+(defstruct Cell (value i64))
+
+(define g : Cell (Cell 1))
+
+(define kept-lam : (-> i64 unit)
+  (lambda ([n : i64]) : unit (set! g (Cell n))))
+
+(define (writer! [n : i64]) : unit
+  (set! g (Cell n)))
+
+(define kept-fn : (-> i64 unit) writer!)
+
+(define (noop [b : bool]) : unit
+  unit)
+
+(define safe-fn : (-> bool unit) noop)
+
+(define safe-lam : (-> bool unit)
+  (lambda ([b : bool]) : unit unit))
+end-file
+file lib/root.tl
+(import vg)
+
+(define (main) : i64 0)
+end-file
+file use/neg_lam.tl
+(import vg)
+
+(define (observe [c : (& c vg.Cell)]) : i64
+  (vg.kept-lam 2)
+  c.value)
+
+(define (main) : i64
+  (observe (& vg.g)))
+end-file
+file use/neg_fn.tl
+(import vg)
+
+(define (observe [c : (& c vg.Cell)]) : i64
+  (vg.kept-fn 2)
+  c.value)
+
+(define (main) : i64
+  (observe (& vg.g)))
+end-file
+file use/ok_safe.tl
+(import vg)
+
+(define (observe [c : (& c vg.Cell)]) : i64
+  (vg.safe-fn true)
+  (vg.safe-lam false)
+  c.value)
+
+(define (main) : i64
+  (observe (& vg.g)))
+end-file
+step emit-vg-tli
+run compile "{{dir}}/lib/root.tl" --emit-tli --target {{host-target}} -o "{{dir}}/vg.tli"
+exit 0
+stderr empty
+step prebuilt-direct-lam-borrow
+run compile "{{dir}}/use/neg_lam.tl" --extra-tli "{{dir}}/vg.tli" --target {{host-target}} -o "{{dir}}/neg_lam.s"
+exit nonzero
+stderr contains error[E0222]: typecheck: cannot call `observe` while global `vg.g` is borrowed: it may assign `vg.g`
+step prebuilt-direct-fn-borrow
+run compile "{{dir}}/use/neg_fn.tl" --extra-tli "{{dir}}/vg.tli" --target {{host-target}} -o "{{dir}}/neg_fn.s"
+exit nonzero
+stderr contains error[E0222]: typecheck: cannot call `observe` while global `vg.g` is borrowed: it may assign `vg.g`
+step prebuilt-safe-global-cb-borrow
+run compile "{{dir}}/use/ok_safe.tl" --extra-tli "{{dir}}/vg.tli" --target {{host-target}} -o "{{dir}}/ok_safe.s"
+exit 0
+stderr empty
+step source-direct-lam-borrow
+sh cp "{{dir}}/lib/vg.tl" "{{dir}}/use/"
+run compile "{{dir}}/use/neg_lam.tl" --target {{host-target}} -o "{{dir}}/neg_lam.s"
+exit nonzero
+stderr contains error[E0222]: typecheck: cannot call `observe` while global `vg.g` is borrowed: it may assign `vg.g`
+step source-direct-fn-borrow
+run compile "{{dir}}/use/neg_fn.tl" --target {{host-target}} -o "{{dir}}/neg_fn.s"
+exit nonzero
+stderr contains error[E0222]: typecheck: cannot call `observe` while global `vg.g` is borrowed: it may assign `vg.g`
+step source-safe-global-cb-borrow
+run compile "{{dir}}/use/ok_safe.tl" --target {{host-target}} -o "{{dir}}/ok_safe.s"
+exit 0
+stderr empty
+
+# Direct call of a hydrated global function value inside `with-arena` stays
+# E0205 on both routes; a safe global callback of another bucket is accepted.
+case direct-global-fn-value-arena-extra-tli
+file lib/va.tl
+(import stdlib.string)
+
+(define kept : String "")
+
+(define store-lam : (-> i64 unit)
+  (lambda ([n : i64]) : unit (set! kept (string.concat "x" "!"))))
+
+(define safe-cb : (-> bool unit)
+  (lambda ([b : bool]) : unit unit))
+end-file
+file lib/root.tl
+(import va)
+
+(define (main) : i64 0)
+end-file
+file use/neg.tl
+(import va)
+
+(define (main) : i64
+  (with-arena scratch (va.store-lam 1))
+  0)
+end-file
+file use/ok.tl
+(import va)
+
+(define (main) : i64
+  (with-arena scratch (va.safe-cb true))
+  0)
+end-file
+step emit-va-tli
+run compile "{{dir}}/lib/root.tl" --emit-tli --target {{host-target}} -o "{{dir}}/va.tli"
+exit 0
+stderr empty
+step prebuilt-direct-global-arena-reject
+run compile "{{dir}}/use/neg.tl" --extra-tli "{{dir}}/va.tli" --target {{host-target}} -o "{{dir}}/neg.s"
+exit nonzero
+stderr contains error[E0205]:
+step prebuilt-direct-global-arena-accept
+run compile "{{dir}}/use/ok.tl" --extra-tli "{{dir}}/va.tli" --target {{host-target}} -o "{{dir}}/ok.s"
+exit 0
+stderr empty
+step source-direct-global-arena-reject
+sh cp "{{dir}}/lib/va.tl" "{{dir}}/use/"
+run compile "{{dir}}/use/neg.tl" --target {{host-target}} -o "{{dir}}/neg.s"
+exit nonzero
+stderr contains error[E0205]:
+step source-direct-global-arena-accept
+run compile "{{dir}}/use/ok.tl" --target {{host-target}} -o "{{dir}}/ok.s"
+exit 0
+stderr empty
+
+# Callbacks escaping through global initializers (lambda and named writer
+# function) reject with E0217 when called directly inside `ti.spawn`, while
+# safe non-writing global callbacks of another signature are accepted on both.
+case spawn-global-init-callback-extra-tli
+file lib/lgi_lam.tl
+(define g : i64 0)
+
+(define saved : (-> i64 unit)
+  (lambda ([x : i64]) : unit (set! g x)))
+end-file
+file lib/lgi_fn.tl
+(define g : i64 0)
+
+(define (writer! [x : i64]) : unit (set! g x))
+
+(define saved : (-> i64 unit) writer!)
+end-file
+file lib/lgi_safe.tl
+(define g : i64 0)
+
+(define (bad [x : i64]) : i64
+  (set! g x)
+  x)
+
+(define bad-cb : (-> i64 i64) bad)
+
+(define (noop [x : i64]) : unit unit)
+
+(define safe-fn : (-> i64 unit) noop)
+
+(define safe-lam : (-> i64 unit)
+  (lambda ([x : i64]) : unit unit))
+end-file
+file lib/root.tl
+(import lgi_lam)
+(import lgi_fn)
+(import lgi_safe)
+
+(define (main) : i64 0)
+end-file
+file use/neg_lam.tl
+(import stdlib.thread)
+(import (thread.handle i64) as ti)
+(import lgi_lam)
+
+(define (main) : i64
+  (match (ti.spawn (lambda () : i64 (lgi_lam.saved 1) 0))
+    [(ti.I64SpawnOk h) (ti.join-value-or (ti.join h) 1)]
+    [(ti.I64SpawnErr _) 2]))
+end-file
+file use/neg_fn.tl
+(import stdlib.thread)
+(import (thread.handle i64) as ti)
+(import lgi_fn)
+
+(define (main) : i64
+  (match (ti.spawn (lambda () : i64 (lgi_fn.saved 1) 0))
+    [(ti.I64SpawnOk h) (ti.join-value-or (ti.join h) 1)]
+    [(ti.I64SpawnErr _) 2]))
+end-file
+file use/ok_safe.tl
+(import stdlib.thread)
+(import (thread.handle i64) as ti)
+(import lgi_safe)
+
+(define (main) : i64
+  (match (ti.spawn
+    (lambda () : i64
+      (lgi_safe.safe-fn 1)
+      (lgi_safe.safe-lam 2)
+      0))
+    [(ti.I64SpawnOk h) (ti.join-value-or (ti.join h) 1)]
+    [(ti.I64SpawnErr _) 2]))
+end-file
+step emit-lgi-tli
+run compile "{{dir}}/lib/root.tl" --emit-tli --target {{host-target}} -o "{{dir}}/lgi.tli"
+exit 0
+stderr empty
+step prebuilt-spawn-global-init-lam
+run compile "{{dir}}/use/neg_lam.tl" --extra-tli "{{dir}}/lgi.tli" --target {{host-target}} -o "{{dir}}/neg_lam.s"
+exit nonzero
+stderr contains error[E0217]: typecheck: ti.spawn task cannot write mutable global `g` without synchronization
+step prebuilt-spawn-global-init-fn
+run compile "{{dir}}/use/neg_fn.tl" --extra-tli "{{dir}}/lgi.tli" --target {{host-target}} -o "{{dir}}/neg_fn.s"
+exit nonzero
+stderr contains error[E0217]: typecheck: ti.spawn task cannot write mutable global `g` without synchronization
+step prebuilt-spawn-global-init-safe
+run compile "{{dir}}/use/ok_safe.tl" --extra-tli "{{dir}}/lgi.tli" --target {{host-target}} -o "{{dir}}/ok_safe.s"
+exit 0
+stderr empty
+step source-spawn-global-init-lam
+sh cp "{{dir}}/lib/lgi_lam.tl" "{{dir}}/lib/lgi_fn.tl" "{{dir}}/lib/lgi_safe.tl" "{{dir}}/use/"
+run compile "{{dir}}/use/neg_lam.tl" --target {{host-target}} -o "{{dir}}/neg_lam.s"
+exit nonzero
+stderr contains error[E0217]: typecheck: ti.spawn task cannot write mutable global `g` without synchronization
+step source-spawn-global-init-fn
+run compile "{{dir}}/use/neg_fn.tl" --target {{host-target}} -o "{{dir}}/neg_fn.s"
+exit nonzero
+stderr contains error[E0217]: typecheck: ti.spawn task cannot write mutable global `g` without synchronization
+step source-spawn-global-init-safe
+run compile "{{dir}}/use/ok_safe.tl" --target {{host-target}} -o "{{dir}}/ok_safe.s"
+exit 0
+stderr empty
+
+# A callback escaping only inside `(unsafe ...)` is exempt from E0217 on both
+# routes (matching source), while E0222 global-borrow checks still reject it.
+case spawn-unsafe-callback-escape-extra-tli
+file lib/lu.tl
+(defstruct Cell (value i64))
+
+(define g : Cell (Cell 0))
+
+(define (writer! [x : i64]) : unit
+  (set! g (Cell x)))
+
+(define (get) : (-> i64 unit)
+  (unsafe writer!))
+
+(define saved : (-> i64 unit)
+  (unsafe writer!))
+
+(define (get-lam) : (-> i32 unit)
+  (unsafe (lambda ([x : i32]) : unit (set! g (Cell (cast x : i64))))))
+end-file
+file lib/root.tl
+(import lu)
+
+(define (main) : i64 0)
+end-file
+file use/ok_spawn_fn.tl
+(import stdlib.thread)
+(import (thread.handle i64) as ti)
+(import lu)
+
+(define (main) : i64
+  (match (ti.spawn (lambda () : i64 ((lu.get) 1) 0))
+    [(ti.I64SpawnOk h) (ti.join-value-or (ti.join h) 1)]
+    [(ti.I64SpawnErr _) 2]))
+end-file
+file use/ok_spawn_global.tl
+(import stdlib.thread)
+(import (thread.handle i64) as ti)
+(import lu)
+
+(define (main) : i64
+  (match (ti.spawn (lambda () : i64 (lu.saved 1) 0))
+    [(ti.I64SpawnOk h) (ti.join-value-or (ti.join h) 1)]
+    [(ti.I64SpawnErr _) 2]))
+end-file
+file use/ok_spawn_lam.tl
+(import stdlib.thread)
+(import (thread.handle i64) as ti)
+(import lu)
+
+(define (main) : i64
+  (match (ti.spawn (lambda () : i64 ((lu.get-lam) (cast 1 : i32)) 0))
+    [(ti.I64SpawnOk h) (ti.join-value-or (ti.join h) 1)]
+    [(ti.I64SpawnErr _) 2]))
+end-file
+file use/neg_borrow.tl
+(import lu)
+
+(define (observe [c : (& c lu.Cell)]) : i64
+  ((lu.get) 2)
+  c.value)
+
+(define (main) : i64
+  (observe (& lu.g)))
+end-file
+step emit-lu-tli
+run compile "{{dir}}/lib/root.tl" --emit-tli --target {{host-target}} -o "{{dir}}/lu.tli"
+exit 0
+stderr empty
+step prebuilt-unsafe-return-spawn-ok
+run compile "{{dir}}/use/ok_spawn_fn.tl" --extra-tli "{{dir}}/lu.tli" --target {{host-target}} -o "{{dir}}/ok_fn.s"
+exit 0
+stderr empty
+step prebuilt-unsafe-global-spawn-ok
+run compile "{{dir}}/use/ok_spawn_global.tl" --extra-tli "{{dir}}/lu.tli" --target {{host-target}} -o "{{dir}}/ok_gl.s"
+exit 0
+stderr empty
+step prebuilt-unsafe-lam-spawn-ok
+run compile "{{dir}}/use/ok_spawn_lam.tl" --extra-tli "{{dir}}/lu.tli" --target {{host-target}} -o "{{dir}}/ok_lam.s"
+exit 0
+stderr empty
+step prebuilt-unsafe-return-borrow-reject
+run compile "{{dir}}/use/neg_borrow.tl" --extra-tli "{{dir}}/lu.tli" --target {{host-target}} -o "{{dir}}/neg_b.s"
+exit nonzero
+stderr contains error[E0222]: typecheck: cannot call `observe` while global `lu.g` is borrowed: it may assign `lu.g`
+step source-unsafe-return-spawn-ok
+sh cp "{{dir}}/lib/lu.tl" "{{dir}}/use/"
+run compile "{{dir}}/use/ok_spawn_fn.tl" --target {{host-target}} -o "{{dir}}/ok_fn.s"
+exit 0
+stderr empty
+step source-unsafe-global-spawn-ok
+run compile "{{dir}}/use/ok_spawn_global.tl" --target {{host-target}} -o "{{dir}}/ok_gl.s"
+exit 0
+stderr empty
+step source-unsafe-lam-spawn-ok
+run compile "{{dir}}/use/ok_spawn_lam.tl" --target {{host-target}} -o "{{dir}}/ok_lam.s"
+exit 0
+stderr empty
+step source-unsafe-return-borrow-reject
+run compile "{{dir}}/use/neg_borrow.tl" --target {{host-target}} -o "{{dir}}/neg_b.s"
+exit nonzero
+stderr contains error[E0222]: typecheck: cannot call `observe` while global `lu.g` is borrowed: it may assign `lu.g`
+
+# A lambda row whose indirect call is inside `(unsafe (in-arena (deref a) ...))`
+# is skipped by both `arena-graph` (explicit `in-arena` with safe args) and
+# `spawn` (`unsafe`), yet `routed` preserves it so E0222 stays enforced on both
+# routes.
+case lambda-unsafe-in-arena-indirect-borrow-extra-tli
+file lib/ua.tl
+(import stdlib.arena)
+
+(define (maker) : (-> (& arena.Arena) (-> bool bool) bool)
+  (lambda ([a : (& a arena.Arena)] [f : (-> bool bool)]) : bool
+    (unsafe (in-arena (deref a) (f true)))))
+end-file
+file lib/root.tl
+(import ua)
+
+(define (main) : i64 0)
+end-file
+file use/neg.tl
+(import stdlib.arena)
+(import ua)
+
+(defstruct Cell (value i64))
+
+(define g : Cell (Cell 1))
+
+(define (boom! [b : bool]) : bool
+  (set! g (Cell 2))
+  b)
+
+(define (observe [c : (& c Cell)]) : i64
+  (let
+    [s (arena.make)]
+    ((ua.maker) (& s) boom!))
+  c.value)
+
+(define (main) : i64
+  (observe (& g)))
+end-file
+step emit-ua-tli
+run compile "{{dir}}/lib/root.tl" --emit-tli --target {{host-target}} -o "{{dir}}/ua.tli"
+exit 0
+stderr empty
+step prebuilt-lambda-unsafe-in-arena-borrow
+run compile "{{dir}}/use/neg.tl" --extra-tli "{{dir}}/ua.tli" --target {{host-target}} -o "{{dir}}/neg.s"
+exit nonzero
+stderr contains error[E0222]: typecheck: cannot call `observe` while global `g` is borrowed: it may assign `g`
+step source-lambda-unsafe-in-arena-borrow
+sh cp "{{dir}}/lib/ua.tl" "{{dir}}/use/"
+run compile "{{dir}}/use/neg.tl" --target {{host-target}} -o "{{dir}}/neg.s"
+exit nonzero
+stderr contains error[E0222]: typecheck: cannot call `observe` while global `g` is borrowed: it may assign `g`
+
+# A non-escaping function directly called by a lambda of another signature does
+# not receive `tli-fn-spawn-callback` and does not join its own signature's
+# spawn bucket; calling a safe callback of that signature inside `ti.spawn`
+# passes on both routes while calling the lambda's signature still rejects.
+case spawn-non-escaping-callee-in-lambda-extra-tli
+file lib/ns.tl
+(define g : i64 0)
+
+(define (writer! [x : i64]) : unit
+  (set! g x))
+
+(define other : (-> bool unit)
+  (lambda ([b : bool]) : unit (writer! 1)))
+
+(define (noop [x : i64]) : unit
+  unit)
+
+(define safe-cb : (-> i64 unit) noop)
+end-file
+file lib/root.tl
+(import ns)
+
+(define (main) : i64 0)
+end-file
+file use/ok.tl
+(import stdlib.thread)
+(import (thread.handle i64) as ti)
+(import ns)
+
+(define (main) : i64
+  (match (ti.spawn (lambda () : i64 (ns.safe-cb 1) 0))
+    [(ti.I64SpawnOk h) (ti.join-value-or (ti.join h) 1)]
+    [(ti.I64SpawnErr _) 2]))
+end-file
+file use/neg.tl
+(import stdlib.thread)
+(import (thread.handle i64) as ti)
+(import ns)
+
+(define (main) : i64
+  (match (ti.spawn (lambda () : i64 (ns.other true) 0))
+    [(ti.I64SpawnOk h) (ti.join-value-or (ti.join h) 1)]
+    [(ti.I64SpawnErr _) 2]))
+end-file
+step emit-ns-tli
+run compile "{{dir}}/lib/root.tl" --emit-tli --target {{host-target}} -o "{{dir}}/ns.tli"
+exit 0
+stderr empty
+step prebuilt-spawn-non-escaping-callee-accept
+run compile "{{dir}}/use/ok.tl" --extra-tli "{{dir}}/ns.tli" --target {{host-target}} -o "{{dir}}/ok.s"
+exit 0
+stderr empty
+step prebuilt-spawn-other-lambda-reject
+run compile "{{dir}}/use/neg.tl" --extra-tli "{{dir}}/ns.tli" --target {{host-target}} -o "{{dir}}/neg.s"
+exit nonzero
+stderr contains error[E0217]: typecheck: ti.spawn task cannot write mutable global `g` without synchronization
+step source-spawn-non-escaping-callee-accept
+sh cp "{{dir}}/lib/ns.tl" "{{dir}}/use/"
+run compile "{{dir}}/use/ok.tl" --target {{host-target}} -o "{{dir}}/ok.s"
+exit 0
+stderr empty
+step source-spawn-other-lambda-reject
+run compile "{{dir}}/use/neg.tl" --target {{host-target}} -o "{{dir}}/neg.s"
+exit nonzero
+stderr contains error[E0217]: typecheck: ti.spawn task cannot write mutable global `g` without synchronization

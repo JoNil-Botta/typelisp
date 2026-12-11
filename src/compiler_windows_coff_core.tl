@@ -157,94 +157,88 @@
   [cfgs : sym_i64_env.SymI64Env]
   [emit-entry : bool]
   [force-assembly : bool]) : ResultCompilerWindowsBatchArtifact
-  (begin
-    (cfg
-      compile-profile
-      (compiler_driver_core.compiler-driver-profile-start-total
-        (compiler_driver_core.compiler-driver-state-profile state)))
-    (let
-      [target : be_state.CompilerBackendTarget (Windows)]
-      [lowered : compiler_driver_core.ResultCompilerDriverLowered
-        (compiler_driver_core.compiler-driver-load-and-lower-escaping-with-state-and-retirement
+  (let
+    [target : be_state.CompilerBackendTarget (Windows)]
+    [lowered : compiler_driver_core.ResultCompilerDriverLowered
+      (compiler_driver_core.compiler-driver-load-and-lower-escaping-with-state-and-retirement
+        state
+        (owned_view.compiler-owned-shared-view input-path)
+        target
+        stdlib-roots
+        mode
+        (compiler_driver_core.compiler-driver-state-target-cfgs
           state
-          (owned_view.compiler-owned-shared-view input-path)
           target
-          stdlib-roots
-          mode
-          (compiler_driver_core.compiler-driver-state-target-cfgs
-            state
-            target
-            cfgs)
-          (>= opt-level 1)
-          opt-level)]
-      [closed-executable : bool
-        (compiler_driver_core.compiler-driver-closed-executable-image?
-          target
-          opt-level
-          cfgs
-          emit-entry)]
-      ;; No builtin reinstall here; this state's parse-derived table is still
-      ;; installed and id values are spelling-derived and state-independent.
-      (match lowered
-        [(Ok
-            program
-            spans
-            pools
-            profile-state
-            backend-state
-            typecheck-state
+          cfgs)
+        (>= opt-level 1)
+        opt-level)]
+    [closed-executable : bool
+      (compiler_driver_core.compiler-driver-closed-executable-image?
+        target
+        opt-level
+        cfgs
+        emit-entry)]
+    ;; No builtin reinstall here; this state's parse-derived table is still
+    ;; installed and id values are spelling-derived and state-independent.
+    (match lowered
+      [(Ok
+          program
+          spans
+          pools
+          profile-state
+          backend-state
+          typecheck-state
+          lower-state)
+        (let
+          [emit-program : compiler_ir_types.CompilerIrProgram
+            (if (compiler_driver_core.compiler-driver-retirement-clone-shells?
+              opt-level)
+              (compiler_ir_types.compiler-ir-clone-program-shell
+                pools
+                (& program))
+              program)]
+          [emit-spans : compiler_ir_types.CompilerSourceSpans
+            (if (compiler_driver_core.compiler-driver-retirement-clone-shells?
+              opt-level)
+              (compiler_driver_core.clone-compiler-source-spans (& spans))
+              spans)]
+          [out : ResultCompilerWindowsBatchArtifact
+            (begin
+              (compiler_ast_types.ast-node-pool-reader-use! pools)
+              (compiler_driver_core.compiler-driver-set-closed-executable!
+                backend-state
+                closed-executable
+                opt-level
+                emit-entry
+                false
+                (compiler_ir_types.compiler-source-spans-debug? (& emit-spans)))
+              (if (>= opt-level 1)
+                (compiler_driver_core.compiler-driver-retire-lowered-source-arena!)
+                unit)
+              (compiler-windows-batch-emit-lowered
+                backend-state
+                pools
+                input-path
+                emit-program
+                emit-spans
+                mode
+                opt-level
+                emit-entry
+                force-assembly
+                profile-state
+                typecheck-state
+                lower-state))]
+          (if (= opt-level 0)
+            (compiler_driver_core.compiler-driver-retire-lowered-source-arena!)
+            unit)
+          (compiler_driver_core.compiler-driver-release-lower-arenas-after-emit!
             lower-state)
-          (let
-            [emit-program : compiler_ir_types.CompilerIrProgram
-              (if (compiler_driver_core.compiler-driver-retirement-clone-shells?
-                opt-level)
-                (compiler_ir_types.compiler-ir-clone-program-shell
-                  pools
-                  (& program))
-                program)]
-            [emit-spans : compiler_ir_types.CompilerSourceSpans
-              (if (compiler_driver_core.compiler-driver-retirement-clone-shells?
-                opt-level)
-                (compiler_driver_core.clone-compiler-source-spans (& spans))
-                spans)]
-            [out : ResultCompilerWindowsBatchArtifact
-              (begin
-                (compiler_ast_types.ast-node-pool-reader-use! pools)
-                (compiler_driver_core.compiler-driver-set-closed-executable!
-                  backend-state
-                  closed-executable
-                  opt-level
-                  emit-entry
-                  false
-                  (compiler_ir_types.compiler-source-spans-debug?
-                    (& emit-spans)))
-                (if (>= opt-level 1)
-                  (compiler_driver_core.compiler-driver-retire-lowered-source-arena!)
-                  unit)
-                (compiler-windows-batch-emit-lowered
-                  backend-state
-                  pools
-                  input-path
-                  emit-program
-                  emit-spans
-                  mode
-                  opt-level
-                  emit-entry
-                  force-assembly
-                  profile-state
-                  typecheck-state
-                  lower-state))]
-            (if (= opt-level 0)
-              (compiler_driver_core.compiler-driver-retire-lowered-source-arena!)
-              unit)
-            (compiler_driver_core.compiler-driver-release-lower-arenas-after-emit!
-              lower-state)
-            (compiler_ast_types.ast-node-pool-reader-clear!)
-            (compiler_driver_core.compiler-driver-restore-frontend-return-arena!)
-            out)]
-        [(Err diag advisories)
+          (compiler_ast_types.ast-node-pool-reader-clear!)
           (compiler_driver_core.compiler-driver-restore-frontend-return-arena!)
-          (Err diag advisories)]))))
+          out)]
+      [(Err diag advisories)
+        (compiler_driver_core.compiler-driver-restore-frontend-return-arena!)
+        (Err diag advisories)])))
 
 (cfg
   test

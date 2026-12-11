@@ -89,9 +89,9 @@
 
 ;; Validate the whole index and the group table before allocating anything: the
 ;; group ranges must be contiguous, byte-aligned, and cover exactly the frames
-;; and the stream. The runtime envelope is the compiler's own `.rodata`, so its
-;; index hash and frame digests are checked only by `-expand`, the build-time
-;; verifier.
+;; and the stream. The runtime envelope is the compiler's own `.rodata`, so the
+;; build-time verifier runs this and `-expand` (index hash, frame digests) and
+;; the compiler reads only `-header`.
 (define (compiler-embedded-stdlib-tlci-frames-parse
   [payload : (& payload (__tl_dyn-array u8))]
   [raw-limit : i64]) : ResultCompilerEmbeddedStdlibTlciFrames
@@ -240,15 +240,26 @@
           (return
             (Err
               "embedded stdlib tlci frames: trailing bytes or raw length mismatch")))
-        (Ok
-          (CompilerEmbeddedStdlibTlciFrames
-            raw-len
-            count
-            index-end
-            groups
-            directory
-            dictionary-len
-            dictionary-stream))))))
+        (Ok (compiler-embedded-stdlib-tlci-frames-header payload))))))
+
+;; The header of an envelope `-parse` has accepted, read without checking it
+;; again: the compiler's own `.rodata` was parsed when the build verified it.
+(define (compiler-embedded-stdlib-tlci-frames-header
+  [payload : (& payload (__tl_dyn-array u8))]) : CompilerEmbeddedStdlibTlciFrames
+  (let
+    [groups : i64 (tlci.tlci-read-u64 payload 76)]
+    (CompilerEmbeddedStdlibTlciFrames
+      (tlci.tlci-read-u64 payload 36)
+      (tlci.tlci-read-u64 payload 52)
+      (tlci.tlci-read-u64 payload 44)
+      groups
+      (codec.compiler-embedded-stdlib-tlci-codec-directory groups)
+      (tlci.tlci-read-u64
+        payload
+        (codec.compiler-embedded-stdlib-tlci-codec-dictionary-field))
+      (tlci.tlci-read-u64
+        payload
+        (codec.compiler-embedded-stdlib-tlci-codec-dictionary-stream-field)))))
 
 ;; The shared dictionary every group is coded after. It is stored raw at the
 ;; start of the stream, so a reader copies it instead of expanding it.

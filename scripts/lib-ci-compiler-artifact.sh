@@ -845,6 +845,8 @@ cica_seal() {
 # JOBS lists every attempt's jobs of the run. The lane job's latest executed
 # instance must be the context's attempt: a later attempt's instance counts
 # only as a "Re-run failed jobs" copy (same start, completion and runner).
+# It succeeded, or it still runs in this attempt: a lane aggregates after
+# uploading its envelope, its last failable step (.github/workflows/ci.yml).
 cica_verify_transport() {
     cica_jq -en --slurpfile c "$CICA_SCRATCH/context.json" --slurpfile jobs "$1" --slurpfile arts "$2" '
       def executed(j):
@@ -857,9 +859,11 @@ cica_verify_transport() {
       [$arts[0].artifacts[]|select(.name==$artifact and .expired==false)] as $as |
       ($js|length)>=1 and ([$js[].run_attempt]|unique|length)==($js|length) and ($as|length)==1 and
       (executed($js) as $j | $as[0] as $a |
-        $j.run_id==($c.run_id|tonumber) and $j.run_attempt==$c.attempt and $j.head_sha==$c.head and $j.status=="completed" and $j.conclusion=="success" and
+        $j.run_id==($c.run_id|tonumber) and $j.run_attempt==$c.attempt and $j.head_sha==$c.head and
         $a.workflow_run.id==($c.run_id|tonumber) and $a.workflow_run.head_sha==$c.head and ($a.digest|test("^sha256:[0-9a-f]{64}$")) and
-        ($a.created_at|fromdateiso8601)>=($j.started_at|fromdateiso8601) and ($a.created_at|fromdateiso8601)<=($j.completed_at|fromdateiso8601))' >/dev/null || cica_fail 'producer/artifact attempt binding failed'
+        ($a.created_at|fromdateiso8601)>=($j.started_at|fromdateiso8601) and
+        (if $j.status=="in_progress" then $j.completed_at==null and ($ENV.GITHUB_RUN_ATTEMPT|tonumber)==$c.attempt
+         else $j.status=="completed" and $j.conclusion=="success" and ($a.created_at|fromdateiso8601)<=($j.completed_at|fromdateiso8601) end))' >/dev/null || cica_fail 'producer/artifact attempt binding failed'
 }
 # The sealed lane receipt: exact file set, a valid plan and request, every
 # planned gate passed, the timing header, and handoff hashes that equal the

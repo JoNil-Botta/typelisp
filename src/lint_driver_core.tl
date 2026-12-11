@@ -151,7 +151,8 @@
      --target <target> --debug|-g|--backtrace --backend-mode <mode> --opt-level <0|1|2|s> -Os --stdlib-root <dir> --max-errors <n> --extra-tli <file> --manifest-path <file>"
     (cli_option.cli-package-options)))
 
-(define (selfhost-lint-config-from [start : i64] [count : i64]) : ResultSelfhostLintConfig
+(define (selfhost-lint-config-from [start : i64] [count : i64])
+  (:cold) : ResultSelfhostLintConfig
   (let
     [options : cli_option.CliCompileOptions (cli_option.cli-compile-options)]
     [args : cli_option.CliArgs
@@ -1709,6 +1710,22 @@
   [path : (& str)]
   [text : (& str)]
   [policy : (& lint_policy.LintPolicyResolution)]) : lint_result.LintResult
+  (selfhost-lint-collector-result
+    collector
+    path
+    text
+    (lint_core.lint-findings-empty)
+    policy))
+
+;: The findings `collector` collected (with its seeded syntax findings) and a
+;: surface's `own` findings of the same check (LSP's tracked unused-unsafe
+;: blocks), composed once as lint composes one source.
+(define (selfhost-lint-collector-result
+  [collector : SelfhostLintMustUseCollector]
+  [path : (& str)]
+  [text : (& str)]
+  [own : lint_core.LintFindings]
+  [policy : (& lint_policy.LintPolicyResolution)]) : lint_result.LintResult
   (let
     [run : i64 collector.baseline]
     [file collector.file]
@@ -1716,13 +1733,15 @@
       run
       (&mut file)
       text
-      (selfhost-lint-must-use-collector-finish!
-        (SelfhostLintMustUseCollector
-          collector.batch
-          0
-          (__tl_make-array baseline.File 0))
-        path
-        text)
+      (selfhost-lint-findings-append
+        (selfhost-lint-must-use-collector-finish!
+          (SelfhostLintMustUseCollector
+            collector.batch
+            0
+            (__tl_make-array baseline.File 0))
+          path
+          text)
+        own)
       policy)))
 
 ;: `findings` of the source `text` composed once under `policy`; under the
@@ -1742,6 +1761,30 @@
         text
         (baseline.unrecorded run (&mut (array-ref (deref file) 0)) (& result))
         policy))))
+
+;: The unused blocks of `path` that another surface's check tracked on `job`,
+;: filtered as lint filters them, when the check `typed?` (a failed check
+;: proves nothing, so it yields none). Tracking ends.
+(define (selfhost-lint-unused-unsafe-tracked!
+  [job : tc.TcJobState]
+  [path : (& path str)]
+  [source : (& str)]
+  [typed? : bool]) : lint_core.LintFindings
+  (let
+    [state : tc.TcUnusedUnsafeState (tc.tc-job-state-unused-unsafe job)]
+    [findings : lint_core.LintFindings
+      (if typed?
+        (selfhost-lint-filter-derived-origins
+          path
+          source
+          (selfhost-lint-unused-unsafe-findings-from
+            state
+            path
+            0
+            (lint_core.lint-findings-empty)))
+        (lint_core.lint-findings-empty))]
+    (tc.tc-unused-unsafe-tracking-clear! state)
+    findings))
 
 ;: Compose `findings` of the source `text` once under `policy`, honoring its
 ;: `lint-allow` comments; every surface publishes this one result.
@@ -2374,7 +2417,7 @@
       (if (lint_policy.lint-policy-rule-enabled?
         policy
         "manual-result-propagation")
-        (lint_manual_result.manual-result-scan-program program)
+        (lint_manual_result.manual-result-scan-program source program)
         (lint_manual_result.manual-result-scan-disabled))]
     [coverage : lint_match_coverage.CoverageScan
       (if (lint_policy.lint-policy-rule-enabled? policy "covered-match-arm")
@@ -5117,7 +5160,8 @@
   [options : baseline.Options]
   [cwd : (& str)]
   [root : (& str)]
-  [storage : (&mut (__tl_dyn-array baseline.Run))]) : LintBaselineStart
+  [storage : (&mut (__tl_dyn-array baseline.Run))])
+  (:cold) : LintBaselineStart
   (when
     (config_cli.config-report-lint-errors false resolved)
     (return
@@ -5182,7 +5226,8 @@
   [flags : lint_config.LintCompatibility]
   [flat-output : bool]
   [fix : SelfhostLintFix]
-  [baseline-options : baseline.Options]) : i64
+  [baseline-options : baseline.Options])
+  (:cold) : i64
   (let
     [compiler : compiler_load.ResolvedCompilerConfig
       (compiler_load.compiler-pkg-resolve-root-config
@@ -6282,7 +6327,8 @@
     (lint_manual_result.manual-result-finish-summary!)
     status))
 
-(define (selfhost-lint-run-config-from [start : i64] [count : i64]) : i64
+(define (selfhost-lint-run-config-from [start : i64] [count : i64])
+  (:cold) : i64
   (match (selfhost-lint-config-from start count)
     [(Ok config baseline-options)
       (match config

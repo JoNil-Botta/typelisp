@@ -3398,8 +3398,9 @@
   (set! (array-ref handle.items handle.index) v))
 (define (main) : i64 0)")
 
-;; `array-push!` lowers to checked arena reallocation, a runtime-length copy,
-;; a tail store, and in-place fat `{ptr, len}` updates.
+;; `array-push!` lowers to a checked arena tail claim that extends the buffer in
+;; place, else a reallocation with a runtime-length copy; then a tail store and
+;; in-place fat `{ptr, len}` updates.
 (define (compiler-lower-array-push-source) : String
   "(define (grow [a : (__tl_dyn-array i64)] [v : i64]) : unit (__tl_array-push! a v))
 (define (main) : i64 0)")
@@ -8577,8 +8578,12 @@
   (match (lower-test-functions (lower.lower-compiler-source src))
     [(Some functions)
       (and
-        (> (lower-test-functions-call-count functions "tl_alloc") 0)
+        ;; One `tl_alloc_tail` claims the arena tail, one `tl_alloc` backs
+        ;; the copy fallback.
+        (= (lower-test-function-call-count functions "grow" "tl_alloc_tail") 1)
+        (= (lower-test-function-call-count functions "grow" "tl_alloc") 1)
         (> (lower-test-functions-call-count functions "tl_oob_abort") 0)
+        (= (lower-test-function-binop-op-count functions "grow" (Ne)) 1)
         (> (lower-test-count functions "grow" (Binop)) 0)
         (> (lower-test-count functions "grow" (StorePtr)) 0))]
     [_ false]))
@@ -17937,7 +17942,8 @@
         mode
         (svec.new)
         (lower.lower-source-language-cfgs)
-        (tc_core.tc-prefix-default-cache-scope)))))
+        (tc_core.tc-prefix-default-cache-scope)
+        tc_api.typecheck-post-expand-keep))))
 
 (define (lower-compiler-program-with-path
   [path : String]
@@ -22186,7 +22192,7 @@
 (define (lower-test-vector-map-local-array-id
   [locals : (& locals lower.LowerVectorMapLocals)]
   [name : i64]) : i64
-  (match (lower.lower-vector-map-local-lookup locals name)
+  (match (lower.lower-vector-map-local-lookup locals name (& (I64)))
     [(Some plan)
       (match plan
         [(Array id) id]
@@ -22220,15 +22226,20 @@
       -1
       "empty vector-map locals misses max i64 id")
     ;; Zero, negative, sparse, high IDs, and growth across multiple resizes.
-    (lower.lower-vector-map-locals-bind! (&mut locals) 0 (Array 100))
-    (lower.lower-vector-map-locals-bind! (&mut locals) -1 (Array 101))
-    (lower.lower-vector-map-locals-bind! (&mut locals) high-id (Array 102))
+    (lower.lower-vector-map-locals-bind! (&mut locals) 0 (I64) (Array 100))
+    (lower.lower-vector-map-locals-bind! (&mut locals) -1 (I64) (Array 101))
+    (lower.lower-vector-map-locals-bind!
+      (&mut locals)
+      high-id
+      (I64)
+      (Array 102))
     (for [idx (iterator.range 0 40)]
       (let
         [sparse-id : i64 (+ base (* idx 65536))]
         (lower.lower-vector-map-locals-bind!
           (&mut locals)
           sparse-id
+          (I64)
           (Array (+ 200 idx)))))
     (test.assert-i64-eq
       (lower-test-vector-map-local-array-id (& locals) 0)
@@ -22259,12 +22270,21 @@
       (lower.lower-vector-map-locals-bind!
         (&mut locals)
         0
+        (I64)
         (BinOp (Add) (box (Array 7)) (box (Array 9))))
-      (lower.lower-vector-map-locals-bind! (&mut locals) 777777 (Array 300))
+      (lower.lower-vector-map-locals-bind!
+        (&mut locals)
+        777777
+        (I64)
+        (Array 300))
       (let
         [cp-inner : i64 (lower.lower-vector-map-locals-checkpoint (& locals))]
-        (lower.lower-vector-map-locals-bind! (&mut locals) 0 (Array 555))
-        (lower.lower-vector-map-locals-bind! (&mut locals) high-id (Array 556))
+        (lower.lower-vector-map-locals-bind! (&mut locals) 0 (I64) (Array 555))
+        (lower.lower-vector-map-locals-bind!
+          (&mut locals)
+          high-id
+          (I64)
+          (Array 556))
         (test.assert-i64-eq
           (lower-test-vector-map-local-array-id (& locals) 0)
           555
@@ -22298,8 +22318,12 @@
         -1
         "restoring outer scope removes inner-only binding")
       ;; Sibling scope reuses backing trail cleanly after restore.
-      (lower.lower-vector-map-locals-bind! (&mut locals) 888888 (Array 400))
-      (lower.lower-vector-map-locals-bind! (&mut locals) 0 (Array 401))
+      (lower.lower-vector-map-locals-bind!
+        (&mut locals)
+        888888
+        (I64)
+        (Array 400))
+      (lower.lower-vector-map-locals-bind! (&mut locals) 0 (I64) (Array 401))
       (test.assert-i64-eq
         (lower-test-vector-map-local-array-id (& locals) 888888)
         400

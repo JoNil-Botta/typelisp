@@ -331,11 +331,13 @@ build_lane() {
     fixture_cli seal "$source" "$dir" "$host" "$inputs/results.tsv" "$inputs/timing.tsv" > "$dir.output"
     fixture_attempt=2 fixture_lane=
 }
-# jobs_json OUT NAME|ATTEMPT|CONCLUSION|STARTED|COMPLETED|RUNNER...
+# jobs_json OUT NAME|ATTEMPT|CONCLUSION|STARTED|COMPLETED|RUNNER... (CONCLUSION
+# in_progress: a job still running, with no conclusion or completion time)
 jobs_json() {
     _jj_out=$1; shift
     printf '%s\n' "$@" | cica_jq -RsS --arg h "$commit" 'split("\n")|map(select(length>0)|split("|")|
-      {name:.[0],run_id:1234,run_attempt:(.[1]|tonumber),head_sha:$h,status:"completed",conclusion:.[2],started_at:.[3],completed_at:.[4],runner_name:.[5]})|{jobs:.}' > "$_jj_out"
+      {name:.[0],run_id:1234,run_attempt:(.[1]|tonumber),head_sha:$h,status:"completed",conclusion:.[2],started_at:.[3],completed_at:.[4],runner_name:.[5]}|
+      if .conclusion=="in_progress" then .status="in_progress"|.conclusion=null|.completed_at=null else . end)|{jobs:.}' > "$_jj_out"
 }
 # artifacts_json OUT NAME|CREATED[|ID]...
 artifacts_json() {
@@ -542,15 +544,15 @@ awk -F '\t' -v OFS='\t' '$1 == "bootstrap-fixpoint" { $2 = "unfinished" } { prin
 if fixture_lane=linux-2 fixture_cli seal "$source" "$source/target/failed-seal" linux "$failed_inputs/results.tsv" - > "$work/failed-seal.stdout" 2> "$work/failed-seal.stderr"; then cica_fail 'failed lane sealed'; fi
 record_result failed-gate-seal rejected
 
-# The lane aggregator (scripts/ci-lane.sh aggregate), the required check of a
-# host, runs the copied production scripts in the fixture checkout.
+# The lane aggregate (scripts/ci-lane.sh aggregate), the proof of a host's
+# required check, runs the copied production scripts in the fixture checkout.
 fixture_aggregate() { fixture_env "$source/scripts/ci-lane.sh" aggregate "$@"; }
-# aggregate_case NAME pass|rejected HOST RESULT JOBS ARTIFACTS LANE=BUNDLE-DIR@ATTEMPT...
+# aggregate_case NAME pass|rejected HOST JOBS ARTIFACTS LANE=BUNDLE-DIR@ATTEMPT...
 # Each bundle is downloaded under its lane's envelope name for that attempt;
 # its digest file line is the bundle's own digest unless DIGEST_OVERRIDE is set.
 aggregate_case() {
-    _ac_name=$1 _ac_expect=$2 _ac_host=$3 _ac_result=$4 _ac_jobs=$5 _ac_arts=$6
-    shift 6
+    _ac_name=$1 _ac_expect=$2 _ac_host=$3 _ac_jobs=$4 _ac_arts=$5
+    shift 5
     _ac_root=$source/target/aggregate/$_ac_name
     mkdir -p "$_ac_root/downloads"
     : > "$_ac_root/digests.tsv"
@@ -563,7 +565,7 @@ aggregate_case() {
         fi
     done
     [ -z "${DIGEST_OVERRIDE:-}" ] || printf '%s\n' "$DIGEST_OVERRIDE" > "$_ac_root/digests.tsv"
-    if fixture_aggregate "$_ac_host" "$_ac_result" "$_ac_root/downloads" "$_ac_jobs" "$_ac_arts" "$_ac_root/digests.tsv" "$_ac_root/out" \
+    if fixture_aggregate "$_ac_host" "$_ac_root/downloads" "$_ac_jobs" "$_ac_arts" "$_ac_root/digests.tsv" "$_ac_root/out" \
         > "$_ac_root/stdout" 2> "$_ac_root/stderr"; then
         [ "$_ac_expect" = pass ] || cica_fail "aggregator accepted negative fixture: $_ac_name"
     else
@@ -576,13 +578,12 @@ lj1="CI lane linux-1|2|success|$T0|$T10|runner-linux-1"
 lj2="CI lane linux-2|2|success|$T0|$T10|runner-linux-2"
 wj1="CI lane windows-1|2|success|$T0|$T10|runner-windows-1"
 wj2="CI lane windows-2|2|success|$T0|$T10|runner-windows-2"
-agg="Test + Integration|2|success|$T20|$T30|runner-aggregate"
-jobs_json "$work/agg.jobs.json" "$lj1" "$lj2" "$wj1" "$wj2" "$agg"
+jobs_json "$work/agg.jobs.json" "$lj1" "$lj2" "$wj1" "$wj2"
 artifacts_json "$work/agg.artifacts.json" "$(envelope linux-1 2)|$T5" "$(envelope linux-2 2)|$T5" "$(envelope windows-1 2)|$T5" "$(envelope windows-2 2)|$T5"
 base_linux="linux-1=$L/linux-1-a2-base/complete@2 linux-2=$L/linux-2-a2-base/complete@2"
 base_windows="windows-1=$L/windows-1-a2-base/complete@2 windows-2=$L/windows-2-a2-base/complete@2"
 # shellcheck disable=SC2086
-aggregate_case linux pass linux success "$work/agg.jobs.json" "$work/agg.artifacts.json" $base_linux
+aggregate_case linux pass linux "$work/agg.jobs.json" "$work/agg.artifacts.json" $base_linux
 out=$source/target/aggregate/linux/out
 # The merged artifact keeps the ci-timing format: each gate's rows once, from
 # its owning lane, and exactly one complete-verification row (slowest lane).
@@ -596,93 +597,145 @@ cica_jq -e --arg root "$source_real" '.status=="pass" and .gates==7 and (.lanes|
   .checkout==$root and (.lanes|map(.checkout)|unique)==[$root]' "$out/coverage.json" > /dev/null || cica_fail 'coverage proof incomplete'
 record_result aggregate-merged-timing-and-proof pass
 # shellcheck disable=SC2086
-aggregate_case windows pass windows success "$work/agg.jobs.json" "$work/agg.artifacts.json" $base_windows
-aggregate_case windows-stage4-producer-match pass windows success "$work/agg.jobs.json" "$work/agg.artifacts.json" \
+aggregate_case windows pass windows "$work/agg.jobs.json" "$work/agg.artifacts.json" $base_windows
+aggregate_case windows-stage4-producer-match pass windows "$work/agg.jobs.json" "$work/agg.artifacts.json" \
     "windows-1=$fallback@2" "windows-2=$L/windows-2-a2-base/complete@2"
 for proof_host in linux windows; do
     for variant in missing-parity-timing missing-parity-artifact; do
         build_lane "$proof_host" "$proof_host-1" 2 "$variant"
-        aggregate_case "$proof_host-$variant" rejected "$proof_host" success "$work/agg.jobs.json" "$work/agg.artifacts.json" \
+        aggregate_case "$proof_host-$variant" rejected "$proof_host" "$work/agg.jobs.json" "$work/agg.artifacts.json" \
             "$proof_host-1=$L/$proof_host-1-a2-$variant/complete@2" "$proof_host-2=$L/$proof_host-2-a2-base/complete@2"
     done
     grep -q 'missing successful embedded parity receipt' "$source/target/aggregate/$proof_host-missing-parity-timing/stderr"
     grep -q 'fixpoint/parity proof incomplete' "$source/target/aggregate/$proof_host-missing-parity-artifact/stderr"
     for variant in stage2-producer-mismatch stage3-assembly-mismatch; do
         build_lane "$proof_host" "$proof_host-2" 2 "$variant"
-        aggregate_case "$proof_host-$variant" rejected "$proof_host" success "$work/agg.jobs.json" "$work/agg.artifacts.json" \
+        aggregate_case "$proof_host-$variant" rejected "$proof_host" "$work/agg.jobs.json" "$work/agg.artifacts.json" \
             "$proof_host-1=$L/$proof_host-1-a2-base/complete@2" "$proof_host-2=$L/$proof_host-2-a2-$variant/complete@2"
         grep -q 'stage2 producer or stage3.s differs' "$source/target/aggregate/$proof_host-$variant/stderr"
     done
 done
-for result in failure cancelled skipped ''; do
-    # shellcheck disable=SC2086
-    aggregate_case "lanes-result-${result:-missing}" rejected linux "$result" "$work/agg.jobs.json" "$work/agg.artifacts.json" $base_linux
-done
+# A lane aggregates in its own job after uploading its envelope, so a lane job
+# still running in this run attempt binds; one of an earlier attempt never does.
+jobs_json "$work/in-progress.jobs.json" "$lj1" "CI lane linux-2|2|in_progress|$T0||runner-linux-2"
+# shellcheck disable=SC2086
+aggregate_case lane-in-progress-this-attempt pass linux "$work/in-progress.jobs.json" "$work/agg.artifacts.json" $base_linux
+fixture_attempt=3
+# shellcheck disable=SC2086
+aggregate_case lane-in-progress-earlier-attempt rejected linux "$work/in-progress.jobs.json" "$work/agg.artifacts.json" $base_linux
+fixture_attempt=2
+grep -q 'CI lane linux-2 did not succeed in attempt 2: in_progress' "$source/target/aggregate/lane-in-progress-earlier-attempt/stderr" ||
+    cica_fail 'a lane still running from an earlier attempt was not the rejection reason'
+# finish lists the run through a stub API: it leaves the check to a lane still
+# running without its envelope, and otherwise fetches each executed-attempt
+# envelope by id and requires the archive digest recorded at upload.
+finish_bin=$work/finish-bin finish_api=$work/finish-api
+mkdir -p "$finish_bin" "$finish_api/zips"
+cat > "$finish_bin/gh" <<'EOF'
+#!/usr/bin/env sh
+for endpoint in "$@"; do :; done
+case "$endpoint" in
+    */jobs\?*) cat "$FINISH_API/jobs.json" ;;
+    */artifacts\?*) cat "$FINISH_API/artifacts.json" ;;
+    */zip) id=${endpoint%/zip}; cat "$FINISH_API/zips/${id##*/}" ;;
+    *) exit 1 ;;
+esac
+EOF
+printf '#!/usr/bin/env sh\nwhile [ "$#" -gt 3 ]; do shift; done\ncp -R "$(cat "$1")/." "$3/"\n' > "$finish_bin/unzip"
+printf '#!/usr/bin/env sh\n' > "$finish_bin/sleep"
+chmod +x "$finish_bin/gh" "$finish_bin/unzip" "$finish_bin/sleep"
+cica_jq '[.]' "$work/in-progress.jobs.json" > "$finish_api/jobs.json"
+printf '%s\n' "$L/linux-1-a2-base/complete" > "$finish_api/zips/11"
+printf '%s\n' "$L/linux-2-a2-base/complete" > "$finish_api/zips/12"
+# finish_case NAME ready=0|ready=1|rejected JQ LANE:ID...: list the envelopes, edited by JQ.
+finish_case() {
+    _fc_name=$1 _fc_expect=$2 _fc_edit=$3
+    shift 3
+    for _fc in "$@"; do
+        printf '%s|%s|sha256:%s\n' "$(envelope "${_fc%:*}" 2)" "${_fc#*:}" "$(cica_sha "$finish_api/zips/${_fc#*:}")"
+    done | cica_jq -RsS --arg h "$commit" --arg t "$T5" '[{artifacts: split("\n")|map(select(length>0)|split("|")|
+        {name:.[0],id:(.[1]|tonumber),digest:.[2],expired:false,created_at:$t,workflow_run:{id:1234,head_sha:$h}})}]|'"$_fc_edit" > "$finish_api/artifacts.json"
+    _fc_rc=0
+    fixture_env env PATH="$finish_bin:$PATH" FINISH_API="$finish_api" "$source/scripts/ci-lane.sh" finish linux "$work/finish-$_fc_name" \
+        > "$work/finish-$_fc_name.out" 2> "$work/finish-$_fc_name.err" || _fc_rc=$?
+    case "$_fc_expect:$_fc_rc" in
+        rejected:0) cica_fail "finish accepted negative fixture: $_fc_name" ;;
+        rejected:*) record_result "finish-$_fc_name" rejected ;;
+        *:0) [ "$(cat "$work/finish-$_fc_name.out")" = "$_fc_expect" ] || cica_fail "finish $_fc_name did not print $_fc_expect"
+            record_result "finish-$_fc_name" pass ;;
+        *) sed 's/^/  /' "$work/finish-$_fc_name.err" >&2; cica_fail "finish rejected positive fixture: $_fc_name" ;;
+    esac
+}
+finish_case sibling-running ready=0 . linux-1:11
+finish_case last-lane ready=1 . linux-1:11 linux-2:12
+cica_jq -e '.status=="pass" and (.lanes|length)==2' "$work/finish-last-lane/proof/coverage.json" > /dev/null || cica_fail 'finish wrote no coverage proof'
+finish_case substituted-archive rejected '.[0].artifacts[1].digest="sha256:"+("0"*64)' linux-1:11 linux-2:12
+grep -q 'differs from the archive its lane uploaded' "$work/finish-substituted-archive.err" || cica_fail 'a substituted archive was not the rejection reason'
 for conclusion in failure cancelled skipped; do
-    jobs_json "$work/lane-$conclusion.jobs.json" "CI lane linux-1|2|$conclusion|$T0|$T10|runner-linux-1" "$lj2" "$agg"
+    jobs_json "$work/lane-$conclusion.jobs.json" "CI lane linux-1|2|$conclusion|$T0|$T10|runner-linux-1" "$lj2"
     # shellcheck disable=SC2086
-    aggregate_case "lane-$conclusion" rejected linux success "$work/lane-$conclusion.jobs.json" "$work/agg.artifacts.json" $base_linux
+    aggregate_case "lane-$conclusion" rejected linux "$work/lane-$conclusion.jobs.json" "$work/agg.artifacts.json" $base_linux
 done
-jobs_json "$work/omitted-lane.jobs.json" "$lj1" "$agg"
+jobs_json "$work/omitted-lane.jobs.json" "$lj1"
 # shellcheck disable=SC2086
-aggregate_case omitted-lane-job rejected linux success "$work/omitted-lane.jobs.json" "$work/agg.artifacts.json" $base_linux
-aggregate_case omitted-lane-envelope rejected linux success "$work/agg.jobs.json" "$work/agg.artifacts.json" "linux-1=$L/linux-1-a2-base/complete@2"
-jobs_json "$work/duplicate-lane.jobs.json" "$lj1" "$lj1" "$lj2" "$agg"
+aggregate_case omitted-lane-job rejected linux "$work/omitted-lane.jobs.json" "$work/agg.artifacts.json" $base_linux
+aggregate_case omitted-lane-envelope rejected linux "$work/agg.jobs.json" "$work/agg.artifacts.json" "linux-1=$L/linux-1-a2-base/complete@2"
+jobs_json "$work/duplicate-lane.jobs.json" "$lj1" "$lj1" "$lj2"
 # shellcheck disable=SC2086
-aggregate_case duplicate-lane-job rejected linux success "$work/duplicate-lane.jobs.json" "$work/agg.artifacts.json" $base_linux
+aggregate_case duplicate-lane-job rejected linux "$work/duplicate-lane.jobs.json" "$work/agg.artifacts.json" $base_linux
 for variant in missing-gate missing-oracle extra-gate; do
     build_lane linux linux-2 2 "$variant"
-    aggregate_case "receipt-$variant" rejected linux success "$work/agg.jobs.json" "$work/agg.artifacts.json" \
+    aggregate_case "receipt-$variant" rejected linux "$work/agg.jobs.json" "$work/agg.artifacts.json" \
         "linux-1=$L/linux-1-a2-base/complete@2" "linux-2=$L/linux-2-a2-$variant/complete@2"
 done
 # Wrong host, lane or head; corrupt and partial envelopes; a substituted digest.
-aggregate_case wrong-host rejected linux success "$work/agg.jobs.json" "$work/agg.artifacts.json" \
+aggregate_case wrong-host rejected linux "$work/agg.jobs.json" "$work/agg.artifacts.json" \
     "linux-1=$L/linux-1-a2-base/complete@2" "linux-2=$L/windows-1-a2-base/complete@2"
-aggregate_case swapped-lanes rejected linux success "$work/agg.jobs.json" "$work/agg.artifacts.json" \
+aggregate_case swapped-lanes rejected linux "$work/agg.jobs.json" "$work/agg.artifacts.json" \
     "linux-1=$L/linux-2-a2-base/complete@2" "linux-2=$L/linux-1-a2-base/complete@2"
 cica_jq -nS --arg h "$commit" '{repository:{full_name:"owner/repo"},pull_request:{head:{sha:("f"*40)}}}' > "$work/event-other-head.json"
 cp "$work/event.json" "$work/event-tested-head.json"
 cp "$work/event-other-head.json" "$work/event.json"
 # shellcheck disable=SC2086
-aggregate_case wrong-head rejected linux success "$work/agg.jobs.json" "$work/agg.artifacts.json" $base_linux
+aggregate_case wrong-head rejected linux "$work/agg.jobs.json" "$work/agg.artifacts.json" $base_linux
 cp "$work/event-tested-head.json" "$work/event.json"
 cp -R "$L/linux-2-a2-base/complete" "$L/linux-2-corrupt"
 printf corrupt >> "$L/linux-2-corrupt/roles/bootstrap-converged/payload/compiler"
-aggregate_case corrupt-envelope rejected linux success "$work/agg.jobs.json" "$work/agg.artifacts.json" \
+aggregate_case corrupt-envelope rejected linux "$work/agg.jobs.json" "$work/agg.artifacts.json" \
     "linux-1=$L/linux-1-a2-base/complete@2" "linux-2=$L/linux-2-corrupt@2"
 cp -R "$L/linux-2-a2-base/complete" "$L/linux-2-partial"
 mv "$L/linux-2-partial/lane/timing.tsv" "$work/retained-partial-timing.tsv"
-aggregate_case partial-envelope rejected linux success "$work/agg.jobs.json" "$work/agg.artifacts.json" \
+aggregate_case partial-envelope rejected linux "$work/agg.jobs.json" "$work/agg.artifacts.json" \
     "linux-1=$L/linux-1-a2-base/complete@2" "linux-2=$L/linux-2-partial@2"
 DIGEST_OVERRIDE="linux-1	$(cica_sha "$L/linux-1-a2-base/complete/bundle.json")
 linux-2	$(cica_sha "$L/linux-1-a2-base/complete/bundle.json")"
 # shellcheck disable=SC2086
-aggregate_case substituted-digest rejected linux success "$work/agg.jobs.json" "$work/agg.artifacts.json" $base_linux
+aggregate_case substituted-digest rejected linux "$work/agg.jobs.json" "$work/agg.artifacts.json" $base_linux
 DIGEST_OVERRIDE=
 # One converged compiler: a seed race (another stage0 seed) is allowed only
 # with an equal compiler; a different compiler is a determinism defect.
 build_lane linux linux-2 2 other-seed
-aggregate_case seed-race-equal-compiler pass linux success "$work/agg.jobs.json" "$work/agg.artifacts.json" \
+aggregate_case seed-race-equal-compiler pass linux "$work/agg.jobs.json" "$work/agg.artifacts.json" \
     "linux-1=$L/linux-1-a2-base/complete@2" "linux-2=$L/linux-2-a2-other-seed/complete@2"
 cica_jq -e '(.seeds|length)==2' "$source/target/aggregate/seed-race-equal-compiler/out/coverage.json" > /dev/null || cica_fail 'seed race not recorded'
 build_lane linux linux-2 2 other-payload
-aggregate_case stage2-mismatch rejected linux success "$work/agg.jobs.json" "$work/agg.artifacts.json" \
+aggregate_case stage2-mismatch rejected linux "$work/agg.jobs.json" "$work/agg.artifacts.json" \
     "linux-1=$L/linux-1-a2-base/complete@2" "linux-2=$L/linux-2-a2-other-payload/complete@2"
 build_lane linux linux-2 2 other-seed-payload
-aggregate_case seed-race-other-compiler rejected linux success "$work/agg.jobs.json" "$work/agg.artifacts.json" \
+aggregate_case seed-race-other-compiler rejected linux "$work/agg.jobs.json" "$work/agg.artifacts.json" \
     "linux-1=$L/linux-1-a2-base/complete@2" "linux-2=$L/linux-2-a2-other-seed-payload/complete@2"
 # Windows compares raw payload bytes like Linux (the bootstrap links with a
 # fixed TimeDateStamp): a different link time, or one changed COFF header
 # byte on either side of it, is a different compiler.
 for variant in other-payload timestamp coff-before coff-after; do
     build_lane windows windows-2 2 "$variant"
-    aggregate_case "windows-stage2-$variant" rejected windows success "$work/agg.jobs.json" "$work/agg.artifacts.json" \
+    aggregate_case "windows-stage2-$variant" rejected windows "$work/agg.jobs.json" "$work/agg.artifacts.json" \
         "windows-1=$L/windows-1-a2-base/complete@2" "windows-2=$L/windows-2-a2-$variant/complete@2"
 done
 # A compiler difference between lanes that ran different native toolchains
 # still fails, diagnosed as runner image skew.
 build_lane linux linux-2 2 other-toolchain-payload
-aggregate_case toolchain-skew rejected linux success "$work/agg.jobs.json" "$work/agg.artifacts.json" \
+aggregate_case toolchain-skew rejected linux "$work/agg.jobs.json" "$work/agg.artifacts.json" \
     "linux-1=$L/linux-1-a2-base/complete@2" "linux-2=$L/linux-2-a2-other-toolchain-payload/complete@2"
 grep -q 'ran different native toolchains' "$source/target/aggregate/toolchain-skew/stderr" ||
     cica_fail 'toolchain skew was not diagnosed'
@@ -691,7 +744,7 @@ grep -q 'ran different native toolchains' "$source/target/aggregate/toolchain-sk
 # passing transported proof. Every other transport receipt fails.
 build_lane linux linux-1 2 exported
 build_lane linux linux-2 2 transported
-aggregate_case transported pass linux success "$work/agg.jobs.json" "$work/agg.artifacts.json" \
+aggregate_case transported pass linux "$work/agg.jobs.json" "$work/agg.artifacts.json" \
     "linux-1=$L/linux-1-a2-exported/complete@2" "linux-2=$L/linux-2-a2-transported/complete@2"
 grep -q "linux-2 consumed linux-1's bootstrap set $transport_set" "$source/target/aggregate/transported/stdout" &&
     cica_jq -e --arg s "$transport_set" '(.lanes|map(.transport))==[{role:"exported",sibling:"linux-2",set_sha256:$s},{role:"transported",sibling:"linux-1",set_sha256:$s}] and
@@ -699,23 +752,23 @@ grep -q "linux-2 consumed linux-1's bootstrap set $transport_set" "$source/targe
     cica_fail 'transported bootstrap not recorded in the coverage proof'
 build_lane windows windows-1 2 transported
 build_lane windows windows-2 2 exported
-aggregate_case transported-first-lane pass windows success "$work/agg.jobs.json" "$work/agg.artifacts.json" \
+aggregate_case transported-first-lane pass windows "$work/agg.jobs.json" "$work/agg.artifacts.json" \
     "windows-1=$L/windows-1-a2-transported/complete@2" "windows-2=$L/windows-2-a2-exported/complete@2"
 for variant in transported-tampered transported-stage3-mismatch transported-missing-proof; do
     build_lane linux linux-2 2 "$variant"
-    aggregate_case "$variant" rejected linux success "$work/agg.jobs.json" "$work/agg.artifacts.json" \
+    aggregate_case "$variant" rejected linux "$work/agg.jobs.json" "$work/agg.artifacts.json" \
         "linux-1=$L/linux-1-a2-exported/complete@2" "linux-2=$L/linux-2-a2-$variant/complete@2"
 done
 grep -q 'consumed a bootstrap set its sibling did not seal as exported' "$source/target/aggregate/transported-tampered/stderr" &&
     grep -q 'stage2 producer or stage3.s differs' "$source/target/aggregate/transported-stage3-mismatch/stderr" &&
     grep -q 'missing successful transported bootstrap proof receipt for linux-2' "$source/target/aggregate/transported-missing-proof/stderr" ||
     cica_fail 'transported bootstrap rejection reason changed'
-aggregate_case transported-without-export rejected linux success "$work/agg.jobs.json" "$work/agg.artifacts.json" \
+aggregate_case transported-without-export rejected linux "$work/agg.jobs.json" "$work/agg.artifacts.json" \
     "linux-1=$L/linux-1-a2-base/complete@2" "linux-2=$L/linux-2-a2-transported/complete@2"
 grep -q 'consumed a bootstrap set its sibling did not seal as exported' "$source/target/aggregate/transported-without-export/stderr" ||
     cica_fail 'a set nobody exported was not the rejection reason'
 build_lane linux linux-1 2 transported
-aggregate_case transported-both rejected linux success "$work/agg.jobs.json" "$work/agg.artifacts.json" \
+aggregate_case transported-both rejected linux "$work/agg.jobs.json" "$work/agg.artifacts.json" \
     "linux-1=$L/linux-1-a2-transported/complete@2" "linux-2=$L/linux-2-a2-transported/complete@2"
 grep -q 'both linux lanes consumed a transported bootstrap' "$source/target/aggregate/transported-both/stderr" ||
     cica_fail 'two consuming lanes were not the rejection reason'
@@ -723,7 +776,7 @@ case_dir=$L/linux-2-malformed-transport
 cp -R "$L/linux-2-a2-transported/complete" "$case_dir"
 printf 'transported\tlinux-2\t%s\n' "$transport_set" > "$case_dir/lane/transport.tsv"
 rebind_files
-aggregate_case transported-from-itself rejected linux success "$work/agg.jobs.json" "$work/agg.artifacts.json" \
+aggregate_case transported-from-itself rejected linux "$work/agg.jobs.json" "$work/agg.artifacts.json" \
     "linux-1=$L/linux-1-a2-exported/complete@2" "linux-2=$case_dir@2"
 grep -q 'malformed bootstrap transport receipt' "$source/target/aggregate/transported-from-itself/stderr" ||
     cica_fail 'a malformed transport receipt was not rejected at readback'
@@ -733,7 +786,7 @@ case_dir=$L/linux-2-other-checkout
 cp -R "$L/linux-2-a2-base/complete" "$case_dir"
 printf '/other/checkout\n' > "$case_dir/lane/checkout.txt"
 rebind_files
-aggregate_case checkout-path-differs rejected linux success "$work/agg.jobs.json" "$work/agg.artifacts.json" \
+aggregate_case checkout-path-differs rejected linux "$work/agg.jobs.json" "$work/agg.artifacts.json" \
     "linux-1=$L/linux-1-a2-base/complete@2" "linux-2=$case_dir@2"
 grep -q 'checkout paths differ between linux lanes' "$source/target/aggregate/checkout-path-differs/stderr" ||
     cica_fail 'checkout path mismatch was not the rejection reason'
@@ -742,15 +795,14 @@ grep -q 'checkout paths differ between linux lanes' "$source/target/aggregate/ch
 # attempt. A lane that really re-ran leaves its older envelope stale.
 build_lane linux linux-1 1 base
 jobs_json "$work/rerun.jobs.json" "CI lane linux-1|1|success|$T0|$T10|runner-linux-1" "CI lane linux-2|1|failure|$T0|$T10|runner-linux-2" \
-    "Test + Integration|1|failure|$T10|$T10|runner-aggregate-1" \
-    "CI lane linux-1|2|success|$T0|$T10|runner-linux-1" "CI lane linux-2|2|success|$T20|$T30|runner-linux-2b" "$agg"
+    "CI lane linux-1|2|success|$T0|$T10|runner-linux-1" "CI lane linux-2|2|success|$T20|$T30|runner-linux-2b"
 artifacts_json "$work/rerun.artifacts.json" "$(envelope linux-1 1)|$T5" "$(envelope linux-2 2)|$T25"
-aggregate_case partial-rerun-bound-to-executed-attempts pass linux success "$work/rerun.jobs.json" "$work/rerun.artifacts.json" \
+aggregate_case partial-rerun-bound-to-executed-attempts pass linux "$work/rerun.jobs.json" "$work/rerun.artifacts.json" \
     "linux-1=$L/linux-1-a1-base/complete@1" "linux-2=$L/linux-2-a2-base/complete@2"
-aggregate_case partial-rerun-without-executed-envelope rejected linux success "$work/rerun.jobs.json" "$work/rerun.artifacts.json" \
+aggregate_case partial-rerun-without-executed-envelope rejected linux "$work/rerun.jobs.json" "$work/rerun.artifacts.json" \
     "linux-1=$L/linux-1-a2-base/complete@2" "linux-2=$L/linux-2-a2-base/complete@2"
 jobs_json "$work/stale.jobs.json" "CI lane linux-1|1|success|$T0|$T10|runner-linux-1" "CI lane linux-1|2|success|$T20|$T30|runner-linux-1b" \
-    "CI lane linux-2|2|success|$T20|$T30|runner-linux-2" "$agg"
+    "CI lane linux-2|2|success|$T20|$T30|runner-linux-2"
 artifacts_json "$work/stale.artifacts.json" "$(envelope linux-1 1)|$T5" "$(envelope linux-1 2)|$T25" "$(envelope linux-2 2)|$T25"
 # linux-1 consumed linux-2's attempt-1 set; linux-2 then failed (its envelope
 # with that export never sealed) and re-ran in attempt 2. The consumed set is
@@ -844,7 +896,7 @@ rerun_artifacts() {
 rerun_case() {
     _rc_saved_path=$PATH
     PATH="$agg_bin:$PATH" AGG_SET_IDS="$agg_sets/ids"; export PATH AGG_SET_IDS
-    aggregate_case "failed-producer-rerun-$1" "$2" linux success "${5:-$work/rerun.jobs.json}" "$3" \
+    aggregate_case "failed-producer-rerun-$1" "$2" linux "${5:-$work/rerun.jobs.json}" "$3" \
         "linux-1=$4@1" "linux-2=$L/linux-2-a2-exported-rebuilt/complete@2"
     PATH=$_rc_saved_path; export PATH
 }
@@ -859,7 +911,7 @@ for agg_variant in 'other-run:.workflow_run.id = 4321' 'other-head:.workflow_run
         "$work/rerun-export.artifacts.json" > "$work/rerun-${agg_variant%%:*}-export.artifacts.json" ||
         cica_fail "could not write the ${agg_variant%%:*} attempt-export listing"
 done
-aggregate_case failed-producer-rerun-same-set pass linux success "$work/rerun.jobs.json" "$work/rerun.artifacts.json" \
+aggregate_case failed-producer-rerun-same-set pass linux "$work/rerun.jobs.json" "$work/rerun.artifacts.json" \
     "linux-1=$L/linux-1-a1-transported/complete@1" "linux-2=$L/linux-2-a2-exported/complete@2"
 rerun_case bound-to-consumer-attempt-export pass "$work/rerun-export.artifacts.json" "$L/linux-1-a1-transported/complete"
 grep -q "consumed set $seed_a_set is linux-2's attempt-1 export ci-bootstrap-linux-2-r1234-a1" \
@@ -890,9 +942,9 @@ done
 rerun_case attempt-export-other-stage3 rejected "$work/rerun-other-stage3.artifacts.json" "$L/linux-1-a1-transported-other-stage3"
 rerun_case attempt-export-other-converged rejected "$work/rerun-other-converged.artifacts.json" "$L/linux-1-a1-transported-other-converged"
 jobs_json "$work/rerun-not-executed.jobs.json" "CI lane linux-1|1|success|$T0|$T10|runner-linux-1" \
-    "CI lane linux-1|2|success|$T0|$T10|runner-linux-1" "CI lane linux-2|2|success|$T20|$T30|runner-linux-2b" "$agg"
+    "CI lane linux-1|2|success|$T0|$T10|runner-linux-1" "CI lane linux-2|2|success|$T20|$T30|runner-linux-2b"
 rerun_case sibling-not-in-attempt rejected "$work/rerun-export.artifacts.json" "$L/linux-1-a1-transported/complete" "$work/rerun-not-executed.jobs.json"
-aggregate_case failed-producer-rerun-no-export rejected linux success "$work/rerun.jobs.json" "$work/rerun.artifacts.json" \
+aggregate_case failed-producer-rerun-no-export rejected linux "$work/rerun.jobs.json" "$work/rerun.artifacts.json" \
     "linux-1=$L/linux-1-a1-transported/complete@1" "linux-2=$L/linux-2-a2-base/complete@2"
 for _fpr in no-attempt-export:'sealed no bootstrap set export' neither-export:'not the consumed' \
     tampered-attempt-export:'fails the bootstrap set checks' late-attempt-export:'sealed no bootstrap set export' \
@@ -905,9 +957,9 @@ for _fpr in no-attempt-export:'sealed no bootstrap set export' neither-export:'n
         grep -q 'consumed a bootstrap set its sibling did not seal as exported' "$_fpr_dir/stderr" ||
         cica_fail "failed-producer re-run (${_fpr%%:*}) was not rejected for the unbound set"
 done
-aggregate_case stale-attempt-envelope rejected linux success "$work/stale.jobs.json" "$work/stale.artifacts.json" \
+aggregate_case stale-attempt-envelope rejected linux "$work/stale.jobs.json" "$work/stale.artifacts.json" \
     "linux-1=$L/linux-1-a1-base/complete@1" "linux-2=$L/linux-2-a2-base/complete@2"
-aggregate_case stale-envelope-renamed rejected linux success "$work/stale.jobs.json" "$work/stale.artifacts.json" \
+aggregate_case stale-envelope-renamed rejected linux "$work/stale.jobs.json" "$work/stale.artifacts.json" \
     "linux-1=$L/linux-1-a1-base/complete@2" "linux-2=$L/linux-2-a2-base/complete@2"
 # The assignment itself fails closed: unassigned, doubly assigned, unknown,
 # undeclared duplicate, stale declaration, a third lane, a gate on a host it

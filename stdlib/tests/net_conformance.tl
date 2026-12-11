@@ -100,6 +100,16 @@
     (and (not (net.status-ok? status)) (is-kind status expected))
     message))
 
+(define (assert-ok [status : net.NetStatus] [message : String]) : unit
+  (test.assert-true (net.status-ok? status) message))
+
+(define (assert-option-set [result : net.NetOptionResult] [message : String]) : unit
+  (test.assert-true
+    (match result
+      [(Option _) true]
+      [_ false])
+    message))
+
 (define (canceled) : bool
   true)
 
@@ -157,7 +167,7 @@
           1).status
         (net.InvalidRange)
         "overflow precheck")
-      (net.tcp-stream-close! (&mut stream))
+      (assert-ok (net.tcp-stream-close! (&mut stream)) "stream close")
       (assert-kind
         (net.tcp-stream-try-read!
           (&mut stream)
@@ -377,14 +387,18 @@
           (cast (byte_buf.ref (& bytes) 0) : i64)
           5
           "duplicate shares queue")
-        (net.tcp-stream-set-option! (&mut stream) (net.NoDelay) 1)
+        (assert-option-set
+          (net.tcp-stream-set-option! (&mut stream) (net.NoDelay) 1)
+          "set NoDelay")
         (test.assert-i64-eq
           (match (net.tcp-stream-get-option! (&mut other) (net.NoDelay))
             [(Option value) value]
             [_ -1])
           1
           "duplicate shares options")
-        (net.tcp-stream-shutdown! (&mut stream) (net.ShutdownWrite))
+        (assert-ok
+          (net.tcp-stream-shutdown! (&mut stream) (net.ShutdownWrite))
+          "shutdown write")
         (test.assert-true
           (net.status-ok?
             (net.tcp-stream-shutdown! (&mut other) (net.ShutdownWrite)))
@@ -397,7 +411,7 @@
             4).status
           (net.PeerClosed)
           "duplicate shares half-shutdown")
-        (net.tcp-stream-close! (&mut stream))
+        (assert-ok (net.tcp-stream-close! (&mut stream)) "duplicate close")
         (test.assert-true
           (net.status-ok?
             (net.tcp-stream-try-read!
@@ -609,7 +623,9 @@
             (endpoint)).status
           (net.PartialDatagram)
           "zero nonempty datagram anomaly")
-        (net.udp-connect! (&mut socket) (endpoint) (net.default-limits))
+        (assert-ok
+          (net.udp-connect! (&mut socket) (endpoint) (net.default-limits))
+          "UDP connect")
         (assert-kind
           (net.udp-try-send-to!
             (&mut socket)
@@ -901,7 +917,9 @@
           [(Address _) true]
           [_ false])
         "listener endpoint")
-      (net.tcp-listener-set-option! (&mut listener) (net.UnicastHopLimit) 255)
+      (assert-option-set
+        (net.tcp-listener-set-option! (&mut listener) (net.UnicastHopLimit) 255)
+        "set hop limit")
       (test.assert-i64-eq
         (match (net.tcp-listener-get-option!
           (&mut listener)
@@ -985,14 +1003,18 @@
         (net.udp-try-send! (&mut socket) (byte_buf.as-bytes (& bytes)) 0 4).status
         (net.NotConnected)
         "unconnected send preflight")
-      (net.udp-set-option! (&mut socket) (net.Broadcast) 1)
+      (assert-option-set
+        (net.udp-set-option! (&mut socket) (net.Broadcast) 1)
+        "set broadcast")
       (test.assert-i64-eq
         (match (net.udp-get-option! (&mut socket) (net.Broadcast))
           [(Option value) value]
           [_ -1])
         1
         "UDP broadcast")
-      (net.udp-connect! (&mut socket) (endpoint) (net.default-limits))
+      (assert-ok
+        (net.udp-connect! (&mut socket) (endpoint) (net.default-limits))
+        "UDP connect")
       (test.assert-true
         (match (net.udp-peer-address! (&mut socket))
           [(Address _) true]
@@ -1051,7 +1073,7 @@
       (match (net.udp-duplicate! (&mut socket))
         [(UdpOk other) (net.cleanup-udp-socket other)]
         [_ (io.panic "UDP duplicate")])
-      (net.udp-close! (&mut socket))))
+      (assert-ok (net.udp-close! (&mut socket)) "UDP close")))
   (let
     [f : Fixture (make-fixture)]
     [bytes : byte_buf.ByteBuf (buffer 4)]

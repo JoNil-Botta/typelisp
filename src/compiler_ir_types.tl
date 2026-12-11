@@ -429,6 +429,52 @@
   (compiler-ir-label-seed!)
   (compiler-ir-label-lookup name))
 
+(define (compiler-ir-label-prefixed [prefix : (& str)] [index : i64]) : i64
+  (let
+    [prefix-len : i64 (string.string-length prefix)]
+    (if (and (>= index 0) (<= prefix-len 40))
+      (unsafe
+        (let
+          [buf : (Array u8 64) (make-array u8 64)]
+          [src : (Ptr u8) (string-data prefix)]
+          [dst : (MutPtr u8) (ptr-cast (__tl_array-data buf) : (MutPtr u8))]
+          [pos : i64 64]
+          [n : i64 index]
+          [i : i64 0]
+          (if (< n 10)
+            (begin
+              (-= pos 1)
+              (ptr-write! (ptr-offset dst pos) (cast (+ 48 n) : u8)))
+            (while (> n 0)
+              (let
+                [q : i64 (/ n 10)]
+                (-= pos 1)
+                (ptr-write!
+                  (ptr-offset dst pos)
+                  (cast (+ 48 (- n (* q 10))) : u8))
+                (set! n q))))
+          (-= pos 1)
+          (ptr-write! (ptr-offset dst pos) (cast 46 : u8))
+          (-= pos prefix-len)
+          (while (<= (+ i 8) prefix-len)
+            (ptr-write!
+              (ptr-cast (ptr-offset dst (+ pos i)) : (MutPtr u64))
+              (ptr-read (ptr-cast (ptr-offset src i) : (Ptr u64))))
+            (+= i 8))
+          (while (< i prefix-len)
+            (ptr-write!
+              (ptr-offset dst (+ pos i))
+              (ptr-read (ptr-offset src i)))
+            (+= i 1))
+          (let
+            [view : String
+              (string-from-bytes
+                (ptr-cast (ptr-offset dst pos) : (Ptr u8))
+                (- 64 pos))]
+            (compiler-ir-label (& view)))))
+      (compiler-ir-label
+        (& (str_cat.str-cat prefix "." (string.int->string index)))))))
+
 (define (compiler-ir-label-lookup [name : (& str)]) : i64
   (let
     [position : i64 (compiler-ir-label-position name)]
@@ -1018,6 +1064,7 @@
   (dst i64)
   (op CompilerIrUnOp)
   (src CompilerIrValue)
+  (mask CompilerIrMaybeValue)
   (lanes i64)
   (ty ast.AstType))
 
@@ -1397,13 +1444,14 @@
   (VectorBinOp
     (box (CompilerIrInstrVectorBinOpPayload dst op lhs rhs lanes ty))))
 
-(define (ir-instr-vector-un-op
+(define (ir-instr-vector-un-op-masked
   [dst : i64]
   [op : CompilerIrUnOp]
   [src : CompilerIrValue]
+  [mask : CompilerIrMaybeValue]
   [lanes : i64]
   [ty : ast.AstType]) : CompilerIrInstr
-  (VectorUnOp (box (CompilerIrInstrVectorUnOpPayload dst op src lanes ty))))
+  (VectorUnOp (box (CompilerIrInstrVectorUnOpPayload dst op src mask lanes ty))))
 
 (define (ir-instr-vector-prefix
   [dst : i64]
@@ -2444,8 +2492,9 @@
       [(compiler_ir_types.CompilerIrInstr.VectorBinOp (box (fields lhs rhs)))
         (compiler-ir-use-step value ,vector lhs ,@tail)
         (compiler-ir-use-step value ,vector rhs ,@tail)]
-      [(compiler_ir_types.CompilerIrInstr.VectorUnOp (box (fields src)))
-        (compiler-ir-use-step value ,vector src ,@tail)]
+      [(compiler_ir_types.CompilerIrInstr.VectorUnOp (box (fields src mask)))
+        (compiler-ir-use-step value ,vector src ,@tail)
+        (compiler-ir-use-step maybe ,mask mask ,@tail)]
       [(compiler_ir_types.CompilerIrInstr.VectorPrefix (box (fields src carry)))
         (compiler-ir-use-step value ,vector src ,@tail)
         (compiler-ir-use-step value ,scalar carry ,@tail)]
@@ -2715,11 +2764,12 @@
           lanes
           (compiler-ir-map-field ty ,@type-tail))]
       [(compiler_ir_types.CompilerIrInstr.VectorUnOp
-          (box (fields dst op src lanes ty)))
-        (ir-instr-vector-un-op
+          (box (fields dst op src mask lanes ty)))
+        (ir-instr-vector-un-op-masked
           (compiler-ir-map-field dst ,@def-tail)
           (clone-compiler-ir-un-op (& op))
           (compiler-ir-map-use value ,vector src ,@use-tail)
+          (compiler-ir-map-use maybe ,mask mask ,@use-tail)
           lanes
           (compiler-ir-map-field ty ,@type-tail))]
       [(compiler_ir_types.CompilerIrInstr.VectorPrefix
@@ -3171,7 +3221,11 @@
     [(VectorBinOp payload)
       (compiler-ir-value-push-var-id! out (& payload.lhs))
       (compiler-ir-value-push-var-id! out (& payload.rhs))]
-    [(VectorUnOp payload) (compiler-ir-value-push-var-id! out (& payload.src))]
+    [(VectorUnOp payload)
+      (compiler-ir-value-push-var-id! out (& payload.src))
+      (match (& payload.mask)
+        [(Some mask) (compiler-ir-value-push-var-id! out mask)]
+        [(No) unit])]
     [(VectorPrefix payload)
       (compiler-ir-value-push-var-id! out (& payload.src))
       (compiler-ir-value-push-var-id! out (& payload.carry))]
@@ -3562,7 +3616,10 @@
       (compiler-ir-use-borrowed-push! out vars? (Vector) (& payload.lhs))
       (compiler-ir-use-borrowed-push! out vars? (Vector) (& payload.rhs))]
     [(VectorUnOp payload)
-      (compiler-ir-use-borrowed-push! out vars? (Vector) (& payload.src))]
+      (compiler-ir-use-borrowed-push! out vars? (Vector) (& payload.src))
+      (match (& payload.mask)
+        [(Some mask) (compiler-ir-use-borrowed-push! out vars? (Mask) mask)]
+        [(No) unit])]
     [(VectorPrefix payload)
       (compiler-ir-use-borrowed-push! out vars? (Vector) (& payload.src))
       (compiler-ir-use-borrowed-push! out vars? (Scalar) (& payload.carry))]
@@ -8231,10 +8288,11 @@
         payload.lanes
         (ast.clone-ast-type (& payload.ty)))]
     [(VectorUnOp payload)
-      (ir-instr-vector-un-op
+      (ir-instr-vector-un-op-masked
         payload.dst
         (clone-compiler-ir-un-op (& payload.op))
         (compiler-ir-clone-value (& payload.src))
+        (clone-compiler-ir-maybe-value (& payload.mask))
         payload.lanes
         (ast.clone-ast-type (& payload.ty)))]
     [(VectorPrefix payload)
@@ -9471,13 +9529,17 @@
         (string.int->string lanes)
         " : "
         (compiler-ir-type-render structural-session type-segment-bases (& ty)))]
-    [(VectorUnOp (box (fields dst op src lanes ty)))
+    [(VectorUnOp (box (fields dst op src mask lanes ty)))
       (str_cat.str-cat
         (compiler-ir-dst-render dst)
         "vector_"
         (compiler-ir-un-op-render op)
         " "
         (compiler-ir-value-render src)
+        (match (& mask)
+          [(Some mask-val)
+            (str_cat.str-cat " mask " (compiler-ir-value-render mask-val))]
+          [(No) ""])
         " lanes "
         (string.int->string lanes)
         " : "
@@ -11257,15 +11319,7 @@
   [spans : CompilerSourceSpans]
   [key : CompilerSourceSpansInstrKey]
   [span : ast.AstSourceSpan]) : CompilerSourceSpans
-  (match spans
-    [(Spans entries instr-entries instr-count spmd)
-      (Spans
-        entries
-        (compiler-source-spans-instr-entry-list-append
-          instr-entries
-          (compiler-source-spans-instr-entry key 0 span))
-        (+ instr-count 1)
-        spmd)]))
+  (compiler-source-spans-insert-instr-entry-located spans key 0 span))
 
 (define (compiler-source-spans-insert-instr-entry-located
   [spans : CompilerSourceSpans]
@@ -11314,9 +11368,7 @@
   [function : CompilerIrSymbolId]
   [instr : (& CompilerIrInstr)]
   [span : ast.AstSourceSpan]) : CompilerSourceSpans
-  (match (compiler-source-spans-instr-key function instr)
-    [(No) spans]
-    [(Some key) (compiler-source-spans-insert-instr-entry spans key span)]))
+  (compiler-source-spans-insert-instr-located spans function instr 0 span))
 
 (define (compiler-source-spans-insert-instr-located
   [spans : CompilerSourceSpans]

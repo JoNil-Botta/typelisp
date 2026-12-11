@@ -1,0 +1,19 @@
+/* A C consumer of the TypeLisp shared object (#7042), built by gcc and clang.
+ * Its own `dso_value` interposes the DSO's, including the DSO's internal
+ * call through `dso_calls_value`; `dso_protected` is not interposable from
+ * within the DSO, so `dso_calls_protected` keeps the DSO's 3 + 5. */
+#include <stdio.h>
+
+extern long tl_mix(long a, long b);
+extern int dso_calls_value(void);
+extern int dso_calls_protected(void);
+
+int dso_value(void) { return 7; }
+
+int main(void) {
+    long mixed = tl_mix(3, 4);
+    int value = dso_calls_value();
+    int prot = dso_calls_protected();
+    printf("mix %ld value %d protected %d\n", mixed, value, prot);
+    return (int)(mixed + value + prot - 49);
+}

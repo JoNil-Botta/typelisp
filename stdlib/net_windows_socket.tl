@@ -481,10 +481,12 @@
                   (atomic-store! state live))
                 (return (net.Created (+ (* (/ live 8) (capacity)) i))))))
           (+= i 1))
-        (unsafe
-          (release-socket refs table socket))
-        (ws.cleanup-winsock-lease lease)
-        (net.Failed (net.error (net.ResourceExhausted)))))))
+        (let
+          [_release-after-failure
+            (unsafe
+              (release-socket refs table socket))]
+          (ws.cleanup-winsock-lease lease)
+          (net.Failed (net.error (net.ResourceExhausted))))))))
 
 (cfg
   windows
@@ -509,6 +511,7 @@
 (cfg
   windows
   (defenum SlotLookup
+    (:must-use)
     (Locked (MutPtr Slot))
     (LookupError net.NetError)))
 
@@ -559,6 +562,7 @@
 (cfg
   windows
   (defenum OwnerLookup
+    (:must-use)
     (Owner BorrowedSocket)
     (OwnerError net.NetError)))
 

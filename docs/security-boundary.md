@@ -41,7 +41,7 @@ The ledger producer resolves calls and declaration identities for its checked ro
 
 ### Source operations
 
-Identities in the [checked policy](../tools/public-language-surface/policy.tsv): 764. 673 have unassessed safety. 0 compiler-private fallback names are reachable from ordinary source. The table includes classified safety rows and private fallbacks. For every other ID, the policy supplies its compiler spelling, defining sites and ordinary-source classification.
+Identities in the [checked policy](../tools/public-language-surface/policy.tsv): 765. 673 have unassessed safety. 0 compiler-private fallback names are reachable from ordinary source. The table includes classified safety rows and private fallbacks. For every other ID, the policy supplies its compiler spelling, defining sites and ordinary-source classification.
 
 | Surface ID | Class | Safety | Ordinary source | Evidenced route or target | Risk and obligation | Defining sites |
 |---|---|---|---|---|---|---|
@@ -140,6 +140,7 @@ Identities in the [checked policy](../tools/public-language-surface/policy.tsv):
 | `surface:string-from-bytes` | public | unsafe | conditional | parse | memory-read / Provide a live initialized buffer covering the supplied byte length. | [builtin/ctfe,lsp/builtin,parser/dispatch,parser/expression,typechecker/unsafe-context/tc-string-from-bytes-type](../src/compiler_parse_core.tl) |
 | `surface:substring` | stdlib | unsafe | unassessed | linux-x86_64,windows-x86_64 | memory-read / The source must remain initialized and readable for the full selected byte range. | [builtin/fixed,stdlib/runtime.tl/linux-x86_64/unsafe,stdlib/runtime.tl/windows-x86_64/unsafe](../stdlib/runtime.tl) |
 | `surface:syscall` | public | unsafe | conditional | unshadowed-call | host-call / Observe the target syscall ABI and uphold each kernel argument and buffer contract. | [builtin/ctfe,builtin/unsafe-call,lsp/builtin,typechecker/process-entry,typechecker/unsafe-context/tc-builtin-start,typechecker/unsafe-context/tc-syscall-type](../src/compiler_typecheck_core.tl) |
+| `surface:tl_alloc_tail` | compiler-private | safe | unavailable | linux-x86_64,windows-x86_64 | - / - | [builtin/fixed](../src/compiler_builtin_ids.tl) |
 | `surface:tls-current-arena-set!` | public | unsafe | conditional | unshadowed-call | arena-lifetime / Install a valid live arena and restore the previous thread-local arena before retirement. | [builtin/fixed,builtin/unsafe-call,typechecker/unsafe-context/tc-builtin-start](../src/compiler_typecheck_core.tl) |
 | `surface:volatile-load` | public | unsafe | conditional | unshadowed-call | volatile-memory / Provide live aligned storage with appropriate access rights. Volatile access supplies no synchronization. | [builtin/unsafe-call](../src/compiler_builtin_ids.tl) |
 | `surface:volatile-store!` | public | unsafe | conditional | unshadowed-call | volatile-memory / Provide live aligned storage with appropriate access rights. Volatile access supplies no synchronization. | [builtin/unsafe-call](../src/compiler_builtin_ids.tl) |
@@ -1517,11 +1518,7 @@ The ledger's `proof` and `evidence` records carry the contracts, risk classes an
 
 - `function:stdlib.fs/read-dir-append-bounded-entry!` (unsafe-public-api, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7468.
 
-- `function:stdlib.fs/read-dir-append-entry!` (unsafe-public-api, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7468.
-
 - `function:stdlib.fs/read-dir-bytes-string` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7468.
-
-- `function:stdlib.fs/read-dir-dot-entry?` (unsafe-public-api, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7468.
 
 - `function:stdlib.fs/read-dir-payload` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7468.
 

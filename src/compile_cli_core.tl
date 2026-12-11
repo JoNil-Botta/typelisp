@@ -770,6 +770,9 @@
                 (compiler_driver_core.compiler-driver-state-owned-lower-state
                   state)
                 request.verify-ir)
+              (tc_core.tc-job-state-set-verify-ir!
+                (compiler_driver_core.compiler-driver-state-typecheck state)
+                request.verify-ir)
               (be_state.compiler-backend-state-set-shared-object-code-model!
                 (compiler_driver_core.compiler-driver-state-backend state)
                 request.shared-object)
@@ -799,57 +802,59 @@
                       compile-startup-profile
                       (startup_profile.compiler-startup-profile-mark-compile-driver-start!)
                       unit)
-                    (if emit-ir
-                      (compile-cli-write-result-with-ir-verification
-                        state
-                        (if request.dump-ir
-                          (compiler_driver_core.compiler-driver-state-emit-ir-text-file-with-target-roots-level-mode-and-cfg
-                            state
-                            input-path
-                            target
-                            stdlib-roots
-                            opt-level
-                            backend-mode
-                            emit-cfgs
-                            (string.copy (& request.dump-ir-pass)))
-                          (compiler_driver_core.compiler-driver-state-emit-ir-summary-file-with-target-roots-level-mode-and-cfg
-                            state
-                            input-path
-                            target
-                            stdlib-roots
-                            opt-level
-                            backend-mode
-                            emit-cfgs))
-                        output-path
-                        target)
-                      (if pic
-                        (compile-cli-write-pic-result-with-ir-verification
+                    (compiler_driver_core.compiler-driver-profile-total
+                      (compiler_driver_core.compiler-driver-state-profile state)
+                      (if emit-ir
+                        (compile-cli-write-result-with-ir-verification
                           state
-                          (compiler_driver_core.compiler-driver-state-emit-file-pic-with-target-roots-level-mode-and-cfg
-                            state
-                            input-path
-                            target
-                            true
-                            stdlib-roots
-                            opt-level
-                            backend-mode
-                            emit-cfgs)
+                          (if request.dump-ir
+                            (compiler_driver_core.compiler-driver-state-emit-ir-text-file-with-target-roots-level-mode-and-cfg
+                              state
+                              input-path
+                              target
+                              stdlib-roots
+                              opt-level
+                              backend-mode
+                              emit-cfgs
+                              (string.copy (& request.dump-ir-pass)))
+                            (compiler_driver_core.compiler-driver-state-emit-ir-summary-file-with-target-roots-level-mode-and-cfg
+                              state
+                              input-path
+                              target
+                              stdlib-roots
+                              opt-level
+                              backend-mode
+                              emit-cfgs))
                           output-path
                           target)
-                        (compile-cli-write-buffer-result-with-ir-verification
-                          state
-                          (compiler_driver_core.compiler-driver-state-emit-file-buffer-with-target-roots-level-mode-and-cfg
+                        (if pic
+                          (compile-cli-write-pic-result-with-ir-verification
                             state
-                            input-path
-                            target
-                            true
-                            stdlib-roots
-                            opt-level
-                            backend-mode
-                            emit-cfgs
-                            (not request.no-entry))
-                          output-path
-                          target))))]
+                            (compiler_driver_core.compiler-driver-state-emit-file-pic-with-target-roots-level-mode-and-cfg
+                              state
+                              input-path
+                              target
+                              true
+                              stdlib-roots
+                              opt-level
+                              backend-mode
+                              emit-cfgs)
+                            output-path
+                            target)
+                          (compile-cli-write-buffer-result-with-ir-verification
+                            state
+                            (compiler_driver_core.compiler-driver-state-emit-file-buffer-with-target-roots-level-mode-and-cfg
+                              state
+                              input-path
+                              target
+                              true
+                              stdlib-roots
+                              opt-level
+                              backend-mode
+                              emit-cfgs
+                              (not request.no-entry))
+                            output-path
+                            target)))))]
                 (opt.compiler-opt-debug-leave! previous-debug)
                 (compiler_driver_core.compiler-driver-state-capture-session-floors!
                   state)
@@ -924,10 +929,6 @@
               "write"
               (compiler_driver_core.compiler-driver-state-owned-lower-state
                 _state))
-            (cfg
-              compile-profile
-              (compiler_driver_core.compiler-driver-profile-finish-total
-                (compiler_driver_core.compiler-driver-state-profile _state)))
             (if (= write-status 0)
               (begin
                 (compiler_driver_core.compiler-driver-report-compile-written
@@ -960,10 +961,6 @@
               "write"
               (compiler_driver_core.compiler-driver-state-owned-lower-state
                 _state))
-            (cfg
-              compile-profile
-              (compiler_driver_core.compiler-driver-profile-finish-total
-                (compiler_driver_core.compiler-driver-state-profile _state)))
             (compiler_driver_core.compiler-driver-report-compile-text-write
               (be_state.CompilerBackendTarget.Windows)
               (& assembly-path)
@@ -972,20 +969,14 @@
               (Ok "assembly" assembly-path category)
               (Err write-status))))]
       [(Err diag advisories)
-        (begin
-          (compiler_driver_core.compiler-driver-print-advisories (& advisories))
-          (compiler_driver_core.compiler-driver-allocation-profile-snapshot-for-job!
-            (compiler_driver_core.compiler-driver-state-typecheck _state)
-            "write-error"
-            (compiler_driver_core.compiler-driver-state-owned-lower-state
-              _state))
-          (cfg
-            compile-profile
-            (compiler_driver_core.compiler-driver-profile-finish-total
-              (compiler_driver_core.compiler-driver-state-profile _state)))
-          (compiler_driver_core.compiler-driver-report-source-diagnostic
-            (deref diag))
-          (Err 1))])))
+        (compiler_driver_core.compiler-driver-print-advisories (& advisories))
+        (compiler_driver_core.compiler-driver-allocation-profile-snapshot-for-job!
+          (compiler_driver_core.compiler-driver-state-typecheck _state)
+          "write-error"
+          (compiler_driver_core.compiler-driver-state-owned-lower-state _state))
+        (compiler_driver_core.compiler-driver-report-source-diagnostic
+          (deref diag))
+        (Err 1)])))
 
 (define (compile-cli-run-windows-batch-file
   [state : (& compiler_driver_core.CompilerDriverState)]
@@ -1034,6 +1025,9 @@
           (lower.compiler-lower-state-debug-verify-set!
             (compiler_driver_core.compiler-driver-state-owned-lower-state state)
             request.verify-ir)
+          (tc_core.tc-job-state-set-verify-ir!
+            (compiler_driver_core.compiler-driver-state-typecheck state)
+            request.verify-ir)
           (let
             [previous-debug : opt.CompilerOptDebugScope
               (opt.compiler-opt-debug-enter!
@@ -1059,19 +1053,21 @@
                   compile-startup-profile
                   (startup_profile.compiler-startup-profile-mark-compile-driver-start!)
                   unit)
-                (compile-cli-write-windows-batch-artifact
-                  state
-                  (compiler_windows_coff_core.compiler-windows-batch-state-emit-file
+                (compiler_driver_core.compiler-driver-profile-total
+                  (compiler_driver_core.compiler-driver-state-profile state)
+                  (compile-cli-write-windows-batch-artifact
                     state
-                    input-path
-                    stdlib-roots
-                    opt-level
-                    backend-mode
-                    emit-cfgs
-                    (not request.no-entry)
-                    force-assembly)
-                  object-path
-                  assembly-path))]
+                    (compiler_windows_coff_core.compiler-windows-batch-state-emit-file
+                      state
+                      input-path
+                      stdlib-roots
+                      opt-level
+                      backend-mode
+                      emit-cfgs
+                      (not request.no-entry)
+                      force-assembly)
+                    object-path
+                    assembly-path)))]
             (opt.compiler-opt-debug-leave! previous-debug)
             (compiler_driver_core.compiler-driver-state-capture-session-floors!
               state)

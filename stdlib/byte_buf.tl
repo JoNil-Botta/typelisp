@@ -41,9 +41,11 @@
 
 (clone.gen-clone ByteBuf)
 
-;: Raw constructor kept only for `stdlib.ssh_private_key_format`, which views
-;: secret storage through a pointer with a witness owner; every view in this
-;: module uses the checked `__tl_bytes-view` builtins instead.
+;: Raw constructor kept only for `stdlib.ssh_private_key`,
+;: `stdlib.ssh_private_key_format` and `stdlib.net.http_exchange`
+;: (`write-secret-once!`), which view secret storage through a pointer with a
+;: witness owner; every view in this module uses the checked `__tl_bytes-view`
+;: builtins instead.
 (unsafe
   (extern (tl_bytes_view_from_str_parts
     [data : (Ptr u8)]

@@ -784,5 +784,35 @@
     (end-run! s (Branch short-op target-id 0) 2)
     (Ok unit)))
 
+(define (emit-rel32-direct!
+  [image : (&mut img Image)]
+  [opcode : i64]
+  [target-id : i64]) : Status
+  (let
+    [s : (&mut img Section) (&mut (array-ref image.items.slots image.current))]
+    (when (= s.ty 8) (return (Err "instruction in NOBITS section")))
+    (when (< target-id 0) (return (Err "invalid branch target")))
+    (emit-le! (&mut s.raw) opcode 1)
+    (let
+      [field-off : i64 (- s.raw.len s.start)]
+      (emit-le! (&mut s.raw) 0 4)
+      (fields.push-ref!
+        (&mut s.fixups)
+        (Field
+          s.runs.len
+          field-off
+          4
+          4
+          9
+          (BranchRelative)
+          (sym.symbol-expr target-id 0))))
+    (Ok unit)))
+
+(define (emit-call-direct! [image : (&mut img Image)] [target-id : i64]) : Status
+  (emit-rel32-direct! image 0xe8 target-id))
+
+(define (emit-jmp-sym-direct! [image : (&mut img Image)] [target-id : i64]) : Status
+  (emit-rel32-direct! image 0xe9 target-id))
+
 (define (current-position [image : (& Image)]) : sym.Position
   (position (& (array-ref image.items.slots image.current)) image.current))

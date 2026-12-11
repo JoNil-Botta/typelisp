@@ -89,7 +89,7 @@
   (graph.add-edge! g section (graph.LinkEdge symbol 0 kind 0 -1)))
 
 (define (provider [name : (& str)] [kind : i64] [size : i64] [protected : bool]) : bind.Provider
-  (bind.Provider (string.copy name) 0 true kind size false protected 0 1 0))
+  (bind.Provider (string.copy name) 0 true kind size false protected 0 1 0 ""))
 
 ;; A row for a global of DSO 0's .dynsym: defined in `section` at `value`, or
 ;; referenced when `section` is 0.
@@ -109,7 +109,8 @@
     false
     symbol
     section
-    value))
+    value
+    ""))
 
 (define (output-of [o : i64]) : bind.Output
   (match o
@@ -1143,7 +1144,18 @@
     [pol : bind.Policy (policy 0)]
     (set!
       (array-ref providers 0)
-      (bind.Provider "pb" 0 true bind.provider-object 4 true false 2 12 16384))
+      (bind.Provider
+        "pb"
+        0
+        true
+        bind.provider-object
+        4
+        true
+        false
+        2
+        12
+        16384
+        ""))
     (set! (array-ref providers 1) (dso-symbol "pb" 2 12 16384 true))
     (set! (array-ref providers 2) (dso-symbol "pa" 3 12 16384 false))
     (set! (array-ref providers 3) (dso-symbol "pc" 4 12 16388 false))
@@ -1177,7 +1189,18 @@
       [pol : bind.Policy (policy 0)]
       (set!
         (array-ref providers 0)
-        (bind.Provider "pb" 0 true bind.provider-object 4 true false 2 12 16384))
+        (bind.Provider
+          "pb"
+          0
+          true
+          bind.provider-object
+          4
+          true
+          false
+          2
+          12
+          16384
+          ""))
       (set!
         (array-ref providers 1)
         (bind.Provider
@@ -1190,7 +1213,8 @@
           false
           3
           12
-          16384))
+          16384
+          ""))
       (set! (array-ref providers 2) (dso-symbol "pb" 2 12 16384 true))
       (set! (array-ref providers 3) (dso-symbol "pa" 3 12 16384 false))
       (ref! (&mut g) text pb r-pc32)

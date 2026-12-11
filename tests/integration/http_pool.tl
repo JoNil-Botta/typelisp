@@ -6,13 +6,17 @@
 ;# and deterministic cleanup counts.
 (import net_resolver as dns)
 (import stdlib.byte_buf)
+(import stdlib.crypto_secret as secret)
 (import stdlib.io)
 (import stdlib.iterator)
 (import stdlib.net)
+(import stdlib.net.http_auth_wire as wire)
 (import stdlib.net.http_body_encode as encode)
 (import stdlib.net.http_body_source as source)
 (import stdlib.net.http_connector as connector)
+(import stdlib.net.http_exchange as exchange)
 (import stdlib.net.http_head_codec as head)
+(import stdlib.net.http_origin_auth as oauth)
 (import stdlib.net.http_pool as pool)
 (import stdlib.net.http_redirect as redirect)
 (import stdlib.net.http_trailer_policy as trailer_policy)
@@ -1499,6 +1503,79 @@
       (expect (= open-count 0) "7 no leaks"))))
 
 ;; 8. #7183 redirect plans, #7339 origin-auth targets, 407 ProxyUnsupported, https rejection
+;; One credential for the `Basic realm="r"` challenge of http://a.test.
+(define (auth-provide [request : (& request (oauth.ProviderRequest r c))]) : oauth.ProviderResult
+  (let
+    [text : String "Basic dXNlcjpwYXNz"]
+    (match (secret.bytes-from-bytes
+      (byte_buf.str-as-bytes (& text))
+      (string-length text))
+      [(SecretBytesOk owner)
+        (oauth.Supply
+          (wire.credential
+            (url.http-url-origin (& (parse-url "http://a.test/")))
+            0
+            true
+            (byte_buf.from-string "r")
+            owner))]
+      [_ (oauth.ProviderFailed)])))
+
+(define (auth-control [_interest : exchange.HttpExchangeInterest]) : exchange.HttpExchangeControl
+  (exchange.HttpExchangeContinue))
+
+(define (auth-session) : oauth.AuthSession
+  (match (oauth.new-session (oauth.default-driver-limits))
+    [(SessionReady session) session]
+    [(BadSessionLimits) (io.panic "8b session")]))
+
+;; Answer GET http://a.test/private?k=1 with a 401 and authorize it.
+(define (challenge-frame!
+  [p : (&mut pool.HttpPool)]
+  [state : (&mut resolver.Resolver)]
+  [session : (&mut oauth.AuthSession)]) : wire.AuthFrame
+  (set!
+    default-rx
+    "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"r\"\r\nContent-Length: 0\r\n\r\n")
+  (let
+    [prov
+      (array
+        (redirect.HttpRedirectProvenance
+          (redirect.HttpRedirectCaller)
+          false
+          false))]
+    [req
+      (match (redirect.redirect-request
+        (parse-url "http://a.test/private?k=1")
+        (http.HttpMethod (byte_buf.from-string "GET"))
+        (http.HttpRequestPlanNone)
+        (host-headers "a.test")
+        (& prov))
+        [(HttpRedirectRequestOk r) r]
+        [_ (io.panic "8b redirect-request")])]
+    [action : redirect.HttpRedirectBodyAction (redirect.HttpRedirectBodyNone)]
+    (match (pool.pool-request!
+      p
+      state
+      (http.HttpMethod (byte_buf.from-string "GET"))
+      (& req.url)
+      (host-headers "a.test")
+      (trailer_policy.trailer-policy-empty)
+      (caps))
+      [(PoolResponseOk r)
+        (match (oauth.authorize-with
+          session
+          (& req)
+          (& action)
+          (exchange.ExchangeBodyless)
+          (pool.pool-response-into-challenge! p r)
+          (&
+            (oauth.AuthProvider
+              (oauth.CredentialProvider auth-provide)
+              auth-control)))
+          [(AuthRetry frame) frame]
+          [_ (io.panic "8b challenge not authorized")])]
+      [(PoolResponseErr _) (io.panic "8b challenge request")])))
+
 (define (test-plans-proxy-and-https) : unit
   (reset-net!)
   (let
@@ -1580,39 +1657,52 @@
               "8a UnapprovedTarget")]
           [_ (io.panic "8a tampered plan must fail")])
         (expect (= total-creates before-creates) "8a tampered opens 0 sockets")))
-    ;; 8b. Approved #7339 origin-auth target succeeds; malformed target fails closed!
+    ;; 8b. A #7339 origin-auth frame goes out on a fresh dial and its response
+    ;; pools; a malformed target wipes the frame and opens nothing.
     (let
       [o-a (url.http-url-origin (& (parse-url "http://a.test/")))]
       [good-t : byte_buf.ByteBuf (byte_buf.from-string "/private?k=1")]
       [bad-t : byte_buf.ByteBuf (byte_buf.from-string "/bad#frag")]
-      (match (pool.pool-request-auth-target!
+      [session (auth-session)]
+      [frame (challenge-frame! (&mut p) (&mut state) (&mut session))]
+      [before-creates total-creates]
+      (set! default-rx "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+      (match (pool.pool-request-auth-frame!
         (&mut p)
         (&mut state)
+        (&mut session)
         (& o-a)
-        (http.HttpMethod (byte_buf.from-string "GET"))
         (byte_buf.as-bytes (& good-t))
-        (host-headers "a.test")
-        (trailer_policy.trailer-policy-empty)
+        frame
+        (pool.PoolAuthNoBody)
         (caps))
-        [(PoolResponseErr _) (io.panic "8b auth target failed")]
-        [(PoolResponseOk r)
+        [(PoolAuthResponse r body)
+          (pool.drop-pool-auth-body body)
+          (expect
+            (= total-creates (+ before-creates 1))
+            "8b frame uses a fresh dial")
           (match (pool.pool-response-collect! (&mut p) r 1024 (caps))
             [(PoolCollectErr _) (io.panic "8b collect")]
             [(PoolCollected c)
               (expect (= c.head.status.code 200) "8b 200")
-              (expect c.returned-to-pool? "8b pooled")])])
+              (expect c.returned-to-pool? "8b pooled")])]
+        [_ (io.panic "8b auth frame failed")])
       (let
+        [retry-session (auth-session)]
+        [retry-frame
+          (challenge-frame! (&mut p) (&mut state) (&mut retry-session))]
         [before-creates total-creates]
-        (match (pool.pool-request-auth-target!
+        (match (pool.pool-request-auth-frame!
           (&mut p)
           (&mut state)
+          (&mut retry-session)
           (& o-a)
-          (http.HttpMethod (byte_buf.from-string "GET"))
           (byte_buf.as-bytes (& bad-t))
-          (host-headers "a.test")
-          (trailer_policy.trailer-policy-empty)
+          retry-frame
+          (pool.PoolAuthNoBody)
           (caps))
-          [(PoolResponseErr (PoolTransportError err))
+          [(PoolAuthFailed (PoolTransportError err) body)
+            (pool.drop-pool-auth-body body)
             (expect (= err.phase (connector.HttpPhasePolicy)) "8b bad phase")
             (expect
               (= err.kind (connector.UnapprovedTarget))

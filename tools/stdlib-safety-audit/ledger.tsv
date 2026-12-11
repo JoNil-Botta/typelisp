@@ -446,14 +446,8 @@ coverage	function:stdlib.crypto_random/windows-bcrypt-library-name	unreviewed
 coverage	function:stdlib.crypto_random/windows-bcrypt-symbol-name	unreviewed
 coverage	function:stdlib.crypto_random/windows-request-limit	unreviewed
 coverage	function:stdlib.debug_unordered/compare-bytes	unreviewed
-coverage	function:stdlib.debug_unordered/emit-entry!	unreviewed
-coverage	function:stdlib.debug_unordered/entry-context	unreviewed
-coverage	function:stdlib.debug_unordered/finish-map!	unreviewed
-coverage	function:stdlib.debug_unordered/finish-set!	unreviewed
 coverage	function:stdlib.debug_unordered/record-less?	unreviewed
 coverage	function:stdlib.debug_unordered/record-order	unreviewed
-coverage	function:stdlib.debug_unordered/scan-failed	unreviewed
-coverage	function:stdlib.debug_unordered/take-status!	unreviewed
 coverage	function:stdlib.env/ascii-fold	unreviewed
 coverage	function:stdlib.env/c-string-bytes	unreviewed
 coverage	function:stdlib.env/contains-char?	unreviewed
@@ -481,6 +475,12 @@ coverage	function:stdlib.format/debug-options	unreviewed
 coverage	function:stdlib.format/debug-set-state	unreviewed
 coverage	function:stdlib.format/debug-struct-state	unreviewed
 coverage	function:stdlib.format/debug-tuple-state	unreviewed
+coverage	function:stdlib.format/debug-unordered-emit-entry!	unreviewed
+coverage	function:stdlib.format/debug-unordered-entry-context	unreviewed
+coverage	function:stdlib.format/debug-unordered-finish-map!	unreviewed
+coverage	function:stdlib.format/debug-unordered-finish-set!	unreviewed
+coverage	function:stdlib.format/debug-unordered-scan-failed	unreviewed
+coverage	function:stdlib.format/debug-unordered-take-status!	unreviewed
 coverage	function:stdlib.format/format-borrowed-display-length	unreviewed
 coverage	function:stdlib.format/formatter-cell	unreviewed
 coverage	function:stdlib.format/formatter-unreachable-write-raw	unreviewed
@@ -632,7 +632,6 @@ coverage	function:stdlib.fs_rooted_windows/status-success?	unreviewed
 coverage	function:stdlib.fs_rooted_windows/unlink-entry	unreviewed
 coverage	function:stdlib.fs_rooted_windows/unlock-guard!	unreviewed
 coverage	function:stdlib.fs_rooted_windows/win32-outcome	unreviewed
-coverage	function:stdlib.hashmap.generated.i64.i64/debug-Map	unreviewed
 coverage	function:stdlib.io/arg-count	unreviewed
 coverage	function:stdlib.io/bn-add	unreviewed
 coverage	function:stdlib.io/bn-cmp	unreviewed
@@ -956,6 +955,7 @@ coverage	function:stdlib.process/command	unreviewed
 coverage	function:stdlib.process/command-cwd	unreviewed
 coverage	function:stdlib.process/command-env-exact?	unreviewed
 coverage	function:stdlib.process/command-full	unreviewed
+coverage	function:stdlib.process/command-launch-validation-error	unreviewed
 coverage	function:stdlib.process/command-stdin	unreviewed
 coverage	function:stdlib.process/command-valid?	unreviewed
 coverage	function:stdlib.process/command-validation-error	unreviewed
@@ -991,6 +991,9 @@ coverage	function:stdlib.process/error-normalize	unreviewed
 coverage	function:stdlib.process/error-spawn-failed?	unreviewed
 coverage	function:stdlib.process/error-unsupported?	unreviewed
 coverage	function:stdlib.process/error-wait-failed?	unreviewed
+coverage	function:stdlib.process/executable-path-absolute?	unreviewed
+coverage	function:stdlib.process/linux-exec-args-error	unreviewed
+coverage	function:stdlib.process/linux-exec-env-error	unreviewed
 coverage	function:stdlib.process/maybe-string-info	unreviewed
 coverage	function:stdlib.process/maybe-string-info-present?	unreviewed
 coverage	function:stdlib.process/maybe-string-info-value	unreviewed
@@ -1020,6 +1023,7 @@ coverage	function:stdlib.process/test-assert-env-list2	unreviewed
 coverage	function:stdlib.process/test-assert-i64-eq	unreviewed
 coverage	function:stdlib.process/test-assert-string-eq	unreviewed
 coverage	function:stdlib.process/test-fail	unreviewed
+coverage	function:stdlib.process/windows-path-separator?	unreviewed
 coverage	function:stdlib.process_harness/close-parent-section	unreviewed
 coverage	function:stdlib.process_harness/close-section	unreviewed
 coverage	function:stdlib.process_harness/copy-report-message	unreviewed
@@ -1188,6 +1192,7 @@ coverage	function:stdlib.process_runtime/linux-start	unreviewed
 coverage	function:stdlib.process_runtime/linux-start-contained	unreviewed
 coverage	function:stdlib.process_runtime/linux-start-parent	unreviewed
 coverage	function:stdlib.process_runtime/linux-start-reserved	unreviewed
+coverage	function:stdlib.process_runtime/linux-stdin-memfd	unreviewed
 coverage	function:stdlib.process_runtime/linux-terminal-status?	unreviewed
 coverage	function:stdlib.process_runtime/linux-terminate-child	unreviewed
 coverage	function:stdlib.process_runtime/linux-vfork-injected-result	unreviewed
@@ -1406,9 +1411,8 @@ coverage	macro:stdlib.clone/deep	unreviewed
 coverage	macro:stdlib.clone/gen-clone	unreviewed
 coverage	macro:stdlib.clone/gen-clone-named	unreviewed
 coverage	macro:stdlib.clone/nominal-hook-name	unreviewed
-coverage	macro:stdlib.debug_unordered_hook/debug-hook	unreviewed
-coverage	macro:stdlib.debug_unordered_hook/fragment!	unreviewed
-coverage	macro:stdlib.debug_unordered_hook/fragment-at!	unreviewed
+coverage	macro:stdlib.format/debug-unordered!	unreviewed
+coverage	macro:stdlib.format/debug-unordered-fragment!	unreviewed
 coverage	macro:stdlib.format/format-dispatch-with-piece-writer	unreviewed
 coverage	macro:stdlib.format/format-prepare-stream-plan!	unreviewed
 coverage	macro:stdlib.format/format-stream-default-for-writer!	unreviewed
@@ -1808,6 +1812,7 @@ coverage	value:stdlib.math/math-pow-f64-logctail-bits	unreviewed
 coverage	value:stdlib.math/math-trig-pi-over-two-piece-bits	unreviewed
 coverage	value:stdlib.math/math-trig-two-over-pi-limbs	unreviewed
 coverage	value:stdlib.process/process-exact-env-max-bytes	unreviewed
+coverage	value:stdlib.process/process-linux-exec-string-max-bytes	unreviewed
 coverage	value:stdlib.process/process-storage-max-count	unreviewed
 coverage	value:stdlib.process/process-storage-max-string-bytes	unreviewed
 coverage	value:stdlib.process_harness_record/bootstrap-address	unreviewed
@@ -3652,14 +3657,8 @@ evidence	function:stdlib.fs/read-dir	untrusted-input	inline|stdlib/tests/fs_api.
 evidence	function:stdlib.fs/read-dir-append-bounded-entry!	aliasing	-	-
 evidence	function:stdlib.fs/read-dir-append-bounded-entry!	memory-validity	-	-
 evidence	function:stdlib.fs/read-dir-append-bounded-entry!	untrusted-input	-	-
-evidence	function:stdlib.fs/read-dir-append-entry!	lifetime-ownership	-	-
-evidence	function:stdlib.fs/read-dir-append-entry!	memory-validity	-	-
-evidence	function:stdlib.fs/read-dir-append-entry!	untrusted-input	-	-
 evidence	function:stdlib.fs/read-dir-bytes-string	lifetime-ownership	-	-
 evidence	function:stdlib.fs/read-dir-bytes-string	memory-validity	-	-
-evidence	function:stdlib.fs/read-dir-dot-entry?	lifetime-ownership	-	-
-evidence	function:stdlib.fs/read-dir-dot-entry?	memory-validity	-	-
-evidence	function:stdlib.fs/read-dir-dot-entry?	untrusted-input	-	-
 evidence	function:stdlib.fs/read-dir-payload	lifetime-ownership	-	-
 evidence	function:stdlib.fs/read-dir-payload	memory-validity	inline|stdlib/tests/fs_api.tl|fs-api|linux-0	-
 evidence	function:stdlib.fs/read-dir-payload	resource-state	inline|stdlib/tests/msvc_api.tl|msvc-toolset-read-dir|linux-0	inline|stdlib/tests/fs_api.tl|fs-api|linux-0
@@ -8583,9 +8582,7 @@ proof	function:stdlib.fs/path-unc-anchor-end	safe-wrapper	blocked	Retain the seg
 proof	function:stdlib.fs/process-id	safe-wrapper	blocked	Select the target's current-process ID query.	A pid is a naming hint. Only exclusive creation establishes ownership of a generated name.	-	JoNil-Botta/typelisp#7468
 proof	function:stdlib.fs/read-dir	safe-wrapper	blocked	Supply the returned initialized payload and use its actual separator.	The legacy read-dir collapses errors to an empty String. Splitting copies nonempty delimited entries without acquiring directory authority.	-	JoNil-Botta/typelisp#7468
 proof	function:stdlib.fs/read-dir-append-bounded-entry!	unsafe-public-api	blocked	Capacity bounds the readable initialized name field and output builder is exclusively borrowed.	Search for a terminator within capacity before accepting an entry. Skip dot names and delimit the accepted payload.	Retain the complete field during validation and copying and exclude aliases into builder storage.	JoNil-Botta/typelisp#7468
-proof	function:stdlib.fs/read-dir-append-entry!	unsafe-public-api	blocked	The current directory record contains a complete name.	The dot checks may inspect three bytes. The append loop copies through the first terminator and appends a newline separator.	Establish an initialized terminated name within the returned native record. For byte access, prove offset in that extent.	JoNil-Botta/typelisp#7468
 proof	function:stdlib.fs/read-dir-bytes-string	safe-wrapper	blocked	Only the initialized directory payload bytes may be exposed for copying.	Materialize the accumulated directory bytes as a String in the destination arena.	-	JoNil-Botta/typelisp#7468
-proof	function:stdlib.fs/read-dir-dot-entry?	unsafe-public-api	blocked	The current directory record contains a complete name.	Check the terminator after one or two dots to exclude exactly the self and parent entries.	Supply a complete terminated entry name and keep it immutable through the comparison.	JoNil-Botta/typelisp#7468
 proof	function:stdlib.fs/read-dir-payload	safe-wrapper	blocked	Supply a path and separator byte.	Return one scan’s owned directory payload or its host error, with the directory search resource closed.	-	JoNil-Botta/typelisp#7468
 proof	function:stdlib.fs/read-dir-split	safe-wrapper	blocked	Supply the returned initialized payload and use its actual separator.	The legacy read-dir collapses errors to an empty String. Splitting copies nonempty delimited entries without acquiring directory authority.	-	JoNil-Botta/typelisp#7468
 proof	function:stdlib.fs/read-dir-split-vec	safe-wrapper	blocked	Supply the returned initialized payload and use its actual separator.	The legacy read-dir collapses errors to an empty String. Splitting copies nonempty delimited entries without acquiring directory authority.	-	JoNil-Botta/typelisp#7468

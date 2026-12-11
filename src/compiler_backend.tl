@@ -2593,7 +2593,7 @@
           elem-ty
           (compiler-backend-emission-instr-diagnostic ctx source-instr)
           ctx.backend-state)]
-      [(VectorUnOp (box (fields dst op src lanes ty)))
+      [(VectorUnOp (box (fields dst op src mask lanes ty)))
         (be_simd.compiler-backend-emit-vector-unop
           (be_operand.compiler-backend-vector-mode (& ty) lanes)
           ctx.type-segment-bases
@@ -2601,6 +2601,7 @@
           dst
           op
           src
+          mask
           lanes
           ty
           (compiler-backend-emission-instr-diagnostic ctx source-instr)
@@ -6166,7 +6167,7 @@
     [(fields assignments backend-state)
       (if (>= index instrs.len)
         (No)
-        (match (compiler_ir_types.compiler-ir-instr-seq-ref instrs index)
+        (match (compiler_ir_types.compiler-ir-instr-seq-borrow instrs index)
           [(Cast cast-dst cast-src from-ty to-ty)
             (if (or
               (<= fuel 0)
@@ -6930,7 +6931,7 @@
   [instrs : (& instrs compiler_ir_types.CompilerIrInstrSeq)]
   [index : i64]) : CompilerBackendGepLoadCmpBranchFold
   (match ctx
-    [(fields types)
+    [(fields types backend-state)
       (let
         [maybe-cast
           (compiler_ir_types.compiler-ir-instr-seq-borrow instrs index)]
@@ -7000,9 +7001,11 @@
                       (be_operand.compiler-backend-branch-uses-var? lhs cmp-var)))]
                 (if (and
                   (be_facts.compiler-backend-compare-op? op)
-                  (be_simd.compiler-backend-var-single-use?
-                    ctx.use-counts
-                    cmp-dst)
+                  (or
+                    (be_simd.compiler-backend-var-single-use?
+                      ctx.use-counts
+                      cmp-dst)
+                    (compiler-backend-var-fuse-safe? backend-state cmp-dst))
                   (or mem-is-lhs? mem-is-rhs?)
                   ;; The wide arm renders `cmpq`, so the comparison itself must be
                   ;; at full word width; the narrow arms carry their own width tables.
@@ -25196,6 +25199,40 @@
         ;; both (the stack-only and SIMD plans do not need it, and the
         ;; rewrites are off when scalar registers are).
         [scalar-plan? : bool (and scalar-pipeline? scalar-registers-enabled)]
+        ;; SIMD frames and SIMD caller lanes and masks need full-width homes,
+        ;; which only the colored layout gives; they also share slots, under
+        ;; debug info too. Scalar debug keeps its raw IDs.
+        ;; Stack-only (-O0/-O1) scalar functions also keep their raw IDs, one
+        ;; private home per value, unless that uncolored frame would exceed
+        ;; ≈2 KiB: coloring is paid only where it bounds frame growth.
+        ;; Stdlib crypto functions (`_tl_stdlib_crypto_`, the namespace the
+        ;; outliner and frame anchor already leave alone) always color: the
+        ;; fixed reclaim windows in stdlib/crypto_stack_scrub.tl are sized
+        ;; against their colored opt1 frames.
+        ;; On the stack-only path (`scalar-pipeline?` and not
+        ;; `scalar-registers-enabled`), call-hole splitting and call-save
+        ;; rewriting are inactive so `rewritten-vars` equals `walk-vars`.
+        [full-width-homes? : bool
+          (or
+            (not scalar-pipeline?)
+            (compiler_regalloc.compiler-reg-spmd-wide-params? (& params)))]
+        [share-stack-slots? : bool
+          (or
+            full-width-homes?
+            (and
+              (not
+                (be_state.compiler-backend-state-debug-info?
+                  program-index.backend-state))
+              (or
+                scalar-registers-enabled
+                (> (* 8 walk-vars) 2048)
+                (string.is-string-prefix-at
+                  (&
+                    (be_operand.compiler-backend-function-symbol-index
+                      program-index
+                      name))
+                  "_tl_stdlib_crypto_"
+                  0))))]
         [walk-types : compiler_regalloc.CompilerRegVarTypes
           (if scalar-plan?
             (compiler_regalloc.compiler-reg-function-var-types-with-representations-and-metrics
@@ -25226,15 +25263,14 @@
             (let
               [reg-plan : compiler_regalloc.CompilerRegPlan
                 (if scalar-pipeline?
-                  (compiler_regalloc.compiler-reg-plan-function-stack-only-with-representations-and-metrics-and-advisory-sink
+                  (compiler_regalloc.compiler-reg-plan-function-stack-only-with-representations-and-metrics
                     (& walk-func)
                     (&
                       (be_state.compiler-backend-program-index-representations
                         program-index))
                     (be_state.compiler-backend-state-metrics
                       program-index.backend-state)
-                    (be_state.compiler-backend-state-advisory-sink
-                      program-index.backend-state))
+                    share-stack-slots?)
                   (if (or
                     (be_state.compiler-backend-mode-avx2? mode)
                     (be_state.compiler-backend-mode-sse2? mode))
@@ -25282,17 +25318,8 @@
         [split-reg-plan : compiler_regalloc.CompilerRegPlan
           (compiler_regalloc.compiler-reg-call-hole-split-plan loop-split)]
         [split-call-save-empty? : bool
-          (and
-            (=
-              (compiler_regalloc.compiler-reg-call-region-list-count
-                (&
-                  (compiler_regalloc.compiler-reg-plan-caller-save-regions
-                    (& split-reg-plan))))
-              0)
-            (=
-              (compiler_regalloc.compiler-reg-plan-caller-save-evictions
-                (& split-reg-plan)).len
-              0))]
+          (compiler_regalloc.compiler-reg-plan-caller-save-empty?
+            (& split-reg-plan))]
         ;; The caller-save rewrite runs whenever scalar register allocation is
         ;; enabled.
         [call-save-enabled : bool
@@ -25388,37 +25415,6 @@
                 (& with-late)
                 (& rewritten-blocks))
               with-late))]
-        ;; SIMD frames and SIMD caller lanes and masks need full-width homes,
-        ;; which only the colored layout gives; they also share slots, under
-        ;; debug info too. Scalar debug keeps its raw IDs.
-        ;; Stack-only (-O0/-O1) scalar functions also keep their raw IDs, one
-        ;; private home per value, unless that uncolored frame would exceed
-        ;; ≈2 KiB: coloring is paid only where it bounds frame growth.
-        ;; Stdlib crypto functions (`_tl_stdlib_crypto_`, the namespace the
-        ;; outliner and frame anchor already leave alone) always color: the
-        ;; fixed reclaim windows in stdlib/crypto_stack_scrub.tl are sized
-        ;; against their colored opt1 frames.
-        [full-width-homes? : bool
-          (or
-            (not scalar-pipeline?)
-            (compiler_regalloc.compiler-reg-spmd-wide-params? (& params)))]
-        [share-stack-slots? : bool
-          (or
-            full-width-homes?
-            (and
-              (not
-                (be_state.compiler-backend-state-debug-info?
-                  program-index.backend-state))
-              (or
-                scalar-registers-enabled
-                (> (* 8 rewritten-vars) 2048)
-                (string.is-string-prefix-at
-                  (&
-                    (be_operand.compiler-backend-function-symbol-index
-                      program-index
-                      name))
-                  "_tl_stdlib_crypto_"
-                  0))))]
         ;; Address temps the gep fusion peepholes fold into their consumer.
         ;; Computed on the exact blocks and assignments the coloring pass reads,
         ;; so the ids line up; see compiler-backend-gep-fusion-pinned-vars.
@@ -28998,15 +28994,25 @@
                   (match (mir_leaf.mir-try-emit-leaf-function!
                     type-segment-bases
                     target
+                    plan
                     program-index
                     (& func)
-                    scratch)
+                    scratch
+                    ipra-ctx-addr
+                    (if ipra-enabled?
+                      si
+                      -1)
+                    (>
+                      (compiler_ir_types.compiler-source-spans-instr-count
+                        (& spans))
+                      0))
                     [(Some clobber)
                       (when
                         scc-needs-scan?
                         (let
                           [gp : i64 (bit-and clobber 0xffff)]
                           [xmm : i64 (bit-and (shr clobber 16) 0xffff)]
+                          [fc? : bool (!= (bit-and (shr clobber 32) 1) 0)]
                           (if streaming?
                             (x64_ipra.mir-ipra-record-function-summary!
                               ipra-ctx-addr
@@ -29014,10 +29020,11 @@
                               si
                               gp
                               xmm
-                              false)
+                              fc?)
                             (begin
                               (set! scc-acc.gp (bit-or scc-acc.gp gp))
-                              (set! scc-acc.xmm (bit-or scc-acc.xmm xmm))))))
+                              (set! scc-acc.xmm (bit-or scc-acc.xmm xmm))
+                              (when fc? (set! scc-acc.fail-closed? true))))))
                       (continue)]
                     [(None) unit]))
                 (cond
@@ -31289,13 +31296,20 @@ tl_shared_object_init:
         coff?
         (be_state.compiler-backend-state-archive-runtime? backend-state))
         asm
-        (runtime_prune.prune-with-ranges!
-          asm
-          (if cold-outline?
-            compiler-backend-cold-outline-count
-            0)
-          (&mut compiler-backend-cold-outline-starts)
-          (&mut compiler-backend-cold-outline-ends)))]
+        (let
+          [sink-addr : i64
+            (be_state.compiler-backend-state-mir-data-sink-address
+              backend-state)]
+          ;; MIR functions reach helpers through object relocations, not text.
+          [mir-roots (mir_obj.mir-data-sink-fn-syms-at sink-addr)]
+          (runtime_prune.prune-with-ranges!
+            asm
+            (if cold-outline?
+              compiler-backend-cold-outline-count
+              0)
+            (&mut compiler-backend-cold-outline-starts)
+            (&mut compiler-backend-cold-outline-ends)
+            (& mir-roots))))]
     (cond
       [cold-outline?
         (let

@@ -108,11 +108,6 @@
     (codec.tli-decode-directory-for bytes build target codec.TliTrust.Lazy)
     cfg-digest))
 
-(define (tli-catalog-directory [catalog : (& catalog TliCatalog)]) : (&
-    catalog
-    codec.TliDirectory)
-  (& catalog.directory))
-
 (define (tli-catalog-ready-count [catalog : (& TliCatalog)]) : i64
   (if catalog.failed
     0
@@ -550,21 +545,6 @@
 (defenum TliNativeMacro
   (Native i64 i64 u8)
   (Unavailable))
-
-;; The resolver supplies the digest of the exact native image it has opened
-;; and the index returned by its normal identity lookup in that image.
-(define (tli-hydrate-native-macro
-  [row : (& tli.TliMacroHandle)]
-  [actual-entry : i64]
-  [catalog-digest : (& (Array u8 32))]) : TliNativeMacro
-  (if (and
-    (!= 0 (bit-and row.flags 1))
-    (= 0 (bit-and row.flags 2))
-    (>= actual-entry 0)
-    (= actual-entry row.tlci-entry-index)
-    (codec.tli-digest-eq? (& row.tlci-catalog-sha256) catalog-digest))
-    (Native (tli-hydrate-name (& row.identity)) actual-entry row.result-kind)
-    Unavailable))
 
 (define (tli-hydrate-str-lt? [a : (& str)] [b : (& str)]) : bool
   (let
@@ -1279,11 +1259,6 @@
   [facts : (& TliHydratedFacts)]
   [nominal-id : i64]) : i64
   (tli_i64_map.get-value-or (& facts.cleanup-link-symbols) nominal-id -1))
-
-(define (tli-hydrated-facts-module-hydrated?
-  [facts : (& TliHydratedFacts)]
-  [module-id : i64]) : bool
-  (tli_i64_map.contains? (& facts.hydrated-modules) module-id))
 
 (define (tli-hydrated-facts-module-provenance-id
   [facts : (& TliHydratedFacts)]
@@ -3456,6 +3431,68 @@
   [multi : (& TliMultiCatalog)]
   [module-name : (& str)]) : bool
   (>= (tli-multi-catalog-find-module multi module-name) 0))
+
+;; Module names of the attached `--extra-tli` bundles: neither the stdlib nor a
+;; package dependency.
+(define (tli-multi-catalog-extra-module-names [multi : (& TliMultiCatalog)]) : tli_svec.Vec
+  (let
+    [out : tli_svec.Vec (tli_svec.new)]
+    (for [b-idx (iterator.range 0 (tli_bundle_vec.len (& multi.bundles)))]
+      (when
+        (and
+          (not (array-ref multi.bundles.slots b-idx).is-stdlib)
+          (=
+            (string.string-length
+              (& (array-ref multi.bundles.slots b-idx).package-root))
+            0))
+        (for [local
+          (iterator.range
+            0
+            (array-length
+              (array-ref multi.bundles.slots b-idx).directory.entries))]
+          (tli_svec.push-ref!
+            (&mut out)
+            (string.copy
+              (&
+                (array-ref
+                  (array-ref multi.bundles.slots b-idx).directory.entries
+                  local).name))))))
+    out))
+
+;; Names that the bundled MODULE-NAME imports; empty when it is not served.
+(define (tli-multi-catalog-module-import-names
+  [multi : (& TliMultiCatalog)]
+  [module-name : (& str)]) : tli_svec.Vec
+  (let
+    [out : tli_svec.Vec (tli_svec.new)]
+    [gid : i64 (tli-multi-catalog-find-module multi module-name)]
+    (when
+      (>= gid 0)
+      (let
+        [imports : (__tl_dyn-array tli.TliImport)
+          (codec.tli-peek-record-imports-at
+            (&
+              (array-ref
+                multi.bundles.slots
+                (array-ref multi.gid-bundle.slots gid)).directory)
+            (array-ref multi.gid-local.slots gid))]
+        (for [i (iterator.range 0 (array-length imports))]
+          (tli_svec.push-ref!
+            (&mut out)
+            (string.copy (& (array-ref imports i).module-name))))))
+    out))
+
+;; Stop serving MODULE-NAME: lookups miss it and a bundled module importing it
+;; no longer hydrates.
+(define (tli-multi-catalog-forget-module!
+  [multi : (&mut TliMultiCatalog)]
+  [module-name : (& str)]) : unit
+  (let
+    [_removed
+      (tli_str_map.remove-ref!
+        (&mut multi.module-to-gid)
+        (string.copy module-name))]
+    unit))
 
 (define (tli-multi-catalog-module-name-at
   [multi : (& TliMultiCatalog)]

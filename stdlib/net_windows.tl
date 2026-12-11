@@ -150,10 +150,12 @@
                   (configure host kernel table socket req calls))]
               (match result
                 [(Err e)
-                  (unsafe
-                    (core.close-socket table socket))
-                  (ws.cleanup-winsock-lease lease)
-                  (net.Failed e)]
+                  (let
+                    [_close-after-failure
+                      (unsafe
+                        (core.close-socket table socket))]
+                    (ws.cleanup-winsock-lease lease)
+                    (net.Failed e))]
                 [(Ok)
                   (unsafe
                     (core.publish-new socket family req.kind lease home table))]))])))))

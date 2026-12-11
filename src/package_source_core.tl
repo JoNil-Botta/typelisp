@@ -1056,20 +1056,6 @@
     [(Ok sources) (Ok sources)]
     [(Err failure) (Err (package-source-render-failure failure))]))
 
-(define (package-source-discover-tests-for
-  [command : String]
-  [source-set : PackageSourceSet]
-  [excluded : (& excluded (Slice String))])
-  (:cold) : ResultPackageSourceList
-  (let
-    [root : String source-set.manifest-dir]
-    (package-source-scan-optional-dir-excluding
-      command
-      root
-      "tests"
-      (svec.new)
-      excluded)))
-
 ;; Source-set provenance transcript -------------------------------------------------
 ;;
 ;; The transcript is framed with little-endian u64 lengths so concatenation

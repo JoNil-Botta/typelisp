@@ -353,8 +353,10 @@ file -x pkg/typelisp.pkg
     (local "../local")
     (remote (github "c/p" (rev "{{rev}}")))))
 end-file
-sh "{{root}}/tests/cli/git-http-fixture.sh" publish "{{dir}}/rc" "{{dir}}/gh" c/p
-sh "{{root}}/tests/cli/git-http-fixture.sh" serve "{{dir}}/gh" "{{compiler}}" "{{exe}}"
+sh "{{compiler}}" build "{{native-root}}/tests/fixtures/git_http_server.tl" --opt-level 0 -o "{{native-dir}}/ghs{{exe}}" > /dev/null
+sh "{{dir}}/ghs{{exe}}" publish "{{native-dir}}/rc" "{{native-dir}}/gh" c/p
+sh "{{dir}}/ghs{{exe}}" serve "$(cc_native_path "$(command -v git)")" "{{native-dir}}/gh" < /dev/null > "{{dir}}/gh.log" 2>&1 & echo $! > "{{dir}}/gh.pid"
+sh "{{dir}}/ghs{{exe}}" ready "{{native-dir}}/gh"
 sh printf '{"version":1,"jobs":1,"verbosity":"quiet","cache-dir":"../store","github-origin":"%s"}\n' "$(cat "{{dir}}/gh/origin")" > "{{dir}}/config/typelisp/config.json"
 sh chmod +x "{{dir}}/jobs-worker.sh"
 sh mkdir "{{dir}}/limited" "{{dir}}/unlimited"

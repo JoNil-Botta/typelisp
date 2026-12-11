@@ -38,10 +38,12 @@ sh CCV_extern_rev=$(git -C "{{dir}}/extern-repo" rev-parse HEAD)
 sh CCV_search_rev=$(git -C "{{dir}}/search-repo" rev-parse HEAD)
 sh git -C "{{dir}}/args-repo" init -q && git -C "{{dir}}/args-repo" add . && git -C "{{dir}}/args-repo" -c user.name=Fixture -c user.email=fixture@example.invalid commit -q -m "raw link args fixture"
 sh CCV_args_rev=$(git -C "{{dir}}/args-repo" rev-parse HEAD)
-sh "{{root}}/tests/cli/git-http-fixture.sh" publish "{{dir}}/args-repo" "{{dir}}/gh" a/args
-sh "{{root}}/tests/cli/git-http-fixture.sh" publish "{{dir}}/extern-repo" "{{dir}}/gh" a/extern
-sh "{{root}}/tests/cli/git-http-fixture.sh" publish "{{dir}}/search-repo" "{{dir}}/gh" a/search
-sh "{{root}}/tests/cli/git-http-fixture.sh" serve "{{dir}}/gh" "{{compiler}}" "{{exe}}"
+sh "{{compiler}}" build "{{native-root}}/tests/fixtures/git_http_server.tl" --opt-level 0 -o "{{native-dir}}/ghs{{exe}}" > /dev/null
+sh "{{dir}}/ghs{{exe}}" publish "{{native-dir}}/args-repo" "{{native-dir}}/gh" a/args
+sh "{{dir}}/ghs{{exe}}" publish "{{native-dir}}/extern-repo" "{{native-dir}}/gh" a/extern
+sh "{{dir}}/ghs{{exe}}" publish "{{native-dir}}/search-repo" "{{native-dir}}/gh" a/search
+sh "{{dir}}/ghs{{exe}}" serve "$(cc_native_path "$(command -v git)")" "{{native-dir}}/gh" < /dev/null > "{{dir}}/gh.log" 2>&1 & echo $! > "{{dir}}/gh.pid"
+sh "{{dir}}/ghs{{exe}}" ready "{{native-dir}}/gh"
 file -x fetched/typelisp.pkg
 (package
   (name "fetched_app")

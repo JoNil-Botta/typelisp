@@ -503,8 +503,10 @@ file root/src/main.tl
 (import remote.src.lib as remote)
 (define (main) : i64 (remote.remote-answer))
 end-file
-sh "{{root}}/tests/cli/git-http-fixture.sh" publish "{{dir}}/remote" "{{dir}}/gh" p/f
-sh "{{root}}/tests/cli/git-http-fixture.sh" serve "{{dir}}/gh" "{{compiler}}" "{{exe}}"
+sh "{{compiler}}" build "{{native-root}}/tests/fixtures/git_http_server.tl" --opt-level 0 -o "{{native-dir}}/ghs{{exe}}" > /dev/null
+sh "{{dir}}/ghs{{exe}}" publish "{{native-dir}}/remote" "{{native-dir}}/gh" p/f
+sh "{{dir}}/ghs{{exe}}" serve "$(cc_native_path "$(command -v git)")" "{{native-dir}}/gh" < /dev/null > "{{dir}}/gh.log" 2>&1 & echo $! > "{{dir}}/gh.pid"
+sh "{{dir}}/ghs{{exe}}" ready "{{native-dir}}/gh"
 exec env XDG_CONFIG_HOME="{{dir}}/gh/config" APPDATA="{{dir}}/gh/config" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0
 stderr empty
 sh mv "{{dir}}/remote" "{{dir}}/remote.offline" && rm -rf "{{dir}}/root/target/dev"
@@ -540,7 +542,7 @@ test ! -e "{{checkout}}/target/typelisp/locks/package-lock.writer-lock"
 # The package cache: a first fetch fills it, an offline rebuild hits it, a
 # cache entry is confined to its locked checkout, and a corrupt entry is
 # preserved and refetched. The remote is served by the loopback fixture
-# (tests/cli/git-http-fixture.sh). Windows: the package cache nests its
+# (tests/fixtures/git_http_server.tl). Windows: the package cache nests its
 # staging checkout under the case directory, so the three remote-package
 # cases keep short ids (the runner uses them as directory names; see
 # verify-selfhost-cli-build-run.sh).
@@ -579,12 +581,16 @@ end-file
 # Two ordinary fetches start from the same empty slot. Each is served by its
 # own fixture, which holds its pack response while that fixture's hold file
 # exists, so each process waits in its own claimed stage.
-sh "{{root}}/tests/cli/git-http-fixture.sh" publish "{{dir}}/remote" "{{dir}}/gh" a/b
-sh "{{root}}/tests/cli/git-http-fixture.sh" serve "{{dir}}/gh" "{{compiler}}" "{{exe}}"
-sh "{{root}}/tests/cli/git-http-fixture.sh" publish "{{dir}}/remote" "{{dir}}/g1" a/b
-sh "{{root}}/tests/cli/git-http-fixture.sh" serve "{{dir}}/g1" "{{compiler}}" "{{exe}}" hold
-sh "{{root}}/tests/cli/git-http-fixture.sh" publish "{{dir}}/remote" "{{dir}}/g2" a/b
-sh "{{root}}/tests/cli/git-http-fixture.sh" serve "{{dir}}/g2" "{{compiler}}" "{{exe}}" hold
+sh "{{compiler}}" build "{{native-root}}/tests/fixtures/git_http_server.tl" --opt-level 0 -o "{{native-dir}}/ghs{{exe}}" > /dev/null
+sh "{{dir}}/ghs{{exe}}" publish "{{native-dir}}/remote" "{{native-dir}}/gh" a/b
+sh "{{dir}}/ghs{{exe}}" serve "$(cc_native_path "$(command -v git)")" "{{native-dir}}/gh" < /dev/null > "{{dir}}/gh.log" 2>&1 & echo $! > "{{dir}}/gh.pid"
+sh "{{dir}}/ghs{{exe}}" ready "{{native-dir}}/gh"
+sh "{{dir}}/ghs{{exe}}" publish "{{native-dir}}/remote" "{{native-dir}}/g1" a/b
+sh "{{dir}}/ghs{{exe}}" serve "$(cc_native_path "$(command -v git)")" "{{native-dir}}/g1" hold < /dev/null > "{{dir}}/g1.log" 2>&1 & echo $! > "{{dir}}/g1.pid"
+sh "{{dir}}/ghs{{exe}}" ready "{{native-dir}}/g1"
+sh "{{dir}}/ghs{{exe}}" publish "{{native-dir}}/remote" "{{native-dir}}/g2" a/b
+sh "{{dir}}/ghs{{exe}}" serve "$(cc_native_path "$(command -v git)")" "{{native-dir}}/g2" hold < /dev/null > "{{dir}}/g2.log" 2>&1 & echo $! > "{{dir}}/g2.pid"
+sh "{{dir}}/ghs{{exe}}" ready "{{native-dir}}/g2"
 sh . "{{root}}/scripts/lib-package-lock-test-wait.sh"
 sh cp -R "{{dir}}/root" "{{dir}}/race"
 sh : > "{{dir}}/g1/repos/hold" && : > "{{dir}}/g2/repos/hold"
@@ -805,8 +811,10 @@ file root/src/main.tl
 (import remote.src.lib as remote)
 (define (main) : i64 (remote.remote-answer))
 end-file
-sh "{{root}}/tests/cli/git-http-fixture.sh" publish "{{dir}}/remote" "{{dir}}/gh" l/b
-sh "{{root}}/tests/cli/git-http-fixture.sh" serve "{{dir}}/gh" "{{compiler}}" "{{exe}}"
+sh "{{compiler}}" build "{{native-root}}/tests/fixtures/git_http_server.tl" --opt-level 0 -o "{{native-dir}}/ghs{{exe}}" > /dev/null
+sh "{{dir}}/ghs{{exe}}" publish "{{native-dir}}/remote" "{{native-dir}}/gh" l/b
+sh "{{dir}}/ghs{{exe}}" serve "$(cc_native_path "$(command -v git)")" "{{native-dir}}/gh" < /dev/null > "{{dir}}/gh.log" 2>&1 & echo $! > "{{dir}}/gh.pid"
+sh "{{dir}}/ghs{{exe}}" ready "{{native-dir}}/gh"
 step selfhost-cli-package-graph-github-lock-missing
 exec env XDG_CONFIG_HOME="{{dir}}/gh/config" APPDATA="{{dir}}/gh/config" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0 --locked
 exit 1
@@ -1200,8 +1208,10 @@ end-file
 file root/src/main.tl
 (define (main) : i64 0)
 end-file
-sh "{{root}}/tests/cli/git-http-fixture.sh" publish "{{dir}}/remote" "{{dir}}/gh" f/l
-sh "{{root}}/tests/cli/git-http-fixture.sh" serve "{{dir}}/gh" "{{compiler}}" "{{exe}}"
+sh "{{compiler}}" build "{{native-root}}/tests/fixtures/git_http_server.tl" --opt-level 0 -o "{{native-dir}}/ghs{{exe}}" > /dev/null
+sh "{{dir}}/ghs{{exe}}" publish "{{native-dir}}/remote" "{{native-dir}}/gh" f/l
+sh "{{dir}}/ghs{{exe}}" serve "$(cc_native_path "$(command -v git)")" "{{native-dir}}/gh" < /dev/null > "{{dir}}/gh.log" 2>&1 & echo $! > "{{dir}}/gh.pid"
+sh "{{dir}}/ghs{{exe}}" ready "{{native-dir}}/gh"
 exec env XDG_CONFIG_HOME="{{dir}}/gh/config" APPDATA="{{dir}}/gh/config" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}}
 exit 1
 stdout empty

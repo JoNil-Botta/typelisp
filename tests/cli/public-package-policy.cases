@@ -66,10 +66,12 @@ sh git -C "{{dir}}/d" init -q && git -C "{{dir}}/d" add .
 sh git -C "{{dir}}/d" -c user.email=fixture@example.invalid -c user.name=Fixture commit -q -m "policy fixture"
 sh git -C "{{dir}}/d" -c user.email=fixture@example.invalid -c user.name=Fixture tag -a v1 -m release && git -C "{{dir}}/d" branch side
 sh CCV_rev=$(git -C "{{dir}}/d" rev-parse HEAD)
-sh "{{root}}/tests/cli/git-http-fixture.sh" publish "{{dir}}/d" "{{dir}}/gh" a/core
-sh "{{root}}/tests/cli/git-http-fixture.sh" publish "{{dir}}/d" "{{dir}}/gh" a/tagged
-sh "{{root}}/tests/cli/git-http-fixture.sh" publish "{{dir}}/d" "{{dir}}/gh" a/branched
-sh "{{root}}/tests/cli/git-http-fixture.sh" serve "{{dir}}/gh" "{{compiler}}" "{{exe}}"
+sh "{{compiler}}" build "{{native-root}}/tests/fixtures/git_http_server.tl" --opt-level 0 -o "{{native-dir}}/ghs{{exe}}" > /dev/null
+sh "{{dir}}/ghs{{exe}}" publish "{{native-dir}}/d" "{{native-dir}}/gh" a/core
+sh "{{dir}}/ghs{{exe}}" publish "{{native-dir}}/d" "{{native-dir}}/gh" a/tagged
+sh "{{dir}}/ghs{{exe}}" publish "{{native-dir}}/d" "{{native-dir}}/gh" a/branched
+sh "{{dir}}/ghs{{exe}}" serve "$(cc_native_path "$(command -v git)")" "{{native-dir}}/gh" < /dev/null > "{{dir}}/gh.log" 2>&1 & echo $! > "{{dir}}/gh.pid"
+sh "{{dir}}/ghs{{exe}}" ready "{{native-dir}}/gh"
 sh mkdir -p "{{dir}}/bin" && cp -p "{{fixture}}/git{{exe}}" "{{dir}}/bin/git{{exe}}"
 file -x p/typelisp.pkg
 (package (name "policy") (version "1") (kind bin)
@@ -246,8 +248,10 @@ end-file
 sh git -C "{{dir}}/d" init -q && git -C "{{dir}}/d" add .
 sh git -C "{{dir}}/d" -c user.email=fixture@example.invalid -c user.name=Fixture commit -q -m "policy fixture"
 sh CCV_rev=$(git -C "{{dir}}/d" rev-parse HEAD)
-sh "{{root}}/tests/cli/git-http-fixture.sh" publish "{{dir}}/d" "{{dir}}/gh" a/core
-sh "{{root}}/tests/cli/git-http-fixture.sh" serve "{{dir}}/gh" "{{compiler}}" "{{exe}}"
+sh "{{compiler}}" build "{{native-root}}/tests/fixtures/git_http_server.tl" --opt-level 0 -o "{{native-dir}}/ghs{{exe}}" > /dev/null
+sh "{{dir}}/ghs{{exe}}" publish "{{native-dir}}/d" "{{native-dir}}/gh" a/core
+sh "{{dir}}/ghs{{exe}}" serve "$(cc_native_path "$(command -v git)")" "{{native-dir}}/gh" < /dev/null > "{{dir}}/gh.log" 2>&1 & echo $! > "{{dir}}/gh.pid"
+sh "{{dir}}/ghs{{exe}}" ready "{{native-dir}}/gh"
 sh mkdir -p "{{dir}}/bin" && cp -p "{{fixture}}/git{{exe}}" "{{dir}}/bin/git{{exe}}"
 file -x p/typelisp.pkg
 (package (name "policy") (version "1") (kind bin)

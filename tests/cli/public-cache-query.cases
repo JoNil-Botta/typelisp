@@ -348,8 +348,10 @@ tracked build output
 end-file
 # The fixture holds the publisher's pack response while {{dir}}/gh/repos/hold
 # exists: its stage is claimed and nothing is published yet.
-sh "{{root}}/tests/cli/git-http-fixture.sh" publish "{{native-dir}}/dep" "{{dir}}/gh" a/b
-sh "{{root}}/tests/cli/git-http-fixture.sh" serve "{{dir}}/gh" "{{compiler}}" "{{exe}}" hold
+sh "{{compiler}}" build "{{native-root}}/tests/fixtures/git_http_server.tl" --opt-level 0 -o "{{native-dir}}/ghs{{exe}}" > /dev/null
+sh "{{dir}}/ghs{{exe}}" publish "{{native-dir}}/dep" "{{native-dir}}/gh" a/b
+sh "{{dir}}/ghs{{exe}}" serve "$(cc_native_path "$(command -v git)")" "{{native-dir}}/gh" hold < /dev/null > "{{dir}}/gh.log" 2>&1 & echo $! > "{{dir}}/gh.pid"
+sh "{{dir}}/ghs{{exe}}" ready "{{native-dir}}/gh"
 # The configured namespace adds 64 characters. Keep the cache fixture short
 # enough for the Windows path budget documented in #9516.
 sh mkdir -p "{{dir}}/bin" "{{dir}}/prefs/typelisp" "{{root}}/target/exp"
@@ -532,8 +534,10 @@ end-file
 file dep/src/lib.tl
 (define answer : i64 0)
 end-file
-sh "{{root}}/tests/cli/git-http-fixture.sh" publish "{{native-dir}}/dep" "{{dir}}/gh" a/b
-sh "{{root}}/tests/cli/git-http-fixture.sh" serve "{{dir}}/gh" "{{compiler}}" "{{exe}}"
+sh "{{compiler}}" build "{{native-root}}/tests/fixtures/git_http_server.tl" --opt-level 0 -o "{{native-dir}}/ghs{{exe}}" > /dev/null
+sh "{{dir}}/ghs{{exe}}" publish "{{native-dir}}/dep" "{{native-dir}}/gh" a/b
+sh "{{dir}}/ghs{{exe}}" serve "$(cc_native_path "$(command -v git)")" "{{native-dir}}/gh" < /dev/null > "{{dir}}/gh.log" 2>&1 & echo $! > "{{dir}}/gh.pid"
+sh "{{dir}}/ghs{{exe}}" ready "{{native-dir}}/gh"
 file outside
 outside the cache
 end-file

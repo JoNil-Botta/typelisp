@@ -673,9 +673,13 @@ git -C "$cache_remote" add typelisp.pkg src/lib.tl
 git -C "$cache_remote" -c user.name=Fixture -c user.email=fixture@example.invalid commit -q -m 'cached macro fixture'
 cache_rev=$(git -C "$cache_remote" rev-parse HEAD)
 cache_server="$cache_fixture/gh"
-"$ROOT/tests/cli/git-http-fixture.sh" publish "$cache_remote" "$cache_server" t/l
 case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) cache_exe=.exe ;; *) cache_exe= ;; esac
-"$ROOT/tests/cli/git-http-fixture.sh" serve "$cache_server" "$COMPILER" "$cache_exe"
+cache_git_server="$cache_fixture/ghs$cache_exe"
+"$COMPILER" build "$ROOT/tests/fixtures/git_http_server.tl" --opt-level 0 -o "$cache_git_server" > /dev/null
+"$cache_git_server" publish "$cache_remote" "$cache_server" t/l
+"$cache_git_server" serve "$(command -v git)" "$cache_server" < /dev/null > "$cache_server.log" 2>&1 &
+cache_server_pid=$!
+"$cache_git_server" ready "$cache_server"
 cat > "$cache_app/typelisp.pkg" <<EOF_MANIFEST
 (package
   (name "rebuild_consumer")
@@ -722,7 +726,7 @@ if grep -F 'dependency-tlci-verification|phase=prepared|' "$cache_fixture/change
 fi
 cmp "$cache_tlci" "$cache_fixture/before.tlci" >/dev/null ||
     fail "corruption changed the retained dependency image"
-"$ROOT/tests/cli/git-http-fixture.sh" stop "$cache_server"
+kill "$cache_server_pid"
 
 # Quasiquote templates with scoped, resource, loop and SPMD forms: each case
 # must dispatch natively, exit 42 on both routes, and emit the same consumer

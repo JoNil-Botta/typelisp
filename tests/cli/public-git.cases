@@ -218,8 +218,10 @@ test ! -d "{{dir}}/r/target"
 # existing lock, so the invalid row is not reported; resolution reaches the remote.
 # The failed regeneration publishes nothing.
 sh cp "{{dir}}/r/typelisp.lock" "{{dir}}/before"
-sh "{{root}}/tests/cli/git-http-fixture.sh" serve "{{dir}}/gh" "{{compiler}}" "{{exe}}"
-sh "{{root}}/tests/cli/git-http-fixture.sh" stop "{{dir}}/gh"
+sh "{{compiler}}" build "{{native-root}}/tests/fixtures/git_http_server.tl" --opt-level 0 -o "{{native-dir}}/ghs{{exe}}" > /dev/null
+sh "{{dir}}/ghs{{exe}}" serve "$(cc_native_path "$(command -v git)")" "{{native-dir}}/gh" < /dev/null > "{{dir}}/gh.log" 2>&1 & echo $! > "{{dir}}/gh.pid"
+sh "{{dir}}/ghs{{exe}}" ready "{{native-dir}}/gh"
+sh kill "$(cat "{{dir}}/gh.pid")" 2> /dev/null || :
 exec env PATH="{{dir}}/gh/nogit:$PATH" XDG_CONFIG_HOME="{{dir}}/gh/config" APPDATA="{{dir}}/gh/config" "{{compiler}}" build --manifest-path "{{dir}}/r/typelisp.pkg" --target {{host-target}} --opt-level 0 --update-lock
 exit 1
 stdout empty
@@ -232,8 +234,10 @@ case gp6
 each tag branch
 sh cp -pR "{{fixture}}/go-{{each}}" "{{dir}}/d"
 sh CCV_rev=$(git -C "{{dir}}/d" rev-parse HEAD)
-sh "{{root}}/tests/cli/git-http-fixture.sh" publish "{{dir}}/d" "{{dir}}/gh" a/b
-sh "{{root}}/tests/cli/git-http-fixture.sh" serve "{{dir}}/gh" "{{compiler}}" "{{exe}}"
+sh "{{compiler}}" build "{{native-root}}/tests/fixtures/git_http_server.tl" --opt-level 0 -o "{{native-dir}}/ghs{{exe}}" > /dev/null
+sh "{{dir}}/ghs{{exe}}" publish "{{native-dir}}/d" "{{native-dir}}/gh" a/b
+sh "{{dir}}/ghs{{exe}}" serve "$(cc_native_path "$(command -v git)")" "{{native-dir}}/gh" < /dev/null > "{{dir}}/gh.log" 2>&1 & echo $! > "{{dir}}/gh.pid"
+sh "{{dir}}/ghs{{exe}}" ready "{{native-dir}}/gh"
 file -x r/typelisp.pkg
 (package
   (name "canonical_root")
@@ -266,8 +270,10 @@ end-file
 sh git -C "{{dir}}/d" init -q --object-format="{{format}}" && git -C "{{dir}}/d" add .
 sh git -C "{{dir}}/d" -c user.email=fixture@example.invalid -c user.name=Fixture commit -q -m "canonical fixture"
 sh CCV_rev=$(git -C "{{dir}}/d" rev-parse HEAD)
-sh "{{root}}/tests/cli/git-http-fixture.sh" publish "{{dir}}/d" "{{dir}}/gh" a/{{repo}}
-sh "{{root}}/tests/cli/git-http-fixture.sh" serve "{{dir}}/gh" "{{compiler}}" "{{exe}}"
+sh "{{compiler}}" build "{{native-root}}/tests/fixtures/git_http_server.tl" --opt-level 0 -o "{{native-dir}}/ghs{{exe}}" > /dev/null
+sh "{{dir}}/ghs{{exe}}" publish "{{native-dir}}/d" "{{native-dir}}/gh" a/{{repo}}
+sh "{{dir}}/ghs{{exe}}" serve "$(cc_native_path "$(command -v git)")" "{{native-dir}}/gh" < /dev/null > "{{dir}}/gh.log" 2>&1 & echo $! > "{{dir}}/gh.pid"
+sh "{{dir}}/ghs{{exe}}" ready "{{native-dir}}/gh"
 sh mkdir -p "{{dir}}/bin"
 exec cp -p "{{fixture}}/git{{exe}}" "{{dir}}/bin/git{{exe}}"
 stderr empty
@@ -332,8 +338,10 @@ end-file
 sh git -C "{{dir}}/d" init -q --object-format=sha1 && git -C "{{dir}}/d" add .
 sh git -C "{{dir}}/d" -c user.email=fixture@example.invalid -c user.name=Fixture commit -q -m "doctest fixture"
 sh CCV_rev=$(git -C "{{dir}}/d" rev-parse HEAD)
-sh "{{root}}/tests/cli/git-http-fixture.sh" publish "{{dir}}/d" "{{dir}}/gh" a/b
-sh "{{root}}/tests/cli/git-http-fixture.sh" serve "{{dir}}/gh" "{{compiler}}" "{{exe}}"
+sh "{{compiler}}" build "{{native-root}}/tests/fixtures/git_http_server.tl" --opt-level 0 -o "{{native-dir}}/ghs{{exe}}" > /dev/null
+sh "{{dir}}/ghs{{exe}}" publish "{{native-dir}}/d" "{{native-dir}}/gh" a/b
+sh "{{dir}}/ghs{{exe}}" serve "$(cc_native_path "$(command -v git)")" "{{native-dir}}/gh" < /dev/null > "{{dir}}/gh.log" 2>&1 & echo $! > "{{dir}}/gh.pid"
+sh "{{dir}}/ghs{{exe}}" ready "{{native-dir}}/gh"
 file -x {{project}}/typelisp.pkg
 (package (name "fetched_docs_root") (version "1") (kind bin)
   (dependencies (remote (github "a/b" (rev "{{rev}}")))))
@@ -361,9 +369,11 @@ end-file
 sh git -C "{{dir}}/d" init -q --object-format=sha1 && git -C "{{dir}}/d" add .
 sh git -C "{{dir}}/d" -c user.email=fixture@example.invalid -c user.name=Fixture commit -q -m "event fixture"
 sh CCV_rev=$(git -C "{{dir}}/d" rev-parse HEAD)
-sh "{{root}}/tests/cli/git-http-fixture.sh" publish "{{dir}}/d" "{{dir}}/gh" a/b
-sh "{{root}}/tests/cli/git-http-fixture.sh" serve "{{dir}}/gh" "{{compiler}}" "{{exe}}"
-sh "{{root}}/tests/cli/git-http-fixture.sh" stop "{{dir}}/gh"
+sh "{{compiler}}" build "{{native-root}}/tests/fixtures/git_http_server.tl" --opt-level 0 -o "{{native-dir}}/ghs{{exe}}" > /dev/null
+sh "{{dir}}/ghs{{exe}}" publish "{{native-dir}}/d" "{{native-dir}}/gh" a/b
+sh "{{dir}}/ghs{{exe}}" serve "$(cc_native_path "$(command -v git)")" "{{native-dir}}/gh" < /dev/null > "{{dir}}/gh.log" 2>&1 & echo $! > "{{dir}}/gh.pid"
+sh "{{dir}}/ghs{{exe}}" ready "{{native-dir}}/gh"
+sh kill "$(cat "{{dir}}/gh.pid")" 2> /dev/null || :
 file -x {{project}}/typelisp.pkg
 (package (name "events") (version "0.1.0") (kind bin)
   (dependencies (remote "https://github.com/a/b?t=url-secret#rev={{rev}}")))
@@ -381,7 +391,8 @@ not-contains url-secret
 not-contains 127.0.0.1
 test ! -e "{{project}}/typelisp.lock"
 test ! -e "{{dir}}/gh/nogit/called"
-sh "{{root}}/tests/cli/git-http-fixture.sh" serve "{{dir}}/gh" "{{compiler}}" "{{exe}}"
+sh "{{dir}}/ghs{{exe}}" serve "$(cc_native_path "$(command -v git)")" "{{native-dir}}/gh" < /dev/null > "{{dir}}/gh.log" 2>&1 & echo $! > "{{dir}}/gh.pid"
+sh "{{dir}}/ghs{{exe}}" ready "{{native-dir}}/gh"
 step failed-lock-publication
 exec env XDG_CONFIG_HOME="{{dir}}/gh/config" APPDATA="{{dir}}/gh/config" TYPELISP_PACKAGE_LOCK_TEST_FAULT=before-replace "{{compiler}}" build --message-format json --manifest-path "{{project}}/typelisp.pkg" --target {{host-target}} --opt-level 0 > "{{dir}}/events"
 exit 1
@@ -390,7 +401,7 @@ in file {{dir}}/events
 not-contains url-secret
 test ! -e "{{project}}/typelisp.lock"
 step cached-publication
-sh "{{root}}/tests/cli/git-http-fixture.sh" stop "{{dir}}/gh"
+sh kill "$(cat "{{dir}}/gh.pid")" 2> /dev/null || :
 exec env PATH="{{dir}}/gh/nogit:$PATH" XDG_CONFIG_HOME="{{dir}}/gh/config" APPDATA="{{dir}}/gh/config" "{{compiler}}" build --message-format json --manifest-path "{{project}}/typelisp.pkg" --target {{host-target}} --opt-level 0 > "{{dir}}/events"
 exit 0
 sh jq -e -s 'all(.[]; .schema_version == 1) and ([.[] | select(.kind == "git-cache" or .kind == "package-lock") | [.kind,.outcome]] == [["git-cache","hit"],["package-lock","published"]]) and ([.[] | select(.kind == "artifact" and .package == "pin_dep")] | length > 0 and all(.[]; .path | contains("<redacted-remote>"))) and ([.[] | select(.kind == "artifact") | [.package,.path,.artifact_kind]] | length == (unique | length)) and ([.[] | select(.kind == "command-status")] == [{"schema_version":1,"kind":"command-status","command":"build","exit_code":0}]) and .[-1].kind == "command-status"' "{{dir}}/events" >/dev/null
@@ -496,8 +507,10 @@ end-file
 sh git -C "{{dir}}/d" init -q --object-format="{{format}}" && git -C "{{dir}}/d" add .
 sh git -C "{{dir}}/d" -c user.email=fixture@example.invalid -c user.name=Fixture commit -q -m "canonical fixture"
 sh CCV_rev=$(git -C "{{dir}}/d" rev-parse HEAD)
-sh "{{root}}/tests/cli/git-http-fixture.sh" publish "{{dir}}/d" "{{dir}}/gh" a/b
-sh "{{root}}/tests/cli/git-http-fixture.sh" serve "{{dir}}/gh" "{{compiler}}" "{{exe}}"
+sh "{{compiler}}" build "{{native-root}}/tests/fixtures/git_http_server.tl" --opt-level 0 -o "{{native-dir}}/ghs{{exe}}" > /dev/null
+sh "{{dir}}/ghs{{exe}}" publish "{{native-dir}}/d" "{{native-dir}}/gh" a/b
+sh "{{dir}}/ghs{{exe}}" serve "$(cc_native_path "$(command -v git)")" "{{native-dir}}/gh" < /dev/null > "{{dir}}/gh.log" 2>&1 & echo $! > "{{dir}}/gh.pid"
+sh "{{dir}}/ghs{{exe}}" ready "{{native-dir}}/gh"
 sh mkdir -p "{{dir}}/bin"
 exec cp -p "{{fixture}}/git{{exe}}" "{{dir}}/bin/git{{exe}}"
 stderr empty
@@ -550,10 +563,12 @@ sh git -C "{{dir}}/d" init -q && git -C "{{dir}}/d" add .
 sh git -C "{{dir}}/d" -c user.email=fixture@example.invalid -c user.name=Fixture commit -q -m "lock v2 fixture"
 sh git -C "{{dir}}/d" -c user.email=fixture@example.invalid -c user.name=Fixture tag -a v1 -m release && git -C "{{dir}}/d" branch side
 sh CCV_rev=$(git -C "{{dir}}/d" rev-parse HEAD)
-sh "{{root}}/tests/cli/git-http-fixture.sh" publish "{{dir}}/d" "{{dir}}/gh" a/core
-sh "{{root}}/tests/cli/git-http-fixture.sh" publish "{{dir}}/d" "{{dir}}/gh" a/tagged
-sh "{{root}}/tests/cli/git-http-fixture.sh" publish "{{dir}}/d" "{{dir}}/gh" a/branched
-sh "{{root}}/tests/cli/git-http-fixture.sh" serve "{{dir}}/gh" "{{compiler}}" "{{exe}}"
+sh "{{compiler}}" build "{{native-root}}/tests/fixtures/git_http_server.tl" --opt-level 0 -o "{{native-dir}}/ghs{{exe}}" > /dev/null
+sh "{{dir}}/ghs{{exe}}" publish "{{native-dir}}/d" "{{native-dir}}/gh" a/core
+sh "{{dir}}/ghs{{exe}}" publish "{{native-dir}}/d" "{{native-dir}}/gh" a/tagged
+sh "{{dir}}/ghs{{exe}}" publish "{{native-dir}}/d" "{{native-dir}}/gh" a/branched
+sh "{{dir}}/ghs{{exe}}" serve "$(cc_native_path "$(command -v git)")" "{{native-dir}}/gh" < /dev/null > "{{dir}}/gh.log" 2>&1 & echo $! > "{{dir}}/gh.pid"
+sh "{{dir}}/ghs{{exe}}" ready "{{native-dir}}/gh"
 sh mkdir -p "{{dir}}/bin" && cp -p "{{fixture}}/git{{exe}}" "{{dir}}/bin/git{{exe}}"
 file -x p/typelisp.pkg
 (package (name "lockv2") (version "1") (kind bin)
@@ -673,8 +688,10 @@ case gb
 each tag branch
 sh cp -pR "{{fixture}}/go-{{each}}" "{{dir}}/d"
 sh CCV_rev=$(git -C "{{dir}}/d" rev-parse HEAD)
-sh "{{root}}/tests/cli/git-http-fixture.sh" publish "{{dir}}/d" "{{dir}}/gh" a/b
-sh "{{root}}/tests/cli/git-http-fixture.sh" serve "{{dir}}/gh" "{{compiler}}" "{{exe}}"
+sh "{{compiler}}" build "{{native-root}}/tests/fixtures/git_http_server.tl" --opt-level 0 -o "{{native-dir}}/ghs{{exe}}" > /dev/null
+sh "{{dir}}/ghs{{exe}}" publish "{{native-dir}}/d" "{{native-dir}}/gh" a/b
+sh "{{dir}}/ghs{{exe}}" serve "$(cc_native_path "$(command -v git)")" "{{native-dir}}/gh" < /dev/null > "{{dir}}/gh.log" 2>&1 & echo $! > "{{dir}}/gh.pid"
+sh "{{dir}}/ghs{{exe}}" ready "{{native-dir}}/gh"
 file -x r/typelisp.pkg
 (package
   (name "canonical_root")
@@ -756,8 +773,10 @@ end-file
 file r/target/typelisp/git-deps/remote/src/lib.tl
 (define (answer) : i64 42)
 end-file
-sh "{{root}}/tests/cli/git-http-fixture.sh" publish "{{dir}}/missing-remote" "{{dir}}/gh" a/b
-sh "{{root}}/tests/cli/git-http-fixture.sh" serve "{{dir}}/gh" "{{compiler}}" "{{exe}}"
+sh "{{compiler}}" build "{{native-root}}/tests/fixtures/git_http_server.tl" --opt-level 0 -o "{{native-dir}}/ghs{{exe}}" > /dev/null
+sh "{{dir}}/ghs{{exe}}" publish "{{native-dir}}/missing-remote" "{{native-dir}}/gh" a/b
+sh "{{dir}}/ghs{{exe}}" serve "$(cc_native_path "$(command -v git)")" "{{native-dir}}/gh" < /dev/null > "{{dir}}/gh.log" 2>&1 & echo $! > "{{dir}}/gh.pid"
+sh "{{dir}}/ghs{{exe}}" ready "{{native-dir}}/gh"
 # et/eb supply the enclosing GIT_DIR. The failed fetch still leaves the parent untouched.
 exec env XDG_CONFIG_HOME="{{dir}}/gh/config" APPDATA="{{dir}}/gh/config" sh -c 'case "$1" in et|eb) export GIT_DIR="$2/r/.git" ;; esac; exec "$3" build --manifest-path "$4" --target "$5" --opt-level 0' fixture "{{each}}" "{{native-dir}}" "{{compiler}}" "{{dir}}/r/typelisp.pkg" {{host-target}}
 exit 1
@@ -795,8 +814,10 @@ sh case "{{each}}" in e-*) mkdir -p "{{dep}}/.git" ;; h-*) git init -q "{{dep}}"
 sh CCV_envname=TYPELISP_TEST_NO_GIT_ENV && CCV_envvalue=control
 sh case "{{each}}" in u-*) CCV_envname=GIT_DIR ;; l-*) CCV_envname=git_dir ;; m-*) CCV_envname=Git_Dir ;; w-*) CCV_envname=GIT_WORK_TREE ;; g-*) CCV_envname=GIT_COMMON_DIR ;; i-*) CCV_envname=GIT_INDEX_FILE ;; o-*) CCV_envname=GIT_OBJECT_DIRECTORY ;; a-*) CCV_envname=GIT_ALTERNATE_OBJECT_DIRECTORIES ;; esac
 sh case "{{each}}" in u-*|l-*|m-*|g-*) CCV_envvalue="{{native-dir}}/r/.git" ;; w-*) CCV_envvalue="{{native-dir}}/r" ;; i-*) CCV_envvalue="{{native-dir}}/r/.git/index" ;; o-*|a-*) CCV_envvalue="{{native-dir}}/r/.git/objects" ;; c-*) git -C "{{dep}}" config core.worktree "{{native-dir}}/r" ;; esac
-sh "{{root}}/tests/cli/git-http-fixture.sh" publish "{{dir}}/d" "{{dir}}/gh" a/b
-sh "{{root}}/tests/cli/git-http-fixture.sh" serve "{{dir}}/gh" "{{compiler}}" "{{exe}}"
+sh "{{compiler}}" build "{{native-root}}/tests/fixtures/git_http_server.tl" --opt-level 0 -o "{{native-dir}}/ghs{{exe}}" > /dev/null
+sh "{{dir}}/ghs{{exe}}" publish "{{native-dir}}/d" "{{native-dir}}/gh" a/b
+sh "{{dir}}/ghs{{exe}}" serve "$(cc_native_path "$(command -v git)")" "{{native-dir}}/gh" < /dev/null > "{{dir}}/gh.log" 2>&1 & echo $! > "{{dir}}/gh.pid"
+sh "{{dir}}/ghs{{exe}}" ready "{{native-dir}}/gh"
 # Relative manifest and application cwd still select the detached cache stage.
 cwd {{dir}}/r
 sh CCV_reject=no && CCV_expect=0
@@ -827,8 +848,10 @@ test "{{commit}}" != "{{parent}}"
 sh case "{{each}}" in w-b) git -C "{{dir}}/d" update-ref refs/remotes/origin/stable "{{commit}}" ;; esac
 sh mkdir -p "{{dir}}/r/target/typelisp/git-deps"
 sh case "{{each}}" in d-*) git -c advice.detachedHead=false clone -q --local --branch stable "{{dir}}/d" "{{dir}}/r/target/typelisp/git-deps/remote" ;; f-*) git -c advice.detachedHead=false clone -q --local --separate-git-dir "{{dir}}/m" --branch stable "{{dir}}/d" "{{dir}}/r/target/typelisp/git-deps/remote" ;; w-*) git -C "{{dir}}/d" worktree add -q --detach "{{dir}}/r/target/typelisp/git-deps/remote" stable ;; esac
-sh "{{root}}/tests/cli/git-http-fixture.sh" publish "{{dir}}/d" "{{dir}}/gh" a/b
-sh "{{root}}/tests/cli/git-http-fixture.sh" serve "{{dir}}/gh" "{{compiler}}" "{{exe}}"
+sh "{{compiler}}" build "{{native-root}}/tests/fixtures/git_http_server.tl" --opt-level 0 -o "{{native-dir}}/ghs{{exe}}" > /dev/null
+sh "{{dir}}/ghs{{exe}}" publish "{{native-dir}}/d" "{{native-dir}}/gh" a/b
+sh "{{dir}}/ghs{{exe}}" serve "$(cc_native_path "$(command -v git)")" "{{native-dir}}/gh" < /dev/null > "{{dir}}/gh.log" 2>&1 & echo $! > "{{dir}}/gh.pid"
+sh "{{dir}}/ghs{{exe}}" ready "{{native-dir}}/gh"
 exec env XDG_CONFIG_HOME="{{dir}}/gh/config" APPDATA="{{dir}}/gh/config" "{{compiler}}" build --manifest-path "{{dir}}/r/typelisp.pkg" --target {{host-target}} --opt-level 0
 stderr empty
 in file {{dir}}/r/typelisp.lock
@@ -885,8 +908,10 @@ not-contains github.com
 # recorded commit (answer 42), then replay it offline.
 case glc
 sh CCV_rev=$(cat "{{fixture}}/gx-commit")
-sh "{{root}}/tests/cli/git-http-fixture.sh" publish "{{fixture}}/gx-dep" "{{dir}}/gh" a/b
-sh "{{root}}/tests/cli/git-http-fixture.sh" serve "{{dir}}/gh" "{{compiler}}" "{{exe}}"
+sh "{{compiler}}" build "{{native-root}}/tests/fixtures/git_http_server.tl" --opt-level 0 -o "{{native-dir}}/ghs{{exe}}" > /dev/null
+sh "{{dir}}/ghs{{exe}}" publish "$(cc_native_path "{{fixture}}/gx-dep")" "{{native-dir}}/gh" a/b
+sh "{{dir}}/ghs{{exe}}" serve "$(cc_native_path "$(command -v git)")" "{{native-dir}}/gh" < /dev/null > "{{dir}}/gh.log" 2>&1 & echo $! > "{{dir}}/gh.pid"
+sh "{{dir}}/ghs{{exe}}" ready "{{native-dir}}/gh"
 file r/typelisp.pkg
 (package (name "root") (version "1") (kind bin) (dependencies (remote (github "a/b" (branch "main")))))
 end-file
@@ -958,7 +983,8 @@ rev=$(git -C dep rev-parse HEAD)
 test "${#rev}" -eq 64
 remote=https://github.com/a/b.git
 "$fixture" publish "$base/dep" "$base/gh" a/b
-"$fixture" serve "$base/gh" "$compiler" .exe
+"$fixture" serve "$(cygpath -m "$(command -v git)")" "$base/gh" < /dev/null > gh.log 2>&1 & echo $! > gh.pid
+"$fixture" ready "$base/gh"
 export APPDATA="$base/gh/config"
 printf '(package (name "app") (version "1") (kind bin) (dependencies (remote (github "a/b" (rev "%s")))))\n' "$rev" > "$project/typelisp.pkg"
 printf '%s\n' '(import remote.src.lib as remote)' '(define (main) : i64 (remote.answer))' > "$project/src/main.tl"
@@ -1003,7 +1029,7 @@ status=0
 "$project/target/dev/app.exe" || status=$?
 test "$status" -eq 42
 # Locked offline replay rebuilds every artifact from the cached entry alone.
-"$fixture" stop "$base/gh"
+kill "$(cat gh.pid)"
 mv dep offline
 rm -rf "$project/target/dev" "$entry/target"
 build --locked > warm.json
@@ -1013,5 +1039,6 @@ status=0
 test "$status" -eq 42
 end-file
 cwd {{dir}}
-exec bash deep-cache.sh "{{compiler}}" "{{each}}" "{{native-work}}" "{{root}}/tests/cli/git-http-fixture.sh"
+sh "{{compiler}}" build "{{native-root}}/tests/fixtures/git_http_server.tl" --opt-level 0 -o "{{native-dir}}/ghs{{exe}}" > /dev/null
+exec bash deep-cache.sh "{{compiler}}" "{{each}}" "{{native-work}}" "{{native-dir}}/ghs{{exe}}"
 exit 0

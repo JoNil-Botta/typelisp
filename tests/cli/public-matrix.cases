@@ -829,9 +829,11 @@ sh git -C "{{dir}}/native-repo" init -q && git -C "{{dir}}/native-repo" add . &&
 sh git -C "{{dir}}/escape-repo" init -q && git -C "{{dir}}/escape-repo" add . && git -C "{{dir}}/escape-repo" -c user.name=Fixture -c user.email=fixture@example.invalid commit -q -m "native path fixture"
 sh CCV_native_rev=$(git -C "{{dir}}/native-repo" rev-parse HEAD)
 sh CCV_escape_rev=$(git -C "{{dir}}/escape-repo" rev-parse HEAD)
-sh "{{root}}/tests/cli/git-http-fixture.sh" publish "{{dir}}/native-repo" "{{dir}}/gh" a/n
-sh "{{root}}/tests/cli/git-http-fixture.sh" publish "{{dir}}/escape-repo" "{{dir}}/gh" a/e
-sh "{{root}}/tests/cli/git-http-fixture.sh" serve "{{dir}}/gh" "{{compiler}}" "{{exe}}"
+sh "{{compiler}}" build "{{native-root}}/tests/fixtures/git_http_server.tl" --opt-level 0 -o "{{native-dir}}/ghs{{exe}}" > /dev/null
+sh "{{dir}}/ghs{{exe}}" publish "{{native-dir}}/native-repo" "{{native-dir}}/gh" a/n
+sh "{{dir}}/ghs{{exe}}" publish "{{native-dir}}/escape-repo" "{{native-dir}}/gh" a/e
+sh "{{dir}}/ghs{{exe}}" serve "$(cc_native_path "$(command -v git)")" "{{native-dir}}/gh" < /dev/null > "{{dir}}/gh.log" 2>&1 & echo $! > "{{dir}}/gh.pid"
+sh "{{dir}}/ghs{{exe}}" ready "{{native-dir}}/gh"
 file -x fetched/typelisp.pkg
 (package
   (name "fetched_app")

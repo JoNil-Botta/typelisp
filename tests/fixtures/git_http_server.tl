@@ -1,19 +1,30 @@
 ;; A loopback smart-HTTP Git server for package fetch transcripts (#7081).
+;; The compiler under test never runs Git; only this server runs
+;; `GIT http-backend`.
 ;;
-;;   git_http_server GIT PROJECT-ROOT PORT-FILE LOG-FILE [FAULT]
+;;   git_http_server publish SRC ROOT OWNER/REPO
+;;     serve the repository SRC, as it changes, as OWNER/REPO
+;;   git_http_server serve GIT ROOT [FAULT]
+;;     serve ROOT/repos in the foreground (start it in the background)
+;;   git_http_server ready ROOT
+;;     wait until that server is ready, then consume its ready marker
 ;;
-;; Binds 127.0.0.1 on an ephemeral port, writes the port to PORT-FILE, and
-;; answers each request on its own connection by running `GIT http-backend`
-;; as CGI. A request for /OWNER/REPO.git/... serves the repository named by
-;; the file PROJECT-ROOT/OWNER/REPO.git.path (or REPO.path without the
-;; suffix), so the transcript can keep changing it. Every request line is appended to LOG-FILE. The
-;; server exits after 120 idle seconds. FAULT is one of:
+;; `serve` binds 127.0.0.1 on an ephemeral port and writes the origin to
+;; ROOT/origin and a user config pointing github-origin at it to
+;; ROOT/config/typelisp/config.json, then ROOT/ready. Run the compiler with
+;; XDG_CONFIG_HOME and APPDATA set to ROOT/config and ROOT/nogit first on PATH:
+;; its `git` only records that it ran, in ROOT/nogit/called. Each request runs
+;; `GIT http-backend` as CGI on its own connection and its request line is
+;; appended to ROOT/requests. A request for /OWNER/REPO.git/... serves the
+;; repository named by ROOT/repos/OWNER/REPO.git.path (or REPO.path without
+;; the suffix). The server exits after 120 idle seconds. FAULT is one of:
 ;;   auth      every request is answered 401 with a Basic challenge
 ;;   redirect  every request is answered 302 to another origin
 ;;   cut-pack  a pack response stops halfway through its declared length
-;;   hold      before a pack response, append a line to PROJECT-ROOT/held and
-;;             wait while the file PROJECT-ROOT/hold exists
+;;   hold      before a pack response, append a line to ROOT/repos/held and
+;;             wait while the file ROOT/repos/hold exists
 (import stdlib.byte_buf)
+(import stdlib.fs)
 (import stdlib.io)
 (import stdlib.iterator)
 (import stdlib.net)
@@ -387,21 +398,62 @@
                   (and pack? (string.eq fault "cut-pack"))))]))
         deadline))))
 
-(define (main) : i64
-  (when
-    (< (io.arg-count) 5)
-    (io.print-error
-      "usage: git_http_server GIT ROOT PORT-FILE LOG-FILE [FAULT]\n")
-    (return 2))
+;; Create PATH and its missing parents; an existing directory is kept.
+(define (mkdir-all! [path : (& str)]) : unit
+  (for [at (iterator.range 1 (string.string-length path))]
+    (let
+      [c : char (string.string-ref path at)]
+      (when
+        (or (= c '/') (= c '\\'))
+        (match (fs.try-mkdir-if-missing (& (string.substring path 0 at)))
+          [OkIoUnit unit]
+          [(ErrIoUnit _) unit]))))
+  (match (fs.try-mkdir-if-missing path)
+    [OkIoUnit unit]
+    [(ErrIoUnit _) unit]))
+
+(define (write-text! [path : (& str)] [text : (& str)]) : unit
+  (io.write-file path (byte_buf.str-as-bytes text)))
+
+(define (publish! [source : (& str)] [root : (& str)] [name : (& str)]) : i64
   (let
-    [git : String (io.arg 1)]
-    [root : String (io.arg 2)]
-    [port-file : String (io.arg 3)]
-    [log : String (io.arg 4)]
-    [fault : String
-      (if (> (io.arg-count) 5)
-        (io.arg 5)
-        "")]
+    [path : String
+      (str_cat.str-cat (string.copy root) "/repos/" (string.copy name))]
+    (mkdir-all! (& (string.substring (& path) 0 (last-slash (& path)))))
+    (write-text!
+      (& (str_cat.str-cat (string.copy (& path)) ".git.path"))
+      (& (str_cat.str-cat (string.copy source) "\n")))
+    0))
+
+;; ROOT/nogit/git: a `git` that records that it ran and fails.
+(define (write-git-stub! [root : (& str)]) : unit
+  (let
+    [dir : String (str_cat.str-cat (string.copy root) "/nogit")]
+    [stub : String (str_cat.str-cat (string.copy (& dir)) "/git")]
+    (mkdir-all! (& dir))
+    (write-text!
+      (& stub)
+      (&
+        (str_cat.str-cat
+          "#!/bin/sh\necho called >> \""
+          (string.copy (& dir))
+          "/called\"\nexit 97\n")))
+    (cfg
+      (not windows)
+      (match (process.output
+        (process.command
+          "/bin/chmod"
+          (process.args-cons "+x" (process.args-single (string.copy (& stub))))))
+        [(OkProcessOutput _) unit]
+        [(ErrProcessOutput _) unit]))))
+
+(define (serve-root [git : (& str)] [root : (& str)] [fault : (& str)]) : i64
+  (let
+    [repos : String (str_cat.str-cat (string.copy root) "/repos")]
+    [log : String (str_cat.str-cat (string.copy root) "/requests")]
+    (mkdir-all! (& repos))
+    (mkdir-all! (& (str_cat.str-cat (string.copy root) "/config/typelisp")))
+    (write-git-stub! root)
     (match (net.tcp-listener-bind
       (sockets.adapter)
       (net.V4 (net.SocketAddrV4 (ip.ipv4 127 0 0 1) 0))
@@ -413,8 +465,26 @@
           (match (net.tcp-listener-local-address! (&mut listener))
             [(Address addr)
               (let
-                [port : String (string.int->string (net.socket-addr-port addr))]
-                (io.write-file (& port-file) (byte_buf.str-as-bytes (& port))))]
+                [origin : String
+                  (str_cat.str-cat
+                    "http://127.0.0.1:"
+                    (string.int->string (net.socket-addr-port addr)))]
+                (write-text!
+                  (& (str_cat.str-cat (string.copy root) "/origin"))
+                  (& (str_cat.str-cat (string.copy (& origin)) "\n")))
+                (write-text!
+                  (&
+                    (str_cat.str-cat
+                      (string.copy root)
+                      "/config/typelisp/config.json"))
+                  (&
+                    (str_cat.str-cat
+                      "{\"version\": 1, \"github-origin\": \""
+                      (string.copy (& origin))
+                      "\"}\n")))
+                (write-text!
+                  (& (str_cat.str-cat (string.copy root) "/ready"))
+                  "ready\n"))]
             [(AddressError _) (return 1)])
           (while true
             (match (net.tcp-listener-accept!
@@ -423,6 +493,49 @@
               [(AcceptOk peer _)
                 (with
                   ([stream peer net.cleanup-tcp-stream])
-                  (serve! (&mut stream) (& git) (& root) (& log) (& fault)))]
+                  (serve! (&mut stream) git (& repos) (& log) fault))]
               [(AcceptError _) (return 0)]))
           0)])))
+
+;; Wait up to ten seconds for ROOT/ready and remove it, so that the next
+;; `ready` on ROOT sees only a server started after this one.
+(define (ready [root : (& str)]) : i64
+  (let
+    [ready : String (str_cat.str-cat (string.copy root) "/ready")]
+    [tries : i64 0]
+    (while (< tries 200)
+      (when
+        (io.file-exists? (string.copy (& ready)))
+        (match (fs.try-remove-file-if-exists (& ready))
+          [OkIoUnit (return 0)]
+          [(ErrIoUnit _) (return 1)]))
+      (match (time.sleep-ms 50)
+        [OkTimeUnit unit]
+        [(ErrTimeUnit _) unit])
+      (set! tries (+ tries 1)))
+    (io.print-error "git fixture server did not start\n")
+    1))
+
+(define (main) : i64
+  (let
+    [count : i64 (io.arg-count)]
+    [mode : String
+      (if (> count 1)
+        (io.arg 1)
+        "")]
+    (cond
+      [(and (string.eq (& mode) "publish") (= count 5))
+        (publish! (& (io.arg 2)) (& (io.arg 3)) (& (io.arg 4)))]
+      [(and (string.eq (& mode) "serve") (or (= count 4) (= count 5)))
+        (serve-root
+          (& (io.arg 2))
+          (& (io.arg 3))
+          (&
+            (if (= count 5)
+              (io.arg 4)
+              "")))]
+      [(and (string.eq (& mode) "ready") (= count 3)) (ready (& (io.arg 2)))]
+      [else
+        (io.print-error
+          "usage: git_http_server publish SRC ROOT OWNER/REPO | serve GIT ROOT [FAULT] | ready ROOT\n")
+        2])))

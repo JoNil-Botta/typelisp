@@ -350,8 +350,10 @@ file repo/src/lib.tl
 ;: The remote answer.
 (define remote-answer : i64 5)
 end-file
-sh "{{root}}/tests/cli/git-http-fixture.sh" publish "{{native-dir}}/repo" "{{dir}}/gh" a/r
-sh "{{root}}/tests/cli/git-http-fixture.sh" serve "{{dir}}/gh" "{{compiler}}" "{{exe}}"
+sh "{{compiler}}" build "{{native-root}}/tests/fixtures/git_http_server.tl" --opt-level 0 -o "{{native-dir}}/ghs{{exe}}" > /dev/null
+sh "{{dir}}/ghs{{exe}}" publish "{{native-dir}}/repo" "{{native-dir}}/gh" a/r
+sh "{{dir}}/ghs{{exe}}" serve "$(cc_native_path "$(command -v git)")" "{{native-dir}}/gh" < /dev/null > "{{dir}}/gh.log" 2>&1 & echo $! > "{{dir}}/gh.pid"
+sh "{{dir}}/ghs{{exe}}" ready "{{native-dir}}/gh"
 sh git -C "{{dir}}/repo" init -q && git -C "{{dir}}/repo" -c core.autocrlf=false add . && env GIT_AUTHOR_DATE=2001-01-01T00:00:00Z GIT_COMMITTER_DATE=2001-01-01T00:00:00Z git -C "{{dir}}/repo" -c user.name=Fixture -c user.email=fixture@example.invalid commit -q -m fixture
 sh test "$(git -C "{{dir}}/repo" rev-parse HEAD)" = 8e09d02ed6cdc2ed35e93d4dd812b0d9994e1e5f
 step first-run-without-lock

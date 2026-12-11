@@ -1,6 +1,6 @@
 # Native package fetch, Fixes #7081. Dependencies come from a loopback
-# smart-HTTP fixture (tests/cli/git-http-fixture.sh) through the user setting
-# github-origin. A `git` stub first on PATH records any Git process the
+# smart-HTTP fixture (tests/fixtures/git_http_server.tl) through the user
+# setting github-origin. A `git` stub first on PATH records any Git process the
 # compiler would start: none may run. Short names keep Windows paths short.
 do none
 target -
@@ -32,8 +32,10 @@ each tag branch rev annotated
 sh cp -pR "{{fixture}}/dep" "{{dir}}/d"
 sh CCV_rev=$(cat "{{fixture}}/pinned")
 sh case "{{each}}" in rev) CCV_pin="rev \"{{rev}}\"" ;; annotated) CCV_pin="tag \"release\"" ;; *) CCV_pin="{{each}} \"stable\"" ;; esac
-sh "{{root}}/tests/cli/git-http-fixture.sh" publish "{{dir}}/d" "{{dir}}/gh" a/b
-sh "{{root}}/tests/cli/git-http-fixture.sh" serve "{{dir}}/gh" "{{compiler}}" "{{exe}}"
+sh "{{compiler}}" build "{{native-root}}/tests/fixtures/git_http_server.tl" --opt-level 0 -o "{{native-dir}}/ghs{{exe}}" > /dev/null
+sh "{{dir}}/ghs{{exe}}" publish "{{native-dir}}/d" "{{native-dir}}/gh" a/b
+sh "{{dir}}/ghs{{exe}}" serve "$(cc_native_path "$(command -v git)")" "{{native-dir}}/gh" < /dev/null > "{{dir}}/gh.log" 2>&1 & echo $! > "{{dir}}/gh.pid"
+sh "{{dir}}/ghs{{exe}}" ready "{{native-dir}}/gh"
 file -x r/typelisp.pkg
 (package
   (name "native_root")
@@ -57,7 +59,7 @@ exec "{{dir}}/r/target/dev/native_root{{exe}}"
 exit 42
 # A complete cache entry serves the next build without the remote.
 sh CCV_requests=$(wc -l < "{{dir}}/gh/requests")
-sh "{{root}}/tests/cli/git-http-fixture.sh" stop "{{dir}}/gh"
+sh kill "$(cat "{{dir}}/gh.pid")" 2> /dev/null || :
 sh rm -f "{{dir}}/r/target/dev/native_root{{exe}}"
 exec env PATH="{{dir}}/gh/nogit:$PATH" XDG_CONFIG_HOME="{{dir}}/gh/config" APPDATA="{{dir}}/gh/config" "{{compiler}}" build --manifest-path "{{dir}}/r/typelisp.pkg" --target {{host-target}} --opt-level 0 --locked --offline
 exit 0
@@ -70,8 +72,10 @@ test ! -e "{{dir}}/gh/nogit/called"
 case gn2
 sh cp -pR "{{fixture}}/dep" "{{dir}}/d"
 sh CCV_rev=$(cat "{{fixture}}/pinned")
-sh "{{root}}/tests/cli/git-http-fixture.sh" publish "{{dir}}/d" "{{dir}}/gh" a/b
-sh "{{root}}/tests/cli/git-http-fixture.sh" serve "{{dir}}/gh" "{{compiler}}" "{{exe}}"
+sh "{{compiler}}" build "{{native-root}}/tests/fixtures/git_http_server.tl" --opt-level 0 -o "{{native-dir}}/ghs{{exe}}" > /dev/null
+sh "{{dir}}/ghs{{exe}}" publish "{{native-dir}}/d" "{{native-dir}}/gh" a/b
+sh "{{dir}}/ghs{{exe}}" serve "$(cc_native_path "$(command -v git)")" "{{native-dir}}/gh" < /dev/null > "{{dir}}/gh.log" 2>&1 & echo $! > "{{dir}}/gh.pid"
+sh "{{dir}}/ghs{{exe}}" ready "{{native-dir}}/gh"
 file -x r/typelisp.pkg
 (package
   (name "native_root")
@@ -98,16 +102,18 @@ contains (commit "{{rev}}"))
 exec "{{dir}}/r/target/dev/native_root{{exe}}"
 exit 42
 test ! -e "{{dir}}/gh/nogit/called"
-sh "{{root}}/tests/cli/git-http-fixture.sh" stop "{{dir}}/gh"
+sh kill "$(cat "{{dir}}/gh.pid")" 2> /dev/null || :
 
 # A failed fetch publishes no cache entry and leaves no stage behind.
 case gn3
 each cut-pack auth redirect refused
 sh cp -pR "{{fixture}}/dep" "{{dir}}/d"
 sh CCV_rev=$(cat "{{fixture}}/pinned")
-sh "{{root}}/tests/cli/git-http-fixture.sh" publish "{{dir}}/d" "{{dir}}/gh" a/b
-sh "{{root}}/tests/cli/git-http-fixture.sh" serve "{{dir}}/gh" "{{compiler}}" "{{exe}}" {{each}}
-sh if [ "{{each}}" = refused ]; then "{{root}}/tests/cli/git-http-fixture.sh" stop "{{dir}}/gh"; fi
+sh "{{compiler}}" build "{{native-root}}/tests/fixtures/git_http_server.tl" --opt-level 0 -o "{{native-dir}}/ghs{{exe}}" > /dev/null
+sh "{{dir}}/ghs{{exe}}" publish "{{native-dir}}/d" "{{native-dir}}/gh" a/b
+sh "{{dir}}/ghs{{exe}}" serve "$(cc_native_path "$(command -v git)")" "{{native-dir}}/gh" {{each}} < /dev/null > "{{dir}}/gh.log" 2>&1 & echo $! > "{{dir}}/gh.pid"
+sh "{{dir}}/ghs{{exe}}" ready "{{native-dir}}/gh"
+sh if [ "{{each}}" = refused ]; then kill "$(cat "{{dir}}/gh.pid")" 2> /dev/null || :; fi
 sh case "{{each}}" in cut-pack) CCV_why="native fetch failed while fetching" ;; auth) CCV_why="the remote requires authentication" ;; redirect) CCV_why="the remote redirected, which is not followed" ;; refused) CCV_why="the remote refused the connection" ;; esac
 file -x r/typelisp.pkg
 (package
@@ -130,7 +136,7 @@ sh test -z "$(find "{{dir}}/r/target/typelisp/cache/packages/v2/git" -mindepth 1
 sh test -z "$(find "{{dir}}/r/target/typelisp/cache/packages/v2/_staging" -mindepth 1 -maxdepth 1)"
 test ! -f "{{dir}}/r/typelisp.lock"
 test ! -e "{{dir}}/gh/nogit/called"
-sh "{{root}}/tests/cli/git-http-fixture.sh" stop "{{dir}}/gh"
+sh kill "$(cat "{{dir}}/gh.pid")" 2> /dev/null || :
 
 # github-origin is a user setting only: plain http must name a loopback IP
 # literal, the origin carries no path, and a manifest cannot set it.
@@ -160,8 +166,10 @@ stderr contains unknown manifest field `github-origin`
 case gn6
 sh cp -pR "{{fixture}}/dep" "{{dir}}/d"
 sh CCV_rev=$(cat "{{fixture}}/pinned")
-sh "{{root}}/tests/cli/git-http-fixture.sh" publish "{{dir}}/d" "{{dir}}/gh" a/b
-sh "{{root}}/tests/cli/git-http-fixture.sh" serve "{{dir}}/gh" "{{compiler}}" "{{exe}}"
+sh "{{compiler}}" build "{{native-root}}/tests/fixtures/git_http_server.tl" --opt-level 0 -o "{{native-dir}}/ghs{{exe}}" > /dev/null
+sh "{{dir}}/ghs{{exe}}" publish "{{native-dir}}/d" "{{native-dir}}/gh" a/b
+sh "{{dir}}/ghs{{exe}}" serve "$(cc_native_path "$(command -v git)")" "{{native-dir}}/gh" < /dev/null > "{{dir}}/gh.log" 2>&1 & echo $! > "{{dir}}/gh.pid"
+sh "{{dir}}/ghs{{exe}}" ready "{{native-dir}}/gh"
 file -x r/typelisp.pkg
 (package
   (name "native_root")
@@ -190,4 +198,4 @@ sh jq -es '[.[] | select(.kind == "git-cache") | .outcome] == ["corrupt", "publi
 test ! -e "{{entry}}/.git"
 exec "{{dir}}/r/target/dev/native_root{{exe}}"
 exit 42
-sh "{{root}}/tests/cli/git-http-fixture.sh" stop "{{dir}}/gh"
+sh kill "$(cat "{{dir}}/gh.pid")" 2> /dev/null || :

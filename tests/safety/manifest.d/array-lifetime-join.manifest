@@ -1,0 +1,14 @@
+# Safety corpus cases: an inferred array literal joins its elements' types at a
+# common element type reached by safe lifetime coercion, and never synthesizes
+# or widens one (#9089).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+array_lifetime_join_two_orders_ok|run-exit|tests/safety/array_lifetime_join_two_orders_ok.tl|36|-
+array_lifetime_join_permutations_ok|run-exit|tests/safety/array_lifetime_join_permutations_ok.tl|41|-
+array_lifetime_join_nested_ok|run-exit|tests/safety/array_lifetime_join_nested_ok.tl|48|-
+array_lifetime_join_order_ok|run-exit|tests/safety/array_lifetime_join_order_ok.tl|42|-
+array_lifetime_join_no_common_target_reject|check-fail|tests/safety/array_lifetime_join_no_common_target_reject.tl|tests/safety/array_lifetime_join_no_common_target_reject.tl:4:3|error[E0206]: typecheck: array elements must have same type: expected (& a i64), found (& b i64)
+array_lifetime_join_escape_reject|check-fail|tests/safety/array_lifetime_join_escape_reject.tl|tests/safety/array_lifetime_join_escape_reject.tl:4:3|error[E0205]: typecheck: reference value would escape lexical scope
+array_lifetime_join_store_reject|check-fail|tests/safety/array_lifetime_join_store_reject.tl|tests/safety/array_lifetime_join_store_reject.tl:4:3|error[E0206]: typecheck: box assignment type mismatch: expected (& a i64), found (& z i64)
+array_lifetime_join_mut_invariant_reject|check-fail|tests/safety/array_lifetime_join_mut_invariant_reject.tl|tests/safety/array_lifetime_join_mut_invariant_reject.tl:4:3|error[E0206]: typecheck: array elements must have same type: expected (&mut caller (Tuple (& a i64))), found (&mut local (Tuple (& z i64)))
+array_lifetime_join_concrete_type_reject|check-fail|tests/safety/array_lifetime_join_concrete_type_reject.tl|tests/safety/array_lifetime_join_concrete_type_reject.tl:8:19|error[E0206]: typecheck: let binding `shown` type mismatch: expected bool, found (Array (Tuple (& z i64) i64) 2)

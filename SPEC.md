@@ -3057,10 +3057,22 @@ The relation is structural:
 
 Lifetime shortening is considered only at checked typed boundaries: annotated
 `let` bindings, assignments, function and constructor arguments, function and
-lambda returns, `if`/`match` branch joins, closure flows, and native `Slice`
-flows. A successful coercion exposes the required shorter static type while
-retaining allocation-owner metadata needed by the escape checker. It inserts no
-runtime instruction and does not alter the value representation.
+lambda returns, `if`/`match` branch joins, array literal element joins, closure
+flows, and native `Slice` flows. A successful coercion exposes the required
+shorter static type while retaining allocation-owner metadata needed by the
+escape checker. It inserts no runtime instruction and does not alter the value
+representation.
+
+An array literal without a contextual element type infers its element type from
+its elements' own types. Each element is checked once, in source order; a later
+element takes numeric literal context from the candidate so far, never a
+required lifetime. The candidate steps through the `if`/`match` branch join, so
+it is always one element's type, and an element whose type does not join keeps
+it. Every element must then coerce to the final candidate, which joins their
+arena regions. A common target that no element has is never synthesized: with
+caller references of unrelated lifetimes `a` and `b`, `(array ra rb (& z))`
+types as `(& z T)`, while `(array ra rb)` rejects even where some local
+outlived by both is in scope.
 
 Call lifetime substitution gathers constraints from every structural occurrence
 of a formal lifetime. Repeated covariant occurrences choose the shortest actual

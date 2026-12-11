@@ -64246,16 +64246,15 @@
                             TcSelectedSink.Query)))
                       next)])])]))]))
 
-;; Checks each element against ELEM-TY. The result is the element type of the
-;; literal: ELEM-TY joined with every element's regions (`tc-type-join-regions`).
+;; Checks each element against the contextual element type ELEM-TY. The result
+;; is ELEM-TY joined with every element's regions (`tc-type-join-regions`).
 (define (tc-array-literal-elements
   [ctx : TcContext]
   [env : TcTypeEnv]
   [exprs : (& exprs ast.AstExprList)]
   [index : i64]
   [elem-ty : ast.AstType]
-  [joined : ast.AstType]
-  [fixed? : bool]) : ResultTcType
+  [joined : ast.AstType]) : ResultTcType
   (if (>= index exprs.len)
     (Ok joined)
     (let
@@ -64266,39 +64265,152 @@
             env
             (ast.ast-expr-list-get exprs index 0)
             (tc-global-shared-view elem-ty)))]
-      (match (if (tc-type-coercible? ctx env (& elem-ty) (& got))
-        ResultTcUnit.Ok
-        (tc-expect-noting-shadow
-          env
-          (& got)
-          (& elem-ty)
-          "typecheck: array elements must have same type"))
-        [(Ok)
-          (tc-array-literal-elements
-            ctx
-            env
-            exprs
-            (+ index 1)
-            elem-ty
-            (tc-type-join-regions env joined (& got))
-            fixed?)]
-        [(Err message)
-          (if (and
-            (not fixed?)
-            (not (tc-mut-ref-join-referent-disagrees? env (& elem-ty) (& got)))
-            (tc-type-coercible? ctx env (& got) (& elem-ty)))
-            (tc-array-literal-elements
+      [_
+        (unless
+          (tc-type-coercible? ctx env (& elem-ty) (& got))
+          (try
+            (tc-expect-noting-shadow
+              env
+              (& got)
+              (& elem-ty)
+              "typecheck: array elements must have same type")))]
+      (tc-array-literal-elements
+        ctx
+        env
+        exprs
+        (+ index 1)
+        elem-ty
+        (tc-type-join-regions env joined (& got))))))
+
+;; The hint a later element of an inferred array literal takes from the
+;; candidate element type CANDIDATE, or No to take CANDIDATE itself. An
+;; aggregate candidate's lifetimes become the unconstrained lifetime and its
+;; region tags drop, as for a call argument's aggregate hint: a nested literal
+;; takes its numeric context but infers its own lifetimes, since a hint slot is
+;; never required (`tc-tuple-contextual-elements`).
+(define (tc-array-element-hint [candidate : (& candidate ast.AstType)]) : ast.AstMaybeType
+  (match (tc-type-strip-region-ref candidate)
+    [(or (ast.AstType.Tuple _) (ast.AstType.Array _ _) (ast.AstType.DynArray _))
+      (let
+        [bare : ast.AstType (tc-type-without-regions-ref candidate)]
+        [cursor : TcNameIdList (tc-type-collect-regions (& bare))]
+        [subst : TcLifetimeSubst TcLifetimeSubst.Nil]
+        (if (tc-name-id-list-empty? cursor)
+          ast.AstMaybeType.No
+          (begin
+            (while (not (tc-name-id-list-empty? cursor))
+              (set!
+                subst
+                (tc-lifetime-subst-push
+                  subst
+                  (tc-name-id-list-head cursor)
+                  (tc-unconstrained-lifetime-id)))
+              (set! cursor (tc-name-id-list-rest cursor)))
+            (ast.AstMaybeType.Some (tc-lifetime-subst-type subst bare)))))]
+    [_ ast.AstMaybeType.No]))
+
+;; Infers a later element of an array literal against CANDIDATE
+;; (`tc-array-element-hint`).
+(define (tc-array-element-type
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [expr-id : i64]
+  [candidate : (& candidate ast.AstType)]) : ResultTcType
+  (match (tc-array-element-hint candidate)
+    [(ast.AstMaybeType.Some hint)
+      (let
+        [_enter : unit (+= tc-unconstrained-hint-depth 1)]
+        [got : ResultTcType
+          (tc-expr-with-expected-or-actual-id ctx env expr-id hint)]
+        [_leave : unit (-= tc-unconstrained-hint-depth 1)]
+        ;; The hint never decides the element type: fail closed if it leaked.
+        (match got
+          [(ResultTcType.Ok ty)
+            (if (tc-type-contains-unconstrained-lifetime-slow? (& ty))
+              (tc-err-type
+                (TypeMismatch)
+                "typecheck: array elements must have same type")
+              (ResultTcType.Ok ty))]
+          [(ResultTcType.Err message) (ResultTcType.Err message)]))]
+    [_
+      (tc-expr-with-expected-or-actual-id
+        ctx
+        env
+        expr-id
+        (ast.clone-ast-type candidate))]))
+
+;; The element type of an array literal with no contextual element type, whose
+;; first element has type FIRST (SPEC 3.8, array literal element inference).
+;; Each element is inferred once, in source order. The candidate steps through
+;; the branch join (`tc-merge-branch-type`), so it is always an element's own
+;; type; a pair that does not join keeps it, since a later element may be the
+;; common target. Every element must then coerce to the final candidate, which
+;; takes every element's regions (`tc-type-join-regions`). No type is
+;; synthesized and no lifetime widens.
+(define (tc-array-literal-join
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [exprs : (& exprs ast.AstExprList)]
+  [first : ast.AstType]) : ResultTcType
+  (let
+    [types : ast.AstTypeList (ast.ast-type-list-with-capacity exprs.len)]
+    [_
+      (ast.ast-type-list-push
+        (&mut types)
+        (ast.ast-node-pool-reader-type-push (& first)))]
+    [candidate : ast.AstType first]
+    [index : i64 1]
+    (while (< index exprs.len)
+      (let
+        [got : ast.AstType
+          (try
+            (tc-array-element-type
               ctx
               env
-              exprs
-              (+ index 1)
-              (ast.clone-ast-type (& got))
-              (tc-type-join-regions
+              (ast.ast-expr-list-get exprs index 0)
+              (& candidate)))]
+        (ast.ast-type-list-push
+          (&mut types)
+          (ast.ast-node-pool-reader-type-push (& got)))
+        (unless
+          (tc-type-eq-ref (& candidate) (& got))
+          (match (tc-merge-branch-type
+            ctx
+            env
+            (ast.clone-ast-type (& candidate))
+            got)
+            [(ResultTcType.Ok merged) (set! candidate merged)]
+            [(ResultTcType.Err _) unit])))
+      (+= index 1))
+    (set! index 0)
+    (let
+      [joined : ast.AstType (ast.clone-ast-type (& candidate))]
+      (while (< index exprs.len)
+        (let
+          [got : ast.AstType
+            (ast.ty-node-get
+              (ast.ast-type-list-get (& types) index (ast.ast-type-id-fallback)))]
+          (when
+            (or
+              (tc-mut-ref-join-referent-disagrees? env (& candidate) (& got))
+              (not
+                (or
+                  (tc-type-eq-ref (& candidate) (& got))
+                  (tc-type-coercible? ctx env (& candidate) (& got)))))
+            (return
+              (match (tc-expect-noting-shadow
                 env
-                (tc-contextual-result-type-inline got joined)
-                (& elem-ty))
-              false)
-            (Err message))]))))
+                (& got)
+                (& candidate)
+                "typecheck: array elements must have same type")
+                [(ResultTcUnit.Err message) (ResultTcType.Err message)]
+                [(ResultTcUnit.Ok)
+                  (tc-err-type
+                    (TypeMismatch)
+                    "typecheck: array elements must have same type")])))
+          (set! joined (tc-type-join-regions env joined (& got))))
+        (+= index 1))
+      (ResultTcType.Ok joined))))
 
 (define (tc-array-literal-type
   [ctx : TcContext]
@@ -64339,10 +64451,6 @@
       (match (& context)
         [(ast.AstMaybeType.Some _) true]
         [_ false])]
-    [start : i64
-      (if fixed?
-        0
-        1)]
     [elem
       (try
         (match context
@@ -64365,14 +64473,15 @@
             "typecheck: dynamic array literal element type is not supported")))]
     [joined
       (try
-        (tc-array-literal-elements
-          ctx
-          env
-          items
-          start
-          (ast.clone-ast-type (& elem))
-          elem
-          fixed?))]
+        (if fixed?
+          (tc-array-literal-elements
+            ctx
+            env
+            items
+            0
+            (ast.clone-ast-type (& elem))
+            elem)
+          (tc-array-literal-join ctx env items elem)))]
     (ResultTcType.Ok
       (if dynamic?
         (tc-tag-active-region env (ast.ast-ty-dyn-array (& joined)))

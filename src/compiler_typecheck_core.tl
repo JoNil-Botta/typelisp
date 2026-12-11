@@ -68585,11 +68585,14 @@
 (define (tc-call-arg-fact-key-id [ctx : TcContext] [id : i64]) : i64
   (if (< id 0)
     -1
-    (match (ast.ast-node-pool-context-expr-own-span (tc-context-pools-ref (& ctx)) id)
+    (match (ast.ast-node-pool-context-expr-own-span
+      (tc-context-pools-ref (& ctx))
+      id)
       [(Some _) id]
       [(No)
         (match (tc-context-expr-get ctx id)
-          [(MacroExpansion inner-box _ _) (tc-call-arg-fact-key-id ctx inner-box)]
+          [(MacroExpansion inner-box _ _)
+            (tc-call-arg-fact-key-id ctx inner-box)]
           [_ -1])])))
 
 (define (tc-call-arg-fact-key [ctx : TcContext] [arg : (& ast.AstExpr)]) : i64
@@ -88763,9 +88766,7 @@
                         (let
                           [resolved : ast.AstType
                             (tc-type-strip-region
-                              (tc-resolve-type
-                                ctx
-                                (deref (& held))))]
+                              (tc-resolve-type ctx (deref (& held))))]
                           (match (& resolved)
                             [(or (ast.AstType.Ref _ _) (ast.AstType.MutRef _ _))
                               (tc-borrow-place-projected-type
@@ -124020,8 +124021,7 @@
   [id : i64]
   [pending : (&mut bool)]) : i64
   (let
-    [settled : i64
-      (macro-hygiene-settle-operand-row expr-bases env id pending)]
+    [settled : i64 (macro-hygiene-settle-operand-row expr-bases env id pending)]
     ;; A rebuilt row shows the source views of the row it replaces.
     (if (= settled id)
       id

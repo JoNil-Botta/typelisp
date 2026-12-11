@@ -668,9 +668,7 @@
                     2))]
               [(No) false])
             ;; Hygiene keeps the views it was given: no new ReSpan.
-            (=
-              (ast.ast-node-pool-context-expr-respan-count pools)
-              respans)
+            (= (ast.ast-node-pool-context-expr-respan-count pools) respans)
             (if nested?
               (and
                 (=
@@ -8370,9 +8368,7 @@
             (& pools)
             own
             (ast.ast-source-span (+ line 1) 3 (+ line 1) 5))
-          (ast.ast-node-pool-context-expr-push
-            pools
-            (MacroExpansion first 0 0)))]
+          (ast.ast-node-pool-context-expr-push pools (MacroExpansion first 0 0)))]
       [expanded : i64
         (ast.ast-node-pool-context-expr-push
           pools
@@ -8404,7 +8400,11 @@
       (if (and
         (= first 0)
         (= second 1)
-        (= own (if owner? second first))
+        (=
+          own
+          (if owner?
+            second
+            first))
         (= view 2)
         (= expanded 3)
         (= view-expanded 4)
@@ -9226,7 +9226,9 @@
     [root-id : i64
       (ast.ast-expr-source-view-with-pools
         (& pools-a)
-        (ast.ast-node-pool-context-expr-push pools-a (MacroExpansion leaf-a 0 0))
+        (ast.ast-node-pool-context-expr-push
+          pools-a
+          (MacroExpansion leaf-a 0 0))
         (ast.ast-source-span 1 1 1 2))]
     [root : ast.AstExpr (ast.ast-node-pool-context-expr-get pools-a root-id)]
     [ctx-a : tc_core.TcContext

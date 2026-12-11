@@ -1859,7 +1859,9 @@
         literal
         65)
       (and
-        (= (ast.ast-expr-node-pool-state-canonical-span-count (& literal-pool)) 0)
+        (=
+          (ast.ast-expr-node-pool-state-canonical-span-count (& literal-pool))
+          0)
         (match (ast.ast-expr-node-pool-state-view-span (& literal-pool) literal)
           [(No) true]
           [_ false])
@@ -3857,15 +3859,15 @@
         [_canonical : i64
           (ast.ast-expr-source-view
             literal
-              (ast.ast-source-span
-                line
-                (if wide?
-                  65536
-                  1)
-                line
-                (if wide?
-                  65539
-                  2)))]
+            (ast.ast-source-span
+              line
+              (if wide?
+                65536
+                1)
+              line
+              (if wide?
+                65539
+                2)))]
         (when (= index 0) (set! base literal))
         (when (= index 1) (set! other literal))
         (unless (compiler-ast-captured-span-state? pools) (set! ok false))))
@@ -3875,15 +3877,15 @@
         [next : i64
           (ast.ast-expr-source-view
             base
-              (ast.ast-source-span
-                line
-                (if wide?
-                  65536
-                  3)
-                line
-                (if wide?
-                  65539
-                  4)))]
+            (ast.ast-source-span
+              line
+              (if wide?
+                65536
+                3)
+              line
+              (if wide?
+                65539
+                4)))]
         (when (= index 0) (set! view next))
         (when
           (= index 63)
@@ -3958,26 +3960,22 @@
         (ast.ast-node-push-active (Literal (ast.ast-lit-int 9)))
         (unsafe
           (ast.ast-node-pool-context-install! pools))
-        (set!
-          ok
-          (and
-            ok
-            (compiler-ast-captured-span-state? pools))))
+        (set! ok (and ok (compiler-ast-captured-span-state? pools))))
       (let
         [stale : ast.AstNodePoolContext
           (ast.ast-node-pool-context-snapshot pools)]
         [_appended : i64
           (ast.ast-expr-source-view
             base
-              (ast.ast-source-span
-                400
-                (if wide?
-                  65536
-                  1)
-                400
-                (if wide?
-                  65539
-                  2)))]
+            (ast.ast-source-span
+              400
+              (if wide?
+                65536
+                1)
+              400
+              (if wide?
+                65539
+                2)))]
         (unsafe
           (ast.ast-node-pool-context-publish-newer! stale))
         (set! pools stale)
@@ -3994,15 +3992,15 @@
         [reused : i64
           (ast.ast-expr-source-view
             base
-              (ast.ast-source-span
-                500
-                (if wide?
-                  65536
-                  1)
-                500
-                (if wide?
-                  65539
-                  2)))]
+            (ast.ast-source-span
+              500
+              (if wide?
+                65536
+                1)
+              500
+              (if wide?
+                65539
+                2)))]
         (set!
           ok
           (and
@@ -4461,8 +4459,7 @@
           ast.ast-expr-macro-expansion-storage-tag)
         ;; The neighbouring variant does not take the wrapper path.
         (!=
-          (ast.ast-expr-storage-tag
-            (& (ForOwnedStep (ast.ast-expr-list-new))))
+          (ast.ast-expr-storage-tag (& (ForOwnedStep (ast.ast-expr-list-new))))
           ast.ast-expr-macro-expansion-storage-tag))]
     ;; An independent pool, the issue's reproducer and its variants.
     [independent : ast.AstNodePoolContext

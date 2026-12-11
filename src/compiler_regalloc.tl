@@ -38965,42 +38965,38 @@
 (define (compiler-reg-plan-function-stack-only-with-representations-and-metrics
   [func : (& ir.CompilerIrFunction)]
   [representations : (& ir.CompilerIrRepresentationIndex)]
-  [metrics : profile_state.CompilerProfileMetrics]) : CompilerRegPlan
+  [metrics : profile_state.CompilerProfileMetrics]
+  [color-slots? : bool]) : CompilerRegPlan
   (let
     [type-info : CompilerRegVarTypes
       (compiler-reg-function-var-types-with-representations-and-metrics
         func
         representations
         metrics)]
-    ;; The stack-only opt0/opt1 path deliberately skips scalar register
-    ;; allocation, but frame-slot coloring still needs conservative lifetimes.
-    ;; Reuse the block-level liveness hulls instead of running the much more
-    ;; expensive scalar allocator just to obtain its fallback intervals.
-    [intervals : CompilerRegIntervalSeq
-      (compiler-reg-stack-only-block-intervals func)]
-    (Plan
-      (compiler-reg-assignment-table-empty)
-      ;; Storage stays reachable after its last direct mention. Use the same
-      ;; memory exclusions as scalar allocation so coloring cannot share an
-      ;; AddrOf source with a later value while a derived pointer is live.
-      (match func
-        [(Function _ _ _ _ blocks _ _)
-          (compiler-reg-ineligible-memory
-            (& blocks)
-            (live.compiler-live-set-empty))])
-      intervals
-      type-info
-      (compiler-reg-call-split-empty))))
-
-(define (compiler-reg-plan-function-stack-only-with-representations-and-metrics-and-advisory-sink
-  [func : (& ir.CompilerIrFunction)]
-  [representations : (& ir.CompilerIrRepresentationIndex)]
-  [metrics : profile_state.CompilerProfileMetrics]
-  [_advisory-sink : cdiag.CompilerAdvisorySink]) : CompilerRegPlan
-  (compiler-reg-plan-function-stack-only-with-representations-and-metrics
-    func
-    representations
-    metrics))
+    ;; The stack-only opt0/opt1 path skips scalar register allocation. When
+    ;; stack-slot coloring is off, intervals and memory-ineligibility are never
+    ;; read downstream, so omit both analyses. When coloring runs, compute
+    ;; conservative block-level liveness hulls and memory exclusions.
+    (if color-slots?
+      (Plan
+        (compiler-reg-assignment-table-empty)
+        ;; Storage stays reachable after its last direct mention. Use the same
+        ;; memory exclusions as scalar allocation so coloring cannot share an
+        ;; AddrOf source with a later value while a derived pointer is live.
+        (match func
+          [(Function _ _ _ _ blocks _ _)
+            (compiler-reg-ineligible-memory
+              blocks
+              (live.compiler-live-set-empty))])
+        (compiler-reg-stack-only-block-intervals func)
+        type-info
+        (compiler-reg-call-split-empty))
+      (Plan
+        (compiler-reg-assignment-table-empty)
+        (live.compiler-live-set-empty)
+        (compiler-reg-interval-seq-empty)
+        type-info
+        (compiler-reg-call-split-empty)))))
 
 ;; --- stack-slot compaction and storage coloring -----------------------------
 ;; One frame slot per raw IR variable wastes most of the frame once register

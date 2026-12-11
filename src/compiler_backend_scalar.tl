@@ -125,10 +125,12 @@
     out))
 
 ;; The installed plan belongs to this exact table until function-state reset.
-;; Const-hoist choices finalize the effective save mask separately.
+;; Const-hoist choices and the plan's early-scratch callee-saved registers
+;; finalize the effective save mask separately.
 (define (compiler-backend-set-emit-plan-reg-mask!
   [backend-state : be_state.CompilerBackendState]
-  [assignments : compiler_regalloc.CompilerRegAssignmentTable]) : unit
+  [assignments : compiler_regalloc.CompilerRegAssignmentTable]
+  [scratch-csr-mask : i64]) : unit
   (let
     [function-state : be_state.CompilerBackendFunctionState
       (be_state.compiler-backend-state-function-state backend-state)]
@@ -136,6 +138,10 @@
       function-state
       be_state.compiler-backend-function-i64-emit-plan-reg-mask
       (compiler-backend-plan-reg-mask-of assignments 0))
+    (be_state.compiler-backend-function-state-set-i64!
+      function-state
+      be_state.compiler-backend-function-i64-emit-scratch-csr-mask
+      scratch-csr-mask)
     (be_state.compiler-backend-function-state-set-i64!
       function-state
       be_state.compiler-backend-function-i64-emit-plan-address
@@ -150,9 +156,11 @@
   [function-state : be_state.CompilerBackendFunctionState]) : unit
   (let
     [mask : i64
-      (be_state.compiler-backend-function-state-i64
-        function-state
-        be_state.compiler-backend-function-i64-emit-plan-reg-mask)]
+      (bit-or
+        (be_state.compiler-backend-function-state-i64
+          function-state
+          be_state.compiler-backend-function-i64-emit-plan-reg-mask)
+        (be_operand.compiler-backend-scratch-csr-save-mask function-state))]
     [regs
       (be_state.compiler-backend-function-scratch-i64-array
         function-state
@@ -18261,8 +18269,9 @@
 ;; Thresholds:
 ;; - `-O2` in loop blocks: `>= 64 B` (with `<= 104 B` 2-setup-move copies kept
 ;;   inline to avoid per-iteration setup+call+ret overhead).
-;; - `-O2` outside loops: `>= 32 B` at multiplicity >= 2, with a tighter
-;;   setup and byte-cost check for copies smaller than 56 B.
+;; - `-O1`/`-O2` outside loops: `>= 48 B`. A 32-47 B copy stays inline: its
+;;   two or three `movups` pairs cost fewer executed instructions than the
+;;   setup moves, `call` and `ret` a thunk adds.
 ;; - `-Os` and `(:cold)` at `-O2`: `>= 32 B` (subject to per-site byte
 ;;   profitability and program-wide multiplicity >= 2).
 (define compiler-backend-copy-thunk-loop-min-bytes : i64
@@ -18401,13 +18410,9 @@
         (be_state.compiler-backend-function-state-i64
           fn-state
           be_state.compiler-backend-function-i64-current-block-label)]
-      (cond
-        [(be_state.compiler-backend-function-loop-block? fn-state cur-label)
-          compiler-backend-copy-thunk-loop-min-bytes]
-        [(be_state.compiler-backend-state-scalar-registers-enabled?
-            backend-state)
-          compiler-backend-copy-thunk-size-opt-min-bytes]
-        [else compiler-backend-copy-thunk-min-bytes]))))
+      (if (be_state.compiler-backend-function-loop-block? fn-state cur-label)
+        compiler-backend-copy-thunk-loop-min-bytes
+        compiler-backend-copy-thunk-min-bytes))))
 
 (define (compiler-backend-copy-thunk-applies?
   [remaining : i64]

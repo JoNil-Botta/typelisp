@@ -15967,10 +15967,10 @@
       (ir.compiler-ir-instr-builder-with-capacity 12)]
     (ir.compiler-ir-instr-builder-push!
       (&mut builder)
-      (ir.CompilerIrInstr.Alloc 0 (ast.clone-ast-type (& big))))
+      (ir.CompilerIrInstr.Alloc 0 (deref (& big))))
     (ir.compiler-ir-instr-builder-push!
       (&mut builder)
-      (ir.CompilerIrInstr.Alloc 1 (ast.clone-ast-type (& big))))
+      (ir.CompilerIrInstr.Alloc 1 (deref (& big))))
     (ir.compiler-ir-instr-builder-push!
       (&mut builder)
       (ir.CompilerIrInstr.AddrOf 2 1 2))
@@ -16019,7 +16019,7 @@
       unit)
     (ir.compiler-ir-instr-builder-push!
       (&mut builder)
-      (ir.CompilerIrInstr.Alloc 5 (ast.clone-ast-type (& big))))
+      (ir.CompilerIrInstr.Alloc 5 (deref (& big))))
     (ir.compiler-ir-instr-builder-push!
       (&mut builder)
       (ir.CompilerIrInstr.Alloc 6 big))

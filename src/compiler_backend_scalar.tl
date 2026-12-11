@@ -21480,7 +21480,7 @@
           backend-state
           source-function)
           (I8)
-          (compiler_ast_types.clone-ast-type ret-ty))]
+          (deref ret-ty))]
       (match (be_operand.compiler-backend-vector-register-use
         assignments
         value

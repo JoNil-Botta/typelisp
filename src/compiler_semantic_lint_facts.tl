@@ -2651,8 +2651,7 @@
                         (tc.tc-type-strip-region
                           (tc.tc-context-type-get ctx referent))]
                       (if (or
-                        (tc.tc-poison-type?
-                          (ast.clone-ast-type (& referent-ty)))
+                        (tc.tc-poison-type? (deref (& referent-ty)))
                         (match (& referent-ty)
                           [(or (ast.AstType.String) (ast.AstType.Array _ _))
                             true]
@@ -2714,8 +2713,7 @@
                     (and
                       (match result
                         [(tc.ResultTcType.Ok resolved)
-                          (not
-                            (tc.tc-poison-type? (ast.clone-ast-type resolved)))]
+                          (not (tc.tc-poison-type? resolved))]
                         [(tc.ResultTcType.Err _) false])
                       (compiler-semantic-fact-reborrow-source?
                         ctx
@@ -3088,7 +3086,7 @@
             [fact-ty : CompilerSemanticFactType
               (compiler-semantic-fact-type
                 ctx
-                (ast.clone-ast-type (& ty))
+                (deref (& ty))
                 (string.copy (& data.current-path)))]
             [must-use : CompilerSemanticMustUse
               (if (< fact-ty.nominal.declaration 0)
@@ -3096,15 +3094,13 @@
                 (compiler-semantic-fact-must-use
                   ctx
                   env
-                  (ast.clone-ast-type (& ty))
+                  (deref (& ty))
                   fact-ty.nominal.declaration
                   early-exit-allowed?))]
             [must-use-type : String
               (match (& must-use)
                 [(Unmarked) ""]
-                [_
-                  (tc.tc-type-render
-                    (tc.tc-type-strip-region (ast.clone-ast-type (& ty))))])]
+                [_ (tc.tc-type-render (tc.tc-type-strip-region (deref (& ty))))])]
             [path : String
               (compiler-semantic-fact-expansion-path
                 data
@@ -3167,7 +3163,7 @@
             CompilerSemanticFactReliability.Unresolved)]
         [(tc.ResultTcType.Ok resolved)
           (cond
-            [(tc.tc-poison-type? (ast.clone-ast-type resolved))
+            [(tc.tc-poison-type? resolved)
               CompilerSemanticFactReliability.Poisoned]
             [dependent CompilerSemanticFactReliability.Dependent]
             [else CompilerSemanticFactReliability.Reliable])])]
@@ -3236,7 +3232,7 @@
             (compiler-semantic-fact-must-use
               ctx
               env
-              (ast.clone-ast-type resolved)
+              resolved
               ty.nominal.declaration
               (and (>= frame.function 0) (not frame.forbidden)))]
           [_ CompilerSemanticMustUse.Unmarked]))]
@@ -3248,8 +3244,7 @@
             [(tc.ResultTcType.Ok resolved)
               (compiler-semantic-fact-source-type-text
                 data
-                (tc.tc-type-render
-                  (tc.tc-type-strip-region (ast.clone-ast-type resolved))))]
+                (tc.tc-type-render (tc.tc-type-strip-region resolved)))]
             [_ ""])])]
     [try-fact : CompilerSemanticTryFact
       (compiler-semantic-fact-try-query

@@ -1638,7 +1638,7 @@
                       0
                       ops
                       ops-count)
-                    (match (ast.clone-ast-maybe-type maybe-ret)
+                    (match maybe-ret
                       [(No) 0]
                       [(Some ret-ty)
                         (native-template-type-ops

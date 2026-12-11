@@ -529,16 +529,16 @@
   (match sig
     [(CompilerLoadSurfaceNoSignature) CompilerLoadSurfaceNoSignature]
     [(CompilerLoadSurfaceValueSignature maybe-ty)
-      (CompilerLoadSurfaceValueSignature (ast.clone-ast-maybe-type maybe-ty))]
+      (CompilerLoadSurfaceValueSignature maybe-ty)]
     [(CompilerLoadSurfaceFunctionSignature params ret)
       (CompilerLoadSurfaceFunctionSignature
         (ast.clone-ast-param-list params)
-        (ast.clone-ast-type ret))]
+        ret)]
     [(CompilerLoadSurfaceExternSignature kind meta ty)
       (CompilerLoadSurfaceExternSignature
         kind
         (ast.clone-ast-extern-metadata meta)
-        (ast.clone-ast-type ty))]
+        ty)]
     [(CompilerLoadSurfaceStructSignature lifetimes repr cleanup markers fields)
       (CompilerLoadSurfaceStructSignature
         (ast.ast-lifetime-list-copy lifetimes)
@@ -555,7 +555,7 @@
     [(CompilerLoadSurfaceMacroSignature params ret body)
       (CompilerLoadSurfaceMacroSignature
         (ast.clone-ast-macro-param-list params)
-        (ast.clone-ast-type ret)
+        ret
         body)]
     [(CompilerLoadSurfaceDispatchSignature variants)
       (CompilerLoadSurfaceDispatchSignature

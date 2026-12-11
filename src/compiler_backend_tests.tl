@@ -3179,7 +3179,7 @@
           name
           name
           "c-memory-outgoing-fixture"
-          (ast.clone-ast-type (& signature))
+          (deref (& signature))
           (ast.AstExternAbi.C)
           name
           (ast.ast-extern-link-input-list-new)
@@ -7693,12 +7693,12 @@ high:
       (=
         (be_facts.compiler-backend-abi-memory-size
           bases
-          (ast.clone-ast-type (& source-memory)))
+          (deref (& source-memory)))
         0)
       (not
         (reg_tests.compiler-reg-private-memory-type?
           bases
-          (ast.clone-ast-type (& source-memory))))
+          (deref (& source-memory))))
       (string.eq
         (be_facts.compiler-backend-aggregate-type-name bases source-group)
         source-group-name)
@@ -7741,9 +7741,9 @@ high:
             (& (ir.compiler-ir-value-seq-empty)))))]
     [instrs : ir.CompilerIrInstrSeq
       (compiler-backend-test-instr-seq-prepend
-        (Pack 0 words0 (ast.clone-ast-type (& group0)))
+        (Pack 0 words0 (deref (& group0)))
         (compiler-backend-test-instr-seq-prepend
-          (Pack 1 words2 (ast.clone-ast-type (& group2)))
+          (Pack 1 words2 (deref (& group2)))
           (ir.compiler-ir-instr-seq-empty)))]
     [blocks : ir.CompilerIrBlockList
       (ir.compiler-ir-blocks
@@ -7782,9 +7782,7 @@ high:
       (= (ir.compiler-ir-representation-abi-group-mask bases (& group0)) 0)
       (= (ir.compiler-ir-representation-abi-group-mask bases (& group2)) 2)
       (=
-        (be_facts.compiler-backend-abi-memory-size
-          bases
-          (ast.clone-ast-type (& memory24)))
+        (be_facts.compiler-backend-abi-memory-size bases (deref (& memory24)))
         24)
       (be_facts.compiler-backend-group-type? bases index group0)
       (be_facts.compiler-backend-group-type? bases index group2)
@@ -7792,25 +7790,25 @@ high:
         (be_facts.compiler-backend-group-word-count
           bases
           index
-          (ast.clone-ast-type (& group0)))
+          (deref (& group0)))
         2)
       (=
         (be_facts.compiler-backend-group-word-count
           bases
           index
-          (ast.clone-ast-type (& group2)))
+          (deref (& group2)))
         2)
       (=
         (be_facts.compiler-backend-group-word-class-mask
           bases
           index
-          (ast.clone-ast-type (& group0)))
+          (deref (& group0)))
         0)
       (=
         (be_facts.compiler-backend-group-word-class-mask
           bases
           index
-          (ast.clone-ast-type (& group2)))
+          (deref (& group2)))
         2)
       (reg_tests.compiler-reg-private-memory-type? bases memory24)
       (match (ast.ast-aggregate-type-key bases (& group0))
@@ -7842,13 +7840,13 @@ high:
       (Struct (ir.compiler-ir-symbol "__tl_internal_abi_group_m3__sig3"))]
     [params : ir.CompilerIrParamSeq
       (ir.compiler-ir-param-seq-prepend
-        (Param "p0" (ast.clone-ast-type (& type0)) 0)
+        (Param "p0" (deref (& type0)) 0)
         (ir.compiler-ir-param-seq-prepend
-          (Param "p1" (ast.clone-ast-type (& type1)) 1)
+          (Param "p1" (deref (& type1)) 1)
           (ir.compiler-ir-param-seq-prepend
-            (Param "p2" (ast.clone-ast-type (& type2)) 2)
+            (Param "p2" (deref (& type2)) 2)
             (ir.compiler-ir-param-seq-prepend
-              (Param "p3" (ast.clone-ast-type (& type3)) 3)
+              (Param "p3" (deref (& type3)) 3)
               (ir.compiler-ir-param-seq-empty)))))]
     [functions : ir.CompilerIrFunctionSeq
       (ir.compiler-ir-function-seq-prepend
@@ -7856,7 +7854,7 @@ high:
           (Function
             (ci.intern "private_group_signature")
             params
-            (ast.clone-ast-type (& type3))
+            (deref (& type3))
             4
             (ir.compiler-ir-block-list-empty)
             Ordinary
@@ -7872,20 +7870,20 @@ high:
         (be_facts.compiler-backend-group-word-count
           bases
           index
-          (ast.clone-ast-type (& type0)))
+          (deref (& type0)))
         2)
       (= (be_facts.compiler-backend-group-word-class-mask bases index type0) 0)
       (=
         (be_facts.compiler-backend-group-word-class-mask
           bases
           index
-          (ast.clone-ast-type (& type1)))
+          (deref (& type1)))
         1)
       (=
         (be_facts.compiler-backend-group-word-class-mask
           bases
           index
-          (ast.clone-ast-type (& type2)))
+          (deref (& type2)))
         2)
       (= (be_facts.compiler-backend-group-word-class-mask bases index type3) 3)
       (be_facts.compiler-backend-group-word-sse? bases index type1 0)
@@ -8103,7 +8101,7 @@ high:
       (=
         (be_facts.compiler-backend-abi-memory-size
           bases
-          (ast.clone-ast-type (& effective-dynamic-type)))
+          (deref (& effective-dynamic-type)))
         40)
       (string.eq
         (be_facts.compiler-backend-aggregate-type-name
@@ -8688,28 +8686,25 @@ high:
       (= (be_operand.compiler-backend-type-size bases ordinary-ref) 8)
       (= (be_operand.compiler-backend-type-size bases bare-slice) 0)
       (=
-        (be_facts.compiler-backend-group-word-count
-          bases
-          index
-          (ast.clone-ast-type (& ref)))
+        (be_facts.compiler-backend-group-word-count bases index (deref (& ref)))
         2)
       (=
         (be_facts.compiler-backend-group-word-count
           bases
           index
-          (ast.clone-ast-type (& mut-ref)))
+          (deref (& mut-ref)))
         2)
       (=
         (be_facts.compiler-backend-group-word-count
           bases
           index
-          (ast.clone-ast-type (& ordinary-ref)))
+          (deref (& ordinary-ref)))
         1)
       (=
         (be_facts.compiler-backend-group-word-count
           bases
           index
-          (ast.clone-ast-type (& bare-slice)))
+          (deref (& bare-slice)))
         1)
       (be_facts.compiler-backend-group-type? bases index ref)
       (be_facts.compiler-backend-group-type? bases index mut-ref)
@@ -8718,13 +8713,13 @@ high:
         (be_facts.compiler-backend-group-word-class-mask
           bases
           index
-          (ast.clone-ast-type (& ref)))
+          (deref (& ref)))
         0)
       (=
         (be_facts.compiler-backend-group-word-class-mask
           bases
           index
-          (ast.clone-ast-type (& mut-ref)))
+          (deref (& mut-ref)))
         0)
       (regalloc.compiler-reg-type-register-group?
         bases
@@ -8753,7 +8748,7 @@ high:
         (reg_tests.compiler-reg-type-register-group-word-sse?
           bases
           (be_state.compiler-backend-program-index-representations index)
-          (ast.clone-ast-type (& ref))
+          (deref (& ref))
           0))
       (not
         (reg_tests.compiler-reg-type-register-group-word-sse?
@@ -9661,7 +9656,7 @@ high:
     [packed : be_state.CompilerBackendProgramCollections
       (be_facts.compiler-backend-collect-instr-collections
         (compiler-backend-program-collections-new)
-        (Pack 0 values (ast.clone-ast-type (& ty))))]
+        (Pack 0 values (deref (& ty))))]
     [worded : be_state.CompilerBackendProgramCollections
       (be_facts.compiler-backend-collect-instr-collections
         packed
@@ -9821,21 +9816,21 @@ high:
         (Pack
           0
           (ir.clone-compiler-ir-value-seq (& words-mask2))
-          (ast.clone-ast-type (& struct-plain)))
+          (deref (& struct-plain)))
         (compiler-backend-test-instr-seq-prepend
           (Pack
             1
             (ir.clone-compiler-ir-value-seq (& words-mask2))
-            (ast.clone-ast-type (& struct-args-root)))
+            (deref (& struct-args-root)))
           (compiler-backend-test-instr-seq-prepend
             (Pack
               2
               (ir.clone-compiler-ir-value-seq (& words-mask2))
-              (ast.clone-ast-type (& enum-qualified)))
+              (deref (& enum-qualified)))
             (compiler-backend-test-instr-seq-prepend
-              (Pack 3 words-mask2 (ast.clone-ast-type (& enum-args-qualified)))
+              (Pack 3 words-mask2 (deref (& enum-args-qualified)))
               (compiler-backend-test-instr-seq-prepend
-                (Pack 4 words-opaque (ast.clone-ast-type (& opaque-struct)))
+                (Pack 4 words-opaque (deref (& opaque-struct)))
                 (ir.compiler-ir-instr-seq-empty))))))]
     [blocks : ir.CompilerIrBlockList
       (ir.compiler-ir-blocks
@@ -9902,74 +9897,74 @@ high:
         (be_facts.compiler-backend-group-word-count
           bases
           index
-          (ast.clone-ast-type (& struct-plain)))
+          (deref (& struct-plain)))
         2)
       (=
         (be_facts.compiler-backend-group-word-count
           bases
           index
-          (ast.clone-ast-type (& struct-args-root)))
+          (deref (& struct-args-root)))
         2)
       (=
         (be_facts.compiler-backend-group-word-count
           bases
           index
-          (ast.clone-ast-type (& enum-qualified)))
+          (deref (& enum-qualified)))
         2)
       (=
         (be_facts.compiler-backend-group-word-count
           bases
           index
-          (ast.clone-ast-type (& enum-args-qualified)))
+          (deref (& enum-args-qualified)))
         2)
       (=
         (be_facts.compiler-backend-group-word-count
           bases
           index
-          (ast.clone-ast-type (& region-qualified)))
+          (deref (& region-qualified)))
         2)
       (=
         (be_facts.compiler-backend-group-word-count
           bases
           index
-          (ast.clone-ast-type (& opaque-struct)))
+          (deref (& opaque-struct)))
         1)
       (= (be_facts.compiler-backend-group-word-count bases index (I64)) 1)
       (=
         (be_facts.compiler-backend-group-word-class-mask
           bases
           index
-          (ast.clone-ast-type (& struct-plain)))
+          (deref (& struct-plain)))
         2)
       (=
         (be_facts.compiler-backend-group-word-class-mask
           bases
           index
-          (ast.clone-ast-type (& struct-args-root)))
+          (deref (& struct-args-root)))
         2)
       (=
         (be_facts.compiler-backend-group-word-class-mask
           bases
           index
-          (ast.clone-ast-type (& enum-qualified)))
+          (deref (& enum-qualified)))
         2)
       (=
         (be_facts.compiler-backend-group-word-class-mask
           bases
           index
-          (ast.clone-ast-type (& enum-args-qualified)))
+          (deref (& enum-args-qualified)))
         2)
       (=
         (be_facts.compiler-backend-group-word-class-mask
           bases
           index
-          (ast.clone-ast-type (& region-qualified)))
+          (deref (& region-qualified)))
         2)
       (=
         (be_facts.compiler-backend-group-word-class-mask
           bases
           index
-          (ast.clone-ast-type (& opaque-struct)))
+          (deref (& opaque-struct)))
         0)
       (regalloc.compiler-reg-type-register-group?
         bases
@@ -10009,7 +10004,7 @@ high:
       (reg_tests.compiler-reg-type-register-group-word-sse?
         bases
         (be_state.compiler-backend-program-index-representations index)
-        (ast.clone-ast-type (& enum-qualified))
+        (deref (& enum-qualified))
         1)
       (not
         (reg_tests.compiler-reg-type-register-group-word-sse?
@@ -10021,7 +10016,7 @@ high:
         (reg_tests.compiler-reg-type-register-group-word-sse?
           bases
           (be_state.compiler-backend-program-index-representations index)
-          (ast.clone-ast-type (& opaque-struct))
+          (deref (& opaque-struct))
           0))
       (not
         (reg_tests.compiler-reg-type-register-group-word-sse?
@@ -12510,7 +12505,7 @@ high:
                         (ir.compiler-ir-value-seq-prepend
                           (& (I64 2))
                           (& (ir.compiler-ir-value-seq-empty)))))
-                    (ast.clone-ast-type (& ty)))
+                    (deref (& ty)))
                   (ir.compiler-ir-instr-seq-empty))))
             Ordinary
             false))
@@ -14761,7 +14756,7 @@ f:
 (define (compiler-backend-gep-rbp-base-load-asm [elem-ty : ast.AstType]) : be_state.ResultCompilerBackend
   (compiler-backend-emit-test-instrs
     (compiler-backend-test-instr-seq-prepend
-      (Gep 3 (Var 1) (Var 2) (ast.clone-ast-type (& elem-ty)))
+      (Gep 3 (Var 1) (Var 2) (deref (& elem-ty)))
       (compiler-backend-test-instr-seq-prepend
         (Load 4 (Var 3) elem-ty)
         (ir.compiler-ir-instr-seq-empty)))
@@ -14904,7 +14899,7 @@ f:
   [ty : ast.AstType]
   [tail : ir.CompilerIrInstrSeq]) : ir.CompilerIrInstrSeq
   (compiler-backend-test-instr-seq-prepend
-    (BinOp 3 (Lt) (Var 0) (Var 1) (ast.clone-ast-type (& ty)))
+    (BinOp 3 (Lt) (Var 0) (Var 1) (deref (& ty)))
     (compiler-backend-test-instr-seq-prepend
       (ir.ir-instr-select 4 (Var 3) (Var 0) (Var 1) 0 ty)
       tail)))
@@ -15465,7 +15460,7 @@ f:
               (Var 1)
               (ir.compiler-ir-label "back")
               (& (ir.compiler-ir-phi-input-seq-empty)))
-            (ast.clone-ast-type (& ty)))
+            (deref (& ty)))
           (irt.instrs "%1 = phi [%0, back] : BackendGroupTest"))))))
 
 (define (compiler-backend-phi-f64-cycle-assignments) : regalloc.CompilerRegAssignmentTable
@@ -15506,7 +15501,7 @@ f:
               (Var 1)
               (ir.compiler-ir-label "back")
               (& (ir.compiler-ir-phi-input-seq-empty)))
-            (ast.clone-ast-type (& ty)))
+            (deref (& ty)))
           (irt.instrs "%1 = phi [%0, back] : BackendGroupF64Test"))))))
 
 (define (compiler-backend-branch-phi-blocks) : ir.CompilerIrBlockList
@@ -23670,7 +23665,7 @@ entry:
       (Var 0)
       (Var 1)
       lanes
-      (ast.clone-ast-type (& elem-ty))
+      (deref (& elem-ty))
       (cdiag.compiler-diagnostic-at-start "" "")
       (compiler-backend-simd-staging-state stack-bytes))
     (be_simd.compiler-backend-emit-vector-binop
@@ -23682,7 +23677,7 @@ entry:
       (Var 0)
       (Var 1)
       lanes
-      (ast.clone-ast-type (& elem-ty))
+      (deref (& elem-ty))
       (cdiag.compiler-diagnostic-at-start "" "")
       (compiler-backend-simd-staging-state stack-bytes)))
     [(Ok asm)
@@ -26451,7 +26446,7 @@ entry:
               (match source
                 [(Value val) (be_state.CompilerBackendPhiSource.Value val)]
                 [(Temp slot) (be_state.CompilerBackendPhiSource.Temp slot)])
-              (ast.clone-ast-type ty))])))
+              ty)])))
     (be_state.CompilerBackendPhiCopySeq slots copies.len)))
 
 (test
@@ -28702,7 +28697,7 @@ entry:
     (compiler-backend-test-instr-seq-prepend
       (Gep 2 (Var 0) (Var 1) elem-ty)
       (compiler-backend-test-instr-seq-prepend
-        (Load 3 (Var 2) (ast.clone-ast-type (& load-ty)))
+        (Load 3 (Var 2) (deref (& load-ty)))
         (compiler-backend-test-instr-seq-prepend
           (Cast 6 (Var 3) load-ty (I64))
           (compiler-backend-test-instr-seq-prepend
@@ -28769,9 +28764,9 @@ entry:
   [rhs : ir.CompilerIrValue]) : be_state.ResultCompilerBackend
   (compiler-backend-emit-test-instrs
     (compiler-backend-test-instr-seq-prepend
-      (Gep 2 (Var 0) (Var 1) (ast.clone-ast-type (& ty)))
+      (Gep 2 (Var 0) (Var 1) (deref (& ty)))
       (compiler-backend-test-instr-seq-prepend
-        (Load 3 (Var 2) (ast.clone-ast-type (& ty)))
+        (Load 3 (Var 2) (deref (& ty)))
         (compiler-backend-test-instr-seq-prepend
           (BinOp 5 op lhs rhs ty)
           (irt.instrs "branch %5, hit, miss"))))
@@ -30349,7 +30344,7 @@ entry:
     (reg-homes "%0=%xmm3 %1=spill:-16")
     1
     (Var 0)
-    (ast.clone-ast-type (& ty))
+    (deref (& ty))
     ty
     (compiler-backend-program-index-build
       (ast.ast-node-pool-reader-type-segment-bases)
@@ -31527,11 +31522,11 @@ entry:
         (regalloc.compiler-reg-var-types-insert
           (regalloc.compiler-reg-var-types-empty)
           2
-          (ast.clone-ast-type (& ty)))
+          (deref (& ty)))
         1
-        (ast.clone-ast-type (& ty)))
+        (deref (& ty)))
       0
-      (ast.clone-ast-type (& ty)))
+      (deref (& ty)))
     (& (be_state.CompilerBackendGlobalTypeTable.Empty))
     (reg-homes "%0=%xmm2 %1=%xmm3 %2=%xmm4")
     2
@@ -31577,11 +31572,11 @@ entry:
           (regalloc.compiler-reg-var-types-insert
             (regalloc.compiler-reg-var-types-empty)
             2
-            (ast.clone-ast-type (& ty)))
+            (deref (& ty)))
           1
-          (ast.clone-ast-type (& ty)))
+          (deref (& ty)))
         0
-        (ast.clone-ast-type (& ty)))
+        (deref (& ty)))
       (& (be_state.CompilerBackendGlobalTypeTable.Empty))
       (reg-homes "%0=%xmm3 %1=%xmm4 %2=spill:-16")
       2
@@ -31685,7 +31680,7 @@ entry:
           2
           (Bool))
         1
-        (ast.clone-ast-type (& ty)))
+        (deref (& ty)))
       0
       ty)
     (& (be_state.CompilerBackendGlobalTypeTable.Empty))
@@ -31732,7 +31727,7 @@ entry:
           2
           (Bool))
         1
-        (ast.clone-ast-type (& ty)))
+        (deref (& ty)))
       0
       ty)
     (& (be_state.CompilerBackendGlobalTypeTable.Empty))
@@ -31778,9 +31773,9 @@ entry:
       (regalloc.compiler-reg-var-types-insert
         (regalloc.compiler-reg-var-types-empty)
         2
-        (ast.clone-ast-type (& ty)))
+        (deref (& ty)))
       0
-      (ast.clone-ast-type (& ty)))
+      (deref (& ty)))
     (& (be_state.CompilerBackendGlobalTypeTable.Empty))
     (reg-homes "%0=%xmm2 %2=%xmm4")
     2
@@ -31801,7 +31796,7 @@ entry:
           2
           (Bool))
         1
-        (ast.clone-ast-type (& ty)))
+        (deref (& ty)))
       0
       ty)
     (& (be_state.CompilerBackendGlobalTypeTable.Empty))
@@ -32691,9 +32686,9 @@ entry:
       (regalloc.compiler-reg-var-types-insert
         (regalloc.compiler-reg-var-types-empty)
         1
-        (ast.clone-ast-type (& ty)))
+        (deref (& ty)))
       0
-      (ast.clone-ast-type (& ty)))
+      (deref (& ty)))
     (& (be_state.CompilerBackendGlobalTypeTable.Empty))
     (reg-homes "%0=%r15 %1=%r12")
     1
@@ -32786,7 +32781,7 @@ entry:
       (regalloc.compiler-reg-var-types-insert
         (regalloc.compiler-reg-var-types-empty)
         1
-        (ast.clone-ast-type (& result-ty)))
+        (deref (& result-ty)))
       0
       (I64))
     (& (be_state.CompilerBackendGlobalTypeTable.Empty))
@@ -32984,7 +32979,7 @@ entry:
         (regalloc.compiler-reg-var-types-insert
           (regalloc.compiler-reg-var-types-empty)
           2
-          (ast.clone-ast-type (& result-ty)))
+          (deref (& result-ty)))
         1
         (I64))
       0
@@ -33534,9 +33529,9 @@ entry:
       (regalloc.compiler-reg-var-types-insert
         (regalloc.compiler-reg-var-types-empty)
         2
-        (ast.clone-ast-type (& ty)))
+        (deref (& ty)))
       1
-      (ast.clone-ast-type (& ty)))
+      (deref (& ty)))
     0
     ty))
 
@@ -33546,7 +33541,7 @@ entry:
   [ty : ast.AstType]) : be_state.ResultCompilerBackend
   (be_scalar.compiler-backend-emit-binop
     (ast.ast-node-pool-reader-type-segment-bases)
-    (compiler-backend-divrem-binop-types (ast.clone-ast-type (& ty)))
+    (compiler-backend-divrem-binop-types (deref (& ty)))
     (& (be_state.CompilerBackendGlobalTypeTable.Empty))
     (regalloc.compiler-reg-assignment-table-empty)
     2
@@ -34821,9 +34816,7 @@ entry:
       (compiler-backend-linux-atomic-group-index)]
     [diag : cdiag.CompilerDiagnostic (cdiag.compiler-diagnostic-at-start "" "")]
     [pressure-types : ast.AstTypeList
-      (compiler-backend-linux-atomic-pressure-types
-        (ast.clone-ast-type (& int-group))
-        true)]
+      (compiler-backend-linux-atomic-pressure-types (deref (& int-group)) true)]
     [pressure-args : ir.CompilerIrCallArgs
       (compiler-backend-linux-atomic-pressure-args true)]
     [pressure-call-assignments : regalloc.CompilerRegAssignmentTable
@@ -34858,8 +34851,7 @@ entry:
         target
         pressure-param-assignments
         (&
-          (compiler-backend-linux-atomic-pressure-params
-            (ast.clone-ast-type (& int-group))))
+          (compiler-backend-linux-atomic-pressure-params (deref (& int-group))))
         0
         0
         0
@@ -34888,8 +34880,7 @@ entry:
         target
         memory-param-assignments
         (&
-          (compiler-backend-linux-atomic-pressure-params
-            (ast.clone-ast-type (& int-group))))
+          (compiler-backend-linux-atomic-pressure-params (deref (& int-group))))
         0
         0
         0
@@ -34938,7 +34929,7 @@ entry:
         mixed-assignments
         (&
           (ir.compiler-ir-param-seq-prepend
-            (Param "mixed" (ast.clone-ast-type (& mixed-group)) 0)
+            (Param "mixed" (deref (& mixed-group)) 0)
             (ir.compiler-ir-param-seq-empty)))
         0
         0
@@ -34996,7 +34987,7 @@ entry:
         exhausted-assignments
         (&
           (ir.compiler-ir-param-seq-prepend
-            (Param "mixed" (ast.clone-ast-type (& mixed-group)) 0)
+            (Param "mixed" (deref (& mixed-group)) 0)
             (irt.params "tail=%1:f64")))
         6
         0
@@ -35891,7 +35882,7 @@ entry:
           name
           (ci.intern symbol)
           params
-          (ast.clone-ast-type (& ret))
+          (deref (& ret))
           abi))]
     [index : be_state.CompilerBackendProgramIndex
       (compiler-backend-program-index-build

@@ -2047,7 +2047,7 @@
       (__tl_make-array compiler_ctfe.CompilerCtfeValue 1)]
     (set!
       (array-ref operands 0)
-      (compiler_ctfe.CompilerCtfeValue.Type (ast.clone-ast-type (& box-ty))))
+      (compiler_ctfe.CompilerCtfeValue.Type (deref (& box-ty))))
     (compiler_embedded_stdlib_tlci.compiler-comptime-host-session-open!
       pools
       operands
@@ -2100,7 +2100,7 @@
                       (= name (producer-test-name-id "value"))
                       (compiler_ctfe.ctfe-type-eq
                         (& actual)
-                        (& (ast.clone-ast-type (& expected)))))]
+                        (& (deref (& expected)))))]
                   [_ false])
                 (match maybe-ret
                   [(Some actual)
@@ -2140,7 +2140,7 @@
       (__tl_make-array compiler_ctfe.CompilerCtfeValue 1)]
     (set!
       (array-ref operands 0)
-      (compiler_ctfe.CompilerCtfeValue.Type (ast.clone-ast-type (& lambda-ty))))
+      (compiler_ctfe.CompilerCtfeValue.Type (deref (& lambda-ty))))
     (compiler_embedded_stdlib_tlci.compiler-comptime-host-session-open!
       pools
       operands
@@ -2309,7 +2309,7 @@
       (__tl_make-array compiler_ctfe.CompilerCtfeValue 1)]
     (set!
       (array-ref operands 0)
-      (compiler_ctfe.CompilerCtfeValue.Type (ast.clone-ast-type (& box-ty))))
+      (compiler_ctfe.CompilerCtfeValue.Type (deref (& box-ty))))
     (compiler_embedded_stdlib_tlci.compiler-comptime-host-session-open!
       pools
       operands
@@ -4125,7 +4125,7 @@
     (set!
       (array-ref operands 0)
       (if valid
-        (compiler_ctfe.CompilerCtfeValue.Type (ast.clone-ast-type (& box-ty)))
+        (compiler_ctfe.CompilerCtfeValue.Type (deref (& box-ty)))
         (compiler_ctfe.CompilerCtfeValue.Bool false)))
     (compiler_embedded_stdlib_tlci.compiler-comptime-host-session-open!
       pools

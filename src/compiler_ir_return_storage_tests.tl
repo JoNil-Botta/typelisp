@@ -26,8 +26,7 @@
       (match abi
         [(ir.CompilerIrFunctionAbi.ReturnStorage boxed)
           (let
-            [source-signature
-              (ast.clone-ast-type (& (deref boxed).source-signature))]
+            [source-signature (deref (& (deref boxed).source-signature))]
             (ir.CompilerIrExtern.Extern
               name
               name

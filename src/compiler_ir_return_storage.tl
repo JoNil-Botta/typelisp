@@ -245,8 +245,8 @@
                           [(ir.CompilerIrInstr.Alloc _ expected)
                             (ast.ast-type-eq-with-seg-bases?
                               facts.bases
-                              (ast.clone-ast-type ty)
-                              (ast.clone-ast-type expected))]
+                              ty
+                              expected)]
                           [_ false]))]
                     [_ false])]
                 (unless same? (set! valid? false))

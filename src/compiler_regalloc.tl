@@ -7368,7 +7368,7 @@
                         (if (= index 0)
                           src
                           (array-ref words src)))
-                      (ast.clone-ast-type ty))
+                      ty)
                     instr)]
                 [_ instr]))))
         (Block label (ir.compiler-ir-instr-builder-to-seq out)))]))
@@ -41118,8 +41118,8 @@
                           (not
                             (ast.ast-type-eq-with-seg-bases?
                               type-segment-bases
-                              (ast.clone-ast-type (& (array-ref var-tys i)))
-                              (ast.clone-ast-type (& (array-ref var-tys a)))))))
+                              (deref (& (array-ref var-tys i)))
+                              (deref (& (array-ref var-tys a)))))))
                       (set! (array-ref alias i) (- 0 1))))))
               alias)
             (__tl_make-array i64 0))]
@@ -43282,7 +43282,7 @@
         (Phi
           (compiler-reg-remap-id remap dst)
           (ir.compiler-ir-phi-input-seq-of out 0 count)
-          (ast.clone-ast-type ty)))]
+          ty))]
     [_ (compiler-reg-remap-instr remap instr rw)]))
 
 ;; Exit movs at a direct block head or inside a `.park` splice block:

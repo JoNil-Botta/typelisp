@@ -79,7 +79,7 @@
             assignments))))
     (set!
       (array-ref slots 0)
-      (ir.CompilerIrInstr.BinOp 2 (Mul) (Var 0) rhs (ast.clone-ast-type (& ty))))
+      (ir.CompilerIrInstr.BinOp 2 (Mul) (Var 0) rhs (deref (& ty))))
     (set!
       (array-ref slots 1)
       (if (= mode 14)

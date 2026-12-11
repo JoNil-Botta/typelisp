@@ -344,7 +344,7 @@
     (for [k (iterator.range 0 slot-count)]
       (ir.compiler-ir-instr-builder-push!
         out
-        (ir.CompilerIrInstr.Alloc (+ v0 k) (ast.ty-node-persist (& arr-ty)))))
+        (ir.CompilerIrInstr.Alloc (+ v0 k) (deref (& arr-ty)))))
     (ir.compiler-ir-instr-builder-push!
       out
       (ir.CompilerIrInstr.AddrOf ctx-addr (+ v0 (- slot-count 1)) slot-count))))
@@ -382,7 +382,7 @@
     [kind : i64 (ipa-pack-param-kind bases pty)]
     (cond
       [(and (= kind 1) (>= s0 0))
-        (ipa-emit-load-slot! out nv ctx-var s0 (ast.ty-node-persist pty) dst)]
+        (ipa-emit-load-slot! out nv ctx-var s0 (deref pty) dst)]
       [(and (= kind 2) (>= s0 0) (>= s1 0))
         (let
           [v0 : i64 (ipa-next-var! nv)]
@@ -396,7 +396,7 @@
               (ir.compiler-ir-value-seq2
                 (ir.CompilerIrValue.Var v0)
                 (ir.CompilerIrValue.Var v1))
-              (ast.ty-node-persist pty))))]
+              (deref pty))))]
       [else unit])))
 
 (define (ipa-emit-store-slot!
@@ -436,11 +436,7 @@
           (ast.AstType.I64))]
       (ir.compiler-ir-instr-builder-push!
         out
-        (ir.CompilerIrInstr.Word
-          w
-          (deref arg)
-          lane
-          (ast.ty-node-persist (& ty))))
+        (ir.CompilerIrInstr.Word w (deref arg) lane (deref (& ty))))
       (ipa-emit-store-slot! out nv ctx-addr slot (ir.CompilerIrValue.Var w) ty))))
 
 ;; ---------------------------------------------------------------------------
@@ -914,10 +910,8 @@
                                                           [(Param _ gty _)
                                                             (ast.ast-type-eq-with-seg-bases?
                                                               bases
-                                                              (ast.ty-node-persist
-                                                                fty)
-                                                              (ast.ty-node-persist
-                                                                gty))])]))
+                                                              fty
+                                                              gty)])]))
                                                   (set! found gp)
                                                   (break))))
                                             (if (>= found 0)
@@ -1776,14 +1770,14 @@
                                         dst
                                         csym
                                         nargs
-                                        (ast.ty-node-persist ty)))]
+                                        ty))]
                                   [(TailCall _ _ ty)
                                     (ir.compiler-ir-instr-builder-push!
                                       (&mut out)
                                       (ir.CompilerIrInstr.TailCall
                                         csym
                                         nargs
-                                        (ast.ty-node-persist ty)))]
+                                        ty))]
                                   [_ unit])
                                 (set! rewrote? true)))))]
                       [_ unit])
@@ -2272,7 +2266,7 @@
                             (ir.CompilerIrInstr.Mov
                               dst
                               (ir.CompilerIrValue.Var wv)
-                              (ast.ty-node-persist wty))))
+                              wty)))
                         (set! handled? true))
                       (let
                         [slot : i64
@@ -2286,7 +2280,7 @@
                             nv
                             ctx-var
                             slot
-                            (ast.ty-node-persist wty)
+                            wty
                             dst)
                           (set! handled? true))))))))]
           [_ unit])
@@ -2384,10 +2378,7 @@
                       (set! (array-ref vmap pvar) npv))
                     (ir.compiler-ir-param-builder-push!
                       (&mut pb)
-                      (ir.CompilerIrParam.Param
-                        (string.copy pname)
-                        (ast.ty-node-persist pty)
-                        npv))
+                      (ir.CompilerIrParam.Param (string.copy pname) pty npv))
                     (+= npv 1)]))))]
         [_frest : unit
           (for [v (iterator.range 0 orig-vars)]
@@ -2479,7 +2470,7 @@
                 (ir.CompilerIrFunction.Function
                   (array-ref plan.fn-clone-sym f)
                   new-params
-                  (ast.ty-node-persist ret)
+                  ret
                   (array-ref nv 0)
                   (ir.compiler-ir-block-builder-to-list out-blocks)
                   (ir.CompilerIrFunctionAbi.Ordinary)
@@ -2510,13 +2501,7 @@
                 [kind : i64 (ipa-pack-param-kind bases pty)]
                 (cond
                   [(and (= kind 1) (>= s0 0))
-                    (ipa-emit-store-slot!
-                      out
-                      nv
-                      ctx-addr
-                      s0
-                      arg
-                      (ast.ty-node-persist pty))]
+                    (ipa-emit-store-slot! out nv ctx-addr s0 arg pty)]
                   [(= kind 2)
                     (ipa-emit-fat-word-store! out nv ctx-addr s0 (& arg) 0)
                     (ipa-emit-fat-word-store! out nv ctx-addr s1 (& arg) 1)]
@@ -2573,7 +2558,7 @@
                 call-dst
                 (array-ref plan.fn-clone-sym f)
                 (ipa-pack-call-args ctx-addr mask (& pargs))
-                (ast.ty-node-persist ret)))
+                ret))
             (match ret
               [(ast.AstType.Never) unit]
               [(ast.AstType.Unit)
@@ -2597,7 +2582,7 @@
             (ir.CompilerIrFunction.Function
               fname
               (ir.compiler-ir-clone-param-seq pools params)
-              (ast.ty-node-persist ret)
+              ret
               (array-ref nv 0)
               (ir.compiler-ir-block-builder-to-list bb)
               (ir.CompilerIrFunctionAbi.Ordinary)
@@ -2713,7 +2698,7 @@
                           grp.ctx-addr-var
                           (array-ref plan.fn-mask f)
                           args)
-                        (ast.ty-node-persist call-ty)))]
+                        call-ty))]
                   [_
                     (ir.compiler-ir-instr-builder-push!
                       (&mut out)
@@ -2933,7 +2918,7 @@
               (ir.CompilerIrFunction.Function
                 cname
                 (ir.compiler-ir-clone-param-seq pools cparams)
-                (ast.ty-node-persist cret)
+                cret
                 (array-ref nv 0)
                 (ir.compiler-ir-block-builder-to-list out-blocks)
                 (ir.compiler-ir-clone-function-abi pools cabi)

@@ -370,7 +370,7 @@
           slot
           32
           8
-          (ast.clone-ast-type (& output))
+          (deref (& output))
           (U64)
           physical
           (ast.ast-ty-func source (& output)))))))
@@ -710,7 +710,7 @@
           (ir.CompilerIrFunction.Function
             (opt-test-symbol "slot_fwd_local_join")
             (ir.clone-compiler-ir-param-seq (& params))
-            (ast.clone-ast-type (& ret-ty))
+            (deref (& ret-ty))
             48
             (opt-slot-fwd-local-join-blocks mode false)
             (if sret-mode?
@@ -6589,7 +6589,7 @@
         (ir.clone-compiler-ir-call-args args)
         (if (= name cbi.compiler-builtin-id-tl-alloc)
           (String)
-          (ast.clone-ast-type ty)))]
+          ty))]
     [_ instr]))
 
 (define (opt-agsplit-string-blocks [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrBlockList
@@ -8252,7 +8252,7 @@
 
 (define (opt-divrem-test-params [ty : ast.AstType]) : ir.CompilerIrParamSeq
   (ir.compiler-ir-param-seq-prepend
-    (Param "lhs" (ast.clone-ast-type (& ty)) 0)
+    (Param "lhs" (deref (& ty)) 0)
     (ir.compiler-ir-param-seq-prepend
       (Param "rhs" ty 1)
       (ir.compiler-ir-param-seq-empty))))
@@ -8273,12 +8273,7 @@
       (ir.compiler-ir-label "entry")
       (if guarded?
         (opt-test-instrs
-          (ir.CompilerIrInstr.BinOp
-            2
-            guard-op
-            (Var 0)
-            (I64 0)
-            (ast.clone-ast-type (& ty)))
+          (ir.CompilerIrInstr.BinOp 2 guard-op (Var 0) (I64 0) (deref (& ty)))
           (if guard-true-edge?
             (irt.instr "branch %2, pre, exit")
             (irt.instr "branch %2, exit, pre")))
@@ -8298,7 +8293,7 @@
                 (Var 6)
                 (ir.compiler-ir-label "loop")
                 (& (ir.compiler-ir-phi-input-seq-empty)))))
-          (ast.clone-ast-type (& ty)))
+          (deref (& ty)))
         (ir.CompilerIrInstr.Phi
           4
           (ir.compiler-ir-phi-input-seq-prepend
@@ -8309,26 +8304,11 @@
                 (Var 5)
                 (ir.compiler-ir-label "loop")
                 (& (ir.compiler-ir-phi-input-seq-empty)))))
-          (ast.clone-ast-type (& ty)))
-        (ir.CompilerIrInstr.BinOp
-          5
-          (ShrI64)
-          (Var 4)
-          (I64 shift)
-          (ast.clone-ast-type (& ty)))
-        (ir.CompilerIrInstr.BinOp
-          7
-          (Add)
-          (Var 3)
-          (I64 step)
-          (ast.clone-ast-type (& ty)))
-        (ir.CompilerIrInstr.Mov 6 (Var 7) (ast.clone-ast-type (& ty)))
-        (ir.CompilerIrInstr.BinOp
-          8
-          exit-op
-          (Var 5)
-          (I64 0)
-          (ast.clone-ast-type (& ty)))
+          (deref (& ty)))
+        (ir.CompilerIrInstr.BinOp 5 (ShrI64) (Var 4) (I64 shift) (deref (& ty)))
+        (ir.CompilerIrInstr.BinOp 7 (Add) (Var 3) (I64 step) (deref (& ty)))
+        (ir.CompilerIrInstr.Mov 6 (Var 7) (deref (& ty)))
+        (ir.CompilerIrInstr.BinOp 8 exit-op (Var 5) (I64 0) (deref (& ty)))
         (irt.instr "branch %8, loop, exit")))
     (ir.CompilerIrBlock.Block
       (ir.compiler-ir-label "exit")
@@ -8383,7 +8363,7 @@
   [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrFunction
   (Function
     (opt-test-symbol "bitlen_order")
-    (opt-divrem-test-params (ast.clone-ast-type (& ty)))
+    (opt-divrem-test-params (deref (& ty)))
     ty
     10
     blocks
@@ -8396,15 +8376,7 @@
   (let
     [seq : ir.CompilerIrBlockSeq
       (ir.compiler-ir-block-list-seq
-        (opt-bitlen-test-blocks
-          (ast.clone-ast-type ty)
-          (Gt)
-          true
-          true
-          (Gt)
-          1
-          1
-          false))]
+        (opt-bitlen-test-blocks (deref ty) (Gt) true true (Gt) 1 1 false))]
     [block2 : ir.CompilerIrBlock
       (match (ir.compiler-ir-block-seq-borrow seq 2)
         [(Block label instrs)
@@ -8421,7 +8393,7 @@
                       (Var 6)
                       (ir.compiler-ir-label "loop")
                       (& (ir.compiler-ir-phi-input-seq-empty)))))
-                (ast.clone-ast-type ty))
+                (deref ty))
               (ir.compiler-ir-instr-seq-ref instrs 1)
               (ir.compiler-ir-instr-seq-ref instrs 3)
               (ir.compiler-ir-instr-seq-ref instrs 4)
@@ -8440,13 +8412,13 @@
         (opt.opt-verify-ok?
           (&
             (opt.opt-verify-function
-              (& (opt-bitlen-order-function (ast.clone-ast-type ty) blocks)))))
+              (& (opt-bitlen-order-function (deref ty) blocks)))))
         (opt.opt-verify-ok?
           (&
             (opt.opt-verify-function
               (&
                 (opt-bitlen-order-function
-                  (ast.clone-ast-type ty)
+                  (deref ty)
                   (ir.clone-compiler-ir-block-list (& rewritten)))))))
         (match (opt.opt-cfg-find-block rewritten (ir.compiler-ir-label "loop"))
           [(Some (Block _ instrs))
@@ -13929,7 +13901,7 @@
     fact-op
     (opt-rule-a-var)
     (opt-rule-a-lit fact-k)
-    (ast.clone-ast-type (& ty))
+    (deref (& ty))
     fact-value
     op
     (opt-rule-a-var)
@@ -16450,7 +16422,7 @@
   (Function
     name
     (irt.params "idx=%0:i64, len=%1:i64")
-    (ast.clone-ast-type (& ret))
+    (deref (& ret))
     3
     (ir.compiler-ir-blocks
       (ir.CompilerIrBlock.Block
@@ -16484,7 +16456,7 @@
             2
             callee
             (ir.compiler-ir-call-args-two (Var 0) (Var 1))
-            (ast.clone-ast-type (& ret)))
+            (deref (& ret)))
           (ir.CompilerIrInstr.Call
             3
             callee
@@ -28511,13 +28483,10 @@
       (opt-inline-private-memory-test-caller
         caller-name
         callee-name
-        (ast.clone-ast-type value-ty)))
+        (deref value-ty)))
     (&
       (ir.compiler-ir-function-seq-prepend
-        (&
-          (opt-inline-private-memory-test-callee
-            callee-name
-            (ast.clone-ast-type value-ty)))
+        (& (opt-inline-private-memory-test-callee callee-name (deref value-ty)))
         (& (ir.compiler-ir-function-seq-empty))))))
 
 (define (compiler-optimize-inline-private-memory-boundary-ok?) : bool
@@ -28537,18 +28506,17 @@
     [source-callee-name : i64 (opt-test-symbol "inline_source_collision")]
     [source-caller-name : i64 (opt-test-symbol "source_collision_main")]
     [private-params : ir.CompilerIrParamSeq
-      (opt-inline-private-memory-test-params
-        (ast.clone-ast-type (& private-ty)))]
+      (opt-inline-private-memory-test-params (deref (& private-ty)))]
     [source-params : ir.CompilerIrParamSeq
-      (opt-inline-private-memory-test-params (ast.clone-ast-type (& source-ty)))]
+      (opt-inline-private-memory-test-params (deref (& source-ty)))]
     [private-callee : ir.CompilerIrFunction
       (opt-inline-private-memory-test-callee
         private-callee-name
-        (ast.clone-ast-type (& private-ty)))]
+        (deref (& private-ty)))]
     [source-callee : ir.CompilerIrFunction
       (opt-inline-private-memory-test-callee
         source-callee-name
-        (ast.clone-ast-type (& source-ty)))]
+        (deref (& source-ty)))]
     [private-level1 : ir.CompilerIrFunctionSeq
       (opt-test-inline-program-functions
         (ast.ast-node-pool-reader-type-segment-bases)
@@ -35364,7 +35332,7 @@
   (ir.compiler-ir-param-seq-prepend
     (Param "cond" (Bool) 0)
     (ir.compiler-ir-param-seq-prepend
-      (Param "left" (ast.clone-ast-type (& ty)) 1)
+      (Param "left" (deref (& ty)) 1)
       (ir.compiler-ir-param-seq-prepend
         (Param "right" ty 2)
         (ir.compiler-ir-param-seq-empty)))))
@@ -35378,7 +35346,7 @@
     (ir.CompilerIrBlock.Block
       (ir.compiler-ir-label "then")
       (opt-test-instrs
-        (ir.CompilerIrInstr.Mov 3 (Var 1) (ast.clone-ast-type (& ty)))
+        (ir.CompilerIrInstr.Mov 3 (Var 1) (deref (& ty)))
         (ir.CompilerIrInstr.Jump (ir.compiler-ir-label "join"))))
     (ir.CompilerIrBlock.Block
       (ir.compiler-ir-label "else")
@@ -35389,10 +35357,10 @@
 (define (opt-ssa-fixed-handle-diamond-function [ty : (& ty ast.AstType)]) : ir.CompilerIrFunction
   (Function
     (opt-test-symbol "ssa_fixed_handle_diamond")
-    (opt-ssa-fixed-handle-params (ast.clone-ast-type ty))
-    (ast.clone-ast-type ty)
+    (opt-ssa-fixed-handle-params (deref ty))
+    (deref ty)
     4
-    (opt-ssa-fixed-handle-diamond-blocks (ast.clone-ast-type ty))
+    (opt-ssa-fixed-handle-diamond-blocks (deref ty))
     Ordinary
     false))
 
@@ -35414,7 +35382,7 @@
 
 (define (opt-ssa-fixed-handle-loop-params [ty : ast.AstType]) : ir.CompilerIrParamSeq
   (ir.compiler-ir-param-seq-prepend
-    (Param "seed" (ast.clone-ast-type (& ty)) 0)
+    (Param "seed" (deref (& ty)) 0)
     (ir.compiler-ir-param-seq-prepend
       (Param "next" ty 1)
       (irt.params "cond=%2:bool"))))
@@ -35426,7 +35394,7 @@
     (ir.CompilerIrBlock.Block
       (ir.compiler-ir-label "entry")
       (opt-test-instrs
-        (ir.CompilerIrInstr.Mov 3 (Var 0) (ast.clone-ast-type (& ty)))
+        (ir.CompilerIrInstr.Mov 3 (Var 0) (deref (& ty)))
         (ir.CompilerIrInstr.Jump (ir.compiler-ir-label "loop"))))
     (irt.block "loop:
            branch %2, body, exit")
@@ -35439,8 +35407,8 @@
 (define (opt-ssa-fixed-handle-loop-function [ty : ast.AstType]) : ir.CompilerIrFunction
   (Function
     (opt-test-symbol "ssa_fixed_handle_loop")
-    (opt-ssa-fixed-handle-loop-params (ast.clone-ast-type (& ty)))
-    (ast.clone-ast-type (& ty))
+    (opt-ssa-fixed-handle-loop-params (deref (& ty)))
+    (deref (& ty))
     4
     (opt-ssa-fixed-handle-loop-blocks ty)
     Ordinary
@@ -35451,7 +35419,7 @@
     [out : ir.CompilerIrFunction
       (opt.opt-ssa-construct-function
         (ast.ast-node-pool-reader-type-segment-bases)
-        (& (opt-ssa-fixed-handle-loop-function (ast.clone-ast-type (& ty)))))]
+        (& (opt-ssa-fixed-handle-loop-function (deref (& ty)))))]
     [blocks : ir.CompilerIrBlockList (opt.opt-function-blocks out)]
     (and
       (opt.opt-verify-ok? (& (opt.opt-verify-function (& out))))
@@ -35466,15 +35434,15 @@
   (Function
     (opt-test-symbol "ssa_fixed_handle_address_taken")
     (ir.compiler-ir-param-seq-prepend
-      (Param "value" (ast.clone-ast-type (& ty)) 0)
+      (Param "value" (deref (& ty)) 0)
       (ir.compiler-ir-param-seq-empty))
-    (ast.clone-ast-type (& ty))
+    (deref (& ty))
     3
     (ir.compiler-ir-blocks
       (ir.CompilerIrBlock.Block
         (ir.compiler-ir-label "entry")
         (opt-test-instrs
-          (ir.CompilerIrInstr.Mov 1 (Var 0) (ast.clone-ast-type (& ty)))
+          (ir.CompilerIrInstr.Mov 1 (Var 0) (deref (& ty)))
           (ir.CompilerIrInstr.AddrOf 2 1 0)
           (ir.CompilerIrInstr.Mov 1 (Var 0) ty)
           (irt.instr "return %1"))))
@@ -35485,15 +35453,15 @@
   (Function
     (opt-test-symbol "ssa_fixed_handle_unsupported_dst")
     (ir.compiler-ir-param-seq-prepend
-      (Param "value" (ast.clone-ast-type (& ty)) 0)
+      (Param "value" (deref (& ty)) 0)
       (ir.compiler-ir-param-seq-empty))
-    (ast.clone-ast-type (& ty))
+    (deref (& ty))
     2
     (ir.compiler-ir-blocks
       (ir.CompilerIrBlock.Block
         (ir.compiler-ir-label "entry")
         (opt-test-instrs
-          (ir.CompilerIrInstr.Alloc 1 (ast.clone-ast-type (& ty)))
+          (ir.CompilerIrInstr.Alloc 1 (deref (& ty)))
           (ir.CompilerIrInstr.Mov 1 (Var 0) ty)
           (irt.instr "return %1"))))
     Ordinary
@@ -35659,7 +35627,7 @@
       (opt.opt-ssa-construct-function-with-representations
         bases
         (& representations)
-        (& (opt-ssa-fixed-handle-loop-function (ast.clone-ast-type (& ty)))))]
+        (& (opt-ssa-fixed-handle-loop-function (deref (& ty)))))]
     [blocks : ir.CompilerIrBlockList (opt.opt-function-blocks out)]
     (and
       (opt.opt-verify-ok? (& (opt.opt-verify-function (& out))))
@@ -36072,18 +36040,16 @@
             (ir.compiler-ir-function-seq-prepend
               (&
                 (opt-ssa-representation-group-evidence-function
-                  (ast.clone-ast-type (& group-ty))))
+                  (deref (& group-ty))))
               (& (ir.compiler-ir-function-seq-empty))))))]
     [missing-index : ir.CompilerIrRepresentationIndex
       (ir.compiler-ir-representation-index-empty)]
     [nominal-address-taken : ir.CompilerIrFunction
-      (opt-ssa-fixed-handle-address-taken-function
-        (ast.clone-ast-type (& nominal-ty)))]
+      (opt-ssa-fixed-handle-address-taken-function (deref (& nominal-ty)))]
     [nominal-address-index : ir.CompilerIrRepresentationIndex
       (opt-ssa-representation-index-for-function nominal-address-taken)]
     [nominal-unsupported : ir.CompilerIrFunction
-      (opt-ssa-fixed-handle-unsupported-dst-function
-        (ast.clone-ast-type (& nominal-ty)))]
+      (opt-ssa-fixed-handle-unsupported-dst-function (deref (& nominal-ty)))]
     [nominal-unsupported-index : ir.CompilerIrRepresentationIndex
       (opt-ssa-representation-index-for-function nominal-unsupported)]
     [over-budget : ir.CompilerIrFunction (opt-ssa-large-function)]
@@ -36093,15 +36059,13 @@
         (& over-budget))]
     [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
     [address-taken : ir.CompilerIrFunction
-      (opt-ssa-fixed-handle-address-taken-function
-        (ast.clone-ast-type (& box-ty)))]
+      (opt-ssa-fixed-handle-address-taken-function (deref (& box-ty)))]
     [address-taken-out : ir.CompilerIrFunction
       (opt.opt-ssa-construct-function
         (ast.ast-node-pool-reader-type-segment-bases)
         (& address-taken))]
     [unsupported-dst : ir.CompilerIrFunction
-      (opt-ssa-fixed-handle-unsupported-dst-function
-        (ast.clone-ast-type (& dyn-array-ty)))]
+      (opt-ssa-fixed-handle-unsupported-dst-function (deref (& dyn-array-ty)))]
     [unsupported-dst-out : ir.CompilerIrFunction
       (opt.opt-ssa-construct-function
         (ast.ast-node-pool-reader-type-segment-bases)
@@ -36109,8 +36073,7 @@
     (cond
       [(not (opt-ssa-fixed-handle-boundary-ok?)) 1]
       [(not (opt-ssa-fixed-handle-diamond-ok? (Str))) 3]
-      [(not (opt-ssa-fixed-handle-diamond-ok? (ast.clone-ast-type (& func-ty))))
-        4]
+      [(not (opt-ssa-fixed-handle-diamond-ok? (deref (& func-ty)))) 4]
       [(not (opt-ssa-fixed-handle-diamond-ok? array-ty)) 5]
       [(not (opt-ssa-fixed-handle-diamond-ok? dyn-array-ty)) 6]
       [(not (opt-ssa-fixed-handle-diamond-ok? box-ty)) 7]
@@ -36159,7 +36122,7 @@
         16]
       [(not
           (opt-ssa-representation-aware-diamond-ok?
-            (ast.clone-ast-type (& nominal-ty))
+            (deref (& nominal-ty))
             (& known-one)))
         17]
       [(not (opt-ssa-representation-aware-loop-ok? nominal-ty known-one)) 18]
@@ -37684,7 +37647,7 @@
         (ir.CompilerIrBlock.Block
           (ir.compiler-ir-label "left")
           (opt-test-instrs
-            (ir.CompilerIrInstr.Mov 5 (Var 1) (ast.clone-ast-type (& ref-ty)))
+            (ir.CompilerIrInstr.Mov 5 (Var 1) (deref (& ref-ty)))
             (ir.CompilerIrInstr.Jump (ir.compiler-ir-label "join"))))
         (ir.CompilerIrBlock.Block
           (ir.compiler-ir-label "right")
@@ -37695,7 +37658,7 @@
                 (if mixed?
                   4
                   1))
-              (ast.clone-ast-type (& ref-ty)))
+              (deref (& ref-ty)))
             (ir.CompilerIrInstr.Jump (ir.compiler-ir-label "join"))))
         (ir.CompilerIrBlock.Block
           (ir.compiler-ir-label "join")
@@ -37739,7 +37702,7 @@
               (ir.compiler-ir-param-seq-prepend
                 (Param
                   (string.copy (array-ref names n))
-                  (ast.clone-ast-type (& (array-ref types t)))
+                  (deref (& (array-ref types t)))
                   0)
                 (ir.compiler-ir-param-seq-empty))
               (Unit)
@@ -38042,9 +38005,9 @@
           (ast.ast-node-pool-reader-type-segment-bases)
           (&
             (opt-licm-checked-root-function
-              (ast.clone-ast-type (& ref-ty))
-              (ast.clone-ast-type (& mut-ref-ty))
-              (ast.clone-ast-type (& ref-ty))
+              (deref (& ref-ty))
+              (deref (& mut-ref-ty))
+              (deref (& ref-ty))
               (opt-licm-checked-root-blocks 1 2 0))))]
       [ref-distinct : ir.CompilerIrBlockList
         (opt.opt-function-blocks ref-distinct-func)]
@@ -38053,9 +38016,9 @@
           (ast.ast-node-pool-reader-type-segment-bases)
           (&
             (opt-licm-checked-root-function
-              (ast.clone-ast-type (& mut-ref-ty))
-              (ast.clone-ast-type (& mut-ref-ty))
-              (ast.clone-ast-type (& ref-ty))
+              (deref (& mut-ref-ty))
+              (deref (& mut-ref-ty))
+              (deref (& ref-ty))
               (opt-licm-checked-root-blocks 1 2 0))))]
       [mut-distinct : ir.CompilerIrBlockList
         (opt.opt-function-blocks mut-distinct-func)]
@@ -38064,9 +38027,9 @@
           (ast.ast-node-pool-reader-type-segment-bases)
           (&
             (opt-licm-checked-root-function
-              (ast.clone-ast-type (& mut-ref-ty))
-              (ast.clone-ast-type (& mut-ref-ty))
-              (ast.clone-ast-type (& ref-ty))
+              (deref (& mut-ref-ty))
+              (deref (& mut-ref-ty))
+              (deref (& ref-ty))
               (opt-licm-checked-root-blocks 1 1 0))))]
       [same : ir.CompilerIrBlockList (opt.opt-function-blocks same-func)]
       [shared-store-func : ir.CompilerIrFunction
@@ -38074,9 +38037,9 @@
           (ast.ast-node-pool-reader-type-segment-bases)
           (&
             (opt-licm-checked-root-function
-              (ast.clone-ast-type (& ref-ty))
-              (ast.clone-ast-type (& mut-ref-ty))
-              (ast.clone-ast-type (& ref-ty))
+              (deref (& ref-ty))
+              (deref (& mut-ref-ty))
+              (deref (& ref-ty))
               (opt-licm-checked-root-blocks 1 4 0))))]
       [shared-store : ir.CompilerIrBlockList
         (opt.opt-function-blocks shared-store-func)]
@@ -38085,9 +38048,9 @@
           (ast.ast-node-pool-reader-type-segment-bases)
           (&
             (opt-licm-checked-root-function
-              (ast.clone-ast-type (& ref-ty))
-              (ast.clone-ast-type (& mut-ref-ty))
-              (ast.clone-ast-type (& ref-ty))
+              (deref (& ref-ty))
+              (deref (& mut-ref-ty))
+              (deref (& ref-ty))
               (opt-licm-checked-root-blocks 1 3 0))))]
       [raw-store : ir.CompilerIrBlockList
         (opt.opt-function-blocks raw-store-func)]
@@ -38096,9 +38059,9 @@
           (ast.ast-node-pool-reader-type-segment-bases)
           (&
             (opt-licm-checked-root-function
-              (ast.clone-ast-type (& ref-ty))
-              (ast.clone-ast-type (& mut-ref-ty))
-              (ast.clone-ast-type (& ref-ty))
+              (deref (& ref-ty))
+              (deref (& mut-ref-ty))
+              (deref (& ref-ty))
               (opt-licm-checked-root-blocks 1 2 1))))]
       [copybytes : ir.CompilerIrBlockList
         (opt.opt-function-blocks copybytes-func)]
@@ -38107,9 +38070,9 @@
           (ast.ast-node-pool-reader-type-segment-bases)
           (&
             (opt-licm-checked-root-function
-              (ast.clone-ast-type (& ref-ty))
-              (ast.clone-ast-type (& mut-ref-ty))
-              (ast.clone-ast-type (& ref-ty))
+              (deref (& ref-ty))
+              (deref (& mut-ref-ty))
+              (deref (& ref-ty))
               (opt-licm-checked-root-blocks 1 2 2))))]
       [call-blocks : ir.CompilerIrBlockList (opt.opt-function-blocks call-func)]
       ;; The clean-callee refinement of opt-licm-memory-safe?: the same
@@ -38130,9 +38093,9 @@
         (let
           [func : ir.CompilerIrFunction
             (opt-licm-checked-root-function
-              (ast.clone-ast-type (& ref-ty))
-              (ast.clone-ast-type (& mut-ref-ty))
-              (ast.clone-ast-type (& ref-ty))
+              (deref (& ref-ty))
+              (deref (& mut-ref-ty))
+              (deref (& ref-ty))
               (opt-licm-checked-root-blocks 1 2 2))]
           (match (opt.opt-licm-function-with-context-result-and-direct-call-clean
             (ast.ast-node-pool-reader-type-segment-bases)
@@ -38150,9 +38113,9 @@
         (let
           [func : ir.CompilerIrFunction
             (opt-licm-checked-root-function
-              (ast.clone-ast-type (& ref-ty))
-              (ast.clone-ast-type (& mut-ref-ty))
-              (ast.clone-ast-type (& ref-ty))
+              (deref (& ref-ty))
+              (deref (& mut-ref-ty))
+              (deref (& ref-ty))
               (opt-licm-checked-root-blocks 1 2 3))]
           (match (opt.opt-licm-function-with-context-result-and-direct-call-clean
             (ast.ast-node-pool-reader-type-segment-bases)
@@ -38171,9 +38134,9 @@
           (ast.ast-node-pool-reader-type-segment-bases)
           (&
             (opt-licm-checked-root-function
-              (ast.clone-ast-type (& ref-ty))
-              (ast.clone-ast-type (& mut-ref-ty))
-              (ast.clone-ast-type (& ref-ty))
+              (deref (& ref-ty))
+              (deref (& mut-ref-ty))
+              (deref (& ref-ty))
               (opt-licm-checked-root-fresh-blocks))))]
       [fresh : ir.CompilerIrBlockList (opt.opt-function-blocks fresh-func)]
       [fresh-header-func : ir.CompilerIrFunction
@@ -38181,9 +38144,9 @@
           (ast.ast-node-pool-reader-type-segment-bases)
           (&
             (opt-licm-checked-root-function
-              (ast.clone-ast-type (& ref-ty))
-              (ast.clone-ast-type (& mut-ref-ty))
-              (ast.clone-ast-type (& ref-ty))
+              (deref (& ref-ty))
+              (deref (& mut-ref-ty))
+              (deref (& ref-ty))
               (opt-licm-checked-root-fresh-header-blocks))))]
       [fresh-header : ir.CompilerIrBlockList
         (opt.opt-function-blocks fresh-header-func)]
@@ -38192,9 +38155,9 @@
           (ast.ast-node-pool-reader-type-segment-bases)
           (&
             (opt-licm-checked-root-function
-              (ast.clone-ast-type (& ref-ty))
-              (ast.clone-ast-type (& mut-ref-ty))
-              (ast.clone-ast-type (& ref-ty))
+              (deref (& ref-ty))
+              (deref (& mut-ref-ty))
+              (deref (& ref-ty))
               (opt-licm-checked-root-join-blocks false))))]
       [join-blocks : ir.CompilerIrBlockList (opt.opt-function-blocks join-func)]
       [mixed-join-func : ir.CompilerIrFunction
@@ -38202,7 +38165,7 @@
           (ast.ast-node-pool-reader-type-segment-bases)
           (&
             (opt-licm-checked-root-function
-              (ast.clone-ast-type (& ref-ty))
+              (deref (& ref-ty))
               mut-ref-ty
               ref-ty
               (opt-licm-checked-root-join-blocks true))))]
@@ -56307,48 +56270,23 @@ exit:
                 (Add)
                 (Var 0)
                 (I64 9223372036854775807)
-                (ast.clone-ast-type (& ty)))
-              (ir.CompilerIrInstr.BinOp
-                2
-                (Add)
-                (Var 1)
-                (I64 1)
-                (ast.clone-ast-type (& ty)))
-              (ir.CompilerIrInstr.Mov 0 (I64 17) (ast.clone-ast-type (& ty)))
-              (ir.CompilerIrInstr.BinOp
-                3
-                (Add)
-                (Var 1)
-                (I64 2)
-                (ast.clone-ast-type (& ty)))
-              (ir.CompilerIrInstr.BinOp
-                4
-                (Add)
-                (Var 3)
-                (I64 3)
-                (ast.clone-ast-type (& ty)))
+                (deref (& ty)))
+              (ir.CompilerIrInstr.BinOp 2 (Add) (Var 1) (I64 1) (deref (& ty)))
+              (ir.CompilerIrInstr.Mov 0 (I64 17) (deref (& ty)))
+              (ir.CompilerIrInstr.BinOp 3 (Add) (Var 1) (I64 2) (deref (& ty)))
+              (ir.CompilerIrInstr.BinOp 4 (Add) (Var 3) (I64 3) (deref (& ty)))
               (ir.CompilerIrInstr.BinOp
                 7
                 (Mul)
                 (Var 0)
                 (I64 -9223372036854775808)
-                (ast.clone-ast-type (& ty)))
-              (ir.CompilerIrInstr.BinOp
-                8
-                (Mul)
-                (Var 7)
-                (I64 -1)
-                (ast.clone-ast-type (& ty)))
+                (deref (& ty)))
+              (ir.CompilerIrInstr.BinOp 8 (Mul) (Var 7) (I64 -1) (deref (& ty)))
               (ir.CompilerIrInstr.Jump (ir.compiler-ir-label "second"))))
           (ir.CompilerIrBlock.Block
             (ir.compiler-ir-label "second")
             (opt-test-instrs
-              (ir.CompilerIrInstr.BinOp
-                5
-                (Add)
-                (Var 4)
-                (I64 1)
-                (ast.clone-ast-type (& ty)))
+              (ir.CompilerIrInstr.BinOp 5 (Add) (Var 4) (I64 1) (deref (& ty)))
               (ir.CompilerIrInstr.BinOp 6 (Add) (Var 5) (I64 1) ty)
               (irt.instr "return %6")))))]
     [first : ir.CompilerIrBlock (opt-affine-test-first-block blocks)]
@@ -62423,7 +62361,7 @@ done:
     (opt-test-instrs
       (irt.instr "%2 = gep %0, 0 : i64")
       (ir.CompilerIrInstr.Load 3 (Var 2) (I64))
-      (ir.CompilerIrInstr.Mov 4 (Var 1) (ast.clone-ast-type (& ref-ty)))
+      (ir.CompilerIrInstr.Mov 4 (Var 1) (deref (& ref-ty)))
       (ir.CompilerIrInstr.Bitcast 5 (Var 4) ref-ty (U64))
       (irt.instr "%6 = gep %5, 0 : i64")
       (irt.instr "store_ptr %6, 9 : i64")
@@ -64577,12 +64515,8 @@ done:
           (Var 2)
           (ir.compiler-ir-label
             (& (str_cat.str-cat "lc_b" (string.int->string j)))))
-        (ir.CompilerIrInstr.Gep
-          g
-          (Var 0)
-          (Var a)
-          (ast.clone-ast-type (& elem-ty)))
-        (ir.CompilerIrInstr.Load l (Var g) (ast.clone-ast-type (& elem-ty)))
+        (ir.CompilerIrInstr.Gep g (Var 0) (Var a) (deref (& elem-ty)))
+        (ir.CompilerIrInstr.Load l (Var g) (deref (& elem-ty)))
         (ir.CompilerIrInstr.Cast c (Var l) elem-ty (I64))))))
 
 (define (opt-lc-compose-test-blocks [mode : i64]) : ir.CompilerIrBlockList
@@ -67718,7 +67652,7 @@ done:
               (Var 4)))
           elem-ty)
         (ir.CompilerIrInstr.StorePtr (Var 7) store-value store-ty)))
-    (ir.CompilerIrInstr.Gep 5 (Var 0) (Var 4) (ast.clone-ast-type (& elem-ty)))
+    (ir.CompilerIrInstr.Gep 5 (Var 0) (Var 4) (deref (& elem-ty)))
     (ir.CompilerIrInstr.Load 6 (Var 5) load-ty)))
 
 (define (opt-cc-test-function
@@ -67944,8 +67878,8 @@ done:
   (opt-cc-test-run
     loop-name
     pred-name
-    (ast.clone-ast-type (& elem-ty))
-    (ast.clone-ast-type (& elem-ty))
+    (deref (& elem-ty))
+    (deref (& elem-ty))
     elem-ty
     (opt-cc-test-loaded)
     bound
@@ -79295,7 +79229,7 @@ done:
           value-var
           (array-ref bounds index)
           (+ index 2)
-          (ast.clone-ast-type (& ty))
+          (deref (& ty))
           (ir.compiler-ir-label "hit")
           (if (= (+ index 1) (array-length bounds))
             (ir.compiler-ir-label "miss")
@@ -81167,7 +81101,7 @@ done:
     (irt.instr "%3 = load %2 : (Box i64)")
     (irt.instr "%4 = gep %3, 0 : i64")
     (ir.CompilerIrInstr.Load 5 (Var 4) (I64))
-    (ir.CompilerIrInstr.Gep 6 (Var 5) (I64 2) (ast.clone-ast-type (& store-ty)))
+    (ir.CompilerIrInstr.Gep 6 (Var 5) (I64 2) (deref (& store-ty)))
     (ir.CompilerIrInstr.StorePtr (Var 6) (I64 7) store-ty)
     (irt.instr "%8 = gep %0, 0 : (Box i64)")
     (irt.instr "%9 = load %8 : (Box i64)")))
@@ -81183,11 +81117,7 @@ done:
   (opt-test-instrs
     (irt.instr "%2 = gep %1, 0 : (Box i64)")
     (irt.instr "%3 = load %2 : (Box i64)")
-    (ir.CompilerIrInstr.Gep
-      4
-      (Var store-base)
-      (I64 0)
-      (ast.clone-ast-type (& store-ty)))
+    (ir.CompilerIrInstr.Gep 4 (Var store-base) (I64 0) (deref (& store-ty)))
     (ir.CompilerIrInstr.StorePtr (Var 4) (I64 7) store-ty)
     (irt.instr "%5 = gep %1, 0 : (Box i64)")
     (irt.instr "%6 = load %5 : (Box i64)")))
@@ -81311,17 +81241,11 @@ done:
   [store-ty : ast.AstType]) : ir.CompilerIrInstrSeq
   (opt-test-instrs
     (irt.instr "%2 = gep %0, 0 : u8")
-    (ir.CompilerIrInstr.StorePtr
-      (Var 2)
-      (Var 9)
-      (ast.clone-ast-type (& word-ty)))
+    (ir.CompilerIrInstr.StorePtr (Var 2) (Var 9) (deref (& word-ty)))
     (irt.instr "%3 = gep %1, 4 : u8")
-    (ir.CompilerIrInstr.StorePtr
-      (Var 3)
-      (Var 10)
-      (ast.clone-ast-type (& store-ty)))
+    (ir.CompilerIrInstr.StorePtr (Var 3) (Var 10) (deref (& store-ty)))
     (irt.instr "%4 = gep %0, 0 : u8")
-    (ir.CompilerIrInstr.Load 6 (Var 4) (ast.clone-ast-type (& word-ty)))))
+    (ir.CompilerIrInstr.Load 6 (Var 4) (deref (& word-ty)))))
 
 ;; The same write-back with the field store through a var-offset projection of
 ;; the SAME base var, typed `store-ty`.
@@ -81333,10 +81257,7 @@ done:
     (irt.instr "%4 = add 0, 4 : i64")
     (irt.instr "%5 = gep %3, %4 : u8")
     (irt.instr "%7 = gep %5, 0 : u8")
-    (ir.CompilerIrInstr.StorePtr
-      (Var 7)
-      (I64 39)
-      (ast.clone-ast-type (& store-ty)))
+    (ir.CompilerIrInstr.StorePtr (Var 7) (I64 39) (deref (& store-ty)))
     (irt.instr "%8 = gep %0, 0 : u8")
     (irt.instr "%6 = load %8 : i64")))
 
@@ -84333,11 +84254,7 @@ done:
     (opt-test-instrs
       (irt.instr "%4 = gep %3, 0 : i64")
       (ir.CompilerIrInstr.Load 5 (Var 4) (I64))
-      (ir.CompilerIrInstr.Gep
-        6
-        (Var 5)
-        (I64 1)
-        (ast.clone-ast-type (& store-ty)))
+      (ir.CompilerIrInstr.Gep 6 (Var 5) (I64 1) (deref (& store-ty)))
       (ir.CompilerIrInstr.StorePtr (Var 6) (I64 7) store-ty))))
 
 (define (opt-t22-element-call-loads [store-ty : ast.AstType]) : i64
@@ -87096,7 +87013,7 @@ exit:
           (Function
             name
             (ir.clone-compiler-ir-param-seq params)
-            (ast.clone-ast-type ty)
+            ty
             frame
             (opt.opt-bool-branch-clone-blocks blocks)
             (ir.clone-compiler-ir-function-abi function-abi)
@@ -87605,7 +87522,7 @@ exit:
           (ir.compiler-ir-binop-shl (& count-ty)))
         (Var 0)
         count
-        (ast.clone-ast-type ty))]
+        (deref ty))]
     [slots : (__tl_dyn-array ir.CompilerIrInstr)
       (__tl_make-array (ir.clone-compiler-ir-instr (& instr)))]
     (when
@@ -87675,7 +87592,7 @@ exit:
       (ir.compiler-ir-instr-builder-with-capacity 8)]
     (ir.compiler-ir-instr-builder-push!
       (&mut builder)
-      (ir.CompilerIrInstr.Load 11 (Var 2) (ast.clone-ast-type (& ty))))
+      (ir.CompilerIrInstr.Load 11 (Var 2) (deref (& ty))))
     (ir.compiler-ir-instr-builder-push!
       (&mut builder)
       (ir.CompilerIrInstr.BinOp
@@ -87688,12 +87605,12 @@ exit:
           (if (= mode 2)
             10
             11))
-        (ast.clone-ast-type (& ty))))
+        (deref (& ty))))
     (when
       copied?
       (ir.compiler-ir-instr-builder-push!
         (&mut builder)
-        (ir.CompilerIrInstr.Mov 13 (Var 12) (ast.clone-ast-type (& ty)))))
+        (ir.CompilerIrInstr.Mov 13 (Var 12) (deref (& ty)))))
     (when
       (or (= mode 3) (= mode 4) (= mode 5))
       (ir.compiler-ir-instr-builder-push!
@@ -88470,8 +88387,8 @@ exit:
       (ir.CompilerIrBlock.Block
         entry
         (opt-test-instrs
-          (ir.CompilerIrInstr.Mov 4 (I64 0) (ast.clone-ast-type (& ty)))
-          (ir.CompilerIrInstr.Mov 5 (I64 7) (ast.clone-ast-type (& ty)))
+          (ir.CompilerIrInstr.Mov 4 (I64 0) (deref (& ty)))
+          (ir.CompilerIrInstr.Mov 5 (I64 7) (deref (& ty)))
           (ir.CompilerIrInstr.Jump header))))
     (ir.compiler-ir-block-builder-push!
       (&mut blocks)
@@ -88488,7 +88405,7 @@ exit:
               (if (= mode 5)
                 acc
                 0))
-            (ast.clone-ast-type (& ty)))
+            (deref (& ty)))
           (ir.CompilerIrInstr.Branch (Var 6) body exit))))
     (ir.compiler-ir-instr-builder-push!
       (&mut b)
@@ -88496,7 +88413,7 @@ exit:
         7
         (opt-test-symbol "sum.probe")
         (One (Var 1))
-        (ast.clone-ast-type (& ty))))
+        (deref (& ty))))
     (ir.compiler-ir-instr-builder-push!
       (&mut b)
       (ir.CompilerIrInstr.BinOp
@@ -88507,15 +88424,15 @@ exit:
           (if (= mode 9)
             4
             7))
-        (ast.clone-ast-type (& ty))))
+        (deref (& ty))))
     (ir.compiler-ir-instr-builder-push!
       (&mut b)
-      (ir.CompilerIrInstr.Mov acc (Var sum) (ast.clone-ast-type (& ty))))
+      (ir.CompilerIrInstr.Mov acc (Var sum) (deref (& ty))))
     (when
       (= mode 2)
       (ir.compiler-ir-instr-builder-push!
         (&mut b)
-        (ir.CompilerIrInstr.Mov 9 (I64 1) (ast.clone-ast-type (& ty)))))
+        (ir.CompilerIrInstr.Mov 9 (I64 1) (deref (& ty)))))
     (ir.compiler-ir-instr-builder-push!
       (&mut b)
       (ir.CompilerIrInstr.BinOp
@@ -88529,10 +88446,10 @@ exit:
           [(= mode 3) (I64 2)]
           [(= mode 12) (Var 7)]
           [else (I64 1)])
-        (ast.clone-ast-type (& ty))))
+        (deref (& ty))))
     (ir.compiler-ir-instr-builder-push!
       (&mut b)
-      (ir.CompilerIrInstr.Mov 4 (Var 10) (ast.clone-ast-type (& ty))))
+      (ir.CompilerIrInstr.Mov 4 (Var 10) (deref (& ty))))
     (ir.compiler-ir-instr-builder-push!
       (&mut b)
       (ir.CompilerIrInstr.Jump header))
@@ -88547,9 +88464,9 @@ exit:
     (Function
       (opt-test-symbol "closed_sum")
       (ir.compiler-ir-param-seq-prepend
-        (Param "end" (ast.clone-ast-type (& ty)) 0)
+        (Param "end" (deref (& ty)) 0)
         (ir.compiler-ir-param-seq-prepend
-          (Param "input" (ast.clone-ast-type (& ty)) 1)
+          (Param "input" (deref (& ty)) 1)
           (ir.compiler-ir-param-seq-empty)))
       ty
       12
@@ -92092,9 +92009,7 @@ return
       (ast.ast-node-pool-context-type-push pools (ast.AstType.DynArray i64-id))]
     [reg-str-ty : ast.AstType (ast.AstType.Region owner-id str-id)]
     [reg-str-id : i64
-      (ast.ast-node-pool-context-type-push
-        pools
-        (ast.clone-ast-type (& reg-str-ty)))]
+      (ast.ast-node-pool-context-type-push pools (deref (& reg-str-ty)))]
     [nested-reg-str-ty : ast.AstType (ast.AstType.Region owner-id reg-str-id)]
     [inv-str-ty : ast.AstType (ast.AstType.Invalidate owner-id str-id)]
     [reg-i64-ty : ast.AstType (ast.AstType.Region owner-id i64-id)]
@@ -92105,7 +92020,7 @@ return
             (ir.compiler-ir-param-seq-prepend
               (ir.CompilerIrParam.Param "dst" (ast.AstType.Ptr i64-id) 0)
               (ir.compiler-ir-param-seq-prepend
-                (ir.CompilerIrParam.Param "val" (ast.clone-ast-type (& ty)) 1)
+                (ir.CompilerIrParam.Param "val" (deref (& ty)) 1)
                 (ir.compiler-ir-param-seq-empty)))]
           [instrs : ir.CompilerIrInstrBuilder
             (ir.compiler-ir-instr-builder-with-capacity 2)]
@@ -95109,7 +95024,7 @@ i0.cont:
           (ir.CompilerIrInstr.Load
             1
             (ir.CompilerIrValue.I64 0)
-            (ast.clone-ast-type (& dyn-ty))))
+            (deref (& dyn-ty))))
         (ir.compiler-ir-instr-builder-push!
           (&mut b0-builder)
           (ir.CompilerIrInstr.Mov
@@ -95607,9 +95522,9 @@ i0.cont:
     [ptr-i64-ty : ast.AstType (ast.ast-ty-ptr (& (ast.AstType.I64)))]
     [params : ir.CompilerIrParamSeq
       (ir.compiler-ir-param-seq-prepend
-        (ir.CompilerIrParam.Param "arr" (ast.clone-ast-type (& ref-dyn-ty)) 0)
+        (ir.CompilerIrParam.Param "arr" (deref (& ref-dyn-ty)) 0)
         (ir.compiler-ir-param-seq-prepend
-          (ir.CompilerIrParam.Param "raw" (ast.clone-ast-type (& ptr-i64-ty)) 3)
+          (ir.CompilerIrParam.Param "raw" (deref (& ptr-i64-ty)) 3)
           (ir.compiler-ir-param-seq-prepend
             (ir.CompilerIrParam.Param "cond" (ast.AstType.Bool) 5)
             (ir.compiler-ir-param-seq-empty))))]
@@ -96202,11 +96117,11 @@ i0.cont:
   (Function
     (opt-test-symbol "bitfold")
     (ir.compiler-ir-param-seq-prepend
-      (Param "a" (ast.clone-ast-type (& ty)) 0)
+      (Param "a" (deref (& ty)) 0)
       (ir.compiler-ir-param-seq-prepend
-        (Param "b" (ast.clone-ast-type (& ty)) 1)
+        (Param "b" (deref (& ty)) 1)
         (ir.compiler-ir-param-seq-prepend
-          (Param "c" (ast.clone-ast-type (& ty)) 2)
+          (Param "c" (deref (& ty)) 2)
           (ir.compiler-ir-param-seq-empty))))
     ty
     frame
@@ -96227,169 +96142,169 @@ i0.cont:
       [(= shape 0)
         (ir.compiler-ir-instr-builder-push!
           (&mut b)
-          (opt-bitfold-bin 3 0 0 1 (ast.clone-ast-type t)))
+          (opt-bitfold-bin 3 0 0 1 (deref t)))
         (ir.compiler-ir-instr-builder-push!
           (&mut b)
-          (opt-bitfold-not 4 0 (ast.clone-ast-type t)))
+          (opt-bitfold-not 4 0 (deref t)))
         (ir.compiler-ir-instr-builder-push!
           (&mut b)
-          (opt-bitfold-bin 5 0 4 2 (ast.clone-ast-type t)))
+          (opt-bitfold-bin 5 0 4 2 (deref t)))
         (ir.compiler-ir-instr-builder-push!
           (&mut b)
-          (opt-bitfold-bin 6 2 3 5 (ast.clone-ast-type t)))
+          (opt-bitfold-bin 6 2 3 5 (deref t)))
         (opt-bitfold-test-function ty 7 b 6)]
       ;; (c & ~b) | (a & b), commuted, selector b
       [(= shape 1)
         (ir.compiler-ir-instr-builder-push!
           (&mut b)
-          (opt-bitfold-not 3 1 (ast.clone-ast-type t)))
+          (opt-bitfold-not 3 1 (deref t)))
         (ir.compiler-ir-instr-builder-push!
           (&mut b)
-          (opt-bitfold-bin 4 0 2 3 (ast.clone-ast-type t)))
+          (opt-bitfold-bin 4 0 2 3 (deref t)))
         (ir.compiler-ir-instr-builder-push!
           (&mut b)
-          (opt-bitfold-bin 5 0 0 1 (ast.clone-ast-type t)))
+          (opt-bitfold-bin 5 0 0 1 (deref t)))
         (ir.compiler-ir-instr-builder-push!
           (&mut b)
-          (opt-bitfold-bin 6 1 4 5 (ast.clone-ast-type t)))
+          (opt-bitfold-bin 6 1 4 5 (deref t)))
         (opt-bitfold-test-function ty 7 b 6)]
       ;; (~c & b) ^ (a & c): selector c, the `not` on the left
       [(= shape 2)
         (ir.compiler-ir-instr-builder-push!
           (&mut b)
-          (opt-bitfold-not 3 2 (ast.clone-ast-type t)))
+          (opt-bitfold-not 3 2 (deref t)))
         (ir.compiler-ir-instr-builder-push!
           (&mut b)
-          (opt-bitfold-bin 4 0 3 1 (ast.clone-ast-type t)))
+          (opt-bitfold-bin 4 0 3 1 (deref t)))
         (ir.compiler-ir-instr-builder-push!
           (&mut b)
-          (opt-bitfold-bin 5 0 0 2 (ast.clone-ast-type t)))
+          (opt-bitfold-bin 5 0 0 2 (deref t)))
         (ir.compiler-ir-instr-builder-push!
           (&mut b)
-          (opt-bitfold-bin 6 2 4 5 (ast.clone-ast-type t)))
+          (opt-bitfold-bin 6 2 4 5 (deref t)))
         (opt-bitfold-test-function ty 7 b 6)]
       ;; (a & b) | (c & ~a) with an unrelated op between the halves
       [(= shape 3)
         (ir.compiler-ir-instr-builder-push!
           (&mut b)
-          (opt-bitfold-bin 3 0 0 1 (ast.clone-ast-type t)))
+          (opt-bitfold-bin 3 0 0 1 (deref t)))
         (ir.compiler-ir-instr-builder-push!
           (&mut b)
-          (opt-bitfold-bin 7 1 1 2 (ast.clone-ast-type t)))
+          (opt-bitfold-bin 7 1 1 2 (deref t)))
         (ir.compiler-ir-instr-builder-push!
           (&mut b)
-          (opt-bitfold-not 4 0 (ast.clone-ast-type t)))
+          (opt-bitfold-not 4 0 (deref t)))
         (ir.compiler-ir-instr-builder-push!
           (&mut b)
-          (opt-bitfold-bin 5 0 2 4 (ast.clone-ast-type t)))
+          (opt-bitfold-bin 5 0 2 4 (deref t)))
         (ir.compiler-ir-instr-builder-push!
           (&mut b)
-          (opt-bitfold-bin 6 1 3 5 (ast.clone-ast-type t)))
+          (opt-bitfold-bin 6 1 3 5 (deref t)))
         (ir.compiler-ir-instr-builder-push!
           (&mut b)
-          (opt-bitfold-bin 8 2 6 7 (ast.clone-ast-type t)))
+          (opt-bitfold-bin 8 2 6 7 (deref t)))
         (opt-bitfold-test-function ty 9 b 8)]
       ;; ((a & b) ^ (a & c)) ^ (b & c)
       [(= shape 4)
         (ir.compiler-ir-instr-builder-push!
           (&mut b)
-          (opt-bitfold-bin 3 0 0 1 (ast.clone-ast-type t)))
+          (opt-bitfold-bin 3 0 0 1 (deref t)))
         (ir.compiler-ir-instr-builder-push!
           (&mut b)
-          (opt-bitfold-bin 4 0 0 2 (ast.clone-ast-type t)))
+          (opt-bitfold-bin 4 0 0 2 (deref t)))
         (ir.compiler-ir-instr-builder-push!
           (&mut b)
-          (opt-bitfold-bin 5 2 3 4 (ast.clone-ast-type t)))
+          (opt-bitfold-bin 5 2 3 4 (deref t)))
         (ir.compiler-ir-instr-builder-push!
           (&mut b)
-          (opt-bitfold-bin 6 0 1 2 (ast.clone-ast-type t)))
+          (opt-bitfold-bin 6 0 1 2 (deref t)))
         (ir.compiler-ir-instr-builder-push!
           (&mut b)
-          (opt-bitfold-bin 7 2 5 6 (ast.clone-ast-type t)))
+          (opt-bitfold-bin 7 2 5 6 (deref t)))
         (opt-bitfold-test-function ty 8 b 7)]
       ;; (c & b) | ((b & a) | (c & a)), commuted and re-associated
       [(= shape 5)
         (ir.compiler-ir-instr-builder-push!
           (&mut b)
-          (opt-bitfold-bin 3 0 2 1 (ast.clone-ast-type t)))
+          (opt-bitfold-bin 3 0 2 1 (deref t)))
         (ir.compiler-ir-instr-builder-push!
           (&mut b)
-          (opt-bitfold-bin 4 0 1 0 (ast.clone-ast-type t)))
+          (opt-bitfold-bin 4 0 1 0 (deref t)))
         (ir.compiler-ir-instr-builder-push!
           (&mut b)
-          (opt-bitfold-bin 5 0 2 0 (ast.clone-ast-type t)))
+          (opt-bitfold-bin 5 0 2 0 (deref t)))
         (ir.compiler-ir-instr-builder-push!
           (&mut b)
-          (opt-bitfold-bin 6 1 4 5 (ast.clone-ast-type t)))
+          (opt-bitfold-bin 6 1 4 5 (deref t)))
         (ir.compiler-ir-instr-builder-push!
           (&mut b)
-          (opt-bitfold-bin 7 1 3 6 (ast.clone-ast-type t)))
+          (opt-bitfold-bin 7 1 3 6 (deref t)))
         (opt-bitfold-test-function ty 8 b 7)]
       ;; ((a & b) ^ (b & c)) | (c & a): mixed spelling, still majority
       [(= shape 6)
         (ir.compiler-ir-instr-builder-push!
           (&mut b)
-          (opt-bitfold-bin 3 0 0 1 (ast.clone-ast-type t)))
+          (opt-bitfold-bin 3 0 0 1 (deref t)))
         (ir.compiler-ir-instr-builder-push!
           (&mut b)
-          (opt-bitfold-bin 4 0 1 2 (ast.clone-ast-type t)))
+          (opt-bitfold-bin 4 0 1 2 (deref t)))
         (ir.compiler-ir-instr-builder-push!
           (&mut b)
-          (opt-bitfold-bin 5 2 3 4 (ast.clone-ast-type t)))
+          (opt-bitfold-bin 5 2 3 4 (deref t)))
         (ir.compiler-ir-instr-builder-push!
           (&mut b)
-          (opt-bitfold-bin 6 0 2 0 (ast.clone-ast-type t)))
+          (opt-bitfold-bin 6 0 2 0 (deref t)))
         (ir.compiler-ir-instr-builder-push!
           (&mut b)
-          (opt-bitfold-bin 7 1 5 6 (ast.clone-ast-type t)))
+          (opt-bitfold-bin 7 1 5 6 (deref t)))
         (opt-bitfold-test-function ty 8 b 7)]
       ;; NEGATIVE: shape 0 with `~a` also returned through a second reader.
       [(= shape 7)
         (ir.compiler-ir-instr-builder-push!
           (&mut b)
-          (opt-bitfold-bin 3 0 0 1 (ast.clone-ast-type t)))
+          (opt-bitfold-bin 3 0 0 1 (deref t)))
         (ir.compiler-ir-instr-builder-push!
           (&mut b)
-          (opt-bitfold-not 4 0 (ast.clone-ast-type t)))
+          (opt-bitfold-not 4 0 (deref t)))
         (ir.compiler-ir-instr-builder-push!
           (&mut b)
-          (opt-bitfold-bin 5 0 4 2 (ast.clone-ast-type t)))
+          (opt-bitfold-bin 5 0 4 2 (deref t)))
         (ir.compiler-ir-instr-builder-push!
           (&mut b)
-          (opt-bitfold-bin 6 2 3 5 (ast.clone-ast-type t)))
+          (opt-bitfold-bin 6 2 3 5 (deref t)))
         (ir.compiler-ir-instr-builder-push!
           (&mut b)
-          (opt-bitfold-bin 7 2 6 4 (ast.clone-ast-type t)))
+          (opt-bitfold-bin 7 2 6 4 (deref t)))
         (opt-bitfold-test-function ty 8 b 7)]
       ;; NEGATIVE: the cheap choose form is a fixpoint.
       [(= shape 8)
         (ir.compiler-ir-instr-builder-push!
           (&mut b)
-          (opt-bitfold-bin 3 2 1 2 (ast.clone-ast-type t)))
+          (opt-bitfold-bin 3 2 1 2 (deref t)))
         (ir.compiler-ir-instr-builder-push!
           (&mut b)
-          (opt-bitfold-bin 4 0 3 0 (ast.clone-ast-type t)))
+          (opt-bitfold-bin 4 0 3 0 (deref t)))
         (ir.compiler-ir-instr-builder-push!
           (&mut b)
-          (opt-bitfold-bin 5 2 4 2 (ast.clone-ast-type t)))
+          (opt-bitfold-bin 5 2 4 2 (deref t)))
         (opt-bitfold-test-function ty 6 b 5)]
       ;; NEGATIVE: (a & b) ^ (a & c) ^ (b | c) is neither function.
       [else
         (ir.compiler-ir-instr-builder-push!
           (&mut b)
-          (opt-bitfold-bin 3 0 0 1 (ast.clone-ast-type t)))
+          (opt-bitfold-bin 3 0 0 1 (deref t)))
         (ir.compiler-ir-instr-builder-push!
           (&mut b)
-          (opt-bitfold-bin 4 0 0 2 (ast.clone-ast-type t)))
+          (opt-bitfold-bin 4 0 0 2 (deref t)))
         (ir.compiler-ir-instr-builder-push!
           (&mut b)
-          (opt-bitfold-bin 5 2 3 4 (ast.clone-ast-type t)))
+          (opt-bitfold-bin 5 2 3 4 (deref t)))
         (ir.compiler-ir-instr-builder-push!
           (&mut b)
-          (opt-bitfold-bin 6 1 1 2 (ast.clone-ast-type t)))
+          (opt-bitfold-bin 6 1 1 2 (deref t)))
         (ir.compiler-ir-instr-builder-push!
           (&mut b)
-          (opt-bitfold-bin 7 2 5 6 (ast.clone-ast-type t)))
+          (opt-bitfold-bin 7 2 5 6 (deref t)))
         (opt-bitfold-test-function ty 8 b 7)])))
 
 (define (opt-bitfold-width-mask [ty : (& ty ast.AstType)]) : i64
@@ -102433,17 +102348,15 @@ i0.cont:
 
 (define (clone-opt-global-expr-key [key : (& opt.OptGlobalExprKey)]) : opt.OptGlobalExprKey
   (match key
-    [(MovKey value ty) (MovKey value (ast.clone-ast-type ty))]
-    [(GepKey base offset ty) (GepKey base offset (ast.clone-ast-type ty))]
-    [(CastKey value from-ty to-ty)
-      (CastKey value (ast.clone-ast-type from-ty) (ast.clone-ast-type to-ty))]
+    [(MovKey value ty) (MovKey value ty)]
+    [(GepKey base offset ty) (GepKey base offset ty)]
+    [(CastKey value from-ty to-ty) (CastKey value from-ty to-ty)]
     [(BinKey op lhs rhs ty)
-      (BinKey (ir.clone-compiler-ir-bin-op op) lhs rhs (ast.clone-ast-type ty))]
-    [(UnKey op value ty) (UnKey op value (ast.clone-ast-type ty))]
-    [(SplatKey value lanes ty) (SplatKey value lanes (ast.clone-ast-type ty))]
-    [(WordKey value index ty block calls)
-      (WordKey value index (ast.clone-ast-type ty) block calls)]
-    [(FloatMulAddKey a b c ty) (FloatMulAddKey a b c (ast.clone-ast-type ty))]))
+      (BinKey (ir.clone-compiler-ir-bin-op op) lhs rhs ty)]
+    [(UnKey op value ty) (UnKey op value ty)]
+    [(SplatKey value lanes ty) (SplatKey value lanes ty)]
+    [(WordKey value index ty block calls) (WordKey value index ty block calls)]
+    [(FloatMulAddKey a b c ty) (FloatMulAddKey a b c ty)]))
 
 (define (opt-global-value-number-function-with-context
   [type-segment-bases : i64]

@@ -1546,10 +1546,10 @@
         [(No) false])
       "lower-wrapped-expr-location preserves the outer ReSpan view span")
     (test.assert-true
-      (match (ast.ast-expr-canonical-span outer)
+      (match (ast.ast-expr-located-span outer)
         [(Some span) (ast.ast-source-span-eq? span inner-span)]
         [(No) false])
-      "canonical span stays on the inner source span")
+      "the located span stays on the inner source span")
     (test.assert-true
       (match (lower.lower-expr-id-location pools path-id macro-respan)
         [(Some location)

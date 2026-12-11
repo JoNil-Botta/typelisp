@@ -996,3 +996,65 @@
       "no NUL before end, budget ends first")
     (expect-nul-end (& data) 8 9 100 8 false 10 9 0 99 "no NUL in tail")
     (expect-nul-end (& data) 5 5 100 5 false 10 5 0 100 "empty span")))
+
+;; The two identical GNU offsets each cost one map and one directory probe.
+;; Six units for the count and rows, then eight per offset, name and lookup.
+(test
+  ar-repeated-offset-budget
+  (let
+    [data (small-index 4 false false false)]
+    (match (ar.read (& data) (identity) (GnuSystemV) (limits))
+      [(ReadArchive parsed)
+        (let
+          [budget : i64 14]
+          (while (<= budget 22)
+            (match (archive.new-session (& parsed.directory))
+              [(SessionReady session)
+                (let
+                  [check (nul-check budget)]
+                  (set! check.retained-left 1048576)
+                  (let
+                    [rows
+                      (ar.read-index!
+                        (&mut check)
+                        (& parsed.directory)
+                        (&mut session)
+                        (& (array-ref parsed.members 0))
+                        (GnuSystemV))]
+                    (if (= budget 22)
+                      (begin
+                        (test.assert-true check.ok "exact work")
+                        (test.assert-i64-eq (array-length rows) 2 "both hints")
+                        (test.assert-i64-eq
+                          session.index-entries
+                          2
+                          "both charged")
+                        (test.assert-i64-eq check.work-left 0 "exact debit"))
+                      (begin
+                        (test.assert-i64-eq
+                          (code check.error.kind)
+                          107
+                          "work limit")
+                        (test.assert-i64-eq check.error.entry 1 "second row")
+                        (test.assert-i64-eq
+                          check.error.offset
+                          (if (and (>= budget 18) (< budget 20))
+                            (+ 82 (- budget 18))
+                            76)
+                          "offset field or first unpaid name byte")))))]
+              [_ (test.assert-true false "session")])
+            (+= budget 1)))]
+      [_ (test.assert-true false "repeated index fixture")]))
+  (let
+    [bad
+      (patch (& (small-index 4 false false false)) 76 (word 4294967295 4 false))]
+    (match (ar.read (& bad) (identity) (GnuSystemV) (limits))
+      [(ReadFailed error)
+        (test.assert-i64-eq (code error.kind) 108 "invalid target")
+        (test.assert-i64-eq error.entry 1 "changed row")
+        (test.assert-i64-eq error.offset 76 "changed offset")
+        (test.assert-i64-eq
+          (cast error.value : i64)
+          4294967295
+          "unsigned value")]
+      [_ (test.assert-true false "invalid second offset accepted")])))

@@ -373,6 +373,18 @@
 
 (include-str-lzss payload-net-tls-stream "../stdlib/net/tls_stream.tl")
 
+(include-str-lzss
+  payload-git-checkout-unicode17
+  "../stdlib/git_checkout_unicode17.tl")
+
+(include-str-lzss
+  payload-git-checkout-unicode17-data
+  "../stdlib/git_checkout_unicode17_data.tl")
+
+(include-str-lzss
+  payload-git-checkout-unicode-key
+  "../stdlib/git_checkout_unicode_key.tl")
+
 ;; Embedded compressed buffers are immutable process-lifetime storage. The
 ;; query functions this defines in the caller hand `consume` a borrow of the
 ;; matched buffer, never a pointer read, so no caller's effect summary records a
@@ -553,6 +565,11 @@
             query)]
         ["net/ip.tl"
           (,consume (& compiler_embedded_stdlib_payload.payload-net-ip) query)]
+        ["git_checkout_unicode_key.tl"
+          (,consume
+            (&
+              compiler_embedded_stdlib_payload.payload-git-checkout-unicode-key)
+            query)]
         [_ (compiler-embedded-stdlib-payload-query-3 suffix query)]))
     (define (compiler-embedded-stdlib-payload-query-3
       [suffix : (& str)]
@@ -976,6 +993,15 @@
           (,consume
             (& compiler_embedded_stdlib_payload.payload-net-tls-stream)
             query)]
+        ["git_checkout_unicode17.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-git-checkout-unicode17)
+            query)]
+        ["git_checkout_unicode17_data.tl"
+          (,consume
+            (&
+              compiler_embedded_stdlib_payload.payload-git-checkout-unicode17-data)
+            query)]
         [_ ,missing]))))
 
 ;; Hand `consume` a borrow of the shared dictionary frame.
@@ -983,7 +1009,7 @@
   `(,consume (& compiler_embedded_stdlib_payload_dictionary.payload-dictionary)))
 
 (define (compiler-embedded-stdlib-payload-suffix-count) : i64
-  157)
+  160)
 
 (define (compiler-embedded-stdlib-payload-suffix-at [index : i64]) : String
   (match index
@@ -1144,4 +1170,7 @@
     [154 "crypto_x25519.tl"]
     [155 "x509_trust_system.tl"]
     [156 "net/tls_stream.tl"]
+    [157 "git_checkout_unicode17.tl"]
+    [158 "git_checkout_unicode17_data.tl"]
+    [159 "git_checkout_unicode_key.tl"]
     [_ ""]))

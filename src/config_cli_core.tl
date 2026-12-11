@@ -538,6 +538,13 @@
       (json.JsonString "target/typelisp/cache/packages/v2")
       (not (string.eq (& user.cache-dir) ""))
       verbose)
+    (config-emit-user
+      output
+      "github-origin"
+      (json.JsonString (string.copy (& user.github-origin)))
+      (json.JsonString "https://github.com:443")
+      (not (string.eq (& user.github-origin) ""))
+      verbose)
     (let
       [explicit? : bool (not (string.eq (& sysroot.explicit-root) ""))]
       [environment? : bool (not (string.eq (& sysroot.environment-root) ""))]

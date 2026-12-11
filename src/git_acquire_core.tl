@@ -65,8 +65,19 @@
   (Unbounded)
   (At git.GitObjectId))
 
+;; Why no connection to the remote could be opened.
+(defenum ConnectFault
+  (Dns)
+  (Refused)
+  (Unreachable)
+  (TlsHandshake)
+  (TlsVerify)
+  (TimedOut)
+  (Other))
+
 ;; Why a transport stopped, as a closed reason without peer bytes.
 (defenum Fault
+  (Connect ConnectFault)
   (Io)
   (Refused)
   (HttpStatus)
@@ -296,9 +307,10 @@
 
 (define (exact-want-permitted? [advert : (& proto.GitAdvertisement)]) : bool
   (match (& advert.version)
-    ;; These two permissions are defined by legacy upload-pack. V2's
-    ;; ref-in-want is a different request and does not authorize an exact ID.
-    [(V2) false]
+    ;; V2 upload-pack serves any object it has to a `want`; an object it lacks
+    ;; is a remote error. The fetched commit is verified against the pin.
+    ;; Legacy upload-pack needs one of these two permissions.
+    [(V2) true]
     [_
       (or
         (proto.git-advertisement-has-capability?
@@ -778,6 +790,31 @@
         [(RemoteFailed _) (return (Err (Remote)))]
         [_ (return (Err (Protocol (UnexpectedPacket))))]))
     (Err (Cancelled))))
+
+;; A branch or tag pin's commit, read from the validated listing only: an
+;; annotated tag's advertised peel, otherwise the selected ID. Nothing is
+;; fetched or verified; a later fetch of that exact ID verifies it.
+(defenum ResultResolved
+  (:must-use)
+  (Ok git.GitObjectId)
+  (Err Error))
+
+(define (resolve-listed
+  [request : (& Request)]
+  [advert : (& proto.GitAdvertisement)]
+  [refs : (& refs (__tl_dyn-array proto.GitLsRef))]
+  [report : (&mut Report)]) : ResultResolved
+  (match (& request.pin)
+    [(ExactId _) (return (Err (InvalidPin)))]
+    [_ unit])
+  (try (check-advert (& request.pin) (& request.expect) advert))
+  (let
+    [selected
+      (try (select (& request.pin) advert refs (& request.limits.objects)))]
+    (set! report.refs (array-length refs))
+    (match selected.peel
+      [(Present id) (Ok id)]
+      [(Absent) (Ok selected.want)])))
 
 ;; One fresh upload-pack exchange over a single pkt-line byte stream.
 (define (acquire

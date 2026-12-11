@@ -126,7 +126,6 @@
   (env-policy i64)
   (stdin ProcessRuntimeMaybeString)
   (inherit-stdout-to-stderr bool)
-  (mask-shared-writes bool)
   ;; Sealed launch image descriptor (`-1` executes `executable` by path).
   (exec-image i64))
 
@@ -724,7 +723,6 @@
     process-runtime-env-inherit
     stdin
     false
-    false
     -1))
 
 ;: Construct a private runtime command with an explicit environment policy
@@ -736,16 +734,7 @@
   [env : ProcessRuntimeEnvList]
   [env-policy : i64]
   [stdin : ProcessRuntimeMaybeString]) : ProcessRuntimeCommand
-  (ProcessRuntimeCommand
-    executable
-    argv
-    cwd
-    env
-    env-policy
-    stdin
-    false
-    false
-    -1))
+  (ProcessRuntimeCommand executable argv cwd env env-policy stdin false -1))
 
 ;: Return the number of runtime argv entries.
 (define (args-count [args : (& args ProcessRuntimeStringList)]) : i64
@@ -1863,10 +1852,6 @@
 (define process-linux-child-stage-exec : i64
   10)
 
-;: Child failure stage for restricting its creation mask.
-(define process-linux-child-stage-umask : i64
-  12)
-
 ;: Contained child could not establish its group or restore its signal mask.
 (define process-linux-child-stage-containment : i64
   11)
@@ -2815,7 +2800,7 @@
                 (stdlib.process_runtime.command-cwd (& command))))]
           [marker-cstr : (__tl_dyn-array u8)
             (io.c-string
-              "BAD!0000TLX!1000TLX!2000TLX!3000TLX!4000TLX!5000TLX!6000TLX!7000TLX!8000TLX!9000TLX!A000TLX!B000TLX!C000")]
+              "BAD!0000TLX!1000TLX!2000TLX!3000TLX!4000TLX!5000TLX!6000TLX!7000TLX!8000TLX!9000TLX!A000TLX!B000")]
           [marker-addr : i64
             (stdlib.process_runtime.array-u8-addr (& marker-cstr))]
           [has-stdin : bool
@@ -3311,17 +3296,11 @@
 ;: Child path after vfork (syscalls only, no allocation or parent-memory writes):
 ;: wire stdin/stdout/stderr, chdir, then `execve`. Never returns.
 (unsafe
-  (define (linux-exec-child
-    [spawn : ProcessLinuxSpawn]
-    [section : i64]
-    [mask-shared-writes : bool]) : never
+  (define (linux-exec-child [spawn : ProcessLinuxSpawn] [section : i64]) : never
     (unsafe
       (cfg
         windows
-        (stdlib.process_runtime.linux-exec-child
-          spawn
-          section
-          mask-shared-writes)
+        (stdlib.process_runtime.linux-exec-child spawn section)
         (begin
           (if (<
             (unsafe
@@ -3462,25 +3441,6 @@
                 process-linux-child-stage-chdir)
               unit)
             unit)
-          ;; Linux vfork does not share fs_struct. Read the inherited umask
-          ;; while masking all permissions (0777), then add only 0022.
-          (when
-            mask-shared-writes
-            (let
-              [previous : i64
-                (unsafe
-                  (syscall 95 511))]
-              (when
-                (or
-                  (< previous 0)
-                  (<
-                    (unsafe
-                      (syscall 95 (bit-or previous 18)))
-                    0))
-                (stdlib.process_runtime.linux-child-fail
-                  spawn.exec-w
-                  spawn.marker-addr
-                  process-linux-child-stage-umask))))
           (let
             [writer : i64 spawn.exec-w]
             (when
@@ -3633,7 +3593,6 @@
         (cond
           [(= stage-byte 65) 10]
           [(= stage-byte 66) process-linux-child-stage-containment]
-          [(= stage-byte 67) process-linux-child-stage-umask]
           [else 0])))
     0))
 
@@ -4275,7 +4234,6 @@
       (stdlib.process_runtime.spawn-error)
       (unsafe
         (let
-          [mask-shared-writes : bool command.mask-shared-writes]
           [spawn : ProcessLinuxSpawn
             (unsafe
               (stdlib.process_runtime.linux-prepare command 0 false))]
@@ -4305,10 +4263,7 @@
                       process-linux-operation-spawn
                       pid)))
                 (if (= pid 0)
-                  (stdlib.process_runtime.linux-exec-child
-                    spawn
-                    -1
-                    mask-shared-writes)
+                  (stdlib.process_runtime.linux-exec-child spawn -1)
                   (stdlib.process_runtime.linux-output-parent spawn pid))))))))))
 
 ;: Parent path for an inherited-stream child: feed explicit stdin, wait for the
@@ -4484,7 +4439,7 @@
                       process-linux-operation-spawn
                       pid)))
                 (if (= pid 0)
-                  (stdlib.process_runtime.linux-exec-child spawn -1 false)
+                  (stdlib.process_runtime.linux-exec-child spawn -1)
                   (stdlib.process_runtime.linux-start-parent
                     (&mut reservation)
                     spawn
@@ -4965,7 +4920,7 @@
               (when
                 (or (< grouped 0) (< restored 0))
                 (linux-child-fail spawn.exec-w spawn.marker-addr 11)))
-            (linux-exec-child spawn section false))
+            (linux-exec-child spawn section))
           (when
             (>= section 0)
             (let

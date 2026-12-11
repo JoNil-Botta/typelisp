@@ -114,9 +114,12 @@ require a schema version increment.
   purged entry.
 - **`cache-inventory-error`** carries `scope` and a stable `message`
   describing a lock read or cache traversal failure.
-- **`git-invocation`** carries `operation`, the package `dependency` alias
-  (null for compiler identity lookups), and `exit_code` (null for a process
-  error). The record excludes arguments, remotes, environment and child output.
+- **`git-invocation`** carries `operation`, a null `dependency`, and
+  `exit_code` (null for a process error) of a compiler identity lookup. The
+  record excludes arguments, environment and child output.
+- **`git-fetch`** carries the package `dependency` alias and the `outcome` of
+  its native fetch (`fetched`, `resolved` for a ref listing alone, or
+  `failed`). The record excludes the remote and server output.
 - **`git-cache`** carries the `dependency` alias, the `cache` layout
   (`legacy` or `versioned`), and the `outcome` (`hit`, `miss`, `corrupt`,
   `published`, or `reused`). A fetch can report a miss or corrupt entry and

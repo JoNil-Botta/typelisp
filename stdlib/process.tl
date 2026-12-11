@@ -1383,33 +1383,16 @@
       (child-ok-public info.authority)
       (child-error-public (error-from-runtime-kind info.kind info.message)))))
 
-;: Capture command output, optionally masking group and other writes in the Linux child.
-(define (output-with-creation-mask
-  [command : ProcessCommand]
-  [mask-shared-writes : bool]) : ResultProcessOutput
+;: Run a command and capture stdout, stderr, and exit status.
+(define (output [command : ProcessCommand]) : ResultProcessOutput
   (let
     [validation : ProcessMaybeString (command-validation-error command)]
     [info : ProcessMaybeStringInfo (maybe-string-info validation)]
     (if (maybe-string-info-present? info)
       (output-error-public (error-from-runtime-kind 0 info.value))
-      (let
-        [runtime : process_runtime.ProcessRuntimeCommand
-          (runtime-command command)]
-        (set! runtime.mask-shared-writes mask-shared-writes)
-        (output-from-runtime
-          (unsafe
-            (process_runtime.tl_process_output runtime)))))))
-
-;: Run a command and capture stdout, stderr, and exit status.
-(define (output [command : ProcessCommand]) : ResultProcessOutput
-  (output-with-creation-mask command false))
-
-;: Capture a Linux command with group/other write bits masked at creation.
-;: The child's other inherited mask bits and the parent's mask are preserved.
-(cfg
-  linux
-  (define (output-mask-shared-writes [command : ProcessCommand]) : ResultProcessOutput
-    (output-with-creation-mask command true)))
+      (output-from-runtime
+        (unsafe
+          (process_runtime.tl_process_output (runtime-command command)))))))
 
 ;: Run a command while inheriting the caller's stdout and stderr streams.
 ;:

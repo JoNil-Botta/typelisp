@@ -6389,11 +6389,13 @@
     [span : (__tl_dyn-array i64) (__tl_make-array i64 (+ n 1))]
     (for [bi (it.range 0 (+ n 1))]
       (set! (array-ref span bi) 0))
+    ;; IR order first: a block without a terminator keeps it whole.
+    (for [bi (it.range 0 n)]
+      (set! (array-ref order bi) bi)
+      (set! (array-ref pos bi) bi))
     (for [bi (it.range 0 n)]
       (let
         [instrs (blk-instrs seq bi)]
-        (set! (array-ref order bi) bi)
-        (set! (array-ref pos bi) bi)
         (when (< (layout-class instrs) 0) (return unit))
         (when (mark-back-span! lbls instrs bi (&mut span)) (set! back? true))))
     (for [bi (it.range 1 n)]

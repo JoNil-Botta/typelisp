@@ -31,6 +31,7 @@
 (import stdlib.test)
 (import stdlib.text_buf)
 (import stdlib.vector)
+(import (hashmap.hashmap i64 i64) as lmap)
 (import (vector.vector i64 core) as i64_vec)
 
 (define (unwrap-object [res : archive.ResultObject]) : archive.Object
@@ -2996,3 +2997,75 @@
             "target/exp/c293/layout_txt.o"
             "target/exp/c293/layout_txt.bin")
           "rotated-loop MIR binary exit code must match legacy")))))
+
+;; The blocks of a loop whose body (block 3) has no terminator and falls
+;; through into its latch (block 4); the entry jumps to the header (block 2),
+;; which exits to block 1. `lbls` maps each label to its block.
+(define (fallthrough-loop-blocks [lbls : (&mut lmap.Map)]) : ir.CompilerIrBlockList
+  (let
+    [bb (ir.compiler-ir-block-builder-with-capacity 5)]
+    [l0 (ir.compiler-ir-label "entry")]
+    [l1 (ir.compiler-ir-label "exit")]
+    [l2 (ir.compiler-ir-label "head")]
+    [l3 (ir.compiler-ir-label "body")]
+    [l4 (ir.compiler-ir-label "latch")]
+    [ib0 (ir.compiler-ir-instr-builder-with-capacity 1)]
+    [ib1 (ir.compiler-ir-instr-builder-with-capacity 1)]
+    [ib2 (ir.compiler-ir-instr-builder-with-capacity 1)]
+    [ib3 (ir.compiler-ir-instr-builder-with-capacity 1)]
+    [ib4 (ir.compiler-ir-instr-builder-with-capacity 1)]
+    (ir.compiler-ir-instr-builder-push! (&mut ib0) (ir.CompilerIrInstr.Jump l2))
+    (ir.compiler-ir-instr-builder-push!
+      (&mut ib1)
+      (ir.CompilerIrInstr.Return
+        (ir.CompilerIrMaybeValue.Some (ir.CompilerIrValue.Var 1))))
+    (ir.compiler-ir-instr-builder-push!
+      (&mut ib2)
+      (ir.CompilerIrInstr.Branch (ir.CompilerIrValue.Var 2) l3 l1))
+    (ir.compiler-ir-instr-builder-push!
+      (&mut ib3)
+      (ir.CompilerIrInstr.Mov 1 (ir.CompilerIrValue.Var 0) (ast.AstType.I64)))
+    (ir.compiler-ir-instr-builder-push! (&mut ib4) (ir.CompilerIrInstr.Jump l2))
+    (ir.compiler-ir-block-builder-push!
+      (&mut bb)
+      (ir.CompilerIrBlock.Block l0 (ir.compiler-ir-instr-builder-to-seq ib0)))
+    (ir.compiler-ir-block-builder-push!
+      (&mut bb)
+      (ir.CompilerIrBlock.Block l1 (ir.compiler-ir-instr-builder-to-seq ib1)))
+    (ir.compiler-ir-block-builder-push!
+      (&mut bb)
+      (ir.CompilerIrBlock.Block l2 (ir.compiler-ir-instr-builder-to-seq ib2)))
+    (ir.compiler-ir-block-builder-push!
+      (&mut bb)
+      (ir.CompilerIrBlock.Block l3 (ir.compiler-ir-instr-builder-to-seq ib3)))
+    (ir.compiler-ir-block-builder-push!
+      (&mut bb)
+      (ir.CompilerIrBlock.Block l4 (ir.compiler-ir-instr-builder-to-seq ib4)))
+    (lmap.insert-ref! lbls l0 0)
+    (lmap.insert-ref! lbls l1 1)
+    (lmap.insert-ref! lbls l2 2)
+    (lmap.insert-ref! lbls l3 3)
+    (lmap.insert-ref! lbls l4 4)
+    (ir.compiler-ir-block-builder-to-list bb)))
+
+(test
+  mir-block-layout-keeps-unterminated-block-order
+  ;; A block with no terminator falls through to its IR successor, so the
+  ;; whole function keeps IR order: every block is laid out exactly once.
+  (let
+    [lbls : lmap.Map (lmap.with-capacity 5)]
+    [blocks : ir.CompilerIrBlockList (fallthrough-loop-blocks (&mut lbls))]
+    [order : (__tl_dyn-array i64) (__tl_make-array i64 5)]
+    [pos : (__tl_dyn-array i64) (__tl_make-array i64 5)]
+    (match (& blocks)
+      [(Array seq)
+        (mir_leaf.layout-blocks! seq (& lbls) (&mut order) (&mut pos))])
+    (for [bi (iterator.range 0 5)]
+      (test.assert-i64-eq
+        (array-ref order bi)
+        bi
+        "an unterminated block keeps every block in IR order")
+      (test.assert-i64-eq
+        (array-ref pos bi)
+        bi
+        "an unterminated block keeps every block at its IR position"))))

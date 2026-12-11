@@ -2375,7 +2375,7 @@
       (if (lint_policy.lint-policy-rule-enabled?
         policy
         "manual-result-propagation")
-        (lint_manual_result.manual-result-scan-program program)
+        (lint_manual_result.manual-result-scan-program source program)
         (lint_manual_result.manual-result-scan-disabled))]
     [coverage : lint_match_coverage.CoverageScan
       (if (lint_policy.lint-policy-rule-enabled? policy "covered-match-arm")

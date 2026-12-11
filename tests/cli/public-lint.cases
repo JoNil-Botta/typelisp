@@ -1372,8 +1372,10 @@ stdout contains lint_manual_result.tl:41:3: manual Result propagation: the match
 stdout contains lint_manual_result.tl:48:7: manual Result propagation: the match passes the residual through unchanged
 stdout contains lint_manual_result.tl:56:7: manual Result propagation: the match passes the residual through unchanged
 stdout contains lint_manual_result.tl:64:14: manual Result propagation: the match passes the residual through unchanged
-stdout count = 4 manual Result propagation
-stderr contains manual-result-propagation: files 1 candidates 16 findings 4 extra-arms 1 missing-fact 0 macro-generated 0 unreliable 0 early-exit-forbidden 0 incompatible 3 option-carrier 1 variant-mismatch 0 transformed-residual 1 wildcard-payload 1 success-shape 2 residual-constructor 0 binder-mismatch 1 not-returned 2
+stdout contains lint_manual_result.tl:83:3: manual Result propagation: the match passes the residual through unchanged
+stdout contains lint_manual_result.tl:88:3: manual Result propagation: the match passes the residual through unchanged
+stdout count = 6 manual Result propagation
+stderr contains manual-result-propagation: files 1 candidates 16 findings 6 extra-arms 1 missing-fact 0 macro-generated 0 unreliable 0 early-exit-forbidden 0 incompatible 3 option-carrier 1 variant-mismatch 0 transformed-residual 1 wildcard-payload 1 success-shape 0 residual-constructor 0 binder-mismatch 1 not-returned 2
 stderr count = 1 ^manual-result-propagation: 
 step lint-manual-result-propagation-check
 run lint "{{dir}}/lint_manual_result.tl" --manual-result-propagation --format flat --check

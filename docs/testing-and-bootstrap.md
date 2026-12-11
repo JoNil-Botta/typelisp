@@ -107,7 +107,13 @@ rules.
 passes a Result residual through to the enclosing function, using the checked
 typecheck's semantic facts and the shared `try` compatibility query, and
 prints one inventory summary line (candidates and rejection categories) on
-stderr;
+stderr. Its `--fix` rewrites the match to `(try operand)`, or to
+`(let [binder (try operand)] body)` when the success arm continues with a body,
+keeping the operand and body text unchanged (a chain of nested candidate
+matches is fixed in one pass); the fix is withheld with a stable
+reason (`synthetic-origin`, `reordered-arms`, `unmappable-trivia`,
+`target-dependent`, `multi-form-arm`, `noncontiguous-source`) when it cannot be
+proved equivalent;
 The default `covered-match-arm` rule reports a match arm that the earlier
 arms together already cover (such as `_` after every variant), reading each scrutinee's
 enum and its declared variants from the checked typecheck; an arm the

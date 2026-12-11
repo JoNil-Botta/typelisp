@@ -216,6 +216,22 @@
       (set! i (+ i 1)))
     (shape (& v) i)))
 
+;; The pushes go to the caller's vector, so the fresh one stays empty.
+(define (push-elsewhere [other : (&mut iv.Vec)] [n : i64]) : i64
+  (let
+    [v : iv.Vec (iv.with-capacity n)]
+    [i : i64 0]
+    (while (< i n)
+      (iv.push-ref! other 0)
+      (set! i (+ i 1)))
+    (shape (& v) i)))
+
+(define (pushed-elsewhere [n : i64]) : i64
+  (let
+    [other : iv.Vec (iv.with-capacity n)]
+    [fresh : i64 (push-elsewhere (&mut other) n)]
+    (+ fresh (iv.len (& other)))))
+
 ;; One loop expression expanded twice: only the first starts from a fresh
 ;; vector.
 (defmacro (twice [loop : Expr] [between : Expr]) : unit
@@ -322,6 +338,7 @@
   (check "flat names" (flat-names 5) 505050)
   (check "shadowed push" (shadowed-push push-two 4) 408084)
   (check "shadowed build" (shadowed-build half-capacity 8) 808080)
+  (check "pushed elsewhere" (pushed-elsewhere 4) 404004)
   (check "repeated loop" (repeated-loop 5) 510100)
   (check "reused storage" (reused-storage) 0)
   (if (= failures 0)

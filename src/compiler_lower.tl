@@ -46484,7 +46484,7 @@
   [body : i64]) : i64
   (match (lower-zero-fill-node scope body)
     [(Begin items)
-      (match (lower-zero-fill-node scope (ast.ast-expr-list-get (& items) 0 0))
+      (match (lower-zero-fill-node scope (ast.ast-expr-list-get (& items) 0 -1))
         [(While test steps)
           (let
             [filled : i64
@@ -46495,8 +46495,8 @@
                   scope
                   bindings
                   test
-                  (ast.ast-expr-list-get (& steps) 0 0)
-                  (ast.ast-expr-list-get (& steps) 1 0))
+                  (ast.ast-expr-list-get (& steps) 0 -1)
+                  (ast.ast-expr-list-get (& steps) 1 -1))
                 -1)]
             (if (< filled 0)
               body
@@ -46509,10 +46509,14 @@
         [_ body])]
     [_ body]))
 
+;; Expression `id`, or a unit literal, which no ZERO-FILL shape accepts, for the
+;; -1 of a missing one: 0 is an ordinary id, and the pool read is unchecked.
 (define (lower-zero-fill-node [scope : LowerExprScope] [id : i64]) : ast.AstExpr
-  (lower-context-unspan
-    (& scope.ctx)
-    (& (tc_core.tc-context-expr-get scope.ctx id))))
+  (if (< id 0)
+    (Literal (Unit))
+    (lower-context-unspan
+      (& scope.ctx)
+      (& (tc_core.tc-context-expr-get scope.ctx id)))))
 
 ;; The name expression `id` reads, or -1.
 (define (lower-zero-fill-var [scope : LowerExprScope] [id : i64]) : i64
@@ -46573,11 +46577,11 @@
         [vector-node : i64
           (match (lower-zero-fill-node
             scope
-            (ast.ast-expr-list-get (& args) 0 0))
+            (ast.ast-expr-list-get (& args) 0 -1))
             [(Borrow _ _ place) place]
-            [_ 0])]
+            [_ -1])]
         [vector : i64 (lower-zero-fill-var scope vector-node)]
-        [value : i64 (ast.ast-expr-list-get (& args) 1 0)]
+        [value : i64 (ast.ast-expr-list-get (& args) 1 -1)]
         [element : i64 (lower-zero-fill-var scope value)]
         [zero? : bool (= (lower-zero-fill-literal scope value) 0)]
         [started? : bool false]
@@ -46618,7 +46622,7 @@
                           (=
                             (lower-zero-fill-var
                               scope
-                              (ast.ast-expr-list-get (& size) 0 0))
+                              (ast.ast-expr-list-get (& size) 0 -1))
                             bound))))]
                   [(or (< literal 0) (= name vector) (= name bound))
                     (set! ok false)]

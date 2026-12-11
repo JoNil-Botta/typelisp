@@ -1,0 +1,4 @@
+path	required	advisory	reason
+tests/integration/vector_zero_fill.tl	stage2-regalloc-backend-asm-shape-gates	@corpus	The c299-zero-fill assembly-shape cases build this fixture.
+tests/integration/vector_zero_fill_addr.tl	stage2-regalloc-backend-asm-shape-gates	@corpus	The c299-zero-fill assembly-shape cases build this fixture.
+tests/integration/vector_zero_fill_spoof.tl	stage2-regalloc-backend-asm-shape-gates	@corpus	The c299-zero-fill assembly-shape cases build this fixture.

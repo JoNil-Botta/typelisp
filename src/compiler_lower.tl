@@ -20615,7 +20615,7 @@
     (>= arm-body 0)
     (lower-type-inline-struct-or-enum? ctx resolved)
     (lower-type-register-resident? ctx resolved)
-    (tc_core.tc-borrowed-binding-by-value? ctx (ast.clone-ast-type resolved))
+    (tc_core.tc-borrowed-binding-by-value? ctx (deref resolved))
     (not
       (compiler-lower-function-state-name-written?
         (lower-state-function-state state)

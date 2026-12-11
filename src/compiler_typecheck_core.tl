@@ -3644,7 +3644,10 @@
   (let-lambda-pretyped-lease u64)
   ;; Active during post-typecheck SPMD classification passes that re-query
   ;; already-validated subexpressions without outer expected types.
-  (spmd-classifying? bool))
+  (spmd-classifying? bool)
+  ;; The atomic arena owners the spawn task bodies being checked may rewind
+  ;; or destroy, -2 for any (`tc-infer-selected-spawn`, #11467).
+  (worker-rewinds (__tl_dyn-array i64)))
 
 ;; Serialized identity allocation, not a registry of bodies or payloads.
 ;; Structural interner owners use a packed-key range and cannot supply this
@@ -11853,6 +11856,16 @@
             env
             (tc-context-expr-get ctx arena-id)
             (& arena-ty))]
+        ;; Allocating in an arena a live spawned worker may rewind (#11467).
+        [rewinds : TcNameIdList
+          (if tc-atomic-arena-owner-seen?
+            (tc-name-id-list-add
+              Nil
+              (tc-worker-rewind-of
+                (tc-selected-arena-operand-owner ctx env arena-id)))
+            Nil)]
+        [check-source : ownership.OwnershipSource
+          (tc-ownership-source-copy (& source))]
         [next : (TcSelectedSink store lease intern bind)
           (if (tc-name-id-list-empty? regions)
             (begin
@@ -11930,15 +11943,21 @@
                         ctx
                         body-env
                         (& body-ty))))))
-                (tc-selected-publish-primitive
-                  (ResultTcType.Ok result-ty)
+                (tc-selected-with-release-checks
+                  ctx
+                  env
+                  rewinds
                   syntax
-                  source
-                  (typed.TypedPrimitive.Builtin
-                    (tc-selected-form-code-in-arena)
-                    2)
-                  (tc-selected-children2 arena-occurrence body-occurrence)
-                  after)
+                  check-source
+                  (tc-selected-publish-primitive
+                    (ResultTcType.Ok result-ty)
+                    syntax
+                    source
+                    (typed.TypedPrimitive.Builtin
+                      (tc-selected-form-code-in-arena)
+                      2)
+                    (tc-selected-children2 arena-occurrence body-occurrence)
+                    after))
                 (TcSelectedResult.Ok
                   result-ty
                   TcSelectedOccurrence.Unrepresented
@@ -14695,11 +14714,24 @@
 ;; Human-readable binder name for atomic arena `owner` in diagnostics: for a
 ;; bare-annotated local owner, `owner` itself; for a generated atomic brand,
 ;; the innermost in-scope lexical binder holding that brand if any, else the
-;; brand id itself.
+;; brand id itself; for a worker-rewind owner, its arena's name behind
+;; `tc-worker-rewind-display-prefix`.
 (define (tc-atomic-owner-display-name
   [ctx : TcContext]
   [env : TcTypeEnv]
   [owner : i64]) : i64
+  (when
+    (>= (tc-worker-rewind-target owner) 0)
+    (return
+      (ci.intern-generated-canonical-name
+        (str_cat.str-cat
+          (tc-worker-rewind-display-prefix)
+          (tc-hygiene-name-text-id-for-session
+            (tc-context-structural-session ctx)
+            (tc-atomic-owner-display-name
+              ctx
+              env
+              (tc-worker-rewind-target owner)))))))
   (if (or
     (not (tc-generated-atomic-arena-brand-id? owner))
     (not (tc-type-env-scoped-runtime-active? env)))
@@ -16430,7 +16462,8 @@
   (let
     [checks : (__tl_dyn-array typed.TypedOccurrenceId)
       (tc-selected-no-occurrences)]
-    [cursor : TcNameIdList owners]
+    [cursor : TcNameIdList
+      (tc-selected-live-rewind-owners ctx env bindings owners)]
     ;; `-2`: every active atomic owner, for a callee that may rewind one
     ;; unnamed (#11304). In a lambda the outer users are checked where the
     ;; lambda is called instead, since that call may rewind too; a spawn
@@ -16441,6 +16474,7 @@
         Nil)]
     [pending? : bool true]
     [strict? : bool true]
+    (tc-selected-note-worker-rewinds! ctx env owners)
     (while (not (tc-name-id-list-empty? cursor))
       (let
         [owner : i64 (tc-name-id-list-head cursor)]
@@ -16534,6 +16568,138 @@
               (tc-env-lambda-level env)
               (tc-env-marker-level env (tc-spawn-task-level-marker-id)))))))
     (TcSelectedReleaseChecks.Ok checks)))
+
+;; `owners`, keeping each worker-rewind owner only while a worker holding it
+;; may still run, with -3 (every worker-rewind owner, for an arena whose
+;; owner is unknown) replaced by those (#11467).
+(define (tc-selected-live-rewind-owners
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [bindings : (& bindings TcSelectedBindings)]
+  [owners : TcNameIdList]) : TcNameIdList
+  (let
+    [all? : bool (tc-name-id-list-contains owners -3)]
+    [any? : bool all?]
+    [cursor : TcNameIdList owners]
+    [out : TcNameIdList Nil]
+    (while (not (tc-name-id-list-empty? cursor))
+      (let
+        [owner : i64 (tc-name-id-list-head cursor)]
+        (if (or (= owner -3) (>= (tc-worker-rewind-target owner) 0))
+          (set! any? true)
+          (set! out (tc-name-id-list-add out owner)))
+        (set! cursor (tc-name-id-list-rest cursor))))
+    (if (not any?)
+      owners
+      (begin
+        (set! cursor (tc-selected-active-atomic-owners ctx env bindings))
+        (while (not (tc-name-id-list-empty? cursor))
+          (let
+            [owner : i64 (tc-name-id-list-head cursor)]
+            (when
+              (and
+                (>= (tc-worker-rewind-target owner) 0)
+                (or all? (tc-name-id-list-contains owners owner)))
+              (set! out (tc-name-id-list-add out owner)))
+            (set! cursor (tc-name-id-list-rest cursor))))
+        out))))
+
+;; The worker-rewind owners of the atomic arenas a call's arguments `args`
+;; hand it to allocate in (-3 for one whose owner is unknown): a live
+;; spawned worker that may rewind one must be joined first (#11467).
+(define (tc-selected-arena-arg-rewinds
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [args : (& args ast.AstExprList)]
+  [params : (& params ast.AstTypeList)]) : TcNameIdList
+  (let
+    [out : TcNameIdList Nil]
+    (when
+      tc-atomic-arena-owner-seen?
+      (for [index
+        (iterator.range
+          0
+          (if (< (ast.ast-type-list-len params) args.len)
+            (ast.ast-type-list-len params)
+            args.len))]
+        (match (tc-arena-target
+          ctx
+          (&
+            (ast.ty-node-get
+              (ast.ast-type-list-get params index (ast.ast-type-id-fallback)))))
+          [(TcArenaTarget.No) unit]
+          [_
+            (set!
+              out
+              (tc-name-id-list-add
+                out
+                (tc-worker-rewind-of
+                  (tc-selected-arena-operand-owner
+                    ctx
+                    env
+                    (ast.ast-expr-list-get args index 0)))))])))
+    out))
+
+;; The worker-rewind owner of atomic arena `owner`, or -3 for any when the
+;; owner is unknown (negative).
+(define (tc-worker-rewind-of [owner : i64]) : i64
+  (if (< owner 0)
+    -3
+    (tc-worker-rewind-owner-id owner)))
+
+;; The atomic arena owner an arena operand `id` names (a variable, or a
+;; borrow of one), or -1.
+(define (tc-selected-arena-operand-owner
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [id : i64]) : i64
+  (match (ast.ast-expr-unspan-with-segment-bases
+    (tc-context-expr-segment-bases ctx)
+    (& (tc-context-expr-get ctx id)))
+    [(ast.AstExpr.Borrow _ _ place)
+      (tc-selected-arena-operand-owner ctx env place)]
+    [(ast.AstExpr.Var name)
+      (match (tc-var-binding-after-local-field-check-mode
+        ctx
+        env
+        name
+        (tc-hygiene-name-text-id-for-session
+          (tc-context-structural-session ctx)
+          name)
+        false)
+        [(ResultTcBinding.Ok ty _ _)
+          (match (tc-arena-target ctx (& ty))
+            [(TcArenaTarget.Target _ _ (TcMaybeNameId.Some brand)) brand]
+            [_
+              (if (tc-atomic-arena-owner-any-active-id? env name)
+                name
+                -1)])]
+        [_ -1])]
+    [_ -1]))
+
+;; In a spawn task body, the worker may rewind or destroy `owners` (-2: any)
+;; here: note them for its spawn (`tc-infer-selected-spawn`, #11467).
+(define (tc-selected-note-worker-rewinds!
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [owners : TcNameIdList]) : unit
+  (when
+    (> (tc-env-marker-level env (tc-spawn-task-level-marker-id)) 0)
+    (let
+      [state : TcBodyState (tc-context-body-state ctx)]
+      [noted : (__tl_dyn-array i64)
+        (tc-body-worker-rewinds-swap! state (tc-selected-no-i64s))]
+      [cursor : TcNameIdList owners]
+      (while (not (tc-name-id-list-empty? cursor))
+        (let
+          [owner : i64 (tc-name-id-list-head cursor)]
+          (when
+            (or
+              (= owner -2)
+              (and (>= owner 0) (< (tc-worker-rewind-target owner) 0)))
+            (tc-selected-i64s-push! (&mut noted) owner))
+          (set! cursor (tc-name-id-list-rest cursor))))
+      (tc-body-worker-rewinds-set! state noted))))
 
 ;; The atomic owners that may have thread users here: each with a thread
 ;; users marker, and each a thread handle in scope holds (#11304).
@@ -22736,45 +22902,136 @@
               [_ ast.AstType.Never])]
           (match (& task)
             [(ast.AstType.Func _ _)
-              (match (let
-                [saved : TcTypeEnvScopedRuntimeSave
-                  (tc-type-env-scoped-runtime-save env)]
+              (let
+                [state : TcBodyState (tc-context-body-state ctx)]
+                [outer : (__tl_dyn-array i64)
+                  (tc-body-worker-rewinds-swap! state (tc-selected-no-i64s))]
                 [checked : (TcSelectedResult store lease intern bind)
-                  (tc-infer-selected-direct-closure
-                    ctx
-                    ;; The task body is a release-check root: no may-rewind
-                    ;; call checks it (#11304).
-                    (tc-bind-runtime-marker-id
-                      env
-                      (tc-spawn-task-level-marker-id)
-                      (ast.ast-ty-array
-                        (& (Unit))
-                        (+ (tc-env-lambda-level env) 1))
-                      Other)
-                    arg-id
-                    (ResultTcType.Ok task)
-                    (tc-ownership-source-copy (& source))
-                    sink)]
-                (tc-type-env-scoped-runtime-restore! saved)
-                checked)
-                [(TcSelectedResult.Err message next)
-                  (TcSelectedResult.Err message next)]
-                [(TcSelectedResult.Ok _ closure next)
-                  (match closure
-                    [(TcSelectedOccurrence.Unrepresented)
-                      (tc-selected-unrepresented (ResultTcType.Ok ty) next)]
-                    [(TcSelectedOccurrence.Selected child)
-                      (tc-selected-publish
-                        (ResultTcType.Ok ty)
-                        syntax
-                        (& source)
-                        (typed.TypedOperation.Primitive
-                          (typed.TypedPrimitive.Builtin
-                            (tc-selected-form-code-spawn)
-                            1))
-                        (__tl_make-array child)
-                        next)])])]
+                  (let
+                    [saved : TcTypeEnvScopedRuntimeSave
+                      (tc-type-env-scoped-runtime-save env)]
+                    [checked : (TcSelectedResult store lease intern bind)
+                      (tc-infer-selected-direct-closure
+                        ctx
+                        ;; The task body is a release-check root: no
+                        ;; may-rewind call checks it (#11304).
+                        (tc-bind-runtime-marker-id
+                          env
+                          (tc-spawn-task-level-marker-id)
+                          (ast.ast-ty-array
+                            (& (Unit))
+                            (+ (tc-env-lambda-level env) 1))
+                          Other)
+                        arg-id
+                        (ResultTcType.Ok task)
+                        (tc-ownership-source-copy (& source))
+                        sink)]
+                    (tc-type-env-scoped-runtime-restore! saved)
+                    checked)]
+                [rewound : (__tl_dyn-array i64)
+                  (tc-body-worker-rewinds-swap! state (tc-selected-no-i64s))]
+                ;; An enclosing spawn task's worker spawned this one; outside
+                ;; every task the notes end with the task.
+                (when
+                  (>
+                    (tc-env-marker-level env (tc-spawn-task-level-marker-id))
+                    0)
+                  (for [i (iterator.range 0 (array-length rewound))]
+                    (tc-selected-i64s-push! (&mut outer) (array-ref rewound i)))
+                  (tc-body-worker-rewinds-set! state outer))
+                (match checked
+                  [(TcSelectedResult.Err message next)
+                    (TcSelectedResult.Err message next)]
+                  [(TcSelectedResult.Ok _ closure next)
+                    (let
+                      [owners : TcNameIdList
+                        (tc-selected-worker-rewound-owners
+                          ctx
+                          env
+                          (& ty)
+                          (& rewound))]
+                      [handle : ast.AstType (tc-tag-regions owners ty)]
+                      (match (tc-selected-worker-rewind-ambient-error
+                        ctx
+                        env
+                        owners)
+                        [(TcMaybeString.Some message)
+                          (TcSelectedResult.Err
+                            (tc-ctx-locate-error
+                              ctx
+                              (& (tc-context-expr-get ctx arg-id))
+                              message)
+                            next)]
+                        [(TcMaybeString.No)
+                          (match closure
+                            [(TcSelectedOccurrence.Unrepresented)
+                              (tc-selected-unrepresented
+                                (ResultTcType.Ok handle)
+                                next)]
+                            [(TcSelectedOccurrence.Selected child)
+                              (tc-selected-publish
+                                (ResultTcType.Ok handle)
+                                syntax
+                                (& source)
+                                (typed.TypedOperation.Primitive
+                                  (typed.TypedPrimitive.Builtin
+                                    (tc-selected-form-code-spawn)
+                                    1))
+                                (__tl_make-array child)
+                                next)])]))]))]
             [_ (tc-selected-unrepresented (ResultTcType.Ok ty) sink)])))]))
+
+;; The worker-rewind owners of the atomic arenas a spawn result `ty` holds
+;; that its task may rewind or destroy (`rewound`, -2: any) (#11467).
+(define (tc-selected-worker-rewound-owners
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [ty : (& ty ast.AstType)]
+  [rewound : (& rewound (__tl_dyn-array i64))]) : TcNameIdList
+  (let
+    [out : TcNameIdList Nil]
+    [cursor : TcNameIdList
+      (if (= (array-length (deref rewound)) 0)
+        Nil
+        (tc-thread-user-atomic-owners ctx env ty))]
+    (while (not (tc-name-id-list-empty? cursor))
+      (let
+        [owner : i64 (tc-name-id-list-head cursor)]
+        (when
+          (and
+            (< (tc-worker-rewind-target owner) 0)
+            (or
+              (tc-selected-i64-member? rewound -2)
+              (tc-selected-i64-member? rewound owner)))
+          (set! out (tc-name-id-list-add out (tc-worker-rewind-owner-id owner))))
+        (set! cursor (tc-name-id-list-rest cursor))))
+    out))
+
+;; A worker that may rewind an atomic arena cannot start while this thread
+;; allocates in that arena implicitly (an enclosing `in-arena`) (#11467).
+(define (tc-selected-worker-rewind-ambient-error
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [owners : TcNameIdList]) : TcMaybeString
+  (let
+    [cursor : TcNameIdList owners]
+    (while (not (tc-name-id-list-empty? cursor))
+      (let
+        [owner : i64 (tc-worker-rewind-target (tc-name-id-list-head cursor))]
+        (when
+          (tc-active-region-owned-by-arena-id? env owner)
+          (return
+            (TcMaybeString.Some
+              (tc-kind-message
+                (cdiag.CompilerTypecheckKind.ArenaOwnership)
+                (str_cat.str-cat
+                  "typecheck: cannot spawn a worker that may rewind atomic arena `"
+                  (tc-hygiene-name-text-id-for-session
+                    (tc-context-structural-session ctx)
+                    (tc-atomic-owner-display-name ctx env owner))
+                  "` while this thread allocates in it")))))
+        (set! cursor (tc-name-id-list-rest cursor))))
+    TcMaybeString.No))
 
 ;; A safe thread spawn: its one operand, the task closure, moves into the
 ;; new thread.
@@ -25359,7 +25616,17 @@
                                     (tc-selected-with-release-checks
                                       ctx
                                       env
-                                      rel
+                                      ;; An arena argument it may allocate
+                                      ;; in (#11467).
+                                      (if spawn?
+                                        rel
+                                        (tc-name-id-list-add-all
+                                          rel
+                                          (tc-selected-arena-arg-rewinds
+                                            ctx
+                                            env
+                                            args
+                                            (& params))))
                                       syntax
                                       (tc-ownership-source-copy (& source))
                                       (tc-selected-with-region-ends
@@ -29445,7 +29712,8 @@
         false
         (__tl_make-array i64 0)
         (cast 0 : u64)
-        false))
+        false
+        (__tl_make-array i64 0)))
     (TcBodyState
       (cast
         (unsafe
@@ -29469,6 +29737,24 @@
   [serial : u64]) : unit
   (unsafe
     (set! (deref (tc-body-state-ptr state)).let-lambda-pretyped-lease serial)))
+
+;; Replace the owners the spawn task bodies being checked may rewind with
+;; `owners`, returning the replaced ones.
+(define (tc-body-worker-rewinds-swap!
+  [state : TcBodyState]
+  [owners : (__tl_dyn-array i64)]) : (__tl_dyn-array i64)
+  (let
+    [old : (__tl_dyn-array i64)
+      (unsafe
+        (deref (tc-body-state-view state)).worker-rewinds)]
+    (tc-body-worker-rewinds-set! state owners)
+    old))
+
+(define (tc-body-worker-rewinds-set!
+  [state : TcBodyState]
+  [owners : (__tl_dyn-array i64)]) : unit
+  (unsafe
+    (set! (deref (tc-body-state-ptr state)).worker-rewinds owners)))
 
 ;; Open the named body's synchronization owner proofs, or close them.
 (define (tc-body-sync-proof-open! [state : TcBodyState] [open? : bool]) : unit
@@ -39208,6 +39494,34 @@
   (or
     (tc-generated-ordinary-arena-brand-id? name-id)
     (tc-generated-atomic-arena-brand-id? name-id)))
+
+;; A spawned worker that may rewind atomic arena owner `owner` holds this
+;; pseudo atomic owner too: its thread handle carries the region, so the
+;; handle is tracked as that owner's thread user, and a use of `owner` while
+;; the handle is unjoined is checked like a rewind against it (#11467).
+(define (tc-worker-rewind-prefix) : String
+  "arena-brand/atomic#worker-rewind/")
+
+;; Diagnostics name a worker-rewind owner's binder by this generated name
+;; (`tc-atomic-owner-display-name`).
+(define (tc-worker-rewind-display-prefix) : String
+  "worker-rewind:")
+
+(define (tc-worker-rewind-owner-id [owner : i64]) : i64
+  (ci.intern-generated-canonical-name
+    (str_cat.str-cat (tc-worker-rewind-prefix) (string.int->string owner))))
+
+;; The atomic arena owner whose worker-rewind owner is `name-id`, or -1.
+(define (tc-worker-rewind-target [name-id : i64]) : i64
+  (if (tc-generated-arena-brand-with-prefix-id?
+    name-id
+    (tc-worker-rewind-prefix))
+    (let
+      [text : String (ci.intern-str name-id)]
+      [start : i64 (string.string-length (tc-worker-rewind-prefix))]
+      (string.>int
+        (string.substring text start (- (string.string-length text) start))))
+    -1))
 
 (define (tc-return-type-id) : i64
   cbi.compiler-builtin-id-tc-return-type)
@@ -149977,6 +150291,25 @@
       (tc-located-error
         (tc-selected-source-span (& diagnostic.source))
         (cond
+          ;; A use of an arena a live spawned worker may rewind (#11467).
+          [(tc-diag-string-prefix? (& owner) (tc-worker-rewind-display-prefix))
+            (str_cat.str-cat
+              (cdiag.compiler-diagnostic-typecheck-tag (ArenaOwnership))
+              "typecheck: cannot use atomic arena `"
+              (string.substring
+                owner
+                (string.string-length (tc-worker-rewind-display-prefix))
+                (-
+                  (string.string-length owner)
+                  (string.string-length (tc-worker-rewind-display-prefix))))
+              (if (= diagnostic.exit 7)
+                (str_cat.str-cat
+                  "` while spawned worker `"
+                  (string.copy (& name))
+                  "` may rewind it; join `"
+                  name
+                  "` first")
+                "` while an unjoined spawned worker may rewind it"))]
           [(= diagnostic.exit 6)
             (str_cat.str-cat
               (cdiag.compiler-diagnostic-typecheck-tag (ArenaOwnership))

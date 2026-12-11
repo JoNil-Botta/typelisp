@@ -1,0 +1,84 @@
+# Prebuilt (--extra-tli) and source parity for #11467: a spawned worker that
+# calls a helper whose summary says it may with-escape its arena parameter
+# conflicts with the spawner's allocation into the captured atomic arena until
+# join; a worker calling a helper that only allocates does not. Run by
+# scripts/verify-public-tools.sh.
+do none
+target -
+opt -
+
+case worker-rewind-helper-extra-tli
+file lib/wr.tl
+(import stdlib.arena)
+(import stdlib.string)
+
+(define (rewind-it [a : arena.Arena]) : i64
+  (with-escape a (string.string-length (string.append "xx" "yy"))))
+
+(define (alloc-it [a : arena.Arena]) : i64
+  (string.string-length (in-arena a (string.append "xx" "yy"))))
+end-file
+file lib/root.tl
+(import wr)
+
+(define (main) : i64 0)
+end-file
+file use/neg.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import stdlib.thread)
+(import (thread.handle i64) as ti)
+(import wr)
+
+(define (main) : i64
+  (let
+    [owner (arena.make-atomic)]
+    (match (ti.spawn
+      (lambda () : i64
+        (wr.rewind-it owner)))
+      [(ti.I64SpawnErr _) 1]
+      [(ti.I64SpawnOk w)
+        (let
+          [t2 (in-arena owner (string.append "main" "-alloc"))]
+          (+ (string.string-length t2) (ti.join-value-or (ti.join w) -1)))])))
+end-file
+file use/ok.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import stdlib.thread)
+(import (thread.handle i64) as ti)
+(import wr)
+
+(define (main) : i64
+  (let
+    [owner (arena.make-atomic)]
+    (match (ti.spawn
+      (lambda () : i64
+        (wr.alloc-it owner)))
+      [(ti.I64SpawnErr _) 1]
+      [(ti.I64SpawnOk w)
+        (let
+          [t2 (in-arena owner (string.append "main" "-alloc"))]
+          (+ (string.string-length t2) (ti.join-value-or (ti.join w) -1)))])))
+end-file
+step emit-wr-tli
+run compile "{{dir}}/lib/root.tl" --emit-tli --target {{host-target}} -o "{{dir}}/wr.tli"
+exit 0
+stderr empty
+step prebuilt-worker-rewind-reject
+run compile "{{dir}}/use/neg.tl" --extra-tli "{{dir}}/wr.tli" --target {{host-target}} -o "{{dir}}/neg.s"
+exit nonzero
+stderr contains error[E0212]: typecheck: cannot use atomic arena `owner` while spawned worker `w` may rewind it; join `w` first
+step prebuilt-worker-alloc-accept
+run compile "{{dir}}/use/ok.tl" --extra-tli "{{dir}}/wr.tli" --target {{host-target}} -o "{{dir}}/ok.s"
+exit 0
+stderr empty
+step source-worker-rewind-reject
+sh cp "{{dir}}/lib/wr.tl" "{{dir}}/use/"
+run compile "{{dir}}/use/neg.tl" --target {{host-target}} -o "{{dir}}/neg.s"
+exit nonzero
+stderr contains error[E0212]: typecheck: cannot use atomic arena `owner` while spawned worker `w` may rewind it; join `w` first
+step source-worker-alloc-accept
+run compile "{{dir}}/use/ok.tl" --target {{host-target}} -o "{{dir}}/ok.s"
+exit 0
+stderr empty

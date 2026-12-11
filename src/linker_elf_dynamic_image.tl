@@ -23,6 +23,9 @@
 (import linker_elf_static_layout as layout)
 (import linker_elf_static_unwind as unwind)
 (import linker_elf_static_sframe as sframe)
+(import linker_elf_static_backtrace as backtrace)
+(import linker_elf_static_dwarf as dwarf)
+(import linker_elf_static_dwarf_profile as dwarf_profile)
 (import linker_elf_dynamic_bind as bind)
 (import linker_elf_dynamic_image_got as relaxation)
 (import linker_elf_dynamic_loader as loader)
@@ -276,7 +279,9 @@
     (patched-class? class)
     (= class input.unwind)
     (= class input.unwind-index)
-    (= class input.sframe)))
+    (= class input.sframe)
+    (= class input.backtrace-map)
+    (= class input.backtrace-strings)))
 
 (define (filled [n : i64] [value : i64]) : (__tl_dyn-array i64)
   (let
@@ -727,8 +732,9 @@
   ;; The TLS template (PT_TLS): .tdata's start to .tbss's memory end, aligned
   ;; to the larger alignment of the two.
   (tls layout.Range)
-  ;; TypeLisp's abort rows (`tl_abort_sites`), inside the .rodata range.
-  (rows layout.Range))
+  ;; TypeLisp's runtime tables, inside the .rodata range, by `table-classes`:
+  ;; the backtrace map and strings, then the abort rows.
+  (tables (Array layout.Range 3)))
 
 (define (table!
   [l : (&mut Layout)]
@@ -800,7 +806,7 @@
         0
         (make-array layout.Range 3)
         (layout.Range 0 0 0)
-        (layout.Range 0 0 0))]
+        (make-array layout.Range 3))]
     [aligns : (Array i64 22)
       (array 1 8 8 1 2 8 8 8 16 1 1 4 8 8 1 1 8 8 8 8 1 1)]
     [cursor : i64 (+ 64 (* 56 headers))]
@@ -828,22 +834,24 @@
     (for [k (iterator.range 0 4)]
       (when
         (= k 1)
-        (let
-          [a : i64 (class-alignment g input.abort-rows)]
-          [start : i64 (align cursor a)]
-          (match (layout.place-class! g input.abort-rows start)
-            [(Ok end)
-              (set! l.rows (layout.Range start end a))
-              (set!
-                (array-ref l.ranges rodata)
-                (layout.Range
-                  (if (> (range-size (& l) rodata) 0)
-                    (array-ref l.ranges rodata).start
-                    start)
-                  end
-                  (max-i64 (array-ref l.ranges rodata).alignment a)))
-              (set! cursor end)]
-            [(Err why) (return (Err why))])))
+        (for [t (iterator.range 0 3)]
+          (let
+            [class : i64 (array-ref table-classes t)]
+            [a : i64 (class-alignment g class)]
+            [start : i64 (align cursor a)]
+            (match (layout.place-class! g class start)
+              [(Ok end)
+                (set! (array-ref l.tables t) (layout.Range start end a))
+                (set!
+                  (array-ref l.ranges rodata)
+                  (layout.Range
+                    (if (> (range-size (& l) rodata) 0)
+                      (array-ref l.ranges rodata).start
+                      start)
+                    end
+                    (max-i64 (array-ref l.ranges rodata).alignment a)))
+                (set! cursor end)]
+              [(Err why) (return (Err why))]))))
       (set!
         cursor
         (match (class!
@@ -957,13 +965,32 @@
     a
     b))
 
+;; TypeLisp's runtime tables, placed at the end of the read-only data.
+(define table-classes : (Array i64 3)
+  (array input.backtrace-map input.backtrace-strings input.abort-rows))
+
+;; 1 + the `table-classes` index of a table boundary's class, or 0.
+(define (table-of [section : i64]) : i64
+  (let
+    [class : i64 (layout.boundary-class section)]
+    (cond
+      [(= class input.backtrace-map) 1]
+      [(= class input.backtrace-strings) 2]
+      [(= class input.abort-rows) 3]
+      [else 0])))
+
 ;; The output section that holds an input section.
 (define (output-kind [section : (& graph.LinkSection)]) : i64
   (let
     [class : i64 section.class]
     (cond
       [(= class input.code) text]
-      [(or (= class input.rodata) (= class input.abort-rows)) rodata]
+      [(or
+          (= class input.rodata)
+          (= class input.abort-rows)
+          (= class input.backtrace-map)
+          (= class input.backtrace-strings))
+        rodata]
       [(relro-data? section) relro-data]
       [(= class input.data) data]
       [(= class input.tdata) tdata]
@@ -1023,8 +1050,15 @@
         (+ (array-ref g.sections.slots sym.section).offset sym.value)]
       [(= (layout.boundary-class sym.section) input.data)
         (layout.array-boundary (& l.arrays) sym.section)]
-      [(= sym.section input.first-row) l.rows.start]
-      [(= sym.section input.past-rows) l.rows.end]
+      [(> (table-of sym.section) 0)
+        (let
+          [r : layout.Range (array-ref l.tables (- (table-of sym.section) 1))]
+          (if (or
+            (= sym.section input.first-map)
+            (= sym.section input.first-string)
+            (= sym.section input.first-row))
+            r.start
+            r.end))]
       [(= sym.section graph.absolute) (- sym.value l.base)]
       [else 0])))
 
@@ -1748,21 +1782,24 @@
         (graph.root! g i (gc.RetainAll)))))
   (graph.mark! g))
 
-;; TypeLisp's static tables fail closed rather than being dropped.
-(define (unsupported-reason [class : i64]) : String
+;; Tables this writer does not write fail closed rather than being dropped:
+;; an input .eh_frame_hdr, and the backtrace map outside an ET_EXEC, whose
+;; rows hold absolute addresses at the static image base.
+(define (unsupported-reason [class : i64] [exec : bool]) : String
   (cond
-    [(or
-        (= class input.backtrace-map)
-        (= class input.backtrace-strings)
-        (= class input.unwind-index))
+    [(= class input.unwind-index)
       "TypeLisp's static tables are not written into a dynamic image"]
+    [(and
+        (not exec)
+        (or (= class input.backtrace-map) (= class input.backtrace-strings)))
+      "TypeLisp's backtrace map is written only into a dynamic ET_EXEC"]
     [else ""]))
 
-(define (reject-tables [g : (& r graph.Graph)]) : graph.Status
+(define (reject-tables [g : (& r graph.Graph)] [exec : bool]) : graph.Status
   (for [i (iterator.range 0 g.sections.len)]
     (let
       [s : (& r graph.LinkSection) (& (array-ref g.sections.slots i))]
-      [why : String (unsupported-reason s.class)]
+      [why : String (unsupported-reason s.class exec)]
       (when
         (and
           (> (string.string-length (& why)) 0)
@@ -1777,6 +1814,28 @@
   (cat.str-cat
     "dynamic image: table encoding failed at "
     (string.copy (& check.error.field))))
+
+;; The backtrace map's and strings' boundaries, as the static image gives them.
+(define (provide-backtrace-bounds! [g : (&mut r graph.Graph)]) : graph.Status
+  (try
+    (layout.provide-boundary!
+      g
+      "__start_tl_backtrace_map_data"
+      input.first-map
+      0))
+  (try
+    (layout.provide-boundary! g "__stop_tl_backtrace_map_data" input.past-map 0))
+  (try
+    (layout.provide-boundary!
+      g
+      "__start_tl_backtrace_string_data"
+      input.first-string
+      0))
+  (layout.provide-boundary!
+    g
+    "__stop_tl_backtrace_string_data"
+    input.past-string
+    0))
 
 ;; Link the graph's objects, already added and resolved, against the
 ;; selection's DSOs into a PIE, ET_EXEC or DSO image.
@@ -1808,9 +1867,12 @@
     (match (select-all! g)
       [(Ok) unit]
       [(Err why) (return (Err why))])
-    (match (reject-tables g)
+    (match (reject-tables g (not (bind.position-independent? (& plan.output))))
       [(Ok) unit]
       [(Err why) (return (Err why))])
+    (match (backtrace.prepare! g)
+      [(Ok) unit]
+      [(Err why) (return (fail why))])
     ;; GNU's linker boundaries; `address-of` resolves only the constructor
     ;; arrays' and section-relative ones, so any other fails closed here.
     (match (layout.provide-boundaries! g)
@@ -1837,13 +1899,21 @@
         0)
         [(Ok) unit]
         [(Err why) (return (fail why))]))
+    (when
+      (any? [i (iterator.range 0 g.sections.len)]
+        (let
+          [sec : (& r graph.LinkSection) (& (array-ref g.sections.slots i))]
+          (and (= sec.class input.backtrace-map) (graph.section-live? g sec))))
+      (match (provide-backtrace-bounds! g)
+        [(Ok) unit]
+        [(Err why) (return (fail why))]))
     (graph.resolve-winners! g)
     (for [i (iterator.range 0 g.symbols.len)]
       (let
         [sym : (& r graph.LinkSymbol) (& (array-ref g.symbols.slots i))]
         [class : i64 (layout.boundary-class sym.section)]
         (when
-          (and (> class 0) (!= class input.data) (!= class input.abort-rows))
+          (and (> class 0) (!= class input.data) (= (table-of sym.section) 0))
           (return
             (fail
               (cat.str-cat
@@ -2334,6 +2404,36 @@
             (& present)
             undefined))))))
 
+;; The static writer's plan of the ranges its backtrace and DWARF passes
+;; read: the backtrace strings. Both resolve addresses at the static image
+;; base, which only an ET_EXEC shares (a PIE or DSO has neither table).
+(define (static-plan [l : (& Layout)]) : layout.Plan
+  (let
+    [p : layout.Plan
+      (layout.Plan
+        (make-array layout.Range 12)
+        (make-array layout.Range 3)
+        0
+        0
+        (__tl_make-array layout.DebugSection 0))]
+    (set! (array-ref p.ranges input.backtrace-strings) (array-ref l.tables 1))
+    p))
+
+(defenum DebugResult
+  (Ok (__tl_dyn-array layout.DebugSection))
+  (Err String))
+
+;; The inputs' TypeLisp DWARF, which the driver keeps only on request,
+;; relocated by the static writer's pass; in a PIE or DSO it stays unwritten.
+(define (debug-sections! [g : (&mut r graph.Graph)] [l : (& Layout)]) : DebugResult
+  (if (= l.base layout.image-base)
+    (let
+      [p : layout.Plan (static-plan l)]
+      (match (dwarf.prepare! g (&mut p))
+        [(Ok) (Ok p.debug)]
+        [(Err why) (Err why)]))
+    (Ok (__tl_make-array layout.DebugSection 0))))
+
 (define (by-symbol [s : (& Slots)] [symbol : i64]) : i64
   (array-ref s.row symbol))
 
@@ -2411,9 +2511,14 @@
     [needed : i64 selection.needed.len]
     [names-table : buf.ByteBufBuilder (buf.byte-buf-builder-new)]
     [headers : buf.ByteBufBuilder (buf.byte-buf-builder-new)]
+    [debug : (__tl_dyn-array layout.DebugSection)
+      (match (debug-sections! g l)
+        [(Ok sections) sections]
+        [(Err why) (return (fail why))])]
     [sections : (__tl_dyn-array ImageSection)
-      (__tl_make-array ImageSection section-kinds)]
+      (__tl_make-array ImageSection (+ section-kinds (array-length debug)))]
     [shown : i64 0]
+    [debug-end : i64 l.file-end]
     (buf.byte-buf-builder-push (&mut names-table) (cast 0 : u8))
     (for [kind (iterator.range 0 section-kinds)]
       (when
@@ -2453,6 +2558,26 @@
                 1)
               (entry-size kind)))
           (+= shown 1))))
+    ;; The DWARF sections follow the loaded bytes, before .shstrtab.
+    (for [i (iterator.range 0 (array-length debug))]
+      (let
+        [part : (& debug layout.DebugSection) (& (array-ref debug i))]
+        [n : i64 (array-length part.bytes)]
+        (set!
+          (array-ref sections shown)
+          (ImageSection
+            (dwarf_profile.name part.slot)
+            1
+            0
+            0
+            debug-end
+            n
+            0
+            0
+            1
+            0))
+        (+= shown 1)
+        (+= debug-end n)))
     (let
       [shstrtab : i64 (+ shown 1)]
       [name-offsets : (__tl_dyn-array i64) (__tl_make-array i64 (+ shown 1))]
@@ -2466,8 +2591,8 @@
         (&mut names-table)
         ".shstrtab")
       (let
-        [names-at : i64 l.file-end]
-        [sh-at : i64 (align (+ l.file-end names-table.len) 8)]
+        [names-at : i64 debug-end]
+        [sh-at : i64 (align (+ debug-end names-table.len) 8)]
         [total : i64 (+ sh-at (* (+ shown 2) 64))]
         [out : (__tl_dyn-array u8) (__tl_make-array u8 total)]
         [relocations : reloc_vec.Vec (reloc_vec.new)]
@@ -2557,6 +2682,14 @@
                     [(Ok) unit]
                     [(Err why) (return (Err why))])
                   (set! e (array-ref g.edges.slots e).next))))))
+        ;; The backtrace map's code and string addresses, at the ET_EXEC base,
+        ;; and the DWARF bytes.
+        (backtrace.relocate! (&mut out) g (& (static-plan l)))
+        (let
+          [at : i64 l.file-end]
+          (for [i (iterator.range 0 (array-length debug))]
+            (copy-bytes! (&mut out) at (& (array-ref debug i).bytes))
+            (+= at (array-length (array-ref debug i).bytes))))
         ;; GOT slots: GLOB_DAT for dynamic symbols, RELATIVE for local ones,
         ;; the value itself for absolute ones and 0 for undefined ones.
         (for [i (iterator.range 0 s.got-symbols.len)]

@@ -10168,15 +10168,6 @@
 (define (ast-expr-return [inner : i64]) : i64
   (ast-node-push (Return inner)))
 
-(define (ast-expr-ptr-to-int [ptr : i64]) : i64
-  (ast-node-push (PtrToInt ptr)))
-
-(define (ast-expr-string-data [value : i64]) : i64
-  (ast-node-push (StringData value)))
-
-(define (ast-expr-syscall [args : AstExprList]) : i64
-  (ast-node-push (Syscall args)))
-
 (define (ast-expr-spanned-with-pools
   [pools : (& pools AstNodePoolContext)]
   [inner : i64]

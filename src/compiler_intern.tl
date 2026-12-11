@@ -570,9 +570,6 @@
     0
     0))
 
-(define (intern-structural-table-new) : InternStructuralTable
-  (intern-structural-table-new-in-arena (tl_arena_current)))
-
 (define (intern-structural-table-reinitialize-in-arena!
   [cell : (&mut cell (__tl_dyn-array InternStructuralTable))]
   [arena-handle : i64]) : unit
@@ -4591,10 +4588,6 @@
   [state : (&mut state InternCompatState)]) : unit
   (intern-core-persistent-arena-floor-refresh! (&mut state.core)))
 
-(define (intern-compat-state-persistent-arena-floor-ensure!
-  [state : (&mut state InternCompatState)]) : unit
-  (intern-core-persistent-arena-floor-ensure! (&mut state.core)))
-
 (define (intern-compat-state-persistent-arena-reset-to-floor!
   [state : (&mut state InternCompatState)]) : unit
   (intern-core-persistent-arena-reset-to-floor! (&mut state.core)))
@@ -4617,13 +4610,6 @@
     (array-ref state.reset-generation 0)
     (array-ref state.core 0).reset-generation))
 
-(define (intern-compat-state-persistent-substring-ref
-  [state : (& state InternCompatState)]
-  [text : (& text str)]
-  [start : i64]
-  [len : i64]) : String
-  (intern-core-persistent-substring (& (array-ref state.core 0)) text start len))
-
 (define (intern-compat-state-persistent-substring
   [state : (&mut state InternCompatState)]
   [text : (& text str)]
@@ -4635,14 +4621,6 @@
   [state : (&mut state InternCompatState)]
   [text : (& text str)]) : String
   (intern-core-persistent-copy (& (array-ref state.core 0)) text))
-
-(define (intern-compat-state-intern-ready-ref
-  [state : (& state InternCompatState)]
-  [name : (& name str)]) : i64
-  (let
-    [core-cell : (__tl_dyn-array CompilerInternCore)
-      (owned_view.compiler-owned-reference-shared-view (& state.core))]
-    (intern-core-intern-ready! (&mut (array-ref core-cell 0)) name)))
 
 (define (intern-compat-state-ensure-ready!
   [state : (&mut state InternCompatState)]) : unit
@@ -4824,25 +4802,8 @@
 (define (intern-persistent-arena-floor-refresh!) : unit
   (intern-core-persistent-arena-floor-refresh-ptr! (intern-active-core-mut-ptr)))
 
-(define (intern-persistent-arena-floor-ensure!) : unit
-  (intern-core-persistent-arena-floor-ensure! (&mut intern-active-core)))
-
 (define (intern-persistent-arena-reset-to-floor!) : unit
   (intern-core-persistent-arena-reset-to-floor! (&mut intern-active-core)))
-
-;; --- Generated symbol compat-state APIs ---
-(define (intern-compat-state-generated-name-store
-  [state : (&mut state InternCompatState)]
-  [name : (& str)]
-  [qualified : bool]
-  [module-id : i64]
-  [base-id : i64]) : i64
-  (intern-core-generated-name-store!
-    (&mut (array-ref state.core 0))
-    name
-    qualified
-    module-id
-    base-id))
 
 (define (intern-compat-state-generated-name
   [state : (&mut state InternCompatState)]

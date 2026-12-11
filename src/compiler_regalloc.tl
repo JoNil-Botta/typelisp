@@ -511,9 +511,6 @@
 (define (compiler-reg-call-evict-kind-save) : i64
   0)
 
-(define (compiler-reg-call-evict-kind-restore) : i64
-  1)
-
 (define (compiler-reg-call-evict-kind-restore-after) : i64
   2)
 
@@ -13237,21 +13234,6 @@
       (&mut spans))
     spans))
 
-;; The span low of the loop headed by `h`, or -1 when `h` heads no loop.
-(define (compiler-reg-loop-span-lo
-  [spans : (& spans (__tl_dyn-array i64))]
-  [h : i64]) : i64
-  (if (or (< h 0) (>= (+ (* 2 h) 1) (array-length spans)))
-    (- 0 1)
-    (array-ref spans (* 2 h))))
-
-(define (compiler-reg-loop-span-hi
-  [spans : (& spans (__tl_dyn-array i64))]
-  [h : i64]) : i64
-  (if (or (< h 0) (>= (+ (* 2 h) 1) (array-length spans)))
-    (- 0 1)
-    (array-ref spans (+ (* 2 h) 1))))
-
 ;; The first consumer of the producer above: one level for every loop a block
 ;; is in. The level saturates, so the order the headers arrive in cannot move
 ;; the answer -- a block lands on min(cap, how many loops contain it) whichever
@@ -15481,7 +15463,7 @@
 ;; purely static (refs minus boundary movs) and the loop depth scales the whole
 ;; net equally.
 ;;
-;; kind = compiler-reg-call-region-kind-loop (1): a whole natural loop
+;; kind = 1: a whole natural loop
 ;; occupying the span [s..e] its members reach, anchored at the LAST
 ;; instruction of the layout predecessor s-1 (its preheader). The entry reload runs ONCE per loop entry
 ;; while every use runs once per iteration, so the two sides sit at different
@@ -15493,9 +15475,6 @@
 
 (define (compiler-reg-call-region-kind-block) : i64
   0)
-
-(define (compiler-reg-call-region-kind-loop) : i64
-  1)
 
 ;; Candidate grades; see compiler-reg-call-region-mark-candidates.
 (define (compiler-reg-call-region-cand-full) : i64
@@ -18131,28 +18110,6 @@
           (+= total (array-ref refs v))))
       total)))
 
-(define (compiler-reg-call-hole-plan-cost
-  [tsb : i64]
-  [target-abi : cabi.CompilerRegTargetAbi]
-  [params : (& ir.CompilerIrParamSeq)]
-  [reprs : (& ir.CompilerIrRepresentationIndex)]
-  [seq : (& ir.CompilerIrBlockSeq)]
-  [weights : (& (__tl_dyn-array i64))]
-  [vars : i64]
-  [plan : (& CompilerRegPlan)]) : i64
-  (let
-    [refs : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
-    (compiler-reg-call-hole-ref-weights! (&mut refs) seq weights)
-    (compiler-reg-call-hole-plan-cost-from-refs
-      tsb
-      target-abi
-      params
-      reprs
-      (& refs)
-      (compiler-reg-call-hole-entry-weight weights)
-      vars
-      plan)))
-
 (define (compiler-reg-call-hole-entry-weight
   [weights : (& weights (__tl_dyn-array i64))]) : i64
   (if (< (array-length weights) 1)
@@ -19966,7 +19923,7 @@
 ;; L-resident. Through values are parked coldest-first against the loop's
 ;; hottest spilled residents, one register per resident.
 ;;
-;; The rewrite is KEPT when `compiler-reg-call-hole-plan-cost` -- the same
+;; The rewrite is KEPT when `compiler-reg-call-hole-plan-cost-from-refs` -- the same
 ;; block-weighted count of the references a plan leaves in memory, measured the
 ;; same way on both sides -- comes out strictly lower on the replanned function.
 ;; The parking movs pay for themselves inside that estimate without a separate
@@ -42083,11 +42040,6 @@
   (hi i64)
   (var i64))
 
-(define (compiler-reg-scratch-var-register-homed?
-  [assignments : CompilerRegAssignmentTable]
-  [var : i64]) : bool
-  (compiler-reg-assignment-table-has-reg-home? assignments var))
-
 (define (compiler-reg-scratch-compare-op? [op : (& ir.CompilerIrBinOp)]) : bool
   (ir.compiler-ir-binop-compare? op))
 
@@ -42761,23 +42713,6 @@
   range
   color-start-var)
 
-;; ---------------------------------------------------------------------------
-;; What the backend BORROWS, priced. An instruction that must stage a spilled
-;; operand -- a memory operation whose address or value the plan left in a frame
-;; slot -- asks the scavenger (compiler-backend-scavenge-reg) for a register free
-;; over the window [point, point + 16]: one no register-homed value's interval
-;; covers, and a callee-saved one only when the plan already saves it. When
-;; nothing is free the backend takes one anyway and brackets the group with a
-;; save and a restore (compiler-backend-emergency-wrap): two instructions per
-;; staged operand, per execution, priced here at the block's loop weight like
-;; every other term the replan rounds compare. The occupancy is read off the
-;; plan's own hull intervals, which is what the backend builds its masks from
-;; (compiler-backend-scavenge-occupancy-build; it also respects the greedy's
-;; segment holes, so this reading can only over-count).
-;; ---------------------------------------------------------------------------
-(define (compiler-reg-scratch-borrow-window) : i64
-  16)
-
 (define (compiler-reg-scratch-reg-bit [reg : i64]) : i64
   (if (and (>= reg 0) (< reg 62))
     (shl 1 reg)
@@ -42824,143 +42759,6 @@
               (compiler-reg-scratch-reg-bit cabi.compiler-reg-id-r15)
               (compiler-reg-scratch-reg-bit cabi.compiler-reg-id-rbx)))))]
     base))
-
-(define (compiler-reg-scratch-location-mask
-  [location : (& CompilerRegLocation)]) : i64
-  (match location
-    [(Register reg) (compiler-reg-scratch-reg-bit reg)]
-    [(RegisterPair first second)
-      (bit-or
-        (compiler-reg-scratch-reg-bit first)
-        (compiler-reg-scratch-reg-bit second))]
-    [_ 0]))
-
-;; A value the plan homed in a frame slot. An absent assignment is a forwarded
-;; address (a gep folded into its consumer), which stages nothing of its own.
-(define (compiler-reg-scratch-value-spilled?
-  [assignments : CompilerRegAssignmentTable]
-  [value : (& ir.CompilerIrValue)]) : bool
-  (match value
-    [(Var var)
-      (let
-        [k : i64 (compiler-reg-assignment-table-kind assignments var)]
-        (or (= k 2) (= k 3)))]
-    [_ false]))
-
-(define (compiler-reg-scratch-var-spilled?
-  [assignments : CompilerRegAssignmentTable]
-  [var : i64]) : bool
-  (compiler-reg-scratch-value-spilled? assignments (& (Var var))))
-
-;; How many registers the backend stages for `instr`: one per spilled operand a
-;; memory operation reads through or writes from. A gep with a register home
-;; stages through that home, so it asks for one fewer.
-(define (compiler-reg-scratch-borrow-demand
-  [assignments : CompilerRegAssignmentTable]
-  [instr : (& ir.CompilerIrInstr)]) : i64
-  (match instr
-    [(Gep dst base offset _)
-      (let
-        [operands : i64
-          (+
-            (if (compiler-reg-scratch-value-spilled? assignments (& base))
-              1
-              0)
-            (if (compiler-reg-scratch-value-spilled? assignments (& offset))
-              1
-              0))]
-        (if (compiler-reg-scratch-var-register-homed? assignments dst)
-          (if (> operands 0)
-            (- operands 1)
-            0)
-          operands))]
-    [(Load dst src _)
-      (+
-        (if (compiler-reg-scratch-value-spilled? assignments (& src))
-          1
-          0)
-        (if (compiler-reg-scratch-var-spilled? assignments dst)
-          1
-          0))]
-    [(or (StorePtr address value _) (StoreOwned address value _))
-      (+
-        (if (compiler-reg-scratch-value-spilled? assignments (& address))
-          1
-          0)
-        (if (compiler-reg-scratch-value-spilled? assignments (& value))
-          1
-          0))]
-    [(Store _ value _)
-      (if (compiler-reg-scratch-value-spilled? assignments (& value))
-        1
-        0)]
-    [(Mov dst src _)
-      (if (and
-        (compiler-reg-scratch-var-spilled? assignments dst)
-        (compiler-reg-scratch-value-spilled? assignments (& src)))
-        1
-        0)]
-    [_ 0]))
-
-;; The registers some register-homed value occupies anywhere in the instruction
-;; window [lo, hi] (instruction indices, inclusive), read off hull intervals.
-(define (compiler-reg-scratch-occupied-mask
-  [assignments : CompilerRegAssignmentTable]
-  [index : (& index CompilerRegIntervalIndex)]
-  [vars : i64]
-  [lo : i64]
-  [hi : i64]) : i64
-  (let
-    [present : (__tl_dyn-array i64)
-      (compiler-reg-assignment-table-present assignments)]
-    [items : (__tl_dyn-array CompilerRegLocation)
-      (compiler-reg-assignment-table-items assignments)]
-    [starts : (__tl_dyn-array i64) index.starts]
-    [ends : (__tl_dyn-array i64) index.ends]
-    [limit : i64
-      (if (< (array-length present) vars)
-        (array-length present)
-        vars)]
-    [mask : i64 0]
-    (for [var (iterator.range 0 limit)]
-      (if (and
-        (not (= (array-ref present var) 0))
-        (< var (array-length starts))
-        (>= (array-ref starts var) 0)
-        (<= (/ (array-ref starts var) 2) hi)
-        (>= (/ (array-ref ends var) 2) lo))
-        (set!
-          mask
-          (bit-or
-            mask
-            (compiler-reg-scratch-location-mask (& (array-ref items var)))))
-        unit))
-    mask))
-
-;; Every register the plan homes anything in: the callee-saved members of this
-;; mask are the ones the prologue saves, so the scavenger may use them.
-(define (compiler-reg-scratch-plan-home-mask
-  [assignments : CompilerRegAssignmentTable]
-  [vars : i64]) : i64
-  (let
-    [present : (__tl_dyn-array i64)
-      (compiler-reg-assignment-table-present assignments)]
-    [items : (__tl_dyn-array CompilerRegLocation)
-      (compiler-reg-assignment-table-items assignments)]
-    [limit : i64
-      (if (< (array-length present) vars)
-        (array-length present)
-        vars)]
-    [mask : i64 0]
-    (for [var (iterator.range 0 limit)]
-      (if (= (array-ref present var) 0)
-        unit
-        (set!
-          mask
-          (bit-or
-            mask
-            (compiler-reg-scratch-location-mask (& (array-ref items var)))))))
-    mask))
 
 (define (compiler-reg-caller-save-remap-fill!
   [remap : (&mut remap (__tl_dyn-array i64))]

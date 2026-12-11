@@ -8969,11 +8969,6 @@
 (define (compiler-lower-function-memo-storage [state : CompilerLowerState]) : CompilerLowerFunctionMemoStorage
   (compiler-lower-state-function-memo-storage state))
 
-(define (compiler-lower-function-memo-storage-set!
-  [state : CompilerLowerState]
-  [storage : CompilerLowerFunctionMemoStorage]) : unit
-  (compiler-lower-state-set-function-memo-storage! state storage))
-
 (define (compiler-lower-function-memo-storage-ensure!
   [state : CompilerLowerState]) : unit
   (let
@@ -9131,13 +9126,6 @@
         (deref data).facts.loop-set-values)]
     (or (not complete) (lower_i64_i64_map.contains? (& roots) value-id))))
 
-(define (compiler-lower-function-state-written-roots-invalidate!
-  [state : CompilerLowerFunctionState]) : unit
-  (unsafe
-    (set!
-      (deref (compiler-lower-function-state-ptr state)).facts.written-roots-complete
-      false)))
-
 ;; A synthesized helper changes this function's analyzed body. Keep all
 ;; body-derived proofs, including the fused quick summary, invalid together.
 (define (compiler-lower-function-state-body-proofs-invalidate!
@@ -9283,15 +9271,6 @@
     ;; their instruction locations at the boundary.
     (match (& expr)
       [(MacroExpansion inner _ _) (lower-context-expr-get ctx inner)]
-      [_ expr])))
-
-;; `lower-context-expr-get` through a segment-bases token hoisted by a
-;; read-only walk over one pool.
-(define (lower-expr-row [bases : i64] [id : i64]) : ast.AstExpr
-  (let
-    [expr : ast.AstExpr (ast.ast-expr-segment-bases-get bases id)]
-    (match (& expr)
-      [(MacroExpansion inner _ _) (lower-expr-row bases inner)]
       [_ expr])))
 
 ;; The node `lower-context-expr-get` reads for ID: ID itself, or the generated

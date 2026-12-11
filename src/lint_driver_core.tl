@@ -3156,22 +3156,6 @@
     (selfhost-lint-unsafe-surface-cache-release!)
     findings))
 
-(define (selfhost-lint-source-with-roots-and-cfg
-  [path : String]
-  [source : String]
-  [stdlib-roots : lint_svec.Vec]
-  [cfgs : sym_i64_env.SymI64Env]) : lint_core.LintFindings
-  (selfhost-lint-source-with-roots-and-all-options-with-cfg
-    path
-    source
-    stdlib-roots
-    cfgs
-    false
-    false
-    false
-    false
-    false))
-
 ;; Package-level dead-code linting records top-level declarations as graph nodes.
 ;; Library packages expose every top-level declaration as API roots. Binary
 ;; packages report declarations unreachable from entry/test/generated roots.

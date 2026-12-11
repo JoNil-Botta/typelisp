@@ -10657,11 +10657,6 @@
       (lsp-workspace-semantic-cache-release-all! (&mut draft.semantic-cache))]
     (lsp-server-state-finish-swap state draft owner previous)))
 
-;; Helper: extract document from params
-(define (lsp-get-document [params : json.Json] [docs : lsp_document_vec.Vec])
-  (:cold) : LspDocumentLookup
-  (lsp-get-document-ref (& params) (&mut docs)))
-
 (define (lsp-get-document-ref
   [params : (& json.Json)]
   [docs : (&mut lsp_document_vec.Vec)])

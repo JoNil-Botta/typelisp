@@ -50,9 +50,6 @@
 (define (compiler-backend-string-set-list [set : be_state.BackendStringSet]) : be_state.BackendStringSeq
   set.items)
 
-(define (compiler-backend-symbol-set-list [set : be_state.BackendSymbolSet]) : be_state.BackendSymbolSeq
-  set.items)
-
 (define (compiler-backend-float-set-list [set : be_state.BackendFloatSet]) : be_state.BackendFloatSeq
   set.items)
 

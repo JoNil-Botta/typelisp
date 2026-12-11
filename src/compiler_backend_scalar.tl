@@ -125,10 +125,12 @@
     out))
 
 ;; The installed plan belongs to this exact table until function-state reset.
-;; Const-hoist choices finalize the effective save mask separately.
+;; Const-hoist choices and the plan's early-scratch callee-saved registers
+;; finalize the effective save mask separately.
 (define (compiler-backend-set-emit-plan-reg-mask!
   [backend-state : be_state.CompilerBackendState]
-  [assignments : compiler_regalloc.CompilerRegAssignmentTable]) : unit
+  [assignments : compiler_regalloc.CompilerRegAssignmentTable]
+  [scratch-csr-mask : i64]) : unit
   (let
     [function-state : be_state.CompilerBackendFunctionState
       (be_state.compiler-backend-state-function-state backend-state)]
@@ -136,6 +138,10 @@
       function-state
       be_state.compiler-backend-function-i64-emit-plan-reg-mask
       (compiler-backend-plan-reg-mask-of assignments 0))
+    (be_state.compiler-backend-function-state-set-i64!
+      function-state
+      be_state.compiler-backend-function-i64-emit-scratch-csr-mask
+      scratch-csr-mask)
     (be_state.compiler-backend-function-state-set-i64!
       function-state
       be_state.compiler-backend-function-i64-emit-plan-address
@@ -150,9 +156,11 @@
   [function-state : be_state.CompilerBackendFunctionState]) : unit
   (let
     [mask : i64
-      (be_state.compiler-backend-function-state-i64
-        function-state
-        be_state.compiler-backend-function-i64-emit-plan-reg-mask)]
+      (bit-or
+        (be_state.compiler-backend-function-state-i64
+          function-state
+          be_state.compiler-backend-function-i64-emit-plan-reg-mask)
+        (be_operand.compiler-backend-scratch-csr-save-mask function-state))]
     [regs
       (be_state.compiler-backend-function-scratch-i64-array
         function-state

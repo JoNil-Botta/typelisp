@@ -22822,7 +22822,7 @@ entry:
 (define (compiler-backend-avx512-mask-spill-plan-ok?) : bool
   (match (reg_tests.compiler-reg-plan-function
     (compiler-backend-avx512-mask-spill-function))
-    [(Plan assignments _ _ _ _)
+    [(Plan assignments _ _ _ _ _)
       (compiler-backend-avx512-mask-spill-assignment? assignments)]))
 
 (define (compiler-backend-avx512-mask-spill-compile-ok?) : bool
@@ -38828,6 +38828,84 @@ entry:
             cabi.compiler-reg-id-rdi))))
     (and linux-ok win64-ok)))
 
+;; C290: a callee-saved register the plan reserves only as early divmod scratch
+;; joins the frame's save set before and after the callee mask is finalized,
+;; and only then may the scavenger hand it out. A frame-home magic hoist whose
+;; %rbx nothing else owns supplies the expansion's copy register instead.
+(define (compiler-backend-scratch-csr-mask-saved-ok?) : bool
+  (let
+    [backend-state : be_state.CompilerBackendState
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    [function-state : be_state.CompilerBackendFunctionState
+      (be_state.compiler-backend-state-function-state backend-state)]
+    [assignments : regalloc.CompilerRegAssignmentTable
+      (regalloc.compiler-reg-assignment-table-empty)]
+    [r15-plan-bit : i64 (shl 1 cabi.compiler-reg-id-r15)]
+    (be_scalar.compiler-backend-set-emit-plan-reg-mask!
+      backend-state
+      assignments
+      r15-plan-bit)
+    (let
+      [planned? : bool
+        (be_operand.compiler-backend-callee-needs-save?
+          backend-state
+          assignments
+          cabi.compiler-reg-id-r15)]
+      [r15-scavenge-mask : i64
+        (be_operand.compiler-backend-scavenge-mask-of-plan-mask
+          (be_operand.compiler-backend-scratch-csr-save-mask function-state))]
+      (be_scalar.compiler-backend-finalize-callee-mask!
+        backend-state
+        function-state)
+      (let
+        [saved-ok : bool
+          (and
+            planned?
+            (be_operand.compiler-backend-callee-needs-save?
+              backend-state
+              assignments
+              cabi.compiler-reg-id-r15)
+            (not
+              (be_operand.compiler-backend-callee-needs-save?
+                backend-state
+                assignments
+                cabi.compiler-reg-id-r14))
+            (=
+              r15-scavenge-mask
+              (be_operand.compiler-backend-scavenge-reg-bit "%r15"))
+            (be_operand.compiler-backend-scavenge-candidate-ok?
+              function-state
+              0
+              0
+              r15-scavenge-mask
+              cabi.compiler-reg-id-r15)
+            (not
+              (be_operand.compiler-backend-scavenge-candidate-ok?
+                function-state
+                0
+                0
+                0
+                cabi.compiler-reg-id-r15)))]
+        (set-scratch-const-hoist-frame-rbx! function-state true)
+        (be_scalar.compiler-backend-finalize-callee-mask!
+          backend-state
+          function-state)
+        (and
+          saved-ok
+          (=
+            (be_operand.compiler-backend-scratch-csr-save-mask function-state)
+            0)
+          (not
+            (be_operand.compiler-backend-callee-needs-save?
+              backend-state
+              assignments
+              cabi.compiler-reg-id-r15))
+          (be_operand.compiler-backend-callee-needs-save?
+            backend-state
+            assignments
+            cabi.compiler-reg-id-rbx))))))
+
 (define (compiler-backend-scratch-test-types-from [var : i64] [vars : i64]) : regalloc.CompilerRegVarTypes
   (if (>= var vars)
     (regalloc.compiler-reg-var-types-empty)
@@ -43985,6 +44063,7 @@ b_keep:
         (compiler-backend-emergency-vector-width-ok?)
         (compiler-backend-scavenge-widened-pool-picks-rsi-ok?)
         (compiler-backend-scavenge-internal-rsi-rdi-plan-mask-ok?)
+        (compiler-backend-scratch-csr-mask-saved-ok?)
         (compiler-backend-scavenge-emergency-respects-exclude-ok?)
         (compiler-backend-emit-current-count-gate-ok?)
         (compiler-backend-const-hoist-candidates-abi-ok?)
@@ -45977,10 +46056,12 @@ b_keep:
           170)
         (be_scalar.compiler-backend-set-emit-plan-reg-mask!
           state-a
-          assignments-a)
+          assignments-a
+          0)
         (be_scalar.compiler-backend-set-emit-plan-reg-mask!
           state-b
-          assignments-b)
+          assignments-b
+          0)
         (be_scalar.compiler-backend-finalize-callee-mask! state-a function-a)
         (be_scalar.compiler-backend-finalize-callee-mask! state-b function-b)
         (be_calls.compiler-backend-function-state-set-current-phi-target-point!

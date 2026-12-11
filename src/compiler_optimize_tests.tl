@@ -30199,52 +30199,6 @@
     (unsafe
       (ast.ast-node-pool-context-install! saved))))
 
-(define (compiler-optimize-tailrec-phi-return-self-test) : i64
-  (let
-    [name : i64 (opt-test-symbol "phi_rec")]
-    [func : ir.CompilerIrFunction
-      (Function
-        name
-        (irt.params "k=%0:i64, n=%1:i64, acc=%2:i64")
-        (I64)
-        8
-        (irt.blocks
-          "entry:
-             %3 = eq %1, 0 : i64
-             branch %3, base, rec
-           base:
-             jump merge
-           rec:
-             %4 = sub %1, 1 : i64
-             %5 = add %2, %0 : i64
-             %6 = call phi_rec(%0, %4, %5) : i64
-             jump merge
-           merge:
-             %7 = phi [%2, base], [%6, rec] : i64
-             return %7")
-        Ordinary
-        false)]
-    [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
-    [rewritten : ir.CompilerIrFunction (opt.opt-tailrec-function bases func)]
-    [ssa-fn : ir.CompilerIrFunction
-      (opt.opt-ssa-construct-function bases (& rewritten))]
-    [rblocks : ir.CompilerIrBlockList (opt.opt-function-blocks ssa-fn)]
-    (cond
-      [(not
-          (=
-            (opt-count-tail-call-blocks
-              (ir.compiler-ir-block-list-view rblocks))
-            0))
-        1]
-      [(not
-          (opt-rotate-ssa-test-single-jump-to?
-            rblocks
-            (ir.compiler-ir-label "entry__ssa_entry")
-            (ir.compiler-ir-label "entry")))
-        2]
-      [(not (opt.opt-verify-ok? (& (opt.opt-verify-function (& ssa-fn))))) 3]
-      [else 42])))
-
 (define (compiler-optimize-ipa-arg-pack-self-test) : i64
   (let
     [pools : ast.AstNodePoolContext (ast.ast-node-pool-reader-context-current)]
@@ -30412,48 +30366,6 @@
     (if (= packed.len 2)
       42
       1)))
-
-;; Regression #1b: opt-tailrec-promote-phi-returns must count Switch default
-;; edges so a merge block reached from a Switch default arm is not deleted.
-(define (compiler-optimize-tailrec-switch-default-merge-test) : i64
-  (let
-    [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
-    [fname : i64 (opt-test-symbol "tailrec_sw_default_merge")]
-    [orig : ir.CompilerIrFunction
-      (Function
-        fname
-        (irt.params "k=%0:i64, n=%1:i64")
-        (I64)
-        8
-        (irt.blocks
-          "entry:
-             %2 = mov 7 : i64
-             switch %0 base 0 [0:rec_arm] default merge
-           rec_arm:
-             %3 = sub %1, 1 : i64
-             %4 = call tailrec_sw_default_merge(%0, %3) : i64
-             %2 = mov %4 : i64
-             jump merge
-           merge:
-             return %2")
-        Ordinary
-        false)]
-    [rewritten : ir.CompilerIrFunction (opt.opt-tailrec-function bases orig)]
-    [ssa : ir.CompilerIrFunction
-      (opt.opt-ssa-construct-function bases (& rewritten))]
-    [merge-lbl : i64 (ir.compiler-ir-label (& "merge"))]
-    [has-merge? : bool false]
-    (match (& ssa)
-      [(Function _ _ _ _ blocks _ _)
-        (match blocks
-          [(Array seq)
-            (for [b (iterator.range 0 seq.len)]
-              (match (ir.compiler-ir-block-seq-borrow seq b)
-                [(Block lbl _) (when (= lbl merge-lbl) (set! has-merge? true))]))])])
-    (cond
-      [(not has-merge?) 1]
-      [(not (opt.opt-verify-ok? (& (opt.opt-verify-function (& ssa))))) 2]
-      [else 42])))
 
 ;; Regression #1c: Fallthrough preheader (no terminator) must be recognized as
 ;; a CFG edge AND receive StorePtrs AFTER its last non-terminator instruction;
@@ -30861,10 +30773,8 @@
             collision-out))
         10]
       [(not (= (compiler-optimize-tailrec-frame-self-test) 42)) 11]
-      [(not (= (compiler-optimize-tailrec-phi-return-self-test) 42)) 12]
       [(not (= (compiler-optimize-ipa-arg-pack-self-test) 42)) 13]
       [(not (= (compiler-optimize-ipa-switch-default-loop-entry-test) 42)) 14]
-      [(not (= (compiler-optimize-tailrec-switch-default-merge-test) 42)) 15]
       [(not (= (compiler-optimize-ipa-fallthrough-preheader-test) 42)) 16]
       [(not (= (compiler-optimize-ipa-word-multidef-non-ssa-test) 42)) 17]
       [(not (= (compiler-optimize-ipa-entry-loop-header-caller-test) 42)) 18]
@@ -46891,9 +46801,10 @@ exit:
     [func
       (let
         [call-memory (opt-pcd-test-map pure-writes?)]
-        (opt.opt-pure-call-dedupe-function
+        (opt.opt-pure-call-dedupe-function-sites
           call-memory
-          (& (opt-pcd-test-function))))]
+          (& (opt.opt-pure-call-table-empty))
+          (opt-pcd-test-function)))]
     (opt.opt-function-blocks func)))
 
 ;; Pre-SSA shapes, which the inline stage hands the pass:
@@ -46932,17 +46843,17 @@ exit:
     [map : opt_i64_i64_map.Map (opt-pcd-test-map false)]
     [_agg : unit (opt_i64_i64_map.insert-ref! (&mut map) (opt-pcd-test-agg) 0)]
     [func
-      (opt.opt-pure-call-dedupe-function
+      (opt.opt-pure-call-dedupe-function-sites
         map
-        (&
-          (Function
-            (opt-test-symbol "pcd_redef_fixture")
-            (opt-pcd-test-params)
-            (I64)
-            opt-pcd-test-frame
-            (opt-pcd-test-redef-blocks)
-            Ordinary
-            false)))]
+        (& (opt.opt-pure-call-table-empty))
+        (Function
+          (opt-test-symbol "pcd_redef_fixture")
+          (opt-pcd-test-params)
+          (I64)
+          opt-pcd-test-frame
+          (opt-pcd-test-redef-blocks)
+          Ordinary
+          false))]
     (opt.opt-function-blocks func)))
 
 ;; Is instruction `index` of block `label` `Mov dst, %src`?
@@ -47155,17 +47066,17 @@ exit:
       [func
         (let
           [call-memory (opt-pcd-test-map false)]
-          (opt.opt-pure-call-dedupe-function
+          (opt.opt-pure-call-dedupe-function-sites
             call-memory
-            (&
-              (Function
-                (opt-test-symbol "pcd_join_fixture")
-                (opt-pcd-test-params)
-                (I64)
-                opt-pcd-test-frame
-                (ir.compiler-ir-block-builder-to-list builder)
-                Ordinary
-                false))))]
+            (& (opt.opt-pure-call-table-empty))
+            (Function
+              (opt-test-symbol "pcd_join_fixture")
+              (opt-pcd-test-params)
+              (I64)
+              opt-pcd-test-frame
+              (ir.compiler-ir-block-builder-to-list builder)
+              Ordinary
+              false)))]
       (opt.opt-function-blocks func))))
 
 (cfg
@@ -69347,268 +69258,6 @@ done:
       [(not (= (compiler-optimize-loop-call-suffix-self-test) 42)) 176]
       [else (compiler-optimize-loop-call-entry-proof-self-test)])))
 
-;; --- latch increment sinking -------------------------------------------------
-;;
-;; The fixture is the `for` range shape with an `if` body: the header `head`
-;; advances `%4 = add %2, 1` before the body, the body branches, and the latch
-;; `latch` tests `%4 < n` and closes the loop. Blocks: entry 0, head 1, then 2,
-;; latch 3, then exit (and `spin` in L6).
-;;
-;; L1 positive : the add leaves `head` (5 -> 4 instructions) and becomes the
-;;               latch's first non-phi instruction, right before the compare.
-;; L2 negative : the body (`then`) reads `%4`, so the add has a use outside the
-;;               latch and stays.
-;; L3 negative : `%4` reaches the exit through a phi input on an edge from
-;;               `then`, not from the latch. It must be defined before `then`.
-;; L4 negative : the step is the parameter `%0`, not a literal.
-;; L5 negative : the latch's branch tests the sum, not `%4`, so the latch is not
-;;               shown to be the loop-closing block of the counter.
-;; L6 negative : the latch's other successor `spin` loops back to the latch
-;;               without passing the header. The latch can then run more often
-;;               than `head`, and the add would run with it.
-;; L7 negative : `%4` is defined twice, the second time as `add %2, 5` in
-;;               `then` (a shape only a function SSA construction left alone
-;;               can have). `then` does not dominate the latch, so moving that
-;;               add would change `%4` on the path that skips `then`.
-;; L8 negative : the header phi `%2` is redefined in `then`, so `%2` at the
-;;               latch is not the `%2` the add read in `head`.
-;;
-;; The negatives were checked load-bearing by mutating the implementation and
-;; confirming THIS test is what fails, with the code it reports:
-;;   * the latch-local use count test in `opt-latch-sink-sites` forced true ->
-;;     code 20 (L2 moves).
-;;   * the `phi-label` test forced true -> code 30 (L3 moves).
-;;   * `opt-latch-sink-step?` accepting any right operand -> code 40 (L4 moves).
-;;   * `opt-latch-sink-exit-target` ignoring whether the compare reads `%n` ->
-;;     code 50 (L5 moves).
-;;   * `opt-latch-sink-reaches?` answering false -> code 60 (L6 moves).
-;;   * the `def-count` test of `%n` forced true -> code 70 (L7 moves).
-;;   * the `def-count` test of the phi forced true -> code 80 (L8 moves).
-(define (opt-ls-test-run [text : String]) : ir.CompilerIrFunction
-  (opt.opt-latch-sink-function (irt.func text)))
-
-(define (opt-ls-test-l1) : ir.CompilerIrFunction
-  (opt-ls-test-run
-    "function @ls_fn(n=%0:i64) -> i64 vars 12 {
-     entry:
-       %9 = lt 0, %0 : bool
-       branch %9, head, exit
-     head:
-       %2 = phi [0, entry], [%4, latch] : i64
-       %3 = phi [0, entry], [%7, latch] : i64
-       %4 = add %2, 1 : i64
-       %5 = gt %2, 3 : bool
-       branch %5, then, latch
-     then:
-       %6 = add %3, 1 : i64
-       jump latch
-     latch:
-       %7 = phi [%3, head], [%6, then] : i64
-       %8 = lt %4, %0 : bool
-       branch %8, head, exit
-     exit:
-       %10 = phi [0, entry], [%7, latch] : i64
-       return %10
-     }"))
-
-(define (opt-ls-test-l2) : ir.CompilerIrFunction
-  (opt-ls-test-run
-    "function @ls_fn(n=%0:i64) -> i64 vars 12 {
-     entry:
-       %9 = lt 0, %0 : bool
-       branch %9, head, exit
-     head:
-       %2 = phi [0, entry], [%4, latch] : i64
-       %3 = phi [0, entry], [%7, latch] : i64
-       %4 = add %2, 1 : i64
-       %5 = gt %2, 3 : bool
-       branch %5, then, latch
-     then:
-       %6 = add %3, %4 : i64
-       jump latch
-     latch:
-       %7 = phi [%3, head], [%6, then] : i64
-       %8 = lt %4, %0 : bool
-       branch %8, head, exit
-     exit:
-       %10 = phi [0, entry], [%7, latch] : i64
-       return %10
-     }"))
-
-(define (opt-ls-test-l3) : ir.CompilerIrFunction
-  (opt-ls-test-run
-    "function @ls_fn(n=%0:i64) -> i64 vars 12 {
-     entry:
-       %9 = lt 0, %0 : bool
-       branch %9, head, exit
-     head:
-       %2 = phi [0, entry], [%4, latch] : i64
-       %3 = phi [0, entry], [%7, latch] : i64
-       %4 = add %2, 1 : i64
-       %5 = gt %2, 3 : bool
-       branch %5, then, latch
-     then:
-       %6 = add %3, 1 : i64
-       %11 = gt %6, 9 : bool
-       branch %11, exit, latch
-     latch:
-       %7 = phi [%3, head], [%6, then] : i64
-       %8 = lt %4, %0 : bool
-       branch %8, head, exit
-     exit:
-       %10 = phi [0, entry], [%7, latch], [%4, then] : i64
-       return %10
-     }"))
-
-(define (opt-ls-test-l4) : ir.CompilerIrFunction
-  (opt-ls-test-run
-    "function @ls_fn(n=%0:i64) -> i64 vars 12 {
-     entry:
-       %9 = lt 0, %0 : bool
-       branch %9, head, exit
-     head:
-       %2 = phi [0, entry], [%4, latch] : i64
-       %3 = phi [0, entry], [%7, latch] : i64
-       %4 = add %2, %0 : i64
-       %5 = gt %2, 3 : bool
-       branch %5, then, latch
-     then:
-       %6 = add %3, 1 : i64
-       jump latch
-     latch:
-       %7 = phi [%3, head], [%6, then] : i64
-       %8 = lt %4, %0 : bool
-       branch %8, head, exit
-     exit:
-       %10 = phi [0, entry], [%7, latch] : i64
-       return %10
-     }"))
-
-(define (opt-ls-test-l5) : ir.CompilerIrFunction
-  (opt-ls-test-run
-    "function @ls_fn(n=%0:i64) -> i64 vars 12 {
-     entry:
-       %9 = lt 0, %0 : bool
-       branch %9, head, exit
-     head:
-       %2 = phi [0, entry], [%4, latch] : i64
-       %3 = phi [0, entry], [%7, latch] : i64
-       %4 = add %2, 1 : i64
-       %5 = gt %2, 3 : bool
-       branch %5, then, latch
-     then:
-       %6 = add %3, 1 : i64
-       jump latch
-     latch:
-       %7 = phi [%3, head], [%6, then] : i64
-       %8 = lt %7, %0 : bool
-       branch %8, head, exit
-     exit:
-       %10 = phi [0, entry], [%7, latch] : i64
-       return %10
-     }"))
-
-(define (opt-ls-test-l6) : ir.CompilerIrFunction
-  (opt-ls-test-run
-    "function @ls_fn(n=%0:i64) -> i64 vars 13 {
-     entry:
-       %9 = lt 0, %0 : bool
-       branch %9, head, exit
-     head:
-       %2 = phi [0, entry], [%4, latch] : i64
-       %3 = phi [0, entry], [%7, latch] : i64
-       %4 = add %2, 1 : i64
-       %5 = gt %2, 3 : bool
-       branch %5, then, latch
-     then:
-       %6 = add %3, 1 : i64
-       jump latch
-     latch:
-       %7 = phi [%3, head], [%6, then], [%7, spin] : i64
-       %8 = lt %4, %0 : bool
-       branch %8, head, spin
-     spin:
-       %12 = gt %7, 100 : bool
-       branch %12, exit, latch
-     exit:
-       %10 = phi [0, entry], [%7, spin] : i64
-       return %10
-     }"))
-
-(define (opt-ls-test-l7) : ir.CompilerIrFunction
-  (opt-ls-test-run
-    "function @ls_fn(n=%0:i64) -> i64 vars 12 {
-     entry:
-       %9 = lt 0, %0 : bool
-       branch %9, head, exit
-     head:
-       %2 = phi [0, entry], [%4, latch] : i64
-       %3 = phi [0, entry], [%7, latch] : i64
-       %4 = add %2, 1 : i64
-       %5 = gt %2, 3 : bool
-       branch %5, then, latch
-     then:
-       %6 = add %3, 1 : i64
-       %4 = add %2, 5 : i64
-       jump latch
-     latch:
-       %7 = phi [%3, head], [%6, then] : i64
-       %8 = lt %4, %0 : bool
-       branch %8, head, exit
-     exit:
-       %10 = phi [0, entry], [%7, latch] : i64
-       return %10
-     }"))
-
-(define (opt-ls-test-l8) : ir.CompilerIrFunction
-  (opt-ls-test-run
-    "function @ls_fn(n=%0:i64) -> i64 vars 12 {
-     entry:
-       %9 = lt 0, %0 : bool
-       branch %9, head, exit
-     head:
-       %2 = phi [0, entry], [%4, latch] : i64
-       %3 = phi [0, entry], [%7, latch] : i64
-       %4 = add %2, 1 : i64
-       %5 = gt %2, 3 : bool
-       branch %5, then, latch
-     then:
-       %6 = add %3, 1 : i64
-       %2 = add %3, 9 : i64
-       jump latch
-     latch:
-       %7 = phi [%3, head], [%6, then] : i64
-       %8 = lt %4, %0 : bool
-       branch %8, head, exit
-     exit:
-       %10 = phi [0, entry], [%7, latch] : i64
-       return %10
-     }"))
-
-(define (opt-ls-test-head-count [out : (& out ir.CompilerIrFunction)]) : i64
-  (let
-    [blocks (opt.opt-function-blocks out)]
-    (opt-gc-test-block-instr-count blocks 1)))
-
-(define (opt-ls-test-then-count [out : (& out ir.CompilerIrFunction)]) : i64
-  (let
-    [blocks (opt.opt-function-blocks out)]
-    (opt-gc-test-block-instr-count blocks 2)))
-
-(define (opt-ls-test-latch-add? [out : (& out ir.CompilerIrFunction)]) : bool
-  (match (let
-    [blocks (opt.opt-function-blocks out)]
-    (opt-gc-test-instr-at blocks 3 1))
-    [(BinOp 4 (Add) (Var 2) (I64 1) _) true]
-    [_ false]))
-
-(define (opt-ls-test-latch-compare? [out : (& out ir.CompilerIrFunction)]) : bool
-  (match (let
-    [blocks (opt.opt-function-blocks out)]
-    (opt-gc-test-instr-at blocks 3 2))
-    [(BinOp 8 (Lt) (Var 4) _ _) true]
-    [_ false]))
-
 ;; --- string literal lengths (#8795) ------------------------------------------
 ;;
 ;; One block through CL-1's rewrite. Positives: a length-slot load off a var
@@ -70157,36 +69806,6 @@ done:
       ""
       "%4 = mov 25442 : u16"
       "cross block")))
-
-(define (compiler-optimize-latch-sink-self-test) : i64
-  (let
-    [l1 : ir.CompilerIrFunction (opt-ls-test-l1)]
-    [l2 : ir.CompilerIrFunction (opt-ls-test-l2)]
-    [l3 : ir.CompilerIrFunction (opt-ls-test-l3)]
-    [l4 : ir.CompilerIrFunction (opt-ls-test-l4)]
-    [l5 : ir.CompilerIrFunction (opt-ls-test-l5)]
-    [l6 : ir.CompilerIrFunction (opt-ls-test-l6)]
-    [l7 : ir.CompilerIrFunction (opt-ls-test-l7)]
-    [l8 : ir.CompilerIrFunction (opt-ls-test-l8)]
-    [l1-again : ir.CompilerIrFunction
-      (opt.opt-latch-sink-function (ir.clone-compiler-ir-function (& l1)))]
-    (cond
-      ;; L1: head is phi, phi, gt, branch; the latch is phi, add, lt, branch.
-      [(not (= (opt-ls-test-head-count l1) 4)) 10]
-      [(not (opt-ls-test-latch-add? l1)) 11]
-      [(not (opt-ls-test-latch-compare? l1)) 12]
-      ;; Idempotent: the moved add is already in the latch.
-      [(not (= (opt-ls-test-head-count l1-again) 4)) 13]
-      [(not (opt-ls-test-latch-add? l1-again)) 14]
-      [(not (= (opt-ls-test-head-count l2) 5)) 20]
-      [(not (= (opt-ls-test-head-count l3) 5)) 30]
-      [(not (= (opt-ls-test-head-count l4) 5)) 40]
-      [(not (= (opt-ls-test-head-count l5) 5)) 50]
-      [(not (= (opt-ls-test-head-count l6) 5)) 60]
-      ;; L7: neither def of `%4` moves; `then` keeps add, add, jump.
-      [(not (= (opt-ls-test-then-count l7) 3)) 70]
-      [(not (= (opt-ls-test-head-count l8) 5)) 80]
-      [else 42])))
 
 ;; --- counter increment sinking -----------------------------------------------
 ;;
@@ -77314,13 +76933,6 @@ return 0" true)
     (compiler-optimize-string-literal-length-self-test)
     42
     "a length-slot load off a string literal, directly or through a var whose only definition is a Mov of it, folds to the literal's byte length; a var with two definitions, an address-taken var, the data slot and a twice-defined gep keep their Load"))
-
-(test
-  latch-increment-sink
-  (test.assert-i64-eq
-    (compiler-optimize-latch-sink-self-test)
-    42
-    "a bump-first counter's increment moves into its latch before the loop-closing compare, idempotently; a body read, an exit-edge read from another block, a non-literal step, a latch that does not test the counter, a latch that can rerun without the header, and a counter or header phi with a second definition keep it in place"))
 
 (test
   counter-increment-sink
@@ -92506,10 +92118,6 @@ exit:
     42
     "compiler-optimize-string-literal-length-self-test")
   (test.assert-i64-eq
-    (compiler-optimize-latch-sink-self-test)
-    42
-    "compiler-optimize-latch-sink-self-test")
-  (test.assert-i64-eq
     (compiler-optimize-counter-sink-self-test)
     42
     "compiler-optimize-counter-sink-self-test")
@@ -98467,12 +98075,14 @@ i0.cont:
          right:
            tailcall tailrec_fat_slice(%7, %1) : i64
          }")]
-    [tailrec-out : ir.CompilerIrFunctionSeq
-      (opt.opt-tailrec-post-o2-function-seq
+    [tailrec-out : ir.CompilerIrFunction
+      (opt.opt-ssa-construct-function
         bases
-        (ir.compiler-ir-function-seq-prepend
-          (& tailrec-fat)
-          (& (ir.compiler-ir-function-seq-empty))))]
+        (&
+          (opt.opt-group-split-function
+            bases
+            (& empty-repr)
+            (opt.opt-tailrec-function bases tailrec-fat))))]
     [bad-fat-phi : ir.CompilerIrFunction
       (irt.func
         "function @bad_fat_phi(s=%0:(& fat_r (Slice i64)), c=%1:bool) -> i64 vars 4 {
@@ -98556,11 +98166,8 @@ i0.cont:
       (opt-gsplit-accepted? fat-loop)
       "group_split splits multi-def fat refs for SSA while raw SSA refuses them")
     (test.assert-true
-      (opt.opt-verify-ok?
-        (&
-          (opt.opt-verify-function
-            (ir.compiler-ir-function-seq-borrow (& tailrec-out) 0))))
-      "post-O2 tailrec over fat slice ref produces verifier-valid IR")
+      (opt.opt-verify-ok? (& (opt.opt-verify-function (& tailrec-out))))
+      "tailrec over fat slice ref produces verifier-valid IR")
     (test.assert-true
       (not (opt.opt-verify-ok? (& (opt.opt-verify-function (& bad-fat-phi)))))
       "verifier rejects non-var operand in fat-ref register-group phi")

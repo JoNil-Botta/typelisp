@@ -639,7 +639,11 @@
     live.CompilerLiveI64Set
     CompilerRegIntervalSeq
     CompilerRegVarTypes
-    CompilerRegCallSplit))
+    CompilerRegCallSplit
+    ;; Callee-saved GP registers (plan-reg-id bits) that only the stripped
+    ;; early-scratch model homes. The modeled divmod expansion takes them as
+    ;; scratch, so the emitted function must save them like any planned home.
+    i64))
 
 (defenum CompilerRegAssignState
   (State CompilerRegActiveSeq CompilerRegAssignmentTable))
@@ -19709,7 +19713,7 @@
             (compiler-reg-assignment-table-present def-a)
             (compiler-reg-assignment-table-items def-a))]
         (match plan
-          [(Plan _ _ _ _ esplit)
+          [(Plan _ _ _ _ esplit _)
             (reg-ch-init! (&mut ch) tsb abi params (& seq) ti esplit b parents)])
         (reg-ch-rescue-spills! (&mut ch) b deff no-ev)
         (let
@@ -34868,13 +34872,23 @@
                 (& empty-no-evict)))
             final-assignments)))]
     [base-plan : CompilerRegPlan
-      (Plan pair-assignments ineligible intervals type-info call-save-split)]
+      (Plan
+        pair-assignments
+        ineligible
+        intervals
+        type-info
+        call-save-split
+        (compiler-reg-early-scratch-csr-mask
+          target-abi
+          integer-scratch-assignments
+          early-scratch-base
+          early-scratch-count))]
     (when
       (> (array-length retry-guard.spans-call) 0)
       (let
         [retry-ineligible : live.CompilerLiveI64Set
           (match (& base-plan)
-            [(Plan _ base-inelig _ _ _)
+            [(Plan _ base-inelig _ _ _ _)
               (live.clone-compiler-live-i64-set base-inelig)])]
         [retry-intervals : CompilerRegIntervalSeq
           (compiler-reg-interval-arrays-to-seq
@@ -34967,7 +34981,7 @@
         compiler-reg-debug-trace-homes
         (not compiler-reg-trace-suppressed?))
       (match (& base-plan)
-        [(Plan base-assign base-inelig _ _ base-split)
+        [(Plan base-assign base-inelig _ _ base-split _)
           (compiler-reg-trace-plan-homes!
             func
             base-assign
@@ -35610,7 +35624,7 @@
   [plan : (& CompilerRegPlan)]
   [types : CompilerRegVarTypes]) : CompilerRegPlan
   (match (owned_view.compiler-owned-reference-shared-view plan)
-    [(Plan assignments ineligible intervals _ calls)
+    [(Plan assignments ineligible intervals _ calls scratch-csr)
       (let
         [copied : CompilerRegAssignmentTable
           (compiler-reg-assignment-table-copy-with-capacity
@@ -35639,7 +35653,8 @@
               compiler-reg-owned-copy-interval)
             intervals.len)
           types
-          (compiler-reg-owned-copy-call-split (& calls))))]))
+          (compiler-reg-owned-copy-call-split (& calls))
+          scratch-csr))]))
 
 (define (compiler-reg-plan-function-scalar-forced-spill-with-types
   [type-segment-bases : i64]
@@ -36081,7 +36096,7 @@
           (CompilerRegCallSplit sh-set sh-regs sh-regions ev loop-edit)])]
     [final-plan : CompilerRegPlan
       (match init.plan
-        [(Plan _ inelig intervals ptypes _)
+        [(Plan _ inelig intervals ptypes _ scratch-csr)
           (when
             (and
               compiler-reg-debug-trace-homes
@@ -36098,7 +36113,7 @@
               (& final-split)
               temp-start
               -1))
-          (Plan assign inelig intervals ptypes final-split)])]
+          (Plan assign inelig intervals ptypes final-split scratch-csr)])]
     (CompilerRegPlanAndSplitResult
       (compiler-reg-call-hole-split-none
         (owned_view.compiler-owned-reference-shared-view func)
@@ -36186,13 +36201,15 @@
               (live.compiler-live-set-empty))])
         (compiler-reg-stack-only-block-intervals func)
         type-info
-        (compiler-reg-call-split-empty))
+        (compiler-reg-call-split-empty)
+        0)
       (Plan
         (compiler-reg-assignment-table-empty)
         (live.compiler-live-set-empty)
         (compiler-reg-interval-seq-empty)
         type-info
-        (compiler-reg-call-split-empty)))))
+        (compiler-reg-call-split-empty)
+        0))))
 
 ;; --- stack-slot compaction and storage coloring -----------------------------
 ;; One frame slot per raw IR variable wastes most of the frame once register
@@ -41792,40 +41809,44 @@
 
 (define (compiler-reg-plan-assignments [plan : (& CompilerRegPlan)]) : CompilerRegAssignmentTable
   (match plan
-    [(Plan assignments _ _ _ _) assignments]))
+    [(Plan assignments _ _ _ _ _) assignments]))
 
 (define (compiler-reg-plan-ineligible [plan : CompilerRegPlan]) : live.CompilerLiveI64Set
   (match plan
-    [(Plan _ ineligible _ _ _) ineligible]))
+    [(Plan _ ineligible _ _ _ _) ineligible]))
 
 (define (compiler-reg-plan-intervals [plan : CompilerRegPlan]) : CompilerRegIntervalSeq
   (match plan
-    [(Plan _ _ intervals _ _) intervals]))
+    [(Plan _ _ intervals _ _ _) intervals]))
 
 (define (compiler-reg-plan-types [plan : (& CompilerRegPlan)]) : CompilerRegVarTypes
   (match plan
-    [(Plan _ _ _ types _) types]))
+    [(Plan _ _ _ types _ _) types]))
+
+(define (compiler-reg-plan-scratch-csr-mask [plan : (& CompilerRegPlan)]) : i64
+  (match plan
+    [(Plan _ _ _ _ _ scratch-csr) scratch-csr]))
 
 (define (compiler-reg-plan-caller-save-regs [plan : (& CompilerRegPlan)]) : (__tl_dyn-array
     i64)
   (match (owned_view.compiler-owned-reference-shared-view plan)
-    [(Plan _ _ _ _ split) (compiler-reg-call-split-regs split)]))
+    [(Plan _ _ _ _ split _) (compiler-reg-call-split-regs split)]))
 
 (define (compiler-reg-plan-caller-save-regions [plan : (& CompilerRegPlan)]) : CompilerRegCallRegionSeq
   (match (owned_view.compiler-owned-reference-shared-view plan)
-    [(Plan _ _ _ _ split) (compiler-reg-call-split-regions split)]))
+    [(Plan _ _ _ _ split _) (compiler-reg-call-split-regions split)]))
 
 (define (compiler-reg-plan-caller-save-evictions [plan : (& CompilerRegPlan)]) : CompilerRegCallEvictSeq
   (match (owned_view.compiler-owned-reference-shared-view plan)
-    [(Plan _ _ _ _ split) (compiler-reg-call-split-evictions split)]))
+    [(Plan _ _ _ _ split _) (compiler-reg-call-split-evictions split)]))
 
 (define (compiler-reg-plan-caller-save-loop-edit [plan : (& CompilerRegPlan)]) : CompilerRegLoopEdit
   (match (owned_view.compiler-owned-reference-shared-view plan)
-    [(Plan _ _ _ _ split) (compiler-reg-call-split-loop-edit split)]))
+    [(Plan _ _ _ _ split _) (compiler-reg-call-split-loop-edit split)]))
 
 (define (compiler-reg-plan-caller-save-empty? [plan : (& CompilerRegPlan)]) : bool
   (match plan
-    [(Plan _ _ _ _ split)
+    [(Plan _ _ _ _ split _)
       (match split
         [(CompilerRegCallSplit _ _ regions evictions loop-edit)
           (and (= regions.len 0) (= evictions.len 0) (= loop-edit.slot-count 0))])]))
@@ -41888,7 +41909,7 @@
   [plan : CompilerRegPlan]
   [rewrite : (& CompilerRegCallSaveRewrite)]) : CompilerRegPlan
   (match plan
-    [(Plan assignments ineligible intervals types shadows)
+    [(Plan assignments ineligible intervals types shadows scratch-csr)
       (match rewrite
         [(Rewrite _ _ _ extra-assignments extra-types)
           (Plan
@@ -41896,7 +41917,8 @@
             ineligible
             intervals
             (compiler-reg-var-types-merge extra-types types)
-            shadows)])]))
+            shadows
+            scratch-csr)])]))
 
 (define (compiler-reg-plan-var-count-intervals
   [intervals : CompilerRegIntervalSeq]
@@ -41947,7 +41969,7 @@
   [plan : (& CompilerRegPlan)]
   [min-vars : i64]) : i64
   (match (owned_view.compiler-owned-reference-shared-view plan)
-    [(Plan assignments _ intervals types _)
+    [(Plan assignments _ intervals types _ _)
       (compiler-reg-plan-var-count-types
         types
         (compiler-reg-plan-var-count-assignments
@@ -42166,6 +42188,24 @@
         5
         0)]
     [_ 0]))
+
+(define (compiler-reg-early-scratch-csr-mask
+  [target-abi : cabi.CompilerRegTargetAbi]
+  [assignments : CompilerRegAssignmentTable]
+  [scratch-base : i64]
+  [scratch-count : i64]) : i64
+  (let
+    [callee : CompilerRegIdSeq
+      (compiler-reg-callee-saved-integer-registers-for-abi target-abi)]
+    [mask : i64 0]
+    (for [var (iterator.range scratch-base (+ scratch-base scratch-count))]
+      (match (compiler-reg-assignment-table-lookup assignments var)
+        [(Some (Register reg))
+          (when
+            (compiler-reg-id-seq-contains-ref? (& callee) reg)
+            (set! mask (bit-or mask (shl 1 reg))))]
+        [_ unit]))
+    mask))
 
 (define (compiler-reg-early-scratch-count-seq
   [instrs : (& instrs ir.CompilerIrInstrSeq)]) : i64

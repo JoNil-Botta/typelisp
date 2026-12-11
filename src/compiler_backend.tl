@@ -17383,7 +17383,10 @@
           (__tl_make-array i64 0)
           assignment-index
           segments
-          plan-mask
+          (bit-or
+            plan-mask
+            (be_operand.compiler-backend-scavenge-mask-of-plan-mask
+              (be_operand.compiler-backend-scratch-csr-save-mask function-state)))
           0)
         (be_state.compiler-backend-function-scratch-set-bool!
           function-state
@@ -17405,7 +17408,11 @@
             starts
             ends
             assignment-index
-            plan-mask
+            (bit-or
+              plan-mask
+              (be_operand.compiler-backend-scavenge-mask-of-plan-mask
+                (be_operand.compiler-backend-scratch-csr-save-mask
+                  function-state)))
             (compiler-backend-scavenge-occupancy-build
               starts
               ends
@@ -25425,7 +25432,9 @@
             ;; word, so there is no size threshold to trade against.
             (be_scalar.compiler-backend-set-emit-plan-reg-mask!
               backend-state
-              assignments)
+              assignments
+              (compiler_regalloc.compiler-reg-plan-scratch-csr-mask
+                (& rewritten-reg-plan)))
             (be_state.compiler-backend-function-state-set-i64!
               function-state
               be_state.compiler-backend-function-i64-rax-override-var

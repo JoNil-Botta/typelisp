@@ -67685,7 +67685,15 @@
                     (tc-context-symbols symbols-ctx)
                     module-id
                     lookup-id
-                    (csym.compiler-symbols-missing-handle))))))]
+                    ;; The prebound cpuid has a type but no declaration. Its
+                    ;; stdlib wrapper supplies parameter names when present.
+                    (if (= lookup-id cbi.compiler-builtin-id-cpuid)
+                      (csym.compiler-symbols-lookup-value-in-module-id-or
+                        (tc-context-symbols symbols-ctx)
+                        (ci.intern "stdlib.cpu")
+                        lookup-id
+                        (csym.compiler-symbols-missing-handle))
+                      (csym.compiler-symbols-missing-handle)))))))]
         (if (csym.compiler-symbols-handle-found? handle)
           (match (csym.compiler-symbols-decl-at-index
             (tc-context-symbols ctx)
@@ -92864,10 +92872,9 @@
     [(or (Enum enum-id) (EnumArgs enum-id _)) enum-id]
     [_ -1]))
 
-;; A function, value or struct constructor that the current module declares or
-;; imports unqualified under the variant's name. The root module keys values by
-;; bare name, which every module's flat aliases share, so there only the root's
-;; own declarations count.
+;; A function, value or struct constructor with the variant's name in this
+;; module. For the entry module, count only its own declarations, excluding
+;; aliases of imported items.
 (define (tc-bare-variant-declaration-conflict?
   [ctx : TcContext]
   [handle : i64]

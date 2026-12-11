@@ -22390,9 +22390,8 @@
           [(Err _) ""]))]
     [_ ""]))
 
-;; The symbol table is keyed by the module key (module/name) and the bare source
-;; name alias, never by the `::` logical/mangled name returned by
-;; lower-resolve-name. Look up the source name in the current module so a
+;; The symbol table uses module/name keys (bare for the entry module).
+;; Resolve the source name before lower-resolve-name mangles it with `::` so a
 ;; function used as a value lowers to CompilerIrValue.Function (its
 ;; closure-descriptor address) instead of falling through to
 ;; CompilerIrValue.Global (which would load the function's code bytes and

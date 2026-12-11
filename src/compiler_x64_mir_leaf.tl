@@ -72,7 +72,7 @@
 
 ;; Packed scalar type bitfield (`0` = invalid):
 ;; bits 0..3 = width (0|1|2|4|8), bit 4 = signed (16), bit 5 = unsigned-rel (32),
-;; bit 6 = bool (64), bit 7 = unit/never (128).
+;; bit 6 = bool (64), bit 7 = unit/never (128), bit 8 = two-GP-word group (256).
 (defstruct ScanInfo
   (ok bool)
   (var-refs (__tl_dyn-array bool))
@@ -89,14 +89,18 @@
   (has-alloc? bool)
   (has-phis? bool)
   (max-out-bytes i64)
-  (var-div? bool))
+  (var-div? bool)
+  (ppos (__tl_dyn-array i64))
+  (in-words i64))
 
 (defstruct LeafCtx
   (bases i64)
   (win? bool)
   (regs (__tl_dyn-array i64))
+  (regs1 (__tl_dyn-array i64))
   (slots (__tl_dyn-array i64))
   (remats (__tl_dyn-array ir.CompilerIrValue))
+  (remats1 (__tl_dyn-array ir.CompilerIrValue))
   (remat-loads (__tl_dyn-array i64))
   (tys (__tl_dyn-array i64))
   (uses (__tl_dyn-array i64))
@@ -141,6 +145,14 @@
   (vars i64)
   (asgn regalloc.CompilerRegAssignmentTable))
 
+;; Two-word group (`String`, slice refs, 16-B all-GP register groups): word0 at
+;; the home's low slot / first register, word1 at +8 / second register.
+(define grp-t : i64
+  264)
+
+(define (grp? [t : i64]) : bool
+  (!= (bit-and t 256) 0))
+
 (define (ty-w [t : i64]) : i64
   (bit-and t 15))
 
@@ -157,6 +169,9 @@
   (if c
     a
     b))
+
+(define (gp-home-ok? [r : i64]) : bool
+  (and (>= r 0) (< r 16) (!= r r-rsp) (!= r r-rbp)))
 
 (define (reg-skip? [r : i64]) : bool
   (or (= r reg-dead) (= r reg-remat) (= r reg-remat-load)))
@@ -318,12 +333,13 @@
     [(Char) 33]
     [(or (Ptr _) (MutPtr _) (Box _) (CFunc _ _) (Func _ _)) 8]
     [(or (Ref _ inner) (MutRef _ inner))
-      (pick (ast.ast-type-segment-bases-fat-referent? bases inner) 0 8)]
+      (pick (ast.ast-type-segment-bases-fat-referent? bases inner) grp-t 8)]
+    [(String) grp-t]
     [(or (Unit) (Never)) (pick allow-unit 128 0)]
     [(or (DynArray _) (Array _ _) (Tuple _) (Struct _) (StructArgs _ _) (Enum _)
          (EnumArgs _ _))
       (match (bf.compiler-backend-group-representation-kind bases pi ty)
-        [(RegisterGroup _ _) 0]
+        [(RegisterGroup cnt mask) (pick (and (= cnt 2) (= mask 0)) grp-t 0)]
         [_
           (pick
             (=
@@ -345,7 +361,20 @@
   [bases : i64]
   [pi : bs.CompilerBackendProgramIndex]
   [ty : (& ast.AstType)]) : bool
-  (!= (ty-of bases pi ty false) 0))
+  (let
+    [t : i64 (ty-of bases pi ty false)]
+    (and (!= t 0) (not (grp? t)))))
+
+;; Scalar, or a 16-byte group (the only group size Load/StorePtr move).
+(define (gtok?
+  [bases : i64]
+  [pi : bs.CompilerBackendProgramIndex]
+  [ty : (& ast.AstType)]) : bool
+  (let
+    [t : i64 (ty-of bases pi ty false)]
+    (and
+      (!= t 0)
+      (or (not (grp? t)) (= (bo.compiler-backend-type-size bases ty) 16)))))
 
 (define (crypto-sym? [sym : (& str)] [raw : (& str)]) : bool
   (or
@@ -366,6 +395,13 @@
     [(Var id) (var-ok? id vars)]
     [(or (I64 _) (Bool _) (Char _) (Unit) (GlobalAddr _) (Global _)) true]
     [_ false]))
+
+;; `val-ok?` plus literal addresses (`leaq label(%rip)`), for operands that
+;; reach `load!` directly (moves, Pack words, call args, stores, Phi, Return).
+(define (sval-ok? [v : (& ir.CompilerIrValue)] [vars : i64]) : bool
+  (match v
+    [(or (StrDesc _) (String _) (Bytes _)) true]
+    [_ (val-ok? v vars)]))
 
 (define (ptr-ok? [v : (& ir.CompilerIrValue)] [vars : i64]) : bool
   (match v
@@ -462,6 +498,42 @@
     [(Sret vals _) (copy-val (& (array-ref vals i)))]
     [(Nil) (ir.CompilerIrValue.Unit)]))
 
+;; GP word position of each direct-call arg (a group param takes two
+;; consecutive positions) into `pos` (when long enough). Returns the word count,
+;; or -1 when a group would not sit wholly in Internal argument registers.
+(define (call-words
+  [bases : i64]
+  [fa : abi.CompilerRegTargetAbi]
+  [pi : bs.CompilerBackendProgramIndex]
+  [name : i64]
+  [ac : i64]
+  [pos : (&mut (__tl_dyn-array i64))]) : i64
+  (let
+    [conv : abi.CompilerCallConvention
+      (regalloc.compiler-reg-direct-call-convention name)]
+    [rcnt : i64 (abi.compiler-abi-gp-arg-register-count fa conv)]
+    [ptypes : ast.AstTypeList
+      (bc.compiler-backend-call-param-types-index name pi)]
+    [p : i64 0]
+    (for [i (it.range 0 ac)]
+      (when (< i (array-length pos)) (set! (array-ref pos i) p))
+      (if (and
+        (< i ptypes.len)
+        (grp?
+          (ty-of
+            bases
+            pi
+            (&
+              (ast.ast-type-segment-bases-get bases (array-ref ptypes.slots i)))
+            false)))
+        (begin
+          (when
+            (or (> (+ p 2) rcnt) (not (abi.compiler-abi-internal? conv)))
+            (return -1))
+          (+= p 2))
+        (+= p 1)))
+    p))
+
 (define (call-ok?
   [bases : i64]
   [tp : bs.CompilerBackendTargetPolicy]
@@ -473,16 +545,24 @@
   [name : i64]
   [args : (& ir.CompilerIrCallArgs)]
   [ty : (& ast.AstType)]) : bool
-  (match args
-    [(Sret _ _) (return false)]
-    [_ unit])
-  (when (= (ty-of bases pi ty true) 0) (return false))
   (let
+    [rt : i64 (ty-of bases pi ty true)]
     [ac : i64 (ir.compiler-ir-call-args-count args)]
+    [none : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+    (when
+      (or
+        (= rt 0)
+        (and
+          (grp? rt)
+          (not
+            (abi.compiler-abi-internal?
+              (regalloc.compiler-reg-direct-call-convention name))))
+        (< (call-words bases tp.abi pi name ac (&mut none)) 0))
+      (return false))
     (for [i (it.range 0 ac)]
       (let
         [av : ir.CompilerIrValue (call-arg-at args i)]
-        (unless (val-ok? (& av) vars) (return false))))
+        (unless (sval-ok? (& av) vars) (return false))))
     (when
       (or
         (bsc.compiler-backend-spmd-varying-return-function? st name)
@@ -564,7 +644,7 @@
                 (ast.ast-type-segment-bases-get
                   bases
                   (array-ref ptypes.slots i))]
-              (unless (tok? bases pi (& pt)) (return false)))))
+              (when (= (ty-of bases pi (& pt) false) 0) (return false)))))
         true))))
 
 (define (instr-ok?
@@ -587,7 +667,25 @@
         [_ false])]
     (when (!= last? is-t) (return false))
     (match ins
-      [(Mov d s ty) (and (var-ok? d vars) (val-ok? s vars) (tok? bases pi ty))]
+      [(Mov d s ty)
+        (and
+          (var-ok? d vars)
+          (sval-ok? s vars)
+          (!= (ty-of bases pi ty false) 0))]
+      [(Pack d ws _)
+        (and
+          (var-ok? d vars)
+          (= ws.len 2)
+          (sval-ok? (& (array-ref ws.slots 0)) vars)
+          (sval-ok? (& (array-ref ws.slots 1)) vars))]
+      [(Word d src idx ty)
+        (and
+          (var-ok? d vars)
+          (or (= idx 0) (= idx 1))
+          (tok? bases pi ty)
+          (match src
+            [(Var sid) (var-ok? sid vars)]
+            [_ false]))]
       [(Alloc d _) (var-ok? d vars)]
       [(AddrOf d src sw)
         (let
@@ -599,7 +697,9 @@
           (return false))
         (for [k (it.range 0 inputs.len)]
           (unless
-            (val-ok? (& (array-ref inputs.slots (+ inputs.start k)).value) vars)
+            (sval-ok?
+              (& (array-ref inputs.slots (+ inputs.start k)).value)
+              vars)
             (return false)))
         true]
       [(Call d name args ty)
@@ -610,7 +710,7 @@
         (call-ok? bases tp st plan pi vars has-spans? name args ty)]
       [(Store g v ty)
         (and
-          (val-ok? v vars)
+          (sval-ok? v vars)
           (tok? bases pi ty)
           (not (bs.compiler-backend-inline-aggregate-global? st g)))]
       [(BinOp d op l r ty)
@@ -621,6 +721,7 @@
             (val-ok? l vars)
             (val-ok? r vars)
             (!= t 0)
+            (not (grp? t))
             (match op
               [(or (ShlOther) (ShrOther)) false]
               [(Rotr)
@@ -649,9 +750,10 @@
           (val-ok? (& sp.on-true) vars)
           (val-ok? (& sp.on-false) vars)
           (tok? bases pi (& sp.ty)))]
-      [(Load d p ty) (and (var-ok? d vars) (ptr-ok? p vars) (tok? bases pi ty))]
+      [(Load d p ty)
+        (and (var-ok? d vars) (ptr-ok? p vars) (gtok? bases pi ty))]
       [(or (StorePtr p v ty) (StoreOwned p v ty))
-        (and (ptr-ok? p vars) (val-ok? v vars) (tok? bases pi ty))]
+        (and (ptr-ok? p vars) (sval-ok? v vars) (gtok? bases pi ty))]
       [(Gep d base off ety)
         (let
           [esz : i64 (bo.compiler-backend-type-size bases ety)]
@@ -689,7 +791,7 @@
       [(Return mv)
         (match mv
           [(No) ret-unit]
-          [(Some v) (val-ok? v vars)])]
+          [(Some v) (sval-ok? v vars)])]
       [_ false])))
 
 ;; Framed and calling functions route through MIR at -O1 only. At -O2 the MIR
@@ -709,9 +811,18 @@
         [u : ast.AstType (ast.ast-type-segment-bases-get bases inner)]
         (leaf-ty? bases (& u)))]
     [(or (Box _) (CFunc _ _) (Func _ _) (Never) (DynArray _) (Array _ _)
-         (Tuple _) (Struct _) (StructArgs _ _) (Enum _) (EnumArgs _ _))
+         (Tuple _) (Struct _) (StructArgs _ _) (Enum _) (EnumArgs _ _) (String))
       false]
+    ;; Two-word groups (fat refs) are framed-MIR only.
+    [(or (Ref _ inner) (MutRef _ inner))
+      (not (ast.ast-type-segment-bases-fat-referent? bases inner))]
     [_ true]))
+
+;; String/descriptor/bytes literal addresses are framed-MIR operands only.
+(define (lit-val? [v : (& ir.CompilerIrValue)]) : bool
+  (match v
+    [(or (StrDesc _) (String _) (Bytes _)) true]
+    [_ false]))
 
 ;; The instructions a frameless leaf lowers: no call, phi, local slot or global
 ;; store, and a Gep only over a scalar element within a 2^28 element offset.
@@ -720,13 +831,13 @@
   [pi : bs.CompilerBackendProgramIndex]
   [ins : (& ir.CompilerIrInstr)]) : bool
   (match ins
-    [(Mov _ _ ty) (leaf-ty? bases ty)]
+    [(Mov _ s ty) (and (leaf-ty? bases ty) (not (lit-val? s)))]
     [(BinOp _ op _ _ ty) (and (leaf-ty? bases ty) (= (divmod-kind op) 0))]
     [(UnOp _ _ _ ty) (leaf-ty? bases ty)]
     [(Select sp) (leaf-ty? bases (& sp.ty))]
     [(Load _ _ ty) (leaf-ty? bases ty)]
-    [(StorePtr _ _ ty) (leaf-ty? bases ty)]
-    [(StoreOwned _ _ ty) (leaf-ty? bases ty)]
+    [(or (StorePtr _ v ty) (StoreOwned _ v ty))
+      (and (leaf-ty? bases ty) (not (lit-val? v)))]
     [(Gep _ _ off ety)
       (and
         (leaf-ty? bases ety)
@@ -735,6 +846,7 @@
           [(I64 n) (and (>= n (- 0 268435456)) (<= n 268435455))]
           [_ true]))]
     [(Cast _ _ fty tty) (and (leaf-ty? bases fty) (leaf-ty? bases tty))]
+    [(Return (Some v)) (not (lit-val? v))]
     [(or (Bitcast _ _ _ _) (Jump _) (Branch _ _ _) (TotalEnumBranch _ _ _)
          (Return _))
       true]
@@ -790,7 +902,7 @@
             [(Param _ pty pid)
               (when
                 (or
-                  (not (tok? bases pi pty))
+                  (= (ty-of bases pi pty false) 0)
                   (not (var-ok? pid vars))
                   (and (not framed?) (not (leaf-ty? bases pty))))
                 (return false))]))
@@ -888,12 +1000,135 @@
         true)
       (= prev t))))
 
+;; Group value test: only `Var`s of group type carry two words.
+(define (vgrp? [tys : (& (__tl_dyn-array i64))] [v : (& ir.CompilerIrValue)]) : bool
+  (match v
+    [(Var id) (and (var-ok? id (array-length tys)) (grp? (array-ref tys id)))]
+    [_ false]))
+
+(define (args-grp-ok?
+  [bases : i64]
+  [pi : bs.CompilerBackendProgramIndex]
+  [tys : (& (__tl_dyn-array i64))]
+  [name : i64]
+  [args : (& ir.CompilerIrCallArgs)]) : bool
+  (let
+    [ptypes : ast.AstTypeList
+      (bc.compiler-backend-call-param-types-index name pi)]
+    (for [i (it.range 0 (ir.compiler-ir-call-args-count args))]
+      (let
+        [av : ir.CompilerIrValue (call-arg-at args i)]
+        [pg : bool
+          (and
+            (< i ptypes.len)
+            (grp?
+              (ty-of
+                bases
+                pi
+                (&
+                  (ast.ast-type-segment-bases-get
+                    bases
+                    (array-ref ptypes.slots i)))
+                false)))]
+        (when (!= (vgrp? tys (& av)) pg) (return false))))
+    true))
+
+;; Fail closed unless every operand's word count matches what its instruction
+;; moves: groups flow only through Mov/Phi/Pack/Word/Call/Return/Load/StorePtr,
+;; and address-taken groups are their own one-var AddrOf range (16-byte slot).
+(define (groups-ok?
+  [bases : i64]
+  [pi : bs.CompilerBackendProgramIndex]
+  [tys : (& (__tl_dyn-array i64))]
+  [fstack : (& (__tl_dyn-array bool))]
+  [awords : (& (__tl_dyn-array i64))]
+  [ret-g : bool]
+  [seq : (& ir.CompilerIrBlockSeq)]) : bool
+  (for [u (it.range 0 (array-length tys))]
+    (let
+      [w : i64 (array-ref awords u)]
+      (for [k (it.range (pick (> w 0) (+ (- u w) 1) u) u)]
+        (when (grp? (array-ref tys k)) (return false)))
+      (when
+        (and (grp? (array-ref tys u)) (array-ref fstack u) (!= w 1))
+        (return false))))
+  (for [bi (it.range 0 seq.len)]
+    (match (& (array-ref seq.slots bi))
+      [(Block _ instrs)
+        (for [ii (it.range 0 instrs.len)]
+          (unless
+            (match (& (array-ref instrs.slots ii))
+              [(Mov d s _) (= (grp? (array-ref tys d)) (vgrp? tys s))]
+              [(Phi d inputs _)
+                (let
+                  [g : bool (grp? (array-ref tys d))]
+                  (for [k (it.range 0 inputs.len)]
+                    (when
+                      (!=
+                        (vgrp?
+                          tys
+                          (& (array-ref inputs.slots (+ inputs.start k)).value))
+                        g)
+                      (return false)))
+                  true)]
+              [(Pack d ws _)
+                (and
+                  (grp? (array-ref tys d))
+                  (not (vgrp? tys (& (array-ref ws.slots 0))))
+                  (not (vgrp? tys (& (array-ref ws.slots 1)))))]
+              [(Word d src _ _)
+                (and (vgrp? tys src) (not (grp? (array-ref tys d))))]
+              [(or (Call _ name args _) (TailCall name args _))
+                (args-grp-ok? bases pi tys name args)]
+              [(Return (Some v)) (= (vgrp? tys v) ret-g)]
+              [(Load _ p _) (not (vgrp? tys p))]
+              [(or (StorePtr p v ty) (StoreOwned p v ty))
+                (and
+                  (not (vgrp? tys p))
+                  (= (vgrp? tys v) (grp? (ty-of bases pi ty false))))]
+              [(Store _ v _) (not (vgrp? tys v))]
+              [(or (UnOp _ _ v _) (Cast _ v _ _) (Bitcast _ v _ _)
+                   (Branch v _ _) (TotalEnumBranch v _ _))
+                (not (vgrp? tys v))]
+              [(BinOp _ _ l r _) (and (not (vgrp? tys l)) (not (vgrp? tys r)))]
+              [(Gep _ base off _)
+                (and (not (vgrp? tys base)) (not (vgrp? tys off)))]
+              [(Select sp)
+                (and
+                  (not (vgrp? tys (& sp.mask)))
+                  (not (vgrp? tys (& sp.on-true)))
+                  (not (vgrp? tys (& sp.on-false))))]
+              [_ true])
+            (return false)))]))
+  true)
+
+;; Incoming GP word position of each param (groups take two register
+;; positions); -1 when a group param would not sit wholly in registers.
+(define (param-words
+  [bases : i64]
+  [pi : bs.CompilerBackendProgramIndex]
+  [params : (& ir.CompilerIrParamSeq)]
+  [rcnt : i64]
+  [ppos : (&mut (__tl_dyn-array i64))]) : i64
+  (let
+    [n : i64 0]
+    (for [p (it.range 0 params.len)]
+      (match (& (array-ref params.slots p))
+        [(Param _ pty _)
+          (let
+            [g : bool (grp? (ty-of bases pi pty false))]
+            (set! (array-ref ppos p) n)
+            (+= n (pick g 2 1))
+            (when (and g (> n rcnt)) (return -1)))]))
+    n))
+
 (define (scan-fn
   [bases : i64]
   [tp : bs.CompilerBackendTargetPolicy]
   [pi : bs.CompilerBackendProgramIndex]
   [vars : i64]
   [params : (& ir.CompilerIrParamSeq)]
+  [ret-t : i64]
   [seq : (& fn ir.CompilerIrBlockSeq)]) : ScanInfo
   (let
     [refs : (__tl_dyn-array bool) (__tl_make-array bool vars)]
@@ -917,8 +1152,11 @@
     [ok : bool true]
     [in-reg-cnt : i64
       (abi.compiler-abi-gp-arg-register-count tp.abi (Internal))]
-    [in-stack : i64
-      (pick (> params.len in-reg-cnt) (- params.len in-reg-cnt) 0)]
+    [ppos : (__tl_dyn-array i64) (__tl_make-array i64 params.len)]
+    [in-words : i64 (param-words bases pi params in-reg-cnt (&mut ppos))]
+    [in-stack : i64 (pick (> in-words in-reg-cnt) (- in-words in-reg-cnt) 0)]
+    [none : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+    (when (< in-words 0) (set! ok false))
     (for [p (it.range 0 params.len)]
       (match (& (array-ref params.slots p))
         [(Param _ pty pid)
@@ -981,7 +1219,9 @@
                   (set! has-calls true)
                   (let
                     [ac : i64 (ir.compiler-ir-call-args-count args)]
-                    [ob : i64 (call-out-bytes tp.abi name ac)]
+                    [aw : i64 (call-words bases tp.abi pi name ac (&mut none))]
+                    [ob : i64 (call-out-bytes tp.abi name aw)]
+                    (when (< aw 0) (set! ok false))
                     (when (> ob max-out) (set! max-out ob))
                     (for [k (it.range 0 ac)]
                       (let
@@ -997,20 +1237,38 @@
                 [(TailCall name args _)
                   (let
                     [ac : i64 (ir.compiler-ir-call-args-count args)]
+                    [aw : i64 (call-words bases tp.abi pi name ac (&mut none))]
+                    (when (< aw 0) (set! ok false))
                     (for [k (it.range 0 ac)]
                       (let
                         [av : ir.CompilerIrValue (call-arg-at args k)]
                         (mark-val! (&mut refs) (&mut uses) (& av))))
                     (unless
-                      (direct-tail-ok? tp.abi pi has-alloc in-stack name ac)
+                      (direct-tail-ok? tp.abi pi has-alloc in-stack name aw)
                       (set! has-calls true)
                       (let
-                        [ob : i64 (call-out-bytes tp.abi name ac)]
+                        [ob : i64 (call-out-bytes tp.abi name aw)]
                         (when (> ob max-out) (set! max-out ob)))))]
                 [(Store _ v _) (mark-val! (&mut refs) (&mut uses) v)]
                 [(or (BoundsCheck i l _) (CopyBytes i l _))
                   (mark-val! (&mut refs) (&mut uses) i)
                   (mark-val! (&mut refs) (&mut uses) l)]
+                [(Pack d ws _)
+                  (mark-val! (&mut refs) (&mut uses) (& (array-ref ws.slots 0)))
+                  (mark-val! (&mut refs) (&mut uses) (& (array-ref ws.slots 1)))
+                  (unless
+                    (note-def! (&mut refs) (&mut written) (&mut tys) d grp-t)
+                    (set! ok false))]
+                [(Word d src _ ty)
+                  (mark-val! (&mut refs) (&mut uses) src)
+                  (unless
+                    (note-def!
+                      (&mut refs)
+                      (&mut written)
+                      (&mut tys)
+                      d
+                      (ty-of bases pi ty false))
+                    (set! ok false))]
                 [(or (Mov d s ty) (UnOp d _ s ty) (Load d s ty) (Cast d s _ ty)
                      (Bitcast d s _ ty))
                   (mark-val! (&mut refs) (&mut uses) s)
@@ -1077,6 +1335,12 @@
                 [(Return (Some v)) (mark-val! (&mut refs) (&mut uses) v)]
                 [_ unit]))
             (set! (array-ref phi-end bi) pe))]))
+    (when
+      (and
+        ok
+        (not
+          (groups-ok? bases pi (& tys) (& fstack) (& awords) (grp? ret-t) seq)))
+      (set! ok false))
     (ScanInfo
       ok
       refs
@@ -1093,7 +1357,9 @@
       has-alloc
       has-phis
       max-out
-      var-div)))
+      var-div
+      ppos
+      in-words)))
 
 ;; Deferred address values: a Gep, or an `add x, c`, whose every use is an
 ;; address use (Gep base/offset, Load/Store pointer) later in its own block is
@@ -1179,6 +1445,7 @@
 ;; or is not a plain instruction.
 (define (defer-uses
   [regs : (& (__tl_dyn-array i64))]
+  [g1 : (& (__tl_dyn-array i64))]
   [da : (& (__tl_dyn-array MirAddr))]
   [ins : (& ir.CompilerIrInstr)]
   [d : i64]
@@ -1233,7 +1500,12 @@
         (>= dst 0)
         (>= (array-ref regs dst) 0)
         (not (array-ref da dst).ok)
-        (!= (bit-and r (shl 1 (array-ref regs dst))) 0))
+        (or
+          (!= (bit-and r (shl 1 (array-ref regs dst))) 0)
+          ;; A two-word def also writes its word-1 register.
+          (and
+            (>= (array-ref g1 dst) 0)
+            (!= (bit-and r (shl 1 (array-ref g1 dst))) 0))))
       (return (- 0 (+ is-d 2))))
     is-d))
 
@@ -1245,6 +1517,7 @@
   [instrs : (& ir.CompilerIrInstrSeq)]
   [ii : i64]
   [regs : (& (__tl_dyn-array i64))]
+  [g1 : (& (__tl_dyn-array i64))]
   [uses : (& (__tl_dyn-array i64))]
   [da : (&mut (__tl_dyn-array MirAddr))]
   [pin : (&mut (__tl_dyn-array bool))]
@@ -1281,7 +1554,7 @@
       (unless cand.ok (return unit))
       (while (< k instrs.len)
         (let
-          [u : i64 (defer-uses regs da (& (array-ref instrs.slots k)) d r)]
+          [u : i64 (defer-uses regs g1 da (& (array-ref instrs.slots k)) d r)]
           (+=
             seen
             (if (>= u 0)
@@ -1313,12 +1586,29 @@
 ;; Forward passes, `add x, c` forms first: a later pass may defer more now
 ;; that earlier deferred defs are known not to write their registers; no pass
 ;; revisits a decision, so every earlier proof still holds.
+;; Word-1 register of each register-pair group var, else -1.
+(define (word1-regs
+  [tys : (& (__tl_dyn-array i64))]
+  [regs : (& (__tl_dyn-array i64))]
+  [regs1 : (& (__tl_dyn-array i64))]) : (__tl_dyn-array i64)
+  (let
+    [n : i64 (array-length regs)]
+    [out : (__tl_dyn-array i64) (__tl_make-array i64 n)]
+    (for [v (it.range 0 n)]
+      (set!
+        (array-ref out v)
+        (if (and (grp? (array-ref tys v)) (>= (array-ref regs v) 0))
+          (array-ref regs1 v)
+          -1)))
+    out))
+
 (define (defer-scan
   [bases : i64]
   [seq : (& ir.CompilerIrBlockSeq)]
   [vars : i64]
   [on? : bool]
   [regs : (& (__tl_dyn-array i64))]
+  [g1 : (& (__tl_dyn-array i64))]
   [uses : (& (__tl_dyn-array i64))]) : (__tl_dyn-array MirAddr)
   (let
     [da : (__tl_dyn-array MirAddr) (__tl_make-array MirAddr vars)]
@@ -1336,6 +1626,7 @@
                 instrs
                 ii
                 regs
+                g1
                 uses
                 (&mut da)
                 (&mut pin)
@@ -1427,6 +1718,34 @@
           (if (bs.compiler-backend-inline-aggregate-global? pi.backend-state g)
             (mov! b mo.mir-op-lea-sym 8 d 0 0 sid)
             (mov! b mo.mir-op-load-sym (ty-w t) d 0 (ty-s t) sid))
+          true)]
+      [(or (StrDesc _) (String _) (Bytes _))
+        (let
+          [lbl : String
+            (match (& v)
+              [(StrDesc id)
+                (bo.compiler-backend-string-desc-label
+                  (& (ir.compiler-ir-payload-text id)))]
+              [(Bytes id)
+                (bo.compiler-backend-bytes-fat-label
+                  (& (ir.compiler-ir-payload-text id)))]
+              [(String id)
+                (let
+                  [txt : String (ir.compiler-ir-payload-text id)]
+                  (when
+                    (= (str.string-length (& txt)) 0)
+                    (mov! b mo.mir-op-mov-ri 8 d 0 0 0)
+                    (return true))
+                  (bo.compiler-backend-string-data-label (& txt)))]
+              [_ (return false)])]
+          (mov!
+            b
+            mo.mir-op-lea-sym
+            8
+            d
+            0
+            0
+            (mo.mir-fn-builder-intern-sym! b (& lbl)))
           true)]
       [_
         (match (const-val (& v))
@@ -1739,6 +2058,108 @@
           [else false]))]
     [_ (par-add-const! pm dki dvi t (copy-val rv))]))
 
+;; Move word `k` of group var `sid` (register pair or 16-byte slot) into a loc.
+(define (par-add-gword!
+  [pm : (&mut ParMoves)]
+  [ctx : (& LeafCtx)]
+  [dki : i64]
+  [dvi : i64]
+  [sid : i64]
+  [k : i64]) : bool
+  (when (= dki 0) (set! pm.dst-rm (bit-or pm.dst-rm (shl 1 dvi))))
+  (let
+    [sr : i64 (array-ref ctx.regs sid)]
+    (cond
+      [(= sr reg-remat) (par-add-const! pm dki dvi 24 (gremat-word ctx sid k))]
+      [(>= sr 0)
+        (par-add-loc!
+          pm
+          dki
+          dvi
+          0
+          (if (= k 0)
+            sr
+            (array-ref ctx.regs1 sid)))
+        true]
+      [(= sr reg-spill)
+        (par-add-loc! pm dki dvi 1 (+ (array-ref ctx.slots sid) (* k 8)))
+        true]
+      [else false])))
+
+;; Word `k` of a constant-Pack group (words in `remats` / `remats1`).
+(define (gremat-word [ctx : (& LeafCtx)] [id : i64] [k : i64]) : ir.CompilerIrValue
+  (if (= k 0)
+    (copy-val (& (array-ref ctx.remats id)))
+    (copy-val (& (array-ref ctx.remats1 id)))))
+
+(define (remat-word? [v : (& ir.CompilerIrValue)]) : bool
+  (match v
+    [(or (I64 _) (Bool _) (Char _) (Unit) (StrDesc _) (String _) (Bytes _)
+         (GlobalAddr _))
+      true]
+    [_ false]))
+
+;; Group vars defined only by one Pack of constants / literal addresses
+;; rematerialize per word.
+(define (const-packs!
+  [seq : (& ir.CompilerIrBlockSeq)]
+  [params : (& ir.CompilerIrParamSeq)]
+  [tys : (& (__tl_dyn-array i64))]
+  [fstack : (& (__tl_dyn-array bool))]
+  [regs : (&mut (__tl_dyn-array i64))]
+  [remats : (&mut (__tl_dyn-array ir.CompilerIrValue))]
+  [remats1 : (&mut (__tl_dyn-array ir.CompilerIrValue))]) : unit
+  (let
+    [n : i64 (array-length tys)]
+    [st : (__tl_dyn-array i64) (__tl_make-array i64 n)]
+    (for [p (it.range 0 params.len)]
+      (match (& (array-ref params.slots p))
+        [(Param _ _ pid) (set! (array-ref st pid) 2)]))
+    (for [bi (it.range 0 seq.len)]
+      (match (& (array-ref seq.slots bi))
+        [(Block _ instrs)
+          (for [ii (it.range 0 instrs.len)]
+            (match (& (array-ref instrs.slots ii))
+              [(Pack d ws _)
+                (if (and
+                  (= (array-ref st d) 0)
+                  (remat-word? (& (array-ref ws.slots 0)))
+                  (remat-word? (& (array-ref ws.slots 1))))
+                  (begin
+                    (set! (array-ref st d) 1)
+                    (set!
+                      (array-ref remats d)
+                      (copy-val (& (array-ref ws.slots 0))))
+                    (set!
+                      (array-ref remats1 d)
+                      (copy-val (& (array-ref ws.slots 1)))))
+                  (set! (array-ref st d) 2))]
+              [(or (Mov d _ _) (Phi d _ _) (Call d _ _ _) (Load d _ _))
+                (set! (array-ref st d) 2)]
+              [_ unit]))]))
+    (for [v (it.range 0 n)]
+      (when
+        (and
+          (= (array-ref st v) 1)
+          (grp? (array-ref tys v))
+          (not (array-ref fstack v))
+          (not (reg-skip? (array-ref regs v))))
+        (set! (array-ref regs v) reg-remat)))))
+
+;; Home kind of group var `id`: 0 register pair, 1 slot, -1 dead.
+(define (gdk [ctx : (& LeafCtx)] [id : i64]) : i64
+  (let
+    [r : i64 (array-ref ctx.regs id)]
+    (cond [(>= r 0) 0] [(= r reg-spill) 1] [else -1])))
+
+(define (gdv [ctx : (& LeafCtx)] [id : i64] [k : i64]) : i64
+  (let
+    [r : i64 (array-ref ctx.regs id)]
+    (cond
+      [(< r 0) (+ (array-ref ctx.slots id) (* k 8))]
+      [(= k 0) r]
+      [else (array-ref ctx.regs1 id)])))
+
 (define (par-flush!
   [b : (&mut mo.MirFnBuilder)]
   [ctx : (& LeafCtx)]
@@ -1778,20 +2199,52 @@
   [var-refs : (& (__tl_dyn-array bool))]
   [var-regs : (& (__tl_dyn-array i64))]
   [var-slots : (& (__tl_dyn-array i64))]
+  [var-regs1 : (& (__tl_dyn-array i64))]
+  [var-tys : (& (__tl_dyn-array i64))]
+  [ppos : (& (__tl_dyn-array i64))]
   [in-base : i64]
   [used-mask : i64]) : bool
   (let
     [rcnt : i64 (abi.compiler-abi-gp-arg-register-count fn-abi (Internal))]
-    [pm : ParMoves (par-new params.len)]
+    [pm : ParMoves (par-new (* params.len 2))]
     [ldst : i64 0]
-    (for [p (it.range 0 params.len)]
-      (match (& (array-ref params.slots p))
+    (for [pi (it.range 0 params.len)]
+      (match (& (array-ref params.slots pi))
         [(Param _ _ pid)
           (when
             (array-ref var-refs pid)
             (let
               [dr : i64 (array-ref var-regs pid)]
+              [p : i64
+                (if (< pi (array-length ppos))
+                  (array-ref ppos pi)
+                  pi)]
               (when (reg-skip? dr) (continue))
+              (when
+                (and
+                  (< pid (array-length var-tys))
+                  (grp? (array-ref var-tys pid)))
+                (for [k (it.range 0 2)]
+                  (let
+                    [ar : i64
+                      (abi.compiler-abi-gp-arg-register-id
+                        fn-abi
+                        (Internal)
+                        (+ p k))]
+                    [dv : i64
+                      (cond
+                        [(< dr 0) (+ (array-ref var-slots pid) (* k 8))]
+                        [(= k 0) dr]
+                        [else (array-ref var-regs1 pid)])]
+                    (when (or (< ar 0) (>= (+ p k) rcnt)) (return false))
+                    (when
+                      (>= dr 0)
+                      (when (!= (bit-and ldst (shl 1 dv)) 0) (return false))
+                      (set! ldst (bit-or ldst (shl 1 dv))))
+                    (unless
+                      (and (>= dr 0) (= dv ar))
+                      (par-add-loc! (&mut pm) (pick (>= dr 0) 0 1) dv 0 ar))))
+                (continue))
               (when
                 (>= dr 0)
                 (when (!= (bit-and ldst (shl 1 dr)) 0) (return false))
@@ -1819,6 +2272,38 @@
       (&mut pm.sk)
       (& pm.sv)
       (bit-and caller-gp-mask (bit-not (bit-or ldst used-mask))))))
+
+;; Copy group `sid` (or registers `r0`/`r1` when `sid < 0`) into group `dst`.
+(define (emit-gcopy!
+  [b : (&mut mo.MirFnBuilder)]
+  [ctx : (& LeafCtx)]
+  [pi : bs.CompilerBackendProgramIndex]
+  [dst : i64]
+  [sid : i64]
+  [r0 : i64]
+  [r1 : i64]) : bool
+  (let
+    [dk : i64 (gdk ctx dst)]
+    [pm : ParMoves (par-new 2)]
+    (when (< dk 0) (return true))
+    (for [k (it.range 0 2)]
+      (let
+        [dv : i64 (gdv ctx dst k)]
+        (if (>= sid 0)
+          (unless (par-add-gword! (&mut pm) ctx dk dv sid k) (return false))
+          (begin
+            (when (= dk 0) (set! pm.dst-rm (bit-or pm.dst-rm (shl 1 dv))))
+            (par-add-loc! (&mut pm) dk dv 0 (pick (= k 0) r0 r1))))))
+    (par-flush! b ctx pi (&mut pm) (ctx-free-mask ctx))))
+
+;; Move group `sid` into registers `r0`/`r1` (call args, return value).
+(define (par-add-gregs!
+  [pm : (&mut ParMoves)]
+  [ctx : (& LeafCtx)]
+  [sid : i64]
+  [r0 : i64]
+  [r1 : i64]) : bool
+  (and (par-add-gword! pm ctx 0 r0 sid 0) (par-add-gword! pm ctx 0 r1 sid 1)))
 
 (define (emit-epilogue! [b : (&mut mo.MirFnBuilder)] [ctx : (& LeafCtx)]) : unit
   (when
@@ -1870,7 +2355,7 @@
     (match (& (array-ref seq.slots dst-bi))
       [(Block _ dinstrs)
         (let
-          [pm : ParMoves (par-new pcnt)]
+          [pm : ParMoves (par-new (* pcnt 2))]
           (for [k (it.range 0 pcnt)]
             (match (& (array-ref dinstrs.slots k))
               [(Phi dst inputs ty)
@@ -1888,6 +2373,23 @@
                         (set! found m)
                         (break)))
                     (when (< found 0) (return false))
+                    (when
+                      (grp? (array-ref ctx.tys dst))
+                      (match (&
+                        (array-ref inputs.slots (+ inputs.start found)).value)
+                        [(Var sid)
+                          (for [k (it.range 0 2)]
+                            (unless
+                              (par-add-gword!
+                                (&mut pm)
+                                ctx
+                                (gdk ctx dst)
+                                (gdv ctx dst k)
+                                sid
+                                k)
+                              (return false)))]
+                        [_ (return false)])
+                      (continue))
                     (unless
                       (par-add-val!
                         (&mut pm)
@@ -1926,6 +2428,21 @@
   [ctx : (& c LeafCtx)]
   [pi : bs.CompilerBackendProgramIndex]
   [mv : (& c ir.CompilerIrMaybeValue)]) : bool
+  (when
+    (grp? ctx.ret-ty)
+    (let
+      [pm : ParMoves (par-new 2)]
+      (match mv
+        [(Some (Var sid))
+          (unless
+            (and
+              (par-add-gregs! (&mut pm) ctx sid r-rax abi.compiler-reg-id-rdx)
+              (par-flush! b ctx pi (&mut pm) (ctx-free-mask ctx)))
+            (return false))]
+        [_ (return false)])
+      (emit-epilogue! b ctx)
+      (br! b mo.mir-op-ret 0 0)
+      (return true)))
   (when
     (= (bit-and ctx.ret-ty 128) 0)
     (match mv
@@ -2643,6 +3160,56 @@
       (var-addr ctx off)
       (bo.compiler-backend-type-size ctx.bases ety))))
 
+;; Load a 16-byte group from `addr` into group var `dst`'s home. A register
+;; pair whose first register addresses memory loads word1 first.
+(define (emit-gload!
+  [b : (&mut mo.MirFnBuilder)]
+  [ctx : (& LeafCtx)]
+  [dst : i64]
+  [addr : MirAddr]) : bool
+  (let
+    [dk : i64 (gdk ctx dst)]
+    [r0 : i64 (gdv ctx dst 0)]
+    [r1 : i64 (gdv ctx dst 1)]
+    [scr : i64
+      (pick (or (= addr.base ctx.s1) (= addr.idx ctx.s1)) ctx.s2 ctx.s1)]
+    (cond
+      [(< dk 0) true]
+      [(= dk 0)
+        (let
+          [hit0 : bool (or (= r0 addr.base) (= r0 addr.idx))]
+          [hit1 : bool (or (= r1 addr.base) (= r1 addr.idx))]
+          (when (and hit0 hit1) (return false))
+          (for [j (it.range 0 2)]
+            (let
+              [k : i64 (pick hit0 (- 1 j) j)]
+              (mem!
+                b
+                mo.mir-op-load
+                8
+                (pick (= k 0) r0 r1)
+                addr.base
+                addr.idx
+                addr.scale
+                0
+                (+ addr.disp (* k 8)))))
+          true)]
+      [else
+        (when (< scr 0) (return false))
+        (for [k (it.range 0 2)]
+          (mem!
+            b
+            mo.mir-op-load
+            8
+            scr
+            addr.base
+            addr.idx
+            addr.scale
+            0
+            (+ addr.disp (* k 8)))
+          (rsp-store-r! b scr (gdv ctx dst k)))
+        true])))
+
 (define (emit-store-addr!
   [b : (&mut mo.MirFnBuilder)]
   [ctx : (& c LeafCtx)]
@@ -2658,6 +3225,57 @@
     (let
       [vscr : i64
         (pick (or (= addr.base ctx.s1) (= addr.idx ctx.s1)) ctx.s2 ctx.s1)]
+      (when
+        (grp? t)
+        (return
+          (match rv
+            [(Var vid)
+              (let
+                [vr : i64 (array-ref ctx.regs vid)]
+                (for [k (it.range 0 2)]
+                  (let
+                    [r : i64
+                      (cond
+                        [(< vr 0) vscr]
+                        [(= k 0) vr]
+                        [else (array-ref ctx.regs1 vid)])]
+                    (when (< r 0) (return false))
+                    (cond
+                      [(= vr reg-remat)
+                        (let
+                          [wv : ir.CompilerIrValue (gremat-word ctx vid k)]
+                          (match (const-val (& wv))
+                            [(Some n)
+                              (when
+                                (and (imm32? n) (imm32? (+ addr.disp 8)))
+                                (mem-imm!
+                                  b
+                                  mo.mir-op-store-i
+                                  8
+                                  addr.base
+                                  addr.idx
+                                  addr.scale
+                                  (+ addr.disp (* k 8))
+                                  n)
+                                (continue))]
+                            [(None) unit])
+                          (unless (load! b ctx pi (& wv) 24 r) (return false)))]
+                      [(= vr reg-spill)
+                        (rsp-load! b r (+ (array-ref ctx.slots vid) (* k 8)))]
+                      [(< vr 0) (return false)]
+                      [else unit])
+                    (mem!
+                      b
+                      mo.mir-op-store-r
+                      8
+                      addr.idx
+                      addr.base
+                      r
+                      addr.scale
+                      0
+                      (+ addr.disp (* k 8)))))
+                true)]
+            [_ false])))
       (match val
         [(Var vid)
           (let
@@ -2845,6 +3463,7 @@
     [lt : i64 (cty ctx pi lty)]
     [ldr : i64 (array-ref ctx.regs ldst)]
     (when (or (= lt 0) (< addr.base 0)) (return -1))
+    (when (grp? lt) (return (ok-next (emit-gload! b ctx ldst addr) load-ii)))
     (when
       (and
         ctx.framed?
@@ -3328,14 +3947,17 @@
         (bit-and
           (regalloc.compiler-reg-ipra-call-clobber-packed fa name args ret-ty)
           caller-gp-mask))]
-    [pm : ParMoves (par-new ac)]
+    [pm : ParMoves (par-new (* ac 2))]
+    [pos : (__tl_dyn-array i64) (__tl_make-array i64 ac)]
+    (when (< (call-words ctx.bases fa pi name ac (&mut pos)) 0) (return false))
     (for [i (it.range 0 ac)]
       (let
-        [dki : i64 (pick (< i rcnt) 0 1)]
+        [p : i64 (array-ref pos i)]
+        [dki : i64 (pick (< p rcnt) 0 1)]
         [dvi : i64
-          (if (< i rcnt)
-            (abi.compiler-abi-gp-arg-register-id fa conv i)
-            (+ stack-base (* (- i rcnt) 8)))]
+          (if (< p rcnt)
+            (abi.compiler-abi-gp-arg-register-id fa conv p)
+            (+ stack-base (* (- p rcnt) 8)))]
         [arg-t : i64
           (if (< i ptypes.len)
             (let
@@ -3348,6 +3970,20 @@
             24)]
         [av : ir.CompilerIrValue (call-arg-at args i)]
         (when (and (= dki 0) (< dvi 0)) (return false))
+        (when
+          (vgrp? (& ctx.tys) (& av))
+          (match (& av)
+            [(Var sid)
+              (unless
+                (par-add-gregs!
+                  (&mut pm)
+                  ctx
+                  sid
+                  dvi
+                  (abi.compiler-abi-gp-arg-register-id fa conv (+ p 1)))
+                (return false))]
+            [_ (return false)])
+          (continue))
         (unless
           (par-add-val! (&mut pm) ctx dki dvi arg-t (resolve-val ctx (& av)))
           (return false))))
@@ -3377,14 +4013,24 @@
   [ty : (& ast.AstType)]
   [tail? : bool]) : bool
   (let
-    [ac : i64 (ir.compiler-ir-call-args-count args)]
+    [none : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+    [aw : i64
+      (call-words
+        ctx.bases
+        fa
+        pi
+        name
+        (ir.compiler-ir-call-args-count args)
+        (&mut none))]
     [csym : String (bo.compiler-backend-call-symbol-index name plan pi)]
     [sid : i64 (mo.mir-fn-builder-intern-sym! b (& csym))]
     (note-callee-ipra! ctx clob (& csym))
+    (when (< aw 0) (return false))
+    ;; Same word-count decision as `scan-fn` (groups take two positions).
     (when
       (and
         tail?
-        (direct-tail-ok? fa pi ctx.has-alloc? ctx.in-stack-args name ac))
+        (direct-tail-ok? fa pi ctx.has-alloc? ctx.in-stack-args name aw))
       (let
         [in-base : i64 (+ (+ 8 (* ctx.saved-cnt 8)) ctx.sub-bytes)]
         (unless
@@ -3414,11 +4060,28 @@
           (emit-epilogue! b ctx)
           (br! b mo.mir-op-ret 0 0)
           true)
-        (if (= (bit-and rt 128) 0)
-          (if (reg-skip? (array-ref ctx.regs dst))
-            true
-            (store-var! b ctx dst r-rax))
-          true)))))
+        (cond
+          [(grp? rt)
+            (emit-gcopy! b ctx pi dst -1 r-rax abi.compiler-reg-id-rdx)]
+          [(= (bit-and rt 128) 0)
+            (if (reg-skip? (array-ref ctx.regs dst))
+              true
+              (store-var! b ctx dst r-rax))]
+          [else true])))))
+
+(define (alloc-zero-count [seq : (& ir.CompilerIrBlockSeq)]) : i64
+  (let
+    [n : i64 0]
+    (for [bi (it.range 0 seq.len)]
+      (match (& (array-ref seq.slots bi))
+        [(Block _ instrs)
+          (for [j (it.range 1 instrs.len)]
+            (when
+              (bc.compiler-backend-alloc-zero-pair?
+                (& (array-ref instrs.slots (- j 1)))
+                (& (array-ref instrs.slots j)))
+              (+= n 1)))]))
+    n))
 
 ;; Located abort sites of `seq`: BoundsCheck label `l` -> key `2l`, Div/Mod
 ;; dst `d` -> `2d+1`; value `path-id << 32 | row location`.
@@ -4385,10 +5048,52 @@
             (when (< treg 0) (return -1))
             (mem! b mo.mir-op-lea-idx 8 treg r-rsp no-reg 0 0 soff)
             (ok-next (store-var! b ctx dst treg) ii))))]
+    [(Pack dst ws _)
+      (let
+        [dk : i64 (gdk ctx dst)]
+        [pm : ParMoves (par-new 2)]
+        (when (< dk 0) (return (+ ii 1)))
+        (for [k (it.range 0 2)]
+          (unless
+            (par-add-val!
+              (&mut pm)
+              ctx
+              dk
+              (gdv ctx dst k)
+              24
+              (resolve-val ctx (& (array-ref ws.slots k))))
+            (return -1)))
+        (ok-next (par-flush! b ctx pi (&mut pm) (ctx-free-mask ctx)) ii))]
+    [(Word dst src idx _)
+      (let
+        [dr : i64 (array-ref ctx.regs dst)]
+        [pm : ParMoves (par-new 1)]
+        (when (reg-skip? dr) (return (+ ii 1)))
+        (match src
+          [(Var sid)
+            (unless
+              (par-add-gword!
+                (&mut pm)
+                ctx
+                (pick (>= dr 0) 0 1)
+                (if (>= dr 0)
+                  dr
+                  (array-ref ctx.slots dst))
+                sid
+                idx)
+              (return -1))]
+          [_ (return -1)])
+        (ok-next (par-flush! b ctx pi (&mut pm) (ctx-free-mask ctx)) ii))]
     [(or (Mov dst src ty) (Bitcast dst src _ ty))
       (let
         [dr : i64 (array-ref ctx.regs dst)]
         [t : i64 (cty ctx pi ty)]
+        (when
+          (grp? (array-ref ctx.tys dst))
+          (return
+            (match src
+              [(Var sid) (ok-next (emit-gcopy! b ctx pi dst sid 0 0) ii)]
+              [_ -1])))
         (when (reg-skip? dr) (return (+ ii 1)))
         (when (= t 0) (return -1))
         (if (>= dr 0)
@@ -4620,6 +5325,10 @@
               (load-ptr! b ctx pi ptr treg)
               -1)]
           (when (or (< treg 0) (= t 0) (< brg 0)) (return -1))
+          (when
+            (grp? t)
+            (return
+              (ok-next (emit-gload! b ctx dst (MirAddr true brg no-reg 0 0)) ii)))
           (mem! b mo.mir-op-load (ty-w t) treg brg no-reg 0 (ty-s t) 0)
           (ok-next (store-var! b ctx dst treg) ii)))]
     [(or (StorePtr p v ty) (StoreOwned p v ty))
@@ -4745,6 +5454,7 @@
                   (< cc 5)
                   (array-ref scan.var-refs pid)
                   (not (array-ref scan.force-stack pid))
+                  (not (grp? (array-ref scan.var-tys pid)))
                   (= (array-ref regs pid) reg-dead))
                 (let
                   [r : i64 (array-ref callee-order cc)]
@@ -4767,25 +5477,30 @@
             (+= non-addr 1)))
         (let
           [small-leaf? : bool
-            (and (not scan.has-alloc?) (<= non-addr 8) (<= params.len rcnt))]
+            (and (not scan.has-alloc?) (<= non-addr 8) (<= scan.in-words rcnt))]
           [clim : i64
             (-
               (pick small-leaf? 8 (pick scan.var-shift? 6 7))
               (pick scan.var-div? 2 0))]
           [cnt : i64 0]
           [cc : i64 0]
-          (for [p (it.range 0 (pick (< params.len rcnt) params.len rcnt))]
+          (for [p (it.range 0 params.len)]
             (match (& (array-ref params.slots p))
               [(Param _ _ pid)
                 (when
                   (and
                     (< cnt clim)
+                    (< (array-ref scan.ppos p) rcnt)
                     (array-ref scan.var-refs pid)
                     (not (array-ref scan.force-stack pid))
+                    (not (grp? (array-ref scan.var-tys pid)))
                     (= (array-ref regs pid) reg-dead))
                   (let
                     [ar : i64
-                      (abi.compiler-abi-gp-arg-register-id fn-abi (Internal) p)]
+                      (abi.compiler-abi-gp-arg-register-id
+                        fn-abi
+                        (Internal)
+                        (array-ref scan.ppos p))]
                     (when
                       (and
                         (>= ar 0)
@@ -4804,7 +5519,9 @@
             (when
               (and (array-ref scan.var-refs v) (= (array-ref regs v) reg-dead))
               (cond
-                [(array-ref scan.force-stack v)
+                [(or
+                    (array-ref scan.force-stack v)
+                    (grp? (array-ref scan.var-tys v)))
                   (set! (array-ref regs v) reg-spill)]
                 [(< cnt clim)
                   (let
@@ -4887,6 +5604,7 @@
   [scan : (& ScanInfo)]
   [asgn : regalloc.CompilerRegAssignmentTable]
   [regs : (&mut (__tl_dyn-array i64))]
+  [regs1 : (&mut (__tl_dyn-array i64))]
   [remats : (&mut (__tl_dyn-array ir.CompilerIrValue))]
   [rloads : (&mut (__tl_dyn-array i64))]) : i64
   (let
@@ -4894,35 +5612,48 @@
     (for [v (it.range 0 vars)]
       (when
         (array-ref scan.var-refs v)
-        (if (array-ref scan.force-stack v)
-          (set! (array-ref regs v) reg-spill)
-          (match (regalloc.compiler-reg-assignment-table-lookup asgn v)
-            [(Some (Register r))
-              (when
-                (or
-                  (< r 0)
-                  (>= r 16)
-                  (= r abi.compiler-reg-id-rsp)
-                  (= r abi.compiler-reg-id-rbp))
-                (return -1))
-              (set! (array-ref regs v) r)
-              (set! used (bit-or used (shl 1 r)))]
-            [(Some (Spill _)) (set! (array-ref regs v) reg-spill)]
-            [(Some (Remat inner))
-              (unless
-                (match (& inner)
-                  [(or (I64 _) (Bool _) (Char _) (Unit) (GlobalAddr _)
-                       (Global _))
-                    true]
-                  [_ false])
-                (return -1))
-              (set! (array-ref regs v) reg-remat)
-              (set! (array-ref remats v) inner)]
-            [(Some (RematLoad gname))
-              (set! (array-ref regs v) reg-remat-load)
-              (set! (array-ref rloads v) gname)]
-            [(No) (set! (array-ref regs v) reg-spill)]
-            [_ (return -1)]))))
+        (cond
+          [(array-ref scan.force-stack v) (set! (array-ref regs v) reg-spill)]
+          [(grp? (array-ref scan.var-tys v))
+            (match (regalloc.compiler-reg-assignment-table-lookup asgn v)
+              [(Some (RegisterPair r0 r1))
+                (when
+                  (or (not (gp-home-ok? r0)) (not (gp-home-ok? r1)) (= r0 r1))
+                  (return -1))
+                (set! (array-ref regs v) r0)
+                (set! (array-ref regs1 v) r1)
+                (set! used (bit-or used (bit-or (shl 1 r0) (shl 1 r1))))]
+              [(or (Some (Spill _)) (Some (SpillPair _ _)) (No))
+                (set! (array-ref regs v) reg-spill)]
+              [_ (return -1)])]
+          [else
+            (match (regalloc.compiler-reg-assignment-table-lookup asgn v)
+              [(Some (Register r))
+                (when
+                  (or
+                    (< r 0)
+                    (>= r 16)
+                    (= r abi.compiler-reg-id-rsp)
+                    (= r abi.compiler-reg-id-rbp))
+                  (return -1))
+                (set! (array-ref regs v) r)
+                (set! used (bit-or used (shl 1 r)))]
+              [(Some (Spill _)) (set! (array-ref regs v) reg-spill)]
+              [(Some (Remat inner))
+                (unless
+                  (match (& inner)
+                    [(or (I64 _) (Bool _) (Char _) (Unit) (GlobalAddr _)
+                         (Global _))
+                      true]
+                    [_ false])
+                  (return -1))
+                (set! (array-ref regs v) reg-remat)
+                (set! (array-ref remats v) inner)]
+              [(Some (RematLoad gname))
+                (set! (array-ref regs v) reg-remat-load)
+                (set! (array-ref rloads v) gname)]
+              [(No) (set! (array-ref regs v) reg-spill)]
+              [_ (return -1)])])))
     used))
 
 (define (shift-bounds-for
@@ -4957,15 +5688,17 @@
     (for [v (it.range 0 vars)]
       (set! (array-ref slots v) -1)
       (set! (array-ref dparam v) -1))
-    (for [p (it.range in-reg-cnt params.len)]
+    (for [p (it.range 0 params.len)]
       (match (& (array-ref params.slots p))
         [(Param _ _ pid)
           (when
             (and
+              (>= (array-ref scan.ppos p) in-reg-cnt)
               (= (array-ref regs pid) reg-spill)
+              (not (grp? (array-ref scan.var-tys pid)))
               (not (array-ref scan.force-stack pid))
               (not (array-ref scan.var-written pid)))
-            (set! (array-ref dparam pid) (- p in-reg-cnt))
+            (set! (array-ref dparam pid) (- (array-ref scan.ppos p) in-reg-cnt))
             (set! (array-ref done pid) true))]))
     (let
       [in-range : (__tl_dyn-array bool) (__tl_make-array bool vars)]
@@ -4983,7 +5716,11 @@
             (let
               [lo : i64 i]
               [hi : i64 i]
-              (while (and (< (+ hi 1) vars) (array-ref in-range (+ hi 1)))
+              (while (and
+                (< (+ hi 1) vars)
+                (array-ref in-range (+ hi 1))
+                (not (grp? (array-ref scan.var-tys hi)))
+                (not (grp? (array-ref scan.var-tys (+ hi 1)))))
                 (+= hi 1))
               (let
                 [w : i64 (+ (- hi lo) 1)]
@@ -4992,14 +5729,16 @@
                     [vid : i64 (- hi k)]
                     (set! (array-ref slots vid) (+ cur-off (* k 8)))
                     (set! (array-ref done vid) true)))
-                (+= cur-off (* w 8))
+                (+=
+                  cur-off
+                  (* w (pick (grp? (array-ref scan.var-tys lo)) 16 8)))
                 (set! i (+ hi 1))))
             (+= i 1)))))
     (for [v (it.range 0 vars)]
       (when
         (and (not (array-ref done v)) (= (array-ref regs v) reg-spill))
         (set! (array-ref slots v) cur-off)
-        (+= cur-off 8)))
+        (+= cur-off (pick (grp? (array-ref scan.var-tys v)) 16 8))))
     cur-off))
 
 (define (emit-prologue!
@@ -5290,6 +6029,127 @@
             (+= i 1)))))
     (set! b.instrs.len wp)))
 
+;; Linux: a callee-saved register the body never names (an unused scratch)
+;; needs no push/pop; its 8 bytes fold into the existing rsp adjustment, so
+;; slot and incoming-argument offsets and call alignment are unchanged.
+;; The rewrite below only touches the prologue (pushes then `sub $n, %rsp`)
+;; and epilogues (`add $n, %rsp` then pops); any other push/pop of a dropped
+;; register or rsp adjustment by `n` keeps the frame as built.
+(define (idle-spans-ok? [b : (& mo.MirFnBuilder)] [n : i64] [drop : i64]) : bool
+  (let
+    [pro : bool true]
+    [epi : bool false]
+    (for [i (it.range 0 b.instrs.len)]
+      (let
+        [ins : mo.MirInstr (array-ref b.instrs.slots i)]
+        [op : i64 (cast ins.op : i64)]
+        [rsp-n? : bool
+          (and
+            (= op mo.mir-op-alu-ri)
+            (= (cast ins.dst : i64) r-rsp)
+            (= ins.imm n))]
+        [sub? : bool (= (cast ins.cc : i64) mo.mir-alu-sub)]
+        (cond
+          [(and pro (= op mo.mir-op-push-r)) unit]
+          [(and pro rsp-n? sub?) (set! pro false)]
+          [else
+            (set! pro false)
+            (cond
+              [rsp-n?
+                (when sub? (return false))
+                (set! epi true)]
+              [(= op mo.mir-op-pop-r)
+                (when
+                  (and
+                    (not epi)
+                    (!= (bit-and drop (shl 1 (cast ins.dst : i64))) 0))
+                  (return false))]
+              [else
+                (when
+                  (and
+                    (= op mo.mir-op-push-r)
+                    (!= (bit-and drop (shl 1 (cast ins.src1 : i64))) 0))
+                  (return false))
+                (set! epi false)])])))
+    true))
+
+(define (drop-idle-saves! [b : (&mut mo.MirFnBuilder)] [ctx : (& LeafCtx)]) : unit
+  (when
+    (or ctx.win? (<= ctx.sub-bytes 0) (> (+ ctx.sub-bytes 64) 4096))
+    (return unit))
+  (let
+    [n : i64 b.instrs.len]
+    [drop : i64 0]
+    [extra : i64 0]
+    (for [ci (it.range 0 ctx.saved-cnt)]
+      (let
+        [r : i64 (array-ref ctx.saved-regs ci)]
+        [hit : bool false]
+        (for [i (it.range 0 n)]
+          (let
+            [ins : mo.MirInstr (array-ref b.instrs.slots i)]
+            [op : i64 (cast ins.op : i64)]
+            (when
+              (and
+                (!= op mo.mir-op-push-r)
+                (!= op mo.mir-op-pop-r)
+                (or
+                  (= (cast ins.dst : i64) r)
+                  (= (cast ins.src1 : i64) r)
+                  (= (cast ins.src2 : i64) r)))
+              (set! hit true)
+              (break))))
+        (unless hit (set! drop (bit-or drop (shl 1 r))) (+= extra 8))))
+    (when
+      (or (= drop 0) (not (idle-spans-ok? b ctx.sub-bytes drop)))
+      (return unit))
+    (let
+      [wp : i64 0]
+      [bi : i64 0]
+      (for [i (it.range 0 n)]
+        (while (and
+          (< bi b.block-starts.len)
+          (= (array-ref b.block-starts.slots bi) i))
+          (set! (array-ref b.block-starts.slots bi) wp)
+          (+= bi 1))
+        (let
+          [ins : mo.MirInstr (array-ref b.instrs.slots i)]
+          [op : i64 (cast ins.op : i64)]
+          (unless
+            (and
+              (or (= op mo.mir-op-push-r) (= op mo.mir-op-pop-r))
+              (!=
+                (bit-and
+                  drop
+                  (shl
+                    1
+                    (if (= op mo.mir-op-push-r)
+                      (cast ins.src1 : i64)
+                      (cast ins.dst : i64))))
+                0))
+            (set!
+              (array-ref b.instrs.slots wp)
+              (if (and
+                (= op mo.mir-op-alu-ri)
+                (= (cast ins.dst : i64) r-rsp)
+                (= ins.imm ctx.sub-bytes))
+                (mo.MirInstr
+                  ins.op
+                  ins.width
+                  ins.cc
+                  ins.dst
+                  ins.src1
+                  ins.src2
+                  ins.scale
+                  ins.flags
+                  (+ ins.imm extra))
+                ins))
+            (+= wp 1))))
+      (while (< bi b.block-starts.len)
+        (set! (array-ref b.block-starts.slots bi) wp)
+        (+= bi 1))
+      (set! b.instrs.len wp))))
+
 (define (emit-fn-body!
   [b : (&mut mo.MirFnBuilder)]
   [ctx : (& c LeafCtx)]
@@ -5375,6 +6235,7 @@
           (str.copy (& (array-ref b.thunk-keys.slots i)))
           (str.copy (& (array-ref b.thunk-bodies.slots i)))
           st)))
+    (when ctx.framed? (drop-idle-saves! b ctx))
     (mo.mir-fn-builder-commit!
       (mo.mir-data-sink-from-address
         (bs.compiler-backend-state-mir-data-sink-address st))
@@ -5418,17 +6279,22 @@
     [(Array seq)
       (when (<= seq.len 0) (return (None)))
       (let
-        [scan : ScanInfo (scan-fn bases tp pi use-vars params seq)]
+        [scan : ScanInfo
+          (scan-fn bases tp pi use-vars params (ty-of bases pi ret-ty true) seq)]
         [regs : (__tl_dyn-array i64) (__tl_make-array i64 use-vars)]
+        [regs1 : (__tl_dyn-array i64) (__tl_make-array i64 use-vars)]
         [slots : (__tl_dyn-array i64) (__tl_make-array i64 use-vars)]
         [dparam : (__tl_dyn-array i64) (__tl_make-array i64 use-vars)]
         [remats : (__tl_dyn-array ir.CompilerIrValue)
+          (__tl_make-array ir.CompilerIrValue use-vars)]
+        [remats1 : (__tl_dyn-array ir.CompilerIrValue)
           (__tl_make-array ir.CompilerIrValue use-vars)]
         [rloads : (__tl_dyn-array i64) (__tl_make-array i64 use-vars)]
         (unless scan.ok (return (None)))
         (for [v (it.range 0 use-vars)]
           (set! (array-ref regs v) reg-dead)
           (set! (array-ref remats v) (ir.CompilerIrValue.Unit))
+          (set! (array-ref remats1 v) (ir.CompilerIrValue.Unit))
           (set! (array-ref rloads v) -1))
         (let
           [used : i64
@@ -5438,15 +6304,24 @@
                 (& scan)
                 o2-asgn
                 (&mut regs)
+                (&mut regs1)
                 (&mut remats)
                 (&mut rloads))
               (assign-o1! tp.abi params use-vars (& scan) (&mut regs)))]
           (when (< used 0) (return (None)))
+          (const-packs!
+            seq
+            params
+            (& scan.var-tys)
+            (& scan.force-stack)
+            (&mut regs)
+            (&mut remats)
+            (&mut remats1))
           (let
             [in-reg-cnt : i64
               (abi.compiler-abi-gp-arg-register-count tp.abi (Internal))]
             [in-stack-args : i64
-              (pick (> params.len in-reg-cnt) (- params.len in-reg-cnt) 0)]
+              (pick (> scan.in-words in-reg-cnt) (- scan.in-words in-reg-cnt) 0)]
             [local-bytes : i64
               (assign-local-slots!
                 use-vars
@@ -5573,6 +6448,9 @@
                   (& scan.var-refs)
                   (& regs)
                   (& slots)
+                  (& regs1)
+                  (& scan.var-tys)
+                  (& scan.ppos)
                   in-base
                   used)
                 (return (None)))
@@ -5591,14 +6469,17 @@
                     use-vars
                     framed?
                     (& regs)
+                    (& (word1-regs (& scan.var-tys) (& regs) (& regs1)))
                     (& scan.use-counts))]
                 [ctx : LeafCtx
                   (LeafCtx
                     bases
                     tp.windows
                     regs
+                    regs1
                     slots
                     remats
+                    remats1
                     rloads
                     scan.var-tys
                     scan.use-counts
@@ -5663,7 +6544,7 @@
       [(Param _ _ pid) (when (array-ref scan.var-refs pid) (return false))]))
   true)
 
-(define (lower-and-commit!
+(define (lower-planned!
   [bases : i64]
   [target : bs.CompilerBackendTarget]
   [tp : bs.CompilerBackendTargetPolicy]
@@ -5737,6 +6618,50 @@
             ipra-ctx
             cur-scc
             (framed-mir-enabled? st))))]))
+
+;; Framed MIR lowers the legacy emitter's pre-plan alloc/zero fusion (shared
+;; with it): the function is borrowed, so a fused one works on a clone.
+(define (lower-and-commit!
+  [bases : i64]
+  [target : bs.CompilerBackendTarget]
+  [tp : bs.CompilerBackendTargetPolicy]
+  [st : bs.CompilerBackendState]
+  [plan : bs.CompilerBackendRuntimePlan]
+  [pi : bs.CompilerBackendProgramIndex]
+  [func : (& fn ir.CompilerIrFunction)]
+  [sym : (& str)]
+  [spans : (& ir.CompilerSourceSpans)]
+  [ipra-ctx : i64]
+  [cur-scc : i64]) : opt64.Option
+  (if (and
+    (framed-mir-enabled? st)
+    (match func
+      [(Function _ _ _ _ (Array seq) _ _) (> (alloc-zero-count seq) 0)]))
+    (let
+      [pf : ir.CompilerIrFunction
+        (match (ir.clone-compiler-ir-function func)
+          [(Function n ps r v blocks fabi c?)
+            (ir.CompilerIrFunction.Function
+              n
+              ps
+              r
+              v
+              (bc.compiler-backend-fuse-alloc-zero-blocks blocks)
+              fabi
+              c?)])]
+      (lower-planned!
+        bases
+        target
+        tp
+        st
+        plan
+        pi
+        (& pf)
+        sym
+        spans
+        ipra-ctx
+        cur-scc))
+    (lower-planned! bases target tp st plan pi func sym spans ipra-ctx cur-scc)))
 
 (define (mir-leaf-active? [st : bs.CompilerBackendState]) : bool
   (!= (bs.compiler-backend-state-mir-data-sink-address st) 0))

@@ -129582,9 +129582,8 @@
     (unsafe
       (in-arena
         (arena.from-raw-handle (tc-macro-state-owner-arena state))
-        (begin
-          (ast.ast-expr-list-push (&mut ids) arg-id)
-          (ast.ast-expr-list-push (&mut ids) arg-id))))
+        (ast.ast-expr-list-push (&mut ids) arg-id)
+        (ast.ast-expr-list-push (&mut ids) arg-id)))
     (tc-macro-walk-set! state macro-deferred-bool-operands ids)
     ResultMacroCheck.Ok))
 

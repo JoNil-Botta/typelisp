@@ -41127,7 +41127,7 @@
                   resolved-index-ty
                   prefix
                   resolved-prefix-ty
-                  body))]
+                  body-box))]
             (Ok (Unit)))])]
     [(SpmdCompact compact-box)
       (match (ast.ast-spmd-compact-box-shared-view compact-box)
@@ -81070,12 +81070,12 @@
   [env : TcTypeEnv]
   [spmd-env : TcSpmdEnv]
   [expr-ty : ast.AstType]
-  [then-branch : ast.AstExpr]
-  [else-branch : ast.AstExpr]) : ResultTcSpmdExprInfo
+  [then-branch : i64]
+  [else-branch : i64]) : ResultTcSpmdExprInfo
   (let
     [_ (try (tc-spmd-masked-if-result-type-ok (& expr-ty)))]
-    [_ (try (tc-spmd-masked-if-expr ctx expr-bases env spmd-env then-branch))]
-    [_ (try (tc-spmd-masked-if-expr ctx expr-bases env spmd-env else-branch))]
+    [_ (try (tc-spmd-masked-if-node ctx expr-bases env spmd-env then-branch))]
+    [_ (try (tc-spmd-masked-if-node ctx expr-bases env spmd-env else-branch))]
     (match (tc-type-strip-region-ref (& expr-ty))
       [(Unit) (tc-spmd-finish expr-ty Uniform spmd-env)]
       [_ (tc-spmd-finish expr-ty Varying spmd-env)])))
@@ -81536,8 +81536,9 @@
   [index-ty : ast.AstType]
   [prefix-id : i64]
   [prefix-ty : ast.AstType]
-  [body : ast.AstExpr]) : ResultTcUnit
+  [body-id : i64]) : ResultTcUnit
   (let
+    [body : ast.AstExpr (ast.ast-expr-segment-bases-get expr-bases body-id)]
     [index-env : TcTypeEnv
       (tc-bind-id env index-id (tc-global-shared-view index-ty))]
     [body-env : TcTypeEnv
@@ -81567,7 +81568,7 @@
       result
       (tc-with-spmd-classification
         ctx
-        (match (tc-spmd-expr ctx expr-bases body-env body-spmd-env body)
+        (match (tc-spmd-expr-id ctx expr-bases body-env body-spmd-env body-id)
           [(Ok _) ResultTcUnit.Ok]
           [(Err message) (ResultTcUnit.Err message)])))
     (tc-spmd-inline-helper-stack-reset-for-job! (tc-context-job-state ctx))
@@ -82532,8 +82533,8 @@
                 env
                 cond-env
                 expr-ty
-                then-branch
-                else-branch)
+                then-branch-box
+                else-branch-box)
               (let
                 [then-info
                   (try
@@ -95537,19 +95538,19 @@
                 index-spmd-env
                 keep-box)
                 [(Ok)
-                  (match (tc-spmd-expr
+                  (match (tc-spmd-expr-id
                     ctx
                     expr-bases
                     index-env
                     index-spmd-env
-                    keep)
+                    keep-box)
                     [(Ok _)
-                      (match (tc-spmd-expr
+                      (match (tc-spmd-expr-id
                         ctx
                         expr-bases
                         body-env
                         body-spmd-env
-                        body)
+                        body-box)
                         [(Ok _) ResultTcUnit.Ok]
                         [(Err message) (ResultTcUnit.Err message)])]
                     [(Err message) (ResultTcUnit.Err message)])]

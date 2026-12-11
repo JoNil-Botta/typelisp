@@ -14,6 +14,11 @@ The 8192-bit PKCS#1 positive is `tcId: 1` from
 are empty. The public modulus literals remove the source's single DER-positive
 sign octet; the RSA core receives canonical unsigned big-endian bytes.
 
+The SHA-384 positives are `tcId: 1` (empty message) from
+`rsa_signature_2048_sha384_test.json` and
+`rsa_pss_2048_sha384_mgf1_48_test.json` at that same commit. Their encoding
+negatives are built in the test from the SHA-384 digest of the empty message.
+
 The zero-salt negative is a valid PSS `tcId: 1` from
 `rsa_pss_2048_sha256_mgf1_0_test.json` at the same commit, using the same
 2048-bit key. The fixed 32-salt verifier must reject it.

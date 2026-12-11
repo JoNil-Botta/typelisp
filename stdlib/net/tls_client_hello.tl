@@ -1,5 +1,6 @@
 ;# TLS 1.3 client negotiation for AES-128-GCM/SHA-256 and P-256.
 (import stdlib.byte_buf as buf)
+(import stdlib.iterator)
 (import stdlib.net.tls_wire as wire)
 (import stdlib.x509)
 (import stdlib.x509_trust as trust)
@@ -32,7 +33,7 @@
           [_ false])))))
 
 ;: Check the fixed-width extension vectors and both configured message budgets
-;: before allocating ClientHello. The fixed extensions occupy 112 bytes and
+;: before allocating ClientHello. The fixed extensions occupy 122 bytes and
 ;: the body preceding them (including the extension vector prefix) occupies 43.
 (define (fits?
   [offer : (& Offer)]
@@ -44,7 +45,7 @@
     [alpn (buf.len (& offer.alpn))]
     [ext-length
       (+
-        112
+        122
         (+
           (if (> sni 0)
             (+ 9 sni)
@@ -76,7 +77,7 @@
       (<= (+ 43 ext-length) limits.max-handshake-body)
       (<= (+ 43 ext-length) max-frame)
       (<= count limits.max-extensions)
-      (>= limits.max-list-entries 3))))
+      (>= limits.max-list-entries 6))))
 
 ;: Encode the exact fields kept across a cookie-only retry. The client shares
 ;: its sole supported group in ClientHello1, so a group-changing HRR is illegal.
@@ -108,8 +109,8 @@
     [shares (__tl_make-array wire.TlsKeyShareEntry 1)]
     [versions (__tl_make-array i64 1)]
     [groups (__tl_make-array i64 1)]
-    [signatures (__tl_make-array i64 2)]
-    [cert-signatures (__tl_make-array i64 3)]
+    [signatures (__tl_make-array i64 4)]
+    [cert-signatures (__tl_make-array i64 6)]
     [index : i64 5]
     (set! (array-ref suites 0) aes-128-gcm-sha256)
     (set!
@@ -117,11 +118,16 @@
       (wire.TlsKeyShareEntry secp256r1 (buf.from-bytes share)))
     (set! (array-ref versions 0) wire.version-tls13)
     (set! (array-ref groups 0) secp256r1)
-    (set! (array-ref signatures 0) 0x0804)
-    (set! (array-ref signatures 1) 0x0403)
-    (set! (array-ref cert-signatures 0) 0x0804)
-    (set! (array-ref cert-signatures 1) 0x0403)
-    (set! (array-ref cert-signatures 2) 0x0401)
+    ;; Offer only what `tls_client_verify` and `x509_path` verify. Certificate
+    ;; signatures also allow PKCS#1 v1.5, which TLS 1.3 bars elsewhere.
+    (set! (array-ref signatures 0) wire.rsa-pss-rsae-sha256)
+    (set! (array-ref signatures 1) wire.ecdsa-secp256r1-sha256)
+    (set! (array-ref signatures 2) wire.rsa-pss-rsae-sha384)
+    (set! (array-ref signatures 3) wire.ecdsa-secp384r1-sha384)
+    (for [scheme (iterator.range 0 4)]
+      (set! (array-ref cert-signatures scheme) (array-ref signatures scheme)))
+    (set! (array-ref cert-signatures 4) wire.rsa-pkcs1-sha256)
+    (set! (array-ref cert-signatures 5) wire.rsa-pkcs1-sha384)
     (set!
       (array-ref exts 0)
       (wire.TlsExtension

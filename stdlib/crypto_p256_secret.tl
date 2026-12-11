@@ -1,5 +1,6 @@
 ;# Fixed-work P-256 multiplication. Only the generator route declassifies a point.
 (import stdlib.crypto_p256 as p)
+(import stdlib.crypto_prime_curve as prime_curve)
 (import stdlib.crypto_secret as secret)
 (import stdlib.crypto_stack_scrub as scrub)
 (import stdlib.iterator)
@@ -13,7 +14,7 @@
 (defenum ScalarError
   (StorageError secret.SecretError)
   (InvalidScalar)
-  (InvalidPoint p.P256Error)
+  (InvalidPoint prime_curve.CurveError)
   (UnexpectedInfinity))
 
 ;: Owns the scalar on successful construction.

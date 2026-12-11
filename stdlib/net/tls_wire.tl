@@ -1556,6 +1556,30 @@
 (define extension-signature-algorithms-cert : i64
   50)
 
+;: `rsa_pkcs1_sha256` SignatureScheme, for certificate signatures only.
+(define rsa-pkcs1-sha256 : i64
+  0x0401)
+
+;: `rsa_pkcs1_sha384` SignatureScheme, for certificate signatures only.
+(define rsa-pkcs1-sha384 : i64
+  0x0501)
+
+;: `ecdsa_secp256r1_sha256` SignatureScheme.
+(define ecdsa-secp256r1-sha256 : i64
+  0x0403)
+
+;: `ecdsa_secp384r1_sha384` SignatureScheme.
+(define ecdsa-secp384r1-sha384 : i64
+  0x0503)
+
+;: `rsa_pss_rsae_sha256` SignatureScheme.
+(define rsa-pss-rsae-sha256 : i64
+  0x0804)
+
+;: `rsa_pss_rsae_sha384` SignatureScheme.
+(define rsa-pss-rsae-sha384 : i64
+  0x0805)
+
 ;: `key_share` extension type.
 (define extension-key-share : i64
   51)

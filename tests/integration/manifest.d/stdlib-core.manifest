@@ -49,7 +49,7 @@ stdlib_test_char_failure|all|-|tests/integration/stdlib_test.tl|134|-|char|stdli
 stdlib_test_string_failure|all|-|tests/integration/stdlib_test.tl|134|-|string|stdlib/test.tl stdlib/io.tl stdlib/string.tl stdlib/text_buf_family.tl stdlib/text_buf.tl|expected-stderr:name mismatch: expected "right", found "left"
 stdlib_math_ieee|all|-,0,1,2|tests/integration/stdlib_math_ieee.tl|42|-|-|stdlib/math.tl|-
 stdlib_math_table_payloads|all|0,1,2|tests/integration/stdlib_math_table_payloads.tl|42|-|-|stdlib/math.tl stdlib/byte_buf.tl stdlib/crypto_sha256.tl stdlib/iterator.tl stdlib/string.tl|-
-crypto_p256_ecdsa|all|0,1,2|tests/integration/crypto_p256_ecdsa.tl|42|-|-|stdlib/tests/crypto_p256_ecdsa_api.tl stdlib/crypto_p256_ecdsa.tl stdlib/crypto_p256.tl stdlib/crypto_sha256.tl stdlib/byte_buf.tl stdlib/string.tl stdlib/test.tl|-
+crypto_ecdsa|all|0,1,2|tests/integration/crypto_ecdsa.tl|42|-|-|stdlib/tests/crypto_ecdsa_api.tl stdlib/tests/fixtures/ecdsa/cavp-sigver.in stdlib/crypto_ecdsa.tl stdlib/crypto_prime_curve.tl stdlib/crypto_p256.tl stdlib/crypto_p384.tl stdlib/crypto_sha256.tl stdlib/crypto_sha512.tl stdlib/byte_buf.tl stdlib/string.tl stdlib/test.tl|-
 stdlib_math_exp|all|-,0,1,2|tests/integration/stdlib_math_exp.tl|0|-|-|stdlib/math.tl|-
 stdlib_math_log|all|-,0,1,2|tests/integration/stdlib_math_log.tl|0|-|-|stdlib/math.tl|-
 stdlib_math_pow|all|-,0,1,2|tests/integration/stdlib_math_pow.tl|0|-|-|stdlib/math.tl|-

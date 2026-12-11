@@ -7,6 +7,15 @@ certificate signed with PKCS#1 v1.5. It verified the client's Finished,
 read the seven bytes `request` and sent `response`. Rows hold hexadecimal
 transport records, including record headers.
 
+The client offers rsa_pss_rsae_sha384 and ecdsa_secp384r1_sha384 since
+2026-12-11, which changed its ClientHello and so every later key. The captures
+were resealed outside the repository with the Python `cryptography` package:
+the client scalar of one makes each traffic secret computable from the
+ServerHello, so every record was decrypted under the old ClientHello and sealed
+at the same epoch, sequence number and length under the new one, with a fresh
+CertificateVerify and Finished. ServerHello and all other plaintext are
+unchanged. `rsa_sha384` is the OpenSSL flight signed with RSA-PSS-SHA384.
+
 The coalesced, split, negative and KeyUpdate records were sealed independently
 with AES-GCM using OpenSSL's traffic-secret log and RFC 9846 HKDF labels.
 Bad-signature and bad-Finished records have valid AEAD tags. The epochs file
@@ -14,6 +23,10 @@ continues the same server application epoch across 192 successive KeyUpdates.
 The retry trace uses an ECDSA-signed P-256 leaf and its own explicit CA. It
 checks a cookie-only retry, an initial CertificateRequest, and the client's
 empty Certificate and Finished against independently computed record bytes.
+Its CA and leaf were replaced when it was resealed, since the old leaf key was
+not kept. The `p384*` rows continue the same retry with a P-384 leaf from that
+CA; the `*_wrong_scheme` rows carry valid signatures under a scheme that does
+not belong to the leaf's curve.
 
 The loopback fixture uses a disposable RSA leaf private key and a certificate
 signed using RSA-PSS. The live client authenticates the 127.0.0.1 IP SAN while

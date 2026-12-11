@@ -6,4 +6,4 @@
   [key : (& key rsa.RsaPublicKey)]
   [digest : (& digest sha.Sha256Digest)]
   [signature : (& signature bytes)]) : verify.RsaVerifyResult
-  (verify.verify-pkcs1-sha256 key digest signature))
+  (verify.verify-pkcs1 (& (verify.RsaSha256)) key digest signature))

@@ -110,11 +110,13 @@
                   [(OkRsaPublicKey key)
                     (test.assert-true
                       (match (if sha512
-                        (rsa-verify.verify-pkcs1-sha512
+                        (rsa-verify.verify-pkcs1
+                          (& (rsa-verify.RsaSha512))
                           (& key)
                           (__tl_bytes-view message 0 5)
                           raw)
-                        (rsa-verify.verify-pkcs1-sha256
+                        (rsa-verify.verify-pkcs1
+                          (& (rsa-verify.RsaSha256))
                           (& key)
                           (__tl_bytes-view message 0 5)
                           raw))
@@ -122,7 +124,8 @@
                         [_ false])
                       "signature verifies under the published identity")
                     (test.assert-false
-                      (match (rsa-verify.verify-pkcs1-sha256
+                      (match (rsa-verify.verify-pkcs1
+                        (& (rsa-verify.RsaSha256))
                         (& key)
                         (__tl_bytes-view message 0 4)
                         raw)

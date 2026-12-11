@@ -7,12 +7,13 @@ Marker eligibility follows the returning API, not the spelling `Result`.
 | Module | Count | Declarations | Rationale |
 | --- | ---: | --- | --- |
 | `stdlib/crypto_sha256` | 4 | `Sha256LengthResult`, `Sha256UpdateResult`, `Sha256FinalizeResult`, `Sha256FinalizeIntoResult` | Preserve length, update and finalize errors; a failed update leaves the state unchanged. |
-| `stdlib/crypto_sha512` | 4 | `Sha512LengthResult`, `Sha512UpdateResult`, `Sha512FinalizeResult`, `Sha512FinalizeIntoResult` | As SHA-256. |
+| `stdlib/crypto_sha512` | 5 | `Sha512LengthResult`, `Sha512UpdateResult`, `Sha512FinalizeResult`, `Sha512FinalizeIntoResult`, `Sha384Result` | As SHA-256. |
 | `stdlib/crypto_sha1_git` | 4 | `GitSha1LengthResult`, `GitSha1UpdateResult`, `GitSha1FinalizeResult`, `GitSha1FinalizeIntoResult` | As SHA-256. |
 | `stdlib/crypto_rsa_core` | 3 | `ResultRsaPublicKey`, `ResultRsaPublicBytes`, `RsaPublicKeyInputValidation` | Preserve key parsing, exponentiation and input validation errors. `RsaPublicKeyInputValidation` is the result of the allocation-free input check. |
-| `stdlib/crypto_rsa_verify` | 2 | `RsaVerifyResult`, `RsaMgf1Result` | Preserve the verdict and hash or core failures. |
-| `stdlib/crypto_p256` | 3 | `ResultP256Field`, `ResultP256Scalar`, `ResultP256PublicPoint` | Preserve parsing, inversion and point validation errors. |
-| `stdlib/crypto_p256_ecdsa` | 2 | `P256EcdsaVerifyResult`, `EcdsaDerIntegerResult` | Preserve the verdict and DER rejection. |
+| `stdlib/crypto_rsa_verify` | 3 | `RsaVerifyResult`, `RsaMgf1Result`, `RsaDigestResult` | Preserve the verdict and hash or core failures. |
+| `stdlib/crypto_prime_curve` | 2 | `ResidueResult`, `PublicPointResult` | Preserve parsing, inversion and point validation errors. |
+| `stdlib/crypto_p256` | 1 | `ResultP256PublicPoint` | Preserve point validation errors. |
+| `stdlib/crypto_ecdsa` | 3 | `EcdsaVerifyResult`, `PublicKeyResult`, `EcdsaOctetsResult` | Preserve the verdict, key validation and DER rejection. |
 | `stdlib/crypto_p256_ecdh` | 1 | `CandidateResult` | Preserve the owned candidate and draw failures. |
 | `stdlib/crypto_ed25519` | 4 | `Ed25519KeyResult`, `Ed25519VerifyResult`, `Ed25519SignResult`, `PointResult` | Preserve key rejection, the verdict, signing errors and fixed-base failures. |
 | `stdlib/crypto_operation_poll` | 1 | `Status` | `Stop` is a required cancellation or deadline decision. |
@@ -31,7 +32,7 @@ limit, so no output changes.
 Exclusions:
 
 - Error payloads and kinds (`Sha256Error`, `Sha512Error`, `GitSha1Error`,
-  `RsaCoreErrorKind`, `P256ErrorKind`, `Ed25519Rejection`, `StopReason` and the
+  `RsaCoreErrorKind`, `CurveErrorKind`, `Ed25519Rejection`, `StopReason` and the
   other `*Error` enums) are data.
 - `LimbWidth`, `SecretSize`, `RsaSignAlgorithm` and the `crypto_operation_poll`
   `Poll` input are data or inputs. `HkdfSha256Block` is cleanup-owned state.

@@ -156,7 +156,8 @@
         (let
           [owned signature]
           [valid
-            (match (rsa-verify.verify-pkcs1-sha256
+            (match (rsa-verify.verify-pkcs1
+              (& (rsa-verify.RsaSha256))
               (rsa-private.crt-key-public key)
               (buf.str-as-bytes (& probe))
               (buf.as-bytes (& owned)))

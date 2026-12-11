@@ -1,5 +1,6 @@
 (cfg test (import stdlib.byte_buf))
 (cfg test (import stdlib.crypto_sha512 as sha))
+(cfg test (import stdlib.iterator))
 (cfg test (import stdlib.test))
 
 ;: Return a zero SHA-512 digest after recording an unexpected test failure.
@@ -233,6 +234,72 @@
           (& actual)
           (& expected)
           "SHA-512 million-a vector")))))
+
+;: Assert one SHA-384 vector, octet by octet.
+(cfg
+  test
+  (define (test-assert-sha384 [input : (& bytes)] [expected : String]) : unit
+    (match (sha.sha384 input)
+      [(Sha384Err _) (test.assert-true false "SHA-384 should succeed")]
+      [(Sha384Ok digest)
+        (test.assert-i64-eq (length digest.octets) 48 "SHA-384 digest width")
+        (let
+          [digits : String "0123456789abcdef"]
+          (for [i (iterator.range 0 48)]
+            (let
+              [octet : i64 (cast (array-ref digest.octets i) : i64)]
+              (test.assert-true
+                (and
+                  (=
+                    (string-ref (& digits) (/ octet 16))
+                    (string-ref (& expected) (* 2 i)))
+                  (=
+                    (string-ref (& digits) (% octet 16))
+                    (string-ref (& expected) (+ (* 2 i) 1))))
+                "SHA-384 vector"))))])))
+
+;: Assert the SHA-384 digest of `count` copies of `a`.
+(cfg
+  test
+  (define (test-assert-sha384-repeated [count : i64] [expected : String]) : unit
+    (let
+      [input : byte_buf.ByteBuf (test-repeated-bytes count (cast 'a' : u8))]
+      (test-assert-sha384 (byte_buf.as-bytes (& input)) expected))))
+
+;: FIPS 180 example messages, then the padding boundaries and a million `a`.
+(cfg
+  test
+  (test
+    crypto-sha384-vectors
+    (begin
+      (test-assert-sha384
+        (byte_buf.str-as-bytes "")
+        "38b060a751ac96384cd9327eb1b1e36a21fdb71114be07434c0cc7bf63f6e1da274edebfe76f65fbd51ad2f14898b95b")
+      (test-assert-sha384
+        (byte_buf.str-as-bytes "abc")
+        "cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7")
+      (test-assert-sha384
+        (byte_buf.str-as-bytes
+          "abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu")
+        "09330c33f71147e83d192fc782cd1b4753111b173b3b05d22fa08086e3b0f712fcc7c71a557e2db966c3e9fa91746039")
+      (test-assert-sha384-repeated
+        111
+        "3c37955051cb5c3026f94d551d5b5e2ac38d572ae4e07172085fed81f8466b8f90dc23a8ffcdea0b8d8e58e8fdacc80a")
+      (test-assert-sha384-repeated
+        112
+        "187d4e07cb306103c69967bf544d0dfbe9042577599c73c330abc0cb64c61236d5ed565ee19119d8c31779a38f791fcd")
+      (test-assert-sha384-repeated
+        127
+        "9bd06b1763c2cf7aef40e795dc65bc96d59c41b537f3ad72ebdefd485476b5717c1aeb37c327fe9c1831b12b9efd08ae")
+      (test-assert-sha384-repeated
+        128
+        "edb12730a366098b3b2beac75a3bef1b0969b15c48e2163c23d96994f8d1bef760c7e27f3c464d3829f56c0d53808b0b")
+      (test-assert-sha384-repeated
+        129
+        "39b6f5a7b0e781dbc419f72e49b30eaac10f2c98c4403bc610da31067fd1b48f324138c8615d2b496d08d73d5e865326")
+      (test-assert-sha384-repeated
+        1000000
+        "9d0e1809716474cb086e834e310a4a1ced149e9c00f248527972cec5704c2a5b07b8b3dc38ecc4ebae97ddd87f3d8985"))))
 
 (cfg
   test

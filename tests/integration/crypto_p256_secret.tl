@@ -2,10 +2,12 @@
 (import stdlib.byte_buf as buf)
 (import stdlib.crypto_p256 as p)
 (import stdlib.crypto_p256_secret as curve)
+(import stdlib.crypto_prime_curve as prime_curve)
 (import stdlib.crypto_secret as secret)
 (import stdlib.iterator)
 (import stdlib.string)
 (import stdlib.test)
+(import stdlib.tests.crypto_prime_curve_api as oracle)
 
 (define (nibble [c : char]) : i64
   (if (<= c '9')
@@ -119,15 +121,18 @@
 
 ;; Inspect only public test points and oracle residues with the raw test helpers.
 (unsafe
-  (define (write-field! [w : (MutPtr u32)] [slot : i64] [field : p.P256Field]) : unit
+  (define (write-field!
+    [w : (MutPtr u32)]
+    [slot : i64]
+    [field : prime_curve.Residue]) : unit
     (for [i (iterator.range 0 8)]
       (unsafe
         (curve.put! w slot i (array-ref field.limbs i))))))
 
 (unsafe
-  (define (read-field [w : (MutPtr u32)] [slot : i64]) : p.P256Field
+  (define (read-field [w : (MutPtr u32)] [slot : i64]) : prime_curve.Residue
     (let
-      [field (p.field-zero)]
+      [field (oracle.zero-residue)]
       (for [i (iterator.range 0 8)]
         (set!
           (array-ref field.limbs i)
@@ -138,9 +143,9 @@
 (unsafe
   (define (check-add!
     [w : (MutPtr u32)]
-    [left : p.P256Point]
-    [right : p.P256Point]
-    [expected : p.P256Point]) : unit
+    [left : prime_curve.Point]
+    [right : prime_curve.Point]
+    [expected : prime_curve.Point]) : unit
     (unsafe
       (write-field! w 0 left.x)
       (write-field! w 1 left.y)
@@ -151,12 +156,14 @@
       (curve.complete-add! w)
       (let
         [actual
-          (p.P256Point (read-field w 6) (read-field w 7) (read-field w 8))]
-        (test.assert-true (p.point-eq? actual expected) "complete addition")
+          (prime_curve.Point (read-field w 6) (read-field w 7) (read-field w 8))]
+        (test.assert-true
+          (oracle.point-eq? actual expected)
+          "complete addition")
         (when
-          (p.point-identity? expected)
+          (oracle.point-identity? expected)
           (test.assert-true
-            (not (p.field-zero? actual.y))
+            (not (oracle.residue-zero? actual.y))
             "nondegenerate identity"))))))
 
 (define (projective-cases) : unit
@@ -175,28 +182,31 @@
                 [w
                   (unsafe
                     (ptr-cast raw : (MutPtr u32)))]
-                [g (p.point-generator)]
-                [identity (p.point-identity)]
-                [two (p.field-add (p.field-one) (p.field-one))]
+                [g (oracle.point-generator)]
+                [identity (oracle.point-identity)]
+                [two (oracle.field-add (p.curve).one (p.curve).one)]
                 [scaled
-                  (p.P256Point (p.field-mul g.x two) (p.field-mul g.y two) two)]
+                  (prime_curve.Point
+                    (oracle.field-mul g.x two)
+                    (oracle.field-mul g.y two)
+                    two)]
                 (unsafe
-                  (write-field! w 14 (p.P256Field p.p256-b-limbs))
-                  (write-field! w 15 (p.field-one))
+                  (write-field! w 14 (p.curve).b)
+                  (write-field! w 15 (p.curve).one)
                   (check-add! w g identity g)
                   (check-add! w identity g g)
-                  (check-add! w g (p.point-negate g) identity)
+                  (check-add! w g (oracle.point-negate g) identity)
                   (check-add! w identity identity identity)
-                  (check-add! w scaled g (p.point-double g))
+                  (check-add! w scaled g (oracle.point-double g))
                   ;; Homogeneous affine recovery uses one power of Z inverse on both axes.
                   (curve.invert-z! w)
                   (curve.mul! w 0 0 17)
                   (curve.mul! w 1 1 17)
                   (test.assert-true
-                    (p.field-eq? (read-field w 0) g.x)
+                    (oracle.residue-eq? (read-field w 0) g.x)
                     "rescaled x")
                   (test.assert-true
-                    (p.field-eq? (read-field w 1) g.y)
+                    (oracle.residue-eq? (read-field w 1) g.y)
                     "rescaled y")))]))
         (for [i (iterator.range 0 640)]
           (test.assert-true

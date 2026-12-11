@@ -417,7 +417,7 @@
         (wire.span-bytes v (& e.magnitude)))
         [(ErrRsaPublicKey _) (Failed (InvalidHostKey))]
         [(OkRsaPublicKey pk)
-          (match (rsav.verify-pkcs1-sha256 (& pk) h sig)
+          (match (rsav.verify-pkcs1 (& (rsav.RsaSha256)) (& pk) h sig)
             [(RsaVerifyOk) (Passed)]
             [_ (Failed (BadSignature))])])]
     [(OtherFormat _) (Failed (HostKeyMismatch))]))

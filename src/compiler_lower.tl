@@ -76789,6 +76789,7 @@
   [ctx : tc_core.TcContext]
   [global-top-env : tc_core.TcTypeEnv]
   [owner-module-id : i64]
+  [decl-index : i64]
   [internal-name : i64]
   [isa : ast.AstDispatchIsa]
   [decl : ast.AstDecl]
@@ -76802,7 +76803,8 @@
     [owner-ctx : tc_core.TcContext
       (tc_core.tc-context-with-module-id ctx (& owner-module) owner-module-id)]
     ;; A prebuilt module carries no source view to re-lower a body under.
-    (if (tc_core.tc-tli-hydrated-module? ctx owner-module-id)
+    ;; Hydrated means the variant's row carries the owner's `.tli` provenance.
+    (if (tc_core.tc-tli-hydrated-symbol? ctx owner-module-id decl-index)
       (Err
         (lower-err
           "lower: defdispatch variant from a prebuilt module cannot be specialized"))
@@ -76898,6 +76900,7 @@
                     ctx
                     global-top-env
                     owner-module-id
+                    decl-index
                     internal-name
                     isa
                     decl

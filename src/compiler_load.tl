@@ -1795,6 +1795,56 @@
                 (cast (ptr->int (ptr-addr-of holder)) : i64)))
             0))))))
 
+;; Only the executable file driver runs the matching post-expansion projection.
+;; Arm the next parsed file after the implicit prelude, never a dependency.
+(define (compiler-load-plan-entry-projection!
+  [state : (& CompilerLoadSessionState)]) : unit
+  (let
+    [addr : i64 (compiler-load-session-state-tli-facts-ptr state)]
+    (when
+      (!= addr 0)
+      (unsafe
+        (set!
+          (deref
+            (int->ptr (cast addr : u64) : (MutPtr tli_hydrate.TliHydratedFacts))).projection-root
+          -2)))))
+
+;; A closed entry has only named module access. Keep the ordinary full
+;; declaration route for selection, wildcard imports, generators, source
+;; dependencies and any declaration that can introduce another namespace.
+(define (compiler-load-entry-projection!
+  [state : (& CompilerLoadSessionState)]
+  [decls : (& ast.AstDeclList)]) : unit
+  (let
+    [addr : i64 (array-ref state.tli-catalog-ptr 0)]
+    (when (= addr 0) (return unit))
+    (unsafe
+      (let
+        [holder : (MutPtr CompilerLoadTliCatalogBox)
+          (int->ptr (cast addr : u64) : (MutPtr CompilerLoadTliCatalogBox))]
+        [root : i64 -1]
+        (unless (= (deref holder).facts.projection-root -2) (return unit))
+        (set! (deref holder).facts.projection-root -1)
+        (for [i (iterator.range 0 decls.len)]
+          (match (ast.ast-decl-list-ref-borrowed decls i)
+            [(Import _ (Spec (Module) path _ _ _))
+              (when (>= root 0) (return unit))
+              (let
+                [catalog : CompilerLoadTliCatalogBox
+                  (ptr-read
+                    (int->ptr
+                      (cast addr : u64)
+                      : (Ptr CompilerLoadTliCatalogBox)))]
+                (set!
+                  root
+                  (tli_hydrate.tli-multi-catalog-find-module
+                    (& catalog.multi)
+                    path)))
+              (when (< root 0) (return unit))]
+            [(DefFn _ _ _ _ _ _) unit]
+            [_ (return unit)]))
+        (set! (deref holder).facts.projection-root root)))))
+
 (define (compiler-load-session-state-tli-catalog-ptr
   [state : (& CompilerLoadSessionState)]) : i64
   (let
@@ -14682,6 +14732,8 @@
         [(Program decls-box)
           (let
             [decls : ast.AstDeclList (deref decls-box)]
+            [_projection : unit
+              (compiler-load-entry-projection! load-state (& decls))]
             [effective-source-module-fallback : String
               (if (> (string.string-length source-module-fallback) 0)
                 (owned_view.compiler-owned-shared-view source-module-fallback)

@@ -148515,6 +148515,18 @@
         (deref state).temporary-callers)]
     (> (tc_i64_i64_map.len (& callers)) 0)))
 
+;; Whether the global effect graph already exists and grows
+;; (`tc-global-effects-growing?`). Temporary callers are only ever added, so
+;; collecting more roots cannot change the answer for a later body then.
+(define (tc-global-effects-already-growing? [ctx : TcContext]) : bool
+  (and
+    (!=
+      (tc-macro-state-slot-address
+        (tc-context-macro-state ctx)
+        tc-macro-state-slot-global-call-effects)
+      0)
+    (tc-global-effects-growing? (tc-global-call-effects-ensure! ctx))))
+
 ;; The calls of a certified body at which a loan of a module value is live
 ;; while their effect on it is still unknown: each becomes a query the global
 ;; effect graph answers once every body has supplied its edges
@@ -148557,8 +148569,24 @@
 
 ;; Normalize a selected body. Only a body some loan of which borrows a module
 ;; value can conflict with a call's effect on a global (#7904), so only such
-;; a body asks the global effect graph, and is normalized again with the
-;; global writes its calls and cleanups make, if any.
+;; a body asks the global effect graph, and is normalized with the global
+;; writes its calls and cleanups make, if any.
+;;
+;; Which globals a loan borrows is known only once the body is normalized, but
+;; a loan almost always borrows a module value of a move-only class: a Copy
+;; one is read by copy. So a body naming such globals is normalized at once
+;; with the writes to them, and the result stands when it is the fixpoint the
+;; two-pass route reaches (`tc-selected-normalize-two-pass`): every global the
+;; writes name is one the result borrows, and every global it borrows is one
+;; they were computed for. A global write or probe adds no loan, so the
+;; borrowed globals are those of the body normalized without writes; the
+;; writes of exactly those globals are then the ones used, and the second pass
+;; would repeat this one. Any other outcome, an error included, takes the
+;; two-pass route. Computing the writes collects the callees' effects, which
+;; the two-pass route does only for a body that borrows a global; so the
+;; writes are computed first only once the graph grows, when collecting cannot
+;; change what a later body is told (`tc-global-effects-already-growing?`).
+;; `--verify-ir` always takes the two-pass route.
 ;; A certified body's mutable views are noted for lowering
 ;; (`tc-selected-mutable-view?`).
 (define (tc-selected-normalize-body
@@ -148575,83 +148603,73 @@
     [result : ownership_normalize.OwnershipNormalizeResult
       (let
         [table : TcSelectedTypeTable (tc-selected-type-shapes! ctx store lease)]
-        [first : ownership_normalize.OwnershipNormalizeResult
-          (ownership_normalize.ownership-normalize-with-products!
+        [movable : (__tl_dyn-array i64)
+          (let
+            [found : (__tl_dyn-array i64)
+              (if limits.verify-ir?
+                (tc-selected-no-i64s)
+                (tc-selected-movable-globals store lease (& table)))]
+            (if (or
+              (= (array-length found) 0)
+              (tc-global-effects-already-growing? ctx))
+              found
+              (tc-selected-no-i64s)))]
+        [writes : ownership_normalize.OwnershipNormalizeGlobalWrites
+          (if (= (array-length movable) 0)
+            (ownership_normalize.ownership-normalize-global-writes-empty)
+            (tc-selected-global-call-writes!
+              ctx
+              store
+              lease
+              (& table)
+              (& movable)
+              false))]
+        (if (tc-selected-global-writes-none? (& writes))
+          (tc-selected-normalize-two-pass
+            ctx
             store
             lease
-            (typed.TypedOccurrenceId (typed.typed-handle-copy (& root.handle)))
-            (typed.TypedTypeId (typed.typed-handle-copy (& return-type.handle)))
-            table.classes
-            table.products
-            table.variances
-            (ownership_normalize.ownership-normalize-global-writes-empty)
-            limits)]
-        (match first
-          [(ownership_normalize.OwnershipNormalizeResult.Ok output)
-            (if (> (array-length output.borrowed-globals) 0)
-              (let
-                [again : TcSelectedTypeTable
-                  (tc-selected-type-shapes! ctx store lease)]
-                [writes : ownership_normalize.OwnershipNormalizeGlobalWrites
-                  (tc-selected-global-call-writes!
-                    ctx
-                    store
-                    lease
-                    (& again)
-                    (& output.borrowed-globals)
-                    false)]
-                ;; Without a write the inputs are the first pass's.
-                (if (tc-selected-global-writes-none? (& writes))
+            root
+            return-type
+            table
+            limits)
+          (let
+            [written : (__tl_dyn-array i64)
+              (tc-selected-global-writes-binders (& writes))]
+            (match (ownership_normalize.ownership-normalize-with-products!
+              store
+              lease
+              (typed.TypedOccurrenceId
+                (typed.typed-handle-copy (& root.handle)))
+              (typed.TypedTypeId
+                (typed.typed-handle-copy (& return-type.handle)))
+              table.classes
+              table.products
+              table.variances
+              writes
+              limits)
+              [(ownership_normalize.OwnershipNormalizeResult.Ok output)
+                (if (and
+                  (tc-i64-array-subset? (& written) (& output.borrowed-globals))
+                  (tc-i64-array-subset? (& output.borrowed-globals) (& movable)))
                   (ownership_normalize.OwnershipNormalizeResult.Ok output)
-                  (ownership_normalize.ownership-normalize-with-products!
-                    store
-                    lease
-                    root
-                    return-type
-                    again.classes
-                    again.products
-                    again.variances
-                    writes
-                    limits)))
-              (ownership_normalize.OwnershipNormalizeResult.Ok output))]
-          ;; An ownership error the first pass finds may come after a call that
-          ;; assigns a borrowed global: normalized again with every global's
-          ;; writes, the body reports its first error, whichever it is.
-          [(ownership_normalize.OwnershipNormalizeResult.Err failure)
-            (if (tc-selected-normalize-diagnostic? (& failure))
-              (let
-                [again : TcSelectedTypeTable
-                  (tc-selected-type-shapes! ctx store lease)]
-                [none : (__tl_dyn-array i64) (tc-selected-no-i64s)]
-                [writes : ownership_normalize.OwnershipNormalizeGlobalWrites
-                  (tc-selected-global-call-writes!
+                  (tc-selected-normalize-two-pass
                     ctx
                     store
                     lease
-                    (& again)
-                    (& none)
-                    true)]
-                (if (tc-selected-global-writes-none? (& writes))
-                  (ownership_normalize.OwnershipNormalizeResult.Err failure)
-                  (match (ownership_normalize.ownership-normalize-with-products!
-                    store
-                    lease
                     root
                     return-type
-                    again.classes
-                    again.products
-                    again.variances
-                    writes
-                    limits)
-                    [(ownership_normalize.OwnershipNormalizeResult.Err retried)
-                      (if (tc-selected-normalize-diagnostic? (& retried))
-                        (ownership_normalize.OwnershipNormalizeResult.Err
-                          retried)
-                        (ownership_normalize.OwnershipNormalizeResult.Err
-                          failure))]
-                    [(ownership_normalize.OwnershipNormalizeResult.Ok _)
-                      (ownership_normalize.OwnershipNormalizeResult.Err failure)])))
-              (ownership_normalize.OwnershipNormalizeResult.Err failure))]))]
+                    (tc-selected-type-shapes! ctx store lease)
+                    limits))]
+              [(ownership_normalize.OwnershipNormalizeResult.Err _)
+                (tc-selected-normalize-two-pass
+                  ctx
+                  store
+                  lease
+                  root
+                  return-type
+                  (tc-selected-type-shapes! ctx store lease)
+                  limits)]))))]
     (match (& result)
       [(ownership_normalize.OwnershipNormalizeResult.Ok output)
         (when
@@ -148679,6 +148697,166 @@
               (tc-body-state-data-set! (tc-context-body-state ctx) data))))]
       [_ unit])
     result))
+
+;; Normalize a body without global writes, then, when some loan borrows a
+;; module value, again with the writes the calls and cleanups make to the
+;; borrowed globals, if any. `table` is the body's type table.
+(define (tc-selected-normalize-two-pass
+  [ctx : TcContext]
+  [store : (&mut store typed.TypedStore)]
+  [lease : (& lease (typed.TypedBodyLease intern))]
+  [root : typed.TypedOccurrenceId]
+  [return-type : typed.TypedTypeId]
+  [table : TcSelectedTypeTable]
+  [limits : ownership_normalize.OwnershipNormalizeLimits]) : ownership_normalize.OwnershipNormalizeResult
+  (let
+    [first : ownership_normalize.OwnershipNormalizeResult
+      (ownership_normalize.ownership-normalize-with-products!
+        store
+        lease
+        (typed.TypedOccurrenceId (typed.typed-handle-copy (& root.handle)))
+        (typed.TypedTypeId (typed.typed-handle-copy (& return-type.handle)))
+        table.classes
+        table.products
+        table.variances
+        (ownership_normalize.ownership-normalize-global-writes-empty)
+        limits)]
+    (match first
+      [(ownership_normalize.OwnershipNormalizeResult.Ok output)
+        (if (> (array-length output.borrowed-globals) 0)
+          (let
+            [again : TcSelectedTypeTable
+              (tc-selected-type-shapes! ctx store lease)]
+            [writes : ownership_normalize.OwnershipNormalizeGlobalWrites
+              (tc-selected-global-call-writes!
+                ctx
+                store
+                lease
+                (& again)
+                (& output.borrowed-globals)
+                false)]
+            ;; Without a write the inputs are the first pass's.
+            (if (tc-selected-global-writes-none? (& writes))
+              (ownership_normalize.OwnershipNormalizeResult.Ok output)
+              (ownership_normalize.ownership-normalize-with-products!
+                store
+                lease
+                root
+                return-type
+                again.classes
+                again.products
+                again.variances
+                writes
+                limits)))
+          (ownership_normalize.OwnershipNormalizeResult.Ok output))]
+      ;; An ownership error the first pass finds may come after a call that
+      ;; assigns a borrowed global: normalized again with every global's
+      ;; writes, the body reports its first error, whichever it is.
+      [(ownership_normalize.OwnershipNormalizeResult.Err failure)
+        (if (tc-selected-normalize-diagnostic? (& failure))
+          (let
+            [again : TcSelectedTypeTable
+              (tc-selected-type-shapes! ctx store lease)]
+            [none : (__tl_dyn-array i64) (tc-selected-no-i64s)]
+            [writes : ownership_normalize.OwnershipNormalizeGlobalWrites
+              (tc-selected-global-call-writes!
+                ctx
+                store
+                lease
+                (& again)
+                (& none)
+                true)]
+            (if (tc-selected-global-writes-none? (& writes))
+              (ownership_normalize.OwnershipNormalizeResult.Err failure)
+              (match (ownership_normalize.ownership-normalize-with-products!
+                store
+                lease
+                root
+                return-type
+                again.classes
+                again.products
+                again.variances
+                writes
+                limits)
+                [(ownership_normalize.OwnershipNormalizeResult.Err retried)
+                  (if (tc-selected-normalize-diagnostic? (& retried))
+                    (ownership_normalize.OwnershipNormalizeResult.Err retried)
+                    (ownership_normalize.OwnershipNormalizeResult.Err failure))]
+                [(ownership_normalize.OwnershipNormalizeResult.Ok _)
+                  (ownership_normalize.OwnershipNormalizeResult.Err failure)])))
+          (ownership_normalize.OwnershipNormalizeResult.Err failure))])))
+
+;; The global binders of the body whose class is move-only (`copy?` false)
+;; or unknown: the module values a loan of the body may borrow
+;; (`tc-selected-normalize-body`).
+(define (tc-selected-movable-globals
+  [store : (&mut store typed.TypedStore)]
+  [lease : (& lease (typed.TypedBodyLease intern))]
+  [table : (& table TcSelectedTypeTable)]) : (__tl_dyn-array i64)
+  (let
+    [out : (__tl_dyn-array i64) (tc-selected-no-i64s)]
+    [count : i64
+      (match (typed.typed-binder-count! store lease)
+        [(typed.TypedCountResult.Ok value) value]
+        [(typed.TypedCountResult.Err _) 0])]
+    [index : i64 0]
+    (while (< index count)
+      (match (typed.typed-binder-at! store lease index)
+        [(typed.TypedBinderResult.Ok id)
+          (match (typed.typed-binder-get! store lease id)
+            [(typed.TypedBinderView.Ok binder)
+              (match (& binder.kind)
+                [(typed.TypedBinderKind.Global _)
+                  (let
+                    [type : i64 binder.type.handle.index]
+                    (when
+                      (or
+                        (< type 0)
+                        (>= type (array-length table.classes))
+                        (and
+                          (>= (array-ref table.classes type).key 0)
+                          (not (array-ref table.classes type).copy?)))
+                      (tc-selected-i64s-push! (&mut out) index)))]
+                [_ unit])]
+            [(typed.TypedBinderView.Err _) unit])]
+        [(typed.TypedBinderResult.Err _) unit])
+      (set! index (+ index 1)))
+    out))
+
+;; The global binders some call, cleanup or owner of the body may write.
+(define (tc-selected-global-writes-binders
+  [writes : (& writes ownership_normalize.OwnershipNormalizeGlobalWrites)]) : (__tl_dyn-array
+    i64)
+  (let
+    [out : (__tl_dyn-array i64) (tc-selected-no-i64s)]
+    [index : i64 0]
+    (while (< index (array-length writes.binders))
+      (tc-selected-i64s-push! (&mut out) (array-ref writes.binders index))
+      (set! index (+ index 1)))
+    (set! index 0)
+    (while (< index (array-length writes.cleanup-binders))
+      (tc-selected-i64s-push!
+        (&mut out)
+        (array-ref writes.cleanup-binders index))
+      (set! index (+ index 1)))
+    (set! index 0)
+    (while (< index (array-length writes.owner-binders))
+      (tc-selected-i64s-push! (&mut out) (array-ref writes.owner-binders index))
+      (set! index (+ index 1)))
+    out))
+
+;; Whether every item of `items` is one of `among`.
+(define (tc-i64-array-subset?
+  [items : (& items (__tl_dyn-array i64))]
+  [among : (& among (__tl_dyn-array i64))]) : bool
+  (let
+    [index : i64 0]
+    (while (< index (array-length items))
+      (unless
+        (tc-i64-array-contains? among (array-ref items index))
+        (return false))
+      (set! index (+ index 1)))
+    true))
 
 ;; Whether no call, cleanup or owner of the body may write a global.
 (define (tc-selected-global-writes-none?

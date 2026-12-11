@@ -3976,6 +3976,13 @@
               (unsafe
                 (ptr-read (ptr-offset bw 2)))))]))))
 
+;; `ty-node-shallow-ptr-eq?` over two places: the pool's exact dedup equality.
+(define (ty-node-shallow-ref-eq? [a : (& a AstType)] [b : (& b AstType)]) : bool
+  (ty-node-shallow-ptr-eq?
+    (unsafe
+      (int->ptr (ast-place-address a) : (Ptr AstType)))
+    b))
+
 ;; Rehash the immutable rows into a replacement index in the pool's base
 ;; arena. Publish the pointer and capacity together in the shared cursor.
 (define (ast-type-pool-dedup-grow! [cursor : (MutPtr AstTypePoolCursor)]) : unit

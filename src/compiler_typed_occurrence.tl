@@ -623,7 +623,11 @@
   ;; occurrences, InvalidateParameter binders). Sticky: a rollback never
   ;; decrements it, so it may overcount but never misses a mint. Zero means
   ;; the body has no lender and normalization skips all lender work.
-  (lender-sites i64))
+  (lender-sites i64)
+  ;; Type record index + 1 by shallow type (`typed-type-add!`), 0 empty; the
+  ;; used count includes entries a rollback left stale past `type-count`.
+  (type-slots (__tl_dyn-array i64))
+  (type-slots-used i64))
 
 (defenum TypedStoreResult
   (Ok TypedStore)
@@ -819,6 +823,8 @@
           ;; store's identity is copied from it.
           lease.serial
           capacity.records
+          0
+          (__tl_make-array i64 0)
           0))]))
 
 ;; The full check of a store against a lease, run once when a store binds a
@@ -1190,21 +1196,86 @@
     (TypedResult.Ok unit)
     (TypedResult.Err TypedError.Unknown)))
 
+(define (typed-type-slot
+  [store : (& store TypedStore)]
+  [type : (& type ast.AstType)]) : i64
+  (let
+    [mask : i64 (- (array-length store.type-slots) 1)]
+    [slot : i64
+      (ast.ty-node-dedup-slot-index (ast.ty-node-dedup-hash type) mask)]
+    [entry : i64 (array-ref store.type-slots slot)]
+    ;; A stale entry (past `type-count`) is skipped, never returned.
+    (while (and
+      (> entry 0)
+      (not
+        (and
+          (<= entry store.type-count)
+          (ast.ty-node-shallow-ref-eq?
+            (& (array-ref store.types (- entry 1)).value)
+            type))))
+      (set! slot (bit-and (+ slot 1) mask))
+      (set! entry (array-ref store.type-slots slot)))
+    slot))
+
+;; Rebuilds the slots from the live records alone, at most a quarter full.
+(define (typed-type-slots-rehash!
+  [store : (&mut store TypedStore)]
+  [lease : (& lease (TypedBodyLease intern))]) : TypedResult
+  (let
+    [size : i64 16]
+    [index : i64 0]
+    (while (<= size (* 4 (+ store.type-count 1)))
+      (set! size (* size 2)))
+    (try (typed-charge! store lease (+ size store.type-count)))
+    (set! store.type-slots (__tl_make-array i64 size))
+    (while (< index store.type-count)
+      (set!
+        (array-ref
+          store.type-slots
+          (typed-type-slot store (& (array-ref store.types index).value)))
+        (+ index 1))
+      (set! index (+ index 1)))
+    (set! store.type-slots-used store.type-count)
+    (TypedResult.Ok unit)))
+
+;; Records never change and a rollback truncates them, so an equal type's live
+;; record is the type added: a body records few types over many occurrences.
 (define (typed-type-add!
   [store : (&mut store TypedStore)]
   [lease : (& lease (TypedBodyLease intern))]
   [type : ast.AstType]) : TypedTypeIdResult
   (try (typed-charge! store lease 1))
-  (try (typed-mint-ok store store.type-count))
-  (try
-    (typed-reserve-records! store lease (+ store.type-count 1) TypedTable.Types))
+  (when
+    (>= (* 2 (+ store.type-slots-used 1)) (array-length store.type-slots))
+    (try (typed-type-slots-rehash! store lease)))
   (let
-    [handle : TypedHandle (typed-fresh! store store.type-count)]
-    (set!
-      (array-ref store.types store.type-count)
-      (TypedType handle.serial type))
-    (set! store.type-count (+ store.type-count 1))
-    (TypedTypeIdResult.Ok (TypedTypeId handle))))
+    [slot : i64 (typed-type-slot store (& type))]
+    [at : i64 (- (array-ref store.type-slots slot) 1)]
+    (when
+      (>= at 0)
+      (return
+        (TypedTypeIdResult.Ok
+          (TypedTypeId
+            (TypedHandle
+              (typed-body-copy (& store.body))
+              at
+              (array-ref store.types at).serial)))))
+    (try (typed-mint-ok store store.type-count))
+    (try
+      (typed-reserve-records!
+        store
+        lease
+        (+ store.type-count 1)
+        TypedTable.Types))
+    (let
+      [handle : TypedHandle (typed-fresh! store store.type-count)]
+      (set!
+        (array-ref store.types store.type-count)
+        (TypedType handle.serial type))
+      (set! store.type-count (+ store.type-count 1))
+      (set! (array-ref store.type-slots slot) store.type-count)
+      (set! store.type-slots-used (+ store.type-slots-used 1))
+      (TypedTypeIdResult.Ok (TypedTypeId handle)))))
 
 (define (typed-origin-ok
   [store : (& store TypedStore)]

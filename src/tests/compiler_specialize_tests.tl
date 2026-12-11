@@ -259,8 +259,7 @@
     [(String text _) (spec.spec-string-key (& text))]
     [(Name text _) (spec.spec-string-key (& text))]
     [(Unit) "unit"]
-    [(Type ty)
-      (str_cat.str-cat "type_" (spec-type-key (ast.clone-ast-type ty)))]
+    [(Type ty) (str_cat.str-cat "type_" (spec-type-key ty))]
     [(Expr _ _) "Expr"]
     [(CapturedExpr _ _ _) "Expr"]
     [(ExprList _) "expr-list"]
@@ -277,10 +276,8 @@
     [(MatchArmList _) "match-arm-list"]
     [(LetBinding _) "let-binding"]
     [(LetBindingList _) "let-binding-list"]
-    [(TypeInfo ty)
-      (str_cat.str-cat "typeinfo_" (spec-type-key (ast.clone-ast-type ty)))]
-    [(TypeInfoBox ty)
-      (str_cat.str-cat "typeinfo-box_" (spec-type-key (ast.clone-ast-type ty)))]
+    [(TypeInfo ty) (str_cat.str-cat "typeinfo_" (spec-type-key ty))]
+    [(TypeInfoBox ty) (str_cat.str-cat "typeinfo-box_" (spec-type-key ty))]
     [(TypeInfoList _) "typeinfo-list"]
     [(TypeField _ _) "type-field"]
     [(TypeFieldList _) "type-field-list"]
@@ -818,7 +815,7 @@
 
 (define (compiler-specialize-structural-values-a [nested : (& ast.AstType)]) : spec.SpecValueList
   (spec.spec-value-cons
-    (Type (ast.clone-ast-type nested))
+    (Type (deref nested))
     (spec.spec-value-cons
       (I64 -3)
       (spec.spec-value-cons (String "a b" 1) (spec.spec-value-list-new)))))
@@ -845,7 +842,7 @@
       (compiler-specialize-structural-values-a (& nested-a))]
     [values-a-name : spec.SpecValueList
       (spec.spec-value-cons
-        (Type (ast.clone-ast-type (& nested-a)))
+        (Type (deref (& nested-a)))
         (spec.spec-value-cons
           (I64 -3)
           (spec.spec-value-cons (Name "a b" 999) (spec.spec-value-list-new))))]

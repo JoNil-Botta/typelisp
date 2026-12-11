@@ -1682,7 +1682,7 @@
   (let
     [class : String
       (compiler-typecheck-zii-class-name
-        (tc_core.tc-type-zii-class ctx (ast.clone-ast-type (& ty))))]
+        (tc_core.tc-type-zii-class ctx (deref (& ty))))]
     [element-ok : bool
       (match (tc_core.tc-make-array-element-ok
         ctx
@@ -4174,13 +4174,7 @@
 (define (compiler-typecheck-result-info-copy [info : (& tc_core.TcResultInfo)]) : tc_core.TcResultInfo
   (match info
     [(TcResultInfo kind enum-id ok-id ok-type err-id err-type)
-      (TcResultInfo
-        kind
-        enum-id
-        ok-id
-        (ast.clone-ast-type ok-type)
-        err-id
-        (ast.clone-ast-type err-type))]))
+      (TcResultInfo kind enum-id ok-id ok-type err-id err-type)]))
 
 (define (compiler-typecheck-try-query-result-info-ok?
   [operand-info : tc_core.TcResultInfo]

@@ -823,8 +823,7 @@
                               0
                               binder
                               init)
-                              [(Hit ty _)
-                                (return (Some (ast.ty-node-persist (& ty))))]
+                              [(Hit ty _) (return (Some (deref (& ty))))]
                               [_ unit])])])]
                   [_ unit]))]
             [_ unit])

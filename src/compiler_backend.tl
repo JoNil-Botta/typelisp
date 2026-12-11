@@ -5574,11 +5574,12 @@
         (let
           [sib-scale? : bool (be_scalar.compiler-backend-gep-sib-scale? scale)]
           [base-home : String
-            (be_scalar.compiler-backend-address-base-filter
+            (be_scalar.compiler-backend-address-base-filter-sib
               (be_operand.compiler-backend-value-scalar-register
                 backend-state
                 assignments
-                base))]
+                base)
+              scale)]
           [offset-home : String
             (be_operand.compiler-backend-value-scalar-register
               backend-state
@@ -13936,7 +13937,7 @@
             (compiler-backend-emit-mov-step
               ctx
               fallthrough
-              (Mov dst lhs (compiler_ast_types.clone-ast-type (& ty)))
+              (Mov dst lhs (deref (& ty)))
               dst
               lhs
               ty
@@ -16150,7 +16151,7 @@
           [private-memory-size : i64
             (be_facts.compiler-backend-abi-memory-size
               type-segment-bases
-              (compiler_ast_types.clone-ast-type (& ty)))]
+              (deref (& ty)))]
           (cond
             [(and
               (be_state.compiler-backend-target-sysv-aggregates?
@@ -16202,7 +16203,7 @@
                     target
                     (Internal)
                     program-index
-                    (& (compiler_ast_types.clone-ast-type (& ty)))
+                    (& (deref (& ty)))
                     int-idx
                     float-idx
                     position)]
@@ -16273,7 +16274,7 @@
                           0
                           stack-idx
                           vars
-                          (compiler_ast_types.clone-ast-type (& ty))
+                          (deref (& ty))
                           program-index
                           (& param-exclude)
                           param-exclude-n
@@ -16333,7 +16334,7 @@
                           position
                           stack-idx
                           vars
-                          (compiler_ast_types.clone-ast-type (& ty))
+                          (deref (& ty))
                           program-index
                           (& param-exclude)
                           param-exclude-n
@@ -17394,7 +17395,10 @@
           (__tl_make-array i64 0)
           assignment-index
           segments
-          plan-mask
+          (bit-or
+            plan-mask
+            (be_operand.compiler-backend-scavenge-mask-of-plan-mask
+              (be_operand.compiler-backend-scratch-csr-save-mask function-state)))
           0)
         (be_state.compiler-backend-function-scratch-set-bool!
           function-state
@@ -17416,7 +17420,11 @@
             starts
             ends
             assignment-index
-            plan-mask
+            (bit-or
+              plan-mask
+              (be_operand.compiler-backend-scavenge-mask-of-plan-mask
+                (be_operand.compiler-backend-scratch-csr-save-mask
+                  function-state)))
             (compiler-backend-scavenge-occupancy-build
               starts
               ends
@@ -22344,7 +22352,7 @@
                       ps
                       op
                       np)]
-                  [ty2 (compiler_ast_types.clone-ast-type ty)]
+                  [ty2 ty]
                   (set! (array-ref io k) (Phi d p2 ty2))))]
             [_ unit]))
         (Block lbl (compiler_ir_types.CompilerIrInstrSeq io ins.len)))]))
@@ -25436,7 +25444,9 @@
             ;; word, so there is no size threshold to trade against.
             (be_scalar.compiler-backend-set-emit-plan-reg-mask!
               backend-state
-              assignments)
+              assignments
+              (compiler_regalloc.compiler-reg-plan-scratch-csr-mask
+                (& rewritten-reg-plan)))
             (be_state.compiler-backend-function-state-set-i64!
               function-state
               be_state.compiler-backend-function-i64-rax-override-var

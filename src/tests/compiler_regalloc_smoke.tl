@@ -79,7 +79,7 @@
     [direct-calls : live.CompilerLiveI64Set
       (reg_tests.compiler-reg-direct-call-points (& func))]
     (match (reg_tests.compiler-reg-plan-function func)
-      [(Plan _ ineligible _ _ _)
+      [(Plan _ ineligible _ _ _ _)
         (and
           (live.compiler-live-set-eq?
             call-args

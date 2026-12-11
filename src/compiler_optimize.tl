@@ -14544,17 +14544,40 @@
     (+= opt-verify-test-pass-count 1)
     (set! opt-verify-test-active? true)))
 
+;; The return-storage facts a body rewrite can break: storage extents, marked
+;; call arguments and the returned address. Type ids are read only for a callee's
+;; declaration, and the empty catalog has none, so this needs no type pool (the
+;; 0 bases). A rewrite keeps the function's parameters, result and ABI, whose
+;; types `opt-return-storage-declaration-valid?` checks in their own pool.
 (define (opt-verify-function-return-storage
   [func : (& func ir.CompilerIrFunction)]) : ResultCompilerOptimizeVerify
   (let
     [catalog : ir.CompilerIrReturnStorageIndex
       (ir.compiler-ir-return-storage-index-empty)]
-    (opt-verify-return-storage-function-with-bases
-      (ast.ast-node-pool-reader-type-segment-bases)
-      (ir.compiler-ir-type-pool-count
-        (ast.ast-node-pool-reader-context-current))
+    [globals : return_storage.GlobalCells (return_storage.global-cells-none)]
+    (opt-verify-return-storage-function-with-globals
+      0
       func
-      (& catalog))))
+      (& catalog)
+      (& globals))))
+
+;; Whether `func`'s return-storage ABI is well formed and agrees with its
+;; parameters and result, read in `pools`, the pool that owns `func`.
+(define (opt-return-storage-declaration-valid?
+  [pools : ast.AstNodePoolContext]
+  [func : (& func ir.CompilerIrFunction)]) : bool
+  (match func
+    [(Function _ params result _ _ (ReturnStorage declaration) _)
+      (=
+        (string.string-length
+          (ir.compiler-ir-return-storage-function-error
+            (ast.ast-node-pool-context-type-segment-bases pools)
+            (ir.compiler-ir-type-pool-count pools)
+            params
+            result
+            (& (deref declaration))))
+        0)]
+    [_ true]))
 
 (define (opt-verify-function-with-context
   [func : (& func ir.CompilerIrFunction)]
@@ -14745,7 +14768,6 @@
               (ir.compiler-ir-function-seq-ref functions i)]
             (match (opt-verify-return-storage-function-with-globals
               bases
-              catalog.type-count
               func
               catalog
               (& global-cells))
@@ -14910,50 +14932,26 @@
         [_ false])]
     [_ false]))
 
-(define (opt-verify-return-storage-function-with-bases
-  [bases : i64]
-  [type-count : i64]
-  [func : (& func ir.CompilerIrFunction)]
-  [catalog : (& catalog ir.CompilerIrReturnStorageIndex)]) : ResultCompilerOptimizeVerify
-  (let
-    [empty-globals : return_storage.GlobalCells
-      (return_storage.global-cells-none)]
-    (opt-verify-return-storage-function-with-globals
-      bases
-      type-count
-      func
-      catalog
-      (& empty-globals))))
-
+;; The catalog build already checked the declaration's types in the owner pool.
 (define (opt-verify-return-storage-function-with-globals
   [bases : i64]
-  [type-count : i64]
   [func : (& func ir.CompilerIrFunction)]
   [catalog : (& catalog ir.CompilerIrReturnStorageIndex)]
   [globals : (& globals return_storage.GlobalCells)]) : ResultCompilerOptimizeVerify
   (match (owned_view.compiler-owned-reference-shared-view func)
-    [(ir.CompilerIrFunction.Function name params result vars blocks abi _)
+    [(ir.CompilerIrFunction.Function name params _ vars blocks abi _)
       (let
         [hidden : i64 -1]
         [b : i64 0]
         (match (compiler-opt-global-shared-view abi)
           [(ir.CompilerIrFunctionAbi.ReturnStorage boxed)
-            (let
-              [declaration : ir.CompilerIrReturnStorageAbi
-                (ir.compiler-ir-box-shared-view boxed)]
-              [problem : String
-                (ir.compiler-ir-return-storage-function-error
-                  bases
-                  type-count
-                  params
-                  result
-                  declaration)]
-              (unless
-                (= (string.string-length problem) 0)
-                (return
-                  (ResultCompilerOptimizeVerify.Err
-                    (str_cat.str-cat "optimizer verify: " problem))))
-              (match (ir.compiler-ir-param-seq-ref params declaration.index)
+            (when
+              (and
+                (>= (deref boxed).index 0)
+                (< (deref boxed).index params.len))
+              (match (ir.compiler-ir-param-seq-borrow
+                (& params)
+                (deref boxed).index)
                 [(ir.CompilerIrParam.Param _ _ var) (set! hidden var)]))]
           [_ unit])
         ;; Most scalar functions have neither an asserted allocation extent
@@ -106427,14 +106425,16 @@
     [s
       (opt-stage
         "ssa"
-        (opt-pass-with-ssa-result
-          (opt-ssa-construct-function-from-context-and-representations-result
-            type-segment-bases
-            (& summaries.representations)
-            (opt-pass-func s)
-            (& (opt-pass-ctx (& s)))
-            (opt-pass-context-valid? (& s)))
-          s))]
+        (if (opt-return-storage-declaration-valid? pools (& s.func))
+          (opt-pass-with-ssa-result
+            (opt-ssa-construct-function-from-context-and-representations-result
+              type-segment-bases
+              (& summaries.representations)
+              (opt-pass-func s)
+              (& (opt-pass-ctx (& s)))
+              (opt-pass-context-valid? (& s)))
+            s)
+          (opt-pass-note-refused s)))]
     [ssa : ir.CompilerIrFunction (opt-pass-func s)]
     [ssa-verdict : OptSsaVerdict (opt-pass-ssa-verdict (& s))]
     ;; Global-capture rewrite runs on the SSA form so what it leaves is

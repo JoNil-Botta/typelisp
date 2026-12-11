@@ -200,6 +200,21 @@
       (storage-facts! (&mut out) (& extents) extent-count))
     out))
 
+;; Lowering reserves every slot of one object with the same type node. Types and
+;; their lists are hash-consed, so equal ids decide this without a pool.
+(define (slot-type-same? [a : ast.AstType] [b : ast.AstType]) : bool
+  (match a
+    [(ast.AstType.Func args result)
+      (match b
+        [(ast.AstType.Func other-args other-result)
+          (and (= args other-args) (= result other-result))]
+        [_ false])]
+    [(ast.AstType.Tuple items)
+      (match b
+        [(ast.AstType.Tuple other-items) (= items other-items)]
+        [_ false])]
+    [_ (ast.ast-type-children-eq? a b false 0 ast.ast-type-id-same?)]))
+
 ;; A positive AddrOf extent declares one object over exactly these slots.
 ;; Adjacency alone never establishes ownership of an earlier independent slot.
 ;; The declaration must sit immediately after its complete physical run.
@@ -243,10 +258,7 @@
                         (single? facts slot)
                         (match last
                           [(ir.CompilerIrInstr.Alloc _ expected)
-                            (ast.ast-type-eq-with-seg-bases?
-                              facts.bases
-                              ty
-                              expected)]
+                            (slot-type-same? ty expected)]
                           [_ false]))]
                     [_ false])]
                 (unless same? (set! valid? false))

@@ -30069,6 +30069,77 @@
     (unsafe
       (ast.ast-node-pool-context-install! saved))))
 
+(define (opt-return-storage-pool-program [len : i64]) : ir.CompilerIrProgram
+  (irt.program
+    (str_cat.str-cat
+      "function @leaf(out=%0:u64, x=%1:i64) -> u64 vars 5 abi return-storage internal-leading arg 0 bytes 24 align 8 output (Array i64 "
+      (string.int->string len)
+      ") result u64 params (u64 i64) source (-> i64 (Array i64 "
+      (string.int->string len)
+      ")) {
+     entry:
+       jump head
+     head:
+       %2 = lt %1, 0 : i64
+       branch %2, loop, exit
+     loop:
+       %3 = sub %1, 1 : i64
+       %0 = mov %0 : u64
+       %1 = mov %3 : i64
+       jump head
+     exit:
+       store_ptr %0, %1 : i64
+       tailcall leaf(%0, 7) : u64
+     }")))
+
+;; The optimizer reads a function's return-storage declaration in the pool that
+;; owns the function, whatever pool is installed (#11430). `owner` and `peer`
+;; hold the same nodes under the same ids except the array length, so the peer's
+;; function is well formed in the peer and malformed in the owner: its output
+;; type is not its source result.
+(test
+  return-storage-declaration-reads-owner-pool
+  (let
+    [saved : ast.AstNodePoolContext (ast.ast-node-pool-reader-context-current)]
+    [owner : ast.AstNodePoolContext
+      (ast.ast-node-pool-context-new-with-capacities 4 16)]
+    [peer : ast.AstNodePoolContext
+      (ast.ast-node-pool-context-new-with-capacities 4 16)]
+    [_owner : unit
+      (unsafe
+        (ast.ast-node-pool-context-install! owner))]
+    [good : ir.CompilerIrProgram (opt-return-storage-pool-program 3)]
+    [_peer : unit
+      (unsafe
+        (ast.ast-node-pool-context-install! peer))]
+    [bad : ir.CompilerIrProgram (opt-return-storage-pool-program 4)]
+    [empty : ast.AstNodePoolContext
+      (ast.ast-node-pool-context-new-with-capacities 4 16)]
+    (for [bad? (array false true)]
+      (unsafe
+        (ast.ast-node-pool-context-install!
+          (if bad?
+            peer
+            empty)))
+      (match (if bad?
+        (& bad)
+        (& good))
+        [(Program _ functions _ _)
+          (let
+            [next : ir.CompilerIrFunction
+              (opt.optimize-function-once-with-summaries
+                owner
+                (ast.ast-node-pool-context-type-segment-bases owner)
+                (ir.compiler-ir-function-seq-borrow functions 0)
+                (opt.opt-program-summaries-empty))]
+            (test.assert-true
+              (= (opt.opt-function-single-defs? (& next)) (not bad?))
+              (if bad?
+                "a declaration malformed in the owner pool refuses SSA"
+                "a declaration well formed in the owner pool reaches SSA")))]))
+    (unsafe
+      (ast.ast-node-pool-context-install! saved))))
+
 (define (compiler-optimize-ipa-arg-pack-self-test) : i64
   (let
     [pools : ast.AstNodePoolContext (ast.ast-node-pool-reader-context-current)]

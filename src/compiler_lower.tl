@@ -9857,7 +9857,12 @@
             subst
             shadowed
             children))]
-      (ast.ast-expr-list-push out (lower-context-expr-push ctx rewritten-head))
+      (ast.ast-expr-list-push
+        out
+        (ast.ast-expr-copy-source-views-with-pools
+          (tc_core.tc-context-pools-ref (& ctx))
+          head-id
+          (lower-context-expr-push ctx rewritten-head)))
       unit))
   (Ok (ast.ast-expr-list-new)))
 
@@ -9930,7 +9935,10 @@
             (ast.ast-let-binding-id
               bind-id
               maybe-ty
-              (lower-context-expr-push ctx rewritten-init)))
+              (ast.ast-expr-copy-source-views-with-pools
+                (tc_core.tc-context-pools-ref (& ctx))
+                init-box
+                (lower-context-expr-push ctx rewritten-init))))
           (lower-spmd-inline-let-bindings-into
             ctx
             function-state
@@ -10765,7 +10773,10 @@
                 ctx
                 (ast.ast-expr-call-with-pools
                   (tc_core.tc-context-pools ctx)
-                  (lower-context-expr-push ctx rewritten-func)
+                  (ast.ast-expr-copy-source-views-with-pools
+                    (tc_core.tc-context-pools-ref (& ctx))
+                    func-id
+                    (lower-context-expr-push ctx rewritten-func))
                   rewritten-args))))]))))
 
 ;; The nodes `lower-spmd-inline-expr` rebuilds from their inlined expression
@@ -10912,7 +10923,10 @@
                         (ast.ast-expr-let-with-pools
                           (tc_core.tc-context-pools ctx)
                           rewritten-bindings
-                          (lower-context-expr-push ctx rewritten-body)))))]))])]
+                          (ast.ast-expr-copy-source-views-with-pools
+                            (tc_core.tc-context-pools-ref (& ctx))
+                            body-box
+                            (lower-context-expr-push ctx rewritten-body))))))]))])]
       [_
         (if (lower-spmd-inline-rebuilds? (& expr))
           (let
@@ -10972,7 +10986,11 @@
             (& (lower-context-expr-get ctx child))
             (& next-expr))
             child
-            (lower-context-expr-push ctx next-expr))]
+            (lower-spmd-inline-keep-views
+              ctx
+              (ast.ast-expr-list-get (& children.ids) index -1)
+              child
+              (lower-context-expr-push ctx next-expr)))]
         (when (!= next child) (set! changed? true))
         (ast.ast-expr-list-set! (&mut children.ids) index next)))
     (Ok
@@ -10985,6 +11003,30 @@
             (&mut children.structural)
             (&mut cursor)))
         expr))))
+
+;; The rebuilt row NEXT for CHILD, which `lower-context-expr-transparent-id`
+;; reached from the child slot FROM, shows the source views of CHILD and then
+;; of every expansion frame between FROM and CHILD that holds its own.
+(define (lower-spmd-inline-keep-views
+  [ctx : tc_core.TcContext]
+  [from : i64]
+  [child : i64]
+  [next : i64]) : i64
+  (let
+    [shown : i64
+      (ast.ast-expr-copy-source-views-with-pools
+        (tc_core.tc-context-pools-ref (& ctx))
+        child
+        next)]
+    (if (= from child)
+      shown
+      (match (lower-context-expr-get ctx from)
+        [(MacroExpansion inner _ _)
+          (ast.ast-expr-copy-source-views-with-pools
+            (tc_core.tc-context-pools-ref (& ctx))
+            from
+            (lower-spmd-inline-keep-views ctx inner child shown))]
+        [_ shown]))))
 
 (define (lower-function-logical-id-from-decl
   [lower-state : CompilerLowerState]

@@ -5,10 +5,13 @@
 ;;   shape and abort rows match (up to their own symbol and function-local
 ;;   label numbering) keep the first body, and the other symbol becomes an
 ;;   alias of it (`fn-fold`), unless the image can observe its address;
-;; - cross-function identical tails (`fn-tail`, ELF size mode): a block
-;;   suffix ending in `ret` or a tail `jmp` jumps into an earlier copy.
-;; compiler_x64_mir_object applies both plans while encoding.
+;; - outlining (`-O2`): repeated straight-line runs of cold functions call
+;;   one helper, selected by the legacy text outliner over MIR tokens.
+;; - cross-function identical tails (`fn-tail`, ELF): a block suffix ending in
+;;   `ret` or a tail `jmp` jumps into an earlier copy.
+;; compiler_x64_mir_object applies the fold and tail plans while encoding.
 (import compiler_backend_runtime_prune as runtime_prune)
+(import compiler_outline_miner as miner)
 (import compiler_x64_mir_object as mir_obj)
 (import stdlib.hashmap)
 (import stdlib.iterator)
@@ -28,6 +31,14 @@
   (blocks mir_i64s.Vec)
   (syms mir_strings.Vec)
   (rows mir_rows.Vec))
+
+(define (shrink-view [ptr : (MutPtr mir_obj.MirDataSinkData)]) : MirShrinkView
+  (unsafe
+    (MirShrinkView
+      (deref ptr).fn-instrs
+      (deref ptr).fn-block-starts
+      (deref ptr).fn-syms
+      (deref ptr).fn-rows)))
 
 (define (sym-hash [name : (& str)]) : i64
   (runtime_prune.fold-symbol-hash name))
@@ -242,19 +253,7 @@
     [items : data_items.Vec
       (unsafe
         (deref ptr).items)]
-    [instrs : mir_instrs.Vec
-      (unsafe
-        (deref ptr).fn-instrs)]
-    [blocks : mir_i64s.Vec
-      (unsafe
-        (deref ptr).fn-block-starts)]
-    [syms : mir_strings.Vec
-      (unsafe
-        (deref ptr).fn-syms)]
-    [rows : mir_rows.Vec
-      (unsafe
-        (deref ptr).fn-rows)]
-    [view : MirShrinkView (MirShrinkView instrs blocks syms rows)]
+    [view : MirShrinkView (shrink-view ptr)]
     [taken : shrink_map.Map (taken-hashes (& view) (& items) export-hashes)]
     [first : shrink_map.Map (shrink_map.with-capacity units.len)]
     [fold : mir_i64s.Vec
@@ -376,8 +375,10 @@
 ;; node, token) remembers the instruction that first reached each node. That
 ;; instruction is always emitted: a block cuts only at nodes it found, and all
 ;; nodes it created lie deeper. `fn-tail` marks anchors (1) and cuts
-;; (-2 - anchor instruction).
-(define (merge-tails! [sink-address : i64]) : unit
+;; (-2 - anchor instruction). At -O2 (not `size?`) a warm function shares only
+;; suffixes of 19 or more bytes, as the text pass: shorter ones are hot
+;; epilogues.
+(define (merge-tails! [sink-address : i64] [size? : bool]) : unit
   (when (= sink-address 0) (return unit))
   (let
     [ptr
@@ -389,13 +390,7 @@
     [fold : mir_i64s.Vec
       (unsafe
         (deref ptr).fn-fold)]
-    [view : MirShrinkView
-      (unsafe
-        (MirShrinkView
-          (deref ptr).fn-instrs
-          (deref ptr).fn-block-starts
-          (deref ptr).fn-syms
-          (deref ptr).fn-rows))]
+    [view : MirShrinkView (shrink-view ptr)]
     [tokens : shrink_map.Map (shrink_map.with-capacity 4096)]
     [reps : mir_i64s.Vec (mir_i64s.with-capacity 4096)]
     [trie : shrink_map.Map (shrink_map.with-capacity 4096)]
@@ -444,7 +439,11 @@
                         (begin
                           (set! node child)
                           (when
-                            (>= bytes tail-min-bytes)
+                            (>=
+                              bytes
+                              (if (or size? fu.cold?)
+                                tail-min-bytes
+                                19))
                             (set! best-at k)
                             (set!
                               best-anchor
@@ -471,3 +470,276 @@
             (set! (array-ref tail.slots at) (- -2 anchor))))
         (unsafe
           (set! (deref ptr).fn-tail tail))))))
+
+(define rsp : i64
+  4)
+
+;; Whether `ins` can run inside a helper: straight-line, no call or stack
+;; move, %rsp only as a memory base at or above the stack pointer (a `call`
+;; overwrites the red zone).
+(define (outlinable? [ins : mir_obj.MirInstr]) : bool
+  (let
+    [op : i64 (cast ins.op : i64)]
+    (not
+      (or
+        (= op mir_obj.mir-op-call-sym)
+        (= op mir_obj.mir-op-jmp-sym)
+        (= op mir_obj.mir-op-ret)
+        (= op mir_obj.mir-op-push-r)
+        (= op mir_obj.mir-op-pop-r)
+        (= op mir_obj.mir-op-leave)
+        (= op mir_obj.mir-op-ud2)
+        (= (cast ins.dst : i64) rsp)
+        (= (cast ins.src2 : i64) rsp)
+        (and (= (cast ins.src1 : i64) rsp) (not (mir_obj.mir-op-mem? op)))))))
+
+;; `ins` as a helper runs it: the return address lies between %rsp and the
+;; caller's slots.
+(define (in-helper [ins : mir_obj.MirInstr]) : mir_obj.MirInstr
+  (if (and
+    (= (cast ins.src1 : i64) rsp)
+    (mir_obj.mir-op-mem? (cast ins.op : i64)))
+    (mir_obj.mir-instr-rebase ins rsp 8)
+    ins))
+
+;; A function whose frame is the red zone cannot call.
+(define (outline-unit?
+  [instrs : (& mir_instrs.Vec)]
+  [fu : (& mir_obj.MirFunctionUnit)]
+  [coff? : bool]) : bool
+  (and
+    (not fu.function-section)
+    (or (not coff?) (> fu.seh-prolog-end 0))
+    (not
+      (any? [k (iterator.range fu.instr-start (+ fu.instr-start fu.instr-len))]
+        (let
+          [ins : mir_obj.MirInstr (array-ref instrs.slots k)]
+          (and
+            (= (cast ins.src1 : i64) rsp)
+            (mir_obj.mir-op-mem? (cast ins.op : i64))
+            (or
+              (< (mir_obj.mir-instr-disp ins) 0)
+              (> (mir_obj.mir-instr-disp ins) 2147483639))))))))
+
+;; Outline repeated straight-line runs of cold functions. Each helper is a MIR function
+;; (its run, then `ret`), each occurrence a `call` to it.
+(define (outline-runs! [sink-address : i64] [coff? : bool]) : unit
+  (when (= sink-address 0) (return unit))
+  (let
+    [ptr
+      (mir_obj.mir-data-sink-ptr
+        (mir_obj.mir-data-sink-from-address sink-address))]
+    [view : MirShrinkView (shrink-view ptr)]
+    [units : mir_fn_units.Vec
+      (unsafe
+        (deref ptr).fn-units)]
+    [fold : mir_i64s.Vec
+      (unsafe
+        (deref ptr).fn-fold)]
+    [st : miner.CompilerBackendOutline (miner.compiler-backend-outline-empty)]
+    [reps : mir_i64s.Vec (mir_i64s.with-capacity 4096)]
+    [tokens : shrink_map.Map (shrink_map.with-capacity 4096)]
+    [at : mir_i64s.Vec (mir_i64s.with-capacity 4096)]
+    [code : mir_obj.MirCode (mir_obj.mir-code-new)]
+    (mir_i64s.push-ref! (&mut st.block-fn) 0)
+    (mir_i64s.push-ref! (&mut st.fn-flags) 0)
+    (for [f (iterator.range 0 units.len)]
+      (let
+        [fu (& (array-ref units.slots f))]
+        (when
+          (and
+            (or (= fold.len 0) (< (array-ref fold.slots f) 0))
+            fu.cold?
+            (outline-unit? (& view.instrs) fu coff?))
+          (let
+            [b : i64 0]
+            [lo : i64
+              (+
+                fu.instr-start
+                (if (> fu.seh-prolog-end 0)
+                  fu.seh-prolog-end
+                  0))]
+            [hi : i64 (+ fu.instr-start fu.instr-len)]
+            ;; Leave the final straight-line return sequence to ELF tail
+            ;; sharing. Otherwise its one surviving copy calls a helper.
+            (when
+              (and
+                (not coff?)
+                (> hi lo)
+                (tail-end? (array-ref view.instrs.slots (- hi 1))))
+              (-= hi 1)
+              (while (> hi lo)
+                (let
+                  [ins (array-ref view.instrs.slots (- hi 1))]
+                  (unless
+                    (or
+                      (= (cast ins.op : i64) mir_obj.mir-op-pop-r)
+                      (outlinable? ins))
+                    (break))
+                  (-= hi 1))))
+            (for [k (iterator.range lo hi)]
+              (while (and
+                (< b fu.block-count)
+                (<= (array-ref view.blocks.slots (+ fu.block-start b)) k))
+                (miner.compiler-backend-outline-separate! (&mut st))
+                (+= b 1))
+              (let
+                [ins : mir_obj.MirInstr (array-ref view.instrs.slots k)]
+                [size : i64
+                  (if (outlinable? ins)
+                    (tail-bytes (&mut code) ins)
+                    -1)]
+                [tok : i64
+                  (if (> size 0)
+                    (tail-token! (& view) (&mut reps) (&mut tokens) k)
+                    -1)]
+                (if (< tok 0)
+                  (miner.compiler-backend-outline-separate! (&mut st))
+                  (begin
+                    (when
+                      (= tok st.token-bytes.len)
+                      (mir_i64s.push-ref! (&mut st.token-line) k)
+                      (mir_i64s.push-ref! (&mut st.token-bytes) size)
+                      (mir_i64s.push-ref!
+                        (&mut st.token-helper)
+                        (tail-bytes (&mut code) (in-helper ins))))
+                    (mir_i64s.push-ref! (&mut st.seq) tok)
+                    (mir_i64s.push-ref! (&mut st.seq-line) at.len)
+                    (mir_i64s.push-ref! (&mut at) k)
+                    (mir_i64s.push-ref! (&mut st.block) 0)
+                    (mir_i64s.push-ref! (&mut st.edit) 0)))))
+            (miner.compiler-backend-outline-separate! (&mut st))))))
+    (miner.compiler-backend-outline-select! (&mut st))
+    (when (> st.helper-pos.len 0) (apply-outlines! ptr (& st) (& at)))))
+
+(define (apply-outlines!
+  [ptr : (MutPtr mir_obj.MirDataSinkData)]
+  [st : (& miner.CompilerBackendOutline)]
+  [at : (& mir_i64s.Vec)]) : unit
+  (let
+    [instrs : mir_instrs.Vec
+      (unsafe
+        (deref ptr).fn-instrs)]
+    [blocks : mir_i64s.Vec
+      (unsafe
+        (deref ptr).fn-block-starts)]
+    [syms : mir_strings.Vec
+      (unsafe
+        (deref ptr).fn-syms)]
+    [units : mir_fn_units.Vec
+      (unsafe
+        (deref ptr).fn-units)]
+    [fold : mir_i64s.Vec
+      (unsafe
+        (deref ptr).fn-fold)]
+    [sym-base : i64 syms.len]
+    [helpers : i64 st.helper-pos.len]
+    ;; The helper bodies, read before their occurrences go.
+    [bodies : mir_instrs.Vec (mir_instrs.with-capacity 1024)]
+    [gone : (__tl_dyn-array bool) (none-gone instrs.len)]
+    (for [h (iterator.range 0 helpers)]
+      (for [q (iterator.range 0 (array-ref st.helper-len.slots h))]
+        (mir_instrs.push-ref!
+          (&mut bodies)
+          (in-helper
+            (array-ref
+              instrs.slots
+              (array-ref
+                at.slots
+                (array-ref
+                  st.seq-line.slots
+                  (+ (array-ref st.helper-pos.slots h) q))))))))
+    (for [e (iterator.range 0 at.len)]
+      (let
+        [edit : i64 (array-ref st.edit.slots e)]
+        (cond
+          [(= edit 0) unit]
+          [(= edit 1) (set! (array-ref gone (array-ref at.slots e)) true)]
+          [else
+            (set!
+              (array-ref instrs.slots (array-ref at.slots e))
+              (mir_obj.mir-branch
+                mir_obj.mir-op-call-sym
+                0
+                (+ sym-base (- (/ (- edit 3) 4) 1))))])))
+    (drop-instrs! (&mut instrs) (&mut blocks) (&mut units) (& gone))
+    (in-arena
+      (mir_obj.mir-data-sink-home-arena ptr)
+      (let
+        [from : i64 0]
+        (for [h (iterator.range 0 helpers)]
+          (let
+            [len : i64 (array-ref st.helper-len.slots h)]
+            [name : String
+              (string.concat "_tl_mir_outline_" (& (string.int->string h)))]
+            (mir_strings.push-ref! (&mut syms) (string.copy (& name)))
+            (mir_i64s.push-ref! (&mut blocks) instrs.len)
+            (when (> fold.len 0) (mir_i64s.push-ref! (&mut fold) -1))
+            (mir_fn_units.push-ref!
+              (&mut units)
+              (mir_obj.MirFunctionUnit
+                name
+                false
+                true
+                1
+                instrs.len
+                (+ len 1)
+                (- blocks.len 1)
+                1
+                -1
+                0
+                0
+                0
+                0
+                -1))
+            (for [q (iterator.range from (+ from len))]
+              (mir_instrs.push-ref! (&mut instrs) (array-ref bodies.slots q)))
+            (+= from len)
+            (mir_instrs.push-ref!
+              (&mut instrs)
+              (mir_obj.mir-branch mir_obj.mir-op-ret 0 0))))))
+    (unsafe
+      (set! (deref ptr).fn-instrs instrs)
+      (set! (deref ptr).fn-block-starts blocks)
+      (set! (deref ptr).fn-syms syms)
+      (set! (deref ptr).fn-units units)
+      (set! (deref ptr).fn-fold fold))))
+
+(define (none-gone [n : i64]) : (__tl_dyn-array bool)
+  (let
+    [gone : (__tl_dyn-array bool) (__tl_make-array bool n)]
+    (for [k (iterator.range 0 n)]
+      (set! (array-ref gone k) false))
+    gone))
+
+;; Remove the instructions flagged in `gone`, in place, keeping every block
+;; and function at its first instruction left.
+(define (drop-instrs!
+  [instrs : (&mut mir_instrs.Vec)]
+  [blocks : (&mut mir_i64s.Vec)]
+  [units : (&mut mir_fn_units.Vec)]
+  [gone : (& (__tl_dyn-array bool))]) : unit
+  (let
+    [wp : i64 0]
+    (for [f (iterator.range 0 units.len)]
+      (let
+        [lo : i64 (array-ref units.slots f).instr-start]
+        [hi : i64 (+ lo (array-ref units.slots f).instr-len)]
+        [b : i64 (array-ref units.slots f).block-start]
+        [bhi : i64 (+ b (array-ref units.slots f).block-count)]
+        (set! (array-ref units.slots f).instr-start wp)
+        (for [k (iterator.range lo hi)]
+          (while (and (< b bhi) (= (array-ref blocks.slots b) k))
+            (set! (array-ref blocks.slots b) wp)
+            (+= b 1))
+          (unless
+            (array-ref gone k)
+            (set! (array-ref instrs.slots wp) (array-ref instrs.slots k))
+            (+= wp 1)))
+        (while (< b bhi)
+          (set! (array-ref blocks.slots b) wp)
+          (+= b 1))
+        (set!
+          (array-ref units.slots f).instr-len
+          (- wp (array-ref units.slots f).instr-start))))
+    (set! instrs.len wp)))

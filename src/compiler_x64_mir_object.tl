@@ -257,6 +257,7 @@
 (defstruct MirFunctionUnit
   (symbol String)
   (function-section bool)
+  (cold? bool)
   (align i64)
   (instr-start i64)
   (instr-len i64)
@@ -710,6 +711,18 @@
       (cast flags : u8)
       imm)))
 
+(define (mir-branch [op : i64] [cc : i64] [imm : i64]) : MirInstr
+  (MirInstr
+    (cast op : u8)
+    (cast 0 : u8)
+    (cast cc : u8)
+    (cast 0 : u8)
+    (cast 0 : u8)
+    (cast 0 : u8)
+    (cast 0 : u8)
+    (cast 0 : u8)
+    imm))
+
 (define (mir-fn-builder-begin-block! [b : (&mut MirFnBuilder)]) : unit
   (mir_i64s.push-ref! (&mut b.block-starts) b.instrs.len))
 
@@ -784,6 +797,45 @@
     (if (= width 8)
       (cast (cast lo : i32) : i64)
       lo)))
+
+;; Memory operands `disp(src1,..)` whose `imm` holds an immediate, beside a
+;; packed displacement when `flags` is set.
+(define (mir-op-imm-mem? [op : i64]) : bool
+  (or
+    (or (= op mir-op-store-i) (= op mir-op-cmp-mi))
+    (or (= op mir-op-test-mi) (= op mir-op-alu-mi))))
+
+;; Opcodes with a memory operand based on `src1`.
+(define (mir-op-mem? [op : i64]) : bool
+  (or
+    (mir-op-imm-mem? op)
+    (or
+      (or (= op mir-op-load) (or (= op mir-op-store-r) (= op mir-op-lea-idx)))
+      (or
+        (or (= op mir-op-alu-rm) (= op mir-op-alu-mr))
+        (or
+          (= op mir-op-cmp-mr)
+          (or (= op mir-op-load-xmm) (= op mir-op-store-xmm)))))))
+
+(define (mir-instr-disp [ins : MirInstr]) : i64
+  (cond
+    [(not (mir-op-imm-mem? (cast ins.op : i64))) ins.imm]
+    [(or (= (cast ins.op : i64) mir-op-alu-mi) (!= (cast ins.flags : i64) 0))
+      (mir-unpack-disp ins.imm)]
+    [else 0]))
+
+;; The memory instruction `ins` at `delta` bytes more off register `base`.
+(define (mir-instr-rebase [ins : MirInstr] [base : i64] [delta : i64]) : MirInstr
+  (let
+    [out : MirInstr ins]
+    [disp : i64 (+ (mir-instr-disp ins) delta)]
+    (set! out.src1 (cast base : u8))
+    (if (mir-op-imm-mem? (cast ins.op : i64))
+      (begin
+        (set! out.imm (mir-pack-disp-imm disp (bit-and ins.imm 0xffffffff)))
+        (set! out.flags (cast 1 : u8)))
+      (set! out.imm disp))
+    out))
 
 (define (mir-instr-written-reg [ins : MirInstr]) : i64
   (let
@@ -872,6 +924,7 @@
   [handle : MirDataSinkHandle]
   [symbol : (& str)]
   [function-section : bool]
+  [cold? : bool]
   [align : i64]
   [b : (& MirFnBuilder)]) : unit
   (let
@@ -930,6 +983,7 @@
             (MirFunctionUnit
               fn-sym
               function-section
+              cold?
               align
               instr-base
               b.instrs.len

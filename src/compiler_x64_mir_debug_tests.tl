@@ -1264,7 +1264,7 @@ f2:
       (mir_dbg.mir-debug-sink-push-fn!
         dbg-sink
         (& (mir_dbg.MirDebugFn 0 "f" "a.tl" 7 3 (not coff) 0 0))))
-    (mir_obj.mir-fn-builder-commit! sink "f" false 1 (& b))
+    (mir_obj.mir-fn-builder-commit! sink "f" false false 1 (& b))
     (mir_obj.mir-data-sink-finish sink (text_buf.empty))))
 
 (define (assert-line-row!
@@ -1441,7 +1441,7 @@ f:
       (mir_dbg.mir-debug-sink-push-fn!
         dbg-sink
         (& (mir_dbg.MirDebugFn 0 "f" "a.tl" 7 3 true 0 0))))
-    (mir_obj.mir-fn-builder-commit! sink "f" false 1 (& b))
+    (mir_obj.mir-fn-builder-commit! sink "f" false false 1 (& b))
     (mir_obj.mir-data-sink-finish sink (text_buf.empty))))
 
 (test
@@ -1609,7 +1609,7 @@ f:
       (mir_dbg.mir-debug-sink-push-fn!
         dbg-sink
         (& (mir_dbg.MirDebugFn 0 "f" "a.tl" 7 3 true 0 0))))
-    (mir_obj.mir-fn-builder-commit! sink "f" false 1 (& b))
+    (mir_obj.mir-fn-builder-commit! sink "f" false false 1 (& b))
     (mir_obj.mir-data-sink-finish sink (text_buf.empty))))
 
 (test

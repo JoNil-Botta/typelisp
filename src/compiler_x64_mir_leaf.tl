@@ -961,7 +961,18 @@
       (when
         (or
           (< vars 0)
-          (and (not framed?) (or cold? (> params.len 6)))
+          (and
+            (not framed?)
+            (or
+              (> params.len 6)
+              ;; Closed ELF -O2 now shares cold runs and tails in MIR.
+              (and
+                cold?
+                (or
+                  tp.windows
+                  (not (bs.compiler-backend-state-closed-executable? st))
+                  (not (bs.compiler-backend-state-scalar-registers-enabled? st))
+                  (bs.compiler-backend-state-optimize-for-size? st)))))
           (not (ir.compiler-ir-function-abi-ordinary? fn-abi))
           (bc.compiler-backend-tls-current-arena-call-id? name)
           (cbi.compiler-builtin-backend-tl-alloc-id? name)
@@ -7221,6 +7232,7 @@
         (bs.compiler-backend-state-mir-data-sink-address st))
       sym
       (bs.compiler-backend-state-function-sections? st target)
+      cold?
       (if (and (not cold?) (bs.compiler-backend-state-loop-align-enabled? st))
         16
         1)

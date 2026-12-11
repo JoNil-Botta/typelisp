@@ -391,7 +391,7 @@
       0
       0
       0)
-    (mir_obj.mir-fn-builder-commit! sink "seh_fn" false 1 (& b))
+    (mir_obj.mir-fn-builder-commit! sink "seh_fn" false false 1 (& b))
     (let
       [ou (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
       [obj
@@ -850,7 +850,13 @@
       0
       0
       0)
-    (mir_obj.mir-fn-builder-commit! sink "_tl_self_loop_1blk" false 16 (& b))
+    (mir_obj.mir-fn-builder-commit!
+      sink
+      "_tl_self_loop_1blk"
+      false
+      false
+      16
+      (& b))
     (let
       [obj-unit (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
       [assembled

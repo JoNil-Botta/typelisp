@@ -54,16 +54,19 @@
 
 ;: Result of constructing or parsing an IPv4 address.
 (defenum Ipv4AddrResult
+  (:must-use)
   (Ipv4Ok Ipv4Addr)
   (Ipv4Err IpAddrError))
 
 ;: Result of constructing or parsing an IPv6 address.
 (defenum Ipv6AddrResult
+  (:must-use)
   (Ipv6Ok Ipv6Addr)
   (Ipv6Err IpAddrError))
 
 ;: Result of constructing or parsing an address of either family.
 (defenum IpAddrResult
+  (:must-use)
   (IpOk IpAddr)
   (IpErr IpAddrError))
 
@@ -74,6 +77,7 @@
 
 ;: Internal result for one side of an IPv6 compression marker.
 (defenum Ipv6PartResult
+  (:must-use)
   (Ipv6PartOk Ipv6Part)
   (Ipv6PartErr IpAddrError))
 

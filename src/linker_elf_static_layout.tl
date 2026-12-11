@@ -424,22 +424,39 @@
 
 ;; Text in a dynamic image starts with the `.init` run, then the `.fini` run,
 ;; each in input order as GNU ld's output sections are: crti's `_init` and
-;; `_fini` prologues fall through into crtn's epilogues.
+;; `_fini` prologues fall through into crtn's epilogues. The image fills
+;; alignment gaps with zeros, not GNU ld's NOPs, so a gap inside a run, which
+;; a prologue would fall into, fails closed.
 (define (place-text! [g : (&mut graph.Graph)] [start : i64]) : Placement
   (let
     [placed : (__tl_dyn-array bool) (__tl_make-array bool g.sections.len)]
     [runs : (Array String 2) (array ".init" ".fini")]
     [cursor : i64 start]
     (for [k (iterator.range 0 2)]
-      (for [i (iterator.range 0 g.sections.len)]
-        (when
-          (and
-            (placeable? g input.code (& placed) i)
-            (string.eq
-              (& (array-ref g.sections.slots i).name)
-              (& (array-ref runs k))))
-          (set! cursor (try (place! g i cursor)))
-          (set! (array-ref placed i) true))))
+      (let
+        [first : bool true]
+        (for [i (iterator.range 0 g.sections.len)]
+          (when
+            (and
+              (placeable? g input.code (& placed) i)
+              (string.eq
+                (& (array-ref g.sections.slots i).name)
+                (& (array-ref runs k))))
+            (let
+              [end : i64 (try (place! g i cursor))]
+              (when
+                (and
+                  (not first)
+                  (!= (array-ref g.sections.slots i).offset cursor))
+                (return
+                  (Err
+                    (cat.str-cat
+                      "alignment gap inside the "
+                      (string.copy (& (array-ref runs k)))
+                      " run: its code would fall into padding"))))
+              (set! first false)
+              (set! cursor end))
+            (set! (array-ref placed i) true)))))
     (place-sections! g input.code (& placed) cursor)))
 
 (define (place-class! [g : (&mut graph.Graph)] [class : i64] [start : i64]) : Placement
@@ -688,6 +705,53 @@
         [(Ok) (test.assert-true false "a run across classes was bounded")]
         [(Err why)
           (test.assert-true (string.contains (& why) "span output classes") why)]))))
+
+;; crti's `.init` (22 bytes) runs straight into crtn's; a later 4-aligned
+;; piece would leave a gap the prologue falls into, which fails closed.
+(cfg
+  test
+  (test
+    init-run-gap
+    (let
+      [g : graph.Graph (graph.new)]
+      [prologue : i64 g.sections.len]
+      (graph.add-section!
+        (&mut g)
+        (graph.LinkSection
+          ".init"
+          input.code
+          4
+          22
+          (__tl_make-array u8 22)
+          -1
+          -1
+          0))
+      (graph.add-section!
+        (&mut g)
+        (graph.LinkSection
+          ".init"
+          input.code
+          1
+          5
+          (__tl_make-array u8 5)
+          -1
+          -1
+          0))
+      (graph.root! (&mut g) prologue (gc.Entry))
+      (graph.root! (&mut g) (+ prologue 1) (gc.Entry))
+      (match (graph.mark! (&mut g))
+        [(Ok) unit]
+        [(Err why) (test.assert-owned-string-eq why "" "mark")])
+      (match (place-text! (&mut g) 0)
+        [(Ok end) (test.assert-i64-eq end 27 "a contiguous run")]
+        [(Err why) (test.assert-owned-string-eq why "" "contiguous run")])
+      (set! (array-ref g.sections.slots (+ prologue 1)).alignment 4)
+      (match (place-text! (&mut g) 0)
+        [(Ok _) (test.assert-true false "a run with a gap was placed")]
+        [(Err why)
+          (test.assert-true
+            (string.contains (& why) "alignment gap inside the .init run")
+            why)]))))
 
 ;; An input's own `__start_mysec` wins over the linker's, as with GNU ld; the
 ;; still-referenced `__stop_mysec` is defined and keeps `mysec` live.

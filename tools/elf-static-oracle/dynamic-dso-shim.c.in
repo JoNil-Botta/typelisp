@@ -1,0 +1,22 @@
+/* The C half of the TypeLisp shared object of the dynamic image oracle
+ * (#7042), with an interposition fixture. dynamic-dso.map.in exports
+ * `tl_mix`, `dso_value`, `dso_calls_value`, `dso_protected` and
+ * `dso_calls_protected`: `shim_unlisted` is a default global the map keeps
+ * local, and `dso_hidden` is hidden. `dso_calls_value` reaches the
+ * default-visibility `dso_value` through the PLT, so an executable's own
+ * `dso_value` wins; the protected `dso_protected` binds within the DSO. */
+extern long _tl_dynamic_dso_lib_mix(long a, long b);
+
+__attribute__((visibility("hidden"))) int dso_hidden(void) { return 5; }
+
+int shim_unlisted(void) { return dso_hidden(); }
+
+long tl_mix(long a, long b) { return _tl_dynamic_dso_lib_mix(a, b); }
+
+int dso_value(void) { return 1; }
+
+int dso_calls_value(void) { return dso_value(); }
+
+__attribute__((visibility("protected"))) int dso_protected(void) { return 3; }
+
+int dso_calls_protected(void) { return dso_protected() + shim_unlisted(); }

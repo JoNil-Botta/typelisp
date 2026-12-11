@@ -60,11 +60,13 @@
 
 ;: Name validation result.
 (defenum DnsNameResult
+  (:must-use)
   (DnsNameOk DnsName)
   (DnsNameErr DnsError))
 
 ;: Query encoding result. Invalid query types are malformed input.
 (defenum DnsQueryResult
+  (:must-use)
   (DnsQueryOk byte_buf.ByteBuf)
   (DnsQueryErr DnsError))
 
@@ -129,6 +131,7 @@
 
 ;: No record can be observed from a failed or truncated response.
 (defenum DnsResponseResult
+  (:must-use)
   (DnsComplete DnsMessage)
   (DnsTruncated DnsEnvelope)
   (DnsResponseErr DnsError))
@@ -136,6 +139,7 @@
 ;: A nonmatching envelope exposes neither RR data nor a decoder error.
 ;: A complete matched message also reports whether it carried authority IN NS.
 (defenum DnsMatchResult
+  (:must-use)
   (DnsUnrelated)
   (DnsMatched DnsResponseResult bool))
 

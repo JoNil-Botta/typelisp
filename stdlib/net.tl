@@ -107,6 +107,7 @@
 
 ;: Operation status. Errors describe no payload progress unless its result says so.
 (defenum NetStatus
+  (:must-use)
   (Ok)
   (Err NetError))
 
@@ -161,6 +162,7 @@
 
 ;: Checked endpoint or error.
 (defenum SocketAddrResult
+  (:must-use)
   (Address SocketAddr)
   (AddressError NetError))
 
@@ -268,6 +270,7 @@
 ;: scratch; malformed flowinfo/scope is reported with MetadataFailure.
 ;: PendingConnect and Accepted always own Stream tokens, even in invalid replies.
 (defenum NetStep
+  (:must-use)
   (Complete)
   (Created i64)
   (PendingConnect i64)
@@ -622,9 +625,10 @@
   (define (owner-cleanup [owner : SocketOwner]) : unit
     (if (unsafe
       (owner-claim owner))
-      (begin
-        (unsafe
-          (state-close owner.state))
+      (let
+        [_cleanup-close
+          (unsafe
+            (state-close owner.state))]
         unit)
       unit)))
 
@@ -727,6 +731,7 @@
 
 ;: A strictly positive bounded wait, or the exact reason no wait is allowed.
 (defenum NetWaitSlice
+  (:must-use)
   (SliceMs i64)
   (SliceError NetError))
 
@@ -997,6 +1002,7 @@
 
 ;: Internal construction result owns a token only on success.
 (defenum OwnerResult
+  (:must-use)
   (OwnerOk SocketOwner)
   (OwnerError NetError))
 
@@ -1023,6 +1029,7 @@
 
 ;: One validated construction token or an error after rollback.
 (defenum CreateResult
+  (:must-use)
   (NewToken Creation)
   (CreateError NetError))
 
@@ -1100,9 +1107,11 @@
       (match (step-status finished.step)
         [(Ok) (Ok)]
         [(Err failure)
-          (unsafe
-            (state-close state))
-          (Err failure)]))))
+          (let
+            [_close-after-failure
+              (unsafe
+                (state-close state))]
+            (Err failure))]))))
 
 ;: Create an owner and return the remaining work, including any pending connect completion.
 (define (construct-counted
@@ -1217,18 +1226,21 @@
 
 ;: Connected TCP stream or construction error; no half-connected public value.
 (defenum TcpStreamResult
+  (:must-use)
   (:cleanup cleanup-tcp-stream-result)
   (StreamOk TcpStream (:owned))
   (StreamError NetError))
 
 ;: Listening socket or construction error.
 (defenum TcpListenerResult
+  (:must-use)
   (:cleanup cleanup-tcp-listener-result)
   (ListenerOk TcpListener (:owned))
   (ListenerError NetError))
 
 ;: Bound datagram socket or construction error.
 (defenum UdpSocketResult
+  (:must-use)
   (:cleanup cleanup-udp-socket-result)
   (UdpOk UdpSocket (:owned))
   (UdpError NetError))
@@ -2184,6 +2196,7 @@
 
 ;: Stream and peer publish together; cleanup owns the stream payload.
 (defenum TcpAcceptResult
+  (:must-use)
   (:cleanup cleanup-tcp-accept-result)
   (AcceptOk TcpStream (:owned) SocketAddr)
   (AcceptError NetError))
@@ -2344,11 +2357,13 @@
 
 ;: Returned option scalar or structured error. Pending errors use another sum.
 (defenum NetOptionResult
+  (:must-use)
   (Option i64)
   (OptionError NetError))
 
 ;: take-error clears shared pending error state, even through a duplicate.
 (defenum NetPendingError
+  (:must-use)
   (NoError)
   (SocketError NetError)
   (QueryError NetError))

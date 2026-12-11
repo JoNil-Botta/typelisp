@@ -501,7 +501,7 @@
             (ast.ast-node-pool-context-expr-push
               pools
               (Literal (ast.ast-lit-int index)))]
-          (ast.ast-expr-spanned-with-pools
+          (ast.ast-expr-source-view-with-pools
             pools
             literal
             (ast.ast-source-span (+ index 10) 1 (+ index 10) 2)))))
@@ -514,7 +514,7 @@
           (Literal (ast.ast-lit-int 7))))
       (set!
         captured-view
-        (ast.ast-expr-spanned-with-pools
+        (ast.ast-expr-source-view-with-pools
           pools
           base
           (ast.ast-source-span 1 1 1 2))))
@@ -549,13 +549,13 @@
       alternate?
       (let
         [_canonical : i64
-          (ast.ast-expr-spanned-with-pools
+          (ast.ast-expr-source-view-with-pools
             pools
             base
             (ast.ast-source-span 1 1 1 2))]
         unit)
       (for [index (iterator.range 0 prefix)]
-        (ast.ast-expr-spanned-with-pools
+        (ast.ast-expr-source-view-with-pools
           pools
           base
           (ast.ast-source-span (+ index 100) 1 (+ index 100) 2))))
@@ -566,13 +566,13 @@
             pools
             (MacroExpansion captured-view 0 0))
           (if nested?
-            (ast.ast-expr-spanned-with-pools
+            (ast.ast-expr-source-view-with-pools
               pools
               base
               (ast.ast-source-span 3 1 3 2))
             base))]
       [view : i64
-        (ast.ast-expr-spanned-with-pools
+        (ast.ast-expr-source-view-with-pools
           pools
           child
           (ast.ast-source-span 2 1 2 2))]
@@ -642,9 +642,7 @@
               [_ -1])
             result)]
         [out-child : i64
-          (match (ast.ast-node-pool-context-expr-get pools out-view)
-            [(Spanned inner _) inner]
-            [_ -1])]
+          (tc_core.tc-expr-span-wrapper-inner (& pools) out-view)]
         [ok : bool
           (and
             (if copy?
@@ -707,7 +705,7 @@
             pools
             (Literal (ast.ast-lit-int 99)))]
         [_unrelated-view : i64
-          (ast.ast-expr-spanned-with-pools
+          (ast.ast-expr-source-view-with-pools
             pools
             unrelated
             (ast.ast-source-span 99 1 99 2))]
@@ -778,7 +776,7 @@
     [literal : i64
       (ast.ast-node-pool-context-expr-push pools (Literal (ast.ast-lit-int 42)))]
     [view : i64
-      (ast.ast-expr-spanned-with-pools
+      (ast.ast-expr-source-view-with-pools
         pools
         literal
         (ast.ast-source-span 42 1 42 2))]
@@ -2462,32 +2460,29 @@
         "macro-program slots do not overlap another family"))))
 
 ;; Every span-bearing diagnostic builder below a typecheck error, rendered for
-;; one expression root through one expression segment-bases token.
+;; one expression root through one pool context.
 (define (tc-diagnostic-span-isolation-transcript
-  [expr-bases : i64]
+  [pools : (& pools ast.AstNodePoolContext)]
   [session : cis.InternStructuralSessionHandle]
   [root-id : i64]) : String
   (let
-    [root : ast.AstExpr (ast.ast-expr-segment-bases-get expr-bases root-id)]
+    [root : ast.AstExpr (ast.ast-node-pool-context-expr-get pools root-id)]
     [outer : ast.AstSourceSpan (ast.ast-source-span 1 1 1 2)]
     [located : String
-      (tc_core.tc-locate-error-at-expr
-        expr-bases
-        (ast.ast-expr-clone-node (& root))
+      (tc_core.tc-locate-error-at-expr-id
+        pools
+        root-id
         "typecheck: span isolation")]
     [expr-diag : cdiag.CompilerDiagnostic
-      (tc_core.tc-expr-diag
-        expr-bases
-        (ast.ast-expr-clone-node (& root))
-        "typecheck: span isolation")]
+      (tc_core.tc-expr-id-diag pools root-id "typecheck: span isolation")]
     [decl-diag : cdiag.CompilerDiagnostic
       (tc_core.tc-decl-diag
-        expr-bases
+        pools
         (ast.ast-decl-def-id (ci.intern "span-isolation/decl") (No) root-id)
         "typecheck: span isolation")]
     [escape : String
       (match (tc_core.tc-spanned-escape-error
-        expr-bases
+        pools
         session
         (ast.ast-expr-clone-node (& root))
         outer
@@ -2496,14 +2491,14 @@
         [(No) "<no escape diagnostic>"])]
     [escape-at : String
       (tc_core.tc-rich-escape-at-expr
-        expr-bases
+        pools
         (ast.ast-expr-clone-node (& root))
         "typecheck: reference value would escape lexical scope"
         "span isolation")]
     [pattern : String
       (tc_core.tc-locate-match-pattern-error
-        expr-bases
-        root
+        pools
+        root-id
         "typecheck: span isolation")]
     (str_cat.str-cat
       located
@@ -2547,13 +2542,15 @@
     [leaf-a : i64 (ast.ast-node-pool-context-expr-push pools-a (Var name-id))]
     [leaf-b : i64 (ast.ast-node-pool-context-expr-push pools-b (Var name-id))]
     [spanned-a : i64
-      (ast.ast-node-pool-context-expr-push
+      (ast.ast-expr-source-view-with-pools
         pools-a
-        (Spanned leaf-a (ast.ast-source-span 7 5 7 12)))]
+        leaf-a
+        (ast.ast-source-span 7 5 7 12))]
     [spanned-b : i64
-      (ast.ast-node-pool-context-expr-push
+      (ast.ast-expr-source-view-with-pools
         pools-b
-        (Spanned leaf-b (ast.ast-source-span 99 3 99 9)))]
+        leaf-b
+        (ast.ast-source-span 99 3 99 9))]
     [root-a : i64
       (ast.ast-node-pool-context-expr-push pools-a (Return spanned-a))]
     [root-b : i64
@@ -2569,14 +2566,13 @@
     [session : cis.InternStructuralSessionHandle
       (tc_core.tc-context-structural-session ctx-a)]
     [bases-a : i64 (ast.ast-node-pool-context-expr-segment-bases (& pools-a))]
-    [bases-b : i64 (ast.ast-node-pool-context-expr-segment-bases (& pools-b))]
     [root-expr : ast.AstExpr (ast.ast-expr-segment-bases-get bases-a root-a)]
     [_install-owner : unit
       (unsafe
         (ast.ast-node-pool-context-install! pools-a))]
     [serial : String
       (tc-diagnostic-span-isolation-transcript
-        (ast.ast-node-pool-active-expr-segment-bases)
+        (& (ast.ast-node-pool-context-capture-active))
         session
         root-a)]
     [serial-expect : String
@@ -2587,13 +2583,13 @@
       (unsafe
         (ast.ast-node-pool-context-install! pools-b))]
     [isolated : String
-      (tc-diagnostic-span-isolation-transcript bases-a session root-a)]
+      (tc-diagnostic-span-isolation-transcript (& pools-a) session root-a)]
     [isolated-expect : String
       (tc-diagnostic-span-isolation-expect-message ctx-a root-expr)]
     [decoy : String
-      (tc-diagnostic-span-isolation-transcript bases-b session root-b)]
+      (tc-diagnostic-span-isolation-transcript (& pools-b) session root-b)]
     [owner-line? : bool
-      (match (tc_core.tc-expr-id-maybe-span bases-a root-a)
+      (match (tc_core.tc-expr-id-maybe-span-with-pools (& pools-a) root-a)
         [(Some span) (= (ast.ast-source-span-start-line span) 7)]
         [(No) false])]
     [decoy-line? : bool
@@ -2630,9 +2626,10 @@
   (let
     [name : i64 (ast.ast-node-pool-context-expr-push pools (Var name-id))]
     [spanned : i64
-      (ast.ast-node-pool-context-expr-push
+      (ast.ast-expr-source-view-with-pools
         pools
-        (Spanned name (ast.ast-source-span 3 1 3 6)))]
+        name
+        (ast.ast-source-span 3 1 3 6))]
     [value : i64
       (ast.ast-node-pool-context-expr-push pools (Literal (Int 1 "1")))]
     [head : i64 (ast.ast-node-pool-context-expr-push pools (Var head-id))]
@@ -2682,7 +2679,7 @@
     [bases-a : i64 (ast.ast-node-pool-context-expr-segment-bases (& pools-a))]
     [call-expr : ast.AstExpr (ast.ast-expr-segment-bases-get bases-a call-a)]
     [owner : tc_core.MacroSexprOwner
-      (tc_core.macro-sexpr-owner bases-a session)]
+      (tc_core.macro-sexpr-owner-with-pools pools-a session)]
     ;; The spanned name is the define's first argument, pushed second.
     [spanned-expr : ast.AstExpr
       (ast.ast-expr-segment-bases-get bases-a (- call-a 3))]
@@ -2716,10 +2713,10 @@
         (ast.ast-node-pool-context-install! pools-b))]
     [parsed-name : i64
       (macro-read-pool-parsed-name
-        (tc_core.macro-parse-decls-from-expr
+        (tc_core.macro-parse-decls-from-expr-id
           (& owner)
           dispatch
-          (ast.ast-expr-clone-node (& call-expr))
+          call-a
           call-expr))]
     [ok? : bool
       (and
@@ -2860,13 +2857,18 @@
     ;; CTFE predicate: a type literal in A, a plain literal in B
     [type-a : i64 (owned-read-pool-node pools-a (TypeLiteral 0))]
     [type-b : i64 (owned-read-pool-node pools-b (Literal (Int 2 "2")))]
+    [spanned-call-a : i64
+      (ast.ast-expr-source-view-with-pools pools-a call-a span)]
     [bases-a : i64 (ast.ast-node-pool-context-expr-segment-bases (& pools-a))]
     [macro-state : tc_core.TcMacroState
       (tc_core.tc-job-state-macro-state (tc_core.tc-job-state-new))]
     [_decoy : unit
       (unsafe
         (ast.ast-node-pool-context-install! pools-b))]
-    [call? : bool (tc_core.tc-call-expr? bases-a (Spanned call-a span))]
+    [call? : bool
+      (tc_core.tc-call-expr?
+        bases-a
+        (ast.ast-node-pool-context-expr-get pools-a spanned-call-a))]
     [typed? : bool
       (begin
         (ctfe-prescan-test-node! bases-a macro-state type-a)
@@ -3044,10 +3046,10 @@
         [first-expr : ast.AstExpr
           (ast.ast-expr-segment-bases-get bases body-id)]
         [owner : tc_core.MacroSexprOwner
-          (tc_core.macro-sexpr-owner bases session)]
-        (match (tc_core.macro-expr-to-spanned-sexpr
+          (tc_core.macro-sexpr-owner-with-pools pools session)]
+        (match (tc_core.macro-expr-id-to-spanned-sexpr
           (& owner)
-          (ast.ast-expr-clone-node (& first-expr))
+          body-id
           (ast.ast-expr-clone-node (& first-expr)))
           [(Err _) false]
           [(Ok first)
@@ -3066,10 +3068,10 @@
                   [second-expr : ast.AstExpr
                     (ast.ast-expr-segment-bases-get second-bases second-id)]
                   [second-owner : tc_core.MacroSexprOwner
-                    (tc_core.macro-sexpr-owner second-bases session)]
-                  (match (tc_core.macro-expr-to-spanned-sexpr
+                    (tc_core.macro-sexpr-owner-with-pools second-pools session)]
+                  (match (tc_core.macro-expr-id-to-spanned-sexpr
                     (& second-owner)
-                    (ast.ast-expr-clone-node (& second-expr))
+                    second-id
                     (ast.ast-expr-clone-node (& second-expr)))
                     [(Err _) false]
                     [(Ok second)
@@ -3177,7 +3179,7 @@
         [bases : i64 (ast.ast-node-pool-context-expr-segment-bases (& pools))]
         [parsed : ast.AstExpr (ast.ast-expr-segment-bases-get bases body-id)]
         [owner : tc_core.MacroSexprOwner
-          (tc_core.macro-sexpr-owner bases session)]
+          (tc_core.macro-sexpr-owner-with-pools pools session)]
         (match (ast.ast-expr-unspan-with-segment-bases bases (& parsed))
           [(WithResource resource-box)
             (match (__tl-box-place resource-box)
@@ -8430,7 +8432,7 @@
       (tc-call-arg-fact-test-type-is?
         ctx
         env
-        (Spanned 1 (ast.ast-source-span 7 3 7 5))
+        (tc_core.tc-context-expr-get ctx 2)
         (I64)))))
 
 (test
@@ -8464,7 +8466,7 @@
         (=
           (tc_core.tc-call-arg-fact-key
             ctx-a
-            (& (Spanned 1 (ast.ast-source-span 7 3 7 5))))
+            (& (ast.ast-node-pool-context-expr-get pools-a 2)))
           1)
         (= (tc_core.tc-call-arg-fact-key ctx-a (& (MacroExpansion 2 0 0))) 1)
         ;; A nested view keys on its immediate payload, not the deepest leaf.
@@ -8490,7 +8492,7 @@
         (=
           (tc_core.tc-call-arg-fact-key
             ctx-a
-            (& (Spanned 1 (ast.ast-source-span 7 3 7 5))))
+            (& (ast.ast-node-pool-context-expr-get pools-a 2)))
           1)))
     (ast.ast-node-pool-compat-context-clear!)
     ;; Seed three valid keys with distinct types that inference cannot
@@ -9219,7 +9221,12 @@
     [decoy-id : i64 (ci.intern "cleanup-owner/pool-b-decoy")]
     [leaf-a : i64 (ast.ast-node-pool-context-expr-push pools-a (Var owner-id))]
     [leaf-b : i64 (ast.ast-node-pool-context-expr-push pools-b (Var decoy-id))]
-    [root : ast.AstExpr (Spanned leaf-a (ast.ast-source-span 1 1 1 2))]
+    [root-id : i64
+      (ast.ast-expr-source-view-with-pools
+        pools-a
+        leaf-a
+        (ast.ast-source-span 1 1 1 2))]
+    [root : ast.AstExpr (ast.ast-node-pool-context-expr-get pools-a root-id)]
     [ctx-a : tc_core.TcContext
       (tc_core.tc-context-new
         (ast.ast-program (ast.ast-decl-list-new))
@@ -9258,7 +9265,8 @@
         owner-found?
         decoy-differs?
         decoy-still-installed?
-        (= (ast.ast-node-pool-context-expr-len pools-a) 1)
+        ;; The leaf and its source view; the walks push nothing.
+        (= (ast.ast-node-pool-context-expr-len pools-a) 2)
         (= (ast.ast-node-pool-context-expr-len pools-b) 1))]
     (unsafe
       (ast.ast-node-pool-context-install! installed))
@@ -13082,19 +13090,29 @@
       (ast.ast-node-pool-context-expr-segment-bases (& pools-b))]
     [env : tc_core.TcTypeEnv (tc_core.tc-type-env-new)]
     [decls : ast.AstDeclList (ast.ast-decl-list-new)]
+    [spanned-literal-a : i64
+      (ast.ast-expr-source-view-with-pools
+        pools-a
+        literal-a
+        (ast.ast-source-span 1 1 1 2))]
+    [spanned-literal-b : i64
+      (ast.ast-expr-source-view-with-pools
+        pools-b
+        literal-b
+        (ast.ast-source-span 1 1 1 2))]
     [literal-a-ok? : bool
-      (match (tc_core.tc-integer-literal-expr-with-expected-with-bases
+      (match (tc_core.tc-integer-literal-expr-id-with-expected-with-pools
         ctx-a
-        expr-bases-a
-        (Spanned literal-a (ast.ast-source-span 1 1 1 2))
+        (& pools-a)
+        spanned-literal-a
         (I64))
         [(Ok (I64)) true]
         [_ false])]
     [literal-b-differs? : bool
-      (match (tc_core.tc-integer-literal-expr-with-expected-with-bases
+      (match (tc_core.tc-integer-literal-expr-id-with-expected-with-pools
         ctx-a
-        expr-bases-b
-        (Spanned literal-b (ast.ast-source-span 1 1 1 2))
+        (& pools-b)
+        spanned-literal-b
         (I64))
         [(Ok (I32)) true]
         [_ false])]
@@ -14832,9 +14850,10 @@
             (ast.ast-lit-int 1)
             (ast.AstLiteral.Float "1.25"))))]
     [left-id : i64
-      (ast.ast-node-pool-context-expr-push
+      (ast.ast-expr-source-view-with-pools
         pools
-        (ast.AstExpr.Spanned left-value (ast.ast-source-span 8 5 8 9)))]
+        left-value
+        (ast.ast-source-span 8 5 8 9))]
     [right-value : i64
       (ast.ast-node-pool-context-expr-push
         pools
@@ -15806,9 +15825,10 @@
         pools
         (ast.AstExpr.Literal (ast.ast-lit-int 42)))]
     [literal : i64
-      (ast.ast-node-pool-context-expr-push
+      (ast.ast-expr-source-view-with-pools
         pools
-        (ast.AstExpr.Spanned literal-value (ast.ast-source-span 11 5 11 7)))]
+        literal-value
+        (ast.ast-source-span 11 5 11 7))]
     [read : i64
       (ast.ast-node-pool-context-expr-push pools (ast.AstExpr.Var name))]
     [inner-bindings : ast.AstLetBindingList
@@ -17285,21 +17305,24 @@
               (ast.AstExpr.Begin items)))]
         [else index])]
     [first : i64
-      (ast.ast-node-pool-context-expr-push
+      (ast.ast-expr-source-view-with-pools
         pools
-        (ast.AstExpr.Spanned chosen (ast.ast-source-span 8 3 8 12)))]
+        chosen
+        (ast.ast-source-span 8 3 8 12))]
     [second : i64
-      (ast.ast-node-pool-context-expr-push
+      (ast.ast-expr-source-view-with-pools
         pools
-        (ast.AstExpr.Spanned index (ast.ast-source-span 9 3 9 12)))]
+        index
+        (ast.ast-source-span 9 3 9 12))]
     [inner-array : i64
       (ast.ast-node-pool-context-expr-push
         pools
         (ast.AstExpr.ArrayRef var first))]
     [outer : i64
-      (ast.ast-node-pool-context-expr-push
+      (ast.ast-expr-source-view-with-pools
         pools
-        (ast.AstExpr.Spanned inner-array (ast.ast-source-span 6 3 8 12)))]
+        inner-array
+        (ast.ast-source-span 6 3 8 12))]
     [input : i64
       (ast.ast-node-pool-context-expr-push
         pools
@@ -18060,25 +18083,29 @@
 
 (cfg
   test
-  ;; The node a caller-origin marker capture wraps: OUT is
-  ;; Spanned(MacroExpansion(node, caller, NAME), SPAN), or -1 for any other
+  ;; The node a caller-origin marker capture wraps: OUT is a source-span view
+  ;; over MacroExpansion(node, caller, NAME) with SPAN, or -1 for any other
   ;; shape or marker name.
   (define (tc-caller-marker-test-wrapped
     [ctx : tc_core.TcContext]
     [out : i64]
     [name : i64]
     [span : ast.AstSourceSpan]) : i64
-    (match (tc_core.tc-context-expr-get ctx out)
-      [(Spanned marker view-span)
-        (match (tc_core.tc-context-expr-get ctx marker)
-          [(MacroExpansion node _ marker-name)
-            (if (and
-              (= marker-name name)
-              (ast.ast-source-span-eq? view-span span))
-              node
-              -1)]
-          [_ -1])]
-      [_ -1])))
+    (let
+      [marker : i64 (tc_core.tc-context-span-wrapper-inner (& ctx) out)]
+      (if (< marker 0)
+        -1
+        (match (tc_core.tc-context-expr-view-span ctx out)
+          [(Some view-span)
+            (match (tc_core.tc-context-expr-get ctx marker)
+              [(MacroExpansion node _ marker-name)
+                (if (and
+                  (= marker-name name)
+                  (ast.ast-source-span-eq? view-span span))
+                  node
+                  -1)]
+              [_ -1])]
+          [(No) -1])))))
 
 (test
   macro-captured-expr-node-caller-marker-shapes
@@ -18133,7 +18160,7 @@
     [saved : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
     (unsafe
       (ast.ast-node-pool-context-install! pools))
-    ;; Unobserved: the compact marker takes the operand's Spanned place.
+    ;; Unobserved: the compact marker takes the operand's span-wrapper place.
     (test.assert-i64-eq
       (tc-caller-marker-test-wrapped
         ctx
@@ -18143,7 +18170,7 @@
       var
       "a plain operand's compact marker wraps its semantic node")
     ;; A call keeps its row: the expansion walk frames a macro call with the
-    ;; Spanned row directly above it. A nested view keeps its distinct span.
+    ;; span-wrapper row directly above it. A nested view keeps its distinct span.
     (test.assert-i64-eq
       (tc-caller-marker-test-wrapped
         ctx
@@ -18151,7 +18178,7 @@
         -1
         span)
       call-arg
-      "a call operand keeps its Spanned row under a -1 marker")
+      "a call operand keeps its span-wrapper row under a -1 marker")
     (test.assert-i64-eq
       (tc-caller-marker-test-wrapped
         ctx
@@ -18161,7 +18188,7 @@
       nested-arg
       "a nested source view keeps its row under a -1 marker")
     ;; A marker over a marker: an expansion frame and a compact marker are
-    ;; both recognized by the Spanned row directly above them, so the new
+    ;; both recognized by the span-wrapper row directly above them, so the new
     ;; marker goes over that row.
     (test.assert-i64-eq
       (tc-caller-marker-test-wrapped
@@ -18170,7 +18197,7 @@
         -1
         span)
       frame-arg
-      "an expansion-frame operand keeps its Spanned row under a -1 marker")
+      "an expansion-frame operand keeps its span-wrapper row under a -1 marker")
     (test.assert-i64-eq
       (tc-caller-marker-test-wrapped
         ctx
@@ -18178,7 +18205,7 @@
         -1
         span)
       marked-arg
-      "a marked operand keeps its Spanned row under a -1 marker")
+      "a marked operand keeps its span-wrapper row under a -1 marker")
     ;; A string literal is copied, never aliased.
     (let
       [copy : i64
@@ -18202,15 +18229,19 @@
       var-arg
       "an unmarked operand is the argument itself")
     (test.assert-true
-      (match (tc_core.tc-context-expr-get
-        ctx
-        (tc-caller-marker-test-capture ctx text-arg false))
-        [(Spanned copy view-span)
-          (and (!= copy text) (ast.ast-source-span-eq? view-span span))]
-        [_ false])
+      (let
+        [unmarked-text : i64 (tc-caller-marker-test-capture ctx text-arg false)]
+        [copy : i64
+          (tc_core.tc-context-span-wrapper-inner (& ctx) unmarked-text)]
+        (and
+          (>= copy 0)
+          (!= copy text)
+          (match (tc_core.tc-context-expr-view-span ctx unmarked-text)
+            [(Some view-span) (ast.ast-source-span-eq? view-span span)]
+            [(No) false])))
       "an unmarked string operand is a spanned copy")
     ;; A job with a semantic observer keeps the operand's own row under a -1
-    ;; marker: its semantic facts are keyed by the Spanned rows the check
+    ;; marker: its semantic facts are keyed by the span-wrapper rows the check
     ;; visits.
     (tc_core.tc-job-state-set-semantic-observer!
       (tc_core.tc-context-job-state ctx)
@@ -18236,34 +18267,41 @@
       (test.assert-i64-eq
         observed
         var-arg
-        "an observed operand's marker wraps its Spanned row")
+        "an observed operand's marker wraps its span-wrapper row")
       (test.assert-true
-        (match (tc_core.tc-context-expr-get ctx observed-text)
-          [(Spanned copy view-span)
-            (and (!= copy text) (ast.ast-source-span-eq? view-span span))]
-          [_ false])
+        (let
+          [copy : i64
+            (tc_core.tc-context-span-wrapper-inner (& ctx) observed-text)]
+          (and
+            (>= copy 0)
+            (!= copy text)
+            (match (tc_core.tc-context-expr-view-span ctx observed-text)
+              [(Some view-span) (ast.ast-source-span-eq? view-span span)]
+              [(No) false])))
         "an observed string operand's marker wraps a spanned copy"))))
 
 (cfg
   test
-  ;; The node under OUT's caller-origin marker when OUT is
-  ;; Spanned(MacroExpansion(node, caller, -1), _), or -1.
+  ;; The node under OUT's caller-origin marker when OUT is a source-span view
+  ;; over MacroExpansion(node, caller, -1), or -1.
   (define (tc-initializer-marker-test-inner
     [pools : ast.AstNodePoolContext]
     [out : i64]) : i64
-    (match (ast.ast-node-pool-context-expr-get pools out)
-      [(Spanned marker _)
+    (let
+      [marker : i64 (tc_core.tc-expr-span-wrapper-inner (& pools) out)]
+      (if (< marker 0)
+        -1
         (match (ast.ast-node-pool-context-expr-get pools marker)
           [(MacroExpansion node _ name)
             (if (= name -1)
               node
               -1)]
-          [_ -1])]
-      [_ -1])))
+          [_ -1])))))
 
 ;; The CTFE route marks a binding clause's initializer with a -1 caller-origin
-;; marker over the inner node of the initializer's Spanned row. Over a compact
-;; marker (#8884) it keeps that Spanned row, the compact operand's view.
+;; marker over the inner node of the initializer's span-wrapper row. Over a
+;; compact marker (#8884) it keeps that span-wrapper row, the compact operand's
+;; view.
 (test
   ctfe-caller-origin-expr-node-keeps-a-compact-marker-view
   (let
@@ -18299,7 +18337,7 @@
           plain
           (& ty)))
       var
-      "an initializer's marker goes over its Spanned row's inner node")
+      "an initializer's marker goes over its span-wrapper row's inner node")
     (test.assert-i64-eq
       (tc-initializer-marker-test-inner
         pools
@@ -18308,7 +18346,7 @@
           compact
           (& ty)))
       compact
-      "over a compact marker, it keeps the marker's Spanned view")))
+      "over a compact marker, it keeps the marker's source-span view")))
 
 (cfg
   test

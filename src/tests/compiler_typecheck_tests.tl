@@ -1113,11 +1113,9 @@
           (Default)
           (No)
           (ast.ast-field-def-list-new)))]
+    [pools : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
     [diag : cdiag.CompilerDiagnostic
-      (tc_core.tc-decl-diag
-        (ast.ast-node-pool-active-expr-segment-bases)
-        decl
-        "typecheck: policy fallback")]
+      (tc_core.tc-decl-diag (& pools) decl "typecheck: policy fallback")]
     [message-ok : bool
       (string.eq
         (cdiag.compiler-diagnostic-message diag)
@@ -6355,7 +6353,7 @@
 
 ;; A type error whose offending expression (`missing`) is on source line 2, so
 ;; the diagnostic must locate it there (not at the 1:1 fallback), proving the
-;; typechecker carries the nearest declaration-body `AstExpr.Spanned` span.
+;; typechecker carries the nearest declaration-body source span.
 (define (compiler-typecheck-located-fn-source) : String
   "(define (main) : i64
   missing)")
@@ -6409,15 +6407,17 @@
     [inner : i64 (ast.ast-node-push (Var (ci.intern "missing")))]
     [spanned-inner : i64 (ast.ast-expr-spanned inner span)]
     [wrapped : i64 (ast_tests.ast-expr-ann spanned-inner (I64))]
+    [ret-id : i64 (ast.ast-expr-return spanned-inner)]
+    [pools : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
     [diag : cdiag.CompilerDiagnostic
-      (tc_core.tc-expr-diag
-        (ast.ast-node-pool-active-expr-segment-bases)
-        (ast.ast-node-get wrapped)
+      (tc_core.tc-expr-id-diag
+        (& pools)
+        wrapped
         "typecheck: nested expression diagnostic")]
     [located : String
-      (tc_core.tc-locate-error-at-expr
-        (ast.ast-node-pool-active-expr-segment-bases)
-        (ast.ast-node-get (ast.ast-expr-return spanned-inner))
+      (tc_core.tc-locate-error-at-expr-id
+        (& pools)
+        ret-id
         "typecheck: nested located error")]
     [located-diag : cdiag.CompilerDiagnostic
       (tc_core.tc-located-error-diag located)]

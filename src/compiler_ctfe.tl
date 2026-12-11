@@ -1097,14 +1097,17 @@
   [id : i64]) : bool
   (let
     [expr : ast.AstExpr (ast.ast-expr-segment-bases-get expr-bases id)]
+    [spanned-inner : i64 (ast.ast-expr-ref-span-wrapper-inner (& expr))]
+    (when
+      (>= spanned-inner 0)
+      (return
+        (macro-expression-pending-in-node? expr-bases session spanned-inner)))
     (match (& expr)
       [(MacroExpansion inner origin _)
         (match (ast.ast-syntax-pending-proof origin)
           [0 (macro-expression-pending-in-node? expr-bases session inner)]
           [2 true]
           [_ false])]
-      [(Spanned inner _)
-        (macro-expression-pending-in-node? expr-bases session inner)]
       [(Literal _) false]
       [(Var name) (macro-expression-name-pending? session name)]
       [(Set name rhs)
@@ -1128,7 +1131,7 @@
 
 ;; The macro name of a compact caller-origin marker. A macro that captures a
 ;; spanned operand marks it with one that sits directly over the operand's
-;; semantic node, under the Spanned view that carries the operand's span
+;; semantic node, under the source view that carries the operand's span
 ;; (`macro-captured-expr-node`); the typechecker checks that operand through the
 ;; view. Every other caller-origin marker has macro name -1.
 (define (ctfe-compact-caller-origin-name) : i64
@@ -1155,40 +1158,46 @@
                 path-id
                 (ast.ast-syntax-pending-proof context))]
             [_ (ci.intern-composite-pair-id -1 path-id)])]
-        (match (ast.ast-node-pool-context-expr-get pools node)
-          [(Spanned inner span)
-            (ast.ast-expr-spanned-with-pools
-              pools
+        [inner : i64 (ctfe-expr-span-wrapper-inner (& pools) node)]
+        (if (>= inner 0)
+          (let
+            [marker : i64
               (ast.ast-node-pool-context-expr-push
                 pools
                 (MacroExpansion
-                  (match (ast.ast-node-pool-context-expr-get pools inner)
-                    [(or (Call _ _) (Spanned _ _) (MacroExpansion _ _ _)) node]
-                    [(or (Var _) (Binary _ _ _))
-                      (if (ctfe-untyped-expr-type?
-                        (&
-                          (ctfe-caller-origin-expr-type-inner-with-pools
-                            pools
-                            (ast.clone-ast-type ty))))
-                        node
-                        inner)]
-                    [_ inner])
+                  (if (>= (ctfe-expr-span-wrapper-inner (& pools) inner) 0)
+                    node
+                    (match (ast.ast-node-pool-context-expr-get pools inner)
+                      [(or (Call _ _) (MacroExpansion _ _ _)) node]
+                      [(or (Var _) (Binary _ _ _))
+                        (if (ctfe-untyped-expr-type?
+                          (&
+                            (ctfe-caller-origin-expr-type-inner-with-pools
+                              pools
+                              (ast.clone-ast-type ty))))
+                          node
+                          inner)]
+                      [_ inner]))
                   origin
-                  -1))
-              span)]
-          [_
-            (ast.ast-node-pool-context-expr-push
-              pools
-              (MacroExpansion node origin -1))])))))
+                  -1))]
+            (match (ast.ast-node-pool-context-expr-view-span (& pools) node)
+              [(Some span)
+                (ast.ast-expr-source-view-with-pools pools marker span)]
+              [(No) marker]))
+          (ast.ast-node-pool-context-expr-push
+            pools
+            (MacroExpansion node origin -1)))))))
 
 (define (ctfe-expr-has-macro-expansion-wrapper-with-pools?
   [pools : ast.AstNodePoolContext]
   [node : i64]) : bool
-  (match (ast.ast-node-pool-context-expr-get pools node)
-    [(Spanned inner _)
-      (ctfe-expr-has-macro-expansion-wrapper-with-pools? pools inner)]
-    [(MacroExpansion _ _ _) true]
-    [_ false]))
+  (let
+    [inner : i64 (ctfe-expr-span-wrapper-inner (& pools) node)]
+    (if (>= inner 0)
+      (ctfe-expr-has-macro-expansion-wrapper-with-pools? pools inner)
+      (match (ast.ast-node-pool-context-expr-get pools node)
+        [(MacroExpansion _ _ _) true]
+        [_ false]))))
 
 (define (ctfe-expr-rewrap-macro-expansions-with-span
   [pools : ast.AstNodePoolContext]
@@ -1197,68 +1206,80 @@
   [inherit-clean? : bool]
   [has-span? : bool]
   [span : ast.AstSourceSpan]) : i64
-  (match (ast.ast-node-pool-context-expr-get pools wrapper-node)
-    [(Spanned inner _)
+  (let
+    [spanned-inner : i64 (ctfe-expr-span-wrapper-inner (& pools) wrapper-node)]
+    (if (>= spanned-inner 0)
       (ctfe-expr-rewrap-macro-expansions-with-span
         pools
-        inner
+        spanned-inner
         child
         inherit-clean?
         has-span?
-        span)]
-    [(MacroExpansion inner provenance-id macro-name-id)
-      (let
-        [rewrapped : i64
-          (ctfe-expr-rewrap-macro-expansions-with-span
-            pools
-            inner
-            child
-            inherit-clean?
-            has-span?
-            span)]
-        [effective-name : i64
-          (if (= macro-name-id (ctfe-compact-caller-origin-name))
-            -1
-            macro-name-id)]
-        [marker : i64
-          (ast.ast-node-pool-context-expr-push
-            pools
-            (MacroExpansion
-              rewrapped
-              (if (or
-                (not inherit-clean?)
-                (= (ast.ast-syntax-pending-proof provenance-id) 2))
-                (ast.ast-unchecked-syntax-origin provenance-id)
-                provenance-id)
-              effective-name))]
-        (if has-span?
-          (ast.ast-expr-spanned-with-pools pools marker span)
-          marker))]
-    [_ child]))
+        span)
+      (match (ast.ast-node-pool-context-expr-get pools wrapper-node)
+        [(MacroExpansion inner provenance-id macro-name-id)
+          (let
+            [rewrapped : i64
+              (ctfe-expr-rewrap-macro-expansions-with-span
+                pools
+                inner
+                child
+                inherit-clean?
+                has-span?
+                span)]
+            [effective-name : i64
+              (if (= macro-name-id (ctfe-compact-caller-origin-name))
+                -1
+                macro-name-id)]
+            [marker : i64
+              (ast.ast-node-pool-context-expr-push
+                pools
+                (MacroExpansion
+                  rewrapped
+                  (if (or
+                    (not inherit-clean?)
+                    (= (ast.ast-syntax-pending-proof provenance-id) 2))
+                    (ast.ast-unchecked-syntax-origin provenance-id)
+                    provenance-id)
+                  effective-name))]
+            (if has-span?
+              (ast.ast-expr-source-view-with-pools pools marker span)
+              marker))]
+        [_ child]))))
 
 (define (ctfe-expr-project-child-with-pools
   [pools : ast.AstNodePoolContext]
   [wrapper-node : i64]
   [child : i64]
   [inherit-clean? : bool]) : i64
-  (match (ast.ast-node-pool-context-expr-get pools child)
-    [(Literal _) child]
-    [(Spanned _ span)
-      (ctfe-expr-rewrap-macro-expansions-with-span
-        pools
-        wrapper-node
-        child
-        inherit-clean?
-        true
-        span)]
-    [_
-      (ctfe-expr-rewrap-macro-expansions-with-span
-        pools
-        wrapper-node
-        child
-        inherit-clean?
-        false
-        (ast.ast-source-span 0 0 0 0))]))
+  (if (>= (ctfe-expr-span-wrapper-inner (& pools) child) 0)
+    (match (ast.ast-node-pool-context-expr-view-span (& pools) child)
+      [(Some span)
+        (ctfe-expr-rewrap-macro-expansions-with-span
+          pools
+          wrapper-node
+          child
+          inherit-clean?
+          true
+          span)]
+      [(No)
+        (ctfe-expr-rewrap-macro-expansions-with-span
+          pools
+          wrapper-node
+          child
+          inherit-clean?
+          false
+          (ast.ast-source-span 0 0 0 0))])
+    (match (ast.ast-node-pool-context-expr-get pools child)
+      [(Literal _) child]
+      [_
+        (ctfe-expr-rewrap-macro-expansions-with-span
+          pools
+          wrapper-node
+          child
+          inherit-clean?
+          false
+          (ast.ast-source-span 0 0 0 0))])))
 
 (define (ctfe-expr-rewrap-macro-expansions-with-pools
   [pools : ast.AstNodePoolContext]
@@ -2537,11 +2558,20 @@
 (define (ctfe-ast-push [env : (& env CtfeEnv)] [node : ast.AstExpr]) : i64
   (ast.ast-node-pool-context-expr-push (ctfe-env-pools env) node))
 
+(define (ctfe-expr-span-wrapper-inner
+  [pools : (& pools ast.AstNodePoolContext)]
+  [id : i64]) : i64
+  (if (< id 0)
+    -1
+    (let
+      [node : ast.AstExpr
+        (ast.ast-expr-segment-bases-get
+          (ast.ast-node-pool-context-expr-segment-bases pools)
+          id)]
+      (ast.ast-expr-ref-span-wrapper-inner (& node)))))
+
 (define (ctfe-expr-unspan [env : (& env CtfeEnv)] [expr : ast.AstExpr]) : ast.AstExpr
-  (match (& expr)
-    [(or (Spanned inner-id _) (MacroExpansion inner-id _ _))
-      (ctfe-expr-unspan env (ctfe-ast-get env inner-id))]
-    [_ expr]))
+  (ast.ast-expr-unspan-with-pools (& (ctfe-env-pools env)) (& expr)))
 
 (define (ctfe-ty-get [env : (& env CtfeEnv)] [id : i64]) : ast.AstType
   (let
@@ -3364,9 +3394,9 @@
   100000)
 
 ;; Build a diagnostic anchored at the (possibly spanned) expression.
-(define (ctfe-diagnostic-at-expr
+(define (ctfe-diagnostic-at-span
   [kind : cdiag.CompilerMacroKind]
-  [expr : (& ast.AstExpr)]
+  [span : (& ast.AstMaybeSourceSpan)]
   [message : String])
   (:cold) : cdiag.CompilerDiagnostic
   (let
@@ -3379,14 +3409,48 @@
         (cdiag.compiler-diagnostic-macro-tagged kind message)
         message)]
     [diag : cdiag.CompilerDiagnostic
-      (match expr
-        [(Spanned _ span)
-          (cdiag.compiler-diagnostic-from-ast-span "" span text)]
-        [_ (cdiag.compiler-diagnostic-at-start "" text)])]
+      (match span
+        [(Some at) (cdiag.compiler-diagnostic-from-ast-span "" at text)]
+        [(No) (cdiag.compiler-diagnostic-at-start "" text)])]
     (cdiag.compiler-diagnostic-with-category
       (& diag)
       (cdiag.compiler-diagnostic-code-category
         (& (cdiag.compiler-diagnostic-code-or-empty (& diag)))))))
+
+(define (ctfe-diagnostic-at-expr-id
+  [kind : cdiag.CompilerMacroKind]
+  [pools : (& pools ast.AstNodePoolContext)]
+  [expr-id : i64]
+  [message : String])
+  (:cold) : cdiag.CompilerDiagnostic
+  (let
+    [span : ast.AstMaybeSourceSpan
+      (if (< (ctfe-expr-span-wrapper-inner pools expr-id) 0)
+        (No)
+        (ast.ast-node-pool-context-expr-view-span pools expr-id))]
+    (ctfe-diagnostic-at-span kind (& span) message)))
+
+(define (ctfe-diagnostic-at-expr
+  [kind : cdiag.CompilerMacroKind]
+  [expr : (& ast.AstExpr)]
+  [message : String])
+  (:cold) : cdiag.CompilerDiagnostic
+  (let
+    ;; A wrapper read by value keeps its own span until #6927.
+    [span : ast.AstMaybeSourceSpan
+      (match expr
+        [(Spanned _ span) (Some span)]
+        [_ (No)])]
+    (ctfe-diagnostic-at-span kind (& span) message)))
+
+(define (ctfe-eval-error-id
+  [pools : (& pools ast.AstNodePoolContext)]
+  [expr-id : i64]
+  [message : String])
+  (:cold) : ResultCtfe
+  (Err
+    (box
+      (ctfe-diagnostic-at-expr-id (ComptimeEvaluation) pools expr-id message))))
 
 ;; A failure raised at a node without a span of its own (fuel exhausted in a
 ;; `while` body, a `comptime-error` call) is still at `1:1` with no path when
@@ -3417,6 +3481,17 @@
             (ast.ast-source-span-end-col span))))
       diag)))
 
+(define (ctfe-diagnostic-fill-expr-id-span
+  [diag : (Box cdiag.CompilerDiagnostic)]
+  [pools : (& pools ast.AstNodePoolContext)]
+  [expr-id : i64])
+  (:cold) : (Box cdiag.CompilerDiagnostic)
+  (if (< expr-id 0)
+    diag
+    (match (ast.ast-node-pool-context-expr-view-span pools expr-id)
+      [(Some span) (ctfe-diagnostic-fill-span diag span)]
+      [(No) diag])))
+
 (define (ctfe-evaluation-error [expr : (& ast.AstExpr)] [message : String])
   (:cold) : (Box cdiag.CompilerDiagnostic)
   (box (ctfe-diagnostic-at-expr (ComptimeEvaluation) expr message)))
@@ -3425,7 +3500,6 @@
 ;; name, with prose for the forms whose diagnostic has always read so.
 (define (ctfe-describe-expr [expr : (& ast.AstExpr)]) : String
   (match expr
-    [(Spanned _ _) "expression"]
     [(MacroExpansion _ _ _) "macro expansion"]
     [(Var _) "variable reference"]
     [(Binary _ _ _) "binary operation"]
@@ -3444,7 +3518,12 @@
       (if mutable
         "mutable borrow"
         "borrow")]
-    [_ (ast.ast-expr-kind-name expr)]))
+    [_
+      (let
+        [kind : String (ast.ast-expr-kind-name expr)]
+        (if (string.eq (& kind) "spanned")
+          "expression"
+          kind))]))
 
 ;; Promote a char to its i64 code point so the i64 comparison primitives drive
 ;; char ordering/equality, matching Rust's code-point comparison.
@@ -3454,6 +3533,17 @@
       (ctfe-diagnostic-at-expr
         (ComptimeFuel)
         expr
+        (comptime_diagnostics.compiler-comptime-fuel-diagnostic-message)))))
+
+(define (ctfe-fuel-exhausted-id
+  [pools : (& pools ast.AstNodePoolContext)]
+  [expr-id : i64]) : ResultCtfe
+  (Err
+    (box
+      (ctfe-diagnostic-at-expr-id
+        (ComptimeFuel)
+        pools
+        expr-id
         (comptime_diagnostics.compiler-comptime-fuel-diagnostic-message)))))
 
 (define (ctfe-eval-error [expr : (& ast.AstExpr)] [message : String])
@@ -3591,75 +3681,80 @@
 ;; arms this way before evaluating the taken one; those subtrees are disjoint,
 ;; so the reads stay linear in the evaluated program.
 (define (ctfe-int-static-kind [expr : (& ast.AstExpr)] [env : CtfeEnv]) : i64
-  (match expr
-    [(or (Spanned inner-box _) (MacroExpansion inner-box _ _)
-         (Comptime inner-box))
-      (ctfe-int-static-kind (& (ctfe-ast-get env inner-box)) env)]
-    [(Literal lit)
-      (match lit
-        [(Int _ _) ctfe-int-kind-untyped]
-        [_ 0])]
-    [(or (Ann _ ty-id) (Cast _ ty-id))
-      (ctfe-int-type-kind (& (ctfe-ty-get env ty-id)))]
-    [(Var name)
-      (match (ctfe-env-lookup-type-id
-        (& env)
-        (cis.intern-expression-name-fallback-id
-          (ctfe-env-structural-session env)
-          name))
-        [(Some ty) (ctfe-int-type-kind (& ty))]
-        [(No) 0])]
-    [(Binary op left-box right-box)
-      (match op
-        [(or (Eq) (Ne) (Lt) (Le) (Gt) (Ge) (And) (Or)) 0]
-        [_
-          (let
-            [kind : i64
-              (ctfe-int-static-join
-                (ctfe-int-static-kind (& (ctfe-ast-get env left-box)) env)
-                right-box
-                env)]
-            ;; Two untyped operands of these use the i32 default, as
-            ;; `ctfe-eval-bin-int` types them.
-            (if (and
-              (= kind ctfe-int-kind-untyped)
-              (match op
-                [(or (Div) (Mod) (Shl) (Shr)) true]
-                [_ false]))
-              ctfe-int-kind-i32
-              kind))])]
-    [(Unary op inner-box)
-      (match op
-        [(Not) 0]
-        [_ (ctfe-int-static-kind (& (ctfe-ast-get env inner-box)) env)])]
-    [(If _ then-box else-box)
-      (ctfe-int-static-join
-        (ctfe-int-static-kind (& (ctfe-ast-get env then-box)) env)
-        else-box
-        env)]
-    [(Let let-box)
-      (match let-box
-        [(Let bindings body-box)
-          (ctfe-int-static-let-kind bindings 0 body-box env)])]
-    [(or (Begin exprs) (Unsafe exprs))
-      (if (= exprs.len 0)
-        0
-        (ctfe-int-static-kind
-          (& (ctfe-ast-get env (ast.ast-expr-list-get exprs (- exprs.len 1) 0)))
-          env))]
-    [(Match match-box)
-      (match match-box
-        [(Match scrutinee-box arms)
-          (ctfe-int-static-arms-kind
-            arms
-            -1
+  (let
+    [unspanned : ast.AstExpr
+      (ast.ast-expr-unspan-with-pools (& (ctfe-env-pools (& env))) expr)]
+    (match (& unspanned)
+      [(Comptime inner-box)
+        (ctfe-int-static-kind (& (ctfe-ast-get env inner-box)) env)]
+      [(Literal lit)
+        (match lit
+          [(Int _ _) ctfe-int-kind-untyped]
+          [_ 0])]
+      [(or (Ann _ ty-id) (Cast _ ty-id))
+        (ctfe-int-type-kind (& (ctfe-ty-get env ty-id)))]
+      [(Var name)
+        (match (ctfe-env-lookup-type-id
+          (& env)
+          (cis.intern-expression-name-fallback-id
+            (ctfe-env-structural-session env)
+            name))
+          [(Some ty) (ctfe-int-type-kind (& ty))]
+          [(No) 0])]
+      [(Binary op left-box right-box)
+        (match op
+          [(or (Eq) (Ne) (Lt) (Le) (Gt) (Ge) (And) (Or)) 0]
+          [_
+            (let
+              [kind : i64
+                (ctfe-int-static-join
+                  (ctfe-int-static-kind (& (ctfe-ast-get env left-box)) env)
+                  right-box
+                  env)]
+              ;; Two untyped operands of these use the i32 default, as
+              ;; `ctfe-eval-bin-int` types them.
+              (if (and
+                (= kind ctfe-int-kind-untyped)
+                (match op
+                  [(or (Div) (Mod) (Shl) (Shr)) true]
+                  [_ false]))
+                ctfe-int-kind-i32
+                kind))])]
+      [(Unary op inner-box)
+        (match op
+          [(Not) 0]
+          [_ (ctfe-int-static-kind (& (ctfe-ast-get env inner-box)) env)])]
+      [(If _ then-box else-box)
+        (ctfe-int-static-join
+          (ctfe-int-static-kind (& (ctfe-ast-get env then-box)) env)
+          else-box
+          env)]
+      [(Let let-box)
+        (match let-box
+          [(Let bindings body-box)
+            (ctfe-int-static-let-kind bindings 0 body-box env)])]
+      [(or (Begin exprs) (Unsafe exprs))
+        (if (= exprs.len 0)
+          0
+          (ctfe-int-static-kind
             (&
-              (ctfe-int-static-binding-type
-                (ctfe-int-static-kind (& (ctfe-ast-get env scrutinee-box)) env)))
-            env)])]
-    [(or (Call _ _) (ArrayRef _ _) (StructGet _ _) (BoxGet _) (BoxTake _))
-      ctfe-int-kind-i64]
-    [_ 0]))
+              (ctfe-ast-get env (ast.ast-expr-list-get exprs (- exprs.len 1) 0)))
+            env))]
+      [(Match match-box)
+        (match match-box
+          [(Match scrutinee-box arms)
+            (ctfe-int-static-arms-kind
+              arms
+              -1
+              (&
+                (ctfe-int-static-binding-type
+                  (ctfe-int-static-kind
+                    (& (ctfe-ast-get env scrutinee-box))
+                    env)))
+              env)])]
+      [(or (Call _ _) (ArrayRef _ _) (StructGet _ _) (BoxGet _) (BoxTake _))
+        ctfe-int-kind-i64]
+      [_ 0])))
 
 ;; The kind of an operator or `if` whose first operand has KIND: the first
 ;; type wins, and OTHER-BOX is read only when KIND states none.
@@ -3787,9 +3882,8 @@
 ;; Whether a context type reaches into EXPR: only these forms can leave an
 ;; integer untyped. Others have their own type, so their siblings are not read.
 (define (ctfe-int-context-reaches? [expr : (& ast.AstExpr)] [env : CtfeEnv]) : bool
-  (match expr
-    [(or (Spanned inner-box _) (MacroExpansion inner-box _ _)
-         (Comptime inner-box))
+  (match (ast.ast-expr-unspan-with-pools (& (ctfe-env-pools (& env))) expr)
+    [(Comptime inner-box)
       (ctfe-int-context-reaches? (& (ctfe-ast-get env inner-box)) env)]
     [(Literal lit)
       (match lit
@@ -3805,14 +3899,14 @@
 ;; operators take the type and an untyped result adopts it, as the checker
 ;; types the branch.
 (define (ctfe-eval-at-int-kind
-  [expr : (& ast.AstExpr)]
+  [expr-id : i64]
   [env : CtfeEnv]
   [fuel : i64]
   [kind : i64]) : ResultCtfe
   (if (ctfe-int-typed-kind? kind)
-    (match (ctfe-eval-expected
-      expr
-      env
+    (match (ctfe-eval-id-expected
+      expr-id
+      (& env)
       fuel
       (& (ast.AstMaybeType.Some (ctfe-int-kind-type kind))))
       [(Ok value next-fuel)
@@ -3823,7 +3917,7 @@
               (Ok value next-fuel))]
           [_ (Ok value next-fuel)])]
       [(Err diag) (Err diag)])
-    (ctfe-eval-expected expr env fuel (& (ast.AstMaybeType.No)))))
+    (ctfe-eval-id-expected expr-id (& env) fuel (& (ast.AstMaybeType.No)))))
 
 (define (ctfe-int-binding-kind [ty : (& ast.AstType)]) : i64
   (let
@@ -4444,9 +4538,7 @@
   [inner : (& ast.AstExpr)]
   [value : (& CompilerCtfeValue)]
   [env : CtfeEnv]) : ast.AstType
-  (match inner
-    [(or (Spanned inner-box _) (MacroExpansion inner-box _ _))
-      (ctfe-cast-source-type (& (ctfe-ast-get env inner-box)) value env)]
+  (match (ast.ast-expr-unspan-with-pools (& (ctfe-env-pools (& env))) inner)
     [(or (Ann _ ty-id) (Cast _ ty-id)) (ctfe-ty-get env ty-id)]
     [(Var name)
       (match (ctfe-env-lookup-type-id env name)
@@ -4556,12 +4648,12 @@
     fuel))
 
 (define (ctfe-eval-cast
-  [inner : (& ast.AstExpr)]
+  [inner-id : i64]
   [ty : (& ast.AstType)]
   [expr : (& ast.AstExpr)]
   [env : CtfeEnv]
   [fuel : i64]) : ResultCtfe
-  (match (compiler-ctfe-eval inner env fuel)
+  (match (compiler-ctfe-eval-id inner-id (& env) fuel)
     [(Ok value next-fuel)
       (let
         [from-ty : ast.AstType
@@ -4569,7 +4661,7 @@
             [(I64 _) (ctfe-int-kind-type ctfe-int-result-kind)]
             [_
               (ctfe-cast-source-type
-                inner
+                (& (ctfe-ast-get (& env) inner-id))
                 (& (ctfe-value-owned-copy (& value)))
                 env)])]
         [to-kind : i64 (ctfe-int-type-kind ty)]
@@ -5698,17 +5790,72 @@
 ;; Evaluate `expr` under `env` with the given remaining `fuel`. Each call
 ;; charges one unit of fuel up front; when fuel is exhausted the evaluation
 ;; fails deterministically.
+(define (compiler-ctfe-eval-id
+  [expr-id : i64]
+  [env : (& env CtfeEnv)]
+  [fuel : i64]) : ResultCtfe
+  (ctfe-eval-id-expected expr-id env fuel (& (ast.AstMaybeType.No))))
+
+(define (ctfe-eval-id-expected
+  [expr-id : i64]
+  [env : (& env CtfeEnv)]
+  [fuel : i64]
+  [expected : (& ast.AstMaybeType)]) : ResultCtfe
+  (if (<= fuel 0)
+    (ctfe-fuel-exhausted-id (& (ctfe-env-pools env)) expr-id)
+    (let
+      [pools : ast.AstNodePoolContext (ctfe-env-pools env)]
+      [node : ast.AstExpr (ast.ast-node-pool-context-expr-get pools expr-id)]
+      [spanned-inner : i64 (ast.ast-expr-ref-span-wrapper-inner (& node))]
+      (if (>= spanned-inner 0)
+        (match (ctfe-eval-id-expected spanned-inner env (- fuel 1) expected)
+          [(Ok value next-fuel) (Ok value next-fuel)]
+          [(Err diag)
+            (Err (ctfe-diagnostic-fill-expr-id-span diag (& pools) expr-id))])
+        (ctfe-eval-node-expected (& node) (deref env) (- fuel 1) expected)))))
+
+(define (compiler-ctfe-eval-id-at-type
+  [expr-id : i64]
+  [env : (& env CtfeEnv)]
+  [fuel : i64]
+  [context : (& ast.AstType)]) : ResultCtfe
+  (let
+    [expected : ast.AstMaybeType (ctfe-literal-context-type context)]
+    (match (ctfe-eval-id-expected expr-id env fuel (& expected))
+      [(Ok value next-fuel)
+        (match (ctfe-coerce-to-type
+          value
+          context
+          (& (ctfe-ast-get env expr-id))
+          next-fuel)
+          [(Ok coerced coerced-fuel) (Ok coerced coerced-fuel)]
+          [(Err diag)
+            (Err
+              (ctfe-diagnostic-fill-expr-id-span
+                diag
+                (& (ctfe-env-pools env))
+                expr-id))])]
+      [(Err diag) (Err diag)])))
+
+(define (compiler-ctfe-eval-id-in-context
+  [expr-id : i64]
+  [env : (& env CtfeEnv)]
+  [fuel : i64]
+  [context : (& ast.AstMaybeType)]) : ResultCtfe
+  (match context
+    [(Some ty) (compiler-ctfe-eval-id-at-type expr-id env fuel ty)]
+    [(No)
+      (if (=
+        (ctfe-int-static-kind (& (ctfe-ast-get env expr-id)) (deref env))
+        0)
+        (compiler-ctfe-eval-id expr-id env fuel)
+        (compiler-ctfe-eval-id-at-type expr-id env fuel (& (I64))))]))
+
 (define (compiler-ctfe-eval
   [expr : (& ast.AstExpr)]
   [env : (& env CtfeEnv)]
   [fuel : i64]) : ResultCtfe
-  (if (<= fuel 0)
-    (ctfe-fuel-exhausted expr)
-    (ctfe-eval-node-expected
-      expr
-      (deref env)
-      (- fuel 1)
-      (& (ast.AstMaybeType.No)))))
+  (ctfe-eval-expected expr env fuel (& (ast.AstMaybeType.No))))
 
 ;; Evaluate `expr` where the checker types it by context as EXPECTED (an
 ;; annotation, a typed binding or assignment, or an operand of arithmetic at
@@ -5763,25 +5910,18 @@
   [fuel : i64]
   [expected : (& ast.AstMaybeType)]) : ResultCtfe
   (match expr
+    ;; A wrapper read by value keeps its own span until #6927.
     [(Spanned inner-box span)
-      (match (ctfe-eval-expected
-        (& (ctfe-ast-get env inner-box))
-        env
-        fuel
-        expected)
+      (match (ctfe-eval-id-expected inner-box (& env) fuel expected)
         [(Ok value next-fuel) (Ok value next-fuel)]
         [(Err diag) (Err (ctfe-diagnostic-fill-span diag span))])]
     [(or (MacroExpansion inner-box _ _) (Comptime inner-box))
-      (ctfe-eval-expected (& (ctfe-ast-get env inner-box)) env fuel expected)]
+      (ctfe-eval-id-expected inner-box (& env) fuel expected)]
     [(Ann inner-box ty-id)
       (let
         [ty : ast.AstType (ctfe-ty-get env ty-id)]
         [ann-ty : ast.AstMaybeType (ctfe-literal-context-type (& ty))]
-        (match (ctfe-eval-expected
-          (& (ctfe-ast-get env inner-box))
-          env
-          fuel
-          (& ann-ty))
+        (match (ctfe-eval-id-expected inner-box (& env) fuel (& ann-ty))
           [(Ok value next-fuel)
             (ctfe-coerce-to-type value (& ty) expr next-fuel)]
           [(Err diag) (Err diag)]))]
@@ -5810,92 +5950,37 @@
         env
         fuel)]
     [(Binary op left-box right-box)
-      (ctfe-eval-binary
-        op
-        (& (ctfe-ast-get env left-box))
-        (& (ctfe-ast-get env right-box))
-        expr
-        env
-        fuel
-        expected)]
-    [(Unary op inner-box)
-      (ctfe-eval-unary
-        op
-        (& (ctfe-ast-get env inner-box))
-        expr
-        env
-        fuel
-        expected)]
+      (ctfe-eval-binary op left-box right-box expr env fuel expected)]
+    [(Unary op inner-box) (ctfe-eval-unary op inner-box expr env fuel expected)]
     [(Call func-box args)
       (ctfe-int-kind-reset
         (ctfe-eval-call (& (ctfe-ast-get env func-box)) args expr env fuel))]
     [(If cond-box then-branch-box else-branch-box)
-      (ctfe-eval-if
-        (& (ctfe-ast-get env cond-box))
-        (& (ctfe-ast-get env then-branch-box))
-        (& (ctfe-ast-get env else-branch-box))
-        env
-        fuel
-        expected)]
+      (ctfe-eval-if cond-box then-branch-box else-branch-box env fuel expected)]
     [(Let let-box)
       (match let-box
         [(Let bindings body-box)
-          (ctfe-eval-let-at
-            bindings
-            0
-            (& (ctfe-ast-get env body-box))
-            env
-            fuel
-            expected)])]
+          (ctfe-eval-let-at bindings 0 body-box env fuel expected)])]
     [(ArrayRef array-box index-box)
       (ctfe-int-kind-reset
-        (ctfe-eval-array-ref
-          (& (ctfe-ast-get env array-box))
-          (& (ctfe-ast-get env index-box))
-          expr
-          env
-          fuel))]
+        (ctfe-eval-array-ref array-box index-box expr env fuel))]
     [(While cond-box body-box)
-      (ctfe-eval-while (& (ctfe-ast-get env cond-box)) body-box expr env fuel)]
+      (ctfe-eval-while cond-box body-box expr env fuel)]
     [(or (Begin exprs) (Unsafe exprs))
       (ctfe-eval-begin-at exprs 0 env fuel expected)]
-    [(Set name rhs-box)
-      (ctfe-eval-set name (& (ctfe-ast-get env rhs-box)) expr env fuel)]
+    [(Set name rhs-box) (ctfe-eval-set name rhs-box expr env fuel)]
     [(Replace place-box replacement-box)
-      (ctfe-eval-replace
-        (& (ctfe-ast-get env place-box))
-        (& (ctfe-ast-get env replacement-box))
-        expr
-        env
-        fuel)]
+      (ctfe-eval-replace place-box replacement-box expr env fuel)]
     [(Cast inner-box ty-id)
-      (ctfe-eval-cast
-        (& (ctfe-ast-get env inner-box))
-        (& (ctfe-ty-get env ty-id))
-        expr
-        env
-        fuel)]
+      (ctfe-eval-cast inner-box (& (ctfe-ty-get env ty-id)) expr env fuel)]
     [(Match match-box)
       (match match-box
         [(Match scrutinee-box arms)
-          (ctfe-eval-match
-            (& (ctfe-ast-get env scrutinee-box))
-            arms
-            expr
-            env
-            fuel
-            expected)])]
+          (ctfe-eval-match scrutinee-box arms expr env fuel expected)])]
     [(StructGet inner-box field)
-      (ctfe-int-kind-reset
-        (ctfe-eval-struct-get
-          (& (ctfe-ast-get env inner-box))
-          field
-          expr
-          env
-          fuel))]
+      (ctfe-int-kind-reset (ctfe-eval-struct-get inner-box field expr env fuel))]
     [(or (BoxGet inner-box) (BoxTake inner-box))
-      (ctfe-int-kind-reset
-        (ctfe-eval-box-get (& (ctfe-ast-get env inner-box)) expr env fuel))]
+      (ctfe-int-kind-reset (ctfe-eval-box-get inner-box expr env fuel))]
     [(TypeLiteral ty-id)
       (let
         [reflections : CtfeReflectInfoList (ctfe-env-reflections env)]
@@ -6260,8 +6345,9 @@
   [fuel : i64]) : ResultCtfe
   (if (= args.len 1)
     (let
-      [arg : ast.AstExpr (ctfe-expr-arg args 0 env)]
-      (match (compiler-ctfe-eval (& arg) env fuel)
+      [arg-id : i64 (ast.ast-expr-list-get args 0 0)]
+      [arg : ast.AstExpr (ctfe-ast-get (& env) arg-id)]
+      (match (compiler-ctfe-eval-id arg-id (& env) fuel)
         [(Err d) (Err d)]
         [(Ok value arg-fuel)
           (match value
@@ -6285,12 +6371,14 @@
                 (when
                   (= answer ctfe-array-size-out-of-range)
                   (return
-                    (ctfe-eval-error
-                      (& arg)
+                    (ctfe-eval-error-id
+                      (& (ctfe-env-pools (& env)))
+                      arg-id
                       "fixed array byte size exceeds the supported layout range")))
                 (if (< answer 0)
-                  (ctfe-eval-error
-                    (& arg)
+                  (ctfe-eval-error-id
+                    (& (ctfe-env-pools (& env)))
+                    arg-id
                     (str_cat.str-cat name " expects a known type argument"))
                   (Ok (I64 answer) arg-fuel)))]
             [_
@@ -6304,11 +6392,7 @@
 (define (ctfe-offset-field-name
   [expr : (& ast.AstExpr)]
   [env : (& env CtfeEnv)]) : CtfeMaybeFieldName
-  (match expr
-    [(or (Spanned inner-box _) (MacroExpansion inner-box _ _))
-      (let
-        [inner : ast.AstExpr (ctfe-ast-get env inner-box)]
-        (ctfe-offset-field-name (& inner) env))]
+  (match (ast.ast-expr-unspan-with-pools (& (ctfe-env-pools env)) expr)
     [(Var name)
       (Some (ctfe-name-spelling-id (ctfe-env-structural-session env) name))]
     [_ (None)]))
@@ -9081,11 +9165,11 @@
 (define (ctfe-expr-type-literal-value
   [pools : ast.AstNodePoolContext]
   [node : i64]) : CtfeBuilt
-  (match (ast.ast-node-pool-context-expr-get pools node)
+  (match (ast.ast-expr-unspan-with-pools
+    (& pools)
+    (& (ast.ast-node-pool-context-expr-get pools node)))
     [(TypeLiteral ty-id)
       (Ok (Type (ast.ast-node-pool-context-type-get pools ty-id)))]
-    [(or (Spanned inner _) (MacroExpansion inner _ _))
-      (ctfe-expr-type-literal-value pools inner)]
     [_ (Err "expr-list-type-nth expects a captured type literal")]))
 
 (define (ctfe-expr-list-type-at
@@ -10709,11 +10793,7 @@
   [expr : (& ast.AstExpr)]
   [env : CtfeEnv]
   [fuel : i64]) : ResultCtfe
-  (match func
-    [(or (Spanned inner-box _) (MacroExpansion inner-box _ _))
-      (let
-        [inner : ast.AstExpr (ctfe-ast-get env inner-box)]
-        (ctfe-eval-call (& inner) args expr env fuel))]
+  (match (ast.ast-expr-unspan-with-pools (& (ctfe-env-pools (& env))) func)
     [(Var candidate)
       (let
         [name : i64
@@ -11137,11 +11217,11 @@
         "box-get in compile-time evaluation requires a TypeInfo box")]))
 
 (define (ctfe-eval-box-get
-  [inner : (& ast.AstExpr)]
+  [inner-id : i64]
   [expr : (& ast.AstExpr)]
   [env : CtfeEnv]
   [fuel : i64]) : ResultCtfe
-  (match (compiler-ctfe-eval inner env fuel)
+  (match (compiler-ctfe-eval-id inner-id (& env) fuel)
     [(Ok value next-fuel) (ctfe-eval-box-get-value value expr next-fuel)]
     [(Err diag) (Err diag)]))
 
@@ -11300,12 +11380,12 @@
     fuel))
 
 (define (ctfe-eval-struct-get
-  [inner : (& ast.AstExpr)]
+  [inner-id : i64]
   [field : i64]
   [expr : (& ast.AstExpr)]
   [env : CtfeEnv]
   [fuel : i64]) : ResultCtfe
-  (match (compiler-ctfe-eval inner env fuel)
+  (match (compiler-ctfe-eval-id inner-id (& env) fuel)
     [(Ok value next-fuel)
       (ctfe-eval-struct-get-value-with-pools
         (& value)
@@ -11424,14 +11504,14 @@
         "array-ref in compile-time evaluation requires stdlib.comptime sequence items")]))
 
 (define (ctfe-eval-array-ref
-  [array : (& ast.AstExpr)]
-  [index : (& ast.AstExpr)]
+  [array-id : i64]
+  [index-id : i64]
   [expr : (& ast.AstExpr)]
   [env : CtfeEnv]
   [fuel : i64]) : ResultCtfe
-  (match (compiler-ctfe-eval array env fuel)
+  (match (compiler-ctfe-eval-id array-id (& env) fuel)
     [(Ok array-value array-fuel)
-      (match (compiler-ctfe-eval index env array-fuel)
+      (match (compiler-ctfe-eval-id index-id (& env) array-fuel)
         [(Ok index-value index-fuel)
           (match index-value
             [(I64 index)
@@ -11450,8 +11530,8 @@
 
 (define (ctfe-eval-binary
   [op : ast.AstBinOp]
-  [left : (& ast.AstExpr)]
-  [right : (& ast.AstExpr)]
+  [left-id : i64]
+  [right-id : i64]
   [expr : (& ast.AstExpr)]
   [env : CtfeEnv]
   [fuel : i64]
@@ -11461,16 +11541,24 @@
       (match expected
         ;; Arithmetic and bitwise operands have the contextual result type.
         [(Some _)
-          (ctfe-eval-binary-at op left right expr env fuel expected expected)]
-        [(No) (ctfe-eval-binary-peers op left right expr env fuel)])]
+          (ctfe-eval-binary-at
+            op
+            left-id
+            right-id
+            expr
+            env
+            fuel
+            expected
+            expected)]
+        [(No) (ctfe-eval-binary-peers op left-id right-id expr env fuel)])]
     [(or (Eq) (Ne) (Lt) (Le) (Gt) (Ge))
-      (ctfe-eval-binary-peers op left right expr env fuel)]
+      (ctfe-eval-binary-peers op left-id right-id expr env fuel)]
     ;; A shift has its left operand's type; its count is typed on its own.
     [(or (Shl) (Shr))
       (ctfe-eval-binary-at
         op
-        left
-        right
+        left-id
+        right-id
         expr
         env
         fuel
@@ -11479,8 +11567,8 @@
     [_
       (ctfe-eval-binary-at
         op
-        left
-        right
+        left-id
+        right-id
         expr
         env
         fuel
@@ -11489,18 +11577,18 @@
 
 (define (ctfe-eval-binary-at
   [op : ast.AstBinOp]
-  [left : (& ast.AstExpr)]
-  [right : (& ast.AstExpr)]
+  [left-id : i64]
+  [right-id : i64]
   [expr : (& ast.AstExpr)]
   [env : CtfeEnv]
   [fuel : i64]
   [left-expected : (& ast.AstMaybeType)]
   [right-expected : (& ast.AstMaybeType)]) : ResultCtfe
-  (match (ctfe-eval-expected left env fuel left-expected)
+  (match (ctfe-eval-id-expected left-id (& env) fuel left-expected)
     [(Ok lv left-fuel)
       (let
         [left-kind : i64 ctfe-int-result-kind]
-        (match (ctfe-eval-expected right env left-fuel right-expected)
+        (match (ctfe-eval-id-expected right-id (& env) left-fuel right-expected)
           [(Ok rv right-fuel)
             (ctfe-apply-binop-kinds
               op
@@ -11524,40 +11612,51 @@
 ;; operands are still evaluated once, left to right.
 (define (ctfe-eval-binary-peers
   [op : ast.AstBinOp]
-  [left : (& ast.AstExpr)]
-  [right : (& ast.AstExpr)]
+  [left-id : i64]
+  [right-id : i64]
   [expr : (& ast.AstExpr)]
   [env : CtfeEnv]
   [fuel : i64]) : ResultCtfe
-  (match (compiler-ctfe-eval left env fuel)
+  (match (compiler-ctfe-eval-id left-id (& env) fuel)
     [(Ok lv left-fuel)
       (let
         [left-kind : i64 ctfe-int-result-kind]
         (match (match (& lv)
           [(F32 _)
-            (ctfe-eval-expected
-              right
-              env
+            (ctfe-eval-id-expected
+              right-id
+              (& env)
               left-fuel
               (& (ast.AstMaybeType.Some (F32))))]
-          [_ (compiler-ctfe-eval right env left-fuel)])
+          [_ (compiler-ctfe-eval-id right-id (& env) left-fuel)])
           [(Ok rv right-fuel)
             (match (& rv)
               [(F32 _)
                 (match (& lv)
                   [(F64 n)
-                    (if (ctfe-bare-literal? left env)
-                      (match (ctfe-float-result n true left right-fuel)
-                        [(Ok typed-lv typed-fuel)
-                          (ctfe-apply-binop
-                            op
-                            typed-lv
-                            (& rv)
-                            expr
-                            env
-                            typed-fuel)]
-                        [(Err diag) (Err diag)])
-                      (ctfe-apply-binop op lv (& rv) expr env right-fuel))]
+                    (let
+                      [left-expr : ast.AstExpr (ctfe-ast-get (& env) left-id)]
+                      (if (ctfe-bare-literal? (& left-expr) env)
+                        (match (ctfe-float-result
+                          n
+                          true
+                          (& left-expr)
+                          right-fuel)
+                          [(Ok typed-lv typed-fuel)
+                            (ctfe-apply-binop
+                              op
+                              typed-lv
+                              (& rv)
+                              expr
+                              env
+                              typed-fuel)]
+                          [(Err diag)
+                            (Err
+                              (ctfe-diagnostic-fill-expr-id-span
+                                diag
+                                (& (ctfe-env-pools (& env)))
+                                left-id))])
+                        (ctfe-apply-binop op lv (& rv) expr env right-fuel)))]
                   [_ (ctfe-apply-binop op lv (& rv) expr env right-fuel)])]
               [_
                 (ctfe-apply-binop-kinds
@@ -11574,71 +11673,86 @@
     [(Err diag) (Err diag)]))
 
 (define (ctfe-bare-literal? [expr : (& ast.AstExpr)] [env : CtfeEnv]) : bool
-  (match expr
-    [(or (Spanned inner-box _) (MacroExpansion inner-box _ _))
-      (ctfe-bare-literal? (& (ctfe-ast-get env inner-box)) env)]
+  (match (ast.ast-expr-unspan-with-pools (& (ctfe-env-pools (& env))) expr)
     [(Literal _) true]
     [_ false]))
 
 (define (ctfe-eval-unary
   [op : ast.AstUnOp]
-  [inner : (& ast.AstExpr)]
+  [inner-id : i64]
   [expr : (& ast.AstExpr)]
   [env : CtfeEnv]
   [fuel : i64]
   [expected : (& ast.AstMaybeType)]) : ResultCtfe
   (match (match op
-    [(or (Neg) (BitNot)) (ctfe-eval-expected inner env fuel expected)]
-    [_ (compiler-ctfe-eval inner env fuel)])
+    [(or (Neg) (BitNot)) (ctfe-eval-id-expected inner-id (& env) fuel expected)]
+    [_ (compiler-ctfe-eval-id inner-id (& env) fuel)])
     [(Ok v inner-fuel)
       (ctfe-apply-unop op (& v) ctfe-int-result-kind expr inner-fuel)]
     [(Err diag) (Err diag)]))
 
 (define (ctfe-eval-if
-  [cond : (& ast.AstExpr)]
-  [then-branch : (& ast.AstExpr)]
-  [else-branch : (& ast.AstExpr)]
+  [cond-id : i64]
+  [then-branch-id : i64]
+  [else-branch-id : i64]
   [env : CtfeEnv]
   [fuel : i64]
   [expected : (& ast.AstMaybeType)]) : ResultCtfe
-  (match (compiler-ctfe-eval cond env fuel)
+  (match (compiler-ctfe-eval-id cond-id (& env) fuel)
     [(Ok cond-value cond-fuel)
       (match cond-value
         [(Bool b)
           (if b
-            (ctfe-eval-if-branch then-branch else-branch env cond-fuel expected)
-            (ctfe-eval-if-branch else-branch then-branch env cond-fuel expected))]
-        [_ (ctfe-eval-error cond "comptime 'if' condition must be bool")])]
+            (ctfe-eval-if-branch
+              then-branch-id
+              else-branch-id
+              env
+              cond-fuel
+              expected)
+            (ctfe-eval-if-branch
+              else-branch-id
+              then-branch-id
+              env
+              cond-fuel
+              expected))]
+        [_
+          (Err
+            (box
+              (ctfe-diagnostic-at-expr-id
+                (ComptimeEvaluation)
+                (& (ctfe-env-pools (& env)))
+                cond-id
+                "comptime 'if' condition must be bool")))])]
     [(Err diag) (Err diag)]))
 
 ;; Without a context the taken branch has the integer type the other states.
 (define (ctfe-eval-if-branch
-  [taken : (& ast.AstExpr)]
-  [other : (& ast.AstExpr)]
+  [taken-id : i64]
+  [other-id : i64]
   [env : CtfeEnv]
   [fuel : i64]
   [expected : (& ast.AstMaybeType)]) : ResultCtfe
   (match expected
-    [(Some _) (ctfe-eval-expected taken env fuel expected)]
+    [(Some _) (ctfe-eval-id-expected taken-id (& env) fuel expected)]
     [(No)
       (ctfe-eval-at-int-kind
-        taken
+        taken-id
         env
         fuel
-        (if (ctfe-int-context-reaches? taken env)
-          (ctfe-int-static-kind other env)
+        (if (ctfe-int-context-reaches? (& (ctfe-ast-get (& env) taken-id)) env)
+          (ctfe-int-static-kind (& (ctfe-ast-get (& env) other-id)) env)
           0))]))
 
 ;; CTFE loops evaluate only compiler-owned values, share the normal evaluator
 ;; fuel counter, and return unit. A non-terminating loop therefore reaches the
 ;; existing deterministic fuel diagnostic instead of relying on host state.
 (define (ctfe-eval-while
-  [cond : (& ast.AstExpr)]
+  [cond-id : i64]
   [body : (& ast.AstExprList)]
   [origin : (& ast.AstExpr)]
   [env : CtfeEnv]
   [fuel : i64]) : ResultCtfe
-  (match (compiler-ctfe-eval cond env fuel)
+  (match (compiler-ctfe-eval-id cond-id (& env) fuel)
     [(Ok cond-value cond-fuel)
       (match cond-value
         [(Bool keep-going)
@@ -11650,7 +11764,7 @@
               cond-fuel
               (& (ast.AstMaybeType.No)))
               [(Ok _ body-fuel)
-                (ctfe-eval-while cond body origin env body-fuel)]
+                (ctfe-eval-while cond-id body origin env body-fuel)]
               [(Err diag) (Err diag)])
             (Ok (Unit) cond-fuel))]
         [_ (ctfe-eval-error origin "comptime 'while' condition must be bool")])]
@@ -11670,7 +11784,7 @@
 
 (define (ctfe-eval-set
   [name-id : i64]
-  [rhs : (& ast.AstExpr)]
+  [rhs-id : i64]
   [origin : (& ast.AstExpr)]
   [env : CtfeEnv]
   [fuel : i64]) : ResultCtfe
@@ -11680,24 +11794,30 @@
     [store : CtfeEnvArena (ctfe-env-arena-read env.arena-store)]
     [slot : i64 (ctfe-env-find-slot store env.head name-id)]
     (if (< slot 0)
-      (match (compiler-ctfe-eval rhs env fuel)
+      (match (compiler-ctfe-eval-id rhs-id (& env) fuel)
         [(Ok _ _)
           (ctfe-eval-error origin "comptime set! requires a local let binding")]
         [(Err diag) (Err diag)])
       (let
         [binding : CtfeEnvBinding (ctfe-env-arena-binding-at store slot)]
         [expected : ast.AstMaybeType (ctfe-literal-context-type (& binding.ty))]
-        (match (ctfe-eval-expected rhs env fuel (& expected))
+        (match (ctfe-eval-id-expected rhs-id (& env) fuel (& expected))
           [(Ok rhs-value rhs-fuel)
             (let
               [value : CompilerCtfeValue
                 (match (ctfe-coerce-to-type
                   rhs-value
                   (& binding.ty)
-                  rhs
+                  (& (ctfe-ast-get (& env) rhs-id))
                   rhs-fuel)
                   [(Ok coerced _) coerced]
-                  [(Err diag) (return (Err diag))])]
+                  [(Err diag)
+                    (return
+                      (Err
+                        (ctfe-diagnostic-fill-expr-id-span
+                          diag
+                          (& (ctfe-env-pools (& env)))
+                          rhs-id)))])]
               ;; Mutable macro locals can retain syntax assembled in a newer
               ;; captured snapshot. Publish that cursor before the next sibling
               ;; expression is evaluated, otherwise it can allocate the same
@@ -11724,14 +11844,16 @@
           [(Err diag) (Err diag)])))))
 
 (define (ctfe-eval-replace
-  [place : (& ast.AstExpr)]
-  [replacement : (& ast.AstExpr)]
+  [place-id : i64]
+  [replacement-id : i64]
   [origin : (& ast.AstExpr)]
   [env : CtfeEnv]
   [fuel : i64]) : ResultCtfe
-  (match (ast.ast-expr-unspan-with-pools (& (ctfe-env-pools env)) place)
+  (match (ast.ast-expr-unspan-with-pools
+    (& (ctfe-env-pools (& env)))
+    (& (ctfe-ast-get (& env) place-id)))
     [(Var name-id)
-      (match (compiler-ctfe-eval replacement env fuel)
+      (match (compiler-ctfe-eval-id replacement-id (& env) fuel)
         [(Ok value replacement-fuel)
           (match (ctfe-env-lookup-id env name-id)
             [(Some old)
@@ -11765,19 +11887,18 @@
 (define (ctfe-eval-let-at
   [bindings : (& bindings ast.AstLetBindingList)]
   [index : i64]
-  [body : (& ast.AstExpr)]
+  [body-id : i64]
   [env : CtfeEnv]
   [fuel : i64]
   [expected : (& ast.AstMaybeType)]) : ResultCtfe
   (if (>= index (ast.ast-let-binding-list-len bindings))
-    (ctfe-eval-expected body env fuel expected)
+    (ctfe-eval-id-expected body-id (& env) fuel expected)
     (match (ast.ast-let-binding-list-get
       bindings
       index
       (ast.ast-let-binding-fallback))
       [(Binding name maybe-ty value-expr-box)
         (let
-          [value-expr : ast.AstExpr (ctfe-ast-get env value-expr-box)]
           [declared : ast.AstMaybeType
             (match (& maybe-ty)
               [(Some _)
@@ -11788,9 +11909,14 @@
             (match (& declared)
               [(Some declared-ty) (ctfe-literal-context-type declared-ty)]
               [(No) (ast.AstMaybeType.No)])]
-          (match (ctfe-eval-expected (& value-expr) env fuel (& value-expected))
+          (match (ctfe-eval-id-expected
+            value-expr-box
+            (& env)
+            fuel
+            (& value-expected))
             [(Ok value value-fuel)
               (let
+                [value-expr : ast.AstExpr (ctfe-ast-get (& env) value-expr-box)]
                 [ty : ast.AstType
                   (match declared
                     [(Some declared-ty) declared-ty]
@@ -11807,11 +11933,16 @@
                     (ctfe-eval-let-at
                       bindings
                       (+ index 1)
-                      body
+                      body-id
                       (ctfe-env-extend-local-typed-id env name coerced ty)
                       coerced-fuel
                       expected)]
-                  [(Err diag) (Err diag)]))]
+                  [(Err diag)
+                    (Err
+                      (ctfe-diagnostic-fill-expr-id-span
+                        diag
+                        (& (ctfe-env-pools (& env)))
+                        value-expr-box))]))]
             [(Err diag) (Err diag)]))])))
 
 ;; Evaluate a `begin` to the value of its last expression; an empty body is
@@ -11825,11 +11956,10 @@
   (if (>= index exprs.len)
     (Ok (Unit) fuel)
     (let
-      [head : ast.AstExpr
-        (ctfe-ast-get env (ast.ast-expr-list-get exprs index 0))]
+      [head-id : i64 (ast.ast-expr-list-get exprs index 0)]
       (if (= (+ index 1) exprs.len)
-        (ctfe-eval-expected (& head) env fuel expected)
-        (match (compiler-ctfe-eval (& head) env fuel)
+        (ctfe-eval-id-expected head-id (& env) fuel expected)
+        (match (compiler-ctfe-eval-id head-id (& env) fuel)
           [(Ok _ head-fuel)
             (ctfe-eval-begin-at exprs (+ index 1) env head-fuel expected)]
           [(Err diag) (Err diag)])))))
@@ -12233,32 +12363,33 @@
           value-ty
           env)
           [(Matched arm-env)
-            (let
-              [body : ast.AstExpr (ctfe-ast-get env body-box)]
-              ;; Without a context the arm has the integer type another
-              ;; arm states.
-              (return
-                (match expected
-                  [(Some _) (ctfe-eval-expected (& body) arm-env fuel expected)]
-                  [(No)
-                    (ctfe-eval-at-int-kind
-                      (& body)
-                      arm-env
-                      fuel
-                      (if (ctfe-int-context-reaches? (& body) env)
-                        (ctfe-int-static-arms-kind arms index value-ty env)
-                        0))])))]
+            ;; Without a context the arm has the integer type another
+            ;; arm states.
+            (return
+              (match expected
+                [(Some _)
+                  (ctfe-eval-id-expected body-box (& arm-env) fuel expected)]
+                [(No)
+                  (ctfe-eval-at-int-kind
+                    body-box
+                    arm-env
+                    fuel
+                    (if (ctfe-int-context-reaches?
+                      (& (ctfe-ast-get (& env) body-box))
+                      env)
+                      (ctfe-int-static-arms-kind arms index value-ty env)
+                      0))]))]
           [(No) unit])]))
   (ctfe-eval-error origin "comptime: no matching match arm"))
 
 (define (ctfe-eval-match
-  [scrutinee : (& ast.AstExpr)]
+  [scrutinee-id : i64]
   [arms : (& ast.AstMatchArmList)]
   [origin : (& ast.AstExpr)]
   [env : CtfeEnv]
   [fuel : i64]
   [expected : (& ast.AstMaybeType)]) : ResultCtfe
-  (match (compiler-ctfe-eval scrutinee env fuel)
+  (match (compiler-ctfe-eval-id scrutinee-id (& env) fuel)
     [(Ok value scrutinee-fuel)
       (match (& value)
         [(I64 n)
@@ -12275,7 +12406,11 @@
         [_
           (ctfe-eval-match-arms
             (& (ctfe-value-owned-copy (& value)))
-            (& (ctfe-cast-source-type scrutinee (& value) env))
+            (&
+              (ctfe-cast-source-type
+                (& (ctfe-ast-get (& env) scrutinee-id))
+                (& value)
+                env))
             arms
             origin
             env
@@ -13504,9 +13639,7 @@
   [env : (& env CtfeEnv)]) : bool
   (match (ctfe-expr-unspan env (ctfe-ast-get env template))
     [(Unquote _)
-      (match (ctfe-ast-get env result-node)
-        [(Spanned _ _) true]
-        [_ false])]
+      (>= (ctfe-expr-span-wrapper-inner (& (ctfe-env-pools env)) result-node) 0)]
     [_ false]))
 
 ;; Quote the pattern deferred at `index` of the scratch: a match arm's pattern
@@ -13864,6 +13997,36 @@
   [quasiquote : bool]
   [scratch : (&mut scratch ast.AstExprChildList)]) : ResultCtfeQuoteExpr
   (let
+    [pools : ast.AstNodePoolContext (ctfe-env-pools env)]
+    [spanned-inner : i64 (ctfe-expr-span-wrapper-inner (& pools) expr-id)]
+    (when
+      (>= spanned-inner 0)
+      (return
+        (match (ctfe-quote-expr spanned-inner env fuel quasiquote scratch)
+          [(Ok node ty next-fuel)
+            ;; An unquoted macro argument is already source-spanned at its
+            ;; call site. Preserve that origin rather than covering it with
+            ;; the template's quasiquote span, while retaining the template
+            ;; span for synthetic expressions with no caller origin.
+            (if (and
+              quasiquote
+              (ctfe-quote-preserve-unquoted-source-span? spanned-inner node env))
+              (Ok node ty next-fuel)
+              (match (ast.ast-node-pool-context-expr-view-span
+                (& pools)
+                expr-id)
+                [(Some span)
+                  (Ok
+                    ;; The pool records this as canonical when `node` has no source
+                    ;; owner, or as a sparse ReSpan when a template view genuinely
+                    ;; differs. The unquoted branch above never manufactures that
+                    ;; alternate view: caller syntax keeps caller provenance.
+                    (ast.ast-expr-source-view-with-pools pools node span)
+                    ty
+                    next-fuel)]
+                [(No) (Ok node ty next-fuel)]))]
+          [(Err diag) (Err diag)]))))
+  (let
     [expr : ast.AstExpr (ctfe-ast-get env expr-id)]
     (match (& expr)
       [(Var name)
@@ -13873,29 +14036,6 @@
           (ctfe-ast-push env (Literal (ast.clone-ast-literal lit)))
           (ctfe-quote-literal-type lit)
           fuel)]
-      [(Spanned inner-box span)
-        (match (ctfe-quote-expr inner-box env fuel quasiquote scratch)
-          [(Ok node ty next-fuel)
-            ;; An unquoted macro argument is already source-spanned at its
-            ;; call site. Preserve that origin rather than covering it with
-            ;; the template's quasiquote span, while retaining the template
-            ;; span for synthetic expressions with no caller origin.
-            (if (and
-              quasiquote
-              (ctfe-quote-preserve-unquoted-source-span? inner-box node env))
-              (Ok node ty next-fuel)
-              (Ok
-                ;; The pool records this as canonical when `node` has no source
-                ;; owner, or as a sparse ReSpan when a template view genuinely
-                ;; differs. The unquoted branch above never manufactures that
-                ;; alternate view: caller syntax keeps caller provenance.
-                (ast.ast-expr-source-view-with-pools
-                  (ctfe-env-pools env)
-                  node
-                  span)
-                ty
-                next-fuel))]
-          [(Err diag) (Err diag)])]
       [(BinaryData bytes)
         (Ok (ctfe-ast-push env (BinaryData (string.copy bytes))) (Expr) fuel)]
       [(If cond-box then-branch-box else-branch-box)
@@ -14217,7 +14357,7 @@
   [a : (& ast.AstExpr)]
   [b : (& ast.AstExpr)]) : bool
   ;; Structural equality through the AstExpr child schema. The operands are
-  ;; unspanned, so neither is Spanned or MacroExpansion; for-owned planner
+  ;; unspanned, so neither is a source view or MacroExpansion; for-owned planner
   ;; forms never compare equal.
   (if (ast.ast-expr-for-owned? a)
     false
@@ -14482,7 +14622,7 @@
           (ast.ast-expr-cons
             name-expr
             (& (ast.ast-expr-cons init-node (& (ast.ast-expr-list-new)))))))]
-    (ast.ast-expr-spanned-with-pools pools bracket clause.span)))
+    (ast.ast-expr-source-view-with-pools pools bracket clause.span)))
 
 (define (ctfe-expr-binding-clause-list->expr-list-in-env
   [env : CtfeEnv]

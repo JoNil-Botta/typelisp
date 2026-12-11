@@ -1713,9 +1713,14 @@
                     [obj-mir
                       (unwrap-object
                         (mir_obj.mir-object-unit-assemble (& mir-lin) false))]
-                    (test.assert-true
-                      (>= fn-cnt 6)
-                      "framed/calling/phi/alloc/tailcall functions must route through MIR")
+                    (if (= opt-lvl 1)
+                      (test.assert-true
+                        (>= fn-cnt 6)
+                        "framed/calling/phi/alloc/tailcall functions must route through -O1 MIR")
+                      (test.assert-i64-eq
+                        fn-cnt
+                        0
+                        "-O2 keeps framed/calling functions on the legacy path"))
                     (set! mir-elf-bytes obj-mir.bytes)
                     (lower.compiler-lower-arena-state-release!
                       (lower.compiler-lower-state-arenas owner))))])]
@@ -1797,8 +1802,10 @@
                       (unwrap-object
                         (mir_obj.mir-object-unit-assemble (& mir-win) false))]
                     (test.assert-true
-                      (>= win-cnt 6)
-                      "Win64 framed/calling fns must route through MIR")
+                      (if (= opt-lvl 1)
+                        (>= win-cnt 6)
+                        (= win-cnt 0))
+                      "Win64 framed/calling fns route through MIR at -O1 only")
                     (test.assert-true
                       (string.contains (& obj-win.bytes) ".pdata")
                       "Win64 framed COFF64 must emit .pdata")
@@ -1857,3 +1864,237 @@
               [_r3 (fs.remove-file-status mir-o)]
               [_r4 (fs.remove-file-status txt-o)]
               unit)))))))
+
+(defstruct MirFnShape
+  (found bool)
+  (jmp-only-blocks i64)
+  (addr-arith i64))
+
+;; Describe the MIR function of `u` whose symbol contains `needle`: its blocks
+;; that only `jmp`, and its add/lea instructions.
+(define (unit-fn-shape [u : (& mir_obj.MirObjectUnit)] [needle : (& str)]) : MirFnShape
+  (let
+    [shape : MirFnShape (MirFnShape false 0 0)]
+    (for [fi (iterator.range 0 u.fn-units.len)]
+      (let
+        [bstart : i64 (array-ref u.fn-units.slots fi).block-start]
+        [bcount : i64 (array-ref u.fn-units.slots fi).block-count]
+        [istart : i64 (array-ref u.fn-units.slots fi).instr-start]
+        [ilen : i64 (array-ref u.fn-units.slots fi).instr-len]
+        (when
+          (string.contains (& (array-ref u.fn-units.slots fi).symbol) needle)
+          (set! shape.found true)
+          (for [bi (iterator.range 0 bcount)]
+            (let
+              [k : i64 (+ bstart bi)]
+              [lo : i64 (array-ref u.fn-block-starts.slots k)]
+              [hi : i64
+                (if (< (+ bi 1) bcount)
+                  (array-ref u.fn-block-starts.slots (+ k 1))
+                  (+ istart ilen))]
+              (when
+                (and
+                  (= (- hi lo) 1)
+                  (=
+                    (cast (array-ref u.fn-instrs.slots lo).op : i64)
+                    mir_obj.mir-op-jmp))
+                (+= shape.jmp-only-blocks 1))))
+          (for [ii (iterator.range istart (+ istart ilen))]
+            (let
+              [op : i64 (cast (array-ref u.fn-instrs.slots ii).op : i64)]
+              (when
+                (or
+                  (= op mir_obj.mir-op-alu-ri)
+                  (= op mir_obj.mir-op-alu-rr)
+                  (= op mir_obj.mir-op-lea-idx))
+                (+= shape.addr-arith 1)))))))
+    shape))
+
+(test
+  mir-add-index-folds-into-gep-displacement
+  ;; `(+ i 3)` used only as the Gep index becomes the load displacement
+  ;; (`movzbl 3(%rdi,%rsi)`): no add or lea is left in the function.
+  (let
+    [src
+      "(define g_buf : (Array u8 16) (make-array u8 16))
+(define g_seed : i64 3)
+(define (gep_add_disp [p : (Ptr u8)] [i : i64]) : u8
+  (unsafe (ptr-read (ptr-offset p (+ i 3)))))
+(define (apply_gep [f : (-> (Ptr u8) i64 u8)] [p : (Ptr u8)] [i : i64]) (:cold) : u8
+  (f p i))
+(define (main) : i64
+  (let [s (unsafe (ptr-read (ptr-cast (ptr-addr-of g_seed) : (Ptr i64))))]
+       [p : (Ptr u8) (unsafe (ptr-cast (ptr-addr-of g_buf) : (Ptr u8)))]
+    (cast (apply_gep gep_add_disp p s) : i64)))
+"]
+    (for [opt-lvl (iterator.range 1 3)]
+      (match (backend.compiler-backend-lower-source-for-target
+        (string.copy src)
+        (be_state.CompilerBackendTarget.Linux))
+        [(Ok prog spans owner)
+          (match (opt.optimize-program-with-spans-and-level
+            (& prog)
+            spans
+            opt-lvl)
+            [(Program opt-prog opt-spans)
+              (let
+                [pools (ast.ast-node-pool-reader-context-current)]
+                [ps (profile_state.compiler-profile-state-new)]
+                [bs-mir
+                  (be_state.compiler-backend-state-new
+                    (ci.intern-compat-state-capture-active))]
+                (be_state.compiler-backend-state-set-opt-level! bs-mir opt-lvl)
+                (let
+                  [u
+                    (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+                      bs-mir
+                      pools
+                      opt-prog
+                      (be_state.CompilerBackendTarget.Linux)
+                      (be_state.CompilerBackendMode.Scalar)
+                      opt-spans
+                      true
+                      false
+                      ps)
+                      [(Ok u) u]
+                      [(Err _) (io.panic "add+gep mir emit failed")])]
+                  [shape : MirFnShape (unit-fn-shape (& u) "gep_add_disp")]
+                  (test.assert-true
+                    shape.found
+                    "gep_add_disp must emit via MIR")
+                  (test.assert-i64-eq
+                    shape.addr-arith
+                    0
+                    "add+gep must fold into the access displacement")
+                  (lower.compiler-lower-arena-state-release!
+                    (lower.compiler-lower-state-arenas owner))))])]
+        [(Err diag) (io.panic (deref diag).message)]))))
+
+(test
+  mir-coalesced-phi-edge-branches-without-trampoline
+  ;; fn ir_coalesced_edge(a, b): entry: branch a < b, merge, other
+  ;;   other: jump merge;  merge: a = phi [entry: a] [other: b]; return a
+  ;; `main` stays legacy, so the only MIR function is `ir_coalesced_edge`.
+  ;; The entry -> merge edge moves nothing, so its branch targets `merge`
+  ;; directly instead of a trampoline block that only jumps there.
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [pools (ast.ast-node-pool-reader-context-current)]
+    [ps (profile_state.compiler-profile-state-new)]
+    [bs-mir
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    (be_state.compiler-backend-state-set-opt-level! bs-mir 1)
+    (let
+      [f-name (ci.intern "ir_coalesced_edge")]
+      [f-main-name (ci.intern "main")]
+      [l0 (ir.compiler-ir-label "entry")]
+      [l1 (ir.compiler-ir-label "other")]
+      [l2 (ir.compiler-ir-label "merge")]
+      [pb (ir.compiler-ir-param-builder-with-capacity 2)]
+      [ib0 (ir.compiler-ir-instr-builder-with-capacity 2)]
+      [ib1 (ir.compiler-ir-instr-builder-with-capacity 1)]
+      [ib2 (ir.compiler-ir-instr-builder-with-capacity 2)]
+      [ibm (ir.compiler-ir-instr-builder-with-capacity 1)]
+      [bb (ir.compiler-ir-block-builder-with-capacity 3)]
+      [bbm (ir.compiler-ir-block-builder-with-capacity 1)]
+      [phi-in (ir.compiler-ir-phi-input-storage 2)]
+      [fn-arr (__tl_make-array ir.CompilerIrFunction 2)]
+      (ir.compiler-ir-param-builder-push!
+        (&mut pb)
+        (ir.CompilerIrParam.Param "a" (ast.AstType.I64) 0))
+      (ir.compiler-ir-param-builder-push!
+        (&mut pb)
+        (ir.CompilerIrParam.Param "b" (ast.AstType.I64) 1))
+      (ir.compiler-ir-instr-builder-push!
+        (&mut ib0)
+        (ir.CompilerIrInstr.BinOp
+          2
+          (ir.CompilerIrBinOp.Lt)
+          (ir.CompilerIrValue.Var 0)
+          (ir.CompilerIrValue.Var 1)
+          (ast.AstType.I64)))
+      (ir.compiler-ir-instr-builder-push!
+        (&mut ib0)
+        (ir.CompilerIrInstr.Branch (ir.CompilerIrValue.Var 2) l2 l1))
+      (ir.compiler-ir-instr-builder-push!
+        (&mut ib1)
+        (ir.CompilerIrInstr.Jump l2))
+      (set!
+        (array-ref phi-in 0)
+        (ir.compiler-ir-phi-input-of (ir.CompilerIrValue.Var 0) l0))
+      (set!
+        (array-ref phi-in 1)
+        (ir.compiler-ir-phi-input-of (ir.CompilerIrValue.Var 1) l1))
+      (ir.compiler-ir-instr-builder-push!
+        (&mut ib2)
+        (ir.CompilerIrInstr.Phi
+          0
+          (ir.compiler-ir-phi-input-seq-of phi-in 0 2)
+          (ast.AstType.I64)))
+      (ir.compiler-ir-instr-builder-push!
+        (&mut ib2)
+        (ir.CompilerIrInstr.Return
+          (ir.CompilerIrMaybeValue.Some (ir.CompilerIrValue.Var 0))))
+      (ir.compiler-ir-block-builder-push!
+        (&mut bb)
+        (ir.CompilerIrBlock.Block l0 (ir.compiler-ir-instr-builder-to-seq ib0)))
+      (ir.compiler-ir-block-builder-push!
+        (&mut bb)
+        (ir.CompilerIrBlock.Block l1 (ir.compiler-ir-instr-builder-to-seq ib1)))
+      (ir.compiler-ir-block-builder-push!
+        (&mut bb)
+        (ir.CompilerIrBlock.Block l2 (ir.compiler-ir-instr-builder-to-seq ib2)))
+      (ir.compiler-ir-instr-builder-push!
+        (&mut ibm)
+        (ir.CompilerIrInstr.Return
+          (ir.CompilerIrMaybeValue.Some (ir.CompilerIrValue.I64 0))))
+      (ir.compiler-ir-block-builder-push!
+        (&mut bbm)
+        (ir.CompilerIrBlock.Block l0 (ir.compiler-ir-instr-builder-to-seq ibm)))
+      (set!
+        (array-ref fn-arr 0)
+        (ir.CompilerIrFunction.Function
+          f-name
+          (ir.compiler-ir-param-builder-to-seq pb)
+          (ast.AstType.I64)
+          3
+          (ir.compiler-ir-block-builder-to-list bb)
+          (ir.CompilerIrFunctionAbi.Ordinary)
+          false))
+      (set!
+        (array-ref fn-arr 1)
+        (ir.CompilerIrFunction.Function
+          f-main-name
+          (ir.compiler-ir-param-seq-empty)
+          (ast.AstType.I64)
+          1
+          (ir.compiler-ir-block-builder-to-list bbm)
+          (ir.CompilerIrFunctionAbi.Ordinary)
+          false))
+      (let
+        [prog
+          (ir.CompilerIrProgram.Program
+            (ir.compiler-ir-global-seq-empty)
+            (ir.CompilerIrFunctionSeq fn-arr 2)
+            (ir.compiler-ir-extern-seq-empty)
+            (ir.CompilerIrReturnStorageAuthority.None))]
+        [u
+          (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+            bs-mir
+            pools
+            prog
+            (be_state.CompilerBackendTarget.Linux)
+            (be_state.CompilerBackendMode.Scalar)
+            (ir.compiler-source-spans-empty)
+            true
+            false
+            ps)
+            [(Ok u) u]
+            [(Err _) (io.panic "coalesced phi edge mir emit failed")])]
+        [shape : MirFnShape (unit-fn-shape (& u) "")]
+        (test.assert-true shape.found "ir_coalesced_edge must emit via -O1 MIR")
+        (test.assert-i64-eq
+          shape.jmp-only-blocks
+          0
+          "a coalesced phi edge must not get a jmp-only trampoline")))))

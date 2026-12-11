@@ -671,6 +671,54 @@
           [(Some v) (val-ok? v vars)])]
       [_ false])))
 
+;; Framed and calling functions route through MIR at -O1 only. At -O2 the MIR
+;; lowering still lacks legacy patterns (rip-relative global operands, push vs
+;; frame), so -O2 keeps the frameless C260 leaf scope until a parity change.
+(define (framed-mir-enabled? [st : bs.CompilerBackendState]) : bool
+  (not
+    (or
+      (bs.compiler-backend-state-scalar-registers-enabled? st)
+      (bs.compiler-backend-state-unoptimized? st))))
+
+;; A scalar, pointer or thin-reference type: the frameless leaf scope.
+(define (leaf-ty? [bases : i64] [ty : (& ast.AstType)]) : bool
+  (match ty
+    [(or (Region _ inner) (Invalidate _ inner))
+      (let
+        [u : ast.AstType (ast.ast-type-segment-bases-get bases inner)]
+        (leaf-ty? bases (& u)))]
+    [(or (Box _) (CFunc _ _) (Func _ _) (Never) (DynArray _) (Array _ _)
+         (Tuple _) (Struct _) (StructArgs _ _) (Enum _) (EnumArgs _ _))
+      false]
+    [_ true]))
+
+;; The instructions a frameless leaf lowers: no call, phi, local slot or global
+;; store, and a Gep only over a scalar element within a 2^28 element offset.
+(define (leaf-instr?
+  [bases : i64]
+  [pi : bs.CompilerBackendProgramIndex]
+  [ins : (& ir.CompilerIrInstr)]) : bool
+  (match ins
+    [(Mov _ _ ty) (leaf-ty? bases ty)]
+    [(BinOp _ _ _ _ ty) (leaf-ty? bases ty)]
+    [(UnOp _ _ _ ty) (leaf-ty? bases ty)]
+    [(Select sp) (leaf-ty? bases (& sp.ty))]
+    [(Load _ _ ty) (leaf-ty? bases ty)]
+    [(StorePtr _ _ ty) (leaf-ty? bases ty)]
+    [(StoreOwned _ _ ty) (leaf-ty? bases ty)]
+    [(Gep _ _ off ety)
+      (and
+        (leaf-ty? bases ety)
+        (>= (scale-shift (ty-w (ty-of bases pi ety false))) 0)
+        (match off
+          [(I64 n) (and (>= n (- 0 268435456)) (<= n 268435455))]
+          [_ true]))]
+    [(Cast _ _ fty tty) (and (leaf-ty? bases fty) (leaf-ty? bases tty))]
+    [(or (Bitcast _ _ _ _) (Jump _) (Branch _ _ _) (TotalEnumBranch _ _ _)
+         (Return _))
+      true]
+    [_ false]))
+
 (define (precheck?
   [bases : i64]
   [tp : bs.CompilerBackendTargetPolicy]
@@ -679,15 +727,17 @@
   [pi : bs.CompilerBackendProgramIndex]
   [func : (& fn ir.CompilerIrFunction)]
   [sym : (& str)]
-  [has-spans? : bool]) : bool
+  [has-spans? : bool]
+  [framed? : bool]) : bool
   (when
     (or (bs.compiler-backend-state-debug-info? st) tp.shared-object)
     (return false))
   (match func
-    [(Function name params ret-ty vars raw-blocks fn-abi _)
+    [(Function name params ret-ty vars raw-blocks fn-abi cold?)
       (when
         (or
           (< vars 0)
+          (and (not framed?) (or cold? (> params.len 6)))
           (not (ir.compiler-ir-function-abi-ordinary? fn-abi))
           (bo.compiler-backend-index-c-export? pi name)
           (bsc.compiler-backend-spmd-varying-return-function? st name)
@@ -708,13 +758,20 @@
         [rt : i64 (ty-of bases pi ret-ty true)]
         [raw : String (bs.compiler-backend-symbol-text-index pi name)]
         (when
-          (or (= rt 0) (str.eq (& raw) "main") (crypto-sym? sym (& raw)))
+          (or
+            (= rt 0)
+            (str.eq (& raw) "main")
+            (crypto-sym? sym (& raw))
+            (and (not framed?) (not (leaf-ty? bases ret-ty))))
           (return false))
         (for [p (it.range 0 params.len)]
           (match (& (array-ref params.slots p))
             [(Param _ pty pid)
               (when
-                (or (not (tok? bases pi pty)) (not (var-ok? pid vars)))
+                (or
+                  (not (tok? bases pi pty))
+                  (not (var-ok? pid vars))
+                  (and (not framed?) (not (leaf-ty? bases pty))))
                 (return false))]))
         (match raw-blocks
           [(Array seq)
@@ -730,17 +787,21 @@
                         [(Phi _ _ _) (when seen-non-phi (return false))]
                         [_ (set! seen-non-phi true)])
                       (unless
-                        (instr-ok?
-                          bases
-                          tp
-                          st
-                          plan
-                          pi
-                          vars
-                          (!= (bit-and rt 128) 0)
-                          has-spans?
-                          (= (+ i 1) ins.len)
-                          (& (array-ref ins.slots i)))
+                        (and
+                          (or
+                            framed?
+                            (leaf-instr? bases pi (& (array-ref ins.slots i))))
+                          (instr-ok?
+                            bases
+                            tp
+                            st
+                            plan
+                            pi
+                            vars
+                            (!= (bit-and rt 128) 0)
+                            has-spans?
+                            (= (+ i 1) ins.len)
+                            (& (array-ref ins.slots i))))
                         (return false))))]))
             true]))]))
 
@@ -3832,7 +3893,8 @@
   [use-blocks : (& blk ir.CompilerIrBlockList)]
   [sym : (& str)]
   [ipra-ctx : i64]
-  [cur-scc : i64]) : opt64.Option
+  [cur-scc : i64]
+  [framed? : bool]) : opt64.Option
   (match use-blocks
     [(Array seq)
       (when (<= seq.len 0) (return (None)))
@@ -3924,6 +3986,18 @@
                   (!= (bit-and saved-mask (shl 1 cr)) 0)
                   (set! (array-ref saved-regs saved-cnt) cr)
                   (+= saved-cnt 1))))
+            (unless
+              (or
+                framed?
+                (frameless?
+                  params
+                  in-reg-cnt
+                  local-bytes
+                  saved-cnt
+                  (& scan)
+                  (& dparam)
+                  (& rloads)))
+              (return (None)))
             (let
               [red-zone? : bool
                 (and
@@ -4024,6 +4098,33 @@
                   cold?
                   sym))))))]))
 
+;; The function needs no frame: no call, phi, stack slot, saved register,
+;; remat load or referenced stack parameter.
+(define (frameless?
+  [params : (& ir.CompilerIrParamSeq)]
+  [in-reg-cnt : i64]
+  [local-bytes : i64]
+  [saved-cnt : i64]
+  [scan : (& ScanInfo)]
+  [dparam : (& (__tl_dyn-array i64))]
+  [rloads : (& (__tl_dyn-array i64))]) : bool
+  (when
+    (or
+      (> local-bytes 0)
+      (> saved-cnt 0)
+      scan.has-calls?
+      scan.has-phis?
+      scan.has-alloc?)
+    (return false))
+  (for [v (it.range 0 (array-length dparam))]
+    (when
+      (or (>= (array-ref dparam v) 0) (>= (array-ref rloads v) 0))
+      (return false)))
+  (for [p (it.range in-reg-cnt params.len)]
+    (match (& (array-ref params.slots p))
+      [(Param _ _ pid) (when (array-ref scan.var-refs pid) (return false))]))
+  true)
+
 (define (lower-and-commit!
   [bases : i64]
   [target : bs.CompilerBackendTarget]
@@ -4040,6 +4141,9 @@
       (if (bs.compiler-backend-state-scalar-registers-enabled? st)
         (let
           [o2p : O2Plan (plan-o2 bases tp.abi st pi func)]
+          [framed? : bool (framed-mir-enabled? st)]
+          ;; A frameless leaf keeps its own blocks: the plan only splits calls.
+          (when (and (not framed?) (!= o2p.vars orig-vars)) (return (None)))
           (lower-blocks-and-commit!
             bases
             target
@@ -4053,10 +4157,13 @@
             true
             o2p.asgn
             o2p.vars
-            (& o2p.blocks)
+            (if framed?
+              (& o2p.blocks)
+              orig-blocks)
             sym
             ipra-ctx
-            cur-scc))
+            cur-scc
+            framed?))
         (lower-blocks-and-commit!
           bases
           target
@@ -4073,7 +4180,8 @@
           orig-blocks
           sym
           ipra-ctx
-          cur-scc))]))
+          cur-scc
+          (framed-mir-enabled? st)))]))
 
 (define (mir-leaf-active? [st : bs.CompilerBackendState]) : bool
   (!= (bs.compiler-backend-state-mir-data-sink-address st) 0))
@@ -4104,7 +4212,16 @@
           [(Function n _ _ _ _ _ _) n])]
       [sym : String (bo.compiler-backend-function-symbol-index pi name)]
       (unless
-        (precheck? bases tp st plan pi func (& sym) has-spans?)
+        (precheck?
+          bases
+          tp
+          st
+          plan
+          pi
+          func
+          (& sym)
+          has-spans?
+          (framed-mir-enabled? st))
         (return (None)))
       (let
         [scratch : arena.Arena

@@ -4175,9 +4175,7 @@
         data.i64-arrays
         compiler-backend-function-i64-array-avx2-sign-bit-masks)
       (__tl_make-array i64 0))
-    (set!
-      (array-ref data.assignment-indexes 0)
-      (compiler-backend-global-shared-view data.empty-assignment-index))
+    (set! (array-ref data.assignment-indexes 0) data.empty-assignment-index)
     (for [i (iterator.range 0 (array-length data.live-sets))]
       (set!
         (array-ref data.live-sets i)

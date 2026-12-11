@@ -13923,20 +13923,8 @@
       (opt-test-instr-seq-prepend
         (BinOp 8 (Mul) (Var 1) (I64 scale) (I64))
         (irt.instrs "jump w2")))
-    (opt-bounds-stride-check-block
-      "w2"
-      "w2_ok"
-      9
-      2
-      (ir.compiler-ir-clone-value (& length))
-      "w3")
-    (opt-bounds-stride-check-block
-      "w3"
-      "w3_ok"
-      10
-      second
-      (ir.compiler-ir-clone-value (& length))
-      "w0")
+    (opt-bounds-stride-check-block "w2" "w2_ok" 9 2 length "w3")
+    (opt-bounds-stride-check-block "w3" "w3_ok" 10 second length "w0")
     (ir.CompilerIrBlock.Block
       (ir.compiler-ir-label "w0")
       (opt-test-instr-seq-prepend
@@ -15495,7 +15483,7 @@
                   name
                   ty
                   (if static?
-                    (StaticArray (box ""))
+                    (StaticArray (ir.compiler-ir-payload ""))
                     value)))]))
         (Program
           (ir.compiler-ir-global-builder-to-seq builder)
@@ -16654,7 +16642,7 @@
           (opt-inline-bounds-leaf-typed-callee
             (opt-inline-bounds-leaf-owned-symbol)
             (String)
-            (String (box "leaf"))))
+            (String (ir.compiler-ir-payload "leaf"))))
         (& (ir.compiler-ir-function-seq-empty))))))
 
 ;; The sequence element accessor's shape: check the index, then return the
@@ -43580,7 +43568,7 @@ exit:
             [(= variant 30) (Var 0)]
             ;; 31 makes it the same literal the bound is.
             [(= variant 31) (I64 100)]
-            [else (ir.compiler-ir-clone-value (& check-length))])
+            [else check-length])
           (ir.compiler-ir-label "bce_version_ok")))]
     (cond
       [(= variant 2)
@@ -49384,7 +49372,7 @@ exit:
       (opt-test-instr-seq-prepend
         (irt.instr "%21 = add %13, %20 : i64")
         (opt-test-instr-seq-prepend
-          (Gep 22 (ir.compiler-ir-clone-value (& base)) (Var 21) (I64))
+          (Gep 22 base (Var 21) (I64))
           (opt-test-instr-seq-prepend
             (irt.instr "%23 = load %22 : i64")
             (opt-gep-nested-test-second-access variant base)))))))
@@ -54204,7 +54192,7 @@ exit:
         (ir.compiler-ir-instr-builder-push!
           (&mut builder)
           (ir.CompilerIrInstr.BoundsCheck
-            (ir.compiler-ir-clone-value (& index))
+            index
             (Var 5)
             (ir.compiler-ir-label "arm_ok")))
         (ir.compiler-ir-instr-builder-push!
@@ -68342,11 +68330,7 @@ done:
       13
       (ir.compiler-ir-blocks
         (opt-cc-test-entry-block pred)
-        (opt-cc-test-pred-block
-          pred
-          loop
-          exit
-          (ir.compiler-ir-clone-value (& bound)))
+        (opt-cc-test-pred-block pred loop exit bound)
         (opt-cc-test-loop-block
           loop
           pred
@@ -69221,14 +69205,30 @@ done:
            %36 = gep %35, 1 : i64
            %37 = load %36 : i64
            return")
-        (ir.CompilerIrInstr.Mov 0 (String (box "abcd")) (Str))
-        (ir.CompilerIrInstr.Gep 3 (String (box "wxyz12345")) (I64 1) (I64))
-        (ir.CompilerIrInstr.Mov 5 (String (box "ab")) (Str))
-        (ir.CompilerIrInstr.Mov 5 (String (box "abc")) (Str))
-        (ir.CompilerIrInstr.Mov 8 (String (box "abcd")) (Str))
-        (ir.CompilerIrInstr.Mov 20 (String (box "")) (Str))
-        (ir.CompilerIrInstr.Mov 23 (String (box "å🙂")) (Str))
-        (ir.CompilerIrInstr.Mov 26 (String (box "abcd")) (Str))))))
+        (ir.CompilerIrInstr.Mov
+          0
+          (String (ir.compiler-ir-payload "abcd"))
+          (Str))
+        (ir.CompilerIrInstr.Gep
+          3
+          (String (ir.compiler-ir-payload "wxyz12345"))
+          (I64 1)
+          (I64))
+        (ir.CompilerIrInstr.Mov 5 (String (ir.compiler-ir-payload "ab")) (Str))
+        (ir.CompilerIrInstr.Mov 5 (String (ir.compiler-ir-payload "abc")) (Str))
+        (ir.CompilerIrInstr.Mov
+          8
+          (String (ir.compiler-ir-payload "abcd"))
+          (Str))
+        (ir.CompilerIrInstr.Mov 20 (String (ir.compiler-ir-payload "")) (Str))
+        (ir.CompilerIrInstr.Mov
+          23
+          (String (ir.compiler-ir-payload "å🙂"))
+          (Str))
+        (ir.CompilerIrInstr.Mov
+          26
+          (String (ir.compiler-ir-payload "abcd"))
+          (Str))))))
 
 ;; The literal the rewrite put in `dst`'s definition, or -1 when it is still a
 ;; `Load` (or anything else).
@@ -69348,7 +69348,7 @@ done:
           (irt.instrs (string.copy (& case.body)))
           (ir.CompilerIrInstr.Mov
             0
-            (StrDesc (box (string.copy (& case.text))))
+            (StrDesc (ir.compiler-ir-payload (& case.text)))
             (Str)))))
     (string.copy (& case.params))
     (string.copy (& case.expected))
@@ -69692,7 +69692,11 @@ done:
           (opt-test-instrs-with-tail
             (irt.instrs
               "%2 = load %1 : (Ptr u8)\n%3 = gep %2, 0 : u8\n%4 = load %3 : u32\nreturn")
-            (ir.CompilerIrInstr.Gep 1 (StrDesc (box "abcd")) (I64 0) (U8)))))
+            (ir.CompilerIrInstr.Gep
+              1
+              (StrDesc (ir.compiler-ir-payload "abcd"))
+              (I64 0)
+              (U8)))))
       ""
       "%4 = mov 1684234849 : u32"
       "direct literal descriptor")
@@ -69702,7 +69706,11 @@ done:
           (ir.compiler-ir-label "direct_word")
           (opt-test-instrs-with-tail
             (irt.instrs "%4 = load %1 : i64\nreturn")
-            (ir.CompilerIrInstr.Gep 1 (String (box "abcdefgh")) (I64 0) (U8)))))
+            (ir.CompilerIrInstr.Gep
+              1
+              (String (ir.compiler-ir-payload "abcdefgh"))
+              (I64 0)
+              (U8)))))
       ""
       "%4 = mov 7523094288207667809 : i64"
       "direct literal data word folds to bytes")
@@ -69713,7 +69721,10 @@ done:
           (opt-test-instrs-with-tail
             (irt.instrs
               "%1 = gep %0, 0 : u8\n%2 = load %1 : (Ptr u8)\njump sl_data_next")
-            (ir.CompilerIrInstr.Mov 0 (StrDesc (box "abcd")) (Str))))
+            (ir.CompilerIrInstr.Mov
+              0
+              (StrDesc (ir.compiler-ir-payload "abcd"))
+              (Str))))
         (ir.CompilerIrBlock.Block
           (ir.compiler-ir-label "sl_data_next")
           (irt.instrs "%3 = gep %2, 1 : u8\n%4 = load %3 : u16\nreturn")))
@@ -88509,8 +88520,8 @@ exit:
         9
         (Mul)
         (if left?
-          (ir.compiler-ir-clone-value (& constant))
-          (ir.compiler-ir-clone-value (& variable)))
+          constant
+          variable)
         (if left?
           variable
           constant)
@@ -89988,7 +89999,7 @@ exit:
             1
             (ir.clone-compiler-ir-bin-op (& op))
             (I64 1)
-            (ir.compiler-ir-clone-value rhs)
+            (deref rhs)
             (I64))))
       skippable?)
     (= (opt.opt-loop-call-binop-ok? (& op) rhs (& (I64))) run-once?)))
@@ -95598,7 +95609,7 @@ i0.cont:
           (&mut b1-builder)
           (ir.CompilerIrInstr.Mov
             0
-            (ir.CompilerIrValue.String (box "hello"))
+            (ir.CompilerIrValue.String (ir.compiler-ir-payload "hello"))
             (ast.AstType.String)))
         (ir.compiler-ir-instr-builder-push!
           (&mut b1-builder)
@@ -95668,7 +95679,7 @@ i0.cont:
       [i0 : ir.CompilerIrInstr
         (ir.CompilerIrInstr.Mov
           0
-          (ir.CompilerIrValue.String (box "hello"))
+          (ir.CompilerIrValue.String (ir.compiler-ir-payload "hello"))
           (ast.AstType.String))]
       [i1 : ir.CompilerIrInstr
         (ir.CompilerIrInstr.Word
@@ -95741,7 +95752,7 @@ i0.cont:
           (&mut b0-builder)
           (ir.CompilerIrInstr.Mov
             2
-            (ir.CompilerIrValue.String (box "hi"))
+            (ir.CompilerIrValue.String (ir.compiler-ir-payload "hi"))
             (ast.AstType.String)))
         (ir.compiler-ir-instr-builder-push!
           (&mut b0-builder)

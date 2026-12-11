@@ -2544,28 +2544,34 @@
             ""
             "backend: f64 values are not supported yet")))]
     [(String text)
-      (if (= (string.string-length text) 0)
-        (compiler-backend-emit-load-i64-immediate-into out 0 reg)
+      (let
+        [text : String (compiler_ir_types.compiler-ir-payload-text text)]
+        (if (= (string.string-length (& text)) 0)
+          (compiler-backend-emit-load-i64-immediate-into out 0 reg)
+          (compiler-backend-emit-fixed-symbol-address-into
+            out
+            (compiler-backend-string-data-label (& text))
+            reg
+            backend-state))
+        (Ok ""))]
+    [(StrDesc text)
+      (let
+        [text : String (compiler_ir_types.compiler-ir-payload-text text)]
         (compiler-backend-emit-fixed-symbol-address-into
           out
-          (compiler-backend-string-data-label text)
+          (compiler-backend-string-desc-label (& text))
           reg
-          backend-state))
-      (Ok "")]
-    [(StrDesc text)
-      (compiler-backend-emit-fixed-symbol-address-into
-        out
-        (compiler-backend-string-desc-label text)
-        reg
-        backend-state)
-      (Ok "")]
+          backend-state)
+        (Ok ""))]
     [(Bytes text)
-      (compiler-backend-emit-fixed-symbol-address-into
-        out
-        (compiler-backend-bytes-fat-label text)
-        reg
-        backend-state)
-      (Ok "")]
+      (let
+        [text : String (compiler_ir_types.compiler-ir-payload-text text)]
+        (compiler-backend-emit-fixed-symbol-address-into
+          out
+          (compiler-backend-bytes-fat-label (& text))
+          reg
+          backend-state)
+        (Ok ""))]
     ;; `RuntimeGlobal` and `StaticArray` only initialize globals.
     [_
       (Err

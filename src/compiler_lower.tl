@@ -4182,6 +4182,31 @@
   (:cold) : (Box cdiag.CompilerDiagnostic)
   (box (lower-diagnostic-at-expr-id ctx expr-id message)))
 
+;; `lower-err-at-id` for an error STATE raises while lowering EXPR-ID: the node
+;; lowered as itself (`lower-with-self-located-expr`) is located by its first
+;; source-bearing child, as its instructions are.
+(define (lower-err-at-expression-id
+  [ctx : (& ctx tc_core.TcContext)]
+  [state : LowerState]
+  [expr-id : i64]
+  [message : String])
+  (:cold) : (Box cdiag.CompilerDiagnostic)
+  (if (and
+    (>= expr-id 0)
+    (not (tc_core.tc-encoded-error? message))
+    (=
+      expr-id
+      (compiler-lower-state-self-located-expr-id (lower-state-owner state))))
+    (box
+      (match (lower-expr-id-self-location
+        (tc_core.tc-context-pools-ref ctx)
+        -1
+        expr-id)
+        [(Some location)
+          (cdiag.compiler-diagnostic-from-ast-span "" location.span message)]
+        [(No) (lower-diagnostic message)]))
+    (lower-err-at-id ctx expr-id message)))
+
 (define (lower-emission-diagnostic-at-expr-id
   [kind : cdiag.CompilerEmissionKind]
   [ctx : (& ctx tc_core.TcContext)]
@@ -37599,7 +37624,8 @@
             (match (lower-cast-value copied copy-ptr source-ty (U64))
               [(Expr cast-state pointer _)
                 (Ok cast-state (ir.compiler-ir-value-seq1 pointer))]))])]
-    [(Unsupported message) (Err (lower-err-at-id ctx origin message))]
+    [(Unsupported message)
+      (Err (lower-err-at-expression-id (& ctx) state origin message))]
     [(Sret _)
       (Err
         (lower-err-at-id
@@ -38152,7 +38178,8 @@
     (& result-ty))
     [(Sret size)
       (lower-call-sret-values ctx state target values result-ty size origin)]
-    [(Unsupported message) (Err (lower-err-at-id ctx origin message))]
+    [(Unsupported message)
+      (Err (lower-err-at-expression-id (& ctx) state origin message))]
     [_
       (match (lower-state-alloc-var state)
         [(Alloc allocated var-id)
@@ -72102,7 +72129,8 @@
         (lower-local-storage-value ctx state physical source-ty)
         (Ok (Expr state physical source-ty)))]
     [(or (Memory _) (ByRef _)) (Ok (Expr state physical source-ty))]
-    [(Unsupported message) (Err (lower-err-at-id ctx origin message))]
+    [(Unsupported message)
+      (Err (lower-err-at-expression-id (& ctx) state origin message))]
     [(Sret _)
       (Err
         (lower-err-at-id

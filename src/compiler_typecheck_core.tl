@@ -89770,7 +89770,7 @@
               (tc-temporary-cleanup-arena-store-note!
                 ctx
                 env
-                (tc-context-expr-get ctx operand-box)
+                operand-box
                 (deref (& operand-ty)))]
             (cond
               [(and
@@ -110554,7 +110554,7 @@
 (define (tc-temporary-cleanup-arena-store-note!
   [ctx : TcContext]
   [env : TcTypeEnv]
-  [at : ast.AstExpr]
+  [at-id : i64]
   [operand-ty : ast.AstType]) : unit
   (let
     [region : i64 (tc-call-arena-store-region ctx env)]
@@ -110575,7 +110575,9 @@
           (let
             [callee : i64 (csym.compiler-symbol-handle-index handle)]
             [primary : TcMaybeAstSourceSpan
-              (tc-expr-maybe-span (tc-context-pools-ref (& ctx)) at)]
+              (tc-expr-id-maybe-span-with-pools
+                (tc-context-pools-ref (& ctx))
+                at-id)]
             (tc-arena-store-record! ctx 0 callee -1 -1 -1 false exempt primary)
             (when
               (or

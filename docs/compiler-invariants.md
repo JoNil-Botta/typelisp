@@ -1250,21 +1250,25 @@ slots across wide-to-compact rewrites. Segment-zero growth copies physical
 slots without duplicating overflow ownership; snapshots keep the same table
 address.
 
+Expression source spans live only in the span sidecar; there is no span
+wrapper row (#6927). A row holds provenance of its own when a source view was
+applied to it (`ast-expr-source-view`): a row without provenance takes the span
+in place as its canonical record, and a different view of a row that already
+has one is a raw copy of that row whose sparse ReSpan keeps the row's located
+span (where errors inside it are located) beside the view span its parent
+reads. An expansion frame without provenance of its own shows its child's.
+In-place rewrites keep the row's own slot.
+
 Macro generation copy-out persists expression payloads in place: all expression
-ids, wrapper targets, and wrapper spans remain unchanged. It shares the row-write
-and protected-node journal operation with ordinary rewrites, but retains the
-existing provenance slots and span records. Registering those wrappers again
-would duplicate per-use re-span records. Semantic rewrites still use the
-span-updating setter, and whole-program compaction rebuilds provenance for its
-new ids. Only final macro compaction may consume source span slots as forwarding
-IDs. The consuming entry clears the aligned, fixed span-slot segments once,
-including their writable unused tails, with an unconditional fill. Zero then
-marks an unvisited expression; destination ids are stored plus one. Source
-provenance becomes unavailable before traversal: the exhaustive child/declaration
-walk reads raw rows and reconstructs canonical and ReSpan records from wrappers;
-subsequent path copies and cache clearing read no source spans. Other compaction
-callers preserve source provenance. Test builds poison the consumed source's
-shared span-base table so reads through any context view fail.
+ids and provenance slots remain unchanged. It shares the row-write and
+protected-node journal operation with ordinary rewrites, and retains the
+existing span records. Whole-program compaction copies each visited row's own
+provenance to its new id. Only final macro compaction may consume source span
+slots as forwarding IDs: a forwarded slot holds the destination id plus 2^30,
+written after the source slot has been read, so the walk needs no pre-clear.
+Other compaction callers preserve source provenance. Test builds poison the
+consumed source's shared span-base table so reads through any context view
+fail.
 
 The IR source-span table (`CompilerSourceSpans`) keeps two dense lists of flat
 inline records: function entries (symbol, path id, span; 32 bytes) and
@@ -1340,11 +1344,10 @@ a few parsed nodes in place:
 - macro hygiene renames;
 - an expected bare variant is retargeted.
 
-Hygiene commits a uniquely owned produced span wrapper directly into its
-original node after rewriting its children. Registering provenance on a
-temporary wrapper and then rolling that wrapper back can invalidate the
-committed node's source owner. Captured and shared wrappers remain copied;
-the produced-node ownership check guards every direct commit.
+Hygiene commits a uniquely owned produced node directly into its original row
+after rewriting its children; the row keeps its source provenance. Captured and
+shared nodes remain copied with their views; the produced-node ownership check
+guards every direct commit.
 
 The rewritten nodes' new children lie above the session's AST floor, which the
 next reset discards. So the AST pools journal every in-place write to a node
@@ -2299,20 +2302,18 @@ corpus.
 
 Caller-origin macro markers have a negative macro-name ID and preserve the
 captured operand's source path without adding a user-visible expansion frame.
-For ordinary unobserved operands, capture replaces
-`Spanned(MacroExpansion(Spanned(operand, span), caller, -1), span)` with the
-compact `Spanned(MacroExpansion(operand, caller, -2), span)`. Below a compact
-marker (macro name -2), typechecking and diagnostic framing reconstruct the
-inner source view as a temporary `AstExpr` value, so the operand keeps its
-whole-expression diagnostic span without another pooled row. Every other
-caller-origin marker keeps -1 and is checked as before, including the markers
-the CTFE route builds over a binding clause's initializer, which also sit over
-a bare node. When that initializer is a compact marker's `Spanned` view (a
-captured operand spliced into another macro's binding clause), the initializer
-marker wraps the view rather than the compact marker under it, so the operand
-is still checked through its view. Capture retains the inner `Spanned` row, under a -1 marker, above
-calls, nested source views and expansion markers, where its immediate position
-identifies a call frame or distinct source span. Jobs with a semantic observer
+For ordinary unobserved operands, capture builds the compact marker
+`MacroExpansion(copy, caller, -2)` shown with the operand's span over a
+span-less copy of the operand, so the operand's span locates its errors above
+the marker without another pooled view. Every other caller-origin marker keeps
+-1 and is checked as before, including the markers the CTFE route builds over
+a binding clause's initializer, which also sit over a span-less copy. When that
+initializer is a compact marker (a captured operand spliced into another
+macro's binding clause), the initializer marker goes over the compact marker
+row itself, so the operand is still checked through its view. Capture keeps the
+operand row itself, under a -1 marker, for calls, copies shown with another
+span than the row they copy, and expansion markers, where the row identifies a
+call frame or a distinct source span. Jobs with a semantic observer
 (only the semantic lint facts collector, `compiler_semantic_lint_facts.tl`,
 installs one) also retain that row: their expression facts are keyed by
 visited node IDs. String operands keep their existing literal copy during
@@ -2469,12 +2470,12 @@ its selected pool; macro-capable walks must resolve their owner again after a
 possible pool install. The `tc-literal-expression-pool-isolation` inline test
 covers colliding IDs, nested source views, expansion wrappers, and contextual
 overflow rejection.
-The call-argument type memo follows the same rule: `tc-call-arg-fact-key` peels
-expansion wrappers through the caller context's expression owner, because the
-key indexes that context's body-fact table and a colliding view in another pool
-is a valid but different key. The key stays the immediate source-view payload,
-and an unwrapped view is keyed without reading any pool. The
-`tc-call-arg-fact-key-pool-isolation` inline test covers it.
+The call-argument type memo follows the same rule: `tc-call-arg-fact-key-id`
+reads rows and their provenance through the caller context's expression owner,
+because the key indexes that context's body-fact table and a colliding
+source-bearing row in another pool is a valid but different key. The key is the
+nearest row at or under the argument's expansion frames that holds a span of
+its own. The `tc-call-arg-fact-key-pool-isolation` inline test covers it.
 
 ### SSA renaming
 

@@ -48,7 +48,7 @@ bodies below. Grouped names are exact `AstExpr` variants.
 | `Set` | Substantial inline assignment body remains; the dispatcher arm is its only implementation. Extract it into a family helper in a separate slice. |
 | `Comptime` | Substantial inline CTFE/materialization body remains; the dispatcher arm is its only implementation. Extract it into a family helper in a separate slice. |
 | `PtrNullCheck`, `PtrAddrOf`, `PtrRead`, `PtrWrite`, `PtrOffset`, `PtrCast`, `PtrToInt`, `IntToPtr` | Inline pointer-family behavior remains; the dispatcher arms are its only implementation. Coordinate #7725/#7844 when extracting it. |
-| `Spanned`, `MacroExpansion` | Small provenance/unwrapping routes back to the dispatcher. |
+| `MacroExpansion` | Small provenance/unwrapping route back to the dispatcher. |
 | `Literal`, `BinaryData`, `SpmdProgramIndex`, `SpmdProgramCount` | Small value selection plus existing `lower-materialize-at-expr`. |
 | `FixedMakeArray` | Reserve inline storage and zero it through `lower-fixed-make-array`. |
 | `Var` | Small dotted-field rewrite or `lower-var-or-nullary-variant-id` route. |

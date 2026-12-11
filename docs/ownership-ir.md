@@ -1963,7 +1963,7 @@ no AST normalizer. Existing source-unsupported forms continue to diagnose.
 
 | Source/AST family | Required normalization |
 | --- | --- |
-| `Spanned`, `MacroExpansion`, annotations | Preserve primary span, definition and invocation chain; annotations supply checked type, not a new ownership operation. |
+| Source spans (expression span sidecar), `MacroExpansion`, annotations | Preserve primary span, definition and invocation chain; annotations supply checked type, not a new ownership operation. |
 | `Literal`, `Var`, `TypeLiteral`, `BinaryData`, `Init` | Typed constants, place reads, static data or explicit initialization. Runtime type values retain existing admission policy. |
 | `Binary`, `Unary`, `Cast` | Ordered operand temporaries and typed primitive operation; boolean short-circuit branches. |
 | `Call` | Typed target, ordered captured arguments, explicit transfers/reborrows and instantiated effects. |

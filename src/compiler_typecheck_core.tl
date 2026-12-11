@@ -129864,21 +129864,17 @@
         [(tc_i64_i64_map.contains? (& (__tl-box-place roots)) id) 2]
         [else 1])]))
 
-;; A caller-origin marker over a spanned operand takes the place of the
-;; operand's own span-wrapper row: the compact marker
-;; (`ctfe-compact-caller-origin-name`) wraps the operand's semantic node and one
-;; source-span view with the operand's span wraps the marker. Wrapping the
-;; operand's span wrapper instead would repeat that span in a second row for
-;; every captured operand. Checking and locating below the marker read the
-;; sidecar span from the outer view. The operand keeps its span wrapper, under
-;; an ordinary -1 marker, when that wrapper is the only record of something
-;; below it: over a call, since the expansion walk frames a macro call with the
-;; span wrapper directly above it; over another span view with a different span;
-;; and over a macro marker, whose frame is recognized by the span wrapper above
-;; it. A job with a semantic observer (the semantic lint facts collector,
-;; `compiler_semantic_lint_facts.tl`) keeps it too, since the observer records a
-;; fact for each span-wrapper row the check visits by id. A string literal
-;; operand is copied.
+;; A caller-origin marker over an operand with its own source span carries
+;; that span: the compact marker (`ctfe-compact-caller-origin-name`) is shown
+;; with the operand's span over a span-less copy of the operand, so checking
+;; and locating below the marker read the span from the marker row. The
+;; operand row itself stays under an ordinary -1 marker when its own position
+;; records something: a call, since the expansion walk frames a macro call by
+;; its row; a copy shown with another span than the row it copies; and a macro
+;; marker, whose frame is recognized by its row. A job with a semantic observer
+;; (the semantic lint facts collector, `compiler_semantic_lint_facts.tl`) keeps
+;; it too, since the observer records a fact for each row the check visits by
+;; id. A string literal operand is copied.
 (define (macro-captured-expr-node
   [ctx : TcContext]
   [expr-cell-address : u64]

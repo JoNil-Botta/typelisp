@@ -32751,18 +32751,22 @@
                       (deref expected-ty)))]))]))]
     (match checked
       [(Ok actual-ty)
-        (lower-expr-with-type-and-coerce
-          scope
+        ;; The node is lowered as itself, below its source view.
+        (lower-with-self-located-expr
           state
-          expr
-          (if (>= expr-id 0)
-            expr-id
-            origin)
-          (if fast?
-            actual-ty
-            (tc_core.tc-type-without-regions
-              (tc_core.tc-resolve-type scope.ctx actual-ty)))
-          (deref expected-ty))]
+          expr-id
+          (lower-expr-with-type-and-coerce
+            scope
+            state
+            expr
+            (if (>= expr-id 0)
+              expr-id
+              origin)
+            (if fast?
+              actual-ty
+              (tc_core.tc-type-without-regions
+                (tc_core.tc-resolve-type scope.ctx actual-ty)))
+            (deref expected-ty)))]
       [(Err message) (Err (lower-err-at-id scope.ctx origin message))])))
 
 ;; The expected enum type supplies constructor resolution. For an ordinary

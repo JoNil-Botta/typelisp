@@ -104,6 +104,13 @@
           (string.int->string dst)
           suffix)))))
 
+(define (compiler-backend-fast-alloc-symbol
+  [backend-state : be_state.CompilerBackendState]
+  [size : i64]) : String
+  (runtime_common.compiler-backend-runtime-fast-alloc-label
+    size
+    (be_state.compiler-backend-state-external-runtime? backend-state)))
+
 (define (compiler-backend-emit-inline-fast-alloc
   [target : be_state.CompilerBackendTarget]
   [function : String]
@@ -184,7 +191,9 @@
     (str_cat.str-cat
       (if global-storage?
         (str_cat.str-cat
-          "    movq .L_tl_global_aggregate_arena+56(%rip), "
+          (if (be_state.compiler-backend-state-external-runtime? backend-state)
+            "    movq __tl_global_aggregate_arena+56(%rip), "
+            "    movq .L_tl_global_aggregate_arena+56(%rip), ")
           head-reg
           "\n    movq 16("
           head-reg
@@ -254,10 +263,7 @@
             "    call tl_alloc_global\n")
           (be_scalar.asm1
             "    call "
-            (&
-              (runtime_common.compiler-backend-runtime-fast-alloc-label
-                size
-                false))))
+            (& (compiler-backend-fast-alloc-symbol backend-state size))))
         done-label
         ":\n"))))
 
@@ -9922,11 +9928,11 @@
   [target : be_state.CompilerBackendTarget]
   [convention : compiler_abi.CompilerCallConvention]
   [name-id : i64]
-  [library-object? : bool]
+  [external-runtime? : bool]
   [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]) : be_state.ResultCompilerBackend
   (let
     [null-arena-sym : String
-      (if library-object?
+      (if external-runtime?
         "__tl_null_arena"
         ".L_tl_null_arena")]
     (cond
@@ -10216,7 +10222,8 @@
                 target
                 convention
                 name
-                (be_state.compiler-backend-state-library-object? backend-state)
+                (be_state.compiler-backend-state-external-runtime?
+                  backend-state)
                 instr-diag)
               (be_state.ResultCompilerBackend.Ok
                 (compiler-backend-inline-memory-call-asm
@@ -10423,9 +10430,9 @@
               (be_scalar.asm1
                 "    call "
                 (&
-                  (runtime_common.compiler-backend-runtime-fast-alloc-label
-                    fast-alloc-size
-                    library-object?))))
+                  (compiler-backend-fast-alloc-symbol
+                    backend-state
+                    fast-alloc-size))))
             (be_operand.compiler-backend-emit-store-typed-var
               assignments
               dst

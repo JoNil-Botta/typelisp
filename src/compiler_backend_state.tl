@@ -1252,6 +1252,9 @@
   (closed-link bool)
   (debug-info bool)
   (archive-runtime bool)
+  ;; Hydration is a link input. The selected provider is per emission.
+  (stdlib-archive bool)
+  (runtime-member bool)
   (library-object bool)
   (function-sections bool)
   (test-harness-entry bool)
@@ -1498,6 +1501,8 @@
         false
         false
         false
+        false
+        false
         (__tl_make-array String 0)
         (compiler_ir_types.compiler-debug-path-remap-parse debug-path-remap)
         compiler_ir_types.CompilerDebugFormals.None
@@ -1567,9 +1572,27 @@
 
 (define (compiler-backend-state-set-archive-runtime!
   [state : CompilerBackendState]
-  [enabled : bool]) : unit
+  [enabled : bool]
+  [stdlib : bool]) : unit
   (unsafe
-    (set! (deref (compiler-backend-state-ptr state)).archive-runtime enabled)))
+    (set! (deref (compiler-backend-state-ptr state)).archive-runtime enabled)
+    (set! (deref (compiler-backend-state-ptr state)).stdlib-archive stdlib)))
+
+(define (compiler-backend-state-select-runtime-member!
+  [state : CompilerBackendState]
+  [eligible : bool]) : bool
+  (unsafe
+    (let
+      [p (compiler-backend-state-ptr state)]
+      (set! (deref p).runtime-member (and eligible (deref p).stdlib-archive))
+      (deref p).runtime-member)))
+
+(define (compiler-backend-state-external-runtime?
+  [state : CompilerBackendState]) : bool
+  (unsafe
+    (or
+      (deref (compiler-backend-state-view state)).runtime-member
+      (deref (compiler-backend-state-view state)).library-object)))
 
 (define (compiler-backend-state-library-object? [state : CompilerBackendState]) : bool
   (unsafe

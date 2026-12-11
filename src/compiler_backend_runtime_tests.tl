@@ -68,7 +68,7 @@
     [features : runtime_common.CompilerBackendRuntimeFeatures
       (compiler-backend-runtime-test-full-features)]
     [linux : String
-      (runtime_linux.compiler-backend-runtime-data (& features) false)]
+      (runtime_linux.compiler-backend-runtime-data (& features) false false)]
     [windows : String
       (runtime_windows.compiler-backend-runtime-data (& features) false)]
     [header : String
@@ -132,11 +132,11 @@
     [full : runtime_common.CompilerBackendRuntimeFeatures
       (compiler-backend-runtime-test-full-features)]
     [linux-min-data : String
-      (runtime_linux.compiler-backend-runtime-data (& minimal) false)]
+      (runtime_linux.compiler-backend-runtime-data (& minimal) false false)]
     [windows-min-data : String
       (runtime_windows.compiler-backend-runtime-data (& minimal) false)]
     [linux-full-data : String
-      (runtime_linux.compiler-backend-runtime-data (& full) false)]
+      (runtime_linux.compiler-backend-runtime-data (& full) false false)]
     [windows-full-data : String
       (runtime_windows.compiler-backend-runtime-data (& full) false)]
     [linux-min-functions : String

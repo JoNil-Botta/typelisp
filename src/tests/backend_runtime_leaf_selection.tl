@@ -107,6 +107,27 @@
     mask))
 
 (test
+  runtime-member-requires-the-complete-default-recipe
+  (for [variant (iterator.range 0 11)]
+    (let
+      [features
+        (common.CompilerBackendRuntimeFeatures
+          (!= variant 1)
+          (!= variant 2)
+          (!= variant 3)
+          (= variant 4)
+          (= variant 5)
+          (= variant 6)
+          (= variant 7)
+          (= variant 8)
+          (cond [(= variant 9) 31] [(= variant 10) 127] [else 63]))]
+      (test.assert-true
+        (=
+          (common.compiler-backend-runtime-default? (& features))
+          (= variant 0))
+        "only the ordinary full Linux runtime can use the archive member"))))
+
+(test
   runtime-leaf-recipe-subsets
   (for [mask (iterator.range 0 32)]
     (let
@@ -183,7 +204,10 @@
             31
             "entryless library helper exports")
           (test.assert-i64-eq win.leaf-mask 31 "Windows helper selection")
-          (be_state.compiler-backend-state-set-archive-runtime! state true)
+          (be_state.compiler-backend-state-set-archive-runtime!
+            state
+            true
+            false)
           (for [count (iterator.range 0 2)]
             (let
               [archive-refs (be_state.compiler-backend-symbol-set-new 1)]

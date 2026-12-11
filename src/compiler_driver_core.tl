@@ -1520,7 +1520,10 @@
   [backend-state : be_state.CompilerBackendState]) : unit
   (when
     (> (array-length compiler-driver-last-hydrated-archive-paths-state) 0)
-    (be_state.compiler-backend-state-set-archive-runtime! backend-state true)
+    (be_state.compiler-backend-state-set-archive-runtime!
+      backend-state
+      true
+      compiler-driver-last-hydrated-stdlib-state)
     (be_state.compiler-backend-state-set-startup-init-symbols!
       backend-state
       (compiler-driver-copy-string-array
@@ -1536,7 +1539,6 @@
       [startup : (__tl_dyn-array String)
         (compiler_load.compiler-load-session-state-tli-startup-symbols
           load-state)]
-      (be_state.compiler-backend-state-set-archive-runtime! backend-state true)
       (be_state.compiler-backend-state-set-startup-init-symbols!
         backend-state
         (compiler-driver-copy-string-array (& startup)))
@@ -1550,11 +1552,18 @@
       (set!
         compiler-driver-last-hydrated-stdlib-state
         (compiler_load.compiler-load-session-state-tli-stdlib-hydrated?
-          load-state)))
+          load-state))
+      (be_state.compiler-backend-state-set-archive-runtime!
+        backend-state
+        true
+        compiler-driver-last-hydrated-stdlib-state))
     (begin
       ;; A batch reuses one backend state, so a source-stdlib entry must not
       ;; inherit the archive runtime of a prebuilt-stdlib entry before it.
-      (be_state.compiler-backend-state-set-archive-runtime! backend-state false)
+      (be_state.compiler-backend-state-set-archive-runtime!
+        backend-state
+        false
+        false)
       (be_state.compiler-backend-state-set-startup-init-symbols!
         backend-state
         (__tl_make-array String 0))
@@ -3542,7 +3551,8 @@
     [(Ok _ _ _ _ backend-state _ _)
       (be_state.compiler-backend-state-set-archive-runtime!
         backend-state
-        enabled)]
+        enabled
+        compiler-driver-last-hydrated-stdlib-state)]
     [_ unit]))
 
 (define (compiler-driver-emit-lowered-result

@@ -1,0 +1,47 @@
+# Match the local allocator counts on the hydrated Linux entry route.
+hosts linux
+target linux-x86_64
+args --stdlib-root {{root}}/stdlib --stdlib-root {{root}}/src
+
+case runtime-member-cold-alloc
+source tests/integration/c60_cold_opt.tl
+opt 2
+contains .extern tl_oom_abort
+not-contains .L_tl_alloc8
+in fn _tl_c60_cold_opt_cold_alloc_box
+count = 1 ^[[:space:]]+call tl_alloc8$
+in fn _tl___global_init_c60_cold_opt_cold_global_box
+count = 1 ^[[:space:]]+call tl_alloc8$
+
+case runtime-member-arena-alloc
+source tests/integration/lambda_capture_atomic_arena_alloc.tl
+opt 0
+in fn main
+count = 2 ^[[:space:]]+call tl_alloc(8|16)$
+
+case runtime-member-arena-destroy
+source tests/integration/lambda_capture_atomic_arena_destroy.tl
+opt 0
+in fn main
+count = 2 ^[[:space:]]+call tl_alloc16$
+
+case runtime-member-packed-enum
+source tests/integration/lambda_capture_lifetime_enum.tl
+opt 0
+in fn main
+count = 2 ^[[:space:]]+call tl_alloc(8|16)$
+
+case runtime-member-enum-variants
+source tests/integration/lambda_capture_lifetime_enum_variants.tl
+opt 0
+in fn _tl_lambda_capture_lifetime_enum_variants_case_one_word
+count = 2 ^[[:space:]]+call tl_alloc(8|16)$
+in fn _tl_lambda_capture_lifetime_enum_variants_case_nested
+count = 2 ^[[:space:]]+call tl_alloc(8|16)$
+
+case runtime-member-copy-word
+source tests/integration/copy_call_word.tl
+opt 2
+not-contains tl_mem_copy8_fwd:
+in fn _tl_copy_call_word_copy_words
+count-fixed = 1 call tl_mem_copy8_fwd

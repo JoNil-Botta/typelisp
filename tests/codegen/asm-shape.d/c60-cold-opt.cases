@@ -20,6 +20,7 @@ next-line ^[.]Lf[0-9]+_if_then[.]0:$
 
 case cold-opt-alloc-helper-at-o2
 source tests/integration/c60_cold_opt.tl
+args --stdlib-root {{root}}/stdlib --no-prebuilt-stdlib
 target linux-x86_64 windows-x86_64
 opt 2
 in fn _tl_c60_cold_opt_cold_alloc_box
@@ -53,6 +54,7 @@ not-contains _tl_outline_
 
 case cold-opt-global-init-alloc-helper-at-o2
 source tests/integration/c60_cold_opt.tl
+args --stdlib-root {{root}}/stdlib --no-prebuilt-stdlib
 target linux-x86_64 windows-x86_64
 opt 2
 in fn _tl___global_init_c60_cold_opt_cold_global_box

@@ -31,9 +31,10 @@ count_matches 3 'compiler-x64-template-render-assembly' src/compiler_backend.tl 
 # visible even if its owner forgot to add a render gate.
 # The shared global allocator contributes one entry/return and one call in
 # each of the two registered global-allocation leaves; runtime data exports
-# four global aliases (`__tl_argc`, `__tl_argv`, `__tl_envp`, `__tl_null_arena`)
-# so separately compiled library objects (`libstdlib.a`) never reference `.L_*`.
-count_matches 20 '\.globl' src/compiler_backend_runtime_common.tl
+# five global aliases (`__tl_argc`, `__tl_argv`, `__tl_envp`, `__tl_null_arena`,
+# `__tl_global_aggregate_arena`) so separately compiled objects (`libstdlib.a`
+# and its runtime member) never reference `.L_*`.
+count_matches 21 '\.globl' src/compiler_backend_runtime_common.tl
 count_matches 34 '(^|[^[:alnum:]_])ret([^[:alnum:]_]|$)' src/compiler_backend_runtime_common.tl
 count_matches 3 '(^|[^[:alnum:]_])call([^[:alnum:]_]|$)' src/compiler_backend_runtime_common.tl
 count_matches 8 '(^|[^[:alnum:]_])jmp([^[:alnum:]_]|$)' src/compiler_backend_runtime_common.tl

@@ -57,6 +57,15 @@ stdlib_archive_resolve_triple() {
     return 0
 }
 
+# Every hydrated entry references the external OOM handler, either from the
+# inline allocator (including seeds) or via the archive member's declaration.
+# A source prelude defines the handler itself.
+NL_STDLIB_ARCHIVE_REFERENCE='[[:space:]]tl_oom_abort$'
+stdlib_archive_needed() {
+    ! grep -q '^tl_oom_abort:$' "$1" 2>/dev/null &&
+        grep -qE "$NL_STDLIB_ARCHIVE_REFERENCE" "$1" 2>/dev/null
+}
+
 # Print the sysroot static stdlib archive path when `$1` (assembly) references
 # prebuilt stdlib/archive-runtime symbols and the matching sysroot archive
 # exists for triple `$2` beside `$3` (compiler binary, defaulting to
@@ -74,8 +83,7 @@ stdlib_archive_for_asm_triple() {
     stdlib_archive_resolve_triple "$2" "${3:-${COMPILER:-}}"
     [ -n "$STDLIB_ARCHIVE_PATH" ] || return 0
     [ -n "$_ls_asm" ] && [ -f "$_ls_asm" ] || return 0
-    if ! grep -q '^tl_oom_abort:$' "$_ls_asm" 2>/dev/null && \
-        grep -qE '(^|[[:space:]])(tl_oom_abort|tl_region_abort|tl_windows_allocation_abort|tl_oob_abort|tl_oob_abort_at|tl_c_fn_null_abort|tl_panic_at|_tl_stdlib_|_tl___tl_mod_init_stdlib_)' "$_ls_asm" 2>/dev/null; then
+    if stdlib_archive_needed "$_ls_asm"; then
         printf '%s\n' "$STDLIB_ARCHIVE_PATH"
     fi
     return 0

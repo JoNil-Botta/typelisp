@@ -272,8 +272,6 @@ run_with_heartbeat_capture() {
     return "$heartbeat_status"
 }
 
-NL_STDLIB_ARCHIVE_REFERENCE='(^|[[:space:]])(tl_oom_abort|tl_region_abort|tl_windows_allocation_abort|tl_oob_abort|tl_oob_abort_at|tl_c_fn_null_abort|tl_panic_at|_tl_stdlib_|_tl___tl_mod_init_|tl_alloc$|tl_exit$)'
-
 native_link_find_stdlib_archive() {
     _nl_asm=$1
     if [ "${TYPELISP_SYSROOT:-}" = "none" ]; then
@@ -286,10 +284,7 @@ native_link_find_stdlib_archive() {
     if [ ! -f "$_nl_asm" ]; then
         return 0
     fi
-    if grep -q '^tl_oom_abort:$' "$_nl_asm" 2>/dev/null; then
-        return 0
-    fi
-    if ! grep -qE "$NL_STDLIB_ARCHIVE_REFERENCE" "$_nl_asm" 2>/dev/null; then
+    if ! stdlib_archive_needed "$_nl_asm"; then
         return 0
     fi
     native_link_resolve_stdlib_archive

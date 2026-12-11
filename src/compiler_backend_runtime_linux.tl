@@ -86,11 +86,13 @@ tl_backtrace_stack_high:
 
 (define (compiler-backend-runtime-data
   [features : (& features runtime_common.CompilerBackendRuntimeFeatures)]
-  [freestanding : bool]) : String
+  [freestanding : bool]
+  [member? : bool]) : String
   (let
     [data : String
       (runtime_common.compiler-backend-runtime-common-data
         features
+        member?
         (compiler-backend-runtime-arena-data
           (runtime_common.compiler-backend-runtime-arena-debug-text?
             features.arena-debug)

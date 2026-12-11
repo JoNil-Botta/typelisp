@@ -108434,11 +108434,11 @@
                         (& ty)))
                     (match (& meta)
                       [(ast.AstExternMetadata.Metadata
-                          _
-                          _
-                          _
-                          _
-                          (Package _ _ _ _))
+                        _
+                        _
+                        _
+                        _
+                        (Package _ _ _ _))
                         ;; Dependency interfaces export functions and types,
                         ;; never global places. Their hidden bodies can still
                         ;; invoke a consumer callback, including one retained

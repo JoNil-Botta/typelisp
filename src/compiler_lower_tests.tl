@@ -66,7 +66,9 @@
         owner.address
         0
         false
-        (ast.ast-expr-list-empty-shared))]
+        (ast.ast-expr-list-empty-shared)
+        -1
+        (__tl_make-array lower_i64_i64_map.Map 0))]
     ;; A failed resolution is not a function identity, even if a table happens
     ;; to contain that word. This distinguishes rejecting the sentinel before
     ;; membership from relying on a particular empty bucket after probing.
@@ -123,7 +125,9 @@
               owner.address
               0
               false
-              (ast.ast-expr-list-empty-shared))]
+              (ast.ast-expr-list-empty-shared)
+              -1
+              (__tl_make-array lower_i64_i64_map.Map 0))]
           (test.assert-i64-eq
             (lower_i64_i64_map.len (& all-functions))
             count
@@ -2128,6 +2132,9 @@
         false
         false
         false
+        false
+        false
+        false
         address-budget
         carrier-budget
         carrier-budget
@@ -2437,6 +2444,19 @@
           (lower.compiler-lower-function-state-name-written? state read-only))
         (lower.compiler-lower-function-state-raw-address-free? state))
       "unknown forms count mentions and immediate reads through offsets preserve the raw proof")
+    ;; The same address outside a read pointer escapes; a root read does not
+    ;; consume its own pointer.
+    (lower.lower-function-facts-scan!
+      ctx
+      state
+      (& (Call plain (ast.ast-expr-cons ptr-id (& (ast.ast-expr-list-new))))))
+    (test.assert-false
+      (lower.compiler-lower-function-state-raw-address-free? state)
+      "an address passed on escapes")
+    (lower.lower-function-facts-scan! ctx state (& (PtrRead ptr-id)))
+    (test.assert-false
+      (lower.compiler-lower-function-state-raw-address-free? state)
+      "a root read keeps the standalone proof's root rule")
     (unsafe
       (ast.ast-node-pool-context-install! active))))
 

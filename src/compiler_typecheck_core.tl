@@ -123998,6 +123998,19 @@
   [env : MacroHygieneEnv]
   [id : i64]
   [pending : (&mut bool)]) : i64
+  (let
+    [settled : i64
+      (macro-hygiene-settle-operand-row expr-bases env id pending)]
+    ;; A rebuilt row shows the source views of the row it replaces.
+    (if (= settled id)
+      id
+      (ast.ast-expr-copy-source-views-with-pools (& env.pools) id settled))))
+
+(define (macro-hygiene-settle-operand-row
+  [expr-bases : i64]
+  [env : MacroHygieneEnv]
+  [id : i64]
+  [pending : (&mut bool)]) : i64
   (match (ast.ast-expr-segment-bases-get expr-bases id)
     [(MacroExpansion inner origin macro-name)
       (let

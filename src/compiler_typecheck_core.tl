@@ -50578,7 +50578,7 @@
         [(Err _) false])
       (let
         [symbols : (& ctx csym.CompilerSymbols) (tc-context-symbols ctx)]
-        [handle : i64 (tc-stdlib-string-bare-helper-handle ctx base-id)]
+        [handle : i64 (tc-value-declaration-handle ctx base-id)]
         (tc-stdlib-string-helper-declaration-wrapper? ctx symbols handle base))
       (tc-stdlib-string-qualified-helper-id?
         (tc-context-structural-session ctx)

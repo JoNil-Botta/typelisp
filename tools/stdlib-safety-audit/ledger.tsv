@@ -324,6 +324,7 @@ coverage	extern:stdlib.process_runtime/win-get-current-process	unreviewed
 coverage	extern:stdlib.process_runtime/win-get-environment-strings	unreviewed
 coverage	extern:stdlib.process_runtime/win-get-exit-code	unreviewed
 coverage	extern:stdlib.process_runtime/win-get-file-size-ex	unreviewed
+coverage	extern:stdlib.process_runtime/win-get-final-path-name	unreviewed
 coverage	extern:stdlib.process_runtime/win-get-last-error	unreviewed
 coverage	extern:stdlib.process_runtime/win-get-process-heap	unreviewed
 coverage	extern:stdlib.process_runtime/win-get-std-handle	unreviewed
@@ -1021,7 +1022,6 @@ coverage	function:stdlib.process/runtime-maybe-string	unreviewed
 coverage	function:stdlib.process/seal-image	unreviewed
 coverage	function:stdlib.process/sealed-image-read	unreviewed
 coverage	function:stdlib.process/start-bounded-image	unreviewed
-coverage	function:stdlib.process/start-contained-image	unreviewed
 coverage	function:stdlib.process/stdin-string	unreviewed
 coverage	function:stdlib.process/string-contains-char?	unreviewed
 coverage	function:stdlib.process/string-step-present?	unreviewed
@@ -1317,6 +1317,8 @@ coverage	function:stdlib.process_runtime/windows-duplicate-standard-handle	unrev
 coverage	function:stdlib.process_runtime/windows-exit-dword->status	unreviewed
 coverage	function:stdlib.process_runtime/windows-fail	unreviewed
 coverage	function:stdlib.process_runtime/windows-failure-error	unreviewed
+coverage	function:stdlib.process_runtime/windows-final-path-names?	unreviewed
+coverage	function:stdlib.process_runtime/windows-final-unit	unreviewed
 coverage	function:stdlib.process_runtime/windows-finalize-contained	unreviewed
 coverage	function:stdlib.process_runtime/windows-finish	unreviewed
 coverage	function:stdlib.process_runtime/windows-finish-child	unreviewed
@@ -1332,6 +1334,7 @@ coverage	function:stdlib.process_runtime/windows-join-stdin	unreviewed
 coverage	function:stdlib.process_runtime/windows-last-error	unreviewed
 coverage	function:stdlib.process_runtime/windows-make-temp-file	unreviewed
 coverage	function:stdlib.process_runtime/windows-observe-child	unreviewed
+coverage	function:stdlib.process_runtime/windows-path-unit	unreviewed
 coverage	function:stdlib.process_runtime/windows-pin-job-member	unreviewed
 coverage	function:stdlib.process_runtime/windows-prepare-stdio	unreviewed
 coverage	function:stdlib.process_runtime/windows-process-wait	unreviewed
@@ -1856,6 +1859,7 @@ coverage	value:stdlib.process_runtime/process-capture-checkpoint-ms	unreviewed
 coverage	value:stdlib.process_runtime/process-capture-limit-radix	unreviewed
 coverage	value:stdlib.process_runtime/process-capture-max-retained	unreviewed
 coverage	value:stdlib.process_runtime/process-image-chunk-bytes	unreviewed
+coverage	value:stdlib.process_runtime/process-image-indirect-path	unreviewed
 coverage	value:stdlib.process_runtime/process-image-io	unreviewed
 coverage	value:stdlib.process_runtime/process-image-not-executable	unreviewed
 coverage	value:stdlib.process_runtime/process-image-not-regular	unreviewed

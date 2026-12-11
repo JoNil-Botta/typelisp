@@ -618,7 +618,7 @@ decl	enum:stdlib.process_runtime/ProcessRuntimeChildObservation	enum	stdlib/proc
 decl	enum:stdlib.process_runtime/ProcessRuntimeChildReservation	enum	stdlib/process_runtime.tl	228	1	ordinary	-	-	-
 decl	enum:stdlib.process_runtime/ProcessRuntimeContainedSettlement	enum	stdlib/process_runtime.tl	218	1	ordinary	-	-	-
 decl	enum:stdlib.process_runtime/ProcessRuntimeError	enum	stdlib/process_runtime.tl	150	1	ordinary	-	-	-
-decl	enum:stdlib.process_runtime/ProcessRuntimeImageRead	enum	stdlib/process_runtime.tl	9021	1	ordinary	-	-	-
+decl	enum:stdlib.process_runtime/ProcessRuntimeImageRead	enum	stdlib/process_runtime.tl	9026	1	ordinary	-	-	-
 decl	enum:stdlib.process_runtime/ResultProcessRuntimeChild	enum	stdlib/process_runtime.tl	177	1	ordinary	-	-	-
 decl	enum:stdlib.process_runtime/ResultProcessRuntimeOutput	enum	stdlib/process_runtime.tl	157	1	ordinary	-	-	-
 decl	enum:stdlib.process_runtime/ResultProcessRuntimeWaitFor	enum	stdlib/process_runtime.tl	171	1	ordinary	-	-	-
@@ -672,11 +672,11 @@ decl	function:stdlib.process_runtime/env-policy-error	function	stdlib/process_ru
 decl	function:stdlib.process_runtime/env-unset-cons	function	stdlib/process_runtime.tl	700	1	ordinary	-	-	-
 decl	function:stdlib.process_runtime/env-windows-order	function	stdlib/process_runtime.tl	1474	1	ordinary	-	-	-
 decl	function:stdlib.process_runtime/finish-bounded-child-output	function	stdlib/process_runtime.tl	8788	3	unsafe	-	-	-
-decl	function:stdlib.process_runtime/image-close	function	stdlib/process_runtime.tl	9452	3	unsafe	-	-	-
-decl	function:stdlib.process_runtime/image-failure	function	stdlib/process_runtime.tl	9033	1	ordinary	-	-	-
-decl	function:stdlib.process_runtime/image-read	function	stdlib/process_runtime.tl	9420	3	unsafe	-	-	-
-decl	function:stdlib.process_runtime/image-script-prefix?	function	stdlib/process_runtime.tl	9037	1	ordinary	-	-	-
-decl	function:stdlib.process_runtime/image-seal	function	stdlib/process_runtime.tl	9410	3	unsafe	-	-	-
+decl	function:stdlib.process_runtime/image-close	function	stdlib/process_runtime.tl	9559	3	unsafe	-	-	-
+decl	function:stdlib.process_runtime/image-failure	function	stdlib/process_runtime.tl	9038	1	ordinary	-	-	-
+decl	function:stdlib.process_runtime/image-read	function	stdlib/process_runtime.tl	9527	3	unsafe	-	-	-
+decl	function:stdlib.process_runtime/image-script-prefix?	function	stdlib/process_runtime.tl	9042	1	ordinary	-	-	-
+decl	function:stdlib.process_runtime/image-seal	function	stdlib/process_runtime.tl	9517	3	unsafe	-	-	-
 decl	function:stdlib.process_runtime/inherited-overridden?	function	stdlib/process_runtime.tl	1302	3	unsafe	-	-	-
 decl	function:stdlib.process_runtime/linux-build-argv	function	stdlib/process_runtime.tl	2448	3	unsafe	-	-	-
 decl	function:stdlib.process_runtime/linux-build-envp	function	stdlib/process_runtime.tl	2530	3	unsafe	-	-	-
@@ -736,14 +736,14 @@ decl	function:stdlib.process_runtime/linux-failure-present?	function	stdlib/proc
 decl	function:stdlib.process_runtime/linux-feed-stdin	function	stdlib/process_runtime.tl	2667	3	unsafe	-	-	-
 decl	function:stdlib.process_runtime/linux-finalize-contained	function	stdlib/process_runtime.tl	5482	5	unsafe	-	-	-
 decl	function:stdlib.process_runtime/linux-finish-child	function	stdlib/process_runtime.tl	5341	5	unsafe	-	-	-
-decl	function:stdlib.process_runtime/linux-image-apply-seals	function	stdlib/process_runtime.tl	9219	3	unsafe	-	-	-
-decl	function:stdlib.process_runtime/linux-image-close	function	stdlib/process_runtime.tl	9087	3	unsafe	-	-	-
-decl	function:stdlib.process_runtime/linux-image-copy	function	stdlib/process_runtime.tl	9179	3	unsafe	-	-	-
-decl	function:stdlib.process_runtime/linux-image-fail	function	stdlib/process_runtime.tl	9121	3	unsafe	-	-	-
-decl	function:stdlib.process_runtime/linux-image-memfd	function	stdlib/process_runtime.tl	9138	3	unsafe	-	-	-
-decl	function:stdlib.process_runtime/linux-image-seal	function	stdlib/process_runtime.tl	9257	3	unsafe	-	-	-
-decl	function:stdlib.process_runtime/linux-image-stat	function	stdlib/process_runtime.tl	9102	3	unsafe	-	-	-
-decl	function:stdlib.process_runtime/linux-image-write-all	function	stdlib/process_runtime.tl	9159	3	unsafe	-	-	-
+decl	function:stdlib.process_runtime/linux-image-apply-seals	function	stdlib/process_runtime.tl	9224	3	unsafe	-	-	-
+decl	function:stdlib.process_runtime/linux-image-close	function	stdlib/process_runtime.tl	9092	3	unsafe	-	-	-
+decl	function:stdlib.process_runtime/linux-image-copy	function	stdlib/process_runtime.tl	9184	3	unsafe	-	-	-
+decl	function:stdlib.process_runtime/linux-image-fail	function	stdlib/process_runtime.tl	9126	3	unsafe	-	-	-
+decl	function:stdlib.process_runtime/linux-image-memfd	function	stdlib/process_runtime.tl	9143	3	unsafe	-	-	-
+decl	function:stdlib.process_runtime/linux-image-seal	function	stdlib/process_runtime.tl	9262	3	unsafe	-	-	-
+decl	function:stdlib.process_runtime/linux-image-stat	function	stdlib/process_runtime.tl	9107	3	unsafe	-	-	-
+decl	function:stdlib.process_runtime/linux-image-write-all	function	stdlib/process_runtime.tl	9164	3	unsafe	-	-	-
 decl	function:stdlib.process_runtime/linux-inherit	function	stdlib/process_runtime.tl	4384	3	unsafe	-	-	-
 decl	function:stdlib.process_runtime/linux-inherit-parent	function	stdlib/process_runtime.tl	4318	3	unsafe	-	-	-
 decl	function:stdlib.process_runtime/linux-injected-result	function	stdlib/process_runtime.tl	2011	1	ordinary	-	-	-
@@ -758,8 +758,8 @@ decl	function:stdlib.process_runtime/linux-raw-capture-read	function	stdlib/proc
 decl	function:stdlib.process_runtime/linux-raw-capture-seek	function	stdlib/process_runtime.tl	2320	3	unsafe	-	-	-
 decl	function:stdlib.process_runtime/linux-raw-close	function	stdlib/process_runtime.tl	2236	3	unsafe	-	-	-
 decl	function:stdlib.process_runtime/linux-raw-exec-read	function	stdlib/process_runtime.tl	2278	3	unsafe	-	-	-
-decl	function:stdlib.process_runtime/linux-raw-image-read	function	stdlib/process_runtime.tl	9045	3	unsafe	-	-	-
-decl	function:stdlib.process_runtime/linux-raw-image-seal	function	stdlib/process_runtime.tl	9066	3	unsafe	-	-	-
+decl	function:stdlib.process_runtime/linux-raw-image-read	function	stdlib/process_runtime.tl	9050	3	unsafe	-	-	-
+decl	function:stdlib.process_runtime/linux-raw-image-seal	function	stdlib/process_runtime.tl	9071	3	unsafe	-	-	-
 decl	function:stdlib.process_runtime/linux-raw-memfd	function	stdlib/process_runtime.tl	2213	3	unsafe	-	-	-
 decl	function:stdlib.process_runtime/linux-raw-pipe	function	stdlib/process_runtime.tl	2199	3	unsafe	-	-	-
 decl	function:stdlib.process_runtime/linux-raw-sigmask	function	stdlib/process_runtime.tl	2355	3	unsafe	-	-	-
@@ -809,7 +809,7 @@ decl	function:stdlib.process_runtime/process-runtime-checked-byte-add	function	s
 decl	function:stdlib.process_runtime/process-runtime-checked-count-add	function	stdlib/process_runtime.tl	74	1	ordinary	-	-	-
 decl	function:stdlib.process_runtime/process-runtime-checked-layout-add	function	stdlib/process_runtime.tl	84	1	ordinary	-	-	-
 decl	function:stdlib.process_runtime/process-runtime-child-acquire	function	stdlib/process_runtime.tl	521	3	unsafe	-	-	-
-decl	function:stdlib.process_runtime/process-runtime-child-authority-cleanup	function	stdlib/process_runtime.tl	9468	1	ordinary	-	-	-
+decl	function:stdlib.process_runtime/process-runtime-child-authority-cleanup	function	stdlib/process_runtime.tl	9575	1	ordinary	-	-	-
 decl	function:stdlib.process_runtime/process-runtime-child-authority-identity	function	stdlib/process_runtime.tl	361	1	ordinary	-	-	-
 decl	function:stdlib.process_runtime/process-runtime-child-claim	function	stdlib/process_runtime.tl	602	3	unsafe	-	-	-
 decl	function:stdlib.process_runtime/process-runtime-child-lease	function	stdlib/process_runtime.tl	611	3	unsafe	-	-	-
@@ -869,7 +869,7 @@ decl	struct:stdlib.process_runtime/ProcessCaptureSizes	struct	stdlib/process_run
 decl	struct:stdlib.process_runtime/ProcessLinuxChildWait	struct	stdlib/process_runtime.tl	5359	1	ordinary	-	-	-
 decl	struct:stdlib.process_runtime/ProcessLinuxExecOutcome	struct	stdlib/process_runtime.tl	1582	1	ordinary	-	-	-
 decl	struct:stdlib.process_runtime/ProcessLinuxFailure	struct	stdlib/process_runtime.tl	1771	1	ordinary	-	-	-
-decl	struct:stdlib.process_runtime/ProcessLinuxImageStat	struct	stdlib/process_runtime.tl	9027	1	ordinary	-	-	-
+decl	struct:stdlib.process_runtime/ProcessLinuxImageStat	struct	stdlib/process_runtime.tl	9032	1	ordinary	-	-	-
 decl	struct:stdlib.process_runtime/ProcessLinuxInheritedSpawn	struct	stdlib/process_runtime.tl	1556	1	ordinary	-	-	-
 decl	struct:stdlib.process_runtime/ProcessLinuxSpawn	struct	stdlib/process_runtime.tl	1530	1	ordinary	-	-	-
 decl	struct:stdlib.process_runtime/ProcessRuntimeCapturedOutput	struct	stdlib/process_runtime.tl	1653	1	ordinary	-	-	-
@@ -880,7 +880,7 @@ decl	struct:stdlib.process_runtime/ProcessRuntimeChildInfo	struct	stdlib/process
 decl	struct:stdlib.process_runtime/ProcessRuntimeCommand	struct	stdlib/process_runtime.tl	121	1	ordinary	-	-	-
 decl	struct:stdlib.process_runtime/ProcessRuntimeEnvEntry	struct	stdlib/process_runtime.tl	48	1	ordinary	-	-	-
 decl	struct:stdlib.process_runtime/ProcessRuntimeEnvList	struct	stdlib/process_runtime.tl	54	1	ordinary	-	-	-
-decl	struct:stdlib.process_runtime/ProcessRuntimeImage	struct	stdlib/process_runtime.tl	9015	1	ordinary	-	-	-
+decl	struct:stdlib.process_runtime/ProcessRuntimeImage	struct	stdlib/process_runtime.tl	9020	1	ordinary	-	-	-
 decl	struct:stdlib.process_runtime/ProcessRuntimeMaybeString	struct	stdlib/process_runtime.tl	43	1	ordinary	-	-	-
 decl	struct:stdlib.process_runtime/ProcessRuntimeMaybeStringInfo	struct	stdlib/process_runtime.tl	104	1	ordinary	-	-	-
 decl	struct:stdlib.process_runtime/ProcessRuntimeOutput	struct	stdlib/process_runtime.tl	134	1	ordinary	-	-	-
@@ -889,7 +889,8 @@ decl	struct:stdlib.process_runtime/ProcessRuntimeStringList	struct	stdlib/proces
 decl	value:stdlib.process_runtime/process-capture-checkpoint-ms	value	stdlib/process_runtime.tl	8857	1	ordinary	-	-	-
 decl	value:stdlib.process_runtime/process-capture-limit-radix	value	stdlib/process_runtime.tl	1697	1	ordinary	-	-	-
 decl	value:stdlib.process_runtime/process-capture-max-retained	value	stdlib/process_runtime.tl	1692	1	ordinary	-	-	-
-decl	value:stdlib.process_runtime/process-image-chunk-bytes	value	stdlib/process_runtime.tl	9010	1	ordinary	-	-	-
+decl	value:stdlib.process_runtime/process-image-chunk-bytes	value	stdlib/process_runtime.tl	9015	1	ordinary	-	-	-
+decl	value:stdlib.process_runtime/process-image-indirect-path	value	stdlib/process_runtime.tl	9011	1	ordinary	-	-	-
 decl	value:stdlib.process_runtime/process-image-io	value	stdlib/process_runtime.tl	9002	1	ordinary	-	-	-
 decl	value:stdlib.process_runtime/process-image-not-executable	value	stdlib/process_runtime.tl	9006	1	ordinary	-	-	-
 decl	value:stdlib.process_runtime/process-image-not-regular	value	stdlib/process_runtime.tl	8982	1	ordinary	-	-	-
@@ -1234,18 +1235,19 @@ operation	function:stdlib.process_runtime/linux-capture-seek-retry	surface:=
 operation	function:stdlib.process_runtime/linux-capture-seek-retry	surface:begin
 operation	function:stdlib.process_runtime/linux-capture-seek-retry	surface:unsafe
 operation	function:stdlib.process_runtime/linux-capture-seek-retry	surface:while
-operation	function:stdlib.process_runtime/linux-child-chdir-retry	surface:!=
 operation	function:stdlib.process_runtime/linux-child-chdir-retry	surface:=
 operation	function:stdlib.process_runtime/linux-child-chdir-retry	surface:if
+operation	function:stdlib.process_runtime/linux-child-chdir-retry	surface:not
 operation	function:stdlib.process_runtime/linux-child-chdir-retry	surface:syscall
 operation	function:stdlib.process_runtime/linux-child-chdir-retry	surface:unsafe
-operation	function:stdlib.process_runtime/linux-child-close	surface:!=
+operation	function:stdlib.process_runtime/linux-child-close	surface:=
 operation	function:stdlib.process_runtime/linux-child-close	surface:if
+operation	function:stdlib.process_runtime/linux-child-close	surface:not
 operation	function:stdlib.process_runtime/linux-child-close	surface:syscall
 operation	function:stdlib.process_runtime/linux-child-close	surface:unsafe
-operation	function:stdlib.process_runtime/linux-child-dup2-retry	surface:!=
 operation	function:stdlib.process_runtime/linux-child-dup2-retry	surface:=
 operation	function:stdlib.process_runtime/linux-child-dup2-retry	surface:if
+operation	function:stdlib.process_runtime/linux-child-dup2-retry	surface:not
 operation	function:stdlib.process_runtime/linux-child-dup2-retry	surface:syscall
 operation	function:stdlib.process_runtime/linux-child-dup2-retry	surface:unsafe
 operation	function:stdlib.process_runtime/linux-child-execve	surface:<
@@ -1700,21 +1702,25 @@ operation	function:stdlib.process_runtime/linux-prepare-inherit	surface:if
 operation	function:stdlib.process_runtime/linux-prepare-inherit	surface:not
 operation	function:stdlib.process_runtime/linux-prepare-inherit	surface:syscall
 operation	function:stdlib.process_runtime/linux-prepare-inherit	surface:unsafe
-operation	function:stdlib.process_runtime/linux-raw-capture-read	surface:!=
+operation	function:stdlib.process_runtime/linux-raw-capture-read	surface:=
 operation	function:stdlib.process_runtime/linux-raw-capture-read	surface:if
+operation	function:stdlib.process_runtime/linux-raw-capture-read	surface:not
 operation	function:stdlib.process_runtime/linux-raw-capture-read	surface:syscall
 operation	function:stdlib.process_runtime/linux-raw-capture-read	surface:unsafe
-operation	function:stdlib.process_runtime/linux-raw-capture-seek	surface:!=
+operation	function:stdlib.process_runtime/linux-raw-capture-seek	surface:=
 operation	function:stdlib.process_runtime/linux-raw-capture-seek	surface:if
+operation	function:stdlib.process_runtime/linux-raw-capture-seek	surface:not
 operation	function:stdlib.process_runtime/linux-raw-capture-seek	surface:syscall
 operation	function:stdlib.process_runtime/linux-raw-capture-seek	surface:unsafe
-operation	function:stdlib.process_runtime/linux-raw-close	surface:!=
+operation	function:stdlib.process_runtime/linux-raw-close	surface:=
 operation	function:stdlib.process_runtime/linux-raw-close	surface:begin
 operation	function:stdlib.process_runtime/linux-raw-close	surface:if
+operation	function:stdlib.process_runtime/linux-raw-close	surface:not
 operation	function:stdlib.process_runtime/linux-raw-close	surface:syscall
 operation	function:stdlib.process_runtime/linux-raw-close	surface:unsafe
-operation	function:stdlib.process_runtime/linux-raw-exec-read	surface:!=
+operation	function:stdlib.process_runtime/linux-raw-exec-read	surface:=
 operation	function:stdlib.process_runtime/linux-raw-exec-read	surface:if
+operation	function:stdlib.process_runtime/linux-raw-exec-read	surface:not
 operation	function:stdlib.process_runtime/linux-raw-exec-read	surface:syscall
 operation	function:stdlib.process_runtime/linux-raw-exec-read	surface:unsafe
 operation	function:stdlib.process_runtime/linux-raw-image-read	surface:!=
@@ -1725,31 +1731,36 @@ operation	function:stdlib.process_runtime/linux-raw-image-seal	surface:!=
 operation	function:stdlib.process_runtime/linux-raw-image-seal	surface:if
 operation	function:stdlib.process_runtime/linux-raw-image-seal	surface:syscall
 operation	function:stdlib.process_runtime/linux-raw-image-seal	surface:unsafe
-operation	function:stdlib.process_runtime/linux-raw-memfd	surface:!=
+operation	function:stdlib.process_runtime/linux-raw-memfd	surface:=
 operation	function:stdlib.process_runtime/linux-raw-memfd	surface:if
+operation	function:stdlib.process_runtime/linux-raw-memfd	surface:not
 operation	function:stdlib.process_runtime/linux-raw-memfd	surface:syscall
 operation	function:stdlib.process_runtime/linux-raw-memfd	surface:unsafe
-operation	function:stdlib.process_runtime/linux-raw-pipe	surface:!=
+operation	function:stdlib.process_runtime/linux-raw-pipe	surface:=
 operation	function:stdlib.process_runtime/linux-raw-pipe	surface:if
+operation	function:stdlib.process_runtime/linux-raw-pipe	surface:not
 operation	function:stdlib.process_runtime/linux-raw-pipe	surface:syscall
 operation	function:stdlib.process_runtime/linux-raw-pipe	surface:unsafe
-operation	function:stdlib.process_runtime/linux-raw-sigmask	surface:!=
 operation	function:stdlib.process_runtime/linux-raw-sigmask	surface:=
 operation	function:stdlib.process_runtime/linux-raw-sigmask	surface:begin
 operation	function:stdlib.process_runtime/linux-raw-sigmask	surface:if
+operation	function:stdlib.process_runtime/linux-raw-sigmask	surface:not
 operation	function:stdlib.process_runtime/linux-raw-sigmask	surface:syscall
 operation	function:stdlib.process_runtime/linux-raw-sigmask	surface:unsafe
-operation	function:stdlib.process_runtime/linux-raw-sigpending	surface:!=
+operation	function:stdlib.process_runtime/linux-raw-sigpending	surface:=
 operation	function:stdlib.process_runtime/linux-raw-sigpending	surface:if
+operation	function:stdlib.process_runtime/linux-raw-sigpending	surface:not
 operation	function:stdlib.process_runtime/linux-raw-sigpending	surface:syscall
 operation	function:stdlib.process_runtime/linux-raw-sigpending	surface:unsafe
-operation	function:stdlib.process_runtime/linux-raw-sigtimedwait	surface:!=
+operation	function:stdlib.process_runtime/linux-raw-sigtimedwait	surface:=
 operation	function:stdlib.process_runtime/linux-raw-sigtimedwait	surface:begin
 operation	function:stdlib.process_runtime/linux-raw-sigtimedwait	surface:if
+operation	function:stdlib.process_runtime/linux-raw-sigtimedwait	surface:not
 operation	function:stdlib.process_runtime/linux-raw-sigtimedwait	surface:syscall
 operation	function:stdlib.process_runtime/linux-raw-sigtimedwait	surface:unsafe
-operation	function:stdlib.process_runtime/linux-raw-stdin-write	surface:!=
+operation	function:stdlib.process_runtime/linux-raw-stdin-write	surface:=
 operation	function:stdlib.process_runtime/linux-raw-stdin-write	surface:if
+operation	function:stdlib.process_runtime/linux-raw-stdin-write	surface:not
 operation	function:stdlib.process_runtime/linux-raw-stdin-write	surface:syscall
 operation	function:stdlib.process_runtime/linux-raw-stdin-write	surface:unsafe
 operation	function:stdlib.process_runtime/linux-raw-wait	surface:!=
@@ -2256,16 +2267,15 @@ reaches-operation	function:stdlib.process_runtime/capture-packed-caps	surface:-
 reaches-operation	function:stdlib.process_runtime/capture-packed-caps	surface:<
 reaches-operation	function:stdlib.process_runtime/capture-packed-caps	surface:if
 reaches-operation	function:stdlib.process_runtime/capture-packed-caps	surface:neg
-reaches-operation	function:stdlib.process_runtime/capture-read-chunk	surface:!=
 reaches-operation	function:stdlib.process_runtime/capture-read-chunk	surface:=
 reaches-operation	function:stdlib.process_runtime/capture-read-chunk	surface:begin
 reaches-operation	function:stdlib.process_runtime/capture-read-chunk	surface:cast
 reaches-operation	function:stdlib.process_runtime/capture-read-chunk	surface:if
+reaches-operation	function:stdlib.process_runtime/capture-read-chunk	surface:not
 reaches-operation	function:stdlib.process_runtime/capture-read-chunk	surface:ptr->int
 reaches-operation	function:stdlib.process_runtime/capture-read-chunk	surface:syscall
 reaches-operation	function:stdlib.process_runtime/capture-read-chunk	surface:unsafe
 reaches-operation	function:stdlib.process_runtime/capture-read-chunk	surface:while
-reaches-operation	function:stdlib.process_runtime/capture-read-exact	surface:!=
 reaches-operation	function:stdlib.process_runtime/capture-read-exact	surface:+
 reaches-operation	function:stdlib.process_runtime/capture-read-exact	surface:-
 reaches-operation	function:stdlib.process_runtime/capture-read-exact	surface:<
@@ -2277,6 +2287,7 @@ reaches-operation	function:stdlib.process_runtime/capture-read-exact	surface:arr
 reaches-operation	function:stdlib.process_runtime/capture-read-exact	surface:begin
 reaches-operation	function:stdlib.process_runtime/capture-read-exact	surface:cast
 reaches-operation	function:stdlib.process_runtime/capture-read-exact	surface:if
+reaches-operation	function:stdlib.process_runtime/capture-read-exact	surface:not
 reaches-operation	function:stdlib.process_runtime/capture-read-exact	surface:ptr->int
 reaches-operation	function:stdlib.process_runtime/capture-read-exact	surface:ptr-cast
 reaches-operation	function:stdlib.process_runtime/capture-read-exact	surface:ptr-offset
@@ -2284,10 +2295,10 @@ reaches-operation	function:stdlib.process_runtime/capture-read-exact	surface:ret
 reaches-operation	function:stdlib.process_runtime/capture-read-exact	surface:syscall
 reaches-operation	function:stdlib.process_runtime/capture-read-exact	surface:unsafe
 reaches-operation	function:stdlib.process_runtime/capture-read-exact	surface:while
-reaches-operation	function:stdlib.process_runtime/capture-seek	surface:!=
 reaches-operation	function:stdlib.process_runtime/capture-seek	surface:=
 reaches-operation	function:stdlib.process_runtime/capture-seek	surface:begin
 reaches-operation	function:stdlib.process_runtime/capture-seek	surface:if
+reaches-operation	function:stdlib.process_runtime/capture-seek	surface:not
 reaches-operation	function:stdlib.process_runtime/capture-seek	surface:syscall
 reaches-operation	function:stdlib.process_runtime/capture-seek	surface:unsafe
 reaches-operation	function:stdlib.process_runtime/capture-seek	surface:while
@@ -2742,25 +2753,26 @@ reaches-operation	function:stdlib.process_runtime/linux-build-policy-envp	surfac
 reaches-operation	function:stdlib.process_runtime/linux-build-policy-envp	surface:syscall
 reaches-operation	function:stdlib.process_runtime/linux-build-policy-envp	surface:unsafe
 reaches-operation	function:stdlib.process_runtime/linux-build-policy-envp	surface:while
-reaches-operation	function:stdlib.process_runtime/linux-capture-seek-retry	surface:!=
 reaches-operation	function:stdlib.process_runtime/linux-capture-seek-retry	surface:=
 reaches-operation	function:stdlib.process_runtime/linux-capture-seek-retry	surface:begin
 reaches-operation	function:stdlib.process_runtime/linux-capture-seek-retry	surface:if
+reaches-operation	function:stdlib.process_runtime/linux-capture-seek-retry	surface:not
 reaches-operation	function:stdlib.process_runtime/linux-capture-seek-retry	surface:syscall
 reaches-operation	function:stdlib.process_runtime/linux-capture-seek-retry	surface:unsafe
 reaches-operation	function:stdlib.process_runtime/linux-capture-seek-retry	surface:while
-reaches-operation	function:stdlib.process_runtime/linux-child-chdir-retry	surface:!=
 reaches-operation	function:stdlib.process_runtime/linux-child-chdir-retry	surface:=
 reaches-operation	function:stdlib.process_runtime/linux-child-chdir-retry	surface:if
+reaches-operation	function:stdlib.process_runtime/linux-child-chdir-retry	surface:not
 reaches-operation	function:stdlib.process_runtime/linux-child-chdir-retry	surface:syscall
 reaches-operation	function:stdlib.process_runtime/linux-child-chdir-retry	surface:unsafe
-reaches-operation	function:stdlib.process_runtime/linux-child-close	surface:!=
+reaches-operation	function:stdlib.process_runtime/linux-child-close	surface:=
 reaches-operation	function:stdlib.process_runtime/linux-child-close	surface:if
+reaches-operation	function:stdlib.process_runtime/linux-child-close	surface:not
 reaches-operation	function:stdlib.process_runtime/linux-child-close	surface:syscall
 reaches-operation	function:stdlib.process_runtime/linux-child-close	surface:unsafe
-reaches-operation	function:stdlib.process_runtime/linux-child-dup2-retry	surface:!=
 reaches-operation	function:stdlib.process_runtime/linux-child-dup2-retry	surface:=
 reaches-operation	function:stdlib.process_runtime/linux-child-dup2-retry	surface:if
+reaches-operation	function:stdlib.process_runtime/linux-child-dup2-retry	surface:not
 reaches-operation	function:stdlib.process_runtime/linux-child-dup2-retry	surface:syscall
 reaches-operation	function:stdlib.process_runtime/linux-child-dup2-retry	surface:unsafe
 reaches-operation	function:stdlib.process_runtime/linux-child-execve	surface:<
@@ -2834,7 +2846,6 @@ reaches-operation	function:stdlib.process_runtime/linux-children-waitable?	surfa
 reaches-operation	function:stdlib.process_runtime/linux-children-waitable?	surface:ptr->int
 reaches-operation	function:stdlib.process_runtime/linux-children-waitable?	surface:syscall
 reaches-operation	function:stdlib.process_runtime/linux-children-waitable?	surface:unsafe
-reaches-operation	function:stdlib.process_runtime/linux-cleanup-inherited-spawn	surface:!=
 reaches-operation	function:stdlib.process_runtime/linux-cleanup-inherited-spawn	surface:<
 reaches-operation	function:stdlib.process_runtime/linux-cleanup-inherited-spawn	surface:=
 reaches-operation	function:stdlib.process_runtime/linux-cleanup-inherited-spawn	surface:begin
@@ -2842,7 +2853,6 @@ reaches-operation	function:stdlib.process_runtime/linux-cleanup-inherited-spawn	
 reaches-operation	function:stdlib.process_runtime/linux-cleanup-inherited-spawn	surface:not
 reaches-operation	function:stdlib.process_runtime/linux-cleanup-inherited-spawn	surface:syscall
 reaches-operation	function:stdlib.process_runtime/linux-cleanup-inherited-spawn	surface:unsafe
-reaches-operation	function:stdlib.process_runtime/linux-cleanup-spawn	surface:!=
 reaches-operation	function:stdlib.process_runtime/linux-cleanup-spawn	surface:<
 reaches-operation	function:stdlib.process_runtime/linux-cleanup-spawn	surface:=
 reaches-operation	function:stdlib.process_runtime/linux-cleanup-spawn	surface:begin
@@ -2850,7 +2860,6 @@ reaches-operation	function:stdlib.process_runtime/linux-cleanup-spawn	surface:if
 reaches-operation	function:stdlib.process_runtime/linux-cleanup-spawn	surface:not
 reaches-operation	function:stdlib.process_runtime/linux-cleanup-spawn	surface:syscall
 reaches-operation	function:stdlib.process_runtime/linux-cleanup-spawn	surface:unsafe
-reaches-operation	function:stdlib.process_runtime/linux-close-captures	surface:!=
 reaches-operation	function:stdlib.process_runtime/linux-close-captures	surface:<
 reaches-operation	function:stdlib.process_runtime/linux-close-captures	surface:=
 reaches-operation	function:stdlib.process_runtime/linux-close-captures	surface:begin
@@ -2858,13 +2867,13 @@ reaches-operation	function:stdlib.process_runtime/linux-close-captures	surface:i
 reaches-operation	function:stdlib.process_runtime/linux-close-captures	surface:not
 reaches-operation	function:stdlib.process_runtime/linux-close-captures	surface:syscall
 reaches-operation	function:stdlib.process_runtime/linux-close-captures	surface:unsafe
-reaches-operation	function:stdlib.process_runtime/linux-close-if	surface:!=
 reaches-operation	function:stdlib.process_runtime/linux-close-if	surface:<
+reaches-operation	function:stdlib.process_runtime/linux-close-if	surface:=
 reaches-operation	function:stdlib.process_runtime/linux-close-if	surface:begin
 reaches-operation	function:stdlib.process_runtime/linux-close-if	surface:if
+reaches-operation	function:stdlib.process_runtime/linux-close-if	surface:not
 reaches-operation	function:stdlib.process_runtime/linux-close-if	surface:syscall
 reaches-operation	function:stdlib.process_runtime/linux-close-if	surface:unsafe
-reaches-operation	function:stdlib.process_runtime/linux-consume-sigpipe	surface:!=
 reaches-operation	function:stdlib.process_runtime/linux-consume-sigpipe	surface:<
 reaches-operation	function:stdlib.process_runtime/linux-consume-sigpipe	surface:=
 reaches-operation	function:stdlib.process_runtime/linux-consume-sigpipe	surface:__tl_array-data
@@ -2873,6 +2882,7 @@ reaches-operation	function:stdlib.process_runtime/linux-consume-sigpipe	surface:
 reaches-operation	function:stdlib.process_runtime/linux-consume-sigpipe	surface:begin
 reaches-operation	function:stdlib.process_runtime/linux-consume-sigpipe	surface:cast
 reaches-operation	function:stdlib.process_runtime/linux-consume-sigpipe	surface:if
+reaches-operation	function:stdlib.process_runtime/linux-consume-sigpipe	surface:not
 reaches-operation	function:stdlib.process_runtime/linux-consume-sigpipe	surface:ptr->int
 reaches-operation	function:stdlib.process_runtime/linux-consume-sigpipe	surface:ptr-cast
 reaches-operation	function:stdlib.process_runtime/linux-consume-sigpipe	surface:syscall
@@ -2988,7 +2998,6 @@ reaches-operation	function:stdlib.process_runtime/linux-contained-kill-group	sur
 reaches-operation	function:stdlib.process_runtime/linux-contained-kill-group	surface:neg
 reaches-operation	function:stdlib.process_runtime/linux-contained-kill-group	surface:syscall
 reaches-operation	function:stdlib.process_runtime/linux-contained-kill-group	surface:unsafe
-reaches-operation	function:stdlib.process_runtime/linux-contained-launch	surface:!=
 reaches-operation	function:stdlib.process_runtime/linux-contained-launch	surface:*
 reaches-operation	function:stdlib.process_runtime/linux-contained-launch	surface:+
 reaches-operation	function:stdlib.process_runtime/linux-contained-launch	surface:-
@@ -3230,7 +3239,6 @@ reaches-operation	function:stdlib.process_runtime/linux-envp	surface:program-arg
 reaches-operation	function:stdlib.process_runtime/linux-envp	surface:program-argv
 reaches-operation	function:stdlib.process_runtime/linux-envp	surface:ptr-offset
 reaches-operation	function:stdlib.process_runtime/linux-envp	surface:unsafe
-reaches-operation	function:stdlib.process_runtime/linux-exec-child	surface:!=
 reaches-operation	function:stdlib.process_runtime/linux-exec-child	surface:*
 reaches-operation	function:stdlib.process_runtime/linux-exec-child	surface:+
 reaches-operation	function:stdlib.process_runtime/linux-exec-child	surface:-
@@ -3245,7 +3253,6 @@ reaches-operation	function:stdlib.process_runtime/linux-exec-child	surface:if
 reaches-operation	function:stdlib.process_runtime/linux-exec-child	surface:not
 reaches-operation	function:stdlib.process_runtime/linux-exec-child	surface:syscall
 reaches-operation	function:stdlib.process_runtime/linux-exec-child	surface:unsafe
-reaches-operation	function:stdlib.process_runtime/linux-exec-child-inherit	surface:!=
 reaches-operation	function:stdlib.process_runtime/linux-exec-child-inherit	surface:*
 reaches-operation	function:stdlib.process_runtime/linux-exec-child-inherit	surface:+
 reaches-operation	function:stdlib.process_runtime/linux-exec-child-inherit	surface:-
@@ -3363,7 +3370,6 @@ reaches-operation	function:stdlib.process_runtime/linux-failure-output	surface:w
 reaches-operation	function:stdlib.process_runtime/linux-failure-present?	surface:=
 reaches-operation	function:stdlib.process_runtime/linux-failure-present?	surface:if
 reaches-operation	function:stdlib.process_runtime/linux-failure-present?	surface:not
-reaches-operation	function:stdlib.process_runtime/linux-feed-stdin	surface:!=
 reaches-operation	function:stdlib.process_runtime/linux-feed-stdin	surface:+
 reaches-operation	function:stdlib.process_runtime/linux-feed-stdin	surface:-
 reaches-operation	function:stdlib.process_runtime/linux-feed-stdin	surface:<
@@ -3384,7 +3390,6 @@ reaches-operation	function:stdlib.process_runtime/linux-feed-stdin	surface:ptr-c
 reaches-operation	function:stdlib.process_runtime/linux-feed-stdin	surface:syscall
 reaches-operation	function:stdlib.process_runtime/linux-feed-stdin	surface:unsafe
 reaches-operation	function:stdlib.process_runtime/linux-feed-stdin	surface:while
-reaches-operation	function:stdlib.process_runtime/linux-finalize-contained	surface:!=
 reaches-operation	function:stdlib.process_runtime/linux-finalize-contained	surface:*
 reaches-operation	function:stdlib.process_runtime/linux-finalize-contained	surface:+
 reaches-operation	function:stdlib.process_runtime/linux-finalize-contained	surface:-
@@ -3487,7 +3492,6 @@ reaches-operation	function:stdlib.process_runtime/linux-image-fail	surface:begin
 reaches-operation	function:stdlib.process_runtime/linux-image-fail	surface:if
 reaches-operation	function:stdlib.process_runtime/linux-image-fail	surface:syscall
 reaches-operation	function:stdlib.process_runtime/linux-image-fail	surface:unsafe
-reaches-operation	function:stdlib.process_runtime/linux-image-memfd	surface:!=
 reaches-operation	function:stdlib.process_runtime/linux-image-memfd	surface:+
 reaches-operation	function:stdlib.process_runtime/linux-image-memfd	surface:<
 reaches-operation	function:stdlib.process_runtime/linux-image-memfd	surface:=
@@ -3499,6 +3503,7 @@ reaches-operation	function:stdlib.process_runtime/linux-image-memfd	surface:__tl
 reaches-operation	function:stdlib.process_runtime/linux-image-memfd	surface:begin
 reaches-operation	function:stdlib.process_runtime/linux-image-memfd	surface:cast
 reaches-operation	function:stdlib.process_runtime/linux-image-memfd	surface:if
+reaches-operation	function:stdlib.process_runtime/linux-image-memfd	surface:not
 reaches-operation	function:stdlib.process_runtime/linux-image-memfd	surface:ptr->int
 reaches-operation	function:stdlib.process_runtime/linux-image-memfd	surface:ptr-cast
 reaches-operation	function:stdlib.process_runtime/linux-image-memfd	surface:ptr-offset
@@ -3737,7 +3742,6 @@ reaches-operation	function:stdlib.process_runtime/linux-output-parent	surface:st
 reaches-operation	function:stdlib.process_runtime/linux-output-parent	surface:syscall
 reaches-operation	function:stdlib.process_runtime/linux-output-parent	surface:unsafe
 reaches-operation	function:stdlib.process_runtime/linux-output-parent	surface:while
-reaches-operation	function:stdlib.process_runtime/linux-prepare	surface:!=
 reaches-operation	function:stdlib.process_runtime/linux-prepare	surface:+
 reaches-operation	function:stdlib.process_runtime/linux-prepare	surface:-
 reaches-operation	function:stdlib.process_runtime/linux-prepare	surface:<
@@ -3772,7 +3776,6 @@ reaches-operation	function:stdlib.process_runtime/linux-prepare	surface:string-r
 reaches-operation	function:stdlib.process_runtime/linux-prepare	surface:syscall
 reaches-operation	function:stdlib.process_runtime/linux-prepare	surface:unsafe
 reaches-operation	function:stdlib.process_runtime/linux-prepare	surface:while
-reaches-operation	function:stdlib.process_runtime/linux-prepare-inherit	surface:!=
 reaches-operation	function:stdlib.process_runtime/linux-prepare-inherit	surface:+
 reaches-operation	function:stdlib.process_runtime/linux-prepare-inherit	surface:-
 reaches-operation	function:stdlib.process_runtime/linux-prepare-inherit	surface:<
@@ -3807,21 +3810,25 @@ reaches-operation	function:stdlib.process_runtime/linux-prepare-inherit	surface:
 reaches-operation	function:stdlib.process_runtime/linux-prepare-inherit	surface:syscall
 reaches-operation	function:stdlib.process_runtime/linux-prepare-inherit	surface:unsafe
 reaches-operation	function:stdlib.process_runtime/linux-prepare-inherit	surface:while
-reaches-operation	function:stdlib.process_runtime/linux-raw-capture-read	surface:!=
+reaches-operation	function:stdlib.process_runtime/linux-raw-capture-read	surface:=
 reaches-operation	function:stdlib.process_runtime/linux-raw-capture-read	surface:if
+reaches-operation	function:stdlib.process_runtime/linux-raw-capture-read	surface:not
 reaches-operation	function:stdlib.process_runtime/linux-raw-capture-read	surface:syscall
 reaches-operation	function:stdlib.process_runtime/linux-raw-capture-read	surface:unsafe
-reaches-operation	function:stdlib.process_runtime/linux-raw-capture-seek	surface:!=
+reaches-operation	function:stdlib.process_runtime/linux-raw-capture-seek	surface:=
 reaches-operation	function:stdlib.process_runtime/linux-raw-capture-seek	surface:if
+reaches-operation	function:stdlib.process_runtime/linux-raw-capture-seek	surface:not
 reaches-operation	function:stdlib.process_runtime/linux-raw-capture-seek	surface:syscall
 reaches-operation	function:stdlib.process_runtime/linux-raw-capture-seek	surface:unsafe
-reaches-operation	function:stdlib.process_runtime/linux-raw-close	surface:!=
+reaches-operation	function:stdlib.process_runtime/linux-raw-close	surface:=
 reaches-operation	function:stdlib.process_runtime/linux-raw-close	surface:begin
 reaches-operation	function:stdlib.process_runtime/linux-raw-close	surface:if
+reaches-operation	function:stdlib.process_runtime/linux-raw-close	surface:not
 reaches-operation	function:stdlib.process_runtime/linux-raw-close	surface:syscall
 reaches-operation	function:stdlib.process_runtime/linux-raw-close	surface:unsafe
-reaches-operation	function:stdlib.process_runtime/linux-raw-exec-read	surface:!=
+reaches-operation	function:stdlib.process_runtime/linux-raw-exec-read	surface:=
 reaches-operation	function:stdlib.process_runtime/linux-raw-exec-read	surface:if
+reaches-operation	function:stdlib.process_runtime/linux-raw-exec-read	surface:not
 reaches-operation	function:stdlib.process_runtime/linux-raw-exec-read	surface:syscall
 reaches-operation	function:stdlib.process_runtime/linux-raw-exec-read	surface:unsafe
 reaches-operation	function:stdlib.process_runtime/linux-raw-image-read	surface:!=
@@ -3832,31 +3839,36 @@ reaches-operation	function:stdlib.process_runtime/linux-raw-image-seal	surface:!
 reaches-operation	function:stdlib.process_runtime/linux-raw-image-seal	surface:if
 reaches-operation	function:stdlib.process_runtime/linux-raw-image-seal	surface:syscall
 reaches-operation	function:stdlib.process_runtime/linux-raw-image-seal	surface:unsafe
-reaches-operation	function:stdlib.process_runtime/linux-raw-memfd	surface:!=
+reaches-operation	function:stdlib.process_runtime/linux-raw-memfd	surface:=
 reaches-operation	function:stdlib.process_runtime/linux-raw-memfd	surface:if
+reaches-operation	function:stdlib.process_runtime/linux-raw-memfd	surface:not
 reaches-operation	function:stdlib.process_runtime/linux-raw-memfd	surface:syscall
 reaches-operation	function:stdlib.process_runtime/linux-raw-memfd	surface:unsafe
-reaches-operation	function:stdlib.process_runtime/linux-raw-pipe	surface:!=
+reaches-operation	function:stdlib.process_runtime/linux-raw-pipe	surface:=
 reaches-operation	function:stdlib.process_runtime/linux-raw-pipe	surface:if
+reaches-operation	function:stdlib.process_runtime/linux-raw-pipe	surface:not
 reaches-operation	function:stdlib.process_runtime/linux-raw-pipe	surface:syscall
 reaches-operation	function:stdlib.process_runtime/linux-raw-pipe	surface:unsafe
-reaches-operation	function:stdlib.process_runtime/linux-raw-sigmask	surface:!=
 reaches-operation	function:stdlib.process_runtime/linux-raw-sigmask	surface:=
 reaches-operation	function:stdlib.process_runtime/linux-raw-sigmask	surface:begin
 reaches-operation	function:stdlib.process_runtime/linux-raw-sigmask	surface:if
+reaches-operation	function:stdlib.process_runtime/linux-raw-sigmask	surface:not
 reaches-operation	function:stdlib.process_runtime/linux-raw-sigmask	surface:syscall
 reaches-operation	function:stdlib.process_runtime/linux-raw-sigmask	surface:unsafe
-reaches-operation	function:stdlib.process_runtime/linux-raw-sigpending	surface:!=
+reaches-operation	function:stdlib.process_runtime/linux-raw-sigpending	surface:=
 reaches-operation	function:stdlib.process_runtime/linux-raw-sigpending	surface:if
+reaches-operation	function:stdlib.process_runtime/linux-raw-sigpending	surface:not
 reaches-operation	function:stdlib.process_runtime/linux-raw-sigpending	surface:syscall
 reaches-operation	function:stdlib.process_runtime/linux-raw-sigpending	surface:unsafe
-reaches-operation	function:stdlib.process_runtime/linux-raw-sigtimedwait	surface:!=
+reaches-operation	function:stdlib.process_runtime/linux-raw-sigtimedwait	surface:=
 reaches-operation	function:stdlib.process_runtime/linux-raw-sigtimedwait	surface:begin
 reaches-operation	function:stdlib.process_runtime/linux-raw-sigtimedwait	surface:if
+reaches-operation	function:stdlib.process_runtime/linux-raw-sigtimedwait	surface:not
 reaches-operation	function:stdlib.process_runtime/linux-raw-sigtimedwait	surface:syscall
 reaches-operation	function:stdlib.process_runtime/linux-raw-sigtimedwait	surface:unsafe
-reaches-operation	function:stdlib.process_runtime/linux-raw-stdin-write	surface:!=
+reaches-operation	function:stdlib.process_runtime/linux-raw-stdin-write	surface:=
 reaches-operation	function:stdlib.process_runtime/linux-raw-stdin-write	surface:if
+reaches-operation	function:stdlib.process_runtime/linux-raw-stdin-write	surface:not
 reaches-operation	function:stdlib.process_runtime/linux-raw-stdin-write	surface:syscall
 reaches-operation	function:stdlib.process_runtime/linux-raw-stdin-write	surface:unsafe
 reaches-operation	function:stdlib.process_runtime/linux-raw-wait	surface:!=
@@ -3917,6 +3929,7 @@ reaches-operation	function:stdlib.process_runtime/linux-read-capture	surface:arr
 reaches-operation	function:stdlib.process_runtime/linux-read-capture	surface:begin
 reaches-operation	function:stdlib.process_runtime/linux-read-capture	surface:cast
 reaches-operation	function:stdlib.process_runtime/linux-read-capture	surface:if
+reaches-operation	function:stdlib.process_runtime/linux-read-capture	surface:not
 reaches-operation	function:stdlib.process_runtime/linux-read-capture	surface:ptr->int
 reaches-operation	function:stdlib.process_runtime/linux-read-capture	surface:ptr-cast
 reaches-operation	function:stdlib.process_runtime/linux-read-capture	surface:ptr-offset
@@ -3924,7 +3937,6 @@ reaches-operation	function:stdlib.process_runtime/linux-read-capture	surface:ret
 reaches-operation	function:stdlib.process_runtime/linux-read-capture	surface:syscall
 reaches-operation	function:stdlib.process_runtime/linux-read-capture	surface:unsafe
 reaches-operation	function:stdlib.process_runtime/linux-read-capture	surface:while
-reaches-operation	function:stdlib.process_runtime/linux-read-exec-status	surface:!=
 reaches-operation	function:stdlib.process_runtime/linux-read-exec-status	surface:+
 reaches-operation	function:stdlib.process_runtime/linux-read-exec-status	surface:-
 reaches-operation	function:stdlib.process_runtime/linux-read-exec-status	surface:<
@@ -4088,7 +4100,6 @@ reaches-operation	function:stdlib.process_runtime/linux-settle-contained	surface
 reaches-operation	function:stdlib.process_runtime/linux-settle-contained	surface:syscall
 reaches-operation	function:stdlib.process_runtime/linux-settle-contained	surface:unsafe
 reaches-operation	function:stdlib.process_runtime/linux-settle-contained	surface:while
-reaches-operation	function:stdlib.process_runtime/linux-settle-unwaitable-contained	surface:!=
 reaches-operation	function:stdlib.process_runtime/linux-settle-unwaitable-contained	surface:*
 reaches-operation	function:stdlib.process_runtime/linux-settle-unwaitable-contained	surface:+
 reaches-operation	function:stdlib.process_runtime/linux-settle-unwaitable-contained	surface:-
@@ -4320,7 +4331,6 @@ reaches-operation	function:stdlib.process_runtime/linux-start-reserved	surface:s
 reaches-operation	function:stdlib.process_runtime/linux-start-reserved	surface:syscall
 reaches-operation	function:stdlib.process_runtime/linux-start-reserved	surface:unsafe
 reaches-operation	function:stdlib.process_runtime/linux-start-reserved	surface:while
-reaches-operation	function:stdlib.process_runtime/linux-stdin-memfd	surface:!=
 reaches-operation	function:stdlib.process_runtime/linux-stdin-memfd	surface:+
 reaches-operation	function:stdlib.process_runtime/linux-stdin-memfd	surface:-
 reaches-operation	function:stdlib.process_runtime/linux-stdin-memfd	surface:<
@@ -4422,7 +4432,6 @@ reaches-operation	function:stdlib.process_runtime/linux-wait-retry	surface:retur
 reaches-operation	function:stdlib.process_runtime/linux-wait-retry	surface:syscall
 reaches-operation	function:stdlib.process_runtime/linux-wait-retry	surface:unsafe
 reaches-operation	function:stdlib.process_runtime/linux-wait-retry	surface:while
-reaches-operation	function:stdlib.process_runtime/linux-write-all	surface:!=
 reaches-operation	function:stdlib.process_runtime/linux-write-all	surface:+
 reaches-operation	function:stdlib.process_runtime/linux-write-all	surface:-
 reaches-operation	function:stdlib.process_runtime/linux-write-all	surface:<
@@ -4916,7 +4925,6 @@ reaches-operation	function:stdlib.process_runtime/process-runtime-terminate-and-
 reaches-operation	function:stdlib.process_runtime/process-runtime-terminate-and-wait	surface:syscall
 reaches-operation	function:stdlib.process_runtime/process-runtime-terminate-and-wait	surface:unsafe
 reaches-operation	function:stdlib.process_runtime/process-runtime-terminate-and-wait	surface:while
-reaches-operation	function:stdlib.process_runtime/process-runtime-unwaitable-contained-error	surface:!=
 reaches-operation	function:stdlib.process_runtime/process-runtime-unwaitable-contained-error	surface:*
 reaches-operation	function:stdlib.process_runtime/process-runtime-unwaitable-contained-error	surface:+
 reaches-operation	function:stdlib.process_runtime/process-runtime-unwaitable-contained-error	surface:-
@@ -5989,6 +5997,7 @@ scc	value:stdlib.process_runtime/process-capture-checkpoint-ms	value:stdlib.proc
 scc	value:stdlib.process_runtime/process-capture-limit-radix	value:stdlib.process_runtime/process-capture-limit-radix
 scc	value:stdlib.process_runtime/process-capture-max-retained	value:stdlib.process_runtime/process-capture-max-retained
 scc	value:stdlib.process_runtime/process-image-chunk-bytes	value:stdlib.process_runtime/process-image-chunk-bytes
+scc	value:stdlib.process_runtime/process-image-indirect-path	value:stdlib.process_runtime/process-image-indirect-path
 scc	value:stdlib.process_runtime/process-image-io	value:stdlib.process_runtime/process-image-io
 scc	value:stdlib.process_runtime/process-image-not-executable	value:stdlib.process_runtime/process-image-not-executable
 scc	value:stdlib.process_runtime/process-image-not-regular	value:stdlib.process_runtime/process-image-not-regular
@@ -6693,6 +6702,10 @@ call	function:stdlib.process_runtime/windows-failure-error	function:stdlib.strin
 call	function:stdlib.process_runtime/windows-failure-error	function:stdlib.string/concat5
 call	function:stdlib.process_runtime/windows-failure-error	function:stdlib.string/copy
 call	function:stdlib.process_runtime/windows-failure-error	function:stdlib.string/int->string
+call	function:stdlib.process_runtime/windows-final-path-names?	function:stdlib.process_runtime/env-name-fold-byte
+call	function:stdlib.process_runtime/windows-final-path-names?	function:stdlib.process_runtime/windows-final-unit
+call	function:stdlib.process_runtime/windows-final-path-names?	function:stdlib.process_runtime/windows-path-unit
+call	function:stdlib.process_runtime/windows-final-path-names?	function:stdlib.string/string-length
 call	function:stdlib.process_runtime/windows-finalize-contained	function:stdlib.process_runtime/windows-drain-job
 call	function:stdlib.process_runtime/windows-finalize-contained	function:stdlib.process_runtime/windows-failure-error
 call	function:stdlib.process_runtime/windows-finalize-contained	function:stdlib.process_runtime/windows-release-contained
@@ -6723,10 +6736,12 @@ call	function:stdlib.process_runtime/windows-image-read-at	function:stdlib.proce
 call	function:stdlib.process_runtime/windows-image-seal	extern:stdlib.process_runtime/win-close-handle
 call	function:stdlib.process_runtime/windows-image-seal	extern:stdlib.process_runtime/win-create-file
 call	function:stdlib.process_runtime/windows-image-seal	extern:stdlib.process_runtime/win-get-file-size-ex
+call	function:stdlib.process_runtime/windows-image-seal	extern:stdlib.process_runtime/win-get-final-path-name
 call	function:stdlib.process_runtime/windows-image-seal	function:stdlib.io/c-string
 call	function:stdlib.process_runtime/windows-image-seal	function:stdlib.process_runtime/image-failure
 call	function:stdlib.process_runtime/windows-image-seal	function:stdlib.process_runtime/image-script-prefix?
 call	function:stdlib.process_runtime/windows-image-seal	function:stdlib.process_runtime/windows-capture-error
+call	function:stdlib.process_runtime/windows-image-seal	function:stdlib.process_runtime/windows-final-path-names?
 call	function:stdlib.process_runtime/windows-image-seal	function:stdlib.process_runtime/windows-image-read-at
 call	function:stdlib.process_runtime/windows-job-member-list	extern:stdlib.process_runtime/win-query-job-information
 call	function:stdlib.process_runtime/windows-job-member-list	extern:stdlib.process_runtime/win-sleep
@@ -6762,6 +6777,8 @@ call	function:stdlib.process_runtime/windows-observe-child	function:stdlib.proce
 call	function:stdlib.process_runtime/windows-observe-child	function:stdlib.process_runtime/windows-failure-error
 call	function:stdlib.process_runtime/windows-observe-child	function:stdlib.process_runtime/windows-last-error
 call	function:stdlib.process_runtime/windows-observe-child	function:stdlib.process_runtime/windows-process-wait
+call	function:stdlib.process_runtime/windows-path-unit	function:stdlib.process_runtime/env-name-fold-byte
+call	function:stdlib.process_runtime/windows-path-unit	function:stdlib.string/string-ref
 call	function:stdlib.process_runtime/windows-pin-job-member	extern:stdlib.process_runtime/win-is-process-in-job
 call	function:stdlib.process_runtime/windows-pin-job-member	extern:stdlib.process_runtime/win-open-job-member
 call	function:stdlib.process_runtime/windows-pin-job-member	function:stdlib.process_runtime/windows-cleanup-failed
@@ -6917,7 +6934,7 @@ decl	enum:stdlib.process_runtime/ProcessRuntimeChildObservation	enum	stdlib/proc
 decl	enum:stdlib.process_runtime/ProcessRuntimeChildReservation	enum	stdlib/process_runtime.tl	228	1	ordinary	-	-	-
 decl	enum:stdlib.process_runtime/ProcessRuntimeContainedSettlement	enum	stdlib/process_runtime.tl	218	1	ordinary	-	-	-
 decl	enum:stdlib.process_runtime/ProcessRuntimeError	enum	stdlib/process_runtime.tl	150	1	ordinary	-	-	-
-decl	enum:stdlib.process_runtime/ProcessRuntimeImageRead	enum	stdlib/process_runtime.tl	9021	1	ordinary	-	-	-
+decl	enum:stdlib.process_runtime/ProcessRuntimeImageRead	enum	stdlib/process_runtime.tl	9026	1	ordinary	-	-	-
 decl	enum:stdlib.process_runtime/ProcessWindowsCaptureProtection	enum	stdlib/process_runtime.tl	1619	3	ordinary	-	-	-
 decl	enum:stdlib.process_runtime/ResultProcessRuntimeChild	enum	stdlib/process_runtime.tl	177	1	ordinary	-	-	-
 decl	enum:stdlib.process_runtime/ResultProcessRuntimeOutput	enum	stdlib/process_runtime.tl	157	1	ordinary	-	-	-
@@ -6934,6 +6951,7 @@ decl	extern:stdlib.process_runtime/win-get-current-process	extern	stdlib/process
 decl	extern:stdlib.process_runtime/win-get-environment-strings	extern	stdlib/process_runtime.tl	1050	5	unsafe	-	-	-
 decl	extern:stdlib.process_runtime/win-get-exit-code	extern	stdlib/process_runtime.tl	1147	5	unsafe	-	-	-
 decl	extern:stdlib.process_runtime/win-get-file-size-ex	extern	stdlib/process_runtime.tl	3743	5	unsafe	-	-	-
+decl	extern:stdlib.process_runtime/win-get-final-path-name	extern	stdlib/process_runtime.tl	9375	5	unsafe	-	-	-
 decl	extern:stdlib.process_runtime/win-get-last-error	extern	stdlib/process_runtime.tl	1060	5	unsafe	-	-	-
 decl	extern:stdlib.process_runtime/win-get-process-heap	extern	stdlib/process_runtime.tl	6520	5	unsafe	-	-	-
 decl	extern:stdlib.process_runtime/win-get-std-handle	extern	stdlib/process_runtime.tl	1195	5	unsafe	-	-	-
@@ -7008,11 +7026,11 @@ decl	function:stdlib.process_runtime/env-policy-error	function	stdlib/process_ru
 decl	function:stdlib.process_runtime/env-unset-cons	function	stdlib/process_runtime.tl	700	1	ordinary	-	-	-
 decl	function:stdlib.process_runtime/env-windows-order	function	stdlib/process_runtime.tl	1474	1	ordinary	-	-	-
 decl	function:stdlib.process_runtime/finish-bounded-child-output	function	stdlib/process_runtime.tl	8788	3	unsafe	-	-	-
-decl	function:stdlib.process_runtime/image-close	function	stdlib/process_runtime.tl	9452	3	unsafe	-	-	-
-decl	function:stdlib.process_runtime/image-failure	function	stdlib/process_runtime.tl	9033	1	ordinary	-	-	-
-decl	function:stdlib.process_runtime/image-read	function	stdlib/process_runtime.tl	9420	3	unsafe	-	-	-
-decl	function:stdlib.process_runtime/image-script-prefix?	function	stdlib/process_runtime.tl	9037	1	ordinary	-	-	-
-decl	function:stdlib.process_runtime/image-seal	function	stdlib/process_runtime.tl	9410	3	unsafe	-	-	-
+decl	function:stdlib.process_runtime/image-close	function	stdlib/process_runtime.tl	9559	3	unsafe	-	-	-
+decl	function:stdlib.process_runtime/image-failure	function	stdlib/process_runtime.tl	9038	1	ordinary	-	-	-
+decl	function:stdlib.process_runtime/image-read	function	stdlib/process_runtime.tl	9527	3	unsafe	-	-	-
+decl	function:stdlib.process_runtime/image-script-prefix?	function	stdlib/process_runtime.tl	9042	1	ordinary	-	-	-
+decl	function:stdlib.process_runtime/image-seal	function	stdlib/process_runtime.tl	9517	3	unsafe	-	-	-
 decl	function:stdlib.process_runtime/inherited-overridden?	function	stdlib/process_runtime.tl	1302	3	unsafe	-	-	-
 decl	function:stdlib.process_runtime/linux-build-argv	function	stdlib/process_runtime.tl	2448	3	unsafe	-	-	-
 decl	function:stdlib.process_runtime/linux-build-envp	function	stdlib/process_runtime.tl	2530	3	unsafe	-	-	-
@@ -7047,14 +7065,14 @@ decl	function:stdlib.process_runtime/linux-failure-normalize	function	stdlib/pro
 decl	function:stdlib.process_runtime/linux-failure-output	function	stdlib/process_runtime.tl	2179	1	ordinary	-	-	-
 decl	function:stdlib.process_runtime/linux-failure-present?	function	stdlib/process_runtime.tl	2119	1	ordinary	-	-	-
 decl	function:stdlib.process_runtime/linux-feed-stdin	function	stdlib/process_runtime.tl	2667	3	unsafe	-	-	-
-decl	function:stdlib.process_runtime/linux-image-apply-seals	function	stdlib/process_runtime.tl	9219	3	unsafe	-	-	-
-decl	function:stdlib.process_runtime/linux-image-close	function	stdlib/process_runtime.tl	9087	3	unsafe	-	-	-
-decl	function:stdlib.process_runtime/linux-image-copy	function	stdlib/process_runtime.tl	9179	3	unsafe	-	-	-
-decl	function:stdlib.process_runtime/linux-image-fail	function	stdlib/process_runtime.tl	9121	3	unsafe	-	-	-
-decl	function:stdlib.process_runtime/linux-image-memfd	function	stdlib/process_runtime.tl	9138	3	unsafe	-	-	-
-decl	function:stdlib.process_runtime/linux-image-seal	function	stdlib/process_runtime.tl	9257	3	unsafe	-	-	-
-decl	function:stdlib.process_runtime/linux-image-stat	function	stdlib/process_runtime.tl	9102	3	unsafe	-	-	-
-decl	function:stdlib.process_runtime/linux-image-write-all	function	stdlib/process_runtime.tl	9159	3	unsafe	-	-	-
+decl	function:stdlib.process_runtime/linux-image-apply-seals	function	stdlib/process_runtime.tl	9224	3	unsafe	-	-	-
+decl	function:stdlib.process_runtime/linux-image-close	function	stdlib/process_runtime.tl	9092	3	unsafe	-	-	-
+decl	function:stdlib.process_runtime/linux-image-copy	function	stdlib/process_runtime.tl	9184	3	unsafe	-	-	-
+decl	function:stdlib.process_runtime/linux-image-fail	function	stdlib/process_runtime.tl	9126	3	unsafe	-	-	-
+decl	function:stdlib.process_runtime/linux-image-memfd	function	stdlib/process_runtime.tl	9143	3	unsafe	-	-	-
+decl	function:stdlib.process_runtime/linux-image-seal	function	stdlib/process_runtime.tl	9262	3	unsafe	-	-	-
+decl	function:stdlib.process_runtime/linux-image-stat	function	stdlib/process_runtime.tl	9107	3	unsafe	-	-	-
+decl	function:stdlib.process_runtime/linux-image-write-all	function	stdlib/process_runtime.tl	9164	3	unsafe	-	-	-
 decl	function:stdlib.process_runtime/linux-inherit	function	stdlib/process_runtime.tl	4384	3	unsafe	-	-	-
 decl	function:stdlib.process_runtime/linux-inherit-parent	function	stdlib/process_runtime.tl	4318	3	unsafe	-	-	-
 decl	function:stdlib.process_runtime/linux-injected-result	function	stdlib/process_runtime.tl	2011	1	ordinary	-	-	-
@@ -7068,8 +7086,8 @@ decl	function:stdlib.process_runtime/linux-raw-capture-read	function	stdlib/proc
 decl	function:stdlib.process_runtime/linux-raw-capture-seek	function	stdlib/process_runtime.tl	2320	3	unsafe	-	-	-
 decl	function:stdlib.process_runtime/linux-raw-close	function	stdlib/process_runtime.tl	2236	3	unsafe	-	-	-
 decl	function:stdlib.process_runtime/linux-raw-exec-read	function	stdlib/process_runtime.tl	2278	3	unsafe	-	-	-
-decl	function:stdlib.process_runtime/linux-raw-image-read	function	stdlib/process_runtime.tl	9045	3	unsafe	-	-	-
-decl	function:stdlib.process_runtime/linux-raw-image-seal	function	stdlib/process_runtime.tl	9066	3	unsafe	-	-	-
+decl	function:stdlib.process_runtime/linux-raw-image-read	function	stdlib/process_runtime.tl	9050	3	unsafe	-	-	-
+decl	function:stdlib.process_runtime/linux-raw-image-seal	function	stdlib/process_runtime.tl	9071	3	unsafe	-	-	-
 decl	function:stdlib.process_runtime/linux-raw-memfd	function	stdlib/process_runtime.tl	2213	3	unsafe	-	-	-
 decl	function:stdlib.process_runtime/linux-raw-pipe	function	stdlib/process_runtime.tl	2199	3	unsafe	-	-	-
 decl	function:stdlib.process_runtime/linux-raw-sigmask	function	stdlib/process_runtime.tl	2355	3	unsafe	-	-	-
@@ -7110,7 +7128,7 @@ decl	function:stdlib.process_runtime/process-runtime-checked-byte-add	function	s
 decl	function:stdlib.process_runtime/process-runtime-checked-count-add	function	stdlib/process_runtime.tl	74	1	ordinary	-	-	-
 decl	function:stdlib.process_runtime/process-runtime-checked-layout-add	function	stdlib/process_runtime.tl	84	1	ordinary	-	-	-
 decl	function:stdlib.process_runtime/process-runtime-child-acquire	function	stdlib/process_runtime.tl	521	3	unsafe	-	-	-
-decl	function:stdlib.process_runtime/process-runtime-child-authority-cleanup	function	stdlib/process_runtime.tl	9468	1	ordinary	-	-	-
+decl	function:stdlib.process_runtime/process-runtime-child-authority-cleanup	function	stdlib/process_runtime.tl	9575	1	ordinary	-	-	-
 decl	function:stdlib.process_runtime/process-runtime-child-authority-identity	function	stdlib/process_runtime.tl	361	1	ordinary	-	-	-
 decl	function:stdlib.process_runtime/process-runtime-child-claim	function	stdlib/process_runtime.tl	602	3	unsafe	-	-	-
 decl	function:stdlib.process_runtime/process-runtime-child-lease	function	stdlib/process_runtime.tl	611	3	unsafe	-	-	-
@@ -7182,14 +7200,16 @@ decl	function:stdlib.process_runtime/windows-duplicate-standard-handle	function	
 decl	function:stdlib.process_runtime/windows-exit-dword->status	function	stdlib/process_runtime.tl	1151	3	ordinary	-	-	-
 decl	function:stdlib.process_runtime/windows-fail	function	stdlib/process_runtime.tl	6069	3	ordinary	-	-	-
 decl	function:stdlib.process_runtime/windows-failure-error	function	stdlib/process_runtime.tl	6103	3	ordinary	-	-	-
+decl	function:stdlib.process_runtime/windows-final-path-names?	function	stdlib/process_runtime.tl	9410	3	ordinary	-	-	-
+decl	function:stdlib.process_runtime/windows-final-unit	function	stdlib/process_runtime.tl	9384	3	ordinary	-	-	-
 decl	function:stdlib.process_runtime/windows-finalize-contained	function	stdlib/process_runtime.tl	8237	5	unsafe	-	-	-
 decl	function:stdlib.process_runtime/windows-finish	function	stdlib/process_runtime.tl	7794	5	unsafe	-	-	-
 decl	function:stdlib.process_runtime/windows-finish-child	function	stdlib/process_runtime.tl	8332	5	unsafe	-	-	-
 decl	function:stdlib.process_runtime/windows-finish-job-drain	function	stdlib/process_runtime.tl	7364	5	unsafe	-	-	-
 decl	function:stdlib.process_runtime/windows-free-job-members	function	stdlib/process_runtime.tl	7343	5	unsafe	-	-	-
 decl	function:stdlib.process_runtime/windows-free-stdin	function	stdlib/process_runtime.tl	7873	5	unsafe	-	-	-
-decl	function:stdlib.process_runtime/windows-image-read-at	function	stdlib/process_runtime.tl	9339	5	unsafe	-	-	-
-decl	function:stdlib.process_runtime/windows-image-seal	function	stdlib/process_runtime.tl	9370	5	unsafe	-	-	-
+decl	function:stdlib.process_runtime/windows-image-read-at	function	stdlib/process_runtime.tl	9346	5	unsafe	-	-	-
+decl	function:stdlib.process_runtime/windows-image-seal	function	stdlib/process_runtime.tl	9460	5	unsafe	-	-	-
 decl	function:stdlib.process_runtime/windows-inheritable-security	function	stdlib/process_runtime.tl	6412	3	ordinary	-	-	-
 decl	function:stdlib.process_runtime/windows-job-member-list	function	stdlib/process_runtime.tl	7230	5	unsafe	-	-	-
 decl	function:stdlib.process_runtime/windows-job-time-left	function	stdlib/process_runtime.tl	7218	5	unsafe	-	-	-
@@ -7197,6 +7217,7 @@ decl	function:stdlib.process_runtime/windows-join-stdin	function	stdlib/process_
 decl	function:stdlib.process_runtime/windows-last-error	function	stdlib/process_runtime.tl	6084	5	unsafe	-	-	-
 decl	function:stdlib.process_runtime/windows-make-temp-file	function	stdlib/process_runtime.tl	6424	5	unsafe	-	-	-
 decl	function:stdlib.process_runtime/windows-observe-child	function	stdlib/process_runtime.tl	7077	5	unsafe	-	-	-
+decl	function:stdlib.process_runtime/windows-path-unit	function	stdlib/process_runtime.tl	9395	3	ordinary	-	-	-
 decl	function:stdlib.process_runtime/windows-pin-job-member	function	stdlib/process_runtime.tl	7304	5	unsafe	-	-	-
 decl	function:stdlib.process_runtime/windows-prepare-stdio	function	stdlib/process_runtime.tl	6560	5	unsafe	-	-	-
 decl	function:stdlib.process_runtime/windows-process-wait	function	stdlib/process_runtime.tl	7002	5	unsafe	-	-	-
@@ -7227,7 +7248,7 @@ decl	struct:stdlib.process_runtime/ProcessCaptureSizes	struct	stdlib/process_run
 decl	struct:stdlib.process_runtime/ProcessLinuxChildWait	struct	stdlib/process_runtime.tl	5359	1	ordinary	-	-	-
 decl	struct:stdlib.process_runtime/ProcessLinuxExecOutcome	struct	stdlib/process_runtime.tl	1582	1	ordinary	-	-	-
 decl	struct:stdlib.process_runtime/ProcessLinuxFailure	struct	stdlib/process_runtime.tl	1771	1	ordinary	-	-	-
-decl	struct:stdlib.process_runtime/ProcessLinuxImageStat	struct	stdlib/process_runtime.tl	9027	1	ordinary	-	-	-
+decl	struct:stdlib.process_runtime/ProcessLinuxImageStat	struct	stdlib/process_runtime.tl	9032	1	ordinary	-	-	-
 decl	struct:stdlib.process_runtime/ProcessLinuxInheritedSpawn	struct	stdlib/process_runtime.tl	1556	1	ordinary	-	-	-
 decl	struct:stdlib.process_runtime/ProcessLinuxSpawn	struct	stdlib/process_runtime.tl	1530	1	ordinary	-	-	-
 decl	struct:stdlib.process_runtime/ProcessRuntimeCapturedOutput	struct	stdlib/process_runtime.tl	1653	1	ordinary	-	-	-
@@ -7238,7 +7259,7 @@ decl	struct:stdlib.process_runtime/ProcessRuntimeChildInfo	struct	stdlib/process
 decl	struct:stdlib.process_runtime/ProcessRuntimeCommand	struct	stdlib/process_runtime.tl	121	1	ordinary	-	-	-
 decl	struct:stdlib.process_runtime/ProcessRuntimeEnvEntry	struct	stdlib/process_runtime.tl	48	1	ordinary	-	-	-
 decl	struct:stdlib.process_runtime/ProcessRuntimeEnvList	struct	stdlib/process_runtime.tl	54	1	ordinary	-	-	-
-decl	struct:stdlib.process_runtime/ProcessRuntimeImage	struct	stdlib/process_runtime.tl	9015	1	ordinary	-	-	-
+decl	struct:stdlib.process_runtime/ProcessRuntimeImage	struct	stdlib/process_runtime.tl	9020	1	ordinary	-	-	-
 decl	struct:stdlib.process_runtime/ProcessRuntimeMaybeString	struct	stdlib/process_runtime.tl	43	1	ordinary	-	-	-
 decl	struct:stdlib.process_runtime/ProcessRuntimeMaybeStringInfo	struct	stdlib/process_runtime.tl	104	1	ordinary	-	-	-
 decl	struct:stdlib.process_runtime/ProcessRuntimeOutput	struct	stdlib/process_runtime.tl	134	1	ordinary	-	-	-
@@ -7250,7 +7271,8 @@ decl	struct:stdlib.process_runtime/ProcessWindowsStdin	struct	stdlib/process_run
 decl	value:stdlib.process_runtime/process-capture-checkpoint-ms	value	stdlib/process_runtime.tl	8857	1	ordinary	-	-	-
 decl	value:stdlib.process_runtime/process-capture-limit-radix	value	stdlib/process_runtime.tl	1697	1	ordinary	-	-	-
 decl	value:stdlib.process_runtime/process-capture-max-retained	value	stdlib/process_runtime.tl	1692	1	ordinary	-	-	-
-decl	value:stdlib.process_runtime/process-image-chunk-bytes	value	stdlib/process_runtime.tl	9010	1	ordinary	-	-	-
+decl	value:stdlib.process_runtime/process-image-chunk-bytes	value	stdlib/process_runtime.tl	9015	1	ordinary	-	-	-
+decl	value:stdlib.process_runtime/process-image-indirect-path	value	stdlib/process_runtime.tl	9011	1	ordinary	-	-	-
 decl	value:stdlib.process_runtime/process-image-io	value	stdlib/process_runtime.tl	9002	1	ordinary	-	-	-
 decl	value:stdlib.process_runtime/process-image-not-executable	value	stdlib/process_runtime.tl	9006	1	ordinary	-	-	-
 decl	value:stdlib.process_runtime/process-image-not-regular	value	stdlib/process_runtime.tl	8982	1	ordinary	-	-	-
@@ -7356,6 +7378,7 @@ extern-link	extern:stdlib.process_runtime/win-get-current-process	GetCurrentProc
 extern-link	extern:stdlib.process_runtime/win-get-environment-strings	GetEnvironmentStringsA
 extern-link	extern:stdlib.process_runtime/win-get-exit-code	GetExitCodeProcess
 extern-link	extern:stdlib.process_runtime/win-get-file-size-ex	GetFileSizeEx
+extern-link	extern:stdlib.process_runtime/win-get-final-path-name	GetFinalPathNameByHandleW
 extern-link	extern:stdlib.process_runtime/win-get-last-error	GetLastError
 extern-link	extern:stdlib.process_runtime/win-get-process-heap	GetProcessHeap
 extern-link	extern:stdlib.process_runtime/win-get-std-handle	GetStdHandle
@@ -7632,15 +7655,16 @@ operation	function:stdlib.process_runtime/linux-capture-seek-retry	surface:=
 operation	function:stdlib.process_runtime/linux-capture-seek-retry	surface:begin
 operation	function:stdlib.process_runtime/linux-capture-seek-retry	surface:unsafe
 operation	function:stdlib.process_runtime/linux-capture-seek-retry	surface:while
-operation	function:stdlib.process_runtime/linux-child-chdir-retry	surface:!=
 operation	function:stdlib.process_runtime/linux-child-chdir-retry	surface:=
 operation	function:stdlib.process_runtime/linux-child-chdir-retry	surface:if
+operation	function:stdlib.process_runtime/linux-child-chdir-retry	surface:not
 operation	function:stdlib.process_runtime/linux-child-chdir-retry	surface:unsafe
-operation	function:stdlib.process_runtime/linux-child-close	surface:!=
+operation	function:stdlib.process_runtime/linux-child-close	surface:=
 operation	function:stdlib.process_runtime/linux-child-close	surface:if
-operation	function:stdlib.process_runtime/linux-child-dup2-retry	surface:!=
+operation	function:stdlib.process_runtime/linux-child-close	surface:not
 operation	function:stdlib.process_runtime/linux-child-dup2-retry	surface:=
 operation	function:stdlib.process_runtime/linux-child-dup2-retry	surface:if
+operation	function:stdlib.process_runtime/linux-child-dup2-retry	surface:not
 operation	function:stdlib.process_runtime/linux-child-dup2-retry	surface:unsafe
 operation	function:stdlib.process_runtime/linux-child-execve	surface:=
 operation	function:stdlib.process_runtime/linux-child-execve	surface:if
@@ -7732,34 +7756,43 @@ operation	function:stdlib.process_runtime/linux-image-fail	surface:begin
 operation	function:stdlib.process_runtime/linux-image-fail	surface:unsafe
 operation	function:stdlib.process_runtime/linux-operation-name	surface:=
 operation	function:stdlib.process_runtime/linux-operation-name	surface:if
-operation	function:stdlib.process_runtime/linux-raw-capture-read	surface:!=
+operation	function:stdlib.process_runtime/linux-raw-capture-read	surface:=
 operation	function:stdlib.process_runtime/linux-raw-capture-read	surface:if
-operation	function:stdlib.process_runtime/linux-raw-capture-seek	surface:!=
+operation	function:stdlib.process_runtime/linux-raw-capture-read	surface:not
+operation	function:stdlib.process_runtime/linux-raw-capture-seek	surface:=
 operation	function:stdlib.process_runtime/linux-raw-capture-seek	surface:if
-operation	function:stdlib.process_runtime/linux-raw-close	surface:!=
+operation	function:stdlib.process_runtime/linux-raw-capture-seek	surface:not
+operation	function:stdlib.process_runtime/linux-raw-close	surface:=
 operation	function:stdlib.process_runtime/linux-raw-close	surface:begin
 operation	function:stdlib.process_runtime/linux-raw-close	surface:if
-operation	function:stdlib.process_runtime/linux-raw-exec-read	surface:!=
+operation	function:stdlib.process_runtime/linux-raw-close	surface:not
+operation	function:stdlib.process_runtime/linux-raw-exec-read	surface:=
 operation	function:stdlib.process_runtime/linux-raw-exec-read	surface:if
+operation	function:stdlib.process_runtime/linux-raw-exec-read	surface:not
 operation	function:stdlib.process_runtime/linux-raw-image-read	surface:!=
 operation	function:stdlib.process_runtime/linux-raw-image-read	surface:if
 operation	function:stdlib.process_runtime/linux-raw-image-seal	surface:!=
 operation	function:stdlib.process_runtime/linux-raw-image-seal	surface:if
-operation	function:stdlib.process_runtime/linux-raw-memfd	surface:!=
+operation	function:stdlib.process_runtime/linux-raw-memfd	surface:=
 operation	function:stdlib.process_runtime/linux-raw-memfd	surface:if
-operation	function:stdlib.process_runtime/linux-raw-pipe	surface:!=
+operation	function:stdlib.process_runtime/linux-raw-memfd	surface:not
+operation	function:stdlib.process_runtime/linux-raw-pipe	surface:=
 operation	function:stdlib.process_runtime/linux-raw-pipe	surface:if
-operation	function:stdlib.process_runtime/linux-raw-sigmask	surface:!=
+operation	function:stdlib.process_runtime/linux-raw-pipe	surface:not
 operation	function:stdlib.process_runtime/linux-raw-sigmask	surface:=
 operation	function:stdlib.process_runtime/linux-raw-sigmask	surface:begin
 operation	function:stdlib.process_runtime/linux-raw-sigmask	surface:if
-operation	function:stdlib.process_runtime/linux-raw-sigpending	surface:!=
+operation	function:stdlib.process_runtime/linux-raw-sigmask	surface:not
+operation	function:stdlib.process_runtime/linux-raw-sigpending	surface:=
 operation	function:stdlib.process_runtime/linux-raw-sigpending	surface:if
-operation	function:stdlib.process_runtime/linux-raw-sigtimedwait	surface:!=
+operation	function:stdlib.process_runtime/linux-raw-sigpending	surface:not
+operation	function:stdlib.process_runtime/linux-raw-sigtimedwait	surface:=
 operation	function:stdlib.process_runtime/linux-raw-sigtimedwait	surface:begin
 operation	function:stdlib.process_runtime/linux-raw-sigtimedwait	surface:if
-operation	function:stdlib.process_runtime/linux-raw-stdin-write	surface:!=
+operation	function:stdlib.process_runtime/linux-raw-sigtimedwait	surface:not
+operation	function:stdlib.process_runtime/linux-raw-stdin-write	surface:=
 operation	function:stdlib.process_runtime/linux-raw-stdin-write	surface:if
+operation	function:stdlib.process_runtime/linux-raw-stdin-write	surface:not
 operation	function:stdlib.process_runtime/linux-record-close	surface:<
 operation	function:stdlib.process_runtime/linux-record-close	surface:if
 operation	function:stdlib.process_runtime/linux-record-exec-outcome	surface:-
@@ -8159,6 +8192,18 @@ operation	function:stdlib.process_runtime/windows-failure-error	surface:=
 operation	function:stdlib.process_runtime/windows-failure-error	surface:__tl_string_length
 operation	function:stdlib.process_runtime/windows-failure-error	surface:array
 operation	function:stdlib.process_runtime/windows-failure-error	surface:if
+operation	function:stdlib.process_runtime/windows-final-path-names?	surface:+
+operation	function:stdlib.process_runtime/windows-final-path-names?	surface:-
+operation	function:stdlib.process_runtime/windows-final-path-names?	surface:<
+operation	function:stdlib.process_runtime/windows-final-path-names?	surface:=
+operation	function:stdlib.process_runtime/windows-final-path-names?	surface:begin
+operation	function:stdlib.process_runtime/windows-final-path-names?	surface:if
+operation	function:stdlib.process_runtime/windows-final-path-names?	surface:not
+operation	function:stdlib.process_runtime/windows-final-path-names?	surface:while
+operation	function:stdlib.process_runtime/windows-final-unit	surface:<
+operation	function:stdlib.process_runtime/windows-final-unit	surface:array-ref
+operation	function:stdlib.process_runtime/windows-final-unit	surface:cast
+operation	function:stdlib.process_runtime/windows-final-unit	surface:if
 operation	function:stdlib.process_runtime/windows-finalize-contained	surface:begin
 operation	function:stdlib.process_runtime/windows-finalize-contained	surface:if
 operation	function:stdlib.process_runtime/windows-finalize-contained	surface:return
@@ -8208,10 +8253,13 @@ operation	function:stdlib.process_runtime/windows-image-read-at	surface:unsafe
 operation	function:stdlib.process_runtime/windows-image-seal	surface:!=
 operation	function:stdlib.process_runtime/windows-image-seal	surface:=
 operation	function:stdlib.process_runtime/windows-image-seal	surface:>
+operation	function:stdlib.process_runtime/windows-image-seal	surface:>=
 operation	function:stdlib.process_runtime/windows-image-seal	surface:__tl_array-data
 operation	function:stdlib.process_runtime/windows-image-seal	surface:__tl_make-array
 operation	function:stdlib.process_runtime/windows-image-seal	surface:begin
+operation	function:stdlib.process_runtime/windows-image-seal	surface:cast
 operation	function:stdlib.process_runtime/windows-image-seal	surface:if
+operation	function:stdlib.process_runtime/windows-image-seal	surface:not
 operation	function:stdlib.process_runtime/windows-image-seal	surface:ptr-addr-of
 operation	function:stdlib.process_runtime/windows-image-seal	surface:ptr-cast
 operation	function:stdlib.process_runtime/windows-image-seal	surface:return
@@ -8274,6 +8322,9 @@ operation	function:stdlib.process_runtime/windows-observe-child	surface:=
 operation	function:stdlib.process_runtime/windows-observe-child	surface:begin
 operation	function:stdlib.process_runtime/windows-observe-child	surface:if
 operation	function:stdlib.process_runtime/windows-observe-child	surface:unsafe
+operation	function:stdlib.process_runtime/windows-path-unit	surface:=
+operation	function:stdlib.process_runtime/windows-path-unit	surface:cast
+operation	function:stdlib.process_runtime/windows-path-unit	surface:if
 operation	function:stdlib.process_runtime/windows-pin-job-member	surface:!=
 operation	function:stdlib.process_runtime/windows-pin-job-member	surface:=
 operation	function:stdlib.process_runtime/windows-pin-job-member	surface:begin
@@ -8897,17 +8948,23 @@ reaches-operation	function:stdlib.process_runtime/image-script-prefix?	surface:c
 reaches-operation	function:stdlib.process_runtime/image-script-prefix?	surface:if
 reaches-operation	function:stdlib.process_runtime/image-seal	surface:!=
 reaches-operation	function:stdlib.process_runtime/image-seal	surface:+
+reaches-operation	function:stdlib.process_runtime/image-seal	surface:-
+reaches-operation	function:stdlib.process_runtime/image-seal	surface:<
+reaches-operation	function:stdlib.process_runtime/image-seal	surface:<=
 reaches-operation	function:stdlib.process_runtime/image-seal	surface:=
 reaches-operation	function:stdlib.process_runtime/image-seal	surface:>
 reaches-operation	function:stdlib.process_runtime/image-seal	surface:>=
 reaches-operation	function:stdlib.process_runtime/image-seal	surface:__tl_array-data
 reaches-operation	function:stdlib.process_runtime/image-seal	surface:__tl_array-set!
 reaches-operation	function:stdlib.process_runtime/image-seal	surface:__tl_make-array
+reaches-operation	function:stdlib.process_runtime/image-seal	surface:__tl_string_length
+reaches-operation	function:stdlib.process_runtime/image-seal	surface:__tl_string_ref
 reaches-operation	function:stdlib.process_runtime/image-seal	surface:array-ref
 reaches-operation	function:stdlib.process_runtime/image-seal	surface:begin
 reaches-operation	function:stdlib.process_runtime/image-seal	surface:cast
 reaches-operation	function:stdlib.process_runtime/image-seal	surface:if
 reaches-operation	function:stdlib.process_runtime/image-seal	surface:neg
+reaches-operation	function:stdlib.process_runtime/image-seal	surface:not
 reaches-operation	function:stdlib.process_runtime/image-seal	surface:ptr-addr-of
 reaches-operation	function:stdlib.process_runtime/image-seal	surface:ptr-cast
 reaches-operation	function:stdlib.process_runtime/image-seal	surface:ptr-offset
@@ -8915,6 +8972,7 @@ reaches-operation	function:stdlib.process_runtime/image-seal	surface:return
 reaches-operation	function:stdlib.process_runtime/image-seal	surface:string-data
 reaches-operation	function:stdlib.process_runtime/image-seal	surface:string-length
 reaches-operation	function:stdlib.process_runtime/image-seal	surface:unsafe
+reaches-operation	function:stdlib.process_runtime/image-seal	surface:while
 reaches-operation	function:stdlib.process_runtime/inherited-overridden?	surface:+
 reaches-operation	function:stdlib.process_runtime/inherited-overridden?	surface:-
 reaches-operation	function:stdlib.process_runtime/inherited-overridden?	surface:<
@@ -9061,21 +9119,22 @@ reaches-operation	function:stdlib.process_runtime/linux-build-policy-envp	surfac
 reaches-operation	function:stdlib.process_runtime/linux-build-policy-envp	surface:string-ref
 reaches-operation	function:stdlib.process_runtime/linux-build-policy-envp	surface:unsafe
 reaches-operation	function:stdlib.process_runtime/linux-build-policy-envp	surface:while
-reaches-operation	function:stdlib.process_runtime/linux-capture-seek-retry	surface:!=
 reaches-operation	function:stdlib.process_runtime/linux-capture-seek-retry	surface:=
 reaches-operation	function:stdlib.process_runtime/linux-capture-seek-retry	surface:begin
 reaches-operation	function:stdlib.process_runtime/linux-capture-seek-retry	surface:if
+reaches-operation	function:stdlib.process_runtime/linux-capture-seek-retry	surface:not
 reaches-operation	function:stdlib.process_runtime/linux-capture-seek-retry	surface:unsafe
 reaches-operation	function:stdlib.process_runtime/linux-capture-seek-retry	surface:while
-reaches-operation	function:stdlib.process_runtime/linux-child-chdir-retry	surface:!=
 reaches-operation	function:stdlib.process_runtime/linux-child-chdir-retry	surface:=
 reaches-operation	function:stdlib.process_runtime/linux-child-chdir-retry	surface:if
+reaches-operation	function:stdlib.process_runtime/linux-child-chdir-retry	surface:not
 reaches-operation	function:stdlib.process_runtime/linux-child-chdir-retry	surface:unsafe
-reaches-operation	function:stdlib.process_runtime/linux-child-close	surface:!=
+reaches-operation	function:stdlib.process_runtime/linux-child-close	surface:=
 reaches-operation	function:stdlib.process_runtime/linux-child-close	surface:if
-reaches-operation	function:stdlib.process_runtime/linux-child-dup2-retry	surface:!=
+reaches-operation	function:stdlib.process_runtime/linux-child-close	surface:not
 reaches-operation	function:stdlib.process_runtime/linux-child-dup2-retry	surface:=
 reaches-operation	function:stdlib.process_runtime/linux-child-dup2-retry	surface:if
+reaches-operation	function:stdlib.process_runtime/linux-child-dup2-retry	surface:not
 reaches-operation	function:stdlib.process_runtime/linux-child-dup2-retry	surface:unsafe
 reaches-operation	function:stdlib.process_runtime/linux-child-execve	surface:=
 reaches-operation	function:stdlib.process_runtime/linux-child-execve	surface:if
@@ -9089,26 +9148,24 @@ reaches-operation	function:stdlib.process_runtime/linux-child-write-record	surfa
 reaches-operation	function:stdlib.process_runtime/linux-child-write-record	surface:>=
 reaches-operation	function:stdlib.process_runtime/linux-child-write-record	surface:if
 reaches-operation	function:stdlib.process_runtime/linux-child-write-record	surface:unsafe
-reaches-operation	function:stdlib.process_runtime/linux-cleanup-inherited-spawn	surface:!=
 reaches-operation	function:stdlib.process_runtime/linux-cleanup-inherited-spawn	surface:<
 reaches-operation	function:stdlib.process_runtime/linux-cleanup-inherited-spawn	surface:=
 reaches-operation	function:stdlib.process_runtime/linux-cleanup-inherited-spawn	surface:begin
 reaches-operation	function:stdlib.process_runtime/linux-cleanup-inherited-spawn	surface:if
 reaches-operation	function:stdlib.process_runtime/linux-cleanup-inherited-spawn	surface:not
 reaches-operation	function:stdlib.process_runtime/linux-cleanup-inherited-spawn	surface:unsafe
-reaches-operation	function:stdlib.process_runtime/linux-cleanup-spawn	surface:!=
 reaches-operation	function:stdlib.process_runtime/linux-cleanup-spawn	surface:<
 reaches-operation	function:stdlib.process_runtime/linux-cleanup-spawn	surface:=
 reaches-operation	function:stdlib.process_runtime/linux-cleanup-spawn	surface:begin
 reaches-operation	function:stdlib.process_runtime/linux-cleanup-spawn	surface:if
 reaches-operation	function:stdlib.process_runtime/linux-cleanup-spawn	surface:not
 reaches-operation	function:stdlib.process_runtime/linux-cleanup-spawn	surface:unsafe
-reaches-operation	function:stdlib.process_runtime/linux-close-if	surface:!=
 reaches-operation	function:stdlib.process_runtime/linux-close-if	surface:<
+reaches-operation	function:stdlib.process_runtime/linux-close-if	surface:=
 reaches-operation	function:stdlib.process_runtime/linux-close-if	surface:begin
 reaches-operation	function:stdlib.process_runtime/linux-close-if	surface:if
+reaches-operation	function:stdlib.process_runtime/linux-close-if	surface:not
 reaches-operation	function:stdlib.process_runtime/linux-close-if	surface:unsafe
-reaches-operation	function:stdlib.process_runtime/linux-consume-sigpipe	surface:!=
 reaches-operation	function:stdlib.process_runtime/linux-consume-sigpipe	surface:<
 reaches-operation	function:stdlib.process_runtime/linux-consume-sigpipe	surface:=
 reaches-operation	function:stdlib.process_runtime/linux-consume-sigpipe	surface:__tl_array-data
@@ -9117,6 +9174,7 @@ reaches-operation	function:stdlib.process_runtime/linux-consume-sigpipe	surface:
 reaches-operation	function:stdlib.process_runtime/linux-consume-sigpipe	surface:begin
 reaches-operation	function:stdlib.process_runtime/linux-consume-sigpipe	surface:cast
 reaches-operation	function:stdlib.process_runtime/linux-consume-sigpipe	surface:if
+reaches-operation	function:stdlib.process_runtime/linux-consume-sigpipe	surface:not
 reaches-operation	function:stdlib.process_runtime/linux-consume-sigpipe	surface:ptr->int
 reaches-operation	function:stdlib.process_runtime/linux-consume-sigpipe	surface:ptr-cast
 reaches-operation	function:stdlib.process_runtime/linux-consume-sigpipe	surface:unsafe
@@ -9305,34 +9363,43 @@ reaches-operation	function:stdlib.process_runtime/linux-image-fail	surface:if
 reaches-operation	function:stdlib.process_runtime/linux-image-fail	surface:unsafe
 reaches-operation	function:stdlib.process_runtime/linux-operation-name	surface:=
 reaches-operation	function:stdlib.process_runtime/linux-operation-name	surface:if
-reaches-operation	function:stdlib.process_runtime/linux-raw-capture-read	surface:!=
+reaches-operation	function:stdlib.process_runtime/linux-raw-capture-read	surface:=
 reaches-operation	function:stdlib.process_runtime/linux-raw-capture-read	surface:if
-reaches-operation	function:stdlib.process_runtime/linux-raw-capture-seek	surface:!=
+reaches-operation	function:stdlib.process_runtime/linux-raw-capture-read	surface:not
+reaches-operation	function:stdlib.process_runtime/linux-raw-capture-seek	surface:=
 reaches-operation	function:stdlib.process_runtime/linux-raw-capture-seek	surface:if
-reaches-operation	function:stdlib.process_runtime/linux-raw-close	surface:!=
+reaches-operation	function:stdlib.process_runtime/linux-raw-capture-seek	surface:not
+reaches-operation	function:stdlib.process_runtime/linux-raw-close	surface:=
 reaches-operation	function:stdlib.process_runtime/linux-raw-close	surface:begin
 reaches-operation	function:stdlib.process_runtime/linux-raw-close	surface:if
-reaches-operation	function:stdlib.process_runtime/linux-raw-exec-read	surface:!=
+reaches-operation	function:stdlib.process_runtime/linux-raw-close	surface:not
+reaches-operation	function:stdlib.process_runtime/linux-raw-exec-read	surface:=
 reaches-operation	function:stdlib.process_runtime/linux-raw-exec-read	surface:if
+reaches-operation	function:stdlib.process_runtime/linux-raw-exec-read	surface:not
 reaches-operation	function:stdlib.process_runtime/linux-raw-image-read	surface:!=
 reaches-operation	function:stdlib.process_runtime/linux-raw-image-read	surface:if
 reaches-operation	function:stdlib.process_runtime/linux-raw-image-seal	surface:!=
 reaches-operation	function:stdlib.process_runtime/linux-raw-image-seal	surface:if
-reaches-operation	function:stdlib.process_runtime/linux-raw-memfd	surface:!=
+reaches-operation	function:stdlib.process_runtime/linux-raw-memfd	surface:=
 reaches-operation	function:stdlib.process_runtime/linux-raw-memfd	surface:if
-reaches-operation	function:stdlib.process_runtime/linux-raw-pipe	surface:!=
+reaches-operation	function:stdlib.process_runtime/linux-raw-memfd	surface:not
+reaches-operation	function:stdlib.process_runtime/linux-raw-pipe	surface:=
 reaches-operation	function:stdlib.process_runtime/linux-raw-pipe	surface:if
-reaches-operation	function:stdlib.process_runtime/linux-raw-sigmask	surface:!=
+reaches-operation	function:stdlib.process_runtime/linux-raw-pipe	surface:not
 reaches-operation	function:stdlib.process_runtime/linux-raw-sigmask	surface:=
 reaches-operation	function:stdlib.process_runtime/linux-raw-sigmask	surface:begin
 reaches-operation	function:stdlib.process_runtime/linux-raw-sigmask	surface:if
-reaches-operation	function:stdlib.process_runtime/linux-raw-sigpending	surface:!=
+reaches-operation	function:stdlib.process_runtime/linux-raw-sigmask	surface:not
+reaches-operation	function:stdlib.process_runtime/linux-raw-sigpending	surface:=
 reaches-operation	function:stdlib.process_runtime/linux-raw-sigpending	surface:if
-reaches-operation	function:stdlib.process_runtime/linux-raw-sigtimedwait	surface:!=
+reaches-operation	function:stdlib.process_runtime/linux-raw-sigpending	surface:not
+reaches-operation	function:stdlib.process_runtime/linux-raw-sigtimedwait	surface:=
 reaches-operation	function:stdlib.process_runtime/linux-raw-sigtimedwait	surface:begin
 reaches-operation	function:stdlib.process_runtime/linux-raw-sigtimedwait	surface:if
-reaches-operation	function:stdlib.process_runtime/linux-raw-stdin-write	surface:!=
+reaches-operation	function:stdlib.process_runtime/linux-raw-sigtimedwait	surface:not
+reaches-operation	function:stdlib.process_runtime/linux-raw-stdin-write	surface:=
 reaches-operation	function:stdlib.process_runtime/linux-raw-stdin-write	surface:if
+reaches-operation	function:stdlib.process_runtime/linux-raw-stdin-write	surface:not
 reaches-operation	function:stdlib.process_runtime/linux-record-close	surface:<
 reaches-operation	function:stdlib.process_runtime/linux-record-close	surface:=
 reaches-operation	function:stdlib.process_runtime/linux-record-close	surface:if
@@ -10880,6 +10947,24 @@ reaches-operation	function:stdlib.process_runtime/windows-failure-error	surface:
 reaches-operation	function:stdlib.process_runtime/windows-failure-error	surface:string-from-bytes
 reaches-operation	function:stdlib.process_runtime/windows-failure-error	surface:unsafe
 reaches-operation	function:stdlib.process_runtime/windows-failure-error	surface:while
+reaches-operation	function:stdlib.process_runtime/windows-final-path-names?	surface:+
+reaches-operation	function:stdlib.process_runtime/windows-final-path-names?	surface:-
+reaches-operation	function:stdlib.process_runtime/windows-final-path-names?	surface:<
+reaches-operation	function:stdlib.process_runtime/windows-final-path-names?	surface:<=
+reaches-operation	function:stdlib.process_runtime/windows-final-path-names?	surface:=
+reaches-operation	function:stdlib.process_runtime/windows-final-path-names?	surface:>=
+reaches-operation	function:stdlib.process_runtime/windows-final-path-names?	surface:__tl_string_length
+reaches-operation	function:stdlib.process_runtime/windows-final-path-names?	surface:__tl_string_ref
+reaches-operation	function:stdlib.process_runtime/windows-final-path-names?	surface:array-ref
+reaches-operation	function:stdlib.process_runtime/windows-final-path-names?	surface:begin
+reaches-operation	function:stdlib.process_runtime/windows-final-path-names?	surface:cast
+reaches-operation	function:stdlib.process_runtime/windows-final-path-names?	surface:if
+reaches-operation	function:stdlib.process_runtime/windows-final-path-names?	surface:not
+reaches-operation	function:stdlib.process_runtime/windows-final-path-names?	surface:while
+reaches-operation	function:stdlib.process_runtime/windows-final-unit	surface:<
+reaches-operation	function:stdlib.process_runtime/windows-final-unit	surface:array-ref
+reaches-operation	function:stdlib.process_runtime/windows-final-unit	surface:cast
+reaches-operation	function:stdlib.process_runtime/windows-final-unit	surface:if
 reaches-operation	function:stdlib.process_runtime/windows-finalize-contained	surface:!=
 reaches-operation	function:stdlib.process_runtime/windows-finalize-contained	surface:*
 reaches-operation	function:stdlib.process_runtime/windows-finalize-contained	surface:+
@@ -11050,17 +11135,23 @@ reaches-operation	function:stdlib.process_runtime/windows-image-read-at	surface:
 reaches-operation	function:stdlib.process_runtime/windows-image-read-at	surface:unsafe
 reaches-operation	function:stdlib.process_runtime/windows-image-seal	surface:!=
 reaches-operation	function:stdlib.process_runtime/windows-image-seal	surface:+
+reaches-operation	function:stdlib.process_runtime/windows-image-seal	surface:-
+reaches-operation	function:stdlib.process_runtime/windows-image-seal	surface:<
+reaches-operation	function:stdlib.process_runtime/windows-image-seal	surface:<=
 reaches-operation	function:stdlib.process_runtime/windows-image-seal	surface:=
 reaches-operation	function:stdlib.process_runtime/windows-image-seal	surface:>
 reaches-operation	function:stdlib.process_runtime/windows-image-seal	surface:>=
 reaches-operation	function:stdlib.process_runtime/windows-image-seal	surface:__tl_array-data
 reaches-operation	function:stdlib.process_runtime/windows-image-seal	surface:__tl_array-set!
 reaches-operation	function:stdlib.process_runtime/windows-image-seal	surface:__tl_make-array
+reaches-operation	function:stdlib.process_runtime/windows-image-seal	surface:__tl_string_length
+reaches-operation	function:stdlib.process_runtime/windows-image-seal	surface:__tl_string_ref
 reaches-operation	function:stdlib.process_runtime/windows-image-seal	surface:array-ref
 reaches-operation	function:stdlib.process_runtime/windows-image-seal	surface:begin
 reaches-operation	function:stdlib.process_runtime/windows-image-seal	surface:cast
 reaches-operation	function:stdlib.process_runtime/windows-image-seal	surface:if
 reaches-operation	function:stdlib.process_runtime/windows-image-seal	surface:neg
+reaches-operation	function:stdlib.process_runtime/windows-image-seal	surface:not
 reaches-operation	function:stdlib.process_runtime/windows-image-seal	surface:ptr-addr-of
 reaches-operation	function:stdlib.process_runtime/windows-image-seal	surface:ptr-cast
 reaches-operation	function:stdlib.process_runtime/windows-image-seal	surface:ptr-offset
@@ -11068,6 +11159,7 @@ reaches-operation	function:stdlib.process_runtime/windows-image-seal	surface:ret
 reaches-operation	function:stdlib.process_runtime/windows-image-seal	surface:string-data
 reaches-operation	function:stdlib.process_runtime/windows-image-seal	surface:string-length
 reaches-operation	function:stdlib.process_runtime/windows-image-seal	surface:unsafe
+reaches-operation	function:stdlib.process_runtime/windows-image-seal	surface:while
 reaches-operation	function:stdlib.process_runtime/windows-inheritable-security	surface:array
 reaches-operation	function:stdlib.process_runtime/windows-inheritable-security	surface:cast
 reaches-operation	function:stdlib.process_runtime/windows-job-member-list	surface:!=
@@ -11180,6 +11272,13 @@ reaches-operation	function:stdlib.process_runtime/windows-observe-child	surface:
 reaches-operation	function:stdlib.process_runtime/windows-observe-child	surface:string-from-bytes
 reaches-operation	function:stdlib.process_runtime/windows-observe-child	surface:unsafe
 reaches-operation	function:stdlib.process_runtime/windows-observe-child	surface:while
+reaches-operation	function:stdlib.process_runtime/windows-path-unit	surface:-
+reaches-operation	function:stdlib.process_runtime/windows-path-unit	surface:<=
+reaches-operation	function:stdlib.process_runtime/windows-path-unit	surface:=
+reaches-operation	function:stdlib.process_runtime/windows-path-unit	surface:>=
+reaches-operation	function:stdlib.process_runtime/windows-path-unit	surface:__tl_string_ref
+reaches-operation	function:stdlib.process_runtime/windows-path-unit	surface:cast
+reaches-operation	function:stdlib.process_runtime/windows-path-unit	surface:if
 reaches-operation	function:stdlib.process_runtime/windows-pin-job-member	surface:!=
 reaches-operation	function:stdlib.process_runtime/windows-pin-job-member	surface:=
 reaches-operation	function:stdlib.process_runtime/windows-pin-job-member	surface:__tl_string_length
@@ -11915,6 +12014,7 @@ scc	extern:stdlib.process_runtime/win-get-current-process	extern:stdlib.process_
 scc	extern:stdlib.process_runtime/win-get-environment-strings	extern:stdlib.process_runtime/win-get-environment-strings
 scc	extern:stdlib.process_runtime/win-get-exit-code	extern:stdlib.process_runtime/win-get-exit-code
 scc	extern:stdlib.process_runtime/win-get-file-size-ex	extern:stdlib.process_runtime/win-get-file-size-ex
+scc	extern:stdlib.process_runtime/win-get-final-path-name	extern:stdlib.process_runtime/win-get-final-path-name
 scc	extern:stdlib.process_runtime/win-get-last-error	extern:stdlib.process_runtime/win-get-last-error
 scc	extern:stdlib.process_runtime/win-get-process-heap	extern:stdlib.process_runtime/win-get-process-heap
 scc	extern:stdlib.process_runtime/win-get-std-handle	extern:stdlib.process_runtime/win-get-std-handle
@@ -12163,6 +12263,8 @@ scc	function:stdlib.process_runtime/windows-duplicate-standard-handle	function:s
 scc	function:stdlib.process_runtime/windows-exit-dword->status	function:stdlib.process_runtime/windows-exit-dword->status
 scc	function:stdlib.process_runtime/windows-fail	function:stdlib.process_runtime/windows-fail
 scc	function:stdlib.process_runtime/windows-failure-error	function:stdlib.process_runtime/windows-failure-error
+scc	function:stdlib.process_runtime/windows-final-path-names?	function:stdlib.process_runtime/windows-final-path-names?
+scc	function:stdlib.process_runtime/windows-final-unit	function:stdlib.process_runtime/windows-final-unit
 scc	function:stdlib.process_runtime/windows-finalize-contained	function:stdlib.process_runtime/windows-finalize-contained
 scc	function:stdlib.process_runtime/windows-finish	function:stdlib.process_runtime/windows-finish
 scc	function:stdlib.process_runtime/windows-finish-child	function:stdlib.process_runtime/windows-finish-child
@@ -12178,6 +12280,7 @@ scc	function:stdlib.process_runtime/windows-join-stdin	function:stdlib.process_r
 scc	function:stdlib.process_runtime/windows-last-error	function:stdlib.process_runtime/windows-last-error
 scc	function:stdlib.process_runtime/windows-make-temp-file	function:stdlib.process_runtime/windows-make-temp-file
 scc	function:stdlib.process_runtime/windows-observe-child	function:stdlib.process_runtime/windows-observe-child
+scc	function:stdlib.process_runtime/windows-path-unit	function:stdlib.process_runtime/windows-path-unit
 scc	function:stdlib.process_runtime/windows-pin-job-member	function:stdlib.process_runtime/windows-pin-job-member
 scc	function:stdlib.process_runtime/windows-prepare-stdio	function:stdlib.process_runtime/windows-prepare-stdio
 scc	function:stdlib.process_runtime/windows-process-wait	function:stdlib.process_runtime/windows-process-wait
@@ -12232,6 +12335,7 @@ scc	value:stdlib.process_runtime/process-capture-checkpoint-ms	value:stdlib.proc
 scc	value:stdlib.process_runtime/process-capture-limit-radix	value:stdlib.process_runtime/process-capture-limit-radix
 scc	value:stdlib.process_runtime/process-capture-max-retained	value:stdlib.process_runtime/process-capture-max-retained
 scc	value:stdlib.process_runtime/process-image-chunk-bytes	value:stdlib.process_runtime/process-image-chunk-bytes
+scc	value:stdlib.process_runtime/process-image-indirect-path	value:stdlib.process_runtime/process-image-indirect-path
 scc	value:stdlib.process_runtime/process-image-io	value:stdlib.process_runtime/process-image-io
 scc	value:stdlib.process_runtime/process-image-not-executable	value:stdlib.process_runtime/process-image-not-executable
 scc	value:stdlib.process_runtime/process-image-not-regular	value:stdlib.process_runtime/process-image-not-regular
@@ -12350,6 +12454,7 @@ unsafe-declaration-path	extern:stdlib.process_runtime/win-get-current-process	pr
 unsafe-declaration-path	extern:stdlib.process_runtime/win-get-environment-strings	present
 unsafe-declaration-path	extern:stdlib.process_runtime/win-get-exit-code	present
 unsafe-declaration-path	extern:stdlib.process_runtime/win-get-file-size-ex	present
+unsafe-declaration-path	extern:stdlib.process_runtime/win-get-final-path-name	present
 unsafe-declaration-path	extern:stdlib.process_runtime/win-get-last-error	present
 unsafe-declaration-path	extern:stdlib.process_runtime/win-get-process-heap	present
 unsafe-declaration-path	extern:stdlib.process_runtime/win-get-std-handle	present

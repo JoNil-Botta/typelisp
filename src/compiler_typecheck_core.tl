@@ -80792,12 +80792,7 @@
           [_
             (if (= mode 1)
               (try
-                (tc-spmd-masked-if-node
-                  ctx
-                  expr-bases
-                  env
-                  spmd-env
-                  init-box))
+                (tc-spmd-masked-if-node ctx expr-bases env spmd-env init-box))
               unit)]
           [info : TcSpmdExprInfo
             (if (= mode 2)
@@ -80852,7 +80847,8 @@
         spmd-env
         (ast.ast-expr-unspan-with-segment-bases expr-bases (& expr)))
         [(ResultTcUnit.Err message)
-          (ResultTcUnit.Err (tc-ctx-locate-error-id-or ctx expr-id (& expr) message))]
+          (ResultTcUnit.Err
+            (tc-ctx-locate-error-id-or ctx expr-id (& expr) message))]
         [(ResultTcUnit.Ok) (ResultTcUnit.Ok)]))))
 
 (define (tc-spmd-masked-if-expr
@@ -80938,14 +80934,7 @@
           (ast.ast-expr-segment-bases-get expr-bases value-box)]
         [_ (try (tc-spmd-masked-if-node ctx expr-bases env spmd-env array-box))]
         [_ (try (tc-spmd-masked-if-index ctx expr-bases env spmd-env index))]
-        [_
-          (try
-            (tc-spmd-masked-if-node
-              ctx
-              expr-bases
-              env
-              spmd-env
-              value-box))]
+        [_ (try (tc-spmd-masked-if-node ctx expr-bases env spmd-env value-box))]
         [ty (try (tc-expr ctx env value))]
         (tc-spmd-masked-if-lane-type-ok (& ty)))]
     [(ArrayTake _ _ _)
@@ -80959,15 +80948,10 @@
           (ast.ast-expr-segment-bases-get expr-bases receiver-box)]
         [value : ast.AstExpr
           (ast.ast-expr-segment-bases-get expr-bases value-box)]
-        [_ (try (tc-spmd-masked-if-node ctx expr-bases env spmd-env receiver-box))]
         [_
           (try
-            (tc-spmd-masked-if-node
-              ctx
-              expr-bases
-              env
-              spmd-env
-              value-box))]
+            (tc-spmd-masked-if-node ctx expr-bases env spmd-env receiver-box))]
+        [_ (try (tc-spmd-masked-if-node ctx expr-bases env spmd-env value-box))]
         [ty (try (tc-expr ctx env value))]
         (tc-spmd-masked-if-lane-type-ok (& ty)))]
     [(Call func-box args)
@@ -81003,14 +80987,7 @@
         [cond : ast.AstExpr
           (ast.ast-expr-segment-bases-get expr-bases cond-box)]
         [body : ast.AstExpr (Begin body-box)]
-        [_
-          (try
-            (tc-spmd-masked-if-node
-              ctx
-              expr-bases
-              env
-              spmd-env
-              cond-box))]
+        [_ (try (tc-spmd-masked-if-node ctx expr-bases env spmd-env cond-box))]
         [cond-info (try (tc-spmd-expr-id ctx expr-bases env spmd-env cond-box))]
         (match cond-info
           [(TcSpmdExprInfo _ cond-class cond-env)
@@ -81281,7 +81258,12 @@
                 scrut-class))]
           [_
             (try
-              (tc-spmd-masked-if-node ctx expr-bases arm-env arm-spmd-env body-box))]
+              (tc-spmd-masked-if-node
+                ctx
+                expr-bases
+                arm-env
+                arm-spmd-env
+                body-box))]
           (tc-spmd-masked-if-match-arms-at
             ctx
             expr-bases
@@ -82885,7 +82867,8 @@
               [loop-env : TcTypeEnv (tc-enter-loop-target env)]
               (when
                 (tc-spmd-varying? cond-class)
-                (try (tc-spmd-masked-if-node ctx expr-bases env spmd-env cond-box))
+                (try
+                  (tc-spmd-masked-if-node ctx expr-bases env spmd-env cond-box))
                 (try
                   (tc-spmd-masked-if-expr
                     ctx

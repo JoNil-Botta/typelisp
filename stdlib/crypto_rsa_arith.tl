@@ -8,16 +8,19 @@
 ;# Every secret value lives in cleanup-owned `crypto_secret` storage whose
 ;# width comes only from the public modulus-size class (2048, 3072, 4096 or
 ;# 8192 bits): factor-width values hold class/64 base-2^32 limbs, modulus-width
-;# values class/32 limbs and wide values class/32 + 8 limbs. Exact factor and
-;# exponent bit lengths never change an allocation, loop count, branch,
-;# memory index or error category. Callers allocate a `Workspace` and every
+;# values class/32 limbs and wide values class/32 + 8 limbs, each limb
+;# zero-extended in its own 64-bit word. Exact factor and exponent bit
+;# lengths never change an allocation, loop count, branch, memory index or
+;# error category. Callers allocate a `Workspace` and every
 ;# owner before secret work; the kernels themselves allocate nothing, wipe the
 ;# whole workspace on every exit after it was written, and reject width,
 ;# class and alias errors before reading a secret.
 ;#
-;# Montgomery products use CIOS with one masked final subtraction.
-;# Exponentiation squares and multiplies for every bit of the padded exponent
-;# and keeps the product with a masked select. Reductions of any width shift
+;# Montgomery products use CIOS over two words of the multiplier per pass
+;# with one masked final subtraction; a square is a product of a value with
+;# itself. Exponentiation runs fixed 4-bit windows over every bit of the
+;# padded exponent: four squarings, a masked scan of the whole 16-entry table
+;# and one product per window. Reductions of any width shift
 ;# in one bit at a time with a masked subtraction. The only declassified
 ;# values are the structural candidate check, invariant/range failures, the
 ;# Miller-Rabin verdict and a signature that passed the full-modulus fault
@@ -65,7 +68,7 @@
   (value secret.SecretBytes (:owned) (:opaque))
   (limbs i64 (:opaque)))
 
-;: Nine scratch slots of 2F+2 limbs for one class.
+;: `slot-count` scratch slots of 2F+2 limbs for one class.
 (defstruct Workspace
   (:cleanup close-workspace)
   (value secret.SecretBytes (:owned) (:opaque))
@@ -164,15 +167,15 @@
 ;: Checked raw limb storage.
 (defenum PtrResult
   (:must-use)
-  (OkPtr (MutPtr u32))
+  (OkPtr (MutPtr u64))
   (ErrPtr RsaArithError))
 
 ;: Raw pointers of one operation. `m`, `rr` and `one` belong to the modulus.
 (defstruct Frame
-  (w (MutPtr u32))
-  (m (MutPtr u32))
-  (rr (MutPtr u32))
-  (one (MutPtr u32))
+  (w (MutPtr u64))
+  (m (MutPtr u64))
+  (rr (MutPtr u64))
+  (one (MutPtr u64))
   (n0 u64)
   (n i64)
   (slot i64))
@@ -182,6 +185,11 @@
   (:must-use)
   (OkFrame Frame)
   (ErrFrame RsaArithError))
+
+;: Bytes of storage per limb: a 32-bit limb lives zero-extended in a word,
+;: so loads need no widening.
+(define limb-bytes : i64
+  8)
 
 ;: Mask of the low 32 bits of a u64 limb product.
 (define limb-mask : u64
@@ -223,9 +231,22 @@
 (define slot-one : i64
   8)
 
+;: Workspace slot: First of the window table's slots, one n-limb entry
+;: per window value.
+(define slot-table : i64
+  9)
+
+;: Exponent bits per fixed window.
+(define window-bits : i64
+  4)
+
+;: Entries of a window table: base^0 through base^15.
+(define window-entries : i64
+  16)
+
 ;: Number of workspace slots.
 (define slot-count : i64
-  9)
+  25)
 (cfg
   test
   (define mont-mul-count : i64
@@ -235,13 +256,13 @@
   (define step-count : i64
     0))
 
-;: Read one zero-extended limb.
+;: Read one limb; its word's high half is always zero.
 (defmacro (ld [p : Expr] [i : Expr]) : u64
-  `(cast (ptr-read (ptr-offset ,p ,i)) : u64))
+  `(ptr-read (ptr-offset ,p ,i)))
 
-;: Store the low 32 bits of a limb.
+;: Store the low 32 bits of a value as one limb.
 (defmacro (st! [p : Expr] [i : Expr] [v : Expr]) : unit
-  `(ptr-write! (ptr-offset ,p ,i) (cast ,v : u32)))
+  `(ptr-write! (ptr-offset ,p ,i) (bit-and ,v limb-mask)))
 
 ;: Limb `i` of an `n`-limb value, zero past its public width.
 (defmacro (ldz [p : Expr] [i : Expr] [n : Expr]) : u64
@@ -251,14 +272,14 @@
 
 ;: Copy `n` limbs.
 (unsafe
-  (define (copy! [dst : (MutPtr u32)] [src : (MutPtr u32)] [n : i64]) : unit
+  (define (copy! [dst : (MutPtr u64)] [src : (MutPtr u64)] [n : i64]) : unit
     (unsafe
       (for [i (iterator.range 0 n)]
         (st! dst i (ld src i))))))
 
 ;: Store a public small value in `n` limbs.
 (unsafe
-  (define (set-small! [dst : (MutPtr u32)] [n : i64] [value : u64]) : unit
+  (define (set-small! [dst : (MutPtr u64)] [n : i64] [value : u64]) : unit
     (unsafe
       (for [i (iterator.range 0 n)]
         (st!
@@ -269,9 +290,9 @@
 ;: out = a - b over `n` limbs; return the final borrow bit.
 (unsafe
   (define (sub-limbs!
-    [out : (MutPtr u32)]
-    [a : (MutPtr u32)]
-    [b : (MutPtr u32)]
+    [out : (MutPtr u64)]
+    [a : (MutPtr u64)]
+    [b : (MutPtr u64)]
     [n : i64]) : u64
     (unsafe
       (let
@@ -287,9 +308,9 @@
 (unsafe
   (define (select-limbs!
     [mask : u64]
-    [out : (MutPtr u32)]
-    [a : (MutPtr u32)]
-    [b : (MutPtr u32)]
+    [out : (MutPtr u64)]
+    [a : (MutPtr u64)]
+    [b : (MutPtr u64)]
     [n : i64]) : unit
     (unsafe
       (for [i (iterator.range 0 n)]
@@ -298,9 +319,9 @@
 ;: All ones when the zero-extended values differ.
 (unsafe
   (define (difference-mask
-    [a : (MutPtr u32)]
+    [a : (MutPtr u64)]
     [an : i64]
-    [b : (MutPtr u32)]
+    [b : (MutPtr u64)]
     [bn : i64]) : u64
     (unsafe
       (let
@@ -312,9 +333,9 @@
 ;: All ones when zero-extended a < b, from the final borrow of a - b.
 (unsafe
   (define (less-mask
-    [a : (MutPtr u32)]
+    [a : (MutPtr u64)]
     [an : i64]
-    [b : (MutPtr u32)]
+    [b : (MutPtr u64)]
     [bn : i64]) : u64
     (unsafe
       (let
@@ -325,7 +346,7 @@
 
 ;: All ones when every limb is zero.
 (unsafe
-  (define (zero-mask [a : (MutPtr u32)] [n : i64]) : u64
+  (define (zero-mask [a : (MutPtr u64)] [n : i64]) : u64
     (unsafe
       (let
         [bits : u64 0]
@@ -339,59 +360,92 @@
     b
     a))
 
-;: CIOS Montgomery product out = a*b/R mod m, radix 2^32, R = 2^(32n).
-;: Inputs below m keep t below 2m in n+1 limbs; one masked subtraction
-;: finishes. `t` holds n+2 limbs. `out` may alias `a` or `b`.
+;: CIOS Montgomery product out = a*b/R mod m, radix 2^32, R = 2^(32n), for
+;: an even public n. Each pass takes two words of b: one sweep over t adds
+;: a*b[2r] and q0*m, and one word behind it a*b[2r+1] and q1*m, each with
+;: its own product and reduction carries, so t is read and written once per
+;: two words. Inputs below m keep t below 2m in n+1 limbs; one masked
+;: subtraction finishes. `t` holds n+1 limbs. `out` may alias `a` or `b`;
+;: a square passes the same value twice.
 (unsafe
   (define (mont-mul!
-    [out : (MutPtr u32)]
-    [a : (MutPtr u32)]
-    [b : (MutPtr u32)]
-    [m : (MutPtr u32)]
+    [out : (MutPtr u64)]
+    [a : (MutPtr u64)]
+    [b : (MutPtr u64)]
+    [m : (MutPtr u64)]
     [n0 : u64]
-    [t : (MutPtr u32)]
+    [t : (MutPtr u64)]
     [n : i64]) : unit
     (unsafe
       (cfg test (set! mont-mul-count (+ mont-mul-count 1)))
-      (for [i (iterator.range 0 (+ n 2))]
+      (for [i (iterator.range 0 (+ n 1))]
         (st! t i 0))
-      (for [i (iterator.range 0 n)]
+      (for [r (iterator.range 0 (/ n 2))]
         (let
-          [factor : u64 (ld b i)]
-          [carry : u64 0]
-          (for [j (iterator.range 0 n)]
+          [b0 : u64 (ld b (* 2 r))]
+          [b1 : u64 (ld b (+ (* 2 r) 1))]
+          [first : u64 (+ (ld t 0) (* (ld a 0) b0))]
+          [q0 : u64 (bit-and (* first n0) limb-mask)]
+          [carry0 : u64 (shr first 32)]
+          [reduce0 : u64 (shr (+ (bit-and first limb-mask) (* q0 (ld m 0))) 32)]
+          [second : u64 (+ (+ (ld t 1) (* (ld a 1) b0)) carry0)]
+          [shifted : u64
+            (+ (+ (bit-and second limb-mask) (* q0 (ld m 1))) reduce0)]
+          [lead : u64 (+ (bit-and shifted limb-mask) (* (ld a 0) b1))]
+          [q1 : u64 (bit-and (* lead n0) limb-mask)]
+          [carry1 : u64 (shr lead 32)]
+          [reduce1 : u64 (shr (+ (bit-and lead limb-mask) (* q1 (ld m 0))) 32)]
+          (set! carry0 (shr second 32))
+          (set! reduce0 (shr shifted 32))
+          (for [j (iterator.range 2 n)]
             (let
-              [sum : u64 (+ (+ (ld t j) (* (ld a j) factor)) carry)]
-              (st! t j sum)
-              (set! carry (shr sum 32))))
+              [sum0 : u64 (+ (+ (ld t j) (* (ld a j) b0)) carry0)]
+              [row0 : u64
+                (+ (+ (bit-and sum0 limb-mask) (* q0 (ld m j))) reduce0)]
+              [sum1 : u64
+                (+ (+ (bit-and row0 limb-mask) (* (ld a (- j 1)) b1)) carry1)]
+              [row1 : u64
+                (+ (+ (bit-and sum1 limb-mask) (* q1 (ld m (- j 1)))) reduce1)]
+              (st! t (- j 2) row1)
+              (set! carry0 (shr sum0 32))
+              (set! reduce0 (shr row0 32))
+              (set! carry1 (shr sum1 32))
+              (set! reduce1 (shr row1 32))))
           (let
-            [top : u64 (+ (ld t n) carry)]
-            (st! t n top)
-            (st! t (+ n 1) (shr top 32)))
-          (let
-            [q : u64 (bit-and (* (ld t 0) n0) limb-mask)]
-            [reduction-carry : u64 (shr (+ (ld t 0) (* q (ld m 0))) 32)]
-            (for [j (iterator.range 1 n)]
-              (let
-                [sum : u64 (+ (+ (ld t j) (* q (ld m j))) reduction-carry)]
-                (st! t (- j 1) sum)
-                (set! reduction-carry (shr sum 32))))
-            (let
-              [top : u64 (+ (ld t n) reduction-carry)]
-              (st! t (- n 1) top)
-              (st! t n (+ (ld t (+ n 1)) (shr top 32)))))))
+            [top0 : u64 (+ (+ (ld t n) carry0) reduce0)]
+            [sum1 : u64
+              (+ (+ (bit-and top0 limb-mask) (* (ld a (- n 1)) b1)) carry1)]
+            [row1 : u64
+              (+ (+ (bit-and sum1 limb-mask) (* q1 (ld m (- n 1)))) reduce1)]
+            [top1 : u64 (+ (+ (shr top0 32) (shr sum1 32)) (shr row1 32))]
+            (st! t (- n 2) row1)
+            (st! t (- n 1) top1)
+            (st! t n (shr top1 32)))))
+      (finish-reduction! out t (ld t n) m n))))
+
+;: out = r - m when that does not borrow past the high word `top`, else r:
+;: the one masked subtraction that brings a Montgomery result below 2m
+;: under m.
+(unsafe
+  (define (finish-reduction!
+    [out : (MutPtr u64)]
+    [r : (MutPtr u64)]
+    [top : u64]
+    [m : (MutPtr u64)]
+    [n : i64]) : unit
+    (unsafe
       (let
-        [borrow : u64 (sub-limbs! out t m n)]
-        [keep : u64 (secret.mask-u64 (shr (- (ld t n) borrow) 63))]
-        (select-limbs! keep out t out n)))))
+        [borrow : u64 (sub-limbs! out r m n)]
+        [keep : u64 (secret.mask-u64 (shr (- top borrow) 63))]
+        (select-limbs! keep out r out n)))))
 
 ;: acc = 2*acc + bit mod m for acc below m, with one masked subtraction.
 (unsafe
   (define (double-add!
-    [acc : (MutPtr u32)]
+    [acc : (MutPtr u64)]
     [bit : u64]
-    [m : (MutPtr u32)]
-    [tmp : (MutPtr u32)]
+    [m : (MutPtr u64)]
+    [tmp : (MutPtr u64)]
     [n : i64]) : unit
     (unsafe
       (cfg test (set! step-count (+ step-count 1)))
@@ -410,11 +464,11 @@
 ;: acc = x mod m for any nonzero m, shifting in every bit of x's public width.
 (unsafe
   (define (reduce-raw!
-    [acc : (MutPtr u32)]
-    [x : (MutPtr u32)]
+    [acc : (MutPtr u64)]
+    [x : (MutPtr u64)]
     [xn : i64]
-    [m : (MutPtr u32)]
-    [tmp : (MutPtr u32)]
+    [m : (MutPtr u64)]
+    [tmp : (MutPtr u64)]
     [n : i64]) : unit
     (unsafe
       (set-small! acc n 0)
@@ -431,10 +485,10 @@
 ;: out = a - b mod m for a, b below m: subtract, then add back m masked.
 (unsafe
   (define (mod-sub-raw!
-    [out : (MutPtr u32)]
-    [a : (MutPtr u32)]
-    [b : (MutPtr u32)]
-    [m : (MutPtr u32)]
+    [out : (MutPtr u64)]
+    [a : (MutPtr u64)]
+    [b : (MutPtr u64)]
+    [m : (MutPtr u64)]
     [n : i64]) : unit
     (unsafe
       (let
@@ -446,27 +500,73 @@
             (st! out i sum)
             (set! carry (shr sum 32))))))))
 
-;: acc = base^e in the Montgomery domain. Every one of the 32*en exponent
-;: bits squares, multiplies and selects; no bit picks a branch or an index.
+;: Window table entry `k`: base^k in the Montgomery domain.
+(unsafe
+  (define (table-entry [f : Frame] [k : i64]) : (MutPtr u64)
+    (unsafe
+      (ptr-offset (slot f slot-table) (* k f.n)))))
+
+;: Fill the window table with base^0 through base^15 for a base below m.
+(unsafe
+  (define (fill-table! [base : (MutPtr u64)] [f : Frame]) : unit
+    (unsafe
+      (copy! (table-entry f 0) f.one f.n)
+      (copy! (table-entry f 1) base f.n)
+      (for [k (iterator.range 2 window-entries)]
+        (mont-mul!
+          (table-entry f k)
+          (table-entry f (- k 1))
+          base
+          f.m
+          f.n0
+          (slot f slot-t)
+          f.n)))))
+
+;: out = table entry `digit` for a secret digit below 16. Every entry is
+;: read in full and masked in, so the digit picks no branch or address.
+(unsafe
+  (define (table-select! [out : (MutPtr u64)] [digit : u64] [f : Frame]) : unit
+    (unsafe
+      (set-small! out f.n 0)
+      (for [k (iterator.range 0 window-entries)]
+        (let
+          [hit : u64
+            (bit-not (secret.nonzero-mask-u64 (bit-xor digit (cast k : u64))))]
+          [entry : (MutPtr u64) (table-entry f k)]
+          (for [i (iterator.range 0 f.n)]
+            (st! out i (bit-or (ld out i) (bit-and hit (ld entry i))))))))))
+
+;: Window `k` of a padded exponent: its bits 4k through 4k+3.
+(unsafe
+  (define (window-digit [e : (MutPtr u64)] [k : i64]) : u64
+    (unsafe
+      (bit-and
+        (shr (ld e (/ (* window-bits k) 32)) (% (* window-bits k) 32))
+        (cast 15 : u64)))))
+
+;: acc = base^e in the Montgomery domain by fixed 4-bit windows, top first.
+;: Every one of the 8*en windows squares four times, selects its table
+;: entry by a full masked scan and multiplies once, so no exponent bit
+;: picks a branch or an index. base^0 is the Montgomery one.
 (unsafe
   (define (mont-exp!
-    [acc : (MutPtr u32)]
-    [base : (MutPtr u32)]
-    [e : (MutPtr u32)]
+    [acc : (MutPtr u64)]
+    [base : (MutPtr u64)]
+    [e : (MutPtr u64)]
     [en : i64]
     [f : Frame]) : unit
     (unsafe
       (let
-        [t : (MutPtr u32) (slot f slot-t)]
-        [tmp : (MutPtr u32) (slot f slot-tmp)]
+        [t : (MutPtr u64) (slot f slot-t)]
+        [tmp : (MutPtr u64) (slot f slot-tmp)]
+        [windows : i64 (/ (* 32 en) window-bits)]
+        (fill-table! base f)
         (copy! acc f.one f.n)
-        (for [i (iterator.range 0 (* 32 en))]
-          (let
-            [index : i64 (- (- (* 32 en) 1) i)]
-            [bit : u64 (bit-and (shr (ld e (/ index 32)) (% index 32)) 1)]
-            (mont-mul! acc acc acc f.m f.n0 t f.n)
-            (mont-mul! tmp acc base f.m f.n0 t f.n)
-            (select-limbs! (secret.mask-u64 bit) acc tmp acc f.n)))))))
+        (for [i (iterator.range 0 windows)]
+          (for [_ (iterator.range 0 window-bits)]
+            (mont-mul! acc acc acc f.m f.n0 t f.n))
+          (table-select! tmp (window-digit e (- (- windows 1) i)) f)
+          (mont-mul! acc acc tmp f.m f.n0 t f.n))))))
 
 ;: -m^-1 mod 2^32 for odd `low` by five Newton steps (3 -> 96 bits).
 (define (n0-inverse [low : u64]) : u64
@@ -478,16 +578,16 @@
 
 ;: Slot `k` of a frame's workspace.
 (unsafe
-  (define (slot [f : Frame] [k : i64]) : (MutPtr u32)
+  (define (slot [f : Frame] [k : i64]) : (MutPtr u64)
     (unsafe
       (ptr-offset f.w (* k f.slot)))))
 
 ;: out = a/R mod m: the Montgomery product with ordinary one.
 (unsafe
-  (define (from-mont! [out : (MutPtr u32)] [a : (MutPtr u32)] [f : Frame]) : unit
+  (define (from-mont! [out : (MutPtr u64)] [a : (MutPtr u64)] [f : Frame]) : unit
     (unsafe
       (let
-        [unit-slot : (MutPtr u32) (slot f slot-aux2)]
+        [unit-slot : (MutPtr u64) (slot f slot-aux2)]
         (set-small! unit-slot f.n 1)
         (mont-mul! out a unit-slot f.m f.n0 (slot f slot-t) f.n)))))
 
@@ -495,9 +595,7 @@
 (unsafe
   (define (finish! [f : Frame]) : unit
     (unsafe
-      (secret.wipe-words!
-        (ptr-cast f.w : (MutPtr u64))
-        (/ (* slot-count f.slot) 2)))
+      (secret.wipe-words! f.w (* slot-count f.slot)))
     (scrub.tree!)))
 
 ;: Declassify one mask.
@@ -526,22 +624,22 @@
 (unsafe
   (define (read-limbs [owner : (& secret.SecretBytes)] [count : i64]) : PtrResult
     (match (unsafe
-      (secret.bytes-read-pointer owner 0 (* 4 count)))
+      (secret.bytes-read-pointer owner 0 (* limb-bytes count)))
       [(SecretReadOk data)
         (OkPtr
           (unsafe
-            (ptr-cast data : (MutPtr u32))))]
+            (ptr-cast data : (MutPtr u64))))]
       [(SecretReadErr error) (ErrPtr (ArithStorage error))])))
 
 ;: Checked write pointer to `count` limbs.
 (unsafe
   (define (write-limbs [owner : (&mut secret.SecretBytes)] [count : i64]) : PtrResult
     (match (unsafe
-      (secret.bytes-write-pointer owner 0 (* 4 count)))
+      (secret.bytes-write-pointer owner 0 (* limb-bytes count)))
       [(SecretWriteOk data)
         (OkPtr
           (unsafe
-            (ptr-cast data : (MutPtr u32))))]
+            (ptr-cast data : (MutPtr u64))))]
       [(SecretWriteErr error) (ErrPtr (ArithStorage error))])))
 
 ;: Zeroed live storage of exactly `bytes` initialized bytes.
@@ -591,7 +689,7 @@
 (define (limbs-new [class : RsaArithClass] [width : LimbWidth]) : LimbsResult
   (let
     [count : i64 (width-limbs class width)]
-    (OkLimbs (SecretLimbs (try (zeroed-storage (* 4 count))) count))))
+    (OkLimbs (SecretLimbs (try (zeroed-storage (* limb-bytes count))) count))))
 
 ;: Load a big-endian secret of at most the width's bytes, left-padded.
 ;: The source length is public owner metadata, never a secret.
@@ -606,7 +704,7 @@
       (or (< length 1) (> length (* 4 count)))
       (return (ErrLimbs (ArithWidthMismatch (* 4 count) length))))
     (let
-      [owned (try (zeroed-storage (* 4 count)))]
+      [owned (try (zeroed-storage (* limb-bytes count)))]
       [value : SecretLimbs (SecretLimbs owned count)]
       (match (unsafe
         (secret.bytes-read-pointer source 0 length))
@@ -769,10 +867,10 @@
         (unsafe
           (read-limbs (& a.value) a.limbs)))]
     [n : i64 a.limbs]
-    [small : (Array u32 2) (array (cast k : u32) (cast (shr k 32) : u32))]
-    [y : (MutPtr u32)
+    [small : (Array u64 2) (array (bit-and k limb-mask) (shr k 32))]
+    [y : (MutPtr u64)
       (unsafe
-        (ptr-cast (ptr-addr-of small) : (MutPtr u32)))]
+        (ptr-cast (ptr-addr-of small) : (MutPtr u64)))]
     (try
       (require
         (bit-not
@@ -805,10 +903,10 @@
         (unsafe
           (read-limbs (& a.value) a.limbs)))]
     [n : i64 a.limbs]
-    [small : (Array u32 2) (array (cast k : u32) (cast (shr k 32) : u32))]
-    [y : (MutPtr u32)
+    [small : (Array u64 2) (array (bit-and k limb-mask) (shr k 32))]
+    [y : (MutPtr u64)
       (unsafe
-        (ptr-cast (ptr-addr-of small) : (MutPtr u32)))]
+        (ptr-cast (ptr-addr-of small) : (MutPtr u64)))]
     [carry : u64 0]
     (unsafe
       (for [i (iterator.range 0 n)]
@@ -886,7 +984,9 @@
     [factor : i64 (width-limbs class (FactorWidth))]
     [slot : i64 (+ (* 2 factor) 2)]
     (OkWorkspace
-      (Workspace (try (zeroed-storage (* 4 (* slot-count slot)))) factor))))
+      (Workspace
+        (try (zeroed-storage (* limb-bytes (* slot-count slot))))
+        factor))))
 
 ;: Workspace pointers with no modulus.
 (unsafe
@@ -956,7 +1056,7 @@
   (define (fill-context!
     [ws : (&mut Workspace)]
     [ctx : (&mut ModulusContext)]
-    [source : (MutPtr u32)]) : ArithStatus
+    [source : (MutPtr u64)]) : ArithStatus
     (let
       [base : Frame
         (try
@@ -1015,7 +1115,7 @@
             base.slot))]
       (unsafe
         (for [i (iterator.range 0 n)]
-          (st! c i (array-ref key.modulus.limbs i)))
+          (st! c i (cast (array-ref key.modulus.limbs i) : u64)))
         (st! c (* 3 n) f.n0)
         (montgomery-setup! f)
         (finish! f))
@@ -1034,7 +1134,7 @@
       (return (ErrKeyModulus (ArithWidthMismatch (* 2 ws.factor-limbs) n))))
     (let
       [context : ModulusContext
-        (ModulusContext (try (zeroed-storage (* 4 (+ (* 3 n) 1)))) n)]
+        (ModulusContext (try (zeroed-storage (* limb-bytes (+ (* 3 n) 1)))) n)]
       (match (unsafe
         (fill-key-context! ws (&mut context) key))
         [(ErrArith error)
@@ -1058,7 +1158,7 @@
         (try
           (unsafe
             (read-limbs (& p.value) n)))]
-      [three : (Array u32 1) (array (cast 3 : u32))]
+      [three : (Array u64 1) (array (cast 3 : u64))]
       [admitted : u64
         (unsafe
           (bit-and
@@ -1067,12 +1167,12 @@
               (less-mask
                 source
                 n
-                (ptr-cast (ptr-addr-of three) : (MutPtr u32))
+                (ptr-cast (ptr-addr-of three) : (MutPtr u64))
                 1))))]
       (unless (set? admitted) (return (ErrCandidate (ArithInvalidCandidate))))
       (let
         [context : ModulusContext
-          (ModulusContext (try (zeroed-storage (* 4 (+ (* 3 n) 1)))) n)]
+          (ModulusContext (try (zeroed-storage (* limb-bytes (+ (* 3 n) 1)))) n)]
         (match (unsafe
           (fill-context! ws (&mut context) source))
           [(ErrArith error)
@@ -1181,9 +1281,9 @@
 ;: out = base^e mod m, converting in once and out once.
 (unsafe
   (define (exp-into!
-    [o : (MutPtr u32)]
-    [x : (MutPtr u32)]
-    [e : (MutPtr u32)]
+    [o : (MutPtr u64)]
+    [x : (MutPtr u64)]
+    [e : (MutPtr u64)]
     [en : i64]
     [f : Frame]) : unit
     (unsafe
@@ -1331,9 +1431,15 @@
       (OkArith))))
 
 ;: One fixed-shape Miller-Rabin round over a candidate for a base below it;
-;: the caller draws bases from [2, m-2].
-;: m-1 = 2^s*d is split by 32n-1 masked shifts, d is a full-width padded
-;: exponent, and all 32n-1 possible squarings run with masked accumulation.
+;: the caller draws bases from [2, m-2]. With m-1 = 2^s*d and y_i =
+;: x^((m-1)/2^i), m passes when y_s = 1 or y_i = -1 for some i in [1, s].
+;: s comes from a masked scan of all 32n-1 bits. x^(m-1) runs over fixed
+;: 4-bit windows of m-1 from the top, and each of its 32n squarings yields
+;: an exact y_i in every window wholly below s, whose digits are zero; those
+;: are checked masked. The window that holds s is saved masked at its start
+;: and replayed bit by bit, four squarings and four masked products, for
+;: exact y_i up to s. Every position is computed and checked; masks alone
+;: pick which checks count.
 (define (probable-prime-round
   [ws : (&mut Workspace)]
   [candidate : (& CandidateModulus)]
@@ -1356,42 +1462,95 @@
             (less-mask x n f.m n))))
       (unsafe
         (let
-          [t : (MutPtr u32) (slot f slot-t)]
-          [tmp : (MutPtr u32) (slot f slot-tmp)]
-          [acc : (MutPtr u32) (slot f slot-acc)]
-          [d : (MutPtr u32) (slot f slot-aux)]
-          [minus-one : (MutPtr u32) (slot f slot-n)]
-          [twos : u64 0]
+          [t : (MutPtr u64) (slot f slot-t)]
+          [tmp : (MutPtr u64) (slot f slot-tmp)]
+          [acc : (MutPtr u64) (slot f slot-acc)]
+          [xm : (MutPtr u64) (slot f slot-base)]
+          [saved : (MutPtr u64) (slot f slot-aux)]
+          [minus-one : (MutPtr u64) (slot f slot-n)]
+          [windows : i64 (/ (* 32 n) window-bits)]
+          [twos : u64 1]
           [active : u64 (bit-not (cast 0 : u64))]
-          (copy! d f.m n)
-          (st! d 0 (bit-and (ld d 0) (cast 4294967294 : u64)))
-          (for [_ (iterator.range 0 (- (* 32 n) 1))]
-            (let
-              [shift : u64
-                (bit-and active (secret.mask-u64 (bit-xor (ld d 0) 1)))]
-              (for [i (iterator.range 0 n)]
-                (st! tmp i (bit-or (shr (ld d i) 1) (shl (ldz d (+ i 1) n) 31))))
-              (select-limbs! shift d tmp d n)
-              (set! twos (+ twos (bit-and shift 1)))
-              (set! active shift)))
-          (mont-mul! (slot f slot-base) x f.rr f.m f.n0 t n)
-          (mont-exp! acc (slot f slot-base) d n f)
+          [digit : u64 0]
+          [probable : u64 0]
+          (for [i (iterator.range 1 (* 32 n))]
+            (set!
+              active
+              (bit-and
+                active
+                (secret.mask-u64
+                  (bit-xor (bit-and (shr (ld f.m (/ i 32)) (% i 32)) 1) 1))))
+            (set! twos (+ twos (bit-and active 1))))
           (let
+            [home : u64 (shr twos 2)]
             [_ : u64 (sub-limbs! minus-one f.m f.one n)]
-            [probable : u64
-              (bit-not
-                (bit-and
-                  (difference-mask acc n f.one n)
-                  (difference-mask acc n minus-one n)))]
-            (for [r (iterator.range 1 (- (* 32 n) 1))]
-              (mont-mul! acc acc acc f.m f.n0 t n)
-              (set!
-                probable
-                (bit-or
-                  probable
+            (mont-mul! xm x f.rr f.m f.n0 t n)
+            (fill-table! xm f)
+            (copy! acc f.one n)
+            (for [i (iterator.range 0 windows)]
+              (let
+                [k : i64 (- (- windows 1) i)]
+                [here : u64
+                  (bit-not
+                    (secret.nonzero-mask-u64 (bit-xor (cast k : u64) home)))]
+                [below : u64 (secret.mask-u64 (shr (- (cast k : u64) home) 63))]
+                [value : u64
                   (bit-and
-                    (secret.mask-u64 (shr (- (cast r : u64) twos) 63))
-                    (bit-not (difference-mask acc n minus-one n))))))
+                    (window-digit f.m k)
+                    (if (= k 0)
+                      (cast 14 : u64)
+                      (cast 15 : u64)))]
+                (select-limbs! here saved acc saved n)
+                (set! digit (secret.select-u64 here value digit))
+                (for [_ (iterator.range 1 window-bits)]
+                  (mont-mul! acc acc acc f.m f.n0 t n)
+                  (set!
+                    probable
+                    (bit-or
+                      probable
+                      (bit-and
+                        below
+                        (bit-not (difference-mask acc n minus-one n))))))
+                (mont-mul! acc acc acc f.m f.n0 t n)
+                (table-select! tmp value f)
+                (mont-mul! acc acc tmp f.m f.n0 t n)
+                (set!
+                  probable
+                  (bit-or
+                    probable
+                    (bit-and
+                      (if (= k 0)
+                        (cast 0 : u64)
+                        below)
+                      (bit-not (difference-mask acc n minus-one n)))))))
+            (copy! acc saved n)
+            (for [j (iterator.range 1 (+ window-bits 1))]
+              (let
+                [position : u64
+                  (- (* (cast window-bits : u64) (+ home 1)) (cast j : u64))]
+                [counted : u64
+                  (bit-and
+                    (bit-not (secret.mask-u64 (shr (- twos position) 63)))
+                    (secret.nonzero-mask-u64 position))]
+                [at-s : u64
+                  (bit-not (secret.nonzero-mask-u64 (bit-xor position twos)))]
+                (mont-mul! acc acc acc f.m f.n0 t n)
+                (mont-mul! tmp acc xm f.m f.n0 t n)
+                (select-limbs!
+                  (secret.mask-u64 (shr digit (cast (- window-bits j) : u64)))
+                  acc
+                  tmp
+                  acc
+                  n)
+                (set!
+                  probable
+                  (bit-or
+                    (bit-or
+                      probable
+                      (bit-and
+                        counted
+                        (bit-not (difference-mask acc n minus-one n))))
+                    (bit-and at-s (bit-not (difference-mask acc n f.one n)))))))
             (finish! f)
             (OkProbe (set? probable))))))))
 
@@ -1423,7 +1582,7 @@
             (bit-and (less-mask x f.n f.m f.n) (bit-not (zero-mask x f.n))))))
       (unsafe
         (let
-          [e : (MutPtr u32) (slot f slot-n)]
+          [e : (MutPtr u64) (slot f slot-n)]
           (set-small! e f.n 2)
           (let
             [_ : u64 (sub-limbs! e f.m e f.n)]
@@ -1472,8 +1631,8 @@
             (bit-and (less-mask a f.n f.m f.n) (less-mask c f.n f.m f.n)))))
       (unsafe
         (let
-          [reduced : (MutPtr u32) (slot f slot-aux)]
-          [difference : (MutPtr u32) (slot f slot-n)]
+          [reduced : (MutPtr u64) (slot f slot-aux)]
+          [difference : (MutPtr u64) (slot f slot-n)]
           (reduce-raw! reduced b s2.limbs f.m (slot f slot-tmp) f.n)
           (mod-sub-raw! difference a reduced f.m f.n)
           (mont-mul!
@@ -1588,8 +1747,8 @@
       [pass : u64
         (unsafe
           (let
-            [e : (MutPtr u32) (slot f slot-aux)]
-            [result : (MutPtr u32) (slot f slot-base)]
+            [e : (MutPtr u64) (slot f slot-aux)]
+            [result : (MutPtr u64) (slot f slot-base)]
             (set-small! e 1 modulus.exponent)
             (exp-into! result x e 1 f)
             (bit-and
@@ -1599,7 +1758,7 @@
                   (secret.difference-bits
                     (ptr-cast result : (Ptr u8))
                     (ptr-cast y : (Ptr u8))
-                    (* 4 n)))))))]
+                    (* limb-bytes n)))))))]
       (unsafe
         (finish! f))
       (unless (set? pass) (return (ErrRelease (ArithFault))))
@@ -1780,7 +1939,7 @@
   test
   (define (workspace-wiped? [ws : (& Workspace)]) : bool
     (let
-      [bytes : i64 (* 4 (* slot-count (+ (* 2 ws.factor-limbs) 2)))]
+      [bytes : i64 (* limb-bytes (* slot-count (+ (* 2 ws.factor-limbs) 2)))]
       (match (unsafe
         (secret.bytes-read-pointer (& ws.value) 0 bytes))
         [(SecretReadErr _) false]
@@ -1857,8 +2016,8 @@
               (test.assert-true (same? (& out) (& one)) "a^0")
               (test.assert-i64-eq
                 count-zero
-                (+ (* 64 (width-limbs class (FactorWidth))) 2)
-                "two Montgomery products per exponent bit plus conversions")
+                (+ (* 40 (width-limbs class (FactorWidth))) 16)
+                "five Montgomery products per 4-bit window, the table and conversions")
               (test.assert-i64-eq
                 (exp-count (&mut ws) ctx (&mut out) (& a) (& one))
                 count-zero
@@ -2391,6 +2550,371 @@
         (ok? (limbs-select! (cast 0 : u64) (&mut out) (& a) (& b)))
         "select status")
       (test.assert-true (same? (& out) (& b)) "select zero"))))
+
+;: Montgomery work of one Miller-Rabin round of `base` over candidate `m`,
+;: checking the verdict.
+(cfg
+  test
+  (define (miller-rabin-kat
+    [ws : (&mut Workspace)]
+    [m : (& str)]
+    [base : (& str)]
+    [expected : bool]) : i64
+    (let
+      [class : RsaArithClass (class-of 2048)]
+      (with
+        ([p (limbs-of class (FactorWidth) m) close-limbs]
+          [x (limbs-of class (FactorWidth) base) close-limbs]
+          [candidate (candidate-of ws (& p)) close-candidate])
+        (probe-count ws (& candidate) (& x) expected)))))
+
+;: Miller-Rabin verdicts from an independent reference: strong pseudoprimes
+;: 2047, 3215031751, 2^32+1 and 3825123056546413051, Carmichael numbers, and
+;: primes and composites k*2^s+1 whose s falls at every window position and
+;: in high limbs, up to s = 1000. Every round does the same Montgomery work.
+(test
+  crypto-rsa-arith-miller-rabin-kat
+  (with
+    ([ws (workspace-of (class-of 2048)) close-workspace])
+    (let
+      [work : i64 (miller-rabin-kat (&mut ws) "07ff" "02" true)]
+      (test.assert-i64-eq
+        (miller-rabin-kat (&mut ws) "07ff" "03" false)
+        work
+        "fixed round work")
+      (test.assert-i64-eq
+        (miller-rabin-kat (&mut ws) "bfa17dc7" "02" true)
+        work
+        "fixed round work")
+      (test.assert-i64-eq
+        (miller-rabin-kat (&mut ws) "bfa17dc7" "03" true)
+        work
+        "fixed round work")
+      (test.assert-i64-eq
+        (miller-rabin-kat (&mut ws) "bfa17dc7" "05" true)
+        work
+        "fixed round work")
+      (test.assert-i64-eq
+        (miller-rabin-kat (&mut ws) "bfa17dc7" "07" true)
+        work
+        "fixed round work")
+      (test.assert-i64-eq
+        (miller-rabin-kat (&mut ws) "bfa17dc7" "0b" false)
+        work
+        "fixed round work")
+      (test.assert-i64-eq
+        (miller-rabin-kat (&mut ws) "0100000001" "02" true)
+        work
+        "fixed round work")
+      (test.assert-i64-eq
+        (miller-rabin-kat (&mut ws) "0100000001" "03" false)
+        work
+        "fixed round work")
+      (test.assert-i64-eq
+        (miller-rabin-kat (&mut ws) "351591274f9af9fb" "02" true)
+        work
+        "fixed round work")
+      (test.assert-i64-eq
+        (miller-rabin-kat (&mut ws) "351591274f9af9fb" "03" true)
+        work
+        "fixed round work")
+      (test.assert-i64-eq
+        (miller-rabin-kat (&mut ws) "351591274f9af9fb" "17" true)
+        work
+        "fixed round work")
+      (test.assert-i64-eq
+        (miller-rabin-kat (&mut ws) "351591274f9af9fb" "1d" true)
+        work
+        "fixed round work")
+      (test.assert-i64-eq
+        (miller-rabin-kat (&mut ws) "0231" "02" false)
+        work
+        "fixed round work")
+      (test.assert-i64-eq
+        (miller-rabin-kat (&mut ws) "0231" "05" false)
+        work
+        "fixed round work")
+      (test.assert-i64-eq
+        (miller-rabin-kat (&mut ws) "0451" "02" false)
+        work
+        "fixed round work")
+      (test.assert-i64-eq
+        (miller-rabin-kat (&mut ws) "0451" "05" false)
+        work
+        "fixed round work")
+      (test.assert-i64-eq
+        (miller-rabin-kat (&mut ws) "06c1" "02" false)
+        work
+        "fixed round work")
+      (test.assert-i64-eq
+        (miller-rabin-kat (&mut ws) "06c1" "05" false)
+        work
+        "fixed round work")
+      (test.assert-i64-eq
+        (miller-rabin-kat (&mut ws) "22cf" "02" false)
+        work
+        "fixed round work")
+      (test.assert-i64-eq
+        (miller-rabin-kat (&mut ws) "22cf" "05" false)
+        work
+        "fixed round work")
+      (test.assert-i64-eq
+        (miller-rabin-kat (&mut ws) "05" "02" true)
+        work
+        "fixed round work")
+      (test.assert-i64-eq
+        (miller-rabin-kat (&mut ws) "05" "03" true)
+        work
+        "fixed round work")
+      (test.assert-i64-eq
+        (miller-rabin-kat (&mut ws) "61" "02" true)
+        work
+        "fixed round work")
+      (test.assert-i64-eq
+        (miller-rabin-kat (&mut ws) "61" "03" true)
+        work
+        "fixed round work")
+      (test.assert-i64-eq
+        (miller-rabin-kat (&mut ws) "0101" "02" true)
+        work
+        "fixed round work")
+      (test.assert-i64-eq
+        (miller-rabin-kat (&mut ws) "0101" "03" true)
+        work
+        "fixed round work")
+      (test.assert-i64-eq
+        (miller-rabin-kat (&mut ws) "1e01" "02" true)
+        work
+        "fixed round work")
+      (test.assert-i64-eq
+        (miller-rabin-kat (&mut ws) "1e01" "03" true)
+        work
+        "fixed round work")
+      (test.assert-i64-eq
+        (miller-rabin-kat (&mut ws) "010001" "02" true)
+        work
+        "fixed round work")
+      (test.assert-i64-eq
+        (miller-rabin-kat (&mut ws) "010001" "03" true)
+        work
+        "fixed round work")
+      (test.assert-i64-eq
+        (miller-rabin-kat (&mut ws) "c0000001" "02" true)
+        work
+        "fixed round work")
+      (test.assert-i64-eq
+        (miller-rabin-kat (&mut ws) "c0000001" "03" true)
+        work
+        "fixed round work")
+      (test.assert-i64-eq
+        (miller-rabin-kat (&mut ws) "ffffffff00000001" "02" true)
+        work
+        "fixed round work")
+      (test.assert-i64-eq
+        (miller-rabin-kat (&mut ws) "ffffffff00000001" "03" true)
+        work
+        "fixed round work")
+      (test.assert-i64-eq
+        (miller-rabin-kat
+          (&mut ws)
+          "7fffffffffffffffffffffffffffffff"
+          "02"
+          true)
+        work
+        "fixed round work")
+      (test.assert-i64-eq
+        (miller-rabin-kat
+          (&mut ws)
+          "7fffffffffffffffffffffffffffffff"
+          "03"
+          true)
+        work
+        "fixed round work")
+      (test.assert-i64-eq
+        (miller-rabin-kat (&mut ws) "4800000001" "02" false)
+        work
+        "fixed round work")
+      (test.assert-i64-eq
+        (miller-rabin-kat (&mut ws) "4800000001" "4638ecf3a6" false)
+        work
+        "fixed round work")
+      (test.assert-i64-eq
+        (miller-rabin-kat (&mut ws) "01d800000001" "02" true)
+        work
+        "fixed round work")
+      (test.assert-i64-eq
+        (miller-rabin-kat (&mut ws) "01d800000001" "7ba89d3cda" true)
+        work
+        "fixed round work")
+      (test.assert-i64-eq
+        (miller-rabin-kat (&mut ws) "070000000000000001" "02" false)
+        work
+        "fixed round work")
+      (test.assert-i64-eq
+        (miller-rabin-kat
+          (&mut ws)
+          "070000000000000001"
+          "03b894563c36b38826"
+          false)
+        work
+        "fixed round work")
+      (test.assert-i64-eq
+        (miller-rabin-kat (&mut ws) "190000000000000001" "02" true)
+        work
+        "fixed round work")
+      (test.assert-i64-eq
+        (miller-rabin-kat
+          (&mut ws)
+          "190000000000000001"
+          "088ea827b6a35bafe5"
+          true)
+        work
+        "fixed round work")
+      (test.assert-i64-eq
+        (miller-rabin-kat (&mut ws) "70000000000000000000000001" "02" false)
+        work
+        "fixed round work")
+      (test.assert-i64-eq
+        (miller-rabin-kat
+          (&mut ws)
+          "70000000000000000000000001"
+          "19c0bdb3748e7da9227039c4aa"
+          false)
+        work
+        "fixed round work")
+      (test.assert-i64-eq
+        (miller-rabin-kat (&mut ws) "0a50000000000000000000000001" "02" true)
+        work
+        "fixed round work")
+      (test.assert-i64-eq
+        (miller-rabin-kat
+          (&mut ws)
+          "0a50000000000000000000000001"
+          "088a8e06df287924c50a6d0619f6"
+          true)
+        work
+        "fixed round work")
+      (test.assert-i64-eq
+        (miller-rabin-kat
+          (&mut ws)
+          "028000000000000000000000000000000000000000000000000000000000000001"
+          "02"
+          false)
+        work
+        "fixed round work")
+      (test.assert-i64-eq
+        (miller-rabin-kat
+          (&mut ws)
+          "028000000000000000000000000000000000000000000000000000000000000001"
+          "0275c6fb276ae5a320e8177f98b9c1ca404dd6bd78cb3aae9ccf358001ecfaae72"
+          false)
+        work
+        "fixed round work")
+      (test.assert-i64-eq
+        (miller-rabin-kat
+          (&mut ws)
+          "d98000000000000000000000000000000000000000000000000000000000000001"
+          "02"
+          true)
+        work
+        "fixed round work")
+      (test.assert-i64-eq
+        (miller-rabin-kat
+          (&mut ws)
+          "d98000000000000000000000000000000000000000000000000000000000000001"
+          "876edf9058faa7efe39318cbf32f3ec1a143e272bf566fb1b46662f644a3abe913"
+          true)
+        work
+        "fixed round work")
+      (test.assert-i64-eq
+        (miller-rabin-kat
+          (&mut ws)
+          "0280000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001"
+          "02"
+          false)
+        work
+        "fixed round work")
+      (test.assert-i64-eq
+        (miller-rabin-kat
+          (&mut ws)
+          "0280000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001"
+          "01db4587fb103130182f069bfff002efe34225fd37a0a883a222893691230ae1bb2bd175b89cdb1f44497e49411d8ca397bff6828b3dea8dc20c7be9b1e470cba9"
+          false)
+        work
+        "fixed round work")
+      (test.assert-i64-eq
+        (miller-rabin-kat
+          (&mut ws)
+          "d480000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001"
+          "02"
+          true)
+        work
+        "fixed round work")
+      (test.assert-i64-eq
+        (miller-rabin-kat
+          (&mut ws)
+          "d480000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001"
+          "22fb1aa41ae568cc07bbc34a2fa7530b56f219309e49770ea1c186ca6408269b96fd1a1e7ed968487c19bef3a690d4d21fd33e815fc7370ad48cfc04b0be6e1f11"
+          true)
+        work
+        "fixed round work")
+      (test.assert-i64-eq
+        (miller-rabin-kat
+          (&mut ws)
+          "070000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001"
+          "02"
+          false)
+        work
+        "fixed round work")
+      (test.assert-i64-eq
+        (miller-rabin-kat
+          (&mut ws)
+          "070000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001"
+          "c59e6634f5b6129ce23b5a3409813734491c85dd0108216d7f89987daa2f3ba086a93b48290681625d24c4ba53194c89e7b57926a679524bd018b0170bae809a0886d6e1276c09f93a2c7b17fafb433f62f07f76e2f9d1ac83170b2f7a051f22e2b21597edf06c04479ad7aabf4934c2b41217d359110b2479e8387994"
+          false)
+        work
+        "fixed round work")
+      (test.assert-i64-eq
+        (miller-rabin-kat
+          (&mut ws)
+          "0d0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001"
+          "02"
+          true)
+        work
+        "fixed round work")
+      (test.assert-i64-eq
+        (miller-rabin-kat
+          (&mut ws)
+          "0d0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001"
+          "060c1c9d5cbde475349e2c57c4c2b524e6ebaf07d350014425789d0dd8506520038bbd54c91a2432ef99a26c3ecd4ff8cfa5092f5282fab5a19e82b91658ebdecd2a299b921b0453751fb85c91a781eb6f67cbc6ec2e28952e11fffea73421080cb35f810bb0d5b1b7ba43da779f6951fe2f4387cc4f4a94dc8dbf480f93"
+          true)
+        work
+        "fixed round work")
+      (test.assert-i64-eq
+        (miller-rabin-kat
+          (&mut ws)
+          "b58d9019611b93f6d750729d88af7b811a280d639f8e607e649a315892865aeb5b7941152a70f1416c1c52440498d119a62d611a7ad9617d8c4ae2df9746f9ab9f2193b84d2bbc8ea235922d816b7a1d18f27f91b0e5d1c98dd6387c402dfadde7208268c0a25c0e1dc56f4c79b8794d18ee9b3e7059b96e405877e646fcaeeb"
+          "02"
+          true)
+        work
+        "fixed round work")
+      (test.assert-i64-eq
+        (miller-rabin-kat
+          (&mut ws)
+          "b58d9019611b93f6d750729d88af7b811a280d639f8e607e649a315892865aeb5b7941152a70f1416c1c52440498d119a62d611a7ad9617d8c4ae2df9746f9ab9f2193b84d2bbc8ea235922d816b7a1d18f27f91b0e5d1c98dd6387c402dfadde7208268c0a25c0e1dc56f4c79b8794d18ee9b3e7059b96e405877e646fcaeeb"
+          "85a377658c94f94c9c60150d3e69c443c31f29108be518ff83f8df24d86047e4f0f0aa9013a058884533a67b256e566d2d107d7fc0940a1b43bb97d9055ee2121f7b4eb117cb2784e657c7f3c5c2d045358d91257b8afb7afef052b96dc5845aa6d64853c761cbcb27915ff14cde746484bb92265ad803033c1e0281f5e7fcf7"
+          true)
+        work
+        "fixed round work")
+      (test.assert-i64-eq
+        (miller-rabin-kat
+          (&mut ws)
+          "b58d9019611b93f6d750729d88af7b811a280d639f8e607e649a315892865aeb5b7941152a70f1416c1c52440498d119a62d611a7ad9617d8c4ae2df9746f9ab9f2193b84d2bbc8ea235922d816b7a1d18f27f91b0e5d1c98dd6387c402dfadde7208268c0a25c0e1dc56f4c79b8794d18ee9b3e7059b96e405877e646fcaeed"
+          "02"
+          false)
+        work
+        "fixed round work")
+      (test.assert-true (workspace-wiped? (& ws)) "wiped after rounds"))))
 
 (test
   crypto-rsa-arith-close-wipes

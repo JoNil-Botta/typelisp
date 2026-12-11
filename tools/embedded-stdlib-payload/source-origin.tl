@@ -49,13 +49,13 @@
 (define (projected-columns?) : bool
   (let
     [same-line : String
-      "(cfg test (define foo : i64 0))(define witness : i64 1)"]
+      "(test xxx (define foo : i64 0))(define witness : i64 1)"]
     [bare-cr : String
-      "(cfg test (define foo : i64 \r0))(define witness : i64 1)"]
+      "(test xxx (define foo : i64 \r0))(define witness : i64 1)"]
     [crlf : String
-      "(cfg test (define foo : i64 \r\n0))(define witness : i64 1)"]
+      "(test xxx (define foo : i64 \r\n0))(define witness : i64 1)"]
     [adjacent : String
-      "(define first : i64 0)(cfg test (define foo : i64 0))(cfg test (define bar : i64 0))(define last : i64 1)"]
+      "(define first : i64 0)(test xxx (define foo : i64 0))(test xxx (define bar : i64 0))(define last : i64 1)"]
     (and
       (projected-column? (& same-line) 1 1 true 32)
       (projected-column? (& bare-cr) 2 1 true 4)

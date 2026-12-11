@@ -4,22 +4,18 @@
 ;;   parity --dso-select REFERENCE INPUT... -- PROFILE-FILE...
 ;;
 ;; reads every INPUT in order as a relocatable object, archive, shared object
-;; or linker script. Every INPUT and PROFILE-FILE is declared by its full path
+;; or linker script, as the dynamic link driver does. Every INPUT and PROFILE-FILE is declared by its full path
 ;; and leaf name under one search root, which is the whole profile: a script's
 ;; paths and every transitive DT_NEEDED must resolve there. The selection is
 ;; printed, then its DT_NEEDED order and each provider's needed-version set
 ;; are compared with REFERENCE, the same link made by GNU ld.
 (import linker_elf_dso_select as select)
+(import linker_elf_dynamic_link as driver)
 (import linker_elf_dso_reader as dso)
 (import linker_elf_object_reader as elf)
 (import linker_elf_dynamic as dynamic)
 (import linker_elf_version_codec as versions)
-(import linker_elf_static_input as input)
-(import linker_ar_dialect_reader as ar)
-(import linker_archive_core as archive)
-(import linker_script_subset as script)
 (import linker_static_graph as graph)
-(import stdlib.byte_buf)
 (import stdlib.fs)
 (import stdlib.io)
 (import stdlib.iterator)
@@ -51,129 +47,6 @@
         "etext")]
     (for [i (iterator.range 0 18)]
       (select.define-output! request (string.copy (& (array-ref names i)))))))
-
-(defenum BodyResult
-  (Ok select.InputBody)
-  (Err String))
-
-(define (object-request) : elf.ElfReadRequest
-  (elf.ElfReadRequest
-    (elf.ElfIdentity (cast 1 : u64) (cast 0 : u64))
-    (elf.default-limits)))
-
-(define (object-body [path : (& str)] [bytes : (& b (__tl_dyn-array u8))]) : BodyResult
-  (let
-    [request : elf.ElfReadRequest (object-request)]
-    (match (elf.read-object bytes (& request))
-      [(ReadFailed error)
-        (Err
-          (cat.str-cat
-            path
-            ": unreadable ELF object at byte "
-            (string.int->string error.offset)))]
-      [(ReadObject object)
-        (Ok (select.ObjectInput (select.object-view (& object))))])))
-
-(define (archive-body [path : (& str)] [contents : (& byte_buf.ByteBuf)]) : BodyResult
-  (let
-    ;; `text` aliases `contents`, which outlives it.
-    [text : String
-      (unsafe
-        (input.file-text contents))]
-    [request : elf.ElfReadRequest (object-request)]
-    (match (ar.read
-      (& text)
-      (archive.ArchiveIdentity (cast 1 : u64) (cast 0 : u64))
-      (ar.GnuSystemV)
-      (archive.ArchiveLimits
-        input.max-input
-        16384
-        67108864
-        4
-        1048576
-        1
-        536870912))
-      [(ReadFailed error) (Err (ar.error-message path (& error)))]
-      [(ReadArchive lib)
-        (let
-          [members (select.new-members)]
-          (for [m (iterator.range 0 (array-length lib.members))]
-            (let
-              [member : ar.ArMember (array-ref lib.members m)]
-              (match member.kind
-                [(Ordinary)
-                  (let
-                    [raw : (__tl_dyn-array u8)
-                      (input.member-bytes
-                        (& text)
-                        member.content-offset
-                        member.content-size)]
-                    (match (elf.read-object (& raw) (& request))
-                      [(ReadFailed error)
-                        (return
-                          (Err
-                            (cat.str-cat
-                              path
-                              ": member "
-                              (string.int->string m)
-                              " is unreadable at byte "
-                              (string.int->string error.offset))))]
-                      [(ReadObject object)
-                        (select.add-member!
-                          (&mut members)
-                          (select.object-view (& object)))]))]
-                [_ unit])))
-          (Ok (select.ArchiveInput members)))])))
-
-(define (dso-body [path : (& str)] [bytes : (& b (__tl_dyn-array u8))]) : BodyResult
-  (let
-    [request : dso.DsoReadRequest
-      (dso.DsoReadRequest
-        (elf.ElfIdentity (cast 1 : u64) (cast 0 : u64))
-        (dso.default-limits))]
-    (match (dso.read-dso bytes (& request))
-      [(ReadFailed error)
-        (Err (cat.str-cat path ": unreadable DSO field " (& error.field)))]
-      [(ReadDso object)
-        (match (select.dso-view (& object))
-          [(ViewReady view) (Ok (select.DsoInput view))]
-          [(ViewFailed error)
-            (Err (cat.str-cat path ": unreadable DSO field " (& error.field)))])])))
-
-(define (script-body [path : (& str)] [bytes : (& b (__tl_dyn-array u8))]) : BodyResult
-  (let
-    [limits : script.LinkerScriptLimits (script.default-limits)]
-    (match (script.read-linker-script path bytes (& limits))
-      [(Ok read) (Ok (select.ScriptInput read))]
-      [(Err error) (Err (string.copy (& error.message)))])))
-
-;; Whether `bytes` begins with `prefix`.
-(define (starts-with?
-  [bytes : (& b (__tl_dyn-array u8))]
-  [prefix : (& p (Array i64 8))]
-  [n : i64]) : bool
-  (and
-    (>= (array-length bytes) n)
-    (all? [i (iterator.range 0 n)]
-      (= (cast (array-ref bytes i) : i64) (array-ref prefix i)))))
-
-(define (read-body [path : (& str)]) : BodyResult
-  (match (io.try-read-file path)
-    [(ErrIoBytes e) (Err (io.error-message e))]
-    [(OkIoBytes contents)
-      (cond
-        [(starts-with?
-            (& contents.slots)
-            (& (array 33 60 97 114 99 104 62 10))
-            8)
-          (archive-body path (& contents))]
-        [(and
-            (starts-with? (& contents.slots) (& (array 127 69 76 70 0 0 0 0)) 4)
-            (> contents.len 17))
-          (if (= (array-ref contents.slots 16) (cast 3 : u8))
-            (dso-body path (& contents.slots))
-            (object-body path (& contents.slots)))]
-        [else (script-body path (& contents.slots))])]))
 
 (define (needed-line [s : (& sel select.DsoSelection)] [k : i64]) : String
   (let
@@ -346,7 +219,7 @@
         [path : String (io.arg i)]
         (if (string.eq (& path) "--")
           (set! profile true)
-          (match (read-body (& path))
+          (match (driver.read-body (&mut (driver.new-file (& path))))
             [(Err message) (return (Err message))]
             [(Ok body)
               (let

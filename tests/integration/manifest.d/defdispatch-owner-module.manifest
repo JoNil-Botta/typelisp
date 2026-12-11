@@ -1,0 +1,4 @@
+# Foreign defdispatch variant owner-module resolution (#11380).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+defdispatch_owner_clash|all|-,0,1,2|tests/integration/defdispatch_owner_clash.tl|5|-|-|defdispatch_owner_mod.tl defdispatch_owner_sub.tl|-
+defdispatch_owner_noclash|all|-,0,1,2|tests/integration/defdispatch_owner_noclash.tl|5|-|-|defdispatch_owner_mod.tl defdispatch_owner_sub.tl|-

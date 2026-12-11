@@ -303,21 +303,9 @@
     (set! sp-node-pool-count (+ id 1))
     id))
 
-;; Reserve one contiguous range for cold parser metadata that already knows its
-;; final row count. Callers fill the reserved rows with `sp-node-pool-fill!`;
-;; avoiding one capacity check and global count update per row matters for large
-;; semantic sidecars while preserving the pool's single growth discipline. The
-;; range is read row by row, never as a slice, so it may cross a segment.
-(define (sp-node-pool-reserve! [additional : i64]) : i64
-  (let
-    [start : i64 sp-node-pool-count]
-    [required : i64 (+ start additional)]
-    (sp-node-pool-ensure! required)
-    (set! sp-node-pool-count required)
-    start))
-
-;; Write one row that `sp-node-pool-reserve!` already reserved (or an existing
-;; row being rewritten in place). Only this module writes the pool globals.
+;; Write one row that `sp-node-push` or `sp-node-pool-list-start!` already
+;; placed (or an existing row being rewritten in place). Only this module writes
+;; the pool globals.
 (define (sp-node-pool-fill! [id : i64] [node : SpannedSexpr]) : unit
   (let
     [slot : i64 (shr id sp-node-segment-bits)]

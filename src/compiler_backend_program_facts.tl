@@ -483,14 +483,6 @@
 (define (compiler-backend-copy-address [disp : i64] [reg : (& str)]) : String
   (be_operand.compiler-backend-mem-base-address disp reg))
 
-(define (compiler-backend-call-args-count
-  [args : compiler_ir_types.CompilerIrCallArgs]) : i64
-  (match args
-    [(Nil) 0]
-    [(One _) 1]
-    [(Two _) 2]
-    [(or (Array values) (Sret values _)) (array-length values)]))
-
 (define (compiler-backend-call-arg-at
   [args : (& args compiler_ir_types.CompilerIrCallArgs)]
   [index : i64]) : compiler_ir_types.CompilerIrValue

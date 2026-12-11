@@ -52,57 +52,76 @@
 (define (nonvolatile? [reg : i64]) : bool
   (or (= reg 3) (and (>= reg 5) (<= reg 7)) (>= reg 12)))
 
-(define (unwind?
+;; Chained UNWIND_INFO links followed before a record is rejected as cyclic.
+(define max-chain : i64
+  32)
+
+;; Why the UNWIND_INFO at `address` in `xdata` cannot describe a
+;; `length`-byte function, or "". Version 1 only. EHANDLER/UHANDLER name a
+;; handler in `code`; CHAININFO a chained RUNTIME_FUNCTION in `code` whose own
+;; record is valid, at most `depth` links deep. Unknown forms are rejected.
+(define (unwind-failure
   [out : (& (__tl_dyn-array u8))]
-  [s : (& layout.Span)]
+  [xdata : (& layout.Span)]
+  [code : (& layout.Span)]
   [address : i64]
-  [length : i64]) : bool
-  (unless (and (= (% address 4) 0) (contains? s address 4)) (return false))
+  [length : i64]
+  [depth : i64]) : String
+  (unless
+    (and (= (% address 4) 0) (contains? xdata address 4))
+    (return "UNWIND_INFO outside .xdata"))
   (let
-    [at (file-at s address)]
+    [at (file-at xdata address)]
+    [head (le.byte-le-at out at)]
+    [flags (shr head 3)]
     [prolog (le.byte-le-at out (+ at 1))]
     [count (le.byte-le-at out (+ at 2))]
     [frame (le.byte-le-at out (+ at 3))]
     [frame-reg (bit-and frame 15)]
+    [tail (+ address 4 (imp.align (* count 2) 4))]
     [i : i64 0]
     [prior prolog]
     [set-frame? false]
     (unless
-      (and
-        (= (le.byte-le-at out at) 1)
-        (<= prolog length)
-        (or (= frame 0) (nonvolatile? frame-reg))
-        (contains? s address (+ 4 (imp.align (* count 2) 4))))
-      (return false))
+      (and (= (bit-and head 7) 1) (or (<= flags 3) (= flags 4)))
+      (return "unsupported UNWIND_INFO version or flags"))
+    (unless (<= prolog length) (return "prolog longer than the function"))
+    (unless
+      (or (= frame 0) (nonvolatile? frame-reg))
+      (return "invalid frame register"))
+    (unless
+      (contains? xdata address (- tail address))
+      (return "unwind codes outside .xdata"))
     (while (< i count)
       (let
         [slot (+ at 4 (* i 2))]
         [position (le.byte-le-at out slot)]
-        [code (le.byte-le-at out (+ slot 1))]
-        [op (bit-and code 15)]
-        [reg (shr code 4)]
+        [op (bit-and (le.byte-le-at out (+ slot 1)) 15)]
+        [reg (shr (le.byte-le-at out (+ slot 1)) 4)]
         [extra : i64 0]
-        (when (> position prior) (return false))
+        (when (> position prior) (return "unwind codes out of prolog order"))
         (set! prior position)
         (cond
-          [(= op 0) (unless (nonvolatile? reg) (return false))]
+          [(= op 0)
+            (unless (nonvolatile? reg) (return "volatile register push"))]
           [(= op 1)
-            (when (> reg 1) (return false))
+            (when (> reg 1) (return "invalid UWOP_ALLOC_LARGE"))
             (set! extra (+ reg 1))]
           [(= op 2) unit]
           [(= op 3)
             (unless
               (and (= reg 0) (> frame-reg 0) (not set-frame?))
-              (return false))
+              (return "invalid UWOP_SET_FPREG"))
             (set! set-frame? true)]
           [(or (= op 4) (= op 5))
-            (unless (nonvolatile? reg) (return false))
+            (unless (nonvolatile? reg) (return "volatile register save"))
             (set! extra (- op 3))]
           [(or (= op 8) (= op 9))
-            (when (< reg 6) (return false))
+            (when (< reg 6) (return "volatile XMM register save"))
             (set! extra (- op 7))]
-          [else (return false)])
-        (when (>= (+ i extra) count) (return false))
+          [(= op 10) (when (> reg 1) (return "invalid UWOP_PUSH_MACHFRAME"))]
+          [else (return "unknown unwind code")])
+        (when (>= (+ i extra) count) (return "truncated unwind code"))
         (when
           (= op 1)
           (let
@@ -110,18 +129,56 @@
               (if (= reg 0)
                 (* 8 (le.read-u16 out (+ slot 2)))
                 (le.read-u32 out (+ slot 2)))]
-            (when (or (= size 0) (!= (% size 8) 0)) (return false))))
+            (when
+              (or (= size 0) (!= (% size 8) 0))
+              (return "unaligned stack allocation"))))
         (when
           (or (= op 5) (= op 9))
-          (let
-            [offset (le.read-u32 out (+ slot 2))]
-            [alignment : i64
-              (if (= op 5)
-                8
-                16)]
-            (unless (= (% offset alignment) 0) (return false))))
+          (unless
+            (=
+              (%
+                (le.read-u32 out (+ slot 2))
+                (if (= op 5)
+                  8
+                  16))
+              0)
+            (return "unaligned register save")))
         (+= i (+ 1 extra))))
-    (and (= i count) (= set-frame? (> frame-reg 0)))))
+    (unless
+      (= set-frame? (> frame-reg 0))
+      (return "frame register without UWOP_SET_FPREG"))
+    (cond
+      [(= flags 0) ""]
+      [(< flags 4)
+        (if (and
+          (contains? xdata tail 4)
+          (contains? code (le.read-u32 out (file-at xdata tail)) 1))
+          ""
+          "exception handler outside .text")]
+      [else
+        (unless (contains? xdata tail 12) (return "truncated chained entry"))
+        (let
+          [link (file-at xdata tail)]
+          [begin (le.read-u32 out link)]
+          [end (le.read-u32 out (+ link 4))]
+          (unless
+            (and (< begin end) (contains? code begin (- end begin)))
+            (return "chained function outside .text"))
+          (when (= depth 0) (return "chained UNWIND_INFO too deep or cyclic"))
+          (let
+            [why
+              (unwind-failure
+                out
+                xdata
+                code
+                (le.read-u32 out (+ link 8))
+                (- end begin)
+                (- depth 1))]
+            (if (string.eq (& why) "")
+              ""
+              (if (string.is-string-prefix-at (& why) "chained " 0)
+                why
+                (format.format "chained {}" why)))))])))
 
 (define (directory?
   [out : (& (__tl_dyn-array u8))]
@@ -732,13 +789,28 @@
           [at (+ pdata.file (* i 12))]
           [begin (le.read-u32 out at)]
           [end (le.read-u32 out (+ at 4))]
+          [why
+            (cond
+              [(< begin prior) "unsorted or overlapping"]
+              [(or (<= end begin) (not (contains? code begin (- end begin))))
+                "range outside .text"]
+              [else
+                (unwind-failure
+                  out
+                  xdata
+                  code
+                  (le.read-u32 out (+ at 8))
+                  (- end begin)
+                  max-chain)])]
           (unless
-            (and
-              (>= begin prior)
-              (> end begin)
-              (contains? code begin (- end begin))
-              (unwind? out xdata (le.read-u32 out (+ at 8)) (- end begin)))
-            (return (Err "invalid runtime function or UNWIND_INFO")))
+            (string.eq (& why) "")
+            (return
+              (Err
+                (format.format
+                  "invalid runtime function {} at RVA {:#x}: {}"
+                  i
+                  begin
+                  why))))
           (set! prior end)))
       (unless
         (and

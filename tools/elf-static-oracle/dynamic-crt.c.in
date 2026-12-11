@@ -1,0 +1,53 @@
+/* glibc C-runtime PIE oracle (#7042), linked with Scrt1.o, crti.o,
+ * crtbeginS.o, the libc.so linker script (libc.so.6, libc_nonshared.a and
+ * AS_NEEDED ld-linux), crtendS.o and crtn.o: argv and the environment, stdio
+ * and allocation, a weak import nothing defines and one libc defines, direct
+ * and address-taken external functions, external data, atexit from
+ * libc_nonshared.a, and constructor and destructor priorities. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+extern char **environ;
+__attribute__((weak)) extern int crt_missing(void);
+__attribute__((weak)) extern int getpagesize(void);
+
+/* The address of puts taken in data and again in code must agree. */
+static int (*const stored)(const char *) = puts;
+
+__attribute__((constructor(101))) static void early(void) { puts("constructor 101"); }
+__attribute__((constructor(200))) static void late(void) { puts("constructor 200"); }
+__attribute__((constructor)) static void plain(void) { puts("constructor"); }
+__attribute__((destructor(101))) static void last(void) { puts("destructor 101"); }
+__attribute__((destructor(200))) static void first(void) { puts("destructor 200"); }
+static void bye(void) { puts("atexit"); }
+
+int main(int argc, char **argv) {
+    int (*taken)(const char *) = puts;
+    int seen = 0;
+    char *text;
+    if (argc != 3 || strcmp(argv[1], "one") != 0 || strcmp(argv[2], "two") != 0)
+        return 10;
+    if (getenv("CRT_ORACLE") == NULL || strcmp(getenv("CRT_ORACLE"), "yes") != 0)
+        return 11;
+    for (char **e = environ; *e != NULL; e++)
+        seen |= strcmp(*e, "CRT_ORACLE=yes") == 0;
+    if (!seen)
+        return 12;
+    if (crt_missing != NULL)
+        return 13;
+    if (getpagesize == NULL || getpagesize() <= 0)
+        return 14;
+    if (taken != stored)
+        return 15;
+    text = malloc(64);
+    if (text == NULL)
+        return 16;
+    snprintf(text, 64, "main %d %s", argc, argv[2]);
+    taken(text);
+    free(text);
+    if (atexit(bye) != 0)
+        return 17;
+    fprintf(stdout, "stdout\n");
+    return 42;
+}

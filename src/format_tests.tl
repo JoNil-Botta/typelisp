@@ -330,7 +330,7 @@
     [(Err err)
       (and
         (string.eq (& err.message) "format cst: unexpected closing delimiter")
-        (format-source-span-eq? (tokens.format-source-error-span err) 2 3 2 3))]))
+        (format-source-span-eq? err.span 2 3 2 3))]))
 
 (define (format-cst-legacy-char-rejected-ok?) : bool
   (and

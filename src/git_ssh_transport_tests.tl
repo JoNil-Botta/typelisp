@@ -11,11 +11,11 @@
 (import stdlib.ssh_wire_core as wire)
 (import stdlib.net)
 (import stdlib.net.ip)
-(import stdlib.ssh_client as ssh)
-(import stdlib.ssh_private_key as private_key)
 (cfg linux (import stdlib.net_linux as sockets))
 (cfg windows (import stdlib.net_windows as sockets))
 (import stdlib.ssh_session as sess)
+(import stdlib.ssh_sources as sources)
+(import stdlib.tests.ssh_sources_home as fake_home)
 (import stdlib.ssh_userauth_client as ua)
 (import stdlib.tests.ssh_transport_api as tx)
 (import stdlib.tests.ssh_userauth_client_api as ux)
@@ -805,21 +805,12 @@
         [(ListenerError _) (io.panic "loopback bind")])]
     [(AddressError _) (io.panic "loopback address")]))
 
-;: Connect to a loopback port and adopt the stream as an SSH socket.
-(define (st-socket [port : i64] [conf : (& ssh.Config)]) : ssh.Socket
-  (match (net.socket-addr-v4 (ip.ipv4 127 0 0 1) port)
-    [(Address peer)
-      (match (net.tcp-stream-connect
-        (sockets.adapter)
-        peer
-        (net.NetLimits (net.Deadline conf.deadline) net.never-canceled 1024))
-        [(StreamOk stream) (ssh.socket stream conf)]
-        [(StreamError _) (io.panic "loopback connect")])]
-    [(AddressError _) (io.panic "loopback peer address")]))
-
-;: The probe of the dispatch test.
-(define (st-never) : bool
-  false)
+;: A fetch session of the dispatch test.
+(define (st-session) : proto.GitSession
+  (proto.git-session-new
+    (gh.gh-wants 1)
+    (proto.GitFetchOptions true true false)
+    (proto.git-protocol-default-limits)))
 
 (test
   git-ssh-remote-endpoint-is-the-lookup-identity
@@ -842,7 +833,7 @@
     (gh.gh-require (= e.port 2222) "explicit port")))
 
 (test
-  git-ssh-remote-start-logs-in-through-ssh-client
+  git-ssh-fetch-start-needs-only-the-url
   (with
     ([listener (st-listen) net.cleanup-tcp-listener])
     (let
@@ -855,40 +846,36 @@
           "ssh://alice@127.0.0.1:"
           (string.int->string port)
           "/repo.git")]
-      [sources (array (buf.from-bytes (buf.str-as-bytes "")))]
-      [conf (ssh.config (+ (ssh.now) 300) st-never)]
-      [attempts (private_key.attempts 0)]
-      (match (private_key.unlock-within
-        (buf.str-as-bytes (& st-clear-key))
-        private_key.no-passphrase
-        (&mut attempts)
-        conf.deadline
-        conf.work)
-        [(Rejected _) (gh.gh-require false "clear key fixture")]
-        [(UnlockedRsa other)
-          (private_key.close-rsa-key other)
-          (gh.gh-require false "clear key fixture is Ed25519")]
-        [(Unlocked key)
-          (with
-            ([owned key private_key.close-key])
-            (match (gs.git-ssh-remote-start
-              (st-socket port (& conf))
-              (st-parsed (& text))
-              "git"
-              (& sources)
-              (&mut owned)
-              (& conf)
-              (proto.git-session-new
-                (gh.gh-wants 1)
-                (proto.GitFetchOptions true true false)
-                (proto.git-protocol-default-limits))
-              (st-limits))
-              [(GitSshRemoteStarted pumped)
-                (gs.git-ssh-close-pumped pumped)
-                (gh.gh-require false "a silent peer started a fetch")]
-              [(GitSshRemoteRefused why)
-                (gh.gh-require
-                  (match why
-                    [(TimedOut) true]
-                    [_ false])
-                  "the silent peer's deadline from ssh_client")]))]))))
+      [root (fake_home.temp-home)]
+      [policy (sources.policy (& root) "git" false sources.no-passphrase)]
+      (set! policy.connect-ms 300)
+      (fake_home.put! (& root) "id_ed25519" (buf.str-as-bytes (& st-clear-key)))
+      (match (gs.git-ssh-fetch-start
+        (& text)
+        (& policy)
+        (st-session)
+        (st-limits))
+        [(GitSshRemoteStarted pumped)
+          (gs.git-ssh-close-pumped pumped)
+          (gh.gh-require false "a silent peer started a fetch")]
+        [(GitSshRemoteRefused why)
+          (gh.gh-require
+            (match why
+              [(LoginRefused (TimedOut)) true]
+              [_ false])
+            "the silent peer's deadline from ssh_client")])
+      (match (gs.git-ssh-fetch-start
+        "https://example.com/repo.git"
+        (& policy)
+        (st-session)
+        (st-limits))
+        [(GitSshRemoteStarted pumped)
+          (gs.git-ssh-close-pumped pumped)
+          (gh.gh-require false "an HTTPS URL started an SSH fetch")]
+        [(GitSshRemoteRefused why)
+          (gh.gh-require
+            (match why
+              [(InvalidRemote) true]
+              [_ false])
+            "an HTTPS URL is not an SSH remote")])
+      (fake_home.remove-home! (& root)))))

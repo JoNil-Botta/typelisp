@@ -3715,17 +3715,6 @@
                 (extended-gp-index b3)
                 (legacy-gp-pair b2 b3)))))))))
 
-;; True iff `operand` is exactly one of the 14 general-purpose registers owned
-;; by the register allocator. %rbp and %rsp are deliberately excluded.
-;; Location currently mirrored by `reg`, or Unknown if unknown / `reg` is not tracked.
-(define (compiler-backend-peephole-owners-get-index
-  [owners : (& owners be_state.CompilerBackendPeepholeOwners)]
-  [idx : i64]) : i64
-  (if (and (>= idx 0) (< idx 14))
-    (unsafe
-      (ptr-read (ptr-offset (__tl_array-data owners.regs) idx)))
-    (compiler-backend-peephole-owner-key-unknown)))
-
 ;; The first tracked GP register whose mirrored location equals `slot`, other than
 ;; `exclude`, or "" if none. Drives cross-register reload reuse: a redundant
 ;; `movq SLOT, exclude` becomes `movq <found>, exclude` (reg-reg, cheaper) when

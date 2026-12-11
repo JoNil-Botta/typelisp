@@ -7,6 +7,7 @@
 (import native_link_manifest_wire as wire)
 (import native_link_manifest_binary as binary)
 (import native_link_manifest_binary_reader as reader)
+(import native_link_manifest_profiles as profiles)
 (import tests.native_link_manifest_test_support as support)
 (import tests.native_link_manifest_oracle as oracle)
 (import stdlib.clone)
@@ -491,3 +492,32 @@
           (support.has-reason? (& validation) (core.InvalidLimit))
           "invalid limits precede rendering")]
       [_ (test.assert-true false "invalid semantic render limit")])))
+
+;; Closed links bind these golden digests instead of re-encoding the
+;; compiled-in reserved profiles on every link.
+(define (reserved-golden? [profile : n.NativeToolchainProfile]) : bool
+  (let
+    [limits (core.default-limits)]
+    (match (profiles.reserved-profile-identity (& profile.id))
+      [(profiles.ReservedProfile golden)
+        (match (codec.profile-identity (& profile) (& limits.wire))
+          [(codec.NativeDigest computed)
+            (let
+              [same : bool
+                (= computed.algorithm-version golden.algorithm-version)]
+              (for [i (iterator.range 0 32)]
+                (when
+                  (!= (array-ref computed.sha256 i) (array-ref golden.sha256 i))
+                  (set! same false)))
+              same)]
+          [_ false])]
+      [_ false])))
+
+(test
+  native-link-reserved-profile-goldens
+  (test.assert-true
+    (and
+      (reserved-golden? (profiles.freestanding-profile (n.LinuxX86_64)))
+      (reserved-golden? (profiles.freestanding-profile (n.WindowsX86_64)))
+      (reserved-golden? (profiles.freestanding-elf-dwarf-profile)))
+    "reserved profile records match their golden digests"))

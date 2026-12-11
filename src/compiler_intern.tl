@@ -5393,16 +5393,6 @@
       -1
       -1)))
 
-(define (intern-generated-role-symbol-materialize!
-  [role : i64]
-  [id : i64]
-  [name : (& str)]) : String
-  (intern-core-generated-role-symbol-materialize!
-    (&mut (array-ref intern-active-core 0))
-    role
-    id
-    name))
-
 (define (intern-compat-state-generated-role-symbol?
   [state : (& state InternCompatState)]
   [id : i64]

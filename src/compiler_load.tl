@@ -2321,32 +2321,6 @@
   (compiler-load-session-state-tli-release!
     (& compiler-load-active-session-state)))
 
-(define (compiler-load-tli-attach!
-  [tli-arena : i64]
-  [sysroot-dir : String]
-  [archive-path : String]
-  [catalog : tli_hydrate.TliCatalog]
-  [cfgs : sym_i64_env.SymI64Env]) : unit
-  (compiler-load-session-state-tli-attach!
-    (& compiler-load-active-session-state)
-    tli-arena
-    sysroot-dir
-    archive-path
-    catalog
-    cfgs))
-
-(define (compiler-load-tli-hydrated-any?) : bool
-  (compiler-load-session-state-tli-hydrated-any?
-    (& compiler-load-active-session-state)))
-
-(define (compiler-load-tli-archive-path) : String
-  (compiler-load-session-state-tli-archive-path
-    (& compiler-load-active-session-state)))
-
-(define (compiler-load-tli-startup-symbols) : (__tl_dyn-array String)
-  (compiler-load-session-state-tli-startup-symbols
-    (& compiler-load-active-session-state)))
-
 (define (compiler-load-tli-facts-ptr) : i64
   (compiler-load-session-state-tli-facts-ptr
     (& compiler-load-active-session-state)))
@@ -2355,16 +2329,6 @@
   (compiler-load-session-state-tli-has-module?
     (& compiler-load-active-session-state)
     module-name))
-
-(define (compiler-load-tli-module-path [module-name : (& str)]) : String
-  (compiler-load-session-state-tli-module-path
-    (& compiler-load-active-session-state)
-    module-name))
-
-(define (compiler-load-tli-contains-path? [path : (& str)]) : bool
-  (compiler-load-session-state-tli-contains-path?
-    (& compiler-load-active-session-state)
-    path))
 
 (define (compiler-load-standalone-session-state-new) : CompilerLoadSessionState
   (compiler-load-session-state-new-with-standalone-reset-safety true))
@@ -6213,11 +6177,6 @@
       (& path))
     (compiler-load-embedded-stdlib-contains-path? (& path))))
 
-(define (compiler-load-resolved-source-exists? [path : String]) : bool
-  (compiler-load-resolved-source-exists-for-tli?
-    (array-ref compiler-load-active-session-state.tli-catalog-ptr 0)
-    path))
-
 (define (compiler-load-import-module-id [module-name : (& module-name str)]) : i64
   (compiler-load-parse-context-name-id module-name))
 
@@ -8012,9 +7971,6 @@
   "stdlib/clone.tl")
 (define compiler-load-runtime-prelude-path : String
   "stdlib/runtime.tl")
-
-(define (compiler-load-clone-prelude-path-shared-view) : String
-  (compiler-load-global-shared-view compiler-load-clone-prelude-path))
 
 (define (compiler-load-runtime-prelude-path-shared-view) : String
   (compiler-load-global-shared-view compiler-load-runtime-prelude-path))
@@ -16182,11 +16138,6 @@
         (= after n)
         (compiler-load-package-symbol-separator? (string.string-ref name after))))))
 
-(define (compiler-load-package-user-symbol [name : String]) : String
-  (if (string.eq name "main")
-    "main"
-    (str_cat.str-cat "_tl_" (compiler-load-package-asm-safe-symbol (& name)))))
-
 (define (compiler-load-package-module-key [module : String] [name : String]) : String
   (if (= (string.string-length module) 0)
     name
@@ -16472,26 +16423,6 @@
         [owned-id : i64 (ci.intern-generated-canonical-name owned)]
         (load_i64_i64_map.insert-ref! cache path-id owned-id)
         owned-id)]))
-
-(define (compiler-load-package-decl-logical-name-normalized
-  [entry-path : String]
-  [decl-path : String]
-  [module : String]
-  [source-name : String]) : String
-  (if (compiler-load-package-entry-main-normalized?
-    (string.copy entry-path)
-    (string.copy decl-path)
-    (string.copy source-name))
-    "main"
-    (if (string.eq module "")
-      (compiler-load-package-module-logical-name-normalized
-        entry-path
-        decl-path
-        source-name)
-      (compiler-load-package-module-logical-name-normalized
-        entry-path
-        decl-path
-        (compiler-load-package-module-key module source-name)))))
 
 (define (compiler-load-param-type-list [params : (& ast.AstParamList)]) : ast.AstTypeList
   (let

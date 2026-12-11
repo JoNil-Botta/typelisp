@@ -107,15 +107,6 @@
     (embedded-stdlib-verify-tag-is? tokens index (token.tag-rparen))
     (embedded-stdlib-verify-tag-is? tokens index (token.tag-rbracket))))
 
-(define (embedded-stdlib-verify-prefix?
-  [tokens : (& tokens EmbeddedStdlibVerifyTokens)]
-  [index : i64]) : bool
-  (or
-    (embedded-stdlib-verify-tag-is? tokens index (token.tag-quote))
-    (embedded-stdlib-verify-tag-is? tokens index (token.tag-backtick))
-    (embedded-stdlib-verify-tag-is? tokens index (token.tag-comma))
-    (embedded-stdlib-verify-tag-is? tokens index (token.tag-comma-at))))
-
 (define (embedded-stdlib-verify-sym?
   [tokens : (& tokens EmbeddedStdlibVerifyTokens)]
   [index : i64]
@@ -147,29 +138,8 @@
       (when (not done) (set! index (+ index 1))))
     index))
 
-;; The number of elements directly inside the form spanning `start..close`; a
-;; quote or unquote prefix belongs to the element it prefixes.
-(define (embedded-stdlib-verify-elements
-  [tokens : (& tokens EmbeddedStdlibVerifyTokens)]
-  [start : i64]
-  [close : i64]) : i64
-  (let
-    [index : i64 (+ start 1)]
-    [depth : i64 1]
-    [count : i64 0]
-    (while (< index close)
-      (cond
-        [(embedded-stdlib-verify-open? tokens index)
-          (when (= depth 1) (set! count (+ count 1)))
-          (set! depth (+ depth 1))]
-        [(embedded-stdlib-verify-close? tokens index) (set! depth (- depth 1))]
-        [(embedded-stdlib-verify-prefix? tokens index) unit]
-        [else (when (= depth 1) (set! count (+ count 1)))])
-      (set! index (+ index 1)))
-    count))
-
 ;; Whether the top-level form spanning `start..close` is an inline test the
-;; payload blanks: `(test ...)`, or `(cfg test BODY)` with exactly one body.
+;; payload blanks: `(test ...)`. `(cfg test ...)` forms are kept (#11236).
 (define (embedded-stdlib-verify-inline-test?
   [tokens : (& tokens EmbeddedStdlibVerifyTokens)]
   [start : i64]
@@ -177,13 +147,7 @@
   (and
     (embedded-stdlib-verify-tag-is? tokens start (token.tag-lparen))
     (< (+ start 1) close)
-    (or
-      (embedded-stdlib-verify-sym? tokens (+ start 1) "test")
-      (and
-        (< (+ start 2) close)
-        (embedded-stdlib-verify-sym? tokens (+ start 1) "cfg")
-        (embedded-stdlib-verify-sym? tokens (+ start 2) "test")
-        (= (embedded-stdlib-verify-elements tokens start close) 3)))))
+    (embedded-stdlib-verify-sym? tokens (+ start 1) "test")))
 
 ;; Whether `stripped` holds exactly `original`'s tokens minus its top-level
 ;; inline tests, each kept token at its original line and column.

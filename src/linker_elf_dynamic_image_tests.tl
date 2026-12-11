@@ -20,6 +20,7 @@
 (import (vector.vector select.Binding core) as binding_vec)
 (import (vector.vector select.Diagnostic core) as diagnostic_vec)
 (import (vector.vector String) as strings)
+(import (vector.vector i64 core) as ints)
 (import stdlib.iterator)
 (import stdlib.string)
 (import stdlib.test)
@@ -117,12 +118,39 @@
           false
           false
           (select.BoundDso 0 (+ i 1) 0))))
-    (select.DsoSelection needed bindings (strings.new) (diagnostic_vec.new))))
+    (select.DsoSelection
+      needed
+      bindings
+      (ints.new)
+      (strings.new)
+      (diagnostic_vec.new))))
 
 (define (providers) : (__tl_dyn-array bind.Provider)
   (__tl_make-array
-    (bind.Provider "puts" 0 true bind.provider-function 0 false false 1 12 64)
-    (bind.Provider "stdout" 0 true bind.provider-object 8 false false 2 20 128)))
+    (bind.Provider
+      "puts"
+      0
+      true
+      bind.provider-function
+      0
+      false
+      false
+      1
+      12
+      64
+      "")
+    (bind.Provider
+      "stdout"
+      0
+      true
+      bind.provider-object
+      8
+      false
+      false
+      2
+      20
+      128
+      "")))
 
 (define (pie-plan) : loader.LoaderPlan
   (loader.LoaderPlan
@@ -949,7 +977,18 @@
     [names : (__tl_dyn-array String) (__tl_make-array "small" "vec")]
     [rows : (__tl_dyn-array bind.Provider)
       (__tl_make-array
-        (bind.Provider "small" 0 true bind.provider-object 8 false false 1 20 8)
+        (bind.Provider
+          "small"
+          0
+          true
+          bind.provider-object
+          8
+          false
+          false
+          1
+          20
+          8
+          "")
         (bind.Provider
           "vec"
           0
@@ -960,7 +999,8 @@
           false
           2
           20
-          4352))]
+          4352
+          ""))]
     (edge! (&mut g) text 4 small r-pc32 -4)
     (edge! (&mut g) text 12 vec r-pc32 -4)
     (graph.resolve-winners! (&mut g))

@@ -345,10 +345,8 @@ _No documented declarations._
             [(Extraction _ items)
               (and
                 (= (doc_item_vec.len (& items)) 300)
-                (string.eq
-                  (doc_extract.doc-item-name
-                    (doc_extract.doc-item-list-ref (& items) 299))
-                  "299"))]))]
+                (match (doc_extract.doc-item-list-ref (& items) 299)
+                  [(Item _ name _ _ _) (string.eq name "299")]))]))]
       [(Err _) false])))
 
 (define (doc-render-smoke) : i64

@@ -59899,24 +59899,24 @@
     "typecheck: defdispatch variant is not a function "
     (tc-env-key-name-text name)))
 
-;; The symbol handle of a defdispatch variant named in `module-id`. Typecheck
-;; and lowering share it, so both resolve a generated variant identically.
+;; The symbol handle of a defdispatch variant named in `module-id`, resolved as
+;; an ordinary value reference there (bare, import-qualified, or aliased).
+;; Typecheck and lowering share it, so both resolve a variant identically.
 (define (tc-dispatch-variant-handle
   [ctx : TcContext]
   [module-id : i64]
   [variant-name : i64]) : i64
   (let
-    [source : i64 (tc-dispatch-name-source-id ctx variant-name)]
-    (if (tc-name-qualified-id? (tc-context-structural-session ctx) source)
-      (csym.compiler-symbols-lookup-value-id-or
-        (tc-context-symbols ctx)
-        source
-        (csym.compiler-symbols-missing-handle))
-      (csym.compiler-symbols-lookup-value-in-module-id-or
-        (tc-context-symbols ctx)
-        (tc-dispatch-name-module-id ctx module-id variant-name)
-        source
-        (csym.compiler-symbols-missing-handle)))))
+    [lookup-module-id : i64
+      (tc-dispatch-name-module-id ctx module-id variant-name)]
+    (tc-selected-value-symbol-handle
+      (if (= lookup-module-id (tc-context-module-id ctx))
+        ctx
+        (tc-context-with-module-id
+          ctx
+          (tc-env-key-name-text lookup-module-id)
+          lookup-module-id))
+      (tc-dispatch-name-source-id ctx variant-name))))
 
 ;; The declaration index of a defdispatch variant function, or -1.
 (define (tc-dispatch-variant-decl-index [ctx : TcContext] [variant-name : i64]) : i64

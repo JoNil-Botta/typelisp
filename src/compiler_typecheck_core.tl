@@ -6122,13 +6122,40 @@
         (TcSelectedResult.Ok ty occurrence next)]
       [(TcSelectedResult.Err message next)
         (tc-selected-unrepresented
-          (tc-locate-spanned-error-with-context
+          (match (tc-locate-spanned-error-with-context
             ctx
             env
             (tc-context-expr-get ctx expr-id)
             at
             message)
+            [(Err located) (tc-locate-view-error ctx expr-id located)]
+            [(Ok ty) (Ok ty)])
           next)])))
+
+;; An error still unlocated below a copy shown with another span than its
+;; located one is located again at that view, as a source view over a source
+;; view locates the error its inner view left.
+(define (tc-locate-view-error
+  [ctx : TcContext]
+  [expr-id : i64]
+  [message : String]) : ResultTcType
+  (if (or
+    (tc-encoded-error? message)
+    (<
+      (ast.ast-node-pool-context-expr-span-view-count
+        (tc-context-pools-ref (& ctx))
+        expr-id)
+      2))
+    (Err message)
+    (match (tc-context-expr-view-span ctx expr-id)
+      [(Some view)
+        (tc-locate-spanned-error
+          (tc-context-pools-ref (& ctx))
+          (tc-context-structural-session ctx)
+          (tc-context-expr-get ctx expr-id)
+          view
+          message)]
+      [(No) (Err message)])))
 
 (define (tc-infer-selected-unspanned
   [ctx : TcContext]
@@ -65241,12 +65268,14 @@
         (tc-context-pools-ref (& ctx))
         expr-id)
         [(Some at)
-          (tc-locate-spanned-error-with-context
+          (match (tc-locate-spanned-error-with-context
             ctx
             env
             (tc-context-expr-get ctx expr-id)
             at
-            message)]
+            message)
+            [(Err located) (tc-locate-view-error ctx expr-id located)]
+            [(Ok ty) (Ok ty)])]
         [(No) (Err message)])]))
 
 (define (tc-expr-id-recorded

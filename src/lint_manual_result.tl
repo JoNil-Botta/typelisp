@@ -58,9 +58,6 @@
 
 (defstruct ManualResultCandidate
   (span ast.AstSourceSpan)
-  ;; The span its parent shows for the match, where its fact is recorded: an
-  ;; arm body shows its arm's pattern.
-  (view ast.AstSourceSpan)
   (scrutinee ast.AstSourceSpan)
   (arm-count i64)
   ;; The match is in its function's tail: a let body, the last form of a
@@ -285,9 +282,7 @@
                   (set!
                     arm.constructor
                     (manual-result-last-segment (ci.intern-str name)))
-                  ;; A call written as the arm body shows the arm's view:
-                  ;; its fact is recorded at that view.
-                  (set! arm.call (manual-result-own-span call-id))
+                  (set! arm.call (manual-result-span call-id))
                   (set! arm.callee (manual-result-span callee))
                   (set! arm.argument (manual-result-span argument))
                   (set! arm.explicit-return explicit-return)
@@ -384,7 +379,6 @@
           build
           (ManualResultCandidate
             (manual-result-span id)
-            (manual-result-own-span id)
             (manual-result-span scrutinee)
             arms.len
             tail?
@@ -649,11 +643,9 @@
     [previous-end : i64 0]
     (for [candidate (iterator.range 0 (array-length scan.candidates))]
       (let
-        [span : ast.AstSourceSpan (array-ref scan.candidates candidate).span]
-        ;; An arm body's view (its arm's pattern, where its fact is recorded)
-        ;; precedes the match itself.
-        [view : ast.AstSourceSpan (array-ref scan.candidates candidate).view]
-        [start : i64 (manual-result-pack view.start-line view.start-col)]
+        [span : ast.AstSourceSpan
+          (manual-result-slot-span (& (array-ref scan.candidates candidate)) 0)]
+        [start : i64 (manual-result-pack span.start-line span.start-col)]
         [end : i64 (manual-result-pack span.end-line span.end-col)]
         (when
           (> span.start-line 0)
@@ -682,7 +674,7 @@
   [candidate : (& ManualResultCandidate)]
   [slot : i64]) : ast.AstSourceSpan
   (cond
-    [(= slot 0) candidate.view]
+    [(= slot 0) candidate.span]
     [(= slot 1) candidate.scrutinee]
     [(= slot 2) candidate.first.call]
     [(= slot 3) candidate.first.argument]

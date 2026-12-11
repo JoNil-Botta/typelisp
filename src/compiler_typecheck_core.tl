@@ -4203,15 +4203,14 @@
   (tc-expr-id-direct-span (tc-context-pools-ref ctx) id))
 
 ;; The source view of EXPR-ID (the zero span when it has none or EXPR-ID < 0).
-(define (tc-expr-wrapper-span
+;; The span that locates the row at EXPR-ID: its own, or the one an expansion
+;; row without its own shows; the zero span when there is none.
+(define (tc-expr-located-span-or-zero
   [pools : (& pools ast.AstNodePoolContext)]
   [expr-id : i64]) : ast.AstSourceSpan
-  (match (ast.ast-node-pool-context-expr-view-span pools expr-id)
+  (match (ast.ast-node-pool-context-expr-located-span pools expr-id)
     [(Some span) span]
     [(No) (ast.ast-source-span 0 0 0 0)]))
-
-(define (tc-context-wrapper-span [ctx : (& ctx TcContext)] [expr-id : i64]) : ast.AstSourceSpan
-  (tc-expr-wrapper-span (tc-context-pools-ref ctx) expr-id))
 
 ;; `tc-selected-span-line` / `tc-selected-span-column` over a packed start.
 (defmacro (tc-selected-start-line [line : Expr] [start : Expr]) : Expr
@@ -6136,9 +6135,8 @@
             [(Ok ty) (Ok ty)])
           next)])))
 
-;; An error still unlocated below a copy shown with another span than its
-;; located one is located again at that view, as a source view over a source
-;; view locates the error its inner view left.
+;; An error still unlocated at a row with two spans is located at the whole form
+;; the row was written as.
 (define (tc-locate-view-error
   [ctx : TcContext]
   [expr-id : i64]
@@ -6151,7 +6149,9 @@
         expr-id)
       2))
     (Err message)
-    (match (tc-context-expr-view-span ctx expr-id)
+    (match (ast.ast-node-pool-context-expr-form-span
+      (tc-context-pools-ref (& ctx))
+      expr-id)
       [(Some view)
         (tc-locate-spanned-error
           (tc-context-pools-ref (& ctx))
@@ -7268,7 +7268,7 @@
           false
           (TcSelectedSink.Capture store lease bindings)))]))
 
-;; GIVEN-SPAN, or the sidecar span of the span wrapper SPAN-ID when it names
+;; GIVEN-SPAN, or the span that locates the expansion row SPAN-ID when it names
 ;; one (the zero span when it has none).
 (define (tc-selected-expansion-span
   [ctx : (& ctx TcContext)]
@@ -7277,11 +7277,7 @@
   (if (< span-id 0)
     given-span
     (TcMaybeAstSourceSpan.Some
-      (match (ast.ast-node-pool-context-expr-view-span
-        (tc-context-pools-ref ctx)
-        span-id)
-        [(Some found) found]
-        [(No) (ast.ast-source-span 0 0 0 0)]))))
+      (tc-expr-located-span-or-zero (tc-context-pools-ref ctx) span-id))))
 
 (define (tc-infer-selected-expansion
   [ctx : TcContext]
@@ -31950,7 +31946,10 @@
       [direct-span : TcMaybeAstSourceSpan
         (match override-span
           [(Some s) (Some s)]
-          [(No) (tc-expr-id-direct-span pools expr-id)])]
+          [(No)
+            (match (ast.ast-node-pool-context-expr-own-span pools expr-id)
+              [(Some located) (Some located)]
+              [(No) (No)])])]
       [inner-id : i64
         (match override-span
           [(Some _) expr-id]
@@ -76264,7 +76263,18 @@
       (unsafe
         (set! (deref latest).count (+ (deref latest).count 1))))))
 
-;; Record the inferred type of any spanned expression for tl/getType.
+(define (tc-inlay-hint-record-at!
+  [state : TcInlayHintState]
+  [span : ast.AstSourceSpan]
+  [ty : ast.AstType]) : unit
+  (tc-inlay-hint-record-for-state!
+    state
+    (ast.ast-source-span-start-line span)
+    (ast.ast-source-span-start-col span)
+    (tc-type-render ty)))
+
+;; Record the inferred type of any spanned expression for tl/getType, at each
+;; position the expression shows.
 (define (tc-inlay-hint-maybe-record-expr-id-for-state
   [state : TcInlayHintState]
   [pools : (& pools ast.AstNodePoolContext)]
@@ -76272,13 +76282,15 @@
   [ty : ast.AstType]) : unit
   (when
     (tc-inlay-hint-enabled? state)
-    (match (tc-expr-id-direct-span pools expr-id)
-      [(Some span)
-        (tc-inlay-hint-record-for-state!
-          state
-          (ast.ast-source-span-start-line span)
-          (ast.ast-source-span-start-col span)
-          (tc-type-render ty))]
+    (match (ast.ast-node-pool-context-expr-own-span pools expr-id)
+      [(Some located)
+        (tc-inlay-hint-record-at! state located ty)
+        (match (tc-expr-id-direct-span pools expr-id)
+          [(Some view)
+            (unless
+              (ast.ast-source-span-eq? located view)
+              (tc-inlay-hint-record-at! state view ty))]
+          [(No) unit])]
       [(No) unit])))
 
 (cfg
@@ -113096,9 +113108,10 @@
       [node : ast.AstExpr (tc-context-expr-get ctx expr-id)]
       [span : TcMaybeAstSourceSpan
         (if (>= (tc-context-own-span-node (& ctx) expr-id) 0)
-          (match (tc-context-expr-view-span ctx expr-id)
-            [(Some span) (Some span)]
-            [(No) outer-span])
+          (Some
+            (tc-expr-located-span-or-zero
+              (tc-context-pools-ref (& ctx))
+              expr-id))
           outer-span)]
       (match (& node)
         [(Var name-id)
@@ -115895,6 +115908,17 @@
   (:cold) : (Box cdiag.CompilerDiagnostic)
   (box (ctfe_support.ctfe-diagnostic-at-expr kind origin message)))
 
+;; DIAG about operand ARG-ID, located at it unless it already has a position.
+(define (macro-operand-diag-located
+  [ctx : TcContext]
+  [arg-id : i64]
+  [diag : (Box cdiag.CompilerDiagnostic)])
+  (:cold) : (Box cdiag.CompilerDiagnostic)
+  (ctfe_support.ctfe-diagnostic-fill-expr-id-span
+    diag
+    (tc-context-pools-ref (& ctx))
+    arg-id))
+
 (define (macro-use-diag-box [origin : (& ast.AstExpr)] [message : String])
   (:cold) : (Box cdiag.CompilerDiagnostic)
   (macro-diag-box (MacroUse) origin message))
@@ -118351,9 +118375,12 @@
     (if (>= ai args.len)
       (Ok acc cur-fuel)
       (Err
-        (macro-use-diag-box
-          (& (tc-context-expr-get ctx (ast.ast-expr-list-get args ai 0)))
-          "macro call has too many arguments")))))
+        (macro-operand-diag-located
+          ctx
+          (ast.ast-expr-list-get args ai 0)
+          (macro-use-diag-box
+            (& (tc-context-expr-get ctx (ast.ast-expr-list-get args ai 0)))
+            "macro call has too many arguments"))))))
 
 (define (macro-module-identity
   [ctx : TcContext]
@@ -129549,13 +129576,36 @@
     [state : TcMacroState (tc-context-macro-state ctx)]
     [ids : ast.AstExprList
       (tc-macro-walk-field state macro-deferred-bool-operands)]
-    ;; The list outlives the scratch arenas a nested expansion opens.
+    ;; The list outlives the scratch arenas a nested expansion opens. Each
+    ;; operand is followed by the row its marker captures, itself until a
+    ;; compact marker copies it (`macro-deferred-operand-captured!`).
     (unsafe
       (in-arena
         (arena.from-raw-handle (tc-macro-state-owner-arena state))
-        (ast.ast-expr-list-push (&mut ids) arg-id)))
+        (begin
+          (ast.ast-expr-list-push (&mut ids) arg-id)
+          (ast.ast-expr-list-push (&mut ids) arg-id))))
     (tc-macro-walk-set! state macro-deferred-bool-operands ids)
     ResultMacroCheck.Ok))
+
+;; Record that a compact marker captured operand ARG-ID as the copy CAPTURED,
+;; which the expansion shows in its place.
+(define (macro-deferred-operand-captured!
+  [ctx : TcContext]
+  [arg-id : i64]
+  [captured : i64]) : unit
+  (let
+    [ids : ast.AstExprList
+      (tc-macro-walk-field
+        (tc-context-macro-state ctx)
+        macro-deferred-bool-operands)]
+    [at : i64 (- ids.len 2)]
+    (while (>= at 0)
+      (when
+        (= (ast.ast-expr-list-get (& ids) at -1) arg-id)
+        (ast.ast-expr-list-set! (&mut ids) (+ at 1) captured)
+        (return unit))
+      (-= at 2))))
 
 ;; The operand a caller-origin marker at ID wraps, or -1.
 (define (macro-caller-origin-operand [ctx : TcContext] [id : i64]) : i64
@@ -129563,8 +129613,8 @@
     [(MacroExpansion captured _ _) captured]
     [_ -1]))
 
-;; How often operand ARG (or INNER, its unspanned node), under its marker, is
-;; the condition of an `if` reached from ROOT through `if` and span nodes; 2
+;; How often operand ARG (or INNER, the row its marker captured), under its
+;; marker, is the condition of an `if` reached from ROOT through `if` nodes; 2
 ;; when such a walk reaches it in another position.
 (define (macro-if-condition-uses
   [ctx : TcContext]
@@ -129603,10 +129653,11 @@
       (tc-macro-walk-field state macro-deferred-bool-operands)]
     (ast.ast-expr-list-truncate! (&mut kept) mark)
     (tc-macro-walk-set! state macro-deferred-bool-operands kept)
-    (for [index (iterator.range mark ids.len)]
+    (for [pair (iterator.range 0 (/ (- ids.len mark) 2))]
       (let
+        [index : i64 (+ mark (* pair 2))]
         [arg-id : i64 (ast.ast-expr-list-get (& ids) index -1)]
-        [inner : i64 arg-id]
+        [inner : i64 (ast.ast-expr-list-get (& ids) (+ index 1) -1)]
         (unless
           (and
             (>= expanded 0)
@@ -129650,9 +129701,12 @@
           [(BracketClause _) true]
           [_ false]))
       (Err
-        (macro-use-diag-box
-          (& arg)
-          (macro-clause-operand-mismatch-message (deref resolved-expected))))]
+        (macro-operand-diag-located
+          ctx
+          arg-id
+          (macro-use-diag-box
+            (& arg)
+            (macro-clause-operand-mismatch-message (deref resolved-expected)))))]
     [(and
         defer?
         (>= arg-id 0)
@@ -130453,6 +130507,7 @@
                       (tc-context-expr-get ctx arg-id))
                     arg-id)]))]
           (set! compact? (and eligible? (!= operand arg-id)))
+          (when compact? (macro-deferred-operand-captured! ctx arg-id operand))
           operand)
         (match (tc-global-shared-view arg-expr)
           [(Literal (String string-id))
@@ -137799,7 +137854,8 @@
         expected)]
     [(Some _)
       (let
-        [span : ast.AstSourceSpan (tc-context-wrapper-span (& ctx) expr-id)]
+        [span : ast.AstSourceSpan
+          (tc-expr-located-span-or-zero (tc-context-pools-ref (& ctx)) expr-id)]
         [ninner
           (try
             (match (& expr)

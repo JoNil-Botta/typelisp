@@ -162,9 +162,7 @@
     (ast.AstSourceSpan 0 0 0 0)
     (let
       [node : ast.AstExpr (ast.ast-node-pool-context-expr-get pools call-id)]
-      (match (match (ast.ast-node-pool-context-expr-own-span pools call-id)
-        [(Some _) (ast.ast-node-pool-context-expr-view-span pools call-id)]
-        [(No) (ast.AstMaybeSourceSpan.No)])
+      (match (ast.ast-node-pool-context-expr-own-span pools call-id)
         [(Some span) span]
         [(No)
           (match (& node)

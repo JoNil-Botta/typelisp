@@ -9342,6 +9342,21 @@
 (define (lower-context-expr-push [ctx : tc_core.TcContext] [expr : ast.AstExpr]) : i64
   (ast.ast-node-pool-context-expr-push (tc_core.tc-context-pools ctx) expr))
 
+;; Push EXPR, rewritten by value from the row at ID (-1 when it has none),
+;; showing that row's views.
+(define (lower-spmd-push-replacing
+  [ctx : tc_core.TcContext]
+  [id : i64]
+  [expr : ast.AstExpr]) : i64
+  (let
+    [pushed : i64 (lower-context-expr-push ctx expr)]
+    (if (< id 0)
+      pushed
+      (ast.ast-expr-copy-source-views-with-pools
+        (tc_core.tc-context-pools-ref (& ctx))
+        id
+        pushed))))
+
 (define (lower-spmd-inline-recursive-message) : String
   "lower: recursive SPMD helper call is not supported")
 
@@ -9870,10 +9885,7 @@
             children))]
       (ast.ast-expr-list-push
         out
-        (ast.ast-expr-copy-source-views-with-pools
-          (tc_core.tc-context-pools-ref (& ctx))
-          head-id
-          (lower-context-expr-push ctx rewritten-head)))
+        (lower-spmd-push-replacing ctx head-id rewritten-head))
       unit))
   (Ok (ast.ast-expr-list-new)))
 
@@ -9946,10 +9958,7 @@
             (ast.ast-let-binding-id
               bind-id
               maybe-ty
-              (ast.ast-expr-copy-source-views-with-pools
-                (tc_core.tc-context-pools-ref (& ctx))
-                init-box
-                (lower-context-expr-push ctx rewritten-init))))
+              (lower-spmd-push-replacing ctx init-box rewritten-init)))
           (lower-spmd-inline-let-bindings-into
             ctx
             function-state
@@ -10034,7 +10043,13 @@
             (ast.ast-expr-let-with-pools
               (tc_core.tc-context-pools ctx)
               staged
-              (lower-context-expr-push ctx rewritten))))))))
+              ;; A scalar-bitcast expansion (mode 2) splices the bare body.
+              (lower-spmd-push-replacing
+                ctx
+                (if (= children.bitcast-mode 2)
+                  -1
+                  (lower-spmd-helper-body-id ctx handle))
+                rewritten))))))))
 
 ;; Keep the established small-helper rewrite, but stop cloning larger helper
 ;; bodies into every vector call site. The limit is deliberately an internal
@@ -10784,24 +10799,19 @@
                 ctx
                 (ast.ast-expr-call-with-pools
                   (tc_core.tc-context-pools ctx)
-                  (ast.ast-expr-copy-source-views-with-pools
-                    (tc_core.tc-context-pools-ref (& ctx))
-                    func-id
-                    (lower-context-expr-push ctx rewritten-func))
+                  (lower-spmd-push-replacing ctx func-id rewritten-func)
                   rewritten-args))))]))))
 
 ;; The nodes `lower-spmd-inline-expr` rebuilds from their inlined expression
 ;; children. It hands every other node it has no rule for back as it is.
 (define (lower-spmd-inline-rebuilds? [expr : (& ast.AstExpr)]) : bool
-  (or
-    false
-    (match expr
-      [(or (Binary _ _ _) (Unary _ _) (If _ _ _) (Begin _) (Ann _ _) (Cast _ _)
-           (ArrayRef _ _) (ArraySet _ _ _) (ArrayTake _ _ _) (Replace _ _)
-           (StructGet _ _) (StructSet _ _ _) (SpmdScan _) (SpmdCompact _)
-           (SpmdBroadcast _ _) (SpmdShuffle _ _))
-        true]
-      [_ false])))
+  (match expr
+    [(or (Binary _ _ _) (Unary _ _) (If _ _ _) (Begin _) (Ann _ _) (Cast _ _)
+         (ArrayRef _ _) (ArraySet _ _ _) (ArrayTake _ _ _) (Replace _ _)
+         (StructGet _ _) (StructSet _ _ _) (SpmdScan _) (SpmdCompact _)
+         (SpmdBroadcast _ _) (SpmdShuffle _ _))
+      true]
+    [_ false]))
 
 ;; Whether inlining handed BEFORE back as it is, so its parent can keep the
 ;; child's id: a variable that kept its name, or a node without a rule.
@@ -10934,10 +10944,10 @@
                         (ast.ast-expr-let-with-pools
                           (tc_core.tc-context-pools ctx)
                           rewritten-bindings
-                          (ast.ast-expr-copy-source-views-with-pools
-                            (tc_core.tc-context-pools-ref (& ctx))
+                          (lower-spmd-push-replacing
+                            ctx
                             body-box
-                            (lower-context-expr-push ctx rewritten-body))))))]))])]
+                            rewritten-body)))))]))])]
       [_
         (if (lower-spmd-inline-rebuilds? (& expr))
           (let
@@ -11031,7 +11041,7 @@
         next)]
     (if (= from child)
       shown
-      (match (lower-context-expr-get ctx from)
+      (match (tc_core.tc-context-expr-get ctx from)
         [(MacroExpansion inner _ _)
           (ast.ast-expr-copy-source-views-with-pools
             (tc_core.tc-context-pools-ref (& ctx))
@@ -18768,8 +18778,9 @@
                   builder
                   (+ count 1))])
             (Err
-              (lower-err-at-id
+              (lower-err-at-expression-id
                 scope.ctx
+                state
                 expr-id
                 "lower: string-concat requires String")))]))))
 
@@ -19222,7 +19233,8 @@
     [inner : ast.AstExpr (tc_core.tc-context-expr-get scope.ctx inner-id)]
     (if (lower-str-ref-type? scope.ctx (& expr-ty))
       (match (lower-expr-result-type-or-check-id scope state inner-id)
-        [(Err message) (Err (lower-err-at-id scope.ctx origin message))]
+        [(Err message)
+          (Err (lower-err-at-expression-id scope.ctx state origin message))]
         [(Ok inner-ty)
           (let
             [unwrapped : ast.AstExpr (ast.ast-expr-unspan (& inner))]
@@ -19424,8 +19436,9 @@
         (match (lower-resolve-strip-region-borrowed ctx (& result-ty))
           [(MutRef _ _)
             (Err
-              (lower-err-at-id
+              (lower-err-at-expression-id
                 ctx
+                state
                 origin
                 "lower: mutable borrow of by-value place requires writeback support"))]
           [_
@@ -19500,7 +19513,8 @@
               place-ty
               origin
               result-ty))])]
-    [(Err message) (Err (lower-err-at-id scope.ctx origin message))]))
+    [(Err message)
+      (Err (lower-err-at-expression-id scope.ctx state origin message))]))
 
 (define (lower-borrow-struct-field-address-from-memory
   [ctx : tc_core.TcContext]
@@ -19674,14 +19688,16 @@
                   result-ty)]
               [_
                 (Err
-                  (lower-err-at-id
+                  (lower-err-at-expression-id
                     scope.ctx
+                    state
                     origin
                     "lower: field projection borrow requires struct place"))])]
           [_
             (Err
-              (lower-err-at-id
+              (lower-err-at-expression-id
                 scope.ctx
+                state
                 origin
                 "lower: field projection borrow requires struct place"))])])))
 
@@ -19743,8 +19759,9 @@
             [_ -1])]
         (if (< elem-id 0)
           (Err
-            (lower-err-at-id
+            (lower-err-at-expression-id
               scope.ctx
+              state
               origin
               (str_cat.str-cat
                 "lower: array-ref borrow requires array place, got "
@@ -19882,7 +19899,8 @@
                 origin
                 source
                 result-ty)]
-            [(Err message) (Err (lower-err-at-id scope.ctx origin message))])
+            [(Err message)
+              (Err (lower-err-at-expression-id scope.ctx state origin message))])
           (lower-borrow-var-address scope state name origin result-ty))]
       [(StructGet receiver-box field)
         (lower-borrow-struct-field-address
@@ -19921,8 +19939,9 @@
           result-ty)]
       [_
         (Err
-          (lower-err-at-id
+          (lower-err-at-expression-id
             scope.ctx
+            state
             origin
             "lower: borrow requires a local, parameter, or aggregate place"))])))
 
@@ -23804,7 +23823,7 @@
               maybe-ret
               body-id)))))
     maybe-ret)
-    [(Err message) (Err (lower-err-at-id ctx origin message))]
+    [(Err message) (Err (lower-err-at-expression-id ctx state origin message))]
     [(Ok ret-ty)
       (match (lower-state-fresh-lambda-name state)
         [(Name named-state lambda-name)
@@ -23859,7 +23878,8 @@
               maybe-ret
               body-id)))))
     maybe-ret)
-    [(Err message) (Err (lower-err-at-id scope.ctx origin message))]
+    [(Err message)
+      (Err (lower-err-at-expression-id scope.ctx state origin message))]
     [(Ok ret-ty)
       (match (try
         (lower-capture-plan
@@ -24763,8 +24783,9 @@
                     (Never))))])])]
     [(Err _)
       (Err
-        (lower-err-at-id
+        (lower-err-at-expression-id
           scope.ctx
+          state
           origin
           "typecheck: return requires enclosing function"))]))
 
@@ -25008,8 +25029,9 @@
                           ok-label
                           err-label))])])])])
       (Err
-        (lower-err-at-id
+        (lower-err-at-expression-id
           scope.ctx
+          state
           origin
           (str_cat.str-cat "lower: unknown variant " ok-name))))))
 
@@ -25040,14 +25062,16 @@
                 origin)]
             [(TcTryQueryIncompatible _ _ reason)
               (Err
-                (lower-err-at-id
+                (lower-err-at-expression-id
                   scope.ctx
+                  state
                   origin
                   (tc_core.tc-try-incompatibility-message reason)))])]
         [(Err _)
           (Err
-            (lower-err-at-id
+            (lower-err-at-expression-id
               scope.ctx
+              state
               origin
               "typecheck: try requires enclosing Result-like function"))])]))
 
@@ -25445,8 +25469,9 @@
                               (and (not fma?) (< fallback 0))
                               (return
                                 (Err
-                                  (lower-err-at-id
+                                  (lower-err-at-expression-id
                                     scope.ctx
+                                    state
                                     origin
                                     "lower: __tl_float_mul_add fallback stdlib.math mul-add-exact is not loaded"))))
                             (Ok
@@ -25459,8 +25484,9 @@
                                 (Var var-id)
                                 (deref result-ty))))])]))]))]))
     (Err
-      (lower-err-at-id
+      (lower-err-at-expression-id
         scope.ctx
+        state
         origin
         "lower: __tl_float_mul_add expects exactly three arguments"))))
 
@@ -25491,8 +25517,9 @@
                   (Var var-id)
                   (deref result-ty)))])]))
     (Err
-      (lower-err-at-id
+      (lower-err-at-expression-id
         scope.ctx
+        state
         origin
         "lower: __tl_float_sqrt expects exactly one argument"))))
 
@@ -25576,8 +25603,9 @@
               [(Expr arg-state arg-value arg-ty)
                 (Ok (lower-bitcast-value arg-state arg-value arg-ty result-ty))]))]))
     (Err
-      (lower-err-at-id
+      (lower-err-at-expression-id
         scope.ctx
+        state
         origin
         "lower: float bitcast expects exactly one argument"))))
 
@@ -30176,7 +30204,8 @@
                     (tc_core.tc-type-without-regions
                       (tc_core.tc-resolve-type scope.ctx place-ty))]
                   (Ok (Expr marked-state (Var var-id) addr-ty)))]))]
-        [(Err message) (Err (lower-err-at-id scope.ctx origin message))])
+        [(Err message)
+          (Err (lower-err-at-expression-id scope.ctx state origin message))])
       (match (lower-scope-lookup-type-id scope state name)
         [(Ok place-ty)
           (Ok
@@ -30187,7 +30216,8 @@
                 (GlobalAddr (lower-resolve-name-symbol-id state name)))
               (tc_core.tc-type-without-regions
                 (tc_core.tc-resolve-type scope.ctx place-ty))))]
-        [(Err message) (Err (lower-err-at-id scope.ctx origin message))]))))
+        [(Err message)
+          (Err (lower-err-at-expression-id scope.ctx state origin message))]))))
 
 (define (lower-integer-expr-with-expected-or-actual-id
   [scope : LowerExprScope]
@@ -30249,8 +30279,14 @@
               (tc_core.tc-resolve-type scope.ctx expr-ty))]
           (if (lower-integer-type? (& resolved-ty))
             (lower-expr-expected-id scope state expr-id (& resolved-ty) expr-id)
-            (Err (lower-err-at-id scope.ctx expr-id non-integer-message))))]
-      [(Err message) (Err (lower-err-at-id scope.ctx expr-id message))])))
+            (Err
+              (lower-err-at-expression-id
+                scope.ctx
+                state
+                expr-id
+                non-integer-message))))]
+      [(Err message)
+        (Err (lower-err-at-expression-id scope.ctx state expr-id message))])))
 
 (define (lower-integer-expr-with-expected-or-actual
   [scope : LowerExprScope]
@@ -30311,8 +30347,14 @@
               (tc_core.tc-resolve-type scope.ctx expr-ty))]
           (if (lower-integer-type? (& resolved-ty))
             (lower-expr-expected-id scope state expr-id (& resolved-ty) expr-id)
-            (Err (lower-err-at-id scope.ctx expr-id non-integer-message))))]
-      [(Err message) (Err (lower-err-at-id scope.ctx expr-id message))])))
+            (Err
+              (lower-err-at-expression-id
+                scope.ctx
+                state
+                expr-id
+                non-integer-message))))]
+      [(Err message)
+        (Err (lower-err-at-expression-id scope.ctx state expr-id message))])))
 
 (define (lower-for-owned-name-id [ctx : tc_core.TcContext] [expr-id : i64]) : i64
   (let
@@ -30887,7 +30929,8 @@
         expr
         origin
         (tc_core.tc-type-without-regions expr-ty))]
-    [(Err message) (Err (lower-err-at-id scope.ctx origin message))]))
+    [(Err message)
+      (Err (lower-err-at-expression-id scope.ctx state origin message))]))
 
 (define (lower-cast-source-expr
   [scope : LowerExprScope]
@@ -30943,7 +30986,8 @@
           scope.type-env
           name)
           [(Ok virtual-id) (lower-expr-origin-id scope state virtual-id origin)]
-          [(Err message) (Err (lower-err-at-id scope.ctx origin message))])
+          [(Err message)
+            (Err (lower-err-at-expression-id scope.ctx state origin message))])
         (match (lower-scope-lookup-type-id scope state name)
           [(Ok expr-ty)
             (lower-expr-with-type-unwrapped
@@ -30952,7 +30996,8 @@
               expr
               origin
               (tc_core.tc-type-without-regions expr-ty))]
-          [(Err message) (Err (lower-err-at-id scope.ctx origin message))]))]
+          [(Err message)
+            (Err (lower-err-at-expression-id scope.ctx state origin message))]))]
     [(or (Ann _ ty-id) (Cast _ ty-id))
       (lower-expr-with-type-unwrapped
         scope
@@ -31113,7 +31158,8 @@
                         origin)
                       (Var var-id)
                       result-ty))])]))]
-      [(Err message) (Err (lower-err-at-id scope.ctx origin message))])))
+      [(Err message)
+        (Err (lower-err-at-expression-id scope.ctx state origin message))])))
 
 ;; IR float types carry no region tag: every backend and optimizer float
 ;; classifier reads the outer constructor (#9690).
@@ -31652,7 +31698,8 @@
                                           (ir.CompilerIrValue.Var var-id)
                                           result-ty))]))])]))]))])]
           [(tc_core.ResultTcBinOpTypes.Err message)
-            (ResultLowerExpr.Err (lower-err-at-id scope.ctx origin message))])])))
+            (ResultLowerExpr.Err
+              (lower-err-at-expression-id scope.ctx state origin message))])])))
 
 (define (lower-spmd-expr-with-type
   [scope : LowerExprScope]
@@ -31838,7 +31885,11 @@
         lane-box)]
     [_
       (Err
-        (lower-err-at-id scope.ctx origin "lower: expected source SPMD form"))]))
+        (lower-err-at-expression-id
+          scope.ctx
+          state
+          origin
+          "lower: expected source SPMD form"))]))
 
 ;; Literal materialization shares the value conversion for inferred and exact
 ;; types. The exact type can select a borrowed string descriptor.
@@ -31941,7 +31992,8 @@
           name)
           [(Ok virtual-id)
             (lower-expr-with-type-id scope state virtual-id origin expr-ty)]
-          [(Err message) (Err (lower-err-at-id scope.ctx origin message))])
+          [(Err message)
+            (Err (lower-err-at-expression-id scope.ctx state origin message))])
         (lower-var-or-nullary-variant-id scope state name expr-ty))]
     [(Ann inner-box _)
       (match (try (lower-expr-expected-id scope state inner-box expr-ty origin))
@@ -32029,7 +32081,8 @@
             value-box)
             [(Ok virtual-id)
               (lower-expr-with-type-id scope state virtual-id origin expr-ty)]
-            [(Err message) (Err (lower-err-at-id scope.ctx origin message))])
+            [(Err message)
+              (Err (lower-err-at-expression-id scope.ctx state origin message))])
           (match (lower-scope-lookup-type-id scope state name-id)
             [(Ok store-ty)
               (let
@@ -32159,8 +32212,9 @@
                           expr-ty)))]))]
             [(Err _)
               (Err
-                (lower-err-at-id
+                (lower-err-at-expression-id
                   scope.ctx
+                  state
                   origin
                   (str_cat.str-cat
                     "lower: assignment to unknown local "
@@ -32292,8 +32346,9 @@
             (match (& value)
               [(Type ty)
                 (Err
-                  (lower-err-at-id
+                  (lower-err-at-expression-id
                     scope.ctx
+                    state
                     origin
                     (str_cat.str-cat
                       "type value "
@@ -32309,8 +32364,9 @@
                    (TypeVariantPayload _) (TypeVariantPayloadList _)
                    (TypeVariant _ _) (TypeVariantList _))
                 (Err
-                  (lower-err-at-id
+                  (lower-err-at-expression-id
                     scope.ctx
+                    state
                     origin
                     (str_cat.str-cat
                       (match (& value)
@@ -32347,23 +32403,31 @@
                   expr-ty)])]
           [(Err diag) (Err diag)]))]
     [(or (Quote _) (Quasiquote _))
-      (Err (lower-err-at-id scope.ctx origin "Expr value is compile-time only"))]
+      (Err
+        (lower-err-at-expression-id
+          scope.ctx
+          state
+          origin
+          "Expr value is compile-time only"))]
     [(Unquote _)
       (Err
-        (lower-err-at-id
+        (lower-err-at-expression-id
           scope.ctx
+          state
           origin
           "unquote is only valid inside quasiquote"))]
     [(UnquoteSplicing _)
       (Err
-        (lower-err-at-id
+        (lower-err-at-expression-id
           scope.ctx
+          state
           origin
           "unquote-splicing is only valid inside quasiquote"))]
     [(TypeLiteral ty-id)
       (Err
-        (lower-err-at-id
+        (lower-err-at-expression-id
           scope.ctx
+          state
           origin
           (str_cat.str-cat
             "type value "
@@ -32400,7 +32464,8 @@
                 [_ (lower-mutable-place-address scope state place-box origin)]))
               [(Expr addr-state addr-value _)
                 (Ok (Expr addr-state addr-value expr-ty))])]
-          [(Err message) (Err (lower-err-at-id scope.ctx origin message))]))]
+          [(Err message)
+            (Err (lower-err-at-expression-id scope.ctx state origin message))]))]
     [(ast.AstExpr.PtrRead ptr-box)
       (let
         [ptr : ast.AstExpr (tc_core.tc-context-expr-get scope.ctx ptr-box)]
@@ -32513,7 +32578,12 @@
                             Unit
                             expr-ty))])]
                   [(Err message)
-                    (Err (lower-err-at-id scope.ctx origin message))]))])])]
+                    (Err
+                      (lower-err-at-expression-id
+                        scope.ctx
+                        state
+                        origin
+                        message))]))])])]
     [(PtrOffset ptr-box offset-box)
       (let
         [first-var : i64 (lower-state-next-var state)]
@@ -32566,8 +32636,9 @@
                         (Ok (Expr gep-state gep-value expr-ty))])]
                   [_
                     (Err
-                      (lower-err-at-id
+                      (lower-err-at-expression-id
                         scope.ctx
+                        state
                         origin
                         "lower: ptr-offset requires raw pointer"))])])]))]
     [(or (PtrCast ptr-box _) (PtrToInt ptr-box) (IntToPtr ptr-box _))
@@ -32608,14 +32679,21 @@
         (lower-mode-simd? (lower-state-mode state))
         (return
           (Err
-            (lower-err-at-id
+            (lower-err-at-expression-id
               scope.ctx
+              state
               origin
               "lower: foreach-active requires a native enclosing gang"))))
       (lower-scalar-foreach-active scope state lane body-box)]
     [(LaneValue value-box)
       (lower-expr-expected-id scope state value-box (& expr-ty) value-box)]
-    [_ (Err (lower-err-at-id scope.ctx origin "lower: unsupported expression"))]))
+    [_
+      (Err
+        (lower-err-at-expression-id
+          scope.ctx
+          state
+          origin
+          "lower: unsupported expression"))]))
 
 (define (lower-expr-with-type-and-coerce
   [scope : LowerExprScope]
@@ -32815,7 +32893,8 @@
               (tc_core.tc-type-without-regions
                 (tc_core.tc-resolve-type scope.ctx actual-ty)))
             (deref expected-ty)))]
-      [(Err message) (Err (lower-err-at-id scope.ctx origin message))])))
+      [(Err message)
+        (Err (lower-err-at-expression-id scope.ctx state origin message))])))
 
 ;; The expected enum type supplies constructor resolution. For an ordinary
 ;; named call, reuse its declared return only when it agrees with the expected
@@ -33468,14 +33547,16 @@
               [(Expr receiver-state receiver-value _)
                 (Ok (Expr receiver-state receiver-value (deref result-ty)))])
             (Err
-              (lower-err-at-id
+              (lower-err-at-expression-id
                 scope.ctx
+                state
                 origin
                 "lower: deref mutation requires mutable access")))]
         [_
           (Err
-            (lower-err-at-id
+            (lower-err-at-expression-id
               scope.ctx
+              state
               origin
               "lower: deref requires Box or reference type"))])]
     [(Err message) (Err (lower-err-at-id scope.ctx box-id message))]))
@@ -33581,7 +33662,11 @@
             (Ok (Expr final-state base result-ty)))])]
     [_
       (Err
-        (lower-err-at-id scope.ctx origin "lower: tuple requires tuple type"))]))
+        (lower-err-at-expression-id
+          scope.ctx
+          state
+          origin
+          "lower: tuple requires tuple type"))]))
 
 ;; Evaluate each fixed-array-literal element (preserving side effects even for
 ;; zero-sized elements) and store the sized ones at `index * elem-size` into the
@@ -33727,8 +33812,9 @@
               (Ok (Expr final-state base result-ty)))]))]
     [_
       (Err
-        (lower-err-at-id
+        (lower-err-at-expression-id
           scope.ctx
+          state
           origin
           "lower: array literal requires fixed-array type"))]))
 
@@ -33784,8 +33870,9 @@
                   (I64 count)))])))]
     [_
       (Err
-        (lower-err-at-id
+        (lower-err-at-expression-id
           scope.ctx
+          state
           origin
           "lower: dynamic array literal requires dynamic-array type"))]))
 
@@ -34263,8 +34350,9 @@
                             result-ty
                             origin)])])])])]))
     (Err
-      (lower-err-at-id
+      (lower-err-at-expression-id
         scope.ctx
+        state
         origin
         "lower: slice-view expects exactly three arguments"))))
 
@@ -34453,10 +34541,16 @@
                         (deref result-ty)
                         origin)]
                     [(Err message)
-                      (Err (lower-err-at-id scope.ctx origin message))])])])]))
+                      (Err
+                        (lower-err-at-expression-id
+                          scope.ctx
+                          state
+                          origin
+                          message))])])])]))
     (Err
-      (lower-err-at-id
+      (lower-err-at-expression-id
         scope.ctx
+        state
         origin
         "lower: slice-split-at expects exactly two arguments"))))
 
@@ -35748,7 +35842,8 @@
                   (Var call-var)
                   result-ty)))])]
       [(Unsupported message)
-        (Err (lower-err-at-id ctx origin (string.copy message)))]
+        (Err
+          (lower-err-at-expression-id ctx state origin (string.copy message)))]
       [_
         (match (lower-state-alloc-var state)
           [(Alloc allocated call-var)
@@ -37025,22 +37120,25 @@
                           result-ty))]))])]
           [(= slot-count 0)
             (Err
-              (lower-err-at-id
+              (lower-err-at-expression-id
                 ctx
+                state
                 origin
                 (lower-c-abi-unsupported-message
                   (lower-state-mode state)
                   result-ty)))]
           [else
             (Err
-              (lower-err-at-id
+              (lower-err-at-expression-id
                 ctx
+                state
                 origin
                 (lower-c-abi-two-register-return-message result-ty)))]))]
     [(or (ByRef _) (Memory _))
       (Err
-        (lower-err-at-id
+        (lower-err-at-expression-id
           ctx
+          state
           origin
           (lower-c-abi-unsupported-message (lower-state-mode state) result-ty)))]
     [(Sret _)
@@ -37228,8 +37326,9 @@
                   origin)])]
           [(= slot-count 0)
             (Err
-              (lower-err-at-id
+              (lower-err-at-expression-id
                 ctx
+                state
                 origin
                 (lower-c-abi-unsupported-message
                   (lower-state-mode state)
@@ -37254,8 +37353,9 @@
                       (Ok (Expr out-state out-value out-ty))]))])]))]
     [(or (ByRef _) (Memory _))
       (Err
-        (lower-err-at-id
+        (lower-err-at-expression-id
           ctx
+          state
           origin
           (lower-c-abi-unsupported-message (lower-state-mode state) result-ty)))]
     [(Sret size)
@@ -37456,8 +37556,9 @@
       (Err (lower-err-at-expression-id (& ctx) state origin message))]
     [(Sret _)
       (Err
-        (lower-err-at-id
+        (lower-err-at-expression-id
           ctx
+          state
           origin
           "lower: structural return classification used for parameter"))]))
 
@@ -37621,7 +37722,12 @@
               result-ty
               origin)]
           [(Unsupported message)
-            (Err (lower-err-at-id ctx origin (string.copy message)))]
+            (Err
+              (lower-err-at-expression-id
+                ctx
+                state
+                origin
+                (string.copy message)))]
           [_
             (match (lower-state-alloc-var args-state)
               [(Alloc allocated call-var)
@@ -37953,7 +38059,9 @@
                         call-param-types
                         call-result-ty
                         origin)))]
-                [(Err message) (Err (lower-err-at-id scope.ctx origin message))]))]
+                [(Err message)
+                  (Err
+                    (lower-err-at-expression-id scope.ctx state origin message))]))]
           [_
             (lower-direct-call-from-args
               scope.ctx
@@ -38208,8 +38316,9 @@
               origin)]
           [_
             (ResultLowerExpr.Err
-              (lower-err-at-id
+              (lower-err-at-expression-id
                 scope.ctx
+                state
                 origin
                 "lower: invalid C function signature"))]))]
     [(ast.AstType.Func param-types declared-result)
@@ -39101,7 +39210,8 @@
                 args
                 result-ty
                 origin)]))]
-      [(Err message) (Err (lower-err-at-id scope.ctx origin message))])
+      [(Err message)
+        (Err (lower-err-at-expression-id scope.ctx state origin message))])
     (lower-direct-call-id-with-lookup-id
       scope
       state
@@ -39683,8 +39793,9 @@
                   [(Err message) (Err message)]))])))]
     [_
       (Err
-        (lower-err-at-id
+        (lower-err-at-expression-id
           scope.ctx
+          state
           origin
           "lower: imported SPMD helper does not have function type"))]))
 
@@ -39816,8 +39927,9 @@
                                       (LowerMaybeSpmdCall.Err message)])]
                                 [_
                                   (LowerMaybeSpmdCall.Err
-                                    (lower-err-at-id
+                                    (lower-err-at-expression-id
                                       scope.ctx
+                                      state
                                       origin
                                       "lower: generated SPMD helper has no private ABI descriptor"))])]
                             [(ResultLowerFunction.Err message)
@@ -40195,8 +40307,9 @@
                           (tc_core.tc-layout-query-name?
                             (lower-global-shared-view name)))
                         (Err
-                          (lower-err-at-id
+                          (lower-err-at-expression-id
                             scope.ctx
+                            state
                             origin
                             (str_cat.str-cat
                               "lower: "
@@ -40414,8 +40527,9 @@
                           source-id
                           name-id)
                         (Err
-                          (lower-err-at-id
+                          (lower-err-at-expression-id
                             scope.ctx
+                            state
                             origin
                             "lower: comptime-error is compile-time only"))]
                       [else
@@ -40429,7 +40543,9 @@
                           args
                           (& result-ty)
                           origin)]))]
-                [(Err message) (Err (lower-err-at-id scope.ctx origin message))])))))]
+                [(Err message)
+                  (Err
+                    (lower-err-at-expression-id scope.ctx state origin message))])))))]
     [_
       (let
         [first-var : i64 (lower-state-next-var state)]
@@ -40847,7 +40963,13 @@
             [edx-state : LowerState
               (lower-cpuid-store-field ecx-state base leaf subleaf 3 12)]
             (Ok (Expr edx-state base result-ty)))])]
-    [_ (Err (lower-err-at-id ctx origin "lower: cpuid requires tuple result"))]))
+    [_
+      (Err
+        (lower-err-at-expression-id
+          ctx
+          state
+          origin
+          "lower: cpuid requires tuple result"))]))
 
 (define (lower-cpuid-call
   [scope : LowerExprScope]
@@ -40900,8 +41022,9 @@
         kind)]
     [else
       (Err
-        (lower-err-at-id
+        (lower-err-at-expression-id
           scope.ctx
+          state
           origin
           "lower: wrong number of CPU query arguments"))]))
 
@@ -40918,8 +41041,9 @@
       (lower-syscall scope state args)]
     [else
       (Err
-        (lower-err-at-id
+        (lower-err-at-expression-id
           scope.ctx
+          state
           origin
           "lower: wrong number of process/syscall arguments"))]))
 
@@ -42402,8 +42526,9 @@
                     (tc_core.tc-context-type-get scope.ctx referent-ty)))])]
           [(Ref _ _)
             (Err
-              (lower-err-at-id
+              (lower-err-at-expression-id
                 scope.ctx
+                state
                 origin
                 "lower: set! struct field requires mutable struct access"))]
           [_
@@ -42416,7 +42541,8 @@
                 name
                 place-ty
                 origin))]))]
-    [(Err message) (Err (lower-err-at-id scope.ctx origin message))]))
+    [(Err message)
+      (Err (lower-err-at-expression-id scope.ctx state origin message))]))
 
 (define (lower-struct-field-address-from-place
   [ctx : tc_core.TcContext]
@@ -42450,13 +42576,18 @@
             origin)])]
     [(Ref _ _)
       (Err
-        (lower-err-at-id
+        (lower-err-at-expression-id
           ctx
+          state
           origin
           "lower: set! struct field requires mutable struct access"))]
     [_
       (Err
-        (lower-err-at-id ctx origin "lower: set! struct field requires struct"))]))
+        (lower-err-at-expression-id
+          ctx
+          state
+          origin
+          "lower: set! struct field requires struct"))]))
 
 (define (lower-tuple-field-address-from-place
   [ctx : tc_core.TcContext]
@@ -42490,12 +42621,18 @@
             origin)])]
     [(Ref _ _)
       (Err
-        (lower-err-at-id
+        (lower-err-at-expression-id
           ctx
+          state
           origin
           "lower: set! struct field requires mutable tuple access"))]
     [_
-      (Err (lower-err-at-id ctx origin "lower: tuple-ref requires tuple place"))]))
+      (Err
+        (lower-err-at-expression-id
+          ctx
+          state
+          origin
+          "lower: tuple-ref requires tuple place"))]))
 
 ;; A store reserves an object, not an obsolete dynamic-array buffer address.
 ;; Projection offsets and indexes are captured before the RHS. Only a dynamic
@@ -43003,8 +43140,9 @@
         [(ResultLowerStorePlace.Err error) (ResultLowerStorePlace.Err error)])]
     [_
       (ResultLowerStorePlace.Err
-        (lower-err-at-id
+        (lower-err-at-expression-id
           ctx
+          state
           origin
           "lower: set! struct field requires mutable struct storage"))]))
 
@@ -43034,8 +43172,9 @@
         [(ResultLowerStorePlace.Err error) (ResultLowerStorePlace.Err error)])]
     [_
       (ResultLowerStorePlace.Err
-        (lower-err-at-id
+        (lower-err-at-expression-id
           ctx
+          state
           origin
           "lower: set! tuple element requires mutable tuple storage"))]))
 
@@ -43547,8 +43686,9 @@
   [origin : i64]) : ResultLowerStorePlace
   (if (>= index exprs.len)
     (ResultLowerStorePlace.Err
-      (lower-err-at-id
+      (lower-err-at-expression-id
         scope.ctx
+        state
         origin
         "lower: empty sequence cannot name a destination place"))
     (let
@@ -43863,7 +44003,7 @@
               (lower-capture-store-place scope state id origin)]
             [(tc_core.ResultTcExprId.Err error)
               (ResultLowerStorePlace.Err
-                (lower-err-at-id scope.ctx origin error))])
+                (lower-err-at-expression-id scope.ctx state origin error))])
           (let
             [inline-global? : bool
               (and
@@ -43923,7 +44063,8 @@
                 origin
                 source
                 (tc_core.tc-type-without-regions elem-ty))])]
-        [(Err message) (Err (lower-err-at-id scope.ctx origin message))])]
+        [(Err message)
+          (Err (lower-err-at-expression-id scope.ctx state origin message))])]
     [(Err message) (Err (lower-err-at-id scope.ctx arr-id message))]))
 
 (define (lower-mutable-place-address
@@ -43974,7 +44115,8 @@
                 virtual-id
                 origin
                 source)]
-            [(Err message) (Err (lower-err-at-id scope.ctx origin message))])
+            [(Err message)
+              (Err (lower-err-at-expression-id scope.ctx state origin message))])
           (lower-mutable-var-address-id scope state name origin))]
       [(StructGet receiver-box field)
         (let
@@ -44047,7 +44189,9 @@
                     origin
                     (& (tc_core.tc-type-without-regions inner-ty))
                     raw-ptr-read?)]
-                [(Err message) (Err (lower-err-at-id scope.ctx origin message))]))]
+                [(Err message)
+                  (Err
+                    (lower-err-at-expression-id scope.ctx state origin message))]))]
           [(Err message) (Err (lower-err-at-id scope.ctx box-box message))])]
       [(BoxTake receiver-box)
         (match (lower-expr-result-type-or-check-id scope state receiver-box)
@@ -44074,7 +44218,9 @@
                     origin
                     (& (tc_core.tc-type-without-regions inner-ty))
                     raw-ptr-read?)]
-                [(Err message) (Err (lower-err-at-id scope.ctx origin message))]))]
+                [(Err message)
+                  (Err
+                    (lower-err-at-expression-id scope.ctx state origin message))]))]
           [(Err message) (Err (lower-err-at-id scope.ctx receiver-box message))])]
       [_
         ;; An implicit-deref `&mut`-returning expression (such as a call under
@@ -44094,14 +44240,16 @@
                           (tc_core.tc-context-type-get scope.ctx referent-ty))))])]
               [_
                 (Err
-                  (lower-err-at-id
+                  (lower-err-at-expression-id
                     scope.ctx
+                    state
                     origin
                     "lower: set! target must be a storage place"))])]
           [(Err _)
             (Err
-              (lower-err-at-id
+              (lower-err-at-expression-id
                 scope.ctx
+                state
                 origin
                 "lower: set! target must be a storage place"))])])))
 
@@ -44301,7 +44449,8 @@
                       value-box
                       inner-ir-ty
                       value-box)])]))]
-        [(Err message) (Err (lower-err-at-id scope.ctx origin message))])]
+        [(Err message)
+          (Err (lower-err-at-expression-id scope.ctx state origin message))])]
     [(Err message) (Err (lower-err-at-id scope.ctx box-expr-box message))]))
 
 ;; How a store path reaches its location from the root local. `Inline` names
@@ -44693,7 +44842,8 @@
                               (Mov local-id loaded resolved)
                               origin))])])
                   (Ok state)))]
-            [(Err message) (Err (lower-err-at-id scope.ctx origin message))])
+            [(Err message)
+              (Err (lower-err-at-expression-id scope.ctx state origin message))])
           (Ok state)))]
     [(No) (Ok state)]))
 
@@ -44858,7 +45008,8 @@
             [(ResultLowerStorePlace.Err error) (ResultLowerExpr.Err error)])]
         [(ResultLowerStorePlace.Err error) (ResultLowerExpr.Err error)])]
     [(tc_core.ResultTcType.Err error)
-      (ResultLowerExpr.Err (lower-err-at-id scope.ctx origin error))]))
+      (ResultLowerExpr.Err
+        (lower-err-at-expression-id scope.ctx state origin error))]))
 
 ;; A store's receiver that is a plain local which no operand evaluated after
 ;; it (`first-later` and `second-later`, expression ids or -1) can write
@@ -45016,7 +45167,8 @@
                       (ResultLowerExpr.Err error)])]
                 [(ResultLowerStorePlace.Err error) (ResultLowerExpr.Err error)])]
             [(tc_core.ResultTcType.Err error)
-              (ResultLowerExpr.Err (lower-err-at-id scope.ctx origin error))]))]
+              (ResultLowerExpr.Err
+                (lower-err-at-expression-id scope.ctx state origin error))]))]
       [(tc_core.ResultTcType.Err error)
         (ResultLowerExpr.Err (lower-err-at-id scope.ctx receiver-id error))])))
 
@@ -45094,7 +45246,8 @@
                                   true
                                   origin))]
                             (Ok (Expr refreshed-state Unit (Unit))))])])]))]
-          [(Err message) (Err (lower-err-at-id scope.ctx origin message))]))]
+          [(Err message)
+            (Err (lower-err-at-expression-id scope.ctx state origin message))]))]
     [(Err message) (Err (lower-err-at-id scope.ctx receiver-id message))]))
 
 (define (lower-array-set
@@ -49835,7 +49988,7 @@
                     (& (lower-spmd-inline-subst-empty))
                     (& (lower-id-set-insert (lower-id-set-empty) inner-id))))]
               [inlined-id : i64
-                (lower-context-expr-push scope.ctx inlined-body)]
+                (lower-spmd-push-replacing scope.ctx body inlined-body)]
               ;; Plan before the views: a declined plan leaves `s` untouched.
               ;; Array views keep each name's element type, so the plan is
               ;; the same under the pre-view environment.
@@ -58558,7 +58711,8 @@
               "unknown lane-local binding"
               "unbound values inside masked vector expressions"))))
       (match (tc_core.tc-lookup-id (lower-mctx-type-env m) name)
-        [(Err message) (Err (lower-err-at-id (& ctx) expr-id message))]
+        [(Err message)
+          (Err (lower-err-at-expression-id (& ctx) state expr-id message))]
         [(Ok ty)
           (let
             [lane-ty : ast.AstType (tc_core.tc-type-without-regions ty)]
@@ -58767,12 +58921,14 @@
                     (if (csym.compiler-symbols-handle-found? base-var)
                       (Ok (Source state (Var base-var) resolved))
                       (Err
-                        (lower-err-at-id
+                        (lower-err-at-expression-id
                           (& ctx)
+                          state
                           expr-id
                           "lower: varying enum source has no storage binding"))))
                   No))]
-            [(Err message) (Err (lower-err-at-id (& ctx) expr-id message))])
+            [(Err message)
+              (Err (lower-err-at-expression-id (& ctx) state expr-id message))])
           No)]
       [(ArrayRef arr-box idx-box)
         (let
@@ -59242,7 +59398,8 @@
                         right-value
                         lanes
                         lane-ty)))])]))]
-      [(Err message) (Err (lower-err-at-id (& ctx) expr-id message))])))
+      [(Err message)
+        (Err (lower-err-at-expression-id (& ctx) state expr-id message))])))
 
 ;; The numeric context the masked emitter reports: a helper body inlined into
 ;; masked control is checked as private-helper code.
@@ -59756,8 +59913,9 @@
               lane-ty
               (csym.compiler-registry-handle-child-index handle))
             (Err
-              (lower-err-at-id
+              (lower-err-at-expression-id
                 (& ctx)
+                state
                 expr-id
                 "lower: varying enum pattern has no registered variant"))))]
       [(Wildcard)
@@ -59766,8 +59924,9 @@
             (Ok (Masks next-state (deref active-mask) zero-mask))])]
       [_
         (Err
-          (lower-err-at-id
+          (lower-err-at-expression-id
             (& ctx)
+            state
             expr-id
             "lower: unsupported SIMD varying enum match pattern"))])))
 
@@ -59795,14 +59954,16 @@
             (not (csym.compiler-symbols-handle-found? handle))
             (return
               (Err
-                (lower-err-at-id
+                (lower-err-at-expression-id
                   (& ctx)
+                  state
                   expr-id
                   "lower: varying enum pattern has no registered variant"))))
           (match (csym.compiler-registries-variant-fields-indexed
             (tc_core.tc-context-symbols ctx)
             handle)
-            [(Err message) (Err (lower-err-at-id (& ctx) expr-id message))]
+            [(Err message)
+              (Err (lower-err-at-expression-id (& ctx) state expr-id message))]
             [(Ok raw-fields)
               (let
                 [variant-name-id : i64
@@ -59820,8 +59981,9 @@
                   (!= patterns-box.len field-count)
                   (return
                     (Err
-                      (lower-err-at-id
+                      (lower-err-at-expression-id
                         (& ctx)
+                        state
                         expr-id
                         "lower: varying enum payload pattern arity mismatch"))))
                 (let
@@ -59869,8 +60031,9 @@
                         (< field-offset 0)
                         (return
                           (Err
-                            (lower-err-at-id
+                            (lower-err-at-expression-id
                               (& ctx)
+                              state
                               expr-id
                               "lower: varying enum payload layout is unavailable"))))
                       (match subpat
@@ -59898,22 +60061,25 @@
                                 [_
                                   (return
                                     (Err
-                                      (lower-err-at-id
+                                      (lower-err-at-expression-id
                                         (& ctx)
+                                        state
                                         expr-id
                                         "lower: varying enum payload did not produce an IR variable")))])])]
                         [_
                           (return
                             (Err
-                              (lower-err-at-id
+                              (lower-err-at-expression-id
                                 (& ctx)
+                                state
                                 expr-id
                                 "lower: SIMD varying enum payload patterns support bindings and wildcards")))])))
                   (Ok s cur)))]))]
       [_
         (Err
-          (lower-err-at-id
+          (lower-err-at-expression-id
             (& ctx)
+            state
             expr-id
             "lower: unsupported SIMD varying enum match pattern"))])))
 
@@ -62015,7 +62181,13 @@
         [(Ok args-state call-args varying?)
           (if varying?
             (Varying args-state call-args)
-            (Done (Err (lower-err-at-id (& ctx) expr-id (string.copy message)))))]))))
+            (Done
+              (Err
+                (lower-err-at-expression-id
+                  (& ctx)
+                  state
+                  expr-id
+                  (string.copy message)))))]))))
 
 (define (lower-imported-spmd-avx512-call
   [m : (& LowerMaskedEmitCtx)]
@@ -62035,7 +62207,8 @@
     (match fn-ty
       [(Func param-types ret-id)
         (match (lower-spmd-scope-expr-type (lower-mctx-scope m) state expr-id)
-          [(Err message) (Err (lower-err-at-id (& ctx) expr-id message))]
+          [(Err message)
+            (Err (lower-err-at-expression-id (& ctx) state expr-id message))]
           [(Ok result-ty)
             (let
               [params : ast.AstParamList
@@ -62103,8 +62276,9 @@
                         specialization)))]))])]
       [_
         (Err
-          (lower-err-at-id
+          (lower-err-at-expression-id
             (& ctx)
+            state
             expr-id
             "lower: imported SPMD helper does not have function type"))])))
 
@@ -62128,7 +62302,8 @@
         (& func)))
       [(Some name params ret body)
         (match (lower-spmd-scope-expr-type (lower-mctx-scope m) state expr-id)
-          [(Err message) (Err (lower-err-at-id (& ctx) expr-id message))]
+          [(Err message)
+            (Err (lower-err-at-expression-id (& ctx) state expr-id message))]
           [(Ok result-ty)
             (match (lower-spmd-prepare-masked-call
               m
@@ -62228,16 +62403,18 @@
                                 (Private helper-abi))]
                             [_
                               (Err
-                                (lower-err-at-id
+                                (lower-err-at-expression-id
                                   (& ctx)
+                                  state
                                   expr-id
                                   "lower: generated SPMD helper has no private ABI descriptor"))])]
                         [(Err message) (Err message)]))])])])]
       [(Imported owner version canonical-name fn-ty callables)
         (if (lower-mode-avx2? (lower-state-mode state))
           (Err
-            (lower-err-at-id
+            (lower-err-at-expression-id
               (& ctx)
+              state
               expr-id
               (str_cat.str-cat
                 "lower: imported SPMD helper `"
@@ -62723,7 +62900,8 @@
               then-box
               else-box
               check-i64-piece)]
-          [(Err message) (Err (lower-err-at-id (& ctx) expr-id message))])]
+          [(Err message)
+            (Err (lower-err-at-expression-id (& ctx) state expr-id message))])]
       [(Match match-box)
         (match match-box
           [(Match scrutinee-box arms)
@@ -62738,7 +62916,8 @@
                   expr-id
                   scrutinee-box
                   arms)]
-              [(Err message) (Err (lower-err-at-id (& ctx) expr-id message))])])]
+              [(Err message)
+                (Err (lower-err-at-expression-id (& ctx) state expr-id message))])])]
       [(While cond-box body-box)
         (lower-masked-load-cache-invalidate! state)
         (lower-masked-load-cache-invalidate-result
@@ -62933,7 +63112,7 @@
         (& (lower-context-expr-get binding.scope.ctx body-id))
         (& lowered-body))
         body-id
-        (lower-context-expr-push binding.scope.ctx lowered-body))]
+        (lower-spmd-push-replacing binding.scope.ctx body-id lowered-body))]
     (lower-spmd-select! state (CompilerFallback) (MapShape) 1)
     (let
       [index-var : i64 (lower-spmd-hold-value state start-value (& index-ty))]
@@ -64484,8 +64663,36 @@
 
 ;; BODY rewritten for a native row: each planned access becomes an access of
 ;; its view, VIEW-IDS by plan item, at ROW-INDEX, and every other use of the
-;; index INDEX-ID becomes `ROW-INDEX + ROW-START`.
+;; index INDEX-ID becomes `ROW-INDEX + ROW-START`. A rewritten node shows the
+;; source views of the node it replaces.
 (define (lower-row-origin-rewrite-at!
+  [ctx : tc_core.TcContext]
+  [index-id : i64]
+  [plan : (& plan LowerRowOriginPlan)]
+  [view-ids : (& view-ids (__tl_dyn-array i64))]
+  [row-index : i64]
+  [row-start : i64]
+  [id : i64]
+  [children : (&mut children ast.AstExprList)]) : i64
+  (let
+    [rewritten : i64
+      (lower-row-origin-rewrite-node!
+        ctx
+        index-id
+        plan
+        view-ids
+        row-index
+        row-start
+        id
+        children)]
+    (if (= rewritten id)
+      id
+      (ast.ast-expr-copy-source-views-with-pools
+        (tc_core.tc-context-pools-ref (& ctx))
+        id
+        rewritten))))
+
+(define (lower-row-origin-rewrite-node!
   [ctx : tc_core.TcContext]
   [index-id : i64]
   [plan : (& plan LowerRowOriginPlan)]
@@ -64910,8 +65117,9 @@
         (& (lower-context-expr-get binding.scope.ctx body-id))
         (& inlined-body))
         body-id
-        (lower-context-expr-push
+        (lower-spmd-push-replacing
           binding.scope.ctx
+          body-id
           (lower-clone-ast-expr (& inlined-body))))]
     (match (try
       (lower-spmd-array-views
@@ -70310,7 +70518,7 @@
                       (LowerSlotStore.Err message)])]
                 [(tc_core.ResultTcTypeList.Err message)
                   (LowerSlotStore.Err
-                    (lower-err-at-id scope.ctx origin message))]))]
+                    (lower-err-at-expression-id scope.ctx state origin message))]))]
           [_ (LowerSlotStore.No state)])]
       [(tc_core.ResultTcType.Err _) (LowerSlotStore.No state)])))
 
@@ -71699,11 +71907,14 @@
           [(Let bindings body-box)
             (let
               [debug-parent : i64
-                (lower-debug-enter-id!
-                  scope.ctx
+                (lower-with-self-located-expr
                   state
-                  (ir.CompilerDebugScopeKind.Let)
-                  expr-id)]
+                  expr-id
+                  (lower-debug-enter-id!
+                    scope.ctx
+                    state
+                    (ir.CompilerDebugScopeKind.Let)
+                    expr-id))]
               [bound-result : ResultLowerState
                 (match (lower-let-bindings scope state bindings body-box)
                   [(Ok binding-state body-env body-type-env)
@@ -71923,8 +72134,9 @@
       (Err (lower-err-at-expression-id (& ctx) state origin message))]
     [(Sret _)
       (Err
-        (lower-err-at-id
+        (lower-err-at-expression-id
           ctx
+          state
           origin
           "lower: structural return classification used for parameter"))]))
 

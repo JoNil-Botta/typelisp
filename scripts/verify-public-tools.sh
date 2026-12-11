@@ -78,7 +78,8 @@ cli_transcripts_files() {
                 tests/cli/public-package-tree.cases \
                 tests/cli/public-package-metadata.cases \
                 tests/cli/public-package-fetched-link-args.cases \
-                tests/cli/public-cond-diagnostics.cases
+                tests/cli/public-cond-diagnostics.cases \
+                tests/cli/public-source-view-locations.cases
             ;;
         3)
             printf '%s\n' \

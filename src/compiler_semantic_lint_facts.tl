@@ -1294,17 +1294,13 @@
           explicit
           (if (< site 0)
             (ast.ast-decl-span-fallback)
-            (match (tc.tc-expr-id-maybe-span
-              (tc.tc-context-expr-bases ctx)
-              site)
+            (match (compiler-semantic-fact-expression-span ctx site)
               [(tc.TcMaybeAstSourceSpan.Some span) span]
               [_ (ast.ast-decl-span-fallback)])))]
       [limit : ast.AstSourceSpan
         (if (< expression 0)
           (ast.ast-decl-span-fallback)
-          (match (tc.tc-expr-id-maybe-span
-            (tc.tc-context-expr-bases ctx)
-            expression)
+          (match (compiler-semantic-fact-expression-span ctx expression)
             [(tc.TcMaybeAstSourceSpan.Some span) span]
             [_ (ast.ast-decl-span-fallback)]))]
       [selected : i64 -1]
@@ -1429,6 +1425,18 @@
             (tuple epoch slot generation)
             index))))))
 
+;; Where the checked expression at ID is written: the span of its whole form, or
+;; for a node without a span the one of the operand that stands for it.
+(define (compiler-semantic-fact-expression-span [ctx : tc.TcContext] [id : i64]) : tc.TcMaybeAstSourceSpan
+  (match (if (< id 0)
+    ast.AstMaybeSourceSpan.No
+    (ast.ast-node-pool-context-expr-form-span
+      (tc.tc-context-pools-ref (& ctx))
+      id))
+    [(ast.AstMaybeSourceSpan.Some span) (tc.TcMaybeAstSourceSpan.Some span)]
+    [(ast.AstMaybeSourceSpan.No)
+      (tc.tc-expr-id-maybe-span (tc.tc-context-expr-bases ctx) id)]))
+
 (define (compiler-semantic-fact-reset-binding-origins!
   [recorder : CompilerSemanticFactRecorder]
   [ctx : tc.TcContext]
@@ -1438,9 +1446,7 @@
       (compiler-semantic-fact-recorder-slot recorder)]
     [data (&mut (array-ref data-slot 0))]
     [limit : ast.AstSourceSpan
-      (match (tc.tc-expr-id-maybe-span
-        (tc.tc-context-expr-bases ctx)
-        expression)
+      (match (compiler-semantic-fact-expression-span ctx expression)
         [(tc.TcMaybeAstSourceSpan.Some span) span]
         [_ (ast.ast-decl-span-fallback)])]
     [i : i64 0]
@@ -1709,8 +1715,8 @@
         (set!
           identity.span
           (if (> data.frame-count 0)
-            (match (tc.tc-expr-id-maybe-span
-              (tc.tc-context-expr-bases ctx)
+            (match (compiler-semantic-fact-expression-span
+              ctx
               (array-ref data.frames (- data.frame-count 1)).expression)
               [(tc.TcMaybeAstSourceSpan.Some span) span]
               [_ (ast.ast-decl-span-fallback)])
@@ -2350,7 +2356,7 @@
   [expression : i64]) : bool
   (if (= (array-length ranges) 0)
     false
-    (match (tc.tc-expr-id-maybe-span (tc.tc-context-expr-bases ctx) expression)
+    (match (compiler-semantic-fact-expression-span ctx expression)
       [(tc.TcMaybeAstSourceSpan.Some span)
         (let
           [position : i64
@@ -2529,7 +2535,7 @@
   [ctx : tc.TcContext]
   [expression : i64]
   [result : (& result tc.ResultTcType)]) : unit
-  (match (tc.tc-expr-id-maybe-span (tc.tc-context-expr-bases ctx) expression)
+  (match (compiler-semantic-fact-expression-span ctx expression)
     [(tc.TcMaybeAstSourceSpan.Some span)
       (let
         [data-slot : (__tl_dyn-array CompilerSemanticFactRecorderData)
@@ -2665,7 +2671,7 @@
 (define (compiler-semantic-fact-reborrow-span
   [ctx : tc.TcContext]
   [expression : i64]) : tc.TcMaybeAstSourceSpan
-  (match (tc.tc-expr-id-maybe-span (tc.tc-context-expr-bases ctx) expression)
+  (match (compiler-semantic-fact-expression-span ctx expression)
     [(tc.TcMaybeAstSourceSpan.Some span) (tc.TcMaybeAstSourceSpan.Some span)]
     [(tc.TcMaybeAstSourceSpan.No)
       (let
@@ -2674,7 +2680,7 @@
           (ast.ast-node-pool-context-expr-source-owner (& pools) expression)]
         (if (or (< owner 0) (= owner expression))
           tc.TcMaybeAstSourceSpan.No
-          (tc.tc-expr-id-maybe-span (tc.tc-context-expr-bases ctx) owner)))]))
+          (compiler-semantic-fact-expression-span ctx owner)))]))
 
 ;; At each check of a listed call, record for every direct argument `(& r)`
 ;; or `(&mut r)` whether it can pass `r` itself: only when the call checked,
@@ -2966,13 +2972,11 @@
     [span : ast.AstSourceSpan
       (match (& expansion.provenance)
         [(MacroArgument)
-          (match (ast.ast-node-pool-context-expr-view-span pools expression)
+          (match (ast.ast-node-pool-context-expr-form-span pools expression)
             [(ast.AstMaybeSourceSpan.Some own) own]
             [_ (ast.ast-decl-span-fallback)])]
         [_
-          (match (tc.tc-expr-id-maybe-span
-            (tc.tc-context-expr-bases ctx)
-            expression)
+          (match (compiler-semantic-fact-expression-span ctx expression)
             [(tc.TcMaybeAstSourceSpan.Some source) source]
             [(tc.TcMaybeAstSourceSpan.No) (ast.ast-source-span 0 0 0 0)])])]
     [provenance : CompilerSemanticFactProvenance
@@ -3115,9 +3119,7 @@
       (compiler-semantic-fact-recorder-slot recorder)]
     [data (&mut (array-ref data-slot 0))]
     [diagnostic-span : ast.AstSourceSpan
-      (match (tc.tc-expr-id-maybe-span
-        (tc.tc-context-expr-bases ctx)
-        expression)
+      (match (compiler-semantic-fact-expression-span ctx expression)
         [(tc.TcMaybeAstSourceSpan.Some source) source]
         [(tc.TcMaybeAstSourceSpan.No) (ast.ast-source-span 0 0 0 0)])]
     [ty : CompilerSemanticFactType
@@ -3174,7 +3176,7 @@
         [(MacroArgument)
           ;; A descendant span used for diagnostics is not an editable
           ;; location for the expression that actually produced the value.
-          (match (ast.ast-node-pool-context-expr-view-span (& pools) expression)
+          (match (ast.ast-node-pool-context-expr-form-span (& pools) expression)
             [(ast.AstMaybeSourceSpan.Some own) own]
             [_ (ast.ast-decl-span-fallback)])]
         [_ diagnostic-span])]

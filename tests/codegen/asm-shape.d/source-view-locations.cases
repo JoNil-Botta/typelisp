@@ -1,0 +1,97 @@
+# Nodes a lowering or specialization pass rebuilds keep the source views of the
+# nodes they replace (#6927), and a row already used elsewhere never takes the
+# view of a later use.
+do none
+opt 0 1 2
+
+case specialized-instance-abort-location
+file pick.tl
+(define (pick [comptime k : i64] [xs : (& a (Array i64 4))] [i : i64]) : i64
+  (array-ref xs (+ i k)))
+
+(define (main) : i64
+  (let
+    [xs : (Array i64 4) (array 1 2 3 4)]
+    (pick 2 (& xs) 5)))
+end-file
+cwd {{dir}}
+run run pick.tl --opt-level {{opt}} --stdlib-root "{{root}}/stdlib"
+exit nonzero
+stderr contains pick.tl:2:17: array index out of bounds: index=7 length=4
+
+case shared-for-index-abort-location
+file sum.tl
+(define (sum [xs : (& a (__tl_dyn-array i64))] [ys : (& b (__tl_dyn-array i64))]) : i64
+  (let
+    [total : i64 0]
+    (for [x xs]
+      [y ys]
+      (set! total (+ total (+ (deref x) (deref y)))))
+    total))
+
+(define (main) : i64
+  (sum (& (__tl_make-array i64 2)) (& (__tl_make-array i64 2))))
+end-file
+cwd {{dir}}
+run compile sum.tl --opt-level {{opt}} --stdlib-root "{{root}}/stdlib" -o sum.s
+in file {{dir}}/sum.s
+not-contains "stdlib/core_macros.tl",
+
+case foreach-helper-debug-location
+target linux-x86_64
+opt 0
+file inline.tl
+(import stdlib.math)
+
+(define (bump [x : i64]) : i64
+  (+ x 5))
+
+(define (fill
+  [xs : (& xs (__tl_dyn-array i64))]
+  [out : (&mut out (__tl_dyn-array i64))]
+  [n : i64]) : unit
+  (foreach ([i : i64 0 n]) (set! (array-ref out i) (bump (array-ref xs i)))))
+
+(define (roots
+  [xs : (& xs (__tl_dyn-array f64))]
+  [out : (&mut out (__tl_dyn-array f64))]
+  [n : i64]) : unit
+  (foreach ([i : i64 0 n]) (set! (array-ref out i) (math.sqrt (array-ref xs i)))))
+
+(define (main) : i64
+  (let
+    [xs : (__tl_dyn-array i64) (__tl_make-array i64 4)]
+    [out : (__tl_dyn-array i64) (__tl_make-array i64 4)]
+    [fs : (__tl_dyn-array f64) (__tl_make-array f64 4)]
+    [gs : (__tl_dyn-array f64) (__tl_make-array f64 4)]
+    (fill (& xs) (&mut out) 4)
+    (roots (& fs) (&mut gs) 4)
+    0))
+end-file
+cwd {{dir}}
+run compile inline.tl --debug --opt-level 0 --target linux-x86_64 --stdlib-root "{{root}}/stdlib" -o inline.s
+in file {{dir}}/inline.s
+capture entry ^[[:space:]]+[.]file ([0-9]+) ".*inline[.]tl"$
+match ^[[:space:]]+[.]loc {{entry}} 4 3$
+match ^[[:space:]]+[.]loc {{entry}} 16 52$
+not-match ^[[:space:]]+[.]loc {{entry}} [0-9]{3,}[[:space:]]
+
+case specialized-lambda-backtrace
+opt 0
+file lambda.tl
+(define (pick [comptime k : i64] [i : i64]) : i64
+  (let
+    [at
+      (lambda ([j : i64]) : i64
+        (/ 100 (- j k)))]
+    (at i)))
+
+(define (main) : i64
+  (pick 2 2))
+end-file
+cwd {{dir}}
+run run lambda.tl --backtrace --opt-level 0 --stdlib-root "{{root}}/stdlib"
+exit nonzero
+stderr contains lambda.tl:5:12: integer division or remainder error: dividend=100 divisor=0
+stderr contains stack backtrace:
+stderr match __tl_lambda___tl_specialized_pick_i64_2_none_0 at .*lambda[.]tl:5:9$

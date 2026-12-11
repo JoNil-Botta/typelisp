@@ -1252,8 +1252,9 @@ address.
 
 Expression source spans live only in the span sidecar; there is no span
 wrapper row (#6927). A row holds provenance of its own when a source view was
-applied to it (`ast-expr-source-view`): a row without provenance takes the span
-in place as its canonical record, and a different view of a row that already
+applied to it (`ast-expr-source-view`): the newest row takes a first span in
+place as its canonical record, an older row without one is copied first because
+it may already be a child elsewhere, and a different view of a row that already
 has one is a raw copy of that row whose sparse ReSpan keeps the row's located
 span (where errors inside it are located) beside the view span its parent
 reads. An expansion frame without provenance of its own shows its child's.

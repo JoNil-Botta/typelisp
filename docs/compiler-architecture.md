@@ -306,12 +306,24 @@ Borrow-conflict read forms retain unchanged source IDs and build changed
 payloads in that same owner, under the linked expression/fact contract.
 
 Expression source spans live only in the provenance sidecar: no AST row wraps
-another to carry a span. A row shows the outermost view its parent reads and
-locates errors inside it at its innermost (located) span; a copy shown with
-another view keeps the row's located span. Compaction copies each row's own
-provenance to its new ID; final macro detachment reads a source slot before
-reusing it as a forwarding entry. See the
-[AST ownership invariants](compiler-invariants.md#architecture).
+another to carry a span. A row has a *view* span, which its parent reads, and a
+*located* span, where the node itself is. They differ for a match arm body (view:
+the arm's pattern) and a `set!` (view: the whole form; located: its target).
+Choose by what is being placed:
+
+- the node itself (an error in it, an "invoked here" frame, an `expand --at`
+  position, a lint finding): the located span, or `...-expr-form-span` when the
+  whole written form is meant;
+- a child slot as its parent sees it (emitted instructions, a block's end, an
+  operand's diagnostic label): the view span.
+
+A row keeps at most these two spans, so a `set!` that is itself an arm body is
+located at its target and not at its form. A pass that rebuilds a node copies
+its views to the new row (`ast-expr-copy-source-views-with-pools`), and only
+the newest row takes a first span in place: an older one may already be a child
+elsewhere and is copied. Compaction copies each row's own provenance to its new
+ID; final macro detachment reads a source slot before reusing it as a forwarding
+entry. See the [AST ownership invariants](compiler-invariants.md#architecture).
 
 Lifetime diagnostics and IR rendering share the validated syntax-name boundary
 with explicit macro-spelling policy; see the [rendering invariants](compiler-invariants.md#architecture).

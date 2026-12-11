@@ -3829,10 +3829,7 @@
         (ast.ast-expr-span-table-capacity active.canonical-span-records))
       (=
         (ast.ast-expr-span-table-capacity live.respan-records)
-        (ast.ast-expr-span-table-capacity active.respan-records))
-      (=
-        (ast.ast-expr-span-table-monotonic? live.canonical-span-records)
-        (ast.ast-expr-span-table-monotonic? active.canonical-span-records)))))
+        (ast.ast-expr-span-table-capacity active.respan-records)))))
 
 (define (compiler-ast-installed-span-capture? [wide? : bool]) : bool
   (let

@@ -1,0 +1,109 @@
+# A match arm body shows its arm's pattern to the match and is located by its
+# own span (#6927). Every query and diagnostic about the body itself reads the
+# latter.
+do none
+target -
+opt -
+
+case expand-at-arm-body-call
+file arm.tl
+(defmacro (wrap [e : Expr]) : Expr
+  `(+ 1 ,e))
+
+(define (main) : i64
+  (match 3
+    [3 (wrap 4)]
+    [_
+      (wrap 2)]))
+end-file
+cwd {{dir}}
+run expand arm.tl --at 6:8
+stdout contains macro: wrap
+stdout contains invoked at: arm.tl:6:8-6:16
+run expand arm.tl --at 8:8
+stdout contains invoked at: arm.tl:8:7-8:15
+# The pattern is not the call.
+run expand arm.tl --at 6:6
+exit nonzero
+stderr contains expand: no macro invocation at arm.tl:6:6
+run expand arm.tl
+stdout contains arm.tl:6:8-6:16
+stdout contains arm.tl:8:7-8:15
+stdout not-contains arm.tl:6:6
+stdout not-contains arm.tl:7:6
+
+case invoked-here-arm-body-call
+file arm.tl
+(defmacro (wrap [e : Expr]) : Expr
+  `(+ 1 ,e))
+
+(define (main) : i64
+  (match 3
+    [3 (wrap true)]
+    [_ 2]))
+end-file
+cwd {{dir}}
+run check arm.tl
+exit 1
+stderr contains arm.tl:6:14
+stderr contains arm.tl:6:8
+stderr contains in expansion of macro `wrap` invoked here
+stderr not-contains arm.tl:6:6
+
+# The operand of a nested call reports at itself, not at the file start.
+case nested-bracket-clause-operand
+file clause.tl
+(defmacro (wrap [e : Expr]) : Expr
+  `(+ 1 ,e))
+
+(define (main) : i64
+  (wrap (wrap [e : i64])))
+end-file
+cwd {{dir}}
+run check clause.tl
+exit 1
+stderr contains macro operand type mismatch: expected Expr, got bracket clause
+stderr contains clause.tl:5:15
+stderr not-contains clause.tl:1:1
+
+case redundant-reborrow-arm-body
+file reborrow.tl
+(defstruct Opaque
+  (v i64))
+
+(define (read [x : (& r Opaque)]) : i64
+  x.v)
+
+(define (pick [n : (& r Opaque)] [k : i64]) : i64
+  (match k
+    [0 (read (& n))]
+    [_
+      (read (& n))]))
+
+(define (main) : i64
+  (let
+    [b : Opaque (Opaque 1)]
+    (pick (& b) 0)))
+end-file
+cwd {{dir}}
+run lint reborrow.tl --format flat
+stdout contains reborrow.tl:9:14: redundant reborrow
+stdout contains reborrow.tl:11:13: redundant reborrow
+stdout count = 2 redundant reborrow
+
+# A `bool` operand that the expansion makes one `if` condition is checked there,
+# in source order, so the earlier error of the body is the one reported.
+case deferred-bool-operand-keeps-source-order
+file order.tl
+(define (main) : i64
+  (begin
+    (missing-first!)
+    (when (= 1 (missing-second 1))
+      unit)
+    1))
+end-file
+cwd {{dir}}
+run compile order.tl --stdlib-root "{{root}}/stdlib" -o order.s
+exit 1
+stderr contains order.tl:3:6
+stderr not-contains missing-second

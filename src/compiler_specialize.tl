@@ -751,10 +751,7 @@
   (Ok ast.AstProgram ast.AstDeclPathList)
   (Err (Box cdiag.CompilerDiagnostic)))
 
-(define (spec-diagnostic-at-expr
-  [kind : cdiag.CompilerEmissionKind]
-  [_expr : (& ast.AstExpr)]
-  [message : String])
+(define (spec-diagnostic [kind : cdiag.CompilerEmissionKind] [message : String])
   (:cold) : cdiag.CompilerDiagnostic
   (cdiag.compiler-diagnostic-emission
     kind
@@ -4069,17 +4066,15 @@
     [(or (String _ _) (Name _ _))
       (Err
         (box
-          (spec-diagnostic-at-expr
+          (spec-diagnostic
             (RuntimeSubstitution)
-            origin
             "cannot substitute compile-time String value into runtime expression")))]
     [(Unit) (Ok (spec-owner-expr-push owner (& (Literal (Unit)))))]
     [(Type ty)
       (Err
         (box
-          (spec-diagnostic-at-expr
+          (spec-diagnostic
             (RuntimeSubstitution)
-            origin
             (str_cat.str-cat
               "cannot substitute compile-time type value "
               (spec-type-key-with-owner owner (& ty))
@@ -4087,149 +4082,128 @@
     [(or (Expr _ _) (CapturedExpr _ _ _))
       (Err
         (box
-          (spec-diagnostic-at-expr
+          (spec-diagnostic
             (RuntimeSubstitution)
-            origin
             "cannot substitute compile-time Expr value into runtime expression")))]
     [(or (ExprList _) (CapturedExprList _ _))
       (Err
         (box
-          (spec-diagnostic-at-expr
+          (spec-diagnostic
             (RuntimeSubstitution)
-            origin
             "cannot substitute compile-time ExprList value into runtime expression")))]
     [(or (ExprClause _) (CapturedExprClause _ _))
       (Err
         (box
-          (spec-diagnostic-at-expr
+          (spec-diagnostic
             (RuntimeSubstitution)
-            origin
             "cannot substitute compile-time ExprClause value into runtime expression")))]
     [(or (ExprClauseList _) (CapturedExprClauseList _ _))
       (Err
         (box
-          (spec-diagnostic-at-expr
+          (spec-diagnostic
             (RuntimeSubstitution)
-            origin
             "cannot substitute compile-time ExprClauseList value into runtime expression")))]
     [(ExprBindingClause _)
       (Err
         (box
-          (spec-diagnostic-at-expr
+          (spec-diagnostic
             (RuntimeSubstitution)
-            origin
             "cannot substitute compile-time ExprBindingClause value into runtime expression")))]
     [(ExprBindingClauseList _)
       (Err
         (box
-          (spec-diagnostic-at-expr
+          (spec-diagnostic
             (RuntimeSubstitution)
-            origin
             "cannot substitute compile-time ExprBindingClauseList value into runtime expression")))]
     [(Pattern _)
       (Err
         (box
-          (spec-diagnostic-at-expr
+          (spec-diagnostic
             (RuntimeSubstitution)
-            origin
             "cannot substitute compile-time Pattern value into runtime expression")))]
     [(PatternList _)
       (Err
         (box
-          (spec-diagnostic-at-expr
+          (spec-diagnostic
             (RuntimeSubstitution)
-            origin
             "cannot substitute compile-time PatternList value into runtime expression")))]
     [(MatchArm _)
       (Err
         (box
-          (spec-diagnostic-at-expr
+          (spec-diagnostic
             (RuntimeSubstitution)
-            origin
             "cannot substitute compile-time MatchArm value into runtime expression")))]
     [(MatchArmList _)
       (Err
         (box
-          (spec-diagnostic-at-expr
+          (spec-diagnostic
             (RuntimeSubstitution)
-            origin
             "cannot substitute compile-time MatchArmList value into runtime expression")))]
     [(LetBinding _)
       (Err
         (box
-          (spec-diagnostic-at-expr
+          (spec-diagnostic
             (RuntimeSubstitution)
-            origin
             "cannot substitute compile-time LetBinding value into runtime expression")))]
     [(LetBindingList _)
       (Err
         (box
-          (spec-diagnostic-at-expr
+          (spec-diagnostic
             (RuntimeSubstitution)
-            origin
             "cannot substitute compile-time LetBindingList value into runtime expression")))]
     [(TypeInfo _)
       (Err
         (box
-          (spec-diagnostic-at-expr
+          (spec-diagnostic
             (RuntimeSubstitution)
-            origin
             "cannot substitute compile-time TypeInfo value into runtime expression")))]
     [(TypeInfoBox _)
       (Err
         (box
-          (spec-diagnostic-at-expr
+          (spec-diagnostic
             (RuntimeSubstitution)
-            origin
             "cannot substitute compile-time TypeInfo box value into runtime expression")))]
     [(TypeInfoList _)
       (Err
         (box
-          (spec-diagnostic-at-expr
+          (spec-diagnostic
             (RuntimeSubstitution)
-            origin
             "cannot substitute compile-time TypeInfoList value into runtime expression")))]
     [(TypeField _ _)
       (Err
         (box
-          (spec-diagnostic-at-expr
+          (spec-diagnostic
             (RuntimeSubstitution)
-            origin
             "cannot substitute compile-time TypeField value into runtime expression")))]
     [(TypeFieldList _)
       (Err
         (box
-          (spec-diagnostic-at-expr
+          (spec-diagnostic
             (RuntimeSubstitution)
-            origin
             "cannot substitute compile-time TypeFieldList value into runtime expression")))]
     [(TypeVariantPayload _)
       (Err
         (box
-          (spec-diagnostic-at-expr
+          (spec-diagnostic
             (RuntimeSubstitution)
-            origin
             "cannot substitute compile-time TypeVariantPayload value into runtime expression")))]
     [(TypeVariantPayloadList _)
       (Err
         (box
-          (spec-diagnostic-at-expr
+          (spec-diagnostic
             (RuntimeSubstitution)
-            origin
             "cannot substitute compile-time TypeVariantPayloadList value into runtime expression")))]
     [(TypeVariant _ _)
       (Err
         (box
-          (spec-diagnostic-at-expr
+          (spec-diagnostic
             (RuntimeSubstitution)
-            origin
             "cannot substitute compile-time TypeVariant value into runtime expression")))]
     [(TypeVariantList _)
       (Err
         (box
-          (spec-diagnostic-at-expr
+          (spec-diagnostic
             (RuntimeSubstitution)
-            origin
             "cannot substitute compile-time TypeVariantList value into runtime expression")))]))
 
 (define (spec-expr-var-name-id-with-owner
@@ -4698,13 +4672,7 @@
   [expr-id : i64]) : ResultSpecSubExpr
   (match (spec-rewrite-expr-node templates state expr-id)
     [(Ok rewritten)
-      (Ok
-        (if (= rewritten expr-id)
-          rewritten
-          (ast.ast-expr-copy-source-views-with-pools
-            (& (spec-state-pools state))
-            expr-id
-            rewritten)))]
+      (Ok (spec-keep-source-views (spec-state-owner state) expr-id rewritten))]
     [(Err diag) (Err diag)]))
 
 (define (spec-rewrite-expr-node
@@ -5069,12 +5037,7 @@
           (& (spec-owner-expr-get owner body-id))))]
     (match walk.held
       ;; The instance body is a new row that shows the template body's views.
-      [(None)
-        (Ok
-          (ast.ast-expr-copy-source-views-with-pools
-            (& (spec-owner-pools owner))
-            body-id
-            rewritten))]
+      [(None) (Ok (spec-keep-source-views owner body-id rewritten))]
       [(Held diag) (Err diag)])))
 
 (define (spec-substitute-walk-resource-with-owner
@@ -5265,9 +5228,12 @@
             (match (spec-type-subst-lookup (& subs.types) name)
               [(Some _)
                 (Ok
-                  (ast.ast-expr-type-literal-with-pools
-                    (spec-owner-pools owner)
-                    (& (spec-type-subst-type (& subs.types) name))))]
+                  (spec-keep-source-views
+                    owner
+                    expr-id
+                    (ast.ast-expr-type-literal-with-pools
+                      (spec-owner-pools owner)
+                      (& (spec-type-subst-type (& subs.types) name)))))]
               [(None) (Ok expr-id)])]
           [_ (Ok expr-id)])]
       [(Call callee args)
@@ -5295,13 +5261,16 @@
               (ast.ast-expr-list-push (&mut rewritten) next)))
           (Ok
             (if ch
-              (ast.ast-expr-call-with-pools
-                (spec-owner-pools owner)
-                callee
-                rewritten)
+              (spec-keep-source-views
+                owner
+                expr-id
+                (ast.ast-expr-call-with-pools
+                  (spec-owner-pools owner)
+                  callee
+                  rewritten))
               expr-id)))]
-      ;; A borrow's lifetime is not an expression child; its operand and a
-      ;; source wrapper's inner node are type syntax.
+      ;; A borrow's lifetime is not an expression child; its operand is type
+      ;; syntax.
       [(Borrow _ _ _)
         (let
           [ids : ast.AstExprList (ast.ast-expr-ref-child-ids (& expr))]
@@ -5314,10 +5283,26 @@
               [rewritten : ast.AstExprList (ast.ast-expr-list-with-capacity 1)]
               (ast.ast-expr-list-push (&mut rewritten) next)
               (Ok
-                (spec-owner-expr-push
+                (spec-keep-source-views
                   owner
-                  (& (ast.ast-expr-with-child-ids expr (& rewritten))))))))]
+                  expr-id
+                  (spec-owner-expr-push
+                    owner
+                    (& (ast.ast-expr-with-child-ids expr (& rewritten)))))))))]
       [_ (spec-substitute-walk-with-owner owner subs walk expr-id)])))
+
+;; REWRITTEN in place of EXPR-ID: a rebuilt node shows the source views of the
+;; node it replaces.
+(define (spec-keep-source-views
+  [owner : (& owner SpecOwnerContext)]
+  [expr-id : i64]
+  [rewritten : i64]) : i64
+  (if (= rewritten expr-id)
+    expr-id
+    (ast.ast-expr-copy-source-views-with-pools
+      (& (spec-owner-pools owner))
+      expr-id
+      rewritten)))
 
 (define (spec-substitute-walk-with-owner
   [owner : (& owner SpecOwnerContext)]
@@ -5326,7 +5311,10 @@
   [expr-id : i64]) : ResultSpecSubExpr
   (let
     [expr : ast.AstExpr (spec-owner-expr-get owner expr-id)]
-    (spec-substitute-walk-node-with-owner owner subs walk expr-id (& expr))))
+    [rewritten : i64
+      (try
+        (spec-substitute-walk-node-with-owner owner subs walk expr-id (& expr)))]
+    (Ok (spec-keep-source-views owner expr-id rewritten))))
 
 (define (spec-substitute-walk-node-with-owner
   [owner : (& owner SpecOwnerContext)]
@@ -5343,9 +5331,8 @@
           [(Some _)
             (Err
               (box
-                (spec-diagnostic-at-expr
+                (spec-diagnostic
                   (RuntimeSubstitution)
-                  expr
                   (str_cat.str-cat
                     "type-valued comptime parameter '"
                     (spec_ci.intern-compat-state-str
@@ -5661,9 +5648,8 @@
           [(Some _)
             (Err
               (box
-                (spec-diagnostic-at-expr
+                (spec-diagnostic
                   (RuntimeSubstitution)
-                  expr
                   (str_cat.str-cat
                     "type-valued comptime parameter '"
                     (spec_ci.intern-compat-state-str
@@ -5676,9 +5662,8 @@
                 (spec-subst-hold-value-failure!
                   (&mut walk.held)
                   (box
-                    (spec-diagnostic-at-expr
+                    (spec-diagnostic
                       (RuntimeSubstitution)
-                      expr
                       (str_cat.str-cat
                         "cannot assign to comptime parameter '"
                         (spec_ci.intern-compat-state-str
@@ -5744,9 +5729,8 @@
               (spec-subst-hold-value-failure!
                 (&mut walk.held)
                 (box
-                  (spec-diagnostic-at-expr
+                  (spec-diagnostic
                     (RuntimeSubstitution)
-                    expr
                     (str_cat.str-cat
                       "cannot take address of comptime value parameter '"
                       (spec_ci.intern-compat-state-str

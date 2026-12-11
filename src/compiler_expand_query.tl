@@ -257,7 +257,7 @@
     [pushed? : bool false]
     (match (& expr)
       [(MacroExpansion produced provenance name-id)
-        (match (compiler-expand-own-view walk.expr-bases id)
+        (match (compiler-expand-own-span walk.expr-bases id)
           [(Some span)
             (when
               (and
@@ -320,7 +320,7 @@
     [inner-depth : i64 depth]
     (match (& expr)
       [(MacroExpansion _ provenance macro-id)
-        (match (compiler-expand-own-view walk.expr-bases id)
+        (match (compiler-expand-own-span walk.expr-bases id)
           [(Some span)
             (when
               (>= macro-id 0)
@@ -384,7 +384,7 @@
     (>= body 0)
     (match (ast.ast-expr-segment-bases-get walk.expr-bases body)
       [(MacroExpansion _ provenance macro-id)
-        (match (compiler-expand-own-view walk.expr-bases body)
+        (match (compiler-expand-own-span walk.expr-bases body)
           [(Some span)
             (compiler-expand-decl-selected? walk macro-id provenance span)]
           [(No) false])]
@@ -440,7 +440,7 @@
   [name-id : i64]
   [type-text : String])
   (:cold) : unit
-  (match (compiler-expand-own-view walk.expr-bases body)
+  (match (compiler-expand-own-span walk.expr-bases body)
     [(Some span)
       (compiler-expand-decl-push! walk names body span kind name-id type-text)]
     [(No) unit]))
@@ -678,7 +678,7 @@
     [expr : ast.AstExpr (ast.ast-expr-segment-bases-get bases id)]
     (match (& expr)
       [(MacroExpansion _ provenance name-id)
-        (match (compiler-expand-own-view bases id)
+        (match (compiler-expand-own-span bases id)
           [(Some span)
             (when
               (and
@@ -749,16 +749,12 @@
       (cast span.end-col : i64))
     row))
 
-;; The source view the node at ID holds of its own, read from the installed
-;; pool that BASES names.
-(define (compiler-expand-own-view [bases : i64] [id : i64])
+;; The span that locates the node at ID when it holds one of its own, read from
+;; the installed pool that BASES names.
+(define (compiler-expand-own-span [bases : i64] [id : i64])
   (:cold) : ast.AstMaybeSourceSpan
-  (if (and
-    (= bases (ast.ast-node-pool-active-expr-segment-bases))
-    (match (ast.ast-expr-own-span id)
-      [(Some _) true]
-      [(No) false]))
-    (ast.ast-expr-view-span id)
+  (if (= bases (ast.ast-node-pool-active-expr-segment-bases))
+    (ast.ast-expr-own-span id)
     (ast.AstMaybeSourceSpan.No)))
 
 ;; The rendering state: the text, its byte budget, the list nesting depth and

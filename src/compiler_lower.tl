@@ -420,9 +420,11 @@
 (defenum LowerUsedTypePathSeed
   (Seed lower_i64_i64_map.Map bool))
 
+;; A body, its name cache, its declaration path owner, and the dense key of
+;; that cache: bodies sharing a key resolve every name the same way.
 (defenum LowerMaybeFunctionBody
   (No)
-  (Some i64 LowerNameCache i64))
+  (Some i64 LowerNameCache i64 i64))
 
 ;; Job-owned lowerer state. The public carrier is one machine word; mutable
 ;; storage lives in the driver's lifetime arena and is never selected through a
@@ -1376,7 +1378,11 @@
   (owner-address i64)
   (bases i64)
   (active-pool? bool)
-  (child-ids ast.AstExprList))
+  (child-ids ast.AstExprList)
+  ;; The walked body's name-cache key (-1 outside a body) and, per key, each
+  ;; source name whose only reach root is its resolved logical id.
+  (names-key i64)
+  (resolved (__tl_dyn-array lower_i64_i64_map.Map)))
 
 (defenum LowerSpmdInlineHelper
   (No)
@@ -11424,6 +11430,19 @@
   [state : (&mut state LowerReachState)]
   [source-id : i64]) : unit
   (let
+    [key : i64 state.names-key]
+    [resolved : i64
+      (if (< key 0)
+        -2
+        (lower_i64_i64_map.get-value-or
+          (& (array-ref state.resolved key))
+          source-id
+          -2))]
+    (when
+      (>= resolved -1)
+      (lower-reach-add-logical! all-functions state resolved)
+      (return unit)))
+  (let
     [session : cis.InternStructuralSessionHandle
       (lower-name-cache-structural-session names)]
     [mapped-source-id : i64
@@ -11443,11 +11462,18 @@
     (lower-reach-add-logical! all-functions state logical-id)
     ;; Most names are no runtime prelude helper; classify the name once.
     (if (< (lower-runtime-prelude-string-helper-id session source-id) 0)
-      (lower-reach-add-stdlib-string-public-helper-id!
-        all-functions
-        names
-        state
-        source-id)
+      (unless
+        (or
+          (lower-reach-add-stdlib-string-public-helper-id!
+            all-functions
+            names
+            state
+            source-id)
+          (< state.names-key 0))
+        (lower_i64_i64_map.insert-ref!
+          (&mut (array-ref state.resolved state.names-key))
+          source-id
+          logical-id))
       (begin
         (lower-reach-add-runtime-prelude-string-helper-id!
           all-functions
@@ -11464,11 +11490,13 @@
           state
           source-id)))))
 
+;; True when `source-id` names a stdlib string helper, whose public wrapper it
+;; roots.
 (define (lower-reach-add-stdlib-string-public-helper-id!
   [all-functions : (& all-functions lower_i64_i64_map.Map)]
   [names : (& names LowerNameCache)]
   [state : (&mut state LowerReachState)]
-  [source-id : i64]) : unit
+  [source-id : i64]) : bool
   (let
     [raw-id : i64
       (tc_core.macro-hygiene-global-source-name-id-or
@@ -11476,7 +11504,7 @@
         source-id
         source-id)]
     [base-id : i64 (tc_core.tc-qualified-name-base-id raw-id)]
-    (when
+    (unless
       (or
         (= base-id cbi.compiler-builtin-id-string-length)
         (= base-id cbi.compiler-builtin-id-string-ref)
@@ -11484,18 +11512,20 @@
         (= base-id cbi.compiler-builtin-id-string-eq)
         (= base-id cbi.compiler-builtin-id-string-eq-question)
         (= base-id cbi.compiler-builtin-id-string-to-int))
-      (let
-        [module-source-id : i64
-          (csym.compiler-symbol-module-key-id-by-id
-            cbi.compiler-builtin-id-fix-stdlib_dot_string
-            base-id)]
-        (lower-reach-add-logical!
-          all-functions
-          state
-          (lower-name-cache-resolve-logical-id
-            names
-            module-source-id
-            module-source-id))))))
+      (return false))
+    (let
+      [module-source-id : i64
+        (csym.compiler-symbol-module-key-id-by-id
+          cbi.compiler-builtin-id-fix-stdlib_dot_string
+          base-id)]
+      (lower-reach-add-logical!
+        all-functions
+        state
+        (lower-name-cache-resolve-logical-id
+          names
+          module-source-id
+          module-source-id)))
+    true))
 
 (define (lower-reach-used-type-name-add-source!
   [lower-state : CompilerLowerState]
@@ -11976,6 +12006,7 @@
   [index : LowerFunctionBodyIndex]
   [logical-id : i64]
   [names : LowerNameCache]
+  [names-key : i64]
   [body-id : i64]
   [decl-path-owner-id : i64]) : LowerFunctionBodyIndex
   (let
@@ -11984,7 +12015,7 @@
     [next : i64 index.next]
     (set!
       (array-ref bodies next)
-      (LowerMaybeFunctionBody.Some body-id names decl-path-owner-id))
+      (LowerMaybeFunctionBody.Some body-id names decl-path-owner-id names-key))
     (lower_i64_i64_map.insert-ref! (&mut ids) logical-id next)
     (LowerFunctionBodyIndex ids bodies (+ next 1))))
 
@@ -12013,6 +12044,10 @@
     ;; A module's cache is built at its first body: most prebuilt modules hold
     ;; only extern declarations and never need one.
     [module-cache-ready : bool true]
+    ;; A new name-cache key whenever the (module cache, owner) pair changes.
+    [names-key : i64 -1]
+    [key-module : i64 -1]
+    [key-owner : i64 -1]
     [cursor : LowerDeclCursor
       (LowerDeclCursor 0 cbi.compiler-builtin-id-fix-empty)]
     [index : LowerFunctionBodyIndex (lower-function-body-index-empty count)]
@@ -12055,6 +12090,11 @@
                       (& (__tl-project-field (__tl-box-place store-box) values))
                       module-cache-slot)
                     owner)))]
+            (when
+              (or (!= key-module cursor.module-id) (!= key-owner owner))
+              (set! names-key (+ names-key 1))
+              (set! key-module cursor.module-id)
+              (set! key-owner owner))
             (set!
               index
               (lower-function-body-index-add
@@ -12071,6 +12111,7 @@
                   name
                   (lower-name-id-text lower-state name))
                 body-names
+                names-key
                 body-id
                 (ast.ast-decl-path-list-owner-id paths cursor.index owner))))]
         [_ unit])
@@ -12083,7 +12124,10 @@
   [name : i64]
   [state : (&mut state LowerReachState)]) : unit
   (match (lower-function-body-index-find body-index name)
-    [(Some body-id body-names body-path-owner-id)
+    [(Some body-id body-names body-path-owner-id names-key)
+      (while (<= (array-length state.resolved) names-key)
+        (__tl_array-push! state.resolved (lower_i64_i64_map.with-capacity 16)))
+      (set! state.names-key names-key)
       (let
         [lower-state : CompilerLowerState
           (compiler-lower-state-from-address state.owner-address)]
@@ -13526,7 +13570,9 @@
                       lower-state.address
                       bases
                       (= bases (ast.ast-node-pool-active-expr-segment-bases))
-                      (ast.ast-expr-list-empty-shared))]
+                      (ast.ast-expr-list-empty-shared)
+                      -1
+                      (__tl_make-array lower_i64_i64_map.Map 0))]
                   (lower-reach-add-logical!
                     (& all-functions)
                     (&mut reach-state)
@@ -26119,101 +26165,6 @@
         root
         budget))))
 
-;; The whole-body half of proof 2: no raw address of a local can outlive the
-;; expression that takes it, including in nested lambda bodies. A
-;; `ptr-addr-of` consumed directly as the pointer operand of `ptr-read` or
-;; `ptr-write!` (through casts and offsets) is the shared-view idiom: it names
-;; its place in that very expression, so a later operand using it is caught by
-;; the name scan. Any other `ptr-addr-of` result may be bound, passed or
-;; stored and later alias the local unnamed. Exhausting the budget answers "not
-;; proven".
-(define lower-raw-address-scan-budget : i64
-  1048576)
-
-(define (lower-body-raw-address-free?
-  [ctx : tc_core.TcContext]
-  [body : ast.AstExpr]) : bool
-  (let
-    [budget : i64 lower-raw-address-scan-budget]
-    (match (& body)
-      [(ast.AstExpr.PtrAddrOf _) false]
-      [_
-        (lower-raw-address-free-children?
-          ctx
-          (ast.ast-expr-child-ids body)
-          0
-          (&mut budget))])))
-
-(define (lower-raw-address-free-expr?
-  [ctx : tc_core.TcContext]
-  [expr-id : i64]
-  [budget : (&mut budget i64)]) : bool
-  (if (< expr-id 0)
-    true
-    (if (<= (deref budget) 0)
-      false
-      (begin
-        (set! (deref budget) (- (deref budget) 1))
-        (let
-          [expr : ast.AstExpr (lower-context-expr-get ctx expr-id)]
-          (match (& expr)
-            [(ast.AstExpr.PtrAddrOf _) false]
-            [(ast.AstExpr.PtrRead pointer)
-              (lower-raw-address-free-pointer? ctx pointer budget)]
-            [(ast.AstExpr.PtrWrite pointer value)
-              (and
-                (lower-raw-address-free-pointer? ctx pointer budget)
-                (lower-raw-address-free-expr? ctx value budget))]
-            [_
-              (lower-raw-address-free-children?
-                ctx
-                (ast.ast-expr-child-ids expr)
-                0
-                budget)]))))))
-
-(define (lower-raw-address-free-pointer?
-  [ctx : tc_core.TcContext]
-  [expr-id : i64]
-  [budget : (&mut budget i64)]) : bool
-  (if (< expr-id 0)
-    true
-    (if (<= (deref budget) 0)
-      false
-      (begin
-        (set! (deref budget) (- (deref budget) 1))
-        (let
-          [semantic : i64 (lower-context-semantic-id (& ctx) expr-id)]
-          [expr : ast.AstExpr
-            (if (< semantic 0)
-              (lower-context-expr-get ctx expr-id)
-              (tc_core.tc-context-expr-get ctx semantic))]
-          (match (& expr)
-            [(ast.AstExpr.PtrAddrOf place)
-              (lower-raw-address-free-expr? ctx place budget)]
-            [(ast.AstExpr.Ann inner _)
-              (lower-raw-address-free-pointer? ctx inner budget)]
-            [(ast.AstExpr.PtrCast inner _)
-              (lower-raw-address-free-pointer? ctx inner budget)]
-            [(ast.AstExpr.PtrOffset inner offset)
-              (and
-                (lower-raw-address-free-pointer? ctx inner budget)
-                (lower-raw-address-free-expr? ctx offset budget))]
-            [_ (lower-raw-address-free-expr? ctx expr-id budget)]))))))
-
-(define (lower-raw-address-free-children?
-  [ctx : tc_core.TcContext]
-  [children : ast.AstExprList]
-  [index : i64]
-  [budget : (&mut budget i64)]) : bool
-  (if (>= index children.len)
-    true
-    (and
-      (lower-raw-address-free-expr?
-        ctx
-        (ast.ast-expr-list-get (& children) index -1)
-        budget)
-      (lower-raw-address-free-children? ctx children (+ index 1) budget))))
-
 ;; --- Written roots (#8449) ------------------------------------------------
 ;; The set of names a function body may write through: every name mentioned in
 ;; the place operand of a place-writing form. The forms are `set!` (its target
@@ -26266,7 +26217,15 @@
   (CountMentions))
 
 (defstruct LowerBodyProofScan
+  ;; An escaping `ptr-addr-of` was seen; one ending the pointer operand chain
+  ;; of a non-root `ptr-read`/`ptr-write!` is pending in `pointer-address`.
   (raw-address bool)
+  (pointer-address bool)
+  ;; A dotted name's root could not be resolved: the walk goes on only for the
+  ;; raw-address proof, with the address pre-check frozen in
+  ;; `incomplete-address`.
+  (incomplete bool)
+  (incomplete-address bool)
   (address-found bool)
   (has-spmd? bool)
   (address-budget i64)
@@ -26281,6 +26240,45 @@
   (intern-capacity i64)
   ;; Direct `Var` names seen in loop-enclosed shared borrows `(& name)`.
   (loop-borrow-vars (__tl_dyn-array i64)))
+
+;; Record a written name; an unresolvable one leaves the written set incomplete.
+(define (lower-body-proof-note-name!
+  [ctx : tc_core.TcContext]
+  [name : i64]
+  [scan : (&mut scan LowerBodyProofScan)]) : unit
+  (unless
+    (or
+      (lower-written-roots-note-name-with-cap!
+        ctx
+        name
+        (&mut scan.names)
+        scan.intern-capacity)
+      scan.incomplete)
+    (set! scan.incomplete true)
+    (set! scan.incomplete-address scan.address-found)))
+
+;; Proof 2's shared-view idiom: the `ptr-addr-of` that ends this pointer
+;; operand (through spans, expansions, `ann`, `ptr-cast` and `ptr-offset`
+;; bases) is the next one the walk reaches, and it does not escape.
+(define (lower-body-proof-pointer-address!
+  [scan : (&mut scan LowerBodyProofScan)]
+  [pointer : i64]) : unit
+  (let
+    [cur : i64 pointer]
+    (while (>= cur 0)
+      (let
+        [spanned : i64 (ast.ast-expr-span-wrapper-inner cur)]
+        (if (>= spanned 0)
+          (set! cur spanned)
+          (match (ast.ast-expr-segment-bases-get scan.bases cur)
+            [(or (ast.AstExpr.MacroExpansion inner _ _)
+                 (ast.AstExpr.Ann inner _) (ast.AstExpr.PtrCast inner _)
+                 (ast.AstExpr.PtrOffset inner _))
+              (set! cur inner)]
+            [(ast.AstExpr.PtrAddrOf _)
+              (set! scan.pointer-address true)
+              (return unit)]
+            [_ (return unit)]))))))
 
 ;; A write place contributes all names, including from a computed place.
 (define (lower-written-roots-note-mentions-id!
@@ -26307,20 +26305,10 @@
                 (match (& expr)
                   [(ast.AstExpr.Literal _) (return true)]
                   [(ast.AstExpr.Var name)
-                    (return
-                      (lower-written-roots-note-name-with-cap!
-                        ctx
-                        name
-                        (&mut scan.names)
-                        scan.intern-capacity))]
+                    (lower-body-proof-note-name! ctx name scan)
+                    (return true)]
                   [(ast.AstExpr.Set name value)
-                    (unless
-                      (lower-written-roots-note-name-with-cap!
-                        ctx
-                        name
-                        (&mut scan.names)
-                        scan.intern-capacity)
-                      (return false))
+                    (lower-body-proof-note-name! ctx name scan)
                     (set! cur value)]
                   [(or (ast.AstExpr.StructGet inner _)
                        (ast.AstExpr.TupleRef inner _)
@@ -26458,12 +26446,8 @@
       [(ast.AstExpr.Var name)
         (when
           count-mentions?
-          (return
-            (lower-written-roots-note-name-with-cap!
-              ctx
-              name
-              (&mut scan.names)
-              scan.intern-capacity)))
+          (lower-body-proof-note-name! ctx name scan)
+          (return true))
         (when
           read-pointer?
           (when (<= scan.write-budget 0) (return false))
@@ -26477,13 +26461,7 @@
           read-pointer?
           (when (<= scan.write-budget 0) (return false))
           (-= scan.write-budget 1))
-        (unless
-          (lower-written-roots-note-name-with-cap!
-            ctx
-            name
-            (&mut scan.names)
-            scan.intern-capacity)
-          (return false))
+        (lower-body-proof-note-name! ctx name scan)
         (return
           (or
             (< value 0)
@@ -26495,7 +26473,9 @@
               child-writes
               scan)))]
       [(ast.AstExpr.PtrAddrOf target)
-        (set! scan.raw-address true)
+        (if scan.pointer-address
+          (set! scan.pointer-address false)
+          (set! scan.raw-address true))
         (when (= exposure 1) (set! scan.address-found true))
         (when
           (and
@@ -26558,6 +26538,7 @@
           read-pointer?
           (when (<= scan.write-budget 0) (return false))
           (-= scan.write-budget 1))
+        (unless root? (lower-body-proof-pointer-address! scan pointer))
         (return
           (or
             (< pointer 0)
@@ -26735,6 +26716,8 @@
                     scan)))
               (return false))))
         (return true)]
+      [(ast.AstExpr.PtrWrite pointer _)
+        (unless root? (lower-body-proof-pointer-address! scan pointer))]
       [(or (ast.AstExpr.StructSet target _ _) (ast.AstExpr.ArraySet target _ _)
            (ast.AstExpr.ArrayTake target _ _) (ast.AstExpr.ArrayPush target _)
            (ast.AstExpr.BoxSet target _) (ast.AstExpr.BoxTake target)
@@ -26820,6 +26803,9 @@
         false
         false
         false
+        false
+        false
+        false
         lower-written-roots-scan-budget
         lower-written-roots-scan-budget
         lower-written-roots-scan-budget
@@ -26829,28 +26815,31 @@
         (tc_core.tc-context-expr-segment-bases ctx)
         (ci.intern-capacity)
         (__tl_make-array i64 0))]
-    [complete : bool
+    [walked : bool
       (lower-body-proof-expr! ctx body 0 false (ScanWrites) true (&mut scan))]
+    [complete : bool (and walked (not scan.incomplete))]
     ;; If the shared walk stopped before completing the pre-check, the
     ;; census must consult the standalone traversal.
-    [precheck : i64 (cond [scan.address-found 1] [complete 0] [else -1])]
-    ;; The standalone raw proof can charge a pointer operand twice. An
-    ;; address-free walk within half its budget proves it would complete.
-    [raw-address-free : bool
-      (or
-        (and
-          complete
-          (not scan.raw-address)
-          (>=
-            scan.walk-budget
-            (-
-              lower-written-roots-scan-budget
-              (/ lower-raw-address-scan-budget 2))))
-        (lower-body-raw-address-free? ctx (lower-clone-ast-expr body)))]
+    [precheck : i64
+      (cond
+        [scan.incomplete
+          (if scan.incomplete-address
+            1
+            -1)]
+        [scan.address-found 1]
+        [complete 0]
+        [else -1])]
+    ;; Proof 2: no raw address of a local outlives the expression taking it,
+    ;; including in nested lambda bodies. A `ptr-addr-of` ending the pointer
+    ;; operand of `ptr-read` or `ptr-write!` is the shared-view idiom: it names
+    ;; its place in that very expression, so a later operand using it is
+    ;; caught by the name scan. Any other may be bound, passed or stored and
+    ;; later alias the local unnamed. An exhausted walk answers "not proven".
+    [raw-address-free : bool (and walked (not scan.raw-address))]
     [keep-borrows? : bool (and complete (not scan.address-found))]
     [has-spmd? : bool (or (not complete) scan.has-spmd?)]
     (match scan
-      [(LowerBodyProofScan _ _ _ _ _ _ names values _ _ _ borrow-vars)
+      [(LowerBodyProofScan _ _ _ _ _ _ _ _ _ names values _ _ _ borrow-vars)
         (compiler-lower-function-state-facts-set!
           function-state
           (LowerFunctionFacts

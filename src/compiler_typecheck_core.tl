@@ -88068,6 +88068,245 @@
                   [(No) message]))))
           (TcSelectedSink.Capture store lease bindings)))]))
 
+;; A bare Arena parameter lends its handle for this call (#11558). The
+;; contextual conversion to a bare field/slot erases the elided brand, but
+;; the selected reads still name the parameter. Follow those identities in
+;; the finished body, including a cleanup's body. A returned handle already
+;; gets the caller's owner at the call (tc-call-erased-owner-result).
+(define (tc-selected-bare-handle? [ty : (& ty ast.AstType)]) : bool
+  (match ty
+    [(ast.AstType.Struct name) (tc-arena-nominal-name-id? name)]
+    [(ast.AstType.StructArgs name lifetimes)
+      (and
+        (tc-arena-nominal-name-id? name)
+        (tc-scratch-region-id? (ast.ty-node-list-get lifetimes 0)))]
+    [(ast.AstType.Region _ inner)
+      (tc-selected-bare-handle? (& (ast.ty-node-get inner)))]
+    [_ false]))
+
+;; The place forms put the destination first and the stored value last.
+(define (tc-selected-arena-store? [op : (& op typed.TypedOperation)]) : bool
+  (match op
+    [(or (typed.TypedOperation.AssignPlace _)
+         (typed.TypedOperation.ReplacePlace _))
+      true]
+    [(typed.TypedOperation.Primitive (typed.TypedPrimitive.Builtin code _))
+      (or
+        (= code (tc-selected-form-code-box-set))
+        (= code (tc-selected-form-code-array-push))
+        (= code (tc-selected-form-code-array-set))
+        (= code (tc-selected-form-code-fixed-element-set))
+        (= code (tc-selected-form-code-slice-store)))]
+    [_ false]))
+
+;; Aliases share storage, whereas a copy only carries a value. Keep the
+;; latter edges separate until the external destinations have been found.
+(define (tc-selected-arena-transfer!
+  [graph : (&mut graph global_effects.Graph)]
+  [copies : (&mut copies (__tl_dyn-array i64))]
+  [to : i64]
+  [from : i64]
+  [alias? : bool]) : unit
+  (if alias?
+    (begin
+      (global_effects.add-call! graph to from)
+      (global_effects.add-call! graph from to))
+    (begin
+      (tc-selected-i64s-push! copies to)
+      (tc-selected-i64s-push! copies from))))
+
+(define (tc-selected-mut-ref-type?
+  [store : (& store typed.TypedStore)]
+  [type : i64]) : bool
+  (match (& (array-ref store.types type).value)
+    [(ast.AstType.MutRef _ _) true]
+    [_ false]))
+
+;; One body-local reachability graph, with occurrence indices followed by
+;; binder indices. Use the same fixed point for copies through local bindings
+;; and for stores into local aggregates, including loop-carried copies.
+(define (tc-selected-arena-store-failure
+  [ctx : TcContext]
+  [store : (& store typed.TypedStore)]) : TcMaybeString
+  (let
+    [base : i64 store.occurrence-count]
+    [loan : i64 1]
+    [outside : i64 2]
+    [first : i64 0]
+    (while (and
+      (< first store.type-count)
+      (not (tc-selected-bare-handle? (& (array-ref store.types first).value))))
+      (+= first 1))
+    (when (= first store.type-count) (return TcMaybeString.No))
+    (let
+      [graph : global_effects.Graph
+        (global_effects.new (+ base store.binder-count))]
+      [roots : (__tl_dyn-array i64) (__tl_make-array i64 store.place-count)]
+      [copies : (__tl_dyn-array i64) (tc-selected-no-i64s)]
+      [stores : (__tl_dyn-array i64) (tc-selected-no-i64s)]
+      (for [i (iterator.range 0 store.binder-count)]
+        (let
+          [binder : (& store typed.TypedBinder) (& (array-ref store.binders i))]
+          [type : i64 binder.type.handle.index]
+          (match (& binder.kind)
+            [(typed.TypedBinderKind.Global _)
+              (global_effects.add-write! (&mut graph) (+ base i) outside)]
+            [(typed.TypedBinderKind.Parameter)
+              (when
+                (tc-selected-mut-ref-type? store type)
+                (global_effects.add-write! (&mut graph) (+ base i) outside))
+              (when
+                (tc-selected-bare-handle?
+                  (& (array-ref store.types type).value))
+                (global_effects.add-write! (&mut graph) (+ base i) loan))]
+            [_ unit])))
+      (unless
+        (global_effects.written? (& graph) outside)
+        (return TcMaybeString.No))
+      ;; A borrowed parameter can also supply a bare handle through a
+      ;; reference or a field, as in a cleanup taking a resource by value.
+      (for [i (iterator.range 0 store.place-count)]
+        (let
+          [place : (& store typed.TypedPlace) (& (array-ref store.places i))]
+          [root : i64
+            (match (& place.kind)
+              [(typed.TypedPlaceKind.Root binder) binder.handle.index]
+              [(typed.TypedPlaceKind.Projection parent _)
+                (array-ref roots parent.handle.index)])]
+          (set! (array-ref roots i) root)
+          (when
+            (and
+              (tc-selected-bare-handle?
+                (& (array-ref store.types place.type.handle.index).value))
+              (match (& (array-ref store.binders root).kind)
+                [(or (typed.TypedBinderKind.Parameter)
+                     (typed.TypedBinderKind.OwnerParameter _))
+                  true]
+                [_ false]))
+            (global_effects.add-write! (&mut graph) (+ base root) loan))))
+      (unless
+        (global_effects.written? (& graph) loan)
+        (return TcMaybeString.No))
+      (for [i (iterator.range 0 base)]
+        (let
+          [node : (& store typed.TypedOccurrence)
+            (& (array-ref store.occurrences i))]
+          [type : i64 node.type.handle.index]
+          [start : i64 node.child-start]
+          [end : i64 (+ start node.child-count)]
+          (when
+            (tc-selected-arena-store? (& node.operation))
+            (tc-selected-i64s-push! (&mut stores) i)
+            (tc-selected-arena-transfer!
+              (&mut graph)
+              (&mut copies)
+              (array-ref store.children start).handle.index
+              (array-ref store.children (- end 1)).handle.index
+              false))
+          (match (& node.operation)
+            [(typed.TypedOperation.FormPlace place)
+              (tc-selected-arena-transfer!
+                (&mut graph)
+                (&mut copies)
+                i
+                (+ base (array-ref roots place.handle.index))
+                true)]
+            [(typed.TypedOperation.Read binder)
+              (tc-selected-arena-transfer!
+                (&mut graph)
+                (&mut copies)
+                i
+                (+ base binder.handle.index)
+                (tc-selected-mut-ref-type? store type))]
+            [(or (typed.TypedOperation.Initialize binder)
+                 (typed.TypedOperation.Assign binder)
+                 (typed.TypedOperation.Pattern (typed.TypedPattern.Bind binder)))
+              (when
+                (< start end)
+                (tc-selected-arena-transfer!
+                  (&mut graph)
+                  (&mut copies)
+                  (+ base binder.handle.index)
+                  (array-ref store.children start).handle.index
+                  (tc-selected-mut-ref-type?
+                    store
+                    (array-ref store.binders binder.handle.index).type.handle.index)))]
+            [_
+              (when
+                (or
+                  (= start end)
+                  (not
+                    (tc-type-arena-handle?
+                      ctx
+                      (array-ref store.types type).value
+                      Nil
+                      true)))
+                (continue))
+              ;; Only the result children can carry the loan. The target of
+              ;; in-arena is an allocation choice, not part of its result.
+              (match (& node.operation)
+                [(or (typed.TypedOperation.Sequence) (typed.TypedOperation.Arm))
+                  (set! start (- end 1))]
+                [(or (typed.TypedOperation.If) (typed.TypedOperation.Match _))
+                  (+= start 1)]
+                [(typed.TypedOperation.ReplacePlace _) (set! end (+ start 1))]
+                [(typed.TypedOperation.Primitive
+                    (typed.TypedPrimitive.Builtin code _))
+                  (when (= code (tc-selected-form-code-in-arena)) (+= start 1))]
+                [_ unit])
+              (for [at (iterator.range start end)]
+                (tc-selected-arena-transfer!
+                  (&mut graph)
+                  (&mut copies)
+                  i
+                  (array-ref store.children at).handle.index
+                  (tc-selected-mut-ref-type? store type)))])))
+      (when (= (array-length stores) 0) (return TcMaybeString.No))
+      (let
+        [external : (__tl_dyn-array i64)
+          (global_effects.summary! (&mut graph) outside)]
+        [at : i64 0]
+        (while (< at (array-length copies))
+          (global_effects.add-call!
+            (&mut graph)
+            (array-ref copies at)
+            (array-ref copies (+ at 1)))
+          (+= at 2))
+        (let
+          [loans : (__tl_dyn-array i64)
+            (global_effects.summary! (&mut graph) loan)]
+          (for [i (& stores)]
+            (let
+              [node : (& store typed.TypedOccurrence)
+                (& (array-ref store.occurrences (deref i)))]
+              [dest : i64
+                (array-ref store.children node.child-start).handle.index]
+              [value : i64
+                (array-ref
+                  store.children
+                  (- (+ node.child-start node.child-count) 1)).handle.index]
+              (when
+                (and
+                  (!= (array-ref external dest) 0)
+                  (!= (array-ref loans value) 0)
+                  (tc-type-arena-handle?
+                    ctx
+                    (array-ref
+                      store.types
+                      (array-ref store.occurrences value).type.handle.index).value
+                    Nil
+                    true))
+                (return
+                  (TcMaybeString.Some
+                    (tc-located-error
+                      (tc-selected-source-span
+                        (&
+                          (array-ref store.origins node.origin.handle.index).source))
+                      (tc-kind-message
+                        (RegionEscape)
+                        "typecheck: cannot store a borrowed arena handle in a global or through a mutable parameter")))))))
+          TcMaybeString.No)))))
+
 ;; The first recorded early exit (`tc-selected-early-exit-flow`) that carries
 ;; an arena region of the finished body into a declared result that cannot
 ;; hold it, unless every such region is an active atomic owner.
@@ -88075,6 +88314,9 @@
   [ctx : TcContext]
   [store : (& store typed.TypedStore)]
   [bindings : (& bindings TcSelectedBindings)]) : TcMaybeString
+  (match (tc-selected-arena-store-failure ctx store)
+    [(TcMaybeString.Some message) (return (TcMaybeString.Some message))]
+    [(TcMaybeString.No) unit])
   (if (= (array-length bindings.exit-flow-messages) 0)
     TcMaybeString.No
     (let

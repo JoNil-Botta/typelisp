@@ -144477,6 +144477,113 @@
             mutable?))])
     (tc-check-fn-params-from-types-at ctx params types (+ index 1) out)))
 
+;; A body whose every value and binder is a primitive scalar, but for shared
+;; reference parameters read only to pass them on, through operations that
+;; form no place, loan, owner or arena scope, and that returns a scalar: its
+;; normalization can find no conflict (nothing writes through a shared
+;; reference), escape, move or obligation, so it certifies the body with no
+;; deferred global effect, mutable view or written parameter. `Yes` carries
+;; what admission still reads: the parameter count and whether the body
+;; returns early. Small enough that no normalization limit binds;
+;; `--verify-ir` normalizes every body.
+(defenum TcSelectedScalarBody
+  (No)
+  (Yes i64 bool))
+
+(define (tc-selected-scalar-type?
+  [store : (& store typed.TypedStore)]
+  [id : (& id typed.TypedTypeId)]
+  [shared? : bool]) : bool
+  (let
+    [ty : (& store ast.AstType)
+      (& (array-ref store.types id.handle.index).value)]
+    (match ty
+      [(ast.AstType.Ref _ _) shared?]
+      [_ (tc-selected-primitive-type? ty)])))
+
+(define (tc-selected-scalar-body
+  [ctx : TcContext]
+  [store : (& store typed.TypedStore)]
+  [return-type : (& return-type typed.TypedTypeId)]
+  [pending-proofs : i64]) : TcSelectedScalarBody
+  (when
+    (or
+      (not store.live?)
+      (tc-job-state-verify-ir? (tc-context-job-state ctx))
+      (not (tc-selected-scalar-type? store return-type false))
+      (> pending-proofs 0)
+      (> store.lender-sites 0)
+      (> (array-length store.arena-regions) 0)
+      (> store.occurrence-count 1024))
+    (return TcSelectedScalarBody.No))
+  (let
+    [parameters : i64 0]
+    [returns? : bool false]
+    [index : i64 0]
+    (while (< index store.binder-count)
+      (let
+        [binder : (& store typed.TypedBinder)
+          (& (array-ref store.binders index))]
+        (unless
+          (tc-selected-scalar-type?
+            store
+            (& binder.type)
+            (match (& binder.kind)
+              [(typed.TypedBinderKind.Parameter) true]
+              [_ false]))
+          (return TcSelectedScalarBody.No))
+        (match (& binder.kind)
+          [(typed.TypedBinderKind.Parameter) (set! parameters (+ parameters 1))]
+          [(or (typed.TypedBinderKind.Local) (typed.TypedBinderKind.Temporary)
+               (typed.TypedBinderKind.Global _))
+            unit]
+          [_ (return TcSelectedScalarBody.No)]))
+      (set! index (+ index 1)))
+    (set! index 0)
+    (while (< index store.occurrence-count)
+      (let
+        [node : (& store typed.TypedOccurrence)
+          (& (array-ref store.occurrences index))]
+        (unless
+          (tc-selected-scalar-type?
+            store
+            (& node.type)
+            (match (& node.operation)
+              [(typed.TypedOperation.Read _) true]
+              [_ false]))
+          (return TcSelectedScalarBody.No))
+        (match (& node.operation)
+          [(typed.TypedOperation.Return) (set! returns? true)]
+          [(typed.TypedOperation.Assign binder)
+            (unless
+              (tc-selected-scalar-type?
+                store
+                (& (array-ref store.binders binder.handle.index).type)
+                false)
+              (return TcSelectedScalarBody.No))]
+          [(typed.TypedOperation.Call call)
+            (match (& (array-ref store.calls call.handle.index).kind)
+              [(or (typed.TypedCallKind.Direct _)
+                   (typed.TypedCallKind.Declared _)
+                   (typed.TypedCallKind.Foreign _))
+                unit]
+              [_ (return TcSelectedScalarBody.No)])]
+          [(typed.TypedOperation.Primitive primitive)
+            (match primitive
+              [(or (typed.TypedPrimitive.Cast)
+                   (typed.TypedPrimitive.Builtin _ _))
+                unit]
+              [_ (return TcSelectedScalarBody.No)])]
+          [(or (typed.TypedOperation.Sequence) (typed.TypedOperation.Literal _)
+               (typed.TypedOperation.Read _) (typed.TypedOperation.Initialize _)
+               (typed.TypedOperation.Unary _) (typed.TypedOperation.Binary _)
+               (typed.TypedOperation.If) (typed.TypedOperation.While)
+               (typed.TypedOperation.Break) (typed.TypedOperation.Continue))
+            unit]
+          [_ (return TcSelectedScalarBody.No)]))
+      (set! index (+ index 1)))
+    (TcSelectedScalarBody.Yes parameters returns?)))
+
 ;; Named scalar/control bodies are checked while their inference lease is live.
 (define (tc-selected-prepare-named-in-scratch
   [ctx : TcContext]
@@ -144491,105 +144598,141 @@
     [data : TcBodyStateData (tc-body-state-data-value body-state)]
     [limits : ownership_normalize.OwnershipNormalizeLimits
       (ownership_normalize.ownership-normalize-default-limits)]
-    (match (tc-selected-normalize-body ctx store lease root return-type limits)
-      [(ownership_normalize.OwnershipNormalizeResult.Err failure)
-        (let
-          [detail : String (tc-selected-uncertified-detail (& failure))]
-          (if (> (string.string-length (& detail)) 0)
-            (TcSelectedAdmission.Err
-              (tc-selected-unsupported-body-error
-                ctx
-                (tc-context-expr-get ctx expression)
-                detail))
-            (match (tc-selected-normalization-failure-in
-              ctx
-              store
-              lease
-              failure)
-              [(ResultTcUnit.Ok) (TcSelectedAdmission.Ok false)]
-              [(ResultTcUnit.Err message) (TcSelectedAdmission.Err message)])))]
-      [(ownership_normalize.OwnershipNormalizeResult.Ok output)
-        (match (tc-sync-proof-check ctx (& output) (& data.sync-proofs))
-          [(TcMaybeString.Some message)
-            (return (TcSelectedAdmission.Err message))]
-          [(TcMaybeString.No) (tc-body-sync-proof-open! body-state true)])
-        (tc-selected-defer-global-effects! ctx (& output.deferred))
-        (let
-          [index : i64 0]
-          [parameter-count : i64 0]
-          (while (< index (array-length output.binders))
-            (when
-              (array-ref output.binders index).parameter?
-              (set! parameter-count (+ parameter-count 1)))
-            (set! index (+ index 1)))
-          (unless
-            (= parameter-count params.len)
-            (return
-              (TcSelectedAdmission.Err
-                "typecheck: selected signature omitted a declared parameter")))
-          (set! index 0)
-          (while (< index (array-length output.nodes))
-            (begin
-              (match (& (array-ref output.nodes index).operation)
-                [(ownership_normalize.NormalizeOperation.Return _)
-                  (tc-body-early-exit-note! body-state)]
-                [_ unit])
-              (set! index (+ index 1))))
-          (let
-            [state : TcBodyState body-state]
-            [body-id : i64 expression]
-            [mask : i64
+    (match (tc-selected-scalar-body
+      ctx
+      store
+      (& return-type)
+      (array-length data.sync-proofs))
+      [(TcSelectedScalarBody.Yes parameters returns?)
+        (tc-body-sync-proof-open! body-state true)
+        (tc-selected-admit-certified
+          body-state
+          params
+          expression
+          parameters
+          returns?
+          0)]
+      [(TcSelectedScalarBody.No)
+        (match (tc-selected-normalize-body
+          ctx
+          store
+          lease
+          root
+          return-type
+          limits)
+          [(ownership_normalize.OwnershipNormalizeResult.Err failure)
+            (let
+              [detail : String (tc-selected-uncertified-detail (& failure))]
+              (if (> (string.string-length (& detail)) 0)
+                (TcSelectedAdmission.Err
+                  (tc-selected-unsupported-body-error
+                    ctx
+                    (tc-context-expr-get ctx expression)
+                    detail))
+                (match (tc-selected-normalization-failure-in
+                  ctx
+                  store
+                  lease
+                  failure)
+                  [(ResultTcUnit.Ok) (TcSelectedAdmission.Ok false)]
+                  [(ResultTcUnit.Err message) (TcSelectedAdmission.Err message)])))]
+          [(ownership_normalize.OwnershipNormalizeResult.Ok output)
+            (match (tc-sync-proof-check ctx (& output) (& data.sync-proofs))
+              [(TcMaybeString.Some message)
+                (return (TcSelectedAdmission.Err message))]
+              [(TcMaybeString.No) (tc-body-sync-proof-open! body-state true)])
+            (tc-selected-defer-global-effects! ctx (& output.deferred))
+            (let
+              [index : i64 0]
+              [parameter-count : i64 0]
+              [returns? : bool false]
+              (while (< index (array-length output.binders))
+                (when
+                  (array-ref output.binders index).parameter?
+                  (set! parameter-count (+ parameter-count 1)))
+                (set! index (+ index 1)))
+              (set! index 0)
+              (while (< index (array-length output.nodes))
+                (match (& (array-ref output.nodes index).operation)
+                  [(ownership_normalize.NormalizeOperation.Return _)
+                    (set! returns? true)]
+                  [_ unit])
+                (set! index (+ index 1)))
+              (tc-selected-admit-certified
+                body-state
+                params
+                expression
+                parameter-count
+                returns?
+                (tc-selected-written-parameter-mask params (& output))))])])))
+
+;; The parameters a certified body writes in place, as a mask of their
+;; positions (-1 for every one).
+(define (tc-selected-written-parameter-mask
+  [params : (& params ast.AstParamList)]
+  [output : (& output ownership_normalize.OwnershipNormalizedBody)]) : i64
+  (let
+    [names : (__tl_dyn-array i64)
+      (ownership_normalize.ownership-normalized-written-parameters output)]
+    (if (and (= (array-length names) 1) (= (array-ref names 0) -1))
+      -1
+      (let
+        [mask : i64 0]
+        [index : i64 0]
+        (while (< index (ast.ast-param-list-len params))
+          (match (ast.ast-param-list-get params index (ast.ast-param-fallback))
+            [(Param name _ _)
               (let
-                [names : (__tl_dyn-array i64)
-                  (ownership_normalize.ownership-normalized-written-parameters
-                    (& output))]
-                (if (and (= (array-length names) 1) (= (array-ref names 0) -1))
-                  -1
-                  (let
-                    [mask : i64 0]
-                    [index : i64 0]
-                    (while (< index (ast.ast-param-list-len params))
-                      (match (ast.ast-param-list-get
-                        params
-                        index
-                        (ast.ast-param-fallback))
-                        [(Param name _ _)
-                          (let
-                            [at : i64 0]
-                            (while (< at (array-length names))
-                              (when
-                                (= (array-ref names at) name)
-                                (set!
-                                  mask
-                                  (if (> index 62)
-                                    -1
-                                    (bit-or mask (shl 1 index)))))
-                              (set! at (+ at 1))))])
-                      (set! index (+ index 1)))
-                    mask)))]
-            [view : (Ptr TcBodyStateData) (tc-body-state-view state)]
-            [ptr : (MutPtr TcBodyStateData) (tc-body-state-ptr state)]
-            [arena-id : i64
-              (unsafe
-                (deref view).param-write-arena)]
-            (when
-              (and (!= arena-id 0) (>= body-id 0))
-              (in-arena
-                (unsafe
-                  (arena.from-raw-handle arena-id))
-                (let
-                  [facts : tc_i64_i64_map.Map
-                    (unsafe
-                      (deref view).param-facts)]
-                  (tc_i64_i64_map.insert-ref!
-                    (&mut facts)
-                    body-id
-                    (bit-or
+                [at : i64 0]
+                (while (< at (array-length names))
+                  (when
+                    (= (array-ref names at) name)
+                    (set!
                       mask
-                      (tc_i64_i64_map.get-value-or (& facts) body-id 0)))
-                  (unsafe
-                    (set! (deref ptr).param-facts facts))))))
-          (TcSelectedAdmission.Ok true))])))
+                      (if (> index 62)
+                        -1
+                        (bit-or mask (shl 1 index)))))
+                  (set! at (+ at 1))))])
+          (set! index (+ index 1)))
+        mask))))
+
+;; A certified body binds each declared parameter once. Whether it returns
+;; early and the parameters it writes (`mask`) are noted for lowering.
+(define (tc-selected-admit-certified
+  [state : TcBodyState]
+  [params : (& params ast.AstParamList)]
+  [body-id : i64]
+  [parameter-count : i64]
+  [returns? : bool]
+  [mask : i64]) : TcSelectedAdmission
+  (unless
+    (= parameter-count params.len)
+    (return
+      (TcSelectedAdmission.Err
+        "typecheck: selected signature omitted a declared parameter")))
+  (when returns? (tc-body-early-exit-note! state))
+  (let
+    [view : (Ptr TcBodyStateData) (tc-body-state-view state)]
+    [ptr : (MutPtr TcBodyStateData) (tc-body-state-ptr state)]
+    [arena-id : i64
+      (unsafe
+        (deref view).param-write-arena)]
+    (when
+      (and (!= arena-id 0) (>= body-id 0))
+      (in-arena
+        (unsafe
+          (arena.from-raw-handle arena-id))
+        (let
+          [facts : tc_i64_i64_map.Map
+            (unsafe
+              (deref view).param-facts)]
+          (tc_i64_i64_map.insert-ref!
+            (&mut facts)
+            body-id
+            (bit-or mask (tc_i64_i64_map.get-value-or (& facts) body-id 0)))
+          (unsafe
+            (set! (deref ptr).param-facts facts)))))
+    (TcSelectedAdmission.Ok true)))
 
 (define (tc-selected-prepare-named-body
   [ctx : TcContext]

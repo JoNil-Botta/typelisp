@@ -40,9 +40,9 @@ write_coverage_batches() {
 # Split one checked group into owner-local slices. A graph or policy row
 # belongs to the file that declares its first checked ID, and the authority
 # rows stay together. Print one shard row per file with the digests of its
-# exact sorted graph and policy slices ("-" for no policy rows), and one
-# authority digest. A row without a declaring census file or ROOT fails the
-# group. ROOT is the group's one owner outside stdlib/, named by its base name.
+# exact sorted graph and policy slices ("-" for no policy rows), and the
+# authority digest for the group's own authority.d/GROUP.tsv. A row without
+# a declaring census file or ROOT fails the group. ROOT is the group's one owner outside stdlib/, named by its base name.
 # Usage: write_coverage_slices GRAPH POLICY GROUP WORKDIR ROOT
 write_coverage_slices() {
     mkdir "$4" || return 1
@@ -88,7 +88,7 @@ write_coverage_slices() {
         END {
             for (owner in seen) {
                 if (owner == "authority") {
-                    print "authority.tsv", "authority", group, profile[owner]
+                    print "authority.d/" group ".tsv", "authority", group, profile[owner]
                     continue
                 }
                 if (owner == root) {
@@ -221,22 +221,25 @@ expect_coverage_rejection() {
 }
 
 # A stale digest, a missing shard and an extra shard must each be rejected,
-# and so must graph and policy rows that no census file declares.
+# for source and authority shards, and so must graph and policy rows that
+# no census file declares.
 test_coverage_shards() (
     fixture=$coverage/fixture
     cp -R "$1" "$fixture"
     check_coverage_shards "$fixture" "$1"
-    shard=$(find "$fixture" -type f -name '*.tl.tsv' | sort | head -n 1)
-    cp "$shard" "$coverage/original"
-    awk -F '\t' -v OFS='\t' '!done && $1 == "group" { $4 = "0000000000000000000000000000000000000000000000000000000000000000"; done = 1 } { print }' \
-        "$coverage/original" > "$shard"
-    expect_coverage_rejection 'production coverage drift' check_coverage_shards "$fixture" "$1"
-    rm "$shard"
-    expect_coverage_rejection 'missing or orphan production coverage shard' check_coverage_shards "$fixture" "$1"
-    cp "$coverage/original" "$shard"
-    cp "$coverage/original" "$fixture/orphan.tl.tsv"
-    expect_coverage_rejection 'missing or orphan production coverage shard' check_coverage_shards "$fixture" "$1"
-    rm "$fixture/orphan.tl.tsv"
+    for pattern in '*.tl.tsv' '*/authority.d/*.tsv'; do
+        shard=$(find "$fixture" -type f -path "$pattern" | sort | head -n 1)
+        cp "$shard" "$coverage/original"
+        awk -F '\t' -v OFS='\t' '!done && ($1 == "group" || $1 == "authority") { $4 = "0000000000000000000000000000000000000000000000000000000000000000"; done = 1 } { print }' \
+            "$coverage/original" > "$shard"
+        expect_coverage_rejection 'production coverage drift' check_coverage_shards "$fixture" "$1"
+        rm "$shard"
+        expect_coverage_rejection 'missing or orphan production coverage shard' check_coverage_shards "$fixture" "$1"
+        cp "$coverage/original" "$shard"
+        cp "$coverage/original" "${shard%/*}/orphan.tsv"
+        expect_coverage_rejection 'missing or orphan production coverage shard' check_coverage_shards "$fixture" "$1"
+        rm "${shard%/*}/orphan.tsv"
+    done
     check_coverage_shards "$fixture" "$1"
     graph=$(find "$coverage" -maxdepth 1 -name 'linux-*.graph' | sort | head -n 1)
     : > "$coverage/no-policy"
@@ -311,17 +314,18 @@ check_production_coverage() (
     # A declaration can be reached from multiple checks on the same target.
     sort -u -t "$tab" -k1,1 -k5,5 -k3,3 -k9,9 "$coverage/declarations" > "$coverage/distinct"
     measure coverage "$w/source-paths" "$coverage/distinct" > "$coverage/modules"
-    rm -rf "$pool"
     # Each census file gets its own shard, at its stdlib-relative path with
-    # .tsv appended. The template program and the authority rows have one
-    # shard each, and the index carries the fixed header.
+    # .tsv appended. The template program has one shard, each checked group
+    # its authority.d/ shard, and the index carries the fixed header.
     awk -F '\t' '{ print substr($2, 8) ".tsv\t" $0 }' "$coverage/modules" >> "$coverage/rows"
     sort "$coverage/rows" > "$coverage/sorted-rows"
     cut -f 1 "$coverage/sorted-rows" | uniq > "$coverage/shard-names"
     {
         sed 's|^stdlib/||; s|$|.tsv|' "$w/source-paths"
-        printf 'authority.tsv\ncoverage-templates.tsv\n'
+        awk -F '|' '$4 != "" { print "authority.d/" $1 ".tsv" }' "$pool/tasks"
+        printf 'coverage-templates.tsv\n'
     } | sort > "$coverage/expected-names"
+    rm -rf "$pool"
     diff -u "$coverage/expected-names" "$coverage/shard-names" >&2 ||
         die 'production coverage shards do not match the census'
     shards=$coverage/coverage.d

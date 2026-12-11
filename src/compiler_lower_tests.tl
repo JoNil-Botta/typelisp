@@ -498,6 +498,46 @@
   (No)
   (Some ir.CompilerIrFunctionSeq))
 
+;; Optimizer entry points these fixtures drive directly: the pipeline's own
+;; verifier, preheader pass and LICM pass, outside the pass pipeline.
+(define (lower-test-opt-verify-program
+  [program : (& program ir.CompilerIrProgram)]) : optimize.ResultCompilerOptimizeVerify
+  (let
+    [interns : ci.InternCompatState (ci.intern-compat-state-capture-active)]
+    (optimize.opt-verify-program-with-owners-mode
+      (ast.ast-node-pool-reader-context-current)
+      interns
+      program
+      true)))
+
+(define (lower-test-opt-loop-preheaders-function
+  [func : (& ir.CompilerIrFunction)]) : ir.CompilerIrFunction
+  (match (owned_view.compiler-owned-reference-shared-view func)
+    [(Function _ _ _ _ blocks _ _)
+      (match (optimize.opt-loop-preheaders-run
+        (optimize.opt-cfg-context-build blocks)
+        false
+        false
+        (owned_view.compiler-owned-reference-shared-view func))
+        [(Result next _) next])]))
+
+(define (lower-test-opt-licm-function
+  [type-segment-bases : i64]
+  [func : (& ir.CompilerIrFunction)]) : ir.CompilerIrFunction
+  (match (owned_view.compiler-owned-reference-shared-view func)
+    [(Function _ _ _ frame blocks _ _)
+      (optimize.opt-function-addr-taken-install! frame (& blocks))
+      (match (optimize.opt-licm-function-with-context-result-and-direct-call-clean
+        type-segment-bases
+        (& (optimize.opt-cfg-context-build blocks))
+        false
+        (& (lower_i64_i64_map.with-capacity 1))
+        (& (lower_i64_i64_map.with-capacity 1))
+        (& (optimize.opt-global-cell-summary-empty))
+        false
+        func)
+        [(Result next _) next])]))
+
 (define (lower-test-functions [result : lower.ResultCompilerLower]) : LowerTestFunctions
   (match result
     [(Ok program _ owner)
@@ -3283,9 +3323,9 @@
         [ssa : ir.CompilerIrFunction
           (optimize.opt-ssa-construct-function bases (& func))]
         [licm : ir.CompilerIrFunction
-          (optimize.opt-licm-function
+          (lower-test-opt-licm-function
             bases
-            (& (optimize.opt-loop-preheaders-function (& ssa))))]
+            (& (lower-test-opt-loop-preheaders-function (& ssa))))]
         [product : i64 (lower-test-mut-slice-store-function-block (& licm) 0)]
         [store : i64 (lower-test-mut-slice-store-function-block (& licm) 1)]
         (and
@@ -6710,7 +6750,7 @@
     [(Ok program _ lower-owner)
       (let
         [ok : bool
-          (match (optimize.opt-verify-program (& program))
+          (match (lower-test-opt-verify-program (& program))
             [(optimize.ResultCompilerOptimizeVerify.Ok) true]
             [(optimize.ResultCompilerOptimizeVerify.Err _) false])]
         (lower.compiler-lower-arena-state-release!
@@ -6735,7 +6775,7 @@
     [(Ok program _ lower-owner)
       (let
         [ok : bool
-          (match (optimize.opt-verify-program (& program))
+          (match (lower-test-opt-verify-program (& program))
             [(optimize.ResultCompilerOptimizeVerify.Ok) true]
             [(optimize.ResultCompilerOptimizeVerify.Err _) false])]
         (lower.compiler-lower-arena-state-release!

@@ -1,6 +1,6 @@
 ;; Regression for #11149: smaller branch reproducer where the reassigned tuple
-;; branch is not taken, yet keeps the function non-SSA so the late scratch-reset
-;; pass runs on the while loop carrying Box `b`.
+;; branch is not taken, yet keeps the function non-SSA; with arena poisoning on,
+;; the while loop's Box `b` must stay live across the backedge.
 (extern (tl_arena_poison_enable) : unit)
 
 (defstruct In

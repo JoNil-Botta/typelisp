@@ -1,6 +1,6 @@
-;; Regression for #11149 review finding: outer loop with an inner loop whose
-;; header could act as the outer latch must not free the outer iteration's Box
-;; before the inner body reads it.
+;; Regression for #11149 review finding: in an outer loop with an inner loop
+;; whose header could act as the outer latch, the outer iteration's Box stays
+;; live (arena poisoning on) until the inner body reads it.
 (extern (tl_arena_poison_enable) : unit)
 
 (define (f [n : i64] [m : i64]) : i64

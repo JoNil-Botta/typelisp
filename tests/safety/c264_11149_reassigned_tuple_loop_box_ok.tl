@@ -1,5 +1,5 @@
-;; Regression for #11149: opt 2/s scratch-reset must not free a non-SSA
-;; loop-carried Box across the backedge after reassigning a tuple in the same function.
+;; Regression for #11149: with arena poisoning on, a non-SSA loop-carried Box
+;; stays live across the backedge after reassigning a tuple in the same function.
 (extern (tl_arena_poison_enable) : unit)
 
 (defstruct In

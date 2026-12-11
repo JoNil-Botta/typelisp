@@ -4913,7 +4913,6 @@ A stage can use the installed set, use its loop-taint closure, invalidate the se
       [(string.eq pass "preheaders")
         (NotObservable "splits edges, moves instructions")]
       [(string.eq pass "rotate_ssa") (Shared)]
-      [(string.eq pass "scratch_reset") (NotObservable "resets scratch slots")]
       [(string.eq pass "dead_phi") (NotObservable "drops dead phis")]
       [(string.eq pass "induction") (Taint)]
       [(string.eq pass "flag_exit") (Taint)]

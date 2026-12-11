@@ -1,7 +1,6 @@
 # Native integration cases: arenas, regions, allocation, boxes, cleanup, and sanitizer traps.
 # Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
 
-implicit_scratch_loop|all|-|tests/integration/implicit_scratch_loop.tl|42|-|-|-|-
 cleanup_vec_live_valid|all|0,1,2|tests/integration/cleanup_vec_live_bounds.tl|42|-|0|stdlib/io.tl stdlib/string.tl stdlib/vector.tl|-
 cleanup_vec_live_oversize|all|0,1,2|tests/integration/cleanup_vec_live_bounds.tl|134|-|1|stdlib/io.tl stdlib/string.tl stdlib/vector.tl|expected-stderr:tl: array index out of bounds\n
 cleanup_vec_live_negative|all|0,1,2|tests/integration/cleanup_vec_live_bounds.tl|134|-|2|stdlib/io.tl stdlib/string.tl stdlib/vector.tl|expected-stderr:tl: array index out of bounds\n

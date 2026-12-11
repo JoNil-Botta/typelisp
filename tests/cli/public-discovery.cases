@@ -4,7 +4,7 @@ target -
 opt -
 
 case discovery-reference
-sh bash "{{root}}/tests/public-tools/check-discovery.sh" "{{compiler}}" "{{root}}" "{{dir}}"
+sh bash "{{root}}/tests/public-tools/check-discovery.sh" "{{compiler}}" "{{dir}}"
 run reference man
 stdout contains .TH TYPELISP 1
 stdout contains .SH compile

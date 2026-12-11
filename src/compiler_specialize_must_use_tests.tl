@@ -1,7 +1,7 @@
 ;; compiler_specialize_must_use_tests.tl - must-use declaration gate for the
 ;; specialization and generated-program normalization carriers (#7592).
 ;;
-;; See tests/tlci/must-use-inventory.md for the decisions.
+;; See tests/tlci/must-use-inventory.d/specialize.md for the decisions.
 (import stdlib.iterator)
 (import compiler_ast_types as ast)
 (import compiler_intern as ci)

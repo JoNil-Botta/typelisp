@@ -188,6 +188,8 @@ compile_linux_binary() {
     fi
 }
 
+"$COMPILER" reference markdown > docs/command-reference.md \
+    || fail "typelisp reference markdown failed"
 echo "[doc-site] building site via tools/doc-site/doc_site.tl"
 if [ "$HOST_OS" = linux ]; then
     command -v as >/dev/null 2>&1 || fail "missing assembler: as"
@@ -378,7 +380,7 @@ grep -q "href=\"https://github.com/JoNil/typelisp/blob/$TYPELISP_DOC_SOURCE_IDEN
     || fail "readme.html did not rewrite repository source links to GitHub"
 grep -q "href=\"https://github.com/JoNil/typelisp/blob/$TYPELISP_DOC_SOURCE_IDENTITY/docs/compiler-x64-executable-templates.md\"" "$SITE/compiler-architecture.html" \
     || fail "compiler-architecture.html lost its guide-relative template link"
-grep -q 'href="command-reference.html"' "$SITE/compiler-invariants.html" ||
+grep -q 'href="https://jonil.github.io/typelisp/command-reference.html"' "$SITE/compiler-invariants.html" ||
     fail "compiler-invariants.html lost the generated command reference"
 grep -q -- '--backend-mode' "$SITE/command-reference.html" ||
     fail "command-reference.html lost the CLI options"

@@ -314,7 +314,7 @@ that makes the tree pass with the new version.
 
 A static language-reference and stdlib/API site is generated entirely in
 TypeLisp by [`../tools/doc-site/doc_site.tl`](../tools/doc-site/doc_site.tl) and
-published to GitHub Pages at <https://jonil-botta.github.io/typelisp/> on
+published to GitHub Pages at <https://jonil.github.io/typelisp/> on
 every push to `main`; pull requests build and validate it without publishing.
 Build locally with
 `typelisp run tools/doc-site/doc_site.tl --stdlib-root stdlib --stdlib-root src -- target/site`,

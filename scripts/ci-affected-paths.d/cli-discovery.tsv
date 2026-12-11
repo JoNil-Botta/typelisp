@@ -2,7 +2,6 @@ path	required	advisory	reason
 src/cli_schema.tl	cli-help-surface,stage2-public-tool-cli-transcripts-4	@compiler	Command help and option schema used by discovery and compared with parser sources.
 src/cli_discovery.tl	stage2-public-tool-cli-transcripts-4	@compiler	Public completion, reference and contextual suggestion implementation.
 tests/cli/public-discovery.cases	stage2-public-tool-cli-transcripts-4	@corpus	Cross-host CLI discovery and generated reference checks.
-docs/command-reference.md	stage2-docs-pages-build-path,stage2-public-tool-cli-transcripts-4	@docs	Published command reference verified against compiler output.
 scripts/verify-doc-site.sh	stage2-docs-pages-build-path	@docs	Builds the documentation site and checks the published command reference.
 tools/doc-site/doc_site_core.tl	stage2-docs-pages-build-path	@docs	Renders the documentation site including the command reference.
 tests/public-tools/check-discovery.sh	stage2-public-tool-cli-transcripts-4	@corpus	Validates the generated reference and native shell completion adapters.

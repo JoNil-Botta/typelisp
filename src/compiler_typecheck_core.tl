@@ -90248,6 +90248,56 @@
               enum-lifetimes))]
         (Ok (tc-lifetime-subst-type-list subst resolved-fields))))))
 
+;; The payload types a `variant-name-id` pattern binds on a scrutinee of enum
+;; `enum-name-id` with `enum-lifetimes`, or why the variant does not belong.
+(define (tc-variant-pattern-payloads
+  [ctx : TcContext]
+  [enum-name-id : i64]
+  [variant-name-id : i64]
+  [enum-lifetimes : (& ast.AstLifetimeList)]) : ResultTcVariantPayloadTypes
+  (let
+    [handle : i64
+      (tc-source-variant-handle-for-enum-id-or
+        ctx
+        enum-name-id
+        variant-name-id
+        (csym.compiler-symbols-missing-handle))]
+    (if (csym.compiler-symbols-handle-found? handle)
+      (let
+        [owner-id : i64 (tc-variant-owner-id-or ctx handle -1)]
+        (if (and
+          (>= owner-id 0)
+          (or
+            (tc-nominal-name-id-eq? owner-id enum-name-id)
+            (tc-nominal-name-id-canonical-eq? ctx owner-id enum-name-id)))
+          (tc-variant-pattern-payload-types
+            ctx
+            owner-id
+            (csym.compiler-registry-handle-owner-index handle)
+            enum-lifetimes
+            (try
+              (csym.compiler-registries-variant-fields-indexed
+                (tc-context-symbols ctx)
+                handle)))
+          (Err
+            (str_cat.str-cat
+              "typecheck: variant "
+              (tc-env-key-display
+                (tc-context-structural-session ctx)
+                variant-name-id)
+              " belongs to enum "
+              (if (>= owner-id 0)
+                (tc-nominal-name-id-display owner-id)
+                "<unknown>")
+              ", not "
+              (tc-nominal-name-id-display enum-name-id)))))
+      (Err
+        (str_cat.str-cat
+          "typecheck: unknown variant "
+          (tc-env-key-display
+            (tc-context-structural-session ctx)
+            variant-name-id))))))
+
 (define (tc-bind-variant-pattern-with-mode
   [ctx : TcContext]
   [env : TcTypeEnv]
@@ -90261,57 +90311,14 @@
     [_
       (try
         (tc-opaque-name-representation-ok ctx enum-name-id "cannot match the"))]
-    [enum-name : String (tc-nominal-name-id-display enum-name-id)]
-    [variant-name : String
-      (tc-env-key-display (tc-context-structural-session ctx) variant-name-id)]
-    [handle : i64
-      (tc-source-variant-handle-for-enum-id-or
-        ctx
-        enum-name-id
-        variant-name-id
-        (csym.compiler-symbols-missing-handle))]
-    (if (csym.compiler-symbols-handle-found? handle)
-      (let
-        [owner-id : i64 (tc-variant-owner-id-or ctx handle -1)]
-        [owner : String
-          (if (>= owner-id 0)
-            (tc-nominal-name-id-display owner-id)
-            "<unknown>")]
-        (if (and
-          (>= owner-id 0)
-          (or
-            (tc-nominal-name-id-eq? owner-id enum-name-id)
-            (tc-nominal-name-id-canonical-eq? ctx owner-id enum-name-id)))
-          (let
-            [fields : ast.AstTypeList
-              (try
-                (csym.compiler-registries-variant-fields-indexed
-                  (tc-context-symbols ctx)
-                  handle))]
-            [payload-fields : ast.AstTypeList
-              (try
-                (tc-variant-pattern-payload-types
-                  ctx
-                  owner-id
-                  (csym.compiler-registry-handle-owner-index handle)
-                  enum-lifetimes
-                  fields))]
-            (tc-bind-pattern-list
-              ctx
-              env
-              mode
-              payload-regions
-              args
-              payload-fields))
-          (Err
-            (str_cat.str-cat
-              "typecheck: variant "
-              variant-name
-              " belongs to enum "
-              owner
-              ", not "
-              enum-name))))
-      (Err (str_cat.str-cat "typecheck: unknown variant " variant-name)))))
+    [payload-fields : ast.AstTypeList
+      (try
+        (tc-variant-pattern-payloads
+          ctx
+          enum-name-id
+          variant-name-id
+          (& enum-lifetimes)))]
+    (tc-bind-pattern-list ctx env mode payload-regions args payload-fields)))
 
 (define (tc-bind-variant-pattern
   [ctx : TcContext]
@@ -105432,6 +105439,14 @@
         false)]
     [_ false]))
 
+;; Whether pattern variable `name` binds a local: a qualified top-level name
+;; can only denote a nullary variant.
+(define (tc-global-effect-pattern-local? [ctx : TcContext] [name : i64]) : bool
+  (not
+    (or
+      (tc-name-qualified-id? (tc-context-structural-session ctx) name)
+      (>= (tc-name-first-dot-id (tc-context-structural-session ctx) name) 0))))
+
 (define (tc-global-effect-bind-pattern!
   [ctx : TcContext]
   [collector : (&mut collector TcGlobalEffectCollector)]
@@ -105439,12 +105454,8 @@
   [enum-arm : bool]) : unit
   (match pattern
     [(or (Var name _) (Binding name))
-      ;; A qualified top-level name can only denote a nullary variant.
-      (unless
-        (or
-          enum-arm
-          (tc-name-qualified-id? (tc-context-structural-session ctx) name)
-          (>= (tc-name-first-dot-id (tc-context-structural-session ctx) name) 0))
+      (when
+        (and (not enum-arm) (tc-global-effect-pattern-local? ctx name))
         (tc-global-effect-bind-push! collector name (No) -1))]
     [(or (Tuple items) (Array items) (Slice items _) (Or items) (Fields items)
          (Field _ items) (Variant _ items))
@@ -105471,6 +105482,76 @@
                 (& item)
                 (and enum-arm alternatives))))))]
     [(or (Wildcard) (Literal _)) unit]))
+
+;; Whether variant pattern `pattern` binds a plain local payload variable,
+;; which arena-store mode types from the scrutinee enum (C277).
+(define (tc-global-effect-typed-payload-pattern?
+  [ctx : TcContext]
+  [pattern : (& pattern ast.AstPattern)]) : bool
+  (match pattern
+    [(ast.AstPattern.Variant _ args-box)
+      (let
+        [args : (& pattern ast.AstPatternList) args-box]
+        (for [index (iterator.range 0 args.len)]
+          (match (ast.ast-pattern-list-get
+            args
+            index
+            (ast.ast-pattern-fallback))
+            [(or (ast.AstPattern.Var name (No)) (ast.AstPattern.Binding name))
+              (when (tc-global-effect-pattern-local? ctx name) (return true))]
+            [_ unit]))
+        false)]
+    [_ false]))
+
+;; In arena-store mode, a plain local variable of a variant pattern on a
+;; scrutinee of enum `enum-name` (-1 when unknown) has that payload's declared
+;; type, so the arena-store DAG buckets calls through it by signature instead
+;; of the whole union (C277). Nested, annotated, or-pattern and nullary-variant
+;; names keep the untyped bindings `tc-global-effect-bind-pattern!` made, which
+;; reach the whole union.
+(define (tc-global-effect-bind-variant-types!
+  [ctx : TcContext]
+  [collector : (&mut collector TcGlobalEffectCollector)]
+  [pattern : (& pattern ast.AstPattern)]
+  [enum-name : i64]
+  [lifetimes : (& ast.AstLifetimeList)]) : unit
+  (unless
+    (and
+      collector.arena
+      (>= enum-name 0)
+      (tc-global-effect-typed-payload-pattern? ctx pattern))
+    (return unit))
+  (match pattern
+    [(ast.AstPattern.Variant variant-name args-box)
+      (match (tc-variant-pattern-payloads ctx enum-name variant-name lifetimes)
+        [(ResultTcVariantPayloadTypes.Ok payloads)
+          (let
+            [args : (& pattern ast.AstPatternList) args-box]
+            (when
+              (= args.len (ast.ast-type-list-len (& payloads)))
+              (for [index (iterator.range 0 args.len)]
+                (match (ast.ast-pattern-list-get
+                  args
+                  index
+                  (ast.ast-pattern-fallback))
+                  [(or (ast.AstPattern.Var name (No))
+                       (ast.AstPattern.Binding name))
+                    (when
+                      (tc-global-effect-pattern-local? ctx name)
+                      (tc-global-effect-bind-push!
+                        collector
+                        name
+                        (Some
+                          (tc-context-type-get
+                            ctx
+                            (ast.ast-type-list-get
+                              (& payloads)
+                              index
+                              (ast.ast-type-id-fallback))))
+                        -1))]
+                  [_ unit]))))]
+        [(ResultTcVariantPayloadTypes.Err _) unit])]
+    [_ unit]))
 
 (define (tc-global-effect-scan-list!
   [ctx : (& ctx TcContext)]
@@ -105818,6 +105899,7 @@
             (tc-global-effect-scan! ctx collector node scrut false)
             (let
               [needs-type : bool false]
+              [typed-arm : bool false]
               (for [index (iterator.range 0 arms.len)]
                 (match (ast.ast-match-arm-list-get
                   arms
@@ -105825,38 +105907,46 @@
                   (ast.ast-match-arm-fallback))
                   [(Arm pattern _)
                     (when
+                      (and
+                        collector.arena
+                        (not typed-arm)
+                        (tc-global-effect-typed-payload-pattern?
+                          (deref ctx)
+                          (& pattern)))
+                      (set! typed-arm true))
+                    (when
                       (tc-global-effect-nullary-pattern? pattern)
                       (set! needs-type true))]))
               (let
+                ;; Arena-store bucketing also types plain variant payload
+                ;; bindings from the scrutinee enum.
                 [known : ast.AstMaybeType
-                  (if needs-type
+                  (if (or needs-type typed-arm)
                     (tc-global-effect-known-type
                       (deref ctx)
                       collector
                       (tc-global-effect-unwrap-borrow (deref ctx) scrut)
                       collector.bindings.len)
                     (No))]
-                [enum-arm : bool
-                  (match (& known)
-                    [(Some ty)
-                      (match (tc-type-strip-region
-                        (tc-match-coverage-type
-                          (deref ctx)
-                          (ast.clone-ast-type ty)))
-                        [(or (ast.AstType.Enum _) (ast.AstType.EnumArgs _ _))
-                          true]
-                        [_ false])]
-                    [(No) false])]
-                [uncertain : bool
-                  (match known
-                    [(Some ty)
-                      (match (tc-type-strip-region
-                        (tc-match-coverage-type (deref ctx) ty))
-                        [(or (ast.AstType.Var _) (ast.AstType.VarArgs _ _))
-                          true]
-                        [_ false])]
-                    [(No) true])]
+                [enum-name : i64 -1]
+                [lifetimes : ast.AstLifetimeList (ast.ast-lifetime-list-new)]
+                ;; Whether a scrutinee that nullary patterns need is unresolved.
+                [uncertain : bool needs-type]
                 [entry : i64 collector.bindings.len]
+                (match known
+                  [(Some ty)
+                    (match (tc-type-strip-region
+                      (tc-match-coverage-type (deref ctx) ty))
+                      [(ast.AstType.Enum name)
+                        (set! enum-name name)
+                        (set! uncertain false)]
+                      [(ast.AstType.EnumArgs name list)
+                        (set! enum-name name)
+                        (set! lifetimes (ast.ty-node-lifetimes list))
+                        (set! uncertain false)]
+                      [(or (ast.AstType.Var _) (ast.AstType.VarArgs _ _)) unit]
+                      [_ (set! uncertain false)])]
+                  [(No) unit])
                 (for [index (iterator.range 0 arms.len)]
                   (match (ast.ast-match-arm-list-get
                     arms
@@ -105867,13 +105957,19 @@
                         (deref ctx)
                         collector
                         (& pattern)
-                        enum-arm)
+                        (and needs-type (>= enum-name 0)))
+                      (tc-global-effect-bind-variant-types!
+                        (deref ctx)
+                        collector
+                        (& pattern)
+                        enum-name
+                        (& lifetimes))
                       (tc-global-effect-scan! ctx collector node body false)
                       (tc-global-effect-unbind-to! collector entry)
                       ;; An unresolved scrutinee may be an enum. Visit both
                       ;; scope interpretations instead of hiding a global write.
                       (when
-                        (and needs-type uncertain)
+                        uncertain
                         (tc-global-effect-bind-pattern!
                           (deref ctx)
                           collector

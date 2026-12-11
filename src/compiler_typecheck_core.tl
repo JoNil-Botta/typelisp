@@ -107205,10 +107205,13 @@
               [(Some ty) (tc-arena-store-foreign-known! ctx collector (& ty))]
               [(No) (tc-arena-store-foreign-add! collector indirect)])
             (return unit)])]
+      ;; A jump leaves before it would make a value; `return` hands its
+      ;; operand to the function's result instead.
       [(or (Literal _) (Binary _ _ _) (Unary _ _) (Cast _ _) (PtrToInt _)
            (PtrNullCheck _) (StringData _) (PtrNull _) (IntToPtr _ _)
            (StringRef _ _) (StringFromBytes _ _) (MakeArray _ _)
-           (FixedMakeArray _ _) (BinaryData _) (Comptime _) (TypeLiteral _))
+           (FixedMakeArray _ _) (BinaryData _) (Comptime _) (TypeLiteral _)
+           (Return _) (Break) (Continue))
         (return unit)]
       [(or (PtrAddrOf inner) (ArrayData inner) (PtrCast inner _)
            (PtrOffset inner _))
@@ -107247,12 +107250,29 @@
             (ast.ast-expr-list-get (& items) (- items.len 1) 0)
             limit))
         (return unit)]
-      ;; A body's value, its bindings pushed after the live ones; that would
-      ;; hide them from an initializer read below an earlier limit.
+      ;; A body's value, its bindings pushed at `limit`. Read below an
+      ;; earlier limit, the bindings above it are set aside for the walk and
+      ;; then put back.
       [(or (Let _) (Match _))
         (when
           (!= limit collector.bindings.len)
-          (tc-arena-store-foreign-add! collector indirect)
+          (let
+            [full : i64 collector.bindings.len]
+            [saved : ast.AstLetBindingList (ast.ast-let-binding-list-new)]
+            (ast.ast-let-binding-list-append-from
+              (&mut saved)
+              (& collector.bindings)
+              limit)
+            (set! collector.bindings.len limit)
+            (tc-arena-store-foreign-value! ctx collector bound source limit)
+            (set! collector.bindings.len limit)
+            (for [index (iterator.range 0 (- full limit))]
+              (ast.ast-let-binding-list-push
+                (&mut collector.bindings)
+                (ast.ast-let-binding-list-get
+                  (& saved)
+                  index
+                  (ast.ast-let-binding-fallback)))))
           (return unit))]
       [_ unit])
     (match (tc-context-expr-get ctx source)

@@ -23013,7 +23013,7 @@
       [plan : reg.CompilerRegPlan
         (reg.compiler-reg-plan-function-scalar-cold-for-abi Linux (& func) 4)]
       (match (& plan)
-        [(Plan assignments _ _ _ _)
+        [(Plan assignments _ _ _ _ _)
           (let
             [loc0 (reg.compiler-reg-assignment-lookup assignments 0)]
             [loc1 (reg.compiler-reg-assignment-lookup assignments 1)]

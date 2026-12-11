@@ -57,6 +57,9 @@ tests/fixtures/sframe-merge/*.s.in text eol=lf
 tests/fixtures/sframe-merge/*.o.in binary
 tests/fixtures/sframe-merge/*.expected text eol=lf
 
+# Compiled Windows resource inputs are exact bytes.
+tests/fixtures/pe-resources/*.in binary
+
 # Native-link v1 golden bytes are byte-exact on both checkout hosts.
 tests/fixtures/native-link/*.in binary
 tests/fixtures/native-link/*.expected text eol=lf

@@ -1222,6 +1222,8 @@
         false
         (effect_words.new)
         0
+        -1
+        (i64_map.with-capacity 0)
         0)]
     (tc.tc-global-effect-scan-declaration! ctx (&mut collector) index)
     (let

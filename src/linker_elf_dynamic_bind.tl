@@ -1104,6 +1104,28 @@
             section
             "relocation kind not planned for dynamic output"))])))
 
+;; An ET_EXEC binds an unprovided weak reference to zero, except one an
+;; input reaches through the GOT (crti's `__gmon_start__`, crtbegin's
+;; `_ITM_*` registration): GNU ld and ld.lld keep that symbol in .dynsym
+;; with a GLOB_DAT slot, so a DSO loaded later may still provide it.
+(define (keep-got-weak-dynamic! [b : (&mut (Builder g))]) : unit
+  (for [i (iterator.range 0 b.g.sections.len)]
+    (when
+      (selected? b i)
+      (let
+        [edge : i64 (array-ref b.g.sections.slots i).first-edge]
+        (while (>= edge 0)
+          (let
+            [e : (& g graph.LinkEdge) (& (array-ref b.g.edges.slots edge))]
+            [target : i64 (canonical b e.symbol)]
+            (when
+              (and
+                (= (array-ref b.rows target) weak-zero)
+                (= (array-ref b.visibility target) (cast 0 : u8))
+                (got-kind? (& (elf.relocation-kind e.kind))))
+              (set! (array-ref b.rows target) (bit-or weak-import bit-dynsym)))
+            (set! edge e.next)))))))
+
 (define (walk-edges! [b : (&mut (Builder g))] [assign : bool]) : graph.Status
   (for [i (iterator.range 0 b.g.sections.len)]
     (when
@@ -1218,6 +1240,9 @@
         (match (bind-symbol (&mut b) i)
           [(Ok) unit]
           [(Err why) (return (Err why))])))
+    (unless
+      (position-independent? (& policy.output))
+      (keep-got-weak-dynamic! (&mut b)))
     (when
       (executable? (& policy.output))
       (match (pair-tls-calls! (&mut b))
@@ -1256,8 +1281,13 @@
             (let
               [row : i64 (array-ref b.rows i)]
               [s : (& l graph.LinkSymbol) (& (array-ref g.symbols.slots i))]
+              ;; A canonical PLT entry defines its import's address, so it
+              ;; is hashed with the definitions for the loader to find.
               [definition : bool
-                (or (defined-symbol? s) (!= (bit-and row bit-copy) 0))]
+                (or
+                  (defined-symbol? s)
+                  (!= (bit-and row bit-copy) 0)
+                  (!= (bit-and row bit-canonical-plt) 0))]
               (when
                 (and
                   (= (canonical (& b) i) i)

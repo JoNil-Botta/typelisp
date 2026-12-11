@@ -388,6 +388,9 @@
         [_ unit]))
     (select.define-output! (&mut request) "_GLOBAL_OFFSET_TABLE_")
     (select.define-output! (&mut request) "_DYNAMIC")
+    ;; The image provides the abort row table's boundaries when it has rows.
+    (select.define-output! (&mut request) "__start_tl_abort_sites")
+    (select.define-output! (&mut request) "__stop_tl_abort_sites")
     (let
       [boundaries : (__tl_dyn-array String) (layout.boundary-names (& g))]
       (for [i (iterator.range 0 (array-length boundaries))]

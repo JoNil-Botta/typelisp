@@ -15610,11 +15610,6 @@
       (lower.compiler-lower-function-memo-storage
         (lower.compiler-lower-function-state-owner function-state))]
     (set!
-      (array-ref storage.rtf-generations slot)
-      (lower.compiler-lower-function-state-rtf-generation function-state))
-    (set! (array-ref storage.rtf-ids slot) key)
-    (set! (array-ref storage.rtf-types slot) (ast.clone-ast-type (& ty)))
-    (set!
       (array-ref storage.variant-stamps slot)
       (lower.compiler-lower-function-state-variant-generation function-state))
     (set! (array-ref storage.variant-keys slot) key)
@@ -15632,13 +15627,6 @@
       (lower.compiler-lower-function-memo-storage
         (lower.compiler-lower-function-state-owner function-state))]
     (and
-      (=
-        (array-ref storage.rtf-generations slot)
-        (lower.compiler-lower-function-state-rtf-generation function-state))
-      (= (array-ref storage.rtf-ids slot) key)
-      (ast.ast-type-eq?
-        (ast.clone-ast-type (& (array-ref storage.rtf-types slot)))
-        (ast.clone-ast-type (& ty)))
       (=
         (array-ref storage.variant-stamps slot)
         (lower.compiler-lower-function-state-variant-generation function-state))
@@ -15810,16 +15798,15 @@
                 (not (= function-a.address function-a-nested.address))
                 (not (= function-a.address function-b.address))
                 (=
-                  (lower.compiler-lower-function-state-rtf-generation
+                  (lower.compiler-lower-function-state-variant-generation
                     function-a)
-                  (lower.compiler-lower-function-state-rtf-generation
+                  (lower.compiler-lower-function-state-variant-generation
                     function-b))
-                (not
-                  (=
-                    (lower.compiler-lower-function-state-rtf-generation
-                      function-a)
-                    (lower.compiler-lower-function-state-rtf-generation
-                      function-a-nested)))
+                (!=
+                  (lower.compiler-lower-function-state-variant-generation
+                    function-a)
+                  (lower.compiler-lower-function-state-variant-generation
+                    function-a-nested))
                 (lower.lower-id-set-contains? stack-a 4242)
                 (not (lower.lower-id-set-contains? stack-a-nested 4242))
                 (not (lower.lower-id-set-contains? stack-b 4242))
@@ -17778,23 +17765,15 @@
       (*
         8
         (+
-          (array-length storage.rtf-generations)
-          (array-length storage.rtf-ids)))
+          (array-length storage.variant-stamps)
+          (array-length storage.variant-keys)))
       (+
-        (* (ast.ast-type-node-bytes) (array-length storage.rtf-types))
-        (+
-          (*
-            8
-            (+
-              (array-length storage.variant-stamps)
-              (array-length storage.variant-keys)))
-          (+
-            (*
-              (ast.ast-type-node-bytes)
-              (array-length storage.variant-scrutinee-types))
-            (*
-              (lower.lower-variant-arm-resolution-size)
-              (array-length storage.variant-outcomes))))))))
+        (*
+          (ast.ast-type-node-bytes)
+          (array-length storage.variant-scrutinee-types))
+        (*
+          (lower.lower-variant-arm-resolution-size)
+          (array-length storage.variant-outcomes))))))
 
 (define (compiler-lower-state-reset? [lower-state : lower.CompilerLowerState]) : bool
   (let

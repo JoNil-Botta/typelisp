@@ -197,6 +197,7 @@
   [label : i64]) : String
   (cond
     [(< file 0) "primary object"]
+    [(< member 0) (fs.basename (& (array-ref l.files.slots file)))]
     [(< label 0)
       (cat.str-cat
         (fs.basename (& (array-ref l.files.slots file)))

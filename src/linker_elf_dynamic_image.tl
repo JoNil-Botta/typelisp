@@ -265,6 +265,7 @@
   (or
     (= class input.code)
     (= class input.rodata)
+    (= class input.abort-rows)
     (= class input.data)
     (= class input.tdata)))
 
@@ -295,6 +296,7 @@
   (let
     [section : i64 (array-ref g.symbols.slots target).section]
     (and
+      (bind.position-independent? (& p.output))
       (not (bind.dynsym? p target))
       (or (>= section 0) (> (layout.boundary-class section) 0)))))
 
@@ -471,6 +473,11 @@
 
 (define (symbol-defined? [s : (& r graph.LinkSymbol)]) : bool
   (or (>= s.section 0) (= s.section graph.absolute)))
+
+;; Whether .gnu.hash covers `row`: a definition, or an import whose canonical
+;; PLT entry gives it an address (glibc finds that only through the hash).
+(define (hashed? [p : (& r bind.Plan)] [row : (& Row)]) : bool
+  (or row.defined (and (>= row.symbol 0) (bind.canonical-plt? p row.symbol))))
 
 (define (rows-of
   [g : (& r graph.Graph)]
@@ -698,8 +705,17 @@
     (versions.VersionSection (__tl_make-array u8 at) records)))
 
 ;; Section ranges in file order: `start` and `end` are offsets, `alignment`
-;; the section alignment, and for .bss `end` is its memory end.
+;; the section alignment, and for .bss `end` is its memory end. Every layout
+;; value (ranges, section offsets, slots, relocation rows until they are
+;; written) is a file offset; `base` is the address offset 0 maps to: 0 in a
+;; PIE or DSO, GNU ld's fixed image base in an ET_EXEC. `vaddr` is the one
+;; mapping, applied where an absolute address is written: program and section
+;; headers, e_entry, .dynsym values, address-valued .dynamic tags, the
+;; r_offset and RELATIVE addend of each relocation row, GOT and .got.plt words
+;; and absolute relocation fields. PC-relative, GOT-relative and TLS fields
+;; are differences of two layout values, so `base` cancels out of them.
 (defstruct Layout
+  (base i64)
   (ranges (Array layout.Range 22))
   (headers i64)
   ;; The writable segment's first byte, where PT_GNU_RELRO starts.
@@ -710,7 +726,9 @@
   (arrays (Array layout.Range 3))
   ;; The TLS template (PT_TLS): .tdata's start to .tbss's memory end, aligned
   ;; to the larger alignment of the two.
-  (tls layout.Range))
+  (tls layout.Range)
+  ;; TypeLisp's abort rows (`tl_abort_sites`), inside the .rodata range.
+  (rows layout.Range))
 
 (define (table!
   [l : (&mut Layout)]
@@ -764,6 +782,7 @@
 ;; constructor arrays first, then .bss with the copy space last.
 (define (place!
   [g : (&mut r graph.Graph)]
+  [base : i64]
   [sizes : (& (Array i64 22))]
   [headers : i64]
   [relro : bool]
@@ -772,6 +791,7 @@
   (let
     [l : Layout
       (Layout
+        base
         (make-array layout.Range 22)
         headers
         0
@@ -779,6 +799,7 @@
         0
         0
         (make-array layout.Range 3)
+        (layout.Range 0 0 0)
         (layout.Range 0 0 0))]
     [aligns : (Array i64 22)
       (array 1 8 8 1 2 8 8 8 16 1 1 4 8 8 1 1 8 8 8 8 1 1)]
@@ -805,6 +826,24 @@
         [(Err why) (return (Err why))]))
     (set! cursor (align cursor page))
     (for [k (iterator.range 0 4)]
+      (when
+        (= k 1)
+        (let
+          [a : i64 (class-alignment g input.abort-rows)]
+          [start : i64 (align cursor a)]
+          (match (layout.place-class! g input.abort-rows start)
+            [(Ok end)
+              (set! l.rows (layout.Range start end a))
+              (set!
+                (array-ref l.ranges rodata)
+                (layout.Range
+                  (if (> (range-size (& l) rodata) 0)
+                    (array-ref l.ranges rodata).start
+                    start)
+                  end
+                  (max-i64 (array-ref l.ranges rodata).alignment a)))
+              (set! cursor end)]
+            [(Err why) (return (Err why))])))
       (set!
         cursor
         (match (class!
@@ -924,7 +963,7 @@
     [class : i64 section.class]
     (cond
       [(= class input.code) text]
-      [(= class input.rodata) rodata]
+      [(or (= class input.rodata) (= class input.abort-rows)) rodata]
       [(relro-data? section) relro-data]
       [(= class input.data) data]
       [(= class input.tdata) tdata]
@@ -957,7 +996,19 @@
 (define (range-size [l : (& Layout)] [kind : i64]) : i64
   (- (array-ref l.ranges kind).end (array-ref l.ranges kind).start))
 
-;; The address of a graph symbol in the image, or 0 when it is undefined.
+;; The address `offset` is loaded at.
+(define (vaddr [l : (& Layout)] [offset : i64]) : i64
+  (+ l.base offset))
+
+;; The image base of `output`: an ET_EXEC is linked at GNU ld's fixed base
+;; (non-PIC code holds 32-bit absolute addresses, so it must sit low).
+(define (image-base [output : (& bind.Output)]) : i64
+  (match output
+    [(bind.DynamicExec) layout.image-base]
+    [_ 0]))
+
+;; The layout value of a graph symbol (its address less `base`), or 0 when it
+;; is undefined.
 (define (address-of
   [g : (& r graph.Graph)]
   [s : (& Slots)]
@@ -972,8 +1023,26 @@
         (+ (array-ref g.sections.slots sym.section).offset sym.value)]
       [(= (layout.boundary-class sym.section) input.data)
         (layout.array-boundary (& l.arrays) sym.section)]
-      [(= sym.section graph.absolute) sym.value]
+      [(= sym.section input.first-row) l.rows.start]
+      [(= sym.section input.past-rows) l.rows.end]
+      [(= sym.section graph.absolute) (- sym.value l.base)]
       [else 0])))
+
+;; The address of a graph symbol, or 0 when it is undefined.
+(define (symbol-vaddr
+  [g : (& r graph.Graph)]
+  [s : (& Slots)]
+  [l : (& Layout)]
+  [symbol : i64]) : i64
+  (let
+    [sym : (& r graph.LinkSymbol) (& (array-ref g.symbols.slots symbol))]
+    (if (and
+      (< (array-ref s.copy symbol) 0)
+      (< sym.section 0)
+      (<= (layout.boundary-class sym.section) 0)
+      (!= sym.section graph.absolute))
+      0
+      (vaddr l (address-of g s l symbol)))))
 
 (define (got-address [l : (& Layout)] [slot : i64]) : i64
   (+ (array-ref l.ranges got).start (* slot 8)))
@@ -1261,7 +1330,7 @@
             (reloc_vec.push-ref!
               relative
               (DynamicRelocation place r-relative 0 (+ value edge.addend)))
-            (le.set-u64! out place (+ value edge.addend))
+            (le.set-u64! out place (+ (symbol-vaddr g s l target) edge.addend))
             (Ok)]
           [(= form bind.form-symbolic)
             (reloc_vec.push-ref!
@@ -1274,7 +1343,7 @@
             (le.set-u64! out place 0)
             (Ok)]
           [else
-            (le.set-u64! out place (+ value edge.addend))
+            (le.set-u64! out place (+ (symbol-vaddr g s l target) edge.addend))
             (Ok)])]
       [(or (= edge.kind 2) (= edge.kind 4))
         (set-pc32!
@@ -1324,9 +1393,25 @@
                 (array-ref l.ranges got).start)
               edge.addend)
             place))]
+      ;; R_X86_64_32 zero-extends and R_X86_64_32S sign-extends; only an
+      ;; ET_EXEC has them (the binding plan rejects them otherwise), and an
+      ;; imported function's address is its canonical PLT entry.
       [(or (= edge.kind 10) (= edge.kind 11))
-        (le.set-u32! out place (bit-and (+ value edge.addend) 4294967295))
-        (Ok)]
+        (let
+          [field : i64
+            (+
+              (if (= form bind.form-plt)
+                (vaddr l (plt-address l (array-ref s.plt target)))
+                (symbol-vaddr g s l target))
+              edge.addend)]
+          (unless
+            (if (= edge.kind 10)
+              (and (>= field 0) (<= field 4294967295))
+              (and (>= field -2147483648) (<= field 2147483647)))
+            (return
+              (Err "dynamic image: 32-bit absolute relocation out of range")))
+          (le.set-u32! out place (bit-and field 4294967295))
+          (Ok))]
       [else
         (Err
           (cat.str-cat
@@ -1433,6 +1518,8 @@
                 size
                 r.alignment))
             (+= at 1))))
+      (for [i (iterator.range 0 (array-length out))]
+        (set! (array-ref out i).address (vaddr l (array-ref out i).address)))
       out)))
 
 (define (content-count [l : (& Layout)]) : i64
@@ -1514,6 +1601,24 @@
         (le.set-u64! (&mut out) (+ (* i 24) 16) r.addend)))
     out))
 
+;; `rows` with each r_offset, and each RELATIVE addend, mapped to an address.
+(define (relocated [l : (& Layout)] [rows : (& r reloc_vec.Vec)]) : reloc_vec.Vec
+  (let
+    [out : reloc_vec.Vec (reloc_vec.new)]
+    (for [i (iterator.range 0 rows.len)]
+      (let
+        [r : (& r DynamicRelocation) (& (array-ref rows.slots i))]
+        (reloc_vec.push-ref!
+          (&mut out)
+          (DynamicRelocation
+            (vaddr l r.offset)
+            r.kind
+            r.symbol
+            (if (= r.kind r-relative)
+              (vaddr l r.addend)
+              r.addend)))))
+    out))
+
 (define (rows-array [rows : (& r reloc_vec.Vec)]) : (__tl_dyn-array
     DynamicRelocation)
   (let
@@ -1593,6 +1698,28 @@
           (+ (array-ref g.sections.slots s.section).offset s.value)
           -1)))))
 
+;; The .dynamic tags whose value is an address; each is written as a layout
+;; value and mapped by `vaddr`.
+(define address-tags : (Array i64 13)
+  (array
+    dynamic.dt-init
+    dynamic.dt-fini
+    dynamic.dt-preinit-array
+    dynamic.dt-init-array
+    dynamic.dt-fini-array
+    dynamic.dt-gnu-hash
+    dynamic.dt-strtab
+    dynamic.dt-symtab
+    dynamic.dt-pltgot
+    dynamic.dt-jmprel
+    dynamic.dt-rela
+    dynamic.dt-verneed
+    dynamic.dt-versym))
+
+(define (address-tag? [tag : i64]) : bool
+  (any? [i (iterator.range 0 (array-length address-tags))]
+    (= (array-ref address-tags i) tag)))
+
 (define (dynamic-row
   [rows : (&mut (__tl_dyn-array dynamic.DynamicEntry))]
   [count : (&mut i64)]
@@ -1625,7 +1752,6 @@
 (define (unsupported-reason [class : i64]) : String
   (cond
     [(or
-        (= class input.abort-rows)
         (= class input.backtrace-map)
         (= class input.backtrace-strings)
         (= class input.unwind-index))
@@ -1653,7 +1779,7 @@
     (string.copy (& check.error.field))))
 
 ;; Link the graph's objects, already added and resolved, against the
-;; selection's DSOs into a PIE or DSO image.
+;; selection's DSOs into a PIE, ET_EXEC or DSO image.
 (define (link!
   [g : (&mut r graph.Graph)]
   [policy : (& r bind.Policy)]
@@ -1666,17 +1792,18 @@
     (return
       (fail "the loader plan is static; a static image has no dynamic tables")))
   (let
-    [executable : bool
-      (match (& plan.output)
-        [(bind.Pie) true]
-        [(bind.Dso) false]
-        [(bind.DynamicExec)
-          (return (fail "dynamic ET_EXEC images are not written"))])]
+    [executable : bool (bind.executable? (& plan.output))]
     (unless
       (match (& policy.output)
-        [(bind.Pie) executable]
-        [(bind.Dso) (not executable)]
-        [_ false])
+        [(bind.Pie)
+          (match (& plan.output)
+            [(bind.Pie) true]
+            [_ false])]
+        [(bind.DynamicExec)
+          (match (& plan.output)
+            [(bind.DynamicExec) true]
+            [_ false])]
+        [(bind.Dso) (not executable)])
       (return (fail "binding policy and loader plan disagree on the output")))
     (match (select-all! g)
       [(Ok) unit]
@@ -1687,14 +1814,36 @@
     ;; GNU's linker boundaries; `address-of` resolves only the constructor
     ;; arrays' and section-relative ones, so any other fails closed here.
     (match (layout.provide-boundaries! g)
-      [(Ok) (graph.resolve-winners! g)]
+      [(Ok) unit]
       [(Err why) (return (fail why))])
+    ;; As in the static image, only a surviving abort row table provides its
+    ;; boundaries; the rows end the read-only data (`place!`).
+    (when
+      (any? [i (iterator.range 0 g.sections.len)]
+        (let
+          [sec : (& r graph.LinkSection) (& (array-ref g.sections.slots i))]
+          (and (= sec.class input.abort-rows) (graph.section-live? g sec))))
+      (match (layout.provide-boundary!
+        g
+        "__start_tl_abort_sites"
+        input.first-row
+        0)
+        [(Ok) unit]
+        [(Err why) (return (fail why))])
+      (match (layout.provide-boundary!
+        g
+        "__stop_tl_abort_sites"
+        input.past-rows
+        0)
+        [(Ok) unit]
+        [(Err why) (return (fail why))]))
+    (graph.resolve-winners! g)
     (for [i (iterator.range 0 g.symbols.len)]
       (let
         [sym : (& r graph.LinkSymbol) (& (array-ref g.symbols.slots i))]
         [class : i64 (layout.boundary-class sym.section)]
         (when
-          (and (> class 0) (!= class input.data))
+          (and (> class 0) (!= class input.data) (!= class input.abort-rows))
           (return
             (fail
               (cat.str-cat
@@ -1744,7 +1893,8 @@
             (validate.Policy
               (match (& written.output)
                 [(bind.Dso) (validate.Shared)]
-                [_ (validate.Pie)])
+                [(bind.DynamicExec) (validate.Exec)]
+                [(bind.Pie) (validate.Pie)])
               (string.copy (& plan.interpreter))
               needed
               (if (= (string.string-length (& plan.runpath)) 0)
@@ -1788,11 +1938,13 @@
     [needed : i64 selection.needed.len]
     [count : i64 (array-length rows)]
     [undefined : i64 1]
-    (while (and (< undefined count) (not (array-ref rows undefined).defined))
+    (while (and
+      (< undefined count)
+      (not (hashed? p (& (array-ref rows undefined)))))
       (+= undefined 1))
     (for [i (iterator.range undefined count)]
       (unless
-        (array-ref rows i).defined
+        (hashed? p (& (array-ref rows i)))
         (return
           (fail
             "binding plan orders an undefined .dynsym row after a definition"))))
@@ -2058,6 +2210,7 @@
       [l : Layout
         (match (place!
           g
+          (image-base (& plan.output))
           (& sizes)
           (+ (array-length plan.segments) contents)
           plan.relro
@@ -2074,11 +2227,19 @@
           (= (content-count (& l)) contents)
           (return (fail "content segments differ from their plan")))]
       [_
-        (match (unwind.relocate! g (array-ref l.ranges text).start 0 frames)
+        (match (unwind.relocate!
+          g
+          (array-ref l.ranges text).start
+          l.base
+          frames)
           [(Ok) unit]
           [(Err why) (return (fail why))])]
       [_
-        (match (sframe.relocate! g (array-ref l.ranges text).start 0 tables)
+        (match (sframe.relocate!
+          g
+          (array-ref l.ranges text).start
+          l.base
+          tables)
           [(Ok) unit]
           [(Err why) (return (fail why))])]
       [present : (__tl_dyn-array i64) (__tl_make-array i64 section-kinds)]
@@ -2120,11 +2281,11 @@
               (cond
                 [(and row.defined (= (bit-and row.info 15) 6))
                   (- (address-of g s (& l) symbol) l.tls.start)]
-                [row.defined (address-of g s (& l) symbol)]
+                [row.defined (vaddr (& l) (address-of g s (& l) symbol))]
                 [(and
                     (bind.canonical-plt? p symbol)
                     (>= (array-ref s.plt symbol) 0))
-                  (plt-address (& l) (array-ref s.plt symbol))]
+                  (vaddr (& l) (plt-address (& l) (array-ref s.plt symbol)))]
                 [else 0])]
             [entry : dynamic.DynamicSymbol
               (dynamic.DynamicSymbol
@@ -2282,7 +2443,7 @@
               (section-name kind)
               (section-type kind)
               (section-flags kind)
-              r.start
+              (vaddr l r.start)
               r.start
               (- r.end r.start)
               link
@@ -2316,15 +2477,20 @@
         (when
           (> total layout.max-image)
           (return (fail "dynamic image exceeds layout limit")))
-        ;; ELF header: ELFCLASS64, little endian, ET_DYN for x86-64.
+        ;; ELF header: ELFCLASS64, little endian, ET_EXEC or ET_DYN for x86-64.
         (le.set-u32! (&mut out) 0 1179403647)
         (set! (array-ref out 4) (cast 2 : u8))
         (set! (array-ref out 5) (cast 1 : u8))
         (set! (array-ref out 6) (cast 1 : u8))
-        (le.set-u16! (&mut out) 16 3)
+        (le.set-u16!
+          (&mut out)
+          16
+          (match (& plan.output)
+            [(bind.DynamicExec) 2]
+            [_ 3]))
         (le.set-u16! (&mut out) 18 62)
         (le.set-u32! (&mut out) 20 1)
-        (le.set-u64! (&mut out) 24 entry)
+        (le.set-u64! (&mut out) 24 (vaddr l entry))
         (le.set-u64! (&mut out) 32 64)
         (le.set-u64! (&mut out) 40 sh-at)
         (le.set-u16! (&mut out) 52 64)
@@ -2408,11 +2574,11 @@
                     (array-ref dynsym-index (by-symbol s target))
                     0))]
               [(got-relative? g p target)
-                (le.set-u64! (&mut out) at value)
+                (le.set-u64! (&mut out) at (vaddr l value))
                 (reloc_vec.push-ref!
                   (&mut relocations)
                   (DynamicRelocation at r-relative 0 value))]
-              [else (le.set-u64! (&mut out) at value)])))
+              [else (le.set-u64! (&mut out) at (symbol-vaddr g s l target))])))
         ;; Copy relocations.
         (for [i (iterator.range 0 (array-length p.dynsym))]
           (let
@@ -2451,12 +2617,12 @@
           (le.set-u64!
             (&mut out)
             (array-ref l.ranges got-plt).start
-            (array-ref l.ranges dynamic-section).start)
+            (vaddr l (array-ref l.ranges dynamic-section).start))
           (for [i (iterator.range 0 s.plt-symbols.len)]
             (le.set-u64!
               (&mut out)
               (got-plt-address l i)
-              (+ (plt-address l i) 6))
+              (vaddr l (+ (plt-address l i) 6)))
             (reloc_vec.push-ref!
               (&mut plt-rows)
               (DynamicRelocation
@@ -2486,7 +2652,8 @@
               (array-ref
                 relocations.slots
                 (relaxation.order-index (array-ref order.slots i)))))
-          (set! relocations sorted))
+          (set! relocations (relocated l (& sorted)))
+          (set! plt-rows (relocated l (& plt-rows))))
         ;; The rows written fill exactly the .rela.dyn the slot plan sized.
         (unless
           (= (* relocations.len 24) (range-size l rela-dyn))
@@ -2664,7 +2831,15 @@
             [entries : (__tl_dyn-array dynamic.DynamicEntry)
               (__tl_make-array dynamic.DynamicEntry n)]
             (for [i (iterator.range 0 n)]
-              (set! (array-ref entries i) (array-ref rows i)))
+              (let
+                [row : dynamic.DynamicEntry (array-ref rows i)]
+                (set!
+                  (array-ref entries i)
+                  (if (address-tag? row.tag)
+                    (dynamic.DynamicEntry
+                      row.tag
+                      (cast (vaddr l (cast row.value : i64)) : u64))
+                    row))))
             (let
               [dynamic-bytes : (__tl_dyn-array u8)
                 (dynamic.encode-dynamic (& entries) (&mut check))]
@@ -2696,7 +2871,7 @@
               (Ok
                 (DynamicImage
                   (output-of (& plan.output))
-                  entry
+                  (vaddr l entry)
                   (string.copy (& plan.interpreter))
                   (needed-names selection)
                   (shown-sections (& sections) shown names-at names-table.len)

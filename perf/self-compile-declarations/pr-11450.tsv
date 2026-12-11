@@ -1,0 +1,1 @@
+self_compile/compile_cli_opt1	-7293.000	Block-granularity SCC loan liveness skips per-instruction fixpoint sweeps on acyclic/passthrough blocks and filters demand pairs by holder locals; local stage1 src/main.tl --opt-level 1 -0.936 GIr; no checks skipped

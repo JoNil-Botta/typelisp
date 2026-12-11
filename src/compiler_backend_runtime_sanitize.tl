@@ -161,6 +161,8 @@ tl_arena_sanitize_enable:
       (& tail)
       1)))
 
+;; Each function shares one failure path after a loop backedge. All branches
+;; arrive with the VirtualFree shadow space still reserved.
 (define (runtime-sanitize-windows-arena [text : String]) : String
   (str_cat.str-cat
     "    .globl tl_arena_sanitize_enable
@@ -169,7 +171,13 @@ tl_arena_sanitize_enable:
 
 "
     (runtime-sanitize-replace
-      text
+      (runtime-sanitize-replace
+        text
+        ".L_tl_arena_destroy_win_active_done:\n"
+        ".L_tl_arena_destroy_win_oom:
+    call tl_oom_abort
+.L_tl_arena_destroy_win_active_done:\n"
+        1)
       "    movq %rsi, %rcx
     xorq %rdx, %rdx
     movq $0x8000, %r8
@@ -181,9 +189,7 @@ tl_arena_sanitize_enable:
     movq $0x4000, %r8
     call VirtualFree
     testq %rax, %rax
-    jnz 1f
-    call tl_oom_abort
-1:
+    jz .L_tl_arena_destroy_win_oom
 "
       2)))
 
@@ -191,7 +197,13 @@ tl_arena_sanitize_enable:
   (runtime-sanitize-replace
     (runtime-sanitize-replace
       (runtime-sanitize-replace
-        text
+        (runtime-sanitize-replace
+          text
+          ".L_tl_region_reset_win_restore:\n"
+          ".L_tl_region_reset_win_oom:
+    call tl_oom_abort
+.L_tl_region_reset_win_restore:\n"
+          1)
         "    cmpq $0, .L_tl_arena_poison_enabled(%rip)
     jne .L_tl_region_reset_win_retire
 "
@@ -211,9 +223,7 @@ tl_arena_sanitize_enable:
     sub $32, %rsp
     call VirtualFree
     testq %rax, %rax
-    jnz 1f
-    call tl_oom_abort
-1:
+    jz .L_tl_region_reset_win_oom
     add $32, %rsp
 "
       3)
@@ -264,9 +274,7 @@ tl_arena_sanitize_enable:
     sub $32, %rsp
     call VirtualFree
     testq %rax, %rax
-    jnz 1f
-    call tl_oom_abort
-1:
+    jz .L_tl_region_reset_win_oom
     add $32, %rsp
     movq %rbx, 64(%r13)
 .L_tl_region_reset_win_decommit_done:

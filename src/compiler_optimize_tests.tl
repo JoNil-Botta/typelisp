@@ -785,6 +785,10 @@
 ;;  14: partial copy (8B into 16B storage 2 alloc)
 ;;  15: dst pointer identity observed in BinOp
 ;;  16: dst used as CopyBytes destination overwrite
+;; Frame-free sources (21..22):
+;;  21: param src across a fresh slot and a write into a frame slot whose
+;;      address escapes later (positive)
+;;  22: the same shape with a load-rooted src, which may name that slot
 (define (opt-copy-fwd-patch-memcpy [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrBlockList
   (match blocks
     [(ir.CompilerIrBlockList.Array seq)
@@ -910,6 +914,15 @@
           "entry:\n%3 = alloc i64\n%4 = alloc i64\n%5 = addr_of %4 storage 2\ncopy_bytes %5, %0, 16\n%7 = call ptr_to_i64(%5) : i64\n%8 = cast %7 : i64 to u64\nstore_ptr %8, 99 : i64\nreturn %7"]
         [(= mode 19)
           "entry:\n%3 = alloc i64\n%4 = alloc i64\n%5 = addr_of %4 storage 2\ncopy_bytes %5, %0, 16\n%7 = call overlap_clean(%5, %0) : bool\nbranch %7, yes, no\nyes:\nreturn 1\nno:\nreturn 0"]
+        [(= mode 21)
+          (str_cat.str-cat
+            "entry:\n"
+            (if fwd?
+              "%5 = mov %0 : u64\n"
+              "%3 = alloc i64\n%4 = alloc i64\n%5 = addr_of %4 storage 2\ncopy_bytes %5, %0, 16\n")
+            "%10 = alloc i64\n%11 = alloc i64\n%12 = addr_of %11 storage 2\ncopy_bytes %12, %1, 16\n%7 = call ro_reader(%5) : i64\n%8 = call unknown_fn(%12) : i64\nreturn %7")]
+        [(= mode 22)
+          "entry:\n%13 = load %1 : u64\n%3 = alloc i64\n%4 = alloc i64\n%5 = addr_of %4 storage 2\ncopy_bytes %5, %13, 16\n%10 = alloc i64\n%11 = alloc i64\n%12 = addr_of %11 storage 2\ncopy_bytes %12, %0, 16\n%7 = call ro_reader(%5) : i64\n%8 = call unknown_fn(%12) : i64\nreturn %7"]
         [else
           "entry:\n%9 = mov 1 : i64\n%10 = addr_of %9 storage 1\n%4 = alloc i64\n%5 = addr_of %4 storage 1\ncopy_bytes %5, %10, 8\n%9 = call ro_reader(%0) : i64\n%7 = load %5 : i64\nreturn %7"]))))
 
@@ -935,9 +948,9 @@
       (&mut clean)
       (ir.compiler-ir-symbol-id (ir.compiler-ir-symbol "overlap_clean"))
       (opt.opt-direct-call-clean-memory-bit))
-    (while (<= mode 20)
+    (while (<= mode 22)
       (let
-        [fwd? : bool (<= mode 6)]
+        [fwd? : bool (or (<= mode 6) (= mode 21))]
         [in-blocks : ir.CompilerIrBlockList
           (opt-copy-fwd-test-blocks mode false)]
         [in-func : ir.CompilerIrFunction

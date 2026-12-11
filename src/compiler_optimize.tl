@@ -99666,6 +99666,9 @@
   (dst-flags i64)
   (src-roots (__tl_dyn-array i64))
   (src-rc i64)
+  ;; The source reaches only parameters bound once and global addresses: an
+  ;; address fixed before this activation began, so no frame slot of it.
+  (src-frame-free? bool)
   (src-ms OptMarkSet)
   (slot-ms OptMarkSet)
   (cache (__tl_dyn-array i64))
@@ -99698,6 +99701,7 @@
     0
     (__tl_make-array i64 0)
     0
+    false
     (opt-mark-empty)
     (opt-mark-empty)
     (__tl_make-array i64 0)
@@ -100932,6 +100936,7 @@
   [src : i64]
   [hint-b : i64]) : i64
   (set! sc.src-rc 0)
+  (set! sc.src-frame-free? true)
   (when (or (< src 0) (>= src sc.frame)) (return 0))
   (when
     (= (array-length sc.src-roots) 0)
@@ -100955,6 +100960,9 @@
           (return 0))
         (cond
           [(array-ref sc.is-param v)
+            (when
+              (!= (opt-ctor-fwd-use-count (& sc.defs) v) 1)
+              (set! sc.src-frame-free? false))
             (set! al false)
             (set! seen-t1? true)]
           [(> (opt-fwd-local-root-words ctx (& sc) v) 0)
@@ -100992,6 +101000,9 @@
                                   -1))
                               (return 0))))]
                       [(or (Load _ _ _) (Mov _ (GlobalAddr _) _))
+                        (match instr
+                          [(Load _ _ _) (set! sc.src-frame-free? false)]
+                          [_ unit])
                         (set! al false)
                         (set! seen-t1? true)]
                       [(BinOp _ (Add) lhs rhs _)
@@ -101019,6 +101030,7 @@
                                     rv)
                                   (> (opt-fwd-local-root-words ctx (& sc) rv) 0))))
                             (return 0))
+                          (set! sc.src-frame-free? false)
                           (set! al false)
                           (set! seen-t1? true))]
                       [(Cast _ b ft tt)
@@ -101173,8 +101185,47 @@
   [pvar : i64]) : bool
   (cond
     [(= tier 2) (opt-mark-has? (& sc.src-ms) pvar)]
-    [(= tier 1) (not (opt-copy-fwd-var-confined-local? ctx sc pvar))]
+    [(= tier 1)
+      (not
+        (or
+          (opt-copy-fwd-frame-slot-write? ctx sc pvar)
+          (opt-copy-fwd-var-confined-local? ctx sc pvar)))]
     [else true]))
+
+;; A write through `pvar` into a slot of this frame cannot reach a frame-free
+;; source (`src-frame-free?`), whatever else the slot's address reaches.
+(define (opt-copy-fwd-frame-slot-write?
+  [ctx : (OptFwdCtx blocks uses clean mem)]
+  [sc : (& OptFwdScratch)]
+  [pvar : i64]) : bool
+  (and sc.src-frame-free? (opt-fwd-frame-slot-var? ctx sc pvar)))
+
+;; Whether `var` is an address into a slot of this frame: an `AddrOf` root, or
+;; reached from one through single-definition `Gep`/`Mov`/`Bitcast` steps.
+(define (opt-fwd-frame-slot-var?
+  [ctx : (OptFwdCtx blocks uses clean mem)]
+  [sc : (& OptFwdScratch)]
+  [var : i64]) : bool
+  (let
+    [view (ir.compiler-ir-block-list-view ctx.blocks)]
+    [cur : i64 var]
+    [steps : i64 0]
+    (while (and (>= cur 0) (< cur sc.frame) (< steps 8))
+      (+= steps 1)
+      (when (> (opt-fwd-local-root-words ctx sc cur) 0) (return true))
+      (when (!= (opt-ctor-fwd-use-count (& sc.defs) cur) 1) (return false))
+      (let
+        [db : i64 (array-ref sc.def-b cur)]
+        [dp : i64 (array-ref sc.def-p cur)]
+        (when (or (< db 0) (< dp 0)) (return false))
+        (match (& (array-ref view db))
+          [(Block _ ins)
+            (set!
+              cur
+              (opt-fwd-ptr-parent
+                (ir.compiler-ir-instr-seq-borrow ins dp)
+                false))])))
+    false))
 
 (define (opt-copy-fwd-range-clobbers?
   [ctx : (OptFwdCtx blocks uses clean mem)]
@@ -101194,7 +101245,14 @@
           (and (= tier 2) (opt-mark-has? (& sc.slot-ms) dv))
           (and
             (!= tier 2)
-            (opt-addr-taken-var? (& opt-function-addr-taken.marks) dv)))
+            (opt-addr-taken-var? (& opt-function-addr-taken.marks) dv)
+            ;; A fresh slot of this frame never holds a frame-free source.
+            (not
+              (and
+                sc.src-frame-free?
+                (match instr
+                  [(or (Alloc _ _) (AddrOf _ _ _)) true]
+                  [_ false])))))
         (return true))
       (match instr
         [(or (Alloc _ _) (AddrOf _ _ _)) unit]
@@ -101251,10 +101309,15 @@
                         (or
                           (>= i argc)
                           (not
-                            (opt-copy-fwd-var-confined-local?
-                              ctx
-                              sc
-                              (opt-fwd-arg args i)))))
+                            (or
+                              (opt-copy-fwd-frame-slot-write?
+                                ctx
+                                sc
+                                (opt-fwd-arg args i))
+                              (opt-copy-fwd-var-confined-local?
+                                ctx
+                                sc
+                                (opt-fwd-arg args i))))))
                       (return true)))))]
             [else (return true)])]
         [_

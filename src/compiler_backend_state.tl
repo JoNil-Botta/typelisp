@@ -5086,9 +5086,27 @@
   [function : i64]) : compiler_ir_types.CompilerSourceSpans
   (match index.instructions
     [(None) spans]
-    [(Links heads next)
-      (match spans
-        [(Spans entries instr-entries _ spmd)
+    [(Links _ _)
+      (let
+        [local : compiler_ir_types.CompilerSourceSpansInstrEntryList
+          (compiler-backend-function-instr-spans (& spans) index function)]
+        [count : i64 local.len]
+        (match spans
+          [(Spans entries _ _ spmd) (Spans entries local count spmd)]))]))
+
+;; `function`'s indexed instruction locations, in program order. An index
+;; without per-function links has no instruction locations at all.
+(define (compiler-backend-function-instr-spans
+  [spans : (& spans compiler_ir_types.CompilerSourceSpans)]
+  [index : (& index CompilerBackendSourceSpanIndex)]
+  [function : i64]) : compiler_ir_types.CompilerSourceSpansInstrEntryList
+  (match spans
+    [(Spans _ instr-entries _ _)
+      (match index.instructions
+        [(None)
+          (compiler_ir_types.compiler-source-spans-instr-entry-list-empty
+            instr-entries.debug?)]
+        [(Links heads next)
           (let
             [local : compiler_ir_types.CompilerSourceSpansInstrEntryList
               (compiler_ir_types.compiler-source-spans-instr-entry-list-empty
@@ -5104,14 +5122,33 @@
                   local
                   (array-ref instr-entries.slots slot)))
               (set! slot (array-ref next slot)))
-            (let
-              [count : i64 local.len]
-              (Spans
-                entries
-                (compiler_ir_types.compiler-source-spans-instr-entry-list-index
-                  local)
-                count
-                spmd)))])]))
+            (compiler_ir_types.compiler-source-spans-instr-entry-list-index
+              local))])]))
+
+;; `name`'s source location through the index: the entry the backward
+;; `compiler-source-spans-lookup-location` scan finds, without the scan.
+(define (compiler-backend-source-span-index-lookup-location
+  [spans : (& spans compiler_ir_types.CompilerSourceSpans)]
+  [index : (& index CompilerBackendSourceSpanIndex)]
+  [name : compiler_ir_types.CompilerIrSymbolId]) : compiler_ir_types.CompilerMaybeSourceLocation
+  (match spans
+    [(Spans entries _ _ _)
+      (match (backend_i64_i64_map.get
+        (& index.entries)
+        (compiler_ir_types.compiler-ir-symbol-id-value name))
+        [(LookupFound slot)
+          (if (and
+            (>= slot 0)
+            (< slot entries.len)
+            (compiler_ir_types.compiler-ir-symbol-id-eq?
+              (array-ref entries.slots slot).name
+              name))
+            (Some
+              (compiler_ir_types.CompilerSourceLocation
+                (array-ref entries.slots slot).path-id
+                (array-ref entries.slots slot).span))
+            (compiler_ir_types.compiler-source-spans-lookup-location spans name))]
+        [(LookupMissing) (No)])]))
 
 (define (compiler-backend-source-span-index-lookup
   [index : (& index CompilerBackendSourceSpanIndex)]

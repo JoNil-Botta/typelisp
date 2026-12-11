@@ -41,6 +41,10 @@ require a schema version increment.
   edits. Each edit has its own span and replacement. An empty secondary or
   edit path inherits the primary path before serialization. The phase can
   be null when the producer has no separate phase value.
+  A `lint` diagnostic under an active lint baseline also carries `baseline`:
+  `new`, or `recorded` for debt the baseline records. `check` and `build`
+  omit recorded debt, so their lint diagnostics are all `new`; stale
+  baseline rows appear only in `lint`'s text summary.
 - **`diagnostic-summary`** follows the diagnostics of a compiled root whose
   error budget left something unreported. The budget applies once to the
   root's parse and type errors in source order, so the reported errors are

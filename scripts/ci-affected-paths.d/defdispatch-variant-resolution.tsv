@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/cli/defdispatch-variant-resolution.cases	stage2-macro-hygiene-resolution	@corpus	Macro-generated and prebuilt (stdlib, --extra-tli) functions resolve as defdispatch variants; prebuilt AVX variants stay a clean lowering error.

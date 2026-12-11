@@ -38,7 +38,7 @@
   [session : (& session-l fx.Session)]
   [path : (& str)]
   [name : (& str)]) : String
-  (match (fx.read-entry session path name core.max-record-bytes)
+  (match (fx.read-entry session path name)
     [(Found text) (core.hex-digest (byte_buf.str-as-bytes (& text)))]
     [(Missing) "missing"]
     [(Unreadable) "unreadable"]))
@@ -452,8 +452,7 @@
       (match (fx.read-entry
         session
         (& (array-ref dirs i))
-        (& core.pointer-name)
-        0)
+        (& core.pointer-name))
         [(Missing) unit]
         [_
           (return (Err (RecoveryRequired (core.shown (& (array-ref dirs i))))))])))
@@ -556,11 +555,7 @@
       (CleanupFailed (core.shown path)))))
 
 (define (read-pointer [session : (& session-l fx.Session)] [path : (& str)]) : core.RecordResult
-  (match (fx.read-entry
-    session
-    path
-    (& core.pointer-name)
-    core.max-record-bytes)
+  (match (fx.read-entry session path (& core.pointer-name))
     [(Found text) (core.decode (& text) (& core.pointer-header))]
     [(Missing) (Err "")]
     [(Unreadable) (Err "pointer")]))
@@ -570,10 +565,7 @@
 ;; pointer is unreadable so that `recover` reports it. Unguarded: it only
 ;; locates the root that `recover` then resolves under the guards.
 (define (pending-levels [dir : (& str)]) : i64
-  (match (fx.read-entry-unguarded
-    dir
-    (& core.pointer-name)
-    core.max-record-bytes)
+  (match (fx.read-entry-unguarded dir (& core.pointer-name))
     [(Found text)
       (match (core.decode (& text) (& core.pointer-header))
         [(Ok pointer) pointer.value]
@@ -618,11 +610,7 @@
         (return required))
       (let
         [journal : core.Record
-          (match (fx.read-entry
-            session
-            (& coord)
-            (& core.journal-name)
-            core.max-record-bytes)
+          (match (fx.read-entry session (& coord) (& core.journal-name))
             [(Missing)
               (return (clean-orphans session path (& coord) (& pointer)))]
             [(Unreadable) (return required)]

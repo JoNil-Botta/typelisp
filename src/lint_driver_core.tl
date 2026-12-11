@@ -262,12 +262,16 @@
   [path : (& str)]
   [source : (& cdiag.CompilerDiagnosticSource)]
   [item : (& lint_policy.LintPolicyResolvedFinding)]
+  [classification : (& str)]
   [invocation : (& SelfhostLintInvocation)]) : unit
   (let
     [diag (lint_result.lint-result-diagnostic path item)]
     (cond
       [(events.machine?)
-        (cdiag.compiler-diagnostic-emit-indexed! (& diag) "lint" source)]
+        (cdiag.compiler-diagnostic-emit-lint-indexed!
+          (& diag)
+          source
+          classification)]
       [invocation.flat-output
         (cli_option.cli-tool-write-report
           (str_cat.str-cat (cdiag.compiler-diagnostic-render (& diag)) "\n"))]
@@ -277,25 +281,44 @@
 
 ;; Print every composed finding; returns the number printed. Ordinary findings
 ;; are stored in discovery order and render backward, newest first, to keep the
-;; established output order; package dead-code renders forward.
+;; established output order; package dead-code renders forward. `recorded`
+;; flags each item's baseline debt, or is empty without a baseline.
 (define (selfhost-lint-report-result
   [path : (& str)]
   [source : (& cdiag.CompilerDiagnosticSource)]
   [result : (& lint_result.LintResult)]
+  [recorded : (& (__tl_dyn-array bool))]
   [backward : bool]
   [invocation : (& SelfhostLintInvocation)]) : i64
   (for [i (iterator.range 0 result.len)]
-    (selfhost-lint-report-finding
-      path
-      source
-      (&
-        (array-ref
-          result.items
-          (if backward
-            (- (- result.len 1) i)
-            i)))
-      invocation))
+    (let
+      [index
+        (if backward
+          (- (- result.len 1) i)
+          i)]
+      (selfhost-lint-report-finding
+        path
+        source
+        (& (array-ref result.items index))
+        (& (baseline.classification recorded index))
+        invocation)))
   result.len)
+
+;: Note the sites of `result` in its baseline file, the only one in `files`,
+;: and flag which items are recorded debt; `baseline.attach!` then records
+;: them. Without a baseline `files` is empty and so are the flags.
+(define (selfhost-lint-baseline-flags!
+  [invocation : (& SelfhostLintInvocation)]
+  [files : (&mut (__tl_dyn-array baseline.File))]
+  [result : (& lint_result.LintResult)]) : (__tl_dyn-array bool)
+  (if (= (array-length (deref files)) 0)
+    (__tl_make-array bool 0)
+    (begin
+      (baseline.note-sites! (&mut (array-ref (deref files) 0)) result)
+      (baseline.recorded-flags
+        invocation.baseline
+        (& (array-ref (deref files) 0))
+        result))))
 
 (define (selfhost-lint-form-delim? [source : (& source str)] [idx : i64]) : bool
   (let
@@ -2132,11 +2155,13 @@
     policy))
 
 ;: Report a composed result for another command in lint's order: emitted as
-;: machine events, otherwise rendered against the source and returned.
+;: machine events, otherwise rendered against the source and returned. Under
+;: a `baselined` result recorded debt has dropped out, so every finding is new.
 (define (selfhost-lint-render-result
   [path : (& str)]
   [text : (& str)]
-  [result : (& lint_result.LintResult)]) : String
+  [result : (& lint_result.LintResult)]
+  [baselined : bool]) : String
   (when (= result.len 0) (return ""))
   (let
     [source : cdiag.CompilerDiagnosticSource
@@ -2149,7 +2174,12 @@
             path
             (& (array-ref result.items (- (- result.len 1) i))))]
         (if (events.machine?)
-          (cdiag.compiler-diagnostic-emit-indexed! (& diag) "lint" (& source))
+          (cdiag.compiler-diagnostic-emit-lint-indexed!
+            (& diag)
+            (& source)
+            (if baselined
+              "new"
+              ""))
           (set!
             out
             (str_cat.str-cat
@@ -5016,7 +5046,13 @@
           (& dead)
           (& (selfhost-lint-allow-flags indexed (& dead)))
           (& invocation.policy))]
-      (selfhost-lint-report-result path indexed (& result) false invocation)
+      (selfhost-lint-report-result
+        path
+        indexed
+        (& result)
+        (& (selfhost-lint-baseline-flags! invocation files (& result)))
+        false
+        invocation)
       (when
         (!= invocation.baseline 0)
         (baseline.attach!
@@ -5163,6 +5199,8 @@
               (& (selfhost-lint-allow-flags (& indexed) (& findings)))
               (& invocation.policy))]
           [deny (and (= invocation.baseline 0) result.denied)]
+          [recorded : (__tl_dyn-array bool)
+            (selfhost-lint-baseline-flags! invocation (&mut files) (& result))]
           (when
             (!= file 0)
             (baseline.attach!
@@ -5175,6 +5213,7 @@
                 input-path
                 (& indexed)
                 (& result)
+                (& recorded)
                 true
                 invocation)
               (cli_option.cli-tool-write-report
@@ -5237,6 +5276,8 @@
               (& (selfhost-lint-allow-flags (& indexed) (& findings)))
               (& invocation.policy))]
           [deny (and (= invocation.baseline 0) result.denied)]
+          [recorded : (__tl_dyn-array bool)
+            (selfhost-lint-baseline-flags! invocation (&mut files) (& result))]
           (when
             (!= file 0)
             (baseline.attach!
@@ -5250,6 +5291,7 @@
                   input-path
                   (& indexed)
                   (& result)
+                  (& recorded)
                   true
                   invocation)]
               [dead : lint_result.LintResult

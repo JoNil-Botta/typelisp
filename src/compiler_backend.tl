@@ -28881,7 +28881,8 @@
                     (if ipra-enabled?
                       si
                       -1)
-                    (& spans))
+                    (& spans)
+                    span-index)
                     [(Some clobber)
                       (when
                         scc-needs-scan?

@@ -2875,38 +2875,31 @@
       last)))
 
 (define (opt-dense-test-reach-push
-  [worklist : opt.OptReachWorklist]
-  [next : i64]
-  [last : i64]) : opt.OptReachWorklist
-  (if (> next last)
-    worklist
-    (opt-dense-test-reach-push
-      (opt.opt-reach-worklist-push worklist next)
-      (+ next 1)
-      last)))
+  [worklist : (&mut opt.OptReachWorklist)]
+  [first : i64]
+  [last : i64]) : unit
+  (for [next (iterator.range first (+ last 1))]
+    (opt.opt-reach-worklist-push! worklist next)))
 
 (define (opt-dense-test-reach-pop-order?
-  [worklist : opt.OptReachWorklist]
+  [worklist : (&mut opt.OptReachWorklist)]
   [expected : i64]) : bool
-  (match (opt.opt-reach-worklist-pop (& worklist))
-    [(Empty) (< expected 0)]
-    [(Item found rest)
-      (and
-        (= found expected)
-        (opt-dense-test-reach-pop-order? rest (- expected 1)))]))
+  (for [want (iterator.range 0 (+ expected 1))]
+    (unless
+      (= (opt.opt-reach-worklist-pop! worklist) (- expected want))
+      (return false)))
+  (= (opt.opt-reach-worklist-pop! worklist) -1))
 
 (define (opt-dense-test-reach-reuse?) : bool
-  (match (opt.opt-reach-worklist-pop
-    (& (opt-dense-test-reach-push (opt.opt-reach-worklist-new) 0 20)))
-    [(Empty) false]
-    [(Item found rest)
-      (if (= found 20)
-        (match (opt.opt-reach-worklist-pop
-          (& (opt.opt-reach-worklist-push rest 99)))
-          [(Empty) false]
-          [(Item reused tail)
-            (and (= reused 99) (opt-dense-test-reach-pop-order? tail 19))])
-        false)]))
+  (let
+    [worklist : opt.OptReachWorklist (opt.opt-reach-worklist-new)]
+    (opt-dense-test-reach-push (&mut worklist) 0 20)
+    (and
+      (= (opt.opt-reach-worklist-pop! (&mut worklist)) 20)
+      (begin
+        (opt.opt-reach-worklist-push! (&mut worklist) 99)
+        (= (opt.opt-reach-worklist-pop! (&mut worklist)) 99))
+      (opt-dense-test-reach-pop-order? (&mut worklist) 19))))
 
 (define (opt-dense-test-global-fact [kind : i64] [next : i64]) : opt.OptGlobalFact
   (cond
@@ -103678,3 +103671,453 @@ i0.cont:
       caller-fmas
       1
       "inliner inlines FloatMulAdd helper into caller")))
+
+;; --- the reachability walk sees every symbol operand ------------------------
+;; One number per opcode with a value operand, or -1 for an opcode without one.
+;; The match has no wildcard, so a new opcode does not compile until it is
+;; classified here. An opcode with a number also needs a sample in the test
+;; below, which checks that every number was seen.
+(define (opt-reach-test-opcode [instr : (& ir.CompilerIrInstr)]) : i64
+  (match instr
+    [(or (Alloc _ _) (AddrOf _ _ _) (LaneId _ _ _) (EntryArgc _) (EntryArgv _)
+         (EntryEnvp _) (Jump _))
+      -1]
+    [(Mov _ _ _) 0]
+    [(Load _ _ _) 1]
+    [(Cast _ _ _ _) 2]
+    [(Bitcast _ _ _ _) 3]
+    [(UnOp _ _ _ _) 4]
+    [(Splat _ _ _ _) 5]
+    [(VectorReduce _ _ _ _ _) 6]
+    [(MaskNot _ _ _) 7]
+    [(MaskReduce _ _ _ _) 8]
+    [(Xgetbv _ _) 9]
+    [(Word _ _ _ _) 10]
+    [(Store _ _ _) 11]
+    [(Branch _ _ _) 12]
+    [(TotalEnumBranch _ _ _) 13]
+    [(Return _) 14]
+    [(Switch _ _ _ _) 15]
+    [(TotalEnumSwitch _ _ _ _ _) 16]
+    [(Gep _ _ _ _) 17]
+    [(BinOp _ _ _ _ _) 18]
+    [(MaskBinOp _ _ _ _ _) 19]
+    [(VectorLoad _ _ _ _ _) 20]
+    [(TailMask _ _ _ _) 21]
+    [(CpuId _ _ _ _) 22]
+    [(Syscall _ _) 23]
+    [(Phi _ _ _) 24]
+    [(Pack _ _ _) 25]
+    [(StoreOwned _ _ _) 26]
+    [(StorePtr _ _ _) 27]
+    [(CopyBytes _ _ _) 28]
+    [(BoundsCheck _ _ _) 29]
+    [(VectorBinOp _) 30]
+    [(VectorUnOp _) 31]
+    [(VectorPrefix _) 32]
+    [(VectorCompare _) 33]
+    [(Call _ _ _ _) 34]
+    [(TailCall _ _ _) 35]
+    [(CallIndirect _) 36]
+    [(CallIndirectC _) 37]
+    [(TailCallIndirect _ _ _) 38]
+    [(CallCAbiStoreResult _) 39]
+    [(CallIndirectCAbiStoreResult _) 40]
+    [(Select _) 41]
+    [(FloatMulAdd _) 42]
+    [(VectorStore _) 43]
+    [(PredicatedLoad _) 44]
+    [(GatherLoad _) 45]
+    [(PredicatedStore _) 46]
+    [(VectorShuffle _) 47]
+    [(SpmdCall _) 48]))
+
+(define opt-reach-test-opcode-count : i64
+  49)
+
+(define (opt-reach-test-symbol [n : i64]) : i64
+  (opt-test-symbol (str_cat.str-cat "reach_f" (string.int->string n))))
+
+;; Operand `n` of a sample: the function `reach_f<n>` when it is the operand
+;; under test, else a var. One symbol at a time, because a walk that looks at
+;; only some operands would still visit an instruction for another's symbol.
+(define (opt-reach-test-value [only : i64] [n : i64]) : ir.CompilerIrValue
+  (if (= n only)
+    (Function (opt-reach-test-symbol n))
+    (Var n)))
+
+(define (opt-reach-test-two [only : i64]) : ir.CompilerIrCallArgs
+  (ir.compiler-ir-call-args-two
+    (opt-reach-test-value only 0)
+    (opt-reach-test-value only 1)))
+
+;; Visit each sample alone. Each has `operands` operands, counting a direct
+;; callee, so `reach_f<only>` is reached exactly when it is one of those.
+;; Answers `seen` with the opcodes of the samples added.
+(define (opt-reach-test-samples
+  [index : (& opt.OptFunctionIndex)]
+  [seen : i64]
+  [only : i64]
+  [operands : i64]
+  [instrs : ir.CompilerIrInstrSeq]) : i64
+  (for [at (iterator.range 0 instrs.len)]
+    (let
+      [instr (ir.compiler-ir-instr-seq-borrow instrs at)]
+      [opcode : i64 (opt-reach-test-opcode instr)]
+      [state : opt.OptReachState (opt-reach-test-state)]
+      (opt.opt-reach-instr
+        index
+        (&mut (ir.compiler-ir-use-list-new))
+        (&mut state)
+        instr)
+      (test.assert-true
+        (=
+          (< only operands)
+          (match (opt.opt-function-index-slot
+            index
+            (opt-reach-test-symbol only))
+            [(Some slot) (opt_i64_i64_map.contains? (& state.reachable) slot)]
+            [(None) false]))
+        (str_cat.str-cat
+          "opcode "
+          (string.int->string opcode)
+          " reaches operand "
+          (string.int->string only)))
+      (set! seen (bit-or seen (shl 1 opcode)))))
+  seen)
+
+(define (opt-reach-test-state) : opt.OptReachState
+  (opt.OptReachState
+    (opt_i64_i64_map.with-capacity 8)
+    (opt.opt-reach-worklist-new)
+    (opt_i64_i64_map.with-capacity 8)
+    0
+    (opt_i64_i64_map.with-capacity 8)))
+
+(define (opt-reach-test-abi) : ir.CompilerIrSpmdPrivateAbi
+  (ir.CompilerIrSpmdPrivateAbi
+    (ir.CompilerIrSpmdPrivateAbiSchema.V1)
+    (opt-reach-test-symbol 3)
+    (ir.CompilerIrSpmdBackend.Avx2)
+    4
+    (ir.CompilerIrSpmdPrivateParamSeq
+      (__tl_make-array ir.CompilerIrSpmdPrivateParam 0)
+      0)
+    (ir.CompilerIrSpmdPrivateIndex.None)
+    (ir.CompilerIrSpmdPrivateResult.Unit)))
+
+(test
+  reach-visits-every-symbol-carrying-opcode
+  (let
+    [functions : ir.CompilerIrFunctionSeq (ir.compiler-ir-function-seq-empty)]
+    [stored : i64 (opt-test-symbol "reach_stored")]
+    [seen : i64 0]
+    (for [n (iterator.range 0 4)]
+      (set!
+        functions
+        (ir.compiler-ir-function-seq-prepend
+          (&
+            (opt-test-function-symbol
+              (opt-reach-test-symbol n)
+              (opt-callgraph-return-instrs)))
+          (& functions))))
+    (let
+      [index : opt.OptFunctionIndex
+        (opt.opt-function-index-build (& functions))]
+      (for [only (iterator.range 0 4)]
+        (set! seen 0)
+        (set!
+          seen
+          (opt-reach-test-samples
+            (& index)
+            seen
+            only
+            1
+            (opt-test-instrs
+              (ir.CompilerIrInstr.Mov 9 (opt-reach-test-value only 0) (I64))
+              (ir.CompilerIrInstr.Load 9 (opt-reach-test-value only 0) (I64))
+              (ir.CompilerIrInstr.Cast
+                9
+                (opt-reach-test-value only 0)
+                (I64)
+                (I64))
+              (ir.CompilerIrInstr.Bitcast
+                9
+                (opt-reach-test-value only 0)
+                (I64)
+                (I64))
+              (ir.CompilerIrInstr.UnOp
+                9
+                (Neg)
+                (opt-reach-test-value only 0)
+                (I64))
+              (ir.CompilerIrInstr.Splat 9 (opt-reach-test-value only 0) 4 (I64))
+              (ir.CompilerIrInstr.VectorReduce
+                9
+                (Sum)
+                (opt-reach-test-value only 0)
+                4
+                (I64))
+              (ir.CompilerIrInstr.MaskNot 9 (opt-reach-test-value only 0) 4)
+              (ir.CompilerIrInstr.MaskReduce
+                9
+                (Any)
+                (opt-reach-test-value only 0)
+                4)
+              (ir.CompilerIrInstr.Xgetbv 9 (opt-reach-test-value only 0))
+              (ir.CompilerIrInstr.Word 9 (opt-reach-test-value only 0) 0 (I64))
+              (ir.CompilerIrInstr.Store
+                stored
+                (opt-reach-test-value only 0)
+                (I64))
+              (ir.CompilerIrInstr.Branch (opt-reach-test-value only 0) 1 2)
+              (ir.CompilerIrInstr.TotalEnumBranch
+                (opt-reach-test-value only 0)
+                1
+                2)
+              (ir.CompilerIrInstr.Return (Some (opt-reach-test-value only 0)))
+              (ir.CompilerIrInstr.Switch
+                (opt-reach-test-value only 0)
+                1
+                (ir.compiler-ir-switch-case-seq1 (Case 0 1))
+                2)
+              (ir.CompilerIrInstr.TotalEnumSwitch
+                (opt-reach-test-value only 0)
+                1
+                (ir.compiler-ir-switch-case-seq1 (Case 0 1))
+                2
+                3))))
+        (set!
+          seen
+          (opt-reach-test-samples
+            (& index)
+            seen
+            only
+            2
+            (opt-test-instrs
+              (ir.CompilerIrInstr.Gep
+                9
+                (opt-reach-test-value only 0)
+                (opt-reach-test-value only 1)
+                (I64))
+              (ir.CompilerIrInstr.BinOp
+                9
+                (Add)
+                (opt-reach-test-value only 0)
+                (opt-reach-test-value only 1)
+                (I64))
+              (ir.CompilerIrInstr.MaskBinOp
+                9
+                (And)
+                (opt-reach-test-value only 0)
+                (opt-reach-test-value only 1)
+                4)
+              (ir.CompilerIrInstr.VectorLoad
+                9
+                (opt-reach-test-value only 0)
+                (opt-reach-test-value only 1)
+                4
+                (I64))
+              (ir.CompilerIrInstr.TailMask
+                9
+                (opt-reach-test-value only 0)
+                (opt-reach-test-value only 1)
+                4)
+              (ir.CompilerIrInstr.CpuId
+                9
+                (opt-reach-test-value only 0)
+                (opt-reach-test-value only 1)
+                0)
+              (ir.CompilerIrInstr.Syscall 9 (opt-reach-test-two only))
+              (ir.CompilerIrInstr.Phi
+                9
+                (ir.compiler-ir-phi-input-seq-prepend
+                  (opt-reach-test-value only 0)
+                  1
+                  (&
+                    (ir.compiler-ir-phi-input-seq-prepend
+                      (opt-reach-test-value only 1)
+                      2
+                      (& (ir.compiler-ir-phi-input-seq-empty)))))
+                (I64))
+              (ir.CompilerIrInstr.Pack
+                9
+                (ir.compiler-ir-value-seq2
+                  (opt-reach-test-value only 0)
+                  (opt-reach-test-value only 1))
+                (I64))
+              (ir.CompilerIrInstr.StoreOwned
+                (opt-reach-test-value only 0)
+                (opt-reach-test-value only 1)
+                (I64))
+              (ir.CompilerIrInstr.StorePtr
+                (opt-reach-test-value only 0)
+                (opt-reach-test-value only 1)
+                (I64))
+              (ir.CompilerIrInstr.CopyBytes
+                (opt-reach-test-value only 0)
+                (opt-reach-test-value only 1)
+                8)
+              (ir.CompilerIrInstr.BoundsCheck
+                (opt-reach-test-value only 0)
+                (opt-reach-test-value only 1)
+                0)
+              (ir.ir-instr-vector-bin-op
+                9
+                (Add)
+                (opt-reach-test-value only 0)
+                (opt-reach-test-value only 1)
+                4
+                (I64))
+              (ir.ir-instr-vector-un-op-masked
+                9
+                (Neg)
+                (opt-reach-test-value only 0)
+                (Some (opt-reach-test-value only 1))
+                4
+                (I64))
+              (ir.ir-instr-vector-prefix
+                9
+                (Sum)
+                (opt-reach-test-value only 0)
+                (opt-reach-test-value only 1)
+                4
+                (I64))
+              (ir.ir-instr-vector-compare
+                9
+                (Add)
+                (opt-reach-test-value only 0)
+                (opt-reach-test-value only 1)
+                4
+                (I64)))))
+        (set!
+          seen
+          (opt-reach-test-samples
+            (& index)
+            seen
+            only
+            3
+            (opt-test-instrs
+              (ir.CompilerIrInstr.Call
+                9
+                (opt-reach-test-symbol 2)
+                (opt-reach-test-two only)
+                (I64))
+              (ir.CompilerIrInstr.TailCall
+                (opt-reach-test-symbol 2)
+                (opt-reach-test-two only)
+                (I64))
+              (ir.ir-instr-call-indirect
+                9
+                (opt-reach-test-value only 2)
+                (opt-reach-test-two only)
+                (I64))
+              (ir.ir-instr-call-indirect-c
+                9
+                (opt-reach-test-value only 2)
+                (opt-reach-test-two only)
+                (I64))
+              (ir.CompilerIrInstr.TailCallIndirect
+                (opt-reach-test-value only 2)
+                (opt-reach-test-two only)
+                (I64))
+              (ir.ir-instr-call-cabi-store-result
+                (opt-reach-test-value only 0)
+                (opt-reach-test-symbol 2)
+                (One (opt-reach-test-value only 1))
+                (ir.CompilerIrCAbiReturnSlotSeq
+                  (__tl_make-array ir.CompilerIrCAbiReturnSlot 0)
+                  0))
+              (ir.ir-instr-call-indirect-cabi-store-result
+                (opt-reach-test-value only 0)
+                (opt-reach-test-value only 2)
+                (One (opt-reach-test-value only 1))
+                (ir.CompilerIrCAbiReturnSlotSeq
+                  (__tl_make-array ir.CompilerIrCAbiReturnSlot 0)
+                  0))
+              (ir.ir-instr-select
+                9
+                (opt-reach-test-value only 0)
+                (opt-reach-test-value only 1)
+                (opt-reach-test-value only 2)
+                4
+                (I64))
+              (ir.ir-instr-float-mul-add
+                9
+                (opt-reach-test-value only 0)
+                (opt-reach-test-value only 1)
+                (opt-reach-test-value only 2)
+                (F64))
+              (ir.ir-instr-vector-store
+                (opt-reach-test-value only 0)
+                (opt-reach-test-value only 1)
+                (opt-reach-test-value only 2)
+                4
+                (I64))
+              (ir.ir-instr-predicated-load
+                9
+                (opt-reach-test-value only 0)
+                (opt-reach-test-value only 1)
+                (opt-reach-test-value only 2)
+                4
+                (I64))
+              (ir.ir-instr-gather-load
+                9
+                (opt-reach-test-value only 0)
+                (opt-reach-test-value only 1)
+                (opt-reach-test-value only 2)
+                false
+                4
+                (I64)))))
+        (set!
+          seen
+          (opt-reach-test-samples
+            (& index)
+            seen
+            only
+            4
+            (opt-test-instrs
+              (ir.ir-instr-predicated-store
+                (opt-reach-test-value only 0)
+                (opt-reach-test-value only 1)
+                (opt-reach-test-value only 2)
+                (opt-reach-test-value only 3)
+                4
+                (I64))
+              (ir.ir-instr-vector-shuffle
+                9
+                (opt-reach-test-value only 0)
+                (opt-reach-test-value only 1)
+                (Some (opt-reach-test-value only 2))
+                (opt-reach-test-value only 3)
+                4
+                (I64))
+              (ir.ir-instr-spmd-call-with-origin
+                (opt-reach-test-symbol 3)
+                (ir.CompilerIrSpmdBackend.Avx2)
+                4
+                (opt-reach-test-value only 0)
+                (ir.compiler-ir-spmd-call-arg-seq2
+                  (Arg (Uniform) (opt-reach-test-value only 1) (I64))
+                  (Arg (Varying) (opt-reach-test-value only 2) (I64)))
+                (ir.CompilerIrSpmdCallResult.Unit)
+                (ir.CompilerIrSpmdCallOrigin.Private (box (opt-reach-test-abi)))))))
+        (test.assert-i64-eq
+          seen
+          (- (shl 1 opt-reach-test-opcode-count) 1)
+          "every opcode with a value operand has a sample"))
+      ;; A store whose value names no symbol still names its global.
+      (let
+        [state : opt.OptReachState (opt-reach-test-state)]
+        (opt.opt-reach-instr
+          (& index)
+          (&mut (ir.compiler-ir-use-list-new))
+          (&mut state)
+          (& (ir.CompilerIrInstr.Store stored (I64 1) (I64))))
+        (test.assert-true
+          (and
+            (opt_i64_i64_map.contains?
+              (& state.globals)
+              (ir.compiler-ir-symbol-id stored))
+            (= (opt_i64_i64_map.len (& state.reads)) 0))
+          "a store of a constant still names its global, as a store only")))))

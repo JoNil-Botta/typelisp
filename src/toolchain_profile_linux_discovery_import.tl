@@ -45,7 +45,9 @@
 (import stdlib.vector)
 (import (vector.vector String) as svec)
 
-;: Version of the admitted translation table.
+;: Version of the admitted translation table. It keys stored profiles
+;: (`toolchain_profile_store`): any change to the import must bump it, or users
+;: keep the profiles the old import produced.
 (define translation-version : u32
   1)
 

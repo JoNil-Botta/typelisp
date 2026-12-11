@@ -3,13 +3,14 @@
 ;; dynamic ET_EXEC through the internal dynamic link driver, under the
 ;; dyn-nonpie mode of a sealed toolchain profile: its start and end files,
 ;; runtime libraries, loader and PT_INTERP spelling, and its library search
-;; roots. `acquire-profile` derives that profile from the configured C driver
-;; by in-process discovery and import (about fifteen driver probes), which
-;; run in the link's cancel scope; a persisted profile cached by driver
-;; identity (#11469) replaces only that function. Before the link, every
-;; sealed file's digest is checked against its profile row; the link then
-;; reads the files again, so a change between the two is not caught (#11469
-;; closes that window).
+;; roots. `acquire-profile` reuses the profile the user cache's
+;; `toolchain_profile_store` holds for the C driver's pinned identity (path,
+;; size, SHA-256) and the discovery probe-matrix and translation versions;
+;; otherwise, or when a sealed file no longer matches, it derives the profile
+;; by in-process discovery and import (about fifteen driver probes, run in the
+;; link's cancel scope) and stores it. Before the link, every sealed file's
+;; digest is checked against its profile row; the link then reads the files
+;; again, so a change between the two is not caught.
 (import native_link_manifest_types as n)
 (import toolchain_profile_probe as probe)
 (import toolchain_profile_linux_discovery as discovery)
@@ -17,6 +18,7 @@
 (import toolchain_profile_linux_discovery_import as discovery_import)
 (import toolchain_profile_linux_import_types as t)
 (import toolchain_profile_revalidate as rv)
+(import toolchain_profile_store as store)
 (import linker_elf_dynamic_link as driver)
 (import linker_elf_dynamic_bind as bind)
 (import linker_elf_static as static_elf)
@@ -38,18 +40,25 @@
   (profile n.NativeToolchainProfile)
   (bindings rv.ToolchainRootBindings))
 
+;: `Ok` carries the profile's provenance line. `Interrupted`: the link's
+;: cancel scope was interrupted while discovery probed the C driver; the
+;: running probe tree was terminated.
 (defenum ProfileResult
-  (Ok SealedProfile)
+  (:must-use)
+  (Ok SealedProfile String)
   (Err String)
   (Interrupted))
 
-;: `Interrupted`: the link's cancel scope was interrupted while discovery
-;: probed the C driver; the running probe tree was terminated.
+;: A discovered profile with its canonical frame, store key and probe count.
+(defenum DiscoverResult
+  (Discovered SealedProfile (__tl_dyn-array u8) String i64)
+  (DiscoverFailed String)
+  (DiscoverInterrupted))
+
 (defenum LinkResult
   (:must-use)
   (Ok)
-  (Err String)
-  (Interrupted))
+  (Err String))
 
 ;: The link's cancel scope: `cancelled?` of `mask` reports a deferred
 ;: interrupt when `mask` is zero or more; -1 is no scope.
@@ -76,34 +85,41 @@
     (svec.new)
     (svec.new)))
 
+;: The store key of the dyn-nonpie profile discovered from the driver at
+;: `driver-path` with `size` bytes and SHA-256 `digest` (hex).
+(define (store-key [driver-path : (& str)] [size : i64] [digest : (& str)]) : String
+  (cat.str-cat
+    "linux-driver-discovery mode dyn-nonpie probe-matrix "
+    (string.int->string (cast discovery.probe-matrix-version : i64))
+    " translation "
+    (string.int->string (cast discovery_import.translation-version : i64))
+    " floor 1.0.0 profile build size "
+    (string.int->string size)
+    " sha256 "
+    (string.copy digest)
+    " driver "
+    (string.copy driver-path)))
+
 ;: The dyn-nonpie profile of the C driver at `driver-path`, a GCC- or
 ;: Clang-compatible x86-64 Linux driver, probed in a private directory beneath
 ;: `scratch`. The build declares no C runtime floor; 1.0 is the least the
 ;: importer admits and records.
-(define (acquire-profile
+(define (discover-profile
   [driver-path : (& str)]
   [scratch : (& str)]
-  [cancel : (& CancelScope)]) : ProfileResult
-  (unless
-    (fs.path-absolute? driver-path)
-    (return
-      (Err
-        (cat.str-cat
-          "the C driver `"
-          (string.copy driver-path)
-          "` is not an absolute path; it was not found on PATH (set TYPELISP_LINUX_CC or CC)"))))
+  [cancel : (& CancelScope)]) : DiscoverResult
   (let
     [request : d.LinuxDiscoveredImportRequest
       (match (discover driver-path (d.DialectGcc) scratch cancel)
         [(OkLinuxDiscovery found) found]
         [(ErrLinuxDiscovery gcc-why)
-          (when (interrupted? cancel) (return (Interrupted)))
+          (when (interrupted? cancel) (return (DiscoverInterrupted)))
           (match (discover driver-path (d.DialectClang) scratch cancel)
             [(OkLinuxDiscovery found) found]
             [(ErrLinuxDiscovery clang-why)
-              (when (interrupted? cancel) (return (Interrupted)))
+              (when (interrupted? cancel) (return (DiscoverInterrupted)))
               (return
-                (Err
+                (DiscoverFailed
                   (cat.str-cat
                     "toolchain discovery of "
                     (string.copy driver-path)
@@ -116,15 +132,16 @@
       (n.RuntimeVersion (cast 1 : u32) (cast 0 : u32) (cast 0 : u32))
       "build")
       [(ErrImportPlan why)
-        (Err (cat.str-cat "toolchain profile import failed: " why))]
+        (DiscoverFailed (cat.str-cat "toolchain profile import failed: " why))]
       [(OkImportPlan planned)
         (match (discovery_import.import-plan (& planned))
           [(ErrImportRun why)
-            (Err (cat.str-cat "toolchain profile import failed: " why))]
+            (DiscoverFailed
+              (cat.str-cat "toolchain profile import failed: " why))]
           [(OkImportRun run)
             (match run.outcome
               [(ErrLinuxImport error)
-                (Err
+                (DiscoverFailed
                   (cat.str-cat
                     "toolchain profile import rejected "
                     error.field
@@ -141,19 +158,95 @@
                         [_ false])
                       (return
                         (match (& outcome.status)
-                          [(ModeProfile profile _ _)
-                            (Ok
+                          [(ModeProfile profile frame _)
+                            (Discovered
                               (SealedProfile
                                 (n.clone-native-toolchain-profile profile)
                                 (rv.ToolchainRootBindings
                                   rv.bindings-version
-                                  (rv.copy-roots (& planned.roots)))))]
+                                  (rv.copy-roots (& planned.roots))))
+                              (store.copy-array frame)
+                              (store-key
+                                driver-path
+                                request.driver.size
+                                (& request.driver.digest))
+                              request.metrics.probes)]
                           [(ModeNotSupported _)
-                            (Err
+                            (DiscoverFailed
                               (cat.str-cat
                                 "toolchain profile lacks the dyn-nonpie mode: "
                                 (string.copy (& (array-ref planned.reasons 1)))))])))))
-                (Err "toolchain profile lacks the dyn-nonpie mode")])])])))
+                (DiscoverFailed "toolchain profile lacks the dyn-nonpie mode")])])])))
+
+;: The C driver's dyn-nonpie profile with every sealed file revalidated,
+;: and its provenance: reused from the user cache's store, or discovered
+;: (with its probe count). A stored profile is reused only under the
+;: driver's current identity and while every sealed file still matches its
+;: row; otherwise discovery runs and its profile replaces the entry (a store
+;: that cannot be written only costs the next build its reuse).
+(define (acquire-profile
+  [driver-path : (& str)]
+  [scratch : (& str)]
+  [cancel : (& CancelScope)]) : ProfileResult
+  (unless
+    (fs.path-absolute? driver-path)
+    (return
+      (Err
+        (cat.str-cat
+          "the C driver `"
+          (string.copy driver-path)
+          "` is not an absolute path; it was not found on PATH (set TYPELISP_LINUX_CC or CC)"))))
+  (let
+    [dir : String (store.cache-dir)]
+    [entry : String
+      (if (string.eq (& dir) "")
+        ""
+        (store.entry-path (& dir) driver-path "dyn-nonpie"))]
+    (unless
+      (string.eq (& entry) "")
+      (match (probe.acquire driver-path (& (probe.default-limits)))
+        [(OkPinnedExecutable pinned)
+          (match (store.load-revalidated
+            (& entry)
+            (& (store-key driver-path pinned.size (& pinned.digest))))
+            [(Loaded stored)
+              (return
+                (Ok
+                  (SealedProfile stored.profile stored.bindings)
+                  "toolchain profile: reused, 0 probes"))]
+            [(Stale _) unit])]
+        [(ErrPinnedExecutable _) unit]))
+    (match (discover-profile driver-path scratch cancel)
+      [(DiscoverInterrupted) (Interrupted)]
+      [(DiscoverFailed why) (Err why)]
+      [(Discovered sealed frame key probes)
+        (let
+          [stored : store.StoredProfile
+            (store.StoredProfile sealed.profile frame sealed.bindings)]
+          [stale : String (store.stale-file (& stored))]
+          (unless
+            (string.eq (& stale) "")
+            (return
+              (Err
+                (cat.str-cat
+                  "toolchain profile file changed since it was sealed: "
+                  stale))))
+          (unless
+            (string.eq (& entry) "")
+            (let
+              [_ignored : String
+                (store.save!
+                  (& entry)
+                  (& key)
+                  (& stored.frame)
+                  (& stored.bindings))]
+              unit))
+          (Ok
+            (SealedProfile stored.profile stored.bindings)
+            (cat.str-cat
+              "toolchain profile: discovered, "
+              (string.int->string probes)
+              " probes")))])))
 
 ;; The host path of a profile path: its root's binding joined with it.
 (define (host-path [s : (& s SealedProfile)] [path : (& n.NativePathRef)]) : String
@@ -589,15 +682,12 @@
       [(OkIoUnit) (Ok)])))
 
 ;: Link `obj` with the C runtime, the libraries, raw input paths and archives
-;: into the dynamic ET_EXEC `out`, under the dyn-nonpie profile of the C
-;: driver at `driver-path`; `debug?` keeps the program object's DWARF (the
+;: into the dynamic ET_EXEC `out`, under `sealed`, the C driver's acquired
+;: dyn-nonpie profile; `debug?` keeps the program object's DWARF (the
 ;: dependency archives' is stripped: one compilation unit is linked).
-;: `library-path` is the dispatch-time LIBRARY_PATH. Discovery's probes run
-;: in `cancel`: an interrupt terminates the running probe and returns
-;: `Interrupted`.
+;: `library-path` is the dispatch-time LIBRARY_PATH.
 (define (link!
-  [driver-path : (& str)]
-  [scratch : (& str)]
+  [sealed : (& SealedProfile)]
   [obj : (& str)]
   [out : (& str)]
   [libs : (& process.ProcessStringList)]
@@ -605,101 +695,72 @@
   [library-path : (& str)]
   [raw-args : (& process.ProcessStringList)]
   [archives : (& process.ProcessStringList)]
-  [debug? : bool]
-  [cancel : (& CancelScope)]) : LinkResult
+  [debug? : bool]) : LinkResult
   (let
-    [sealed : SealedProfile
-      (match (acquire-profile driver-path scratch cancel)
-        [(Ok value) value]
-        [(Err why) (return (Err why))]
-        [(Interrupted) (return (Interrupted))])]
-    ;; A digest check of every sealed file against its row; the link reads
-    ;; the files again afterwards (#11469 closes that window).
-    (match (rv.revalidate
-      (& sealed.bindings)
-      (& (rv.profile-seals (& sealed.profile)))
-      false
-      rv.max-total-bytes)
-      [(InventoryRejected why)
-        (return
-          (Err
-            (cat.str-cat
-              "toolchain profile file changed since it was sealed: "
-              (rv.rejection-text (& why)))))]
+    [planned : (Tuple LinkResult Inputs)
+      (link-inputs sealed obj libs search-dirs library-path raw-args archives)]
+    [inputs : Inputs (tuple-ref planned 1)]
+    (match (tuple-ref planned 0)
+      [(Err why) (return (Err why))]
       [_ unit])
     (let
-      [planned : (Tuple LinkResult Inputs)
-        (link-inputs
-          (& sealed)
-          obj
-          libs
-          search-dirs
-          library-path
-          raw-args
-          archives)]
-      [inputs : Inputs (tuple-ref planned 1)]
-      (match (tuple-ref planned 0)
-        [(Err why) (return (Err why))]
-        [_ unit])
-      (let
-        [request : driver.Request
-          (driver.Request
-            (bind.Policy
-              (bind.DynamicExec)
-              false
-              true
-              (bind.ExportReferenced)
-              (__tl_make-array String 0))
-            (n.NativeLinkSemanticInput
-              (n.NativeLinkManifest
-                (cast 1 : u32)
-                (cast 0 : u32)
-                (n.LinuxX86_64)
-                (string.copy (& sealed.profile.target-triple))
-                (n.SysVAMD64)
-                (n.DynamicExecutable)
-                "typelisp.build"
-                (n.ProfileIdentity
-                  (string.copy (& sealed.profile.id))
-                  sealed.profile.version
-                  (n.ContentIdentity (cast 1 : u32) (make-array u8 32)))
-                (n.HermeticInputs)
-                (__tl_make-array n.LogicalRoot 0)
-                (__tl_make-array (relro-default)))
-              sealed.profile)
-            (to-array (& inputs.paths))
-            (bool-array (& inputs.as-needed))
-            inputs.group-start
-            inputs.group-end
-            (to-array (& inputs.named))
-            "_start"
-            (if debug?
-              inputs.object
-              -1))]
-        (match (driver.link (& request))
-          [(Err why) (Err why)]
-          [(Ok image)
-            (let
-              [bytes : byte_buf.ByteBuf (byte_buf.from-array image.bytes)]
-              (match (static_elf.publish out (byte_buf.as-bytes (& bytes)))
-                [(Ok)
-                  (let
-                    [prefix : String (env.var-value link-inputs-variable)]
-                    ;; The image is published: a sidecar failure only warns.
-                    (unless
-                      (string.eq (& prefix) "")
-                      (match (write-link-inputs! (& prefix) obj (& inputs))
-                        [(Err why)
-                          (let
-                            [warning : String
-                              (cat.str-cat
-                                "warning: "
-                                (string.copy (& link-inputs-variable))
-                                " sidecar not written: "
-                                why
-                                "\n")]
-                            (io.stderr-write
-                              (byte_buf.str-as-bytes (& warning))))]
-                        [_ unit]))
-                    (Ok))]
-                [(Err why) (Err why)]))])))))
+      [request : driver.Request
+        (driver.Request
+          (bind.Policy
+            (bind.DynamicExec)
+            false
+            true
+            (bind.ExportReferenced)
+            (__tl_make-array String 0))
+          (n.NativeLinkSemanticInput
+            (n.NativeLinkManifest
+              (cast 1 : u32)
+              (cast 0 : u32)
+              (n.LinuxX86_64)
+              (string.copy (& sealed.profile.target-triple))
+              (n.SysVAMD64)
+              (n.DynamicExecutable)
+              "typelisp.build"
+              (n.ProfileIdentity
+                (string.copy (& sealed.profile.id))
+                sealed.profile.version
+                (n.ContentIdentity (cast 1 : u32) (make-array u8 32)))
+              (n.HermeticInputs)
+              (__tl_make-array n.LogicalRoot 0)
+              (__tl_make-array (relro-default)))
+            (n.clone-native-toolchain-profile (& sealed.profile)))
+          (to-array (& inputs.paths))
+          (bool-array (& inputs.as-needed))
+          inputs.group-start
+          inputs.group-end
+          (to-array (& inputs.named))
+          "_start"
+          (if debug?
+            inputs.object
+            -1))]
+      (match (driver.link (& request))
+        [(Err why) (Err why)]
+        [(Ok image)
+          (let
+            [bytes : byte_buf.ByteBuf (byte_buf.from-array image.bytes)]
+            (match (static_elf.publish out (byte_buf.as-bytes (& bytes)))
+              [(Ok)
+                (let
+                  [prefix : String (env.var-value link-inputs-variable)]
+                  ;; The image is published: a sidecar failure only warns.
+                  (unless
+                    (string.eq (& prefix) "")
+                    (match (write-link-inputs! (& prefix) obj (& inputs))
+                      [(Err why)
+                        (let
+                          [warning : String
+                            (cat.str-cat
+                              "warning: "
+                              (string.copy (& link-inputs-variable))
+                              " sidecar not written: "
+                              why
+                              "\n")]
+                          (io.stderr-write (byte_buf.str-as-bytes (& warning))))]
+                      [_ unit]))
+                  (Ok))]
+              [(Err why) (Err why)]))]))))

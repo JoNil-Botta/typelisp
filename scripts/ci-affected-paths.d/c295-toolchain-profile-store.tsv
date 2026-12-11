@@ -1,0 +1,5 @@
+path	required	advisory	reason
+src/toolchain_profile_store.tl	stage2-native-integration-corpus,stage2-elf-dynamic-image-oracle	@compiler	Persisted sealed toolchain profile records (#11469); the build reuses them in the dynamic image oracle.
+src/native_link_manifest_profile_codec.tl	stage2-native-integration-corpus,stage2-elf-dynamic-image-oracle	@compiler	Canonical profile record decoder the profile store loads through.
+tests/integration/toolchain_store_records.tl	stage2-native-integration-corpus	@corpus	Fake-root profile store fixture run as an integration row.
+tests/integration/manifest.d/toolchain-store-records.manifest	stage2-native-integration-corpus	@corpus	Selects the profile store fixture.

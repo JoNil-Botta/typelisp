@@ -16,6 +16,10 @@ TL=${TYPELISP_BIN:?compiler required}
 WORK="$ROOT/target/exp/elf-dynamic-image"
 rm -rf "$WORK"
 mkdir -p "$WORK"
+# Builds store sealed toolchain profiles under the user cache root: keep the
+# gate's own.
+XDG_CACHE_HOME="$WORK/cache"
+export XDG_CACHE_HOME
 fail() {
     echo "ELF dynamic image oracle: $1" >&2
     exit 1
@@ -425,6 +429,34 @@ diff -u "$WORK/exec-typelisp.lld.view" "$WORK/exec-typelisp.view" >&2 \
     || fail "TypeLisp ET_EXEC's loader view differs from ld.lld's"
 exec_view exec-typelisp
 expect "$WORK/exec-typelisp.view" '^R R_X86_64_JUMP_SLOT cos@GLIBC_2\.2\.5$'
+
+# The build reuses the sealed dyn-nonpie profile stored for the C driver's
+# identity (#11469): no probe runs until the driver's bytes or a file its
+# profile seals change. A copied clang driver, with copies of as, ld and ar
+# in its program directory, is a toolchain the gate may change.
+mkdir "$WORK/driver"
+cp -L "$CLANG" "$WORK/driver/cc"
+for tool in as ld ar; do
+    cp -L "$(command -v "$tool")" "$WORK/driver/$tool"
+done
+store_build() {
+    TYPELISP_LINUX_CC="$WORK/driver/cc" TYPELISP_SYSROOT="$sysroot" "$TL" build \
+        "$SRC/dynamic-exec-main.tl" --link-lib m -o "$WORK/store-exec" \
+        --link-explain "$WORK/store.explain"
+    tail -n 1 "$WORK/store.explain" | grep -Eq -- "^toolchain profile: $1\$" \
+        || fail "profile store, $2: $(tail -n 1 "$WORK/store.explain")"
+    status=0
+    "$WORK/store-exec" one two > /dev/null || status=$?
+    [ "$status" -eq 42 ] || fail "profile store, $2: program exited with $status"
+}
+store_build 'discovered, [1-9][0-9]* probes' "first build"
+store_build 'reused, 0 probes' "unchanged driver"
+printf '\0' >> "$WORK/driver/cc"
+store_build 'discovered, [1-9][0-9]* probes' "changed driver"
+store_build 'reused, 0 probes' "changed driver, stored again"
+printf '\0' >> "$WORK/driver/ld"
+store_build 'discovered, [1-9][0-9]* probes' "changed sealed linker"
+store_build 'reused, 0 probes' "changed sealed linker, stored again"
 
 # A library that is a linker script naming its inputs by bare name and by
 # `-l`, as ncurses' libncursesw.so does (`INPUT(libncursesw.so.6 -ltinfo)`):

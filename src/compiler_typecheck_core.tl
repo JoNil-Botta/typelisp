@@ -57736,11 +57736,9 @@
   [env : TcTypeEnv]
   [a-region : i64]
   [b-region : i64]) : bool
-  (if (or
-    (tc-selected-arena-region? env a-region)
-    (tc-selected-arena-region? env b-region))
-    (not (and (= a-region b-region) (tc-selected-arena-region? env a-region)))
-    false))
+  (and
+    (!= a-region b-region)
+    (or (tc-mut-arena-region? env a-region) (tc-mut-arena-region? env b-region))))
 
 ;; A `&mut` coerced into an arena region gives that arena's storage to the
 ;; place it borrows: a growing push through it allocates there. Only a `&mut`
@@ -57751,7 +57749,15 @@
   [actual-region : i64]) : bool
   (and
     (!= expected-region actual-region)
-    (tc-selected-arena-region? env expected-region)))
+    (tc-mut-arena-region? env expected-region)))
+
+;; `tc-selected-arena-region?` for a `&mut` region. A `&mut` call argument's
+;; region is almost always the call temporary, which is never an arena's region;
+;; answering it without the environment walk keeps the rule off the hot path.
+(define (tc-mut-arena-region? [env : TcTypeEnv] [region : i64]) : bool
+  (and
+    (!= region (tc-call-temporary-lifetime-id))
+    (tc-selected-arena-region? env region)))
 
 ;; `tc-mut-region-into-arena?` for a nominal's lifetime arguments that its
 ;; declaration uses as a `&mut` region.

@@ -447,7 +447,7 @@
                   (Err
                     (cat.str-cat
                       "unsupported COMDAT selection NEWEST (7) for section "
-                      (string.copy (& (array-ref o.sections.slots sec).name))
+                      (explain.quoted (& (array-ref o.sections.slots sec).name))
                       " in "
                       (object-label
                         origin
@@ -503,7 +503,7 @@
                           (& k.name)
                           (+ base sec)
                           prior)
-                        (rc.displace! policy g prior)]
+                        (try (rc.displace! policy g prior))]
                       [(Conflict first why)
                         (explain.note!
                           (&mut g.explain)
@@ -518,7 +518,7 @@
                               (graph.DuplicateSymbol)
                               (cat.str-cat
                                 "duplicate symbol: "
-                                (string.copy (& k.name))
+                                (explain.quoted (& k.name))
                                 " ("
                                 why
                                 ")"

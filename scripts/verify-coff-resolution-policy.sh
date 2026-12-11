@@ -47,24 +47,26 @@ comdat() {
     } | asm "$1"
 }
 
-# The target of the first RIP-relative `movl` in the 16 bytes at $2.
+# The target of the first RIP-relative `movl` in the 16 bytes at $2, before
+# any `ret`.
 rip_load() {
     llvm-objdump -d --no-show-raw-insn --start-address=$2 --stop-address=$(($2 + 16)) "$1" |
-        awk '!found && /movl/ && /# 0x/ { sub(/.*# /, ""); print $1; found = 1 }'
+        awk '$2 ~ /^ret/ { done = 1 } !done && /movl/ && /# 0x/ { sub(/.*# /, ""); print $1; done = 1 }'
 }
 
-# The dword the entry point's first RIP-relative load reads, or its first
-# callee's when the entry only calls.
+# The dword the entry point's first RIP-relative load reads, or else the
+# first such load of its callees, in call order.
 loaded() {
     base=$(llvm-readobj --file-headers "$1" | awk '$1 == "ImageBase:" { print $2 }')
     entry=$(llvm-readobj --file-headers "$1" | awk '$1 == "AddressOfEntryPoint:" { print $2 }')
     start=$((base + entry))
     target=$(rip_load "$1" $start)
     if [ -z "$target" ]; then
-        # An entry that only calls: read the callee's load.
-        callee=$(llvm-objdump -d --no-show-raw-insn --start-address=$start --stop-address=$((start + 16)) "$1" |
-            awk '!found && $2 ~ /^call/ { print $3; found = 1 }')
-        [ -z "$callee" ] || target=$(rip_load "$1" $((callee)))
+        for callee in $(llvm-objdump -d --no-show-raw-insn --start-address=$start --stop-address=$((start + 16)) "$1" |
+            awk '$2 ~ /^ret/ { done = 1 } !done && $2 ~ /^call/ { print $3 }'); do
+            target=$(rip_load "$1" $((callee)))
+            [ -z "$target" ] || break
+        done
     fi
     [ -n "$target" ] || { echo "$1: no RIP-relative load at the entry point" >&2; return 1; }
     # `-s` dumps whole sections, 16 bytes a row; a dword may straddle rows.
@@ -100,12 +102,17 @@ check() {
     lib=
     if [ "$#" -gt 0 ]; then
         lib="$W/$name.lib"
-        set -- $(for member in "$@"; do printf '%s ' "$W/$member.obj"; done)
+        count=$#
+        while [ "$count" -gt 0 ]; do
+            set -- "$@" "$W/$1.obj"
+            shift
+            count=$((count - 1))
+        done
         llvm-ar rcs "$lib" "$@"
     fi
     ours=fail
     status=0
-    "$WATCHDOG" -k 5 "$LIMIT" "$ORACLE" "$W/$primary.obj" "$W/$name.exe" $lib 2>"$W/$name.log" || status=$?
+    "$WATCHDOG" -k 5 "$LIMIT" "$ORACLE" "$W/$primary.obj" "$W/$name.exe" ${lib:+"$lib"} 2>"$W/$name.log" || status=$?
     timed_out "$name: internal PE link" "$status"
     [ "$status" != 0 ] || ours=$(loaded "$W/$name.exe")
     if [ -z "$without_reference" ]; then
@@ -214,6 +221,37 @@ for image in "$W/associative-chain.exe" "$W/associative-chain.lld.exe"; do
     if has_dword "$image" c0ffee33; then echo "$image kept a losing chain" >&2; exit 1; fi
 done
 
+# Every runtime function row of image $1 covers a nonempty range.
+unwind_rows_valid() {
+    llvm-readobj --unwind "$1" | awk '
+        function hex(s,  n, i) {
+            s = tolower(s); sub(/^0x/, "", s); n = 0
+            for (i = 1; i <= length(s); ++i) n = n * 16 + index("0123456789abcdef", substr(s, i, 1)) - 1
+            return n
+        }
+        function at(line) { sub(/.*\(/, "", line); sub(/\).*/, "", line); return hex(line) }
+        $1 == "StartAddress:" { start = at($0) }
+        $1 == "EndAddress:" { rows++; if (at($0) <= start) bad++ }
+        END { exit !(rows > 0 && bad == 0) }'
+}
+
+# A larger code COMDAT replaces a smaller one marking already reached: calls
+# go to the larger copy and the smaller copy's unwind row still covers it.
+# As MSVC writes them, the rows relocate against the function's global name
+# (clang uses the section symbol, which never moves).
+seh_function() {
+    printf '%s\n' ".section .text\$f,\"xr\",largest,f" .globl\ f .p2align\ 4 f: "movl $1(%rip), %eax" ret
+    [ "$2" = 0 ] || printf '.fill %s,1,0x90\n' "$2"
+    printf '%s\n' f_end: ".section .xdata\$f,\"dr\",associative,f" 'f_unwind: .byte 1,0,0,0' \
+        ".section .pdata\$f,\"dr\",associative,f" '.rva f, f_end, f_unwind' '.section .rdata,"dr"' "$1: .long $3"
+}
+{ printf '%s\n' .text .globl\ _tl_start _tl_start: 'call pull' 'call f' ret; seh_function small 0 21; } | asm seh-first
+{ printf '%s\n' .text .globl\ pull pull: ret; seh_function large 32 22; } | asm seh-larger
+check largest-code-live 22 seh-first seh-larger
+for image in "$W/largest-code-live.exe" "$W/largest-code-live.lld.exe"; do
+    unwind_rows_valid "$image" || { llvm-readobj --unwind "$image" >&2; echo "$image has an invalid unwind row" >&2; exit 1; }
+done
+
 # Weak externals never extract a member. A definition loaded for another
 # reason wins; a plain reference seen first still searches the archive. The
 # assembler binds a reference in the weak external's own object to its tag,
@@ -301,6 +339,53 @@ de: .long 7
 ASM
 check weak-duplicate fail:'weak externals name different aliases' weak weak-again default
 
+# An alias follows its target when a later member replaces the target: a
+# weak-to-weak chain whose middle gets a strong definition, and a LARGEST
+# leader a larger copy replaces after the alias bound to it.
+weak_primary weak-chain '' 'call pull' bar
+asm chain-reader <<'ASM'
+.text
+.globl pull
+pull:
+    call other
+    movl d(%rip), %eax
+    ret
+.weak bar
+.set bar, dd
+ASM
+asm strong-bar <<'ASM'
+.text
+.globl other
+other: ret
+.section .rdata,"dr"
+.globl bar
+bar: .long 6
+ASM
+check weak-chain-overridden 6 weak-chain chain-reader default strong-bar
+asm weak-largest <<'ASM'
+.text
+.globl _tl_start
+_tl_start:
+    call pull
+    ret
+.weak d
+.set d, k
+.section .rdata$k,"dr",largest,k
+.globl k
+k: .long 3
+.fill 4,1,0
+ASM
+asm largest-other <<'ASM'
+.text
+.globl other
+other: ret
+.section .rdata$k,"dr",largest,k
+.globl k
+k: .long 4
+.fill 12,1,0
+ASM
+check weak-largest-replaced 4 weak-largest reader-late largest-other
+
 # Directives: /ALTERNATENAME after archive search, /INCLUDE roots,
 # /FAILIFMISMATCH pairs and /DEFAULTLIB in admission order.
 asm alternate <<'ASM'
@@ -327,7 +412,7 @@ mismatch() {
 { mismatch 2; printf '%s\n' .text .globl\ pull pull: ret; } | asm mismatch-other
 printf '%s\n' .section\ .rdata,\"dr\" .globl\ k 'k: .long 11' | asm k
 check failifmismatch 11 mismatch mismatch-same k
-check failifmismatch-differs fail:"/FAILIFMISMATCH: mismatch detected for 'mode'" mismatch mismatch-other k
+check failifmismatch-differs fail:'/FAILIFMISMATCH: mismatch detected for "mode"' mismatch mismatch-other k
 {
     printf '.section .drectve,"yni"\n.ascii " /nodefaultlib:missing.lib"\n'
     printf '%s\n' .text .globl\ _tl_start _tl_start: "$k_then_call" ret

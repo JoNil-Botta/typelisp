@@ -12,9 +12,13 @@
 ;;   LARGEST mix as LARGEST. NODUPLICATES is always a duplicate, SAME_SIZE
 ;;   requires equal sizes, and EXACT_MATCH equal bytes and, stricter than
 ;;   lld-link, equal relocations. A strictly larger LARGEST candidate
-;;   replaces the leader: a leader marking already reached stays in the
-;;   image, but its global definitions become weak so the new leader's
-;;   override them, the same way a strong definition replaces a weak one.
+;;   replaces the leader the way a strong definition replaces a weak one:
+;;   the old leader's global definitions become weak, the new leader's
+;;   override them, and every alias and selected name follows. An old
+;;   leader marking has not reached is discarded with its associative
+;;   chain. One it already reached keeps its bytes, and its own associative
+;;   sections (.pdata, .xdata, .debug$S) keep describing it: their
+;;   relocations to its globals are bound to local copies first.
 ;;   NEWEST (7) has no reproducible contract and fails closed.
 ;; - A weak external never extracts an archive member, whatever its search
 ;;   mode, and neither does any later reference to a name whose first
@@ -24,7 +28,13 @@
 ;; - /ALTERNATENAME:from=to applies only to a name with no weak alias, after
 ;;   the archives cannot define it; conflicting pairs fail.
 ;; - /DEFAULTLIB must name a library on the link unless a /NODEFAULTLIB
-;;   admitted before it suppresses it; the internal linker searches no path.
+;;   admitted before it suppresses it, as in lld-link; the internal linker
+;;   searches no path.
+;; - Admission order is load order, and members load as GC marking reaches
+;;   their references, not in lld-link's file order. The ANY winner and a
+;;   LARGEST tie can therefore name another input than lld-link's, and a
+;;   member only dead code references is never loaded or checked.
+;; Diagnostics quote input text through explain.quoted.
 (import linker_static_graph as graph)
 (import linker_explain as explain)
 (import linker_gc_core as gc)
@@ -115,7 +125,9 @@
   (includes named.Vec)
   (included i64)
   ;; Selected names whose winner a later input may still replace.
-  (replaceable names.Map))
+  (replaceable names.Map)
+  ;; Pairs: a graph symbol binding an alias, and its `aliases` index.
+  (bound ints.Vec))
 
 (define (new) : Policy
   (Policy
@@ -133,7 +145,8 @@
     false
     (named.new)
     0
-    (names.with-capacity 8)))
+    (names.with-capacity 8)
+    (ints.new)))
 
 (define (index [map : (& names.Map)] [name : (& str)]) : i64
   (names.lookup-value-or (names.get-borrowed map name) -1))
@@ -238,10 +251,12 @@
 ;; Leader `prior` lost its key to a larger candidate. Its global definitions
 ;; become weak so the new leader's override them. A section marking already
 ;; reached keeps its bytes, and its names are selected again once overridden;
-;; an unreached one is discarded with its associative chain.
-(define (displace! [p : (&mut Policy)] [g : (&mut graph.Graph)] [prior : i64]) : unit
+;; its associative chain keeps describing it through local copies of the
+;; globals it relocates against. An unreached one is discarded with its chain.
+(define (displace! [p : (&mut Policy)] [g : (&mut graph.Graph)] [prior : i64]) : graph.Status
   (let
     [reached (graph.live? g prior)]
+    (when reached (try (keep-chain! p g prior)))
     (for [i (iterator.range 0 g.symbols.len)]
       (when
         (and
@@ -261,7 +276,51 @@
       (for [i (iterator.range 0 (/ p.children.len 2))]
         (when
           (= (array-ref p.children.slots (* i 2)) prior)
-          (discard-section! g (array-ref p.children.slots (+ (* i 2) 1))))))))
+          (discard-section! g (array-ref p.children.slots (+ (* i 2) 1))))))
+    (Ok)))
+
+;; Bind every relocation of `prior`'s associative chain that reaches one of
+;; its global definitions to a local copy, so the rows stay on `prior` once
+;; the globals move to the new leader.
+(define (keep-chain! [p : (& Policy)] [g : (&mut graph.Graph)] [prior : i64]) : graph.Status
+  (for [i (iterator.range 0 (/ p.children.len 2))]
+    (when
+      (= (array-ref p.children.slots (* i 2)) prior)
+      (let
+        [e
+          (array-ref
+            g.sections.slots
+            (array-ref p.children.slots (+ (* i 2) 1))).first-edge]
+        (while (>= e 0)
+          (let
+            [target (graph.winner g (array-ref g.edges.slots e).symbol)]
+            (when
+              (and
+                (>= target 0)
+                (= (array-ref g.symbols.slots target).section prior)
+                (array-ref g.symbols.slots target).global)
+              (set! (array-ref g.edges.slots e).symbol g.symbols.len)
+              (try
+                (graph.add-symbol!
+                  g
+                  (graph.LinkSymbol
+                    (string.copy (& (array-ref g.symbols.slots target).name))
+                    prior
+                    (array-ref g.symbols.slots target).value
+                    false
+                    false
+                    (array-ref g.symbols.slots target).tls
+                    false
+                    (array-ref g.symbols.slots target).info
+                    (array-ref g.symbols.slots target).other
+                    (array-ref g.symbols.slots target).size)))))
+          (set! e (array-ref g.edges.slots e).next)))))
+  (Ok))
+
+;; Graph symbol `symbol` binds the name of alias `alias`.
+(define (bound! [p : (&mut Policy)] [symbol : i64] [alias : i64]) : unit
+  (ints.push-ref! (&mut p.bound) symbol)
+  (ints.push-ref! (&mut p.bound) alias))
 
 ;; Call before admitting a weak external named `name`: a name first seen
 ;; through a weak external never extracts an archive member.
@@ -289,7 +348,7 @@
       (graph.DuplicateSymbol)
       (cat.str-cat
         "duplicate symbol: "
-        (string.copy name)
+        (explain.quoted name)
         " ("
         (string.copy what)
         ")"
@@ -352,13 +411,13 @@
         origin
         (cat.str-cat
           "/ALTERNATENAME conflicts: "
-          (string.copy from)
+          (explain.quoted from)
           "="
-          (string.copy (& (array-ref p.aliases.slots at).target))
+          (explain.quoted (& (array-ref p.aliases.slots at).target))
           " and "
-          (string.copy from)
+          (explain.quoted from)
           "="
-          (string.copy to))))))
+          (explain.quoted to))))))
 
 ;; The alias `name` binds to once nothing defines it, or -1.
 (define (alias-of [p : (& Policy)] [name : (& str)]) : i64
@@ -390,16 +449,16 @@
         (Ok)
         (Err
           (cat.str-cat
-            "/FAILIFMISMATCH: mismatch detected for '"
-            (string.copy key)
-            "': "
+            "/FAILIFMISMATCH: mismatch detected for "
+            (explain.quoted key)
+            ": "
             (explain.section-input-label (& g.explain) where)
             " has value "
-            first
+            (explain.quoted (& first))
             ", "
             (explain.section-input-label (& g.explain) origin)
             " has value "
-            (string.copy value)))))))
+            (explain.quoted value)))))))
 
 (define (include! [p : (&mut Policy)] [name : (& str)] [origin : i64]) : unit
   (named.push-ref! (&mut p.includes) (Named (string.copy name) "" origin)))

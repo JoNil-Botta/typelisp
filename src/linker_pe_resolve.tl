@@ -357,7 +357,7 @@
       (Err
         (cat.str-cat
           "weak alias chain for "
-          (string.copy name)
+          (explain.quoted name)
           " is cyclic or deeper than "
           (string.int->string rc.max-alias-depth)))))
   (let
@@ -429,6 +429,7 @@
               (& (array-ref g.symbols.slots i).name))
             (= i (graph.winner g i)))
           (try (select-symbol! g s (&mut libs.policy.replaceable) i node)))))
+    (try (rebind! g libs s node))
     (try (graph.flush-roots! g))
     (try (include! g libs s inspect))
     ;; The archive index lists a weak external as a definition; a member
@@ -459,9 +460,18 @@
       (return (Err "archive member does not define requested symbol")))
     (Ok)))
 
+;; The current definition of alias `alias`'s target, or a negative id.
+(define (alias-target [g : (& graph.Graph)] [p : (& rc.Policy)] [alias : i64]) : i64
+  (let
+    [tag (array-ref p.aliases.slots alias).symbol]
+    (if (< tag 0)
+      (graph.global g (& (array-ref p.aliases.slots alias).target))
+      (graph.winner g tag))))
+
 ;; Bind undefined `name` to its alias's definition, defining that first. The
 ;; binding is a weak definition at the target's address, so a definition a
-;; later member brings still replaces it.
+;; later member brings still replaces it, and `rebind!` moves it with its
+;; target.
 (define (bind-alias!
   [g : (&mut graph.Graph)]
   [libs : (&mut Libraries)]
@@ -477,18 +487,12 @@
       (if (< tag 0)
         (string.copy (& (array-ref libs.policy.aliases.slots alias).target))
         (string.copy (& (array-ref g.symbols.slots tag).name)))]
-    [id
-      (if (< tag 0)
-        (graph.global g (& target))
-        (graph.winner g tag))]
+    [id (alias-target g (& libs.policy) alias)]
     (when
       (< id 0)
       (try (define! g libs s inspect node (& target) (+ depth 1)))
-      (set!
-        id
-        (if (< tag 0)
-          (graph.global g (& target))
-          (graph.winner g tag))))
+      (set! id (alias-target g (& libs.policy) alias)))
+    (rc.bound! (&mut libs.policy) g.symbols.len alias)
     (graph.add-symbol!
       g
       (graph.LinkSymbol
@@ -502,6 +506,71 @@
         (array-ref g.symbols.slots id).info
         (array-ref g.symbols.slots id).other
         (array-ref g.symbols.slots id).size))))
+
+;; Move every alias binding to its target's current definition, which a
+;; loaded member may have replaced (a strong definition of a weak target, or
+;; a larger LARGEST leader). Bindings are recorded after their targets', so
+;; each pass settles one more link of a chain; a selected binding is
+;; selected again where it moved.
+(define (rebind!
+  [g : (&mut graph.Graph)]
+  [libs : (&mut Libraries)]
+  [s : (&mut imp.State)]
+  [node : i64]) : graph.Status
+  (let
+    [count (/ libs.policy.bound.len 2)]
+    [changed true]
+    [passes : i64 0]
+    (while changed
+      (set! changed false)
+      (+= passes 1)
+      (when
+        (> passes (+ count 1))
+        (return (Err "weak alias bindings do not settle")))
+      (for [i (iterator.range 0 count)]
+        (let
+          [b (array-ref libs.policy.bound.slots (* i 2))]
+          [id
+            (alias-target
+              g
+              (& libs.policy)
+              (array-ref libs.policy.bound.slots (+ (* i 2) 1)))]
+          (when
+            (and
+              (>= id 0)
+              (!= id b)
+              (or
+                (!=
+                  (array-ref g.symbols.slots id).section
+                  (array-ref g.symbols.slots b).section)
+                (!=
+                  (array-ref g.symbols.slots id).value
+                  (array-ref g.symbols.slots b).value)))
+            (set! changed true)
+            (set!
+              (array-ref g.symbols.slots b).section
+              (array-ref g.symbols.slots id).section)
+            (set!
+              (array-ref g.symbols.slots b).value
+              (array-ref g.symbols.slots id).value)
+            (set!
+              (array-ref g.symbols.slots b).tls
+              (array-ref g.symbols.slots id).tls)
+            (set!
+              (array-ref g.symbols.slots b).info
+              (array-ref g.symbols.slots id).info)
+            (set!
+              (array-ref g.symbols.slots b).size
+              (array-ref g.symbols.slots id).size)
+            (set! (deref g).winners-current false)
+            (when
+              (and
+                (= (graph.winner g b) b)
+                (names.contains-borrowed?
+                  (& libs.policy.replaceable)
+                  (& (array-ref g.symbols.slots b).name)))
+              (try (select-symbol! g s (&mut libs.policy.replaceable) b node)))))))
+    (Ok)))
 
 ;; Root every /INCLUDE symbol admitted so far, defining it first, like the
 ;; entry point. Members loaded for one may add more.

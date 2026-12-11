@@ -4,6 +4,7 @@
 ;; lld-link through whole links.
 (import linker_coff_resolve_core as rc)
 (import linker_static_graph as graph)
+(import linker_explain as explain)
 (import stdlib.iterator)
 (import stdlib.string)
 (import stdlib.str_cat_runtime as cat)
@@ -159,7 +160,7 @@
     (test.assert-true
       (string.is-string-prefix-at
         (& (status (rc.mismatch! (&mut p) (&mut g) "mode" "2" -1)))
-        "/FAILIFMISMATCH: mismatch detected for 'mode'"
+        "/FAILIFMISMATCH: mismatch detected for \"mode\": "
         0)
       "different value")
     (row
@@ -173,7 +174,7 @@
     (test.assert-true
       (string.is-string-prefix-at
         (& (status (rc.alternate! (&mut p) (&mut g) "a" "c" -1)))
-        "duplicate symbol: a (/ALTERNATENAME conflicts: a=b and a=c)"
+        "duplicate symbol: \"a\" (/ALTERNATENAME conflicts: \"a\"=\"b\" and \"a\"=\"c\")"
         0)
       "conflicting alternate")
     (rc.include! (&mut p) "first" -1)
@@ -182,8 +183,19 @@
     (row "second" (rc.next-include! (&mut p)) "second include")
     (row "" (rc.next-include! (&mut p)) "includes drained")))
 
+;; Input text in a diagnostic is quoted, escaped and bounded.
+(define (quoting) : unit
+  (row "\"plain\"" (explain.quoted "plain") "plain text")
+  (row "\"a\\x0ab\\x22\\x5c\\x09\"" (explain.quoted "a\nb\"\\\t") "escapes")
+  (row
+    "\"0123456789012345678901234567890123456789012345678901234567890123\"...(+6 bytes)"
+    (explain.quoted
+      "0123456789012345678901234567890123456789012345678901234567890123456789")
+    "bounded"))
+
 (define (main) : i64
   (comdat-table)
   (mixed-chain)
   (directives)
+  (quoting)
   42)

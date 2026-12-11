@@ -17904,14 +17904,6 @@
 ;; parameters and return type are bound on top of the enclosing scope. The
 ;; result is its call capability: once when the body moves a capture out,
 ;; mutable when it captures a mutable reference, shared otherwise.
-;; A typed store re-checks the records typing guarantees under `--verify-ir`
-;; and in test builds (`typed.TypedStore` rechecked?).
-(define (tc-selected-rechecked? [ctx : TcContext]) : bool
-  (let
-    [rechecked? : bool (tc-job-state-verify-ir? (tc-context-job-state ctx))]
-    (cfg test (set! rechecked? true))
-    rechecked?))
-
 (define (tc-selected-check-lambda-body
   [ctx : TcContext]
   [env : TcTypeEnv]
@@ -17926,8 +17918,7 @@
   [source : (& source ownership.OwnershipSource)]) : TcSelectedLambdaBody
   (match (typed.typed-store-new-growing
     lease
-    (typed.TypedLimits 65536 262144 65536 268435456)
-    (tc-selected-rechecked? ctx))
+    (typed.TypedLimits 65536 262144 65536 268435456))
     [(typed.TypedStoreResult.Err error)
       (TcSelectedLambdaBody.Err (tc-selected-error error))]
     [(typed.TypedStoreResult.Ok store)
@@ -152321,8 +152312,7 @@
             [(TcSelectedBodyLeaseResult.Ok lease)
               (match (typed.typed-store-new-growing
                 (& lease)
-                (typed.TypedLimits 65536 262144 65536 268435456)
-                (tc-selected-rechecked? ctx))
+                (typed.TypedLimits 65536 262144 65536 268435456))
                 [(typed.TypedStoreResult.Err error)
                   (ResultTcUnit.Err (tc-selected-error error))]
                 [(typed.TypedStoreResult.Ok store)

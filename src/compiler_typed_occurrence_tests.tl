@@ -375,43 +375,6 @@
             [_ false])]
         [_ false]))))
 
-;; A production store (`rechecked?` false, outside `--verify-ir`) skips only
-;; the re-checks typing guarantees: a rolled-back record stays refused.
-(define (typed-test-unrechecked-stale?) : bool
-  (let
-    [intern-state : ci.InternCompatState
-      (ci.intern-compat-state-capture-active)]
-    [lease : (typed.TypedBodyLease intern-state)
-      (typed-test-lease (& intern-state) (cast 29 : u64))]
-    [store : typed.TypedStore
-      (match (typed.typed-store-new-growing (& lease) (typed-test-limits) false)
-        [(typed.TypedStoreResult.Ok value) value]
-        [_ (io.panic "typed occurrence: unrechecked store")])]
-    [type : typed.TypedTypeId
-      (typed-test-type! (&mut store) (& lease) ast.AstType.I64)]
-    [origin : typed.TypedOriginId (typed-test-origin! (&mut store) (& lease))]
-    [attempt : typed.TypedAttemptId
-      (typed-test-attempt! (&mut store) (& lease) typed.TypedMode.Executable)]
-    [discarded : typed.TypedOccurrenceId
-      (typed-test-literal!
-        (&mut store)
-        (& lease)
-        type
-        origin
-        typed.TypedSyntax.Generated
-        1)]
-    [discarded-type : typed.TypedTypeId
-      (typed-test-type! (&mut store) (& lease) ast.AstType.Bool)]
-    (typed-test-finish! (&mut store) (& lease) attempt false)
-    (and
-      (not store.rechecked?)
-      (typed-test-stale-add? (&mut store) (& lease) type origin discarded)
-      (typed-test-unknown-type-use?
-        (&mut store)
-        (& lease)
-        discarded-type
-        origin))))
-
 (define (typed-test-query-and-budget?) : bool
   (let
     [intern-state : ci.InternCompatState
@@ -1151,7 +1114,7 @@
       (typed-test-lease (& intern-state) (cast 71 : u64))]
     [limits : typed.TypedLimits (typed.TypedLimits 128 256 64 1000000)]
     [store : typed.TypedStore
-      (match (typed.typed-store-new-growing (& lease) limits true)
+      (match (typed.typed-store-new-growing (& lease) limits)
         [(typed.TypedStoreResult.Ok value) value]
         [_ (io.panic "typed occurrence: growing store")])]
     [initial-small : bool
@@ -1430,6 +1393,34 @@
         [_ false])]
     [_ false]))
 
+;; A lone child `operation` refuses for its category.
+(define (typed-test-child-refused?
+  [store : (&mut store typed.TypedStore)]
+  [lease : (& lease (typed.TypedBodyLease intern))]
+  [type : typed.TypedTypeId]
+  [origin : typed.TypedOriginId]
+  [operation : typed.TypedOperation]
+  [child : typed.TypedOccurrenceId]) : bool
+  (let
+    [count : i64 store.occurrence-count]
+    [children : (__tl_dyn-array typed.TypedOccurrenceId)
+      (__tl_make-array child)]
+    [refused : bool
+      (match (typed.typed-occurrence-add!
+        store
+        lease
+        type
+        typed.TypedSyntax.Generated
+        origin
+        operation
+        (& children))
+        [(typed.TypedOccurrenceResult.Err error)
+          (match error
+            [(typed.TypedError.Shape) true]
+            [_ false])]
+        [_ false])]
+    (and refused (= store.occurrence-count count))))
+
 (define (typed-test-places?) : bool
   (let
     [intern-state : ci.InternCompatState
@@ -1437,7 +1428,7 @@
     [lease : (typed.TypedBodyLease intern-state)
       (typed-test-lease (& intern-state) (cast 4294967991 : u64))]
     [store : typed.TypedStore
-      (match (typed.typed-store-new-growing (& lease) (typed-test-limits) true)
+      (match (typed.typed-store-new-growing (& lease) (typed-test-limits))
         [(typed.TypedStoreResult.Ok value) value]
         [_ (io.panic "typed place: growing store")])]
     [origin : typed.TypedOriginId (typed-test-origin! (&mut store) (& lease))]
@@ -1576,6 +1567,37 @@
             [(typed.TypedError.Shape) true]
             [_ false])]
         [_ false])]
+    ;; `first` is a value: an acquisition or a borrow takes a formed place.
+    [value-children : bool
+      (and
+        (typed-test-child-refused?
+          (&mut store)
+          (& lease)
+          scalar
+          origin
+          (typed.TypedOperation.CopyPlace place)
+          first)
+        (typed-test-child-refused?
+          (&mut store)
+          (& lease)
+          scalar
+          origin
+          (typed.TypedOperation.MovePlace place)
+          first)
+        (typed-test-child-refused?
+          (&mut store)
+          (& lease)
+          scalar
+          origin
+          (typed.TypedOperation.Borrow false)
+          first)
+        (typed-test-child-refused?
+          (&mut store)
+          (& lease)
+          scalar
+          origin
+          (typed.TypedOperation.Borrow true)
+          first))]
     [bad-acquisition : bool
       (match (typed.typed-occurrence-add!
         (&mut store)
@@ -1697,6 +1719,7 @@
       value-category
       order
       bad-value
+      value-children
       bad-acquisition
       bad-result-type
       bad-arity
@@ -1990,9 +2013,6 @@
   (test.assert-true
     (typed-test-call-arity?)
     "typed occurrence: canonical Func/CFunc arity")
-  (test.assert-true
-    (typed-test-unrechecked-stale?)
-    "typed occurrence: production stores still refuse stale handles")
   (test.assert-true
     (typed-test-growing?)
     "typed occurrence: charged growth, retained handles and rollback")

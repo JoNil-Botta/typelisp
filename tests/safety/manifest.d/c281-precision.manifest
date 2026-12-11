@@ -1,0 +1,19 @@
+# Safety corpus cases: C281 precision of the arena-store foreign walk. Each
+# relaxation (borrow roots, pattern locals, projections, let/match limits,
+# jumps, explicit-arena `if`, stdlib.runtime lowering exports) keeps a
+# reject probe for its near-miss shape.
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+arena_store_foreign_c281p_borrow_extern_box_reject|check-fail|tests/safety/arena_store_foreign_c281p_borrow_extern_box_reject.tl|-|error[E0205]: typecheck: cannot call `go` here: it allocates in the active arena and may store an allocation into a global
+arena_store_foreign_c281p_let_match_scrutinee_reject|check-fail|tests/safety/arena_store_foreign_c281p_let_match_scrutinee_reject.tl|-|error[E0205]: typecheck: cannot call `go` here: it allocates in the active arena and may store an allocation into a global
+arena_store_foreign_c281p_pattern_slice_cast_reject|check-fail|tests/safety/arena_store_foreign_c281p_pattern_slice_cast_reject.tl|-|error[E0205]: typecheck: cannot call `go` here: it allocates in the active arena and may store an allocation into a global
+arena_store_foreign_c281p_pattern_struct_cast_reject|check-fail|tests/safety/arena_store_foreign_c281p_pattern_struct_cast_reject.tl|-|error[E0205]: typecheck: cannot call `go` here: it allocates in the active arena and may store an allocation into a global
+arena_store_foreign_c281p_ptr_read_cast_reject|check-fail|tests/safety/arena_store_foreign_c281p_ptr_read_cast_reject.tl|-|error[E0205]: typecheck: cannot call `go` here: it allocates in the active arena and may store an allocation into a global
+arena_store_foreign_c281p_return_arm_cast_reject|check-fail|tests/safety/arena_store_foreign_c281p_return_arm_cast_reject.tl|-|error[E0205]: typecheck: cannot call `go` here: it allocates in the active arena and may store an allocation into a global
+arena_store_foreign_c281p_return_callback_cast_reject|check-fail|tests/safety/arena_store_foreign_c281p_return_callback_cast_reject.tl|-|error[E0205]: typecheck: cannot call `go` here: it allocates in the active arena and may store an allocation into a global
+arena_store_foreign_c281p_user_tl_export_reject|check-fail|tests/safety/arena_store_foreign_c281p_user_tl_export_reject.tl|-|error[E0205]: typecheck: cannot call `go` here: it allocates in the active arena and may store an allocation into a global
+arena_store_foreign_c281p_borrow_raw_field_e0207_reject|check-fail|tests/safety/arena_store_foreign_c281p_borrow_raw_field_e0207_reject.tl|-|error[E0207]: typecheck: deref borrow requires Box or reference place
+arena_store_foreign_c281p_borrow_raw_box_e0207_reject|check-fail|tests/safety/arena_store_foreign_c281p_borrow_raw_box_e0207_reject.tl|-|error[E0207]: typecheck: deref borrow requires Box or reference place
+arena_store_foreign_c281p_runtime_abi_build_ok|run-exit|tests/safety/arena_store_foreign_c281p_runtime_abi_build_ok.tl|42|-
+arena_store_explicit_c281p_if_count_ok|check-ok|tests/safety/arena_store_explicit_c281p_if_count_ok.tl|-|-
+arena_store_explicit_c281p_if_branch_reject|check-fail|tests/safety/arena_store_explicit_c281p_if_branch_reject.tl|-|error[E0205]: typecheck: cannot call `keep!` here: it allocates in the active arena and may store an allocation into a global

@@ -107988,13 +107988,23 @@
                 [_ false])))
           (match (ast.ast-decl-unwrapped (& decl))
             [(DefFn _ _ params _ body metadata)
-              ;; Foreign code calls a C export (C277).
+              ;; Foreign code calls a C export (C277). The exports of
+              ;; `stdlib.runtime` are the lowering's ABI instead: generated
+              ;; code calls them for source forms this walk already sees, and
+              ;; foreign code reaches them only by naming private runtime
+              ;; symbols, as it could switch or destroy the active arena.
               (when
                 (and
                   (>= collector.foreign 0)
                   (match metadata
                     [(Export _) true]
-                    [_ false]))
+                    [_ false])
+                  (!=
+                    (csym.compiler-symbols-owner-module-id-at-index-or
+                      (tc-context-symbols owner)
+                      index
+                      cbi.compiler-builtin-id-fix-empty)
+                    cbi.compiler-builtin-id-runtime-module))
                 (tc-arena-store-foreign-decl! owner collector index))
               (set! collector.params params.len)
               (set! collector.scoped 0)

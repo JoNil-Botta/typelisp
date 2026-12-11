@@ -557,46 +557,15 @@ holds the one assignment: every gate, on each host it runs on, has exactly one
 owning lane (`linux_lane` and `windows_lane`). A lane
 runs `ci-verify.sh --gates` with the gates it owns, which adds their needs:
 the scheduler, its memory admission, locks and dependency closure are the same
-as in a local full run, which is unchanged. A lane bootstraps its own
-compiler from the published stage0 unless its sibling lane of the same run
-attempt uploaded its converged bootstrap set
-(`lib-ci-bootstrap-transport.sh`). The `bootstrap-compiler` gate looks for
-that `ci-bootstrap-<lane>-r<run>-a<attempt>` artifact first; on a miss, it
-queries the current attempt's job statuses and start timestamps and polls
-under a deadlock-free strict total order on `delta = my_start - sibling_start`
-(`linux-2`/`windows-1` wait when the sibling is `in_progress` and `delta > -180`;
-`linux-1`/`windows-2` wait only when `in_progress` and `delta >= 180`).
-The transport set is slim: it carries `stage1`, `stage2`, `lib/`,
-`stage2-embedded-stdlib/`, `prelude-surface-*`, receipts/stamps and
-`sealed-outputs.sha256` (binding the omitted `stage2.s`, `stage3.s`,
-stage2/stage3 objects, `stage3` binary and duplicate `embedded-stdlib-tlci/stdlib.tlci`).
-The set digest is the SHA-256 of the set's `SHA256SUMS` (which covers
-`sealed-outputs.sha256`), so it names the contents and never tar metadata. A
-consumer checks the set against its producer's digest, its own `SHA256SUMS`
-(which must list every file), `sealed-outputs.sha256` and its HEAD/tree stamps,
-then reproduces stage3 on its own runner (`check-bootstrap-fixpoint.sh` phase
-`transported`): the transported stage2 recompiles `stage3.s`, the runner's
-toolchain assembles and links stage3, the rebuilt outputs and route receipt
-must match the producer's sealed digests byte for byte, and the verified
-outputs populate `stage2.s`, stage2's object path and
-`embedded-stdlib-tlci/stdlib.tlci`. A stage4 fallback
-is never transported. A lane that bootstraps packs its set and, through
-`ci-lane.sh verify-start`, `verify-bootstrap-set`, `verify-finish` and
-`verify-stop`, uploads it while `ci-verify.sh` keeps running in the background;
-a failed export or upload only makes the sibling bootstrap. A gate
+as in a local full run, which is unchanged. Each lane bootstraps its own
+compiler from the published stage0; no compiler passes between jobs. A gate
 that a lane runs only because its owned gates need it is a duplicate, and
 its lane column must declare it (`OWNER+LANE`). `bootstrap-compiler` runs in both
 lanes of each host that way, and `bootstrap-fixpoint` is declared with `LANE!`:
 the lane requests it, so both runners of a host bootstrap and prove the fixpoint
 and the aggregate compares their converged compilers. Lane 1 also proves
-same-producer embedded parity, over a transported set too. The aggregate
-requires its successful parity receipt and matches the stage2 producer and
-`stage3.s` digests across lanes. Each receipt's `transport.tsv` says whether the
-lane `built`, `exported` or `transported` its bootstrap; a consumer needs a
-passing `transported-proof` timing row and the set digest its sibling sealed as
-exported in the attempt the aggregate binds, and at most one lane of a host
-consumes. A producer that failed after exporting and re-ran must export the
-same contents again; otherwise its consumer must be re-run too.
+same-producer embedded parity. The aggregate requires its successful parity
+receipt and matches the stage2 producer and `stage3.s` digests across lanes.
 Standalone and mutation bootstraps run their own embedded parity checks.
 
 `ci-lane.sh check` validates the affected-path map. It also fails when a gate
@@ -697,8 +666,7 @@ publication and readback validate that host's bytes and native tool behavior.
 
 No compiler or gate consumes a transported envelope. All existing path-file
 handoffs, compiler choices, gate dependencies, comparisons and limits remain;
-the lanes' compilers are compared, and only a sibling's bootstrap set (above)
-is shared.
+the lanes' compilers are compared, not shared.
 Transport does not preserve executable permission bits, so readback is static:
 it verifies bytes and ELF/PE target headers and never runs a downloaded binary.
 A future consumer must restore its declared executable mode only after checking
@@ -706,8 +674,7 @@ the entire envelope. Cross-run caching is outside this contract.
 
 `scripts/verify-ci-compiler-artifacts.sh [fresh-owned-output]` runs compiler-free
 fail-closed fixtures, including substitution, corruption, partial publication,
-path escape, stale attempts and transported bootstrap sets (tampered digests,
-mismatched `stage3.s`, a set nobody exported). The
+path escape and stale attempts. The
 `ci-compiler-artifact-envelope-self-tests` gate runs it. Explicit `init-local`/`verify-local` modes
 support affected local preflight, are marked local and are forbidden as a CI
 fallback. The hosted verifier always derives expected context independently.

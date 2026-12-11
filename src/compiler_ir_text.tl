@@ -637,8 +637,18 @@
         [un-op : ir.CompilerIrUnOp
           (ir-text-unop (ir-text-unop-index (& (ir-text-after op "vector_"))))]
         [src : ir.CompilerIrValue (ir-text-value! cur)]
+        [mask : ir.CompilerIrMaybeValue
+          (if (ir-text-accept! cur "mask")
+            (Some (ir-text-value! cur))
+            (No))]
         [lanes : i64 (ir-text-lanes! cur)]
-        (ir.ir-instr-vector-un-op dst un-op src lanes (ir-text-typed! cur)))]
+        (ir.ir-instr-vector-un-op-masked
+          dst
+          un-op
+          src
+          mask
+          lanes
+          (ir-text-typed! cur)))]
     [(string.is-string-prefix-at op "vector_" 0)
       (let
         [name : String (ir-text-after op "vector_")]
@@ -1468,6 +1478,8 @@
   %45 = mov %41 : (&mut ir_text_a (Box f32))
   %46 = mov %41 : (Region ir_text_a IrTextPair)
   %47 = mov %41 : (IrTextPair ir_text_a)
+  %48 = vector_sqrt %15 lanes 8 : f64
+  %49 = vector_sqrt %15 mask %19 lanes 8 : f64
   switch %1 base 0 [0:entry, 1:loop] default exit
 
 loop:

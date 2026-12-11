@@ -1,0 +1,4 @@
+# Safety corpus case: a re-borrowed borrow temporary is not a match scrutinee (#11433).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+match_reborrow_temporary_reject|check-fail|tests/safety/match_reborrow_temporary_reject.tl|-|error[E0207]: typecheck: a borrowed temporary must be a direct function-call argument

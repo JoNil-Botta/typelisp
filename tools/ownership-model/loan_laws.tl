@@ -490,16 +490,19 @@
                     (&mut work)
                     4096)
                     [(core.OwnershipResult.Ok) unit]
-                    [(core.OwnershipResult.Err error)
-                      (match error.kind
-                        [(core.OwnershipFailureKind.Loan) (set! failed? true)]
-                        [_
-                          (return
-                            (mismatch
-                              "unexpected-transfer-failure"
-                              code
-                              choice
-                              0))])])
+                    [(core.OwnershipResult.Err error-box)
+                      (let
+                        [error : (& error-box core.OwnershipFailure)
+                          (& (deref error-box))]
+                        (match error.kind
+                          [(core.OwnershipFailureKind.Loan) (set! failed? true)]
+                          [_
+                            (return
+                              (mismatch
+                                "unexpected-transfer-failure"
+                                code
+                                choice
+                                0))]))])
                   (while (< concrete 27)
                     (begin
                       (when

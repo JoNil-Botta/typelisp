@@ -38,7 +38,7 @@ target linux-x86_64 windows-x86_64
 opt 2
 in fn _tl_lattice_join_split_lat_fold
 count-fixed = 1 .p2align 4,,10
-after ^[[:space:]]+jmp [.]L[^ ]*_if_else[.]1__bce_guard$
+after ^[[:space:]]+jmp [.]Lhoist__tl_lattice_join_split_lat_fold[.]1$
 next-line ^[.]L[^ ]*_if_then[.]0:$
 
 # Size and the lower levels emit no padding.

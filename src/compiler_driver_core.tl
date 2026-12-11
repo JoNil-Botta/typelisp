@@ -3804,11 +3804,14 @@
   (define (compiler-driver-cfgs-match-default?
     [actual : sym_i64_env.SymI64Env]
     [target : be_state.CompilerBackendTarget]) : bool
+    ;; The embedded prelude surface is produced without `compiler-backtrace`,
+    ;; so a debug job's cfgs must not match its default configuration.
     (let
       [expected : sym_i64_env.SymI64Env
-        (compiler-driver-target-cfgs
+        (compiler-driver-target-cfgs-with-debug
           target
-          (compiler_parse_core.compiler-cfg-empty))]
+          (compiler_parse_core.compiler-cfg-empty)
+          false)]
       (and
         (compiler-driver-cfg-bindings-match? actual expected)
         (compiler-driver-cfg-bindings-match? expected actual)))))
@@ -4424,183 +4427,6 @@
           (__tl-box-place diag))
         diag)]))
 
-(define (compiler-driver-apply-tli-hydrated-lowered-result!
-  [load-state : (& compiler_load.CompilerLoadSessionState)]
-  [lowered : (& ResultCompilerDriverLowered)]) : unit
-  (match lowered
-    [(Ok _ _ _ _ backend-state _ _)
-      (compiler-driver-apply-tli-hydrated-backend-state!
-        load-state
-        backend-state)]
-    [_ unit]))
-
-(define (compiler-driver-load-escaping-with-opt-level
-  [input-path : (& str)]
-  [target : be_state.CompilerBackendTarget]
-  [stdlib-roots : (& svec.Vec)]
-  [cfgs : sym_i64_env.SymI64Env]
-  [opt-level : i64]
-  [profile-state : profile_state.CompilerProfileState]) : compiler_load.ResultCompilerLoadWithPaths
-  (let
-    [phase-start : i64 (events.compiler-phase-start)]
-    [loaded : compiler_load.ResultCompilerLoadWithPaths
-      (match (compiler-driver-open-tli-catalog-for-session!
-        (& (compiler_load.compiler-load-serial-test-session-state))
-        input-path
-        (compiler-driver-target-cfg-from-backend target)
-        stdlib-roots
-        cfgs
-        opt-level
-        true)
-        [(Err tli-msg)
-          (Err
-            (box
-              (compiler_diagnostic.compiler-diagnostic-at-start
-                (string.copy input-path)
-                tli-msg)))]
-        [(Ok)
-          (compiler-driver-load-file-with-runtime-and-profile-state
-            (string.copy input-path)
-            (svec.clone-vec stdlib-roots)
-            cfgs
-            profile-state)])]
-    (when
-      (>= phase-start -1)
-      (events.compiler-phase-finish! phase-start "load" input-path))
-    loaded))
-
-(define (compiler-driver-lower-loaded-escaping-with-opt-level-and-profile-state
-  [input-path : String]
-  [target : be_state.CompilerBackendTarget]
-  [stdlib-roots : svec.Vec]
-  [mode : be_state.CompilerBackendMode]
-  [cfgs : sym_i64_env.SymI64Env]
-  [opt-level : i64]
-  [profile-state : profile_state.CompilerProfileState]
-  [loaded : compiler_load.ResultCompilerLoadWithPaths]) : ResultCompilerDriverLowered
-  (match loaded
-    [(Ok decls paths modules _)
-      (begin
-        (cfg
-          compile-profile
-          (compiler-driver-profile-finish-phase profile-state "load"))
-        (cfg
-          compile-profile
-          (compiler-driver-profile-start-phase profile-state))
-        (match (events.compiler-phase
-          "lower"
-          (& input-path)
-          (compiler_lower.lower-compiler-program-with-decl-paths-mode-cache
-            (owned_view.compiler-owned-shared-view input-path)
-            (compiler_ast_types.ast-program decls)
-            (compiler_ast_types.ast-decl-path-list-with-modules
-              paths
-              (& modules))
-            (compiler-driver-lower-mode-for-target target mode)
-            (owned_view.compiler-owned-shared-view stdlib-roots)
-            cfgs
-            (compiler_load.compiler-load-prelude-cache-key
-              "typecheck-prefix-lower"
-              (& stdlib-roots)
-              cfgs)))
-          [(Ok program spans lower-state)
-            (begin
-              (cfg
-                compile-profile
-                (compiler-driver-profile-finish-phase profile-state "lower"))
-              (if (compiler_ast_types.ast-node-pool-reader-type-exhausted?)
-                (begin
-                  (compiler_load.compiler-load-tli-release!)
-                  (compiler-driver-release-lower-arenas-after-emit! lower-state)
-                  (Err
-                    (box
-                      (compiler-driver-ty-node-pool-exhausted-diagnostic
-                        (& input-path)))
-                    (compiler-driver-advisories-for-job
-                      (compiler_typecheck_core.tc-serial-job-state))))
-                (let
-                  [active-load : compiler_load.CompilerLoadSessionState
-                    (compiler_load.compiler-load-serial-test-session-state)]
-                  [hydrated-program : compiler_ir_types.CompilerIrProgram
-                    (compiler-driver-hydrate-tli-compact-ir!
-                      (& active-load)
-                      (compiler_ast_types.ast-node-pool-reader-context-current)
-                      program
-                      opt-level)]
-                  [lowered-res : ResultCompilerDriverLowered
-                    (compiler-driver-lowered-from-active-pools-and-profile-state
-                      hydrated-program
-                      spans
-                      profile-state
-                      lower-state)]
-                  (compiler-driver-apply-tli-hydrated-lowered-result!
-                    (& active-load)
-                    (& lowered-res))
-                  (compiler_load.compiler-load-tli-release!)
-                  lowered-res)))]
-          [(Err diag)
-            (begin
-              (compiler_load.compiler-load-tli-release!)
-              (cfg
-                compile-profile
-                (compiler-driver-profile-finish-phase profile-state "lower"))
-              (Err
-                diag
-                (compiler-driver-advisories-for-job
-                  (compiler_typecheck_core.tc-serial-job-state))))]))]
-    [(Err diag)
-      (begin
-        (compiler_load.compiler-load-tli-release!)
-        (cfg
-          compile-profile
-          (compiler-driver-profile-finish-phase profile-state "load"))
-        (Err
-          diag
-          (compiler-driver-advisories-for-job
-            (compiler_typecheck_core.tc-serial-job-state))))]))
-
-(define (compiler-driver-load-and-lower-escaping-with-opt-level-and-profile-state
-  [input-path : String]
-  [target : be_state.CompilerBackendTarget]
-  [stdlib-roots : svec.Vec]
-  [mode : be_state.CompilerBackendMode]
-  [cfgs : sym_i64_env.SymI64Env]
-  [opt-level : i64]
-  [profile-state : profile_state.CompilerProfileState]) : ResultCompilerDriverLowered
-  (let
-    [loaded : compiler_load.ResultCompilerLoadWithPaths
-      (compiler-driver-load-escaping-with-opt-level
-        (& input-path)
-        target
-        (& stdlib-roots)
-        cfgs
-        opt-level
-        profile-state)]
-    (compiler-driver-lower-loaded-escaping-with-opt-level-and-profile-state
-      input-path
-      target
-      stdlib-roots
-      mode
-      cfgs
-      opt-level
-      profile-state
-      loaded)))
-
-(define (compiler-driver-load-and-lower-escaping
-  [input-path : String]
-  [target : be_state.CompilerBackendTarget]
-  [stdlib-roots : svec.Vec]
-  [mode : be_state.CompilerBackendMode]
-  [cfgs : sym_i64_env.SymI64Env]) : ResultCompilerDriverLowered
-  (compiler-driver-load-and-lower-escaping-with-opt-level-and-profile-state
-    input-path
-    target
-    stdlib-roots
-    mode
-    cfgs
-    2
-    (profile_state.compiler-profile-state-new)))
-
 (define (compiler-driver-load-and-lower-pic-image-and-profile-state
   [input-path : String]
   [target : be_state.CompilerBackendTarget]
@@ -4828,6 +4654,18 @@
         dest-committed?
         frontend-released?))))
 
+;; Optional caller hook invoked in the caller's arena right after loading
+;; succeeds and before lowering can retire the parsed declarations.
+(defenum CompilerDriverAfterLoadObserver
+  (None)
+  (Inspect
+    i64
+    (->
+      i64
+      (& decls compiler_ast_types.AstDeclList)
+      (& paths compiler_ast_types.AstDeclPathList)
+      unit)))
+
 (define (compiler-driver-load-and-lower-escaping-with-state-and-retirement
   [state : (& CompilerDriverState)]
   [input-path : String]
@@ -4836,7 +4674,8 @@
   [mode : be_state.CompilerBackendMode]
   [cfgs : sym_i64_env.SymI64Env]
   [retire-after-lower? : bool]
-  [opt-level : i64]) : ResultCompilerDriverLowered
+  [opt-level : i64]
+  [after-load : CompilerDriverAfterLoadObserver]) : ResultCompilerDriverLowered
   (let
     [_configure-input : unit
       (compiler-driver-lower-state-configure-input!
@@ -4872,7 +4711,7 @@
             (& state.parser-state)))
         unit)]
     [parse-cfgs : sym_i64_env.SymI64Env
-      (compiler_parse_core.compiler-parse-state-cfgs
+      (compiler_parse_core.compiler-parse-state-cfgs-unless-attached
         (& state.parser-state)
         cfgs)]
     [load-start : i64 (events.compiler-phase-start)]
@@ -4936,6 +4775,16 @@
           loaded)
           [(Ok decls paths modules _)
             (begin
+              (match after-load
+                [(None) unit]
+                [(Inspect context inspect)
+                  (if route-source-allocations?
+                    (in-arena
+                      (unsafe
+                        (arena.from-raw-handle
+                          compiler-driver-pending-frontend-return-arena))
+                      (inspect context (& decls) (& paths)))
+                    (inspect context (& decls) (& paths)))])
               (cfg
                 compile-profile
                 (compiler-driver-profile-emit-load-lifetime!
@@ -5399,42 +5248,6 @@
               "load"))
           (Err diag (compiler-driver-state-advisories state)))])))
 
-(define (compiler-driver-emit-file-with-target-roots-level-mode-cfg-and-crt
-  [input-path : String]
-  [target : be_state.CompilerBackendTarget]
-  [has-target : bool]
-  [stdlib-roots : svec.Vec]
-  [opt-level : i64]
-  [mode : be_state.CompilerBackendMode]
-  [cfgs : sym_i64_env.SymI64Env]
-  [crt-entry : bool]
-  [closed-executable : bool]) : ResultCompilerDriver
-  (let
-    [profile-state : profile_state.CompilerProfileState
-      (profile_state.compiler-profile-state-new)]
-    ;; The lowering provenance side table is remapped after
-    ;; optimization so backend diagnostics report surviving instruction
-    ;; locations when a rewrite can preserve them.
-    (compiler-driver-profile-total
-      profile-state
-      (compiler-driver-emit-lowered-result-with-level-mode-entry-and-crt
-        (owned_view.compiler-owned-shared-view input-path)
-        (compiler-driver-load-and-lower-escaping-with-opt-level-and-profile-state
-          input-path
-          target
-          stdlib-roots
-          mode
-          (compiler-driver-target-cfgs target cfgs)
-          opt-level
-          profile-state)
-        target
-        has-target
-        mode
-        opt-level
-        true
-        crt-entry
-        closed-executable))))
-
 ;; COFF uses the closed-image opt-in for cold machine outlining.
 (define (compiler-driver-closed-executable-image?
   [target : be_state.CompilerBackendTarget]
@@ -5470,7 +5283,8 @@
         mode
         (compiler-driver-state-target-cfgs state target cfgs)
         (>= opt-level 1)
-        opt-level)]
+        opt-level
+        CompilerDriverAfterLoadObserver.None)]
     ;; No builtin reinstall here: this state's parse already derived the
     ;; installed table, and nothing between parse and emission invalidates
     ;; it. Builtin id values are spelling-derived and identical across

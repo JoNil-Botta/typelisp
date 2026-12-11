@@ -40,7 +40,8 @@ file process-must-use.tl
     (unsafe
       (runtime.linux-prepare
         (proc.runtime-command (proc.command "" (proc.args-empty)))
-        0)
+        0
+        false)
       (runtime.linux-prepare-inherit
         (proc.runtime-command (proc.command "" (proc.args-empty))))
       (runtime.linux-read-exec-status -1)

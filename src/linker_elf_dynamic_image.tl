@@ -452,6 +452,16 @@
   ;; takes as GNU ld and ld.lld do; else -1.
   (provider i64))
 
+;; A row's .dynstr name: a reference written `name@V` is bound to the DSO's
+;; `name` at version V, which .gnu.version_r carries, so only `name` is
+;; written.
+(define (dynamic-name [row : (& r Row)]) : String
+  (let
+    [at : i64 (string.index-of-byte (& row.name) 0 (cast 64 : u8))]
+    (if (and row.bound (>= at 0))
+      (string.substring (& row.name) 0 at)
+      (string.copy (& row.name)))))
+
 (define (provider-type [kind : i64]) : i64
   (cond
     [(= kind bind.provider-function) 2]
@@ -552,7 +562,11 @@
     out))
 
 ;; The (needed provider, version row) key of row `i`'s binding, or of an
-;; alias's definition version when the selection needs it; else -1.
+;; alias's definition version; -1 when unversioned, or `unrecorded-version`
+;; for an alias whose definition version selection recorded no row for.
+(define unrecorded-version : i64
+  -2)
+
 (define (version-key
   [rows : (& r (__tl_dyn-array Row))]
   [i : i64]
@@ -570,7 +584,10 @@
         (when
           (string.eq (& (array-ref needed.versions.slots v).name) (& q.version))
           (return (bit-or (shl q.dso 32) v))))
-      (return -1)))
+      (return
+        (if (string.eq (& q.version) "")
+          -1
+          unrecorded-version))))
   (unless (array-ref rows i).bound (return -1))
   (let
     [at : i64
@@ -585,10 +602,17 @@
           -1)]
       [_ -1])))
 
+(defenum NeedsResult
+  (Ok Needs)
+  (Err String))
+
+;; An alias of a copy takes its definition's version, which must be one
+;; selection recorded for the provider: an unrecorded version fails rather
+;; than leaving the alias unversioned.
 (define (plan-needs!
   [rows : (&mut r (__tl_dyn-array Row))]
   [selection : (& r select.DsoSelection)]
-  [providers : (& r (Slice bind.Provider))]) : Needs
+  [providers : (& r (Slice bind.Provider))]) : NeedsResult
   (let
     [by-name : names.Map (binding-of selection)]
     [index : (__tl_dyn-array (__tl_dyn-array i64))
@@ -601,6 +625,22 @@
     (for [i (iterator.range 1 (array-length rows))]
       (let
         [key : i64 (version-key rows i (& by-name) selection providers)]
+        (when
+          (= key unrecorded-version)
+          (let
+            [q : (& r bind.Provider)
+              (& (array-ref providers (array-ref rows i).provider))]
+            (return
+              (Err
+                (cat.str-cat
+                  "copy alias `"
+                  (string.copy (& q.name))
+                  "` is defined at version "
+                  (string.copy (& q.version))
+                  " of "
+                  (string.copy
+                    (& (array-ref selection.needed.slots q.dso).name))
+                  ", which selection did not record")))))
         (when
           (>= key 0)
           (set!
@@ -620,7 +660,7 @@
           (set!
             (array-ref rows i).version
             (array-ref (array-ref index (shr key 32)) (bit-and key 4294967295))))))
-    (Needs index count)))
+    (Ok (Needs index count))))
 
 ;; .gnu.version_r: one Verneed per needed provider with a used version, its
 ;; Vernaux rows in index order. `file` and `name` are .dynstr offsets.
@@ -1741,7 +1781,10 @@
   (let
     [s : Slots (plan-slots g p providers)]
     [rows : (__tl_dyn-array Row) (rows-of g p providers)]
-    [needs : Needs (plan-needs! (&mut rows) selection providers)]
+    [needs : Needs
+      (match (plan-needs! (&mut rows) selection providers)
+        [(Ok value) value]
+        [(Err why) (return (fail why))])]
     [needed : i64 selection.needed.len]
     [count : i64 (array-length rows)]
     [undefined : i64 1]
@@ -1753,6 +1796,21 @@
         (return
           (fail
             "binding plan orders an undefined .dynsym row after a definition"))))
+    ;; The image writes no version definitions, so an exported `name@V`
+    ;; definition has no version to carry.
+    (for [i (iterator.range 1 count)]
+      (let
+        [row : (& rows Row) (& (array-ref rows i))]
+        (when
+          (and
+            (not row.bound)
+            (>= (string.index-of-byte (& row.name) 0 (cast 64 : u8)) 0))
+          (return
+            (fail
+              (cat.str-cat
+                "versioned definition `"
+                (string.copy (& row.name))
+                "` needs a version definition, which this image does not write"))))))
     ;; .dynstr: soname and runpath first, so the loader table's offsets hold,
     ;; then DT_NEEDED names, symbol names and version names.
     (let
@@ -1769,7 +1827,7 @@
       (for [i (iterator.range 0 count)]
         (set!
           (array-ref strings (+ (+ 2 needed) i))
-          (string.copy (& (array-ref rows i).name))))
+          (dynamic-name (& (array-ref rows i)))))
       (for [k (iterator.range 0 needed)]
         (let
           [vs : (& r select.NeededProvider)
@@ -2079,7 +2137,7 @@
             (set! (array-ref symbols (array-ref index i)) entry)
             (set!
               (array-ref image-symbols (array-ref index i))
-              (ImageSymbol (string.copy (& row.name)) entry row.version))))
+              (ImageSymbol (dynamic-name row) entry row.version))))
         (set!
           (array-ref symbols 0)
           (dynamic.DynamicSymbol 0 0 0 0 (cast 0 : u64) (cast 0 : u64)))

@@ -21,9 +21,9 @@
 (import (vector.vector String) as cli_svec)
 (import compiler_driver_core)
 (import compiler_check_core)
-(import compiler_typecheck_core as tc)
-(import compiler_profile_state as profile_state)
+(import compiler_cfg_core as cfg_core)
 (import compiler_lower)
+(import stdlib.arena)
 (import compiler_backend as backend)
 (import compiler_archive as archive)
 (import compiler_object_archive as archive_object)
@@ -965,9 +965,29 @@
     (> (string.string-length (& rendered)) 0)
     (events.report-error (& rendered))))
 
+(defstruct SourceToolObservedLinks
+  (has-decls bool)
+  (inputs SourceToolLinkInputs))
+
+(define (source-tool-observe-loaded-links
+  [context : i64]
+  [decls : (& decls ast.AstDeclList)]
+  [paths : (& paths ast.AstDeclPathList)])
+  (:cold) : unit
+  (let
+    [slot : (MutPtr SourceToolObservedLinks)
+      (unsafe
+        (int->ptr (cast context : u64) : (MutPtr SourceToolObservedLinks)))]
+    (unsafe
+      (set! (deref slot).has-decls true)
+      (set!
+        (deref slot).inputs
+        (source-tool-link-inputs-from-decls decls paths)))))
+
 ;; Derive the native inputs before lowering can retire the declarations.
 ;; Keep the inputs in the caller's scope for CRT selection and the linker.
 (define (source-tool-lower-source
+  [state : (& compiler_driver_core.CompilerDriverState)]
   [source : (& str)]
   [target : be_state.CompilerBackendTarget]
   [stdlib-roots : cli_svec.Vec]
@@ -975,41 +995,43 @@
   [mode : be_state.CompilerBackendMode]
   [user-cfgs : sym_i64_env.SymI64Env]
   [link-inputs : (&mut SourceToolLinkInputs)]
-  [observing : (& compiler_check_core.CompilerCheckObserverState)]
-  [profile : profile_state.CompilerProfileState])
+  [observing : (& compiler_check_core.CompilerCheckObserverState)])
   (:cold) : compiler_driver_core.ResultCompilerDriverLowered
   (let
     [cfgs : sym_i64_env.SymI64Env
       (compiler_check_core.compiler-check-observer-cfgs
         observing
-        (compiler_driver_core.compiler-driver-target-cfgs target user-cfgs))]
-    [loaded : load.ResultCompilerLoadWithPaths
-      (compiler_driver_core.compiler-driver-load-escaping-with-opt-level
-        source
+        (compiler_driver_core.compiler-driver-state-target-cfgs
+          state
+          target
+          user-cfgs))]
+    [observed : (__tl_dyn-array SourceToolObservedLinks)
+      (__tl_make-array
+        (SourceToolObservedLinks false (source-tool-link-inputs-empty)))]
+    [lowered : compiler_driver_core.ResultCompilerDriverLowered
+      (compiler_driver_core.compiler-driver-load-and-lower-escaping-with-state-and-retirement
+        state
+        (string.copy source)
         target
-        (& stdlib-roots)
+        stdlib-roots
+        mode
         cfgs
+        (>= opt-level 1)
         opt-level
-        profile)]
-    (match (& loaded)
-      [(Ok decls paths _ _)
-        (let
-          [inputs : SourceToolLinkInputs
-            (source-tool-link-inputs-merge-with
-              (& (source-tool-link-inputs-from-decls decls paths))
-              (& (clone-source-tool-link-inputs link-inputs))
-              true)]
-          (set! (deref link-inputs) inputs))]
-      [_ unit])
-    (compiler_driver_core.compiler-driver-lower-loaded-escaping-with-opt-level-and-profile-state
-      (string.copy source)
-      target
-      stdlib-roots
-      mode
-      cfgs
-      opt-level
-      profile
-      loaded)))
+        (compiler_driver_core.CompilerDriverAfterLoadObserver.Inspect
+          (unsafe
+            (cast (ptr->int (__tl_array-data observed)) : i64))
+          source-tool-observe-loaded-links))]
+    (when
+      (array-ref observed 0).has-decls
+      (let
+        [inputs : SourceToolLinkInputs
+          (source-tool-link-inputs-merge-with
+            (& (array-ref observed 0).inputs)
+            (& (clone-source-tool-link-inputs link-inputs))
+            true)]
+        (set! (deref link-inputs) inputs)))
+    lowered))
 
 (define (source-tool-path-separator? [c : char])
   (:cold) : bool
@@ -1105,25 +1127,33 @@
   [lint : SourceToolLint]
   [link-inputs : (&mut SourceToolLinkInputs)])
   (:cold) : mir_obj.ResultMirObjectEmit
-  ;; One source-tool compile is one job: it reports one compile-profile
-  ;; `total` row, with its own compile-wide peak, on every exit.
+  ;; One source-tool compile is one job: it owns a pooled driver state,
+  ;; reports one compile-profile `total` row on every exit, and releases its
+  ;; frontend/surface arenas before assembling and linking.
   (let
-    [profile : profile_state.CompilerProfileState
-      (profile_state.compiler-profile-state-new)]
-    (compiler_driver_core.compiler-driver-profile-total
-      profile
-      (source-tool-emit-assembly-for-job
-        source
-        target
-        stdlib-roots
-        opt-level
-        mode
-        cfgs
-        lint
-        link-inputs
-        profile))))
+    [home : arena.Arena (arena.current)]
+    [cfg-snapshot : cfg_core.CompilerCfgSnapshot
+      (cfg_core.compiler-cfg-snapshot-from-env cfgs)]
+    [scope : compiler_driver_core.CompilerDriverPackageRuntimeScope
+      (compiler_driver_core.compiler-driver-package-runtime-scope-new home)]
+    [result : mir_obj.ResultMirObjectEmit
+      (compiler_driver_core.compiler-driver-profile-total
+        (compiler_driver_core.compiler-driver-state-profile (& scope.state))
+        (source-tool-emit-assembly-for-job
+          (& scope.state)
+          source
+          target
+          stdlib-roots
+          opt-level
+          mode
+          (cfg_core.compiler-cfg-snapshot-to-env (& cfg-snapshot))
+          lint
+          link-inputs))]
+    (compiler_driver_core.compiler-driver-package-runtime-scope-release! scope)
+    result))
 
 (define (source-tool-emit-assembly-for-job
+  [state : (& compiler_driver_core.CompilerDriverState)]
   [source : String]
   [target : be_state.CompilerBackendTarget]
   [stdlib-roots : cli_svec.Vec]
@@ -1131,8 +1161,7 @@
   [mode : be_state.CompilerBackendMode]
   [cfgs : sym_i64_env.SymI64Env]
   [lint : SourceToolLint]
-  [link-inputs : (&mut SourceToolLinkInputs)]
-  [profile : profile_state.CompilerProfileState])
+  [link-inputs : (&mut SourceToolLinkInputs)])
   (:cold) : mir_obj.ResultMirObjectEmit
   (let
     [telemetry-source : String
@@ -1141,13 +1170,14 @@
         "")]
     [observing : compiler_check_core.CompilerCheckObserverState
       (compiler_check_core.compiler-check-observer-begin!
-        (tc.tc-serial-job-state)
+        (compiler_driver_core.compiler-driver-state-typecheck state)
         (match (& lint)
           [(Observed observer _ _) observer]
           [(SourceToolLint.Disabled)
             compiler_check_core.CompilerCheckObserver.Unobserved]))]
     [lowered : compiler_driver_core.ResultCompilerDriverLowered
       (source-tool-lower-source
+        state
         (& source)
         target
         stdlib-roots
@@ -1155,8 +1185,7 @@
         mode
         cfgs
         link-inputs
-        (& observing)
-        profile)]
+        (& observing))]
     [_observed : unit
       (compiler_check_core.compiler-check-observer-finish! observing)]
     ;; The lint result of the production check: warnings are printed, and a
@@ -1187,10 +1216,12 @@
           [(Ok _ _ _ _ _ _ lower-state)
             (compiler_driver_core.compiler-driver-release-lower-arenas-after-emit!
               lower-state)
+            (compiler_driver_core.compiler-driver-restore-frontend-return-arena!)
             (return (Err rendered))]
           [(Err diag advisories)
             (compiler_driver_core.compiler-driver-print-advisories
               (& advisories))
+            (compiler_driver_core.compiler-driver-restore-frontend-return-arena!)
             (return
               (Err
                 (str_cat.str-cat

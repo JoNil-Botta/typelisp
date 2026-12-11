@@ -1,0 +1,25 @@
+/* A consumer of the versioned provider (#7042): the plain `ver_func`
+ * reference binds the default VER_2 definition, `ver_func_v1` names the
+ * non-default `ver_func@VER_1`, and `ver_old` and `ver_data` take their
+ * single definitions' versions. With -DVER_MISSING it asks for a version the
+ * provider lacks, which must fail the link. */
+#include <stdio.h>
+
+extern int ver_func(void);
+extern int ver_func_v1(void);
+__asm__(".symver ver_func_v1, ver_func@VER_1");
+extern int ver_old(void);
+extern int ver_data;
+#ifdef VER_MISSING
+extern int ver_func_v9(void);
+__asm__(".symver ver_func_v9, ver_func@VER_9");
+#endif
+
+int main(void) {
+    int sum = ver_func() + ver_func_v1() + ver_old() + ver_data;
+#ifdef VER_MISSING
+    sum += ver_func_v9();
+#endif
+    printf("versions %d %d %d %d\n", ver_func(), ver_func_v1(), ver_old(), ver_data);
+    return sum - 1;
+}

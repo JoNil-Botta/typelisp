@@ -728,6 +728,10 @@
     (lower_i64_i64_map.with-capacity 8)]
   [current-source-path-id : i64 0]
   [expression-source-path-id : i64 -1]
+  ;; The node lowered as its own semantic node rather than as the source view
+  ;; it carries: instructions it emits are located by its first source-bearing
+  ;; child (`lower-with-self-located-expr`).
+  [self-located-expr-id : i64 -1]
   [spmd-source-present : bool true]
   [spmd-rejected-spans
     : ir.CompilerSourceSpans
@@ -9256,6 +9260,7 @@
     cbi.compiler-builtin-id-fix-empty)
   (compiler-lower-state-set-current-source-path-id! lower-state 0)
   (compiler-lower-state-set-expression-source-path-id! lower-state -1)
+  (compiler-lower-state-set-self-located-expr-id! lower-state -1)
   (compiler-lower-state-set-current-decl-generated! lower-state false)
   (compiler-lower-state-set-decls-global-type-cache!
     lower-state
@@ -15516,23 +15521,41 @@
       (lower-expression-id-location ctx state expr-id))
     (lower-state-emit state instr)))
 
-(define (lower-expression-id-own-location
-  [ctx : (& ctx tc_core.TcContext)]
-  [state : LowerState]
-  [expr-id : i64]) : ir.CompilerMaybeSourceLocation
-  (lower-expr-id-location
-    (tc_core.tc-context-pools-ref ctx)
-    (lower-state-expression-source-path-id state)
-    expr-id))
-
 (define (lower-expression-id-location
   [ctx : (& ctx tc_core.TcContext)]
   [state : LowerState]
   [expr-id : i64]) : ir.CompilerMaybeSourceLocation
-  (lower-expr-id-location
-    (tc_core.tc-context-pools-ref ctx)
-    (lower-state-expression-source-path-id state)
-    expr-id))
+  (if (and
+    (>= expr-id 0)
+    (=
+      expr-id
+      (compiler-lower-state-self-located-expr-id (lower-state-owner state))))
+    (lower-expr-id-self-location
+      (tc_core.tc-context-pools-ref ctx)
+      (lower-state-expression-source-path-id state)
+      expr-id)
+    (lower-expr-id-location
+      (tc_core.tc-context-pools-ref ctx)
+      (lower-state-expression-source-path-id state)
+      expr-id)))
+
+;; Lower BODY with EXPR-ID located as its own semantic node: a node lowered
+;; under its source view by a walk that sees through that view (a tail
+;; expression, a call in tail position) has the instructions it emits located
+;; by its first source-bearing child, as the view's span locates the node only
+;; for its parent. Saved and restored like `lower-with-expression-source`.
+(defmacro (lower-with-self-located-expr
+  [state : Expr]
+  [expr-id : Expr]
+  [body : Expr]) : Expr
+  `(let
+    [owner : CompilerLowerState (lower-state-owner ,state)]
+    [saved : i64 (compiler-lower-state-self-located-expr-id owner)]
+    [_enter : unit
+      (compiler-lower-state-set-self-located-expr-id! owner ,expr-id)]
+    [result ,body]
+    (compiler-lower-state-set-self-located-expr-id! owner saved)
+    result))
 
 ;; Bounds-check helpers emit their BoundsCheck before the final GEP/load and do
 ;; not otherwise carry the source expression. Immediately after such a helper
@@ -15571,11 +15594,7 @@
   (lower-state-record-latest-bounds-check
     state
     "bounds_ok"
-    (&
-      (lower-expr-id-location
-        (tc_core.tc-context-pools-ref ctx)
-        (lower-state-expression-source-path-id state)
-        expr-id))))
+    (& (lower-expression-id-location ctx state expr-id))))
 
 (define (lower-state-finish-block [state : LowerState] [next-label : i64]) : LowerState
   (let
@@ -19764,7 +19783,7 @@
   [result-ty : ast.AstType]) : ResultLowerExpr
   ;; Place operands may enter a different file from the borrow.
   (let
-    [source (lower-expression-id-own-location scope.ctx state origin)]
+    [source (lower-expression-id-location scope.ctx state origin)]
     (lower-borrow-place-address-in-source
       scope
       state
@@ -43345,7 +43364,7 @@
   [index-id : i64]
   [origin : i64]) : ResultLowerStorePlace
   (let
-    [source (lower-expression-id-own-location scope.ctx state origin)]
+    [source (lower-expression-id-location scope.ctx state origin)]
     (match (lower-mutable-array-element-address
       scope
       state
@@ -44011,7 +44030,7 @@
     state
     place-id
     origin
-    (& (lower-expression-id-own-location scope.ctx state origin))))
+    (& (lower-expression-id-location scope.ctx state origin))))
 
 (define (lower-mutable-place-address-in-source
   [scope : LowerExprScope]
@@ -71744,21 +71763,27 @@
                 (& (tc_core.tc-type-without-regions inner-ty))
                 ret-ty)
                 (lower-tail-expr scope state inner-box ret-ty sret-var)
-                (lower-return-expr scope state expr-id ret-ty sret-var))]
+                (lower-with-self-located-expr
+                  state
+                  expr-id
+                  (lower-return-expr scope state expr-id ret-ty sret-var)))]
             [(Err message)
               (Err (lower-err-at-id (& scope.ctx) inner-box message))]))]
       [(Call callee-box args)
         (let
           [callee : ast.AstExpr (lower-context-expr-get scope.ctx callee-box)]
-          (lower-tail-call
-            scope
+          (lower-with-self-located-expr
             state
-            callee-box
-            callee
-            args
-            ret-ty
-            sret-var
-            expr-id))]
+            expr-id
+            (lower-tail-call
+              scope
+              state
+              callee-box
+              callee
+              args
+              ret-ty
+              sret-var
+              expr-id)))]
       [(Let let-box)
         (match (__tl-box-place let-box)
           [(Let bindings body-box)
@@ -71826,8 +71851,14 @@
             [path : i64 (compiler-lower-state-expression-source-path-id owner)]
             (if (>= path 0)
               (lower-return-expr-generic scope state expr-id origin-id ret-ty)
-              (lower-return-expr scope state expr-id ret-ty sret-var)))
-          (lower-return-expr scope state expr-id ret-ty sret-var))])))
+              (lower-with-self-located-expr
+                state
+                expr-id
+                (lower-return-expr scope state expr-id ret-ty sret-var))))
+          (lower-with-self-located-expr
+            state
+            expr-id
+            (lower-return-expr scope state expr-id ret-ty sret-var)))])))
 
 (define (lower-param-count [params : (& params ast.AstParamList)]) : i64
   (ast.ast-param-list-len (& params)))

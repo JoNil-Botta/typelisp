@@ -1566,9 +1566,10 @@
 
 ;: Immutable launch image of one executable file. On Linux it is a sealed
 ;: executable memfd copy (write, grow, shrink, exec and seal seals); on
-;: Windows it is a read handle that denies write and delete sharing, so the
-;: file can be neither rewritten nor replaced, on a path that must equal the
-;: handle's final path. It is released exactly once, when its owner's scope
+;: Windows it is a read handle that denies write and delete sharing, on a
+;: path that must equal the handle's final path when sealed; the pinned file
+;: cannot be rewritten, but the path can be replaced, which
+;: `sealed-image-names-path?` detects. It is released exactly once, when its owner's scope
 ;: ends.
 (defstruct ProcessSealedImage
   (:cleanup cleanup-process-sealed-image)
@@ -1666,13 +1667,23 @@
         (ProcessImageReadErr
           (ProcessImageIo (image-code-text "process: image read failed" code)))])))
 
+;: Whether the sealed image's path still names the pinned file. Windows
+;: compares the volume serial and 128-bit file ID of a fresh no-follow open
+;: of the path with the pinned handle's. A Linux image is a sealed copy that
+;: never launches by path, so this is true there.
+(define (sealed-image-names-path? [image : (& ProcessSealedImage)]) : bool
+  (unsafe
+    (process_runtime.image-path-current? image.handle (& image.path))))
+
 ;: Start a contained, capture-limited tree that executes the sealed `image`
 ;: instead of reopening a path. `command.executable` is the child's
 ;: `argv[0]`, so the caller passes the selected logical path. Windows
-;: `CreateProcess` resolves that path again, so it must be the sealed path:
-;: `seal-image` required it to be the pinned file's final path, free of
-;: reparse points, and the pinned handle blocks renaming the file or any
-;: ancestor directory while it lives.
+;: `CreateProcess` resolves that path again, so it must be the sealed path,
+;: and the launch is refused unless `sealed-image-names-path?` holds
+;: immediately before it. The path can still be swapped between that check
+;: and `CreateProcess`; a caller that needs the launched bytes rechecks
+;: `sealed-image-names-path?` after the child exits and rejects the run
+;: otherwise. A replacement undone between the two checks is not detected.
 (define (start-bounded-image
   [command : ProcessCommand]
   [image : (& ProcessSealedImage)]
@@ -1690,6 +1701,10 @@
         (child-error-public
           (ProcessInvalidCommand
             "process: a Windows sealed image launches only its own path"))]
+      [(not (sealed-image-names-path? image))
+        (child-error-public
+          (ProcessInvalidCommand
+            "process: the sealed image path no longer names the pinned file"))]
       [else
         (let
           [runtime : process_runtime.ProcessRuntimeCommand

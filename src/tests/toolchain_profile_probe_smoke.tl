@@ -518,6 +518,10 @@
     (fs.remove-file-status (& copy))
     unit))
 
+;; Replace the selected path with identical bytes before a probe. Linux runs
+;; its sealed copy and Windows `CreateProcess` would resolve the new file;
+;; either way the replaced path is detected before spawn and no provenance
+;; is returned. Windows admits the replacement despite the pinned handle.
 (define (check-replacement-before-spawn) : unit
   (let
     [copy : String (child-path "replaced.exe")]
@@ -528,61 +532,100 @@
           (open (& copy) (probe.default-limits))
           probe.cleanup-probe-session])
       (copy-self (& twin))
+      (test.assert-true
+        (>=
+          (fs.atomic-replace-status-owned
+            (string.copy (& twin))
+            (string.copy (& copy)))
+          0)
+        "replace the selected path with identical bytes")
       (let
-        [replaced : bool
-          (>=
-            (fs.atomic-replace-status-owned
-              (string.copy (& twin))
-              (string.copy (& copy)))
-            0)]
-        ;; The session's pinned handle denies delete sharing on Windows.
+        [changed : probe.ProbeResult
+          (probe.run (&mut session) (& (mode-request "exit" (no-args) "")))]
+        (expect-kind (& changed) "identity-changed" "path replacement"))
+      (test.assert-true (not (provenance-ok? (& session))) "no provenance"))
+    (fs.remove-file-status (& copy))
+    unit))
+
+;; Rename the directory holding the selected path while a session is open.
+;; Linux admits it; Windows may refuse it through the pinned handle. A
+;; renamed ancestor is detected before spawn; otherwise the pinned path runs.
+(define (check-ancestor-rename) : unit
+  (let
+    [dir : String (child-path "ancestor")]
+    [moved : String (child-path "ancestor-moved")]
+    [copy : String (fs.path-join (& dir) "tool.exe")]
+    (fs.mkdir-status (& dir))
+    (copy-self (& copy))
+    (with
+      ([session
+          (open (& copy) (probe.default-limits))
+          probe.cleanup-probe-session])
+      (let
+        [renamed : bool (= (fs.rename-status (& dir) (& moved)) 0)]
         (test.assert-true
-          (= replaced (cfg windows false true))
-          "path replacement is admitted only where the image is a copy")
+          (or renamed (cfg windows true false))
+          "Linux admits an ancestor rename")
         (let
-          [changed : probe.ProbeResult
+          [result : probe.ProbeResult
             (probe.run (&mut session) (& (mode-request "exit" (no-args) "")))]
-          (if replaced
+          (if renamed
             (begin
-              (expect-kind (& changed) "identity-changed" "path replacement")
+              (expect-kind (& result) "identity-changed" "ancestor rename")
               (test.assert-true
                 (not (provenance-ok? (& session)))
                 "no provenance"))
             (begin
-              (expect-kind (& changed) "exit-status" "the pinned path runs")
+              (expect-kind (& result) "exit-status" "the pinned path runs")
               (test.assert-true
                 (provenance-ok? (& session))
                 "unchanged provenance"))))))
     (fs.remove-file-status (& copy))
-    (fs.remove-file-status (& twin))
+    (fs.remove-dir-status (& dir))
+    (fs.remove-file-status (& (fs.path-join (& moved) "tool.exe")))
+    (fs.remove-dir-status (& moved))
     unit))
 
-;; A running image cannot be replaced on Windows; Linux covers the in-flight
-;; replacement detected after the tree settles.
+;; The running probe replaces its own selected path. Linux admits it; Windows
+;; may refuse to replace a running image. A replacement is detected after the
+;; tree settles and withholds provenance; otherwise the probe's own refusal
+;; is a typed exit status and provenance stands.
 (define (check-replacement-in-flight) : unit
-  (cfg
-    windows
-    unit
-    (let
-      [copy : String (child-path "inflight.exe")]
-      [twin : String (child-path "inflight-twin.exe")]
-      (copy-self (& copy))
-      (copy-self (& twin))
-      (with
-        ([session
-            (open (& copy) (probe.default-limits))
-            probe.cleanup-probe-session])
-        (let
-          [argv : (Array String 2)
-            (array (string.copy (& twin)) (string.copy (& copy)))]
-          [changed : probe.ProbeResult
-            (probe.run
-              (&mut session)
-              (& (mode-request "replace" (strings (& argv)) "")))]
-          (expect-kind (& changed) "identity-changed" "in-flight replacement")
-          (test.assert-true (not (provenance-ok? (& session))) "no provenance")))
-      (fs.remove-file-status (& copy))
-      unit)))
+  (let
+    [copy : String (child-path "inflight.exe")]
+    [twin : String (child-path "inflight-twin.exe")]
+    (copy-self (& copy))
+    (copy-self (& twin))
+    (with
+      ([session
+          (open (& copy) (probe.default-limits))
+          probe.cleanup-probe-session])
+      (let
+        [argv : (Array String 2)
+          (array (string.copy (& twin)) (string.copy (& copy)))]
+        [result : probe.ProbeResult
+          (probe.run
+            (&mut session)
+            (& (mode-request "replace" (strings (& argv)) "")))]
+        (if (string.eq (& (result-kind (& result))) "identity-changed")
+          (test.assert-true (not (provenance-ok? (& session))) "no provenance")
+          (begin
+            (cfg
+              windows
+              (expect-kind
+                (& result)
+                "exit-status"
+                "in-flight replacement refused")
+              (expect-kind
+                (& result)
+                "identity-changed"
+                "in-flight replacement"))
+            (test.assert-true
+              (provenance-ok? (& session))
+              "unchanged provenance")))))
+    (fs.remove-file-status (& copy))
+    (fs.remove-file-status (& twin))
+    unit))
 
 (define (session-kind [executable : (& str)] [limits : probe.ProbeLimits]) : String
   (match (probe.open-session
@@ -689,6 +732,8 @@
       (set! trail (mark trail "guard-b"))
       (check-replacement-before-spawn)
       (set! trail (mark trail "replacement"))
+      (check-ancestor-rename)
+      (set! trail (mark trail "ancestor"))
       (check-replacement-in-flight)
       (set! trail (mark trail "in-flight"))
       (check-admission)

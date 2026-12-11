@@ -9450,10 +9450,12 @@
       same)))
 
 ;: Pin the file at `path` with a read handle that denies write and delete
-;: sharing, so the file can be neither rewritten nor replaced and no
-;: ancestor directory renamed while the handle lives. The handle's final path
-;: must equal `path`, so no reparse point lies on it; `CreateProcess`, which
-;: resolves `path` again, then loads exactly the pinned file.
+;: sharing, so the pinned file cannot be rewritten or renamed while the
+;: handle lives. The path itself can still be replaced (a POSIX-semantics
+;: rename succeeds despite the handle), so callers check
+;: `image-path-current?` immediately before `CreateProcess`, which resolves
+;: `path` again, and after the child exits. The handle's final path must
+;: equal `path`, so no reparse point lies on it when sealed.
 (cfg
   windows
   (unsafe
@@ -9553,6 +9555,71 @@
                 (set! filled (+ filled result))
                 (when (>= filled count) (set! done true))])))
         (ProcessRuntimeImageReadOk (byte_buf.from-array-prefix buffer filled))))))
+
+;: Query `FILE_ID_INFO` (volume serial and 128-bit file ID) of an open file.
+(cfg
+  windows
+  (unsafe
+    (extern (win-get-file-id-info
+      [file : i64]
+      [class : i32]
+      [buffer : (MutPtr u64)]
+      [bytes : u32]) : i32 (:symbol "GetFileInformationByHandleEx"))))
+
+;: Read the `FILE_ID_INFO` of `handle` into three words at `info`.
+(cfg
+  windows
+  (unsafe
+    (define (windows-file-id? [handle : i64] [info : (MutPtr u64)]) : bool
+      (unsafe
+        ;; FileIdInfo is class 18; FILE_ID_INFO is 24 bytes.
+        (!=
+          (win-get-file-id-info handle (cast 18 : i32) info (cast 24 : u32))
+          0)))))
+
+;: Whether `path` still names the file pinned by the sealed image `handle`.
+;: Windows opens `path` afresh without following a final reparse point and
+;: compares its volume serial and 128-bit file ID with the pinned handle's;
+;: any failure is a mismatch. A Linux image is a sealed copy, so the launch
+;: never depends on the path and this is true.
+(unsafe
+  (define (image-path-current?
+    ;; lint-allow: unused-variable -- Windows-only image parameter
+    [handle : i64]
+    ;; lint-allow: unused-variable -- Windows-only image parameter
+    [path : (& str)]) : bool
+    (cfg
+      windows
+      (unsafe
+        (let
+          [path-bytes : (__tl_dyn-array u8) (io.c-string path)]
+          ;; FILE_READ_ATTRIBUTES, share read/write/delete, OPEN_EXISTING,
+          ;; FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT.
+          [fresh : i64
+            (win-create-file
+              (io.array-const-ptr path-bytes)
+              0x80
+              7
+              0
+              3
+              0x02200000
+              0)]
+          (if (= fresh -1)
+            false
+            (let
+              [pinned : (Array u64 3) (make-array u64 3)]
+              [current : (Array u64 3) (make-array u64 3)]
+              [read : bool
+                (and
+                  (windows-file-id? handle (ptr-addr-of (array-ref pinned 0)))
+                  (windows-file-id? fresh (ptr-addr-of (array-ref current 0))))]
+              [_closed : i32 (win-close-handle fresh)]
+              (and
+                read
+                (= (array-ref pinned 0) (array-ref current 0))
+                (= (array-ref pinned 1) (array-ref current 1))
+                (= (array-ref pinned 2) (array-ref current 2)))))))
+      true)))
 
 ;: Release a sealed image handle once.
 (unsafe

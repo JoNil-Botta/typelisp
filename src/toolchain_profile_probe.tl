@@ -10,16 +10,19 @@
 ;# stable.
 ;#
 ;# The session owns one `stdlib.process` sealed image and every probe
-;# launches it, never the path: on Linux a sealed executable memfd copy, on
-;# Windows a handle that denies write and delete sharing. When the session
-;# opens, the image's exact bytes are read back and must hash to the pinned
-;# length and digest, and the path must still name the pinned file. Before and
-;# after every probe the path must still name the pinned file with the pinned
-;# length; when the session finishes its full digest is checked again. A
-;# changed identity poisons the session and no provenance is returned. The
-;# image is released exactly once, when the session's owner scope ends. A host
-;# without executable sealed images fails closed with
-;# `ProbeUnsupportedExecutable`.
+;# launches it: on Linux a sealed executable memfd copy, never the path; on
+;# Windows `CreateProcess` of the path while a handle that denies write and
+;# delete sharing pins the file. When the session opens, the image's exact
+;# bytes are read back and must hash to the pinned length and digest, and the
+;# path must still name the pinned file. Before and after every probe the
+;# path must still name the pinned file with the pinned length (on Windows
+;# also the pinned handle's volume serial and 128-bit file ID); when the
+;# session finishes its full digest is checked again. On Windows a probe
+;# whose path did not name the pinned file both before launch and after exit
+;# is rejected; a replacement undone in between is not detected. A changed
+;# identity poisons the session and no provenance is returned. The image is
+;# released exactly once, when the session's owner scope ends. A host without
+;# executable sealed images fails closed with `ProbeUnsupportedExecutable`.
 ;#
 ;# Nothing here interprets probe output. Captured bytes are returned exactly,
 ;# bounded, with their observed lengths. Diagnostics never quote child output,
@@ -907,10 +910,17 @@
     [else ""]))
 
 ;: Check, without reading its bytes, that the selected path still names the
-;: pinned regular file with the pinned length. The empty string means it does.
-;: The launched bytes are the session's sealed image; `finish` checks the
-;: path's full digest.
-(define (path-error [pinned : (& PinnedExecutable)]) : String
+;: pinned regular file with the pinned length and, on Windows, the file the
+;: session's image handle pins. The empty string means it does. `finish`
+;: also checks the path's full digest.
+(define (path-error [session : (& ProbeSession)]) : String
+  (if (process.sealed-image-names-path? (& session.image))
+    (pinned-path-error (& session.pinned))
+    "probe: selected executable path was replaced"))
+
+;: Check that the selected path still names the pinned regular file with the
+;: pinned length.
+(define (pinned-path-error [pinned : (& PinnedExecutable)]) : String
   (match (fs.file-identity (& pinned.path))
     [(ErrFsFileIdentity _)
       "probe: selected executable can no longer be measured"]
@@ -954,7 +964,7 @@
         (> (string.string-length (& budget)) 0)
         (return (ProbeErr (ProbeBudgetExhausted budget)))))
     (let
-      [before : String (path-error (& session.pinned))]
+      [before : String (path-error session)]
       (when
         (> (string.string-length (& before)) 0)
         (set! session.poisoned true)
@@ -1000,7 +1010,7 @@
                 (await (&mut child) deadline launched))])])]
     (+= session.output-bytes (result-output-bytes (& result)))
     (let
-      [after : String (path-error (& session.pinned))]
+      [after : String (path-error session)]
       (if (> (string.string-length (& after)) 0)
         (begin
           (set! session.poisoned true)
@@ -1013,7 +1023,10 @@
   (if session.poisoned
     (ErrProbeProvenance (ProbeSessionPoisoned))
     (let
-      [after : String (revalidate (& session.pinned) (& session.limits))]
+      [after : String
+        (if (process.sealed-image-names-path? (& session.image))
+          (revalidate (& session.pinned) (& session.limits))
+          "probe: selected executable path was replaced")]
       (if (> (string.string-length (& after)) 0)
         (ErrProbeProvenance (ProbeIdentityChanged after))
         (OkProbeProvenance

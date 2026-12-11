@@ -9314,6 +9314,20 @@
     [(MacroExpansion inner _ _) (lower-context-expr-transparent-id ctx inner)]
     [_ id]))
 
+;; The first row at or under ID's expansion frames that holds a source span of
+;; its own, or -1: the node a source view at that position shows.
+(define (lower-context-expr-first-own-span-id
+  [ctx : (& ctx tc_core.TcContext)]
+  [id : i64]) : i64
+  (if (< id 0)
+    -1
+    (if (>= (lower-context-own-span-node ctx id) 0)
+      id
+      (match (tc_core.tc-context-expr-get (deref ctx) id)
+        [(MacroExpansion inner _ _)
+          (lower-context-expr-first-own-span-id ctx inner)]
+        [_ -1]))))
+
 (define (lower-context-expr-push [ctx : tc_core.TcContext] [expr : ast.AstExpr]) : i64
   (ast.ast-node-pool-context-expr-push (tc_core.tc-context-pools ctx) expr))
 
@@ -14461,8 +14475,7 @@
     (when
       (and (= kind 0) (>= scope 0))
       (let
-        [transparent : i64 (lower-context-expr-transparent-id ctx scope)]
-        [inner : i64 (lower-context-own-span-node (& ctx) transparent)]
+        [inner : i64 (lower-context-expr-first-own-span-id (& ctx) scope)]
         (when
           (>= inner 0)
           (let
@@ -72311,15 +72324,20 @@
   [id : i64]
   [span : ir.CompilerMaybeSourceSpan]) : pointer_proof.PointerProofRef
   (let
-    [transparent : i64 (lower-context-expr-transparent-id ctx id)]
-    [span : ir.CompilerMaybeSourceSpan
-      (if (>= (lower-context-own-span-node (& ctx) transparent) 0)
-        (match (ast.ast-node-pool-context-expr-view-span
+    [transparent : i64 id]
+    [span : ir.CompilerMaybeSourceSpan span]
+    ;; The innermost source view along the expansion frames locates the node.
+    (while (>= transparent 0)
+      (when
+        (>= (lower-context-own-span-node (& ctx) transparent) 0)
+        (match (ast.ast-node-pool-context-expr-located-span
           (tc_core.tc-context-pools-ref (& ctx))
           transparent)
-          [(Some own-span) (Some own-span)]
-          [(No) span])
-        span)]
+          [(Some own-span) (set! span (Some own-span))]
+          [(No) unit]))
+      (match (tc_core.tc-context-expr-get ctx transparent)
+        [(MacroExpansion inner _ _) (set! transparent inner)]
+        [_ (break)]))
     (begin
       (lower-pointer-proof-capture-expr
         input

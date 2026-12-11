@@ -24,6 +24,27 @@ printf '%s\n' '(define (answer) : i64 43)' > dep/src/lib.tl
 git -C dep add .
 commit dep later
 git -C dep rev-parse HEAD > later
+# One directory of 30,000 files, and 20,000 branches whose names start with
+# `main`, as bare repositories.
+wide() {
+    git init -q --bare "$1"
+    awk -v n="$2" 'function blob(path, text) {
+        printf "M 100644 inline %s\ndata %d\n%s\n", path, length(text), text
+    }
+    BEGIN {
+        printf "commit refs/heads/main\ncommitter F <f@example.invalid> 1700000000 +0000\ndata 1\nx"
+        blob("typelisp.pkg", "(package (name \"dep\") (version \"1\") (kind staticlib))")
+        blob("src/lib.tl", "(define (answer) : i64 42)")
+        for (i = 0; i < n; i++) blob(sprintf("wide/f%06d.txt", i), "file " i)
+    }' | git -C "$1" fast-import --quiet
+}
+wide files 30000
+wide refs 0
+git -C refs rev-parse refs/heads/main > refs/pin
+awk -v c="$(cat refs/pin)" 'BEGIN {
+    print "# pack-refs with: peeled fully-peeled sorted "
+    for (i = 0; i < 20000; i++) printf "%s refs/heads/main-%06d\n", c, i
+}' > refs/packed-refs
 end-file
 prepare git-native-fixtures
 
@@ -198,4 +219,144 @@ sh jq -es '[.[] | select(.kind == "git-cache") | .outcome] == ["corrupt", "publi
 test ! -e "{{entry}}/.git"
 exec "{{dir}}/r/target/dev/native_root{{exe}}"
 exit 42
+sh kill "$(cat "{{dir}}/gh.pid")" 2> /dev/null || :
+
+# Peak memory stays near the size of what is fetched. The branch pin's name is
+# a prefix of 20,000 other branches, so a v2 server lists them all; a rev pin
+# needs no listing, so it sends one POST.
+case gn7
+each branch rev
+sh CCV_rev=$(cat "{{fixture}}/refs/pin")
+sh case "{{each}}" in rev) CCV_pin="rev \"{{rev}}\"" CCV_posts=1 ;; *) CCV_pin="branch \"main\"" CCV_posts=2 ;; esac
+sh "{{compiler}}" build "{{native-root}}/tests/fixtures/git_http_server.tl" --opt-level 0 -o "{{native-dir}}/ghs{{exe}}" > /dev/null
+sh cp -pR "{{fixture}}/refs" "{{dir}}/d"
+sh "{{dir}}/ghs{{exe}}" publish "{{native-dir}}/d" "{{native-dir}}/gh" a/b
+sh "{{dir}}/ghs{{exe}}" serve "$(cc_native_path "$(command -v git)")" "{{native-dir}}/gh" < /dev/null > "{{dir}}/gh.log" 2>&1 & echo $! > "{{dir}}/gh.pid"
+sh "{{dir}}/ghs{{exe}}" ready "{{native-dir}}/gh"
+file -x r/typelisp.pkg
+(package
+  (name "native_root")
+  (version "0.1.0")
+  (kind bin)
+  (dependencies
+    (remote (github "a/b" ({{pin}})))))
+end-file
+file r/src/main.tl
+(import remote.src.lib as remote)
+(define (main) : i64 (remote.answer))
+end-file
+exec env XDG_CONFIG_HOME="{{dir}}/gh/config" APPDATA="{{dir}}/gh/config" "{{root}}/scripts/run-memory-bounded.sh" --limit-mib 384 --timeout-seconds 300 --report "{{dir}}/memory.txt" -- "{{compiler}}" fetch --manifest-path "{{dir}}/r/typelisp.pkg"
+exit 0
+in file {{dir}}/r/typelisp.lock
+contains (commit "{{rev}}"))
+sh test "$(grep -c "POST /a/b.git/git-upload-pack" "{{dir}}/gh/requests")" -eq {{posts}}
+sh kill "$(cat "{{dir}}/gh.pid")" 2> /dev/null || :
+
+# 30,000 files in one directory. Linux only: nothing on the path under test is
+# host code, and that many NTFS files are slow.
+case gn8
+hosts linux
+sh CCV_pin="branch \"main\""
+sh "{{compiler}}" build "{{native-root}}/tests/fixtures/git_http_server.tl" --opt-level 0 -o "{{native-dir}}/ghs{{exe}}" > /dev/null
+sh cp -pR "{{fixture}}/files" "{{dir}}/d"
+sh "{{dir}}/ghs{{exe}}" publish "{{native-dir}}/d" "{{native-dir}}/gh" a/b
+sh "{{dir}}/ghs{{exe}}" serve "$(cc_native_path "$(command -v git)")" "{{native-dir}}/gh" < /dev/null > "{{dir}}/gh.log" 2>&1 & echo $! > "{{dir}}/gh.pid"
+sh "{{dir}}/ghs{{exe}}" ready "{{native-dir}}/gh"
+file -x r/typelisp.pkg
+(package
+  (name "native_root")
+  (version "0.1.0")
+  (kind bin)
+  (dependencies
+    (remote (github "a/b" ({{pin}})))))
+end-file
+file r/src/main.tl
+(import remote.src.lib as remote)
+(define (main) : i64 (remote.answer))
+end-file
+exec env XDG_CONFIG_HOME="{{dir}}/gh/config" APPDATA="{{dir}}/gh/config" "{{root}}/scripts/run-memory-bounded.sh" --limit-mib 1024 --timeout-seconds 300 --report "{{dir}}/memory.txt" -- "{{compiler}}" fetch --manifest-path "{{dir}}/r/typelisp.pkg"
+exit 0
+sh test "$(find "{{dir}}/r/target/typelisp/cache/packages/v2/git" -path '*/wide/*' -type f | wc -l)" -eq 30000
+sh kill "$(cat "{{dir}}/gh.pid")" 2> /dev/null || :
+
+# A server that sends progress, or empty progress packets, forever.
+case gn9
+each flood trickle
+sh CCV_pin="branch \"stable\""
+sh "{{compiler}}" build "{{native-root}}/tests/fixtures/git_http_server.tl" --opt-level 0 -o "{{native-dir}}/ghs{{exe}}" > /dev/null
+sh cp -pR "{{fixture}}/dep" "{{dir}}/d"
+sh "{{dir}}/ghs{{exe}}" publish "{{native-dir}}/d" "{{native-dir}}/gh" a/b
+sh "{{dir}}/ghs{{exe}}" serve "$(cc_native_path "$(command -v git)")" "{{native-dir}}/gh" {{each}} < /dev/null > "{{dir}}/gh.log" 2>&1 & echo $! > "{{dir}}/gh.pid"
+sh "{{dir}}/ghs{{exe}}" ready "{{native-dir}}/gh"
+file -x r/typelisp.pkg
+(package
+  (name "native_root")
+  (version "0.1.0")
+  (kind bin)
+  (dependencies
+    (remote (github "a/b" ({{pin}})))))
+end-file
+file r/src/main.tl
+(import remote.src.lib as remote)
+(define (main) : i64 (remote.answer))
+end-file
+exec env XDG_CONFIG_HOME="{{dir}}/gh/config" APPDATA="{{dir}}/gh/config" "{{root}}/scripts/run-memory-bounded.sh" --limit-mib 384 --timeout-seconds 300 --report "{{dir}}/memory.txt" -- "{{compiler}}" fetch --manifest-path "{{dir}}/r/typelisp.pkg"
+exit 1
+stderr contains native fetch failed while fetching: the remote's progress output is over the fetch limit of 1 MiB
+sh test -z "$(find "{{dir}}/r/target/typelisp/cache/packages/v2/_staging" -mindepth 1 -maxdepth 1)"
+sh kill "$(cat "{{dir}}/gh.pid")" 2> /dev/null || :
+
+# A killed fetch leaves its stage behind. The next fetch removes it, and keeps
+# the stage of a fetch that is still running. Linux only: Windows frees a dead
+# process's locks asynchronously; package_cache_smoke covers the sweep there.
+case gn10
+hosts linux
+sh CCV_pin="branch \"stable\""
+sh "{{compiler}}" build "{{native-root}}/tests/fixtures/git_http_server.tl" --opt-level 0 -o "{{native-dir}}/ghs{{exe}}" > /dev/null
+sh cp -pR "{{fixture}}/dep" "{{dir}}/d"
+sh "{{dir}}/ghs{{exe}}" publish "{{native-dir}}/d" "{{native-dir}}/gh" a/b
+sh "{{dir}}/ghs{{exe}}" serve "$(cc_native_path "$(command -v git)")" "{{native-dir}}/gh" hold < /dev/null > "{{dir}}/gh.log" 2>&1 & echo $! > "{{dir}}/gh.pid"
+sh "{{dir}}/ghs{{exe}}" ready "{{native-dir}}/gh"
+file -x r/typelisp.pkg
+(package
+  (name "native_root")
+  (version "0.1.0")
+  (kind bin)
+  (dependencies
+    (remote (github "a/b" ({{pin}})))))
+end-file
+file r/src/main.tl
+(import remote.src.lib as remote)
+(define (main) : i64 (remote.answer))
+end-file
+sh . "{{root}}/scripts/lib-package-lock-test-wait.sh"
+sh CCV_staging="{{dir}}/r/target/typelisp/cache/packages/v2/_staging"
+sh : > "{{dir}}/gh/repos/hold"
+sh XDG_CONFIG_HOME="{{dir}}/gh/config" exec "{{compiler}}" build --deps-only --message-format json --manifest-path "{{dir}}/r/typelisp.pkg" --target {{host-target}} --opt-level 0 > "{{dir}}/live.out" 2> "{{dir}}/live.err" & CCV_live=$!
+sh WORKDIR="{{dir}}" wait_for_package_lock_text "{{dir}}/gh/repos/held" held "{{live}}" live
+sh CCV_kept=$(basename "$(find "{{staging}}" -mindepth 1 -maxdepth 1 -type d)")
+test -d "{{staging}}/{{kept}}"
+# The held server answers one request at a time, so the others get their own.
+sh "{{dir}}/ghs{{exe}}" publish "{{native-dir}}/d" "{{native-dir}}/g1" a/b
+sh "{{dir}}/ghs{{exe}}" serve "$(command -v git)" "{{native-dir}}/g1" hold < /dev/null > "{{dir}}/g1.log" 2>&1 & echo $! > "{{dir}}/g1.pid"
+sh "{{dir}}/ghs{{exe}}" ready "{{native-dir}}/g1"
+sh : > "{{dir}}/g1/repos/hold"
+sh XDG_CONFIG_HOME="{{dir}}/g1/config" exec "{{compiler}}" build --deps-only --message-format json --manifest-path "{{dir}}/r/typelisp.pkg" --target {{host-target}} --opt-level 0 > "{{dir}}/killed.out" 2> "{{dir}}/killed.err" & CCV_killed=$!
+sh WORKDIR="{{dir}}" wait_for_package_lock_text "{{dir}}/g1/repos/held" held "{{killed}}" killed
+test "$(find "{{staging}}" -mindepth 1 -maxdepth 1 -type d | wc -l)" -eq 2
+sh kill -9 "{{killed}}"; wait "{{killed}}" || :
+sh kill "$(cat "{{dir}}/g1.pid")" 2> /dev/null || :
+test "$(find "{{staging}}" -mindepth 1 -maxdepth 1 -type d | wc -l)" -eq 2
+step next-fetch
+sh "{{dir}}/ghs{{exe}}" publish "{{native-dir}}/d" "{{native-dir}}/g2" a/b
+sh "{{dir}}/ghs{{exe}}" serve "$(command -v git)" "{{native-dir}}/g2" < /dev/null > "{{dir}}/g2.log" 2>&1 & echo $! > "{{dir}}/g2.pid"
+sh "{{dir}}/ghs{{exe}}" ready "{{native-dir}}/g2"
+exec env XDG_CONFIG_HOME="{{dir}}/g2/config" "{{compiler}}" build --deps-only --manifest-path "{{dir}}/r/typelisp.pkg" --target {{host-target}} --opt-level 0
+exit 0
+test "$(find "{{staging}}" -mindepth 1 -maxdepth 1 -type d)" = "{{staging}}/{{kept}}"
+# A step runs in its own shell, so `wait` cannot reap the running fetch here.
+sh rm "{{dir}}/gh/repos/hold"; n=0; while kill -0 "{{live}}" 2> /dev/null; do n=$((n + 1)); [ "$n" -lt 600 ] || exit 1; sleep 0.1; done
+sh jq -es '.[-1].exit_code == 0' "{{dir}}/live.out" > /dev/null
+sh test -z "$(find "{{staging}}" -mindepth 1)"
+sh kill "$(cat "{{dir}}/g2.pid")" 2> /dev/null || :
 sh kill "$(cat "{{dir}}/gh.pid")" 2> /dev/null || :

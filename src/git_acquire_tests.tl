@@ -197,7 +197,13 @@
             (pkt.git-pkt-delim))
           "")
         (wire_fixture.gp-line "packfile")
-        (packets body)))))
+        (packets body)))
+    ;; An exact ID has no prefix: v2 is asked for it without a listing.
+    (when
+      (= (string.string-length prefix) 0)
+      (reset 1)
+      (set! (array-ref outbound 0) (string.copy (& (array-ref outbound 1))))
+      (set! (array-ref transcript 1) (string.copy (& (array-ref transcript 2)))))))
 
 (define (ref-line [id : String] [name : String]) : String
   (wire_fixture.gp-line (str_cat.str-cat id " " name)))
@@ -512,7 +518,7 @@
       "other-width exact pin accepted")
       [(Capability (FormatMismatch)) unit]
       [_ (io.panic "other-width exact pin error")])
-    (fixture.require (= round-index 1) "other-width pin triggered fetch")
+    (fixture.require (= round-index 0) "other-width pin sent a request")
     (v2
       wide
       (& (other-id wide))

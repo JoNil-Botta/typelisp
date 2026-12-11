@@ -21,6 +21,8 @@
 ;;   auth      every request is answered 401 with a Basic challenge
 ;;   redirect  every request is answered 302 to another origin
 ;;   cut-pack  a pack response stops halfway through its declared length
+;;   flood     a pack response turns into endless 64 KiB progress packets
+;;   trickle   a pack response turns into endless empty progress packets
 ;;   hold      before a pack response, append a line to ROOT/repos/held and
 ;;             wait while the file ROOT/repos/hold exists
 (import stdlib.byte_buf)
@@ -346,6 +348,59 @@
                 (/ (string.string-length (& body)) 2)))
             full))))))
 
+;; Answer a pack request with the real response up to its pack data, then
+;; repeat PACKET until the client hangs up. The body has no declared length.
+(define (send-endless!
+  [stream : (&mut net.TcpStream)]
+  [out : (& str)]
+  [packet : (& str)]) : unit
+  (let
+    [marker : String "packfile\n"]
+    [at : i64 (find out (& marker) 0)]
+    [start : i64 (head-end out)]
+    [batch : String (string.copy packet)]
+    (when (or (< at 0) (< start 0)) (return unit))
+    (while (< (string.string-length (& batch)) 65000)
+      (set!
+        batch
+        (str_cat.str-cat (string.copy (& batch)) (string.copy (& batch)))))
+    (send-all
+      stream
+      (&
+        (str_cat.str-cat
+          "HTTP/1.1 200 OK\r\nContent-Type: application/x-git-upload-pack-result\r\nConnection: close\r\n\r\n"
+          (string.substring
+            out
+            start
+            (- (+ at (string.string-length (& marker))) start))))
+      (+ (sockets.now-ms 0) idle-ms))
+    (let
+      [view (byte_buf.str-as-bytes (& batch))]
+      [n : i64 (byte_buf.bytes-length view)]
+      (while (net.status-ok?
+        (net.tcp-stream-write-all!
+          stream
+          view
+          0
+          n
+          (limits (+ (sockets.now-ms 0) idle-ms))).status)
+        unit))))
+
+(define (progress-channel) : String
+  (byte_buf.to-string (byte_buf.push (byte_buf.new) (cast 2 : u8))))
+
+(define (progress-flood) : String
+  (let
+    [text : String "counting\n"]
+    (while (< (string.string-length (& text)) 65515)
+      (set!
+        text
+        (str_cat.str-cat (string.copy (& text)) (string.copy (& text)))))
+    (str_cat.str-cat
+      "fff0"
+      (progress-channel)
+      (string.substring (& text) 0 65515))))
+
 (define (serve!
   [stream : (&mut net.TcpStream)]
   [git : (& str)]
@@ -414,6 +469,26 @@
                     (match (time.sleep-ms 50)
                       [(time.OkTimeUnit) unit]
                       [(time.ErrTimeUnit _) unit])))
+                (when
+                  (and
+                    pack?
+                    (or (string.eq fault "flood") (string.eq fault "trickle")))
+                  (return
+                    (send-endless!
+                      stream
+                      (&
+                        (cgi
+                          git
+                          root
+                          (& method)
+                          (& path)
+                          (& query)
+                          (& head)
+                          body))
+                      (&
+                        (if (string.eq fault "flood")
+                          (progress-flood)
+                          (str_cat.str-cat "0005" (progress-channel)))))))
                 (cgi-response
                   (& (cgi git root (& method) (& path) (& query) (& head) body))
                   (and pack? (string.eq fault "cut-pack"))))]))

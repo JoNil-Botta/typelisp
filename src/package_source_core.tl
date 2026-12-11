@@ -8,6 +8,7 @@
 ;; `tests` directories are reserved for `typelisp test` and fixture corpora, so
 ;; ordinary package source discovery skips them. Hosts without directory
 ;; enumeration fall back to the manifest entry source.
+(import stdlib.arena)
 (import stdlib.iterator)
 (import source_text_core as source_text)
 (import compiler_owned_view as owned_view)
@@ -17,6 +18,8 @@
 (import stdlib.io)
 (import stdlib.vector)
 (import (vector.vector String) as svec)
+(import stdlib.sort)
+(import (sort.vec String) as name_sort)
 (import compiler_ast_types as ast)
 (import stdlib.string)
 (import stdlib.str_cat_runtime as str_cat)
@@ -511,7 +514,7 @@
           package-name
           checkout-root
           relative
-          (package-source-sort-entries entries))])))
+          (package-source-sort-entries (& entries)))])))
 
 ;; Refuse any package-controlled symbolic link, junction, reparse point, or
 ;; other special filesystem object before graph loading starts. This is a
@@ -565,30 +568,44 @@
     (package-source-test-dir? name)
     (and at-root (string.eq name (package_lock_core.package-edit-area-name)))))
 
-(define (package-source-sort-entries-from
-  [entries : (& entries fs.FsStringVector)]
-  [excluded : (& excluded (Slice String))]
-  [index : i64]
-  [acc : svec.Vec])
+(define (package-source-sorted-names
+  [entries : (& fs.FsStringVector)]
+  [excluded : (& (Slice String))])
   (:cold) : svec.Vec
-  (if (>= index (fs.string-vector-len (& entries)))
-    acc
-    (let
-      [name : String (fs.string-vector-get (& entries) index "")]
-      (package-source-sort-entries-from
-        entries
-        excluded
-        (+ index 1)
-        (if (any? [skip excluded]
-          (string.eq name skip))
-          acc
-          (package-source-vec-insert acc name))))))
+  (let
+    [kept : svec.Vec (svec.with-capacity (fs.string-vector-len entries))]
+    (for [index (iterator.range 0 (fs.string-vector-len entries))]
+      (let
+        [name : String (fs.string-vector-get entries index "")]
+        (unless
+          (any? [skip excluded]
+            (string.eq (& name) skip))
+          (svec.push-ref! (&mut kept) name))))
+    (name_sort.sort! (&mut kept) sort.string-less?)
+    kept))
 
-(define (package-source-sort-entries [entries : fs.FsStringVector])
+;; The sort clones every name it compares, so it runs in its own arena and
+;; only the sorted rows are copied out.
+(define (package-source-sort-entries-excluding
+  [entries : (& fs.FsStringVector)]
+  [excluded : (& (Slice String))])
+  (:cold) : svec.Vec
+  (let
+    [scratch : arena.Arena (arena.make)]
+    [sorted : svec.Vec
+      (in-arena scratch (package-source-sorted-names entries excluded))]
+    [out : svec.Vec (svec.with-capacity (svec.len (& sorted)))]
+    (for [index (iterator.range 0 (svec.len (& sorted)))]
+      (svec.push-ref! (&mut out) (svec.get (& sorted) index "")))
+    (arena.destroy-safe! scratch)
+    out))
+
+;; Directory names are unique, so sorting alone makes the order canonical.
+(define (package-source-sort-entries [entries : (& fs.FsStringVector)])
   (:cold) : svec.Vec
   (let
     [excluded : (Array String 0) (make-array String 0)]
-    (package-source-sort-entries-from entries (& excluded) 0 (svec.new))))
+    (package-source-sort-entries-excluding entries (& excluded))))
 
 (define (package-source-dir-has-manifest? [dir : String])
   (:cold) : bool
@@ -661,7 +678,7 @@
             command
             root
             relative
-            (package-source-sort-entries entries)
+            (package-source-sort-entries (& entries))
             acc))])))
 
 (define (package-source-scan-optional-dir-excluding
@@ -685,7 +702,7 @@
           command
           root
           relative
-          (package-source-sort-entries-from entries excluded 0 (svec.new))
+          (package-source-sort-entries-excluding (& entries) excluded)
           acc)])))
 
 (define (package-source-scan-optional-dir
@@ -718,7 +735,7 @@
         command
         root
         ""
-        (package-source-sort-entries entries)
+        (package-source-sort-entries (& entries))
         (svec.new))]))
 
 ;; Classify one listed entry from its no-follow inspection. The listing and
@@ -836,7 +853,7 @@
           command
           normalized-root
           ""
-          (package-source-sort-entries entries)
+          (package-source-sort-entries (& entries))
           (svec.new))])))
 
 ;; Return the next normalized path-separator position, or `end`.

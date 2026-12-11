@@ -197,24 +197,29 @@
   (Ok GitPackStore)
   (Err GitPackError))
 
+;; Sized for a depth-one fetch of a large repository: more objects than the
+;; 100,000 entries the checkout planner accepts, each up to GitHub's own 100 MiB
+;; file limit. The store is held in memory, so the two 512 MiB totals are what
+;; bounds it. The inflate and delta ratios admit every stream the formats can
+;; encode with Git's 64 KiB copies, since those totals already bound expansion.
 (define (default-limits) : GitPackLimits
   (GitPackLimits
-    67108864
-    32768
-    16777216
+    268435456
+    131072
     134217728
-    134217728
-    1073741824
-    (deflate.DeflateLimits 33554432 33554432 32768 268435456 2048 1024)
+    536870912
+    536870912
+    4294967296
+    (deflate.DeflateLimits 104857600 104857600 32768 1073741824 1040 1024)
     (delta.GitDeltaLimits
-      33554432
-      33554432
+      104857600
+      104857600
       64
+      33554432
+      536870912
       8388608
-      134217728
-      1048576
-      4096
-      536870912)))
+      65536
+      2147483648)))
 
 (define (new [format : git.GitObjectFormat] [limits : GitPackLimits]) : GitPackNew
   (unless
@@ -318,16 +323,16 @@
     (when
       (or
         (> reader.size policy.max-output)
-        (> reader.size (- reader.limits.max-inflated-bytes reader.inflated)))
-      (fail! reader (InflatedLimit))
+        (>
+          reader.size
+          (if (< reader.code 6)
+            reader.limits.delta.max-object-bytes
+            reader.limits.delta.max-delta-bytes)))
+      (fail! reader (ObjectLimit))
       (return unit))
     (when
-      (>
-        reader.size
-        (if (< reader.code 6)
-          reader.limits.delta.max-object-bytes
-          reader.limits.delta.max-delta-bytes))
-      (fail! reader (ObjectLimit))
+      (> reader.size (- reader.limits.max-inflated-bytes reader.inflated))
+      (fail! reader (InflatedLimit))
       (return unit))
     (when (< max-member-input 8) (fail! reader (PackLimit)) (return unit))
     ;; The codec charges 721 workspace cells plus the history capacity when a

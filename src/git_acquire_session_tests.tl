@@ -298,7 +298,8 @@
       "staged the selected commit")
     (fixture.require
       (and
-        (> acquired.report.refs 0)
+        ;; Only a listing, the first of two rounds, reports refs.
+        (= (> acquired.report.refs 0) (= suite.rounds 2))
         (> acquired.report.pack-bytes 0)
         (> acquired.report.objects 0)
         (> acquired.report.entries 0)
@@ -390,14 +391,15 @@
           (string.eq (& over-pkt) (& over-http))
           "pkt and HTTP sessions staged different results")
         (fixture.require
-          (and (= connects 3) (= closes 3))
+          (and (= connects (+ suite.rounds 1)) (= closes (+ suite.rounds 1)))
           "one closed connection per HTTP exchange")
         ;; Each POST carried exactly the session's request.
-        (fixture.require
-          (and
-            (ends-with? (& (request-text 1)) (& (array-ref suite.outbound 0)))
-            (ends-with? (& (request-text 2)) (& (array-ref suite.outbound 1))))
-          "HTTP requests")))))
+        (for [round (iterator.range 0 suite.rounds)]
+          (fixture.require
+            (ends-with?
+              (& (request-text (+ round 1)))
+              (& (array-ref suite.outbound round)))
+            "HTTP requests"))))))
 
 ;; Stage over HTTP and require a failure that left the stage empty.
 (define (fails

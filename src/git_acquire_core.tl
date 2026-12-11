@@ -31,7 +31,7 @@
     (git.GitObjectLimits 16777216 1024 0 0 65536 16 17)
     (pack.default-limits)
     8388608
-    100663296
+    301989888
     pkt.git-pkt-max-length
     4096))
 
@@ -236,8 +236,9 @@
     [(Branch _) (RefKind.Branch)]
     [(Tag _) (RefKind.Tag)]))
 
-;; Branch and tag selectors use the full typed Git ref names. Exact IDs
-;; require a bounded unfiltered listing since ls-refs cannot filter by ID.
+;; Branch and tag selectors use the full typed Git ref names. Exact IDs have
+;; no prefix, since ls-refs cannot filter by ID: v2 skips the listing and
+;; legacy servers advertise every ref anyway.
 (define (pin-prefix [pin : (& git.GitRevSelector)]) : String
   (match pin
     [(ExactId _) ""]
@@ -293,8 +294,9 @@
   (let
     [prefixes : (__tl_dyn-array String) (__tl_make-array String 0)]
     [prefix (pin-prefix pin)]
-    (unless (string.eq (& prefix) "") (__tl_array-push! prefixes prefix))
-    (proto.GitLsRefsOptions prefixes true max-bytes)))
+    [named : bool (not (string.eq (& prefix) ""))]
+    (when named (__tl_array-push! prefixes prefix))
+    (proto.GitLsRefsOptions prefixes true max-bytes named)))
 
 (define (fetch-options) : proto.GitFetchOptions
   (proto.GitFetchOptions true false false))
@@ -739,7 +741,7 @@
             (> size (- limits.max-wire-bytes (deref received))))
           (return (Err (WireLimit))))
         (set! (deref received) (+ (deref received) size))
-        (proto.git-session-feed! session (& chunk))
+        (proto.git-session-feed! session (bytes.str-as-bytes (& chunk)))
         (Ok))]))
 
 (define (send [wire : (& Wire)] [request : (& str)] [limits : (& Limits)]) : Status

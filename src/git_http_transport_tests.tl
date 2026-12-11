@@ -572,7 +572,7 @@
           (gh.git-http-start
             endpoint
             (proto.git-session-new-ls-refs
-              (proto.GitLsRefsOptions prefixes true 65536)
+              (proto.GitLsRefsOptions prefixes true 65536 true)
               (proto.GitFetchOptions true true false)
               (proto.git-protocol-default-limits))
             (gh.git-http-default-limits)

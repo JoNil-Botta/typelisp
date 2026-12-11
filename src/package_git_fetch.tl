@@ -13,6 +13,8 @@
 (import git_checkout_plan_core as plan)
 (import git_http_transport_core as gh)
 (import git_object_core as git)
+(import git_pack_core as pack)
+(import git_pkt_line_core as pkt)
 (import stdlib.fs_rooted as rooted)
 (import stdlib.io)
 (import stdlib.net)
@@ -190,6 +192,131 @@
     [(TimedOut) "the fetch timed out"]
     [(ExitStatus) "the remote exited with an error"]))
 
+;; Reaching one of the client's own bounds says nothing about the remote or the
+;; commit, so each names the limit and its value instead of the failure it
+;; would otherwise pass for. Keep docs/packages.md in step with the values.
+(define (over-limit [what : (& str)] [limit : String]) : String
+  (string.concat3-borrowed what " is over the fetch limit of " (& limit)))
+
+(define (mebibytes [bytes : i64]) : String
+  (str_cat.str-cat (string.int->string (/ bytes 1048576)) " MiB"))
+
+(define (objects-limit-text [limits : (& pack.GitPackLimits)]) : String
+  (over-limit
+    "an object in the pack"
+    (str_cat.str-cat
+      (mebibytes limits.delta.max-object-bytes)
+      ", or all of them are over "
+      (mebibytes limits.max-object-bytes-total))))
+
+(define (pack-text [error : (& pack.GitPackError)]) : String
+  (let
+    [limits : pack.GitPackLimits (pack.default-limits)]
+    (match error
+      [(PackLimit) (over-limit "the pack" (mebibytes limits.max-pack-bytes))]
+      [(EntryLimit)
+        (over-limit
+          "the pack"
+          (str_cat.str-cat (string.int->string limits.max-entries) " objects"))]
+      [(IndexLimit)
+        (over-limit "the pack's index" (mebibytes limits.max-index-bytes))]
+      [(InflatedLimit)
+        (over-limit "the unpacked pack" (mebibytes limits.max-inflated-bytes))]
+      [(ObjectLimit) (objects-limit-text (& limits))]
+      [(DeltaLimit) "the pack's deltas are over the fetch limit on delta work"]
+      [(Inflater detail)
+        (match (& detail.kind)
+          [(InputLimit)
+            (over-limit "the pack" (mebibytes limits.max-pack-bytes))]
+          [(WorkLimit) "the pack is over the fetch limit on unpacking work"]
+          [(RatioLimit) "the pack is over the fetch limit on compression ratio"]
+          [_ "the fetched pack failed verification"])]
+      [(Delta reason)
+        (cond
+          [(string.contains reason "exceeds object limit")
+            (objects-limit-text (& limits))]
+          [(or
+              (string.contains reason "limit")
+              (string.contains reason "ratio exceeded"))
+            "the pack's deltas are over the fetch limit on delta work"]
+          [else "the fetched pack failed verification"])]
+      [_ "the fetched pack failed verification"])))
+
+(define (protocol-text [error : (& pkt.GitProtocolError)]) : String
+  (let
+    [limits : acquire.Limits (acquire.default-limits)]
+    (match error
+      [(RefLimit)
+        (over-limit
+          "the remote's ref listing"
+          (str_cat.str-cat
+            (string.int->string limits.protocol.max-refs)
+            " refs or "
+            (mebibytes limits.max-list-bytes)))]
+      [(CapabilityLimit)
+        (over-limit
+          "the remote's advertisement"
+          (str_cat.str-cat
+            (string.int->string limits.protocol.max-capabilities)
+            " capabilities"))]
+      [(ProgressLimit)
+        (over-limit
+          "the remote's progress output"
+          (mebibytes limits.protocol.max-progress-bytes))]
+      [_ "the remote violated the Git protocol"])))
+
+(define (plan-text [error : (& plan.Error)]) : String
+  (let
+    [limits : plan.Limits (plan.v1-limits)]
+    (match (& error.class)
+      [(DepthLimit)
+        (over-limit
+          "the commit's tree"
+          (str_cat.str-cat
+            (string.int->string limits.depth)
+            " nested directories"))]
+      [(or (EntryLimit) (LookupLimit))
+        (over-limit
+          "the commit's tree"
+          (str_cat.str-cat
+            (string.int->string limits.entries)
+            " files and directories"))]
+      [(TreeByteLimit)
+        (over-limit "the commit's tree data" (mebibytes limits.tree-bytes))]
+      [(BlobByteLimit)
+        (over-limit "a file in the commit" (mebibytes limits.blob-bytes))]
+      [(AggregateBlobLimit)
+        (over-limit
+          "the commit's file data"
+          (mebibytes limits.total-blob-bytes))]
+      [(PathLimit)
+        (over-limit
+          "a path in the commit"
+          (str_cat.str-cat (string.int->string limits.path-bytes) " bytes"))]
+      [(RetainedNameLimit)
+        (over-limit
+          "the commit's path names"
+          (mebibytes limits.retained-name-bytes))]
+      [(FrozenLimit)
+        (over-limit "the checkout plan" (mebibytes limits.frozen-bytes))]
+      [(WorkLimit) "the commit's tree is over the fetch limit on planning work"]
+      [(Component kind _)
+        (match kind
+          [(or (InputLimit) (Utf16Limit))
+            (over-limit
+              "a file name in the commit"
+              (str_cat.str-cat
+                (string.int->string limits.component.max-input-bytes)
+                " bytes"))]
+          [_ "the commit's tree cannot be checked out safely"])]
+      [(Collision issue)
+        (match (& issue.class)
+          [(or (NodeBudget) (EdgeBudget) (ExactByteBudget) (KeyByteBudget)
+               (AllocationBudget) (WorkBudget))
+            "the commit's tree is over the fetch limit on planning work"]
+          [_ "the commit's tree cannot be checked out safely"])]
+      [_ "the commit's tree cannot be checked out safely"])))
+
 (define (error-text [error : (& acquire.Error)]) : String
   (match error
     [(InvalidLimits) "invalid fetch limits"]
@@ -201,14 +328,23 @@
     [(InvalidPeel) "the pinned tag does not name a commit"]
     [(WrongKind) "the pin does not name a commit"]
     [(ObjectVerification) "a fetched object failed verification"]
-    [(Protocol _) "the remote violated the Git protocol"]
-    [(Pack _) "the fetched pack failed verification"]
+    [(Protocol detail) (protocol-text detail)]
+    [(Pack detail) (pack-text detail)]
     [(Transport fault) (fault-text fault)]
     [(Remote) "the remote reported an error"]
-    [(WireLimit) "the remote's response exceeds the fetch limit"]
+    [(WireLimit)
+      (let
+        [limits : gh.GitHttpLimits (gh.git-http-default-limits)]
+        (over-limit
+          "the remote's response"
+          (str_cat.str-cat
+            (mebibytes limits.max-discovery-bytes)
+            " for discovery or "
+            (mebibytes limits.max-response-bytes)
+            " for a fetch")))]
     [(RequestLimit) "the fetch request exceeds its limit"]
     [(Cancelled) "the fetch was cancelled"]
-    [(Plan _) "the commit's tree cannot be checked out safely"]
+    [(Plan detail) (plan-text detail)]
     [(Materialize _) "the checkout could not be written"]
     [(Inventory) "the checkout inventory is invalid"]))
 

@@ -4,6 +4,7 @@
 (import git_object_core as git_object)
 (import git_pkt_line_core as pkt)
 (import git_protocol_core as proto)
+(import stdlib.byte_buf as bytes)
 (import stdlib.byte_buf_core as byte_buf)
 (import stdlib.io)
 (import stdlib.str_cat)
@@ -11,6 +12,9 @@
 
 (define (gp-require [ok : bool] [message : String]) : unit
   (unless ok (io.panic message)))
+
+(define (gp-session-feed! [session : (&mut proto.GitSession)] [text : (& str)]) : unit
+  (proto.git-session-feed! session (bytes.str-as-bytes text)))
 
 (define (gp-error-name [error : (& error pkt.GitProtocolError)]) : String
   (match error
@@ -21,6 +25,7 @@
     [(TruncatedPacket) "TruncatedPacket"]
     [(TrailingBytes) "TrailingBytes"]
     [(InvalidSideband) "InvalidSideband"]
+    [(ProgressLimit) "ProgressLimit"]
     [(MissingAdvertisement) "MissingAdvertisement"]
     [(MalformedAdvertisement) "MalformedAdvertisement"]
     [(UnsupportedVersion) "UnsupportedVersion"]
@@ -100,7 +105,7 @@
     out))
 
 (define (gp-feed [reader : (&mut reader pkt.GitPktReader)] [chunk : String]) : unit
-  (match (pkt.git-pkt-reader-feed! reader (& chunk))
+  (match (pkt.git-pkt-reader-feed! reader (bytes.str-as-bytes (& chunk)))
     [(Ok) unit]
     [(Err _) (io.panic "gp-feed: input refused")]))
 
@@ -312,12 +317,12 @@
         [_ false])
       "nothing buffered at the terminal packet")
     (gp-require
-      (match (pkt.git-pkt-reader-feed! (&mut reader) "")
+      (match (pkt.git-pkt-reader-feed! (&mut reader) (bytes.str-as-bytes ""))
         [(Ok) true]
         [_ false])
       "no bytes is not trailing input")
     (gp-require
-      (match (pkt.git-pkt-reader-feed! (&mut reader) "0")
+      (match (pkt.git-pkt-reader-feed! (&mut reader) (bytes.str-as-bytes "0"))
         [(Err (TrailingBytes)) true]
         [_ false])
       "a byte after the terminal packet"))
@@ -457,10 +462,12 @@
         " caps="
         (string.int->string (array-length advert.capabilities))
         " refs=")]
-    (for [index (iterator.range 0 (array-length advert.refs))]
+    [refs : (& advert (Slice git_object.GitAdvertisedRef))
+      (proto.git-advertisement-refs advert)]
+    (for [index (iterator.range 0 (array-length refs))]
       (let
         [ref : (& advert git_object.GitAdvertisedRef)
-          (& (array-ref advert.refs index))]
+          (& (array-ref refs index))]
         (set!
           out
           (str_cat.str-cat
@@ -476,12 +483,16 @@
     out))
 
 (define (gp-advert [lines : (__tl_dyn-array String)]) : String
-  (match (proto.git-advertisement-parse (& lines) (& (gp-limits)))
+  (match (proto.git-advertisement-parse
+    (slice-view (& lines) 0 (array-length lines))
+    (& (gp-limits)))
     [(Ok advert) (gp-advert-text (& advert))]
     [(Err error) (str_cat.str-cat "!" (gp-error-name (& error)))]))
 
 (define (gp-advert-ok [lines : (__tl_dyn-array String)]) : proto.GitAdvertisement
-  (match (proto.git-advertisement-parse (& lines) (& (gp-limits)))
+  (match (proto.git-advertisement-parse
+    (slice-view (& lines) 0 (array-length lines))
+    (& (gp-limits)))
     [(Ok advert) advert]
     [(Err error)
       (io.panic (str_cat.str-cat "advertisement: " (gp-error-name (& error))))]))
@@ -586,7 +597,9 @@
         [item : String (str_cat.str-cat "cap" (string.int->string index) "\n")]
         (__tl_array-push! lines item)))
     (gp-require
-      (match (proto.git-advertisement-parse (& lines) (& limits))
+      (match (proto.git-advertisement-parse
+        (slice-view (& lines) 0 (array-length lines))
+        (& limits))
         [(Err (CapabilityLimit)) true]
         [_ false])
       "more capabilities than the limit")))
@@ -785,7 +798,9 @@
         (str_cat.str-cat (gp-id 98) " refs/heads/b|" (gp-id 99) " refs/heads/c"))]
     [limits : proto.GitProtocolLimits (proto.GitProtocolLimits 2 8 64 64)]
     (gp-require
-      (match (proto.git-advertisement-parse (& lines) (& limits))
+      (match (proto.git-advertisement-parse
+        (slice-view (& lines) 0 (array-length lines))
+        (& limits))
         [(Err (RefLimit)) true]
         [_ false])
       "more refs than the limit")))
@@ -914,15 +929,17 @@
 
 (define (gp-ls-refs
   [format : git_object.GitObjectFormat]
-  [lines : String]
+  [payloads : String]
   [unborn : bool]) : String
-  (match (proto.git-ls-refs-parse
-    format
-    (& (gp-payloads lines))
-    unborn
-    (& (gp-limits)))
-    [(Err error) (str_cat.str-cat "!" (gp-error-name (& error)))]
-    [(Ok refs) (gp-ls-refs-text (& refs))]))
+  (let
+    [lines : (__tl_dyn-array String) (gp-payloads payloads)]
+    (match (proto.git-ls-refs-parse
+      format
+      (slice-view (& lines) 0 (array-length lines))
+      unborn
+      (& (gp-limits)))
+      [(Err error) (str_cat.str-cat "!" (gp-error-name (& error)))]
+      [(Ok refs) (gp-ls-refs-text (& refs))])))
 
 (test
   git-protocol-ls-refs-parses-ordinary-symbolic-peeled-and-unborn-refs
@@ -1454,6 +1471,13 @@
       (str_cat.str-cat (gp-v2-pack-events) "!TrailingBytes"))
     "a packet after the terminal flush"))
 
+(define (gp-empty-bands [count : i64]) : String
+  (let
+    [out : String ""]
+    (for [_ (iterator.range 0 count)]
+      (set! out (str_cat.str-cat out (gp-band 2 ""))))
+    out))
+
 (test
   git-protocol-fetch-response-bounds-remote-text
   (gp-require
@@ -1462,13 +1486,30 @@
         (gp-v2-facts false)
         (str_cat.str-cat
           (gp-line "packfile")
-          (gp-band 2 "0123456789012345678901234567890123456789")
-          (gp-band 2 "abcdefghij")
-          (gp-band 2 "klmnopqrst")
+          (gp-band 2 "01234567890123456789012345678901abcdef")
           (gp-band 1 "PACK")
           (pkt.git-pkt-flush)))
       "progress:01234567890123456789012345678901|pack:PACK|complete|")
-    "progress is cut per message and dropped past the total budget")
+    "progress is cut per message, and 40 bytes besides pack data are allowed")
+  (gp-require
+    (string.eq
+      (gp-response
+        (gp-v2-facts false)
+        (str_cat.str-cat
+          (gp-line "packfile")
+          (gp-band 2 "01234567890123456789012345678901abcdef")
+          (gp-band 1 "PACK")
+          (gp-band 1 "PACK")
+          (pkt.git-pkt-flush)))
+      "progress:01234567890123456789012345678901|pack:PACK|!ProgressLimit")
+    "one more byte besides pack data fails the response")
+  (gp-require
+    (string.eq
+      (gp-response
+        (gp-v2-facts false)
+        (str_cat.str-cat (gp-line "packfile") (gp-empty-bands 41)))
+      "!ProgressLimit")
+    "empty progress packets spend the same budget")
   (gp-require
     (string.eq
       (gp-response
@@ -1603,11 +1644,11 @@
         options
         (proto.GitProtocolLimits 64 32 64 4096))]
     [count : i64 (string.string-length stream)]
-    (proto.git-session-feed! (&mut session) (& (gp-sub stream 0 split)))
+    (gp-session-feed! (&mut session) (& (gp-sub stream 0 split)))
     (let
       [first : GpPump (gp-session-pump (&mut session))]
       (when first.terminal (return (string.copy (& first.text))))
-      (proto.git-session-feed! (&mut session) (& (gp-sub stream split count)))
+      (gp-session-feed! (&mut session) (& (gp-sub stream split count)))
       (let
         [second : GpPump (gp-session-pump (&mut session))]
         [out : String
@@ -1683,7 +1724,7 @@
           (proto.GitProtocolLimits 64 32 64 4096))]
       [out : String ""]
       (for [index (iterator.range 0 count)]
-        (proto.git-session-feed!
+        (gp-session-feed!
           (&mut session)
           (& (gp-sub (& stream) index (+ index 1))))
         (let
@@ -1843,11 +1884,11 @@
           (gp-wants (gp-id 97))
           (gp-options true true false)
           (gp-limits))]
-      (proto.git-session-feed! (&mut session) (& stream))
+      (gp-session-feed! (&mut session) (& stream))
       (let
         [pumped : GpPump (gp-session-pump (&mut session))]
         (gp-require pumped.terminal "the session completes"))
-      (proto.git-session-feed! (&mut session) "x")
+      (gp-session-feed! (&mut session) "x")
       (gp-require
         (string.eq
           (gp-session-event-text (proto.git-session-step! (&mut session)))
@@ -2030,7 +2071,7 @@
   (let
     [session : proto.GitSession
       (proto.git-session-new-ls-refs
-        (proto.GitLsRefsOptions (gp-texts prefixes) true max-bytes)
+        (proto.GitLsRefsOptions (gp-texts prefixes) true max-bytes true)
         (gp-options true true false)
         limits)]
     [count : i64 (string.string-length stream)]
@@ -2052,7 +2093,7 @@
                 (if (< split (- count at))
                   split
                   (- count at))]
-              (proto.git-session-feed!
+              (gp-session-feed!
                 (&mut session)
                 (& (gp-sub stream at (+ at take))))
               (set! at (+ at take)))]
@@ -2224,7 +2265,7 @@
   (let
     [session : proto.GitSession
       (proto.git-session-new-ls-refs
-        (proto.GitLsRefsOptions (__tl_make-array String 0) false 65536)
+        (proto.GitLsRefsOptions (__tl_make-array String 0) false 65536 true)
         (gp-options false false false)
         (gp-limits))]
     (proto.git-session-want! (&mut session) (gp-texts (gp-id 97)))
@@ -2233,6 +2274,28 @@
         (gp-session-event-text (proto.git-session-step! (&mut session)))
         "failed:InvalidWant|")
       "wants before NeedWants")))
+
+(test
+  git-protocol-session-without-v2-listing-asks-for-its-want-at-once
+  (let
+    [session : proto.GitSession
+      (proto.git-session-new-ls-refs
+        (proto.GitLsRefsOptions (__tl_make-array String 0) true 65536 false)
+        (gp-options true true false)
+        (gp-limits))]
+    (gp-session-feed! (&mut session) (& (gp-v2-ls-advert)))
+    (gp-require
+      (string.eq
+        (gp-session-event-text (proto.git-session-step! (&mut session)))
+        "refs:|")
+      "no ls-refs request is sent")
+    (proto.git-session-want! (&mut session) (gp-texts (gp-id 97)))
+    (gp-session-feed! (&mut session) (& (gp-v2-fetch-response)))
+    (let
+      [pump : GpPump (gp-session-pump (&mut session))]
+      (gp-require
+        (string.eq (string.copy (& pump.text)) (gp-v2-session-events))
+        "the fetch follows the advertisement"))))
 
 (test
   git-protocol-session-ls-refs-is-bounded

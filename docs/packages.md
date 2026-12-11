@@ -292,7 +292,9 @@ use the same format. Dependencies are fetched natively over smart HTTPS; no
 Git process runs. A fetch verifies every received object and checks out only
 the pinned commit's tree into a private staging directory, which is published
 into the package cache atomically or removed, so an interrupted fetch leaves no
-cache entry. Valid complete cache hits require no network access. Before reading package
+cache entry. A killed fetch can leave its staging directory behind; the next
+fetch into that cache removes it, and skips every directory whose fetch is
+still running. Valid complete cache hits require no network access. Before reading package
 inputs, TypeLisp checks the stored commit object and inventory against the
 locked ID, then verifies the checkout's names, file contents, and Git mode
 intent. Git line-ending or filter conversions that change committed bytes are
@@ -305,6 +307,28 @@ ignores `https_proxy` and `http.proxy`, does not apply `url.<base>.insteadOf`
 rewrites, and does not follow redirects. To fetch through a proxy, from a
 private network, or from a rewritten location, set `github-origin` to a mirror
 that serves the repositories without authentication.
+
+A fetch holds the pinned commit in memory and stops at these limits. The error
+names the limit that was reached, and no setting raises them.
+
+| Limit | Value |
+| --- | --- |
+| Pack size, as sent | 256 MiB |
+| Objects in the pack | 131,072 |
+| Unpacked objects, together | 512 MiB |
+| One object | 100 MiB |
+| Files and directories in the commit | 100,000 |
+| Nested directories; length of a path | 128; 4,096 bytes |
+| Tree data; path names | 64 MiB each |
+| Refs a server lists | 65,536, or 8 MiB |
+| Progress output and packet overhead | 1 MiB |
+| Time for one fetch | 10 minutes |
+
+Peak memory is about twice the pack, plus the unpacked objects, plus 6 KiB per
+file: roughly 2 GiB for a commit near all of these limits. A branch or tag pin
+asks the server only for refs that start with its name, and a `rev` pin asks a
+protocol v2 server for none, so the number of refs in a repository rarely
+matters.
 
 Cache bookkeeping files are outside the inventory; an entry with any other
 extra file, such as a `.git` directory left by an older compiler, fails

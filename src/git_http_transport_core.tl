@@ -618,36 +618,35 @@
       failed
       (exchange.exchange-abandon-body response)
       (return (GitHttpFailed error)))
-    (let
-      [chunk : String
-        (byte_buf.bytes-to-string
-          (byte_buf.bytes-slice-view
-            (byte_buf.as-bytes (& state.buffer))
-            0
-            count))]
-      (unless
-        (or state.upload state.preamble)
+    (unless
+      (or state.upload state.preamble)
+      (let
+        [have : i64 (string.string-length (& state.prefix))]
+        [take : i64
+          (if (< count (- 34 have))
+            count
+            (- 34 have))]
+        (set!
+          state.prefix
+          (str_cat.str-cat
+            (string.copy (& state.prefix))
+            (byte_buf.bytes-to-string
+              (byte_buf.bytes-slice-view
+                (byte_buf.as-bytes (& state.buffer))
+                0
+                take))))
         (let
-          [have : i64 (string.string-length (& state.prefix))]
-          [take : i64
-            (if (< count (- 34 have))
-              count
-              (- 34 have))]
-          (set!
-            state.prefix
-            (str_cat.str-cat
-              (string.copy (& state.prefix))
-              (string.substring (& chunk) 0 take)))
-          (let
-            [verdict : i64 (git-http-preamble (& state.prefix))]
-            (when
-              (= verdict 2)
-              (exchange.exchange-abandon-body response)
-              (return (GitHttpFailed (GitHttpServicePreamble))))
-            (when (= verdict 1) (set! state.preamble true)))))
-      (proto.git-session-feed! (&mut state.session) (& chunk))
-      (set! state.drain true)
-      (git-http-advance state (GitHttpBody response)))))
+          [verdict : i64 (git-http-preamble (& state.prefix))]
+          (when
+            (= verdict 2)
+            (exchange.exchange-abandon-body response)
+            (return (GitHttpFailed (GitHttpServicePreamble))))
+          (when (= verdict 1) (set! state.preamble true)))))
+    (proto.git-session-feed!
+      (&mut state.session)
+      (byte_buf.bytes-slice-view (byte_buf.as-bytes (& state.buffer)) 0 count))
+    (set! state.drain true)
+    (git-http-advance state (GitHttpBody response))))
 
 ;: The body ended before the session finished: report the session's verdict.
 (define (git-http-truncated [state : GitHttpState]) : GitHttpStep

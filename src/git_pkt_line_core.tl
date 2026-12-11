@@ -6,6 +6,7 @@
 ;; payload-free so no peer-controlled byte reaches a diagnostic; untrusted remote
 ;; text leaves only through `git-pkt-sanitize-text`.
 (import stdlib.iterator)
+(import stdlib.byte_buf as bytes)
 (import stdlib.byte_buf_core as byte_buf)
 (import stdlib.string)
 
@@ -27,6 +28,7 @@
   (TrailingBytes)
   ;; sideband
   (InvalidSideband)
+  (ProgressLimit)
   ;; advertisements
   (MissingAdvertisement)
   (MalformedAdvertisement)
@@ -69,6 +71,7 @@
     [(TruncatedPacket) (TruncatedPacket)]
     [(TrailingBytes) (TrailingBytes)]
     [(InvalidSideband) (InvalidSideband)]
+    [(ProgressLimit) (ProgressLimit)]
     [(MissingAdvertisement) (MissingAdvertisement)]
     [(MalformedAdvertisement) (MalformedAdvertisement)]
     [(UnsupportedVersion) (UnsupportedVersion)]
@@ -120,17 +123,16 @@
   (Ok String)
   (Err GitProtocolError))
 
-;: Unconsumed input is `pending` from `offset`, then the `staged` bytes fed
-;: since the last merge. Once `terminal`, the stream has ended and any further
-;: byte is `TrailingBytes`.
+;: Unconsumed input is `buffer` from `offset`. The buffer is reused for the
+;: whole stream, so it stays near the largest packet plus one read. Once
+;: `terminal`, the stream has ended and any further byte is `TrailingBytes`.
 (defstruct GitPktReader
-  (pending String)
+  (buffer bytes.ByteBuf)
   (offset i64)
-  (staged byte_buf.ByteBufBuilder)
   (terminal bool))
 
 (define (git-pkt-reader-new) : GitPktReader
-  (GitPktReader "" 0 (byte_buf.byte-buf-builder-new) false))
+  (GitPktReader (bytes.new) 0 false))
 
 (define (git-pkt-byte [bytes : (& bytes str)] [index : i64]) : i64
   (cast (string.string-ref bytes index) : i64))
@@ -142,57 +144,44 @@
     [(and (>= byte 65) (<= byte 70)) (+ 10 (- byte 65))]
     [else -1]))
 
-;: Unconsumed bytes of `pending`, not counting staged input.
-(define (git-pkt-reader-pending-available [reader : (& reader GitPktReader)]) : i64
-  (- (string.string-length (& reader.pending)) reader.offset))
-
 ;: Unconsumed bytes buffered in `reader`.
 (define (git-pkt-reader-available [reader : (& reader GitPktReader)]) : i64
-  (+
-    (git-pkt-reader-pending-available reader)
-    (byte_buf.byte-buf-builder-len (& reader.staged))))
+  (- (bytes.len (& reader.buffer)) reader.offset))
+
+;: Move the unconsumed bytes to the front of the buffer once at least as many
+;: are consumed. Each such move is paid for by consumed input, however finely
+;: the input is split.
+(define (git-pkt-reader-compact! [reader : (&mut reader GitPktReader)]) : unit
+  (let
+    [rest : i64 (git-pkt-reader-available (& reader))]
+    [offset : i64 reader.offset]
+    (when
+      (and (> offset 0) (>= offset rest))
+      (for [index (iterator.range 0 rest)]
+        (set!
+          (array-ref reader.buffer.slots index)
+          (array-ref reader.buffer.slots (+ offset index))))
+      (set! reader.buffer.len rest)
+      (set! reader.offset 0))))
 
 ;: Append `chunk` to the unconsumed input. Input after the terminal packet is
 ;: refused.
 (define (git-pkt-reader-feed!
   [reader : (&mut reader GitPktReader)]
-  [chunk : (& chunk str)]) : ResultGitPktUnit
+  [chunk : (& chunk bytes)]) : ResultGitPktUnit
   (let
-    [count : i64 (string.string-length chunk)]
+    [count : i64 (bytes.bytes-length chunk)]
     (cond
       [(= count 0) (Ok)]
       [reader.terminal (Err TrailingBytes)]
       [else
-        (byte_buf.byte-buf-builder-append-string-range
-          (&mut reader.staged)
-          (string.substring chunk 0 count)
-          0
-          count)
+        (git-pkt-reader-compact! reader)
+        (set!
+          reader.buffer
+          (bytes.append-bytes
+            (replace! reader.buffer (bytes.with-capacity 1))
+            chunk))
         (Ok)])))
-
-;: Move the staged bytes behind the unconsumed part of `pending`. `next!` merges
-;: only once the next length header, or the whole next packet, has arrived, so
-;: each input byte is copied a bounded number of times however finely the
-;: input is split.
-(define (git-pkt-reader-merge! [reader : (&mut reader GitPktReader)]) : unit
-  (let
-    [rest : i64 (git-pkt-reader-pending-available (& reader))]
-    [staged : i64 (byte_buf.byte-buf-builder-len (& reader.staged))]
-    [out : byte_buf.ByteBufBuilder
-      (byte_buf.byte-buf-builder-with-capacity (+ rest staged))]
-    (byte_buf.byte-buf-builder-append-string-range
-      (&mut out)
-      (string.substring (& reader.pending) reader.offset rest)
-      0
-      rest)
-    (byte_buf.byte-buf-builder-append-array-range
-      (&mut out)
-      (& reader.staged.slots)
-      0
-      staged)
-    (set! reader.pending (byte_buf.byte-buf-builder-finish-string (& out)))
-    (set! reader.offset 0)
-    (set! reader.staged (byte_buf.byte-buf-builder-new))))
 
 ;: The next complete packet, `NeedMore` when the buffered input ends inside
 ;: one, or the framing error at the current position.
@@ -201,14 +190,11 @@
     [available : i64 (git-pkt-reader-available (& reader))]
     [length : i64 0]
     (when (< available 4) (return (NeedMore)))
-    (when
-      (< (git-pkt-reader-pending-available (& reader)) 4)
-      (git-pkt-reader-merge! reader))
     (for [index (iterator.range 0 4)]
       (let
         [digit : i64
           (git-pkt-hex-value
-            (git-pkt-byte (& reader.pending) (+ reader.offset index)))]
+            (cast (array-ref reader.buffer.slots (+ reader.offset index)) : i64))]
         (when (< digit 0) (return (Err InvalidLengthHex)))
         (set! length (+ (* length 16) digit))))
     (cond
@@ -226,15 +212,13 @@
       [(> length git-pkt-max-length) (Err OversizedPacket)]
       [(< available length) (NeedMore)]
       [else
-        (when
-          (< (git-pkt-reader-pending-available (& reader)) length)
-          (git-pkt-reader-merge! reader))
         (let
           [payload : String
-            (string.substring
-              (& reader.pending)
-              (+ reader.offset 4)
-              (- length 4))]
+            (bytes.bytes-to-string
+              (bytes.bytes-slice-view
+                (bytes.as-bytes (& reader.buffer))
+                (+ reader.offset 4)
+                (- length 4)))]
           (+= reader.offset length)
           (Packet (Data payload)))])))
 

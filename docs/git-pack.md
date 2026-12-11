@@ -35,8 +35,9 @@ The transport owns its input, its handles, and any surrounding protocol data.
 
 ## Limits and interruption
 
-`default-limits` provides a starting policy for small acquisitions. Callers
-can size the limits independently.
+`default-limits` is the policy of package fetches, sized for a depth-one fetch
+of a large repository; [packages.md](packages.md) lists the values users meet.
+Callers can size the limits independently.
 
 - `max-pack-bytes` includes the header, compressed member data, and trailer.
   `max-entries` and `max-index-bytes` bound the offset-ordered entry table

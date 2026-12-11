@@ -25,6 +25,9 @@
 (import stdlib.set)
 (import stdlib.str_cat)
 (import stdlib.string)
+(import stdlib.vector)
+(import (vector.vector String) as git_lines)
+(import (vector.vector git_object.GitAdvertisedRef core) as git_adverts)
 
 ;; Name sets are written with `insert-ref!`: the generated `insert!` macro does
 ;; not resolve in a test-bearing importer (#8760).
@@ -41,8 +44,9 @@
   (V2))
 
 ;: Bounds on peer-controlled sizes. Remote text (progress and fatal errors) is
-;: cut to `max-text-bytes` per message; progress past `max-progress-bytes` in
-;: total is dropped.
+;: cut to `max-text-bytes` per message. `max-progress-bytes` bounds the whole
+;: response's sideband payload that is not pack data, which is the progress text
+;: as received and one channel byte per packet; more fails with `ProgressLimit`.
 (defstruct GitProtocolLimits
   (max-refs i64)
   (max-capabilities i64)
@@ -59,7 +63,12 @@
   (format git_object.GitObjectFormat)
   (has-object-format bool)
   (capabilities (__tl_dyn-array GitCapability))
-  (refs (__tl_dyn-array git_object.GitAdvertisedRef)))
+  (refs git_adverts.Vec))
+
+(define (git-advertisement-refs [advert : (& advert GitAdvertisement)]) : (&
+    advert
+    (Slice git_object.GitAdvertisedRef))
+  (git_adverts.view (& advert.refs)))
 
 (defenum ResultGitAdvertisement
   (:must-use)
@@ -300,7 +309,7 @@
 ;: Protocol v2: `version 2`, one capability per packet, up to the flush the
 ;: caller stripped. `lines` are raw packet payloads.
 (define (git-advertisement-parse-v2
-  [lines : (& lines (__tl_dyn-array String))]
+  [lines : (& lines (Slice String))]
   [limits : (& limits GitProtocolLimits)]) : ResultGitAdvertisement
   (let
     [capabilities : (__tl_dyn-array GitCapability)
@@ -325,7 +334,7 @@
           format
           has-object-format
           capabilities
-          (__tl_make-array git_object.GitAdvertisedRef 0))))))
+          (git_adverts.new))))))
 
 ;: The space-separated capability list after a v0/v1 first ref's NUL.
 (define (git-protocol-legacy-capabilities
@@ -399,7 +408,7 @@
 ;: Protocol v0/v1 refs from `lines[start]`: the first carries the capability
 ;: list after a NUL; `<id> <name>^{}` peels the ref just before it.
 (define (git-advertisement-parse-legacy
-  [lines : (& lines (__tl_dyn-array String))]
+  [lines : (& lines (Slice String))]
   [start : i64]
   [version : GitProtocolVersion]
   [limits : (& limits GitProtocolLimits)]) : ResultGitAdvertisement
@@ -423,8 +432,7 @@
         [format (try (git-protocol-capabilities-format (& capabilities)))]
         [has-object-format : bool
           (git-protocol-capabilities-have? (& capabilities) "object-format")]
-        [refs : (__tl_dyn-array git_object.GitAdvertisedRef)
-          (__tl_make-array git_object.GitAdvertisedRef 0)]
+        [refs : git_adverts.Vec (git_adverts.new)]
         [names : git_name_set.Set (git_name_set.new)]
         [space : i64 (git-protocol-find (& head) 32 0)]
         [index : i64 (+ start 1)]
@@ -444,7 +452,7 @@
             (git_name_set.insert-ref!
               (&mut names)
               (git-protocol-copy (& advert.name)))
-            (__tl_array-push! refs advert)))
+            (git_adverts.push-ref! (&mut refs) advert)))
         (while (< index (array-length lines))
           (let
             [text : String (pkt.git-pkt-text (& (array-ref lines index)))]
@@ -458,11 +466,11 @@
               (let
                 [base : String (string.substring (& text) 0 (- count 3))]
                 [peeled (try (git-protocol-legacy-ref format (& base)))]
-                [last : i64 (- (array-length refs) 1)]
+                [last : i64 (- (git_adverts.len (& refs)) 1)]
                 (when (< last 0) (return (Err MalformedRef)))
                 (let
                   [previous : (& refs git_object.GitAdvertisedRef)
-                    (& (array-ref refs last))]
+                    (& (array-ref refs.slots last))]
                   (unless
                     (string.eq (& previous.name) (& peeled.name))
                     (return (Err MalformedRef)))
@@ -470,7 +478,7 @@
                     [(Present _) (return (Err DuplicateRef))]
                     [(Absent) unit]))
                 (set!
-                  (array-ref refs last).peeled
+                  (array-ref refs.slots last).peeled
                   (Present (git_object.git-object-id-copy format (& peeled.id)))))
               (let
                 [advert (try (git-protocol-legacy-ref format (& text)))]
@@ -478,12 +486,12 @@
                   (git_name_set.contains-borrowed? (& names) (& advert.name))
                   (return (Err DuplicateRef)))
                 (when
-                  (>= (array-length refs) limits.max-refs)
+                  (>= (git_adverts.len (& refs)) limits.max-refs)
                   (return (Err RefLimit)))
                 (git_name_set.insert-ref!
                   (&mut names)
                   (git-protocol-copy (& advert.name)))
-                (__tl_array-push! refs advert))))
+                (git_adverts.push-ref! (&mut refs) advert))))
           (+= index 1))
         (Ok
           (GitAdvertisement version format has-object-format capabilities refs))))))
@@ -491,7 +499,7 @@
 ;: The advertisement up to its flush: v2 when it starts `version 2`, v1 after
 ;: `version 1`, otherwise v0. Any other version is unsupported.
 (define (git-advertisement-parse
-  [lines : (& lines (__tl_dyn-array String))]
+  [lines : (& lines (Slice String))]
   [limits : (& limits GitProtocolLimits)]) : ResultGitAdvertisement
   (when (= (array-length lines) 0) (return (Err MissingAdvertisement)))
   (let
@@ -711,11 +719,12 @@
 ;: The ls-refs response up to its flush. Ref names are unique.
 (define (git-ls-refs-parse
   [format : git_object.GitObjectFormat]
-  [lines : (& lines (__tl_dyn-array String))]
+  [lines : (& lines (Slice String))]
   [unborn-sent : bool]
   [limits : (& limits GitProtocolLimits)]) : ResultGitLsRefs
   (let
-    [refs : (__tl_dyn-array GitLsRef) (__tl_make-array GitLsRef 0)]
+    [refs : (__tl_dyn-array GitLsRef)
+      (__tl_make-array GitLsRef (array-length lines))]
     [names : git_name_set.Set (git_name_set.new)]
     (when (> (array-length lines) limits.max-refs) (return (Err RefLimit)))
     (for [index (iterator.range 0 (array-length lines))]
@@ -729,7 +738,7 @@
             (git_name_set.contains-borrowed? (& names) (& name))
             (return (Err DuplicateRef)))
           (git_name_set.insert-ref! (&mut names) name)
-          (__tl_array-push! refs entry))))
+          (set! (array-ref refs index) entry))))
     (Ok refs)))
 
 ;: What the caller asks of a fetch. Each is honoured only when the server
@@ -827,10 +836,10 @@
 (define (git-protocol-advertised-id?
   [advert : (& advert GitAdvertisement)]
   [id : (& id git_object.GitObjectId)]) : bool
-  (for [index (iterator.range 0 (array-length advert.refs))]
+  (for [index (iterator.range 0 (git_adverts.len (& advert.refs)))]
     (let
       [ref : (& advert git_object.GitAdvertisedRef)
-        (& (array-ref advert.refs index))]
+        (& (array-ref advert.refs.slots index))]
       (when (string.eq (& ref.id.hex) (& id.hex)) (return true))
       (match (& ref.peeled)
         [(Present peeled)
@@ -1033,23 +1042,28 @@
   (match (pkt.git-pkt-sideband payload response.limits.max-text-bytes)
     [(Err error) (git-fetch-response-fail! response error)]
     [(Ok band)
+      ;; Charged before the packet is reported, so neither endless progress
+      ;; nor endless empty packets can keep a fetch going.
+      (let
+        [overhead : i64
+          (match (& band)
+            [(Pack _) 1]
+            [_ (string.string-length payload)])]
+        (when
+          (>
+            overhead
+            (- response.limits.max-progress-bytes response.progress-bytes))
+          (return (git-fetch-response-fail! response (ProgressLimit))))
+        (+= response.progress-bytes overhead))
       (match band
         [(Pack bytes)
           (if (= (string.string-length (& bytes)) 0)
             (Continue)
             (PackBytes bytes))]
         [(Progress text)
-          (let
-            [count : i64 (string.string-length (& text))]
-            (if (or
-              (= count 0)
-              (>
-                (+ response.progress-bytes count)
-                response.limits.max-progress-bytes))
-              (Continue)
-              (begin
-                (+= response.progress-bytes count)
-                (Progress text))))]
+          (if (= (string.string-length (& text)) 0)
+            (Continue)
+            (Progress text))]
         [(Fatal text)
           (set! response.phase git-fetch-phase-failed)
           (RemoteFailed text)])]))
@@ -1204,16 +1218,19 @@
 
 ;: The ls-refs round of a session: ref prefixes (all refs when empty), whether
 ;: to ask for unborn refs, and a bound on the response's payload bytes; its
-;: ref count is bounded by the session's `max-refs`.
+;: ref count is bounded by the session's `max-refs`. Without `list-v2` a v2
+;: session sends no ls-refs request and reports no refs: a v2 server accepts a
+;: want that no ref names, so an exact-ID fetch has no use for the listing.
 (defstruct GitLsRefsOptions
   (prefixes (__tl_dyn-array String))
   (unborn bool)
-  (max-bytes i64))
+  (max-bytes i64)
+  (list-v2 bool))
 
 (defstruct GitSession
   (reader pkt.GitPktReader)
   (phase i64)
-  (lines (__tl_dyn-array String))
+  (lines git_lines.Vec)
   (wants (__tl_dyn-array String))
   (options GitFetchOptions)
   (limits GitProtocolLimits)
@@ -1236,7 +1253,7 @@
   (GitSession
     (pkt.git-pkt-reader-new)
     git-session-phase-start
-    (__tl_make-array String 0)
+    (git_lines.new)
     wants
     options
     limits
@@ -1247,7 +1264,7 @@
     (TruncatedResponse)
     ""
     false
-    (GitLsRefsOptions (__tl_make-array String 0) false 0)
+    (GitLsRefsOptions (__tl_make-array String 0) false 0 true)
     false
     0
     (GitAdvertisement
@@ -1255,7 +1272,7 @@
       (Sha1)
       false
       (__tl_make-array GitCapability 0)
-      (__tl_make-array git_object.GitAdvertisedRef 0))))
+      (git_adverts.new))))
 
 ;: A session that lists refs before fetching: the caller picks the wants
 ;: from the `Refs` event and passes them to `git-session-want!`.
@@ -1299,7 +1316,7 @@
 ;: Feed upload-pack output bytes, in any fragmentation.
 (define (git-session-feed!
   [session : (&mut session GitSession)]
-  [chunk : (& chunk str)]) : unit
+  [chunk : (& chunk bytes)]) : unit
   (unless
     (or
       (= session.phase git-session-phase-failed)
@@ -1363,23 +1380,40 @@
       (return true)))
   false)
 
+(define (git-session-selected-count
+  [session : (& GitSession)]
+  [adverts : (& (Slice git_object.GitAdvertisedRef))]) : i64
+  (let
+    [count : i64 0]
+    (for [index (iterator.range 0 (array-length adverts))]
+      (when
+        (git-session-ref-selected?
+          (& session.ls-options.prefixes)
+          (& (array-ref adverts index).name))
+        (+= count 1)))
+    count))
+
 ;: v0/v1: the advertised refs under the requested prefixes.
 (define (git-session-advertised-refs [session : (& session GitSession)]) : (__tl_dyn-array
     GitLsRef)
   (let
-    [refs : (__tl_dyn-array GitLsRef) (__tl_make-array GitLsRef 0)]
+    [adverts : (& session (Slice git_object.GitAdvertisedRef))
+      (git-advertisement-refs (& session.advert))]
+    [selected : i64 (git-session-selected-count session adverts)]
+    [refs : (__tl_dyn-array GitLsRef) (__tl_make-array GitLsRef selected)]
+    [filled : i64 0]
     [format : git_object.GitObjectFormat
       (git-protocol-format-copy (& session.advert.format))]
-    (for [index (iterator.range 0 (array-length session.advert.refs))]
+    (for [index (iterator.range 0 (array-length adverts))]
       (let
         [ref : (& session git_object.GitAdvertisedRef)
-          (& (array-ref session.advert.refs index))]
+          (& (array-ref adverts index))]
         (when
           (git-session-ref-selected?
             (& session.ls-options.prefixes)
             (& ref.name))
-          (__tl_array-push!
-            refs
+          (set!
+            (array-ref refs filled)
             (Ref
               (git_object.GitAdvertisedRef
                 (git-protocol-copy (& ref.name))
@@ -1394,13 +1428,19 @@
                       (git_object.git-object-id-copy
                         (git-protocol-format-copy (& format))
                         peeled))]
-                  [(Absent) (git_object.Absent)])))))))
+                  [(Absent) (git_object.Absent)]))))
+          (+= filled 1))))
     refs))
 
-;: Start the ls-refs round: a v2 request, or the advertised refs.
+;: Start the ls-refs round: a v2 request, or the advertised refs, which v2
+;: never has.
 (define (git-session-list! [session : (&mut session GitSession)]) : GitSessionEvent
   (match (& session.advert.version)
     [(V2)
+      (unless
+        session.ls-options.list-v2
+        (set! session.phase git-session-phase-wants)
+        (return (Refs (__tl_make-array GitLsRef 0))))
       (match (git-ls-refs-request
         (& session.advert)
         (& session.ls-options.prefixes)
@@ -1417,11 +1457,13 @@
 ;: The advertisement is complete: validate it, then list refs or plan the
 ;: fetch.
 (define (git-session-request! [session : (&mut session GitSession)]) : GitSessionEvent
-  (match (git-advertisement-parse (& session.lines) (& session.limits))
+  (match (git-advertisement-parse
+    (git_lines.view (& session.lines))
+    (& session.limits))
     [(Err error) (git-session-fail! session error)]
     [(Ok advert)
       (set! session.advert advert)
-      (set! session.lines (__tl_make-array String 0))
+      (set! session.lines (git_lines.new))
       (if session.ls-refs
         (git-session-list! session)
         (git-session-plan! session))]))
@@ -1436,22 +1478,22 @@
         session.ls-bytes
         (+ session.ls-bytes (string.string-length (& payload))))
       (cond
-        [(>= (array-length session.lines) session.limits.max-refs)
+        [(>= (git_lines.len (& session.lines)) session.limits.max-refs)
           (git-session-fail! session (RefLimit))]
         [(> session.ls-bytes session.ls-options.max-bytes)
           (git-session-fail! session (RefLimit))]
         [else
-          (__tl_array-push! session.lines payload)
+          (git_lines.push-ref! (&mut session.lines) payload)
           (NeedInput)])]
     [(Flush)
       (match (git-ls-refs-parse
         (git-protocol-format-copy (& session.advert.format))
-        (& session.lines)
+        (git_lines.view (& session.lines))
         session.ls-unborn
         (& session.limits))
         [(Err error) (git-session-fail! session error)]
         [(Ok refs)
-          (set! session.lines (__tl_make-array String 0))
+          (set! session.lines (git_lines.new))
           (set! session.phase git-session-phase-wants)
           (Refs refs)])]
     [_ (git-session-fail! session (UnexpectedPacket))]))
@@ -1463,14 +1505,14 @@
   (match packet
     [(Data payload)
       (if (>=
-        (array-length session.lines)
+        (git_lines.len (& session.lines))
         (+ session.limits.max-refs session.limits.max-capabilities 2))
         (git-session-fail! session (RefLimit))
         (begin
-          (__tl_array-push! session.lines payload)
+          (git_lines.push-ref! (&mut session.lines) payload)
           (NeedInput)))]
     [(Flush)
-      (if (= (array-length session.lines) 0)
+      (if (= (git_lines.len (& session.lines)) 0)
         (git-session-fail! session (MissingAdvertisement))
         (git-session-request! session))]
     [_ (git-session-fail! session (MalformedAdvertisement))]))

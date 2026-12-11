@@ -464,7 +464,7 @@
             state
             (GitSshMalformedAdvertisement (MalformedAdvertisement)))
           (return unit))))
-    (proto.git-session-feed! (&mut state.session) (& chunk))
+    (proto.git-session-feed! (&mut state.session) (buf.str-as-bytes (& chunk)))
     (set! state.drain true)))
 
 ;: Keep at most `max-stderr-bytes` of stderr; the rest is dropped.

@@ -1160,58 +1160,83 @@
   [args : comptime.Expr ...]) : unit
   `(stdlib.io.print-to-fd-resolved ,fd ,newline ,write-raw 0 0 ,template ,@args))
 
+;: Expand the full format dispatch only when no direct stdio writer applies.
+(defmacro (print-dispatch
+  [write-raw : comptime.Expr]
+  [writer : comptime.Expr]
+  [newline : comptime.Expr]
+  [template : comptime.Expr]
+  [args : comptime.Expr ...]) : unit
+  `(match (stdlib.format.format-dispatch-with-piece-writer
+    ,template
+    (__tl_format_arguments ,@args)
+    0
+    ,write-raw
+    (if ,newline
+      1
+      0)
+    ,writer)
+    [(stdlib.format.FormatOk) unit]
+    [(stdlib.format.FormatErr _) (stdlib.io.platform-exit 134)]))
+
 ;: Print like `print-to-fd` with an explicit piece writer and allocation witness.
 ;: When the witness is active-arena text, pieces stream through `write-piece`;
 ;: otherwise zero selects the owned path.
 (defmacro (print-to-fd-resolved
   [fd : comptime.Expr]
   [newline : comptime.Expr]
-  [write-raw : comptime.Expr]
+  [raw : comptime.Expr]
   [write-piece : comptime.Expr]
   [allocation : comptime.Expr]
   [template : comptime.Expr]
   [args : comptime.Expr ...]) : unit
   (let
     [count : i64 (comptime.expr-list-length args)]
-    ;; The allocation expression is inspected at compile time. Its result has
-    ;; the same active-arena brand as freshly rendered numbers and copied text.
+    ;; Check the caller's allocation witness even when no formatting is needed.
     [rendered-type : comptime.Expr (comptime.expr-type allocation)]
-    [writer : comptime.Expr
-      (if (string.eq (type-kind rendered-type) "region")
-        write-piece
-        (comptime.expr-int 0))]
-    [fallback : comptime.Expr
-      `(match (stdlib.format.format-dispatch-with-piece-writer
-        ,template
-        (__tl_format_arguments ,@args)
-        0
-        ,write-raw
-        (if ,newline
-          1
-          0)
-        ,writer)
-        [(stdlib.format.FormatOk) unit]
-        [(stdlib.format.FormatErr _) (stdlib.io.platform-exit 134)])]
-    (if (comptime.expr-string? template)
+    [literal? : bool (comptime.expr-string? template)]
+    [text : String
+      (if literal?
+        (comptime.expr-string-value template)
+        "")]
+    [plain? : bool
+      (if literal?
+        (= count 0)
+        false)]
+    [index : i64 0]
+    [length : i64 (string.string-length text)]
+    ;; Either brace requires the format parser, even without arguments.
+    (while (if plain?
+      (< index length)
+      false)
       (let
-        [text : String (comptime.expr-string-value template)]
-        (if (= count 0)
-          `(stdlib.format.format-select-plain-template
-            ,template
-            (let
-              [__tl_print_literal : String ,template]
-              (stdlib.io.write-print-piece ,fd ,newline (& __tl_print_literal)))
+        [byte : i64 (cast (string.string-ref text index) : i64)]
+        (set!
+          plain?
+          (if (= byte 123)
+            false
+            (!= byte 125)))
+        (set! index (+ index 1))))
+    (if plain?
+      `(let
+        [__tl_print_literal : String ,template]
+        (stdlib.io.write-print-piece ,fd ,newline (& __tl_print_literal)))
+      (let
+        [writer : comptime.Expr
+          (if (string.eq (type-kind rendered-type) "region")
+            write-piece
+            (comptime.expr-int 0))]
+        [fallback : comptime.Expr
+          `(stdlib.io.print-dispatch ,raw ,writer ,newline ,template ,@args)]
+        (if (if (= count 1)
+          (string.eq text "{}")
+          false)
+          `(stdlib.io.print-positional-to-fd
+            ,fd
+            ,newline
+            ,(comptime.expr-list-nth args 0)
             ,fallback)
-          (if (= count 1)
-            (if (string.eq text "{}")
-              `(stdlib.io.print-positional-to-fd
-                ,fd
-                ,newline
-                ,(comptime.expr-list-nth args 0)
-                ,fallback)
-              fallback)
-            fallback)))
-      fallback)))
+          fallback)))))
 
 ;: Format a literal template directly to stdout without a combined String.
 (defmacro (print [template : comptime.Expr] [args : comptime.Expr ...]) : unit

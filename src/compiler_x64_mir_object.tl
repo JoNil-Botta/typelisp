@@ -749,6 +749,23 @@
       (+= c 2))
     c))
 
+;; Keep the last line row of each instruction index, from cursor `k` on: the
+;; others cover no code.
+(define (mir-fn-builder-unique-locs! [b : (&mut MirFnBuilder)] [k : i64]) : unit
+  (let
+    [w : i64 k]
+    [c : i64 k]
+    (while (< c b.locs.len)
+      (when
+        (or
+          (= (+ c 2) b.locs.len)
+          (!= (array-ref b.locs.slots (+ c 2)) (array-ref b.locs.slots c)))
+        (set! (array-ref b.locs.slots w) (array-ref b.locs.slots c))
+        (set! (array-ref b.locs.slots (+ w 1)) (array-ref b.locs.slots (+ c 1)))
+        (+= w 2))
+      (+= c 2))
+    (set! b.locs.len w)))
+
 (define (mir-fn-builder-intern-sym! [b : (&mut MirFnBuilder)] [name : (& str)]) : i64
   (let
     [idx : i64 b.syms.len]
@@ -1847,6 +1864,27 @@
         (mir-code-byte! c 0x0f)
         (mir-code-byte! c 0x0b)]
       [else (set! c.valid false)])))
+
+;; Encoded size of `ins` in bytes: direct calls and tail jumps take a rel32,
+;; labels nothing, and block/local jumps are sized by the layout (0 here).
+(define (mir-instr-bytes [ins : (& MirInstr)]) : i64
+  (let
+    [opcode : i64 (cast ins.op : i64)]
+    (cond
+      [(or (= opcode mir-op-call-sym) (= opcode mir-op-jmp-sym)) 5]
+      [(or
+          (= opcode mir-op-jmp)
+          (= opcode mir-op-jcc)
+          (= opcode mir-op-jcc-local)
+          (= opcode mir-op-label)
+          (= opcode mir-op-blk-label)
+          (= opcode mir-op-local))
+        0]
+      [else
+        (let
+          [code (mir-code-new)]
+          (mir-encode-instr! (&mut code) ins)
+          code.len)])))
 
 ;; Local label `k` (rebased to a unit-wide label count at commit).
 (define (mir-local-name [k : i64]) : String

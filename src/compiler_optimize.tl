@@ -109254,8 +109254,11 @@
 ;; provided externs, functions a global initializer names, and the runtime
 ;; prelude helpers calls resolve by leaf name; any symbol operand naming a
 ;; function pins it, so indirect-call targets stay hot. A FIFO worklist in slot
-;; order reaches the fixed point deterministically. Cold functions then take
-;; the size pipeline and the backend's cold-range outlining.
+;; order reaches the fixed point deterministically. The inliner infers once on
+;; its own index, so a cold caller's sites follow the size rules; the second run
+;; also sees the edges inlining removed. Cold functions then take the size
+;; pipeline and the backend's cold-range outlining. A program without `main` is
+;; left as it is: anything outside it may call its functions.
 (define (opt-cold-infer-pin!
   [index : (& index OptFunctionIndex)]
   [pinned : (&mut pinned (__tl_dyn-array bool))]
@@ -109272,13 +109275,16 @@
   [pinned : (&mut pinned (__tl_dyn-array bool))]
   [uses : (&mut uses ir.CompilerIrUseList)]
   [instr : ir.CompilerIrInstr]) : unit
-  (set! uses.len 0)
-  (ir.compiler-ir-instr-symbol-uses-into! (& instr) uses)
-  (for [position (iterator.range 0 uses.len)]
-    (opt-cold-infer-pin!
-      index
-      pinned
-      (& (ir.compiler-ir-use-value (& (array-ref uses.slots position))))))
+  (unless
+    (ir.compiler-ir-short-var-uses-symbol-free?
+      (& (ir.compiler-ir-instr-short-var-uses (& instr))))
+    (set! uses.len 0)
+    (ir.compiler-ir-instr-symbol-uses-into! (& instr) uses)
+    (for [position (iterator.range 0 uses.len)]
+      (opt-cold-infer-pin!
+        index
+        pinned
+        (& (ir.compiler-ir-use-value (& (array-ref uses.slots position)))))))
   ;; Cold size code generation has never run an SPMD kernel: keep them hot.
   (match instr
     [(SpmdCall payload-box)
@@ -109325,17 +109331,14 @@
                         (opt-cold-infer-mark! index looped stamp payload.callee)]
                       [_ unit]))])))))]))
 
-(define (opt-infer-cold-functions
+(define (opt-cold-infer-index!
+  [index : (&mut index OptFunctionIndex)]
+  [graph : (& graph OptCallGraph)]
   [globals : (& globals ir.CompilerIrGlobalSeq)]
-  [externs : (& externs ir.CompilerIrExternSeq)]
-  [functions : ir.CompilerIrFunctionSeq]) : ir.CompilerIrFunctionSeq
-  (when
-    (not (opt-function-seq-defines? (& functions) "main"))
-    (return functions))
+  [externs : (& externs ir.CompilerIrExternSeq)]) : unit
   (let
-    [index : OptFunctionIndex (opt-function-index-build (& functions))]
-    [graph : OptCallGraph (opt-callgraph-build (& index))]
-    [count : i64 (opt-function-index-count (& index))]
+    [count : i64 (opt-function-index-count index)]
+    [has-main? : bool false]
     [pinned : (__tl_dyn-array bool) (__tl_make-array bool count)]
     [cold : (__tl_dyn-array bool) (__tl_make-array bool count)]
     [hot-callers : (__tl_dyn-array i64) (__tl_make-array i64 count)]
@@ -109344,7 +109347,7 @@
     [work : opt_dense_i64_vec.Vec (opt_dense_i64_vec.new)]
     [next : i64 0]
     (for [slot (iterator.range 0 count)]
-      (match (opt-function-index-at-slot (& index) slot)
+      (match (opt-function-index-at-slot index slot)
         [(Function name _ _ _ blocks _ cold?)
           (let
             [text : String (ir.compiler-ir-symbol-text name)]
@@ -109352,6 +109355,7 @@
               cold?
               (set! (array-ref cold slot) true)
               (opt_dense_i64_vec.push-ref! (&mut work) slot))
+            (when (string.eq text "main") (set! has-main? true))
             (when
               (or
                 (opt-symbol-leaf-matches-from?
@@ -109365,23 +109369,23 @@
             (opt-blocks-visit
               blocks
               opt-cold-infer-pin-instr!
-              (& index)
+              index
               (&mut pinned)
               (&mut uses)))]))
+    (unless has-main? (return unit))
     (for [position (iterator.range 0 globals.len)]
       (match (ir.compiler-ir-global-seq-borrow globals position)
-        [(Global _ _ value _)
-          (opt-cold-infer-pin! (& index) (&mut pinned) value)]))
+        [(Global _ _ value _) (opt-cold-infer-pin! index (&mut pinned) value)]))
     (for [position (iterator.range 0 externs.len)]
       (match (ir.compiler-ir-extern-seq-borrow externs position)
         [(Extern name-id _ _ _ _ _ _ provided _ _ _ _)
           (when
             provided
-            (match (opt-function-index-slot-id (& index) name-id)
+            (match (opt-function-index-slot-id index name-id)
               [(Some slot) (set! (array-ref pinned slot) true)]
               [(None) unit]))]))
     (for [at (iterator.range 0 (opt_dense_i64_vec.len (& graph.targets)))]
-      (+= (array-ref hot-callers (opt-callgraph-target (& graph) at)) 1))
+      (+= (array-ref hot-callers (opt-callgraph-target graph at)) 1))
     (let
       [seeds : i64 (opt_dense_i64_vec.len (& work))]
       ;; Each cold caller releases the callees it calls outside its loops.
@@ -109389,20 +109393,16 @@
         (let
           [caller : i64 (array-ref work.slots next)]
           [stamp : i64 (+ caller 1)]
-          (match (opt-function-index-at-slot (& index) caller)
+          (match (opt-function-index-at-slot index caller)
             [(Function _ _ _ _ blocks _ _)
-              (opt-cold-infer-mark-looped!
-                (& index)
-                (& blocks)
-                (&mut looped)
-                stamp)])
+              (opt-cold-infer-mark-looped! index (& blocks) (&mut looped) stamp)])
           (+= next 1)
           (for [at
             (iterator.range
-              (opt-callgraph-row-start (& graph) caller)
-              (opt-callgraph-row-end (& graph) caller))]
+              (opt-callgraph-row-start graph caller)
+              (opt-callgraph-row-end graph caller))]
             (let
-              [callee : i64 (opt-callgraph-target (& graph) at)]
+              [callee : i64 (opt-callgraph-target graph at)]
               (when
                 (!= (array-ref looped callee) stamp)
                 (-= (array-ref hot-callers callee) 1)
@@ -109413,25 +109413,24 @@
                     (not (array-ref pinned callee)))
                   (set! (array-ref cold callee) true)
                   (opt_dense_i64_vec.push-ref! (&mut work) callee)))))))
-      (if (= (opt_dense_i64_vec.len (& work)) seeds)
-        functions
+      (for [at (iterator.range seeds (opt_dense_i64_vec.len (& work)))]
         (let
-          [builder : ir.CompilerIrFunctionBuilder
-            (ir.compiler-ir-function-builder-with-capacity functions.len)]
-          (for [slot (iterator.range 0 functions.len)]
-            (match (ir.compiler-ir-function-seq-ref (& functions) slot)
-              [(Function name params ret frame blocks abi _)
-                (ir.compiler-ir-function-builder-push!
-                  (&mut builder)
-                  (Function
-                    name
-                    params
-                    ret
-                    frame
-                    blocks
-                    abi
-                    (array-ref cold slot)))]))
-          (ir.compiler-ir-function-builder-to-seq builder))))))
+          [slot : i64 (array-ref work.slots at)]
+          (match (opt-function-index-at-slot index slot)
+            [(Function name params ret frame blocks abi _)
+              (set!
+                (array-ref index.values slot)
+                (Function name params ret frame blocks abi true))]))))))
+
+(define (opt-infer-cold-functions
+  [globals : (& globals ir.CompilerIrGlobalSeq)]
+  [externs : (& externs ir.CompilerIrExternSeq)]
+  [functions : ir.CompilerIrFunctionSeq]) : ir.CompilerIrFunctionSeq
+  (let
+    [index : OptFunctionIndex (opt-function-index-build (& functions))]
+    [graph : OptCallGraph (opt-callgraph-build (& index))]
+    (opt-cold-infer-index! (&mut index) (& graph) globals externs)
+    (opt-function-index-to-seq index)))
 
 ;; --- loop-depth-weighted reference counting ---------------------------------
 ;;
@@ -121497,6 +121496,10 @@
               (if has-extra-edges?
                 (opt-scc-compute (& graph))
                 direct-scc)]
+            [_infer-cold : unit
+              (when
+                (opt_level.opt-level-speed? level)
+                (opt-cold-infer-index! (&mut index) (& graph) globals externs))]
             [inline-functions : ir.CompilerIrFunctionSeq
               (opt-function-index-to-seq
                 (compiler-opt-global-shared-view index))]

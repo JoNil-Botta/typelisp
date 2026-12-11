@@ -5404,12 +5404,12 @@
     [(or (Var _) (VarArgs _ _)) "type-var"]))
 
 (define (ctfe-eval-type-arg
-  [arg : (& ast.AstExpr)]
+  [arg-id : i64]
   [expr : (& expr ast.AstExpr)]
   [env : (& env CtfeEnv)]
   [fuel : i64]
   [name : String]) : ResultCtfeTypeArg
-  (match (compiler-ctfe-eval arg env fuel)
+  (match (compiler-ctfe-eval-id arg-id env fuel)
     [(Err d) (Err d)]
     [(Ok value arg-fuel)
       (match value
@@ -5433,18 +5433,18 @@
 ;; parameter of a comptime builtin is i64 (`compiler-ctfe-builtin-int-params-ok?`
 ;; checks the stdlib declarations).
 (define (ctfe-eval-i64-param
-  [arg : (& ast.AstExpr)]
+  [arg-id : i64]
   [env : (& env CtfeEnv)]
   [fuel : i64]) : ResultCtfe
-  (ctfe-eval-expected arg env fuel (& (ast.AstMaybeType.Some (I64)))))
+  (ctfe-eval-id-expected arg-id env fuel (& (ast.AstMaybeType.Some (I64)))))
 
 (define (ctfe-eval-i64-arg
-  [arg : (& ast.AstExpr)]
+  [arg-id : i64]
   [expr : (& expr ast.AstExpr)]
   [env : (& env CtfeEnv)]
   [fuel : i64]
   [name : String]) : result_ctfe_i64_arg.Result
-  (match (ctfe-eval-i64-param arg env fuel)
+  (match (ctfe-eval-i64-param arg-id env fuel)
     [(Err d) (Err d)]
     [(Ok value arg-fuel)
       (match value
@@ -6844,7 +6844,7 @@
   [fuel : i64]) : ResultCtfe
   (if (= args.len 1)
     (match (ctfe-eval-type-arg
-      (& (ctfe-expr-arg args 0 env))
+      (ast.ast-expr-list-get (& args) 0 0)
       expr
       env
       fuel
@@ -6872,7 +6872,7 @@
         3
         2))
       (match (ctfe-eval-type-arg
-        (& (ctfe-expr-arg args 0 env))
+        (ast.ast-expr-list-get (& args) 0 0)
         expr
         env
         fuel
@@ -6883,7 +6883,7 @@
             [first
               (try
                 (ctfe-eval-i64-arg
-                  (& (ctfe-expr-arg args 1 env))
+                  (ast.ast-expr-list-get (& args) 1 0)
                   expr
                   env
                   type-fuel
@@ -6893,7 +6893,7 @@
                 [second
                   (try
                     (ctfe-eval-i64-arg
-                      (& (ctfe-expr-arg args 2 env))
+                      (ast.ast-expr-list-get (& args) 2 0)
                       expr
                       env
                       first.fuel
@@ -6992,8 +6992,6 @@
   (if (= args.len 3)
     (let
       [text-arg : ast.AstExpr (ctfe-expr-arg args 0 env)]
-      [start-arg : ast.AstExpr (ctfe-expr-arg args 1 env)]
-      [len-arg : ast.AstExpr (ctfe-expr-arg args 2 env)]
       (match (ctfe-eval-string-arg (& text-arg) expr env fuel "string-slice")
         [(Err d) (Err d)]
         [(Ok text _ text-fuel)
@@ -7001,7 +6999,7 @@
             [start-value
               (try
                 (ctfe-eval-i64-arg
-                  (& start-arg)
+                  (ast.ast-expr-list-get (& args) 1 0)
                   expr
                   env
                   text-fuel
@@ -7009,7 +7007,7 @@
             [len-value
               (try
                 (ctfe-eval-i64-arg
-                  (& len-arg)
+                  (ast.ast-expr-list-get (& args) 2 0)
                   expr
                   env
                   start-value.fuel
@@ -7055,18 +7053,24 @@
       (match (ctfe-eval-string-arg (& text) expr env fuel (string.copy name))
         [(Err d) (Err d)]
         [(Ok s _ text-fuel)
-          (ctfe-eval-string-ref-index (& s) (& index) expr env text-fuel name)]))
+          (ctfe-eval-string-ref-index
+            (& s)
+            (ast.ast-expr-list-get args 1 0)
+            expr
+            env
+            text-fuel
+            name)]))
     (ctfe-eval-error expr "string-ref expects a string and index")))
 
 (define (ctfe-eval-string-ref-index
   [text : (& str)]
-  [index-expr : (& ast.AstExpr)]
+  [index-id : i64]
   [origin : (& ast.AstExpr)]
   [env : CtfeEnv]
   [fuel : i64]
   [name : String]) : ResultCtfe
   (let
-    [index-arg-value (try (ctfe-eval-i64-arg index-expr origin env fuel name))]
+    [index-arg-value (try (ctfe-eval-i64-arg index-id origin env fuel name))]
     (if (or
       (< index-arg-value.value 0)
       (>= index-arg-value.value (string.string-length text)))
@@ -7096,9 +7100,14 @@
   [fuel : i64]) : ResultCtfe
   (if (= args.len 1)
     (let
-      [arg : ast.AstExpr (ctfe-expr-arg args 0 env)]
       [arg-value
-        (try (ctfe-eval-i64-arg (& arg) expr env fuel "string.int->string"))]
+        (try
+          (ctfe-eval-i64-arg
+            (ast.ast-expr-list-get (& args) 0 0)
+            expr
+            env
+            fuel
+            "string.int->string"))]
       (Ok
         (ctfe-generated-string-value (string.int->string arg-value.value))
         arg-value.fuel))
@@ -7350,7 +7359,8 @@
   [fuel : i64]) : ResultCtfe
   (if (= args.len 1)
     (match (match kind
-      [(IntLeaf) (ctfe-eval-i64-param (& (ctfe-expr-arg args 0 env)) env fuel)]
+      [(IntLeaf)
+        (ctfe-eval-i64-param (ast.ast-expr-list-get (& args) 0 0) env fuel)]
       [_ (compiler-ctfe-eval-id (ast.ast-expr-list-get (& args) 0 0) env fuel)])
       [(Ok value next-fuel)
         (ctfe-eval-syntax-leaf kind value env expr next-fuel)]
@@ -7934,11 +7944,9 @@
   [fuel : i64]) : ResultCtfe
   (if (= args.len 3)
     (let
-      [receiver-arg : ast.AstExpr (ctfe-expr-arg args 0 env)]
       [name-arg : ast.AstExpr (ctfe-expr-arg args 1 env)]
-      [tail-arg : ast.AstExpr (ctfe-expr-arg args 2 env)]
       (match (ctfe-eval-type-arg
-        (& receiver-arg)
+        (ast.ast-expr-list-get (& args) 0 0)
         expr
         env
         fuel
@@ -7954,7 +7962,7 @@
             [(Err d) (Err d)]
             [(Ok name _ name-fuel)
               (match (ctfe-eval-type-arg
-                (& tail-arg)
+                (ast.ast-expr-list-get (& args) 2 0)
                 expr
                 env
                 name-fuel
@@ -8069,32 +8077,29 @@
   [env : CtfeEnv]
   [fuel : i64]) : ResultCtfe
   (if (= args.len 2)
-    (let
-      [signature-arg : ast.AstExpr (ctfe-expr-arg args 0 env)]
-      [value-type-arg : ast.AstExpr (ctfe-expr-arg args 1 env)]
-      (match (ctfe-eval-type-arg
-        (& signature-arg)
-        expr
-        env
-        fuel
-        "function-shared-borrow-returns-string?")
-        [(Err d) (Err d)]
-        [(Ok signature signature-fuel)
-          (match (ctfe-eval-type-arg
-            (& value-type-arg)
-            expr
-            env
-            signature-fuel
-            "function-shared-borrow-returns-string?")
-            [(Err d) (Err d)]
-            [(Ok value-type value-type-fuel)
-              (Ok
-                (Bool
-                  (ctfe-function-shared-borrow-returns-string?
-                    env
-                    (& signature)
-                    (& value-type)))
-                value-type-fuel)])]))
+    (match (ctfe-eval-type-arg
+      (ast.ast-expr-list-get (& args) 0 0)
+      expr
+      env
+      fuel
+      "function-shared-borrow-returns-string?")
+      [(Err d) (Err d)]
+      [(Ok signature signature-fuel)
+        (match (ctfe-eval-type-arg
+          (ast.ast-expr-list-get (& args) 1 0)
+          expr
+          env
+          signature-fuel
+          "function-shared-borrow-returns-string?")
+          [(Err d) (Err d)]
+          [(Ok value-type value-type-fuel)
+            (Ok
+              (Bool
+                (ctfe-function-shared-borrow-returns-string?
+                  env
+                  (& signature)
+                  (& value-type)))
+              value-type-fuel)])])
     (ctfe-eval-error
       expr
       "function-shared-borrow-returns-string? expects exactly two type arguments")))
@@ -8220,32 +8225,29 @@
   [env : CtfeEnv]
   [fuel : i64]) : ResultCtfe
   (if (= args.len 2)
-    (let
-      [index-arg : ast.AstExpr (ctfe-expr-arg args 1 env)]
-      (match (compiler-ctfe-eval-id
-        (ast.ast-expr-list-get (& args) 0 0)
-        env
-        fuel)
-        [(Ok target-val target-fuel)
-          (match target-val
-            [(Expr target-node _)
-              (match (ctfe-eval-i64-param (& index-arg) env target-fuel)
-                [(Ok index-val index-fuel)
-                  (match index-val
-                    [(I64 index)
-                      (Ok
-                        (Expr
-                          (ast.ast-expr-tuple-ref-with-pools
-                            (ctfe-env-pools env)
-                            target-node
-                            index)
-                          (ctfe-untyped-expr-type))
-                        index-fuel)]
-                    [_
-                      (ctfe-eval-error expr "expr-tuple-ref index expects i64")])]
-                [(Err diag) (Err diag)])]
-            [_ (ctfe-eval-error expr "expr-tuple-ref target expects Expr")])]
-        [(Err diag) (Err diag)]))
+    (match (compiler-ctfe-eval-id (ast.ast-expr-list-get (& args) 0 0) env fuel)
+      [(Ok target-val target-fuel)
+        (match target-val
+          [(Expr target-node _)
+            (match (ctfe-eval-i64-param
+              (ast.ast-expr-list-get (& args) 1 0)
+              env
+              target-fuel)
+              [(Ok index-val index-fuel)
+                (match index-val
+                  [(I64 index)
+                    (Ok
+                      (Expr
+                        (ast.ast-expr-tuple-ref-with-pools
+                          (ctfe-env-pools env)
+                          target-node
+                          index)
+                        (ctfe-untyped-expr-type))
+                      index-fuel)]
+                  [_ (ctfe-eval-error expr "expr-tuple-ref index expects i64")])]
+              [(Err diag) (Err diag)])]
+          [_ (ctfe-eval-error expr "expr-tuple-ref target expects Expr")])]
+      [(Err diag) (Err diag)])
     (ctfe-eval-error expr "expr-tuple-ref expects exactly two args")))
 
 (define (ctfe-expr-lambda1-node
@@ -8271,7 +8273,6 @@
   (if (= args.len 3)
     (let
       [name-arg : ast.AstExpr (ctfe-expr-arg args 0 env)]
-      [type-arg : ast.AstExpr (ctfe-expr-arg args 1 env)]
       (match (ctfe-eval-syntax-name-arg
         (& name-arg)
         expr
@@ -8280,7 +8281,7 @@
         "expr-lambda1")
         [(Ok name-id name-fuel)
           (match (ctfe-eval-type-arg
-            (& type-arg)
+            (ast.ast-expr-list-get (& args) 1 0)
             expr
             env
             name-fuel
@@ -8774,8 +8775,8 @@
                         (& (ast.ast-expr-list-new))
                         env
                         place-fuel)
-                      (match (compiler-ctfe-eval
-                        (& (ctfe-expr-arg args 2 env))
+                      (match (compiler-ctfe-eval-id
+                        (ast.ast-expr-list-get (& args) 2 0)
                         env
                         place-fuel)
                         [(Ok first-value first-fuel)
@@ -8791,8 +8792,8 @@
                                       (& (ast.ast-expr-list-new))))
                                   env
                                   first-fuel)
-                                (match (compiler-ctfe-eval
-                                  (& (ctfe-expr-arg args 3 env))
+                                (match (compiler-ctfe-eval-id
+                                  (ast.ast-expr-list-get (& args) 3 0)
                                   env
                                   first-fuel)
                                   [(Ok second-value second-fuel)
@@ -9112,34 +9113,32 @@
   [env : CtfeEnv]
   [fuel : i64]) : ResultCtfe
   (if (= args.len 2)
-    (let
-      [index-arg : ast.AstExpr (ctfe-expr-arg args 1 env)]
-      (match (compiler-ctfe-eval-id
-        (ast.ast-expr-list-get (& args) 0 0)
-        env
-        fuel)
-        [(Ok seq-value seq-fuel)
-          (match (ctfe-eval-i64-param (& index-arg) env seq-fuel)
-            [(Ok index-value index-fuel)
-              (match index-value
-                [(I64 index)
-                  (let
-                    [length : i64
-                      (ctfe-comptime-sequence-length-or-negative seq-value)]
-                    (if (or (< index 0) (and (>= length 0) (>= index length)))
-                      (ctfe-comptime-sequence-index-error name expr)
-                      (ctfe-eval-array-ref-value
-                        (& seq-value)
-                        index
-                        expr
-                        env
-                        index-fuel)))]
-                [_
-                  (ctfe-eval-error
-                    expr
-                    (str_cat.str-cat name " index must be i64"))])]
-            [(Err diag) (Err diag)])]
-        [(Err diag) (Err diag)]))
+    (match (compiler-ctfe-eval-id (ast.ast-expr-list-get (& args) 0 0) env fuel)
+      [(Ok seq-value seq-fuel)
+        (match (ctfe-eval-i64-param
+          (ast.ast-expr-list-get (& args) 1 0)
+          env
+          seq-fuel)
+          [(Ok index-value index-fuel)
+            (match index-value
+              [(I64 index)
+                (let
+                  [length : i64
+                    (ctfe-comptime-sequence-length-or-negative seq-value)]
+                  (if (or (< index 0) (and (>= length 0) (>= index length)))
+                    (ctfe-comptime-sequence-index-error name expr)
+                    (ctfe-eval-array-ref-value
+                      (& seq-value)
+                      index
+                      expr
+                      env
+                      index-fuel)))]
+              [_
+                (ctfe-eval-error
+                  expr
+                  (str_cat.str-cat name " index must be i64"))])]
+          [(Err diag) (Err diag)])]
+      [(Err diag) (Err diag)])
     (ctfe-eval-error
       expr
       (str_cat.str-cat name " expects a sequence and an index"))))
@@ -9182,28 +9181,22 @@
   [env : CtfeEnv]
   [fuel : i64]) : ResultCtfe
   (if (= args.len 2)
-    (let
-      [index-arg : ast.AstExpr (ctfe-expr-arg args 1 env)]
-      (match (compiler-ctfe-eval-id
-        (ast.ast-expr-list-get (& args) 0 0)
-        env
-        fuel)
-        [(Ok items items-fuel)
-          (match (ctfe-eval-i64-param (& index-arg) env items-fuel)
-            [(Ok index-value index-fuel)
-              (match index-value
-                [(I64 index)
-                  (ctfe-built-result
-                    (ctfe-expr-list-type-nth
-                      (& items)
-                      index
-                      (ctfe-env-pools env))
-                    expr
-                    index-fuel)]
-                [_
-                  (ctfe-eval-error expr "expr-list-type-nth index must be i64")])]
-            [(Err diag) (Err diag)])]
-        [(Err diag) (Err diag)]))
+    (match (compiler-ctfe-eval-id (ast.ast-expr-list-get (& args) 0 0) env fuel)
+      [(Ok items items-fuel)
+        (match (ctfe-eval-i64-param
+          (ast.ast-expr-list-get (& args) 1 0)
+          env
+          items-fuel)
+          [(Ok index-value index-fuel)
+            (match index-value
+              [(I64 index)
+                (ctfe-built-result
+                  (ctfe-expr-list-type-nth (& items) index (ctfe-env-pools env))
+                  expr
+                  index-fuel)]
+              [_ (ctfe-eval-error expr "expr-list-type-nth index must be i64")])]
+          [(Err diag) (Err diag)])]
+      [(Err diag) (Err diag)])
     (ctfe-eval-error expr "expr-list-type-nth expects an ExprList and index")))
 
 (define (ctfe-expr-if-condition-type-ok?
@@ -9933,7 +9926,6 @@
   (if (= args.len 2)
     (let
       [prefix-arg : ast.AstExpr (ctfe-expr-arg args 0 env)]
-      [count-arg : ast.AstExpr (ctfe-expr-arg args 1 env)]
       (match (ctfe-eval-string-arg
         (& prefix-arg)
         expr
@@ -9945,7 +9937,7 @@
             [count-value
               (try
                 (ctfe-eval-i64-arg
-                  (& count-arg)
+                  (ast.ast-expr-list-get (& args) 1 0)
                   expr
                   env
                   prefix-fuel

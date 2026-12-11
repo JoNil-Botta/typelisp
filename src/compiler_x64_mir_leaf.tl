@@ -125,7 +125,9 @@
   (compact? bool)
   (framed? bool)
   (daddr (__tl_dyn-array MirAddr))
-  (calls? bool))
+  (calls? bool)
+  ;; -O2 framed lowering (parameter-copy slot coalescing).
+  (o2? bool))
 
 (defstruct ClobberAcc
   (gp i64)
@@ -247,9 +249,21 @@
   (let
     [d : i64 (pick (= op mo.mir-op-cmp-mi) 0 idx)]
     [s2 : i64 (pick (= op mo.mir-op-cmp-mi) idx 0)]
-    (if (= disp 0)
+    (if (and (= disp 0) (!= base mo.mir-rip-reg))
       (mem! b op w d base s2 sc 0 imm)
-      (mem! b op w d base s2 sc 1 (mo.mir-pack-disp-imm disp imm)))))
+      (mem! b op w d base s2 sc 1 (pack-addr-imm base disp imm)))))
+
+;; A packed disp/imm operand; a rip base packs its symbol (offset 0).
+(define (pack-addr-imm [base : i64] [disp : i64] [imm : i64]) : i64
+  (mo.mir-pack-disp-imm
+    (pick (= base mo.mir-rip-reg) (mo.mir-rip-sym disp) disp)
+    imm))
+
+;; Whether `disp` fits a packed disp/imm operand of `base`.
+(define (packed-disp-ok? [base : i64] [disp : i64]) : bool
+  (if (= base mo.mir-rip-reg)
+    (= (mo.mir-rip-off disp) 0)
+    (imm32? disp)))
 
 (define (rsp-store-i! [b : (&mut mo.MirFnBuilder)] [imm : i64] [off : i64]) : unit
   (mem-imm! b mo.mir-op-store-i 8 r-rsp no-reg 0 off imm))
@@ -777,7 +791,7 @@
 (define (framed-mir-enabled? [st : bs.CompilerBackendState]) : bool
   (not
     (or
-      (bs.compiler-backend-state-scalar-registers-enabled? st)
+      (bs.compiler-backend-state-optimize-for-size? st)
       (bs.compiler-backend-state-unoptimized? st))))
 
 ;; A scalar, pointer or thin-reference type: the frameless leaf scope.
@@ -2634,6 +2648,26 @@
               (cmp! b orr w lr scr 0)
               cc]))]
       [_
+        (match rhs
+          [(Global g)
+            (unless
+              bt?
+              (let
+                [ga : MirAddr (global-rip! b pi g)]
+                (when
+                  ga.ok
+                  (mem!
+                    b
+                    mo.mir-op-cmp-mr
+                    w
+                    lr
+                    ga.base
+                    ga.idx
+                    ga.scale
+                    0
+                    ga.disp)
+                  (return (swap-cc cc)))))]
+          [_ unit])
         (match (const-val rhs)
           [(Some raw)
             (let
@@ -2719,6 +2753,30 @@
                       cc
                       (swap-cc cc))
                     ctx.s1))))]
+          [_ unit])
+        (match lhs
+          [(Global g)
+            (match (const-val rhs)
+              [(Some raw)
+                (let
+                  [imm : i64 (mask-w raw w)]
+                  (when
+                    (and (not bt?) (or (< w 8) (imm32? imm)))
+                    (let
+                      [ga : MirAddr (global-rip! b pi g)]
+                      (when
+                        ga.ok
+                        (mem-imm!
+                          b
+                          mo.mir-op-cmp-mi
+                          w
+                          ga.base
+                          ga.idx
+                          ga.scale
+                          ga.disp
+                          imm)
+                        (return cc)))))]
+              [(None) unit])]
           [_ unit])
         (when (or (< ctx.s1 0) (not (load! b ctx pi lhs t ctx.s1))) (return -1))
         (emit-cmp-rv! b ctx pi ctx.s1 rhs t bt? cc ctx.s2)])))
@@ -3181,17 +3239,161 @@
       [_ false])))
 
 (define (try-gep-addr
+  [b : (&mut mo.MirFnBuilder)]
   [ctx : (& c LeafCtx)]
+  [pi : bs.CompilerBackendProgramIndex]
   [rb : (& c ir.CompilerIrValue)]
   [ro : (& c ir.CompilerIrValue)]
   [ety : (& ast.AstType)]) : MirAddr
   (let
     [off : (& c ir.CompilerIrValue) (resolve-val ctx ro)]
+    (match (const-val off)
+      [(Some n)
+        (let
+          [ga : MirAddr
+            (rip-addr!
+              b
+              pi
+              (resolve-val ctx rb)
+              (* n (bo.compiler-backend-type-size ctx.bases ety)))]
+          (when ga.ok (return ga)))]
+      [(None) unit])
     (compose-gep
       (var-addr ctx (resolve-val ctx rb))
       off
       (var-addr ctx off)
       (bo.compiler-backend-type-size ctx.bases ety))))
+
+;; `sym+off(%rip)` for a global's address (`GlobalAddr`, or an inline
+;; aggregate `Global`), the legacy rip-relative operand; else no address.
+(define (rip-addr!
+  [b : (&mut mo.MirFnBuilder)]
+  [pi : bs.CompilerBackendProgramIndex]
+  [v : (& c ir.CompilerIrValue)]
+  [off : i64]) : MirAddr
+  (unless (and (imm32? off) (rip-operands? pi)) (return (no-addr)))
+  (let
+    [sym : String
+      (match v
+        [(GlobalAddr g)
+          (bo.compiler-backend-function-or-global-addr-symbol pi g)]
+        [(Global g)
+          (if (bs.compiler-backend-inline-aggregate-global? pi.backend-state g)
+            (bo.compiler-backend-global-symbol-index pi g)
+            (return (no-addr)))]
+        [_ (return (no-addr))])]
+    (MirAddr
+      true
+      mo.mir-rip-reg
+      no-reg
+      0
+      (+ (shl (mo.mir-fn-builder-intern-sym! b (& sym)) 32) off))))
+
+;; Rip-relative global operands are -O2 lowering (-O1 output is unchanged).
+(define (rip-operands? [pi : bs.CompilerBackendProgramIndex]) : bool
+  (bs.compiler-backend-state-scalar-registers-enabled? pi.backend-state))
+
+;; `sym(%rip)` for the value of scalar global `g`, else no address.
+(define (global-rip!
+  [b : (&mut mo.MirFnBuilder)]
+  [pi : bs.CompilerBackendProgramIndex]
+  [g : i64]) : MirAddr
+  (if (or
+    (not (rip-operands? pi))
+    (bs.compiler-backend-inline-aggregate-global? pi.backend-state g))
+    (no-addr)
+    (let
+      [sym : String (bo.compiler-backend-global-symbol-index pi g)]
+      (MirAddr
+        true
+        mo.mir-rip-reg
+        no-reg
+        0
+        (shl (mo.mir-fn-builder-intern-sym! b (& sym)) 32)))))
+
+;; `g op= x` from `t = g op x; g = t` with single-use `t`: one memory-
+;; destination ALU op on `sym(%rip)`, as the legacy read-modify-write form.
+;; The next instruction index, or -1 for no match.
+(define (try-global-rmw!
+  [b : (&mut mo.MirFnBuilder)]
+  [ctx : (& c LeafCtx)]
+  [pi : bs.CompilerBackendProgramIndex]
+  [instrs : (& c ir.CompilerIrInstrSeq)]
+  [ii : i64]
+  [dst : i64]
+  [op : (& ir.CompilerIrBinOp)]
+  [lhs : (& c ir.CompilerIrValue)]
+  [rhs : (& c ir.CompilerIrValue)]
+  [t : i64]) : i64
+  (let
+    [ak : i64 (alu-kind op)]
+    [w : i64 (ty-w t)]
+    (when
+      (or
+        (< ak 0)
+        (> ak mo.mir-alu-xor)
+        (= w 0)
+        (!= (array-ref ctx.uses dst) 1)
+        (>= (+ ii 1) instrs.len))
+      (return -1))
+    (match (resolve-val ctx lhs)
+      [(Global g)
+        (match (& (array-ref instrs.slots (+ ii 1)))
+          [(Store sg (Var sv) sty)
+            (when
+              (or (!= sg g) (!= sv dst) (!= (ty-w (cty ctx pi sty)) w))
+              (return -1))
+            (match (resolve-val ctx rhs)
+              [(Var rid)
+                (let
+                  [rr : i64 (array-ref ctx.regs rid)]
+                  (when (or (< rr 0) (deferred? ctx rid)) (return -1))
+                  (let
+                    [ga : MirAddr (global-rip! b pi g)]
+                    (unless ga.ok (return -1))
+                    (mo.mir-fn-builder-push-instr!
+                      b
+                      mo.mir-op-alu-mr
+                      w
+                      ak
+                      rr
+                      ga.base
+                      ga.idx
+                      ga.scale
+                      0
+                      ga.disp)
+                    (+ ii 2)))]
+              [_
+                (match (const-val (resolve-val ctx rhs))
+                  [(Some raw)
+                    (let
+                      [imm : i64 (norm-imm raw t)]
+                      (unless (imm32? imm) (return -1))
+                      (let
+                        [ga : MirAddr (global-rip! b pi g)]
+                        (unless ga.ok (return -1))
+                        (mo.mir-fn-builder-push-instr!
+                          b
+                          mo.mir-op-alu-mi
+                          w
+                          ak
+                          0
+                          ga.base
+                          ga.idx
+                          ga.scale
+                          1
+                          (pack-addr-imm ga.base ga.disp imm))
+                        (+ ii 2)))]
+                  [(None) -1])])]
+          [_ -1])]
+      [_ -1])))
+
+;; Whether `disp` fits a memory operand of `base`.
+(define (addr-disp-ok? [base : i64] [disp : i64]) : bool
+  (imm32?
+    (if (= base mo.mir-rip-reg)
+      (mo.mir-rip-off disp)
+      disp)))
 
 ;; Load a 16-byte group from `addr` into group var `dst`'s home. A register
 ;; pair whose first register addresses memory loads word1 first.
@@ -3280,7 +3482,10 @@
                           (match (const-val (& wv))
                             [(Some n)
                               (when
-                                (and (imm32? n) (imm32? (+ addr.disp 8)))
+                                (and
+                                  (imm32? n)
+                                  (packed-disp-ok? addr.base (+ addr.disp 8))
+                                  (packed-disp-ok? addr.base addr.disp))
                                 (mem-imm!
                                   b
                                   mo.mir-op-store-i
@@ -3347,7 +3552,9 @@
               (let
                 [imm : i64 (mask-w raw w)]
                 (when
-                  (and (or (< w 8) (imm32? imm)) (imm32? addr.disp))
+                  (and
+                    (or (< w 8) (imm32? imm))
+                    (packed-disp-ok? addr.base addr.disp))
                   (mem-imm!
                     b
                     mo.mir-op-store-i
@@ -3387,6 +3594,9 @@
         (deferred? ctx pid)
         (return (emit-store-addr! b ctx pi (array-ref ctx.daddr pid) rv ty)))]
     [_ unit])
+  (let
+    [ga : MirAddr (rip-addr! b pi (resolve-val ctx rp) 0)]
+    (when ga.ok (return (emit-store-addr! b ctx pi ga rv ty))))
   (let
     [breg : i64 (load-ptr! b ctx pi rp ctx.s1)]
     (if (< breg 0)
@@ -3461,7 +3671,9 @@
                       (let
                         [imm : i64 (norm-imm raw lt)]
                         (when
-                          (or (not (imm32? imm)) (not (imm32? addr.disp)))
+                          (or
+                            (not (imm32? imm))
+                            (not (packed-disp-ok? addr.base addr.disp)))
                           (return false))
                         (mo.mir-fn-builder-push-instr!
                           b
@@ -3473,11 +3685,116 @@
                           addr.idx
                           addr.scale
                           1
-                          (mo.mir-pack-disp-imm addr.disp imm))
+                          (pack-addr-imm addr.base addr.disp imm))
                         true)]
                     [(None) false])]))]
           [_ false]))]
     [_ false]))
+
+;; `t = load a; u = zext t; c = u ==/!= k` with single-use t, u and k within
+;; t's width: one `cmp $k, a` at t's width, as the legacy compare fold. The
+;; next instruction index, or -1 for no match (only at -O2).
+(define (try-zext-cmp-mem!
+  [b : (&mut mo.MirFnBuilder)]
+  [ctx : (& c LeafCtx)]
+  [pi : bs.CompilerBackendProgramIndex]
+  [seq : (& c ir.CompilerIrBlockSeq)]
+  [tramps : (&mut phi_tramps.Vec)]
+  [from-lbl : i64]
+  [instrs : (& c ir.CompilerIrInstrSeq)]
+  [load-ii : i64]
+  [cur : i64]
+  [ldst : i64]
+  [lt : i64]
+  [addr : MirAddr]) : i64
+  (let
+    [w : i64 (ty-w lt)]
+    (when
+      (or
+        (not (rip-operands? pi))
+        (>= (+ load-ii 2) instrs.len)
+        (>= w 8)
+        (ty-b? lt)
+        (!= (ty-s lt) 0)
+        (not (packed-disp-ok? addr.base addr.disp)))
+      (return -2))
+    (match (& (array-ref instrs.slots (+ load-ii 1)))
+      [(Cast cdst (Var cid) fty tty)
+        (let
+          [tt : i64 (cty ctx pi tty)]
+          (when
+            (or
+              (!= cid ldst)
+              (!= (cty ctx pi fty) lt)
+              (ty-b? tt)
+              (<= (ty-w tt) w)
+              (!= (array-ref ctx.uses cdst) 1))
+            (return -2))
+          (match (& (array-ref instrs.slots (+ load-ii 2)))
+            [(BinOp bdst op lhs rhs _)
+              (let
+                [cc : i64
+                  (match op
+                    [(Eq) 4]
+                    [(Ne) 5]
+                    [_ -1])]
+                [k : i64
+                  (match (resolve-val ctx (& lhs))
+                    [(Var id)
+                      (if (= id cdst)
+                        (match (const-val (resolve-val ctx (& rhs)))
+                          [(Some n) n]
+                          [(None) -1])
+                        -1)]
+                    [_ -1])]
+                (when (or (< cc 0) (< k 0) (>= k (shl 1 (* 8 w)))) (return -2))
+                (mem-imm!
+                  b
+                  mo.mir-op-cmp-mi
+                  w
+                  addr.base
+                  addr.idx
+                  addr.scale
+                  addr.disp
+                  k)
+                (when
+                  (and
+                    (= (array-ref ctx.uses bdst) 1)
+                    (< (+ load-ii 3) instrs.len))
+                  (match (& (array-ref instrs.slots (+ load-ii 3)))
+                    [(or (Branch (Var vid) tl fl)
+                         (TotalEnumBranch (Var vid) tl fl))
+                      (when
+                        (= vid bdst)
+                        (let
+                          [tb : i64 (lbl-blk ctx tl)]
+                          [fb : i64 (lbl-blk ctx fl)]
+                          (when (or (< tb 0) (< fb 0)) (return -1))
+                          (unless
+                            (emit-phi-br!
+                              b
+                              ctx
+                              pi
+                              seq
+                              tramps
+                              from-lbl
+                              cc
+                              tb
+                              fb
+                              cur)
+                            (return -1))
+                          (return (+ load-ii 4))))]
+                    [_ unit]))
+                (let
+                  [bdr : i64 (array-ref ctx.regs bdst)]
+                  [treg : i64 (pick (>= bdr 0) bdr ctx.s1)]
+                  (when (< treg 0) (return -1))
+                  (alu! b mo.mir-op-setcc 1 cc treg 0 0)
+                  (mov! b mo.mir-op-mov-zx 1 treg treg 0 0)
+                  (unless (store-var! b ctx bdst treg) (return -1))
+                  (+ load-ii 3)))]
+            [_ -2]))]
+      [_ -2])))
 
 (define (lower-load-from-addr!
   [b : (&mut mo.MirFnBuilder)]
@@ -3507,6 +3824,22 @@
       (and (= (array-ref ctx.uses ldst) 1) (< (+ load-ii 1) instrs.len))
       (match (& (array-ref instrs.slots (+ load-ii 1)))
         [(Cast cdst csrc fty tty)
+          (let
+            [zc : i64
+              (try-zext-cmp-mem!
+                b
+                ctx
+                pi
+                seq
+                tramps
+                from-lbl
+                instrs
+                load-ii
+                cur
+                ldst
+                lt
+                addr)]
+            (when (!= zc -2) (return zc)))
           (match (resolve-val ctx csrc)
             [(Var cid)
               (let
@@ -3545,6 +3878,7 @@
                         (= lid ldst)
                         (= (ty-w lt) 8)
                         (>= ir 0)
+                        (!= addr.base mo.mir-rip-reg)
                         (imm32? addr.disp))
                       (mem!
                         b
@@ -3635,7 +3969,7 @@
                               (when
                                 (and
                                   (or (< w 8) (imm32? imm))
-                                  (imm32? addr.disp))
+                                  (packed-disp-ok? addr.base addr.disp))
                                 (mem-imm!
                                   b
                                   mo.mir-op-cmp-mi
@@ -3863,10 +4197,12 @@
           [(Var oid) (when (!= oid dst) (return -2))]
           [_ (return -2)])
         (let
-          [addr : MirAddr (try-gep-addr ctx base (& x) ety)]
+          [addr : MirAddr (try-gep-addr b ctx pi base (& x) ety)]
           [disp : i64 (* c (bo.compiler-backend-type-size ctx.bases ety))]
           (when
-            (or (not addr.ok) (not (imm32? (+ addr.disp disp))))
+            (or
+              (not addr.ok)
+              (not (addr-disp-ok? addr.base (+ addr.disp disp))))
             (return -2))
           (set! addr.disp (+ addr.disp disp))
           (try-fuse-addr-consumer!
@@ -4346,7 +4682,9 @@
 
 (define (addr-mask [a : MirAddr]) : i64
   (bit-or
-    (shl 1 a.base)
+    (if (< a.base 16)
+      (shl 1 a.base)
+      0)
     (if (< a.idx 16)
       (shl 1 a.idx)
       0)))
@@ -5138,7 +5476,14 @@
               [(Var sid)
                 (let
                   [sr : i64 (array-ref ctx.regs sid)]
-                  (when (>= sr 0) (rsp-store-r! b sr doff) (return (+ ii 1))))]
+                  (when (>= sr 0) (rsp-store-r! b sr doff) (return (+ ii 1)))
+                  ;; A coalesced copy already sits in its source's slot.
+                  (when
+                    (and
+                      ctx.o2?
+                      (= sr reg-spill)
+                      (= (array-ref ctx.slots sid) doff))
+                    (return (+ ii 1))))]
               [_
                 (match (const-val rv)
                   [(Some raw)
@@ -5160,6 +5505,23 @@
         [sym : String (bo.compiler-backend-global-symbol-index pi g)]
         [sid : i64 (mo.mir-fn-builder-intern-sym! b (& sym))]
         (when (= t 0) (return -1))
+        (match (const-val (resolve-val ctx val))
+          [(Some raw)
+            (let
+              [imm : i64 (mask-w raw (ty-w t))]
+              (when
+                (and (rip-operands? pi) (or (< (ty-w t) 8) (imm32? imm)))
+                (mem-imm!
+                  b
+                  mo.mir-op-store-i
+                  (ty-w t)
+                  mo.mir-rip-reg
+                  no-reg
+                  0
+                  (shl sid 32)
+                  imm)
+                (return (+ ii 1))))]
+          [(None) unit])
         (let
           [vr : i64
             (match (resolve-val ctx val)
@@ -5187,6 +5549,11 @@
         [dr : i64 (array-ref ctx.regs dst)]
         [t : i64 (cty ctx pi ty)]
         (when (or (reg-skip? dr) (deferred? ctx dst)) (return (+ ii 1)))
+        (when
+          ctx.framed?
+          (let
+            [rmw : i64 (try-global-rmw! b ctx pi instrs ii dst op lhs rhs t)]
+            (when (>= rmw 0) (return rmw))))
         (let
           [fused : i64
             (try-fold-add-gep!
@@ -5326,6 +5693,24 @@
             (return -1))
           (ok-next (store-var! b ctx sp.dst treg) ii)))]
     [(Load dst ptr ty)
+      (let
+        [ga : MirAddr (rip-addr! b pi (resolve-val ctx ptr) 0)]
+        (when
+          ga.ok
+          (return
+            (lower-load-from-addr!
+              b
+              ctx
+              pi
+              seq
+              tramps
+              from-lbl
+              instrs
+              ii
+              cur
+              dst
+              ty
+              ga))))
       (match (resolve-val ctx ptr)
         [(Var _)
           (let
@@ -5381,7 +5766,7 @@
             ii
             cur
             dst
-            (try-gep-addr ctx base off ety))]
+            (try-gep-addr b ctx pi base off ety))]
         (when (!= fused -2) (return fused)))
       (let
         [dr : i64 (array-ref ctx.regs dst)]
@@ -5813,6 +6198,7 @@
   (and
     (= (cast ins.op : i64) mo.mir-op-store-i)
     (= (cast ins.dst : i64) mo.mir-no-reg)
+    (!= (cast ins.src1 : i64) mo.mir-rip-reg)
     (if (!= (cast ins.flags : i64) 0)
       (= (mo.mir-unpack-imm ins.imm (cast ins.width : i64)) 0)
       (= ins.imm 0))))
@@ -6068,6 +6454,47 @@
 ;; The rewrite below only touches the prologue (pushes then `sub $n, %rsp`)
 ;; and epilogues (`add $n, %rsp` then pops); any other push/pop of a dropped
 ;; register or rsp adjustment by `n` keeps the frame as built.
+;; Frameless: dropped registers are pushed only in the entry push run and
+;; popped only in pop runs that end the function (`ret` or a tail jump).
+(define (bare-idle-ok? [b : (& mo.MirFnBuilder)] [drop : i64]) : bool
+  (let
+    [pro : bool true]
+    [n : i64 b.instrs.len]
+    (for [i (it.range 0 n)]
+      (let
+        [ins : mo.MirInstr (array-ref b.instrs.slots i)]
+        [op : i64 (cast ins.op : i64)]
+        (if (= op mo.mir-op-push-r)
+          (when
+            (and (not pro) (!= (bit-and drop (shl 1 (cast ins.src1 : i64))) 0))
+            (return false))
+          (begin
+            (set! pro false)
+            (when
+              (and
+                (= op mo.mir-op-pop-r)
+                (!= (bit-and drop (shl 1 (cast ins.dst : i64))) 0))
+              (let
+                [j : i64 (+ i 1)]
+                (while (and
+                  (< j n)
+                  (=
+                    (cast (array-ref b.instrs.slots j).op : i64)
+                    mo.mir-op-pop-r))
+                  (+= j 1))
+                (unless
+                  (and
+                    (< j n)
+                    (or
+                      (=
+                        (cast (array-ref b.instrs.slots j).op : i64)
+                        mo.mir-op-ret)
+                      (=
+                        (cast (array-ref b.instrs.slots j).op : i64)
+                        mo.mir-op-jmp-sym)))
+                  (return false))))))))
+    true))
+
 (define (idle-spans-ok? [b : (& mo.MirFnBuilder)] [n : i64] [drop : i64]) : bool
   (let
     [pro : bool true]
@@ -6106,10 +6533,161 @@
                 (set! epi false)])])))
     true))
 
-(define (drop-idle-saves! [b : (&mut mo.MirFnBuilder)] [ctx : (& LeafCtx)]) : unit
-  (when
-    (or ctx.win? (<= ctx.sub-bytes 0) (> (+ ctx.sub-bytes 64) 4096))
-    (return unit))
+;; Jump threading, as the legacy layout's branch chaining: a jmp/jcc to a
+;; block that only jumps continues to that jump's target, and a `jmp` to a
+;; block that only tail-jumps or returns becomes that instruction.
+(define (thread-jumps! [b : (&mut mo.MirFnBuilder)]) : unit
+  (let
+    [nb : i64 b.block-starts.len]
+    [only : (__tl_dyn-array i64) (__tl_make-array i64 nb)]
+    (for [k (it.range 0 nb)]
+      (set! (array-ref only k) (sole-instr b k)))
+    (for [i (it.range 0 b.instrs.len)]
+      (let
+        [ins : mo.MirInstr (array-ref b.instrs.slots i)]
+        [op : i64 (cast ins.op : i64)]
+        (when
+          (or (= op mo.mir-op-jmp) (= op mo.mir-op-jcc))
+          (let
+            [t : i64 ins.imm]
+            [hops : i64 0]
+            (while (and (>= t 0) (< t nb) (< hops 8))
+              (let
+                [j : i64 (array-ref only t)]
+                (cond
+                  ;; An empty block falls through into the next one.
+                  [(and (= j -2) (< (+ t 1) nb))
+                    (+= t 1)
+                    (+= hops 1)]
+                  [(and
+                    (>= j 0)
+                    (=
+                      (cast (array-ref b.instrs.slots j).op : i64)
+                      mo.mir-op-jmp)
+                    (!= (array-ref b.instrs.slots j).imm t))
+                    (set! t (array-ref b.instrs.slots j).imm)
+                    (+= hops 1)]
+                  [else (break)])))
+            (set! (array-ref b.instrs.slots i).imm t)
+            (when
+              (and (= op mo.mir-op-jmp) (>= t 0) (< t nb))
+              (let
+                [j : i64 (array-ref only t)]
+                (when
+                  (and
+                    (>= j 0)
+                    (or
+                      (=
+                        (cast (array-ref b.instrs.slots j).op : i64)
+                        mo.mir-op-jmp-sym)
+                      (=
+                        (cast (array-ref b.instrs.slots j).op : i64)
+                        mo.mir-op-ret)))
+                  (set!
+                    (array-ref b.instrs.slots i)
+                    (array-ref b.instrs.slots j)))))))))))
+
+;; The index of block `k`'s one code instruction (labels emit no code), -2
+;; for an empty block, else -1.
+(define (sole-instr [b : (& mo.MirFnBuilder)] [k : i64]) : i64
+  (let
+    [s : i64 (array-ref b.block-starts.slots k)]
+    [e : i64
+      (if (< (+ k 1) b.block-starts.len)
+        (array-ref b.block-starts.slots (+ k 1))
+        b.instrs.len)]
+    [found : i64 -1]
+    (for [i (it.range s e)]
+      (let
+        [op : i64 (cast (array-ref b.instrs.slots i).op : i64)]
+        (unless
+          (or
+            (= op mo.mir-op-blk-label)
+            (= op mo.mir-op-local)
+            (= op mo.mir-op-label))
+          (when (>= found 0) (return -1))
+          (set! found i))))
+    (pick (< found 0) -2 found)))
+
+;; A frame no instruction addresses (its slots were all forwarded away) is
+;; not allocated, as the legacy frame layout drops it; a calling function
+;; keeps only the pad that aligns its calls.
+(define (drop-idle-frame! [b : (&mut mo.MirFnBuilder)] [ctx : (& LeafCtx)]) : unit
+  (when (or ctx.win? (<= ctx.sub-bytes 0)) (return unit))
+  (let
+    [pad : i64
+      (if (and ctx.calls? (= (% ctx.saved-cnt 2) 0))
+        8
+        0)]
+    (when (>= pad ctx.sub-bytes) (return unit))
+    (for [i (it.range 0 b.instrs.len)]
+      (let
+        [ins : mo.MirInstr (array-ref b.instrs.slots i)]
+        [op : i64 (cast ins.op : i64)]
+        (unless
+          (rsp-adjust? ins ctx.sub-bytes)
+          (when
+            (or
+              (and (not ctx.calls?) (= op mo.mir-op-call-sym))
+              (= op mo.mir-op-leave)
+              (= (cast ins.dst : i64) r-rsp)
+              (= (cast ins.src1 : i64) r-rsp)
+              (= (cast ins.src2 : i64) r-rsp))
+            (return unit)))))
+    (let
+      [wp : i64 0]
+      [bi : i64 0]
+      [n : i64 b.instrs.len]
+      (for [i (it.range 0 n)]
+        (while (and
+          (< bi b.block-starts.len)
+          (= (array-ref b.block-starts.slots bi) i))
+          (set! (array-ref b.block-starts.slots bi) wp)
+          (+= bi 1))
+        (let
+          [ins : mo.MirInstr (array-ref b.instrs.slots i)]
+          (cond
+            [(not (rsp-adjust? ins ctx.sub-bytes))
+              (set! (array-ref b.instrs.slots wp) ins)
+              (+= wp 1)]
+            [(> pad 0)
+              (set! (array-ref b.instrs.slots wp) ins)
+              (set! (array-ref b.instrs.slots wp).imm pad)
+              (+= wp 1)]
+            [else unit])))
+      (while (< bi b.block-starts.len)
+        (set! (array-ref b.block-starts.slots bi) wp)
+        (+= bi 1))
+      (set! b.instrs.len wp))))
+
+;; The prologue `sub $n, %rsp` or an epilogue `add $n, %rsp`.
+(define (rsp-adjust? [ins : mo.MirInstr] [n : i64]) : bool
+  (and
+    (= (cast ins.op : i64) mo.mir-op-alu-ri)
+    (= (cast ins.dst : i64) r-rsp)
+    (= ins.imm n)))
+
+;; A call-free frameless function (at -O2) drops an idle save outright: no
+;; call needs its alignment and no incoming stack argument is addressed.
+(define (drop-idle-saves!
+  [b : (&mut mo.MirFnBuilder)]
+  [ctx : (& LeafCtx)]
+  [o2? : bool]) : unit
+  (let
+    [bare? : bool
+      (and o2? (= ctx.sub-bytes 0) (not ctx.calls?) (= ctx.in-stack-args 0))]
+    (when
+      (or
+        ctx.win?
+        (and (<= ctx.sub-bytes 0) (not bare?))
+        (> (+ ctx.sub-bytes 64) 4096))
+      (return unit))
+    (drop-idle-saves-in! b ctx bare?)))
+
+(define (drop-idle-saves-in!
+  [b : (&mut mo.MirFnBuilder)]
+  [ctx : (& LeafCtx)]
+  [bare? : bool]) : unit
   (let
     [n : i64 b.instrs.len]
     [drop : i64 0]
@@ -6134,7 +6712,12 @@
               (break))))
         (unless hit (set! drop (bit-or drop (shl 1 r))) (+= extra 8))))
     (when
-      (or (= drop 0) (not (idle-spans-ok? b ctx.sub-bytes drop)))
+      (or
+        (= drop 0)
+        (not
+          (if bare?
+            (bare-idle-ok? b drop)
+            (idle-spans-ok? b ctx.sub-bytes drop))))
       (return unit))
     (let
       [wp : i64 0]
@@ -6268,7 +6851,16 @@
           (str.copy (& (array-ref b.thunk-keys.slots i)))
           (str.copy (& (array-ref b.thunk-bodies.slots i)))
           st)))
-    (when ctx.framed? (drop-idle-saves! b ctx))
+    (when
+      ctx.framed?
+      (drop-idle-saves!
+        b
+        ctx
+        (bs.compiler-backend-state-scalar-registers-enabled? st)))
+    (when
+      (and ctx.framed? (bs.compiler-backend-state-scalar-registers-enabled? st))
+      (drop-idle-frame! b ctx)
+      (thread-jumps! b))
     (mo.mir-fn-builder-commit!
       (mo.mir-data-sink-from-address
         (bs.compiler-backend-state-mir-data-sink-address st))
@@ -6286,6 +6878,155 @@
         (bit-or
           (bit-or tot-gp (shl tot-xmm 16))
           (pick clob.fail-closed? (shl 1 32) 0))))))
+
+;; Whether a terminator targets a block at or before its own index.
+(define (back-edge? [seq : (& ir.CompilerIrBlockSeq)] [lbls : (& lmap.Map)]) : bool
+  (for [bi (it.range 0 seq.len)]
+    (match (& (array-ref seq.slots bi))
+      [(Block _ ins)
+        (when
+          (> ins.len 0)
+          (match (& (array-ref ins.slots (- ins.len 1)))
+            [(Jump l) (when (back-lbl? lbls l bi) (return true))]
+            [(or (Branch _ tl fl) (TotalEnumBranch _ tl fl))
+              (when
+                (or (back-lbl? lbls tl bi) (back-lbl? lbls fl bi))
+                (return true))]
+            [(or (Switch _ _ cases dl) (TotalEnumSwitch _ _ cases dl _))
+              (when (back-lbl? lbls dl bi) (return true))
+              (for [k (it.range 0 cases.len)]
+                (match (& (array-ref cases.slots k))
+                  [(Case _ cl) (when (back-lbl? lbls cl bi) (return true))]))]
+            [_ unit]))]))
+  false)
+
+;; Whether a block calls function `fname` itself.
+(define (self-call? [seq : (& ir.CompilerIrBlockSeq)] [fname : i64]) : bool
+  (for [bi (it.range 0 seq.len)]
+    (match (& (array-ref seq.slots bi))
+      [(Block _ ins)
+        (for [i (it.range 0 ins.len)]
+          (match (& (array-ref ins.slots i))
+            [(or (Call _ n _ _) (TailCall n _ _))
+              (when (= n fname) (return true))]
+            [_ unit]))]))
+  false)
+
+(define (blk-calls? [ins : (& ir.CompilerIrInstrSeq)]) : bool
+  (for [i (it.range 0 (- ins.len 1))]
+    (match (& (array-ref ins.slots i))
+      [(Call _ _ _ _) (return true)]
+      [_ unit]))
+  false)
+
+;; Push the unseen block of label `l`; the new stack depth.
+(define (cfe-push!
+  [lbls : (& lmap.Map)]
+  [seen : (&mut (__tl_dyn-array bool))]
+  [stack : (&mut (__tl_dyn-array i64))]
+  [sp : i64]
+  [l : i64]) : i64
+  (let
+    [t : i64 (lmap.lookup-value-or (lmap.get-borrowed lbls l) -1)]
+    (if (or (< t 0) (array-ref seen t))
+      sp
+      (begin
+        (set! (array-ref seen t) true)
+        (set! (array-ref stack sp) t)
+        (+ sp 1)))))
+
+;; Whether a call-free path leads from the entry to a return or tail call: a
+;; path the legacy shrink-wrap keeps frameless (the prologue moves to the
+;; blocks that need it).
+(define (call-free-exit?
+  [seq : (& ir.CompilerIrBlockSeq)]
+  [lbls : (& lmap.Map)]) : bool
+  (let
+    [seen : (__tl_dyn-array bool) (__tl_make-array bool seq.len)]
+    [stack : (__tl_dyn-array i64) (__tl_make-array i64 seq.len)]
+    [sp : i64 1]
+    (for [k (it.range 0 seq.len)]
+      (set! (array-ref seen k) false))
+    (set! (array-ref stack 0) 0)
+    (set! (array-ref seen 0) true)
+    (while (> sp 0)
+      (-= sp 1)
+      (match (& (array-ref seq.slots (array-ref stack sp)))
+        [(Block _ ins)
+          (when (blk-calls? ins) (continue))
+          (match (& (array-ref ins.slots (- ins.len 1)))
+            [(or (Return _) (TailCall _ _ _)) (return true)]
+            [(Jump l) (set! sp (cfe-push! lbls (&mut seen) (&mut stack) sp l))]
+            [(or (Branch _ tl fl) (TotalEnumBranch _ tl fl))
+              (set! sp (cfe-push! lbls (&mut seen) (&mut stack) sp tl))
+              (set! sp (cfe-push! lbls (&mut seen) (&mut stack) sp fl))]
+            [(or (Switch _ _ cases dl) (TotalEnumSwitch _ _ cases dl _))
+              (set! sp (cfe-push! lbls (&mut seen) (&mut stack) sp dl))
+              (for [k (it.range 0 cases.len)]
+                (match (& (array-ref cases.slots k))
+                  [(Case _ cl)
+                    (set! sp (cfe-push! lbls (&mut seen) (&mut stack) sp cl))]))]
+            [_ unit])]))
+    false))
+
+(define (back-lbl? [lbls : (& lmap.Map)] [l : i64] [bi : i64]) : bool
+  (let
+    [t : i64 (lmap.lookup-value-or (lmap.get-borrowed lbls l) -1)]
+    (and (>= t 0) (<= t bi))))
+
+;; At -O2 a spilled word copy defined once from a spilled parameter that is
+;; never written shares the parameter's slot: both hold one value for the
+;; whole function, as the legacy stack coloring merges them.
+(define (slot-aliases
+  [seq : (& ir.CompilerIrBlockSeq)]
+  [vars : i64]
+  [params : (& ir.CompilerIrParamSeq)]
+  [scan : (& ScanInfo)]
+  [regs : (& (__tl_dyn-array i64))]) : (__tl_dyn-array i64)
+  (let
+    [al : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
+    [defs : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
+    [par : (__tl_dyn-array bool) (__tl_make-array bool vars)]
+    (for [v (it.range 0 vars)]
+      (set! (array-ref al v) -1)
+      (set! (array-ref defs v) 0)
+      (set! (array-ref par v) false))
+    (for [p (it.range 0 params.len)]
+      (match (& (array-ref params.slots p))
+        [(Param _ _ pid)
+          (when (var-ok? pid vars) (set! (array-ref par pid) true))]))
+    (for [bi (it.range 0 seq.len)]
+      (match (& (array-ref seq.slots bi))
+        [(Block _ ins)
+          (for [i (it.range 0 ins.len)]
+            (let
+              [d : i64 (ir.compiler-ir-instr-dst (& (array-ref ins.slots i)))]
+              (when (var-ok? d vars) (+= (array-ref defs d) 1))))]))
+    (for [bi (it.range 0 seq.len)]
+      (match (& (array-ref seq.slots bi))
+        [(Block _ ins)
+          (for [i (it.range 0 ins.len)]
+            (match (& (array-ref ins.slots i))
+              [(Mov d (Var sv) _)
+                (when
+                  (and
+                    (var-ok? d vars)
+                    (var-ok? sv vars)
+                    (array-ref par sv)
+                    (not (array-ref par d))
+                    (= (array-ref defs d) 1)
+                    (not (array-ref scan.var-written sv))
+                    (= (array-ref regs d) reg-spill)
+                    (= (array-ref regs sv) reg-spill)
+                    (not (array-ref scan.force-stack d))
+                    (not (array-ref scan.force-stack sv))
+                    (= (ty-w (array-ref scan.var-tys d)) 8)
+                    (= (ty-w (array-ref scan.var-tys sv)) 8)
+                    (not (grp? (array-ref scan.var-tys d)))
+                    (not (grp? (array-ref scan.var-tys sv))))
+                  (set! (array-ref al d) sv))]
+              [_ unit]))]))
+    al))
 
 (define (lower-blocks-and-commit!
   [bases : i64]
@@ -6324,6 +7065,9 @@
           (__tl_make-array ir.CompilerIrValue use-vars)]
         [rloads : (__tl_dyn-array i64) (__tl_make-array i64 use-vars)]
         (unless scan.ok (return (None)))
+        (when
+          (and o2? framed? (back-edge? seq (& scan.lbl-to-blk)))
+          (return (None)))
         (for [v (it.range 0 use-vars)]
           (set! (array-ref regs v) reg-dead)
           (set! (array-ref remats v) (ir.CompilerIrValue.Unit))
@@ -6417,6 +7161,16 @@
                   (!= (bit-and saved-mask (shl 1 cr)) 0)
                   (set! (array-ref saved-regs saved-cnt) cr)
                   (+= saved-cnt 1))))
+            (when
+              (and
+                o2?
+                framed?
+                (or
+                  (self-call? seq fname)
+                  (and
+                    (or (> saved-cnt 0) (> local-bytes 0))
+                    (call-free-exit? seq (& scan.lbl-to-blk)))))
+              (return (None)))
             (unless
               (or
                 framed?
@@ -6466,6 +7220,17 @@
                   (when
                     (>= (array-ref slots v) 0)
                     (set! (array-ref slots v) (+ (array-ref slots v) loc-bias)))))
+              (when
+                (and o2? framed?)
+                (let
+                  [al : (__tl_dyn-array i64)
+                    (slot-aliases seq use-vars params (& scan) (& regs))]
+                  (for [v (it.range 0 use-vars)]
+                    (when
+                      (>= (array-ref al v) 0)
+                      (set!
+                        (array-ref slots v)
+                        (array-ref slots (array-ref al v)))))))
               (mo.mir-fn-builder-begin-block! (&mut b))
               (emit-prologue!
                 (&mut b)
@@ -6538,7 +7303,8 @@
                     compact?
                     framed?
                     da0
-                    scan.has-calls?)]
+                    scan.has-calls?
+                    (and o2? framed?))]
                 (emit-fn-body!
                   (&mut b)
                   (& ctx)
@@ -6589,7 +7355,8 @@
   [sym : (& str)]
   [spans : (& ir.CompilerSourceSpans)]
   [ipra-ctx : i64]
-  [cur-scc : i64]) : opt64.Option
+  [cur-scc : i64]
+  [framed? : bool]) : opt64.Option
   (match func
     [(Function fname params ret-ty orig-vars orig-blocks _ cold?)
       (let
@@ -6605,7 +7372,6 @@
         (if (bs.compiler-backend-state-scalar-registers-enabled? st)
           (let
             [o2p : O2Plan (plan-o2 bases tp.abi st pi func)]
-            [framed? : bool (framed-mir-enabled? st)]
             ;; A frameless leaf keeps its own blocks: the plan only splits calls.
             (when (and (not framed?) (!= o2p.vars orig-vars)) (return (None)))
             (lower-blocks-and-commit!
@@ -6651,10 +7417,12 @@
             compact?
             ipra-ctx
             cur-scc
-            (framed-mir-enabled? st))))]))
+            framed?)))]))
 
-;; Framed MIR lowers the legacy emitter's pre-plan alloc/zero fusion (shared
-;; with it): the function is borrowed, so a fused one works on a clone.
+;; Framed MIR lowers the legacy emitter's pre-plan alloc/zero fusion and, at
+;; -O2, its hidden-result reuse and entry-word projection of register-pair
+;; parameters (all shared with it): the function is borrowed, so a rewritten
+;; one works on a clone.
 (define (lower-and-commit!
   [bases : i64]
   [target : bs.CompilerBackendTarget]
@@ -6666,23 +7434,58 @@
   [sym : (& str)]
   [spans : (& ir.CompilerSourceSpans)]
   [ipra-ctx : i64]
-  [cur-scc : i64]) : opt64.Option
-  (if (and
-    (framed-mir-enabled? st)
-    (match func
-      [(Function _ _ _ _ (Array seq) _ _) (> (alloc-zero-count seq) 0)]))
-    (let
-      [pf : ir.CompilerIrFunction
-        (match (ir.clone-compiler-ir-function func)
-          [(Function n ps r v blocks fabi c?)
-            (ir.CompilerIrFunction.Function
-              n
-              ps
-              r
-              v
-              (bc.compiler-backend-fuse-alloc-zero-blocks blocks)
-              fabi
-              c?)])]
+  [cur-scc : i64]
+  [framed? : bool]) : opt64.Option
+  (let
+    [fuse? : bool
+      (and
+        framed?
+        (match func
+          [(Function _ _ _ _ (Array seq) _ _) (> (alloc-zero-count seq) 0)]))]
+    [o2? : bool
+      (and framed? (bs.compiler-backend-state-scalar-registers-enabled? st))]
+    [project? : bool
+      (and
+        o2?
+        (match func
+          [(Function _ params _ _ _ _ _) (pair-param? bases pi params)]))]
+    [reuse? : bool
+      (and
+        o2?
+        (match func
+          [(Function _ _ _ _ (Array seq) _ _) (sret-reuse-call? pi seq)]))]
+    (if (or fuse? project? reuse?)
+      (let
+        [pf : ir.CompilerIrFunction
+          (match (ir.clone-compiler-ir-function func)
+            [(Function n ps r v blocks fabi c?)
+              (let
+                [fb : ir.CompilerIrBlockList
+                  (if fuse?
+                    (bc.compiler-backend-fuse-alloc-zero-blocks blocks)
+                    blocks)]
+                [rb : ir.CompilerIrBlockList
+                  (if reuse?
+                    (bc.compiler-backend-sret-reuse-blocks pi (& ps) v fb)
+                    fb)]
+                (ir.CompilerIrFunction.Function n ps r v rb fabi c?))])]
+        [pf2 : ir.CompilerIrFunction
+          (if project?
+            (bc.compiler-backend-project-entry-words bases target pi pf)
+            pf)]
+        (lower-planned!
+          bases
+          target
+          tp
+          st
+          plan
+          pi
+          (& pf2)
+          sym
+          spans
+          ipra-ctx
+          cur-scc
+          framed?))
       (lower-planned!
         bases
         target
@@ -6690,12 +7493,39 @@
         st
         plan
         pi
-        (& pf)
+        func
         sym
         spans
         ipra-ctx
-        cur-scc))
-    (lower-planned! bases target tp st plan pi func sym spans ipra-ctx cur-scc)))
+        cur-scc
+        framed?))))
+
+;; Whether a call's result can stand for the hidden-result slot it fills.
+(define (sret-reuse-call?
+  [pi : bs.CompilerBackendProgramIndex]
+  [seq : (& ir.CompilerIrBlockSeq)]) : bool
+  (for [bi (it.range 0 seq.len)]
+    (match (& (array-ref seq.slots bi))
+      [(Block _ ins)
+        (for [i (it.range 0 ins.len)]
+          (when
+            (>=
+              (bc.compiler-backend-sret-reuse-call-slot
+                pi
+                (& (array-ref ins.slots i)))
+              0)
+            (return true)))]))
+  false)
+
+;; Whether a parameter is a two-word group (a register pair candidate).
+(define (pair-param?
+  [bases : i64]
+  [pi : bs.CompilerBackendProgramIndex]
+  [params : (& ir.CompilerIrParamSeq)]) : bool
+  (for [p (it.range 0 params.len)]
+    (match (& (array-ref params.slots p))
+      [(Param _ pty _) (when (grp? (ty-of bases pi pty false)) (return true))]))
+  false)
 
 (define (mir-leaf-active? [st : bs.CompilerBackendState]) : bool
   (!= (bs.compiler-backend-state-mir-data-sink-address st) 0))
@@ -6726,17 +7556,17 @@
         (match func
           [(Function n _ _ _ _ _ _) n])]
       [sym : String (bo.compiler-backend-function-symbol-index pi name)]
+      ;; At -O2 a function in the frameless C260 leaf scope keeps that exact
+      ;; lowering; only the rest takes the framed path.
+      [framed? : bool
+        (and
+          (framed-mir-enabled? st)
+          (not
+            (and
+              (bs.compiler-backend-state-scalar-registers-enabled? st)
+              (precheck? bases tp st plan pi func (& sym) has-spans? false))))]
       (unless
-        (precheck?
-          bases
-          tp
-          st
-          plan
-          pi
-          func
-          (& sym)
-          has-spans?
-          (framed-mir-enabled? st))
+        (precheck? bases tp st plan pi func (& sym) has-spans? framed?)
         (return (None)))
       (let
         [scratch : arena.Arena
@@ -6756,4 +7586,5 @@
               (& sym)
               spans
               ipra-ctx
-              cur-scc)))))))
+              cur-scc
+              framed?)))))))

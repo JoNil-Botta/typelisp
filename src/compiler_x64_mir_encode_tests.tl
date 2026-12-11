@@ -45,6 +45,20 @@
   (cond [(= width 1) "b"] [(= width 2) "w"] [(= width 4) "l"] [else "q"]))
 
 (define (mem-text [base : i64] [idx : i64] [scale : i64] [disp : i64]) : String
+  (when
+    (= base mir_obj.mir-rip-reg)
+    (return
+      (let
+        [off : i64 (mir_obj.mir-rip-off disp)]
+        (str_cat.str-cat
+          "sym"
+          (if (< off 0)
+            ""
+            "+")
+          (string.int->string off)
+          (if (= idx mir_obj.mir-no-reg)
+            "(%rip)"
+            "(%rip,%rax,1)")))))
   (if (= idx mir_obj.mir-no-reg)
     (str_cat.str-cat (string.int->string disp) "(" (reg-name base 8) ")")
     (str_cat.str-cat
@@ -141,7 +155,7 @@
     [imm : i64 ins.imm]
     [disp : i64
       (if (!= flags 0)
-        (mir_obj.mir-unpack-disp imm)
+        (mir_obj.mir-packed-disp src1 imm)
         0)]
     [val : i64
       (if (!= flags 0)
@@ -291,7 +305,7 @@
         (line2
           (alu-name cc width)
           (imm-text (mir_obj.mir-unpack-imm imm width))
-          (mem-text src1 src2 scale (mir_obj.mir-unpack-disp imm)))]
+          (mem-text src1 src2 scale (mir_obj.mir-packed-disp src1 imm)))]
       [(= opcode mir_obj.mir-op-alu-mr)
         (line2
           (alu-name cc width)
@@ -414,14 +428,15 @@
   (let
     [scratch (arena.make)]
     [widths : (Array i64 4) (array 1 2 4 8)]
-    [regs : (Array (Array i64 3) 6)
+    [regs : (Array (Array i64 3) 7)
       (array
         (array 0 1 2)
         (array 4 5 6)
         (array 7 12 13)
         (array 8 4 5)
         (array 13 0 12)
-        (array 15 7 255))]
+        (array 15 7 255)
+        (array 1 mir_obj.mir-rip-reg 255))]
     [imms : (Array i64 18)
       (array
         0
@@ -472,7 +487,7 @@
               [else 1])]
           (for [w (iterator.range 0 4)]
             (for [cc (iterator.range 0 cc-count)]
-              (for [r (iterator.range 0 6)]
+              (for [r (iterator.range 0 7)]
                 (for [k (iterator.range 0 18)]
                   (for [variant (iterator.range 0 4)]
                     (let

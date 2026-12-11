@@ -1635,6 +1635,12 @@
         [_rm4 (fs.remove-file-status txt-obj-path)]
         unit))))
 
+;; The framed/calling functions of the parity program MIR emits at `opt-lvl`.
+(define (framed-parity-min-count [opt-lvl : i64]) : i64
+  (if (= opt-lvl 1)
+    6
+    3))
+
 (test
   mir-framed-calls-phi-alloc-tailcall-and-win64-seh-parity
   (let
@@ -1725,14 +1731,11 @@
                     [obj-mir
                       (unwrap-object
                         (mir_obj.mir-object-unit-assemble (& mir-lin) false))]
-                    (if (= opt-lvl 1)
-                      (test.assert-true
-                        (>= fn-cnt 6)
-                        "framed/calling/phi/alloc/tailcall functions must route through -O1 MIR")
-                      (test.assert-i64-eq
-                        fn-cnt
-                        0
-                        "-O2 keeps framed/calling functions on the legacy path"))
+                    ;; -O2 keeps loops, self-recursion and shrink-wrappable
+                    ;; frames on the legacy layout (the eligibility rules).
+                    (test.assert-true
+                      (>= fn-cnt (framed-parity-min-count opt-lvl))
+                      "framed/calling functions must route through MIR")
                     (set! mir-elf-bytes obj-mir.bytes)
                     (lower.compiler-lower-arena-state-release!
                       (lower.compiler-lower-state-arenas owner))))])]
@@ -1814,10 +1817,8 @@
                       (unwrap-object
                         (mir_obj.mir-object-unit-assemble (& mir-win) false))]
                     (test.assert-true
-                      (if (= opt-lvl 1)
-                        (>= win-cnt 6)
-                        (= win-cnt 0))
-                      "Win64 framed/calling fns route through MIR at -O1 only")
+                      (>= win-cnt (framed-parity-min-count opt-lvl))
+                      "Win64 framed/calling fns route through MIR")
                     (test.assert-true
                       (string.contains (& obj-win.bytes) ".pdata")
                       "Win64 framed COFF64 must emit .pdata")

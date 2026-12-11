@@ -221,6 +221,25 @@
 (define mir-no-reg : i64
   255)
 
+;; Memory base naming `sym+off(%rip)`: the operand's displacement packs the
+;; function symbol index above bit 32 (rebased with the symbols on commit) and
+;; the signed 32-bit offset below; a packed disp/imm operand carries the
+;; symbol index alone as its displacement (offset 0).
+(define mir-rip-reg : i64
+  254)
+
+(define (mir-rip-sym [disp : i64]) : i64
+  (shr (+ disp 0x80000000) 32))
+
+(define (mir-rip-off [disp : i64]) : i64
+  (- disp (shl (mir-rip-sym disp) 32)))
+
+;; The displacement of a packed disp/imm operand; a rip base keeps its symbol.
+(define (mir-packed-disp [base : i64] [imm : i64]) : i64
+  (if (= base mir-rip-reg)
+    (shl (mir-unpack-disp imm) 32)
+    (mir-unpack-disp imm)))
+
 (defstruct MirInstr
   (op u8)
   (width u8)
@@ -835,6 +854,9 @@
                 (= (cast ins.op : i64) mir-op-blk-label)
                 (set! ins.imm (+ (shl sym-base 20) ins.imm)))
               (when
+                (= (cast ins.src1 : i64) mir-rip-reg)
+                (set! ins.imm (+ (shl sym-base 32) ins.imm)))
+              (when
                 (or
                   (= (cast ins.op : i64) mir-op-jcc-local)
                   (= (cast ins.op : i64) mir-op-local))
@@ -1140,10 +1162,14 @@
   (len i64)
   (fixup-at i64)
   (fixup-pc bool)
-  (valid bool))
+  (valid bool)
+  ;; A `mir-rip-reg` operand's symbol index (else -1: `imm` names it) and
+  ;; addend.
+  (fixup-sym i64)
+  (fixup-addend i64))
 
 (define (mir-code-new) : MirCode
-  (MirCode (make-array u8 16) 0 -1 true true))
+  (MirCode (make-array u8 16) 0 -1 true true -1 0))
 
 (define (mir-code-byte! [c : (&mut MirCode)] [byte : i64]) : unit
   (set! (array-ref c.bytes c.len) (cast (bit-and byte 0xff) : u8))
@@ -1254,10 +1280,16 @@
     [byte-rex : bool (and reg-byte (>= reg 4))]
     [reg-field : i64 (* (bit-and reg 7) 8)]
     (cond
-      [(= base -1)
+      [(or (= base -1) (= base mir-rip-reg))
         (mir-code-op! c width rex-r byte-rex map opcode)
         (mir-code-byte! c (+ reg-field 5))
         (set! c.fixup-at c.len)
+        (when
+          (= base mir-rip-reg)
+          ;; %rip takes no index.
+          (when (!= idx mir-no-reg) (set! c.valid false))
+          (set! c.fixup-sym (mir-rip-sym disp))
+          (set! c.fixup-addend (mir-rip-off disp)))
         (mir-code-le! c 0 4)]
       [(< base 0)
         (when (or (= idx 4) (> idx 15)) (set! c.valid false))
@@ -1501,7 +1533,7 @@
     ;; store-i / cmp-mi / test-mi pack a displacement beside the immediate.
     [disp : i64
       (if (!= flags 0)
-        (mir-unpack-disp imm)
+        (mir-packed-disp src1 imm)
         0)]
     [val : i64
       (if (!= flags 0)
@@ -1641,7 +1673,7 @@
           src1
           src2
           scale
-          (mir-unpack-disp imm))]
+          (mir-packed-disp src1 imm))]
       [(= opcode mir-op-imul-rm-sym)
         (if byte
           (set! c.valid false)
@@ -1826,7 +1858,13 @@
               -1
               (sym.named!
                 (&mut image.table)
-                (& (array-ref fn-syms.slots ins.imm))))))])))
+                (&
+                  (array-ref
+                    fn-syms.slots
+                    (if (>= code.fixup-sym 0)
+                      code.fixup-sym
+                      ins.imm)))))
+            code.fixup-addend))])))
 
 (define (mir-select-function-section!
   [image : (&mut asm.Image)]

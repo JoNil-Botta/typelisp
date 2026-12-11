@@ -102,10 +102,6 @@
   (PublicPointOk PublicPoint)
   (PublicPointErr CurveError))
 
-;: The low 32 bits of a u64: one limb.
-(define limb-mask : u64
-  0xffffffff)
-
 ;; --- limb arithmetic ---------------------------------------------------------
 ;: Extend a curve's own limbs to the shared width.
 (define (widen [source : (& (Slice u32))]) : (Array u32 12)
@@ -150,7 +146,7 @@
           (-
             (- (cast (array-ref a i) : u64) (cast (array-ref b i) : u64))
             borrow)]
-        (set! (array-ref a i) (cast (bit-and difference limb-mask) : u32))
+        (set! (array-ref a i) (cast difference : u32))
         (set! borrow (shr difference 63))))
     (!= borrow (cast 0 : u64))))
 
@@ -167,7 +163,7 @@
           (+
             (+ (cast (array-ref a i) : u64) (cast (array-ref b i) : u64))
             carry)]
-        (set! (array-ref a i) (cast (bit-and sum limb-mask) : u32))
+        (set! (array-ref a i) (cast sum : u32))
         (set! carry (shr sum 32))))
     (!= carry (cast 0 : u64))))
 
@@ -242,6 +238,7 @@
   [modulus : (& Modulus)]) : (Array u32 12)
   (let
     [t : (Array u64 12) (make-array u64 12)]
+    [limb-mask : u64 0xffffffff]
     [top : u64 0]
     [count : i64 modulus.count]
     (for [i (iterator.range 0 count)]

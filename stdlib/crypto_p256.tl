@@ -40,17 +40,21 @@
   (n0 u64))
 
 ;: The field prime p = 2^256 - 2^224 + 2^192 + 2^96 - 1 (SP 800-186 3.2.1.3).
-(define p256-field-modulus : P256Modulus
+(define (field-limbs) : (Array u32 8)
+  (array
+    0xffffffff
+    0xffffffff
+    0xffffffff
+    0x00000000
+    0x00000000
+    0x00000000
+    0x00000001
+    0xffffffff))
+
+;: The field prime and its Montgomery parameters.
+(define (field-modulus) : P256Modulus
   (P256Modulus
-    (array
-      0xffffffff
-      0xffffffff
-      0xffffffff
-      0x00000000
-      0x00000000
-      0x00000000
-      0x00000001
-      0xffffffff)
+    (field-limbs)
     (array
       0x00000003
       0x00000000
@@ -64,7 +68,7 @@
 
 ;: The group order
 ;: n = 0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551.
-(define p256-order-modulus : P256Modulus
+(define (order-modulus) : P256Modulus
   (P256Modulus
     (array
       0xfc632551
@@ -87,7 +91,7 @@
     (cast 0xee00bc4f : u64)))
 
 ;: 2^256 mod p: the field's one in Montgomery form.
-(define p256-field-one-limbs : (Array u32 8)
+(define (field-one-limbs) : (Array u32 8)
   (array
     0x00000001
     0x00000000
@@ -100,7 +104,7 @@
 
 ;: b = 0x5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604b,
 ;: in Montgomery form.
-(define p256-b-limbs : (Array u32 8)
+(define (b-limbs) : (Array u32 8)
   (array
     0x29c4bddf
     0xd89cdf62
@@ -114,7 +118,7 @@
 ;: The generator's affine coordinates in Montgomery form:
 ;: Gx = 0x6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296,
 ;: Gy = 0x4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5.
-(define p256-gx-limbs : (Array u32 8)
+(define (gx-limbs) : (Array u32 8)
   (array
     0x18a9143c
     0x79e730d4
@@ -126,7 +130,7 @@
     0x18905f76))
 
 ;: The generator's y-coordinate in Montgomery form (see Gx).
-(define p256-gy-limbs : (Array u32 8)
+(define (gy-limbs) : (Array u32 8)
   (array
     0xce95560a
     0xddf25357
@@ -160,16 +164,16 @@
 ;: The P-256 parameters for `crypto_prime_curve`.
 (define (curve) : prime_curve.Curve
   (prime_curve.Curve
-    (widen-modulus (& p256-field-modulus))
-    (widen-modulus (& p256-order-modulus))
-    (widen-limbs (& p256-field-one-limbs))
-    (widen-limbs (& p256-b-limbs))
-    (widen-limbs (& p256-gx-limbs))
-    (widen-limbs (& p256-gy-limbs))))
+    (widen-modulus (& (field-modulus)))
+    (widen-modulus (& (order-modulus)))
+    (widen-limbs (& (field-one-limbs)))
+    (widen-limbs (& (b-limbs)))
+    (widen-limbs (& (gx-limbs)))
+    (widen-limbs (& (gy-limbs)))))
 
 ;: The NIST generator G.
 (define (point-generator) : P256PublicPoint
-  (P256PublicPoint (P256Field p256-gx-limbs) (P256Field p256-gy-limbs)))
+  (P256PublicPoint (P256Field (gx-limbs)) (P256Field (gy-limbs))))
 
 ;: A validated public point from exactly the 65 bytes `0x04 || X || Y`.
 (define (public-point-parse [bytes : (& bytes)]) : ResultP256PublicPoint

@@ -323,12 +323,6 @@
 
 (include-str-lzss payload-crypto-ecdsa "../stdlib/crypto_ecdsa.tl")
 
-(include-str-lzss payload-crypto-p384 "../stdlib/crypto_p384.tl")
-
-(include-str-lzss
-  payload-crypto-prime-curve
-  "../stdlib/crypto_prime_curve.tl")
-
 (include-str-lzss payload-crypto-rsa-core "../stdlib/crypto_rsa_core.tl")
 
 (include-str-lzss payload-crypto-rsa-verify "../stdlib/crypto_rsa_verify.tl")
@@ -378,6 +372,10 @@
 (include-str-lzss payload-x509-trust-system "../stdlib/x509_trust_system.tl")
 
 (include-str-lzss payload-net-tls-stream "../stdlib/net/tls_stream.tl")
+
+(include-str-lzss payload-crypto-p384 "../stdlib/crypto_p384.tl")
+
+(include-str-lzss payload-crypto-prime-curve "../stdlib/crypto_prime_curve.tl")
 
 ;; Embedded compressed buffers are immutable process-lifetime storage. The
 ;; query functions this defines in the caller hand `consume` a borrow of the

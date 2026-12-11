@@ -5563,11 +5563,12 @@
         (let
           [sib-scale? : bool (be_scalar.compiler-backend-gep-sib-scale? scale)]
           [base-home : String
-            (be_scalar.compiler-backend-address-base-filter
+            (be_scalar.compiler-backend-address-base-filter-sib
               (be_operand.compiler-backend-value-scalar-register
                 backend-state
                 assignments
-                base))]
+                base)
+              scale)]
           [offset-home : String
             (be_operand.compiler-backend-value-scalar-register
               backend-state

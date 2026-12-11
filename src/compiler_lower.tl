@@ -9996,6 +9996,12 @@
 (define lower-spmd-inline-node-limit : i64
   12)
 
+;; Pure float-bitcast helpers such as `f64-normal?` / `f64-subnormal?` expand
+;; `(and ...)` to 13 AST nodes; they get their own tight budget so the general
+;; `lower-spmd-inline-node-limit` stays unchanged.
+(define lower-spmd-bitcast-helper-node-limit : i64
+  16)
+
 (define (lower-spmd-inline-expr-list-cost
   [ctx : tc_core.TcContext]
   [exprs : (& ast.AstExprList)]) : i64
@@ -10261,10 +10267,7 @@
           (lower-bitcast-body-ok-id? ctx chk env bound inner))]
       [_
         (set! chk.cost (+ chk.cost 1))
-        ;; Pure float-bitcast helpers such as `f64-normal?` / `f64-subnormal?`
-        ;; expand `(and ...)` to 13 AST nodes; keep a tight cap dedicated to
-        ;; bitcast helpers without changing `lower-spmd-inline-node-limit`.
-        (when (> chk.cost 16) (return false))
+        (when (> chk.cost lower-spmd-bitcast-helper-node-limit) (return false))
         (match (& u)
           [(Literal _) true]
           [(Var name) (lower-id-set-contains? bound name)]
@@ -55076,14 +55079,6 @@
           (ast.clone-ast-type (& elem-ty))))
       (Var v)
       elem-ty)))
-
-(define (lower-emit-vector-unop
-  [state : LowerState]
-  [op : ir.CompilerIrUnOp]
-  [src : ir.CompilerIrValue]
-  [lanes : i64]
-  [elem-ty : ast.AstType]) : LowerExpr
-  (lower-emit-vector-unop-masked state op src (No) lanes elem-ty))
 
 (define (lower-emit-vector-binop
   [state : LowerState]

@@ -1398,14 +1398,6 @@
   (VectorBinOp
     (box (CompilerIrInstrVectorBinOpPayload dst op lhs rhs lanes ty))))
 
-(define (ir-instr-vector-un-op
-  [dst : i64]
-  [op : CompilerIrUnOp]
-  [src : CompilerIrValue]
-  [lanes : i64]
-  [ty : ast.AstType]) : CompilerIrInstr
-  (VectorUnOp (box (CompilerIrInstrVectorUnOpPayload dst op src (No) lanes ty))))
-
 (define (ir-instr-vector-un-op-masked
   [dst : i64]
   [op : CompilerIrUnOp]

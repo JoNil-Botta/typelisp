@@ -252,6 +252,31 @@
           (math.sqrt (- x 1.0))
           -2.0)))))
 
+;; Masked branches whose condition is only a lane compare: nothing in the
+;; condition emits `pand`/`vpand`, so the shape cases pin the active-mask
+;; sanitization in front of the packed sqrt. Inactive lanes see `0.0 - 1.0`.
+(define (lane-masked-sqrt-minus-one-f64-map
+  [xs : (& xs (__tl_dyn-array f64))]
+  [out : (&mut out (__tl_dyn-array f64))]
+  [n : i64]
+  [limit : i64]) : unit
+  (foreach
+    ([i : i64 0 n])
+    (if (< i limit)
+      (set! (array-ref out i) (math.sqrt (- (array-ref xs i) 1.0)))
+      unit)))
+
+(define (lane-masked-sqrt-minus-one-f32-map
+  [xs : (& xs (__tl_dyn-array f32))]
+  [out : (&mut out (__tl_dyn-array f32))]
+  [n : i64]
+  [limit : i64]) : unit
+  (foreach
+    ([i : i64 0 n])
+    (if (< i limit)
+      (set! (array-ref out i) (math.sqrt (- (array-ref xs i) (ann 1.0 : f32))))
+      unit)))
+
 (define (macro-abs-f64-map
   [xs : (& xs (__tl_dyn-array f64))]
   [out : (&mut out (__tl_dyn-array f64))]
@@ -840,6 +865,38 @@
                 (math.f64-to-bits want))
               (return 44)))
           (+= i 1))
+        ;; Lane-compare masked sqrt(x - 1.0): active lanes written, the rest kept.
+        (let
+          [limit : i64 (/ (* n 2) 3)]
+          (set! i 0)
+          (while (< i n)
+            (set! (array-ref out64 i) -2.0)
+            (set! (array-ref out32 i) (ann -2.0 : f32))
+            (+= i 1))
+          (lane-masked-sqrt-minus-one-f64-map (& pos64) (&mut out64) n limit)
+          (lane-masked-sqrt-minus-one-f32-map (& pos32) (&mut out32) n limit)
+          (set! i 0)
+          (while (< i n)
+            (let
+              [want64 : f64
+                (if (< i limit)
+                  (math.f64-sqrt (- (array-ref pos64 i) 1.0))
+                  -2.0)]
+              [want32 : f32
+                (if (< i limit)
+                  (math.f32-sqrt (- (array-ref pos32 i) (ann 1.0 : f32)))
+                  (ann -2.0 : f32))]
+              (when
+                (!=
+                  (math.f64-to-bits (array-ref out64 i))
+                  (math.f64-to-bits want64))
+                (return 47))
+              (when
+                (!=
+                  (math.f32-to-bits (array-ref out32 i))
+                  (math.f32-to-bits want32))
+                (return 48)))
+            (+= i 1)))
         ;; math.abs macro on finite + non-NaN lanes (and check NaN class)
         (macro-abs-f64-map (& pos64) (&mut out64) n)
         (set! i 0)

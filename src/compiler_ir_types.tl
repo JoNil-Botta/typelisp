@@ -8413,9 +8413,9 @@
     [(FloatMulAdd payload)
       (ir-instr-float-mul-add
         payload.dst
-        (compiler-ir-clone-value (& payload.a))
-        (compiler-ir-clone-value (& payload.b))
-        (compiler-ir-clone-value (& payload.c))
+        (deref (& payload.a))
+        (deref (& payload.b))
+        (deref (& payload.c))
         (ast.clone-ast-type (& payload.ty)))]
     [(VectorLoad dst base index lanes ty)
       (VectorLoad dst base index lanes (ast.clone-ast-type ty))]

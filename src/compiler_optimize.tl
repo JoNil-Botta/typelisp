@@ -9874,20 +9874,18 @@
       (let
         [swap? : bool (opt-float-mul-add-ab-swap? (& payload.a) (& payload.b))]
         [first : ir.CompilerIrValue
-          (ir.compiler-ir-clone-value
-            (if swap?
-              (& payload.b)
-              (& payload.a)))]
+          (if swap?
+            (deref (& payload.b))
+            (deref (& payload.a)))]
         [second : ir.CompilerIrValue
-          (ir.compiler-ir-clone-value
-            (if swap?
-              (& payload.a)
-              (& payload.b)))]
+          (if swap?
+            (deref (& payload.a))
+            (deref (& payload.b)))]
         (Some
           (FloatMulAddKey
             first
             second
-            (ir.compiler-ir-clone-value (& payload.c))
+            (deref (& payload.c))
             (ast.clone-ast-type (& payload.ty)))
           payload.dst
           (ast.clone-ast-type (& payload.ty))))]
@@ -18287,20 +18285,18 @@
           [swap? : bool
             (opt-float-mul-add-ab-swap? (& payload.a) (& payload.b))]
           [first : ir.CompilerIrValue
-            (ir.compiler-ir-clone-value
-              (if swap?
-                (& payload.b)
-                (& payload.a)))]
+            (if swap?
+              (deref (& payload.b))
+              (deref (& payload.a)))]
           [second : ir.CompilerIrValue
-            (ir.compiler-ir-clone-value
-              (if swap?
-                (& payload.a)
-                (& payload.b)))]
+            (if swap?
+              (deref (& payload.a))
+              (deref (& payload.b)))]
           (Some
             (FloatMulAddKey
               first
               second
-              (ir.compiler-ir-clone-value (& payload.c))
+              (deref (& payload.c))
               (ast.clone-ast-type (& payload.ty)))))
         (No))]
     [_ (No)]))

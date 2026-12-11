@@ -8378,9 +8378,7 @@
           content.indexed
           (set! key-hash (opt-expr-key-hash type-segment-bases key))
           (opt-expr-index-reserve! content))
-        (opt_expr_key_vec.push-ref!
-          (&mut content.keys)
-          (owned_view.compiler-owned-reference-shared-view key))
+        (opt_expr_key_vec.push-ref! (&mut content.keys) (deref key))
         (opt_dense_i64_vec.push-ref! (&mut content.vars) var)
         (opt_dense_i64_vec.push-ref! (&mut content.live) position)
         (opt_expr_link_vec.push-ref!
@@ -18375,7 +18373,7 @@
       (and (>= bucket 0) (< bucket (array-length table.buckets)))
       (opt_global_fact_vec.push-ref!
         (&mut (array-ref table.buckets bucket).items)
-        (owned_view.compiler-owned-reference-shared-view fact)))))
+        (deref fact)))))
 
 ;; The table of `facts`, all of one kind: one bucket per copy dst or pack
 ;; group up to the highest, or for expressions a power of two at least twice
@@ -26268,10 +26266,7 @@
   [types : OptSsaVarTypes]
   [var : i64]
   [ty : (& ast.AstType)]) : OptSsaVarTypes
-  (opt-ssa-var-types-set
-    types
-    var
-    (owned_view.compiler-owned-reference-shared-view ty)))
+  (opt-ssa-var-types-set types var (deref ty)))
 
 (define (opt-licm-type-env-add-param
   [types : OptSsaVarTypes]
@@ -39922,8 +39917,7 @@
                     exit-site.label
                     (deref inputs.seed)
                     (deref cleared)
-                    (owned_view.compiler-owned-reference-shared-view
-                      inputs.flag-ty)
+                    (deref inputs.flag-ty)
                     (owned_view.compiler-owned-reference-shared-view
                       inputs.closure)
                     edges.clear-shape.preds

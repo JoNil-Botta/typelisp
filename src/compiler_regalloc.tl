@@ -36965,7 +36965,7 @@
           (ast.ast-type-eq-with-seg-bases?
             type-segment-bases
             (owned_view.compiler-owned-element-view slot-tys index)
-            (owned_view.compiler-owned-reference-shared-view ty))))
+            (deref ty))))
       (return index)))
   used)
 
@@ -43723,7 +43723,7 @@
                                   (compiler-reg-var-types-insert
                                     extra-types
                                     w
-                                    (compiler-reg-global-shared-view ty)))
+                                    ty))
                                 (if (= (array-ref r-entry cursor) 1)
                                   (ir.compiler-ir-instr-builder-push!
                                     (&mut builder)

@@ -4307,9 +4307,9 @@
   [bases : i64]
   [left : (& CompilerIrSpmdPrivateParam)]
   [right : (& CompilerIrSpmdPrivateParam)]) : bool
-  (match (owned_view.compiler-owned-reference-shared-view left)
+  (match (deref left)
     [(Param left-ordinal left-role left-ty)
-      (match (owned_view.compiler-owned-reference-shared-view right)
+      (match (deref right)
         [(Param right-ordinal right-role right-ty)
           (and
             (= left-ordinal right-ordinal)
@@ -4356,13 +4356,13 @@
   [bases : i64]
   [left : (& CompilerIrSpmdPrivateResult)]
   [right : (& CompilerIrSpmdPrivateResult)]) : bool
-  (match (owned_view.compiler-owned-reference-shared-view left)
+  (match (deref left)
     [(Unit)
       (match right
         [(Unit) true]
         [_ false])]
     [(Value left-class left-ty)
-      (match (owned_view.compiler-owned-reference-shared-view right)
+      (match (deref right)
         [(Value right-class right-ty)
           (and
             (compiler-ir-spmd-value-class-eq? left-class right-class)
@@ -5560,19 +5560,19 @@
             (compiler-ir-return-storage-type-valid?
               bases
               type-count
-              (compiler-ir-global-shared-view abi.output)
+              abi.output
               (&mut budget)
               64)
             (compiler-ir-return-storage-type-valid?
               bases
               type-count
-              (compiler-ir-global-shared-view abi.physical-result)
+              abi.physical-result
               (&mut budget)
               64)
             (compiler-ir-return-storage-type-valid?
               bases
               type-count
-              (compiler-ir-global-shared-view abi.source-signature)
+              abi.source-signature
               (&mut budget)
               64)
             (compiler-ir-return-storage-type-list-valid?
@@ -5619,7 +5619,7 @@
             (if (ast.ast-type-eq-with-seg-bases?
               bases
               (ast.ast-type-segment-bases-get bases result-id)
-              (compiler-ir-global-shared-view abi.output))
+              abi.output)
               (if (match (& abi.physical-result)
                 [(ast.AstType.U64) true]
                 [_
@@ -5657,7 +5657,7 @@
           (compiler-ir-return-storage-type-valid?
             bases
             type-count
-            (compiler-ir-global-shared-view result)
+            result
             (&mut budget)
             64))
         "invalid return-storage definition result type"]
@@ -5674,7 +5674,7 @@
                   (compiler-ir-return-storage-type-valid?
                     bases
                     type-count
-                    (compiler-ir-global-shared-view ty)
+                    ty
                     (&mut budget)
                     64)
                   (return "invalid return-storage definition parameter type"))
@@ -5951,7 +5951,7 @@
                   (compiler-ir-return-storage-type-valid?
                     bases
                     type-count
-                    (compiler-ir-global-shared-view signature)
+                    signature
                     (&mut budget)
                     64)
                   (set! index.problem "invalid foreign signature type identity")
@@ -5979,7 +5979,7 @@
                                   bases
                                   (compiler-ir-return-storage-foreign-signature
                                     bases
-                                    (compiler-ir-global-shared-view signature))
+                                    signature)
                                   decl.source-signature)))
                             (set!
                               index.problem
@@ -6287,8 +6287,8 @@
                     (= original.c-abi? claim.c-abi?)
                     (ast.ast-type-eq-with-seg-bases?
                       bases
-                      (compiler-ir-global-shared-view original.signature)
-                      (compiler-ir-global-shared-view claim.signature)))
+                      original.signature
+                      claim.signature))
                   (match original.storage
                     [(CompilerIrReturnStorage.Some expected)
                       (match (compiler-ir-global-shared-view claim.storage)

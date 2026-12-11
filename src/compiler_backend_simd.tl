@@ -5150,7 +5150,7 @@
       [register-ty : compiler_ast_types.AstType
         (if bool?
           (I8)
-          (be_state.compiler-backend-global-shared-view elem-ty))]
+          elem-ty)]
       ;; The allocator reserves these SIMD families for backend temporaries.
       [carry-xmm : String "%xmm14"]
       [carry-work : String

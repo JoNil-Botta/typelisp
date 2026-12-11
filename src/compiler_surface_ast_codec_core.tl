@@ -379,8 +379,7 @@
     [portable : i64 (surface-ast-read-i64! reader)]
     [resolved : i64
       (identity.surface-identity-resolve-portable-id
-        (owned_view.compiler-owned-reference-shared-view
-          (& reader.structural-session))
+        (deref (& reader.structural-session))
         portable
         (& reader.identity-remap))]
     (if (< resolved 0)

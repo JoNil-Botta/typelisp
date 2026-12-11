@@ -288,15 +288,23 @@ NR > 3 && $8 != "" {
     print "S", $4, (($2 in copy) ? "COPY" : $5), $6, ($7 == "UND" ? "UND" : "DEF"), $8 }' | sort
     readelf -W -V "$1" | awk '/File: |Name: / { print "V", $2, $3 }' | sort
 }
-# $1: a name; $2...: the objects. Links them with this linker and ld.lld and
-# requires the same output, exit status and loader view.
-crt_pie() {
-    name=$1; shift
-    "$WORK/oracle" --dynamic-link pie "$WORK/$name" _start - "$SCRT1" "$CRTI" "$BEGIN" \
-        "$@" "$SCRIPT" "$END" "$CRTN" -- $PROFILE
-    "$LLD" -pie -z now -z relro --hash-style=gnu --eh-frame-hdr \
+# $1: pie or exec; $2: a name; $3...: the objects. Links them with this
+# linker and ld.lld, a PIE from the S start files or a dynamic ET_EXEC from
+# crt1.o and crtbegin.o/crtend.o with libm, and requires the same output, exit
+# status and loader view.
+crt_link() {
+    mode=$1; name=$2; shift 2
+    if [ "$mode" = exec ]; then
+        set -- "$CRT1" "$CRTI" "$EXEC_BEGIN" "$@" "$LIBM" "$SCRIPT" "$EXEC_END" "$CRTN"
+        files="$PROFILE $LIBM_PROFILE"; lld_mode=-no-pie
+    else
+        set -- "$SCRT1" "$CRTI" "$BEGIN" "$@" "$SCRIPT" "$END" "$CRTN"
+        files=$PROFILE; lld_mode=-pie
+    fi
+    "$WORK/oracle" --dynamic-link "$mode" "$WORK/$name" _start - "$@" -- $files
+    "$LLD" $lld_mode -z now -z relro --hash-style=gnu --eh-frame-hdr \
         --dynamic-linker /lib64/ld-linux-x86-64.so.2 -rpath '$ORIGIN/lib' \
-        -o "$WORK/$name.lld" "$SCRT1" "$CRTI" "$BEGIN" "$@" "$SCRIPT" "$END" "$CRTN"
+        -o "$WORK/$name.lld" "$@"
     for image in "$name" "$name.lld"; do
         status=0
         CRT_ORACLE=yes "$WORK/$image" one two > "$WORK/$image.out" || status=$?
@@ -307,6 +315,9 @@ crt_pie() {
         || fail "$name runs differently from ld.lld's link: $(cat "$WORK/$name.out")"
     diff -u "$WORK/$name.lld.view" "$WORK/$name.view" >&2 \
         || fail "$name's loader view differs from ld.lld's"
+}
+crt_pie() {
+    crt_link pie "$@"
 }
 printf '%s\n' 'constructor 101' 'constructor 200' constructor 'main 3 two' stdout \
     atexit 'destructor 200' 'destructor 101' 'status 42' > "$WORK/crt.expected"
@@ -334,6 +345,78 @@ printf '%s\n' 'typelisp: 42 pid' 'c: constructor' 'status 42' \
     | cmp -s - "$WORK/crt-typelisp.out" \
     || fail "TypeLisp PIE output differs: $(cat "$WORK/crt-typelisp.out")"
 expect "$WORK/crt-typelisp.view" '^R R_X86_64_JUMP_SLOT getpid@GLIBC_2\.2\.5$'
+
+# Dynamic ET_EXEC (C282), the profile's dyn-nonpie mode: crt1.o, crti.o,
+# crtbegin.o, non-PIC objects, libm (glibc's libm.so script when it is one),
+# libc.so, crtend.o and crtn.o, at GNU ld's fixed base. A gcc -fno-pie object
+# copies `stdout`, takes `puts`'s address as a 32-bit immediate and a data
+# word (one canonical PLT entry, hashed for the loader), calls libm's `cos`
+# and runs a constructor. A TypeLisp object in the executable code model links
+# with the prebuilt stdlib archive, whose jump tables hold R_X86_64_32S and
+# R_X86_64_32 addresses, and its abort row table. Both run as ld.lld's
+# -no-pie links do, with the same loader view, and no text relocation.
+CRT1=$(crt crt1.o); EXEC_BEGIN=$(crt crtbegin.o); EXEC_END=$(crt crtend.o)
+LIBM=$(crt libm.so); LIBM_PROFILE=
+if grep -q '^GROUP' "$LIBM"; then
+    LIBM_PROFILE=$(sed -n 's/^GROUP *(\(.*\))[[:space:]]*$/\1/p' "$LIBM" | tr '()' '  ' \
+        | tr ' ' '\n' | grep '^/' || true)
+    [ -n "$LIBM_PROFILE" ] || fail "$LIBM names no absolute GROUP inputs"
+fi
+exec_view() {
+    readelf -W -h -d "$WORK/$1" > "$WORK/$1.header"
+    expect "$WORK/$1.header" 'Type: +EXEC '
+    reject "$WORK/$1.header" 'TEXTREL|PIE'
+    expect "$WORK/$1.view" '^D \(NEEDED\) Shared library: \[libm\.so\.6\]$'
+}
+gcc -O1 -fno-pie -c -x c "$SRC/dynamic-exec.c.in" -o "$WORK/exec-c.o"
+crt_link exec exec-c "$WORK/exec-c.o"
+printf '%s\n' 'exec: stdout' 'exec: constructor' 'status 44' | cmp -s - "$WORK/exec-c.out" \
+    || fail "C ET_EXEC output differs: $(cat "$WORK/exec-c.out")"
+exec_view exec-c
+expect "$WORK/exec-c.view" '^R R_X86_64_COPY$'
+expect "$WORK/exec-c.view" '^R R_X86_64_64 puts@GLIBC_2\.2\.5$'
+expect "$WORK/exec-c.view" '^S FUNC GLOBAL DEFAULT UND puts@GLIBC_2\.2\.5$'
+# The bootstrap installs the compiler's sysroot beside it; a bare compiler
+# builds its own.
+sysroot=${TL%/*}
+if [ ! -s "$sysroot/lib/x86_64-unknown-linux-gnu/stdlib.tli" ] ||
+    [ ! -s "$sysroot/lib/x86_64-unknown-linux-gnu/libstdlib.a" ]; then
+    sysroot="$WORK/sysroot"
+    scripts/build-stdlib-sysroot.sh "$TL" "$sysroot" --target linux-x86_64 --jobs 1
+fi
+# `build --link-lib m` still hands its C-runtime link to the host cc; a
+# wrapper keeps the object (with the C-runtime `main` that starts the
+# TypeLisp runtime) and the archive it passes, and cc's -no-pie link is a
+# third image that must run alike.
+cat > "$WORK/capture-cc" <<EOF
+#!/bin/sh
+for arg in "\$@"; do
+    case "\$arg" in
+        *.o) cp "\$arg" "$WORK/exec-tl.o" ;;
+        *.a) printf '%s\n' "\$arg" > "$WORK/exec-tl.archive" ;;
+    esac
+done
+exec cc "\$@"
+EOF
+chmod +x "$WORK/capture-cc"
+TYPELISP_SYSROOT="$sysroot" TYPELISP_LINUX_CC="$WORK/capture-cc" "$TL" build \
+    "$SRC/dynamic-exec-main.tl" --link-lib m -o "$WORK/exec-tl-cc" > /dev/null
+ARCHIVE=$(cat "$WORK/exec-tl.archive")
+status=0
+"$WORK/exec-tl-cc" one two > "$WORK/exec-tl-cc.out" || status=$?
+echo "status $status" >> "$WORK/exec-tl-cc.out"
+readelf -W -s "$WORK/exec-tl.o" > "$WORK/exec-tl.symbols"
+expect "$WORK/exec-tl.symbols" ' UND _tl_stdlib_'
+mkdir "$WORK/archive-objects"
+(cd "$WORK/archive-objects" && ar x "$ARCHIVE")
+readelf -W -r "$WORK"/archive-objects/*.o > "$WORK/archive.relocs"
+expect "$WORK/archive.relocs" 'R_X86_64_32S '
+crt_link exec exec-typelisp "$WORK/exec-tl.o" "$ARCHIVE"
+printf '%s\n' 'typelisp exec: 42' 'status 42' | cmp -s - "$WORK/exec-typelisp.out" \
+    || fail "TypeLisp ET_EXEC output differs: $(cat "$WORK/exec-typelisp.out")"
+cmp -s "$WORK/exec-tl-cc.out" "$WORK/exec-typelisp.out" \
+    || fail "TypeLisp ET_EXEC runs differently from cc's link: $(cat "$WORK/exec-tl-cc.out")"
+exec_view exec-typelisp
 
 # A TypeLisp shared-object code-model DSO (#7042), linked with
 # dynamic-dso.map.in's export allowlist: exactly the shim's five listed
@@ -421,4 +504,4 @@ crt_refused ver-mismatch \
 crt_refused ver-no-provider '^no selected input provides `ver_func' 'undefined symbol: ver_func' \
     "$WORK/ver-user-gcc.o"
 
-echo "ELF dynamic image oracle: PIE and DSO images, with TLS and unwind tables, load and run."
+echo "ELF dynamic image oracle: PIE, ET_EXEC and DSO images, with TLS and unwind tables, load and run."

@@ -116,7 +116,7 @@
                   (& prelude-paths)
                   (& paths))
                 roots
-                ""
+                (& (load.compiler-load-dirname (& path)))
                 cfgs
                 (tc.tc-prefix-default-cache-scope))]
             [(Err failure)

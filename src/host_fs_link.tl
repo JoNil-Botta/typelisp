@@ -1,6 +1,6 @@
 ;# Host symlink text, shared by the CLI's own image path and toolchain
 ;# discovery's symlink-free canonicalization; imports only stdlib.
-(import stdlib.io)
+(cfg (not windows) (import stdlib.io))
 
 ;: The target text of the symlink at `path` (Linux `readlink`), or empty
 ;: when `path` is not a symlink or its target exceeds 4095 bytes.

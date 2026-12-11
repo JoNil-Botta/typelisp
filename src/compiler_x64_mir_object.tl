@@ -749,6 +749,23 @@
       (+= c 2))
     c))
 
+;; Keep the last line row of each instruction index, from cursor `k` on: the
+;; others cover no code.
+(define (mir-fn-builder-unique-locs! [b : (&mut MirFnBuilder)] [k : i64]) : unit
+  (let
+    [w : i64 k]
+    [c : i64 k]
+    (while (< c b.locs.len)
+      (when
+        (or
+          (= (+ c 2) b.locs.len)
+          (!= (array-ref b.locs.slots (+ c 2)) (array-ref b.locs.slots c)))
+        (set! (array-ref b.locs.slots w) (array-ref b.locs.slots c))
+        (set! (array-ref b.locs.slots (+ w 1)) (array-ref b.locs.slots (+ c 1)))
+        (+= w 2))
+      (+= c 2))
+    (set! b.locs.len w)))
+
 (define (mir-fn-builder-intern-sym! [b : (&mut MirFnBuilder)] [name : (& str)]) : i64
   (let
     [idx : i64 b.syms.len]

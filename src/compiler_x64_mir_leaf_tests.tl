@@ -1869,13 +1869,14 @@
 (defstruct MirFnShape
   (found bool)
   (jmp-only-blocks i64)
-  (addr-arith i64))
+  (addr-arith i64)
+  (calls i64))
 
 ;; Describe the MIR function of `u` whose symbol contains `needle`: its blocks
-;; that only `jmp`, and its add/lea instructions.
+;; that only `jmp`, its add/lea instructions and its direct calls.
 (define (unit-fn-shape [u : (& mir_obj.MirObjectUnit)] [needle : (& str)]) : MirFnShape
   (let
-    [shape : MirFnShape (MirFnShape false 0 0)]
+    [shape : MirFnShape (MirFnShape false 0 0 0)]
     (for [fi (iterator.range 0 u.fn-units.len)]
       (let
         [bstart : i64 (array-ref u.fn-units.slots fi).block-start]
@@ -1908,8 +1909,44 @@
                   (= op mir_obj.mir-op-alu-ri)
                   (= op mir_obj.mir-op-alu-rr)
                   (= op mir_obj.mir-op-lea-idx))
-                (+= shape.addr-arith 1)))))))
+                (+= shape.addr-arith 1))
+              (when (= op mir_obj.mir-op-call-sym) (+= shape.calls 1)))))))
     shape))
+
+;; The shape of function `needle` of `src`, built for Linux at `opt-lvl`.
+(define (src-fn-shape [src : (& str)] [opt-lvl : i64] [needle : (& str)]) : MirFnShape
+  (match (backend.compiler-backend-lower-source-for-target
+    (string.copy src)
+    (be_state.CompilerBackendTarget.Linux))
+    [(Ok prog spans owner)
+      (match (opt.optimize-program-with-spans-and-level (& prog) spans opt-lvl)
+        [(Program opt-prog opt-spans)
+          (let
+            [pools (ast.ast-node-pool-reader-context-current)]
+            [ps (profile_state.compiler-profile-state-new)]
+            [bs-mir
+              (be_state.compiler-backend-state-new
+                (ci.intern-compat-state-capture-active))]
+            (be_state.compiler-backend-state-set-opt-level! bs-mir opt-lvl)
+            (let
+              [u
+                (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+                  bs-mir
+                  pools
+                  opt-prog
+                  (be_state.CompilerBackendTarget.Linux)
+                  (be_state.CompilerBackendMode.Scalar)
+                  opt-spans
+                  true
+                  false
+                  ps)
+                  [(Ok u) u]
+                  [(Err _) (io.panic "mir emit failed")])]
+              [shape : MirFnShape (unit-fn-shape (& u) needle)]
+              (lower.compiler-lower-arena-state-release!
+                (lower.compiler-lower-state-arenas owner))
+              shape))])]
+    [(Err diag) (io.panic (deref diag).message)]))
 
 (test
   mir-add-index-folds-into-gep-displacement
@@ -1929,47 +1966,13 @@
     (cast (apply_gep gep_add_disp p s) : i64)))
 "]
     (for [opt-lvl (iterator.range 1 3)]
-      (match (backend.compiler-backend-lower-source-for-target
-        (string.copy src)
-        (be_state.CompilerBackendTarget.Linux))
-        [(Ok prog spans owner)
-          (match (opt.optimize-program-with-spans-and-level
-            (& prog)
-            spans
-            opt-lvl)
-            [(Program opt-prog opt-spans)
-              (let
-                [pools (ast.ast-node-pool-reader-context-current)]
-                [ps (profile_state.compiler-profile-state-new)]
-                [bs-mir
-                  (be_state.compiler-backend-state-new
-                    (ci.intern-compat-state-capture-active))]
-                (be_state.compiler-backend-state-set-opt-level! bs-mir opt-lvl)
-                (let
-                  [u
-                    (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
-                      bs-mir
-                      pools
-                      opt-prog
-                      (be_state.CompilerBackendTarget.Linux)
-                      (be_state.CompilerBackendMode.Scalar)
-                      opt-spans
-                      true
-                      false
-                      ps)
-                      [(Ok u) u]
-                      [(Err _) (io.panic "add+gep mir emit failed")])]
-                  [shape : MirFnShape (unit-fn-shape (& u) "gep_add_disp")]
-                  (test.assert-true
-                    shape.found
-                    "gep_add_disp must emit via MIR")
-                  (test.assert-i64-eq
-                    shape.addr-arith
-                    0
-                    "add+gep must fold into the access displacement")
-                  (lower.compiler-lower-arena-state-release!
-                    (lower.compiler-lower-state-arenas owner))))])]
-        [(Err diag) (io.panic (deref diag).message)]))))
+      (let
+        [shape : MirFnShape (src-fn-shape src opt-lvl "gep_add_disp")]
+        (test.assert-true shape.found "gep_add_disp must emit via MIR")
+        (test.assert-i64-eq
+          shape.addr-arith
+          0
+          "add+gep must fold into the access displacement")))))
 
 (test
   mir-coalesced-phi-edge-branches-without-trampoline
@@ -3466,7 +3469,12 @@
       0
       0
       0)
-    (mir_leaf.drop-dead-spill-stores! (&mut b) (& (mir_leaf.DseSlots 16 cand)))
+    (let
+      [ends (mir_leaf.tail-ends-new)]
+      (mir_leaf.drop-dead-spill-stores!
+        (&mut b)
+        (& (mir_leaf.DseSlots 16 cand))
+        (&mut ends)))
     (test.assert-i64-eq b.instrs.len 9 "only the two unread stores go")
     (for [d (iterator.range 0 4)]
       (test.assert-i64-eq
@@ -3612,7 +3620,7 @@
       "a shared epilogue after different results would cost a `jmp`: kept")))
 
 (test
-  mir-tail-merge-then-dead-store-drop-keeps-a-noreturn-end
+  mir-dead-store-drop-then-tail-merge-keeps-a-noreturn-end
   ;; A last block that stores a dead and a read spill word, then ends in a
   ;; `never` call: it records no tail, and Win64 closes on its final call.
   (let
@@ -3627,8 +3635,11 @@
     (push-ins! (&mut b) mir_obj.mir-op-call-sym 0 0 0 0 0)
     (let
       [ends (tail-ends-of (& b))]
+      (mir_leaf.drop-dead-spill-stores!
+        (&mut b)
+        (& (mir_leaf.DseSlots 0 cand))
+        (&mut ends))
       (mir_leaf.merge-tails! (&mut b) (& ends)))
-    (mir_leaf.drop-dead-spill-stores! (&mut b) (& (mir_leaf.DseSlots 0 cand)))
     (test.assert-i64-eq
       (count-ops (& b) mir_obj.mir-op-ret)
       1
@@ -3643,6 +3654,128 @@
       (- b.instrs.len (array-ref b.block-starts.slots 2))
       3
       "block 2 starts at its kept store")))
+
+;; `two-return-fn` with --debug line rows and a dead spill store before its
+;; `cmp` and between each `mov $2` and its epilogue. Block 1 starts at row 7, or
+;; on the row its skipped copy left (6).
+(define (two-return-fn-with-rows [own-row? : bool]) : mir_obj.MirFnBuilder
+  (let
+    [src (two-return-fn 2)]
+    [b (mir_obj.mir-fn-builder-new)]
+    [row-at : (Array i64 12)
+      (array
+        1
+        0
+        3
+        0
+        5
+        0
+        6
+        0
+        (if own-row?
+          7
+          0)
+        0
+        0
+        9)]
+    [store-row : (Array i64 12) (array 0 0 2 0 0 0 0 0 0 8 0 0)]
+    (for [i (iterator.range 0 src.instrs.len)]
+      (let
+        [ins (array-ref src.instrs.slots i)]
+        (when
+          (or (= i 0) (= i 8))
+          (mir_obj.mir-fn-builder-begin-block! (&mut b)))
+        (when
+          (or (= i 2) (= i 5) (= i 9))
+          (mir_obj.mir-fn-builder-note-loc! (&mut b) (array-ref store-row i))
+          (mir_leaf.rsp-store-r! (&mut b) mir_leaf.r-rax 0))
+        (mir_obj.mir-fn-builder-note-loc! (&mut b) (array-ref row-at i))
+        (mir_obj.mir-fn-builder-push-instr!
+          (&mut b)
+          (cast ins.op : i64)
+          (cast ins.width : i64)
+          (cast ins.cc : i64)
+          (cast ins.dst : i64)
+          (cast ins.src1 : i64)
+          (cast ins.src2 : i64)
+          (cast ins.scale : i64)
+          (cast ins.flags : i64)
+          ins.imm)))
+    b))
+
+(test
+  mir-line-rows-follow-dead-store-drop-and-tail-merge
+  (for [own (iterator.range 0 2)]
+    (let
+      [b (two-return-fn-with-rows (= own 1))]
+      [cand : (__tl_dyn-array bool) (__tl_make-array bool 1)]
+      [ends (tail-ends-of (& b))]
+      ;; (instruction, row) pairs: the dropped copy's rows 5 and 6 go; row 6
+      ;; stays only where block 1 relied on it.
+      [want : (Array i64 12)
+        (array
+          0
+          1
+          2
+          2
+          2
+          3
+          4
+          (if (= own 1)
+            7
+            6)
+          6
+          8
+          8
+          9)]
+      (set! (array-ref cand 0) true)
+      (mir_leaf.drop-dead-spill-stores!
+        (&mut b)
+        (& (mir_leaf.DseSlots 0 cand))
+        (&mut ends))
+      (test.assert-i64-eq (rsp-stores-at (& b) 0) 0 "the dead stores go")
+      (mir_leaf.merge-tails! (&mut b) (& ends))
+      (test.assert-i64-eq
+        (count-ops (& b) mir_obj.mir-op-ret)
+        1
+        "the copies match once their dead stores are gone")
+      (test.assert-i64-eq b.instrs.len 9 "the kept copy ends the function")
+      (test.assert-i64-eq b.locs.len 12 "rows of the dropped copy go")
+      (for [k (iterator.range 0 12)]
+        (test.assert-i64-eq
+          (array-ref b.locs.slots k)
+          (array-ref want k)
+          "each row starts at its own instruction")))))
+
+(test
+  mir-tail-merge-matches-calls-by-symbol-past-dead-stores
+  ;; Each copy of `(g a b)` interns `g` anew and stores its result to a dead
+  ;; spill word of its own.
+  (let
+    [src
+      "(define (g [a : i64] [b : i64]) (:cold) : i64
+  (if (> a b) (- a b) (+ (* a 3) b)))
+(define (f [a : i64] [b : i64]) (:cold) : i64
+  (if (> a b) (- a 1) (+ (* a 5) b)))
+(define (same_callee [a : i64] [b : i64]) (:cold) : i64
+  (when (= a 5) (return (g a b)))
+  (when (= b 9) (return (g a b)))
+  (g a b))
+(define (two_callees [a : i64] [b : i64]) (:cold) : i64
+  (when (= a 5) (return (g a b)))
+  (when (= b 9) (return (f a b)))
+  (g a b))
+(define (main) : i64
+  (bit-and
+    (+ (+ (same_callee 5 2) (same_callee 1 9))
+       (+ (two_callees 5 2) (two_callees 1 9)))
+    127))
+"]
+    [same : MirFnShape (src-fn-shape src 1 "same_callee")]
+    [two : MirFnShape (src-fn-shape src 1 "two_callees")]
+    (test.assert-true (and same.found two.found) "both emit via MIR")
+    (test.assert-i64-eq same.calls 1 "the two early calls of `g` share a copy")
+    (test.assert-i64-eq two.calls 2 "calls of different functions stay apart")))
 
 (test
   mir-tail-merge-runs-like-legacy
@@ -3664,9 +3797,15 @@
     (when (= r.a 0) (return (+ r.b 5)))
     (when (= r.b 0) (return (+ r.a 9)))
     (+ (* r.a 2) r.b)))
+(define (sum3_of [x : i64] [y : i64]) (:cold) : i64
+  (when (= x 5) (return (sum3 x y 2)))
+  (when (= y 9) (return (sum3 x y 2)))
+  (sum3 x y 2))
 (define (main) : i64
   (bit-and
-    (+ (sum3 -2 4 1) (+ (sum3 2 3 4) (+ (sum3 5 6 20) (sum3 1 2 3))))
+    (+
+      (+ (sum3 -2 4 1) (+ (sum3 2 3 4) (+ (sum3 5 6 20) (sum3 1 2 3))))
+      (+ (sum3_of 5 3) (+ (sum3_of 4 9) (* (sum3_of 2 8) 3))))
     127))
 "]
     (when

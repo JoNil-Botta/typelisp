@@ -5874,8 +5874,8 @@
     (when (> room 16) (set! room 16))
     (for [v (it.range 0 vars)]
       (when
-        (= (array-ref regs v) reg-spill)
-        (+= bytes (* (+ (array-ref scan.addr-words v) 1) 8))
+        (and (= (array-ref regs v) reg-spill) (not (array-ref done v)))
+        (+= bytes (pick (grp? (array-ref scan.var-tys v)) 16 8))
         (let
           [c : i64 (array-ref scan.use-counts v)]
           (when
@@ -5884,9 +5884,8 @@
               (or
                 (< ntop room)
                 (> c (array-ref scan.use-counts (array-ref top (- ntop 1)))))
-              (not (array-ref done v))
-              (not (grp? (array-ref scan.var-tys v)))
-              (= (array-ref scan.addr-words v) 0))
+              (not (array-ref scan.force-stack v))
+              (not (grp? (array-ref scan.var-tys v))))
             (let
               [k : i64 (pick (< ntop room) ntop (- ntop 1))]
               (while (and
@@ -6451,24 +6450,51 @@
         (!= (bit-and run-stop-ops (shl 1 op)) 0)
         (and (= op mo.mir-op-call-sym) (!= (cast ins.flags : i64) 0))))))
 
-(define (ins-key [ins : (& mo.MirInstr)]) : i64
-  (bit-xor
-    (bit-or
-      (bit-or (cast ins.op : i64) (shl (cast ins.dst : i64) 8))
-      (shl (cast ins.src1 : i64) 16))
-    (shl ins.imm 24)))
+;; A symbol's hash: its length and last bytes.
+(define (sym-key [name : (& str)]) : i64
+  (let
+    [len : i64 (str.string-length name)]
+    [key : i64 len]
+    (for [k (it.range (pick (> len 8) (- len 8) 0) len)]
+      (set! key (+ (* key 31) (cast (str.string-ref name k) : i64))))
+    key))
 
-(define (ins=? [x : (& mo.MirInstr)] [y : (& mo.MirInstr)]) : bool
-  (and
-    (= x.op y.op)
-    (= x.width y.width)
-    (= x.cc y.cc)
-    (= x.dst y.dst)
-    (= x.src1 y.src1)
-    (= x.src2 y.src2)
-    (= x.scale y.scale)
-    (= x.flags y.flags)
-    (= x.imm y.imm)))
+;; Each use of a symbol interns its own `imm` index, so symbols are hashed and
+;; compared by name.
+(define (ins-key [b : (& mo.MirFnBuilder)] [i : i64]) : i64
+  (let
+    [ins : mo.MirInstr (array-ref b.instrs.slots i)]
+    (bit-xor
+      (bit-or
+        (bit-or (cast ins.op : i64) (shl (cast ins.dst : i64) 8))
+        (shl (cast ins.src1 : i64) 16))
+      (shl
+        (if (mo.mir-op-sym-ref? (cast ins.op : i64))
+          (sym-key (& (array-ref b.syms.slots ins.imm)))
+          ins.imm)
+        24))))
+
+;; Whether instructions `i` and `j` encode alike.
+(define (ins=? [b : (& mo.MirFnBuilder)] [i : i64] [j : i64]) : bool
+  (let
+    [x (& (array-ref b.instrs.slots i))]
+    [y (& (array-ref b.instrs.slots j))]
+    (and
+      (= x.op y.op)
+      (= x.width y.width)
+      (= x.cc y.cc)
+      (= x.dst y.dst)
+      (= x.src1 y.src1)
+      (= x.src2 y.src2)
+      (= x.scale y.scale)
+      (= x.flags y.flags)
+      (or
+        (= x.imm y.imm)
+        (and
+          (mo.mir-op-sym-ref? (cast x.op : i64))
+          (str.string=?
+            (& (array-ref b.syms.slots x.imm))
+            (& (array-ref b.syms.slots y.imm))))))))
 
 ;; Open-addressed table slot for `key` in a table of `mask + 1` slots.
 (define (hash-slot [key : i64] [mask : i64]) : i64
@@ -6479,12 +6505,11 @@
   (when (< tails.at.len 2) (return unit))
   (let
     [n : i64 b.instrs.len]
-    [floor : i64 (pick (> b.seh-prolog-end 0) b.seh-prolog-end 0)]
-    [nb : i64 b.block-starts.len]
     [ends : i64 tails.at.len]
-    ;; Run t is instructions [lo, hi] ending at hi. A merged run has its
-    ;; [cut, hi] (cut >= 0) replaced by a `jmp` to label `tlbl`; a kept run
-    ;; has a label at depth d (position hi - d) for each bit d of `lmask`.
+    ;; Run t is instructions [lo, hi] ending at hi. A merged run drops its
+    ;; [cut, hi] (cut >= 0): the `jcc` before it, inverted, goes to label
+    ;; `tlbl`; a kept run has a label at depth d (position hi - d) for each
+    ;; bit d of `lmask`.
     [lo : (__tl_dyn-array i64) (__tl_make-array i64 ends)]
     [hi : (__tl_dyn-array i64) (__tl_make-array i64 ends)]
     [cut : (__tl_dyn-array i64) (__tl_make-array i64 ends)]
@@ -6494,11 +6519,7 @@
     (for [j (it.range 0 ends)]
       (let
         [i : i64 (array-ref tails.at.slots j)]
-        [l0 : i64
-          (pick
-            (> (array-ref tails.lo.slots j) floor)
-            (array-ref tails.lo.slots j)
-            floor)]
+        [l0 : i64 (array-ref tails.lo.slots j)]
         ;; Runs of one instruction never pay for a jump: leave them out.
         (when
           (and (> i l0) (tail-body? (& (array-ref b.instrs.slots (- i 1)))))
@@ -6535,24 +6556,14 @@
           [th : i64 (array-ref hi t)]
           [s : i64
             (hash-slot
-              (bit-xor
-                (ins-key (& (array-ref b.instrs.slots th)))
-                (* (ins-key (& (array-ref b.instrs.slots (- th 1)))) 31))
+              (bit-xor (ins-key b th) (* (ins-key b (- th 1)) 31))
               tmask)]
           (while (and
             (>= (array-ref head s) 0)
             (not
               (and
-                (ins=?
-                  (&
-                    (array-ref b.instrs.slots (array-ref hi (array-ref head s))))
-                  (& (array-ref b.instrs.slots th)))
-                (ins=?
-                  (&
-                    (array-ref
-                      b.instrs.slots
-                      (- (array-ref hi (array-ref head s)) 1)))
-                  (& (array-ref b.instrs.slots (- th 1)))))))
+                (ins=? b (array-ref hi (array-ref head s)) th)
+                (ins=? b (- (array-ref hi (array-ref head s)) 1) (- th 1)))))
             (set! s (bit-and (+ s 1) tmask)))
           (let
             [v : i64 (array-ref head s)]
@@ -6568,15 +6579,13 @@
                   (>= (- th l) (array-ref lo t))
                   (>= (- vh l) (array-ref lo v))
                   (tail-body? (& (array-ref b.instrs.slots (- th l))))
-                  (ins=?
-                    (& (array-ref b.instrs.slots (- th l)))
-                    (& (array-ref b.instrs.slots (- vh l)))))
+                  (ins=? b (- th l) (- vh l)))
                   (+= l 1))
                 (when (> l best) (set! best l) (set! u v)))
               (set! v (array-ref link v))
               (-= tries 1))
             (when
-              (>= u 0)
+              (and (>= u 0) (fold-ok? b (+ (- th best) 1) th (&mut hit)))
               (let
                 [bytes : i64 0]
                 (for [i (it.range (+ (- th best) 1) (+ th 1))]
@@ -6584,9 +6593,7 @@
                     bytes
                     (mo.mir-instr-bytes (& (array-ref b.instrs.slots i)))))
                 (when
-                  (and
-                    (>= bytes tail-merge-min-bytes)
-                    (fold-ok? b (+ (- th best) 1) th (&mut hit)))
+                  (>= bytes tail-merge-min-bytes)
                   ;; A suffix that run u itself jumps away to lives on in u's
                   ;; target.
                   (while (and
@@ -6617,15 +6624,15 @@
       (when (= low n) (return unit))
       ;; Rewrite [low, n) in place, front to back, moving the stretches
       ;; between edits: each label's first merge lies before it and drops at
-      ;; least two instructions, so writes never overtake reads. A block
-      ;; start moves with its instruction, or onto the label that now starts
-      ;; its block.
+      ;; least two instructions, so writes never overtake reads. Block starts
+      ;; and --debug line rows move with their instruction, or onto the label
+      ;; now in front of it. Rows of a dropped run land on what follows it.
       (let
         [wp : i64 low]
         [i : i64 low]
-        [bj : i64 0]
-        (while (and (< bj nb) (< (array-ref b.block-starts.slots bj) low))
-          (+= bj 1))
+        [bj : i64 (shift-down! (&mut b.block-starts) 0 1 (- low 1) 0)]
+        [lc0 : i64 (mo.mir-fn-builder-loc-cursor b low)]
+        [lc : i64 lc0]
         (for [r (it.range 0 cnt)]
           (let
             [m : i64 (array-ref lmask r)]
@@ -6638,20 +6645,10 @@
                   [ps : i64 (hash-slot p tmask)]
                   (while (!= (array-ref lpos ps) p)
                     (set! ps (bit-and (+ ps 1) tmask)))
-                  (while (and
-                    (< bj nb)
-                    (< (array-ref b.block-starts.slots bj) p))
-                    (set!
-                      (array-ref b.block-starts.slots bj)
-                      (+ (array-ref b.block-starts.slots bj) (- wp i)))
-                    (+= bj 1))
+                  (set! bj (shift-down! (&mut b.block-starts) bj 1 p (- i wp)))
+                  (set! lc (shift-down! (&mut b.locs) lc 2 p (- i wp)))
                   (set! wp (move-span! b i p wp))
                   (set! i p)
-                  (while (and
-                    (< bj nb)
-                    (= (array-ref b.block-starts.slots bj) p))
-                    (set! (array-ref b.block-starts.slots bj) wp)
-                    (+= bj 1))
                   (set!
                     (array-ref b.instrs.slots wp)
                     (mk-ins mo.mir-op-local 0 0 0 0 0 (array-ref lid ps)))
@@ -6663,18 +6660,11 @@
               (let
                 [c : i64 (array-ref cut r)]
                 [h : i64 (array-ref hi r)]
-                (while (and (< bj nb) (< (array-ref b.block-starts.slots bj) c))
-                  (set!
-                    (array-ref b.block-starts.slots bj)
-                    (+ (array-ref b.block-starts.slots bj) (- wp i)))
-                  (+= bj 1))
+                ;; A block of its own starts at `c`, none later in the run.
+                (set! bj (shift-down! (&mut b.block-starts) bj 1 c (- i wp)))
+                (set! lc (shift-down! (&mut b.locs) lc 2 c (- i wp)))
                 (set! wp (move-span! b i c wp))
-                ;; Blocks that start in the run now start where it was.
-                (while (and
-                  (< bj nb)
-                  (<= (array-ref b.block-starts.slots bj) h))
-                  (set! (array-ref b.block-starts.slots bj) wp)
-                  (+= bj 1))
+                (set! lc (mo.mir-fn-builder-remap-locs! b lc h wp))
                 ;; `jcc X; <run>; X:` -> `j!cc <kept copy>`.
                 (let
                   [jc : mo.MirInstr (array-ref b.instrs.slots (- wp 1))]
@@ -6691,12 +6681,10 @@
                       jc.flags
                       (array-ref tlbl r))))
                 (set! i (+ h 1))))))
-        (while (< bj nb)
-          (set!
-            (array-ref b.block-starts.slots bj)
-            (+ (array-ref b.block-starts.slots bj) (- wp i)))
-          (+= bj 1))
-        (set! b.instrs.len (move-span! b i n wp))))))
+        (shift-down! (&mut b.block-starts) bj 1 n (- i wp))
+        (shift-down! (&mut b.locs) lc 2 n (- i wp))
+        (set! b.instrs.len (move-span! b i n wp))
+        (mo.mir-fn-builder-unique-locs! b lc0)))))
 
 ;; Whether the run [c, h] can fold into the `jcc` right before it: that
 ;; `jcc` skips exactly the run, and nothing else enters it (when it is a
@@ -7098,10 +7086,10 @@
           (str.copy (& (array-ref b.thunk-keys.slots i)))
           (str.copy (& (array-ref b.thunk-bodies.slots i)))
           st)))
-    ;; First, while the positions in `tails` still hold: the passes below move
-    ;; instructions.
+    ;; Dead stores go first: copies of one return may store to slots of their
+    ;; own. `drop-idle-saves!` moves instructions, so `tails` holds until then.
+    (drop-dead-spill-stores! b dse (&mut tails))
     (when ctx.framed? (merge-tails! b (& tails)))
-    (drop-dead-spill-stores! b dse)
     (when ctx.framed? (drop-idle-saves! b ctx))
     ;; Legacy Win64 lowering closes a body that ends in a (noreturn) call with
     ;; `ud2`, keeping the return address inside the function's unwind range.
@@ -7515,13 +7503,29 @@
       (dse-word ds (rsp-mem-disp ins) (cast ins.width : i64))
       -1)))
 
+;; Subtract `by` from the ascending positions `v[from]`, `v[from + step]`, ...
+;; that are <= `last`; returns the index after them.
+(define (shift-down!
+  [v : (&mut tail_ends.Vec)]
+  [from : i64]
+  [step : i64]
+  [last : i64]
+  [by : i64]) : i64
+  (let
+    [j : i64 from]
+    (while (and (< j v.len) (<= (array-ref v.slots j) last))
+      (-= (array-ref v.slots j) by)
+      (+= j step))
+    j))
+
 ;; Drop spill stores to a candidate word nothing reads back: their reload became
 ;; a register copy in `compact-block!`, or the value was used only in place.
 ;; Any rsp/rbp use this does not model as a plain access keeps every store (so
 ;; a Linux --debug %rbp frame skips this); --debug line rows move with the code.
 (define (drop-dead-spill-stores!
   [b : (&mut mo.MirFnBuilder)]
-  [ds : (& DseSlots)]) : unit
+  [ds : (& DseSlots)]
+  [tails : (&mut TailEnds)]) : unit
   (let
     [words : i64 (array-length ds.cand)]
     (when (= words 0) (return unit))
@@ -7586,25 +7590,27 @@
       (let
         [wp : i64 0]
         [bi : i64 0]
+        [ai : i64 0]
+        [li : i64 0]
         [lc : i64 0]
+        ;; Positions up to each dropped store move by the drops before it.
         (for [i (it.range 0 n)]
-          (set! lc (mo.mir-fn-builder-remap-locs! b lc i wp))
-          (while (and
-            (< bi b.block-starts.len)
-            (= (array-ref b.block-starts.slots bi) i))
-            (set! (array-ref b.block-starts.slots bi) wp)
-            (+= bi 1))
           (let
             [ins : mo.MirInstr (array-ref b.instrs.slots i)]
             [k : i64 (dse-store-word ds ins)]
-            (unless
-              (and (>= k 0) (not (array-ref read k)))
-              (set! (array-ref b.instrs.slots wp) ins)
-              (+= wp 1))))
-        (while (< bi b.block-starts.len)
-          (set! (array-ref b.block-starts.slots bi) wp)
-          (+= bi 1))
-        (mo.mir-fn-builder-remap-locs! b lc n wp)
+            (if (and (>= k 0) (not (array-ref read k)))
+              (begin
+                (set! bi (shift-down! (&mut b.block-starts) bi 1 i (- i wp)))
+                (set! ai (shift-down! (&mut tails.at) ai 1 i (- i wp)))
+                (set! li (shift-down! (&mut tails.lo) li 1 i (- i wp)))
+                (set! lc (shift-down! (&mut b.locs) lc 2 i (- i wp))))
+              (begin
+                (set! (array-ref b.instrs.slots wp) ins)
+                (+= wp 1)))))
+        (shift-down! (&mut b.block-starts) bi 1 n (- n wp))
+        (shift-down! (&mut tails.at) ai 1 n (- n wp))
+        (shift-down! (&mut tails.lo) li 1 n (- n wp))
+        (shift-down! (&mut b.locs) lc 2 n (- n wp))
         (set! b.instrs.len wp)))))
 
 ;; The function needs no frame: no call, phi, stack slot, saved register,

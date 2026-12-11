@@ -56,11 +56,19 @@
   (LspCheckCacheOk)
   (LspCheckCacheErr String))
 
-;; Lint findings composed once for the document text they were analyzed
-;; from; diagnostics and code actions for that version read the same result.
+;; The configured lint inputs a lint result was composed under. `key`
+;; length-frames the document version and every code-affecting input; a
+;; watched change of the bound `baseline` path refreshes the result.
+(defstruct LspLintIdentity
+  (key String)
+  (baseline String))
+
+;; Lint findings composed once for the document text and configured lint they
+;; were analyzed under; diagnostics and code actions for that version and
+;; identity read the same result.
 (defenum LspLintCache
   (LspLintCacheInvalid)
-  (LspLintCacheReady lint_result_core.LintResult))
+  (LspLintCacheReady lint_result_core.LintResult LspLintIdentity))
 
 ;; Ordered URI set used by diagnostic publication. `len` is a persistent
 ;; snapshot boundary: later appends may share spare slots, while growth copies

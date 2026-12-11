@@ -134227,6 +134227,16 @@
 
 ;; Run an expression-position macro transformer via CTFE and re-expand its
 ;; produced form to a fixpoint.
+;; A copy of the produced root EXPR-ID in the active pool, showing the source
+;; views the root holds of its own.
+(define (macro-produced-root-copy [expr-id : i64] [expr : ast.AstExpr]) : i64
+  (let
+    [copy : i64 (ast.ast-node-push expr)]
+    (ast.ast-expr-copy-source-views-with-pools
+      (& (ast.ast-node-pool-context-capture-active))
+      expr-id
+      copy)))
+
 (define (macro-expand-produced-node
   [ctx : TcContext]
   [env : TcTypeEnv]
@@ -134251,7 +134261,7 @@
         ;; Produced roots can belong to a transformer scratch pool. Match the
         ;; old value-entry no-fire path by copying the root into the active AST
         ;; pool before that scratch storage is released.
-        (Ok (ast.ast-node-push expr)))
+        (Ok (macro-produced-root-copy expr-id expr)))
       (let
         [fires : bool (macro-expr-id-might-fire? state expr-bases expr-id)]
         (begin
@@ -134262,7 +134272,7 @@
               (counters.bump! tc-profile-rewalk-zero-fire-calls)))
           (if (or (not fires) (< (macro-expand-depth-limit) depth))
             (if (not fires)
-              (Ok (ast.ast-node-push expr))
+              (Ok (macro-produced-root-copy expr-id expr))
               (Err
                 (box
                   (ctfe_support.ctfe-diagnostic-at-expr

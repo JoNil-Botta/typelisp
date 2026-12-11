@@ -3648,8 +3648,9 @@
   ;; Pairs `id owner` (#11467): `id` is the worker-rewind owner of atomic
   ;; arena `owner` (`tc-worker-rewind-owner!`).
   (worker-rewinds (__tl_dyn-array i64))
-  ;; The atomic arena owners (-2: any) a spawn task body being checked may
-  ;; rewind or destroy (`tc-selected-release-checks!`).
+  ;; The atomic arena owners (-2: any; -1: none, but an arena not named) a spawn
+  ;; task body being checked may rewind or destroy
+  ;; (`tc-selected-release-checks!`).
   (worker-rewind-notes (__tl_dyn-array i64)))
 
 ;; Serialized identity allocation, not a registry of bodies or payloads.
@@ -12208,18 +12209,20 @@
                         env
                         (tc-name-id-list-head cursor))]
                     (when
-                      (and
-                        (tc-atomic-arena-owner-any-active-id? env owner-id)
-                        (not
-                          (tc-name-id-list-contains
-                            (tc-clone-name-id-list (& atomic-out))
-                            owner-id)))
+                      (tc-atomic-arena-owner-any-active-id? env owner-id)
                       (set!
                         atomic-out
                         (tc-name-id-list-add atomic-out owner-id))))
                   (set! cursor (tc-name-id-list-rest cursor)))
                 atomic-out)
               Nil)]
+          ;; A worker rewinding an arena it does not name (#11467).
+          (when
+            (and
+              (>= scratch-id 0)
+              (tc-name-id-list-empty? atomic-escape-targets)
+              (> (tc-env-marker-level env (tc-spawn-task-level-marker-id)) 0))
+            (tc-body-worker-rewinds-push! (tc-context-body-state ctx) true -1))
           (match (let
             [source : ownership.OwnershipSource
               (tc-ownership-source-copy (& source))]
@@ -39340,13 +39343,12 @@
 
 ;; `out` and the worker-rewind owners of the arenas uses `exprs` hold, which
 ;; they may allocate in (none with `skip?`) (#11467). Each use is typed alone,
-;; through one `deref`, as a checked argument takes its formal's lifetimes; one
-;; that is not fails closed. A branded arena reaches its owner. An unbranded one
-;; may reach an arena not made in this body, and any when it holds an arena or
-;; a closure by value; else only what its references name: the brand owner of
-;; a binding they name (any, when it holds an unbranded arena by value), or a
-;; region's owner. A reference naming neither (a signature's) cannot reach an
-;; arena made in this body.
+;; through one `deref`, as a checked argument takes its formal's lifetimes. A
+;; branded arena reaches its owner. An unbranded one may reach an arena not made
+;; in this body, any once a worker may rewind one it does not name, and any that
+;; may outlive one of the lifetimes it is reached through: a lifetime can be
+;; shortened, so its name does not say whose borrow it is. A use that cannot be
+;; typed, or holds an arena or a closure by value, fails closed.
 (define (tc-worker-rewind-uses
   [ctx : TcContext]
   [env : TcTypeEnv]
@@ -39356,15 +39358,18 @@
   (let
     [pairs : (__tl_dyn-array i64)
       (tc-body-worker-rewinds (tc-context-body-state ctx) false)]
-    [index : i64 0]
-    (while (and
-      (not skip?)
-      (> (array-length pairs) 0)
-      (< index (ast.ast-expr-list-len exprs)))
+    [notes : (__tl_dyn-array i64)
+      (tc-body-worker-rewinds (tc-context-body-state ctx) true)]
+    [unnamed? : bool false]
+    (when (or skip? (= (array-length pairs) 0)) (return out))
+    (for [i (iterator.range 0 (array-length notes))]
+      (when (< (array-ref notes i) 0) (set! unnamed? true)))
+    (for [index (iterator.range 0 (ast.ast-expr-list-len exprs))]
       (let
         [expr : i64 (ast.ast-expr-list-get exprs index 0)]
+        [owner : i64 -1]
         [unbranded? : bool true]
-        [owners : TcNameIdList
+        [lifetimes : TcNameIdList
           (match (tc-expr-id
             ctx
             env
@@ -39374,70 +39379,83 @@
               [(ast.AstExpr.BoxTake receiver) receiver]
               [_ expr]))
             [(ResultTcType.Ok ty)
-              (match (tc-arena-target ctx (& ty))
-                [(TcArenaTarget.Target _ _ (TcMaybeNameId.Some brand))
-                  (set! unbranded? false)
-                  (tc-name-id-list-add Nil (tc-arena-region-owner-id env brand))]
-                [_
-                  (cond
-                    [(not (tc-type-arena-handle? ctx ty Nil true))
-                      (set! unbranded? false)
-                      Nil]
-                    [(or
-                        (not (tc-type-env-scoped-runtime-active? env))
-                        (tc-type-arena-handle? ctx ty Nil false))
-                      (tc-name-id-list-add Nil -2)]
-                    [else
-                      (tc-type-collect-regions (& (tc-resolve-type ctx ty)))])])]
-            [_ (tc-name-id-list-add Nil -2)])]
-        [cursor : TcNameIdList (tc-clone-name-id-list (& owners))]
-        [i : i64 0]
-        (while (and unbranded? (not (tc-name-id-list-empty? cursor)))
-          (let
-            [region : i64 (tc-name-id-list-head cursor)]
-            [carrier : TcTypeEnvScopedCarrier
-              (tc-type-env-scoped-runtime-current env)]
-            [slot-index : i64 (tc-scoped-carrier-top-index (& carrier))]
-            (set!
-              owners
-              (tc-name-id-list-add owners (tc-arena-region-owner-id env region)))
-            (while (>= slot-index 0)
               (let
-                [slot : (& carrier TcTypeEnvScopedSlot)
-                  (& (array-ref carrier.sidecar.stack.slots slot-index))]
-                (when
-                  (= slot.name-id region)
-                  (set!
-                    owners
-                    (tc-name-id-list-add
-                      owners
-                      (match (tc-arena-target ctx (& slot.ty))
-                        [(TcArenaTarget.Target _ _ (TcMaybeNameId.Some brand))
-                          (tc-arena-region-owner-id env brand)]
-                        [_
-                          (if (tc-type-arena-handle?
-                            ctx
-                            (tc-resolve-type-ref ctx (& slot.ty))
-                            Nil
-                            false)
-                            -2
-                            -1)])))))
-              (set! slot-index (- slot-index 1)))
-            (set! cursor (tc-name-id-list-rest cursor))))
+                [held : ast.AstType
+                  (match (tc-type-strip-region (tc-resolve-type ctx ty))
+                    [(or (Ref _ inner) (MutRef _ inner))
+                      (tc-context-type-get ctx inner)]
+                    [_ ty])]
+                (set! unbranded? (tc-type-arena-handle? ctx ty Nil true))
+                (match (tc-arena-target ctx (& ty))
+                  [(TcArenaTarget.Target _ _ (TcMaybeNameId.Some brand))
+                    (set! unbranded? false)
+                    (set! owner (tc-arena-region-owner-id env brand))]
+                  [_ unit])
+                (cond
+                  [(tc-type-arena-handle? ctx ty Nil false) Nil]
+                  [(tc-type-arena-handle? ctx held Nil false)
+                    (tc-type-collect-regions (& (tc-resolve-type ctx ty)))]
+                  [else (tc-type-collect-regions (& held))]))]
+            [_ Nil])]
+        [i : i64 0]
         (while (< i (array-length pairs))
-          (when
-            (or
-              (tc-name-id-list-contains owners -2)
-              (tc-name-id-list-contains owners (array-ref pairs (+ i 1)))
-              (and
-                unbranded?
-                (not
-                  (tc-generated-atomic-arena-brand-id?
-                    (array-ref pairs (+ i 1))))))
-            (set! out (tc-name-id-list-add out (array-ref pairs i))))
-          (set! i (+ i 2))))
-      (set! index (+ index 1)))
+          (let
+            [arena : i64 (array-ref pairs (+ i 1))]
+            (when
+              (or
+                (= owner arena)
+                (and
+                  unbranded?
+                  (or
+                    unnamed?
+                    (not (tc-generated-atomic-arena-brand-id? arena))
+                    (tc-arena-brand-may-outlive-any? ctx env arena lifetimes))))
+              (set! out (tc-name-id-list-add out (array-ref pairs i))))
+            (set! i (+ i 2))))))
     out))
+
+;; Whether the arena made here with generated brand `brand` may outlive one of
+;; `lifetimes`, or there is none: not one bound before the outermost scoped local
+;; whose type names the brand, its first home (later ones hold it moved or
+;; borrowed). A generated region's lifetime is not where it is bound.
+(define (tc-arena-brand-may-outlive-any?
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [brand : i64]
+  [lifetimes : TcNameIdList]) : bool
+  (when (not (tc-type-env-scoped-runtime-active? env)) (return true))
+  (let
+    [carrier : TcTypeEnvScopedCarrier (tc-type-env-scoped-runtime-current env)]
+    [top : i64 (tc-scoped-carrier-top-index (& carrier))]
+    [home : i64 0]
+    [cursor : TcNameIdList lifetimes]
+    (while (and
+      (<= home top)
+      (not
+        (tc-type-contains-arena-owner-region?
+          env
+          (&
+            (tc-resolve-type-ref
+              ctx
+              (& (array-ref carrier.sidecar.stack.slots home).ty)))
+          brand)))
+      (set! home (+ home 1)))
+    (while (not (tc-name-id-list-empty? cursor))
+      (let
+        [lifetime : i64 (tc-name-id-list-head cursor)]
+        [bound : i64
+          (tc-type-env-scoped-stack-find-lifetime-index
+            (& carrier.sidecar.stack)
+            (tc-type-env-structural-session env)
+            lifetime)]
+        (when
+          (or
+            (< bound 0)
+            (>= bound home)
+            (tc-generated-arena-brand-id? lifetime))
+          (return true))
+        (set! cursor (tc-name-id-list-rest cursor))))
+    (or (> home top) (tc-name-id-list-empty? lifetimes))))
 
 (define (tc-return-type-id) : i64
   cbi.compiler-builtin-id-tc-return-type)

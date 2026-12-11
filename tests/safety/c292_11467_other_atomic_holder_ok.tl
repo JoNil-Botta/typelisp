@@ -1,4 +1,4 @@
-;; #11467: accept: a struct holding a borrow of another atomic arena drops its brand, but its lifetime names that arena, which no live worker rewinds.
+;; #11467: accept: a struct holding a borrow of another atomic arena drops its brand, but that arena was made before the one a live worker may rewind, whose borrows cannot have its lifetime.
 (import stdlib.arena)
 (import stdlib.string)
 (import stdlib.thread)
@@ -13,8 +13,8 @@
 
 (define (main) : i64
   (let
-    [owner (arena.make-atomic)]
     [other (arena.make-atomic)]
+    [owner (arena.make-atomic)]
     [h (Holder (& other))]
     (match (ti.spawn
       (lambda () : i64

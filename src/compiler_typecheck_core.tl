@@ -98618,11 +98618,17 @@
   (let
     [value-ty
       (try
-        (tc-expr-with-expected-or-actual
-          ctx
-          env
-          (tc-global-shared-view value)
-          (tc-global-shared-view elem-ty)))]
+        (if (>= value-id 0)
+          (tc-expr-node-with-expected-or-actual
+            ctx
+            env
+            value-id
+            (tc-global-shared-view elem-ty))
+          (tc-expr-with-expected-or-actual
+            ctx
+            env
+            (tc-global-shared-view value)
+            (tc-global-shared-view elem-ty))))]
     [_
       (unless
         (tc-type-coercible? ctx env (& elem-ty) (& value-ty))
@@ -101967,12 +101973,12 @@
   [ctx : TcContext]
   [env : TcTypeEnv]
   [params : (& ast.AstMacroParamList)]
-  [body : ast.AstExpr]) : ResultTcType
+  [body-id : i64]) : ResultTcType
   (let
     [state : TcMacroState (tc-context-macro-state ctx)]
     [saved : TcDefmacroTransformerScope
       (tc-defmacro-transformer-enter! state params)]
-    [result : ResultTcType (tc-expr ctx env body)]
+    [result : ResultTcType (tc-expr-node ctx env body-id)]
     (tc-defmacro-transformer-leave! state saved)
     result))
 
@@ -101982,8 +101988,9 @@
   [top-env : TcTypeEnv]
   [params : ast.AstMacroParamList]
   [ret : ast.AstType]
-  [body : ast.AstExpr]) : ResultTcUnit
+  [body-id : i64]) : ResultTcUnit
   (let
+    [body : ast.AstExpr (tc-context-expr-get ctx body-id)]
     [expr-bases : i64 (tc-context-expr-bases ctx)]
     [macro-env : TcTypeEnv
       (tc-bind-macro-params-at
@@ -101992,11 +101999,7 @@
         (& params)
         0)]
     [expr-result : ResultTcType
-      (tc-defmacro-transformer-body-expr
-        ctx
-        macro-env
-        (& params)
-        (tc-global-shared-view body))]
+      (tc-defmacro-transformer-body-expr ctx macro-env (& params) body-id)]
     [got (try expr-result)]
     [_
       (try
@@ -151787,9 +151790,7 @@
     [(DefMacro decl-meta name params ret body-box)
       (if (tc-tli-hydrated-context? ctx)
         Ok
-        (let
-          [body : ast.AstExpr (tc-context-expr-get ctx body-box)]
-          (tc-check-defmacro name ctx top-env params ret body)))]
+        (tc-check-defmacro name ctx top-env params ret body-box))]
     [(Extern decl-meta _ kind metadata ty)
       (tc-check-extern-decl
         ctx

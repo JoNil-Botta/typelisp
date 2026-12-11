@@ -37,6 +37,7 @@ target/
 !/tools/pe-static-oracle/comdat.S
 !/tools/pe-static-oracle/typeserver.S
 !/tools/pe-static-oracle/static-tls.s
+!/tools/pe-static-oracle/unwind.s
 *.o
 *.obj
 *.a

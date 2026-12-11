@@ -142984,8 +142984,9 @@
   [imports : effect_words.Vec]
   [scope : i64]) : MacroDeclOutputScope
   (let
-    [copy : effect_words.Vec (effect_words.new)]
-    (for [index (iterator.range 0 (effect_words.len keys))]
+    [count : i64 (effect_words.len keys)]
+    [copy : effect_words.Vec (effect_words.with-capacity count)]
+    (for [index (iterator.range 0 count)]
       (effect_words.push-ref! (&mut copy) (effect_words.get keys index -1)))
     (MacroDeclOutputScope
       copy

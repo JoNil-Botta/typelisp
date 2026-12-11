@@ -1848,6 +1848,27 @@
         (mir-code-byte! c 0x0b)]
       [else (set! c.valid false)])))
 
+;; Encoded size of `ins` in bytes: direct calls and tail jumps take a rel32,
+;; labels nothing, and block/local jumps are sized by the layout (0 here).
+(define (mir-instr-bytes [ins : (& MirInstr)]) : i64
+  (let
+    [opcode : i64 (cast ins.op : i64)]
+    (cond
+      [(or (= opcode mir-op-call-sym) (= opcode mir-op-jmp-sym)) 5]
+      [(or
+          (= opcode mir-op-jmp)
+          (= opcode mir-op-jcc)
+          (= opcode mir-op-jcc-local)
+          (= opcode mir-op-label)
+          (= opcode mir-op-blk-label)
+          (= opcode mir-op-local))
+        0]
+      [else
+        (let
+          [code (mir-code-new)]
+          (mir-encode-instr! (&mut code) ins)
+          code.len)])))
+
 ;; Local label `k` (rebased to a unit-wide label count at commit).
 (define (mir-local-name [k : i64]) : String
   (str_cat.str-cat ".Lmir_l" (string.int->string k)))

@@ -3488,3 +3488,216 @@
       (array-ref b.locs.slots 4)
       8
       "the last row still starts at the ret")))
+
+(define (push-ins!
+  [b : (&mut mir_obj.MirFnBuilder)]
+  [op : i64]
+  [w : i64]
+  [d : i64]
+  [s1 : i64]
+  [s2 : i64]
+  [imm : i64]) : unit
+  (mir_obj.mir-fn-builder-push-instr! b op w 0 d s1 s2 0 0 imm))
+
+(define (count-ops [b : (& mir_obj.MirFnBuilder)] [op : i64]) : i64
+  (let
+    [n : i64 0]
+    (for [i (iterator.range 0 b.instrs.len)]
+      (when (= (cast (array-ref b.instrs.slots i).op : i64) op) (+= n 1)))
+    n))
+
+;; Two framed returns: block 0 tests %rdi and returns `v0` unless the `jcc`
+;; skips to block 1, which returns 2; each through its own
+;; `add $16, %rsp; pop %rbx; ret`.
+(define (two-return-fn [v0 : i64]) : mir_obj.MirFnBuilder
+  (let
+    [b (mir_obj.mir-fn-builder-new)]
+    [rsp : i64 abi.compiler-reg-id-rsp]
+    [rbx : i64 abi.compiler-reg-id-rbx]
+    (mir_obj.mir-fn-builder-begin-block! (&mut b))
+    (push-ins! (&mut b) mir_obj.mir-op-push-r 8 0 rbx 0 0)
+    (mir_obj.mir-fn-builder-push-instr!
+      (&mut b)
+      mir_obj.mir-op-alu-ri
+      8
+      mir_obj.mir-alu-sub
+      rsp
+      0
+      0
+      0
+      0
+      16)
+    (push-ins! (&mut b) mir_obj.mir-op-cmp-ri 8 0 abi.compiler-reg-id-rdi 0 0)
+    (mir_obj.mir-fn-builder-push-instr!
+      (&mut b)
+      mir_obj.mir-op-jcc
+      0
+      5
+      0
+      0
+      0
+      0
+      0
+      1)
+    (push-ins! (&mut b) mir_obj.mir-op-mov-ri 8 0 0 0 v0)
+    (for [k (iterator.range 0 2)]
+      (when
+        (= k 1)
+        (mir_obj.mir-fn-builder-begin-block! (&mut b))
+        (push-ins! (&mut b) mir_obj.mir-op-mov-ri 8 0 0 0 2))
+      (mir_obj.mir-fn-builder-push-instr!
+        (&mut b)
+        mir_obj.mir-op-alu-ri
+        8
+        mir_obj.mir-alu-add
+        rsp
+        0
+        0
+        0
+        0
+        16)
+      (push-ins! (&mut b) mir_obj.mir-op-pop-r 8 rbx 0 0 0)
+      (push-ins! (&mut b) mir_obj.mir-op-ret 0 0 0 0 0))
+    b))
+
+;; The `ret`s of `b`, as `compact-block!` records them.
+(define (tail-ends-of [b : (& mir_obj.MirFnBuilder)]) : mir_leaf.TailEnds
+  (let
+    [t (mir_leaf.tail-ends-new)]
+    [bi : i64 0]
+    (for [i (iterator.range 0 b.instrs.len)]
+      (while (and
+        (< (+ bi 1) b.block-starts.len)
+        (<= (array-ref b.block-starts.slots (+ bi 1)) i))
+        (+= bi 1))
+      (when
+        (= (cast (array-ref b.instrs.slots i).op : i64) mir_obj.mir-op-ret)
+        (i64_vec.push-ref! (&mut t.at) i)
+        (i64_vec.push-ref! (&mut t.lo) (array-ref b.block-starts.slots bi))))
+    t))
+
+(test
+  mir-tail-merge-folds-a-skipped-copy-into-its-jcc
+  (let
+    [same (two-return-fn 2)]
+    [split (two-return-fn 1)]
+    (let
+      [same-ends (tail-ends-of (& same))]
+      [split-ends (tail-ends-of (& split))]
+      (mir_leaf.merge-tails! (&mut same) (& same-ends))
+      (mir_leaf.merge-tails! (&mut split) (& split-ends)))
+    (test.assert-i64-eq
+      (count-ops (& same) mir_obj.mir-op-ret)
+      1
+      "the skipped copy of `mov $2; add; pop; ret` is dropped")
+    (test.assert-i64-eq
+      (count-ops (& same) mir_obj.mir-op-jcc)
+      0
+      "its `jcc` is gone")
+    (test.assert-i64-eq
+      (count-ops (& same) mir_obj.mir-op-jcc-local)
+      1
+      "an inverted `jcc` jumps to the kept copy instead")
+    (test.assert-i64-eq
+      (count-ops (& same) mir_obj.mir-op-local)
+      1
+      "the kept copy gets one local label")
+    (test.assert-i64-eq
+      (array-ref same.instrs.slots (+ (array-ref same.block-starts.slots 1) 1)).imm
+      2
+      "block 1 starts at that label, then its own `mov $2, %eax`")
+    (test.assert-i64-eq
+      (count-ops (& split) mir_obj.mir-op-ret)
+      2
+      "a shared epilogue after different results would cost a `jmp`: kept")))
+
+(test
+  mir-tail-merge-then-dead-store-drop-keeps-a-noreturn-end
+  ;; A last block that stores a dead and a read spill word, then ends in a
+  ;; `never` call: it records no tail, and Win64 closes on its final call.
+  (let
+    [b (two-return-fn 2)]
+    [cand : (__tl_dyn-array bool) (__tl_make-array bool 2)]
+    (set! (array-ref cand 0) true)
+    (set! (array-ref cand 1) true)
+    (mir_obj.mir-fn-builder-begin-block! (&mut b))
+    (mir_leaf.rsp-store-r! (&mut b) mir_leaf.r-rax 0)
+    (mir_leaf.rsp-store-r! (&mut b) mir_leaf.r-rax 8)
+    (mir_leaf.rsp-cmp-i! (&mut b) 4 8 0)
+    (push-ins! (&mut b) mir_obj.mir-op-call-sym 0 0 0 0 0)
+    (let
+      [ends (tail-ends-of (& b))]
+      (mir_leaf.merge-tails! (&mut b) (& ends)))
+    (mir_leaf.drop-dead-spill-stores! (&mut b) (& (mir_leaf.DseSlots 0 cand)))
+    (test.assert-i64-eq
+      (count-ops (& b) mir_obj.mir-op-ret)
+      1
+      "the skipped epilogue copy still folds")
+    (test.assert-i64-eq (rsp-stores-at (& b) 0) 0 "the unread store is dropped")
+    (test.assert-i64-eq (rsp-stores-at (& b) 8) 1 "the read store stays")
+    (test.assert-i64-eq
+      (cast (array-ref b.instrs.slots (- b.instrs.len 1)).op : i64)
+      mir_obj.mir-op-call-sym
+      "the function still ends in its call")
+    (test.assert-i64-eq
+      (- b.instrs.len (array-ref b.block-starts.slots 2))
+      3
+      "block 2 starts at its kept store")))
+
+(test
+  mir-tail-merge-runs-like-legacy
+  ;; Several framed returns that share result stores and epilogues run to
+  ;; the legacy exit code at -O1.
+  (let
+    [src
+      "(defstruct Pair (a i64) (b i64))
+(define (mk [x : i64]) (:cold) : Pair
+  (Pair (* x 3) (+ x 7)))
+(define (pick3 [x : i64] [y : i64] [z : i64]) (:cold) : Pair
+  (let [p : Pair (mk x)] [q : Pair (mk y)]
+    (when (< x 0) (return (Pair (+ p.a z) q.b)))
+    (when (= y 3) (return (Pair (+ q.b p.b) z)))
+    (when (> z 10) (return (Pair (- p.a q.a) z)))
+    (Pair (+ (+ p.a q.b) z) (+ p.b 1))))
+(define (sum3 [x : i64] [y : i64] [z : i64]) (:cold) : i64
+  (let [r : Pair (pick3 x y z)]
+    (when (= r.a 0) (return (+ r.b 5)))
+    (when (= r.b 0) (return (+ r.a 9)))
+    (+ (* r.a 2) r.b)))
+(define (main) : i64
+  (bit-and
+    (+ (sum3 -2 4 1) (+ (sum3 2 3 4) (+ (sum3 5 6 20) (sum3 1 2 3))))
+    127))
+"]
+    (when
+      (cfg linux true false)
+      (let
+        [cnt : i64 0]
+        [_mk (fs.mkdir-status "target")]
+        [_mk2 (fs.mkdir-status "target/exp")]
+        [_mk3 (fs.mkdir-status "target/exp/c293")]
+        [mir-obj : String
+          (mir-group-emit-object
+            src
+            (be_state.CompilerBackendTarget.Linux)
+            1
+            true
+            (&mut cnt))]
+        [txt-obj : String
+          (mir-group-emit-object
+            src
+            (be_state.CompilerBackendTarget.Linux)
+            1
+            false
+            (&mut cnt))]
+        (test.assert-true (>= cnt 3) "the test functions route through MIR")
+        (test.assert-i64-eq
+          (mir-group-link-run
+            (& mir-obj)
+            "target/exp/c293/tails_mir.o"
+            "target/exp/c293/tails_mir.bin")
+          (mir-group-link-run
+            (& txt-obj)
+            "target/exp/c293/tails_txt.o"
+            "target/exp/c293/tails_txt.bin")
+          "tail-merged MIR binary exit code must match legacy")))))

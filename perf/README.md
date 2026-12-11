@@ -326,21 +326,26 @@ these compact records. Every unresolved failure stays listed.
 - If the artifact chain is lost, a reviewed
   `perf/self-compile-ledger-checkpoint.tsv` (a copy of an account) restores
   continuity.
-- A merge whose push runs can no longer produce its ledger entry (its runs
-  cannot measure it again, such as a re-run that bootstraps with a newer
-  stage0) is named by a reviewed `gap<TAB>commit<TAB>reference` row in the
-  checkpoint file, or its newest push run was cancelled before its `measure`
-  job started: `measure` coalesces to the newest main commit, so a merge burst
-  cancels the pending runs it supersedes. The ledger rebuilds the entry of each listed merge without
-  one: M(m) is m's own verified reference, else the parent record its child's
-  entry measured, else measured on the ledger runner seeded with
-  `fetch-stage0.sh --at-commit`; M(m^1) is the previous merge's record, else its
-  reference, else measured. Attribution, comparability and the step are those
-  of an ordinary entry. A run measures at most 6 listed merges and starts none
-  after 140 minutes; it uploads the entries it has and stays pending, and the
-  next run carries them and continues. Any other merge without an entry
-  (its run failed or was skipped) is never measured
-  beyond the one-gap backfill.
+- A merge whose newest push run was cancelled before its `measure` job started
+  is coalesced: `measure` coalesces to the newest main commit, so a merge burst
+  cancels the pending runs it supersedes and no run measures those merges. The
+  next measured merge's entry steps from the nearest measured first-parent
+  ancestor (`effective_parent`, with `git_parent` and the `coalesced` merges)
+  and subtracts the coalesced merges' PR-reported own costs with its own, so
+  the landed window and A bound the residual of the whole span with the same
+  tolerances. A coalesced merge without a PR record fails the entry as
+  attribution until a later run re-attributes it; one whose PR was measured in
+  another identity has its own reported but not subtracted, and fails the entry
+  as comparability with step and own recorded, so a reviewed resolution can
+  clear it. Only the step's own parent is ever measured (when its reference is
+  missing or incomparable), never a coalesced merge.
+  An entry uploaded before this, whose parent was coalesced, is rebuilt that way
+  from its uploaded landed record and its ancestor's reference. Any other merge
+  without an entry (its run failed or was skipped) is never measured beyond the
+  one-gap backfill.
+- An `infrastructure-failure` entry measured nothing; each later ledger run
+  retries it from the references of the merge and its parent (never measuring)
+  until it is rebuilt.
 - Records produced before the repository moved to JoNil/typelisp name
   `JoNil-Botta/typelisp`; PR attribution and reference provenance accept that
   one old slug as this repository, and no other.
@@ -603,14 +608,17 @@ only the change that moves a counter has to refresh its row:
   bootstrapped and uploads the `compiler-scaling-reference` artifact
   (`dimension phase S M L Ir(S) Ir(M) Ir(L)` under a `# commit <sha>` line).
 - A pull_request run looks for the nearest such reference on the first-parent
-  chain from the tested merge's base (up to 20 commits; a newer commit's
-  reference may still be pending) and prints `main reference: <sha>` or
-  `main reference: none (<reason>)`. For each improved number of a row, the
-  improvement is *inherited* when main's reference row, at the same sizes, is
-  itself beyond the band and the PR's value is within the same tolerance of
-  main's. An inherited row passes with a notice. Any other improvement fails
-  as `IMPROVEMENT (refresh the row)`, and so does every improvement when no
-  reference is found (local runs, API errors), exactly as before. A number
+  chain from the tested merge's base (up to 20 measured commits; a newer
+  commit's reference may still be pending, and a coalesced run never publishes
+  one) and prints `main reference: <sha>` or `main reference: none (<reason>)`.
+  For each improved number of a row, the improvement is *inherited* when
+  main's reference row, at the same sizes, is itself beyond the band and the
+  PR's value is within the same tolerance of main's. An inherited row passes
+  with a notice. Any other improvement fails as `IMPROVEMENT (refresh the
+  row)` when the reference is main's measurement of the tested base itself, in
+  local runs, and when the lookup failed (API errors). Against an older
+  reference, or none, main may have moved since, so the improvement is not
+  attributed to the PR: it passes with a notice. A number
   main measures beyond the band is also held to main from above: rising more
   than the tolerance above main's value fails as `REGRESSION against main`,
   so a stale row cannot absorb a regression.

@@ -2291,18 +2291,23 @@
   [roots : cli_svec.Vec]
   [source-root : (& str)]
   [cfgs : sym_i64_env.SymI64Env]
-  [cache-scope : String])
+  [cache-scope : String]
+  [observer : tc_core.TcSemanticObserver])
   (:cold) : tc_core.ResultCompilerTypecheck
-  (tc_core.tc-typecheck-checked-result-summary
-    (compiler_typecheck_api.typecheck-compiler-request-checked-with-post-expand
+  (let
+    [request : compiler_typecheck_api.TypecheckRequest
       (compiler_typecheck_api.typecheck-request-serial
         program
         paths
         roots
         source-root
         cfgs
-        cache-scope)
-      tltest-prune-expanded)))
+        cache-scope)]
+    (set! request.semantic-observer observer)
+    (tc_core.tc-typecheck-checked-result-summary
+      (compiler_typecheck_api.typecheck-compiler-request-checked-with-post-expand
+        request
+        tltest-prune-expanded))))
 
 (define (tltest-build-file-harness
   [source : (& str)]
@@ -2390,7 +2395,8 @@
   [roots : cli_svec.Vec]
   [cfgs : sym_i64_env.SymI64Env]
   [cache-scope-prefix : String]
-  [invocation : (& TestInvocation)])
+  [invocation : (& TestInvocation)]
+  [observer : tc_core.TcSemanticObserver])
   (:cold) : ResultTlTestInlineCheck
   (match (tltest-collect-file source (& decls) (& paths) invocation)
     [(Collect runtime-decls runtime-paths tests)
@@ -2422,7 +2428,8 @@
               roots
               (& source-root)
               cfgs
-              cache-scope)
+              cache-scope
+              observer)
               [(ResultCompilerTypecheck.Ok _) (ResultTlTestInlineCheck.Ok)]
               [(ResultCompilerTypecheck.Err diag)
                 (ResultTlTestInlineCheck.Err
@@ -2473,7 +2480,8 @@
   [source : String]
   [roots : cli_svec.Vec]
   [cfgs : sym_i64_env.SymI64Env]
-  [cache-scope-prefix : String]) : ResultTlTestInlineCheck
+  [cache-scope-prefix : String]
+  [observer : compiler_check_core.CompilerCheckObserver]) : ResultTlTestInlineCheck
   (if (or
     (tltest-inline-stdlib-source? source (cli_svec.clone-vec (& roots)))
     (not (tltest-readable-source-has-inline-tests? (& source))))
@@ -2499,11 +2507,18 @@
             (cdiag.compiler-diagnostic-tool-message (ToolDiscovery) tli-msg))]
         [(Ok)
           (let
+            ;; An observer sees this test-phase check as it sees a
+            ;; production check: from the load through the typecheck.
+            [job : tc_core.TcJobState (tc_core.tc-serial-job-state)]
+            [observing : compiler_check_core.CompilerCheckObserverState
+              (compiler_check_core.compiler-check-observer-begin! job observer)]
             [result : ResultTlTestInlineCheck
               (match (driver.compiler-driver-load-file-with-runtime
                 (string.copy (& source))
                 legacy-roots
-                test-cfgs)
+                (compiler_check_core.compiler-check-observer-cfgs
+                  (& observing)
+                  test-cfgs))
                 [(Ok decls paths _ _)
                   (tltest-inline-typecheck-loaded-result
                     (string.copy (& source))
@@ -2513,13 +2528,15 @@
                     roots
                     test-cfgs
                     cache-scope-prefix
-                    (& (tltest-invocation)))]
+                    (& (tltest-invocation))
+                    (tc_core.tc-job-state-semantic-observer job))]
                 [(Err diag)
                   (ResultTlTestInlineCheck.Err
                     (driver.compiler-driver-emit-or-render-source-diagnostic
                       (cdiag.compiler-diagnostic-with-fallback-path
                         (deref diag)
                         source)))])]
+            (compiler_check_core.compiler-check-observer-finish! observing)
             (compiler_load.compiler-load-tli-release!)
             result)]))))
 
@@ -2532,7 +2549,8 @@
     source
     roots
     cfgs
-    cache-scope-prefix)
+    cache-scope-prefix
+    compiler_check_core.CompilerCheckObserver.Unobserved)
     [(ResultTlTestInlineCheck.Ok) 0]
     [(ResultTlTestInlineCheck.Err message)
       (events.report-error message)
@@ -2709,7 +2727,8 @@
   [graph-cfgs : sym_i64_env.SymI64Env]
   [graph-roots : (& cli_svec.Vec)]
   [cache-scope-prefix : (& str)]
-  [invocation : (& TestInvocation)])
+  [invocation : (& TestInvocation)]
+  [observer : compiler_check_core.CompilerCheckObserver])
   (:cold) : i64
   (let
     [test-cfgs : sym_i64_env.SymI64Env
@@ -2733,6 +2752,9 @@
         1]
       [(Ok)
         (let
+          [job : tc_core.TcJobState (tc_core.tc-serial-job-state)]
+          [observing : compiler_check_core.CompilerCheckObserverState
+            (compiler_check_core.compiler-check-observer-begin! job observer)]
           [status : i64
             (match (driver.compiler-driver-load-package-file-with-runtime-owned-cfg
               (string.copy source)
@@ -2741,7 +2763,9 @@
               (string.copy package-owner)
               (compiler_load.clone-compiler-pkg-deps deps)
               true
-              test-cfgs)
+              (compiler_check_core.compiler-check-observer-cfgs
+                (& observing)
+                test-cfgs))
               [(Ok decls paths _ _)
                 (match (tltest-inline-typecheck-loaded-result
                   (compiler_load.compiler-load-package-owned-path
@@ -2758,7 +2782,8 @@
                   (cli_svec.clone-vec roots)
                   test-cfgs
                   (string.copy cache-scope-prefix)
-                  invocation)
+                  invocation
+                  (tc_core.tc-job-state-semantic-observer job))
                   [(ResultTlTestInlineCheck.Ok) 0]
                   [(ResultTlTestInlineCheck.Err message)
                     (events.report-error message)
@@ -2770,10 +2795,23 @@
                       (deref diag)
                       (string.copy source))))
                 1])]
+          (compiler_check_core.compiler-check-observer-finish! observing)
           (tltest-package-release-tli-and-deps!)
           status)])))
 
+;; The observer of one source's test-phase check, by normalized path.
+(defstruct TlTestInlineSourceObserver
+  (path String)
+  (observer compiler_check_core.CompilerCheckObserver))
+
+;; How a package inline preflight observes the test-phase check of each
+;; source; a source without an entry is not observed.
+(defenum TlTestInlineObserve
+  (Unobserved)
+  (Observed (__tl_dyn-array TlTestInlineSourceObserver)))
+
 (define (tltest-inline-typecheck-package-source-scoped
+  [observe : (& TlTestInlineObserve)]
   [source : (& str)]
   [roots : (& cli_svec.Vec)]
   [manifest-dir : (& str)]
@@ -2817,7 +2855,8 @@
               (cfg_core.compiler-cfg-snapshot-to-env graph-cfg-names)
               graph-roots
               cache-scope-prefix
-              invocation))]
+              invocation
+              (tltest-inline-observer observe source)))]
         [retired : ast.AstNodePoolContext
           (ast.ast-node-pool-context-capture-active)]
         ;; Retire all references before returning pool storage. Replacement
@@ -2837,6 +2876,23 @@
             (compiler_load.compiler-load-transfer-frontend-handoff!)))
         status))))
 
+(define (tltest-inline-observer
+  [observe : (& TlTestInlineObserve)]
+  [source : (& str)])
+  (:cold) : compiler_check_core.CompilerCheckObserver
+  (match observe
+    [(Observed entries)
+      (let
+        [path : String (compiler_load.compiler-load-normalize-path source)]
+        (for [index (iterator.range 0 (array-length entries))]
+          (when
+            (string.eq (& (array-ref entries index).path) (& path))
+            (return
+              (compiler_check_core.compiler-check-observer-copy
+                (& (array-ref entries index).observer)))))
+        compiler_check_core.CompilerCheckObserver.Unobserved)]
+    [(Unobserved) compiler_check_core.CompilerCheckObserver.Unobserved]))
+
 (define (tltest-inline-typecheck-package-sources-with-cfg
   [sources : cli_svec.Vec]
   [roots : cli_svec.Vec]
@@ -2846,7 +2902,8 @@
   [cfgs : sym_i64_env.SymI64Env]
   [graph-cfgs : sym_i64_env.SymI64Env]
   [graph-roots : (& cli_svec.Vec)]
-  [cache-scope-prefix : String])
+  [cache-scope-prefix : String]
+  [observe : TlTestInlineObserve])
   (:cold) : i64
   (let
     [count : i64 (cli_svec.len (& sources))]
@@ -2867,6 +2924,7 @@
               (set!
                 status
                 (tltest-inline-typecheck-package-source-scoped
+                  (& observe)
                   (& source)
                   (& roots)
                   (& manifest-dir)
@@ -2945,7 +3003,8 @@
             (compiler_load.compiler-load-dirname
               (& diagnostic-source.physical-path)))
           (tltest-cfgs target invocation)
-          cache-scope)])
+          cache-scope
+          (tc_core.TcSemanticObserver 0))])
       [(ResultCompilerTypecheck.Ok _)
         (cli_option.cli-tool-write-report
           (str_cat.str-cat

@@ -1,0 +1,86 @@
+# #11451: the win64-unsaved-callee-xmm-writes analyzer checks restores, not
+# only saves: every exit of a function must reload each callee-saved xmm it
+# saved and then wrote. The first exit below returns with %xmm14 clobbered
+# (written at ymm width) while the other exit restores it; a switch dispatch
+# (`jmp *reg`) reaches every local label. The asm is fixed text, so one mode
+# suffices; a mode-filtered lane skips it.
+mode scalar
+
+case c292-win64-xmm-restore-missing-on-one-exit
+do none
+file f.s
+f:
+	subq $40, %rsp
+	movdqu %xmm14, 0(%rsp)
+.L1:
+	vpxor %ymm14, %ymm14, %ymm14
+	je .L2
+	addq $40, %rsp
+	ret
+.L2:
+	movdqu 0(%rsp), %xmm14
+	addq $40, %rsp
+	ret
+end-file
+in file {{dir}}/f.s
+metric win64-unsaved-callee-xmm-writes = 1
+
+case c292-win64-xmm-restore-on-every-exit
+do none
+file f.s
+f:
+	subq $40, %rsp
+	movdqu %xmm14, 0(%rsp)
+.L1:
+	vpxor %ymm14, %ymm14, %ymm14
+	je .L2
+	movdqu 0(%rsp), %xmm14
+	addq $40, %rsp
+	ret
+.L2:
+	movdqu 0(%rsp), %xmm14
+	addq $40, %rsp
+	ret
+end-file
+in file {{dir}}/f.s
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-restore-skipped-by-forward-branch
+do none
+file f.s
+f:
+	subq $40, %rsp
+	movdqu %xmm14, 0(%rsp)
+	vpxor %ymm14, %ymm14, %ymm14
+	je .L2
+	movdqu 0(%rsp), %xmm14
+	addq $40, %rsp
+	ret
+.L2:
+	addq $40, %rsp
+	ret
+end-file
+in file {{dir}}/f.s
+metric win64-unsaved-callee-xmm-writes = 1
+
+case c292-win64-xmm-restore-after-switch-dispatch
+do none
+file f.s
+f:
+	subq $40, %rsp
+	movdqu %xmm14, 0(%rsp)
+	vpxor %ymm14, %ymm14, %ymm14
+	leaq .Ltable(%rip), %r9
+	movslq (%r9,%rcx,4), %r8
+	addq %r9, %r8
+	jmp *%r8
+.Lcase_0:
+	movdqu 0(%rsp), %xmm14
+	addq $40, %rsp
+	ret
+.Lcase_1:
+	addq $40, %rsp
+	ret
+end-file
+in file {{dir}}/f.s
+metric win64-unsaved-callee-xmm-writes = 1

@@ -1,0 +1,5 @@
+path	required	advisory	reason
+tests/safety/array_lifetime_join_two_orders_ok.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@corpus	Array lifetime join fixture runs in the native opt0/1/2 matrix.
+tests/safety/array_lifetime_join_permutations_ok.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@corpus	Array lifetime join fixture runs in the native opt0/1/2 matrix.
+tests/safety/array_lifetime_join_nested_ok.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@corpus	Array lifetime join fixture runs in the native opt0/1/2 matrix.
+tests/safety/array_lifetime_join_order_ok.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@corpus	Array lifetime join fixture runs in the native opt0/1/2 matrix.

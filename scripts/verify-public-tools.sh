@@ -99,12 +99,14 @@ cli_transcripts_files() {
                 tests/cli/public-lint-config.cases \
                 tests/cli/public-lint-integration.cases \
                 tests/cli/public-check-configured-lint.cases \
+                tests/cli/public-check-lint-sessions.cases \
                 tests/cli/public-prebuilt-stdlib.cases \
                 tests/cli/public-prebuilt-module-id-policy.cases \
                 tests/cli/public-prebuilt-spmd-10962.cases \
                 tests/cli/public-prebuilt-lambda-callback.cases \
                 tests/cli/public-prebuilt-cfunc-scratch.cases \
                 tests/cli/public-prebuilt-global-spawn-soundness.cases \
+                tests/cli/public-prebuilt-array-lifetime-join.cases \
                 tests/cli/public-c292-worker-rewind-tli.cases \
                 tests/cli/public-c292-worker-rewind-unbranded-tli.cases \
                 tests/cli/public-cross-sysroot.cases \

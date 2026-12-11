@@ -1,0 +1,5 @@
+path	required	advisory	reason
+scripts/lib-ci-compiler-artifact.sh	bootstrap-fixpoint,ci-compiler-artifact-envelope-self-tests	-	Compiler envelope publication, seal and readback, with its fixtures.
+scripts/ci-compiler-artifact.sh	bootstrap-fixpoint,ci-compiler-artifact-envelope-self-tests	-	Compiler envelope CLI, with its fixtures.
+scripts/verify-ci-compiler-artifacts.sh	ci-compiler-artifact-envelope-self-tests	-	The envelope and lane aggregate fixtures.
+scripts/ci-lane.sh	ci-compiler-artifact-envelope-self-tests	-	Lane plan and aggregate, whose fail-closed fixtures run there.

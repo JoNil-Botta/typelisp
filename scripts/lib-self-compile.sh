@@ -713,6 +713,9 @@ sc_reference_record_check() {
 #   rep-head.tsv, rep-base.tsv  optional: T and B reproduced in the landed
 #                               pair's identity when the PR's differs
 #   merges-between              optional: the B..p merges, one per line
+#   coalesced, coalesced.tsv    optional: the merges between p and c whose push
+#                               runs were coalesced, and their PRs' own costs
+#                               (or coalesced-problem)
 #   binary-problem              optional: a same-commit compiler mismatch
 # The entry is classified S (the landed tree is the tested tree) or M, with
 # exact bounds, the landed gate window, and every failure named.
@@ -760,6 +763,28 @@ sc_ledger_entry() {
     sc_record_line m_commit "$_sle_mc"
     sc_record_line step "$_sle_step"
     sc_record_line step_ppm "$(sc_ppm_display "$_sle_step" "$_sle_mp")"
+    # No run measured a coalesced merge: the step spans it, so its PR's own
+    # cost is subtracted with c's and the window and A bound the residual of
+    # the whole span with the same tolerances.
+    _sle_cown=0
+    _sle_cproblem=
+    if [ -s "$_sle_dir/coalesced" ]; then
+        sc_record_line coalesced "$(tr '\n' ' ' < "$_sle_dir/coalesced" | sed 's/ *$//')"
+        if [ -f "$_sle_dir/coalesced-problem" ] || [ ! -f "$_sle_dir/coalesced.tsv" ]; then
+            _sle_cproblem=$(cut -f2 "$_sle_dir/coalesced-problem" 2>/dev/null || echo "not attributed")
+            sc_record_line coalesced_problem "$_sle_cproblem"
+        fi
+        if [ ! -f "$_sle_dir/coalesced.tsv" ] || grep -q '^attribution' "$_sle_dir/coalesced-problem" 2>/dev/null; then
+            sc_record_line class none
+            sc_record_line attribution missing
+            sc_ledger_finish "$_sle_failures attribution" ""
+            return 0
+        fi
+        for _sle_o in $(cut -f3 "$_sle_dir/coalesced.tsv"); do
+            _sle_cown=$(sc_bn add "$_sle_cown" "$_sle_o")
+        done
+        sc_record_line coalesced_own "$_sle_cown"
+    fi
     # Two measurements of one commit with the same as/ld that measured
     # different compilers: the measured values are not trusted as one identity.
     if [ -s "$_sle_dir/binary-problem" ]; then
@@ -778,7 +803,8 @@ sc_ledger_entry() {
     fi
     _sle_d=$_sle_declared
     [ "$_sle_d" = none ] && _sle_d=0
-    if [ "$(sc_window "$_sle_step" "$_sle_mp" "$_sle_d" "$SC_TOLERANCE_PPM" "$_sle_mb")" != in ]; then
+    if [ -z "$_sle_cproblem" ] &&
+        [ "$(sc_window "$(sc_bn sub "$_sle_step" "$_sle_cown")" "$_sle_mp" "$_sle_d" "$SC_TOLERANCE_PPM" "$_sle_mb")" != in ]; then
         _sle_failures="$_sle_failures landed-gate-window"
     fi
     if [ "$(sc_ppm_exceeds "$_sle_step" "$_sle_mp" 5000)" = yes ]; then
@@ -843,10 +869,18 @@ sc_ledger_entry() {
     _sle_own_reported=$(sc_bn sub "$(sc_record_get "$_sle_dir/pr-head.tsv" ir_count)" \
         "$(sc_record_get "$_sle_dir/pr-base.tsv" ir_count)")
     _sle_own=$(sc_bn sub "$_sle_mt" "$(sc_record_get "$_sle_tbr" ir_count)")
-    _sle_a=$(sc_bn sub "$_sle_step" "$_sle_own")
-    sc_record_line own "$_sle_own_reported"
+    if [ -n "$_sle_cproblem" ]; then
+        # A coalesced merge's own is only reported: the span's residual is not
+        # computed, and a reviewed resolution can name the failure.
+        sc_record_line own "$(sc_bn add "$_sle_own_reported" "$_sle_cown")"
+        sc_record_line class none
+        sc_ledger_finish "$_sle_failures comparability" "$_sle_warnings"
+        return 0
+    fi
+    _sle_a=$(sc_bn sub "$(sc_bn sub "$_sle_step" "$_sle_own")" "$_sle_cown")
+    sc_record_line own "$(sc_bn add "$_sle_own_reported" "$_sle_cown")"
     if [ "$_sle_reproduced" = yes ]; then
-        sc_record_line own_reproduced "$_sle_own"
+        sc_record_line own_reproduced "$(sc_bn add "$_sle_own" "$_sle_cown")"
     fi
     sc_record_line a "$_sle_a"
     sc_record_line a_ppm "$(sc_ppm_display "$_sle_a" "$_sle_mp")"
@@ -1120,13 +1154,12 @@ sc_account_valid() {
 #   commit<TAB>workflow<TAB>account<TAB>entry<TAB>checkpoint
 # workflow: yes when the commit's tree carries the reference workflow.
 # account:  complete when its ledger run produced a verified complete account.
-# entry:    present, pending, zero-run (confirmed empty listing), missing, or
-#           listed (in the reviewed gap list, or its push run was coalesced:
-#           reconstructed by this ledger).
+# entry:    present, pending, zero-run (confirmed empty listing) or missing.
+#           A merge whose push run was coalesced is never walked: the entry of
+#           its next measured merge telescopes over it (effective_parent).
 # checkpoint: yes when the reviewed checkpoint file names this commit.
 # Prints `base<TAB>anchor|account|checkpoint<TAB>commit` followed by one
-# `gap<TAB>commit` per merge to apply (`listed<TAB>commit` for a listed one),
-# oldest first, and an optional
+# `gap<TAB>commit` per merge to apply, oldest first, and an optional
 # `backfill<TAB>commit` for the one gap that requires a reconstructed entry; or
 # `outcome<TAB>pending|continuity-failure<TAB>detail`. The first commit lacking
 # the workflow is p0, the anchor's parent: earlier history is not reconstructed.
@@ -1160,12 +1193,11 @@ sc_chain_plan() {
                         }
                         print "base\t" kind "\t" commit[i]
                         if (backfill != "") print "backfill\t" backfill
-                        for (j = i - 1; j >= 1; j--) print (entry[j] == "listed" ? "listed" : "gap") "\t" commit[j]
+                        for (j = i - 1; j >= 1; j--) print "gap\t" commit[j]
                         exit
                     }
                 }
-                if (entry[i] == "listed") {
-                } else if (entry[i] == "pending") {
+                if (entry[i] == "pending") {
                     if (pending == "") pending = commit[i] " ledger entry is pending"
                 } else if (entry[i] == "zero-run") {
                     if (backfill != "") {

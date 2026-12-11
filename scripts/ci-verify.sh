@@ -304,48 +304,13 @@ ci_verify_load_handoffs() {
 # A local scripts/ci-affected.sh --run may name a content-addressed cache entry
 # (scripts/lib-ci-local.sh): a valid one restores this gate's outputs instead of
 # rebuilding them; otherwise the gate records them there once it passes.
-#
-# A hosted CI lane checks for its sibling lane's slim bootstrap set of this
-# run attempt (scripts/lib-ci-bootstrap-transport.sh), polling with a
-# deadlock-free total order when the sibling is in_progress. A present set
-# must match its producer's digest and be reproduced on this runner against
-# its sealed producer digests; a set that fails either fails the gate. The set
-# carries the stdlib sysroot the producer's bootstrap built, so a consumer
-# builds none. Without one, the lane bootstraps and packs its own set for the
-# sibling. The gate always leaves the transport receipt and "ready" or "none",
-# which the workflow's upload step waits for.
 gate_bootstrap_compiler() {
-    rm -rf "$CI_BOOTSTRAP_TRANSPORT_DIR"
-    mkdir -p "$CI_BOOTSTRAP_TRANSPORT_DIR" || return 1
-    (gate_bootstrap_compiler_run)
-    _gbc_status=$?
-    [ -e "$CI_BOOTSTRAP_TRANSPORT_DIR/ready" ] || : > "$CI_BOOTSTRAP_TRANSPORT_DIR/none"
-    return $_gbc_status
-}
-
-gate_bootstrap_compiler_run() {
-    ci_bootstrap_transport_receipt built - - || return 1
-    _gbc_built=0
     if ci_local_cache_valid "$CI_LOCAL_CACHE_ENTRY"; then
         ci_local_cache_restore "$CI_LOCAL_CACHE_ENTRY" "$ROOT" "$CI_LOCAL_BOOTSTRAP_WORKDIR" \
             "$CI_VERIFY_STAGE1_PATH_FILE" "$CI_VERIFY_STAGE2_PATH_FILE" || return 1
         ci_verify_load_handoffs bootstrap-compiler || return 1
         echo "[ci-verify] local cache hit: reused the proven bootstrap and stdlib sysroot: $STAGE2_BIN"
-    elif ci_bootstrap_transport_enabled &&
-        ci_bootstrap_transport_fetch "$CI_BOOTSTRAP_TRANSPORT_DIR/import"; then
-        _gbc_set=$(ci_bootstrap_transport_unpack "$ROOT" "$CI_BOOTSTRAP_TRANSPORT_DIR/import" \
-            "$CI_BOOTSTRAP_TRANSPORT_DIR/unpacked") || return 1
-        ci_bootstrap_transport_restore "$CI_BOOTSTRAP_TRANSPORT_DIR/unpacked/set" "$ROOT" "$CI_LOCAL_BOOTSTRAP_WORKDIR" \
-            "$CI_VERIFY_STAGE1_PATH_FILE" "$CI_VERIFY_STAGE2_PATH_FILE" || return 1
-        rm -rf "$CI_BOOTSTRAP_TRANSPORT_DIR/import" "$CI_BOOTSTRAP_TRANSPORT_DIR/unpacked"
-        TYPELISP_BOOTSTRAP_PHASE=transported \
-            TYPELISP_CI_BOOTSTRAP_ENVELOPE_DIR=$CI_COMPILER_ENVELOPE_DIR \
-            scripts/check-bootstrap-fixpoint.sh "$SEED_TYPELISP_BIN" || return $?
-        ci_bootstrap_transport_receipt transported "$(ci_bootstrap_transport_sibling "$TYPELISP_CI_LANE")" "$_gbc_set" || return 1
-        ci_verify_load_handoffs bootstrap-compiler || return 1
-        echo "[ci-verify] every gate runs the sibling's converged compiler, reproduced on this runner: $STAGE2_BIN"
     else
-        _gbc_built=1
         # The bootstrap also builds the prebuilt stdlib sysroot beside the
         # converged handed-off compiler, overlapped with stage2 -> stage3.s, so
         # downstream CI gates see it without affecting the fixpoint.
@@ -378,9 +343,6 @@ gate_bootstrap_compiler_run() {
                 "safety, integration, and examples run-assert tiers depend on this probe"
         fi
         echo "[ci-verify] stage2 compile->assemble->lld-link->run capability confirmed"
-    fi
-    if [ "$_gbc_built" = 1 ] && ci_bootstrap_transport_enabled; then
-        ci_bootstrap_transport_export "$(dirname -- "$STAGE2_BIN")" "$STAGE2_BIN"
     fi
     if [ -n "$CI_LOCAL_CACHE_ENTRY" ] && ! ci_local_cache_valid "$CI_LOCAL_CACHE_ENTRY"; then
         ci_local_cache_store "$CI_LOCAL_CACHE_ENTRY" "$ROOT" "$(dirname -- "$STAGE2_BIN")" "$STAGE2_BIN" || return 1
@@ -761,7 +723,6 @@ fi
 # hosted CI fails closed if it ever sees it.
 . "$ROOT/scripts/lib-ci-local.sh"
 ci_local_require_not_hosted
-. "$ROOT/scripts/lib-ci-bootstrap-transport.sh"
 
 . "$ROOT/scripts/lib-linux-entry.sh"
 . "$ROOT/scripts/lib-ci-timing.sh"

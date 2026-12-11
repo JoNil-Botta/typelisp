@@ -187,6 +187,7 @@
     [names : (Array String 1) (array "TYPELISP_PROBE_FIXTURE")]
     (strings (& names))))
 
+;; Open a session; the caller releases it with `probe.cleanup-probe-session`.
 (define (open [executable : (& str)] [limits : probe.ProbeLimits]) : probe.ProbeSession
   (match (probe.open-session
     (probe.setup-discovery-authority)
@@ -254,23 +255,24 @@
   (let
     [limits : probe.ProbeLimits (probe.default-limits)]
     (set! limits.timeout-ms 300)
-    (let
-      [session : probe.ProbeSession (open exe limits)]
-      [before : i64 (time.ms-or (time.monotonic-ms) -1)]
-      [result : probe.ProbeResult
-        (probe.run (&mut session) (& (mode-request "sleep" (no-args) "")))]
-      (expect-kind (& result) "timeout" "deadline")
-      (test.assert-true
-        (< (- (time.ms-or (time.monotonic-ms) -1) before) 20000)
-        "the deadline terminated the tree"))))
+    (with
+      ([session (open exe limits) probe.cleanup-probe-session])
+      (let
+        [before : i64 (time.ms-or (time.monotonic-ms) -1)]
+        [result : probe.ProbeResult
+          (probe.run (&mut session) (& (mode-request "sleep" (no-args) "")))]
+        (expect-kind (& result) "timeout" "deadline")
+        (test.assert-true
+          (< (- (time.ms-or (time.monotonic-ms) -1) before) 20000)
+          "the deadline terminated the tree")))))
 
 (define (check-flood [exe : (& str)] [mode : (& str)]) : unit
   (let
     [limits : probe.ProbeLimits (probe.default-limits)]
     (set! limits.stdout-bytes 4096)
     (set! limits.stderr-bytes 4096)
-    (let
-      [session : probe.ProbeSession (open exe limits)]
+    (with
+      ([session (open exe limits) probe.cleanup-probe-session])
       (match (probe.run (&mut session) (& (mode-request mode (no-args) "")))
         [(ProbeErr (ProbeOutputLimit transcript))
           (test.assert-true
@@ -293,8 +295,8 @@
   (let
     [limits : probe.ProbeLimits (probe.default-limits)]
     (set! limits.stdout-bytes 1000)
-    (let
-      [session : probe.ProbeSession (open exe limits)]
+    (with
+      ([session (open exe limits) probe.cleanup-probe-session])
       (match (probe.run
         (&mut session)
         (& (mode-request "exact" (one-arg "1000") "")))
@@ -349,8 +351,8 @@
   (let
     [limits : probe.ProbeLimits (probe.default-limits)]
     (set! limits.probe-count 1)
-    (let
-      [session : probe.ProbeSession (open exe limits)]
+    (with
+      ([session (open exe limits) probe.cleanup-probe-session])
       (let
         [first : probe.ProbeResult
           (probe.run (&mut session) (& (mode-request "exit" (no-args) "")))]
@@ -390,11 +392,14 @@
   (let
     [copy : String (child-path name)]
     (copy-self (& copy))
-    (let
-      [session : probe.ProbeSession (open (& copy) (probe.default-limits))]
-      [result : probe.ProbeResult
-        (probe.run (&mut session) (& (mode-request "exit" (no-args) "")))]
-      (expect-kind (& result) "exit-status" "copied image runs"))
+    (with
+      ([session
+          (open (& copy) (probe.default-limits))
+          probe.cleanup-probe-session])
+      (expect-kind
+        (& (probe.run (&mut session) (& (mode-request "exit" (no-args) ""))))
+        "exit-status"
+        "copied image runs"))
     (fs.remove-file-status (& copy))
     unit))
 
@@ -402,71 +407,114 @@
   (let
     [copy : String (child-path "mutated.exe")]
     (copy-self (& copy))
-    (let
-      [session : probe.ProbeSession (open (& copy) (probe.default-limits))]
+    (with
+      ([session
+          (open (& copy) (probe.default-limits))
+          probe.cleanup-probe-session])
       (let
         [first : probe.ProbeResult
           (probe.run (&mut session) (& (mode-request "exit" (no-args) "")))]
         (expect-kind (& first) "exit-status" "copy runs"))
       (let
         [bytes : byte_buf.ByteBuf (io.read-file (string.copy (& copy)))]
+        [written : bool false]
         (set! bytes (byte_buf.push bytes (cast 0 : u8)))
-        (io.write-file (& copy) (byte_buf.as-bytes (& bytes))))
-      (let
-        [changed : probe.ProbeResult
-          (probe.run (&mut session) (& (mode-request "exit" (no-args) "")))]
-        (expect-kind (& changed) "identity-changed" "in-place mutation"))
-      (let
-        [poisoned : probe.ProbeResult
-          (probe.run (&mut session) (& (mode-request "exit" (no-args) "")))]
-        (expect-kind (& poisoned) "session-poisoned" "no probe after a change"))
-      (test.assert-true (not (provenance-ok? (& session))) "no provenance"))
+        (set!
+          written
+          (match (io.try-write-file (& copy) (byte_buf.as-bytes (& bytes)))
+            [(OkIoUnit) true]
+            [(ErrIoUnit _) false]))
+        ;; The session's pinned handle denies writes on Windows.
+        (test.assert-true
+          (= written (cfg windows false true))
+          "in-place growth is admitted only where the image is a copy"))
+      (cfg
+        windows
+        (begin
+          (expect-kind
+            (&
+              (probe.run (&mut session) (& (mode-request "exit" (no-args) ""))))
+            "exit-status"
+            "the pinned file is unchanged")
+          (test.assert-true (provenance-ok? (& session)) "unchanged provenance"))
+        (begin
+          (let
+            [changed : probe.ProbeResult
+              (probe.run (&mut session) (& (mode-request "exit" (no-args) "")))]
+            (expect-kind (& changed) "identity-changed" "in-place mutation"))
+          (let
+            [poisoned : probe.ProbeResult
+              (probe.run (&mut session) (& (mode-request "exit" (no-args) "")))]
+            (expect-kind
+              (& poisoned)
+              "session-poisoned"
+              "no probe after a change"))
+          (test.assert-true (not (provenance-ok? (& session))) "no provenance"))))
     (fs.remove-file-status (& copy))
     unit))
 
-;; A same-length in-place rewrite after pinning changes only the digest.
+;; A same-length in-place rewrite after pinning changes only the digest. On
+;; Linux the probe still runs the sealed pinned bytes and `finish` withholds
+;; provenance; on Windows the session's pinned handle denies the rewrite.
 (define (check-flip-before-spawn) : unit
   (let
     [copy : String (child-path "flipped.exe")]
     (copy-self (& copy))
-    (let
-      [session : probe.ProbeSession (open (& copy) (probe.default-limits))]
-      (test.assert-true (flip-in-place (& copy)) "rewrite the copy in place")
-      (let
-        [changed : probe.ProbeResult
-          (probe.run (&mut session) (& (mode-request "exit" (no-args) "")))]
-        (expect-kind (& changed) "identity-changed" "in-place rewrite"))
-      (test.assert-true (not (provenance-ok? (& session))) "no provenance"))
+    (with
+      ([session
+          (open (& copy) (probe.default-limits))
+          probe.cleanup-probe-session])
+      (test.assert-true
+        (= (flip-in-place (& copy)) (cfg windows false true))
+        "in-place rewrite is admitted only where the image is a copy")
+      (expect-kind
+        (& (probe.run (&mut session) (& (mode-request "exit" (no-args) ""))))
+        "exit-status"
+        "the probe runs the pinned bytes")
+      (test.assert-true
+        (= (provenance-ok? (& session)) (cfg windows true false))
+        "provenance only for unchanged bytes"))
     (fs.remove-file-status (& copy))
     unit))
 
 ;; The running probe rewrites its own selected path in place. Linux runs the
-;; sealed snapshot, so the original is writable and the change is detected
-;; after the tree settles; Windows denies the write through the pinned handle.
+;; sealed snapshot, so the original is writable, the probe completes and
+;; `finish` withholds provenance; Windows denies the write through the pinned
+;; handle.
 (define (check-flip-in-flight) : unit
   (let
     [copy : String (child-path "inflight-flip.exe")]
     (copy-self (& copy))
-    (let
-      [session : probe.ProbeSession (open (& copy) (probe.default-limits))]
-      [result : probe.ProbeResult
-        (probe.run
-          (&mut session)
-          (& (mode-request "mutate" (one-arg (& copy)) "")))]
-      (cfg
-        windows
-        (begin
-          (match (& result)
-            [(ProbeErr (ProbeExitStatus transcript))
-              (test.assert-true
-                (= transcript.status 3)
-                "the pinned handle denies writes")]
-            [_
-              (expect-kind (& result) "exit-status" "in-flight rewrite denied")])
-          (test.assert-true (provenance-ok? (& session)) "unchanged provenance"))
-        (begin
-          (expect-kind (& result) "identity-changed" "in-flight rewrite")
-          (test.assert-true (not (provenance-ok? (& session))) "no provenance"))))
+    (with
+      ([session
+          (open (& copy) (probe.default-limits))
+          probe.cleanup-probe-session])
+      (let
+        [result : probe.ProbeResult
+          (probe.run
+            (&mut session)
+            (& (mode-request "mutate" (one-arg (& copy)) "")))]
+        (cfg
+          windows
+          (begin
+            (match (& result)
+              [(ProbeErr (ProbeExitStatus transcript))
+                (test.assert-true
+                  (= transcript.status 3)
+                  "the pinned handle denies writes")]
+              [_
+                (expect-kind
+                  (& result)
+                  "exit-status"
+                  "in-flight rewrite denied")])
+            (test.assert-true
+              (provenance-ok? (& session))
+              "unchanged provenance"))
+          (begin
+            (expect-kind (& result) "ok" "in-flight rewrite of the path")
+            (test.assert-true
+              (not (provenance-ok? (& session)))
+              "no provenance")))))
     (fs.remove-file-status (& copy))
     unit))
 
@@ -475,22 +523,38 @@
     [copy : String (child-path "replaced.exe")]
     [twin : String (child-path "twin.exe")]
     (copy-self (& copy))
-    (let
-      [session : probe.ProbeSession (open (& copy) (probe.default-limits))]
+    (with
+      ([session
+          (open (& copy) (probe.default-limits))
+          probe.cleanup-probe-session])
       (copy-self (& twin))
-      (test.assert-true
-        (>=
-          (fs.atomic-replace-status-owned
-            (string.copy (& twin))
-            (string.copy (& copy)))
-          0)
-        "replace the selected path with identical bytes")
       (let
-        [changed : probe.ProbeResult
-          (probe.run (&mut session) (& (mode-request "exit" (no-args) "")))]
-        (expect-kind (& changed) "identity-changed" "path replacement"))
-      (test.assert-true (not (provenance-ok? (& session))) "no provenance"))
+        [replaced : bool
+          (>=
+            (fs.atomic-replace-status-owned
+              (string.copy (& twin))
+              (string.copy (& copy)))
+            0)]
+        ;; The session's pinned handle denies delete sharing on Windows.
+        (test.assert-true
+          (= replaced (cfg windows false true))
+          "path replacement is admitted only where the image is a copy")
+        (let
+          [changed : probe.ProbeResult
+            (probe.run (&mut session) (& (mode-request "exit" (no-args) "")))]
+          (if replaced
+            (begin
+              (expect-kind (& changed) "identity-changed" "path replacement")
+              (test.assert-true
+                (not (provenance-ok? (& session)))
+                "no provenance"))
+            (begin
+              (expect-kind (& changed) "exit-status" "the pinned path runs")
+              (test.assert-true
+                (provenance-ok? (& session))
+                "unchanged provenance"))))))
     (fs.remove-file-status (& copy))
+    (fs.remove-file-status (& twin))
     unit))
 
 ;; A running image cannot be replaced on Windows; Linux covers the in-flight
@@ -504,16 +568,19 @@
       [twin : String (child-path "inflight-twin.exe")]
       (copy-self (& copy))
       (copy-self (& twin))
-      (let
-        [session : probe.ProbeSession (open (& copy) (probe.default-limits))]
-        [argv : (Array String 2)
-          (array (string.copy (& twin)) (string.copy (& copy)))]
-        [changed : probe.ProbeResult
-          (probe.run
-            (&mut session)
-            (& (mode-request "replace" (strings (& argv)) "")))]
-        (expect-kind (& changed) "identity-changed" "in-flight replacement")
-        (test.assert-true (not (provenance-ok? (& session))) "no provenance"))
+      (with
+        ([session
+            (open (& copy) (probe.default-limits))
+            probe.cleanup-probe-session])
+        (let
+          [argv : (Array String 2)
+            (array (string.copy (& twin)) (string.copy (& copy)))]
+          [changed : probe.ProbeResult
+            (probe.run
+              (&mut session)
+              (& (mode-request "replace" (strings (& argv)) "")))]
+          (expect-kind (& changed) "identity-changed" "in-flight replacement")
+          (test.assert-true (not (provenance-ok? (& session))) "no provenance")))
       (fs.remove-file-status (& copy))
       unit)))
 
@@ -524,7 +591,9 @@
     (& (scratch-dir))
     limits
     (fixture-names))
-    [(OkProbeSession _) "ok"]
+    [(OkProbeSession session)
+      (probe.cleanup-probe-session session)
+      "ok"]
     [(ErrProbeSession failure) (probe.failure-kind (& failure))]))
 
 (define (check-admission) : unit
@@ -578,8 +647,10 @@
       [handles : i64 (handle-count)]
       [trail : String
         (str_cat.str-cat "baseline=" (string.int->string handles))]
-      (let
-        [session : probe.ProbeSession (open (& exe) (probe.default-limits))]
+      (with
+        ([session
+            (open (& exe) (probe.default-limits))
+            probe.cleanup-probe-session])
         (check-echo (&mut session) (& exe))
         (set! trail (mark trail "echo"))
         (check-binary-and-status (&mut session))

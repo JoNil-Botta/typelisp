@@ -150,6 +150,24 @@
     (fs.remove-file-status (& script))
     (fs.remove-file-status (& plain))
     unit)
+  ;; A FIFO with no writer would block a plain read-only open; the
+  ;; nonblocking open returns at once and fstat refuses it.
+  (let
+    [fifo : String (fs.path-join dir "fifo")]
+    (match (process.output
+      (process.command
+        "/bin/mkfifo"
+        (process.args-append
+          (process.args-single "-m755")
+          (process.args-single (string.copy (& fifo))))))
+      [(OkProcessOutput output) (test.assert-true (= output.status 0) "mkfifo")]
+      [(ErrProcessOutput _) (io.panic "mkfifo")])
+    (test.assert-string-eq
+      (& (failure-kind (& fifo) 268435456))
+      "unsupported"
+      "a FIFO is refused without blocking")
+    (fs.remove-file-status (& fifo))
+    unit)
   (test.assert-string-eq
     (& (failure-kind dir 268435456))
     "unsupported"

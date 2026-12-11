@@ -9,13 +9,15 @@
 ;# selected path is `argv[0]`, so installation-relative driver lookup stays
 ;# stable.
 ;#
-;# Every probe launches a `stdlib.process` sealed image, never the path: on
-;# Linux a sealed executable memfd copy, on Windows a handle that denies write
-;# and delete sharing. Before spawn, the image's exact bytes must hash to the
-;# pinned length and digest and the path must still name the pinned file; the
-;# image stays held until the tree settles, then is released. After every
-;# probe and when the session finishes the selected path is revalidated. A
-;# changed identity poisons the session and no provenance is returned. A host
+;# The session owns one `stdlib.process` sealed image and every probe
+;# launches it, never the path: on Linux a sealed executable memfd copy, on
+;# Windows a handle that denies write and delete sharing. When the session
+;# opens, the image's exact bytes are read back and must hash to the pinned
+;# length and digest, and the path must still name the pinned file. Before and
+;# after every probe the path must still name the pinned file with the pinned
+;# length; when the session finishes its full digest is checked again. A
+;# changed identity poisons the session and no provenance is returned. The
+;# image is released exactly once, when the session's owner scope ends. A host
 ;# without executable sealed images fails closed with
 ;# `ProbeUnsupportedExecutable`.
 ;#
@@ -155,10 +157,13 @@
   (OkPinnedExecutable PinnedExecutable)
   (ErrPinnedExecutable ProbeFailure))
 
-;: Session state shared by a bounded probe matrix.
+;: Session state shared by a bounded probe matrix. It owns the verified
+;: sealed image every probe launches; release it with `cleanup-probe-session`.
 (defstruct ProbeSession
+  (:cleanup cleanup-probe-session)
   (authority ProbeAuthority)
   (pinned PinnedExecutable)
+  (image process.ProcessSealedImage (:owned))
   (cwd String)
   (limits ProbeLimits)
   (extra-env-names svec.Vec)
@@ -170,7 +175,8 @@
 ;: An opened session or the reason it could not open.
 (defenum ResultProbeSession
   (:must-use)
-  (OkProbeSession ProbeSession)
+  (:cleanup cleanup-result-probe-session)
+  (OkProbeSession ProbeSession (:owned))
   (ErrProbeSession ProbeFailure))
 
 ;: Stable provenance of a finished session whose identity never changed.
@@ -655,8 +661,9 @@
       [else ""])))
 
 ;: Open a session for one acquired executable and an explicit admitted
-;: working directory. `extra-env-names` admits further caller-enumerated
-;: environment names; none may be denied.
+;: working directory, sealing the one image all its probes launch.
+;: `extra-env-names` admits further caller-enumerated environment names; none
+;: may be denied.
 (define (open-session
   [authority : ProbeAuthority]
   [executable : (& str)]
@@ -689,17 +696,21 @@
               (match (acquire executable (& checked))
                 [(ErrPinnedExecutable failure) (ErrProbeSession failure)]
                 [(OkPinnedExecutable pinned)
-                  (OkProbeSession
-                    (ProbeSession
-                      authority
-                      pinned
-                      (string.copy cwd)
-                      checked
-                      extra-env-names
-                      started
-                      0
-                      0
-                      false))])))])]))
+                  (match (snapshot (& pinned) (& checked))
+                    [(ErrSnapshot failure) (ErrProbeSession failure)]
+                    [(OkSnapshot image)
+                      (OkProbeSession
+                        (ProbeSession
+                          authority
+                          pinned
+                          image
+                          (string.copy cwd)
+                          checked
+                          extra-env-names
+                          started
+                          0
+                          0
+                          false))])])))])]))
 
 ;: Map a sealed image failure to a probe failure. A length change since
 ;: acquisition is an identity change; an unsupported host fails closed.
@@ -762,9 +773,9 @@
               ""
               "probe: executable snapshot bytes differ from the pinned digest")])])))
 
-;: Seal a launch snapshot of the pinned executable. Its exact bytes must hash
-;: to the pinned length and digest, and the selected path must still name the
-;: pinned file.
+;: Seal the session's launch snapshot of the pinned executable. Its exact
+;: bytes are read back and must hash to the pinned length and digest, and the
+;: selected path must still name the pinned file.
 (define (snapshot [pinned : (& PinnedExecutable)] [limits : (& ProbeLimits)]) : ResultSnapshot
   (match (process.seal-image (& pinned.path) limits.image-bytes)
     [(ErrProcessSealedImage failure)
@@ -795,27 +806,25 @@
       (set! (array-ref slots i) (svec.get values i "")))
     slots))
 
-;: The launch seam: start the verified snapshot `image` of the pinned
-;: identity with exact argv, environment, stdin and working directory in a
-;: contained, capture-limited tree. `argv[0]` is the selected path.
+;: The launch seam: start the session's verified sealed image with exact
+;: argv, environment, stdin and working directory in a contained,
+;: capture-limited tree. `argv[0]` is the selected path.
 (define (launch
-  [pinned : (& PinnedExecutable)]
-  [image : (& process.ProcessSealedImage)]
-  [cwd : (& str)]
+  [session : (& ProbeSession)]
   [request : (& ProbeRequest)]
   [capture : (& process.ProcessCaptureLimits)]) : process.ResultProcessChild
   (process.start-bounded-image
     (process.ProcessCommand
-      (string.copy (& pinned.path))
+      (string.copy (& session.pinned.path))
       (process.ProcessStringList (string-list (& request.argv)))
-      (process.cwd (string.copy cwd))
+      (process.cwd (string.copy (& session.cwd)))
       (process.ProcessEnvList
         (string-list (& request.env-names))
         (string-list (& request.env-values)))
       (process.ProcessEnvExact)
       (process.stdin-string (string.copy (& request.stdin)))
       false)
-    image
+    (& session.image)
     capture))
 
 (define (now-ms) : i64
@@ -897,9 +906,32 @@
       "probe: session output budget is exhausted"]
     [else ""]))
 
-;: Run one probe. Every policy, budget and snapshot identity check happens
-;: before spawn; the selected path is revalidated after the tree has settled.
-;: A changed identity poisons the session and discards the transcript.
+;: Check, without reading its bytes, that the selected path still names the
+;: pinned regular file with the pinned length. The empty string means it does.
+;: The launched bytes are the session's sealed image; `finish` checks the
+;: path's full digest.
+(define (path-error [pinned : (& PinnedExecutable)]) : String
+  (match (fs.file-identity (& pinned.path))
+    [(ErrFsFileIdentity _)
+      "probe: selected executable can no longer be measured"]
+    [(OkFsFileIdentity identity)
+      (cond
+        [(or (!= identity.device pinned.device) (!= identity.file pinned.file))
+          "probe: selected executable path was replaced"]
+        [else
+          (match (fs.try-file-metadata (& pinned.path))
+            [(ErrFsMetadata _)
+              "probe: selected executable can no longer be measured"]
+            [(OkFsMetadata metadata)
+              (if (and
+                (fs.file-kind-regular? (fs.metadata-kind metadata))
+                (= (fs.metadata-size metadata) pinned.size))
+                ""
+                "probe: selected executable length changed")])])]))
+
+;: Run one probe. Every policy, budget and path identity check happens before
+;: spawn and the path is checked again after the tree has settled. A changed
+;: identity poisons the session and discards the transcript.
 (define (run [session : (&mut ProbeSession)] [request : (& ProbeRequest)]) : ProbeResult
   (when
     (not session.authority.granted)
@@ -921,48 +953,28 @@
       (when
         (> (string.string-length (& budget)) 0)
         (return (ProbeErr (ProbeBudgetExhausted budget)))))
-    (match (snapshot (& session.pinned) (& session.limits))
-      [(ErrSnapshot failure)
-        (when
-          (match (& failure)
-            [(ProbeIdentityChanged _) true]
-            [_ false])
-          (set! session.poisoned true))
-        (ProbeErr failure)]
-      [(OkSnapshot sealed)
-        (with
-          ([image sealed process.cleanup-process-sealed-image])
-          (run-sealed session request (& image)))])))
-
-;; Spawn one admitted probe from its verified snapshot `image`.
-(define (run-sealed
-  [session : (&mut ProbeSession)]
-  [request : (& ProbeRequest)]
-  [image : (& process.ProcessSealedImage)]) : ProbeResult
-  ;; The clock is read again after sealing and hashing: they never eat into
-  ;; the probe's own timeout or its elapsed time, and the deadline never runs
-  ;; past the session wall-time budget.
-  (let
-    [launched : i64 (now-ms)]
-    [remaining : i64
-      (- session.limits.total-ms (- launched session.started-ms))]
-    (when
-      (< launched 0)
-      (return
-        (ProbeErr (ProbeInvalidPolicy "probe: monotonic clock is unavailable"))))
-    (when
-      (<= remaining 0)
-      (return
-        (ProbeErr
-          (ProbeBudgetExhausted "probe: session wall-time budget is exhausted"))))
-    (+= session.probes 1)
-    (run-launched session request image launched remaining)))
+    (let
+      [before : String (path-error (& session.pinned))]
+      (when
+        (> (string.string-length (& before)) 0)
+        (set! session.poisoned true)
+        (return (ProbeErr (ProbeIdentityChanged before)))))
+    (let
+      [remaining : i64
+        (- session.limits.total-ms (- started session.started-ms))]
+      (when
+        (<= remaining 0)
+        (return
+          (ProbeErr
+            (ProbeBudgetExhausted
+              "probe: session wall-time budget is exhausted"))))
+      (+= session.probes 1)
+      (run-launched session request started remaining))))
 
 ;; Spawn one admitted probe at `launched` with `remaining` session time.
 (define (run-launched
   [session : (&mut ProbeSession)]
   [request : (& ProbeRequest)]
-  [image : (& process.ProcessSealedImage)]
   [launched : i64]
   [remaining : i64]) : ProbeResult
   (let
@@ -978,12 +990,7 @@
         [(ErrProcessCaptureLimits _)
           (ProbeErr (ProbeInvalidPolicy "probe: capture limits are invalid"))]
         [(OkProcessCaptureLimits capture)
-          (match (launch
-            (& session.pinned)
-            image
-            (& session.cwd)
-            request
-            (& capture))
+          (match (launch session request (& capture))
             [(ErrProcessChild _)
               (ProbeErr
                 (ProbeSpawnFailed "probe: executable could not be started"))]
@@ -993,7 +1000,7 @@
                 (await (&mut child) deadline launched))])])]
     (+= session.output-bytes (result-output-bytes (& result)))
     (let
-      [after : String (revalidate (& session.pinned) (& session.limits))]
+      [after : String (path-error (& session.pinned))]
       (if (> (string.string-length (& after)) 0)
         (begin
           (set! session.poisoned true)

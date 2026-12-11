@@ -1461,26 +1461,14 @@
 ;: A Linux drain timeout preserves the supervisor, its saved direct status,
 ;: and the child capability for a later wait. Drop waits for the drain.
 (define (start-contained [command : ProcessCommand]) : ResultProcessChild
-  (unsafe
-    (start-contained-image command -1)))
-
-;: Start a contained tree that executes the sealed image handle `image`, or
-;: `command.executable` by path when `image` is -1. Unsafe: `image` must be
-;: the handle of a live `ProcessSealedImage`.
-(unsafe
-  (define (start-contained-image [command : ProcessCommand] [image : i64]) : ResultProcessChild
-    (let
-      [validation : ProcessMaybeString (command-validation-error command)]
-      [info : ProcessMaybeStringInfo (maybe-string-info validation)]
-      (if (maybe-string-info-present? info)
-        (child-error-public (error-from-runtime-kind 0 info.value))
-        (let
-          [runtime : process_runtime.ProcessRuntimeCommand
-            (runtime-command command)]
-          (set! runtime.exec-image image)
-          (child-from-runtime
-            (unsafe
-              (process_runtime.start-contained-command runtime))))))))
+  (let
+    [validation : ProcessMaybeString (command-validation-error command)]
+    [info : ProcessMaybeStringInfo (maybe-string-info validation)]
+    (if (maybe-string-info-present? info)
+      (child-error-public (error-from-runtime-kind 0 info.value))
+      (child-from-runtime
+        (unsafe
+          (process_runtime.start-contained-command (runtime-command command)))))))
 
 ;: Wait for a child started by `start` or `start-contained`, collect its
 ;: captured output, and consume its authority when the child is reaped or
@@ -1564,8 +1552,9 @@
 ;: Typed sealed launch image failures. Messages are fixed texts plus the
 ;: native error code; they never quote the image path.
 (defenum ProcessImageFailure
-  ;; The host cannot provide an executable sealed image, or the path is not
-  ;; a regular file. There is no fallback to a mutable path launch.
+  ;; The host cannot provide an executable sealed image, the path is not a
+  ;; regular file, or on Windows it is not the file's final path. There is no
+  ;; fallback to a mutable path launch.
   (ProcessImageUnsupported String)
   (ProcessImageTooLarge)
   ;; The copied length differs from the length observed when opened.
@@ -1578,8 +1567,9 @@
 ;: Immutable launch image of one executable file. On Linux it is a sealed
 ;: executable memfd copy (write, grow, shrink, exec and seal seals); on
 ;: Windows it is a read handle that denies write and delete sharing, so the
-;: file can be neither rewritten nor replaced. It is released exactly once,
-;: when its owner's scope ends.
+;: file can be neither rewritten nor replaced, on a path that must equal the
+;: handle's final path. It is released exactly once, when its owner's scope
+;: ends.
 (defstruct ProcessSealedImage
   (:cleanup cleanup-process-sealed-image)
   (handle i64 (:opaque) (:cleanup process-sealed-image-handle-cleanup))
@@ -1626,6 +1616,8 @@
           code))]
     [(= kind process_runtime.process-image-not-regular)
       (ProcessImageUnsupported "process: image is not a regular file")]
+    [(= kind process_runtime.process-image-indirect-path)
+      (ProcessImageUnsupported "process: image path is not its final path")]
     [(= kind process_runtime.process-image-not-executable)
       (ProcessImageUnsupported "process: image is not executable")]
     [(= kind process_runtime.process-image-too-large) (ProcessImageTooLarge)]
@@ -1677,23 +1669,37 @@
 ;: Start a contained, capture-limited tree that executes the sealed `image`
 ;: instead of reopening a path. `command.executable` is the child's
 ;: `argv[0]`, so the caller passes the selected logical path. Windows
-;: `CreateProcess` loads that path, so it must be the sealed path, which the
-;: pinned handle keeps naming the pinned file.
+;: `CreateProcess` resolves that path again, so it must be the sealed path:
+;: `seal-image` required it to be the pinned file's final path, free of
+;: reparse points, and the pinned handle blocks renaming the file or any
+;: ancestor directory while it lives.
 (define (start-bounded-image
   [command : ProcessCommand]
   [image : (& ProcessSealedImage)]
   [limits : (& ProcessCaptureLimits)]) : ResultProcessChild
-  (if (cfg
-    windows
-    (not (string.eq (& command.executable) (& image.path)))
-    false)
-    (child-error-public
-      (ProcessInvalidCommand
-        "process: a Windows sealed image launches only its own path"))
-    (apply-capture-limits
-      (unsafe
-        (start-contained-image command image.handle))
-      limits)))
+  (let
+    [validation : ProcessMaybeString (command-validation-error command)]
+    [info : ProcessMaybeStringInfo (maybe-string-info validation)]
+    (cond
+      [(maybe-string-info-present? info)
+        (child-error-public (error-from-runtime-kind 0 info.value))]
+      [(cfg
+          windows
+          (not (string.eq (& command.executable) (& image.path)))
+          false)
+        (child-error-public
+          (ProcessInvalidCommand
+            "process: a Windows sealed image launches only its own path"))]
+      [else
+        (let
+          [runtime : process_runtime.ProcessRuntimeCommand
+            (runtime-command command)]
+          (set! runtime.exec-image image.handle)
+          (apply-capture-limits
+            (child-from-runtime
+              (unsafe
+                (process_runtime.start-contained-command runtime)))
+            limits))])))
 
 ;: Attach validated stdout and stderr capture limits to a started contained child.
 (define (apply-capture-limits

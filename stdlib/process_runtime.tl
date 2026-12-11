@@ -2199,7 +2199,7 @@
   (define (linux-raw-pipe [address : i64]) : i64
     (let
       [injected : i64 (linux-injected-result process-linux-syscall-pipe)]
-      (if (!= injected process-linux-no-injection)
+      (if (not (= injected process-linux-no-injection))
         injected
         (cfg
           windows
@@ -2213,7 +2213,7 @@
   (define (linux-raw-memfd [name-address : i64] [flags : i64]) : i64
     (let
       [injected : i64 (linux-injected-result process-linux-syscall-memfd)]
-      (if (!= injected process-linux-no-injection)
+      (if (not (= injected process-linux-no-injection))
         injected
         (cfg
           windows
@@ -2236,7 +2236,7 @@
   (define (linux-raw-close [fd : i64]) : i64
     (let
       [injected : i64 (linux-injected-result process-linux-syscall-close)]
-      (if (!= injected process-linux-no-injection)
+      (if (not (= injected process-linux-no-injection))
         (begin
           (cfg
             windows
@@ -2264,7 +2264,7 @@
   (define (linux-raw-stdin-write [fd : i64] [address : i64] [count : i64]) : i64
     (let
       [injected : i64 (linux-injected-result process-linux-syscall-stdin-write)]
-      (if (!= injected process-linux-no-injection)
+      (if (not (= injected process-linux-no-injection))
         injected
         (cfg
           windows
@@ -2278,7 +2278,7 @@
   (define (linux-raw-exec-read [fd : i64] [address : i64] [count : i64]) : i64
     (let
       [injected : i64 (linux-injected-result process-linux-syscall-exec-read)]
-      (if (!= injected process-linux-no-injection)
+      (if (not (= injected process-linux-no-injection))
         injected
         (cfg
           windows
@@ -2321,7 +2321,7 @@
     (let
       [injected : i64
         (linux-injected-result process-linux-syscall-capture-seek)]
-      (if (!= injected process-linux-no-injection)
+      (if (not (= injected process-linux-no-injection))
         injected
         (cfg
           windows
@@ -2336,7 +2336,7 @@
     (let
       [injected : i64
         (linux-injected-result process-linux-syscall-capture-read)]
-      (if (!= injected process-linux-no-injection)
+      (if (not (= injected process-linux-no-injection))
         injected
         (cfg
           windows
@@ -2362,7 +2362,7 @@
     [old-address : i64]) : i64
     (let
       [injected : i64 (linux-injected-result kind)]
-      (if (!= injected process-linux-no-injection)
+      (if (not (= injected process-linux-no-injection))
         (begin
           (when
             (= kind process-linux-syscall-sigmask-restore)
@@ -2387,7 +2387,7 @@
   (define (linux-raw-sigpending [set-address : i64]) : i64
     (let
       [injected : i64 (linux-injected-result process-linux-syscall-sigpending)]
-      (if (!= injected process-linux-no-injection)
+      (if (not (= injected process-linux-no-injection))
         injected
         (cfg
           windows
@@ -2403,7 +2403,7 @@
     (let
       [injected : i64
         (linux-injected-result process-linux-syscall-sigtimedwait)]
-      (if (!= injected process-linux-no-injection)
+      (if (not (= injected process-linux-no-injection))
         (begin
           (cfg
             windows
@@ -3137,7 +3137,7 @@
   (define (linux-child-close [kind : i64] [fd : i64]) : i64
     (let
       [injected : i64 (linux-child-injected-result kind)]
-      (if (!= injected process-linux-no-injection)
+      (if (not (= injected process-linux-no-injection))
         injected
         (cfg
           windows
@@ -3162,7 +3162,7 @@
           (linux-child-injected-result kind)
           process-linux-no-injection)]
       [result : i64
-        (if (!= injected process-linux-no-injection)
+        (if (not (= injected process-linux-no-injection))
           injected
           (cfg
             windows
@@ -3186,7 +3186,7 @@
           (linux-child-injected-result process-linux-child-syscall-chdir)
           process-linux-no-injection)]
       [result : i64
-        (if (!= injected process-linux-no-injection)
+        (if (not (= injected process-linux-no-injection))
           injected
           (cfg
             windows
@@ -9006,6 +9006,11 @@
 (define process-image-not-executable : i64
   8)
 
+;: On Windows, the selected path is not the final path of the pinned file: it
+;: passes through a reparse point or is not in the normalized long form.
+(define process-image-indirect-path : i64
+  9)
+
 ;: Bytes copied per image read.
 (define process-image-chunk-bytes : i64
   65536)
@@ -9265,7 +9270,9 @@
           (while (= source -4)
             (set!
               source
-              (syscall 257 -100 (array-u8-addr (& path-cstr)) 524288 0)))
+              ;; O_CLOEXEC | O_NONBLOCK | O_NOCTTY: a FIFO or device swapped in
+              ;; cannot block the open; fstat then refuses it.
+              (syscall 257 -100 (array-u8-addr (& path-cstr)) 526592 0)))
           (when (< source 0) (return (image-failure process-image-io source)))
           (let
             [facts : ProcessLinuxImageStat (linux-image-stat source)]
@@ -9361,9 +9368,92 @@
               (windows-capture-error)]
             [else (cast (cast read : u32) : i64)]))))))
 
+;: Final DOS path of an open file, with every reparse point resolved.
+(cfg
+  windows
+  (unsafe
+    (extern (win-get-final-path-name
+      [handle : i64]
+      [buffer : (MutPtr u16)]
+      [capacity : u32]
+      [flags : u32]) : u32 (:symbol "GetFinalPathNameByHandleW"))))
+
+;: UTF-16 unit `i` of the first `count` units of `final`, or -1 past them.
+(cfg
+  windows
+  (define (windows-final-unit
+    [final : (& (__tl_dyn-array u16))]
+    [count : i64]
+    [i : i64]) : i64
+    (if (< i count)
+      (cast (array-ref final i) : i64)
+      -1)))
+
+;: Path byte `i`, ASCII case folded, with `/` read as `\`.
+(cfg
+  windows
+  (define (windows-path-unit [path : (& str)] [i : i64]) : i64
+    (let
+      [byte : i64 (cast (string.string-ref path i) : i64)]
+      (env-name-fold-byte
+        (if (= byte 47)
+          92
+          byte)))))
+
+;: Whether `count` UTF-16 units of `final`, a normalized final path from
+;: `GetFinalPathNameByHandleW`, name exactly `path`. The `\\?\` prefix is
+;: dropped and `\\?\UNC\` reads as `\\`; every remaining unit must be ASCII
+;: and equal the path byte after ASCII case folding, with `/` read as `\`.
+;: Any other spelling fails closed.
+(cfg
+  windows
+  (define (windows-final-path-names?
+    [final : (& (__tl_dyn-array u16))]
+    [count : i64]
+    [path : (& str)]) : bool
+    (let
+      [extended : bool
+        (and
+          (= (windows-final-unit final count 0) 92)
+          (= (windows-final-unit final count 1) 92)
+          (= (windows-final-unit final count 2) 63)
+          (= (windows-final-unit final count 3) 92))]
+      [unc : bool
+        (and
+          extended
+          (= (windows-final-unit final count 4) 85)
+          (= (windows-final-unit final count 5) 78)
+          (= (windows-final-unit final count 6) 67)
+          (= (windows-final-unit final count 7) 92))]
+      [from : i64 (cond [unc 8] [extended 4] [else 0])]
+      [lead : i64
+        (if unc
+          2
+          0)]
+      [same : bool
+        (and
+          (= (- count from) (- (string.string-length path) lead))
+          (or
+            (not unc)
+            (and
+              (= (windows-path-unit path 0) 92)
+              (= (windows-path-unit path 1) 92))))]
+      [i : i64 0]
+      (while (and same (< (+ from i) count))
+        (let
+          [u : i64 (windows-final-unit final count (+ from i))]
+          (if (and
+            (< u 128)
+            (= (env-name-fold-byte u) (windows-path-unit path (+ lead i))))
+            (set! i (+ i 1))
+            (set! same false))))
+      same)))
+
 ;: Pin the file at `path` with a read handle that denies write and delete
-;: sharing, so the path can be neither rewritten nor replaced while the
-;: handle lives. `CreateProcess` then loads exactly the pinned file.
+;: sharing, so the file can be neither rewritten nor replaced and no
+;: ancestor directory renamed while the handle lives. The handle's final path
+;: must equal `path`, so no reparse point lies on it; `CreateProcess`, which
+;: resolves `path` again, then loads exactly the pinned file.
 (cfg
   windows
   (unsafe
@@ -9386,8 +9476,25 @@
           (let
             [size : i64 -1]
             [prefix : (__tl_dyn-array u8) (__tl_make-array u8 2)]
+            [final : (__tl_dyn-array u16) (__tl_make-array u16 32768)]
+            [final-count : i64
+              (cast
+                (cast
+                  (win-get-final-path-name
+                    handle
+                    (__tl_array-data final)
+                    (cast 32768 : u32)
+                    (cast 0 : u32))
+                  : u32)
+                : i64)]
             [failure : ProcessRuntimeImage
               (cond
+                [(= final-count 0)
+                  (image-failure process-image-io (windows-capture-error))]
+                [(or
+                    (>= final-count 32768)
+                    (not (windows-final-path-names? (& final) final-count path)))
+                  (image-failure process-image-indirect-path 0)]
                 [(= (win-get-file-size-ex handle (ptr-addr-of size)) 0)
                   (image-failure process-image-io (windows-capture-error))]
                 [(> size max-bytes) (image-failure process-image-too-large 0)]

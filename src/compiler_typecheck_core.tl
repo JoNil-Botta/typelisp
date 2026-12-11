@@ -104623,6 +104623,11 @@
       [(or (Spanned inner _) (MacroExpansion inner _ _) (Ann inner _))
         (tc-arena-store-fresh? ctx collector bound inner limit)]
       [(or (Literal _) (Cast _ _) (Unary _ _) (Binary _ _ _)) true]
+      ;; Either branch is the value.
+      [(If _ yes no)
+        (and
+          (tc-arena-store-fresh? ctx collector bound yes limit)
+          (tc-arena-store-fresh? ctx collector bound no limit))]
       ;; A new array is allocated here; its elements start zeroed.
       [(or (MakeArray _ count) (FixedMakeArray _ count))
         (tc-arena-store-fresh? ctx collector bound count limit)]

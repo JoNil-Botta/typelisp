@@ -1064,6 +1064,7 @@
   (dst i64)
   (op CompilerIrUnOp)
   (src CompilerIrValue)
+  (mask CompilerIrMaybeValue)
   (lanes i64)
   (ty ast.AstType))
 
@@ -1443,13 +1444,14 @@
   (VectorBinOp
     (box (CompilerIrInstrVectorBinOpPayload dst op lhs rhs lanes ty))))
 
-(define (ir-instr-vector-un-op
+(define (ir-instr-vector-un-op-masked
   [dst : i64]
   [op : CompilerIrUnOp]
   [src : CompilerIrValue]
+  [mask : CompilerIrMaybeValue]
   [lanes : i64]
   [ty : ast.AstType]) : CompilerIrInstr
-  (VectorUnOp (box (CompilerIrInstrVectorUnOpPayload dst op src lanes ty))))
+  (VectorUnOp (box (CompilerIrInstrVectorUnOpPayload dst op src mask lanes ty))))
 
 (define (ir-instr-vector-prefix
   [dst : i64]
@@ -2490,8 +2492,9 @@
       [(compiler_ir_types.CompilerIrInstr.VectorBinOp (box (fields lhs rhs)))
         (compiler-ir-use-step value ,vector lhs ,@tail)
         (compiler-ir-use-step value ,vector rhs ,@tail)]
-      [(compiler_ir_types.CompilerIrInstr.VectorUnOp (box (fields src)))
-        (compiler-ir-use-step value ,vector src ,@tail)]
+      [(compiler_ir_types.CompilerIrInstr.VectorUnOp (box (fields src mask)))
+        (compiler-ir-use-step value ,vector src ,@tail)
+        (compiler-ir-use-step maybe ,mask mask ,@tail)]
       [(compiler_ir_types.CompilerIrInstr.VectorPrefix (box (fields src carry)))
         (compiler-ir-use-step value ,vector src ,@tail)
         (compiler-ir-use-step value ,scalar carry ,@tail)]
@@ -2761,11 +2764,12 @@
           lanes
           (compiler-ir-map-field ty ,@type-tail))]
       [(compiler_ir_types.CompilerIrInstr.VectorUnOp
-          (box (fields dst op src lanes ty)))
-        (ir-instr-vector-un-op
+          (box (fields dst op src mask lanes ty)))
+        (ir-instr-vector-un-op-masked
           (compiler-ir-map-field dst ,@def-tail)
           (clone-compiler-ir-un-op (& op))
           (compiler-ir-map-use value ,vector src ,@use-tail)
+          (compiler-ir-map-use maybe ,mask mask ,@use-tail)
           lanes
           (compiler-ir-map-field ty ,@type-tail))]
       [(compiler_ir_types.CompilerIrInstr.VectorPrefix
@@ -3217,7 +3221,11 @@
     [(VectorBinOp payload)
       (compiler-ir-value-push-var-id! out (& payload.lhs))
       (compiler-ir-value-push-var-id! out (& payload.rhs))]
-    [(VectorUnOp payload) (compiler-ir-value-push-var-id! out (& payload.src))]
+    [(VectorUnOp payload)
+      (compiler-ir-value-push-var-id! out (& payload.src))
+      (match (& payload.mask)
+        [(Some mask) (compiler-ir-value-push-var-id! out mask)]
+        [(No) unit])]
     [(VectorPrefix payload)
       (compiler-ir-value-push-var-id! out (& payload.src))
       (compiler-ir-value-push-var-id! out (& payload.carry))]
@@ -3608,7 +3616,10 @@
       (compiler-ir-use-borrowed-push! out vars? (Vector) (& payload.lhs))
       (compiler-ir-use-borrowed-push! out vars? (Vector) (& payload.rhs))]
     [(VectorUnOp payload)
-      (compiler-ir-use-borrowed-push! out vars? (Vector) (& payload.src))]
+      (compiler-ir-use-borrowed-push! out vars? (Vector) (& payload.src))
+      (match (& payload.mask)
+        [(Some mask) (compiler-ir-use-borrowed-push! out vars? (Mask) mask)]
+        [(No) unit])]
     [(VectorPrefix payload)
       (compiler-ir-use-borrowed-push! out vars? (Vector) (& payload.src))
       (compiler-ir-use-borrowed-push! out vars? (Scalar) (& payload.carry))]
@@ -8277,10 +8288,11 @@
         payload.lanes
         (ast.clone-ast-type (& payload.ty)))]
     [(VectorUnOp payload)
-      (ir-instr-vector-un-op
+      (ir-instr-vector-un-op-masked
         payload.dst
         (clone-compiler-ir-un-op (& payload.op))
         (compiler-ir-clone-value (& payload.src))
+        (clone-compiler-ir-maybe-value (& payload.mask))
         payload.lanes
         (ast.clone-ast-type (& payload.ty)))]
     [(VectorPrefix payload)
@@ -9517,13 +9529,17 @@
         (string.int->string lanes)
         " : "
         (compiler-ir-type-render structural-session type-segment-bases (& ty)))]
-    [(VectorUnOp (box (fields dst op src lanes ty)))
+    [(VectorUnOp (box (fields dst op src mask lanes ty)))
       (str_cat.str-cat
         (compiler-ir-dst-render dst)
         "vector_"
         (compiler-ir-un-op-render op)
         " "
         (compiler-ir-value-render src)
+        (match (& mask)
+          [(Some mask-val)
+            (str_cat.str-cat " mask " (compiler-ir-value-render mask-val))]
+          [(No) ""])
         " lanes "
         (string.int->string lanes)
         " : "

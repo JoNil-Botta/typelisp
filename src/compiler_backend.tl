@@ -2593,7 +2593,7 @@
           elem-ty
           (compiler-backend-emission-instr-diagnostic ctx source-instr)
           ctx.backend-state)]
-      [(VectorUnOp (box (fields dst op src lanes ty)))
+      [(VectorUnOp (box (fields dst op src mask lanes ty)))
         (be_simd.compiler-backend-emit-vector-unop
           (be_operand.compiler-backend-vector-mode (& ty) lanes)
           ctx.type-segment-bases
@@ -2601,6 +2601,7 @@
           dst
           op
           src
+          mask
           lanes
           ty
           (compiler-backend-emission-instr-diagnostic ctx source-instr)

@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/integration/spmd_math_sign.tl	stage2-spmd-simd-comparison,stage2-sde-fallback-spmd-simd	@corpus	Win64 AVX-512 sqrt temp callee-saved regression source in simd.d/c278-8348-win64.cases.

@@ -106825,7 +106825,11 @@
                         (ast.ast-expr-list-get (& args) index 0)
                         false)
                       (set! collector.exempt-borrow false))
-                    (tc-global-effect-push-items! collector (& args))))]
+                    (begin
+                      ;; An enclosing explicit call's exemption covers only
+                      ;; its own argument's borrow, not this call's.
+                      (when (> args.len 0) (set! collector.exempt-borrow false))
+                      (tc-global-effect-push-items! collector (& args)))))]
               [(Set name value)
                 (let
                   [is-local : bool

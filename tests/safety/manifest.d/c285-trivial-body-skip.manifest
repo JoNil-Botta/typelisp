@@ -1,0 +1,12 @@
+# Safety corpus cases: typecheck admits scalar-only bodies (and shared reference parameters passed straight to calls) without normalizing them (#11269); a near-trivial body with one owned value, borrow, mutable reference or arena scope is still normalized and rejected.
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+c285_trivial_move_after_move_reject|check-fail|tests/safety/c285_trivial_move_after_move_reject.tl|tests/safety/c285_trivial_move_after_move_reject.tl:7:19|error[E0208]: typecheck: use of moved value `b`
+c285_trivial_param_move_return_reject|check-fail|tests/safety/c285_trivial_param_move_return_reject.tl|tests/safety/c285_trivial_param_move_return_reject.tl:12:5|error[E0208]: typecheck: use of moved value `b`
+c285_trivial_local_borrow_return_reject|check-fail|tests/safety/c285_trivial_local_borrow_return_reject.tl|tests/safety/c285_trivial_local_borrow_return_reject.tl:4:3|error[E0205]: typecheck: reference value would escape lexical scope
+c285_trivial_arena_escape_reject|check-fail|tests/safety/c285_trivial_arena_escape_reject.tl|tests/safety/c285_trivial_arena_escape_reject.tl:4:21|error[E0205]: typecheck: region-tagged value cannot escape with-arena 'phase'
+c285_trivial_scalar_control_ok|run-exit|tests/safety/c285_trivial_scalar_control_ok.tl|42|-
+c285_trivial_ref_param_return_reject|check-fail|tests/safety/c285_trivial_ref_param_return_reject.tl|tests/safety/c285_trivial_ref_param_return_reject.tl:4:3|error[E0210]: typecheck: return type mismatch: expected (& a i64), found (& b i64); source lifetime `b` does not outlive required lifetime `a`
+c285_trivial_ref_param_assign_reject|check-fail|tests/safety/c285_trivial_ref_param_assign_reject.tl|tests/safety/c285_trivial_ref_param_assign_reject.tl:4:17|source lifetime `b` does not outlive required lifetime `a`
+c285_trivial_mut_param_twice_reject|check-fail|tests/safety/c285_trivial_mut_param_twice_reject.tl|tests/safety/c285_trivial_mut_param_twice_reject.tl:9:11|error[E0207]: typecheck: cannot mutably borrow borrowed place `m`
+c285_trivial_ref_param_call_ok|run-exit|tests/safety/c285_trivial_ref_param_call_ok.tl|42|-

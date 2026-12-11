@@ -7468,7 +7468,8 @@
       ;; W3: a String/Function/Bytes mov materialises as one
       ;; `leaq label(%rip)` and IS rematerialisable, so the spill-weight
       ;; discount must see it as a candidate (it was missing before).
-      (compiler-reg-remat-defn? (Mov 24 (String (box "heap")) (String)))
+      (compiler-reg-remat-defn?
+        (Mov 24 (String (ir.compiler-ir-payload "heap")) (String)))
       (compiler-reg-remat-defn? (irt.instr "%26 = mov fn@fn : u64"))
       (not (compiler-reg-remat-defn? (irt.instr "%25 = add 1, 2 : i64"))))))
 
@@ -7486,7 +7487,7 @@
         (& (U64))
         false)
       (reg.compiler-reg-remat-recompute-value?
-        (& (String (box "s")))
+        (& (String (ir.compiler-ir-payload "s")))
         (& (String))
         false)
       ;; W3 step (a): integer/bool/char literals at a type whose reload is
@@ -11126,7 +11127,7 @@
           (compiler-reg-test-instr-seq-prepend
             (Mov
               2
-              (String (box "heap"))
+              (String (ir.compiler-ir-payload "heap"))
               (ast.AstType.Ptr (ast.ty-node-push (& (ast.AstType.U8)))))
             (compiler-reg-test-instr-seq-prepend
               (Mov 3 (Var 0) (compiler-reg-i64-ty))

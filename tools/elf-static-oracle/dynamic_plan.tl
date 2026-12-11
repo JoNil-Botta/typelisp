@@ -159,9 +159,10 @@
         (native.LinuxX86_64)
         "x86_64-unknown-linux-gnu"
         (native.SysVAMD64)
-        (if dso?
-          (native.ElfSharedObject)
-          (native.PieExecutable))
+        (match output
+          [(bind.Dso) (native.ElfSharedObject)]
+          [(bind.DynamicExec) (native.DynamicExecutable)]
+          [(bind.Pie) (native.PieExecutable)])
         "oracle.dynamic-plan"
         (native.ProfileIdentity
           "oracle.glibc"
@@ -369,7 +370,8 @@
 
 ;; `--dynamic-link MODE OUT ENTRY MAP INPUT... [-- PROFILE-FILE...]`: link
 ;; objects, archives, DSOs and linker scripts, with the profile files those
-;; may name, into a PIE (`pie`) or a shared object (`dso`, ENTRY `-`) with this
+;; may name, into a PIE (`pie`), a dynamic ET_EXEC of non-PIC code (`exec`) or
+;; a shared object (`dso`, ENTRY `-`) with this
 ;; linker's dynamic image writer, under the glibc-style profile of `semantic`
 ;; with full RELRO and BIND_NOW, or a PIE without RELRO whose PLT binds lazily
 ;; (`pie-lazy`) (scripts/verify-elf-dynamic-image.sh). MAP is a VERSION map
@@ -383,14 +385,13 @@
         ""
         (string.copy (io.arg 4)))]
     [lazy : bool (string.eq (& mode) "pie-lazy")]
-    [executable : bool (or lazy (string.eq (& mode) "pie"))]
+    [exec : bool (string.eq (& mode) "exec")]
+    [executable : bool (or lazy exec (string.eq (& mode) "pie"))]
     [output : bind.Output
-      (if executable
-        (bind.Pie)
-        (bind.Dso))]
+      (cond [exec (bind.DynamicExec)] [executable (bind.Pie)] [else (bind.Dso)])]
     (unless
       (or executable (string.eq (& mode) "dso"))
-      (return (Err "--dynamic-link: MODE is pie, pie-lazy or dso")))
+      (return (Err "--dynamic-link: MODE is pie, pie-lazy, exec or dso")))
     (let
       [policy : bind.Policy
         (bind.Policy

@@ -11533,7 +11533,7 @@
     (if (string.eq reg "")
       (compiler-backend-float-memory-operand
         assignments
-        (& (compiler_ir_types.compiler-ir-clone-value value))
+        (& (deref value))
         fty
         backend-state)
       reg)))
@@ -11652,7 +11652,7 @@
           (str_cat.str-cat
             (be_operand.compiler-backend-load-value-asm
               assignments
-              (compiler_ir_types.compiler-ir-clone-value condition)
+              condition
               (string.copy (& gp))
               backend-state)
             (if picks-true?
@@ -11790,8 +11790,8 @@
                 dst
                 (&
                   (if picks-true?
-                    (compiler_ir_types.compiler-ir-clone-value on-true)
-                    (compiler_ir_types.compiler-ir-clone-value on-false)))
+                    (deref on-true)
+                    (deref on-false)))
                 (& base-reg)
                 (& mask-reg)
                 (& homes)
@@ -11873,7 +11873,7 @@
     dst
     on-true
     on-false
-    (& (Flag (compiler_ir_types.compiler-ir-clone-value condition)))
+    (& (Flag (deref condition)))
     fty
     backend-state))
 
@@ -11900,12 +11900,12 @@
         [_ false])]
     [x : compiler_ir_types.CompilerIrValue
       (if swap?
-        (compiler_ir_types.compiler-ir-clone-value cmp-rhs)
-        (compiler_ir_types.compiler-ir-clone-value cmp-lhs))]
+        (deref cmp-rhs)
+        (deref cmp-lhs))]
     [y : compiler_ir_types.CompilerIrValue
       (if swap?
-        (compiler_ir_types.compiler-ir-clone-value cmp-lhs)
-        (compiler_ir_types.compiler-ir-clone-value cmp-rhs))]
+        (deref cmp-lhs)
+        (deref cmp-rhs))]
     [strict? : bool
       (match op
         [(or (Lt) (Gt)) true]
@@ -15515,7 +15515,7 @@
   [false-label : i64]
   [fallthrough : be_state.CompilerBackendMaybeLabel]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
-  (match (& cond)
+  (match cond
     [(Bool b)
       (let
         [taken : i64
@@ -21480,8 +21480,7 @@
 (define (compiler-backend-binop-scavenge-exclude-for-op
   [op : (& op compiler_ir_types.CompilerIrBinOp)]) : (__tl_dyn-array String)
   (let
-    [op : compiler_ir_types.CompilerIrBinOp
-      (owned_view.compiler-owned-reference-shared-view op)]
+    [op : compiler_ir_types.CompilerIrBinOp (deref op)]
     [rax-extra : String
       (match (& op)
         [(or (Div) (Mod) (SafeDiv) (SafeMod) (Mul)) "%rax"]

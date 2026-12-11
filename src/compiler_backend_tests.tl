@@ -3508,11 +3508,7 @@
     [saved : EmitterScratch (emitter-scratch-save backend-state)]
     [instrs : ir.CompilerIrInstrSeq
       (compiler-backend-test-instr-seq-prepend
-        (ir.ir-instr-call-indirect-c
-          2
-          (ir.compiler-ir-clone-value (& func))
-          (Nil)
-          (I64))
+        (ir.ir-instr-call-indirect-c 2 func (Nil) (I64))
         (ir.compiler-ir-instr-seq-empty))]
     [blocks : ir.CompilerIrBlockList
       (ir.compiler-ir-blocks
@@ -9657,7 +9653,7 @@ high:
         (& (Function (ci.intern "walked_fn")))
         (&
           (ir.compiler-ir-value-seq-prepend
-            (& (String (box "walked-string")))
+            (& (String (ir.compiler-ir-payload "walked-string")))
             (&
               (ir.compiler-ir-value-seq-prepend
                 (& (F64 (compiler-backend-test-f64-bits "2.5")))
@@ -9669,7 +9665,7 @@ high:
     [worded : be_state.CompilerBackendProgramCollections
       (be_facts.compiler-backend-collect-instr-collections
         packed
-        (Word 1 (String (box "word-string")) 0 ty))]
+        (Word 1 (String (ir.compiler-ir-payload "word-string")) 0 ty))]
     (and
       (let
         [items (& worded.functions.items)]
@@ -9694,7 +9690,9 @@ high:
     (set!
       (array-ref call-array 0)
       (ir.CompilerIrValue.F64 (compiler-backend-test-f64-bits "8.5")))
-    (set! (array-ref call-array 1) (ir.CompilerIrValue.Bytes (box "arg-bytes")))
+    (set!
+      (array-ref call-array 1)
+      (ir.CompilerIrValue.Bytes (ir.compiler-ir-payload "arg-bytes")))
     (let
       [instrs : ir.CompilerIrInstrSeq
         (compiler-backend-test-instr-seq-prepend
@@ -9703,7 +9701,7 @@ high:
             (ci.intern "direct")
             (ir.compiler-ir-call-args-two
               (Function (ci.intern "call_fn"))
-              (String (box "call-string")))
+              (String (ir.compiler-ir-payload "call-string")))
             (I64))
           (compiler-backend-test-instr-seq-prepend
             (ir.ir-instr-call-indirect
@@ -9715,12 +9713,12 @@ high:
               (Phi
                 2
                 (ir.compiler-ir-phi-input-seq-prepend
-                  (String (box "phi-string"))
+                  (String (ir.compiler-ir-payload "phi-string"))
                   (ir.compiler-ir-label "entry")
                   (& (ir.compiler-ir-phi-input-seq-empty)))
                 (String))
               (compiler-backend-test-instr-seq-prepend
-                (Return (Some (Bytes (box "return-bytes"))))
+                (Return (Some (Bytes (ir.compiler-ir-payload "return-bytes"))))
                 (ir.compiler-ir-instr-seq-empty)))))]
       [blocks : ir.CompilerIrBlockList
         (ir.compiler-ir-blocks
@@ -9741,7 +9739,7 @@ high:
         (compiler-backend-test-global-seq-single
           "global_text"
           (String)
-          (String (box "global-string")))]
+          (String (ir.compiler-ir-payload "global-string")))]
       [collections : be_state.CompilerBackendProgramCollections
         (compiler-backend-collect-program-collections
           (Program
@@ -26449,9 +26447,7 @@ entry:
             (be_state.CompilerBackendPhiCopy.Copy
               dst
               (match source
-                [(Value val)
-                  (be_state.CompilerBackendPhiSource.Value
-                    (ir.compiler-ir-clone-value val))]
+                [(Value val) (be_state.CompilerBackendPhiSource.Value val)]
                 [(Temp slot) (be_state.CompilerBackendPhiSource.Temp slot)])
               (ast.clone-ast-type ty))])))
     (be_state.CompilerBackendPhiCopySeq slots copies.len)))

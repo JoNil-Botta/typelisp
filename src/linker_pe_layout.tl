@@ -146,9 +146,6 @@
           (let
             [r : (&mut p Span) (&mut (array-ref p.sections s.class))]
             (when
-              (and (= s.class input.resource) (> r.size 0) (> s.size 0))
-              (return (Err "multiple manifest resource trees")))
-            (when
               (and (= s.class input.pdata) (!= (% s.size 12) 0))
               (return (Err "partial runtime function")))
             (set!

@@ -328,7 +328,7 @@
         (array 1 0 1 3 4 1 3)
         (array 1 0 1 4 4 1 3)
         (array 1 0 2 0 6 0 1)
-        (array 1 0 2 1 6 0 2)
+        (array 1 0 2 1 5 1 2)
         (array 1 0 2 2 6 0 1)
         (array 1 0 2 3 6 0 1)
         (array 1 0 2 4 6 0 1)

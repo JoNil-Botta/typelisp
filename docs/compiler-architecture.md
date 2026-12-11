@@ -198,8 +198,15 @@ See [cross-compilation commands](packages.md#cross-compilation).
 
 The PE linker accepts section-number references to `.pdata` and rejects incoming
 address and section-offset relocations because sorting can move their target row.
-After relocation the linker sorts runtime functions and re-reads the image's
-headers, mapped extents, imports, unwind records, manifest resource and static
+[Windows resources](../src/linker_pe_resources.tl) from compiled `.res` inputs
+(recognized by their empty first header, as link.exe does) and from the
+`.rsrc`/`.rsrc$01` trees of live objects, whose data entries relocate into
+their payload sections, form one Type/Name/Language graph. A duplicate key
+fails with every source; no input takes precedence. The merged tree replaces
+the inputs as the image's only `.rsrc` contribution in lld-link's layout, with
+zero timestamps and the inputs' code pages. No resource compiler or converter
+runs. After relocation the linker sorts runtime functions and re-reads the image's
+headers, mapped extents, imports, unwind records, resource directory and static
 TLS template, index and callbacks. The fixed-base profile sets NX compatibility
 and strips base relocations. The driver writes the verified bytes into its
 private staging path before atomic replacement. The

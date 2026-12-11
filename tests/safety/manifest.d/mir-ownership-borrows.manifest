@@ -108,3 +108,5 @@ mir_shared_mut_reference_field_push_reject|check-fail|tests/safety/mir_shared_mu
 mir_shared_mut_reference_field_set_reject|check-fail|tests/safety/mir_shared_mut_reference_field_set_reject.tl|tests/safety/mir_shared_mut_reference_field_set_reject.tl:7:3|mutable borrow through a shared reference
 mir_holder_disjoint_lifetime_store_ok|run-exit|tests/safety/mir_holder_disjoint_lifetime_store_ok.tl|42|-
 mir_reborrow_returned_holder_ok|run-exit|tests/safety/mir_reborrow_returned_holder_ok.tl|42|-
+mir_reference_loop_passthrough_reissue_reject|check-fail|tests/safety/mir_reference_loop_passthrough_reissue_reject.tl|tests/safety/mir_reference_loop_passthrough_reissue_reject.tl:21:26|cannot assign to borrowed place `p.a[0]`
+mir_reference_loop_passthrough_reissue_ok|run-exit|tests/safety/mir_reference_loop_passthrough_reissue_ok.tl|42|-

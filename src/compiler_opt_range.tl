@@ -3494,20 +3494,10 @@
         (set! st.next-var (+ masked 1))
         (ir.compiler-ir-instr-builder-push!
           builder
-          (BinOp
-            masked
-            (BitAnd)
-            (ir.compiler-ir-clone-value rhs)
-            (I64 (- width 1))
-            count-ty))
+          (BinOp masked (BitAnd) rhs (I64 (- width 1)) count-ty))
         (ir.compiler-ir-instr-builder-push!
           builder
-          (BinOp
-            dst
-            op
-            (ir.compiler-ir-clone-value lhs)
-            (Var masked)
-            (ast.clone-ast-type ty))))]
+          (BinOp dst op lhs (Var masked) (ast.clone-ast-type ty))))]
     [_ (ir.compiler-ir-instr-builder-push! builder instr)]))
 
 (define (opt-range-rewrite-instr

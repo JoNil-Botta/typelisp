@@ -1393,6 +1393,34 @@
         [_ false])]
     [_ false]))
 
+;; A lone child `operation` refuses for its category.
+(define (typed-test-child-refused?
+  [store : (&mut store typed.TypedStore)]
+  [lease : (& lease (typed.TypedBodyLease intern))]
+  [type : typed.TypedTypeId]
+  [origin : typed.TypedOriginId]
+  [operation : typed.TypedOperation]
+  [child : typed.TypedOccurrenceId]) : bool
+  (let
+    [count : i64 store.occurrence-count]
+    [children : (__tl_dyn-array typed.TypedOccurrenceId)
+      (__tl_make-array child)]
+    [refused : bool
+      (match (typed.typed-occurrence-add!
+        store
+        lease
+        type
+        typed.TypedSyntax.Generated
+        origin
+        operation
+        (& children))
+        [(typed.TypedOccurrenceResult.Err error)
+          (match error
+            [(typed.TypedError.Shape) true]
+            [_ false])]
+        [_ false])]
+    (and refused (= store.occurrence-count count))))
+
 (define (typed-test-places?) : bool
   (let
     [intern-state : ci.InternCompatState
@@ -1539,6 +1567,37 @@
             [(typed.TypedError.Shape) true]
             [_ false])]
         [_ false])]
+    ;; `first` is a value: an acquisition or a borrow takes a formed place.
+    [value-children : bool
+      (and
+        (typed-test-child-refused?
+          (&mut store)
+          (& lease)
+          scalar
+          origin
+          (typed.TypedOperation.CopyPlace place)
+          first)
+        (typed-test-child-refused?
+          (&mut store)
+          (& lease)
+          scalar
+          origin
+          (typed.TypedOperation.MovePlace place)
+          first)
+        (typed-test-child-refused?
+          (&mut store)
+          (& lease)
+          scalar
+          origin
+          (typed.TypedOperation.Borrow false)
+          first)
+        (typed-test-child-refused?
+          (&mut store)
+          (& lease)
+          scalar
+          origin
+          (typed.TypedOperation.Borrow true)
+          first))]
     [bad-acquisition : bool
       (match (typed.typed-occurrence-add!
         (&mut store)
@@ -1660,6 +1719,7 @@
       value-category
       order
       bad-value
+      value-children
       bad-acquisition
       bad-result-type
       bad-arity

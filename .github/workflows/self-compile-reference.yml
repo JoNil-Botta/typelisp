@@ -12,9 +12,8 @@ name: Self-Compile Reference
 # workflow, with a measurement identity equal to its own; otherwise it measures
 # the base in place (compiler scaling instead falls back to its strict check).
 #
-# `scaling-ratchet` fails when main's compiler scaling measurements regress
-# beyond perf/compiler-scaling-budgets.tsv or the previous main reference, and
-# warns while a row is stale.
+# `scaling-ratchet` fails while main's compiler scaling measurements are
+# outside perf/compiler-scaling-budgets.tsv.
 #
 # `ledger` compares the landed merge with its PR's own reported cost, classifies
 # it, and carries the cumulative account forward from the anchor (the merge that
@@ -212,11 +211,10 @@ jobs:
 
   # The ratchet of perf/compiler-scaling-budgets.tsv. PR CI fails only the PR
   # that moves a scaling counter beyond its band (scripts/check-compiler-scaling.sh);
-  # main's own measurements, published by `measure`, are judged against the
-  # rows and the previous main reference: a regression against either fails,
-  # and a stale improvement warns until a PR refreshes the row. A separate
-  # job, so `measure` (whose success the self_compile and insn-exec consumers
-  # require) never depends on it.
+  # an improvement already on main is this job's to report: it fails while
+  # main's own measurements, published by `measure`, are outside a checked
+  # band, until a PR refreshes the row. A separate job, so `measure` (whose
+  # success the self_compile and insn-exec consumers require) never depends on it.
   scaling-ratchet:
     name: Compiler scaling ratchet
     needs: measure
@@ -225,9 +223,6 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-        with:
-          # The first parent names where the previous main reference is looked up.
-          fetch-depth: 2
 
       # A missing record (the measurement failed) must fail this job: the
       # download is allowed to miss so the check below fails with its reason.
@@ -240,8 +235,6 @@ jobs:
 
       - name: Check main's compiler scaling budgets
         shell: bash
-        env:
-          GH_TOKEN: }
         run: scripts/check-compiler-scaling.sh --main-check target/compiler-scaling-reference/record.tsv
 
   ledger:

@@ -287,10 +287,13 @@
 (define (store-dir) : String
   (let
     [dir : String (store.config-dir true)]
+    [wanted : String (store.config-dir false)]
     (when
       (string.eq (& dir) "")
-      (report
-        "no configuration root to store profiles in (set XDG_CONFIG_HOME or HOME)"))
+      (if (string.eq (& wanted) "")
+        (report
+          "no configuration root to store profiles in (set XDG_CONFIG_HOME or HOME)")
+        (report (& (str_cat.str-cat "cannot create profile store " wanted)))))
     dir))
 
 (define (store-linux
@@ -855,7 +858,14 @@
           (svec.new)
           (match (fs.try-read-dir (& dir))
             [(OkIoStringVector entries) entries.items]
-            [(ErrIoStringVector _) (svec.new)]))]
+            [(ErrIoStringVector (IoNotFound _)) (svec.new)]
+            [(ErrIoStringVector why)
+              (return
+                (fail
+                  (&
+                    (str_cat.str-cat
+                      "cannot list the stored profiles: "
+                      (io.error-message why)))))]))]
       [shown : (__tl_dyn-array Shown)
         (__tl_make-array Shown (svec.len (& names)))]
       [found : i64 0]
@@ -868,8 +878,7 @@
               (string.is-string-prefix-at
                 (& name)
                 ".profile"
-                (- (string.string-length (& name)) 8))
-              (not (string.contains (& name) ".stage.")))
+                (- (string.string-length (& name)) 8)))
             (match (store.load-any (& (fs.path-join (& dir) (& name))))
               [(Stale why)
                 (report

@@ -40,3 +40,32 @@ stdout not-contains tests/toolchain/windows/xwin
 exec env XDG_CONFIG_HOME="{{dir}}/config" "{{compiler}}" toolchain show --bogus
 exit nonzero
 stderr contains toolchain: unknown flag --bogus
+
+# A relocated configuration root behind a symbolic link holds the same store;
+# one that cannot be listed or created is an error, never an empty store.
+case toolchain-store-symlinked-root
+hosts linux
+exec mkdir -p "{{dir}}/relocated" "{{dir}}/loop/typelisp"
+exit 0
+exec ln -s relocated "{{dir}}/config"
+exit 0
+exec env XDG_CONFIG_HOME="{{dir}}/config" "{{compiler}}" toolchain import-windows --vc-lib "{{root}}/tests/toolchain/windows/xwin/crt/lib/x86_64" --ucrt-lib "{{root}}/tests/toolchain/windows/xwin/sdk/lib/ucrt/x86_64" --um-lib "{{root}}/tests/toolchain/windows/xwin/sdk/lib/um/x86_64" --linker "{{root}}/tests/toolchain/windows/xwin-tools/lld-link" --archiver "{{root}}/tests/toolchain/windows/xwin-tools/llvm-lib" --family llvm --toolset-version 14.44.35207 --sdk-version 10.0.26100.0 --crt-modes md --profile-id xwin --store
+exit 0
+stderr empty
+stdout contains stored xwin.md.console md.console
+exec env XDG_CONFIG_HOME="{{dir}}/relocated" "{{compiler}}" toolchain show
+exit 0
+stdout contains profile xwin.md.console mode md.console
+exec env XDG_CONFIG_HOME="{{dir}}/config" "{{compiler}}" toolchain show
+exit 0
+stderr empty
+stdout contains profile xwin.md.console mode md.console
+exec ln -s toolchain-profiles "{{dir}}/loop/typelisp/toolchain-profiles"
+exit 0
+exec env XDG_CONFIG_HOME="{{dir}}/loop" "{{compiler}}" toolchain show
+exit 1
+stdout empty
+stderr contains toolchain: cannot list the stored profiles: io:
+exec env XDG_CONFIG_HOME="{{dir}}/loop" "{{compiler}}" toolchain import-windows --vc-lib "{{root}}/tests/toolchain/windows/xwin/crt/lib/x86_64" --ucrt-lib "{{root}}/tests/toolchain/windows/xwin/sdk/lib/ucrt/x86_64" --um-lib "{{root}}/tests/toolchain/windows/xwin/sdk/lib/um/x86_64" --linker "{{root}}/tests/toolchain/windows/xwin-tools/lld-link" --archiver "{{root}}/tests/toolchain/windows/xwin-tools/llvm-lib" --family llvm --toolset-version 14.44.35207 --sdk-version 10.0.26100.0 --crt-modes md --profile-id xwin --store
+exit 1
+stderr contains toolchain: cannot create profile store {{dir}}/loop/typelisp/toolchain-profiles

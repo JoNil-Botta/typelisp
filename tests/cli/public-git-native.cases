@@ -17,7 +17,7 @@ git init -q --initial-branch=main dep
 git -C dep add .
 commit dep pinned
 git -C dep tag stable
-git -C dep tag -a -m annotated release
+git -C dep -c user.name=Fixture -c user.email=fixture@example.invalid tag -a -m annotated release
 git -C dep branch stable
 git -C dep rev-parse HEAD > pinned
 printf '%s\n' '(define (answer) : i64 43)' > dep/src/lib.tl

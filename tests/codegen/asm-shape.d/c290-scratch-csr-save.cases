@@ -1,0 +1,100 @@
+# opt2 assembly-shape gate for C290: the early divmod-scratch model reserves a
+# callee-saved register for a literal safe `%`, and the function's frame saves
+# it. The scavenger then takes that register for the hot dispatch arms instead
+# of parking a live value in an XMM register (or the frame) around every
+# operation. The fixture is a stack-bytecode interpreter whose arms all merge
+# into one literal modulus; two call sites keep it out of line.
+
+args --stdlib-root {{root}}/stdlib --stdlib-root {{root}}/src
+
+file c290_scratch_csr_save.tl
+(import stdlib.io)
+(import stdlib.string)
+
+(define vm-modulus : i64
+  1000000007)
+
+(defenum Inst
+  (PushInput)
+  (PushConst i64)
+  (Dup)
+  (AddOp)
+  (MulOp)
+  (XorOp))
+
+(define (vm-program) : (Array Inst 9)
+  (array
+    (PushInput)
+    (PushConst 1000003)
+    (MulOp)
+    (PushConst 98765)
+    (AddOp)
+    (Dup)
+    (MulOp)
+    (PushConst 54321)
+    (XorOp)))
+
+(define (vm-run [rounds : i64]) : i64
+  (let
+    [program : (Array Inst 9) (vm-program)]
+    [stack : (Array i64 2) (array 0 0)]
+    [round : i64 0]
+    [acc : i64 0]
+    (while (< round rounds)
+      (let
+        [input : i64 (% (+ (* round 2654435761) 12345) vm-modulus)]
+        [pc : i64 0]
+        [sp : i64 0]
+        (while (< pc 9)
+          (match (array-ref program pc)
+            [(PushInput)
+              (set! (array-ref stack sp) input)
+              (set! sp (+ sp 1))]
+            [(PushConst value)
+              (set! (array-ref stack sp) value)
+              (set! sp (+ sp 1))]
+            [(Dup)
+              (set! (array-ref stack sp) (array-ref stack (- sp 1)))
+              (set! sp (+ sp 1))]
+            [(AddOp)
+              (let
+                [b : i64 (array-ref stack (- sp 1))]
+                [a : i64 (array-ref stack (- sp 2))]
+                (set! (array-ref stack (- sp 2)) (% (+ a b) vm-modulus))
+                (set! sp (- sp 1)))]
+            [(MulOp)
+              (let
+                [b : i64 (array-ref stack (- sp 1))]
+                [a : i64 (array-ref stack (- sp 2))]
+                (set! (array-ref stack (- sp 2)) (% (* a b) vm-modulus))
+                (set! sp (- sp 1)))]
+            [(XorOp)
+              (let
+                [b : i64 (array-ref stack (- sp 1))]
+                [a : i64 (array-ref stack (- sp 2))]
+                (set! (array-ref stack (- sp 2)) (% (bit-xor a b) vm-modulus))
+                (set! sp (- sp 1)))])
+          (set! pc (+ pc 1)))
+        (set! acc (% (+ acc (array-ref stack 0)) vm-modulus)))
+      (set! round (+ round 1)))
+    acc))
+
+(define (main) : i64
+  (let
+    [rounds : i64 (string.>int (io.arg 1))]
+    (io.println "{}" (vm-run rounds))
+    (io.println "{}" (vm-run (+ rounds 1)))
+    0))
+end-file
+
+case scratch-csr-save
+source {{work}}/c290_scratch_csr_save.tl
+target linux-x86_64 windows-x86_64
+opt 2
+in fn _tl_c290_scratch_csr_save_vm_run
+count = 1 ^[[:space:]]+pushq %r15$
+count >= 1 ^[[:space:]]+popq %r15$
+count >= 3 ^[[:space:]]+movq \(%r[a-z0-9]+,%r[a-z0-9]+,8\), %r15$
+metric unnamed-pushed-csrs = 0
+not-match ^[[:space:]]+movq %r[a-z0-9]+, %xmm[0-9]+$
+not-match ^[[:space:]]+movq %xmm[0-9]+, %r[a-z0-9]+$

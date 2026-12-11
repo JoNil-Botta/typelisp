@@ -1523,10 +1523,11 @@
       0)))
 
 ;; A callee-saved reg must be saved by the prologue iff the allocator plan homes a
-;; value there, or it is Win64 SIMD scratch (above). Scavenge picks of
-;; callee-saved registers are restricted to the plan-saved set
-;; (scavenge-candidate-ok?'s plan-mask clause) or emergency-wrapped locally,
-;; so no dynamic callee-save tracking is needed -- and it would be unsound:
+;; value there, reserves it as early divmod scratch, or it is Win64 SIMD scratch
+;; (above). Scavenge picks of callee-saved registers are restricted to the
+;; plan-saved set (scavenge-candidate-ok?'s plan-mask clause) or
+;; emergency-wrapped locally, so no dynamic callee-save tracking is needed --
+;; and it would be unsound:
 ;; the prologue SAVE is emitted post-body (final set) while every RESTORE is emitted
 ;; inline during the body, so an early return would restore a partial set.
 ;; Callers select from the common Internal GP CSR order or the Win64 XMM CSR
@@ -1554,7 +1555,19 @@
       reg)
     (compiler-backend-win64-simd-scratch-reg?
       (be_state.compiler-backend-state-function-state backend-state)
-      reg)))
+      reg)
+    (and
+      (=
+        (cast assignments.address : i64)
+        (be_state.compiler-backend-function-state-i64
+          (be_state.compiler-backend-state-function-state backend-state)
+          be_state.compiler-backend-function-i64-emit-plan-address))
+      (!=
+        (bit-and
+          (compiler-backend-scratch-csr-save-mask
+            (be_state.compiler-backend-state-function-state backend-state))
+          (compiler-backend-plan-reg-id-bit reg))
+        0))))
 
 (define (compiler-backend-callee-save-order-reg-id [k : i64]) : i64
   (cond
@@ -3705,6 +3718,40 @@
         be_state.compiler-backend-scratch-bool-const-hoist-frame-rbx)
       (= reg compiler_abi.compiler-reg-id-rbx))))
 
+;; The callee-saved registers the installed plan reserves only as early divmod
+;; scratch (regalloc strips the model's synthetic homes) and the frame therefore
+;; saves, so the scavenger may hand them to the expansion. A frame-home magic
+;; hoist leaves %rbx saved and free at every site after its one store; when no
+;; home or hoisted constant owns %rbx, it is the expansion's sole dividend copy
+;; and the modeled scratch needs no save.
+(define (compiler-backend-scratch-csr-save-mask
+  [function-state : be_state.CompilerBackendFunctionState]) : i64
+  (let
+    [scratch : i64
+      (be_state.compiler-backend-function-state-i64
+        function-state
+        be_state.compiler-backend-function-i64-emit-scratch-csr-mask)]
+    [rbx-bit : i64 (shl 1 compiler_abi.compiler-reg-id-rbx)]
+    (if (and
+      (!= scratch 0)
+      (be_state.compiler-backend-function-scratch-bool?
+        function-state
+        be_state.compiler-backend-scratch-bool-const-hoist-frame-rbx)
+      (=
+        (bit-and
+          (be_state.compiler-backend-function-state-i64
+            function-state
+            be_state.compiler-backend-function-i64-emit-plan-reg-mask)
+          rbx-bit)
+        0)
+      (not
+        (compiler-backend-const-hoist-uses-reg-id-from?
+          function-state
+          compiler_abi.compiler-reg-id-rbx
+          0)))
+      0
+      scratch)))
+
 ;; The scalar register home of a value if it is a var the
 ;; allocator placed in a single GP register, else "". Used by the direct binop
 ;; path to source an operand straight from its home register instead of staging
@@ -4591,6 +4638,19 @@
 
 (define compiler-backend-scavenge-xmm-candidate-pool : (__tl_dyn-array i64)
   (compiler-backend-scavenge-xmm-candidates))
+
+;; Scavenge-pool bits of the registers a plan-reg-id mask names.
+(define (compiler-backend-scavenge-mask-of-plan-mask [plan-mask : i64]) : i64
+  (let
+    [out : i64 0]
+    (for [i
+      (iterator.range 0 (array-length compiler-backend-scavenge-candidate-pool))]
+      (let
+        [reg : i64 (array-ref compiler-backend-scavenge-candidate-pool i)]
+        (unless
+          (= (bit-and plan-mask (compiler-backend-plan-reg-id-bit reg)) 0)
+          (set! out (bit-or out (compiler-backend-scavenge-reg-id-bit reg))))))
+    out))
 
 (define (compiler-backend-callee-saved-reg? [reg : i64]) : bool
   (for [i (iterator.range 0 compiler-backend-scavenge-callee-list.len)]

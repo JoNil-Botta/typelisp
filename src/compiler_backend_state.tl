@@ -3221,8 +3221,13 @@
   30)
 (define compiler-backend-function-i64-direct-rsp-noff-floor : i64
   31)
-(define compiler-backend-function-i64-count : i64
+
+;; Callee-saved registers (plan-reg-id bits) the installed plan reserves only as
+;; early divmod scratch; see compiler-backend-scratch-csr-save-mask.
+(define compiler-backend-function-i64-emit-scratch-csr-mask : i64
   32)
+(define compiler-backend-function-i64-count : i64
+  33)
 (define compiler-backend-function-bool-current-fn-win64 : i64
   0)
 (define compiler-backend-function-bool-addr-of-forwarding-enabled : i64

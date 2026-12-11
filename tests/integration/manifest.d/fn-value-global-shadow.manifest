@@ -1,0 +1,11 @@
+# #11529: a bare name is classified by the current module's own binding, not by
+# a same-named declaration of a module imported earlier (both import orders).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+fn_value_global_shadow_first|all|0,1,2|tests/integration/fn_value_global_shadow/fn_value_globals_first.tl|42|-|-|shadow_globals.tl shadow_funs.tl|-
+fn_value_global_shadow_last|all|0,1,2|tests/integration/fn_value_global_shadow/fn_value_globals_last.tl|42|-|-|shadow_globals.tl shadow_funs.tl|-
+fn_global_fn_shadow_first|all|0,1,2|tests/integration/fn_value_global_shadow/fn_global_globals_first.tl|42|-|-|shadow_globals.tl shadow_funs.tl|-
+fn_global_fn_shadow_last|all|0,1,2|tests/integration/fn_value_global_shadow/fn_global_globals_last.tl|42|-|-|shadow_globals.tl shadow_funs.tl|-
+spmd_helper_shadow_first|all|0,1,2|tests/integration/fn_value_global_shadow/spmd_globals_first.tl|42|-|-|shadow_globals.tl shadow_funs.tl shadow_macro.tl|-
+spmd_helper_shadow_last|all|0,1,2|tests/integration/fn_value_global_shadow/spmd_globals_last.tl|42|-|-|shadow_globals.tl shadow_funs.tl shadow_macro.tl|-
+extern_value_global_shadow_first|all|0,1,2|tests/integration/fn_value_global_shadow/extern_globals_first.tl|42|-|-|shadow_globals.tl shadow_extern.tl benchmarks/extern_data_memory/baseline.c|stage-stdlib
+extern_value_global_shadow_last|all|0,1,2|tests/integration/fn_value_global_shadow/extern_globals_last.tl|42|-|-|shadow_globals.tl shadow_extern.tl benchmarks/extern_data_memory/baseline.c|stage-stdlib

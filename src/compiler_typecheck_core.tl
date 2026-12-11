@@ -79167,6 +79167,33 @@
           (tc-call-builtin-name ctx env raw-name arg-count)]
         (= builtin.arm 23)))))
 
+;; The symbol-table key of the value declaration NAME-ID names in this module. A
+;; macro global names its definition module's declaration. A plain name names
+;; the current module's declaration or unaliased import: its bare alias belongs
+;; to whichever module registered the spelling first (#11529). A name the module
+;; does not bind keeps its spelling.
+(define (tc-value-declaration-key-id [ctx : TcContext] [name-id : i64]) : i64
+  (let
+    [session : cis.InternStructuralSessionHandle
+      (tc-context-structural-session ctx)]
+    (cond
+      [(macro-hygiene-global-id? session name-id)
+        (tc-env-name-key-id session name-id)]
+      [(or
+          (csym.compiler-symbol-root-module-id? (tc-context-module-id ctx))
+          (tc-name-qualified-id? session name-id))
+        name-id]
+      [(csym.compiler-symbols-handle-found?
+          (csym.compiler-symbols-lookup-value-in-module-id-or
+            (tc-context-symbols ctx)
+            (tc-context-module-id ctx)
+            name-id
+            (csym.compiler-symbols-missing-handle)))
+        (csym.compiler-symbol-module-key-id-by-id
+          (tc-context-module-id ctx)
+          name-id)]
+      [else name-id])))
+
 (define (tc-spmd-inline-helper-resolve-name
   [ctx : TcContext]
   [env : TcTypeEnv]
@@ -79181,26 +79208,23 @@
           (tc-hygiene-name-text-id-for-session
             (tc-context-structural-session ctx)
             raw-name)]
-        [source-name-id : i64
-          (macro-hygiene-global-source-name-id-or
-            (tc-context-structural-session ctx)
-            raw-name
-            raw-name)]
         (cond
           [(tc-spmd-env-has-local-id? spmd-env raw-name) (Err "")]
           [(tc-hygiene-global-name-id?
               (tc-context-structural-session ctx)
               raw-name)
-            (Ok raw-text source-name-id)]
+            (Ok raw-text (tc-value-declaration-key-id ctx raw-name))]
           [(tc-name-qualified-id? (tc-context-structural-session ctx) raw-name)
             (Ok raw-text raw-name)]
           [else
-            (tc-source-name-lookup-key-with-field-check-lookup
+            (match (tc-source-name-lookup-key-with-field-check-lookup
               ctx
               env
               raw-text
               raw-name
-              true)]))]
+              true)
+              [(Ok text key) (Ok text (tc-value-declaration-key-id ctx key))]
+              [(Err message) (Err message)])]))]
     [_ (Err "")]))
 
 ;; A scalar math call can cross the ordinary ABI once per active lane when

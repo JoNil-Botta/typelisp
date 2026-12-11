@@ -9624,7 +9624,7 @@
             [(tc_core.macro-hygiene-global-id?
                 (tc_core.tc-context-structural-session ctx)
                 raw-name)
-              (Ok raw-text source-id)]
+              (Ok raw-text (tc_core.tc-value-declaration-key-id ctx raw-name))]
             [(tc_core.tc-hygiene-global-name? raw-text)
               (Ok (tc_core.tc-hygiene-global-call-name raw-text) source-id)]
             [(tc_core.tc-source-slash-qualified-id?
@@ -9633,12 +9633,15 @@
                 source-id)
               (Ok raw-text source-id)]
             [else
-              (tc_core.tc-source-name-lookup-key-with-field-check-lookup
+              (match (tc_core.tc-source-name-lookup-key-with-field-check-lookup
                 ctx
                 type-env
                 raw-text
                 source-id
-                true)]))]
+                true)
+                [(Ok text key)
+                  (Ok text (tc_core.tc-value-declaration-key-id ctx key))]
+                [(Err message) (Err message)])]))]
       [_ (Err "")])))
 
 (define (lower-spmd-inline-helper-lookup-resolved
@@ -22281,28 +22284,24 @@
 
 ;; The symbol table is keyed by the module key (module/name) and the bare source
 ;; name alias, never by the `::` logical/mangled name returned by
-;; lower-resolve-name. Look up the bare source name so a function used as a value
-;; lowers to CompilerIrValue.Function (its closure-descriptor address) instead of falling
-;; through to CompilerIrValue.Global (which would load the function's code bytes and
+;; lower-resolve-name. Look up the source name in the current module so a
+;; function used as a value lowers to CompilerIrValue.Function (its
+;; closure-descriptor address) instead of falling through to
+;; CompilerIrValue.Global (which would load the function's code bytes and
 ;; miscompile an indirect call through it).
 (define (lower-symbol-function-value-id?
   [ctx : tc_core.TcContext]
   [name-id : i64]) : bool
-  (tc_core.tc-global-function-symbol?
-    ctx
-    (csym.compiler-symbols-lookup-value-id-or
-      (tc_core.tc-context-symbols ctx)
-      name-id
-      (csym.compiler-symbols-missing-handle))))
+  (tc_core.tc-global-function-symbol? ctx (lower-value-handle-id ctx name-id)))
 
 (define (lower-extern-value-decl-id? [ctx : tc_core.TcContext] [name-id : i64]) : bool
+  (lower-extern-value-decl-handle? ctx (lower-value-handle-id ctx name-id)))
+
+(define (lower-extern-value-decl-handle?
+  [ctx : tc_core.TcContext]
+  [handle : i64]) : bool
   (let
     [symbols : (& ctx csym.CompilerSymbols) (tc_core.tc-context-symbols ctx)]
-    [handle : i64
-      (csym.compiler-symbols-lookup-value-id-or
-        symbols
-        name-id
-        (csym.compiler-symbols-missing-handle))]
     (if (and
       (csym.compiler-symbols-handle-found? handle)
       (=
@@ -22333,37 +22332,39 @@
         env
         name-id
         (csym.compiler-symbols-missing-handle))]
-    (cond
-      [(csym.compiler-symbols-handle-found? local-id)
-        (Ok (Expr state (Var local-id) ty))]
-      [(lower-extern-value-decl-id?
-          ctx
-          (lower-hygiene-root-source-id ctx name-id))
-        (match (lower-state-alloc-var state)
-          [(Alloc allocated var-id)
-            (Ok
-              (Expr
-                (lower-state-emit
-                  allocated
-                  (Mov
-                    var-id
-                    (Global (lower-resolve-name-symbol-id allocated name-id))
-                    (deref (& ty))))
-                (Var var-id)
-                ty))])]
-      [(and
-          (lower-function-type? ty)
-          (lower-symbol-function-value-id?
-            ctx
-            (lower-hygiene-root-source-id ctx name-id)))
-        (Ok
-          (Expr
-            state
-            (Function (lower-resolve-name-symbol-id state name-id))
-            ty))]
-      [else
-        (Ok
-          (Expr state (Global (lower-resolve-name-symbol-id state name-id)) ty))])))
+    (when
+      (csym.compiler-symbols-handle-found? local-id)
+      (return (Ok (Expr state (Var local-id) ty))))
+    (let
+      [handle : i64 (lower-value-handle-id ctx name-id)]
+      (cond
+        [(lower-extern-value-decl-handle? ctx handle)
+          (match (lower-state-alloc-var state)
+            [(Alloc allocated var-id)
+              (Ok
+                (Expr
+                  (lower-state-emit
+                    allocated
+                    (Mov
+                      var-id
+                      (Global (lower-resolve-name-symbol-id allocated name-id))
+                      (deref (& ty))))
+                  (Var var-id)
+                  ty))])]
+        [(and
+            (lower-function-type? ty)
+            (tc_core.tc-global-function-symbol? ctx handle))
+          (Ok
+            (Expr
+              state
+              (Function (lower-resolve-name-symbol-id state name-id))
+              ty))]
+        [else
+          (Ok
+            (Expr
+              state
+              (Global (lower-resolve-name-symbol-id state name-id))
+              ty))]))))
 
 (define (lower-lambda-captures-env?
   [expr-bases : i64]
@@ -24998,6 +24999,14 @@
   (csym.compiler-symbols-handle-found?
     (lower-top-level-value-handle-id ctx name-id)))
 
+;; The value declaration a non-local NAME-ID names. The bare spelling alone can
+;; reach another module's same-named declaration (#11529).
+(define (lower-value-handle-id [ctx : tc_core.TcContext] [name-id : i64]) : i64
+  (csym.compiler-symbols-lookup-value-id-or
+    (tc_core.tc-context-symbols ctx)
+    (tc_core.tc-value-declaration-key-id ctx name-id)
+    (csym.compiler-symbols-missing-handle)))
+
 ;; A bare `stdlib.string` helper spelling (`string-concat`, `string-eq`, ...)
 ;; is shadowed only by a local or by the definition an ordinary call of that
 ;; spelling reaches through the lowering name cache: one the current module
@@ -25045,25 +25054,7 @@
   [ctx : tc_core.TcContext]
   [name-id : i64]) : bool
   (let
-    [symbols : (& ctx csym.CompilerSymbols) (tc_core.tc-context-symbols ctx)]
-    [module : String (tc_core.tc-context-module ctx)]
-    [module-id : i64 (tc_core.tc-context-module-id ctx)]
-    [handle : i64
-      (if (and
-        (> (string.string-length module) 0)
-        (not
-          (tc_core.tc-name-qualified-id?
-            (tc_core.tc-context-structural-session ctx)
-            name-id)))
-        (csym.compiler-symbols-lookup-value-in-module-id-or
-          symbols
-          module-id
-          name-id
-          (csym.compiler-symbols-missing-handle))
-        (csym.compiler-symbols-lookup-value-id-or
-          symbols
-          name-id
-          (csym.compiler-symbols-missing-handle)))]
+    [handle : i64 (lower-top-level-value-handle-id ctx name-id)]
     (if (csym.compiler-symbols-handle-found? handle)
       (let
         [kind : i64 (csym.compiler-symbol-handle-kind handle)]
@@ -25077,11 +25068,7 @@
   [ctx : tc_core.TcContext]
   [lookup-id : i64]) : bool
   (let
-    [handle : i64
-      (csym.compiler-symbols-lookup-value-id-or
-        (tc_core.tc-context-symbols ctx)
-        (lower-hygiene-root-source-id ctx lookup-id)
-        (csym.compiler-symbols-missing-handle))]
+    [handle : i64 (lower-value-handle-id ctx lookup-id)]
     (if (csym.compiler-symbols-handle-found? handle)
       (let
         [kind : i64 (csym.compiler-symbol-handle-kind handle)]
@@ -25095,11 +25082,7 @@
   [ctx : tc_core.TcContext]
   [lookup-id : i64]) : bool
   (let
-    [handle : i64
-      (csym.compiler-symbols-lookup-value-id-or
-        (tc_core.tc-context-symbols ctx)
-        (lower-hygiene-root-source-id ctx lookup-id)
-        (csym.compiler-symbols-missing-handle))]
+    [handle : i64 (lower-value-handle-id ctx lookup-id)]
     (and
       (csym.compiler-symbols-handle-found? handle)
       (=
@@ -34571,11 +34554,7 @@
     [(lower-c-abi-runtime-handle-extern? name) false]
     [else
       (let
-        [handle : i64
-          (csym.compiler-symbols-lookup-value-id-or
-            (tc_core.tc-context-symbols ctx)
-            name-id
-            (csym.compiler-symbols-missing-handle))]
+        [handle : i64 (lower-value-handle-id ctx name-id)]
         (and
           (csym.compiler-symbols-handle-found? handle)
           (=
@@ -69746,11 +69725,7 @@
   [ctx : tc_core.TcContext]
   [name-id : i64]) : bool
   (let
-    [handle : i64
-      (csym.compiler-symbols-lookup-value-id-or
-        (tc_core.tc-context-symbols ctx)
-        name-id
-        (csym.compiler-symbols-missing-handle))]
+    [handle : i64 (lower-value-handle-id ctx name-id)]
     (and
       (csym.compiler-symbols-handle-found? handle)
       (=
@@ -69763,11 +69738,7 @@
   [ctx : tc_core.TcContext]
   [name-id : i64]) : bool
   (let
-    [handle : i64
-      (csym.compiler-symbols-lookup-value-id-or
-        (tc_core.tc-context-symbols ctx)
-        name-id
-        (csym.compiler-symbols-missing-handle))]
+    [handle : i64 (lower-value-handle-id ctx name-id)]
     (and
       (csym.compiler-symbols-handle-found? handle)
       (=
@@ -77311,10 +77282,7 @@
                                   (csym.compiler-symbols-lookup-value-id-or
                                     (tc_core.tc-context-symbols decl-ctx)
                                     logical-id
-                                    (csym.compiler-symbols-lookup-value-id-or
-                                      (tc_core.tc-context-symbols decl-ctx)
-                                      name
-                                      (csym.compiler-symbols-missing-handle)))
+                                    (lower-value-handle-id decl-ctx name))
                                   (& params)
                                   (& ret)
                                   body

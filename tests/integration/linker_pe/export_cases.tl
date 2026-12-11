@@ -16,6 +16,7 @@
 (import linker_pe_exports as ex)
 (import linker_pe_exports_test_dump as dump)
 (import linker_pe_static as linker)
+(import linker_pe_manifest as mf)
 (import linker_pe_base_reloc as reloc)
 (import stdlib.byte_buf as buf)
 (import stdlib.fs)
@@ -98,6 +99,7 @@
   (match (linker.link-with-exports
     object
     (& (process.args-empty))
+    (& (mf.none))
     0
     false
     rebase

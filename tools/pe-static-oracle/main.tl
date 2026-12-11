@@ -1,6 +1,7 @@
 ;; Exercise raw COFF inputs that public source builds cannot express, and
 ;; independently corrupt verified output while retaining the original claims.
 (import linker_pe_static as linker)
+(import linker_pe_manifest as mf)
 (import linker_pe_exports as ex)
 (import linker_pe_export_policy as policy)
 (import linker_pe_verify as verify)
@@ -61,6 +62,7 @@
         (linker.resolve-image
           object
           (& (process.args-empty))
+          (& (mf.default))
           (&mut s)
           (&mut (resolve.inspection false))))]
     [raw (buf.to-array (buf.from-bytes (buf.as-bytes (& verified.bytes))))]
@@ -294,7 +296,12 @@
     (let
       [g
         (try
-          (linker.resolve-graph (io.arg 2) (& libs) (&mut state) (&mut inspect)))]
+          (linker.resolve-graph
+            (io.arg 2)
+            (& libs)
+            (& (mf.default))
+            (&mut state)
+            (&mut inspect)))]
       [request : linker.DebugDirectory
         (if pair
           (linker.DebugDirectory.CodeView
@@ -358,6 +365,26 @@
         (io.stdout-write (buf.str-as-bytes (& text)))
         (Ok))]))
 
+;; Link OBJECT into IMAGE with the archives and `.res` files after them, from
+;; argument `first` on.
+(define (link-main [first : i64] [manifest : mf.Request]) : graph.Status
+  (let
+    [libs (process.args-empty)]
+    [i (- (io.arg-count) 1)]
+    (while (>= i (+ first 2))
+      (set! libs (process.args-cons (string.copy (io.arg i)) libs))
+      (-= i 1))
+    (match (linker.link
+      (io.arg first)
+      (& libs)
+      (& manifest)
+      0
+      false
+      (& (fs.basename (io.arg (+ first 1))))).result
+      [(Failed e) (graph.Status.Err e.message)]
+      [(NeedsHost e) (graph.Status.Err e)]
+      [(Linked image) (write-image (& image) (io.arg (+ first 1)))])))
+
 (define (main) : i64
   (match (cond
     [(string.eq (io.arg 1) "--mutations") (mutations (io.arg 2))]
@@ -382,6 +409,7 @@
         (match (linker.link-with-exports
           (io.arg 2)
           (& libs)
+          (& (mf.default))
           0
           false
           (reloc.Dynamic)
@@ -391,22 +419,14 @@
           [(Failed e) (graph.Status.Err e.message)]
           [(NeedsHost e) (graph.Status.Err e)]
           [(Linked image) (write-image (& image) (io.arg 3))]))]
-    [else
-      (let
-        [libs (process.args-empty)]
-        [i (- (io.arg-count) 1)]
-        (while (>= i 3)
-          (set! libs (process.args-cons (string.copy (io.arg i)) libs))
-          (-= i 1))
-        (match (linker.link
-          (io.arg 1)
-          (& libs)
-          0
-          false
-          (& (fs.basename (io.arg 2)))).result
-          [(Failed e) (graph.Status.Err e.message)]
-          [(NeedsHost e) (graph.Status.Err e)]
-          [(Linked image) (write-image (& image) (io.arg 2))]))])
+    [(string.eq (io.arg 1) "--no-manifest") (link-main 2 (mf.none))]
+    ;; A supplied manifest file, then the ordinary operands.
+    [(string.eq (io.arg 1) "--manifest")
+      (match (io.try-read-file (io.arg 2))
+        [(ErrIoBytes error) (graph.Status.Err (io.error-message error))]
+        [(OkIoBytes contents)
+          (link-main 3 (mf.supplied (buf.to-string contents) (io.arg 2)))])]
+    [else (link-main 1 (mf.default))])
     [(Ok) 0]
     [(Err e)
       (io.stderr-write-line (buf.str-as-bytes (& e)))

@@ -519,31 +519,39 @@ grep -F 'ExceptionHandler (0x1)' "$RUN/unwind.records" >/dev/null
 execute "$RUN/unwind.exe"
 cmp "$RUN/main.exe" "$RUN/again.exe"
 
-# Windows resources merge with no resource compiler or converter in the link.
-# llvm-rc compiles the `.res` inputs; the fixture object carries its own
-# `.rsrc$01`/`.rsrc$02` tree. The merged directory decodes like lld-link's for
-# the same resources (lld-link takes those two from `tree.res`, as it merges
-# no object tree with `.res` files). Moving them from the object to the
-# `.res` file, or reordering the inputs, leaves the image byte-identical. A
-# duplicate Type/Name/Language names both sources. On Windows every resource
-# is found through FindResourceExW with its exact bytes and the merged
-# manifest's UTF-8 code page is active.
+# Windows resources merge with no resource compiler, converter or manifest
+# tool in the link. llvm-rc compiles the `.res` inputs; the fixture object
+# carries its own `.rsrc$01`/`.rsrc$02` tree; the linker adds its default
+# manifest. The merged directory decodes like lld-link's for the same
+# resources (lld-link takes the tree from `tree.res`, as it merges no object
+# tree with `.res` files, and the manifest from `manifest.res`). Moving the
+# tree to a `.res` file, reordering the inputs, or supplying the default
+# manifest as an input resource instead leaves the image byte-identical; that
+# last image is the drift check for `pe_manifest_res`, the copy every hand
+# link of compiler output passes. A
+# duplicate Type/Name/Language, the default manifest included, names every
+# source. On Windows every resource is found through FindResourceExW with its
+# exact bytes, and GetACP() is 65001 under the default manifest and not under
+# a supplied one without the UTF-8 code page.
 RES="$RUN/resources"
 mkdir "$RES"
 pe_resource_inputs "$RES"
 (cd "$RES" &&
     clang --target=x86_64-pc-windows-msvc -c "$ROOT/tools/pe-static-oracle/resources.s" -o tree.obj &&
-    clang --target=x86_64-pc-windows-msvc -Wa,-defsym,no_tree=1 -c "$ROOT/tools/pe-static-oracle/resources.s" -o notree.obj)
+    clang --target=x86_64-pc-windows-msvc -Wa,-defsym,no_tree=1 -c "$ROOT/tools/pe-static-oracle/resources.s" -o notree.obj &&
+    clang --target=x86_64-pc-windows-msvc -Wa,-defsym,ansi=1 -c "$ROOT/tools/pe-static-oracle/resources.s" -o ansi.obj)
 printf 'LIBRARY kernel32.dll\nEXPORTS\nExitProcess\nFindResourceExW\nGetACP\nLoadResource\nLockResource\nSizeofResource\n' \
     > "$RES/kernel32.def"
 llvm-lib -nologo -machine:x64 "-def:$RES/kernel32.def" "-out:$RES/kernel32.lib"
 "$RUN/oracle.exe" "$RES/tree.obj" "$RES/tree.exe" "$RES/app.res" "$RES/kernel32.lib"
 "$RUN/oracle.exe" "$RES/notree.obj" "$RES/split.exe" "$RES/app.res" "$RES/tree.res" "$RES/kernel32.lib"
 "$RUN/oracle.exe" "$RES/notree.obj" "$RES/reversed.exe" "$RES/tree.res" "$RES/app.res" "$RES/kernel32.lib"
-cmp "$RES/tree.exe" "$RES/split.exe"
-cmp "$RES/tree.exe" "$RES/reversed.exe"
-lld-link -nologo -entry:_tl_start -subsystem:console -nodefaultlib -dynamicbase:no "$RES/notree.obj" \
-    "$RES/app.res" "$RES/tree.res" "$RES/kernel32.lib" "-out:$RES/lld.exe" > "$RES/lld.log" 2>&1 ||
+"$RUN/oracle.exe" --no-manifest "$RES/tree.obj" "$RES/input.exe" "$RES/manifest.res" "$RES/app.res" "$RES/kernel32.lib"
+for same in split reversed input; do
+    cmp "$RES/tree.exe" "$RES/$same.exe"
+done
+lld-link -nologo -entry:_tl_start -subsystem:console -nodefaultlib -dynamicbase:no -manifest:no "$RES/notree.obj" \
+    "$RES/app.res" "$RES/tree.res" "$RES/manifest.res" "$RES/kernel32.lib" "-out:$RES/lld.exe" > "$RES/lld.log" 2>&1 ||
     { cat "$RES/lld.log" >&2; exit 1; }
 resource_tree() {
     llvm-readobj --coff-resources "$1" | tr -d '\r' | grep -vE '^File:|Base Table Address:|DataRVA:'
@@ -551,15 +559,29 @@ resource_tree() {
 resource_tree "$RES/tree.exe" > "$RES/tree.txt"
 resource_tree "$RES/lld.exe" > "$RES/lld.txt"
 diff -u "$RES/lld.txt" "$RES/tree.txt"
-grep -F 'Total Number of Resources: 10' "$RES/tree.txt" >/dev/null
-if "$RUN/oracle.exe" "$RES/tree.obj" "$RES/twice.exe" "$RES/tree.res" "$RES/kernel32.lib" 2> "$RES/twice.log"; then
-    echo 'a duplicate resource linked' >&2
-    exit 1
-fi
-for source in 'duplicate resource "ASM"/5/1033 in tree.res: ".res" at +0x20' 'primary object: ".rsrc$01" at +0x80'; do
-    grep -F "$source" "$RES/twice.log" >/dev/null || { cat "$RES/twice.log" >&2; exit 1; }
-done
+grep -F 'Total Number of Resources: 11' "$RES/tree.txt" >/dev/null
+rejected_link() {
+    log=$1
+    shift
+    if "$RUN/oracle.exe" "$@" 2> "$RES/$log.log"; then
+        echo "resource link $log succeeded" >&2
+        exit 1
+    fi
+}
+rejected_link twice "$RES/tree.obj" "$RES/twice.exe" "$RES/tree.res" "$RES/kernel32.lib"
+rejected_link manifest-twice "$RES/tree.obj" "$RES/manifests.exe" "$RES/manifest.res" "$RES/kernel32.lib"
+printf '<?xml version="1.0"?><!DOCTYPE assembly SYSTEM "x.dtd"><assembly/>' > "$RES/dtd.xml"
+rejected_link dtd --manifest "$RES/dtd.xml" "$RES/tree.obj" "$RES/dtd.exe" "$RES/kernel32.lib"
+expect_log() {
+    grep -F "$2" "$RES/$1.log" >/dev/null || { cat "$RES/$1.log" >&2; exit 1; }
+}
+expect_log twice 'duplicate resource "ASM"/5/1033 in tree.res: ".res" at +0x20; primary object: ".rsrc$01" at +0x'
+expect_log manifest-twice \
+    'duplicate resource 24/1/1033 in manifest.res: ".res" at +0x20; default manifest: ".res" at +0x20'
+expect_log dtd 'dtd.xml": supplied manifest declares a document type or entity'
+"$RUN/oracle.exe" --manifest "$RES/ansi.xml" "$RES/ansi.obj" "$RES/ansi.exe" "$RES/app.res" "$RES/kernel32.lib"
 execute "$RES/tree.exe"
+execute "$RES/ansi.exe"
 
 # Discarded CodeView relocations cannot pull in another definition. A live
 # reference into that metadata or a corrupt debug section extent must fail.

@@ -32,7 +32,7 @@
   (step-seconds i64))
 
 (define config : Config
-  (Config "" "" (proc.Toolchain "" "" "" "") "" 1 120 30))
+  (Config "" "" (proc.Toolchain "" "" "" "" "") "" 1 120 30))
 (define matrix : cells.Vec
   (cells.new))
 (define cases : rows.Vec

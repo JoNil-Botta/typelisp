@@ -67,6 +67,7 @@ prepare_tools() {
     RUNNER_AS=$(ci_gate_runner_tool "$RUNNER_AS") || fail "cannot resolve assembler path"
     RUNNER_LD=$(ci_gate_runner_tool "$RUNNER_LD") || fail "cannot resolve linker path"
     RUNNER_ARCHIVE=$(ci_gate_runner_path "$STDLIB_ARCHIVE_PATH") || fail "cannot resolve archive path"
+    RUNNER_MANIFEST=$(ci_gate_runner_manifest "$WORKDIR/manifest") || fail "cannot write the default manifest"
     ci_timing_run native-runner build ci_gate_runner_build || fail "cannot build native gate runner"
 }
 
@@ -1255,7 +1256,7 @@ run_exec_chunk_job() {
     ci_timing_run "$_job" runtime env MSYS2_ARG_CONV_EXCL='*' "$CI_GATE_RUNNER" safety \
         "$JOBS_DIR_HOST/$_job.meta" "$JOBS_DIR_HOST/$_job.checked" \
         "$JOBS_DIR_HOST/run-compile-${_job#run-exec-}.artifacts" \
-        "$RUNNER_AS" "$RUNNER_LD" "$RUNNER_ARCHIVE" 268435456
+        "$RUNNER_AS" "$RUNNER_LD" "$RUNNER_ARCHIVE" 268435456 "$RUNNER_MANIFEST"
 }
 
 bounded_pool_run_job() {

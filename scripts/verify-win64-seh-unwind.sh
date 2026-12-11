@@ -22,6 +22,7 @@ ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT"
 
 . "$ROOT/scripts/lib-gate.sh"
+. "$ROOT/scripts/lib-pe-resources.sh"
 
 case "$(uname -s)" in
     MINGW* | MSYS* | CYGWIN*) ;;
@@ -151,8 +152,11 @@ for entry in tl_seh_victim_framed tl_seh_victim_fpo; do
     ' "$WORK/fixture.s" || fail "$entry is not a stack-neutral leaf into the shared Platform frame"
 done
 
+# The driver's default manifest (scripts/lib-pe-resources.sh).
+pe_manifest_res "$WORK" || fail "cannot write the default manifest"
 lld-link -NOLOGO \
     "$(cygpath -aw "$WORK/fixture.obj")" \
+    "$(cygpath -aw "$WORK/manifest.res")" \
     "$(cygpath -aw "$WORK/driver.obj")" \
     "-OUT:$(cygpath -aw "$WORK/fixture.exe")" \
     -SUBSYSTEM:CONSOLE -ENTRY:_tl_start -NODEFAULTLIB kernel32.lib ntdll.lib

@@ -30,6 +30,7 @@
 (import compiler_assemble_linux_x64 as linux_asm)
 (import linker_elf_static as static_elf)
 (import linker_pe_static as static_pe)
+(import linker_pe_manifest as pe_manifest)
 (import linker_pe_pair as pe_pair)
 (import linker_static_graph as link_graph)
 (import compiler_assemble_windows_x64 as windows_asm)
@@ -1858,6 +1859,12 @@
   (:cold) : String
   (source-tool-replace-extension (string.copy bin-path) ".pdb"))
 
+;; The host linker takes the internal linker's default manifest as a compiled
+;; `.res` file beside the object, so both routes embed the same RT_MANIFEST.
+(define (source-tool-windows-manifest-path [obj-path : (& str)])
+  (:cold) : String
+  (str_cat.str-cat (string.copy obj-path) ".manifest.res"))
+
 (define (source-tool-windows-linker-args
   [obj-path : String]
   [bin-path : String]
@@ -1866,26 +1873,29 @@
   [pdb-name : String])
   (:cold) : process.ProcessStringList
   (let
+    [manifest : String (source-tool-windows-manifest-path (& obj-path))]
     [args : process.ProcessStringList
       (process.args-cons
         obj-path
         (process.args-cons
-          (str_cat.str-cat "/OUT:" bin-path)
+          manifest
           (process.args-cons
-            "/SUBSYSTEM:CONSOLE"
+            (str_cat.str-cat "/OUT:" bin-path)
             (process.args-cons
-              (str_cat.str-cat
-                "/ENTRY:"
-                (string.copy (& runtime_bindings.windows-process-entry)))
+              "/SUBSYSTEM:CONSOLE"
               (process.args-cons
-                "/NODEFAULTLIB"
+                (str_cat.str-cat
+                  "/ENTRY:"
+                  (string.copy (& runtime_bindings.windows-process-entry)))
                 (process.args-cons
-                  "/DYNAMICBASE:NO"
+                  "/NODEFAULTLIB"
                   (process.args-cons
-                    (source-tool-windows-stack-reserve-arg)
-                    (process.args-append
-                      (source-tool-link-inputs-windows-args (& link-inputs))
-                      (source-tool-windows-link-libs)))))))))]
+                    "/DYNAMICBASE:NO"
+                    (process.args-cons
+                      (source-tool-windows-stack-reserve-arg)
+                      (process.args-append
+                        (source-tool-link-inputs-windows-args (& link-inputs))
+                        (source-tool-windows-link-libs))))))))))]
     (process.args-cons
       "/NOLOGO"
       ;; The image timestamp and debug GUID derive from the inputs, so linking
@@ -2467,6 +2477,7 @@
                     (static_pe.link-debug
                       (& obj-path)
                       (& native.archives)
+                      (& (pe_manifest.default))
                       (process.args-count link-inputs.libs)
                       (& (source-tool-fs-basename (& bin-path)))
                       (& pdb-name)
@@ -2490,6 +2501,7 @@
                     (static_pe.link
                       (& obj-path)
                       (& native.archives)
+                      (& (pe_manifest.default))
                       (process.args-count link-inputs.libs)
                       (source-tool-explaining? (& link-inputs))
                       (& (source-tool-fs-basename (& bin-path)))))
@@ -2524,6 +2536,9 @@
         (source-tool-link-plan! target (& link-inputs.origins) (& reason))
         (try (source-tool-explain-host-link! (& link-inputs) (& reason)))
         (let
+          ;; The default manifest the command names lives only for the link.
+          [manifest-path : String
+            (source-tool-windows-manifest-path (& obj-path))]
           [command
             (try
               (source-tool-windows-linker-command
@@ -2533,20 +2548,32 @@
                 (owned_view.compiler-owned-shared-view link-inputs)
                 debug?
                 pdb-name))]
-          (match (source-tool-run-command-for
-            tools
-            (Linker)
-            target
-            command
-            link-inputs
-            cancel)
-            [(Ok) (Ok)]
-            [(Err message)
-              (Err
-                (str_cat.str-cat
-                  message
-                  "\nnote: Windows host linker selected for "
-                  reason))])))]))
+          [manifest : byte_buf.ByteBuf
+            (byte_buf.from-array
+              (pe_manifest.res (& (pe_manifest.default)) false))]
+          (match (io.try-write-file
+            (& manifest-path)
+            (byte_buf.as-bytes (& manifest)))
+            [(OkIoUnit) unit]
+            [(ErrIoUnit error) (return (Err (io.error-message error)))])
+          (let
+            [result : SourceToolCommandStatus
+              (match (source-tool-run-command-for
+                tools
+                (Linker)
+                target
+                command
+                link-inputs
+                cancel)
+                [(Ok) (Ok)]
+                [(Err message)
+                  (Err
+                    (str_cat.str-cat
+                      message
+                      "\nnote: Windows host linker selected for "
+                      reason))])]
+            (fs.remove-file-status (& manifest-path))
+            result)))]))
 
 (define (source-tool-assemble-and-link
   [tools : (& native_tools.SourceToolBindings)]

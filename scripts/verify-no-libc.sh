@@ -200,7 +200,10 @@ link_injected_sockets() (
             done
             ;;
     esac
-    "$@" "-out:$_stem.exe" "$_stem.obj" kernel32.lib ntdll.lib || exit 1
+    # The driver's default manifest (scripts/lib-pe-resources.sh).
+    . "$ROOT/scripts/lib-pe-resources.sh"
+    mkdir -p "$_stem.manifest" && pe_manifest_res "$_stem.manifest" || exit 1
+    "$@" "-out:$_stem.exe" "$_stem.obj" "$_stem.manifest/manifest.res" kernel32.lib ntdll.lib || exit 1
     status=0
     "./$_stem.exe" || status=$?
     if [ "$status" -ne 42 ]; then

@@ -17,6 +17,7 @@ ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT"
 
 . "$ROOT/scripts/lib-linux-entry.sh"
+. "$ROOT/scripts/lib-pe-resources.sh"
 . "$ROOT/scripts/lib-source-location.sh"
 . "$ROOT/scripts/lib-ci-timing.sh"
 BOUNDED_POOL_LABEL=integration
@@ -851,6 +852,7 @@ WINDOWS_RUNNER_WIN=
 WINDOWS_LEGACY_RUNNER_WIN=
 WINDOWS_LINKER_WIN=
 WINDOWS_LLD_LINK_WIN=
+WINDOWS_MANIFEST_WIN=
 WINDOWS_CLANG_WIN=
 WINDOWS_COMPILER_WIN=
 WINDOWS_WORKDIR_WIN=
@@ -958,6 +960,9 @@ if [ "$HOST_OS" = windows ] && [ "$SELF_TEST_WITHOUT_COMPILER" -eq 0 ]; then
     WINDOWS_LEGACY_RUNNER_WIN=$(cygpath -aw "$ROOT/scripts/windows-integration-legacy-runner.ps1")
     WINDOWS_LINKER_WIN=$(cygpath -aw "$ROOT/scripts/windows-integration-linker.ps1")
     WINDOWS_LLD_LINK_WIN=$(cygpath -aw "$(command -v lld-link)")
+    # Every hand link of compiler output embeds the driver's default manifest.
+    mkdir -p "$WORKDIR/manifest" && pe_manifest_res "$WORKDIR/manifest" || exit 1
+    WINDOWS_MANIFEST_WIN=$(cygpath -aw "$WORKDIR/manifest/manifest.res")
     WINDOWS_CLANG_WIN=$(cygpath -aw "$(command -v clang)")
     WINDOWS_COMPILER_WIN=$(cygpath -aw "$COMPILER")
     WINDOWS_WORKDIR_WIN=$(cygpath -aw "$WORKDIR")
@@ -3308,14 +3313,14 @@ assemble_link_windows() {
     }
     _win_stdlib=$(windows_stdlib_archive_for_asm "$_asm" "${COMPILER:-}")
     if [ -n "$_win_stdlib" ]; then
-        lld-link -NOLOGO "$(cygpath -aw "$_obj")" "$(cygpath -aw "$_win_stdlib")" -OPT:REF \
+        lld-link -NOLOGO "$(cygpath -aw "$_obj")" "$WINDOWS_MANIFEST_WIN" "$(cygpath -aw "$_win_stdlib")" -OPT:REF \
             "-OUT:$(cygpath -aw "$_bin")" -SUBSYSTEM:CONSOLE \
             -STACK:268435456 -ENTRY:_tl_start -NODEFAULTLIB kernel32.lib ntdll.lib || {
             echo "FAIL: $_label link failed" >&2
             exit 1
         }
     else
-        lld-link -NOLOGO "$(cygpath -aw "$_obj")" "-OUT:$(cygpath -aw "$_bin")" -SUBSYSTEM:CONSOLE \
+        lld-link -NOLOGO "$(cygpath -aw "$_obj")" "$WINDOWS_MANIFEST_WIN" "-OUT:$(cygpath -aw "$_bin")" -SUBSYSTEM:CONSOLE \
             -STACK:268435456 -ENTRY:_tl_start -NODEFAULTLIB kernel32.lib ntdll.lib || {
             echo "FAIL: $_label link failed" >&2
             exit 1
@@ -4205,6 +4210,7 @@ windows_build_and_assemble_manifest() {
     : > "$WINDOWS_LINK_CASES"
     if ! AWK_WORKDIR_WIN="$WINDOWS_WORKDIR_WIN" \
         AWK_LLD_WIN="$WINDOWS_LLD_LINK_WIN" \
+        AWK_MANIFEST_WIN="$WINDOWS_MANIFEST_WIN" \
         AWK_STDLIB_ARCHIVE_WIN="$WINDOWS_STDLIB_ARCHIVE_WIN" \
         awk -F '|' \
         -v failed_file="$_win_failed_owners" \
@@ -4223,6 +4229,7 @@ windows_build_and_assemble_manifest() {
         BEGIN {
             workdir_win = ENVIRON["AWK_WORKDIR_WIN"]
             lld_win = ENVIRON["AWK_LLD_WIN"]
+            manifest_win = ENVIRON["AWK_MANIFEST_WIN"]
             stdlib_archive_win = ENVIRON["AWK_STDLIB_ARCHIVE_WIN"]
             while ((getline line < failed_file) > 0) { sub(/\r$/, "", line); if (line != "") fail_owner[line] = 1 }
             close(failed_file)
@@ -4268,6 +4275,7 @@ windows_build_and_assemble_manifest() {
                 argc = 0
                 argv[++argc] = "-NOLOGO"
                 argv[++argc] = obj_win
+                argv[++argc] = manifest_win
                 for (i = 1; i <= cdep_cnt[owner]; i++) {
                     argv[++argc] = cdep_obj[owner, i]
                 }

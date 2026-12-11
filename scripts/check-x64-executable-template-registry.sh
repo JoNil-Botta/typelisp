@@ -54,9 +54,9 @@ count_matches 0 '(^|[^[:alnum:]_])ret([^[:alnum:]_]|$)' src/compiler_backend_run
 count_matches 9 '(^|[^[:alnum:]_])call([^[:alnum:]_]|$)' src/compiler_backend_runtime_sanitize.tl
 count_matches 2 '(^|[^[:alnum:]_])jmp([^[:alnum:]_]|$)' src/compiler_backend_runtime_sanitize.tl
 
-# Runtime text is registered assembly. The Windows manifest is the sole raw
-# byte payload in these runtime emitters and is emitted in the resource section.
-count_matches 24 '^[[:space:]]+\.byte ' src/compiler_backend_runtime_windows.tl
+# Runtime text is registered assembly with no raw byte payload on Windows;
+# the linker, not the runtime, owns the application manifest resource.
+count_matches 0 '^[[:space:]]+\.byte ' src/compiler_backend_runtime_windows.tl
 count_matches 1 '^[[:space:]]+\.byte ' src/compiler_backend_runtime_common.tl src/compiler_backend_runtime_linux.tl src/compiler_backend_runtime_sanitize.tl
 
 # Integer register and imm32 moves are typed machine records (#7055): the
@@ -112,6 +112,6 @@ ENUM_VARIANTS=$(sed -n \
 # The production runtime emits genuine SEH scopes for the entry, both
 # external callbacks and both TLCI bridges. Pin those construction sites.
 count_matches 5 '^[[:space:]]+\.seh_proc (_tl_start|\.L_tl_main_fiber|\.L_tl_stack_overflow_filter|tl_tlci_call_(image|macro)_entry)$' src/compiler_backend_runtime_windows.tl
-count_matches 1 '^[[:space:]]+\.section \.rsrc,' src/compiler_backend_runtime_windows.tl
+count_matches 0 '^[[:space:]]+\.section \.rsrc,' src/compiler_backend_runtime_windows.tl
 
 echo "check-x64-executable-template-registry: 71 assembly variants covered"

@@ -217,38 +217,6 @@
             [(Ok text) text]
             [(Err _) (io.panic "startup fixture failed to emit")]))])))
 
-(define (runtime-resource-ok? [obj : (& str)]) : bool
-  (let
-    [header (coff-section obj ".rsrc")]
-    (when (< header 0) (return false))
-    (let
-      [data (layout.compiler-object-layout-u32-at obj (+ header 20))]
-      [reloc (layout.compiler-object-layout-u32-at obj (+ header 24))]
-      [symbol-table (layout.compiler-object-layout-u32-at obj 8)]
-      [symbol
-        (+
-          symbol-table
-          (* 18 (layout.compiler-object-layout-u32-at obj (+ reloc 4))))]
-      (and
-        (= (layout.compiler-object-layout-u32-at obj (+ header 16)) 464)
-        (= (layout.compiler-object-layout-u16-at obj (+ header 32)) 1)
-        (= (layout.compiler-object-layout-u32-at obj (+ header 36)) 0x40300040)
-        (= (layout.compiler-object-layout-u32-at obj reloc) 72)
-        (= (layout.compiler-object-layout-u16-at obj (+ reloc 8)) 3)
-        (=
-          (layout.compiler-object-layout-u16-at obj (+ symbol 12))
-          (+ 1 (/ (- header 20) 40)))
-        (=
-          (+
-            (layout.compiler-object-layout-u32-at obj (+ symbol 8))
-            (layout.compiler-object-layout-u32-at obj (+ data 72)))
-          88)
-        (= (layout.compiler-object-layout-u32-at obj (+ data 76)) 376)
-        (= (layout.compiler-object-layout-u32-at obj (+ data 80)) 0)
-        (= (layout.compiler-object-layout-u32-at obj (+ data 84)) 0)
-        (string.is-string-prefix-at obj "<?xml" (+ data 88))
-        (string.contains obj "UTF-8</activeCodePage>")))))
-
 (define (coff-relocated-offset
   [obj : (& str)]
   [header : i64]
@@ -494,7 +462,8 @@
       (match (source_tests.assemble-for-target (& windows) (Windows))
         [(Ok obj)
           (and
-            (runtime-resource-ok? (& obj))
+            ;; The linker, not the runtime, owns the default manifest.
+            (< (coff-section (& obj) ".rsrc") 0)
             (startup-ranges-ok? (& windows) (& obj)))]
         [(Err _) false]))))
 

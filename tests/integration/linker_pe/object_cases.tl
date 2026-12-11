@@ -22,6 +22,7 @@
 (import linker_pe_layout as layout)
 (import linker_pe_resolve as resolve)
 (import linker_pe_static as linker)
+(import linker_pe_manifest as mf)
 (import linker_static_graph as graph)
 (import stdlib.byte_buf as buf)
 (import stdlib.fs)
@@ -141,7 +142,13 @@
   (let
     [in (inputs! dir primary library)]
     [explained
-      (linker.link (& in.object) (& in.libraries) 0 true "primary.exe")]
+      (linker.link
+        (& in.object)
+        (& in.libraries)
+        (& (mf.none))
+        0
+        true
+        "primary.exe")]
     [ledger (string.copy (& explained.explanation))]
     (match explained.result
       [(Linked image) (Linked (buf.to-string image.bytes) ledger)]
@@ -163,6 +170,7 @@
       (linker.link-debug
         (& in.object)
         (& in.libraries)
+        (& (mf.none))
         0
         "primary.exe"
         "primary.pdb"
@@ -194,6 +202,7 @@
       (linker.resolve-graph!
         (& in.object)
         (& in.libraries)
+        (& (mf.none))
         (&mut s)
         (&mut inspect)
         (&mut g))
@@ -225,6 +234,7 @@
       (linker.resolve-graph!
         (& in.object)
         (& in.libraries)
+        (& (mf.none))
         (&mut s)
         (&mut inspect)
         (&mut g))
@@ -478,6 +488,7 @@
       (linker.resolve-graph!
         (& in.object)
         (& in.libraries)
+        (& (mf.none))
         (&mut s)
         (&mut inspect)
         (&mut g))
@@ -504,7 +515,13 @@
   (let
     [in (lazy-inputs! dir primary)]
     [explained
-      (linker.link (& in.object) (& in.libraries) 0 true "primary.exe")]
+      (linker.link
+        (& in.object)
+        (& in.libraries)
+        (& (mf.none))
+        0
+        true
+        "primary.exe")]
     (match explained.result
       [(Linked _) (string.copy (& explained.explanation))]
       [(NeedsHost why) why]
@@ -558,6 +575,7 @@
         (linker.resolve-graph!
           (& object)
           (& libraries)
+          (& (mf.none))
           (&mut s)
           (&mut inspect)
           (&mut g))
@@ -582,7 +600,14 @@
         "example.dll  7 0\nexample.dll Data 0 1\nexample.dll Func 0 0\n"
         "GNU import rows")
       (let
-        [explained (linker.link (& object) (& libraries) 0 true "primary.exe")]
+        [explained
+          (linker.link
+            (& object)
+            (& libraries)
+            (& (mf.none))
+            0
+            true
+            "primary.exe")]
         (match explained.result
           [(Linked _)
             (test.assert-true

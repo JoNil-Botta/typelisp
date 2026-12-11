@@ -14,6 +14,7 @@
 (import linker_pe_unwind as unwind)
 (import linker_pe_verify as verify)
 (import linker_pe_resources as resources)
+(import linker_pe_manifest as mf)
 (import linker_pe_codeview as cv)
 (import linker_pe_pdb as pdb)
 (import linker_pe_codeview_types as cvt)
@@ -542,6 +543,7 @@
 (define (resolve-graph!
   [object : (& str)]
   [libraries : (& process.ProcessStringList)]
+  [manifest : (& mf.Request)]
   [s : (&mut imp.State)]
   [inspect : (&mut resolve.Inspection)]
   [g : (&mut graph.Graph)]) : graph.Status
@@ -550,6 +552,7 @@
     (resolve-graph-with-exports!
       object
       libraries
+      manifest
       s
       inspect
       g
@@ -606,6 +609,7 @@
 (define (resolve-graph-with-exports!
   [object : (& str)]
   [libraries : (& process.ProcessStringList)]
+  [manifest : (& mf.Request)]
   [s : (&mut imp.State)]
   [inspect : (&mut resolve.Inspection)]
   [g : (&mut graph.Graph)]
@@ -648,6 +652,7 @@
                   (&mut libs)
                   (& path)
                   (buf.to-string contents))))])))
+    (try (mf.add! g manifest dll?))
     (when
       (> (fs.file-size-status object) input.max-bytes)
       (return (Err "COFF object exceeds input limit")))
@@ -686,20 +691,22 @@
 (define (resolve-graph
   [object : (& str)]
   [libraries : (& process.ProcessStringList)]
+  [manifest : (& mf.Request)]
   [s : (&mut imp.State)]
   [inspect : (&mut resolve.Inspection)]) : ResultGraph
   (let
     [g (graph.new)]
-    (try (resolve-graph! object libraries s inspect (&mut g)))
+    (try (resolve-graph! object libraries manifest s inspect (&mut g)))
     (Ok g)))
 
 (define (resolve-image
   [object : (& str)]
   [libraries : (& process.ProcessStringList)]
+  [manifest : (& mf.Request)]
   [s : (&mut imp.State)]
   [inspect : (&mut resolve.Inspection)]) : ResultImage
   (let
-    [g (try (resolve-graph object libraries s inspect))]
+    [g (try (resolve-graph object libraries manifest s inspect))]
     (image! (&mut g) s inspect.enabled (reloc.Fixed))))
 
 (defenum ResultLink
@@ -739,6 +746,7 @@
 (define (link
   [object : (& str)]
   [libraries : (& process.ProcessStringList)]
+  [manifest : (& mf.Request)]
   [natives : i64]
   [explain? : bool]
   [name : (& str)]) : Explained
@@ -747,6 +755,7 @@
     (link-with-exports
       object
       libraries
+      manifest
       natives
       explain?
       (reloc.Fixed)
@@ -762,6 +771,7 @@
 (define (link-with-exports
   [object : (& str)]
   [libraries : (& process.ProcessStringList)]
+  [manifest : (& mf.Request)]
   [natives : i64]
   [explain? : bool]
   [rebase : reloc.Rebase]
@@ -777,6 +787,7 @@
       (resolve-graph-with-exports!
         object
         libraries
+        manifest
         (&mut s)
         (&mut inspect)
         (&mut g)
@@ -897,6 +908,7 @@
 (define (resolve-debug-image
   [object : (& str)]
   [libraries : (& process.ProcessStringList)]
+  [manifest : (& mf.Request)]
   [s : (&mut imp.State)]
   [name : (& str)]
   [pdb-name : (& str)]
@@ -911,6 +923,7 @@
       (resolve-graph-with-exports!
         object
         libraries
+        manifest
         s
         (&mut inspect)
         (&mut g)
@@ -988,6 +1001,7 @@
 (define (link-debug
   [object : (& str)]
   [libraries : (& process.ProcessStringList)]
+  [manifest : (& mf.Request)]
   [natives : i64]
   [name : (& str)]
   [pdb-name : (& str)]
@@ -999,6 +1013,7 @@
       (match (resolve-debug-image
         object
         libraries
+        manifest
         (&mut s)
         name
         pdb-name

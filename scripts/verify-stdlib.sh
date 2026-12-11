@@ -1303,8 +1303,9 @@ stdlib_link_fixture() {
         _link_host_stem="$RUN_ROOT_HOST/$_link_job"
         assemble_compiler_output "$COMPILER" "$_link_fixture" \
             "$_link_host_stem.s" "$_link_host_stem.$NL_OBJ_EXT" || return $?
+        _link_manifest=$(native_link_windows_manifest "$_link_obj") || return $?
         link_native_object_windows "$_link_fixture" "$_link_host_stem.$NL_OBJ_EXT" \
-            "$_link_host_stem$NL_BIN_EXT" "$_link_archive"
+            "$_link_host_stem$NL_BIN_EXT" "$_link_archive" "$_link_manifest"
     else
         assemble_linux_assembly "$_link_fixture" "$_link_stem.s" "$_link_obj" || return $?
         link_native_object "$_link_fixture" "$_link_obj" "$_link_bin" "$_link_entry" "$_link_archive"

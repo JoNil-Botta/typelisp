@@ -16896,8 +16896,6 @@
                           next)]
                       [(TcSelectedMaybePlace.Some place)
                         (tc-selected-try-arms!
-                          ctx
-                          env
                           operand-ty
                           ok-ty
                           err-ty
@@ -16922,8 +16920,6 @@
 
 ;; The two arms and the match over the operand's binder at `place`.
 (define (tc-selected-try-arms!
-  [ctx : TcContext]
-  [env : TcTypeEnv]
   [operand-ty : ast.AstType]
   [ok-ty : ast.AstType]
   [err-ty : ast.AstType]
@@ -73447,46 +73443,45 @@
   [env : TcTypeEnv]
   [owner-expr : ast.AstExpr]
   [owner-ty : ast.AstType]) : ResultTcType
-  (if (tc-arena-type? ctx (& owner-ty))
-    (let
-      [oid : i64
-        (tc-expr-var-name-id-ref
-          (tc-context-expr-segment-bases ctx)
-          (& owner-expr))]
-      (if (>= oid 0)
-        (if (or
+  (unless
+    (tc-arena-type? ctx (& owner-ty))
+    (return
+      (Err
+        (tc-ctx-locate-error
+          ctx
+          (& owner-expr)
+          (tc-kind-message
+            (ArenaOwnership)
+            "typecheck: arena.phase arena must be Arena")))))
+  (let
+    [oid : i64
+      (tc-expr-var-name-id-ref
+        (tc-context-expr-segment-bases ctx)
+        (& owner-expr))]
+    [direct-owner? : bool
+      (and
+        (>= oid 0)
+        (or
           (tc-ordinary-arena-owner-active-id? env oid)
-          (tc-atomic-arena-owner-active-id? env oid))
-          (if (tc-spawn-task-captures? env oid)
-            (Err
-              (tc-ctx-locate-error
-                ctx
-                (& owner-expr)
-                (tc-kind-message
-                  (ArenaOwnership)
-                  "typecheck: a spawned worker cannot rewind an arena it captures; other threads may still use it")))
-            (Ok (Unit)))
-          (Err
-            (tc-ctx-locate-error
-              ctx
-              (& owner-expr)
-              (tc-kind-message
-                (ArenaOwnership)
-                "typecheck: arena.phase requires a direct arena owner"))))
+          (tc-atomic-arena-owner-active-id? env oid)))]
+    (cond
+      [(not direct-owner?)
         (Err
           (tc-ctx-locate-error
             ctx
             (& owner-expr)
             (tc-kind-message
               (ArenaOwnership)
-              "typecheck: arena.phase requires a direct arena owner")))))
-    (Err
-      (tc-ctx-locate-error
-        ctx
-        (& owner-expr)
-        (tc-kind-message
-          (ArenaOwnership)
-          "typecheck: arena.phase arena must be Arena")))))
+              "typecheck: arena.phase requires a direct arena owner")))]
+      [(tc-spawn-task-captures? env oid)
+        (Err
+          (tc-ctx-locate-error
+            ctx
+            (& owner-expr)
+            (tc-kind-message
+              (ArenaOwnership)
+              "typecheck: a spawned worker cannot rewind an arena it captures; other threads may still use it")))]
+      [else (Ok (Unit))])))
 
 ;; The checks of a safe rewind of `phase-expr`: a direct call's argument, or
 ;; the binder a `with` exit rewinds (`tc-selected-with-cleanup-ends`).

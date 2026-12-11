@@ -1,8 +1,9 @@
 ;; A Copy payload matched through a shared reference is a snapshot, even when
-;; the arm passes a frame-slot struct by &mut to a callee that writes the
-;; scrutinee through a MutPtr stored in that struct. The callee writes no
-;; storage of the slot it is given, but through a pointer loaded from it, so
-;; copy_fwd may not treat the call as a write into this frame only.
+;; the arm passes a struct by &mut to a callee that writes the scrutinee
+;; through a MutPtr stored in that struct. The callee's write goes through a
+;; loaded pointer, so its memory summary is unknown and copy_fwd must treat
+;; the call as a clobber. (The frame-slot call exemption itself is pinned by
+;; copy_fwd unit mode 25.)
 ;; Expected exit 14 at --opt-level 0, 1, 2 and s.
 (defenum V
   (VA i64)

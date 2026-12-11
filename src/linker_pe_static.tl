@@ -577,15 +577,17 @@
         (match (io.try-read-file (& path))
           [(ErrIoBytes error) (return (Err (io.error-message error)))]
           [(OkIoBytes contents)
-            (let
-              [raw (buf.to-array contents)]
-              (if (resources.res? (& raw))
-                (resources.admit-res! g (& path) raw)
-                (try
-                  (resolve.add-archive!
-                    (&mut libs)
-                    (& path)
-                    (buf.to-string (buf.from-array raw))))))])))
+            (if (resources.res? (& contents))
+              ;; A `.res` file counts against the archives' input budget.
+              (let
+                [raw (buf.to-array contents)]
+                (+= libs.bytes (array-length raw))
+                (resources.admit-res! g (& path) raw))
+              (try
+                (resolve.add-archive!
+                  (&mut libs)
+                  (& path)
+                  (buf.to-string contents))))])))
     (when
       (> (fs.file-size-status object) input.max-bytes)
       (return (Err "COFF object exceeds input limit")))

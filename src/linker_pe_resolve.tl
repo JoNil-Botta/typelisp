@@ -12,7 +12,6 @@
 (import linker_gc_core as gc)
 (import linker_explain as explain)
 (import stdlib.byte_buf as buf)
-(import stdlib.io)
 (import stdlib.string)
 (import stdlib.str_cat_runtime as cat)
 (import stdlib.iterator)
@@ -154,11 +153,6 @@
     (+= libs.bytes size)
     (files.push-ref! (&mut libs.files) (Library (string.copy path) raw))
     (Ok)))
-
-(define (open! [libs : (&mut Libraries)] [path : (& str)]) : graph.Status
-  (match (io.try-read-file path)
-    [(ErrIoBytes error) (Err (io.error-message error))]
-    [(OkIoBytes contents) (add-archive! libs path (buf.to-string contents))]))
 
 (define (missing-definition [path : (& str)] [hint : SymbolHint]) : graph.Status
   (Err

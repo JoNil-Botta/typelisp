@@ -4,27 +4,26 @@
 ;; format's resource section. No resource compiler, converter or other linker
 ;; runs. Readers are bounded: every offset and count is range-checked against
 ;; its input, each table, entry and payload claims its bytes once (so a shared
-;; or cyclic tree overlaps itself), and `max-leaves` caps the work.
+;; or cyclic tree overlaps itself), and `max-entries` caps the work.
 (import linker_static_graph as graph)
 (import linker_gc_core as gc)
 (import linker_explain as explain)
 (import linker_pe_input as input)
 (import stdlib.byte_reader as reader)
 (import stdlib.byte_le as le)
+(import stdlib.byte_buf as buf)
 (import stdlib.clone)
 (import stdlib.format)
 (import stdlib.iterator)
-(import stdlib.sort)
 (import stdlib.string)
 (import stdlib.string_utf8 as utf8)
 (import stdlib.str_cat_runtime as cat)
 (import stdlib.vector)
 (import (vector.vector Leaf core) as leaves)
-(import (vector.vector String) as keys)
-(import (sort.vec String) as key_sort)
 
-(define max-leaves : i64
-  16384)
+;; Directory entries and `.res` records read across every input of a link.
+(define max-entries : i64
+  65536)
 
 ;; UTF-16 code units in one string identifier.
 (define max-name : i64
@@ -123,28 +122,38 @@
     (when high? (return (Err (Fault at "invalid UTF-16 resource name"))))
     (Ok (Id -1 units))))
 
-;; Sort key: names before IDs, names by UTF-16 code unit with a prefix first,
-;; IDs ascending; the order a resource directory requires.
-(define (id-key [id : (& Id)]) : String
-  (if (>= id.number 0)
-    (cat.str-cat "1" (format.format "{:08x}" id.number))
-    (let
-      [out : String "0"]
-      (for [i (iterator.range 0 (/ (array-length id.units) 2))]
-        (set!
-          out
-          (cat.str-cat
-            out
-            (format.format "{:04x}" (le.read-u16 (& id.units) (* 2 i))))))
-      (cat.str-cat out "!"))))
+;; Directory order, as a negative, zero or positive difference: names before
+;; IDs, names by UTF-16 code unit with a prefix first, IDs ascending.
+(define (id-compare [a : (& Id)] [b : (& Id)]) : i64
+  (cond
+    [(and (>= a.number 0) (>= b.number 0)) (- a.number b.number)]
+    [(>= a.number 0) 1]
+    [(>= b.number 0) -1]
+    [else
+      (let
+        [n (array-length a.units)]
+        [m (array-length b.units)]
+        (for [i
+          (iterator.range
+            0
+            (/
+              (if (< n m)
+                n
+                m)
+              2))]
+          (let
+            [d
+              (-
+                (le.read-u16 (& a.units) (* 2 i))
+                (le.read-u16 (& b.units) (* 2 i)))]
+            (when (!= d 0) (return d))))
+        (- n m))]))
 
-(define (leaf-key [l : (& ls Leaf)]) : String
-  (cat.str-cat
-    (id-key (& l.type))
-    "/"
-    (id-key (& l.name))
-    "/"
-    (format.format "{:04x}" l.language)))
+(define (leaf-compare [a : (& Leaf)] [b : (& Leaf)]) : i64
+  (let
+    [t (id-compare (& a.type) (& b.type))]
+    [n (id-compare (& a.name) (& b.name))]
+    (cond [(!= t 0) t] [(!= n 0) n] [else (- a.language b.language)])))
 
 (define (id-text [id : (& Id)]) : String
   (if (>= id.number 0)
@@ -188,6 +197,7 @@
   [used : (&mut (__tl_dyn-array u8))]
   [start : i64]
   [out : (&mut leaves.Vec)]
+  [work : (&mut i64)]
   [source : i64]
   [at : i64]
   [level : i64]
@@ -199,10 +209,14 @@
   (let
     [named (le.read-u16 bytes (+ base at 12))]
     [count (+ named (le.read-u16 bytes (+ base at 14)))]
-    [prior : String ""]
+    [prior : Id (number 0)]
     (unless
       (claim! used start length (+ at 16) (* 8 count) 4)
       (return (bad at "resource directory entries out of range or shared")))
+    (+= (deref work) count)
+    (when
+      (> (deref work) max-entries)
+      (return (bad at "too many resource entries")))
     (for [i (iterator.range 0 count)]
       (let
         [e (+ at 16 (* 8 i))]
@@ -222,20 +236,19 @@
                 (unless
                   (reader.range-present? length s 2)
                   (return (bad e "resource name out of range")))
-                (try
-                  (name-at
-                    bytes
-                    base
-                    length
-                    (+ s 2)
-                    (le.read-u16 bytes (+ base s)))))]
+                (let
+                  [units (le.read-u16 bytes (+ base s))]
+                  [name (try (name-at bytes base length (+ s 2) units))]
+                  (unless
+                    (claim! used start length s (+ 2 (* 2 units)) 2)
+                    (return (bad e "resource name shared")))
+                  name))]
             [(> raw 0xffff) (return (bad e "resource ID out of range"))]
             [else (number raw)])]
-        [key (id-key (& id))]
         (unless
-          (or (= i 0) (sort.string-less-borrowed? (& prior) (& key)))
+          (or (= i 0) (< (id-compare (& prior) (& id)) 0))
           (return (bad e "resource entries unsorted or duplicated")))
-        (set! prior key)
+        (set! prior (clone-id (& id)))
         (unless
           (= (!= target link) (< level 2))
           (return (bad e "resource tree is not three levels deep")))
@@ -248,6 +261,7 @@
               used
               start
               out
+              work
               source
               target
               (+ level 1)
@@ -264,7 +278,6 @@
             (unless
               (= (le.read-u32 bytes (+ base target 12)) 0)
               (return (bad target "reserved resource data entry field")))
-            (when (>= out.len max-leaves) (return (bad e "too many resources")))
             (leaves.push-ref!
               out
               (Leaf
@@ -295,6 +308,7 @@
   (let
     [count : i64 0]
     (while (and
+      (<= count max-name)
       (reader.range-present? limit (+ at (* 2 count)) 2)
       (!= (le.read-u16 bytes (+ at (* 2 count))) 0))
       (+= count 1))
@@ -314,6 +328,7 @@
 (define (res!
   [bytes : (& (__tl_dyn-array u8))]
   [out : (&mut leaves.Vec)]
+  [work : (&mut i64)]
   [source : i64]) : Read
   (let
     [length (array-length bytes)]
@@ -351,9 +366,10 @@
                         empty?
                         (return (bad at "missing empty .res header")))]
                     [(= type.number 0) (return (bad at "resource type 0"))]
-                    [(>= out.len max-leaves)
-                      (return (bad at "too many resources"))]
+                    [(>= (deref work) max-entries)
+                      (return (bad at "too many resource entries"))]
                     [else
+                      (+= (deref work) 1)
                       (leaves.push-ref!
                         out
                         (Leaf
@@ -369,14 +385,14 @@
         (set! at (bit-and (+ limit data-size 3) -4))))
     (Ok)))
 
-;; Whether `bytes` begin with the empty header of a compiled `.res` file.
-(define (res? [bytes : (& (__tl_dyn-array u8))]) : bool
-  (and
-    (>= (array-length bytes) 32)
-    (= (le.read-u32 bytes 0) 0)
-    (= (le.read-u32 bytes 4) 32)
-    (= (le.read-u32 bytes 8) 0xffff)
-    (= (le.read-u32 bytes 12) 0xffff)))
+;; Whether `contents` begin with the empty header of a compiled `.res` file.
+(define (res? [contents : (& buf.ByteBuf)]) : bool
+  (let
+    [header : (Array u8 16) (array 0 0 0 0 32 0 0 0 255 255 0 0 255 255 0 0)]
+    (and
+      (>= (buf.len contents) 32)
+      (all? [i (iterator.range 0 16)]
+        (= (buf.get contents i (cast 1 : u8)) (array-ref header i))))))
 
 ;; Admit the compiled `.res` file at `path`: one rooted resource section named
 ;; `.res`, its own input in the ledger.
@@ -433,6 +449,9 @@
         (unless
           (= (% e.offset 4) 0)
           (return (bad e.offset "relocation outside resource data entries")))
+        (when
+          (>= (cast (array-ref sites (/ e.offset 4)) : i64) 0)
+          (return (bad e.offset "duplicate relocation at a resource field")))
         (set! (array-ref sites (/ e.offset 4)) (cast edge : i32))
         (set! edge e.next)))
     (for [k (iterator.range first ls.len)]
@@ -496,6 +515,7 @@
     [starts (__tl_make-array i64 n)]
     [referenced (__tl_make-array u8 n)]
     [total : i64 0]
+    [work : i64 0]
     (for [i (iterator.range 0 n)]
       (let
         [s : (& g graph.LinkSection) (& (array-ref g.sections.slots i))]
@@ -513,7 +533,8 @@
           [read : Read
             (cond
               [(< (array-ref starts i) 0) (Read.Ok)]
-              [(string.eq (& s.name) ".res") (res! (& s.bytes) ls i)]
+              [(string.eq (& s.name) ".res")
+                (res! (& s.bytes) ls (&mut work) i)]
               [(tree? s)
                 (match (walk!
                   (& s.bytes)
@@ -522,6 +543,7 @@
                   (&mut used)
                   (array-ref starts i)
                   ls
+                  (&mut work)
                   i
                   0
                   0
@@ -563,37 +585,55 @@
                   (& (Fault 0 "resource payload section no tree references"))))))))
       (Ok))))
 
-;; The leaves in directory order. Equal keys are a conflict that names every
-;; source; no input takes precedence over another.
-(define (order [ls : (& leaves.Vec)]) : (__tl_dyn-array i64)
+;; The leaves in directory order, by a stable merge sort. Equal keys are a
+;; conflict that names its sources; no input takes precedence over another.
+(define (order [ls : (& ls leaves.Vec)]) : (__tl_dyn-array i64)
   (let
-    [sorted (keys.new)]
-    [rows (__tl_make-array i64 ls.len)]
-    (for [k (iterator.range 0 ls.len)]
-      (keys.push-ref!
-        (&mut sorted)
-        (cat.str-cat
-          (leaf-key (& (array-ref ls.slots k)))
-          "#"
-          (format.format "{:08x}" k))))
-    (key_sort.sort! (&mut sorted) sort.string-less?)
-    (for [k (iterator.range 0 ls.len)]
+    [n ls.len]
+    [rows (__tl_make-array i64 n)]
+    [scratch (__tl_make-array i64 n)]
+    [width : i64 1]
+    (for [i (iterator.range 0 n)]
+      (set! (array-ref rows i) i))
+    (while (< width n)
       (let
-        [key (& (array-ref sorted.slots k))]
-        [n (string.string-length key)]
-        [row : i64 0]
-        (for [i (iterator.range (- n 8) n)]
+        [a : i64 0]
+        (while (< a n)
           (let
-            [c (cast (string.string-ref key i) : i64)]
-            (set!
-              row
-              (+
-                (* row 16)
-                (if (>= c 97)
-                  (- c 87)
-                  (- c 48))))))
-        (set! (array-ref rows k) row)))
+            [mid
+              (if (< (+ a width) n)
+                (+ a width)
+                n)]
+            [end
+              (if (< (+ mid width) n)
+                (+ mid width)
+                n)]
+            [left a]
+            [right mid]
+            (for [i (iterator.range a end)]
+              (if (and
+                (< right end)
+                (or
+                  (= left mid)
+                  (<
+                    (leaf-compare
+                      (& (array-ref ls.slots (array-ref rows right)))
+                      (& (array-ref ls.slots (array-ref rows left))))
+                    0)))
+                (begin
+                  (set! (array-ref scratch i) (array-ref rows right))
+                  (+= right 1))
+                (begin
+                  (set! (array-ref scratch i) (array-ref rows left))
+                  (+= left 1))))
+            (set! a end)))
+        (set! scratch (replace! rows scratch))
+        (set! width (* 2 width))))
     rows))
+
+;; The sources a duplicate diagnostic names before counting the rest.
+(define max-named-sources : i64
+  8)
 
 (define (conflict
   [g : (& g graph.Graph)]
@@ -604,20 +644,25 @@
     (while (< k ls.len)
       (let
         [l : (& ls Leaf) (& (array-ref ls.slots (array-ref (deref rows) k)))]
-        [key (leaf-key l)]
         [end (+ k 1)]
         (while (and
           (< end ls.len)
-          (string.eq
-            (& key)
-            (& (leaf-key (& (array-ref ls.slots (array-ref (deref rows) end)))))))
+          (=
+            (leaf-compare
+              l
+              (& (array-ref ls.slots (array-ref (deref rows) end))))
+            0))
           (+= end 1))
         (when
           (> end (+ k 1))
           (let
+            [shown
+              (if (< (- end k) max-named-sources)
+                end
+                (+ k max-named-sources))]
             [text : String
               (cat.str-cat "duplicate resource " (leaf-text l) " in ")]
-            (for [i (iterator.range k end)]
+            (for [i (iterator.range k shown)]
               (let
                 [row (array-ref (deref rows) i)]
                 [place : String
@@ -630,16 +675,16 @@
                   (if (= i k)
                     (cat.str-cat text place)
                     (cat.str-cat text "; " place)))))
-            (return text)))
+            (return
+              (if (< shown end)
+                (cat.str-cat
+                  text
+                  "; +"
+                  (string.int->string (- end shown))
+                  " more")
+                text))))
         (set! k end)))
     ""))
-
-(define (same? [a : (& Id)] [b : (& Id)]) : bool
-  (and
-    (= a.number b.number)
-    (= (array-length a.units) (array-length b.units))
-    (all? [i (iterator.range 0 (array-length a.units))]
-      (= (array-ref a.units i) (array-ref b.units i)))))
 
 (define (align8 [n : i64]) : i64
   (bit-and (+ n 7) -8))
@@ -716,8 +761,8 @@
                 (if (> k 0)
                   (- k 1)
                   0))))]
-        [type? (or (= k 0) (not (same? (& l.type) (& p.type))))]
-        [name? (or type? (not (same? (& l.name) (& p.name))))]
+        [type? (or (= k 0) (!= (id-compare (& l.type) (& p.type)) 0))]
+        [name? (or type? (!= (id-compare (& l.name) (& p.name)) 0))]
         (when
           type?
           (set! (array-ref starts k) 1)
@@ -888,6 +933,7 @@
   (let
     [used (__tl_make-array u8 (+ (/ size 8) 1))]
     [ls (leaves.new)]
+    [work : i64 0]
     [read : Read
       (match (walk!
         out
@@ -896,6 +942,7 @@
         (&mut used)
         0
         (&mut ls)
+        (&mut work)
         -1
         0
         0

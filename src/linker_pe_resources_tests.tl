@@ -10,6 +10,7 @@
 (import stdlib.format)
 (import stdlib.iterator)
 (import stdlib.string)
+(import stdlib.str_cat_runtime as cat)
 (import stdlib.test)
 (import stdlib.vector)
 (import (vector.vector resources.Leaf core) as leaves)
@@ -128,14 +129,16 @@
 (define (res-fault [bytes : (& (__tl_dyn-array u8))]) : String
   (let
     [ls (leaves.new)]
-    (match (resources.res! bytes (&mut ls) 1)
+    [work : i64 0]
+    (match (resources.res! bytes (&mut ls) (&mut work) 1)
       [(Ok) ""]
       [(Err f) (format.format "+{:#x}: {}" f.at (string.copy (& f.why)))])))
 
 (define (res-count [bytes : (& (__tl_dyn-array u8))]) : i64
   (let
     [ls (leaves.new)]
-    (match (resources.res! bytes (&mut ls) 1)
+    [work : i64 0]
+    (match (resources.res! bytes (&mut ls) (&mut work) 1)
       [(Ok) ls.len]
       [(Err _) -1])))
 
@@ -222,8 +225,8 @@
       "+0x28: invalid UTF-16 resource name"
       "lone surrogate")
     (test.assert-string-eq
-      (res-fault (& (record 4 32 0x000affff 0x0007ffff 16385)))
-      "+0x90020: too many resources"
+      (res-fault (& (record 4 32 0x000affff 0x0007ffff 65537)))
+      "+0x240020: too many resource entries"
       "resource count")
     (le.set-u32! (&mut unnamed) 0 4)
     (test.assert-string-eq
@@ -282,9 +285,11 @@
     [long-name : (Array i64 6) (array 12 1 16 0x80000078 120 300)]
     [lone : (Array i64 6) (array 12 1 16 0x80000078 120 0xdc000001)]
     [reserved : (Array i64 2) (array 108 1)]
+    [shared-name : (Array i64 10)
+      (array 12 2 16 0x80000078 24 0x80000078 28 0x80000020 120 0x410001)]
     [outside : (Array i64 2) (array 96 0x1000)]
     [overlap : (Array i64 2) (array 96 100)]
-    [cases : (Array String 19)
+    [cases : (Array String 20)
       (array
         ""
         "at +0x0: resource directory table out of range or shared"
@@ -304,8 +309,9 @@
         "at +0x7a: invalid UTF-16 resource name"
         "at +0x60: reserved resource data entry field"
         "at +0x60: resource payload outside .rsrc or overlapping"
-        "at +0x60: resource payload outside .rsrc or overlapping")]
-    [got : (Array String 19)
+        "at +0x60: resource payload outside .rsrc or overlapping"
+        "at +0x18: resource name shared")]
+    [got : (Array String 20)
       (array
         (tree-fault (& none))
         (tree-fault (& cycle))
@@ -325,8 +331,9 @@
         (tree-fault (& lone))
         (tree-fault (& reserved))
         (tree-fault (& outside))
-        (tree-fault (& overlap)))]
-    (for [i (iterator.range 0 19)]
+        (tree-fault (& overlap))
+        (tree-fault (& shared-name)))]
+    (for [i (iterator.range 0 20)]
       (test.assert-string-eq
         (string.copy (& (array-ref got i)))
         (string.copy (& (array-ref cases i)))
@@ -423,26 +430,76 @@
 (test
   pe-resources-object-trees
   (let
-    [cases : (Array String 7)
+    [cases : (Array String 8)
       (array
         ""
+        "linker-generated input: \".rsrc$01\" at +0x60: duplicate relocation at a resource field"
         "linker-generated input: \".rsrc$01\" at +0x60: resource data entry without relocation"
         "linker-generated input: \".rsrc$01\" at +0x60: resource data entry relocation is not ADDR32NB to a payload"
         "linker-generated input: \".rsrc$01\" at +0x60: resource data entry relocation is not ADDR32NB to a payload"
         "linker-generated input: \".rsrc$01\" at +0x0: relocation outside resource data entries"
         "linker-generated input: \".rsrc$02\" at +0x0: relocation in a resource payload section"
         "linker-generated input: \".rsrc$03\" at +0x0: resource payload section no tree references")]
-    [got : (Array String 7)
+    [got : (Array String 8)
       (array
         (object-fault 3 2 0 0 false)
+        (object-fault 3 2 1 96 false)
         (object-fault 0 2 0 0 false)
         (object-fault 1 2 0 0 false)
         (object-fault 3 3 0 0 false)
         (object-fault 3 2 1 0 false)
         (object-fault 3 2 2 0 false)
         (object-fault 3 2 0 0 true))]
-    (for [i (iterator.range 0 7)]
+    (for [i (iterator.range 0 8)]
       (test.assert-string-eq
         (string.copy (& (array-ref got i)))
         (string.copy (& (array-ref cases i)))
         "object tree"))))
+
+;; Every directory entry counts against one cap: 40000 types, each with one
+;; name over an empty language table, stop at the 65537th entry.
+(test
+  pe-resources-entry-cap
+  (let
+    [types : i64 40000]
+    [first-type (+ 16 (* 8 types))]
+    [first-name (+ first-type (* 24 types))]
+    [out (__tl_make-array u8 (+ first-name (* 16 types)))]
+    (le.set-u32! (&mut out) 12 (* types 65536))
+    (for [t (iterator.range 0 types)]
+      (let
+        [type-table (+ first-type (* 24 t))]
+        (le.set-u32! (&mut out) (+ 16 (* 8 t)) (+ t 1))
+        (le.set-u32! (&mut out) (+ 20 (* 8 t)) (bit-or 0x80000000 type-table))
+        (le.set-u32! (&mut out) (+ type-table 12) 65536)
+        (le.set-u32! (&mut out) (+ type-table 16) 1)
+        (le.set-u32!
+          (&mut out)
+          (+ type-table 20)
+          (bit-or 0x80000000 (+ first-name (* 16 t))))))
+    (test.assert-string-eq
+      (resources.image-fault (& out) 0 0 (array-length out))
+      (format.format
+        "at +{:#x}: too many resource entries"
+        (+ first-type (* 24 (- 65536 types))))
+      "entry cap")))
+
+;; A duplicate names its first sources and counts the rest.
+(test
+  pe-resources-duplicate-bound
+  (let
+    [places : String ""]
+    (for [i (iterator.range 0 8)]
+      (set!
+        places
+        (cat.str-cat
+          places
+          (if (= i 0)
+            ""
+            "; ")
+          (format.format "a.res: \".res\" at +{:#x}" (+ 32 (* 36 i))))))
+    (test.assert-string-eq
+      (merged
+        (&mut (inputs (record 4 32 0x000affff 0x0007ffff 20) (none) (none))))
+      (cat.str-cat "duplicate resource 10/7/0 in " places "; +12 more")
+      "bounded duplicate diagnostic")))

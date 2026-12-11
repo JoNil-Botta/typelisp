@@ -144641,6 +144641,191 @@
         (Cold)))
     (Cold)))
 
+;; Target module of a plain import at `index`, or -1. Generator calls parse as
+;; imports too (`macro-import-placeholder-kind?`) and are not plain imports.
+(define (macro-cycle-import-target-at
+  [decls : (& decls ast.AstDeclList)]
+  [index : i64]) : i64
+  (if (ast.ast-decl-list-unwrapped-import-at? decls index)
+    (match (ast.ast-decl-unwrapped (ast.ast-decl-list-ref-borrowed decls index))
+      [(Import _ (Spec kind _ (Some target) _ _))
+        (if (macro-import-placeholder-kind? kind)
+          -1
+          target)]
+      [_ -1])
+    -1))
+
+(define (macro-cycle-generator-at?
+  [decls : (& decls ast.AstDeclList)]
+  [index : i64]) : bool
+  (and
+    (ast.ast-decl-list-unwrapped-import-at? decls index)
+    (cload.compiler-load-decl-pending-generator?
+      (ast.ast-decl-list-ref-borrowed decls index))))
+
+(defstruct MacroCycleGeneratorOrder
+  (hoisted bool)
+  (program ast.AstProgram)
+  (paths ast.AstDeclPathList))
+
+(define (macro-cycle-path-push-from!
+  [out : (&mut out ast.AstDeclPathList)]
+  [paths : (& paths ast.AstDeclPathList)]
+  [index : i64]) : unit
+  (ast.ast-decl-path-list-push-with-owner-and-provenance-id
+    out
+    (ast.ast-decl-path-list-get paths index "")
+    (ast.ast-decl-path-list-owner-id paths index -1)
+    (ast.ast-decl-path-list-provenance-id paths index -1)))
+
+;; The loader flattens imports depth first and skips an import of a module it
+;; is still loading, so in an import cycle the rest of that module, including
+;; its declaration-generator calls, follows the importer's body. The expansion
+;; walk is one pass in this order, and a type-directed macro in the importer
+;; typechecks its operand before those generators have produced the names it
+;; uses (#11320). Move each such module's pending generator calls to just after
+;; the back-edge import, between module markers, so they expand first.
+;;
+;; Any other import follows every declaration of its target, which then has no
+;; generator call left after it: a program with no import cycle through a
+;; generator is returned as is.
+(define (macro-cycle-generators-hoisted
+  [program : (& program ast.AstProgram)]
+  [paths : (& paths ast.AstDeclPathList)]) : MacroCycleGeneratorOrder
+  (match program
+    [(Program decls-box)
+      (let
+        [decls : (& program ast.AstDeclList) (& (deref decls-box))]
+        [count : i64 (ast.ast-decl-list-len decls)]
+        ;; Module id -> index of its last generator call.
+        [last-generator : tc_i64_i64_map.Map (tc_i64_i64_map.with-capacity 8)]
+        [cur-module : i64 cbi.compiler-builtin-id-fix-empty]
+        [back-edge? : bool false]
+        ;; Modules whose body the flattened order has already entered. A
+        ;; lazily skipped import can precede its target's body; only an
+        ;; entered target with generator calls still ahead is mid-load.
+        [entered : tc_i64_i64_map.Map (tc_i64_i64_map.with-capacity 64)]
+        (for [index (iterator.range 0 count)]
+          (let
+            [next-module : i64 (ast.ast-decl-list-module-id-at decls index -1)]
+            (if (>= next-module 0)
+              (set! cur-module next-module)
+              (when
+                (macro-cycle-generator-at? decls index)
+                (tc_i64_i64_map.insert-ref!
+                  (&mut last-generator)
+                  cur-module
+                  index)))))
+        (when
+          (> (tc_i64_i64_map.len (& last-generator)) 0)
+          (set! cur-module cbi.compiler-builtin-id-fix-empty)
+          (for [index (iterator.range 0 count)]
+            (let
+              [next-module : i64
+                (ast.ast-decl-list-module-id-at decls index -1)]
+              [target : i64 (macro-cycle-import-target-at decls index)]
+              (if (>= next-module 0)
+                (begin
+                  (set! cur-module next-module)
+                  (tc_i64_i64_map.insert-ref! (&mut entered) next-module 1))
+                (when
+                  (and
+                    (>= target 0)
+                    (!= target cur-module)
+                    (tc_i64_i64_map.contains? (& entered) target)
+                    (>
+                      (tc_i64_i64_map.get-value-or (& last-generator) target -1)
+                      index))
+                  (set! back-edge? true))))))
+        (if (not back-edge?)
+          (MacroCycleGeneratorOrder
+            false
+            (ast.ast-program (ast.ast-decl-list-new))
+            (ast.ast-decl-path-list-new))
+          (let
+            [out-decls : ast.AstDeclList
+              (ast.ast-decl-list-with-capacity (+ count 8))]
+            [out-paths : ast.AstDeclPathList
+              (ast.ast-decl-path-list-with-capacity (+ count 8))]
+            [moved : tc_i64_i64_map.Map (tc_i64_i64_map.with-capacity 8)]
+            (set! cur-module cbi.compiler-builtin-id-fix-empty)
+            (tc_i64_i64_map.clear-ref! (&mut entered))
+            (for [index (iterator.range 0 count)]
+              (unless
+                (tc_i64_i64_map.contains? (& moved) index)
+                (ast.ast-decl-list-push-from
+                  (&mut out-decls)
+                  (& decls.slots)
+                  (+ decls.offset index))
+                (macro-cycle-path-push-from! (&mut out-paths) paths index)
+                (let
+                  [next-module : i64
+                    (ast.ast-decl-list-module-id-at decls index -1)]
+                  [target : i64 (macro-cycle-import-target-at decls index)]
+                  [last : i64
+                    (if (>= target 0)
+                      (tc_i64_i64_map.get-value-or (& last-generator) target -1)
+                      -1)]
+                  (if (>= next-module 0)
+                    (begin
+                      (set! cur-module next-module)
+                      (tc_i64_i64_map.insert-ref! (&mut entered) next-module 1))
+                    (when
+                      (and
+                        (!= target cur-module)
+                        (> last index)
+                        (tc_i64_i64_map.contains? (& entered) target))
+                      (let
+                        [scan-module : i64 cur-module]
+                        [framed? : bool false]
+                        (for [later (iterator.range (+ index 1) (+ last 1))]
+                          (let
+                            [later-module : i64
+                              (ast.ast-decl-list-module-id-at decls later -1)]
+                            (if (>= later-module 0)
+                              (set! scan-module later-module)
+                              (when
+                                (and
+                                  (= scan-module target)
+                                  (not
+                                    (tc_i64_i64_map.contains? (& moved) later))
+                                  (macro-cycle-generator-at? decls later))
+                                (unless
+                                  framed?
+                                  (ast.ast-decl-list-push
+                                    (&mut out-decls)
+                                    (ast.ast-decl-module-id target))
+                                  (macro-cycle-path-push-from!
+                                    (&mut out-paths)
+                                    paths
+                                    later)
+                                  (set! framed? true))
+                                (ast.ast-decl-list-push-from
+                                  (&mut out-decls)
+                                  (& decls.slots)
+                                  (+ decls.offset later))
+                                (macro-cycle-path-push-from!
+                                  (&mut out-paths)
+                                  paths
+                                  later)
+                                (tc_i64_i64_map.insert-ref!
+                                  (&mut moved)
+                                  later
+                                  1)))))
+                        (when
+                          framed?
+                          (ast.ast-decl-list-push
+                            (&mut out-decls)
+                            (ast.ast-decl-module-id cur-module))
+                          (macro-cycle-path-push-from!
+                            (&mut out-paths)
+                            paths
+                            index))))))))
+            (MacroCycleGeneratorOrder
+              true
+              (ast.ast-program out-decls)
+              out-paths))))]))
+
 ;; Expand all macro calls in a parsed program before typechecking. Programs that
 ;; need no macro or guard-compatibility expansion are returned unchanged without
 ;; rebuilding the AST, so the expansion phase adds no allocation for the common
@@ -145406,8 +145591,16 @@
         (let
           [macro-result : ResultMacroExpand
             (let
-              [program : ast.AstProgram (tc-global-shared-view program)]
-              [paths : ast.AstDeclPathList (tc-global-shared-view paths)]
+              [order : MacroCycleGeneratorOrder
+                (macro-cycle-generators-hoisted (& program) (& paths))]
+              [program : ast.AstProgram
+                (if order.hoisted
+                  order.program
+                  (tc-global-shared-view program))]
+              [paths : ast.AstDeclPathList
+                (if order.hoisted
+                  order.paths
+                  (tc-global-shared-view paths))]
               [macro-state : TcMacroState (tc-job-state-macro-state job-state)]
               [_scratch-begin : unit (macro-expand-scratch-begin! macro-state)]
               [scratch : i64 (macro-expand-scratch-arena-get macro-state)]

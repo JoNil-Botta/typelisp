@@ -1112,7 +1112,7 @@
     (let
       [fns (ir.compiler-ir-function-builder-to-seq bldr)]
       [cm
-        (opt.opt-call-memory-build
+        (opt-call-memory-build
           (ast.ast-node-pool-reader-type-segment-bases)
           (& fns)
           16)]
@@ -1824,7 +1824,7 @@
             (opt.opt-fold-rmw-shape?
               (& cur)
               (& (array-ref instrs.slots (+ index 1)))))]
-        (match (opt.opt-fold-instr type-segment-bases state cur rmw?)
+        (match (opt-fold-instr type-segment-bases state cur rmw?)
           [(Result next-state rewritten)
             (set! (array-ref instrs.slots index) rewritten)
             (set! state next-state)
@@ -1837,7 +1837,7 @@
     [count : i64 instrs.len]
     [state : opt.OptConstEnv env]
     (for [index (iterator.range 0 count)]
-      (match (opt.opt-strength-instr
+      (match (opt-strength-instr
         state
         (ir.clone-compiler-ir-instr (& (array-ref instrs.slots index))))
         [(Result next-state rewritten)
@@ -1988,7 +1988,7 @@
   [state : opt.OptLoadCseState]
   [instrs : ir.CompilerIrInstrSeq]) : ir.CompilerIrInstrSeq
   (let
-    [cells : opt.OptGlobalCellSummary (opt.opt-load-cse-no-cells-view)]
+    [cells : opt.OptGlobalCellSummary (opt-load-cse-no-cells-view)]
     [no-canon : (__tl_dyn-array i64) (opt.opt-load-canon-none)]
     [next-state : opt.OptLoadCseState state]
     [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
@@ -1998,7 +1998,7 @@
     (for [index (iterator.range 0 count)]
       (let
         [instr : ir.CompilerIrInstr (ir.compiler-ir-instr-seq-ref instrs index)]
-        (opt.opt-load-cse-dispatch!
+        (opt-load-cse-dispatch!
           (&mut rw)
           type-segment-bases
           (&mut no-canon)
@@ -2104,7 +2104,7 @@
   [func : ir.CompilerIrFunction]) : ir.CompilerIrFunction
   (let
     [fixed : ir.CompilerIrFunction
-      (match (opt.optimize-function-fixed-pass-with-summaries
+      (match (optimize-function-fixed-pass-with-summaries
         pools
         type-segment-bases
         func
@@ -2170,7 +2170,7 @@
         (& own))]
     [hs (opt.opt-load-header-set-empty)]
     [tables : opt.OptBlockExprTables (opt.opt-block-expr-tables-new)]
-    (opt.optimize-block-hs-with-kinds
+    (optimize-block-hs-with-kinds
       profile-state
       pools
       type-segment-bases
@@ -2543,7 +2543,7 @@
     facts
     (opt-alias-run-from
       marks
-      (opt.opt-alias-update-facts
+      (opt-alias-update-facts
         marks
         (& facts)
         (ir.compiler-ir-instr-seq-borrow instrs index))
@@ -2554,92 +2554,6 @@
   [facts : opt.OptAliasFacts]
   [instrs : ir.CompilerIrInstrSeq]) : opt.OptAliasFacts
   (opt-alias-run-from (& (opt-test-instr-marks (& instrs))) facts instrs 0))
-
-(define (opt-scratch-scope-scan-instrs
-  [type-segment-bases : i64]
-  [state : opt.OptScratchScopeState]
-  [instrs : ir.CompilerIrInstrSeq]) : opt.OptScratchScopeState
-  (opt.opt-scratch-scope-scan-instr-seq-from
-    type-segment-bases
-    state
-    (& instrs)
-    0))
-
-(define (opt-scratch-scope-report-instrs
-  [type-segment-bases : i64]
-  [instrs : ir.CompilerIrInstrSeq]) : opt.OptScratchScopeReport
-  (opt.opt-scratch-scope-report-from-state
-    (opt-scratch-scope-scan-instrs
-      type-segment-bases
-      (opt.opt-scratch-state-initial)
-      instrs)))
-
-(define (opt-scratch-report-candidate?
-  [report : opt.OptScratchScopeReport]
-  [expected-allocs : i64]
-  [expected-bytes : i64]) : bool
-  (match report
-    [(Report allocs bytes blocker)
-      (and
-        (= allocs expected-allocs)
-        (= bytes expected-bytes)
-        (opt.opt-scratch-blocker-none? blocker))]))
-
-(define (opt-scratch-report-blocked?
-  [_type-segment-bases : i64]
-  [report : opt.OptScratchScopeReport]
-  [expected-allocs : i64]
-  [expected-bytes : i64]
-  [reason : String]) : bool
-  (match report
-    [(Report allocs bytes blocker)
-      (and
-        (= allocs expected-allocs)
-        (= bytes expected-bytes)
-        (match blocker
-          [(Blocked found) (string.eq found reason)]
-          [(NoBlocker) false]))]))
-
-(define (opt-scratch-reset-function
-  [type-segment-bases : i64]
-  [func : ir.CompilerIrFunction]) : ir.CompilerIrFunction
-  (match (& func)
-    [(Function _ _ _ _ blocks _ _)
-      (match (opt.opt-scratch-reset-function-with-context-result
-        type-segment-bases
-        (& (opt.opt-cfg-context-build-borrowed blocks))
-        false
-        (& func))
-        [(Result next _) next])]))
-
-(define (opt-scratch-reset-pre-ssa-function-with-context-result
-  [pools : ast.AstNodePoolContext]
-  [type-segment-bases : i64]
-  [func : ir.CompilerIrFunction]) : opt.OptFunctionCtxResult
-  (match func
-    [(Function name params ret-ty frame blocks function-abi cold?)
-      (let
-        [context : opt.OptCfgContext
-          (opt.opt-cfg-context-build
-            (ir.compiler-ir-clone-block-list pools (& blocks)))]
-        [input : ir.CompilerIrFunction
-          (Function name params ret-ty frame blocks function-abi cold?)]
-        [preheaders-result : opt.OptFunctionCtxResult
-          (opt.opt-loop-preheaders-function-with-context-result
-            context
-            false
-            input)]
-        [preheaders : ir.CompilerIrFunction
-          (match (& preheaders-result)
-            [(Result f _) (ir.clone-compiler-ir-function f)])]
-        [preheaders-context : opt.OptCfgContext
-          (match preheaders-result
-            [(Result _ ctx) ctx])]
-        (opt.opt-scratch-reset-function-with-context-result
-          type-segment-bases
-          (& preheaders-context)
-          false
-          (& preheaders)))]))
 
 (test
   value-source-counts-dense-semantics
@@ -2817,21 +2731,21 @@
       0
       "a never-bound var reads Unknown")
     (test.assert-true
-      (not (opt.opt-licm-ptr-env-bound? (& env) 3))
+      (not (opt-licm-ptr-env-bound? (& env) 3))
       "a never-bound var is not bound")
     (test.assert-i64-eq
       (opt-licm-ptr-kind-code (opt.opt-licm-ptr-lookup env (- 0 1)))
       0
       "a negative sentinel stays out of the dense table")
-    (set! env (opt.opt-licm-ptr-bind env 3 (DataSlot 7)))
+    (set! env (opt-licm-ptr-bind env 3 (DataSlot 7)))
     (test.assert-i64-eq
       (opt-licm-ptr-kind-code (opt.opt-licm-ptr-lookup env 3))
       2007
       "a bound var reads back its class")
     (test.assert-true
-      (opt.opt-licm-ptr-env-bound? (& env) 3)
+      (opt-licm-ptr-env-bound? (& env) 3)
       "a bound var is bound")
-    (set! env (opt.opt-licm-ptr-bind env 64 (DataBuffer 9)))
+    (set! env (opt-licm-ptr-bind env 64 (DataBuffer 9)))
     (test.assert-i64-eq
       (opt-licm-ptr-kind-code (opt.opt-licm-ptr-lookup env 64))
       3009
@@ -2840,12 +2754,12 @@
       (opt-licm-ptr-kind-code (opt.opt-licm-ptr-lookup env 3))
       2007
       "growing the table preserves every earlier binding")
-    (set! env (opt.opt-licm-ptr-bind env 3 (DataElement 11)))
+    (set! env (opt-licm-ptr-bind env 3 (DataElement 11)))
     (test.assert-i64-eq
       (opt-licm-ptr-kind-code (opt.opt-licm-ptr-lookup env 3))
       4011
       "rebinding a var replaces its class")
-    (set! env (opt.opt-licm-ptr-unbind env 3))
+    (set! env (opt-licm-ptr-unbind env 3))
     (test.assert-i64-eq
       (opt-licm-ptr-kind-code (opt.opt-licm-ptr-lookup env 3))
       0
@@ -2854,22 +2768,22 @@
       (opt-licm-ptr-kind-code (opt.opt-licm-ptr-lookup env 64))
       3009
       "unbinding one var preserves the others")
-    (set! env (opt.opt-licm-ptr-unbind env 3))
+    (set! env (opt-licm-ptr-unbind env 3))
     (test.assert-i64-eq
       (opt-licm-ptr-kind-code (opt.opt-licm-ptr-lookup env 3))
       0
       "unbinding an already-unbound var is a no-op")
-    (set! env (opt.opt-licm-ptr-bind env 5 (Unknown)))
+    (set! env (opt-licm-ptr-bind env 5 (Unknown)))
     (test.assert-true
-      (not (opt.opt-licm-ptr-env-bound? (& env) 5))
+      (not (opt-licm-ptr-env-bound? (& env) 5))
       "binding Unknown records nothing")
-    (set! env (opt.opt-licm-ptr-bind env 5 (LocalObject 5)))
-    (set! env (opt.opt-licm-ptr-bind env 5 (Unknown)))
+    (set! env (opt-licm-ptr-bind env 5 (LocalObject 5)))
+    (set! env (opt-licm-ptr-bind env 5 (Unknown)))
     (test.assert-i64-eq
       (opt-licm-ptr-kind-code (opt.opt-licm-ptr-lookup env 5))
       0
       "binding Unknown retires the class a var carried")
-    (set! env (opt.opt-licm-ptr-unbind-bound (& env) 4096))
+    (set! env (opt-licm-ptr-unbind-bound (& env) 4096))
     (test.assert-i64-eq
       (opt-licm-ptr-kind-code (opt.opt-licm-ptr-lookup env 4096))
       0
@@ -2943,19 +2857,6 @@
             (and (= reused 99) (opt-dense-test-reach-pop-order? tail 19))])
         false)]))
 
-(define (opt-dense-test-scratch-roots
-  [roots : opt.OptScratchRootList]
-  [next : i64]
-  [last : i64]) : opt.OptScratchRootList
-  (if (> next last)
-    roots
-    (opt-dense-test-scratch-roots
-      (opt.opt-scratch-root-list-add roots next)
-      (+ next 1)
-      last)))
-
-;; Dense fact `next` of kind 0 (copy), 1 (expression) or 2 (pack word), with
-;; `next` in every number.
 (define (opt-dense-test-global-fact [kind : i64] [next : i64]) : opt.OptGlobalFact
   (cond
     [(= kind 0) (Copy next (I64 next) 0 0 next)]
@@ -3296,8 +3197,6 @@
     [deduped-count : i64 (opt.opt-unroll-simd-memory-count deduped)]
     [typed : opt.OptUnrollSimdMemoryList
       (opt.opt-unroll-simd-memory-add type-segment-bases deduped (Var 1) (U64))]
-    [roots : opt.OptScratchRootList
-      (opt-dense-test-scratch-roots (opt.opt-scratch-root-list-new) 1 32)]
     [global-copy : opt.OptGlobalFacts
       (opt-dense-test-global-facts 0 (opt.opt-global-facts-new) 1 8)]
     [global-expr : opt.OptGlobalFacts
@@ -3361,8 +3260,8 @@
           (opt-global-facts-push
             (opt-global-facts-push
               (opt.opt-global-facts-new)
-              (Expr (opt.clone-opt-global-expr-key (& expr-key)) 2 0 2))
-            (Expr (opt.clone-opt-global-expr-key (& expr-key)) 1 0 1))))]
+              (Expr (clone-opt-global-expr-key (& expr-key)) 2 0 2))
+            (Expr (clone-opt-global-expr-key (& expr-key)) 1 0 1))))]
     [pack-precedence : opt.OptGlobalFactTable
       (opt.opt-global-fact-table
         0
@@ -3391,9 +3290,6 @@
             0))
         8]
       [(not (opt-dense-test-reach-reuse?)) 12]
-      [(not (opt.opt-scratch-root-list-contains? (& roots) 1)) 13]
-      [(not (opt.opt-scratch-root-list-contains? (& roots) 32)) 14]
-      [(opt.opt-scratch-root-list-contains? (& roots) 33) 15]
       [(not (= (opt.opt-global-facts-count global-copy) 8)) 16]
       [(not (opt-dense-test-global-fact-is? global-copy 0 1)) 17]
       [(not (opt-dense-test-global-fact-is? global-copy 7 8)) 18]
@@ -3935,7 +3831,6 @@
 (define (compiler-optimize-runtime-call-identity-self-test) : i64
   (let
     [generated-alloc : i64 (opt-test-symbol "tl_alloc")]
-    [generated-arena : i64 (opt-test-symbol "arena-current")]
     [runtime-alloc : ir.CompilerIrInstr
       (Call
         91
@@ -3951,11 +3846,11 @@
     [runtime-facts : opt.OptAliasFacts
       (let
         [facts (opt.opt-alias-empty)]
-        (opt.opt-alias-update-value-facts facts runtime-alloc 0))]
+        (opt-alias-update-value-facts facts runtime-alloc 0))]
     [hygienic-facts : opt.OptAliasFacts
       (let
         [facts (opt.opt-alias-empty)]
-        (opt.opt-alias-update-value-facts facts hygienic-alloc 0))]
+        (opt-alias-update-value-facts facts hygienic-alloc 0))]
     (cond
       [(= generated-alloc cbi.compiler-builtin-id-tl-alloc) 1]
       [(not
@@ -3990,18 +3885,6 @@
           [(No) false]
           [(Some _ _ _) true])
         6]
-      [(match (opt.opt-scratch-direct-alloc
-          (ast.ast-node-pool-reader-type-segment-bases)
-          runtime-alloc)
-          [(Alloc _ _) false]
-          [(NoAlloc) true])
-        7]
-      [(match (opt.opt-scratch-direct-alloc
-          (ast.ast-node-pool-reader-type-segment-bases)
-          hygienic-alloc)
-          [(NoAlloc) false]
-          [(Alloc _ _) true])
-        8]
       [(match (opt.opt-alias-lookup (& runtime-facts) 91)
           [(Some kind) (not (opt-alias-kind-eq kind (Unique 0)))]
           [(No) true])
@@ -4012,11 +3895,6 @@
         10]
       [(not (opt.opt-licm-return-staging-instr? (& runtime-abort))) 11]
       [(opt.opt-licm-return-staging-instr? (& hygienic-abort)) 12]
-      [(not
-          (opt.opt-scratch-arena-helper-call?
-            cbi.compiler-builtin-id-arena-current))
-        13]
-      [(opt.opt-scratch-arena-helper-call? generated-arena) 14]
       [else 42])))
 
 (define (opt-spans-function-with-frame
@@ -7114,7 +6992,7 @@
          entry:
            return %0
          }")]
-    (match (opt.opt-verify-program program)
+    (match (opt-verify-program program)
       [(Err message)
         (if (string.eq
           message
@@ -9069,12 +8947,12 @@
         (& (ir.compiler-ir-function-seq-empty)))]
     [table : opt_i64_i64_map.Map (opt-test-const-divisors globals functions)]
     [rewritten : ir.CompilerIrBlockList
-      (opt.opt-const-divisor-rewrite-blocks table (& blocks))]
+      (opt-const-divisor-rewrite-blocks table (& blocks))]
     ;; The P6 leg: run the same rewrite the pipeline runs at the top of the
     ;; level-2 iteration, then hand the result to SCCP exactly as the pipeline's
     ;; sccp slot does.
     [sccp-input : ir.CompilerIrBlockList
-      (opt.opt-const-divisor-rewrite-blocks
+      (opt-const-divisor-rewrite-blocks
         table
         (& (opt-const-divisor-test-sccp-blocks symbols)))]
     [sccp-folded : ir.CompilerIrBlockList
@@ -10330,7 +10208,7 @@
           false)
         64)]
     ;; Idempotence: the copies are single-use, so a second round finds nothing.
-    [again : ir.CompilerIrFunction (opt.opt-cmp-dup-function shared)]
+    [again : ir.CompilerIrFunction (opt-cmp-dup-function shared)]
     ;; Budget: two loose sites, room for only one copy. The family must refuse
     ;; as a whole; a partial rewrite cannot retire the shared boolean.
     [capped : ir.CompilerIrFunction
@@ -10548,7 +10426,7 @@
     false))
 
 (define (opt-dce-late-run [name : String] [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrFunction
-  (match (opt.opt-dce-late-final-pass
+  (match (opt-dce-late-final-pass
     (ast.ast-node-pool-reader-type-segment-bases)
     (& (opt-dce-late-test-function name blocks)))
     [(Result next _) next]))
@@ -10556,7 +10434,7 @@
 (define (opt-dce-late-run-changed?
   [name : String]
   [blocks : ir.CompilerIrBlockList]) : bool
-  (match (opt.opt-dce-late-final-pass
+  (match (opt-dce-late-final-pass
     (ast.ast-node-pool-reader-type-segment-bases)
     (& (opt-dce-late-test-function name blocks)))
     [(Result _ changed) changed]))
@@ -11228,7 +11106,7 @@
       (opt.opt-function-addr-taken-install!
         (opt.opt-function-frame func)
         (& (opt.opt-function-blocks func)))]
-    (match (opt.opt-successor-sink-function-with-context-result
+    (match (opt-successor-sink-function-with-context-result
       (ast.ast-node-pool-reader-type-segment-bases)
       (opt.opt-cfg-context-build (opt.opt-function-blocks func))
       func)
@@ -11281,7 +11159,7 @@
     [induction-cell : (__tl_dyn-array i64) (opt.opt-used-array-new 1)]
     [_induction-cell-init : unit (set! (array-ref induction-cell 0) 16)]
     [induction-direct : ir.CompilerIrBlockList
-      (opt.opt-successor-sink-blocks
+      (opt-successor-sink-blocks
         (ast.ast-node-pool-reader-type-segment-bases)
         16
         (opt.compiler-opt-global-shared-view induction-cell)
@@ -13544,7 +13422,7 @@
     [globals : ir.CompilerIrGlobalSeq (opt-nonneg-test-globals symbols)]
     [functions : ir.CompilerIrFunctionSeq (opt-nonneg-test-functions symbols)]
     [cell : opt.OptGlobalCellSummary
-      (opt.opt-global-cell-summary-build
+      (opt-global-cell-summary-build
         (ast.ast-node-pool-reader-type-segment-bases)
         (& globals)
         (& functions))]
@@ -15210,7 +15088,7 @@
   (let
     [summaries : opt.OptProgramSummaries (opt.opt-program-summaries-empty)]
     [expected : ir.CompilerIrFunction
-      (opt.optimize-function-with-level-and-summaries
+      (optimize-function-with-level-and-summaries
         (ast.ast-node-pool-reader-context-current)
         (ast.ast-node-pool-reader-type-segment-bases)
         (& func)
@@ -15924,10 +15802,10 @@
       [(not (= (opt.opt-callgraph-target (& graph) start) a)) false]
       [(not (= (opt.opt-callgraph-target (& graph) (+ start 1)) b)) false]
       [(not (= (opt.opt-callgraph-target (& graph) (+ start 2)) c)) false]
-      [(not (= (opt.opt-scc-next-child (& graph) main -1) a)) false]
-      [(not (= (opt.opt-scc-next-child (& graph) main a) b)) false]
-      [(not (= (opt.opt-scc-next-child (& graph) main b) c)) false]
-      [(not (= (opt.opt-scc-next-child (& graph) main c) -1)) false]
+      [(!= (opt-scc-next-child (& graph) main -1) a) false]
+      [(!= (opt-scc-next-child (& graph) main a) b) false]
+      [(!= (opt-scc-next-child (& graph) main b) c) false]
+      [(!= (opt-scc-next-child (& graph) main c) -1) false]
       [(not (opt.opt-callgraph-has-edge? (& graph) main b)) false]
       [(opt.opt-callgraph-has-edge? (& graph) main main) false]
       [(opt.opt-callgraph-has-edge? (& graph) a main) false]
@@ -29994,7 +29872,7 @@
                 (ir.compiler-ir-function-seq1 (& input))
                 (ir.compiler-ir-extern-seq-empty)
                 ir.CompilerIrReturnStorageAuthority.None))]
-          (match (opt.opt-verify-program (& program))
+          (match (opt-verify-program (& program))
             [(Err message) (test.assert-true false message)]
             [(Ok) unit])))
       (if (= mode 0)
@@ -30088,7 +29966,7 @@
           (ast.ast-node-pool-reader-context-current)]
         [program : ir.CompilerIrProgram (opt-tailrec-array-authorize owner raw)]
         [_verify-input : unit
-          (match (opt.opt-verify-program (& program))
+          (match (opt-verify-program (& program))
             [(Err message) (test.assert-true false message)]
             [(Ok) unit])]
         [request : opt.OptimizeRequest (opt.optimize-request owner 2)]
@@ -30130,7 +30008,7 @@
           (ast.ast-node-pool-context-install! owner))
         (match optimized
           [(Program result _)
-            (match (opt.opt-verify-program (& result))
+            (match (opt-verify-program (& result))
               [(Err message) (test.assert-true false message)]
               [(Ok) unit])
             (match result
@@ -30147,13 +30025,11 @@
                         0
                         "the owner's array self call becomes a loop")
                       (test.assert-i64-eq
-                        (opt-scratch-reset-call-count (& func) "tl_region_mark")
+                        (opt-direct-call-count (& func) "tl_region_mark")
                         0
                         "retired result slots do not open an arena scope")
                       (test.assert-i64-eq
-                        (opt-scratch-reset-call-count
-                          (& func)
-                          "tl_region_reset")
+                        (opt-direct-call-count (& func) "tl_region_reset")
                         0
                         "retired result slots do not reset an arena each iteration")
                       (match func
@@ -31347,7 +31223,7 @@
       (array-ref table.buckets 0)
       (opt-global-facts-push
         (opt.opt-global-facts-new)
-        (Expr (opt.clone-opt-global-expr-key (& key)) 7 0 1)))
+        (Expr (clone-opt-global-expr-key (& key)) 7 0 1)))
     (and
       (match (opt.opt-global-fact-lookup
         (ast.ast-node-pool-reader-type-segment-bases)
@@ -31393,12 +31269,12 @@
         facts
         (opt-global-facts-push
           facts
-          (Expr (opt.clone-opt-global-expr-key (& other)) (+ index 10) 0 1))))
+          (Expr (clone-opt-global-expr-key (& other)) (+ index 10) 0 1))))
     (set!
       (array-ref buckets 0)
       (opt-global-facts-push
         facts
-        (Expr (opt.clone-opt-global-expr-key (& key)) 7 0 1)))
+        (Expr (clone-opt-global-expr-key (& key)) 7 0 1)))
     (let
       [table : opt.OptGlobalFactTable (opt.OptGlobalFactTable buckets)]
       [probe : opt.OptGlobalFact (Expr key 8 0 0)]
@@ -32124,7 +32000,7 @@
             (& (opt-gsf-probe-function symbols call?))
             (& (ir.compiler-ir-function-seq-empty)))))]
     [cells : opt.OptGlobalCellSummary
-      (opt.opt-global-cell-summary-build
+      (opt-global-cell-summary-build
         (ast.ast-node-pool-reader-type-segment-bases)
         (& (opt-gsf-globals symbols))
         (& functions))]
@@ -32244,7 +32120,7 @@
         (& (opt-gdp-probe-function symbols))
         (& (ir.compiler-ir-function-seq-empty)))]
     [cells : opt.OptGlobalCellSummary
-      (opt.opt-global-cell-summary-build
+      (opt-global-cell-summary-build
         (ast.ast-node-pool-reader-type-segment-bases)
         (& (opt-gdp-globals symbols header?))
         (& functions))]
@@ -34395,7 +34271,7 @@
     [func : ir.CompilerIrFunction
       (opt-bool-branch-chain-test-function
         (ir.clone-compiler-ir-block-list (& blocks)))]
-    (match (opt.opt-bool-branch-chain-function-with-context-result
+    (match (opt-bool-branch-chain-function-with-context-result
       (ast.ast-node-pool-reader-type-segment-bases)
       (& (opt.opt-cfg-context-build blocks))
       false
@@ -36554,7 +36430,7 @@
     false))
 
 (define (opt-licm-optimized-function [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrFunction
-  (opt.opt-licm-function
+  (opt-licm-function
     (ast.ast-node-pool-reader-type-segment-bases)
     (& (opt-licm-test-function blocks))))
 
@@ -36586,7 +36462,7 @@
     false))
 
 (define (opt-licm-array-optimized-function [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrFunction
-  (opt.opt-licm-function
+  (opt-licm-function
     (ast.ast-node-pool-reader-type-segment-bases)
     (& (opt-licm-array-test-function blocks))))
 
@@ -36654,7 +36530,7 @@
     map))
 
 (define (opt-licm-summary-for-instr [instr : ir.CompilerIrInstr]) : opt.OptLicmStoreSummary
-  (opt.opt-licm-store-summary-blocks
+  (opt-licm-store-summary-blocks
     (ast.ast-node-pool-reader-type-segment-bases)
     (&
       (ir.compiler-ir-blocks
@@ -36855,7 +36731,7 @@
     [non-entry : ir.CompilerIrBlockList
       (opt.opt-function-blocks non-entry-func)]
     [cold-wg-early-func : ir.CompilerIrFunction
-      (opt.opt-licm-function
+      (opt-licm-function
         (ast.ast-node-pool-reader-type-segment-bases)
         (& (opt-licm-cold-word-gep-function)))]
     [cold-wg-early : ir.CompilerIrBlockList
@@ -37939,7 +37815,7 @@
 (define (opt-callmem-roots-row [sret? : bool] [sret-name : String] [mode : i64]) : i64
   (let
     [rows : opt_i64_i64_map.Map
-      (opt.opt-call-memory-build
+      (opt-call-memory-build
         (ast.ast-node-pool-reader-type-segment-bases)
         (&
           (ir.compiler-ir-function-seq1
@@ -38151,7 +38027,7 @@
       [ref-ty : ast.AstType (ast.ast-ty-ref 0 (& (I64)))]
       [mut-ref-ty : ast.AstType (ast.ast-ty-mut-ref 0 (& (I64)))]
       [ref-distinct-func : ir.CompilerIrFunction
-        (opt.opt-licm-function
+        (opt-licm-function
           (ast.ast-node-pool-reader-type-segment-bases)
           (&
             (opt-licm-checked-root-function
@@ -38162,7 +38038,7 @@
       [ref-distinct : ir.CompilerIrBlockList
         (opt.opt-function-blocks ref-distinct-func)]
       [mut-distinct-func : ir.CompilerIrFunction
-        (opt.opt-licm-function
+        (opt-licm-function
           (ast.ast-node-pool-reader-type-segment-bases)
           (&
             (opt-licm-checked-root-function
@@ -38173,7 +38049,7 @@
       [mut-distinct : ir.CompilerIrBlockList
         (opt.opt-function-blocks mut-distinct-func)]
       [same-func : ir.CompilerIrFunction
-        (opt.opt-licm-function
+        (opt-licm-function
           (ast.ast-node-pool-reader-type-segment-bases)
           (&
             (opt-licm-checked-root-function
@@ -38183,7 +38059,7 @@
               (opt-licm-checked-root-blocks 1 1 0))))]
       [same : ir.CompilerIrBlockList (opt.opt-function-blocks same-func)]
       [shared-store-func : ir.CompilerIrFunction
-        (opt.opt-licm-function
+        (opt-licm-function
           (ast.ast-node-pool-reader-type-segment-bases)
           (&
             (opt-licm-checked-root-function
@@ -38194,7 +38070,7 @@
       [shared-store : ir.CompilerIrBlockList
         (opt.opt-function-blocks shared-store-func)]
       [raw-store-func : ir.CompilerIrFunction
-        (opt.opt-licm-function
+        (opt-licm-function
           (ast.ast-node-pool-reader-type-segment-bases)
           (&
             (opt-licm-checked-root-function
@@ -38205,7 +38081,7 @@
       [raw-store : ir.CompilerIrBlockList
         (opt.opt-function-blocks raw-store-func)]
       [copybytes-func : ir.CompilerIrFunction
-        (opt.opt-licm-function
+        (opt-licm-function
           (ast.ast-node-pool-reader-type-segment-bases)
           (&
             (opt-licm-checked-root-function
@@ -38216,7 +38092,7 @@
       [copybytes : ir.CompilerIrBlockList
         (opt.opt-function-blocks copybytes-func)]
       [call-func : ir.CompilerIrFunction
-        (opt.opt-licm-function
+        (opt-licm-function
           (ast.ast-node-pool-reader-type-segment-bases)
           (&
             (opt-licm-checked-root-function
@@ -38280,7 +38156,7 @@
       [clean-indirect : ir.CompilerIrBlockList
         (opt.opt-function-blocks clean-indirect-func)]
       [fresh-func : ir.CompilerIrFunction
-        (opt.opt-licm-function
+        (opt-licm-function
           (ast.ast-node-pool-reader-type-segment-bases)
           (&
             (opt-licm-checked-root-function
@@ -38290,7 +38166,7 @@
               (opt-licm-checked-root-fresh-blocks))))]
       [fresh : ir.CompilerIrBlockList (opt.opt-function-blocks fresh-func)]
       [fresh-header-func : ir.CompilerIrFunction
-        (opt.opt-licm-function
+        (opt-licm-function
           (ast.ast-node-pool-reader-type-segment-bases)
           (&
             (opt-licm-checked-root-function
@@ -38301,7 +38177,7 @@
       [fresh-header : ir.CompilerIrBlockList
         (opt.opt-function-blocks fresh-header-func)]
       [join-func : ir.CompilerIrFunction
-        (opt.opt-licm-function
+        (opt-licm-function
           (ast.ast-node-pool-reader-type-segment-bases)
           (&
             (opt-licm-checked-root-function
@@ -38311,7 +38187,7 @@
               (opt-licm-checked-root-join-blocks false))))]
       [join-blocks : ir.CompilerIrBlockList (opt.opt-function-blocks join-func)]
       [mixed-join-func : ir.CompilerIrFunction
-        (opt.opt-licm-function
+        (opt-licm-function
           (ast.ast-node-pool-reader-type-segment-bases)
           (&
             (opt-licm-checked-root-function
@@ -38547,7 +38423,7 @@
 (define (compiler-optimize-licm-word-self-test) : i64
   (let
     [result : ir.CompilerIrFunction
-      (opt.opt-licm-function
+      (opt-licm-function
         (ast.ast-node-pool-reader-type-segment-bases)
         (&
           (Function
@@ -38598,7 +38474,7 @@
             (opt.opt-used-array-contains (& defs) 14)
             "LICM def rows grow to include an address-taken local")
           (test.assert-true
-            (not (opt.opt-licm-loop-may-change? frame false false loop))
+            (not (opt-licm-loop-may-change? frame false false loop))
             "a read after a pointer store cannot seed a hoist"))]
       [_ (test.assert-true false "fixture has one natural loop")])
     (opt.opt-function-addr-taken-invalidate!)))
@@ -38797,7 +38673,7 @@
       (let
         [functions (opt-licm-direct-call-clean-test-functions symbols)]
         [call-memory
-          (opt.opt-call-memory-build
+          (opt-call-memory-build
             (ast.ast-node-pool-reader-type-segment-bases)
             (& (opt-licm-direct-call-clean-test-functions symbols))
             8)]
@@ -38809,25 +38685,25 @@
       ;; chain, so whole-function provenance would be pure overhead.
       [(or
           (not
-            (opt.opt-licm-loops-may-change?
+            (opt-licm-loops-may-change?
               16
               false
               true
               (opt_natural_loop_vec.view arith-loops)))
           (not
-            (opt.opt-licm-loops-may-change?
+            (opt-licm-loops-may-change?
               9
               false
               false
               (opt_natural_loop_vec.view word-loops))))
         218]
-      [(opt.opt-licm-loops-may-change?
+      [(opt-licm-loops-may-change?
           16
           false
           false
           (opt_natural_loop_vec.view trap-loops))
         219]
-      [(opt.opt-licm-loops-may-change?
+      [(opt-licm-loops-may-change?
           16
           false
           false
@@ -47095,7 +46971,7 @@ exit:
   pure-call-join-work-bound
   (let
     [table : opt.OptPureCallTable
-      (opt.opt-pure-call-table-intersect
+      (opt-pure-call-table-intersect
         (& (opt-pcd-join-test-table 0 70))
         (& (opt-pcd-join-test-table 0 70)))]
     [expected : i64 69]
@@ -47111,7 +46987,7 @@ exit:
     (test.assert-true
       (let
         [sites
-          (opt.opt-pure-call-table-intersect
+          (opt-pure-call-table-intersect
             (& (opt-pcd-join-test-table 0 1))
             (& (opt-pcd-join-test-table 0 70)))]
         (opt.opt-pure-call-sites-empty? sites))
@@ -47119,7 +46995,7 @@ exit:
     (test.assert-true
       (let
         [sites
-          (opt.opt-pure-call-table-intersect
+          (opt-pure-call-table-intersect
             (& (opt-pcd-join-test-table 0 70))
             (& (opt-pcd-join-test-table 0 1)))]
         (opt.opt-pure-call-sites-empty? sites))
@@ -47128,7 +47004,7 @@ exit:
       (not
         (let
           [sites
-            (opt.opt-pure-call-table-intersect
+            (opt-pure-call-table-intersect
               (& (opt-pcd-join-test-table 6 1))
               (& (opt-pcd-join-test-table 0 70)))]
           (opt.opt-pure-call-sites-empty? sites)))
@@ -50082,7 +49958,7 @@ exit:
     false))
 
 (define (opt-flag-exit-test-run [variant : i64]) : ir.CompilerIrFunction
-  (opt.opt-flag-exit-function (& (opt-flag-exit-test-function variant))))
+  (opt-flag-exit-function (& (opt-flag-exit-test-function variant))))
 
 ;; --- shape probes -------------------------------------------------------------
 (define (opt-flag-exit-test-last-instr
@@ -50269,7 +50145,7 @@ exit:
     [blocks : ir.CompilerIrBlockList (opt.opt-function-blocks converted)]
     [twice : ir.CompilerIrBlockList
       (let
-        [func (opt.opt-flag-exit-function (& converted))]
+        [func (opt-flag-exit-function (& converted))]
         (opt.opt-function-blocks func))]
     [set-true : ir.CompilerIrFunction (opt-flag-exit-test-run 6)]
     [set-true-blocks : ir.CompilerIrBlockList
@@ -50863,7 +50739,7 @@ exit:
     false))
 
 (define (opt-flag-exit-gen-run [variant : i64]) : ir.CompilerIrFunction
-  (opt.opt-flag-exit-function (& (opt-flag-exit-gen-function variant))))
+  (opt-flag-exit-function (& (opt-flag-exit-gen-function variant))))
 
 (define (opt-flag-exit-gen-rejects? [variant : i64]) : bool
   (and
@@ -50948,7 +50824,7 @@ exit:
     [blocks : ir.CompilerIrBlockList (opt.opt-function-blocks converted)]
     [twice : ir.CompilerIrBlockList
       (let
-        [func (opt.opt-flag-exit-function (& converted))]
+        [func (opt-flag-exit-function (& converted))]
         (opt.opt-function-blocks func))]
     [armed : ir.CompilerIrFunction (opt-flag-exit-gen-run 1)]
     [armed-blocks : ir.CompilerIrBlockList (opt.opt-function-blocks armed)]
@@ -51200,7 +51076,7 @@ exit:
     false))
 
 (define (opt-flag-exit-and-run [variant : i64]) : ir.CompilerIrFunction
-  (opt.opt-flag-exit-function (& (opt-flag-exit-and-function variant))))
+  (opt-flag-exit-function (& (opt-flag-exit-and-function variant))))
 
 (define (opt-flag-exit-and-verified? [func : (& ir.CompilerIrFunction)]) : bool
   (opt.opt-verify-ok? (& (opt.opt-verify-function func))))
@@ -51539,7 +51415,7 @@ exit:
   [offset : ir.CompilerIrValue]
   [elem-ty : ast.AstType]
   [other-use : bool]) : ir.CompilerIrFunction
-  (opt.opt-gep-split-function
+  (opt-gep-split-function
     (ast.ast-node-pool-reader-type-segment-bases)
     (&
       (Function
@@ -51606,7 +51482,7 @@ exit:
         Ordinary
         false)]
     [rewritten : ir.CompilerIrFunction
-      (opt.opt-gep-split-function
+      (opt-gep-split-function
         (ast.ast-node-pool-reader-type-segment-bases)
         (& function))]
     [actual : ir.CompilerIrBlockList (opt.opt-function-blocks (& rewritten))]
@@ -51685,7 +51561,7 @@ exit:
           (opt.opt-function-frame function)
           (& (opt.opt-function-blocks function)))]
       [rewritten : ir.CompilerIrFunction
-        (opt.opt-gep-split-function
+        (opt-gep-split-function
           (ast.ast-node-pool-reader-type-segment-bases)
           (& function))]
       [actual : ir.CompilerIrBlockList (opt.opt-function-blocks (& rewritten))]
@@ -51709,7 +51585,7 @@ exit:
 (define (compiler-optimize-gep-split-self-test) : i64
   (let
     [split : ir.CompilerIrFunction
-      (opt.opt-gep-split-function
+      (opt-gep-split-function
         (ast.ast-node-pool-reader-type-segment-bases)
         (&
           (Function
@@ -51722,7 +51598,7 @@ exit:
             false)))]
     [split-blocks : ir.CompilerIrBlockList (opt.opt-function-blocks split)]
     [untouched : ir.CompilerIrFunction
-      (opt.opt-gep-split-function
+      (opt-gep-split-function
         (ast.ast-node-pool-reader-type-segment-bases)
         (&
           (Function
@@ -51873,7 +51749,7 @@ exit:
              return %10")
         Ordinary
         false)]
-    [multi-out : ir.CompilerIrFunction (opt.opt-cast-hoist-function multi-func)]
+    [multi-out : ir.CompilerIrFunction (opt-cast-hoist-function multi-func)]
     [multi-blocks : ir.CompilerIrBlockList (opt.opt-function-blocks multi-out)]
     ;; Signed i32 shift must NOT be hoisted.
     [signed-func : ir.CompilerIrFunction
@@ -51891,8 +51767,7 @@ exit:
              return %2")
         Ordinary
         false)]
-    [signed-out : ir.CompilerIrFunction
-      (opt.opt-cast-hoist-function signed-func)]
+    [signed-out : ir.CompilerIrFunction (opt-cast-hoist-function signed-func)]
     [signed-blocks : ir.CompilerIrBlockList
       (opt.opt-function-blocks signed-out)]
     ;; Invalid shift count (>= width) must NOT be hoisted (preserves trap).
@@ -51911,7 +51786,7 @@ exit:
              return %2")
         Ordinary
         false)]
-    [trap-out : ir.CompilerIrFunction (opt.opt-cast-hoist-function trap-func)]
+    [trap-out : ir.CompilerIrFunction (opt-cast-hoist-function trap-func)]
     [trap-blocks : ir.CompilerIrBlockList (opt.opt-function-blocks trap-out)]
     ;; Extra non-cast u32 use of an extract keeps that extract at u32.
     [mixed-use-func : ir.CompilerIrFunction
@@ -51930,8 +51805,7 @@ exit:
              return %5")
         Ordinary
         false)]
-    [mixed-out : ir.CompilerIrFunction
-      (opt.opt-cast-hoist-function mixed-use-func)]
+    [mixed-out : ir.CompilerIrFunction (opt-cast-hoist-function mixed-use-func)]
     [mixed-blocks : ir.CompilerIrBlockList (opt.opt-function-blocks mixed-out)]
     ;; Non-SSA single-block loop where single-def root %1 is redefined between
     ;; extracts (def-pos 2 >= first-use 0) must NOT be hoisted.
@@ -51955,7 +51829,7 @@ exit:
         Ordinary
         false)]
     [non-ssa-redef-out : ir.CompilerIrFunction
-      (opt.opt-cast-hoist-function non-ssa-redef-func)]
+      (opt-cast-hoist-function non-ssa-redef-func)]
     [non-ssa-redef-blocks : ir.CompilerIrBlockList
       (opt.opt-function-blocks non-ssa-redef-out)]
     (test.assert-true
@@ -51998,7 +51872,7 @@ exit:
   (let
     ;; Two-value i64 flag: running = 1; while (running != 0) { ... running = 0 }
     [int-ok : ir.CompilerIrFunction
-      (opt.opt-flag-exit-function
+      (opt-flag-exit-function
         (&
           (Function
             (opt-test-symbol "flag_exit_int_two_val")
@@ -52032,7 +51906,7 @@ exit:
     [int-ok-blocks : ir.CompilerIrBlockList (opt.opt-function-blocks int-ok)]
     ;; Three-value i64 flag: cleared to 0 on one arm and 2 on another -> refused.
     [three-val : ir.CompilerIrFunction
-      (opt.opt-flag-exit-function
+      (opt-flag-exit-function
         (&
           (Function
             (opt-test-symbol "flag_exit_int_three_val_refused")
@@ -52208,7 +52082,7 @@ exit:
            return %6")]
     [fp-cache : opt.OptUseCache (opt.opt-use-cache-new)]
     [fp-out : ir.CompilerIrBlockList
-      (opt.opt-commute-order-blocks
+      (opt-commute-order-blocks
         (& (irt.params "ptr=%0:u64, n=%1:i64, cond=%2:bool"))
         7
         (&mut fp-cache)
@@ -52229,7 +52103,7 @@ exit:
            return %6")]
     [fp-lit-cache : opt.OptUseCache (opt.opt-use-cache-new)]
     [fp-lit-out : ir.CompilerIrBlockList
-      (opt.opt-commute-order-blocks
+      (opt-commute-order-blocks
         (& (irt.params "ptr=%0:u64, cond=%2:bool"))
         7
         (&mut fp-lit-cache)
@@ -52250,7 +52124,7 @@ exit:
            return %1")]
     [fp-arb-cache : opt.OptUseCache (opt.opt-use-cache-new)]
     [fp-arb-out : ir.CompilerIrBlockList
-      (opt.opt-commute-order-blocks
+      (opt-commute-order-blocks
         (& (irt.params "ptr=%0:u64, alpha=%1:f64, cond=%2:bool"))
         6
         (&mut fp-arb-cache)
@@ -52267,7 +52141,7 @@ exit:
            return %6")]
     [int-cache : opt.OptUseCache (opt.opt-use-cache-new)]
     [int-out : ir.CompilerIrBlockList
-      (opt.opt-commute-order-blocks
+      (opt-commute-order-blocks
         (& (irt.params "a=%0:i64, b=%1:i64"))
         7
         (&mut int-cache)
@@ -52287,7 +52161,7 @@ exit:
            return %3")]
     [backedge-cache : opt.OptUseCache (opt.opt-use-cache-new)]
     [backedge-out : ir.CompilerIrBlockList
-      (opt.opt-commute-order-blocks
+      (opt-commute-order-blocks
         (& (irt.params "ptr=%0:u64, alpha=%1:i64, cond=%2:bool"))
         6
         (&mut backedge-cache)
@@ -52306,7 +52180,7 @@ exit:
            return %3")]
     [sibling-cache : opt.OptUseCache (opt.opt-use-cache-new)]
     [sibling-out : ir.CompilerIrBlockList
-      (opt.opt-commute-order-blocks
+      (opt-commute-order-blocks
         (& (irt.params "a=%0:i64, b=%1:i64, cond=%2:bool"))
         6
         (&mut sibling-cache)
@@ -52338,7 +52212,7 @@ exit:
   (let
     ;; radix_sort unrolled shape: gep %0, 16; load; gep %3, 16 -> gep %0, 32.
     [chain-fn : ir.CompilerIrFunction
-      (opt.opt-gep-split-function
+      (opt-gep-split-function
         (ast.ast-node-pool-reader-type-segment-bases)
         (&
           (Function
@@ -52358,7 +52232,7 @@ exit:
     [chain-blocks : ir.CompilerIrBlockList (opt.opt-function-blocks chain-fn)]
     ;; 3-deep mixed-type chain: gep %0, 2 : i64 (16B) -> +8B -> +8B = +32B.
     [deep-fn : ir.CompilerIrFunction
-      (opt.opt-gep-split-function
+      (opt-gep-split-function
         (ast.ast-node-pool-reader-type-segment-bases)
         (&
           (Function
@@ -52378,7 +52252,7 @@ exit:
     [deep-blocks : ir.CompilerIrBlockList (opt.opt-function-blocks deep-fn)]
     ;; Overflowing offset sum must NOT fold.
     [ovf-fn : ir.CompilerIrFunction
-      (opt.opt-gep-split-function
+      (opt-gep-split-function
         (ast.ast-node-pool-reader-type-segment-bases)
         (&
           (Function
@@ -52397,7 +52271,7 @@ exit:
     [ovf-blocks : ir.CompilerIrBlockList (opt.opt-function-blocks ovf-fn)]
     ;; Zero-offset word-0 Gep (inline Vec.slots sentinel for len_eq/bce) must NOT fold.
     [zero-base-fn : ir.CompilerIrFunction
-      (opt.opt-gep-split-function
+      (opt-gep-split-function
         (ast.ast-node-pool-reader-type-segment-bases)
         (&
           (Function
@@ -54028,28 +53902,28 @@ exit:
 (define (compiler-optimize-licm-multi-exit-self-test) : i64
   (let
     [single : ir.CompilerIrFunction
-      (opt.opt-licm-function
+      (opt-licm-function
         (ast.ast-node-pool-reader-type-segment-bases)
         (&
           (opt-licm-multi-exit-test-function
             (opt-licm-multi-exit-test-blocks 0 false))))]
     [single-blocks : ir.CompilerIrBlockList (opt.opt-function-blocks single)]
     [ret-exit : ir.CompilerIrFunction
-      (opt.opt-licm-function
+      (opt-licm-function
         (ast.ast-node-pool-reader-type-segment-bases)
         (&
           (opt-licm-multi-exit-test-function
             (opt-licm-multi-exit-test-blocks 1 false))))]
     [ret-blocks : ir.CompilerIrBlockList (opt.opt-function-blocks ret-exit)]
     [brk-exit : ir.CompilerIrFunction
-      (opt.opt-licm-function
+      (opt-licm-function
         (ast.ast-node-pool-reader-type-segment-bases)
         (&
           (opt-licm-multi-exit-test-function
             (opt-licm-multi-exit-test-blocks 2 false))))]
     [brk-blocks : ir.CompilerIrBlockList (opt.opt-function-blocks brk-exit)]
     [stored : ir.CompilerIrFunction
-      (opt.opt-licm-function
+      (opt-licm-function
         (ast.ast-node-pool-reader-type-segment-bases)
         (&
           (opt-licm-multi-exit-test-function
@@ -55028,7 +54902,7 @@ exit:
 (define (compiler-optimize-licm-dh-self-test) : i64
   (let
     [early : ir.CompilerIrFunction
-      (opt.opt-licm-function
+      (opt-licm-function
         (ast.ast-node-pool-reader-type-segment-bases)
         (& (opt-licm-dh-test-function (opt-licm-dh-test-blocks 0 false))))]
     [early-blocks : ir.CompilerIrBlockList (opt.opt-function-blocks early)]
@@ -55481,7 +55355,7 @@ exit:
     (let
       [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
       [call-memory : opt_i64_i64_map.Map
-        (opt.opt-call-memory-build bases (& fn-seq) 16)]
+        (opt-call-memory-build bases (& fn-seq) 16)]
       [clean : opt_i64_i64_map.Map
         (opt.opt-direct-call-clean-map (& fn-seq) (& call-memory) 16)]
       ;; Guarded-trap loop: descriptor length load in header, guarded call to
@@ -56643,7 +56517,7 @@ exit:
   (let
     ;; (c) The rotated guard: one outside predecessor, terminator a Branch.
     [guard-blocks : ir.CompilerIrBlockList
-      (opt.opt-loop-preheaders-blocks (& (opt-preheader-rotated-guard-blocks)))]
+      (opt-loop-preheaders-blocks (& (opt-preheader-rotated-guard-blocks)))]
     ;; (b) Two outside predecessors whose header phi values DIFFER.
     [conflict-input : ir.CompilerIrBlockList
       (irt.blocks
@@ -56667,9 +56541,9 @@ exit:
         (ir.compiler-ir-label "loop")
         (opt-preheader-two-entry-outside))]
     [conflict-blocks : ir.CompilerIrBlockList
-      (opt.opt-loop-preheaders-blocks (& conflict-input))]
+      (opt-loop-preheaders-blocks (& conflict-input))]
     [conflict-fn : ir.CompilerIrFunction
-      (opt.opt-loop-preheaders-function
+      (opt-loop-preheaders-function
         (&
           (Function
             (opt-test-symbol "preheader_conflict_phi")
@@ -56722,7 +56596,7 @@ exit:
         (ir.compiler-ir-label "loop")
         (opt-preheader-two-entry-outside))]
     [agree-blocks : ir.CompilerIrBlockList
-      (opt.opt-loop-preheaders-blocks (& agree-input))]
+      (opt-loop-preheaders-blocks (& agree-input))]
     [agree-pre-count : i64
       (match (opt.opt-cfg-find-block
         (& agree-blocks)
@@ -56735,7 +56609,7 @@ exit:
     [safe-instr-count : i64
       (opt-preheader-instr-total (ir.compiler-ir-block-list-view safe-input))]
     [safe-blocks : ir.CompilerIrBlockList
-      (opt.opt-loop-preheaders-blocks (& safe-input))]
+      (opt-loop-preheaders-blocks (& safe-input))]
     (cond
       ;; The rotated guard's edge is split, and the new block is the loop's
       ;; preheader.
@@ -56815,7 +56689,7 @@ exit:
              return %9")
         Ordinary
         false)]
-    [out : ir.CompilerIrFunction (opt.opt-loop-preheaders-function (& input))]
+    [out : ir.CompilerIrFunction (opt-loop-preheaders-function (& input))]
     [blocks : ir.CompilerIrBlockList (opt.opt-function-blocks (& out))]
     [pre-label : i64 (ir.compiler-ir-label "loop__preheader")]
     [loop-label : i64 (ir.compiler-ir-label "loop")]
@@ -56930,9 +56804,8 @@ exit:
         Ordinary
         false)]
     [tail-out : ir.CompilerIrFunction
-      (opt.opt-loop-preheaders-function (& tail-fn))]
-    [rem-out : ir.CompilerIrFunction
-      (opt.opt-loop-preheaders-function (& rem-fn))]
+      (opt-loop-preheaders-function (& tail-fn))]
+    [rem-out : ir.CompilerIrFunction (opt-loop-preheaders-function (& rem-fn))]
     [tail-blocks : ir.CompilerIrBlockList
       (opt.opt-function-blocks (& tail-out))]
     [rem-blocks : ir.CompilerIrBlockList (opt.opt-function-blocks (& rem-out))]
@@ -57456,15 +57329,13 @@ exit:
         (ir.compiler-ir-label "loop")
         (ir.compiler-ir-label "left"))]
     [preheadered-single-blocks : ir.CompilerIrBlockList
-      (opt.opt-loop-preheaders-blocks (& (opt-ssa-loop-blocks)))]
+      (opt-loop-preheaders-blocks (& (opt-ssa-loop-blocks)))]
     [preheadered-nested-blocks : ir.CompilerIrBlockList
-      (opt.opt-loop-preheaders-blocks (& (opt-natural-loop-nested-blocks)))]
+      (opt-loop-preheaders-blocks (& (opt-natural-loop-nested-blocks)))]
     [preheadered-multi-blocks : ir.CompilerIrBlockList
-      (opt.opt-loop-preheaders-blocks
-        (& (opt-natural-loop-multi-backedge-blocks)))]
+      (opt-loop-preheaders-blocks (& (opt-natural-loop-multi-backedge-blocks)))]
     [synth-blocks : ir.CompilerIrBlockList
-      (opt.opt-loop-preheaders-blocks
-        (& (opt-natural-loop-no-preheader-blocks)))]
+      (opt-loop-preheaders-blocks (& (opt-natural-loop-no-preheader-blocks)))]
     [synth-index : opt.OptCfgIndex (opt.opt-cfg-index-build (& synth-blocks))]
     [synth-loops : opt_natural_loop_vec.Vec
       (opt.opt-cfg-natural-loops synth-blocks)]
@@ -57474,7 +57345,7 @@ exit:
         (ir.compiler-ir-label "loop")
         (ir.compiler-ir-label "body"))]
     [preheadered-induction : ir.CompilerIrFunction
-      (opt.opt-loop-preheaders-function
+      (opt-loop-preheaders-function
         (& (opt-induction-test-function (opt-induction-no-preheader-blocks))))]
     [preheadered-induction-blocks : ir.CompilerIrBlockList
       (opt.opt-function-blocks preheadered-induction)]
@@ -57846,7 +57717,7 @@ done:
         (irt.instrs "%1 = mov 0 : i64\n jump loop"))]
     [_addr-taken : unit (opt.opt-function-addr-taken-install! 0 (& raw))]
     [rotated : ir.CompilerIrBlockList
-      (opt.opt-loop-rotation-blocks
+      (opt-loop-rotation-blocks
         (ast.ast-node-pool-reader-context-current)
         (& raw))]
     [constant-edge-rotated : ir.CompilerIrBlockList
@@ -57868,12 +57739,12 @@ done:
                branch %3, exit, loop"))))
         [(Result blocks _ _) blocks])]
     [unrelated-phi-rotated : ir.CompilerIrBlockList
-      (opt.opt-loop-rotation-blocks
+      (opt-loop-rotation-blocks
         (ast.ast-node-pool-reader-context-current)
         (& (opt-loop-rotation-unrelated-phi-blocks)))]
     [exit-phi : ir.CompilerIrBlockList (opt-loop-rotation-exit-phi-blocks)]
     [false-body-rotated : ir.CompilerIrBlockList
-      (opt.opt-loop-rotation-blocks
+      (opt-loop-rotation-blocks
         (ast.ast-node-pool-reader-context-current)
         (& (opt-loop-rotation-false-body-blocks)))]
     [ssa : ir.CompilerIrFunction
@@ -57952,7 +57823,7 @@ done:
           (let
             [type-segment-bases (ast.ast-node-pool-reader-type-segment-bases)]
             [a
-              (opt.opt-loop-rotation-blocks
+              (opt-loop-rotation-blocks
                 (ast.ast-node-pool-reader-context-current)
                 (& no-preheader))]
             (opt.opt-block-list-eq type-segment-bases a no-preheader)))
@@ -57961,7 +57832,7 @@ done:
           (let
             [type-segment-bases (ast.ast-node-pool-reader-type-segment-bases)]
             [a
-              (opt.opt-loop-rotation-blocks
+              (opt-loop-rotation-blocks
                 (ast.ast-node-pool-reader-context-current)
                 (& multi-backedge))]
             (opt.opt-block-list-eq type-segment-bases a multi-backedge)))
@@ -57970,7 +57841,7 @@ done:
           (let
             [type-segment-bases (ast.ast-node-pool-reader-type-segment-bases)]
             [a
-              (opt.opt-loop-rotation-blocks
+              (opt-loop-rotation-blocks
                 (ast.ast-node-pool-reader-context-current)
                 (& with-phi))]
             (opt.opt-block-list-eq type-segment-bases a with-phi)))
@@ -58006,7 +57877,7 @@ done:
       [(not
           (let
             [unchanged
-              (opt.opt-loop-rotation-blocks
+              (opt-loop-rotation-blocks
                 (ast.ast-node-pool-reader-context-current)
                 (& exit-phi))]
             (opt.opt-block-list-eq
@@ -60217,7 +60088,7 @@ done:
     [fallthrough-blocks : ir.CompilerIrBlockList
       (opt.opt-cfg-simplify-blocks (& (opt-cfg-fallthrough-prune-blocks)))]
     [bool-branch-result : opt.OptBlockListPassResult
-      (opt.opt-bool-branch-fuse-blocks
+      (opt-bool-branch-fuse-blocks
         (ast.ast-node-pool-reader-type-segment-bases)
         (&
           (irt.blocks
@@ -60244,7 +60115,7 @@ done:
       (match bool-branch-result
         [(Result _ changed) changed])]
     [call-branch-result : opt.OptBlockListPassResult
-      (opt.opt-bool-branch-fuse-blocks
+      (opt-bool-branch-fuse-blocks
         (ast.ast-node-pool-reader-type-segment-bases)
         (&
           (irt.blocks
@@ -60271,7 +60142,7 @@ done:
       (match call-branch-result
         [(Result _ changed) changed])]
     [reused-branch-result : opt.OptBlockListPassResult
-      (opt.opt-bool-branch-fuse-blocks
+      (opt-bool-branch-fuse-blocks
         (ast.ast-node-pool-reader-type-segment-bases)
         (&
           (irt.blocks
@@ -60303,7 +60174,7 @@ done:
     [constant-phi-function : ir.CompilerIrFunction
       (opt-bool-branch-constant-test-function constant-phi-source)]
     [constant-phi-result : opt.OptFunctionRewriteResult
-      (opt.opt-bool-branch-function-with-context-result
+      (opt-bool-branch-function-with-context-result
         (ast.ast-node-pool-reader-type-segment-bases)
         (& (opt.opt-cfg-context-build constant-phi-source))
         false
@@ -60321,7 +60192,7 @@ done:
     [nonconstant-phi-function : ir.CompilerIrFunction
       (opt-bool-branch-constant-test-function nonconstant-phi-source)]
     [nonconstant-phi-result : opt.OptFunctionRewriteResult
-      (opt.opt-bool-branch-function-with-context-result
+      (opt-bool-branch-function-with-context-result
         (ast.ast-node-pool-reader-type-segment-bases)
         (& (opt.opt-cfg-context-build nonconstant-phi-source))
         false
@@ -60337,7 +60208,7 @@ done:
     [multi-phi-function : ir.CompilerIrFunction
       (opt-bool-branch-constant-test-function multi-phi-source)]
     [multi-phi-result : opt.OptFunctionRewriteResult
-      (opt.opt-bool-branch-function-with-context-result
+      (opt-bool-branch-function-with-context-result
         (ast.ast-node-pool-reader-type-segment-bases)
         (& (opt.opt-cfg-context-build multi-phi-source))
         false
@@ -60353,7 +60224,7 @@ done:
     [chain-merge-function : ir.CompilerIrFunction
       (opt-bool-branch-constant-test-function chain-merge-source)]
     [chain-merge-result : opt.OptFunctionRewriteResult
-      (opt.opt-bool-branch-function-with-context-result
+      (opt-bool-branch-function-with-context-result
         (ast.ast-node-pool-reader-type-segment-bases)
         (& (opt.opt-cfg-context-build chain-merge-source))
         false
@@ -60371,7 +60242,7 @@ done:
     [chain-busy-function : ir.CompilerIrFunction
       (opt-bool-branch-constant-test-function chain-busy-source)]
     [chain-busy-result : opt.OptFunctionRewriteResult
-      (opt.opt-bool-branch-function-with-context-result
+      (opt-bool-branch-function-with-context-result
         (ast.ast-node-pool-reader-type-segment-bases)
         (& (opt.opt-cfg-context-build chain-busy-source))
         false
@@ -60387,7 +60258,7 @@ done:
     ;; This entry point has no gate, so it is what holds the matcher's own
     ;; fallthrough test.
     [chain-busy-raw-result : opt.OptBlockListPassResult
-      (opt.opt-bool-branch-fuse-blocks
+      (opt-bool-branch-fuse-blocks
         (ast.ast-node-pool-reader-type-segment-bases)
         (& (opt-bool-branch-merge-chain-blocks 1))
         16
@@ -60399,7 +60270,7 @@ done:
       (match chain-busy-raw-result
         [(Result _ changed) changed])]
     [chain-shared-result : opt.OptBlockListPassResult
-      (opt.opt-bool-branch-fuse-blocks
+      (opt-bool-branch-fuse-blocks
         (ast.ast-node-pool-reader-type-segment-bases)
         (& (opt-bool-branch-merge-chain-blocks 2))
         16
@@ -60429,7 +60300,7 @@ done:
     [sccp-folded-edge-function : ir.CompilerIrFunction
       (opt-bool-branch-constant-test-function sccp-folded-edge-blocks)]
     [sccp-folded-edge-fused-result : opt.OptFunctionRewriteResult
-      (opt.opt-bool-branch-function-with-context-result
+      (opt-bool-branch-function-with-context-result
         (ast.ast-node-pool-reader-type-segment-bases)
         (&
           (opt.opt-cfg-context-build
@@ -61497,359 +61368,7 @@ done:
         5]
       [else 42])))
 
-;; --- implicit scratch-region self-tests -------------------------------------
-(define (opt-scratch-test-alloc) : ir.CompilerIrInstr
-  (Call 1 cbi.compiler-builtin-id-tl-alloc (One (I64 32)) (U64)))
-
-(define (opt-scratch-test-ir-alloc) : ir.CompilerIrInstr
-  (Alloc 1 (I64)))
-
-(define (opt-scratch-test-return-zero) : ir.CompilerIrInstr
-  (irt.instr "return 0"))
-
-(define (opt-scratch-test-one-block [middle : ir.CompilerIrInstr]) : ir.CompilerIrInstrSeq
-  (opt-test-instrs
-    (opt-scratch-test-alloc)
-    middle
-    (opt-scratch-test-return-zero)))
-
-(define (opt-scratch-positive-instrs) : ir.CompilerIrInstrSeq
-  (opt-test-instrs
-    (opt-scratch-test-alloc)
-    (irt.instr "%2 = gep %1, 0 : u64")
-    (irt.instr "store_ptr %2, 7 : u64")
-    (ir.CompilerIrInstr.Load 3 (Var 2) (U64))
-    (opt-scratch-test-return-zero)))
-
-(define (opt-scratch-loop-candidate-blocks) : ir.CompilerIrBlockList
-  (ir.compiler-ir-blocks
-    (irt.block "entry:
-         jump loop")
-    (ir.CompilerIrBlock.Block
-      (ir.compiler-ir-label "loop")
-      (opt-test-instrs
-        (opt-scratch-test-alloc)
-        (irt.instr "branch true, body, exit")))
-    (irt.block "body:
-             jump loop")
-    (ir.CompilerIrBlock.Block
-      (ir.compiler-ir-label "exit")
-      (opt-test-instrs (opt-scratch-test-return-zero)))))
-
-(define (opt-scratch-loop-list-has-candidate?
-  [loops : (& loops (Slice opt.OptNaturalLoop))]) : bool
-  (match loops
-    [(slice) false]
-    [(slice loop & rest)
-      (or
-        (opt-scratch-report-candidate?
-          (let
-            [type-segment-bases (ast.ast-node-pool-reader-type-segment-bases)]
-            [blocks (opt.opt-natural-loop-body-blocks loop)]
-            (opt.opt-scratch-scope-report-blocks type-segment-bases blocks))
-          1
-          32)
-        (opt-scratch-loop-list-has-candidate? rest))]))
-
-(define (opt-scratch-reset-test-function [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrFunction
-  (Function
-    (opt-test-symbol "scratch_reset_test")
-    (ir.compiler-ir-param-seq-empty)
-    (I64)
-    10
-    blocks
-    Ordinary
-    false))
-
-(define (opt-scratch-reset-header-instrs) : ir.CompilerIrInstrSeq
-  (irt.instrs "branch true, body, exit"))
-
-(define (opt-scratch-reset-body-instrs) : ir.CompilerIrInstrSeq
-  (opt-test-instrs
-    (opt-scratch-test-ir-alloc)
-    (ir.CompilerIrInstr.Jump (ir.compiler-ir-label "loop"))))
-
-(define (opt-scratch-reset-unknown-alloc) : ir.CompilerIrInstr
-  (Call 1 cbi.compiler-builtin-id-tl-alloc (One (Var 0)) (U64)))
-
-(define (opt-scratch-reset-unknown-body-instrs) : ir.CompilerIrInstrSeq
-  (opt-test-instrs
-    (opt-scratch-reset-unknown-alloc)
-    (ir.CompilerIrInstr.Jump (ir.compiler-ir-label "loop"))))
-
-(define (opt-scratch-reset-blocks-with-body
-  [body-instrs : ir.CompilerIrInstrSeq]) : ir.CompilerIrBlockList
-  (ir.compiler-ir-blocks
-    (irt.block "entry:
-         jump preheader")
-    (irt.block "preheader:
-           jump loop")
-    (ir.CompilerIrBlock.Block
-      (ir.compiler-ir-label "loop")
-      (opt-scratch-reset-header-instrs))
-    (ir.CompilerIrBlock.Block (ir.compiler-ir-label "body") body-instrs)
-    (ir.CompilerIrBlock.Block
-      (ir.compiler-ir-label "exit")
-      (opt-test-instrs (opt-scratch-test-return-zero)))))
-
-(define (opt-scratch-reset-positive-blocks) : ir.CompilerIrBlockList
-  (opt-scratch-reset-blocks-with-body (opt-scratch-reset-body-instrs)))
-
-(define (opt-scratch-reset-level-blocks) : ir.CompilerIrBlockList
-  (opt-scratch-reset-blocks-with-body (opt-scratch-reset-unknown-body-instrs)))
-
-(define (opt-scratch-reset-level-function) : ir.CompilerIrFunction
-  (Function
-    (opt-test-symbol "main")
-    (irt.params "n=%0:i64")
-    (I64)
-    10
-    (opt-scratch-reset-level-blocks)
-    Ordinary
-    false))
-
-(define (opt-scratch-reset-level-program) : ir.CompilerIrProgram
-  (Program
-    (ir.compiler-ir-global-seq-empty)
-    (ir.compiler-ir-function-seq-prepend
-      (& (opt-scratch-reset-level-function))
-      (& (ir.compiler-ir-function-seq-empty)))
-    (ir.compiler-ir-extern-seq-empty)
-    (ir.CompilerIrReturnStorageAuthority.None)))
-
-(define (opt-scratch-reset-call-blocked-blocks) : ir.CompilerIrBlockList
-  (opt-scratch-reset-blocks-with-body
-    (opt-test-instrs
-      (opt-scratch-test-ir-alloc)
-      (irt.instr "%2 = call touch() : unit")
-      (ir.CompilerIrInstr.Jump (ir.compiler-ir-label "loop")))))
-
-(define (opt-scratch-reset-header-alloc-blocks) : ir.CompilerIrBlockList
-  (ir.compiler-ir-blocks
-    (irt.block "entry:
-         jump preheader")
-    (irt.block "preheader:
-           jump loop")
-    (ir.CompilerIrBlock.Block
-      (ir.compiler-ir-label "loop")
-      (opt-test-instrs-with-tail
-        (opt-scratch-reset-header-instrs)
-        (opt-scratch-test-ir-alloc)))
-    (irt.block "body:
-               jump loop")
-    (ir.CompilerIrBlock.Block
-      (ir.compiler-ir-label "exit")
-      (opt-test-instrs (opt-scratch-test-return-zero)))))
-
-(define (opt-scratch-reset-early-exit-blocks) : ir.CompilerIrBlockList
-  (ir.compiler-ir-blocks
-    (irt.block "entry:
-         jump preheader")
-    (irt.block "preheader:
-           jump loop")
-    (ir.CompilerIrBlock.Block
-      (ir.compiler-ir-label "loop")
-      (opt-scratch-reset-header-instrs))
-    (ir.CompilerIrBlock.Block
-      (ir.compiler-ir-label "body")
-      (opt-test-instrs
-        (opt-scratch-test-ir-alloc)
-        (irt.instr "branch true, ret, latch")))
-    (irt.block "latch:
-                 jump loop")
-    (ir.CompilerIrBlock.Block
-      (ir.compiler-ir-label "ret")
-      (opt-test-instrs (opt-scratch-test-return-zero)))
-    (ir.CompilerIrBlock.Block
-      (ir.compiler-ir-label "exit")
-      (opt-test-instrs (opt-scratch-test-return-zero)))))
-
-;; The scan once cleared its facts at every store, so a candidate stored into
-;; another candidate and then into outer memory escaped unnoticed (a loop that
-;; filled an array with fresh arrays freed them each iteration), as did an
-;; address read back out of candidate memory.
-(define (opt-scratch-inner-store-escape-instrs) : ir.CompilerIrInstrSeq
-  (opt-test-instrs
-    (opt-scratch-test-alloc)
-    (Call 2 cbi.compiler-builtin-id-tl-alloc (One (I64 16)) (U64))
-    (irt.instr "store_ptr %2, %1 : u64")
-    (irt.instr "store_ptr %99, %2 : u64")
-    (opt-scratch-test-return-zero)))
-
-(define (opt-scratch-load-back-escape-instrs) : ir.CompilerIrInstrSeq
-  (opt-test-instrs
-    (opt-scratch-test-alloc)
-    (Call 2 cbi.compiler-builtin-id-tl-alloc (One (I64 16)) (U64))
-    (irt.instr "store_ptr %1, %2 : u64")
-    (ir.CompilerIrInstr.Load 3 (Var 1) (U64))
-    (irt.instr "store_ptr %99, %3 : u64")
-    (opt-scratch-test-return-zero)))
-
-;; Storing a candidate into a pointer loaded back out of a candidate (which may
-;; hold an outer address) must block as `store_outer`: MAY-derived != MUST-local.
-(define (opt-scratch-load-outer-ptr-store-escape-instrs) : ir.CompilerIrInstrSeq
-  (opt-test-instrs
-    (opt-scratch-test-alloc)
-    (irt.instr "store_ptr %1, %99 : u64")
-    (ir.CompilerIrInstr.Load 3 (Var 1) (U64))
-    (Call 2 cbi.compiler-builtin-id-tl-alloc (One (I64 16)) (U64))
-    (irt.instr "store_ptr %3, %2 : u64")
-    (opt-scratch-test-return-zero)))
-
-;; Non-SSA self-loop carrying a loop-allocated Box in `%4` across the backedge
-;; (issue #11149): `%4` is read before `%4 = mov %1`, so latch reset would free
-;; the next iteration's box.
-(define (opt-scratch-reset-non-ssa-self-loop-carried-blocks) : ir.CompilerIrBlockList
-  (ir.compiler-ir-blocks
-    (ir.CompilerIrBlock.Block
-      (ir.compiler-ir-label "entry")
-      (opt-test-instrs
-        (Call 0 cbi.compiler-builtin-id-tl-alloc (One (I64 8)) (U64))
-        (irt.instr "%4 = mov %0 : u64")
-        (ir.CompilerIrInstr.Jump (ir.compiler-ir-label "preheader"))))
-    (irt.block "preheader:
-           jump loop")
-    (ir.CompilerIrBlock.Block
-      (ir.compiler-ir-label "loop")
-      (opt-test-instrs
-        (irt.instr "%5 = load %4 : i64")
-        (Call 1 cbi.compiler-builtin-id-tl-alloc (One (I64 8)) (U64))
-        (irt.instr "store_ptr %1, %5 : i64")
-        (irt.instr "%4 = mov %1 : u64")
-        (irt.instr "branch true, loop, exit")))
-    (irt.block "exit:
-           return 0")))
-
-;; Non-SSA multi-block loop where one branch reads `%4` and another reassigns
-;; `%4` to a loop allocation: `%4` is live-in to the header across the backedge.
-(define (opt-scratch-reset-non-ssa-multiblock-carried-blocks) : ir.CompilerIrBlockList
-  (ir.compiler-ir-blocks
-    (ir.CompilerIrBlock.Block
-      (ir.compiler-ir-label "entry")
-      (opt-test-instrs
-        (Call 0 cbi.compiler-builtin-id-tl-alloc (One (I64 8)) (U64))
-        (irt.instr "%4 = mov %0 : u64")
-        (ir.CompilerIrInstr.Jump (ir.compiler-ir-label "preheader"))))
-    (irt.block "preheader:
-           jump loop")
-    (irt.block "loop:
-           branch true, dispatch, exit")
-    (irt.block "dispatch:
-           branch true, reader, writer")
-    (irt.block "reader:
-           %5 = load %4 : i64
-           jump latch")
-    (ir.CompilerIrBlock.Block
-      (ir.compiler-ir-label "writer")
-      (opt-test-instrs
-        (Call 1 cbi.compiler-builtin-id-tl-alloc (One (I64 8)) (U64))
-        (irt.instr "%4 = mov %1 : u64")
-        (ir.CompilerIrInstr.Jump (ir.compiler-ir-label "latch"))))
-    (irt.block "latch:
-           jump loop")
-    (irt.block "exit:
-           return 0")))
-
-;; Non-SSA multi-def pointer `%4` that is initialized to outer `%0` at the
-;; header (so `%4` is NOT live-in to the header) and reassigned to a loop
-;; allocation only on one branch: storing `%2` through `%4` must still block
-;; as `store_outer` because `%4` is not MUST-local.
-(define (opt-scratch-reset-non-ssa-multidef-store-target-blocks) : ir.CompilerIrBlockList
-  (ir.compiler-ir-blocks
-    (irt.block "entry:
-           jump preheader")
-    (irt.block "preheader:
-           jump loop")
-    (irt.block
-      "loop:
-           %4 = mov %0 : u64
-           branch true, then_blk, merge_blk")
-    (ir.CompilerIrBlock.Block
-      (ir.compiler-ir-label "then_blk")
-      (opt-test-instrs
-        (Call 1 cbi.compiler-builtin-id-tl-alloc (One (I64 8)) (U64))
-        (irt.instr "%4 = mov %1 : u64")
-        (ir.CompilerIrInstr.Jump (ir.compiler-ir-label "merge_blk"))))
-    (ir.CompilerIrBlock.Block
-      (ir.compiler-ir-label "merge_blk")
-      (opt-test-instrs
-        (Call 2 cbi.compiler-builtin-id-tl-alloc (One (I64 8)) (U64))
-        (irt.instr "store_ptr %4, %2 : u64")
-        (irt.instr "branch true, loop, exit")))
-    (irt.block "exit:
-           return 0")))
-
-;; Positive control: non-SSA `%4` is overwritten with the fresh loop allocation
-;; before every use in the loop and never read outside it, so latch reset is safe.
-(define (opt-scratch-reset-non-ssa-killed-before-use-blocks) : ir.CompilerIrBlockList
-  (ir.compiler-ir-blocks
-    (irt.block "entry:
-           %4 = mov 0 : u64
-           jump preheader")
-    (irt.block "preheader:
-           jump loop")
-    (ir.CompilerIrBlock.Block
-      (ir.compiler-ir-label "loop")
-      (opt-test-instrs
-        (Call 1 cbi.compiler-builtin-id-tl-alloc (One (I64 8)) (U64))
-        (irt.instr "%4 = mov %1 : u64")
-        (irt.instr "store_ptr %4, 7 : i64")
-        (irt.instr "%5 = load %4 : i64")
-        (irt.instr "branch true, loop, exit")))
-    (irt.block "exit:
-           return 0")))
-
-;; Nested-loop latch whose terminator branches into `body \ {header}`:
-;; `inner_hdr` is the sole latch of `outer_hdr`, so a reset placed before
-;; `inner_hdr`'s branch would free `%1` immediately before `inner_body` reads it.
-(define (opt-scratch-reset-nested-latch-in-body-blocks) : ir.CompilerIrBlockList
-  (ir.compiler-ir-blocks
-    (irt.block "entry:
-           jump preheader")
-    (irt.block "preheader:
-           jump outer_hdr")
-    (irt.block "outer_hdr:
-           branch true, outer_body, exit")
-    (ir.CompilerIrBlock.Block
-      (ir.compiler-ir-label "outer_body")
-      (opt-test-instrs
-        (Call 1 cbi.compiler-builtin-id-tl-alloc (One (I64 8)) (U64))
-        (irt.instr "store_ptr %1, 41 : i64")
-        (ir.CompilerIrInstr.Jump (ir.compiler-ir-label "inner_hdr"))))
-    (irt.block "inner_hdr:
-           branch true, inner_body, outer_hdr")
-    (irt.block
-      "inner_body:
-           %5 = load %1 : i64
-           jump inner_hdr")
-    (irt.block "exit:
-           return 0")))
-
-;; A self loop whose exit reads its candidate: the reset would free it first.
-(define (opt-scratch-reset-self-loop-blocks [exit : ir.CompilerIrInstrSeq]) : ir.CompilerIrBlockList
-  (ir.compiler-ir-blocks
-    (irt.block "entry:
-         jump preheader")
-    (irt.block "preheader:
-           jump loop")
-    (irt.block
-      "loop:
-           %1 = alloc i64
-           branch true, loop, exit")
-    (ir.CompilerIrBlock.Block (ir.compiler-ir-label "exit") exit)))
-
-(define (opt-scratch-reset-rewrite [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrFunction
-  (opt-scratch-reset-function
-    (ast.ast-node-pool-reader-type-segment-bases)
-    (opt-scratch-reset-test-function blocks)))
-
-(define (opt-scratch-reset-unchecked-rewrite [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrFunction
-  (match (opt.opt-scratch-reset-function-unchecked-rewrite
-    (ast.ast-node-pool-reader-type-segment-bases)
-    (& (opt-scratch-reset-test-function blocks)))
-    [(Result next _) next]))
-
-(define (opt-scratch-reset-call-count
+(define (opt-direct-call-count
   [func : (& func ir.CompilerIrFunction)]
   [name : String]) : i64
   (let
@@ -61858,284 +61377,6 @@ done:
       (ir.compiler-ir-block-list-view blocks)
       name)))
 
-(define (opt-scratch-reset-level-program-call-count
-  [level : i64]
-  [name : String]) : i64
-  (match (opt-test-optimize-program-with-level
-    (opt-scratch-reset-level-program)
-    level)
-    [(Program _ functions _ _authority)
-      (match (opt-function-seq-find functions "main")
-        [(No) (- 0 1)]
-        [(Some func) (opt-scratch-reset-call-count func name)])]))
-
-(define (opt-scratch-reset-emitted? [func : (& func ir.CompilerIrFunction)]) : bool
-  (and
-    (=
-      (let
-        [func-2 func]
-        (opt-scratch-reset-call-count func-2 "tl_region_mark"))
-      1)
-    (=
-      (let
-        [func-2 func]
-        (opt-scratch-reset-call-count func-2 "tl_region_reset"))
-      1)))
-
-(define (opt-scratch-reset-not-emitted? [func : ir.CompilerIrFunction]) : bool
-  (and
-    (= (opt-scratch-reset-call-count func "tl_region_mark") 0)
-    (= (opt-scratch-reset-call-count func "tl_region_reset") 0)))
-
-(define (opt-scratch-reset-runtime-ids-canonical?) : bool
-  (match (opt.opt-scratch-reset-mark-instr 10)
-    [(Call _ mark-id _ _)
-      (match (opt.opt-scratch-reset-reset-instr 11 10)
-        [(Call _ reset-id _ _)
-          (and
-            (= mark-id cbi.compiler-builtin-id-tl-region-mark)
-            (= reset-id cbi.compiler-builtin-id-tl-region-reset))]
-        [_ false])]
-    [_ false]))
-
-(define (compiler-optimize-scratch-region-self-test) : i64
-  (cbi.compiler-builtin-initialize-for-parse!)
-  (let
-    [positive : opt.OptScratchScopeReport
-      (opt-scratch-scope-report-instrs
-        (ast.ast-node-pool-reader-type-segment-bases)
-        (opt-scratch-positive-instrs))]
-    [loop-positive : bool
-      (let
-        [natural-loops
-          (let
-            [blocks (opt-scratch-loop-candidate-blocks)]
-            (opt.opt-cfg-natural-loops blocks))]
-        (opt-scratch-loop-list-has-candidate?
-          (opt_natural_loop_vec.view natural-loops)))]
-    [call-blocked : opt.OptScratchScopeReport
-      (opt-scratch-scope-report-instrs
-        (ast.ast-node-pool-reader-type-segment-bases)
-        (opt-scratch-test-one-block
-          (Call 9 (opt-test-symbol "touch") (Nil) (Unit))))]
-    [extern-blocked : opt.OptScratchScopeReport
-      (opt-scratch-scope-report-instrs
-        (ast.ast-node-pool-reader-type-segment-bases)
-        (opt-scratch-test-one-block
-          (ir.ir-instr-call-indirect-c
-            9
-            (Function (opt-test-symbol "ffi_touch"))
-            (Nil)
-            (I64))))]
-    [raw-blocked : opt.OptScratchScopeReport
-      (opt-scratch-scope-report-instrs
-        (ast.ast-node-pool-reader-type-segment-bases)
-        (opt-scratch-test-one-block (AddrOf 2 1 0)))]
-    ;; The scratch analysis records its roots with `opt-alias-mark-unique`, so
-    ;; the fixture builds the fact the same way instead of hand-encoding it.
-    [store-blocked : opt.OptScratchScopeReport
-      (let
-        [roots : opt.OptScratchRootList
-          (opt.opt-scratch-root-list-add (opt.opt-scratch-root-list-new) 1)]
-        (Report
-          1
-          32
-          (let
-            [type-segment-bases (ast.ast-node-pool-reader-type-segment-bases)]
-            [facts (opt.opt-alias-mark-unique (& (opt.opt-alias-empty)) 1 0)]
-            [instr (irt.instr "store_ptr %99, %1 : u64")]
-            (opt.opt-scratch-blocker-reason
-              type-segment-bases
-              (& roots)
-              (& facts)
-              instr))))]
-    [arena-blocked : opt.OptScratchScopeReport
-      (opt-scratch-scope-report-instrs
-        (ast.ast-node-pool-reader-type-segment-bases)
-        (opt-scratch-test-one-block
-          (Call 9 cbi.compiler-builtin-id-tl-region-mark (Nil) (I64))))]
-    [return-blocked : opt.OptScratchScopeReport
-      (let
-        [roots : opt.OptScratchRootList
-          (opt.opt-scratch-root-list-add (opt.opt-scratch-root-list-new) 1)]
-        (Report
-          1
-          32
-          (let
-            [type-segment-bases (ast.ast-node-pool-reader-type-segment-bases)]
-            [facts (opt.opt-alias-mark-unique (& (opt.opt-alias-empty)) 1 0)]
-            [instr (irt.instr "return %1")]
-            (opt.opt-scratch-blocker-reason
-              type-segment-bases
-              (& roots)
-              (& facts)
-              instr))))]
-    [inner-store-escape : opt.OptScratchScopeReport
-      (opt-scratch-scope-report-instrs
-        (ast.ast-node-pool-reader-type-segment-bases)
-        (opt-scratch-inner-store-escape-instrs))]
-    [load-back-escape : opt.OptScratchScopeReport
-      (opt-scratch-scope-report-instrs
-        (ast.ast-node-pool-reader-type-segment-bases)
-        (opt-scratch-load-back-escape-instrs))]
-    [load-outer-ptr-store-escape : opt.OptScratchScopeReport
-      (opt-scratch-scope-report-instrs
-        (ast.ast-node-pool-reader-type-segment-bases)
-        (opt-scratch-load-outer-ptr-store-escape-instrs))]
-    [reset-non-ssa-self-carried : ir.CompilerIrFunction
-      (opt-scratch-reset-unchecked-rewrite
-        (opt-scratch-reset-non-ssa-self-loop-carried-blocks))]
-    [reset-non-ssa-multiblock-carried : ir.CompilerIrFunction
-      (opt-scratch-reset-unchecked-rewrite
-        (opt-scratch-reset-non-ssa-multiblock-carried-blocks))]
-    [reset-non-ssa-multidef-store : ir.CompilerIrFunction
-      (opt-scratch-reset-unchecked-rewrite
-        (opt-scratch-reset-non-ssa-multidef-store-target-blocks))]
-    [reset-non-ssa-killed-ok : ir.CompilerIrFunction
-      (opt-scratch-reset-unchecked-rewrite
-        (opt-scratch-reset-non-ssa-killed-before-use-blocks))]
-    [reset-nested-latch-in-body : ir.CompilerIrFunction
-      (opt-scratch-reset-rewrite
-        (opt-scratch-reset-nested-latch-in-body-blocks))]
-    [reset-nested-latch-in-body-unchecked : ir.CompilerIrFunction
-      (opt-scratch-reset-unchecked-rewrite
-        (opt-scratch-reset-nested-latch-in-body-blocks))]
-    [reset-live-out : ir.CompilerIrFunction
-      (opt-scratch-reset-rewrite
-        (opt-scratch-reset-self-loop-blocks
-          (irt.instrs "%5 = load %1 : i64
-             return %5")))]
-    [reset-self-loop : ir.CompilerIrFunction
-      (opt-scratch-reset-rewrite
-        (opt-scratch-reset-self-loop-blocks (irt.instrs "return 0")))]
-    [reset-positive : ir.CompilerIrFunction
-      (opt-scratch-reset-rewrite (opt-scratch-reset-positive-blocks))]
-    [reset-call-blocked : ir.CompilerIrFunction
-      (opt-scratch-reset-rewrite (opt-scratch-reset-call-blocked-blocks))]
-    [reset-header-alloc : ir.CompilerIrFunction
-      (opt-scratch-reset-rewrite (opt-scratch-reset-header-alloc-blocks))]
-    [reset-early-exit : ir.CompilerIrFunction
-      (opt-scratch-reset-rewrite (opt-scratch-reset-early-exit-blocks))]
-    [reset-pre-ssa : ir.CompilerIrFunction
-      (match (opt-scratch-reset-pre-ssa-function-with-context-result
-        (ast.ast-node-pool-reader-context-current)
-        (ast.ast-node-pool-reader-type-segment-bases)
-        (opt-scratch-reset-level-function))
-        [(Result f _) f])]
-    [level0-mark-count : i64
-      (opt-scratch-reset-level-program-call-count 0 "tl_region_mark")]
-    [level0-reset-count : i64
-      (opt-scratch-reset-level-program-call-count 0 "tl_region_reset")]
-    [level1-mark-count : i64
-      (opt-scratch-reset-level-program-call-count 1 "tl_region_mark")]
-    [level1-reset-count : i64
-      (opt-scratch-reset-level-program-call-count 1 "tl_region_reset")]
-    [level2-mark-count : i64
-      (opt-scratch-reset-level-program-call-count 2 "tl_region_mark")]
-    [level2-reset-count : i64
-      (opt-scratch-reset-level-program-call-count 2 "tl_region_reset")]
-    (cond
-      [(not (opt-scratch-report-candidate? positive 1 32)) 1]
-      [(not loop-positive) 2]
-      [(not
-          (opt-scratch-report-blocked?
-            (ast.ast-node-pool-reader-type-segment-bases)
-            call-blocked
-            1
-            32
-            "call"))
-        3]
-      [(not
-          (opt-scratch-report-blocked?
-            (ast.ast-node-pool-reader-type-segment-bases)
-            extern-blocked
-            1
-            32
-            "extern_call"))
-        4]
-      [(not
-          (opt-scratch-report-blocked?
-            (ast.ast-node-pool-reader-type-segment-bases)
-            raw-blocked
-            1
-            32
-            "raw_pointer"))
-        5]
-      [(not
-          (opt-scratch-report-blocked?
-            (ast.ast-node-pool-reader-type-segment-bases)
-            store-blocked
-            1
-            32
-            "store_outer"))
-        6]
-      [(not
-          (opt-scratch-report-blocked?
-            (ast.ast-node-pool-reader-type-segment-bases)
-            arena-blocked
-            1
-            32
-            "arena_helper"))
-        7]
-      [(not
-          (opt-scratch-report-blocked?
-            (ast.ast-node-pool-reader-type-segment-bases)
-            return-blocked
-            1
-            32
-            "return_escape"))
-        8]
-      [(not (opt-scratch-reset-emitted? reset-positive)) 9]
-      [(not (= (opt.opt-function-frame reset-positive) 12)) 10]
-      [(not (opt-scratch-reset-not-emitted? reset-call-blocked)) 11]
-      [(not (opt-scratch-reset-not-emitted? reset-header-alloc)) 12]
-      [(not (opt-scratch-reset-not-emitted? reset-early-exit)) 13]
-      [(not (opt-scratch-reset-emitted? reset-pre-ssa)) 14]
-      [(not (= level0-mark-count 0)) 15]
-      [(not (= level0-reset-count 0)) 16]
-      [(not (= level1-mark-count 0)) 17]
-      [(not (= level1-reset-count 0)) 18]
-      [(not (= level2-mark-count 1)) 19]
-      [(not (= level2-reset-count 1)) 20]
-      [(not (opt-scratch-reset-runtime-ids-canonical?)) 21]
-      [(not
-          (opt-scratch-report-blocked?
-            (ast.ast-node-pool-reader-type-segment-bases)
-            inner-store-escape
-            2
-            48
-            "store_outer"))
-        22]
-      [(not
-          (opt-scratch-report-blocked?
-            (ast.ast-node-pool-reader-type-segment-bases)
-            load-back-escape
-            2
-            48
-            "store_outer"))
-        23]
-      [(not (opt-scratch-reset-not-emitted? reset-live-out)) 24]
-      [(not (opt-scratch-reset-emitted? reset-self-loop)) 25]
-      [(not
-          (opt-scratch-report-blocked?
-            (ast.ast-node-pool-reader-type-segment-bases)
-            load-outer-ptr-store-escape
-            2
-            48
-            "store_outer"))
-        26]
-      [(not (opt-scratch-reset-not-emitted? reset-non-ssa-self-carried)) 27]
-      [(not (opt-scratch-reset-not-emitted? reset-non-ssa-multiblock-carried))
-        28]
-      [(not (opt-scratch-reset-not-emitted? reset-non-ssa-multidef-store)) 29]
-      [(not (opt-scratch-reset-emitted? (& reset-non-ssa-killed-ok))) 30]
-      [(not (opt-scratch-reset-not-emitted? reset-nested-latch-in-body)) 31]
-      [(not
-          (opt-scratch-reset-not-emitted? reset-nested-latch-in-body-unchecked))
-        32]
-      [else 42])))
-
-;; --- identical function merging self-test ----------------------------------
 (define (opt-merge-test-seq [texts : (& texts (__tl_dyn-array String))]) : ir.CompilerIrFunctionSeq
   (let
     [out : (__tl_dyn-array ir.CompilerIrFunction)
@@ -62403,7 +61644,7 @@ done:
       (opt-alias-run (opt.opt-alias-empty) (opt-alias-test-copy-instrs))]
     [invalidated : opt.OptAliasFacts
       (opt-alias-mark-invalidated
-        (opt.opt-alias-mark-unique (& (opt.opt-alias-empty)) 0 0)
+        (opt-alias-mark-unique (& (opt.opt-alias-empty)) 0 0)
         0)]
     [seeded : opt.OptAliasFacts
       (opt.opt-alias-seed-params
@@ -62543,7 +61784,7 @@ done:
         (opt.opt-load-cse-kinds-cap-for-size
           (ir.compiler-ir-instr-seq-count seq))
         (opt.opt-alias-seed-params type-segment-bases (& params)))]
-    (opt.opt-load-copy-instr-seq-rewrite!
+    (opt-load-copy-instr-seq-rewrite!
       type-segment-bases
       hs
       true
@@ -63396,7 +62637,7 @@ done:
             opt.opt-load-cse-cap-hard-max
             (* opt.opt-load-cse-cap-scale-divisor 2)))
         opt.opt-load-cse-cap-hard-max)
-      (= (opt.opt-load-table-len table2) 1)
+      (= (opt-load-table-len table2) 1)
       (match (opt.opt-load-table-lookup
         (ast.ast-node-pool-reader-type-segment-bases)
         table2
@@ -63925,7 +63166,7 @@ done:
   (let
     [functions (opt-call-memory-cycle-functions first second cell false)]
     [call-memory
-      (opt.opt-call-memory-build
+      (opt-call-memory-build
         (ast.ast-node-pool-reader-type-segment-bases)
         (& (opt-call-memory-cycle-functions first second cell false))
         8)]
@@ -64001,7 +63242,7 @@ done:
 (define (opt-call-memory-ladder-verdict [rungs : i64] [writer : i64]) : i64
   (let
     [rows : opt_i64_i64_map.Map
-      (opt.opt-call-memory-build
+      (opt-call-memory-build
         (ast.ast-node-pool-reader-type-segment-bases)
         (& (opt-call-memory-ladder-functions 0 rungs writer))
         (* rungs 2))]
@@ -64430,7 +63671,7 @@ done:
     [summary-recursive : i64 (opt-test-symbol "call_memory_recursive")]
     [summary-clean : i64 (opt-test-symbol "call_memory_clean")]
     [call-summaries : opt_i64_i64_map.Map
-      (opt.opt-call-memory-build
+      (opt-call-memory-build
         (ast.ast-node-pool-reader-type-segment-bases)
         (&
           (opt-call-memory-test-functions
@@ -64446,17 +63687,17 @@ done:
     [cycle-b : i64 (opt-test-symbol "call_memory_cycle_b")]
     [cycle-cell : i64 (opt-test-symbol "call_memory_cycle_cell")]
     [cycle-element : opt_i64_i64_map.Map
-      (opt.opt-call-memory-build
+      (opt-call-memory-build
         (ast.ast-node-pool-reader-type-segment-bases)
         (& (opt-call-memory-cycle-functions cycle-a cycle-b cycle-cell false))
         8)]
     [cycle-global : opt_i64_i64_map.Map
-      (opt.opt-call-memory-build
+      (opt-call-memory-build
         (ast.ast-node-pool-reader-type-segment-bases)
         (& (opt-call-memory-cycle-functions cycle-a cycle-b cycle-cell true))
         8)]
     [cycle-chain : opt_i64_i64_map.Map
-      (opt.opt-call-memory-build
+      (opt-call-memory-build
         (ast.ast-node-pool-reader-type-segment-bases)
         (& (opt-call-memory-chain-functions cycle-a cycle-b cycle-cell 6))
         16)]
@@ -64491,7 +63732,7 @@ done:
           index
           8))]
     [global-element-blind : opt_i64_i64_map.Map
-      (opt.opt-call-memory-build
+      (opt-call-memory-build
         (ast.ast-node-pool-reader-type-segment-bases)
         (& global-element-functions)
         8)]
@@ -66760,7 +66001,7 @@ done:
         (& (ir.compiler-ir-function-seq-empty)))]
     [table : opt_i64_i64_map.Map (opt-test-const-divisors globals functions)]
     [rewritten : ir.CompilerIrBlockList
-      (opt.opt-const-divisor-rewrite-blocks table (& blocks))]
+      (opt-const-divisor-rewrite-blocks table (& blocks))]
     (cond
       [(not
           (opt-const-divisor-test-is-i64?
@@ -66995,7 +66236,7 @@ done:
   [functions : ir.CompilerIrFunctionSeq]) : opt.OptProgramSummaries
   (opt-test-summaries-with-global-cell
     (opt.opt-program-summaries-empty)
-    (opt.opt-global-cell-summary-build
+    (opt-global-cell-summary-build
       (ast.ast-node-pool-reader-type-segment-bases)
       (& (opt-gc-test-globals symbols))
       (& functions))))
@@ -70639,7 +69880,7 @@ done:
         2)]
     [pools : ast.AstNodePoolContext (ast.ast-node-pool-reader-context-current)]
     [optimized : ir.CompilerIrFunction
-      (opt.optimize-function-with-level-and-summaries
+      (optimize-function-with-level-and-summaries
         pools
         type-segment-bases
         (& fixture)
@@ -70649,7 +69890,7 @@ done:
     ;; control: same summaries minus the global-cell facts -> the pass is a
     ;; no-op, so the cell is never lifted into an entry-loaded value
     [control : ir.CompilerIrFunction
-      (opt.optimize-function-with-level-and-summaries
+      (optimize-function-with-level-and-summaries
         pools
         type-segment-bases
         (& fixture)
@@ -70770,7 +70011,7 @@ done:
         (& (ir.compiler-ir-function-seq-empty))))))
 
 (define (opt-lp-test-cells [symbols : OptLpTestSymbols]) : opt.OptGlobalCellSummary
-  (opt.opt-global-cell-summary-build
+  (opt-global-cell-summary-build
     (ast.ast-node-pool-reader-type-segment-bases)
     (& (opt-lp-test-globals symbols))
     (& (opt-lp-test-program-functions symbols))))
@@ -71225,7 +70466,7 @@ done:
         (ir.clone-compiler-ir-block-list (& addr-blocks))
         (opt-lp-test-clean-map symbols global-bit)
         (&
-          (opt.opt-global-cell-summary-build
+          (opt-global-cell-summary-build
             (ast.ast-node-pool-reader-type-segment-bases)
             (& (opt-lp-test-globals symbols))
             (&
@@ -71291,7 +70532,7 @@ done:
       [(let
           [direct-call-clean (opt-lp-test-clean-map symbols global-bit)]
           [global-cells
-            (opt.opt-global-cell-summary-build
+            (opt-global-cell-summary-build
               (ast.ast-node-pool-reader-type-segment-bases)
               (& (opt-lp-test-globals symbols))
               (&
@@ -71327,7 +70568,7 @@ done:
           [direct-call-clean
             (opt-lp-test-clean-map symbols (bit-or memory-bit global-bit))]
           [global-cells
-            (opt.opt-global-cell-summary-build
+            (opt-global-cell-summary-build
               (ast.ast-node-pool-reader-type-segment-bases)
               (& (opt-lp-test-globals symbols))
               (&
@@ -71494,19 +70735,19 @@ done:
     (& (opt-mr-test-functions symbols))))
 
 (define (opt-mr-test-cells [symbols : OptMrTestSymbols]) : opt.OptGlobalCellSummary
-  (opt.opt-global-cell-summary-build
+  (opt-global-cell-summary-build
     (ast.ast-node-pool-reader-type-segment-bases)
     (& (opt-mr-test-globals symbols))
     (& (opt-mr-test-functions symbols))))
 
 (define (opt-mr-addr-cells [symbols : OptMrTestSymbols]) : opt.OptGlobalCellSummary
-  (opt.opt-global-cell-summary-build
+  (opt-global-cell-summary-build
     (ast.ast-node-pool-reader-type-segment-bases)
     (& (opt-mr-test-globals symbols))
     (& (opt-mr-addr-functions symbols))))
 
 (define (opt-mr-mod-ref [cells : (& opt.OptGlobalCellSummary)]) : opt.OptGlobalModRef
-  (opt.clone-opt-global-mod-ref (& cells.mod-ref)))
+  (clone-opt-global-mod-ref (& cells.mod-ref)))
 
 ;; `@mr_a * i`, a call, then `+ @mr_b`: two cell operands with the call between
 ;; them, so nothing can promote unless the callee's row allows it.
@@ -72438,8 +71679,7 @@ done:
         [type-segment-bases (ast.ast-node-pool-reader-type-segment-bases)]
         [functions (opt-le-raw-test-functions (& functions))]
         [facts (opt.opt-program-facts-build functions)]
-        [call-memory
-          (opt.opt-call-memory-build type-segment-bases (& functions) 8)]
+        [call-memory (opt-call-memory-build type-segment-bases (& functions) 8)]
         (opt.opt-global-cell-summary-build-with-call-memory
           type-segment-bases
           (& globals)
@@ -72658,8 +71898,7 @@ done:
         [type-segment-bases (ast.ast-node-pool-reader-type-segment-bases)]
         [functions (opt-le-raw-test-functions (& functions))]
         [facts (opt.opt-program-facts-build functions)]
-        [call-memory
-          (opt.opt-call-memory-build type-segment-bases (& functions) 8)]
+        [call-memory (opt-call-memory-build type-segment-bases (& functions) 8)]
         [cells
           (opt.opt-global-cell-summary-build-with-call-memory
             type-segment-bases
@@ -72977,7 +72216,7 @@ done:
   [functions : ir.CompilerIrFunctionSeq]) : opt.OptGlobalModRef
   (let
     [cells : opt.OptGlobalCellSummary
-      (opt.opt-global-cell-summary-build
+      (opt-global-cell-summary-build
         (ast.ast-node-pool-reader-type-segment-bases)
         (& (opt-og-test-globals symbols))
         (& functions))]
@@ -73210,7 +72449,7 @@ done:
             (& reader)
             (& (ir.compiler-ir-function-seq-empty)))))]
     [out
-      (opt.opt-pure-call-inline-memory-install!
+      (opt-pure-call-inline-memory-install!
         (ast.ast-node-pool-reader-context-current)
         bases
         functions)]
@@ -73252,7 +72491,7 @@ done:
             (& reader)
             (& (ir.compiler-ir-function-seq-empty)))))]
     [out
-      (opt.opt-pure-call-inline-memory-install!
+      (opt-pure-call-inline-memory-install!
         (ast.ast-node-pool-reader-context-current)
         bases
         (& functions))]
@@ -73353,7 +72592,7 @@ done:
       (in-arena
         (unsafe
           (arena.from-raw-handle scratch))
-        (opt.opt-pure-call-inline-memory-install!
+        (opt-pure-call-inline-memory-install!
           (ast.ast-node-pool-reader-context-current)
           bases
           (& functions))
@@ -73403,7 +72642,7 @@ done:
             (& (opt-test-closed-world-main))
             (& (opt-cl-test-functions symbols)))))]
     [before-inline
-      (opt.opt-pure-call-inline-memory-install!
+      (opt-pure-call-inline-memory-install!
         (ast.ast-node-pool-reader-context-current)
         bases
         functions)]
@@ -73675,7 +72914,7 @@ done:
     (opt-og-test-globals symbols)
     functions
     64
-    (opt.opt-global-cell-summary-build
+    (opt-global-cell-summary-build
       (ast.ast-node-pool-reader-type-segment-bases)
       (& (opt-og-test-globals symbols))
       (& functions))))
@@ -73783,7 +73022,7 @@ return 0" true)
           [(Program globals functions _ _authority)
             (let
               [cells
-                (opt.opt-global-cell-summary-build
+                (opt-global-cell-summary-build
                   (ast.ast-node-pool-reader-type-segment-bases)
                   (& globals)
                   (& functions))]
@@ -74588,7 +73827,7 @@ return 0" true)
     (opt-og-padded-globals symbols pad)
     functions
     128
-    (opt.opt-global-cell-summary-build
+    (opt-global-cell-summary-build
       (ast.ast-node-pool-reader-type-segment-bases)
       (& (opt-og-padded-globals symbols pad))
       (& functions))))
@@ -76096,7 +75335,7 @@ return 0" true)
   [functions : (& functions ir.CompilerIrFunctionSeq)]
   [name : i64]) : i64
   (match (opt-lga-first-instr functions name)
-    [(Call _ _ args _) (opt.opt-arg-global-args-count args)]
+    [(Call _ _ args _) (opt-arg-global-args-count args)]
     [_ (- 0 1)]))
 
 (define (compiler-optimize-lga-specialization-self-test) : i64
@@ -76316,7 +75555,7 @@ return 0" true)
   [functions : (& functions ir.CompilerIrFunctionSeq)]) : opt_i64_i64_map.Map
   (let
     [call-memory
-      (opt.opt-call-memory-build
+      (opt-call-memory-build
         (ast.ast-node-pool-reader-type-segment-bases)
         functions
         16)]
@@ -76340,7 +75579,7 @@ return 0" true)
     [unconditional-bit : i64
       (opt.opt-direct-call-clean-unconditional-global-bit)]
     [summaries : opt_i64_i64_map.Map
-      (opt.opt-call-memory-build
+      (opt-call-memory-build
         (ast.ast-node-pool-reader-type-segment-bases)
         (& (opt-cm-elem-functions symbols))
         16)]
@@ -76467,7 +75706,7 @@ return 0" true)
           (let
             [direct-call-clean (opt-cm-elem-clean-map lp-functions)]
             [global-cells
-              (opt.opt-global-cell-summary-build
+              (opt-global-cell-summary-build
                 (ast.ast-node-pool-reader-type-segment-bases)
                 (& (opt-lp-test-globals lp))
                 (&
@@ -76520,7 +75759,7 @@ return 0" true)
     [call-summaries : opt.OptProgramSummaries
       (opt-test-summaries-with-global-cell
         (opt.opt-program-summaries-empty)
-        (opt.opt-global-cell-summary-build
+        (opt-global-cell-summary-build
           (ast.ast-node-pool-reader-type-segment-bases)
           (& (opt-lp-test-globals symbols))
           (& call-functions)))]
@@ -76542,7 +75781,7 @@ return 0" true)
             (& (opt_i64_i64_map.with-capacity 1))
             (& (opt_i64_i64_map.with-capacity 1))
             (&
-              (opt.opt-global-cell-summary-build
+              (opt-global-cell-summary-build
                 (ast.ast-node-pool-reader-type-segment-bases)
                 (& (opt-lp-test-globals symbols))
                 (& call-functions)))
@@ -76572,7 +75811,7 @@ return 0" true)
     [versioned : ir.CompilerIrBlockList
       (let
         [func
-          (opt.optimize-function-with-level-and-summaries
+          (optimize-function-with-level-and-summaries
             pools
             type-segment-bases
             (& version-fixture)
@@ -76584,7 +75823,7 @@ return 0" true)
     [version-control : ir.CompilerIrBlockList
       (let
         [func
-          (opt.optimize-function-with-level-and-summaries
+          (optimize-function-with-level-and-summaries
             pools
             type-segment-bases
             (& version-fixture)
@@ -77312,7 +76551,7 @@ return 0" true)
         (opt-pk-globals count)
         (& functions)
         64
-        (opt.opt-global-cell-summary-build
+        (opt-global-cell-summary-build
           (ast.ast-node-pool-reader-type-segment-bases)
           (& globals)
           (& functions)))]
@@ -78380,7 +77619,7 @@ done:
           (ir.clone-compiler-ir-instr-seq (& second))))]
     ;; Raw block walks use the enclosing function's address-taken facts.
     [_own-facts : unit (opt.opt-function-addr-taken-install! 6 (& own))]
-    (opt.opt-fold-strength-cse-instr-seq-rewrite!
+    (opt-fold-strength-cse-instr-seq-rewrite!
       bases
       (&mut tables.exprs)
       (ir.clone-compiler-ir-instr-seq (& no-exprs)))
@@ -78388,7 +77627,7 @@ done:
       (opt-cse-table-generation (& tables.exprs))
       0
       "a walk that inserts nothing allocates no state")
-    (opt.opt-fold-strength-cse-instr-seq-rewrite!
+    (opt-fold-strength-cse-instr-seq-rewrite!
       bases
       (&mut tables.exprs)
       (ir.clone-compiler-ir-instr-seq (& first)))
@@ -78396,7 +77635,7 @@ done:
       (opt-cse-table-generation (& tables.exprs))
       1
       "the first inserting walk stores its state in the pass's slot")
-    (opt.opt-fold-strength-cse-instr-seq-rewrite!
+    (opt-fold-strength-cse-instr-seq-rewrite!
       bases
       (&mut tables.exprs)
       (opt.compiler-opt-global-shared-view second))
@@ -80139,7 +79378,7 @@ done:
     (ast.AstType.U64)))
 
 (define (opt-bit-test-run [blocks : ir.CompilerIrBlockList]) : opt.OptFunctionPassResult
-  (opt.opt-bit-test-function-pass (opt-bit-test-test-function blocks)))
+  (opt-bit-test-function-pass (opt-bit-test-test-function blocks)))
 
 (define (opt-bit-test-changed? [blocks : ir.CompilerIrBlockList]) : bool
   (match (opt-bit-test-run blocks)
@@ -81346,7 +80585,7 @@ done:
     false))
 
 (define (opt-bg-run [name : String] [blocks : ir.CompilerIrBlockList]) : opt.OptFunctionPassResult
-  (opt.opt-bg-function-pass (& (opt-bg-function name blocks))))
+  (opt-bg-function-pass (& (opt-bg-function name blocks))))
 
 (define (opt-bg-changed? [name : String] [blocks : ir.CompilerIrBlockList]) : bool
   (match (opt-bg-run name blocks)
@@ -81545,7 +80784,7 @@ done:
   ;; slow arm is a bare check run, so a second round finds nothing.
   (unless
     (not
-      (match (opt.opt-bg-function-pass
+      (match (opt-bg-function-pass
         (& (opt-bg-result "bg_ref_again" (opt-bg-blocks false false true))))
         [(Result _ changed) changed]))
     (return 4))
@@ -81568,11 +80807,11 @@ done:
     false))
 
 (define (opt-bg-text-result [name : String] [text : String]) : ir.CompilerIrFunction
-  (match (opt.opt-bg-function-pass (& (opt-bg-text-function name text)))
+  (match (opt-bg-function-pass (& (opt-bg-text-function name text)))
     [(Result f _) f]))
 
 (define (opt-bg-text-changed? [name : String] [text : String]) : bool
-  (match (opt.opt-bg-function-pass (& (opt-bg-text-function name text)))
+  (match (opt-bg-function-pass (& (opt-bg-text-function name text)))
     [(Result _ changed) changed]))
 
 ;; The filter ends `label`: `t = add %base, shift`, `lt t, bound : u64`, then
@@ -81720,7 +80959,7 @@ done:
     ;; Idempotence: the second round finds no group.
     (unless
       (not
-        (match (opt.opt-bg-function-pass
+        (match (opt-bg-function-pass
           (& (opt-bg-text-result "bg_lit_again" (opt-bg-stack-pair-text))))
           [(Result _ changed) changed]))
       (return 13))
@@ -83813,7 +83052,7 @@ done:
     false))
 
 (define (opt-flag-exit-sent-run [variant : i64]) : ir.CompilerIrFunction
-  (opt.opt-flag-exit-function (& (opt-flag-exit-sent-function variant))))
+  (opt-flag-exit-function (& (opt-flag-exit-sent-function variant))))
 
 (define (opt-flag-exit-sent-rejects? [variant : i64]) : bool
   (and
@@ -83921,7 +83160,7 @@ done:
     [blocks : ir.CompilerIrBlockList (opt.opt-function-blocks converted)]
     [twice : ir.CompilerIrBlockList
       (let
-        [func (opt.opt-flag-exit-function (& converted))]
+        [func (opt-flag-exit-function (& converted))]
         (opt.opt-function-blocks func))]
     [global : ir.CompilerIrFunction (opt-flag-exit-sent-run 1)]
     [global-blocks : ir.CompilerIrBlockList (opt.opt-function-blocks global)]
@@ -85005,8 +84244,8 @@ done:
       (opt-t22-cell-functions symbols middle)]
     (opt-t22-run
       (ir.compiler-ir-param-seq-empty)
-      (opt.opt-call-memory-build (opt-t22-type-bases) (& functions) 16)
-      (opt.opt-global-cell-summary-build
+      (opt-call-memory-build (opt-t22-type-bases) (& functions) 16)
+      (opt-global-cell-summary-build
         (opt-t22-type-bases)
         (& (opt-t22-cell-globals symbols))
         (& functions))
@@ -85053,7 +84292,7 @@ done:
     [blocks
       (opt-t22-run
         (opt-load-cse-shared-ref-params)
-        (opt.opt-call-memory-build (opt-t22-type-bases) (& functions) 16)
+        (opt-call-memory-build (opt-t22-type-bases) (& functions) 16)
         (opt.opt-global-cell-summary-empty)
         (opt-t22-blocks (opt-t22-element-call-instrs callee)))]
     (opt-count-load-blocks (ir.compiler-ir-block-list-view blocks))))
@@ -85100,8 +84339,8 @@ done:
     [blocks
       (opt-t22-run
         (ir.compiler-ir-param-seq-empty)
-        (opt.opt-call-memory-build (opt-t22-type-bases) (& functions) 16)
-        (opt.opt-global-cell-summary-build
+        (opt-call-memory-build (opt-t22-type-bases) (& functions) 16)
+        (opt-global-cell-summary-build
           (opt-t22-type-bases)
           (& (opt-t22-cell-globals symbols))
           (if whole-program?
@@ -85176,14 +84415,14 @@ done:
       (opt-t22-global-arg-functions symbols callee arg)]
     [globals : ir.CompilerIrGlobalSeq (opt-t22-storage-globals symbols)]
     [cells : opt.OptGlobalCellSummary
-      (opt.opt-global-cell-summary-build
+      (opt-global-cell-summary-build
         (opt-t22-type-bases)
         (& (opt-t22-storage-globals symbols))
         (& functions))]
     [blocks
       (opt-t22-run
         (ir.compiler-ir-param-seq-empty)
-        (opt.opt-call-memory-build (opt-t22-type-bases) (& functions) 16)
+        (opt-call-memory-build (opt-t22-type-bases) (& functions) 16)
         (if with-storage?
           (opt-test-global-obj-attach globals functions 16 cells)
           cells)
@@ -85244,7 +84483,7 @@ done:
         (opt-t22-storage-globals symbols)
         (& functions)
         16
-        (opt.opt-global-cell-summary-build
+        (opt-global-cell-summary-build
           (opt-t22-type-bases)
           (& globals)
           (& functions)))]
@@ -85254,7 +84493,7 @@ done:
         (when (= mode 7) (set! cells.obj-mod-ref.built? false))
         (opt-t22-run
           (ir.compiler-ir-param-seq-empty)
-          (opt.opt-call-memory-build (opt-t22-type-bases) (& functions) 16)
+          (opt-call-memory-build (opt-t22-type-bases) (& functions) 16)
           (if (= mode 4)
             (opt.opt-global-cell-summary-empty)
             cells)
@@ -86409,7 +85648,7 @@ done:
   [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrBlockList
   (let
     [func : ir.CompilerIrFunction
-      (opt.opt-uniform-phi-rotate-gated
+      (opt-uniform-phi-rotate-gated
         (&
           (Function
             (opt-test-symbol name)
@@ -88158,7 +87397,7 @@ exit:
         (ir.CompilerIrBlock.Block loop header-instrs))]
     [_capture : unit (opt.opt-rewrite-ice-capture! true)]
     [_out : ir.CompilerIrBlockList
-      (opt.opt-loop-preheaders-apply
+      (opt-loop-preheaders-apply
         (ir.compiler-ir-block-builder-to-list builder)
         loop
         (opt.opt-label-add (Nil) (ir.compiler-ir-label "pre"))
@@ -88607,7 +87846,7 @@ exit:
     ;; The early rewrite keeps the product a pure Mul of the Global operand,
     ;; so LICM, rotation and DCE still see a non-trapping BinOp.
     [early : ir.CompilerIrInstr
-      (opt.opt-const-divisor-rewrite-instr
+      (opt-const-divisor-rewrite-instr
         table
         (ir.clone-compiler-ir-instr (& product)))]
     [out : ir.CompilerIrInstr
@@ -88744,7 +87983,7 @@ exit:
   (test.assert-true
     (match (let
       [const-divisors (opt-t22-const-table)]
-      (opt.opt-const-divisor-rewrite-instr
+      (opt-const-divisor-rewrite-instr
         const-divisors
         (irt.instr "%9 = mul %7, 281474976710656 : i64")))
       [(BinOp _ (Mul) _ _ _) true]
@@ -89096,7 +88335,7 @@ exit:
       [out : ir.CompilerIrFunction
         (let
           [memory (opt-pcd-test-map (= mode 3))]
-          (opt.opt-loop-call-cache-function
+          (opt-loop-call-cache-function
             index
             memory
             (opt-lcc-test-function mode)))]
@@ -89476,10 +88715,7 @@ exit:
       [out
         (let
           [memory (opt-pcd-test-map false)]
-          (opt.opt-loop-call-cache-function
-            index
-            memory
-            (opt-lcp-test-input mode)))]
+          (opt-loop-call-cache-function index memory (opt-lcp-test-input mode)))]
       [blocks (opt.opt-function-blocks out)]
       (test.assert-i64-eq
         (if (< mode 6)
@@ -89841,7 +89077,7 @@ exit:
       ;; A raw pass fixture is off-pipeline: it installs the set for the body it
       ;; hands the pass.
       (opt.opt-function-addr-taken-install! frame blocks)
-      (opt.opt-global-value-number-function-with-context
+      (opt-global-value-number-function-with-context
         type-segment-bases
         (& (opt.opt-cfg-context-build-borrowed blocks))
         false
@@ -89864,7 +89100,7 @@ exit:
       ;; A raw pass fixture is off-pipeline: it installs the set for the body it
       ;; hands the pass.
       (opt.opt-function-addr-taken-install! frame blocks)
-      (match (opt.opt-switch-form-function-pass
+      (match (opt-switch-form-function-pass
         (ir.clone-compiler-ir-function (& func)))
         [(Result next changed)
           (if changed
@@ -89914,7 +89150,7 @@ exit:
   [type-segment-bases : i64]
   [func : ir.CompilerIrFunction]
   [level : i64]) : ir.CompilerIrFunction
-  (opt.optimize-function-with-level-and-summaries
+  (optimize-function-with-level-and-summaries
     pools
     type-segment-bases
     (& func)
@@ -89937,10 +89173,10 @@ exit:
 (define (opt-function-seq-find
   [functions : (& functions ir.CompilerIrFunctionSeq)]
   [name : String]) : opt.OptMaybeFunction
-  (opt.opt-function-seq-find-from functions name))
+  (opt-function-seq-find-from functions name))
 
 (define (opt-alias-mark-invalidated [facts : opt.OptAliasFacts] [var : i64]) : opt.OptAliasFacts
-  (opt.opt-alias-bind facts var (Invalidated)))
+  (opt-alias-bind facts var (Invalidated)))
 
 (define (opt-alias-contains?
   [facts : (& facts opt.OptAliasFacts)]
@@ -90040,7 +89276,7 @@ exit:
   [hs : opt.OptLoadHeaderSet]
   [store-capacity : i64]
   [instrs : ir.CompilerIrInstrSeq]) : ir.CompilerIrInstrSeq
-  (opt.opt-dead-store-instr-seq-known-with-kinds
+  (opt-dead-store-instr-seq-known-with-kinds
     (& (opt-test-instr-marks (& instrs)))
     (profile_state.compiler-profile-state-metrics
       (profile_state.compiler-profile-state-new))
@@ -90143,7 +89379,7 @@ exit:
     [globals : ir.CompilerIrGlobalSeq
       (ir.compiler-ir-global-builder-to-seq builder)]
     [cells : opt.OptGlobalCellSummary
-      (opt.opt-global-cell-summary-build
+      (opt-global-cell-summary-build
         (ast.ast-node-pool-reader-type-segment-bases)
         (& globals)
         (& functions))]
@@ -90446,7 +89682,7 @@ exit:
 (define (opt-licm-field-shape [write : String]) : i64
   (let
     [func
-      (opt.opt-licm-function
+      (opt-licm-function
         (ast.ast-node-pool-reader-type-segment-bases)
         (& (opt-licm-field-function write)))]
     [blocks (opt.opt-function-blocks func)]
@@ -90651,9 +89887,7 @@ exit:
         (opt.opt-verify-function (& func))
         "optimizer verify: duplicate var definition")]
     [next
-      (opt.opt-licm-function
-        (ast.ast-node-pool-reader-type-segment-bases)
-        (& func))]
+      (opt-licm-function (ast.ast-node-pool-reader-type-segment-bases) (& func))]
     [blocks (opt.opt-function-blocks next)]
     (and
       invalid?
@@ -91266,10 +90500,10 @@ exit:
         (match ver
           [(Program ver-prog _)
             (test.assert-true
-              (opt.opt-verify-ok? (& (opt.opt-verify-program (& prod-prog))))
+              (opt.opt-verify-ok? (& (opt-verify-program (& prod-prog))))
               "prod -O2 GlobalAddr sret program verifies")
             (test.assert-true
-              (opt.opt-verify-ok? (& (opt.opt-verify-program (& ver-prog))))
+              (opt.opt-verify-ok? (& (opt-verify-program (& ver-prog))))
               "--verify-ir -O2 GlobalAddr sret program verifies")
             (match prod-prog
               [(Program _ prod-fns _ _)
@@ -92053,10 +91287,6 @@ exit:
     42
     "compiler-optimize-fixed-point-self-test")
   (test.assert-i64-eq
-    (compiler-optimize-scratch-region-self-test)
-    42
-    "compiler-optimize-scratch-region-self-test")
-  (test.assert-i64-eq
     (compiler-optimize-merge-functions-self-test)
     42
     "compiler-optimize-merge-functions-self-test")
@@ -92458,7 +91688,7 @@ return 4
         ;; A raw pass fixture is off-pipeline: it installs the set for the body
         ;; it hands the pass.
         (opt.opt-function-addr-taken-install! frame blocks)])
-    (match (opt.opt-switch-form-function-pass func)
+    (match (opt-switch-form-function-pass func)
       [(Result _ changed?) (test.assert-true changed? "switch boundary ran")]))
   ;; The public unroller can receive an unverified input independently of the
   ;; outer driver. Its false gate must still run the original full check.
@@ -92562,7 +91792,7 @@ return
       "generic loop-call driver actually rewrote"))
   (opt.opt-verify-test-stop!)
   (let
-    [expected : (Array String 59)
+    [expected : (Array String 57)
       (array
         "entry.bounds_dom"
         "entry.loop_cluster"
@@ -92606,8 +91836,6 @@ return
         "bool_branch"
         "bool_branch_chain"
         "join_select"
-        "entry.scratch_reset"
-        "scratch_reset"
         "entry.loop_call"
         "fill_call"
         "loop_call"
@@ -92866,18 +92094,18 @@ return
     [p-bad : ir.CompilerIrProgram (make-program reg-i64-ty)]
     (test.assert-true
       (opt.opt-verify-ok?
-        (& (opt.opt-verify-program-with-owners pools (& interns) (& p-reg))))
+        (& (opt-verify-program-with-owners pools (& interns) (& p-reg))))
       "StoreOwned accepts Region String from non-installed pools")
     (test.assert-true
       (opt.opt-verify-ok?
-        (& (opt.opt-verify-program-with-owners pools (& interns) (& p-nested))))
+        (& (opt-verify-program-with-owners pools (& interns) (& p-nested))))
       "StoreOwned accepts nested Region String from non-installed pools")
     (test.assert-true
       (opt.opt-verify-ok?
-        (& (opt.opt-verify-program-with-owners pools (& interns) (& p-inv))))
+        (& (opt-verify-program-with-owners pools (& interns) (& p-inv))))
       "StoreOwned accepts Invalidate String from non-installed pools")
     (test.assert-true
-      (match (opt.opt-verify-program-with-owners pools (& interns) (& p-bad))
+      (match (opt-verify-program-with-owners pools (& interns) (& p-bad))
         [(Err reason)
           (string.contains
             (& reason)
@@ -92907,7 +92135,7 @@ return
             (ast.ast-node-pool-reader-context-current)
             (irt.program (string.copy (array-ref cases i))))]
         [actual : String
-          (match (opt.opt-verify-program (& program))
+          (match (opt-verify-program (& program))
             [(opt.ResultCompilerOptimizeVerify.Ok) "Ok"]
             [(opt.ResultCompilerOptimizeVerify.Err reason) reason])]
         (test.assert-true
@@ -92935,7 +92163,7 @@ return
             (ast.ast-node-pool-reader-context-current)
             (irt.program (string.copy (array-ref cases i))))]
         [actual : String
-          (match (opt.opt-verify-program (& program))
+          (match (opt-verify-program (& program))
             [(opt.ResultCompilerOptimizeVerify.Ok) "Ok"]
             [(opt.ResultCompilerOptimizeVerify.Err reason) reason])]
         (test.assert-true
@@ -94245,7 +93473,7 @@ i0.cont:
       [(Program _ fns _ _)
         (let
           [res : ir.CompilerIrFunction
-            (opt.opt-licm-function bases (& (array-ref fns.slots 0)))]
+            (opt-licm-function bases (& (array-ref fns.slots 0)))]
           [out : ir.CompilerIrBlockList (opt.opt-function-blocks res)]
           (test.assert-true
             (match (opt.opt-verify-function (& res))
@@ -94442,7 +93670,7 @@ i0.cont:
       [(Program _ fns _ _)
         (let
           [res : ir.CompilerIrFunction
-            (opt.opt-licm-function bases (& (array-ref fns.slots 0)))]
+            (opt-licm-function bases (& (array-ref fns.slots 0)))]
           [out : ir.CompilerIrBlockList (opt.opt-function-blocks res)]
           (test.assert-i64-eq
             (match (opt.opt-cfg-find-block (& out) (ir.compiler-ir-label "pre"))
@@ -95395,7 +94623,7 @@ i0.cont:
   (let
     [program : ir.CompilerIrProgram
       (opt-verify-program-authorized (irt.program text))]
-    (match (opt.opt-verify-program (& program))
+    (match (opt-verify-program (& program))
       [(Ok) false]
       [(Err message) (string.contains (& message) needle)])))
 
@@ -95419,7 +94647,7 @@ i0.cont:
              return %1
            }"))]
     (test.assert-true
-      (opt.opt-verify-ok? (& (opt.opt-verify-program (& ok-program))))
+      (opt.opt-verify-ok? (& (opt-verify-program (& ok-program))))
       "valid inline global and matching sret initializer verify"))
   ;; 1. Word RuntimeGlobal whose initializer declares ReturnStorage is rejected.
   (test.assert-true
@@ -95961,7 +95189,7 @@ i0.cont:
            branch %11, body, exit
          exit:
            return %8")]
-    [out : ir.CompilerIrFunction (opt.opt-flag-exit-function (& func))]
+    [out : ir.CompilerIrFunction (opt-flag-exit-function (& func))]
     [blocks : ir.CompilerIrBlockList (opt.opt-function-blocks (& out))]
     (test.assert-true
       (opt.opt-verify-ok? (& (opt.opt-verify-function (& out))))
@@ -96021,7 +95249,7 @@ i0.cont:
            branch %14, body, exit
          exit:
            return %12")]
-    [out : ir.CompilerIrFunction (opt.opt-flag-exit-function (& func))]
+    [out : ir.CompilerIrFunction (opt-flag-exit-function (& func))]
     [blocks : ir.CompilerIrBlockList (opt.opt-function-blocks (& out))]
     [gate-label : String "hit__flagexit__merge"]
     (test.assert-true
@@ -96070,7 +95298,7 @@ i0.cont:
            branch %2, body, exit
          exit:
            return %4")]
-    [out : ir.CompilerIrFunction (opt.opt-flag-exit-function (& func))]
+    [out : ir.CompilerIrFunction (opt-flag-exit-function (& func))]
     [blocks : ir.CompilerIrBlockList (opt.opt-function-blocks (& out))]
     (test.assert-true
       (opt.opt-verify-ok? (& (opt.opt-verify-function (& out))))
@@ -96114,7 +95342,7 @@ i0.cont:
            branch %7, body, exit
          exit:
            return %6")]
-    [out : ir.CompilerIrFunction (opt.opt-flag-exit-function (& func))]
+    [out : ir.CompilerIrFunction (opt-flag-exit-function (& func))]
     [blocks : ir.CompilerIrBlockList (opt.opt-function-blocks (& out))]
     (test.assert-true
       (match (opt-flag-exit-test-last-instr (& blocks) "latch")
@@ -96154,7 +95382,7 @@ i0.cont:
            branch %11, body, exit
          exit:
            return %8")]
-    [out : ir.CompilerIrFunction (opt.opt-flag-exit-function (& func))]
+    [out : ir.CompilerIrFunction (opt-flag-exit-function (& func))]
     [blocks : ir.CompilerIrBlockList (opt.opt-function-blocks (& out))]
     (test.assert-true
       (opt.opt-verify-ok? (& (opt.opt-verify-function (& out))))
@@ -96441,13 +95669,13 @@ i0.cont:
       (opt.OptLoadStoreClass.OptLoadStoreElement (ast.AstType.I64) true)]
     (test.assert-true
       (not
-        (opt.opt-load-entry-survives-store-location?
+        (opt-load-entry-survives-store-location?
           type-segment-bases
           (& nested-elem-store)
           (& header-entry)))
       "non-header-free OptLoadStoreElement kills same-class header load")
     (test.assert-true
-      (opt.opt-load-entry-survives-store-location?
+      (opt-load-entry-survives-store-location?
         type-segment-bases
         (& scalar-elem-store)
         (& header-entry))
@@ -98289,7 +97517,7 @@ i0.cont:
            %5 = phi [%3, hdr] : i64
            return %1
          }")]
-    (match (opt.opt-dce-late-final-pass
+    (match (opt-dce-late-final-pass
       (ast.ast-node-pool-reader-type-segment-bases)
       (& late-in))
       [(Result late-out changed?)
@@ -99341,7 +98569,7 @@ i0.cont:
          def:
            return 0
          }")]
-    (match (opt.opt-bit-test-function-pass bt-func)
+    (match (opt-bit-test-function-pass bt-func)
       [(Result rewritten _)
         (test.assert-true
           (opt-gm-verified? (& rewritten))
@@ -102570,7 +101798,7 @@ i0.cont:
       [(Program _ fns _ _)
         (let
           [res : ir.CompilerIrFunction
-            (opt.opt-licm-function bases (& (array-ref fns.slots 0)))]
+            (opt-licm-function bases (& (array-ref fns.slots 0)))]
           [txt : String
             (ir.compiler-ir-function-render
               (cis.InternStructuralSessionHandle 0)
@@ -102586,7 +101814,7 @@ i0.cont:
       [(Program _ fns _ _)
         (let
           [res : ir.CompilerIrFunction
-            (opt.opt-licm-function bases (& (array-ref fns.slots 0)))]
+            (opt-licm-function bases (& (array-ref fns.slots 0)))]
           [txt : String
             (ir.compiler-ir-function-render
               (cis.InternStructuralSessionHandle 0)
@@ -102912,3 +102140,970 @@ i0.cont:
     (test.assert-true
       (and frame.frame-store? (not frame.header-or-unknown-store?))
       "frame object written by a call is a frame store")))
+
+;; tl_memcpy is seeded as a param-0 writer (opt-call-memory-seed-builtins!): a
+;; copy into %1 drops the cached load of %1's root and keeps the cached load of
+;; the unrelated fresh root %3. The source %2 is only read.
+(test
+  c290-load-cse-memcpy-dst-root-only
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [mem : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 8)]
+    [_seed : unit (opt.opt-call-memory-seed-builtins! (&mut mem))]
+    [out : ir.CompilerIrInstrSeq
+      (opt-load-cse-run-with-params-and-call-memory
+        (ir.compiler-ir-param-seq-empty)
+        (& mem)
+        (opt-test-instrs
+          (irt.instr "%1 = alloc i64")
+          (irt.instr "%2 = alloc i64")
+          (irt.instr "%3 = alloc i64")
+          (irt.instr "%4 = gep %1, 0 : i64")
+          (irt.instr "%5 = load %4 : i64")
+          (irt.instr "%6 = gep %3, 0 : i64")
+          (irt.instr "%7 = load %6 : i64")
+          (ir.CompilerIrInstr.Call
+            8
+            cbi.compiler-builtin-id-tl-memcpy
+            (ir.CompilerIrCallArgs.Array
+              (__tl_make-array
+                (ir.CompilerIrValue.Var 1)
+                (ir.CompilerIrValue.Var 2)
+                (ir.CompilerIrValue.I64 8)))
+            (U64))
+          (irt.instr "%9 = load %4 : i64")
+          (irt.instr "%10 = load %6 : i64")))]
+    (test.assert-i64-eq
+      (opt-count-load-instr-seq out)
+      3
+      "tl_memcpy kills the cached load of its destination root only")
+    (test.assert-i64-eq
+      (opt-count-mov-dst-var-src out 10 7 (I64))
+      1
+      "the load of an unrelated root survives tl_memcpy")))
+
+;; LICM's in-loop AddrOf hoist needs out-of-loop storage and a call-free loop.
+(define (c290-licm-addrof-render [src : String]) : String
+  (let
+    [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    [prog : ir.CompilerIrProgram (irt.program src)]
+    (match (& prog)
+      [(Program _ fns _ _)
+        (let
+          [res : ir.CompilerIrFunction
+            (opt-licm-function bases (& (array-ref fns.slots 0)))]
+          (test.assert-true
+            (opt-gm-verified? (& res))
+            "AddrOf LICM negative verifies")
+          (ir.compiler-ir-function-render
+            (cis.InternStructuralSessionHandle 0)
+            bases
+            (& res)))])))
+
+(test
+  c290-licm-addrof-negatives
+  (let
+    [in-loop-src : String
+      (c290-licm-addrof-render
+        "function @licm_addrof_loop_src(n=%0:i64) -> i64 vars 12 {
+         entry:
+           %2 = lt 0, %0 : i64
+           branch %2, pre, exit
+         pre:
+           jump loop
+         loop:
+           %3 = phi [0, pre], [%7, loop] : i64
+           %4 = phi [0, pre], [%6, loop] : i64
+           %1 = add %3, 7 : i64
+           %5 = addr_of %1
+           %8 = load %5 : i64
+           %6 = add %4, %8 : i64
+           %7 = add %3, 1 : i64
+           %9 = lt %7, %0 : i64
+           branch %9, loop, exit
+         exit:
+           %10 = phi [0, entry], [%6, loop] : i64
+           return %10
+         }")]
+    [with-call : String
+      (c290-licm-addrof-render
+        "function @licm_addrof_call(n=%0:i64) -> i64 vars 12 {
+         entry:
+           %1 = mov 7 : i64
+           %2 = lt 0, %0 : i64
+           branch %2, pre, exit
+         pre:
+           jump loop
+         loop:
+           %3 = phi [0, pre], [%7, loop] : i64
+           %4 = phi [0, pre], [%6, loop] : i64
+           %5 = addr_of %1
+           %8 = load %5 : i64
+           %11 = call c290_opaque() : i64
+           %6 = add %4, %8 : i64
+           %7 = add %3, 1 : i64
+           %9 = lt %7, %0 : i64
+           branch %9, loop, exit
+         exit:
+           %10 = phi [0, entry], [%6, loop] : i64
+           return %10
+         }")]
+    (test.assert-true
+      (not (string.contains (& in-loop-src) "pre:\n  %5 = addr_of"))
+      "AddrOf of a loop-defined var must not hoist")
+    (test.assert-true
+      (not (string.contains (& with-call) "pre:\n  %5 = addr_of"))
+      "AddrOf in a loop with a call must not hoist")))
+
+;; Under side-exit-kind=1 (every non-latch exit is return-shaped: `mid` may
+;; leave for `early`) a global's descriptor header leaves the loop only when the
+;; references pay for it and the raw store summary proves no header store.
+;; `chains` handle/length chains over `og_a` sit in the header; `call?` adds a
+;; per-trip call to `og_plain` (opt-og-loop-blocks), so that only the handle
+;; could leave; `store?` writes the length word through the first chain.
+(define (c290-side-exit-header-preheader-loads
+  [chains : i64]
+  [call? : bool]
+  [store? : bool]) : i64
+  (let
+    [symbols : OptOgTestSymbols (opt-og-test-symbols)]
+    [cells : opt.OptGlobalCellSummary
+      (opt-og-cells symbols (opt-og-base-functions symbols))]
+    [src : String
+      (string.concat-all
+        (&
+          (array
+            "entry:
+             %3 = mov 0 : i64
+             jump loop
+           loop:
+             %4 = phi [%3, entry], [%5, body] : i64
+             %6 = gep @og_a, 0 : u8
+             %7 = load %6 : (__tl_dyn-array i64)
+             %8 = gep %7, 1 : i64
+             %9 = load %8 : i64
+           "
+            (if (= chains 2)
+              "%12 = gep @og_a, 0 : u8
+             %13 = load %12 : (__tl_dyn-array i64)
+             %14 = gep %13, 1 : i64
+             %15 = load %14 : i64
+             %10 = add %9, %15 : i64
+           "
+              "%10 = add %9, %9 : i64
+           ")
+            (if call?
+              "%11 = call og_plain() : i64
+           "
+              "")
+            "%5 = add %4, 1 : i64
+             branch %0, mid, exit
+           mid:
+           "
+            (if store?
+              "store_ptr %8, 0 : i64
+           "
+              "")
+            "branch %0, body, early
+           body:
+             jump loop
+           early:
+             return %10
+           exit:
+             return %10")))]
+    [out : ir.CompilerIrBlockList
+      (opt-og-licm-late
+        (irt.blocks src)
+        (& (opt_i64_i64_map.with-capacity 1))
+        (& cells))]
+    (opt-fz-preheader-loads (& out))))
+
+(test
+  c290-licm-side-exit-header-store-refuses
+  (test.assert-i64-eq
+    (c290-side-exit-header-preheader-loads 2 false false)
+    4
+    "a call-free return-shaped loop hoists both header chains")
+  (test.assert-i64-eq
+    (c290-side-exit-header-preheader-loads 2 false true)
+    0
+    "a return-shaped loop that stores the header keeps the header loads")
+  (test.assert-i64-eq
+    (c290-side-exit-header-preheader-loads 1 true false)
+    0
+    "two header references do not pay for a return-shaped loop with a call"))
+
+;; --- fixture entry points over the optimizer -----------------------------------
+;;
+;; Helpers no production path calls: entry points that drive one production pass
+;; or summary builder outside the pipeline, with the context, verification and
+;; empty tables a fixture needs, and the counter-free alias transfer the alias
+;; fact fixtures step instruction by instruction.
+(define (opt-cast-hoist-function [func : ir.CompilerIrFunction]) : ir.CompilerIrFunction
+  (opt.opt-cast-hoist-function-cached (&mut (opt.opt-use-cache-new)) func))
+
+(define (opt-fold-instr
+  [type-segment-bases : i64]
+  [env : opt.OptConstEnv]
+  [instr : ir.CompilerIrInstr]
+  [rmw? : bool]) : opt.OptInstrResult
+  (let
+    [folded (opt.opt-fold-instr! type-segment-bases (&mut env) instr rmw?)]
+    (Result env folded)))
+
+(define (opt-strength-instr
+  [env : opt.OptConstEnv]
+  [instr : ir.CompilerIrInstr]) : opt.OptInstrResult
+  (let
+    [folded (opt.opt-strength-instr! (&mut env) instr)]
+    (Result env folded)))
+
+(define (opt-verify-program-with-owners
+  [pools : ast.AstNodePoolContext]
+  [interns : (& interns ci.InternCompatState)]
+  [program : (& program ir.CompilerIrProgram)]) : opt.ResultCompilerOptimizeVerify
+  (opt.opt-verify-program-with-owners-mode pools interns program true))
+
+(define (opt-verify-program [program : (& program ir.CompilerIrProgram)]) : opt.ResultCompilerOptimizeVerify
+  (let
+    [interns : ci.InternCompatState (ci.intern-compat-state-capture-active)]
+    (opt-verify-program-with-owners
+      (ast.ast-node-pool-reader-context-current)
+      interns
+      program)))
+
+(define (clone-opt-global-expr-key [key : (& opt.OptGlobalExprKey)]) : opt.OptGlobalExprKey
+  (match key
+    [(MovKey value ty) (MovKey value (ast.clone-ast-type ty))]
+    [(GepKey base offset ty) (GepKey base offset (ast.clone-ast-type ty))]
+    [(CastKey value from-ty to-ty)
+      (CastKey value (ast.clone-ast-type from-ty) (ast.clone-ast-type to-ty))]
+    [(BinKey op lhs rhs ty)
+      (BinKey (ir.clone-compiler-ir-bin-op op) lhs rhs (ast.clone-ast-type ty))]
+    [(UnKey op value ty) (UnKey op value (ast.clone-ast-type ty))]
+    [(SplatKey value lanes ty) (SplatKey value lanes (ast.clone-ast-type ty))]
+    [(WordKey value index ty block calls)
+      (WordKey value index (ast.clone-ast-type ty) block calls)]))
+
+(define (opt-global-value-number-function-with-context
+  [type-segment-bases : i64]
+  [context : (& opt.OptCfgContext)]
+  [verified? : bool]
+  [func : ir.CompilerIrFunction]) : ir.CompilerIrFunction
+  (opt.opt-global-value-number-function-with-context-cached
+    type-segment-bases
+    context
+    verified?
+    (&mut (opt.opt-use-cache-new))
+    func))
+
+(define (opt-loop-preheaders-initial-frame
+  [blocks : (& ir.CompilerIrBlockList)]) : i64
+  (let
+    [next : i64 (+ 1 (opt.opt-sccp-max-var-blocks blocks -1))]
+    (if (< next 0)
+      0
+      next)))
+
+(define (opt-loop-preheaders-apply
+  [blocks : ir.CompilerIrBlockList]
+  [header : i64]
+  [outside : opt.OptLabelSet]
+  [preheader : i64]) : ir.CompilerIrBlockList
+  (let
+    [frame : i64 (opt-loop-preheaders-initial-frame (& blocks))]
+    (opt.opt-loop-preheaders-apply-with-frame
+      blocks
+      header
+      outside
+      preheader
+      frame).blocks))
+
+(define (opt-loop-preheaders-blocks [blocks : (& ir.CompilerIrBlockList)]) : ir.CompilerIrBlockList
+  (let
+    [frame : i64 (opt-loop-preheaders-initial-frame blocks)]
+    (opt.opt-loop-preheaders-rounds
+      (owned_view.compiler-owned-reference-shared-view blocks)
+      frame
+      (+ 1 (ir.compiler-ir-block-list-count blocks))
+      false).blocks))
+
+(define (opt-loop-preheaders-function [func : (& ir.CompilerIrFunction)]) : ir.CompilerIrFunction
+  (match (owned_view.compiler-owned-reference-shared-view func)
+    [(Function _ _ _ _ blocks _ _)
+      (match (opt.opt-loop-preheaders-run
+        (opt.opt-cfg-context-build blocks)
+        false
+        false
+        (owned_view.compiler-owned-reference-shared-view func))
+        [(Result next _) next])]))
+
+(define (opt-loop-rotation-blocks
+  [pools : ast.AstNodePoolContext]
+  [blocks : (& ir.CompilerIrBlockList)]) : ir.CompilerIrBlockList
+  (match (opt.opt-loop-rotation-blocks-result
+    pools
+    (owned_view.compiler-owned-reference-shared-view blocks))
+    [(Result out _ _) out]))
+
+;; Value-taking entry points also serve the standalone provenance tests.
+(define (opt-licm-ptr-bind
+  [env : opt.OptLicmPtrEnv]
+  [var : i64]
+  [kind : opt.OptLicmPtrKind]) : opt.OptLicmPtrEnv
+  (opt.opt-licm-ptr-bind! (&mut env) var kind)
+  env)
+
+(define (opt-licm-ptr-unbind [env : opt.OptLicmPtrEnv] [var : i64]) : opt.OptLicmPtrEnv
+  (opt-licm-ptr-bind env var (Unknown)))
+
+(define (opt-licm-ptr-unbind-bound [env : (& opt.OptLicmPtrEnv)] [var : i64]) : opt.OptLicmPtrEnv
+  (opt-licm-ptr-unbind
+    (owned_view.compiler-owned-reference-shared-view env)
+    var))
+
+(define (opt-licm-ptr-env-bound? [env : (& opt.OptLicmPtrEnv)] [var : i64]) : bool
+  (match (opt.opt-licm-ptr-lookup env var)
+    [(Unknown) false]
+    [_ true]))
+
+;; Standalone summary for clients that have no function-wide provenance yet.
+;; Record each definition before classifying that instruction's effects.
+(define (opt-licm-store-summary-blocks
+  [type-segment-bases : i64]
+  [blocks : (& blocks ir.CompilerIrBlockList)]
+  [summary : opt.OptLicmStoreSummary]) : opt.OptLicmStoreSummary
+  (let
+    [view : (& blocks (Slice ir.CompilerIrBlock))
+      (ir.compiler-ir-block-list-view blocks)]
+    [marks
+      (opt.opt-addr-taken-marks-blocks
+        (+ 1 (opt.opt-sccp-max-var-blocks blocks -1))
+        blocks)]
+    [types (opt.opt-ssa-var-types-new)]
+    [calls (opt_i64_i64_map.with-capacity 1)]
+    [cells (opt.opt-global-cell-summary-empty)]
+    [provenance
+      (opt.OptLicmProvenance
+        (opt.opt-licm-ptr-env-new)
+        (opt.opt-licm-root-env-with-capacity
+          17
+          (opt_i64_i64_map.with-capacity 1)))]
+    [state
+      (opt.opt-licm-store-state-new
+        (opt.opt-global-mod-ref-any)
+        (opt.opt-global-mod-ref-any))]
+    (set! state.summary summary)
+    (for [bi (iterator.range 0 (array-length view))]
+      (match (& (array-ref view bi))
+        [(Block _ instrs)
+          (for [i (iterator.range 0 instrs.len)]
+            (let
+              [instr (ir.compiler-ir-instr-seq-borrow instrs i)]
+              (opt.opt-licm-provenance-note!
+                type-segment-bases
+                types
+                (&mut provenance)
+                instr)
+              (set!
+                state
+                (opt.opt-licm-store-state-instr
+                  marks
+                  type-segment-bases
+                  (& provenance)
+                  calls
+                  cells
+                  state
+                  instr))))]))
+    (opt.opt-licm-store-summary-merge state.summary state.rooted-summary)))
+
+(define (opt-licm-loop-may-change?
+  [frame : i64]
+  [gprom? : bool]
+  [late? : bool]
+  [loop : (& loop opt.OptNaturalLoop)]) : bool
+  (match (opt.opt-natural-loop-preheader loop)
+    [(No) false]
+    [(Some _)
+      (let
+        [bb : ir.CompilerIrBlockList (opt.opt-natural-loop-body-blocks loop)]
+        [ldefs : (__tl_dyn-array i64) (opt.opt-licm-loop-def-rows (& bb) frame)]
+        (or
+          (opt.opt-blocks-any-borrowed?
+            bb
+            opt.opt-licm-seed-instr?
+            late?
+            (& ldefs))
+          (and gprom? (opt.opt-licm-body-has-global-reference? (& bb)))))]))
+
+(define (opt-licm-loops-may-change?
+  [frame : i64]
+  [global-promotion? : bool]
+  [late? : bool]
+  [loops : (& loops (Slice opt.OptNaturalLoop))]) : bool
+  (opt.opt-licm-precheck-loops frame global-promotion? late? loops).may-change?)
+
+(define (opt-licm-function
+  [type-segment-bases : i64]
+  [func : (& ir.CompilerIrFunction)]) : ir.CompilerIrFunction
+  (match (owned_view.compiler-owned-reference-shared-view func)
+    [(Function _ _ _ frame blocks _ _)
+      ;; Off-pipeline wrapper: install the set for the function it rewrites.
+      (opt.opt-function-addr-taken-install! frame (& blocks))
+      (match (opt.opt-licm-function-with-context-result-and-direct-call-clean
+        type-segment-bases
+        (& (opt.opt-cfg-context-build blocks))
+        false
+        (& (opt_i64_i64_map.with-capacity 1))
+        (& (opt_i64_i64_map.with-capacity 1))
+        (& (opt.opt-global-cell-summary-empty))
+        false
+        func)
+        [(Result next _) next])]))
+
+;; Standalone driver for tests and ad-hoc runs: builds its own CFG context and
+;; keeps the defensive entry verify.
+(define (opt-flag-exit-function [func : (& ir.CompilerIrFunction)]) : ir.CompilerIrFunction
+  (match (opt.opt-flag-exit-function-with-context-result
+    (& (opt.opt-cfg-context-build (opt.opt-function-blocks func)))
+    false
+    func)
+    [(Result next _) next]))
+
+(define (opt-bool-branch-fuse-blocks
+  [type-segment-bases : i64]
+  [blocks : (& ir.CompilerIrBlockList)]
+  [frame : i64]
+  [remaining : i64]) : opt.OptBlockListPassResult
+  (opt.opt-bool-branch-fuse-blocks-raw
+    type-segment-bases
+    (opt.opt-bool-branch-clone-blocks blocks)
+    frame
+    remaining
+    (&mut (opt.opt-use-cache-new))))
+
+(define (opt-bool-branch-function-with-context-result
+  [type-segment-bases : i64]
+  [context : (& opt.OptCfgContext)]
+  [verified? : bool]
+  [func : (& ir.CompilerIrFunction)]) : opt.OptFunctionRewriteResult
+  (opt.opt-bool-branch-function-with-context-result-cached
+    type-segment-bases
+    context
+    verified?
+    (&mut (opt.opt-use-cache-new))
+    func))
+
+(define (opt-bool-branch-chain-function-with-context-result
+  [type-segment-bases : i64]
+  [context : (& opt.OptCfgContext)]
+  [verified? : bool]
+  [func : (& ir.CompilerIrFunction)]) : opt.OptFunctionRewriteResult
+  (opt.opt-bool-branch-chain-function-with-context-result-cached
+    type-segment-bases
+    context
+    verified?
+    (&mut (opt.opt-use-cache-new))
+    func))
+
+(define (opt-switch-form-function-pass [func : ir.CompilerIrFunction]) : opt.OptFunctionPassResult
+  (let
+    [plan : opt.OptBlockRewriteResult
+      (opt.opt-switch-form-function-plan
+        (& func)
+        (& (opt.opt-cfg-context-empty))
+        false
+        (&mut (opt.opt-use-cache-new)))]
+    (opt.opt-verify-at
+      "switch"
+      (opt.opt-function-pass-commit "switch" func (& plan)))))
+
+(define (opt-bit-test-function-pass [func : ir.CompilerIrFunction]) : opt.OptFunctionPassResult
+  (let
+    [plan : opt.OptBlockRewriteResult
+      (opt.opt-bit-test-function-plan
+        (& func)
+        (& (opt.opt-cfg-context-empty))
+        false
+        (&mut (opt.opt-use-cache-new)))]
+    (opt.opt-verify-at
+      "bit_test"
+      (opt.opt-function-pass-commit "bit_test" func (& plan)))))
+
+(define (clone-opt-global-mod-ref [mr : (& opt.OptGlobalModRef)]) : opt.OptGlobalModRef
+  (opt.OptGlobalModRef
+    mr.built?
+    (opt_i64_i64_map.clone-map (& mr.index))
+    (opt_i64_i64_map.clone-map (& mr.writes))))
+
+(define (opt-fold-strength-cse-instr-seq-rewrite!
+  [type-segment-bases : i64]
+  [exprs : (&mut exprs opt.OptExprTable)]
+  [instrs : ir.CompilerIrInstrSeq]) : i64
+  (opt.opt-fold-strength-cse-rewrite!
+    type-segment-bases
+    exprs
+    (&mut (Nil))
+    (&mut (Nil))
+    (&mut instrs)))
+
+(define (opt-load-copy-instr-seq-rewrite!
+  [type-segment-bases : i64]
+  [hs : (& hs opt.OptLoadHeaderSet)]
+  [load-cse? : bool]
+  [state : (&mut opt.OptLoadCseState)]
+  [words : (&mut words opt.OptExprTable)]
+  [instrs : ir.CompilerIrInstrSeq]) : unit
+  (opt.opt-load-copy-rewrite!
+    type-segment-bases
+    hs
+    load-cse?
+    state
+    words
+    (&mut instrs)))
+
+(define (optimize-block-hs-with-kinds
+  [profile-state : profile_state.CompilerProfileMetrics]
+  [_pools : ast.AstNodePoolContext]
+  [type-segment-bases : i64]
+  [hs : (& hs opt.OptLoadHeaderSet)]
+  [scan-work : (__tl_dyn-array i64)]
+  [tables : (&mut tables opt.OptBlockExprTables)]
+  [block : ir.CompilerIrBlock]) : ir.CompilerIrBlock
+  (let
+    [mask
+      (opt.opt-block-scan-mask
+        (&mut scan-work)
+        (&mut (ir.compiler-ir-id-list-new))
+        (& block))]
+    (if (= mask 0)
+      block
+      (let
+        [seed-facts : opt.OptAliasFacts (opt.opt-alias-empty)]
+        [load-state : opt.OptLoadCseState
+          (opt.opt-load-cse-state-with-caps-and-facts
+            profile-state
+            opt.opt-load-cse-table-cap-floor
+            opt.opt-load-cse-kinds-cap-floor
+            (opt.opt-alias-empty))]
+        (opt.optimize-block-hs-full
+          (opt.OptBlockRewriteOptions type-segment-bases mask)
+          hs
+          0
+          (- 0 1)
+          (&mut seed-facts)
+          (&mut load-state)
+          tables
+          (& block))))))
+
+(define (opt-gep-split-function
+  [type-segment-bases : i64]
+  [func : (& ir.CompilerIrFunction)]) : ir.CompilerIrFunction
+  (opt.opt-gep-split-function-cached
+    type-segment-bases
+    (&mut (opt.opt-use-cache-new))
+    (owned_view.compiler-owned-reference-shared-view func)))
+
+(define (opt-commute-order-blocks
+  [params : (& ir.CompilerIrParamSeq)]
+  [frame : i64]
+  [cache : (&mut opt.OptUseCache)]
+  [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrBlockList
+  (if (or
+    (< frame 1)
+    (not (opt.opt-commute-order-blocks-have-candidate? (& blocks))))
+    blocks
+    (let
+      [loops : opt_natural_loop_vec.Vec (opt.opt-cfg-natural-loops (& blocks))]
+      (opt.opt-commute-order-blocks-with-loops
+        params
+        frame
+        (opt.opt-use-cache-counts cache frame (& blocks))
+        (& loops)
+        blocks))))
+
+(define (opt-cmp-dup-function [func : (& func ir.CompilerIrFunction)]) : ir.CompilerIrFunction
+  (opt.opt-cmp-dup-function-with-budget func (opt.opt-cmp-dup-budget)))
+
+(define (opt-successor-sink-blocks
+  [type-segment-bases : i64]
+  [frame : i64]
+  [frame-cell : (__tl_dyn-array i64)]
+  [blocks : (& blocks ir.CompilerIrBlockList)]) : ir.CompilerIrBlockList
+  (match (opt.opt-successor-sink-blocks-result-with-context
+    type-segment-bases
+    frame
+    frame-cell
+    blocks
+    (& (opt.opt-cfg-context-build-borrowed blocks))
+    (&mut (opt.opt-use-cache-new)))
+    [(Result out _) out]))
+
+(define (opt-successor-sink-function-with-context-result
+  [type-segment-bases : i64]
+  [context : opt.OptCfgContext]
+  [func : ir.CompilerIrFunction]) : opt.OptFunctionCtxResult
+  (match (opt.opt-successor-sink-function-pass
+    type-segment-bases
+    (& context)
+    (&mut (opt.opt-use-cache-new))
+    false
+    func)
+    [(Result out _) (Result out context)]))
+
+(define (opt-uniform-phi-rotate-gated [func : (& ir.CompilerIrFunction)]) : ir.CompilerIrFunction
+  (match (opt.opt-uniform-phi-rotate-with-context
+    (owned_view.compiler-owned-reference-shared-view func)
+    (opt.opt-cfg-context-build (opt.opt-function-blocks func))
+    (Unchecked))
+    [(Result next _) next]))
+
+(define (opt-bg-function-pass [func : (& func ir.CompilerIrFunction)]) : opt.OptFunctionPassResult
+  (match (opt.opt-bg-function-changed-result
+    (& (opt.opt-cfg-context-build (opt.opt-function-blocks func)))
+    false
+    func)
+    [(Result next _ changed) (Result next changed)]))
+
+(define (optimize-function-fixed-pass-with-summaries
+  [pools : ast.AstNodePoolContext]
+  [type-segment-bases : i64]
+  [func : ir.CompilerIrFunction]
+  [remaining : i64]
+  [summaries : (& opt.OptProgramSummaries)]) : opt.OptFunctionPassResult
+  (let
+    [state : opt.OptPassState
+      (opt.optimize-function-fixed-state
+        pools
+        type-segment-bases
+        func
+        remaining
+        summaries)]
+    (Result state.func state.changed?)))
+
+(define (opt-dce-late-final-pass
+  [type-segment-bases : i64]
+  [func : (& ir.CompilerIrFunction)]) : opt.OptFunctionPassResult
+  (opt.opt-dce-late-final-pass-cached
+    type-segment-bases
+    func
+    (&mut (opt.opt-use-cache-new))))
+
+(define (optimize-function-with-level-and-summaries
+  [pools : ast.AstNodePoolContext]
+  [type-segment-bases : i64]
+  [func : (& ir.CompilerIrFunction)]
+  [level : i64]
+  [summaries : (& opt.OptProgramSummaries)]) : ir.CompilerIrFunction
+  (match (opt.optimize-function-with-level-and-summaries-pass
+    pools
+    type-segment-bases
+    (owned_view.compiler-owned-reference-shared-view func)
+    level
+    (owned_view.compiler-owned-reference-shared-view summaries))
+    [(Result next _) next]))
+
+(define (opt-scc-next-child
+  [graph : (& graph opt.OptCallGraph)]
+  [slot : i64]
+  [after : i64]) : i64
+  (if (or (< slot 0) (>= slot graph.count))
+    (- 0 1)
+    (let
+      [at : i64 (opt.opt-callgraph-row-upper-bound graph slot after)]
+      (if (< at (opt.opt-callgraph-row-end graph slot))
+        (opt.opt-callgraph-target graph at)
+        (- 0 1)))))
+
+(define (opt-function-seq-find-from
+  [functions : (& ir.CompilerIrFunctionSeq)]
+  [name : String]) : opt.OptMaybeFunction
+  (for [index (iterator.range 0 functions.len)]
+    (let
+      [func : ir.CompilerIrFunction
+        (opt.compiler-opt-global-array-element-shared-view
+          functions.slots
+          index)]
+      (match (& func)
+        [(Function func-name _ _ _ _ _ _)
+          (when
+            (string.eq (ir.compiler-ir-symbol-text func-name) name)
+            (return (Some func)))])))
+  (No))
+
+;; The descriptor-global-free form: every `Gep <global>, 0` keeps its `unknown`
+;; verdict, which is the summary this builder produced before SUM-3. The
+;; function list declares no externs.
+(define (opt-call-memory-build
+  [type-segment-bases : i64]
+  [functions : (& ir.CompilerIrFunctionSeq)]
+  [capacity : i64]) : opt_i64_i64_map.Map
+  (let
+    [_externs : unit
+      (opt.opt-effect-links-install! (& (ir.compiler-ir-extern-seq-empty)))]
+    [index : opt.OptProgramIndex (opt.opt-program-index-build functions)]
+    (opt.opt-call-memory-build-with-descriptor-globals
+      type-segment-bases
+      (& (opt_i64_i64_map.with-capacity 1))
+      index
+      capacity)))
+
+(define (opt-const-divisor-rewrite-instr
+  [const-divisors : (& const-divisors opt_i64_i64_map.Map)]
+  [instr : ir.CompilerIrInstr]) : ir.CompilerIrInstr
+  (let
+    [ret-ty : ast.AstType (I64)]
+    (opt.opt-const-divisor-rewrite-instr-with-size
+      const-divisors
+      false
+      (& ret-ty)
+      instr)))
+
+(define (opt-const-divisor-rewrite-blocks
+  [const-divisors : (& const-divisors opt_i64_i64_map.Map)]
+  [blocks : (& ir.CompilerIrBlockList)]) : ir.CompilerIrBlockList
+  (let
+    [ret-ty : ast.AstType (I64)]
+    (opt.opt-const-divisor-rewrite-blocks-for-size
+      const-divisors
+      false
+      (& ret-ty)
+      blocks)))
+
+(define (opt-arg-global-args-count [args : (& ir.CompilerIrCallArgs)]) : i64
+  (ir.compiler-ir-call-args-count args))
+
+;; The three-argument form, for callers with no program facts or per-callee
+;; memory summary in hand: P-B's length-equality table then refuses every
+;; global whose box reaches a call, which is what an absent summary means. The
+;; function list declares no externs.
+(define (opt-global-cell-summary-build
+  [type-segment-bases : i64]
+  [globals : (& ir.CompilerIrGlobalSeq)]
+  [functions : (& ir.CompilerIrFunctionSeq)]) : opt.OptGlobalCellSummary
+  (let
+    [_externs : unit
+      (opt.opt-effect-links-install! (& (ir.compiler-ir-extern-seq-empty)))]
+    [facts : opt.OptProgramFacts (opt.opt-program-facts-build functions)]
+    (opt.opt-global-cell-summary-build-with-call-memory
+      type-segment-bases
+      globals
+      functions
+      facts
+      (opt_i64_i64_map.with-capacity 1))))
+
+(define (opt-alias-bind
+  [facts : opt.OptAliasFacts]
+  [var : i64]
+  [kind : opt.OptAliasKind]) : opt.OptAliasFacts
+  (opt.opt-alias-bind! (&mut facts) var kind)
+  facts)
+
+(define (opt-alias-mark-unique
+  [facts : (& opt.OptAliasFacts)]
+  [var : i64]
+  [epoch : i64]) : opt.OptAliasFacts
+  (opt-alias-bind
+    (owned_view.compiler-owned-reference-shared-view facts)
+    var
+    (Unique epoch)))
+
+(define (opt-alias-mark-may-alias!
+  [facts : (&mut opt.OptAliasFacts)]
+  [var : i64]) : unit
+  (opt.opt-alias-bind! facts var (MayAlias)))
+
+;; Copy a value's fact onto `dst` (Mov/Cast of a tracked var). Root facts become
+;; Derived(root) so aliases of one root retain one canonical identity; blindly
+;; copying Unique/ExclusiveRef would incorrectly make the copy look disjoint.
+;; An untracked source conservatively yields a MayAlias destination.
+(define (opt-alias-copy-var!
+  [facts : (&mut opt.OptAliasFacts)]
+  [dst : i64]
+  [src : i64]) : unit
+  (match (opt.opt-alias-lookup (& (deref facts)) src)
+    [(Some kind)
+      (unless
+        (= dst src)
+        (match kind
+          [(or (Unique _) (ExclusiveRef) (SharedRef))
+            (opt.opt-alias-bind! facts dst (Derived src))]
+          [(Derived root) (opt.opt-alias-bind! facts dst (Derived root))]
+          [(or (MayAlias) (Invalidated)) (opt-alias-mark-may-alias! facts dst)]))]
+    [(No) (opt-alias-mark-may-alias! facts dst)]))
+
+;; Derive `dst` through safe pointer arithmetic (Gep) from base var `base`.
+;; A unique or already-derived base propagates the underlying root; anything
+;; else is conservatively MayAlias.
+(define (opt-alias-derive-var!
+  [facts : (&mut opt.OptAliasFacts)]
+  [dst : i64]
+  [base : i64]) : unit
+  (match (opt.opt-alias-lookup (& (deref facts)) base)
+    [(Some kind)
+      (match kind
+        [(or (Unique _) (ExclusiveRef) (SharedRef))
+          (opt.opt-alias-bind! facts dst (Derived base))]
+        [(Derived root) (opt.opt-alias-bind! facts dst (Derived root))]
+        [(or (MayAlias) (Invalidated)) (opt-alias-mark-may-alias! facts dst)])]
+    [(No) (opt-alias-mark-may-alias! facts dst)]))
+
+(define (opt-alias-update-gep!
+  [facts : (&mut opt.OptAliasFacts)]
+  [dst : i64]
+  [base : (& ir.CompilerIrValue)]) : unit
+  (match base
+    [(Var base-var) (opt-alias-derive-var! facts dst base-var)]
+    [_ (opt-alias-mark-may-alias! facts dst)]))
+
+(define (opt-alias-update-copy!
+  [facts : (&mut opt.OptAliasFacts)]
+  [dst : i64]
+  [value : (& ir.CompilerIrValue)]) : unit
+  (match value
+    [(Var src) (opt-alias-copy-var! facts dst src)]
+    [_ (opt-alias-mark-may-alias! facts dst)]))
+
+;; Value/provenance transfer independent of memory invalidation. Every
+;; definition first removes an older binding for the reused var id; recognized
+;; pointer producers then bind the new value. This matters in the pre-SSA local
+;; pipeline, where a scalar BinOp may reuse a former pointer var id.
+;;
+;; `epoch` is the allocation epoch to tag a fresh allocation with. Callers that
+;; run an allocation counter (load GVN) pass the ALREADY-BUMPED value, so the
+;; allocation's epoch is strictly greater than every load-table entry created
+;; before it; a counter-free consumer passes 0.
+(define (opt-alias-update-value-facts!
+  [facts : (&mut opt.OptAliasFacts)]
+  [instr : (& instr ir.CompilerIrInstr)]
+  [epoch : i64]) : unit
+  (match (opt.opt-instr-def-var instr)
+    [(Some dst) (opt.opt-alias-remove-var! facts dst)]
+    [(None) unit])
+  (match instr
+    [(Alloc dst _) (opt.opt-alias-bind! facts dst (Unique epoch))]
+    [(Gep dst source _ _) (opt-alias-update-gep! facts dst source)]
+    [(or (Mov dst value _) (Cast dst value _ _) (Bitcast dst value _ _))
+      (opt-alias-update-copy! facts dst value)]
+    ;; A direct runtime allocation call returns a fresh root for subsequent
+    ;; scalar-store filtering, and opens a new allocation epoch: storage that
+    ;; did not exist before the call cannot alias anything cached before it.
+    [(Call dst name _ _)
+      (when
+        (ir.compiler-ir-symbol-eq? name cbi.compiler-builtin-id-tl-alloc)
+        (opt.opt-alias-bind! facts dst (Unique epoch)))]
+    [(or (Load dst _ _) (EntryArgv dst) (EntryEnvp dst) (AddrOf dst _ _)
+         (VectorLoad dst _ _ _ _))
+      (opt-alias-mark-may-alias! facts dst)]
+    [(PredicatedLoad payload-box)
+      (opt-alias-mark-may-alias! facts (deref payload-box).dst)]
+    [(GatherLoad payload-box)
+      (opt-alias-mark-may-alias! facts (deref payload-box).dst)]
+    [(VectorShuffle payload-box)
+      (opt-alias-mark-may-alias! facts (deref payload-box).dst)]
+    [_ unit]))
+
+(define (opt-alias-update-value-facts
+  [facts : opt.OptAliasFacts]
+  [instr : (& instr ir.CompilerIrInstr)]
+  [epoch : i64]) : opt.OptAliasFacts
+  (opt-alias-update-value-facts! (&mut facts) instr epoch)
+  facts)
+
+;; Counter-free transfer function for a whole instruction. Memory-mutating or
+;; unknown instructions still clear every fact; load GVN uses the provenance-
+;; preserving transfer defined beside its pointer-kind model below.
+(define (opt-alias-update-facts
+  [marks : (& marks (__tl_dyn-array bool))]
+  [facts : (& opt.OptAliasFacts)]
+  [instr : (& ir.CompilerIrInstr)]) : opt.OptAliasFacts
+  (if (opt.opt-alias-instr-clears-all? marks instr)
+    (opt.opt-alias-empty)
+    (opt-alias-update-value-facts
+      (owned_view.compiler-owned-reference-shared-view facts)
+      instr
+      0)))
+
+(define (opt-load-cse-no-cells-view) : opt.OptGlobalCellSummary
+  (unsafe
+    (ptr-read (ptr-addr-of opt.opt-load-cse-no-cells))))
+
+(define (opt-load-table-len [table : (& opt.OptLoadTable)]) : i64
+  table.len)
+
+(define (opt-load-entry-survives-store-location?
+  [type-segment-bases : i64]
+  [class : (& opt.OptLoadStoreClass)]
+  [entry : (& opt.OptLoadEntry)]) : bool
+  (let
+    [empty-hs : opt.OptLoadHeaderSet (opt.opt-load-header-set-empty)]
+    (opt.opt-load-entry-survives-store-location-with-headers?
+      type-segment-bases
+      (& empty-hs)
+      class
+      entry)))
+
+(define (opt-dead-store-instr-seq-known-with-kinds
+  [marks : (& marks (__tl_dyn-array bool))]
+  [profile-state : profile_state.CompilerProfileMetrics]
+  [type-segment-bases : i64]
+  [hs : (& hs opt.OptLoadHeaderSet)]
+  [store-capacity : i64]
+  [initial-kinds : opt.OptLoadPtrKinds]
+  [instrs-input : ir.CompilerIrInstrSeq]) : ir.CompilerIrInstrSeq
+  (let
+    [instrs : ir.CompilerIrInstrSeq instrs-input]
+    [kinds : opt.OptLoadPtrKinds initial-kinds]
+    (opt.opt-dead-store-instr-seq-known-with-kinds!
+      marks
+      (& profile-state)
+      type-segment-bases
+      hs
+      store-capacity
+      (&mut kinds)
+      (&mut instrs))
+    instrs))
+
+(define (opt-load-cse-dispatch!
+  [rw : (&mut rw ir.CompilerIrInstrRewrite)]
+  [type-segment-bases : i64]
+  [canon : (&mut canon (__tl_dyn-array i64))]
+  [hs : (& hs opt.OptLoadHeaderSet)]
+  [gated? : bool]
+  [sources : (& sources opt.OptValueSources)]
+  [call-memory : (& call-memory opt_i64_i64_map.Map)]
+  [cells : (& cells opt.OptGlobalCellSummary)]
+  [state : (&mut opt.OptLoadCseState)]
+  [instr : (&mut ir.CompilerIrInstr)]) : unit
+  (let
+    [load
+      (opt.OptLoadFacts type-segment-bases hs sources call-memory cells gated?)]
+    (opt.opt-load-cse-dispatch-with-facts! rw (& load) canon state instr)))
+
+(define (opt-pure-call-inline-memory-install!
+  [pools : ast.AstNodePoolContext]
+  [type-segment-bases : i64]
+  [functions : (& functions ir.CompilerIrFunctionSeq)]) : ir.CompilerIrFunctionSeq
+  (let
+    [program : opt.OptProgramIndex (opt.opt-program-index-build functions)]
+    (opt.opt-pure-call-inline-memory-install-program!
+      pools
+      type-segment-bases
+      (&mut program))
+    (opt.opt-function-index-to-seq program.functions)))
+
+(define (opt-pure-call-table-intersect
+  [table : (& opt.OptPureCallTable)]
+  [other : (& opt.OptPureCallTable)]) : opt.OptPureCallTable
+  (opt.opt-pure-call-table-intersect-bounded
+    table
+    other
+    opt.opt-pure-call-join-limit))
+
+(define (opt-loop-call-cache-function
+  [functions : (& opt.OptFunctionIndex)]
+  [memory : (& opt_i64_i64_map.Map)]
+  [func : ir.CompilerIrFunction]) : ir.CompilerIrFunction
+  (match (opt.opt-loop-call-cache-rewrite functions memory (& func))
+    [(No) func]
+    [(Some rewritten) rewritten]))

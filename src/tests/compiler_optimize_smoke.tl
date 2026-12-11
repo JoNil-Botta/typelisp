@@ -3976,10 +3976,6 @@
   (smoke-require-42 (smoke-heavy-pass-large-gvn-self-test)))
 
 (test
-  scratch-region
-  (smoke-require-42 (ot.compiler-optimize-scratch-region-self-test)))
-
-(test
   merge-functions
   (smoke-require-42 (ot.compiler-optimize-merge-functions-self-test)))
 

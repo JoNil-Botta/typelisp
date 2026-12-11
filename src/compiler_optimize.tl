@@ -51036,39 +51036,89 @@
         [_ (No)])]
     [_ (No)]))
 
+(defenum OptSwitchEqTag
+  (No)
+  (Some i64 i64 i64))
+
+(define (opt-switch-eq-tag [instr : (& ir.CompilerIrInstr)] [cv : i64]) : OptSwitchEqTag
+  (match instr
+    [(BinOp eq-var op lhs rhs ty)
+      (if (and
+        (= eq-var cv)
+        (opt-binop-eq (& op) (& (Eq)))
+        (> (opt-switch-type-tag ty) 0))
+        (match (opt-switch-index-tag-from-values lhs rhs)
+          [(Some idx tag)
+            (Some
+              idx
+              (opt-switch-type-tag ty)
+              (opt-thread-normalize-literal tag ty))]
+          [(No) (No)])
+        (No))]
+    [_ (No)]))
+
+;; A branch cond defined by a dominating block's `Eq`: a defs-index lookup and
+;; an O(1) dominance test. Single-def cannot see stores through a pointer, so an
+;; address-taken cond or index var refuses; so does a def in the head's block.
+(define (opt-switch-ssa-eq
+  [ctx : (& (OptSwitchCollectCtx blocks index doms defs uses copies))]
+  [label : i64]
+  [cond-var : i64]) : OptSwitchEqTag
+  (match ctx.defs
+    [(Index defs)
+      (match (opt-verify-def-lookup defs cond-var)
+        [(Some (Def _ def-id pos))
+          (let
+            [ix (& ctx.doms.index)]
+            [id : i64 (option_i64.value-or (opt-cfg-index-id ix label) -1)]
+            (if (or
+              (= def-id id)
+              (< pos 1)
+              (opt-addr-taken-var? (& opt-function-addr-taken.marks) cond-var)
+              (not (opt-dom-info-dominates-id? ctx.doms def-id id)))
+              (No)
+              (match (opt-cfg-index-block-at ctx.blocks ix def-id)
+                [(Block _ instrs)
+                  (match (opt-switch-eq-tag
+                    (ir.compiler-ir-instr-seq-borrow instrs (- pos 1))
+                    cond-var)
+                    [(Some index-var cmp-tag tag)
+                      (if (opt-addr-taken-var?
+                        (& opt-function-addr-taken.marks)
+                        index-var)
+                        (No)
+                        (Some index-var cmp-tag tag))]
+                    [(No) (No)])])))]
+        [(No) (No)])]
+    [_ (No)]))
+
 (define (opt-switch-parse-compare-block
   [block : (& block ir.CompilerIrBlock)]
-  [uses : (& uses (__tl_dyn-array i64))]) : OptSwitchCompare
+  [ctx : (& (OptSwitchCollectCtx blocks index doms defs uses copies))]) : OptSwitchCompare
   (match block
-    [(Block _ instrs)
-      (if (= (ir.compiler-ir-instr-seq-count instrs) 2)
-        (match (ir.compiler-ir-instr-seq-borrow instrs 0)
-          [(BinOp eq-var op lhs rhs ty)
-            (let
-              [cmp-tag : i64 (opt-switch-type-tag (& ty))]
-              (if (and (opt-binop-eq (& op) (& (Eq))) (> cmp-tag 0))
-                (match (opt-switch-index-tag-from-values (& lhs) (& rhs))
-                  [(Some index-var tag)
-                    (match (opt-switch-branch
-                      (ir.compiler-ir-instr-seq-borrow instrs 1))
-                      [(Some (Var cond-var) arm-label next-label total-enum?)
-                        (if (and
-                          (= cond-var eq-var)
-                          (= (opt-switch-use-count uses eq-var) 1))
-                          (Some
-                            index-var
-                            cmp-tag
-                            (opt-thread-normalize-literal tag (& ty))
-                            eq-var
-                            arm-label
-                            next-label
-                            total-enum?)
-                          (No))]
-                      [_ (No)])]
-                  [(No) (No)])
-                (No)))]
-          [_ (No)])
-        (No))]))
+    [(Block bl instrs)
+      (let
+        [n : i64 (ir.compiler-ir-instr-seq-count instrs)]
+        (if (or (= n 2) (and (= n 1) (!= ctx.index-var -1)))
+          (match (opt-switch-branch
+            (ir.compiler-ir-instr-seq-borrow instrs (- n 1)))
+            [(Some (Var cv) arm nxt tot?)
+              (let
+                [ev : i64
+                  (if (= n 2)
+                    cv
+                    -1)]
+                (match (if (= n 2)
+                  (if (= (opt-switch-use-count ctx.uses cv) 1)
+                    (opt-switch-eq-tag
+                      (ir.compiler-ir-instr-seq-borrow instrs 0)
+                      cv)
+                    (OptSwitchEqTag.No))
+                  (opt-switch-ssa-eq ctx bl cv))
+                  [(Some idx ct t) (Some idx ct t ev arm nxt tot?)]
+                  [(No) (No)]))]
+            [_ (No)])
+          (No)))]))
 
 ;; Head-block-only variant: the dispatch compare may TRAIL a non-empty prefix
 ;; of instructions that execute unconditionally before the branch (a bytecode
@@ -51100,52 +51150,32 @@
 
 (define (opt-switch-parse-compare-block-tail
   [block : (& block ir.CompilerIrBlock)]
-  [uses : (& uses (__tl_dyn-array i64))]) : OptSwitchCompareTail
+  [ctx : (& (OptSwitchCollectCtx blocks index doms defs uses copies))]) : OptSwitchCompareTail
   (match block
-    [(Block _ instrs)
+    [(Block bl instrs)
       (let
         [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
         (if (= count 0)
           (No)
           (match (opt-switch-branch
             (ir.compiler-ir-instr-seq-borrow instrs (- count 1)))
-            [(Some (Var cond-var) true-label false-label total-enum?)
+            [(Some (Var cv) tl fl te?)
               (if (>= count 2)
                 (match (ir.compiler-ir-instr-seq-borrow instrs (- count 2))
-                  [(BinOp eq-var op lhs rhs ty)
-                    (let
-                      [cmp-tag : i64 (opt-switch-type-tag (& ty))]
-                      (if (and
-                        (opt-binop-eq (& op) (& (Eq)))
-                        (> cmp-tag 0)
-                        (= cond-var eq-var)
-                        (= (opt-switch-use-count uses eq-var) 1))
-                        (match (opt-switch-index-tag-from-values
-                          (& lhs)
-                          (& rhs))
-                          [(Some index-var tag)
-                            (Some
-                              index-var
-                              cmp-tag
-                              (opt-thread-normalize-literal tag (& ty))
-                              eq-var
-                              true-label
-                              false-label
-                              (- count 2)
-                              total-enum?)]
-                          [(No) (No)])
-                        (No)))]
+                  [(BinOp _ _ _ _ _)
+                    (if (= (opt-switch-use-count ctx.uses cv) 1)
+                      (match (opt-switch-eq-tag
+                        (ir.compiler-ir-instr-seq-borrow instrs (- count 2))
+                        cv)
+                        [(Some idx ct t)
+                          (Some idx ct t cv tl fl (- count 2) te?)]
+                        [(No) (No)])
+                      (No))]
                   [_
-                    (Some
-                      cond-var
-                      0
-                      0
-                      (- 0 1)
-                      false-label
-                      true-label
-                      (- count 1)
-                      total-enum?)])
-                (Some cond-var 0 0 (- 0 1) false-label true-label 0 total-enum?))]
+                    (match (opt-switch-ssa-eq ctx bl cv)
+                      [(Some idx ct t) (Some idx ct t -1 tl fl (- count 1) te?)]
+                      [(No) (Some cv 0 0 (- 0 1) fl tl (- count 1) te?)])])
+                (Some cv 0 0 (- 0 1) fl tl 0 te?))]
             [_ (No)])))]))
 
 ;; Chain-head prefix copy facts: a `Mov dst, src` in the head block's prefix
@@ -51720,9 +51750,12 @@
         (No)))))
 
 (defstruct OptSwitchCollectCtx
-  (:lifetimes blocks index uses copies)
+  (:lifetimes blocks index doms defs uses copies)
   (blocks (& blocks ir.CompilerIrBlockList))
   (index (& index OptCfgIndex))
+  (doms (& doms OptDomInfo))
+  ;; Built only when a lone branch tests an `Eq` of another block.
+  (defs (& defs OptVarDefsIndex))
   (uses (& uses (__tl_dyn-array i64)))
   (frame i64)
   (index-var i64)
@@ -51740,7 +51773,7 @@
   (total-enum? bool))
 
 (define (opt-switch-collect-parsed
-  [ctx : (OptSwitchCollectCtx blocks index uses copies)]
+  [ctx : (OptSwitchCollectCtx blocks index doms defs uses copies)]
   [label : i64]
   [prev-label : i64]
   [seen : OptLabelSet]
@@ -51805,6 +51838,8 @@
             (OptSwitchCollectCtx
               ctx.blocks
               ctx.index
+              ctx.doms
+              ctx.defs
               ctx.uses
               ctx.frame
               chain-index
@@ -51874,7 +51909,7 @@
   (opt-switch-thread-arm-from index label (opt-switch-thread-arm-fuel)))
 
 (define (opt-switch-collect-chain
-  [ctx : (OptSwitchCollectCtx blocks index uses copies)]
+  [ctx : (OptSwitchCollectCtx blocks index doms defs uses copies)]
   [label : i64]
   [prev-label : i64]
   [seen : OptLabelSet]
@@ -51891,13 +51926,13 @@
           label
           ctx.head-prefix)]
       [(Some block)
-        (match (opt-switch-parse-compare-block block ctx.uses)
+        (match (opt-switch-parse-compare-block block (& ctx))
           [(No)
             ;; A chain may still START here: the head block's compare+branch
             ;; may trail an unconditional prefix (fetch/addressing work) that
             ;; the rewrite preserves ahead of the Switch.
             (if (= ctx.index-var (- 0 1))
-              (match (opt-switch-parse-compare-block-tail block ctx.uses)
+              (match (opt-switch-parse-compare-block-tail block (& ctx))
                 [(No)
                   (opt-switch-finalize-chain
                     ctx.index
@@ -51930,6 +51965,8 @@
                           (OptSwitchCollectCtx
                             ctx.blocks
                             ctx.index
+                            ctx.doms
+                            ctx.defs
                             ctx.uses
                             ctx.frame
                             ctx.index-var
@@ -52159,6 +52196,8 @@
   [blocks : (& ir.CompilerIrBlockList)]
   [next-frame : (&mut i64)]
   [index : (& OptCfgIndex)]
+  [doms : (& OptDomInfo)]
+  [defs : (& OptVarDefsIndex)]
   [uses : (& (__tl_dyn-array i64))]
   [frame : i64]
   [skip : OptLabelSet]) : OptSwitchRewriteResult
@@ -52171,7 +52210,17 @@
           (if (opt-label-contains skip label)
             (set! changed? true)
             (match (opt-switch-collect-chain
-              (OptSwitchCollectCtx blocks index uses frame -1 0 0 (& copies))
+              (OptSwitchCollectCtx
+                blocks
+                index
+                doms
+                defs
+                uses
+                frame
+                -1
+                0
+                0
+                (& copies))
               label
               (ir.compiler-ir-label-none)
               (Nil)
@@ -52207,27 +52256,56 @@
     (Result skip changed?)))
 
 ;; A switch chain can only start from a two-instruction compare-and-branch
-;; block. Most functions have none, so scan for that shape before paying for
-;; the use-count array, the CFG index, and the full rewrite walk.
+;; block, or join three lone branches on `Eq`s in dominating blocks. Most
+;; functions have neither, so scan for those shapes before paying for the
+;; use-count array, the CFG index, the defs index, and the full rewrite walk.
 (define (opt-switch-block-is-compare-shaped? [block : ir.CompilerIrBlock]) : bool
   (match block
     [(Block _ instrs)
-      (if (= (ir.compiler-ir-instr-seq-count instrs) 2)
-        (match (ir.compiler-ir-instr-seq-borrow instrs 0)
-          [(BinOp eq-var op lhs rhs ty)
-            (if (and
-              (opt-binop-eq (& op) (& (Eq)))
-              (> (opt-switch-type-tag (& ty)) 0))
-              (match (opt-switch-index-tag-from-values (& lhs) (& rhs))
-                [(Some _ _)
-                  (match (opt-switch-branch
-                    (ir.compiler-ir-instr-seq-borrow instrs 1))
-                    [(Some (Var cond-var) _ _ _) (= cond-var eq-var)]
-                    [_ false])]
-                [(No) false])
-              false)]
-          [_ false])
-        false)]))
+      (and
+        (= (ir.compiler-ir-instr-seq-count instrs) 2)
+        (match (opt-switch-branch (ir.compiler-ir-instr-seq-borrow instrs 1))
+          [(Some (Var cv) _ _ _)
+            (match (opt-switch-eq-tag
+              (ir.compiler-ir-instr-seq-borrow instrs 0)
+              cv)
+              [(Some _ _ _) true]
+              [(No) false])]
+          [_ false]))]))
+
+;; Counts lone branches; once `marks` holds the `Eq`-defined vars, only those whose
+;; cond is one: the middles a cross-block chain needs.
+(define (opt-switch-lones
+  [marks : (& marks (__tl_dyn-array bool))]
+  [count : i64]
+  [block : ir.CompilerIrBlock]) : i64
+  (match block
+    [(Block _ instrs)
+      (match (if (= (ir.compiler-ir-instr-seq-count instrs) 1)
+        (opt-switch-branch (ir.compiler-ir-instr-seq-borrow instrs 0))
+        (OptSwitchBranch.No))
+        [(Some (Var cv) _ _ _)
+          (if (or
+            (= (array-length marks) 0)
+            (and (< cv (array-length marks)) (array-ref marks cv)))
+            (+ count 1)
+            count)]
+        [_ count])]))
+
+(define (opt-switch-mark-eqs!
+  [marks : (&mut marks (__tl_dyn-array bool))]
+  [block : ir.CompilerIrBlock]) : unit
+  (match block
+    [(Block _ instrs)
+      (for [i (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
+        (let
+          [instr (ir.compiler-ir-instr-seq-borrow instrs i)]
+          (match instr
+            [(BinOp var _ _ _ _)
+              (match (opt-switch-eq-tag instr var)
+                [(Some _ _ _) (opt-var-set-add-unique! marks var)]
+                [(No) true])]
+            [_ true])))]))
 
 (define (opt-switch-form-function-plan
   [func : (& ir.CompilerIrFunction)]
@@ -52235,41 +52313,62 @@
   [ctx-valid? : bool]
   [cache : (&mut cache OptUseCache)]) : OptBlockRewriteResult
   (match func
-    [(Function _ _ _ frame blocks _ _)
-      (if (not
-        (opt-blocks-any-block? blocks opt-switch-block-is-compare-shaped?))
-        (Result (opt-function-blocks func) frame false)
-        (let
-          [uses (opt-use-cache-counts cache frame blocks)]
-          [owned : OptMaybeCfgIndex
-            (if ctx-valid?
-              (No)
-              (Some (opt-cfg-index-build blocks)))]
-          [index (opt-cfg-index-pick (& owned) ctx)]
-          [next-frame : i64 frame]
-          [rewritten-out : ir.CompilerIrBlockBuilder
-            (ir.compiler-ir-block-builder-with-capacity
-              (ir.compiler-ir-block-list-count blocks))]
-          [rewrite : OptSwitchRewriteResult
-            (opt-switch-rewrite-blocks-from!
-              (&mut rewritten-out)
-              (ir.compiler-ir-block-list-view blocks)
-              blocks
-              (&mut next-frame)
-              index
-              uses
-              frame
-              (Nil))]
-          [rewritten : ir.CompilerIrBlockList
-            (ir.compiler-ir-block-builder-to-list rewritten-out)]
-          (match rewrite
-            [(Result _ changed)
-              (Result
-                (if changed
-                  (opt-cfg-reachable-block-order (& rewritten))
-                  rewritten)
-                next-frame
-                changed)])))]))
+    [(Function _ params _ frame blocks _ _)
+      (let
+        [none : i64 0]
+        [compare? : bool
+          (opt-blocks-any-block? blocks opt-switch-block-is-compare-shaped?)]
+        [marks : (__tl_dyn-array bool) (__tl_make-array bool 0)]
+        [lone : i64
+          (opt-blocks-fold-block blocks none opt-switch-lones (& marks))]
+        [eq-lone : i64
+          (if (or (>= lone 3) (and compare? (> lone 0)))
+            (begin
+              (set! marks (__tl_make-array bool frame))
+              (opt-blocks-visit-block blocks opt-switch-mark-eqs! (&mut marks))
+              (opt-blocks-fold-block blocks none opt-switch-lones (& marks)))
+            0)]
+        (if (not (or compare? (and ctx-valid? (>= eq-lone 3))))
+          (Result (opt-function-blocks func) frame false)
+          (let
+            [uses (opt-use-cache-counts cache frame blocks)]
+            [owned : OptMaybeCfgIndex
+              (if ctx-valid?
+                (No)
+                (Some (opt-cfg-index-build blocks)))]
+            [index (opt-cfg-index-pick (& owned) ctx)]
+            [defs : OptVarDefsIndex
+              (if (and ctx-valid? (> eq-lone 0))
+                (begin
+                  (opt-addr-taken-refresh! frame blocks)
+                  (opt-var-defs-index-checked params frame blocks))
+                (OutOfBounds))]
+            [next-frame : i64 frame]
+            [rewritten-out : ir.CompilerIrBlockBuilder
+              (ir.compiler-ir-block-builder-with-capacity
+                (ir.compiler-ir-block-list-count blocks))]
+            [rewrite : OptSwitchRewriteResult
+              (opt-switch-rewrite-blocks-from!
+                (&mut rewritten-out)
+                (ir.compiler-ir-block-list-view blocks)
+                blocks
+                (&mut next-frame)
+                index
+                (& ctx.doms)
+                (& defs)
+                uses
+                frame
+                (Nil))]
+            [rewritten : ir.CompilerIrBlockList
+              (ir.compiler-ir-block-builder-to-list rewritten-out)]
+            (match rewrite
+              [(Result _ changed)
+                (Result
+                  (if changed
+                    (opt-cfg-reachable-block-order (& rewritten))
+                    rewritten)
+                  next-frame
+                  changed)]))))]))
 
 (define (opt-switch-blocks-have-var-switch?
   [blocks : (& ir.CompilerIrBlockList)]) : bool

@@ -14,8 +14,9 @@ The workflow files are authoritative:
   runs `check-implementation-languages.sh` and `check-gitignore.sh`. The lane
   that runs `linux-self-compile-measurement` then runs `self-compile.sh check`,
   which gates the PR's own `self_compile` cost against main (`perf/README.md`).
-  The per-host aggregators keep the required-check names, prove every gate
-  passed in its owning lane, and upload the `ci-timing-<host>` artifact.
+  The last lane of each host to finish proves every gate passed in its owning
+  lane, uploads the `ci-timing-<host>` artifact and posts the host's required
+  check under its existing name.
 - `.github/workflows/self-compile-reference.yml` runs on every push to main:
   `ci-verify.sh --gates linux-self-compile-measurement` publishes the commit's
   `self_compile` reference, and `self-compile.sh ledger` accounts for the merge.
@@ -586,7 +587,7 @@ that a lane runs only because its owned gates need it is a duplicate, and
 its lane column must declare it (`OWNER+LANE`). `bootstrap-compiler` runs in both
 lanes of each host that way, and `bootstrap-fixpoint` is declared with `LANE!`:
 the lane requests it, so both runners of a host bootstrap and prove the fixpoint
-and the aggregator compares their converged compilers. Lane 1 also proves
+and the aggregate compares their converged compilers. Lane 1 also proves
 same-producer embedded parity, over a transported set too. The aggregate
 requires its successful parity receipt and matches the stage2 producer and
 `stage3.s` digests across lanes. Each receipt's `transport.tsv` says whether the
@@ -602,7 +603,7 @@ is unassigned, assigned twice, unknown or assigned to a host it does not run
 on, when a duplicate is undeclared or a
 declaration is stale, when a host has more than two lanes, or when
 `SC_CI_JOB_NAME` (`lib-self-compile.sh`) does not name the lane that runs
-`linux-self-compile-measurement`. Every lane and aggregator runs it, so a new
+`linux-self-compile-measurement`. Every lane runs it, so a new
 `scripts/ci-gates.d/<id>.tsv` file needs a lane before CI can pass. `ci-lane.sh setup LANE`
 gives the workflow a lane's gates and needs. Build-invariance uses four workers
 on the four-vCPU `linux-1` runner. It reserves the full 14336 MiB lane budget
@@ -612,11 +613,24 @@ own worker settings.
 Each lane seals a receipt into its compiler stage envelope: its plan, its
 `--gates` request, every planned gate's result (`ci-verify.sh` writes
 `target/ci-verify-results.tsv`), its timing rows, its checkout path and its
-compilers' hashes. The
-aggregator of each host (the required checks `Test + Integration` and
-`Test + Integration (windows-latest)`, which run whatever happened to the
-lanes) runs `ci-lane.sh aggregate`. It requires every lane job to have
-succeeded, binds each lane to the attempt that executed its job (a
+compilers' hashes. Uploading the envelope is a lane's last failable step, so
+an envelope of the current attempt means its lane passed every step. No
+separate job aggregates (it waited for a free runner): each lane then runs
+`ci-lane.sh finish`, which lists the run's jobs and artifacts and returns
+`ready=0` while a host lane still runs without its envelope. A lane uploads
+before it lists, so the last of a host's lanes to finish sees every envelope;
+two finishing together both prove the same envelopes. That lane fetches each
+lane's envelope by artifact id, requires the archive digest the server
+recorded at upload, and runs `ci-lane.sh aggregate` on its own checkout bytes
+(a Windows lane for Windows). The lane then posts the required check run
+(`Test + Integration` or `Test + Integration (windows-latest)`, a GitHub
+Actions check through `GITHUB_TOKEN`) on the PR head: `success` only from a
+passing aggregate. A failed or cancelled lane posts `failure` or `cancelled`
+for its host, and the latest check run of a name counts, so a passing
+"Re-run failed jobs" supersedes it. A pull request from a fork gets a
+read-only token, so its lanes cannot post the check and it stays blocked. The aggregate requires every lane job to
+have succeeded, or to be still running in this attempt after its envelope,
+binds each lane to the attempt that executed its job (a
 "Re-run failed jobs" copy keeps the attempt that ran it), reads its envelope
 back against the trusted run context on the producing host, and requires the
 receipt to plan and pass exactly the lane's assignment and its closure. It
@@ -629,7 +643,7 @@ than the link time, so independent lanes link byte-identical compilers. Lanes wh
 native toolchains differ (runner image skew) fail with that diagnosis. The
 converged compiler also embeds its checkout path (the embedded stdlib image
 records it), so the lanes of one host must share the workspace path: each
-receipt records it, and the aggregator fails when the lanes' paths differ. It
+receipt records it, and the aggregate fails when the lanes' paths differ. It
 then merges the lanes' timing
 into the host's `ci-timing-<host>` artifact: each gate's rows from its owning
 lane in table order, the lanes' ungated rows, and one complete-verification
@@ -664,18 +678,18 @@ Seed and independent fixpoint/parity proofs retain their distinct roles.
 
 Publication uses fresh owned directories and rename commit points. A final
 bundle index binds every file and role. A lane publishes each role whose
-producer gate is in its plan. Its digest travels through a distinct producer
-job output per lane, independently of artifact contents. The host's aggregator
-checks that digest, trusted checkout/event/workflow/run, the lane and the
-attempt that executed the lane's job, successful producer job metadata,
-artifact creation window and content/provenance keys. A later attempt can use
+producer gate is in its plan. The host's aggregate binds each bundle to the
+archive digest the artifact service recorded when the lane uploaded it, and
+checks trusted checkout/event/workflow/run, the lane and the attempt that
+executed the lane's job, successful (or, in this attempt, still running)
+producer job metadata, artifact creation window and content/provenance keys.
+A later attempt can use
 an earlier attempt's bundle only when its lane job is a copy of the one that
 produced it; a lane that re-ran must supply its own. Missing or partial data
-fails. Both aggregators run on Ubuntu and verify the producer host's exact
-checkout bytes. The Windows aggregate enables Git's CRLF checkout conversion. This
-avoids a separate normalized-source identity. The workflow has six jobs: four
-lanes and two aggregators, whose setup cost counts toward the runner-minute
-budget. The complete fixture suite runs on Linux, including static Windows
+fails. Each host's aggregate runs on a lane of that host and verifies its own
+checkout bytes, so Windows reads the CRLF checkout it produced. This
+avoids a separate normalized-source identity. The workflow has four jobs, the
+lanes. The complete fixture suite runs on Linux, including static Windows
 envelopes, both coreutils digest markers, planted LF/CRLF checkouts and the
 aggregator's assignment, coverage, attempt and identity cases. Real Windows
 publication and readback validate that host's bytes and native tool behavior.

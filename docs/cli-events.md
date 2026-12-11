@@ -42,14 +42,19 @@ require a schema version increment.
   edit path inherits the primary path before serialization. The phase can
   be null when the producer has no separate phase value.
 - **`diagnostic-summary`** follows the diagnostics of a compiled root whose
-  error budget was spent. It carries `code` (`E0900`), `phase` (`parse` or
-  `typecheck`), `reported_errors`, `budget`, `truncated`, and
-  `suppressed_declarations`. A `typecheck` summary also carries
-  `unchecked_declarations`; parsing stops before counting the remaining
-  forms, so a `parse` summary omits it. Parsing emits the record when it
+  error budget left something unreported. The budget applies once to the
+  root's parse and type errors in source order, so the reported errors are
+  the first `budget` errors of the file. The record carries `code` (`E0900`),
+  `phase` (`parse` or `typecheck`), `reported_errors`, `budget`, `truncated`,
+  and `suppressed_declarations`. Parsing emits a `parse` summary when it
   stops at the error limit with forms left to read, with `truncated` true and
-  zero `suppressed_declarations`. The typecheck phase does not emit it yet
-  ([#7896](https://github.com/JoNil-Botta/typelisp/issues/7896)).
+  zero `suppressed_declarations`; it stops before counting the remaining
+  forms, so a `parse` summary omits `unchecked_declarations`. Otherwise a
+  `typecheck` summary carries `unchecked_declarations`: the declarations type
+  checking did not reach, plus one for each later error left out. A root
+  with exactly `budget` errors ends with a summary when declarations after
+  them were left unchecked, even clean ones, and without one when nothing
+  was left out.
 - **`command-error`** carries a message for a CLI or tool failure without a
   source diagnostic.
 - **`artifact`** identifies a published output by `package`, `target`,

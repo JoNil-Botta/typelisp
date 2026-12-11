@@ -7,6 +7,7 @@
 (import stdlib.str_cat)
 (import stdlib.string)
 (import stdlib.test)
+(import stdlib.time)
 (import stdlib.vector)
 (import (vector.vector String) as svec)
 
@@ -155,6 +156,75 @@
       (io.stdout-write (byte_buf.as-bytes (& chunk)))))
   0)
 
+;: Child mode that never reads stdin and sleeps until it is terminated.
+(define (process-runtime-hold-stdin) : i64
+  (match (time.sleep-ms 30000)
+    [_ 0]))
+
+(define (process-runtime-stdin-of-size [size : i64]) : String
+  (let
+    [text : String "x"]
+    (while (< (string-length (& text)) size)
+      (set! text (str_cat.str-cat (string.copy (& text)) text)))
+    (string.substring text 0 size)))
+
+(define (process-runtime-start-with-stdin [mode : String] [input : String]) : process.ResultProcessChild
+  (process.start
+    (process.command-with-stdin
+      (process.command (io.arg 0) (process.args-single mode))
+      input)))
+
+;; `start` must return before the child reads any input, so a deadline can
+;; bound a child that never reads stdin larger than a pipe buffer.
+(define (process-runtime-check-start-unread-stdin [size : i64]) : unit
+  (with
+    ([child
+        (assert-process-child-ok
+          (process-runtime-start-with-stdin
+            "hold-stdin"
+            (process-runtime-stdin-of-size size))
+          "process start with unread stdin: ")
+        process.cleanup-process-child])
+    (match (process.wait-for (&mut child) 50)
+      [(process.ProcessWaitTimeout moved)
+        (with
+          ([live moved process.cleanup-process-child])
+          (assert-process-ok
+            (process.terminate-and-wait (&mut live))
+            (cfg windows 1 137)
+            ""
+            ""
+            "process unread stdin child terminates"))]
+      [(process.ProcessWaitErr error) (io.panic (process.error-message error))]
+      [_ (io.panic "process unread stdin child should time out")])))
+
+(define (process-runtime-check-start-echo-stdin [size : i64]) : unit
+  (let
+    [input : String (process-runtime-stdin-of-size size)]
+    (with
+      ([child
+          (assert-process-child-ok
+            (process-runtime-start-with-stdin
+              "echo-stdin"
+              (string.copy (& input)))
+            "process start with echoed stdin: ")
+          process.cleanup-process-child])
+      (assert-process-ok
+        (process.wait (&mut child))
+        0
+        input
+        ""
+        "process start delivers all stdin bytes"))))
+
+;; 65536 bytes fill a default Linux pipe exactly; one more byte overflows it.
+(define (process-runtime-check-start-stdin) : unit
+  (process-runtime-check-start-echo-stdin 0)
+  (process-runtime-check-start-echo-stdin 65536)
+  (process-runtime-check-start-echo-stdin 65537)
+  (process-runtime-check-start-unread-stdin 65536)
+  (process-runtime-check-start-unread-stdin 65537)
+  (process-runtime-check-start-unread-stdin 1048576))
+
 (define (process-runtime-check-stdin [input : String]) : unit
   (let
     [command : process.ProcessCommand
@@ -300,6 +370,10 @@
   (when
     (and (> (io.arg-count) 1) (string.eq (io.arg 1) "report-env"))
     (return (process-runtime-report-env)))
+  (when
+    (and (> (io.arg-count) 1) (string.eq (io.arg 1) "hold-stdin"))
+    (return (process-runtime-hold-stdin)))
+  (process-runtime-check-start-stdin)
   (process-runtime-check-stdin
     (process-runtime-large-stdin-from "stdin\0\r\n!" 0))
   (process-runtime-check-stdin "")

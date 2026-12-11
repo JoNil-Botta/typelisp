@@ -23,6 +23,7 @@
 
 ;: A detached answer, a miss, or an invalid timestamp.
 (defenum LookupResult
+  (:must-use)
   (CacheMiss)
   (PositiveHit PositiveAnswer)
   (NegativeHit NegativeKind)
@@ -30,6 +31,7 @@
 
 ;: Whether a validated response was retained, including typed time rejection.
 (defenum InsertResult
+  (:must-use)
   (Cached)
   (Uncached)
   (InsertTimeError))

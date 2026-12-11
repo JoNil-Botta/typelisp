@@ -1325,8 +1325,8 @@
         [more : bool true]
         (while more
           (let
-            [tok : token.Token
-              (token.spanned-token-tok (array-shared-view spanned index))]
+            [record : token.SpannedToken (array-shared-view spanned index)]
+            [tok : token.Token record.tok]
             (set! more (!= (token.tag-ref (& tok)) (token.tag-end)))
             (set! (array-ref toks index) tok)
             (+= index 1)))

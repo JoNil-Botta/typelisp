@@ -20,6 +20,7 @@
 (import (vector.vector select.Binding core) as binding_vec)
 (import (vector.vector select.Diagnostic core) as diagnostic_vec)
 (import (vector.vector String) as strings)
+(import (vector.vector i64 core) as ints)
 (import stdlib.iterator)
 (import stdlib.string)
 (import stdlib.test)
@@ -117,12 +118,39 @@
           false
           false
           (select.BoundDso 0 (+ i 1) 0))))
-    (select.DsoSelection needed bindings (strings.new) (diagnostic_vec.new))))
+    (select.DsoSelection
+      needed
+      bindings
+      (ints.new)
+      (strings.new)
+      (diagnostic_vec.new))))
 
 (define (providers) : (__tl_dyn-array bind.Provider)
   (__tl_make-array
-    (bind.Provider "puts" 0 true bind.provider-function 0 false false 1 12 64)
-    (bind.Provider "stdout" 0 true bind.provider-object 8 false false 2 20 128)))
+    (bind.Provider
+      "puts"
+      0
+      true
+      bind.provider-function
+      0
+      false
+      false
+      1
+      12
+      64
+      "")
+    (bind.Provider
+      "stdout"
+      0
+      true
+      bind.provider-object
+      8
+      false
+      false
+      2
+      20
+      128
+      "")))
 
 (define (pie-plan) : loader.LoaderPlan
   (loader.LoaderPlan
@@ -949,7 +977,18 @@
     [names : (__tl_dyn-array String) (__tl_make-array "small" "vec")]
     [rows : (__tl_dyn-array bind.Provider)
       (__tl_make-array
-        (bind.Provider "small" 0 true bind.provider-object 8 false false 1 20 8)
+        (bind.Provider
+          "small"
+          0
+          true
+          bind.provider-object
+          8
+          false
+          false
+          1
+          20
+          8
+          "")
         (bind.Provider
           "vec"
           0
@@ -960,7 +999,8 @@
           false
           2
           20
-          4352))]
+          4352
+          ""))]
     (edge! (&mut g) text 4 small r-pc32 -4)
     (edge! (&mut g) text 12 vec r-pc32 -4)
     (graph.resolve-winners! (&mut g))
@@ -1000,6 +1040,75 @@
           ""
           "validator accepts the image"))]
     [(Err why) (test.assert-owned-string-eq why "" "link aligned copy PIE")]))
+
+;; A copy of `stdout` whose DSO alias `_IO_stdout` (same address) is defined
+;; at `version`: the alias takes that version when selection recorded it,
+;; and an unrecorded version fails rather than leaving the alias unversioned.
+(define (link-copy-alias-pie [version : (& str)]) : image.ImageResult
+  (let
+    [g : graph.Graph (graph.new)]
+    [text : i64 (section! (&mut g) ".text" input.code 16)]
+    [_start : i64 (symbol! (&mut g) "_start" text 0 2)]
+    [stdout : i64 (symbol! (&mut g) "stdout" graph.undefined 0 0)]
+    [names : (__tl_dyn-array String) (__tl_make-array "stdout")]
+    [rows : (__tl_dyn-array bind.Provider)
+      (__tl_make-array
+        (bind.Provider
+          "stdout"
+          0
+          true
+          bind.provider-object
+          8
+          false
+          false
+          1
+          20
+          128
+          "")
+        (bind.Provider
+          "_IO_stdout"
+          0
+          false
+          bind.provider-object
+          8
+          false
+          false
+          2
+          20
+          128
+          (string.copy version)))]
+    (edge! (&mut g) text 4 stdout r-pc32 -4)
+    (graph.resolve-winners! (&mut g))
+    (image.link!
+      (&mut g)
+      (&
+        (bind.Policy
+          (bind.Pie)
+          false
+          true
+          (bind.ExportReferenced)
+          (__tl_make-array String 0)))
+      (slice-view rows 0 2)
+      (& (selection (& names)))
+      (& (pie-plan))
+      "_start")))
+
+(test
+  dynamic-image-copy-alias-version
+  (match (link-copy-alias-pie "GLIBC_2.2.5")
+    [(Ok i)
+      (test.assert-owned-string-eq
+        (first-reason (& i.bytes))
+        ""
+        "validator accepts the image")]
+    [(Err why) (test.assert-owned-string-eq why "" "recorded alias version")])
+  (match (link-copy-alias-pie "GLIBC_9.9")
+    [(Ok _) (test.assert-true false "an unrecorded alias version linked")]
+    [(Err why)
+      (test.assert-owned-string-eq
+        why
+        "dynamic image: copy alias `_IO_stdout` is defined at version GLIBC_9.9 of libc.so.6, which selection did not record"
+        "unrecorded alias version")]))
 
 ;; #11280: a gcc object with default unwind tables, GNU SFrame v3 and TLS
 ;; (tests/fixtures/elf-dynamic-image) links into a DSO through the real input

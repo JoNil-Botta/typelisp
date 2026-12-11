@@ -1,0 +1,22 @@
+# Safety corpus cases: #8853 (let-bound elided signature lifetimes) and #8750 (let-bound global borrows).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+elided_let_binding_ok|run-exit|tests/safety/elided_let_binding_ok.tl|65|-
+elided_let_dns_record_ok|check-ok|tests/safety/elided_let_dns_record_ok.tl|-|-
+global_let_borrow_and_plus_eq_ok|run-exit|tests/safety/global_let_borrow_and_plus_eq_ok.tl|83|-
+global_let_program_mut_reject|check-fail|tests/safety/global_let_program_mut_reject.tl|-|source lifetime `g` does not outlive required lifetime `program`
+global_leak_mut_program_reject|check-fail|tests/safety/global_leak_mut_program_reject.tl|-|source lifetime `counts` does not outlive required lifetime `program`
+global_leak_shared_program_reject|check-fail|tests/safety/global_leak_shared_program_reject.tl|-|source lifetime `g` does not outlive required lifetime `program`
+global_leak_via_param_reject|check-fail|tests/safety/global_leak_via_param_reject.tl|-|source lifetime `g` does not outlive required lifetime `a`
+global_let_e0222_shared_reject|check-fail|tests/safety/global_let_e0222_shared_reject.tl|-|error[E0222]: typecheck: cannot call `clobber!` while global `g` is borrowed
+global_let_e0222_mut_reject|check-fail|tests/safety/global_let_e0222_mut_reject.tl|-|error[E0222]: typecheck: cannot call `clobber!` while global `counts` is borrowed
+global_let_alias_mut_shared_reject|check-fail|tests/safety/global_let_alias_mut_shared_reject.tl|-|error[E0207]: typecheck: cannot immutably borrow mutably borrowed place `counts[0]`
+global_let_closure_capture_mut_reject|check-fail|tests/safety/global_let_closure_capture_mut_reject.tl|-|error[E0207]: typecheck: cannot assign to borrowed place `g`
+global_let_shadow_local_escape_reject|check-fail|tests/safety/global_let_shadow_local_escape_reject.tl|-|error[E0205]: typecheck: reference value would escape lexical scope
+global_let_foreign_mut_reject|check-fail|tests/safety/global_let_foreign_mut_reject.tl|-|cannot mutably borrow global `slots` owned by module `foreign_global_dep`
+elided_let_distinct_inputs_reject|check-fail|tests/safety/elided_let_distinct_inputs_reject.tl|-|an elided lifetime does not outlive an elided lifetime
+elided_let_return_local_reject|check-fail|tests/safety/elided_let_return_local_reject.tl|-|error[E0205]: typecheck: reference value would escape lexical scope
+elided_let_store_global_reject|check-fail|tests/safety/elided_let_store_global_reject.tl|-|an elided lifetime does not outlive required lifetime `program`
+elided_let_ambiguous_return_reject|check-fail|tests/safety/elided_let_ambiguous_return_reject.tl|-|elided reference return is ambiguous
+elided_let_nominal_invariant_reject|check-fail|tests/safety/elided_let_nominal_invariant_reject.tl|-|expected (Cell program program), found (Cell program _); an elided lifetime cannot satisfy required lifetime `program` because lifetime parameter 2 of `Cell` is invariant
+elided_let_capture_program_reject|check-fail|tests/safety/elided_let_capture_program_reject.tl|-|expected (& program i64), found (& i64)

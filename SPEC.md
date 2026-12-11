@@ -1400,8 +1400,7 @@ categories:
   visible unqualified. In this section a *flat* generated import means only
   this bare form, not `.*`. The importer's own module-scope declarations
   (types and values) shadow same-named items of a flat generated import
-  instead of colliding with them (see section 4.4 for the exception inside a
-  generated module, #10696). `as` binds a qualified module alias;
+  instead of colliding with them. `as` binds a qualified module alias;
   `.*` imports every item unqualified; `.item` imports exactly one item
   unqualified and may combine with `as` to rename that item. `.*` cannot
   combine with `as`. The `.*`, `.item` and `.item as alias` tails on a macro
@@ -3994,9 +3993,7 @@ A flat generated-module import such as `(import (vector.vector i64))` is not
 such a collision: the importing module's own declarations shadow the names it
 brings in, whatever the declaration order. Shadowing is per namespace, so a
 local `defenum Vec` hides the generated type `Vec` while the generated
-constructor `Vec` stays callable. Inside a generated module, a local value
-that collides with a flat generated import is currently rejected instead
-(#10696).
+constructor `Vec` stays callable.
 
 Multi-item selected imports are deferred in v1. Spellings such as
 `(import stdlib.io :only (read write))` are reserved and rejected until a
@@ -8833,6 +8830,13 @@ old field value without dropping it: no cleanup runs and no ownership check
 applies to the old value, and references stored through the pointer are not
 lifetime-checked. The pointer operand is evaluated before the stored value.
 `replace!` and borrows of a field reached through a raw pointer are rejected.
+
+A byte copy of a dynamic-array descriptor (`(__tl_dyn-array T)`, or a value
+containing one), made with `ptr-read` or any other raw copy, is a move of that
+array: the caller must not use the source descriptor again. In particular,
+`__tl_array-push!` may extend a buffer in place when it ends at the arena's
+allocation cursor, so pushing through two copies of one descriptor can make
+the second push overwrite the element the first one appended.
 
 `stdlib.ffi` provides caller-owned C string marshalling helpers on top of
 this raw-pointer surface. `ffi.c-bytes-required-bytes` computes

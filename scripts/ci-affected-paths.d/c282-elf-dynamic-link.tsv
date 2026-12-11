@@ -1,0 +1,2 @@
+path	required	advisory	reason
+src/linker_elf_dynamic_link.tl	stage2-elf-dynamic-image-oracle,stage2-elf-dynamic-plan-oracle,stage2-elf-dso-select,stage2-inline-typelisp-tests	-	The dynamic link driver: input reading, provider selection and the image link (#7042).

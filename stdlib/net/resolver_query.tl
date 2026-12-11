@@ -122,6 +122,7 @@
 ;: Only identity.terminal is denied by NxDomain; NoData additionally keys on
 ;: identity.question.qtype. CNAME and SOA lifetimes remain independently usable.
 (defenum ResolverQuestionOutcome
+  (:must-use)
   (Positive PositiveAnswer)
   (NxDomain NegativeAnswer)
   (NoData NegativeAnswer)
@@ -129,6 +130,7 @@
 
 ;: Internal transition after a single connected exchange or reply inspection.
 (defenum Exchange
+  (:must-use)
   (Answered ResolverQuestionOutcome)
   (Follow AnswerIdentity)
   (Exhausted QueryError)
@@ -138,6 +140,7 @@
 
 ;: A usable monotonic clock sample or the reason work must stop.
 (defenum ClockCheck
+  (:must-use)
   (Ready i64)
   (Stopped QueryError))
 

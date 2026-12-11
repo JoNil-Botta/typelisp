@@ -60,6 +60,7 @@
 
 ;: Result of checked explicit endpoint construction.
 (defenum NameserverResult
+  (:must-use)
   (NameserverOk Nameserver)
   (NameserverErr ConfigError))
 
@@ -82,6 +83,7 @@
 
 ;: Complete hosts construction result.
 (defenum HostsSnapshotResult
+  (:must-use)
   (HostsSnapshotOk HostsSnapshot)
   (HostsSnapshotErr ConfigError))
 
@@ -131,6 +133,7 @@
 
 ;: Construction never mutates a caller's previous snapshot.
 (defenum ResolverConfigResult
+  (:must-use)
   (ResolverConfigOk ResolverConfig)
   (ResolverConfigErr ConfigError))
 
@@ -140,6 +143,7 @@
 
 ;: Validation-only result, also used by the Linux adapter.
 (defenum ConfigStatus
+  (:must-use)
   (ConfigValid)
   (ConfigInvalid ConfigError))
 

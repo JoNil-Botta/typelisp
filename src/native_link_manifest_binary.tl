@@ -136,14 +136,34 @@
         (set! s.offset (+ s.offset 1))
         (charge! s 1 0)))))
 
+;; Advance past `count` bytes at once when every byte fits the byte and work
+;; limits; otherwise callers take the byte-wise path for the exact failure.
+(define (reserve! [s : (&mut s Scan)] [count : i64]) : bool
+  (unless
+    (and
+      s.ok
+      (<= count (- s.limits.max-bytes s.offset))
+      (<= count (- s.limits.max-work s.work)))
+    (return false))
+  (set! s.offset (+ s.offset count))
+  (set! s.work (+ s.work count))
+  true)
+
 (define (emit-integer!
   [out : (&mut b (__tl_dyn-array u8))]
   [s : (&mut s Scan)]
   [value : i64]
   [count : i64]
   [write : bool]) : unit
-  (for [i (iterator.range 0 count)]
-    (emit-byte! out s (le.byte-le-byte value (* i 8)) write)))
+  (let
+    [at : i64 s.offset]
+    (if (reserve! s count)
+      (when
+        write
+        (for [i (iterator.range 0 count)]
+          (set! (array-ref out (+ at i)) (le.byte-le-byte value (* i 8)))))
+      (for [i (iterator.range 0 count)]
+        (emit-byte! out s (le.byte-le-byte value (* i 8)) write)))))
 
 (define (emit-string!
   [out : (&mut b (__tl_dyn-array u8))]
@@ -152,11 +172,17 @@
   [write : bool]) : unit
   (let
     [n : i64 (string.string-length value)]
-    [i : i64 0]
+    [at : i64 s.offset]
     (string-charge! s n)
-    (while (and s.ok (< i n))
-      (emit-byte! out s (cast (string.string-ref value i) : u8) write)
-      (set! i (+ i 1)))))
+    (if (reserve! s n)
+      (when
+        write
+        (for [i (iterator.range 0 n)]
+          (set!
+            (array-ref out (+ at i))
+            (cast (string.string-ref value i) : u8))))
+      (for [i (iterator.range 0 n)]
+        (emit-byte! out s (cast (string.string-ref value i) : u8) write)))))
 
 (define (value-tag [value : (& v wire.Value)]) : i64
   (match value

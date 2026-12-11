@@ -1,2 +1,2 @@
 path	required	advisory	reason
-tests/cli/macro-hygiene-resolution.cases	stage2-macro-hygiene-resolution	@corpus	Generated defdispatch variants resolve at the macro definition site; template binders bind their own references.
+tests/cli/macro-hygiene-resolution.cases	stage2-macro-hygiene-resolution	@corpus	Generated defdispatch variants resolve at the macro definition site; hand-written qualified variants resolve as value references and foreign variant bodies in their own module.

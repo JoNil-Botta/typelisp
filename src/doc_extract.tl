@@ -83,18 +83,6 @@
   (No)
   (DocDeclInfo DocItemKind String))
 
-(define (doc-kind-tag [kind : DocItemKind])
-  (:cold) : i64
-  (match kind
-    [(Define) 1]
-    [(Function) 2]
-    [(Extern) 3]
-    [(DefEnum) 4]
-    [(DefStruct) 5]
-    [(DefMacro) 6]
-    [(GeneratedImport) 7]
-    [(ImportAlias) 8]))
-
 (define (doc-kind-name [kind : DocItemKind])
   (:cold) : String
   (match kind
@@ -107,20 +95,10 @@
     [(GeneratedImport) "generated-module-import"]
     [(ImportAlias) "import-alias"]))
 
-(define (doc-item-name [item : DocItem])
-  (:cold) : String
-  (match item
-    [(Item _ name _ _ _) name]))
-
 (define (doc-item-signature [item : DocItem])
   (:cold) : String
   (match item
     [(Item _ _ _ signature _) signature]))
-
-(define (doc-item-source-line [item : DocItem])
-  (:cold) : i64
-  (match item
-    [(Item _ _ _ _ source-line) source-line]))
 
 (define (doc-item-fallback)
   (:cold) : DocItem
@@ -136,10 +114,6 @@
         (string.copy doc-text)
         (string.copy signature)
         source-line)]))
-
-(define (doc-item-list-count [items : (& items doc_item_vec.Vec)])
-  (:cold) : i64
-  (doc_item_vec.len (& items)))
 
 (define (doc-item-list-ref [items : (& items doc_item_vec.Vec)] [index : i64])
   (:cold) : DocItem

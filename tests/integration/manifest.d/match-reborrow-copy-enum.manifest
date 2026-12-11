@@ -1,0 +1,4 @@
+# Native integration case: a match on a re-borrow of a reference to an enum (#11433).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+match_reborrow_copy_enum|all|0,1,2|tests/integration/match_reborrow_copy_enum.tl|42|-|-|-|-

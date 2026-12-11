@@ -1,0 +1,4 @@
+{
+  global: tl_mix; dso_value; dso_calls_value; dso_protected; dso_calls_protected;
+  local: *;
+};

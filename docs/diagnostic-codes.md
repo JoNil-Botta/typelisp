@@ -3,8 +3,8 @@
 Published diagnostic codes are append-only. Never change the meaning of an
 existing number or reuse a retired number. The executable registry lives in
 `src/compiler_diagnostic.tl`. Each row has a detailed entry in
-`src/explain_cli_core.tl` or, for package and source-tool workflows,
-`src/diagnostic_explain_workflows.tl`. Its registry test in `src/cli_core_tests.tl` rejects
+`src/diagnostic_explain_catalog.txt`, which `src/explain_cli_core.tl` embeds
+compressed and decodes on lookup. Its registry test in `src/cli_core_tests.tl` rejects
 missing prose, while `src/compiler_diagnostic_tests.tl` rejects empty and
 duplicate rows.
 
@@ -87,7 +87,7 @@ duplicate rows.
 | E0725 | backend | external symbol in relocatable PIC output | PIC fixup planning | compiler-backend-pic-has-extern? and compiler-backend-pic-asm | detailed |
 | E0730 | object | assembly rejected by object encoder | ELF and COFF assembly | source-tool-assemble-text, source-tool-assemble-archive-member-text and compiler-windows-batch-emit-lowered | detailed |
 | E0801 | link | undefined native symbol | static ELF symbol resolution | graph.check-defined! after static ELF boundary planning, reported by source-tool-static-link-error | detailed |
-| E0802 | link | duplicate native symbol | static ELF and PE symbol resolution | graph.add-symbol! and unique COFF COMDAT admission in linker_pe_input, reported by source-tool-static-link-error | detailed |
+| E0802 | link | duplicate native symbol | static ELF and PE symbol resolution | graph.add-symbol! and COFF COMDAT/weak-alias selection in linker_coff_resolve_core, reported by source-tool-static-link-error | detailed |
 | E0803 | link | linked output write failed | linked image publication | static ELF publish, source-tool-publish-pe-pair and source-tool-replace-linked | detailed |
 | E0804 | link | host linker failed | host linker invocation | source-tool-run-command-for with the Linker role, nonzero exit | detailed |
 | E0805 | link | host linker could not be started | host linker invocation | source-tool-run-command-for with the Linker role, process start failure | detailed |

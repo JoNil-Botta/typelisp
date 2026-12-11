@@ -1,0 +1,4 @@
+path	required	advisory	reason
+src/linker_coff_resolve_core.tl	stage2-static-pe-link,stage2-native-integration-corpus	-	The PE linker's COFF COMDAT, weak-external and directive policy.
+scripts/verify-coff-resolution-policy.sh	stage2-static-pe-link	-	COFF resolution policy cases compared with lld-link.
+src/linker_coff_resolve_core_tests.tl	stage2-native-integration-corpus	-	COFF resolution policy decision table.

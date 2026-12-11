@@ -92,7 +92,8 @@
   [g : (& g graph.Graph)]
   [p : (& p layout.Plan)]
   [request : (& Request)]
-  [raw : (& (__tl_dyn-array u8))]) : graph.Status
+  [raw : (& (__tl_dyn-array u8))]
+  [dirs : (&mut layout.Directories)]) : graph.Status
   (let
     [dir (try (msf.open raw))]
     [info (first-page (& dir) 1 28)]
@@ -104,7 +105,7 @@
       (set! (array-ref payload (+ 4 i)) (array-ref raw (+ info 12 i))))
     (le.set-u32! (&mut payload) 20 1)
     (imp.text! (&mut payload) 24 (& request.basename))
-    (directory.fill-codeview! image g p (& request.claim) (& payload))))
+    (directory.fill-codeview! image g p (& request.claim) (& payload) dirs)))
 
 ;; Read only serialized bytes. Recreate the framed content hash using the
 ;; stream block lists, independent of the builder's logical stream array.

@@ -76,6 +76,7 @@ cli_transcripts_files() {
                 tests/cli/public-config-show.cases \
                 tests/cli/public-package-policy.cases \
                 tests/cli/public-package-tree.cases \
+                tests/cli/public-package-metadata.cases \
                 tests/cli/public-package-fetched-link-args.cases \
                 tests/cli/public-cond-diagnostics.cases
             ;;
@@ -84,6 +85,7 @@ cli_transcripts_files() {
                 tests/cli/public-emission-diagnostic-codes.cases \
                 tests/cli/public-lint.cases \
                 tests/cli/public-lint-boolean-if.cases \
+                tests/cli/public-lint-manual-result-fix.cases \
                 tests/cli/public-lint-coverage-scale.cases \
                 tests/cli/public-fmt-doc.cases \
                 tests/cli/public-check.cases \
@@ -101,9 +103,11 @@ cli_transcripts_files() {
                 tests/cli/public-prebuilt-module-id-policy.cases \
                 tests/cli/public-prebuilt-spmd-10962.cases \
                 tests/cli/public-prebuilt-lambda-callback.cases \
+                tests/cli/public-prebuilt-global-spawn-soundness.cases \
                 tests/cli/public-cross-sysroot.cases \
                 tests/cli/public-run-events.cases \
                 tests/cli/public-extra-tli-generated.cases \
+                tests/cli/public-extra-tli-inline-test-cfg.cases \
                 tests/cli/public-loader-import-identity.cases \
                 tests/cli/public-parser-must-use.cases \
                 tests/cli/public-result-must-use.cases \
@@ -126,11 +130,13 @@ cli_transcripts_files() {
                 tests/cli/public-lint-extra-tli-errors.cases \
                 tests/cli/public-test-name.cases \
                 tests/cli/public-parse-budget.cases \
+                tests/cli/public-max-errors-edges.cases \
                 tests/cli/public-package-operation-events.cases \
                 tests/cli/public-discovery.cases \
                 tests/cli/public-lint-concurrency-outcomes.cases \
                 tests/cli/public-help.cases \
-                tests/cli/public-lsp.cases
+                tests/cli/public-lsp.cases \
+                tests/cli/public-lsp-configured-lint.cases
             ;;
         *) usage ;;
     esac

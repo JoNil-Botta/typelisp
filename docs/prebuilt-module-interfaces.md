@@ -240,7 +240,10 @@ d) `functions` (`TliFnDecl`): `s:name`, `s:module`, `s:link_symbol`, `u8 abi`
    as a source reference does, bit16 `SPAWN_CALLS_ANY` when the function's
    safe code reaches a call through a function value whose signature
    `spawn_call_set` cannot name, so a spawned-task check routes it to every
-   callback). A source check adds every runtime lambda
+   callback, bit17 `SPAWN_CALLBACK` when the function's value escapes in its
+   module's safe code, derived from the spawn graph where `unsafe` is exempt,
+   so a consumer's spawned-task check makes it a callback of its signature
+   bucket). A source check adds every runtime lambda
    body to its parameter types' bucket and to the plain indirect union,
    whether or not the lambda escapes, so each bucket and return type that a
    module's lambdas join gets one synthetic row `<lambda <module> <k>>`, a

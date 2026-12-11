@@ -503,19 +503,18 @@ file root/src/main.tl
 (import remote.src.lib as remote)
 (define (main) : i64 (remote.remote-answer))
 end-file
-file -x gitconfig
-[url "{{dir}}/remote"]
-    insteadOf = https://github.com/p/f.git
-end-file
-sh CCV_gitconfig=$(cc_native_path "{{dir}}/gitconfig")
-exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0
+sh "{{compiler}}" build "{{native-root}}/tests/fixtures/git_http_server.tl" --opt-level 0 -o "{{native-dir}}/ghs{{exe}}" > /dev/null
+sh "{{dir}}/ghs{{exe}}" publish "{{native-dir}}/remote" "{{native-dir}}/gh" p/f
+sh "{{dir}}/ghs{{exe}}" serve "$(cc_native_path "$(command -v git)")" "{{native-dir}}/gh" < /dev/null > "{{dir}}/gh.log" 2>&1 & echo $! > "{{dir}}/gh.pid"
+sh "{{dir}}/ghs{{exe}}" ready "{{native-dir}}/gh"
+exec env XDG_CONFIG_HOME="{{dir}}/gh/config" APPDATA="{{dir}}/gh/config" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0
 stderr empty
 sh mv "{{dir}}/remote" "{{dir}}/remote.offline" && rm -rf "{{dir}}/root/target/dev"
-exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --locked --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0
+exec env XDG_CONFIG_HOME="{{dir}}/gh/config" APPDATA="{{dir}}/gh/config" "{{compiler}}" build --locked --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0
 stderr empty
 stdout contains Built {{native-dir}}/root/target/dev/github_prefetch_root{{exe}}
 step package-graph-github-cache-prefetch-program
-exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" run --locked --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0
+exec env XDG_CONFIG_HOME="{{dir}}/gh/config" APPDATA="{{dir}}/gh/config" "{{compiler}}" run --locked --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0
 exit 43
 stdout empty
 stderr empty
@@ -530,7 +529,7 @@ end-file
 sh git -C "{{dir}}/remote" add .typelisp-package-edit/note && git -C "{{dir}}/remote" -c user.email=typelisp@example.invalid -c user.name=typelisp commit -q -m "package edit state"
 sh CCV_editrev=$(git -C "{{dir}}/remote" rev-parse HEAD)
 sh sed "s/{{rev}}/{{editrev}}/" "{{dir}}/root/typelisp.pkg" > "{{dir}}/next.pkg" && mv "{{dir}}/next.pkg" "{{dir}}/root/typelisp.pkg" && rm "{{dir}}/root/typelisp.lock"
-exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0
+exec env XDG_CONFIG_HOME="{{dir}}/gh/config" APPDATA="{{dir}}/gh/config" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0
 exit 1
 stderr contains fetched checkout contains package edit state
 sh CCV_note=$(find "{{dir}}/root/target/typelisp/cache/packages/v2/git" -path '*/.typelisp-package-edit/note' -print)
@@ -542,11 +541,11 @@ test ! -e "{{checkout}}/target/typelisp/locks/package-lock.writer-lock"
 
 # The package cache: a first fetch fills it, an offline rebuild hits it, a
 # cache entry is confined to its locked checkout, and a corrupt entry is
-# preserved and refetched. The git remote is local, through insteadOf.
-# Windows: the package cache nests its git staging checkout under the case
-# directory and git refuses a $GIT_DIR over 220 characters, so the three
-# remote-package cases keep short ids (the runner uses them as directory
-# names; see verify-selfhost-cli-build-run.sh).
+# preserved and refetched. The remote is served by the loopback fixture
+# (tests/fixtures/git_http_server.tl). Windows: the package cache nests its
+# staging checkout under the case directory, so the three remote-package
+# cases keep short ids (the runner uses them as directory names; see
+# verify-selfhost-cli-build-run.sh).
 case ghc
 step package-graph-github-cache-cancellation
 run build "{{root}}/src/package_cache_fetch_smoke.tl" --stdlib-root "{{root}}/stdlib" --opt-level 0 -o "{{dir}}/cache-fetch-smoke{{exe}}"
@@ -579,45 +578,33 @@ file root/src/main.tl
 (import remote.src.lib as remote)
 (define (main) : i64 (remote.remote-answer))
 end-file
-# Two ordinary Git fetches start from the same empty slot. The benign
-# checkout hook holds each process in its own claimed stage.
-file hooks/post-checkout
-#!/bin/sh
-[ -n "${CACHE_FIXTURE_READY:-}" ] || exit 0
-pwd > "$CACHE_FIXTURE_READY.tmp" && mv "$CACHE_FIXTURE_READY.tmp" "$CACHE_FIXTURE_READY" || exit 1
-attempt=0
-while [ "$attempt" -lt 600 ]; do
-    [ -e "$CACHE_FIXTURE_RELEASE" ] || exit 0
-    sleep 0.1
-    attempt=$((attempt + 1))
-done
-exit 1
-end-file
-sh chmod +x "{{dir}}/hooks/post-checkout"
-file -x gitconfig
-[core]
-    hooksPath = "{{native-dir}}/hooks"
-[url "{{dir}}/remote"]
-    insteadOf = https://github.com/a/b.git
-end-file
-sh CCV_gitconfig=$(cc_native_path "{{dir}}/gitconfig")
+# Two ordinary fetches start from the same empty slot. Each is served by its
+# own fixture, which holds its pack response while that fixture's hold file
+# exists, so each process waits in its own claimed stage.
+sh "{{compiler}}" build "{{native-root}}/tests/fixtures/git_http_server.tl" --opt-level 0 -o "{{native-dir}}/ghs{{exe}}" > /dev/null
+sh "{{dir}}/ghs{{exe}}" publish "{{native-dir}}/remote" "{{native-dir}}/gh" a/b
+sh "{{dir}}/ghs{{exe}}" serve "$(cc_native_path "$(command -v git)")" "{{native-dir}}/gh" < /dev/null > "{{dir}}/gh.log" 2>&1 & echo $! > "{{dir}}/gh.pid"
+sh "{{dir}}/ghs{{exe}}" ready "{{native-dir}}/gh"
+sh "{{dir}}/ghs{{exe}}" publish "{{native-dir}}/remote" "{{native-dir}}/g1" a/b
+sh "{{dir}}/ghs{{exe}}" serve "$(cc_native_path "$(command -v git)")" "{{native-dir}}/g1" hold < /dev/null > "{{dir}}/g1.log" 2>&1 & echo $! > "{{dir}}/g1.pid"
+sh "{{dir}}/ghs{{exe}}" ready "{{native-dir}}/g1"
+sh "{{dir}}/ghs{{exe}}" publish "{{native-dir}}/remote" "{{native-dir}}/g2" a/b
+sh "{{dir}}/ghs{{exe}}" serve "$(cc_native_path "$(command -v git)")" "{{native-dir}}/g2" hold < /dev/null > "{{dir}}/g2.log" 2>&1 & echo $! > "{{dir}}/g2.pid"
+sh "{{dir}}/ghs{{exe}}" ready "{{native-dir}}/g2"
 sh . "{{root}}/scripts/lib-package-lock-test-wait.sh"
 sh cp -R "{{dir}}/root" "{{dir}}/race"
-sh : > "{{dir}}/cache-first.pause" && : > "{{dir}}/cache-second.pause"
-sh CCV_first_ready=$(cc_native_path "{{dir}}/cache-first.ready") && CCV_first_release=$(cc_native_path "{{dir}}/cache-first.pause")
-sh CCV_second_ready=$(cc_native_path "{{dir}}/cache-second.ready") && CCV_second_release=$(cc_native_path "{{dir}}/cache-second.pause")
-sh CACHE_FIXTURE_READY="{{first_ready}}" CACHE_FIXTURE_RELEASE="{{first_release}}" GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --deps-only --message-format json --manifest-path "{{dir}}/race/typelisp.pkg" --target {{host-target}} --opt-level 0 > "{{dir}}/cache-first.out" 2> "{{dir}}/cache-first.err" & CCV_first=$!
+sh : > "{{dir}}/g1/repos/hold" && : > "{{dir}}/g2/repos/hold"
+sh XDG_CONFIG_HOME="{{dir}}/g1/config" APPDATA="{{dir}}/g1/config" "{{compiler}}" build --deps-only --message-format json --manifest-path "{{dir}}/race/typelisp.pkg" --target {{host-target}} --opt-level 0 > "{{dir}}/cache-first.out" 2> "{{dir}}/cache-first.err" & CCV_first=$!
 # On Linux allow group writes in the losing fetch's inherited creation mask
-# even when the runner uses 0022. Cleanup must still remove its Git tree.
-sh (if [ "{{host-target}}" = linux-x86_64 ]; then umask 0002 || exit 1; fi; CACHE_FIXTURE_READY="{{second_ready}}" CACHE_FIXTURE_RELEASE="{{second_release}}" GIT_CONFIG_GLOBAL="{{gitconfig}}" exec "{{compiler}}" build --deps-only --message-format json --manifest-path "{{dir}}/race/typelisp.pkg" --target {{host-target}} --opt-level 0) > "{{dir}}/cache-second.out" 2> "{{dir}}/cache-second.err" & CCV_second=$!
-sh WORKDIR="{{dir}}" wait_for_package_lock_text "{{dir}}/cache-first.ready" "dep-" "{{first}}" cache-first
-sh WORKDIR="{{dir}}" wait_for_package_lock_text "{{dir}}/cache-second.ready" "dep-" "{{second}}" cache-second
+# even when the runner uses 0022. Cleanup must still remove its staged tree.
+sh (if [ "{{host-target}}" = linux-x86_64 ]; then umask 0002 || exit 1; fi; XDG_CONFIG_HOME="{{dir}}/g2/config" APPDATA="{{dir}}/g2/config" exec "{{compiler}}" build --deps-only --message-format json --manifest-path "{{dir}}/race/typelisp.pkg" --target {{host-target}} --opt-level 0) > "{{dir}}/cache-second.out" 2> "{{dir}}/cache-second.err" & CCV_second=$!
+sh WORKDIR="{{dir}}" wait_for_package_lock_text "{{dir}}/g1/repos/held" held "{{first}}" cache-first
+sh WORKDIR="{{dir}}" wait_for_package_lock_text "{{dir}}/g2/repos/held" held "{{second}}" cache-second
 step package-graph-github-cache-independent-stages
 sh CCV_stage_root="{{dir}}/race/target/typelisp/cache/packages/v2/_staging"
 test "$(find "{{stage_root}}" -mindepth 1 -maxdepth 1 -type d -name 'dep-*' | wc -l)" -eq 2
-test "$(cat "{{dir}}/cache-first.ready")" != "$(cat "{{dir}}/cache-second.ready")"
 test -z "$(find "{{dir}}/race/target/typelisp/cache/packages/v2/git" -name .typelisp-cache-complete -print -quit)"
-sh rm "{{dir}}/cache-first.pause" && wait "{{first}}"
+sh rm "{{dir}}/g1/repos/hold" && wait "{{first}}"
 step package-graph-github-cache-published-winner
 in file {{dir}}/cache-first.err
 empty
@@ -627,11 +614,11 @@ sh CCV_winner=$(dirname "{{winner}}")
 test -n "{{winner}}"
 test "$(find "{{stage_root}}" -mindepth 1 -maxdepth 1 -type d -name 'dep-*' | wc -l)" -eq 1
 sh cp "{{winner}}/typelisp-cache-entry.txt" "{{dir}}/winner-metadata" && cp "{{winner}}/.typelisp-cache-inventory" "{{dir}}/winner-inventory"
-sh rm "{{dir}}/cache-second.pause" && wait "{{second}}"
+sh rm "{{dir}}/g2/repos/hold" && wait "{{second}}"
 step package-graph-github-cache-revalidated-winner
 in file {{dir}}/cache-second.err
 empty
-sh jq -es '[.[] | select(.kind == "git-cache") | .outcome] == ["miss", "hit"] and ([.[] | select(.kind == "git-invocation") | .operation] == ["clone", "checkout", "rev-parse"])' "{{dir}}/cache-second.out" >/dev/null
+sh jq -es '[.[] | select(.kind == "git-cache") | .outcome] == ["miss", "hit"] and ([.[] | select(.kind == "git-fetch") | .outcome] == ["fetched"])' "{{dir}}/cache-second.out" >/dev/null
 test -z "$(find "{{stage_root}}" -mindepth 1 -maxdepth 1 -print -quit)"
 test "$(find "{{dir}}/race/target/typelisp/cache/packages/v2/git" -name .typelisp-cache-complete | wc -l)" -eq 1
 same "{{winner}}/typelisp-cache-entry.txt" "{{dir}}/winner-metadata"
@@ -672,7 +659,7 @@ test "$(cat "{{sentinel}}")" = "benign abrupt exit sentinel"
 test "$(find "{{cache_root}}/_staging" -mindepth 1 -maxdepth 1 -type d | wc -l)" -eq 1
 
 step selfhost-cli-package-graph-github-cache-first
-exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0
+exec env XDG_CONFIG_HOME="{{dir}}/gh/config" APPDATA="{{dir}}/gh/config" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0
 stderr empty
 stdout contains Built {{native-dir}}/root/target/dev/gc_root{{exe}}
 sh CCV_entry=$(find "{{dir}}/root/target/typelisp/cache/packages/v2/git" -name typelisp.pkg -print | head -n 1)
@@ -690,17 +677,16 @@ contains (url "https://github.com/a/b.git")
 contains (pin (rev "{{rev}}"))
 contains (commit "{{rev}}")
 sh mv "{{dir}}/remote" "{{dir}}/remote.offline"
-sh mv "{{entry}}/.git" "{{dir}}/cached-git"
 sh printf 'derived note\n' > "{{entry}}/target/derived.note"
 step selfhost-cli-package-graph-github-cache-hit
-exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0
+exec env XDG_CONFIG_HOME="{{dir}}/gh/config" APPDATA="{{dir}}/gh/config" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0
 stderr empty
 stdout contains Fresh {{native-dir}}/root/target/dev/gc_root{{exe}}
 step fetched-edit-guard-confined
 sh mkdir -p "{{dir}}/external-locks" && printf 'sentinel\n' > "{{dir}}/external-locks/package-lock.writer-lock"
 sh mkdir -p "{{entry}}/target/typelisp" && if test -d "{{entry}}/target/typelisp/locks"; then mv "{{entry}}/target/typelisp/locks" "{{dir}}/saved-locks"; fi
 sh cc_dir_link "{{entry}}/target/typelisp/locks" "{{dir}}/external-locks"
-exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --locked --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0
+exec env XDG_CONFIG_HOME="{{dir}}/gh/config" APPDATA="{{dir}}/gh/config" "{{compiler}}" build --locked --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0
 exit 1
 stderr contains error[E0410]:
 stderr contains fetched package edit guard path is not a physical directory
@@ -710,7 +696,7 @@ sh cc_dir_unlink "{{entry}}/target/typelisp/locks" && if test -d "{{dir}}/saved-
 sh cp "{{entry}}/src/lib.tl" "{{dir}}/lib.before"
 sh sed 's/47/48/' "{{dir}}/lib.before" > "{{entry}}/src/lib.tl"
 step git-cache-changed-source
-exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --locked --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0
+exec env XDG_CONFIG_HOME="{{dir}}/gh/config" APPDATA="{{dir}}/gh/config" "{{compiler}}" build --locked --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0
 exit 1
 stdout empty
 stderr contains error[E0410]:
@@ -720,7 +706,7 @@ sh cp "{{dir}}/lib.before" "{{entry}}/src/lib.tl"
 sh cp "{{entry}}/typelisp.pkg" "{{dir}}/manifest.before"
 sh sed 's/gc_remote/gc_other/' "{{dir}}/manifest.before" > "{{entry}}/typelisp.pkg"
 step git-cache-changed-manifest
-exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --locked --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0
+exec env XDG_CONFIG_HOME="{{dir}}/gh/config" APPDATA="{{dir}}/gh/config" "{{compiler}}" build --locked --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0
 exit 1
 stdout empty
 stderr contains error[E0410]:
@@ -730,18 +716,17 @@ sh mkdir -p "{{entry}}/src/nested"
 sh cp "{{entry}}/typelisp.pkg" "{{entry}}/src/nested/typelisp.pkg"
 sh printf '(define (extra) : i64 0)\n' > "{{entry}}/src/extra.tl"
 step git-cache-extra-inputs
-exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --locked --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0
+exec env XDG_CONFIG_HOME="{{dir}}/gh/config" APPDATA="{{dir}}/gh/config" "{{compiler}}" build --locked --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0
 exit 1
 stdout empty
 stderr contains error[E0410]:
 stderr contains checkout inventory: unexpected checkout entries at `src`
 sh rm "{{entry}}/src/extra.tl" "{{entry}}/src/nested/typelisp.pkg" && rmdir "{{entry}}/src/nested"
-sh mv "{{dir}}/cached-git" "{{entry}}/.git"
 sh mv "{{entry}}" "{{entry}}.saved" && cp -R "{{entry}}.saved" "{{entry}}.manifest-outside"
 sh echo outside-manifest-sentinel-was-read > "{{entry}}.manifest-outside/typelisp.pkg"
 sh cc_dir_link "{{entry}}" "{{entry}}.manifest-outside"
 step selfhost-cli-package-graph-github-cache-root-confined
-exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0 --locked
+exec env XDG_CONFIG_HOME="{{dir}}/gh/config" APPDATA="{{dir}}/gh/config" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0 --locked
 exit 1
 stdout empty
 stderr contains error[E0410]:
@@ -752,7 +737,7 @@ sh mv "{{entry}}/src" "{{entry}}/src.saved" && mkdir -p "{{entry}}.outside"
 sh echo outside-sentinel-was-read > "{{entry}}.outside/lib.tl"
 sh cc_dir_link "{{entry}}/src" "{{entry}}.outside"
 step selfhost-cli-package-graph-github-cache-confined
-exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0 --locked
+exec env XDG_CONFIG_HOME="{{dir}}/gh/config" APPDATA="{{dir}}/gh/config" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0 --locked
 exit 1
 stdout empty
 stderr contains error[E0410]:
@@ -761,8 +746,8 @@ stderr not-contains outside-sentinel-was-read
 sh cc_dir_unlink "{{entry}}/src" && mv "{{entry}}/src.saved" "{{entry}}/src" && rm -rf "{{entry}}.outside"
 sh mv "{{dir}}/remote.offline" "{{dir}}/remote"
 sh printf 'typelisp-package-cache-v1\nurl=%s\ncommit=stale\n' https://github.com/a/b.git > "{{entry}}/typelisp-cache-entry.txt"
-sh GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --locked --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0 > "{{dir}}/refetch-1.out" 2> "{{dir}}/refetch-1.err" & CCV_first=$!
-sh GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --locked --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0 > "{{dir}}/refetch-2.out" 2> "{{dir}}/refetch-2.err" & CCV_second=$!
+sh XDG_CONFIG_HOME="{{dir}}/gh/config" APPDATA="{{dir}}/gh/config" "{{compiler}}" build --locked --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0 > "{{dir}}/refetch-1.out" 2> "{{dir}}/refetch-1.err" & CCV_first=$!
+sh XDG_CONFIG_HOME="{{dir}}/gh/config" APPDATA="{{dir}}/gh/config" "{{compiler}}" build --locked --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0 > "{{dir}}/refetch-2.out" 2> "{{dir}}/refetch-2.err" & CCV_second=$!
 sh CCV_first_status=0 CCV_second_status=0; wait "{{first}}" || CCV_first_status=$?; wait "{{second}}" || CCV_second_status=$?
 step selfhost-cli-package-graph-github-cache-refetch
 test {{first_status}} -eq 0
@@ -790,7 +775,7 @@ stderr empty
 # concurrent build rewrites (#10915); the checkout audit never walks it.
 sh mkdir -p "{{dir}}/target-outside" && cc_dir_link "{{entry}}/target/outside-link" "{{dir}}/target-outside"
 step selfhost-cli-package-graph-github-cache-derived-target-unaudited
-exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --locked --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0
+exec env XDG_CONFIG_HOME="{{dir}}/gh/config" APPDATA="{{dir}}/gh/config" "{{compiler}}" build --locked --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0
 stderr empty
 stdout contains Fresh {{native-dir}}/root/target/dev/gc_root{{exe}}
 sh cc_dir_unlink "{{entry}}/target/outside-link"
@@ -826,20 +811,19 @@ file root/src/main.tl
 (import remote.src.lib as remote)
 (define (main) : i64 (remote.remote-answer))
 end-file
-file -x gitconfig
-[url "{{dir}}/remote"]
-    insteadOf = https://github.com/l/b.git
-end-file
-sh CCV_gitconfig=$(cc_native_path "{{dir}}/gitconfig")
+sh "{{compiler}}" build "{{native-root}}/tests/fixtures/git_http_server.tl" --opt-level 0 -o "{{native-dir}}/ghs{{exe}}" > /dev/null
+sh "{{dir}}/ghs{{exe}}" publish "{{native-dir}}/remote" "{{native-dir}}/gh" l/b
+sh "{{dir}}/ghs{{exe}}" serve "$(cc_native_path "$(command -v git)")" "{{native-dir}}/gh" < /dev/null > "{{dir}}/gh.log" 2>&1 & echo $! > "{{dir}}/gh.pid"
+sh "{{dir}}/ghs{{exe}}" ready "{{native-dir}}/gh"
 step selfhost-cli-package-graph-github-lock-missing
-exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0 --locked
+exec env XDG_CONFIG_HOME="{{dir}}/gh/config" APPDATA="{{dir}}/gh/config" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0 --locked
 exit 1
 stdout empty
 stderr contains error[E0407]:
 stderr contains build: --locked requires typelisp.lock entry for remote dependency `remote`
 test ! -f "{{dir}}/root/typelisp.lock"
 step selfhost-cli-package-graph-github-lock-first
-exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0
+exec env XDG_CONFIG_HOME="{{dir}}/gh/config" APPDATA="{{dir}}/gh/config" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0
 stderr empty
 in file {{dir}}/root/typelisp.lock
 contains (pin (branch "main"))
@@ -857,7 +841,7 @@ sh git -C "{{dir}}/remote" -c user.email=typelisp@example.invalid -c user.name=t
 sh CCV_rev2=$(git -C "{{dir}}/remote" rev-parse HEAD)
 sh touch -r "{{dir}}/root/typelisp.lock" "{{dir}}/lock-before-replay.mtime" && sleep 2
 step selfhost-cli-package-graph-github-lock-replay
-exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0
+exec env XDG_CONFIG_HOME="{{dir}}/gh/config" APPDATA="{{dir}}/gh/config" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0
 stderr empty
 in file {{dir}}/root/typelisp.lock
 contains (commit "{{rev1}}")
@@ -870,7 +854,7 @@ stdout empty
 stderr empty
 sh cp "{{dir}}/root/typelisp.lock" "{{dir}}/lock-before-locked" && mv "{{dir}}/remote" "{{dir}}/remote.offline"
 step selfhost-cli-package-graph-github-lock-locked
-exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0 --locked
+exec env XDG_CONFIG_HOME="{{dir}}/gh/config" APPDATA="{{dir}}/gh/config" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0 --locked
 sh mv "{{dir}}/remote.offline" "{{dir}}/remote"
 stderr empty
 same "{{dir}}/lock-before-locked" "{{dir}}/root/typelisp.lock"
@@ -890,14 +874,14 @@ file root/typelisp.pkg
 end-file
 sh cp "{{dir}}/root/typelisp.lock" "{{dir}}/lock-before-stale"
 step selfhost-cli-package-graph-github-lock-stale
-exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0 --locked
+exec env XDG_CONFIG_HOME="{{dir}}/gh/config" APPDATA="{{dir}}/gh/config" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0 --locked
 exit 1
 stdout empty
 stderr contains error[E0407]:
 stderr contains build: package lock entry for remote dependency `remote` is stale
 same "{{dir}}/lock-before-stale" "{{dir}}/root/typelisp.lock"
 step package-graph-github-lock-fault-before-stage
-exec env TYPELISP_PACKAGE_LOCK_TEST_FAULT=before-stage GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0 --update-lock
+exec env TYPELISP_PACKAGE_LOCK_TEST_FAULT=before-stage XDG_CONFIG_HOME="{{dir}}/gh/config" APPDATA="{{dir}}/gh/config" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0 --update-lock
 exit 1
 stdout empty
 stderr contains error[E0408]:
@@ -905,7 +889,7 @@ stderr contains package-lock transaction before-stage failed
 same "{{dir}}/lock-before-stale" "{{dir}}/root/typelisp.lock"
 test -z "$(find "{{dir}}/root" -maxdepth 1 -type f -name 'typelisp.lock.stage.*' -print -quit)"
 step package-graph-github-lock-fault-during-stage
-exec env TYPELISP_PACKAGE_LOCK_TEST_FAULT=during-stage GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0 --update-lock
+exec env TYPELISP_PACKAGE_LOCK_TEST_FAULT=during-stage XDG_CONFIG_HOME="{{dir}}/gh/config" APPDATA="{{dir}}/gh/config" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0 --update-lock
 exit 1
 stdout empty
 stderr contains error[E0408]:
@@ -913,7 +897,7 @@ stderr contains package-lock transaction during-stage failed
 same "{{dir}}/lock-before-stale" "{{dir}}/root/typelisp.lock"
 test -z "$(find "{{dir}}/root" -maxdepth 1 -type f -name 'typelisp.lock.stage.*' -print -quit)"
 step package-graph-github-lock-fault-before-replace
-exec env TYPELISP_PACKAGE_LOCK_TEST_FAULT=before-replace GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0 --update-lock
+exec env TYPELISP_PACKAGE_LOCK_TEST_FAULT=before-replace XDG_CONFIG_HOME="{{dir}}/gh/config" APPDATA="{{dir}}/gh/config" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0 --update-lock
 exit 1
 stdout empty
 stderr contains error[E0408]:
@@ -928,7 +912,7 @@ sh CCV_lock_path=$(cc_native_path "{{dir}}/root/typelisp.lock") CCV_ready=$(cc_n
 sh "{{dir}}/lock-reader{{exe}}" --hold-reader "{{lock_path}}" "{{ready}}" "{{reader_release}}" > "{{dir}}/package-lock-held-reader.out" 2> "{{dir}}/package-lock-held-reader.err" & CCV_reader=$!
 sh WORKDIR="{{dir}}" wait_for_package_lock_text "{{dir}}/held.ready" ready "{{reader}}" package-lock-held-reader
 step package-lock-sharing-retries-exhausted
-exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0 --update-lock
+exec env XDG_CONFIG_HOME="{{dir}}/gh/config" APPDATA="{{dir}}/gh/config" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0 --update-lock
 sh : > "{{dir}}/held.release" && wait "{{reader}}"
 exit 1
 stdout empty
@@ -944,7 +928,7 @@ sh CCV_account=$(whoami.exe | tr -d '\r') && CCV_lock_parent=$(cc_native_path "{
 sh MSYS2_ARG_CONV_EXCL='*' icacls.exe "{{lock_parent}}" /deny "{{account}}:(DC)"
 sh MSYS2_ARG_CONV_EXCL='*' icacls.exe "{{lock_path}}" /deny "{{account}}:(DE)"
 step package-lock-acl-denial
-exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0 --update-lock
+exec env XDG_CONFIG_HOME="{{dir}}/gh/config" APPDATA="{{dir}}/gh/config" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0 --update-lock
 sh MSYS2_ARG_CONV_EXCL='*' icacls.exe "{{lock_path}}" /remove:d "{{account}}"
 sh MSYS2_ARG_CONV_EXCL='*' icacls.exe "{{lock_parent}}" /remove:d "{{account}}"
 exit 1
@@ -955,7 +939,7 @@ same "{{dir}}/lock-before-stale" "{{dir}}/root/typelisp.lock"
 test -z "$(find "{{dir}}/root" -maxdepth 1 -type f -name 'typelisp.lock.stage.*' -print -quit)"
 sh attrib.exe +R "{{lock_path}}"
 step package-lock-readonly-destination
-exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0 --update-lock
+exec env XDG_CONFIG_HOME="{{dir}}/gh/config" APPDATA="{{dir}}/gh/config" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0 --update-lock
 sh attrib.exe -R "{{lock_path}}"
 exit 1
 stdout empty
@@ -965,7 +949,7 @@ same "{{dir}}/lock-before-stale" "{{dir}}/root/typelisp.lock"
 test -z "$(find "{{dir}}/root" -maxdepth 1 -type f -name 'typelisp.lock.stage.*' -print -quit)"
 end-if
 step selfhost-cli-package-graph-github-lock-update
-exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0 --update-lock
+exec env XDG_CONFIG_HOME="{{dir}}/gh/config" APPDATA="{{dir}}/gh/config" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0 --update-lock
 stderr empty
 in file {{dir}}/root/typelisp.lock
 contains (pin (branch "next"))
@@ -982,7 +966,7 @@ sh rm -f "{{dir}}/held.ready" "{{dir}}/held.release"
 sh "{{dir}}/lock-reader{{exe}}" --hold-reader "{{lock_path}}" "{{ready}}" "{{reader_release}}" > "{{dir}}/retry-reader.out" 2> "{{dir}}/retry-reader.err" & CCV_reader=$!
 sh WORKDIR="{{dir}}" wait_for_package_lock_text "{{dir}}/held.ready" ready "{{reader}}" retry-reader
 sh : > "{{dir}}/retry.pause" && CCV_pause=$(cc_native_path "{{dir}}/retry.pause")
-sh TYPELISP_PACKAGE_LOCK_TEST_PAUSE=after-sharing-failure TYPELISP_PACKAGE_LOCK_TEST_RELEASE_FILE="{{pause}}" GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0 --update-lock > "{{dir}}/retry-writer.out" 2> "{{dir}}/retry-writer.err" & CCV_writer=$!
+sh TYPELISP_PACKAGE_LOCK_TEST_PAUSE=after-sharing-failure TYPELISP_PACKAGE_LOCK_TEST_RELEASE_FILE="{{pause}}" XDG_CONFIG_HOME="{{dir}}/gh/config" APPDATA="{{dir}}/gh/config" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0 --update-lock > "{{dir}}/retry-writer.out" 2> "{{dir}}/retry-writer.err" & CCV_writer=$!
 sh WORKDIR="{{dir}}" wait_for_package_lock_text "{{dir}}/retry-writer.out" "observed sharing failure" "{{writer}}" retry-writer
 same "{{dir}}/lock-before-stale" "{{dir}}/root/typelisp.lock"
 sh : > "{{dir}}/held.release" && wait "{{reader}}" && rm "{{dir}}/retry.pause" && wait "{{writer}}"
@@ -998,17 +982,17 @@ end-if
 # concurrent --locked reader sees the old lock whole, and one canonical lock
 # wins.
 sh : > "{{dir}}/identical.release" && CCV_release=$(cc_native_path "{{dir}}/identical.release")
-sh TYPELISP_PACKAGE_LOCK_TEST_PAUSE=before-lock TYPELISP_PACKAGE_LOCK_TEST_RELEASE_FILE="{{release}}" GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0 --update-lock > "{{dir}}/package-lock-identical-first.out" 2> "{{dir}}/package-lock-identical-first.err" & CCV_first=$!
+sh TYPELISP_PACKAGE_LOCK_TEST_PAUSE=before-lock TYPELISP_PACKAGE_LOCK_TEST_RELEASE_FILE="{{release}}" XDG_CONFIG_HOME="{{dir}}/gh/config" APPDATA="{{dir}}/gh/config" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0 --update-lock > "{{dir}}/package-lock-identical-first.out" 2> "{{dir}}/package-lock-identical-first.err" & CCV_first=$!
 sh WORKDIR="{{dir}}" wait_for_package_lock_text "{{dir}}/identical.release.ready" ready "{{first}}" package-lock-identical-first
 sh cp "{{dir}}/root/typelisp.lock" "{{dir}}/concurrent-locked.before"
 step package-lock-concurrent-locked
-exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0 --locked
+exec env XDG_CONFIG_HOME="{{dir}}/gh/config" APPDATA="{{dir}}/gh/config" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0 --locked
 exit 1
 stdout empty
 stderr contains error[E0407]:
 stderr contains build: package lock entry for remote dependency `remote` is stale
 same "{{dir}}/concurrent-locked.before" "{{dir}}/root/typelisp.lock"
-sh GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0 --update-lock > "{{dir}}/package-lock-identical-second.out" 2> "{{dir}}/package-lock-identical-second.err" & CCV_second=$!
+sh XDG_CONFIG_HOME="{{dir}}/gh/config" APPDATA="{{dir}}/gh/config" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0 --update-lock > "{{dir}}/package-lock-identical-second.out" 2> "{{dir}}/package-lock-identical-second.err" & CCV_second=$!
 sh WORKDIR="{{dir}}" wait_for_package_lock_text "{{dir}}/root/typelisp.lock" "{{rev2}}" "{{second}}" package-lock-identical-second
 sh rm -f "{{dir}}/identical.release"
 sh CCV_first_status=0 CCV_second_status=0; wait "{{first}}" || CCV_first_status=$?; wait "{{second}}" || CCV_second_status=$?
@@ -1024,7 +1008,7 @@ same "{{dir}}/lock-rev2" "{{dir}}/root/typelisp.lock"
 # dependency while the first writer is paused; the first fails, the second wins.
 sh cp "{{dir}}/lock-before-stale" "{{dir}}/root/typelisp.lock" && git -C "{{dir}}/remote" branch -f next "{{rev2}}"
 sh : > "{{dir}}/conflict.release" && CCV_release=$(cc_native_path "{{dir}}/conflict.release")
-sh TYPELISP_PACKAGE_LOCK_TEST_PAUSE=before-lock TYPELISP_PACKAGE_LOCK_TEST_RELEASE_FILE="{{release}}" GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0 --update-lock > "{{dir}}/package-lock-conflict-first.out" 2> "{{dir}}/package-lock-conflict-first.err" & CCV_first=$!
+sh TYPELISP_PACKAGE_LOCK_TEST_PAUSE=before-lock TYPELISP_PACKAGE_LOCK_TEST_RELEASE_FILE="{{release}}" XDG_CONFIG_HOME="{{dir}}/gh/config" APPDATA="{{dir}}/gh/config" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0 --update-lock > "{{dir}}/package-lock-conflict-first.out" 2> "{{dir}}/package-lock-conflict-first.err" & CCV_first=$!
 sh WORKDIR="{{dir}}" wait_for_package_lock_text "{{dir}}/conflict.release.ready" ready "{{first}}" package-lock-conflict-first
 file remote/src/lib.tl
 (define (remote-answer) : i64 53)
@@ -1044,7 +1028,7 @@ file root/src/main.tl
 (import other.src.lib as other)
 (define (main) : i64 (other.remote-answer))
 end-file
-sh GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0 --update-lock > "{{dir}}/package-lock-conflict-second.out" 2> "{{dir}}/package-lock-conflict-second.err" & CCV_second=$!
+sh XDG_CONFIG_HOME="{{dir}}/gh/config" APPDATA="{{dir}}/gh/config" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0 --update-lock > "{{dir}}/package-lock-conflict-second.out" 2> "{{dir}}/package-lock-conflict-second.err" & CCV_second=$!
 sh WORKDIR="{{dir}}" wait_for_package_lock_text "{{dir}}/root/typelisp.lock" "{{rev3}}" "{{second}}" package-lock-conflict-second
 sh rm -f "{{dir}}/conflict.release"
 sh CCV_first_status=0 CCV_second_status=0; wait "{{first}}" || CCV_first_status=$?; wait "{{second}}" || CCV_second_status=$?
@@ -1224,12 +1208,11 @@ end-file
 file root/src/main.tl
 (define (main) : i64 0)
 end-file
-file -x gitconfig
-[url "{{dir}}/remote"]
-    insteadOf = https://github.com/f/l.git
-end-file
-sh CCV_gitconfig=$(cc_native_path "{{dir}}/gitconfig")
-exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}}
+sh "{{compiler}}" build "{{native-root}}/tests/fixtures/git_http_server.tl" --opt-level 0 -o "{{native-dir}}/ghs{{exe}}" > /dev/null
+sh "{{dir}}/ghs{{exe}}" publish "{{native-dir}}/remote" "{{native-dir}}/gh" f/l
+sh "{{dir}}/ghs{{exe}}" serve "$(cc_native_path "$(command -v git)")" "{{native-dir}}/gh" < /dev/null > "{{dir}}/gh.log" 2>&1 & echo $! > "{{dir}}/gh.pid"
+sh "{{dir}}/ghs{{exe}}" ready "{{native-dir}}/gh"
+exec env XDG_CONFIG_HOME="{{dir}}/gh/config" APPDATA="{{dir}}/gh/config" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}}
 exit 1
 stdout empty
 stderr contains error[E0404]:

@@ -4,7 +4,7 @@
 (import stdlib.fs_rooted as rooted)
 (import package_cache_inventory as proof)
 (import git_checkout_inventory_core as inventory)
-(import stdlib.byte_buf_core as buffer)
+(import git_object_core as git)
 (import stdlib.str_cat_runtime as str_cat)
 (import stdlib.fs)
 (import stdlib.byte_buf)
@@ -211,6 +211,45 @@
       (not
         (string.eq stage-root (cache.package-cache-entry-path root (& key-a)))))))
 
+(define (package-cache-fixture-binary [hex : (& str)]) : String
+  (match (git.git-object-id-from-hex (git.Sha1) hex)
+    [(Ok id) id.binary]
+    [(Err message) (io.panic (& message))]))
+
+(define (package-cache-fixture-inventory [commit : (& str)]) : inventory.GitCheckoutInventory
+  (let
+    [entries : (__tl_dyn-array inventory.GitInventoryEntry)
+      (__tl_make-array inventory.GitInventoryEntry 3)]
+    (set!
+      (array-ref entries 0)
+      (inventory.GitInventoryEntry
+        (inventory.Directory)
+        "src"
+        (package-cache-fixture-binary
+          "c21b2b64943bc265f7466fdf531d105376150bd2")
+        0))
+    (set!
+      (array-ref entries 1)
+      (inventory.GitInventoryEntry
+        (inventory.Regular)
+        "src/leaf"
+        (package-cache-fixture-binary
+          "b6fc4c620b67d95f953a5c1c1230aaab5db5a1b0")
+        5))
+    (set!
+      (array-ref entries 2)
+      (inventory.GitInventoryEntry
+        (inventory.Regular)
+        "typelisp.pkg"
+        (package-cache-fixture-binary
+          "dc7768497192bea319b0e79bc584e02eb6841f2d")
+        68))
+    (inventory.GitCheckoutInventory
+      (git.Sha1)
+      (package-cache-fixture-binary commit)
+      (package-cache-fixture-binary "1588cb5c17f5a41f720bc67daa296d638ec51ac6")
+      entries)))
+
 (define (package-cache-write-fixture
   [root : (& str)]
   [key : (& cache.PackageCacheKey)]) : io.ResultIoUnit
@@ -219,43 +258,22 @@
       "(package (name \"inventory_fixture\") (version \"1\") (kind staticlib))\n"]
     [raw : String
       "tree 1588cb5c17f5a41f720bc67daa296d638ec51ac6\nauthor Fixture <fixture@example.invalid> 100 +0000\ncommitter Fixture <fixture@example.invalid> 100 +0000\n\nfixture\n"]
-    [row : String
-      "100644 blob dc7768497192bea319b0e79bc584e02eb6841f2d      68\ttypelisp.pkg"]
-    [out : buffer.ByteBufBuilder (buffer.byte-buf-builder-new)]
-    (buffer.byte-buf-builder-append-string
-      (&mut out)
-      "040000 tree c21b2b64943bc265f7466fdf531d105376150bd2 -\tsrc")
-    (buffer.byte-buf-builder-push (&mut out) (cast 0 : u8))
-    (buffer.byte-buf-builder-append-string
-      (&mut out)
-      "100644 blob b6fc4c620b67d95f953a5c1c1230aaab5db5a1b0 5\tsrc/leaf")
-    (buffer.byte-buf-builder-push (&mut out) (cast 0 : u8))
-    (buffer.byte-buf-builder-append-string (&mut out) row)
-    (buffer.byte-buf-builder-push (&mut out) (cast 0 : u8))
-    (let
-      [listing : String (buffer.byte-buf-builder-finish-string (& out))]
-      [decoded : inventory.GitCheckoutInventory
-        (match (proof.package-inventory-from-git
-          (& key.commit)
-          (& raw)
-          (& listing))
-          [(Ok value) value]
-          [(Err message) (io.panic message)])]
-      [encoded : String
-        (match (inventory.git-inventory-encode (& decoded))
-          [(Ok value) value]
-          [(Err message) (io.panic message)])]
-      [_ (try (fs.try-mkdir (& (fs.path-join root "src"))))]
-      [_ (try (cache.package-cache-write-file root "src/leaf" "hello"))]
-      [_
-        (try (cache.package-cache-write-file root "typelisp.pkg" (& manifest)))]
-      (cache.package-cache-write-complete-marker
-        root
-        key
-        (& raw)
-        (& encoded)
-        (lambda ([_phase : cache.CompletionWrite]) : bool
-          false)))))
+    [decoded : inventory.GitCheckoutInventory
+      (package-cache-fixture-inventory (& key.commit))]
+    [encoded : String
+      (match (inventory.git-inventory-encode (& decoded))
+        [(Ok value) value]
+        [(Err message) (io.panic message)])]
+    [_ (try (fs.try-mkdir (& (fs.path-join root "src"))))]
+    [_ (try (cache.package-cache-write-file root "src/leaf" "hello"))]
+    [_ (try (cache.package-cache-write-file root "typelisp.pkg" (& manifest)))]
+    (cache.package-cache-write-complete-marker
+      root
+      key
+      (& raw)
+      (& encoded)
+      (lambda ([_phase : cache.CompletionWrite]) : bool
+        false))))
 
 (define (transaction-admit
   [candidate : (& str)]
@@ -556,14 +574,14 @@
           (package-cache-expect-ok
             (package-cache-write-fixture (& second-path) key)
             "write second stage: ")
-          ;; Keep the tracked proof identical and exercise ordinary deep Git data
-          ;; in the stage which will lose the slot.
+          ;; Keep the tracked proof identical and exercise deep untracked build
+          ;; output in the stage which will lose the slot.
           (let
-            [path : String (fs.path-join (& second-path) ".git")]
+            [path : String (fs.path-join (& second-path) "target")]
             [depth : i64 0]
             (package-cache-expect-ok
               (fs.try-mkdir (& path))
-              "create Git fixture: ")
+              "create build output fixture: ")
             (while (< depth 65)
               (set! path (fs.path-join (& path) "d"))
               (package-cache-expect-ok

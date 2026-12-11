@@ -534,46 +534,6 @@
     unit
     (io.panic "package-lock: activation metadata mismatch")))
 
-(define (package-lock-ls-remote-is?
-  [output : String]
-  [ref : String]
-  [expected : String]) : bool
-  (match (package_lock_core.package-lock-ls-remote-commit (& output) (& ref))
-    [(Ok commit) (string.eq commit expected)]
-    [(Err message) (string.eq message expected)]))
-
-(test
-  package-lock-ls-remote-commit
-  (if (and
-    ;; An annotated tag reports its peeled commit, in either line order.
-    (package-lock-ls-remote-is?
-      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\trefs/tags/v1\nbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\trefs/tags/v1^{}\n"
-      "refs/tags/v1"
-      "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
-    (package-lock-ls-remote-is?
-      "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\trefs/tags/v1^{}\r\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\trefs/tags/v1\r\n"
-      "refs/tags/v1"
-      "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
-    ;; Pattern tail matches under another name do not count.
-    (package-lock-ls-remote-is?
-      "cccccccccccccccccccccccccccccccccccccccc\trefs/heads/x/refs/heads/main\ndddddddddddddddddddddddddddddddddddddddd\trefs/heads/main"
-      "refs/heads/main"
-      "dddddddddddddddddddddddddddddddddddddddd")
-    (package-lock-ls-remote-is?
-      "cccccccccccccccccccccccccccccccccccccccc\trefs/heads/x/refs/heads/main\n"
-      "refs/heads/main"
-      "git ls-remote reported no `refs/heads/main`")
-    (package-lock-ls-remote-is?
-      ""
-      "refs/tags/v1"
-      "git ls-remote reported no `refs/tags/v1`")
-    (package-lock-ls-remote-is?
-      "ABC\trefs/tags/v1\n"
-      "refs/tags/v1"
-      "git ls-remote reported non-canonical commit for `refs/tags/v1`; expected a full lowercase hexadecimal object ID (40 or 64 digits)"))
-    unit
-    (io.panic "package-lock: ls-remote commit mismatch")))
-
 (test
   package-lock-stage-failure-keeps-first-error
   (package-lock-stage-failed-test))

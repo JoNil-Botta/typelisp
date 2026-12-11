@@ -672,9 +672,22 @@ git -C "$cache_remote" init -q
 git -C "$cache_remote" add typelisp.pkg src/lib.tl
 git -C "$cache_remote" -c user.name=Fixture -c user.email=fixture@example.invalid commit -q -m 'cached macro fixture'
 cache_rev=$(git -C "$cache_remote" rev-parse HEAD)
-cache_remote_native=$(git -C "$cache_remote" rev-parse --show-toplevel)
-cache_gitconfig="$(dirname "$cache_remote_native")/gitconfig"
-git config --file "$cache_gitconfig" "url.$cache_remote_native.insteadOf" https://github.com/t/l.git
+# The fixture server and the compiler are native programs: give them native
+# paths, as the transcript cases do.
+cache_native() {
+    if [ "$NL_HOST_OS" = windows ] && command -v cygpath >/dev/null 2>&1; then
+        cygpath -m "$1"
+    else
+        printf '%s\n' "$1"
+    fi
+}
+cache_server=$(cache_native "$cache_fixture/gh")
+cache_git_server="$cache_fixture/ghs$NL_BIN_EXT"
+"$COMPILER" build "$ROOT/tests/fixtures/git_http_server.tl" --opt-level 0 -o "$cache_git_server" > /dev/null
+"$cache_git_server" publish "$(cache_native "$cache_remote")" "$cache_server" t/l
+"$cache_git_server" serve "$(cache_native "$(command -v git)")" "$cache_server" < /dev/null > "$cache_server.log" 2>&1 &
+cache_server_pid=$!
+"$cache_git_server" ready "$cache_server"
 cat > "$cache_app/typelisp.pkg" <<EOF_MANIFEST
 (package
   (name "rebuild_consumer")
@@ -685,13 +698,14 @@ cat > "$cache_app/typelisp.pkg" <<EOF_MANIFEST
 EOF_MANIFEST
 
 cache_build() {
-    GIT_CONFIG_GLOBAL="$cache_gitconfig" "$COMPILER" build \
+    XDG_CONFIG_HOME="$cache_server/config" APPDATA="$cache_server/config" "$COMPILER" build \
         --manifest-path "$cache_app/typelisp.pkg" \
         --target "$NL_BOOTSTRAP_TARGET" --backend-mode scalar --opt-level 0 "$@"
 }
 
 cache_build > "$cache_fixture/first.out" 2> "$cache_fixture/first.err" ||
-    { cat "$cache_fixture/first.err" >&2; fail "remote fixture population failed"; }
+    { cat "$cache_fixture/first.err" "$cache_server/requests" "$cache_server.log" >&2 || :
+      fail "remote fixture population failed"; }
 cache_manifest=$(find "$cache_app/target/typelisp/cache/packages/v2/git" -name typelisp.pkg -print -quit)
 [ -f "$cache_manifest" ] || fail "verified cache entry is missing"
 cache_entry=$(dirname "$cache_manifest")
@@ -721,6 +735,7 @@ if grep -F 'dependency-tlci-verification|phase=prepared|' "$cache_fixture/change
 fi
 cmp "$cache_tlci" "$cache_fixture/before.tlci" >/dev/null ||
     fail "corruption changed the retained dependency image"
+kill "$cache_server_pid"
 
 # Quasiquote templates with scoped, resource, loop and SPMD forms: each case
 # must dispatch natively, exit 42 on both routes, and emit the same consumer

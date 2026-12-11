@@ -1,0 +1,201 @@
+# Native package fetch, Fixes #7081. Dependencies come from a loopback
+# smart-HTTP fixture (tests/fixtures/git_http_server.tl) through the user
+# setting github-origin. A `git` stub first on PATH records any Git process the
+# compiler would start: none may run. Short names keep Windows paths short.
+do none
+target -
+opt -
+file git-native-fixtures
+set -eu
+commit() {
+    git -C "$1" -c user.name=Fixture -c user.email=fixture@example.invalid commit -q -m "$2"
+}
+mkdir -p dep/src
+printf '%s\n' '(package (name "dep") (version "1") (kind staticlib))' > dep/typelisp.pkg
+printf '%s\n' '(define (answer) : i64 42)' > dep/src/lib.tl
+git init -q --initial-branch=main dep
+git -C dep add .
+commit dep pinned
+git -C dep tag stable
+git -C dep -c user.name=Fixture -c user.email=fixture@example.invalid tag -a -m annotated release
+git -C dep branch stable
+git -C dep rev-parse HEAD > pinned
+printf '%s\n' '(define (answer) : i64 43)' > dep/src/lib.tl
+git -C dep add .
+commit dep later
+git -C dep rev-parse HEAD > later
+end-file
+prepare git-native-fixtures
+
+case gn1
+each tag branch rev annotated
+sh cp -pR "{{fixture}}/dep" "{{dir}}/d"
+sh CCV_rev=$(cat "{{fixture}}/pinned")
+sh case "{{each}}" in rev) CCV_pin="rev \"{{rev}}\"" ;; annotated) CCV_pin="tag \"release\"" ;; *) CCV_pin="{{each}} \"stable\"" ;; esac
+sh "{{compiler}}" build "{{native-root}}/tests/fixtures/git_http_server.tl" --opt-level 0 -o "{{native-dir}}/ghs{{exe}}" > /dev/null
+sh "{{dir}}/ghs{{exe}}" publish "{{native-dir}}/d" "{{native-dir}}/gh" a/b
+sh "{{dir}}/ghs{{exe}}" serve "$(cc_native_path "$(command -v git)")" "{{native-dir}}/gh" < /dev/null > "{{dir}}/gh.log" 2>&1 & echo $! > "{{dir}}/gh.pid"
+sh "{{dir}}/ghs{{exe}}" ready "{{native-dir}}/gh"
+file -x r/typelisp.pkg
+(package
+  (name "native_root")
+  (version "0.1.0")
+  (kind bin)
+  (dependencies
+    (remote (github "a/b" ({{pin}})))))
+end-file
+file r/src/main.tl
+(import remote.src.lib as remote)
+(define (main) : i64 (remote.answer))
+end-file
+exec env PATH="{{dir}}/gh/nogit:$PATH" XDG_CONFIG_HOME="{{dir}}/gh/config" APPDATA="{{dir}}/gh/config" "{{compiler}}" build --manifest-path "{{dir}}/r/typelisp.pkg" --target {{host-target}} --opt-level 0
+exit 0
+stderr not-contains error
+test ! -e "{{dir}}/gh/nogit/called"
+in file {{dir}}/r/typelisp.lock
+contains (commit "{{rev}}"))
+sh grep -q "POST /a/b.git/git-upload-pack" "{{dir}}/gh/requests"
+exec "{{dir}}/r/target/dev/native_root{{exe}}"
+exit 42
+# A complete cache entry serves the next build without the remote.
+sh CCV_requests=$(wc -l < "{{dir}}/gh/requests")
+sh kill "$(cat "{{dir}}/gh.pid")" 2> /dev/null || :
+sh rm -f "{{dir}}/r/target/dev/native_root{{exe}}"
+exec env PATH="{{dir}}/gh/nogit:$PATH" XDG_CONFIG_HOME="{{dir}}/gh/config" APPDATA="{{dir}}/gh/config" "{{compiler}}" build --manifest-path "{{dir}}/r/typelisp.pkg" --target {{host-target}} --opt-level 0 --locked --offline
+exit 0
+stderr not-contains error
+sh test "$(wc -l < "{{dir}}/gh/requests")" -eq {{requests}}
+test ! -e "{{dir}}/gh/nogit/called"
+
+# A locked commit that is no longer any ref's tip is still fetched by its ID
+# into an empty cache, and verified against the lock.
+case gn2
+sh cp -pR "{{fixture}}/dep" "{{dir}}/d"
+sh CCV_rev=$(cat "{{fixture}}/pinned")
+sh "{{compiler}}" build "{{native-root}}/tests/fixtures/git_http_server.tl" --opt-level 0 -o "{{native-dir}}/ghs{{exe}}" > /dev/null
+sh "{{dir}}/ghs{{exe}}" publish "{{native-dir}}/d" "{{native-dir}}/gh" a/b
+sh "{{dir}}/ghs{{exe}}" serve "$(cc_native_path "$(command -v git)")" "{{native-dir}}/gh" < /dev/null > "{{dir}}/gh.log" 2>&1 & echo $! > "{{dir}}/gh.pid"
+sh "{{dir}}/ghs{{exe}}" ready "{{native-dir}}/gh"
+file -x r/typelisp.pkg
+(package
+  (name "native_root")
+  (version "0.1.0")
+  (kind bin)
+  (dependencies
+    (remote (github "a/b" (branch "stable")))))
+end-file
+file r/src/main.tl
+(import remote.src.lib as remote)
+(define (main) : i64 (remote.answer))
+end-file
+exec env PATH="{{dir}}/gh/nogit:$PATH" XDG_CONFIG_HOME="{{dir}}/gh/config" APPDATA="{{dir}}/gh/config" "{{compiler}}" build --manifest-path "{{dir}}/r/typelisp.pkg" --target {{host-target}} --opt-level 0
+exit 0
+stderr not-contains error
+sh git -C "{{dir}}/d" branch -f stable main
+sh git -C "{{dir}}/d" tag -d stable release >/dev/null
+sh rm -rf "{{dir}}/r/target"
+exec env PATH="{{dir}}/gh/nogit:$PATH" XDG_CONFIG_HOME="{{dir}}/gh/config" APPDATA="{{dir}}/gh/config" "{{compiler}}" build --manifest-path "{{dir}}/r/typelisp.pkg" --target {{host-target}} --opt-level 0 --locked
+exit 0
+stderr not-contains error
+in file {{dir}}/r/typelisp.lock
+contains (commit "{{rev}}"))
+exec "{{dir}}/r/target/dev/native_root{{exe}}"
+exit 42
+test ! -e "{{dir}}/gh/nogit/called"
+sh kill "$(cat "{{dir}}/gh.pid")" 2> /dev/null || :
+
+# A failed fetch publishes no cache entry and leaves no stage behind.
+case gn3
+each cut-pack auth redirect refused
+sh cp -pR "{{fixture}}/dep" "{{dir}}/d"
+sh CCV_rev=$(cat "{{fixture}}/pinned")
+sh "{{compiler}}" build "{{native-root}}/tests/fixtures/git_http_server.tl" --opt-level 0 -o "{{native-dir}}/ghs{{exe}}" > /dev/null
+sh "{{dir}}/ghs{{exe}}" publish "{{native-dir}}/d" "{{native-dir}}/gh" a/b
+sh "{{dir}}/ghs{{exe}}" serve "$(cc_native_path "$(command -v git)")" "{{native-dir}}/gh" {{each}} < /dev/null > "{{dir}}/gh.log" 2>&1 & echo $! > "{{dir}}/gh.pid"
+sh "{{dir}}/ghs{{exe}}" ready "{{native-dir}}/gh"
+sh if [ "{{each}}" = refused ]; then kill "$(cat "{{dir}}/gh.pid")" 2> /dev/null || :; fi
+sh case "{{each}}" in cut-pack) CCV_why="native fetch failed while fetching" ;; auth) CCV_why="the remote requires authentication" ;; redirect) CCV_why="the remote redirected, which is not followed" ;; refused) CCV_why="the remote refused the connection" ;; esac
+file -x r/typelisp.pkg
+(package
+  (name "native_root")
+  (version "0.1.0")
+  (kind bin)
+  (dependencies
+    (remote (github "a/b" (rev "{{rev}}")))))
+end-file
+file r/src/main.tl
+(import remote.src.lib as remote)
+(define (main) : i64 (remote.answer))
+end-file
+exec env PATH="{{dir}}/gh/nogit:$PATH" XDG_CONFIG_HOME="{{dir}}/gh/config" APPDATA="{{dir}}/gh/config" "{{compiler}}" build --manifest-path "{{dir}}/r/typelisp.pkg" --target {{host-target}} --opt-level 0
+exit 1
+stderr contains build: GitHub dependency `remote` native fetch failed
+stderr contains {{why}}
+stderr not-contains 127.0.0.1
+sh test -z "$(find "{{dir}}/r/target/typelisp/cache/packages/v2/git" -mindepth 1 -maxdepth 1 -type d)"
+sh test -z "$(find "{{dir}}/r/target/typelisp/cache/packages/v2/_staging" -mindepth 1 -maxdepth 1)"
+test ! -f "{{dir}}/r/typelisp.lock"
+test ! -e "{{dir}}/gh/nogit/called"
+sh kill "$(cat "{{dir}}/gh.pid")" 2> /dev/null || :
+
+# github-origin is a user setting only: plain http must name a loopback IP
+# literal, the origin carries no path, and a manifest cannot set it.
+case gn4
+each lan name path query
+sh case "{{each}}" in lan) CCV_origin=http://10.0.0.1:80 ;; name) CCV_origin=http://localhost:8080 ;; path) CCV_origin=https://mirror.example/git ;; query) CCV_origin="https://mirror.example/?a=b" ;; esac
+file -x cfg/typelisp/config.json
+{"version": 1, "github-origin": "{{origin}}"}
+end-file
+file -x r/typelisp.pkg
+(package (name "native_root") (version "0.1.0") (kind bin))
+end-file
+exec env XDG_CONFIG_HOME="{{dir}}/cfg" APPDATA="{{dir}}/cfg" "{{compiler}}" config show --manifest-path "{{dir}}/r/typelisp.pkg"
+exit 1
+stderr contains expected one github-origin: an https origin, or http to 127.0.0.1 or [::1], without a path
+
+case gn5
+file -x r/typelisp.pkg
+(package (name "native_root") (version "0.1.0") (kind bin) (github-origin "http://127.0.0.1:9"))
+end-file
+exec "{{compiler}}" build --manifest-path "{{dir}}/r/typelisp.pkg" --target {{host-target}} --opt-level 0
+exit 1
+stderr contains unknown manifest field `github-origin`
+
+# A cache entry left with a `.git` directory by an older compiler no longer
+# verifies: --offline reports it, and an online build replaces it.
+case gn6
+sh cp -pR "{{fixture}}/dep" "{{dir}}/d"
+sh CCV_rev=$(cat "{{fixture}}/pinned")
+sh "{{compiler}}" build "{{native-root}}/tests/fixtures/git_http_server.tl" --opt-level 0 -o "{{native-dir}}/ghs{{exe}}" > /dev/null
+sh "{{dir}}/ghs{{exe}}" publish "{{native-dir}}/d" "{{native-dir}}/gh" a/b
+sh "{{dir}}/ghs{{exe}}" serve "$(cc_native_path "$(command -v git)")" "{{native-dir}}/gh" < /dev/null > "{{dir}}/gh.log" 2>&1 & echo $! > "{{dir}}/gh.pid"
+sh "{{dir}}/ghs{{exe}}" ready "{{native-dir}}/gh"
+file -x r/typelisp.pkg
+(package
+  (name "native_root")
+  (version "0.1.0")
+  (kind bin)
+  (dependencies
+    (remote (github "a/b" (rev "{{rev}}")))))
+end-file
+file r/src/main.tl
+(import remote.src.lib as remote)
+(define (main) : i64 (remote.answer))
+end-file
+exec env XDG_CONFIG_HOME="{{dir}}/gh/config" APPDATA="{{dir}}/gh/config" "{{compiler}}" build --manifest-path "{{dir}}/r/typelisp.pkg" --target {{host-target}} --opt-level 0
+exit 0
+sh CCV_entry=$(dirname "$(find "{{dir}}/r/target/typelisp/cache/packages/v2/git" -name .typelisp-cache-complete -print -quit)")
+sh mkdir "{{entry}}/.git" && printf 'ref: refs/heads/main\n' > "{{entry}}/.git/HEAD"
+sh rm -rf "{{dir}}/r/target/dev"
+exec env XDG_CONFIG_HOME="{{dir}}/gh/config" APPDATA="{{dir}}/gh/config" "{{compiler}}" build --manifest-path "{{dir}}/r/typelisp.pkg" --target {{host-target}} --opt-level 0 --offline
+exit 1
+stderr contains error[E0410]:
+stderr contains package cache entry is corrupt (checkout inventory: unexpected checkout entries at `.`)
+stderr contains run `typelisp fetch` online first
+exec env XDG_CONFIG_HOME="{{dir}}/gh/config" APPDATA="{{dir}}/gh/config" "{{compiler}}" build --manifest-path "{{dir}}/r/typelisp.pkg" --target {{host-target}} --opt-level 0 --message-format json > "{{dir}}/events"
+exit 0
+sh jq -es '[.[] | select(.kind == "git-cache") | .outcome] == ["corrupt", "published"]' "{{dir}}/events" >/dev/null
+test ! -e "{{entry}}/.git"
+exec "{{dir}}/r/target/dev/native_root{{exe}}"
+exit 42
+sh kill "$(cat "{{dir}}/gh.pid")" 2> /dev/null || :

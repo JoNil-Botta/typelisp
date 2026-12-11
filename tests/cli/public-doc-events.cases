@@ -350,14 +350,14 @@ file repo/src/lib.tl
 ;: The remote answer.
 (define remote-answer : i64 5)
 end-file
-file -x gitconfig
-[url "{{native-dir}}/repo"]
-    insteadOf = https://github.com/a/r.git
-end-file
+sh "{{compiler}}" build "{{native-root}}/tests/fixtures/git_http_server.tl" --opt-level 0 -o "{{native-dir}}/ghs{{exe}}" > /dev/null
+sh "{{dir}}/ghs{{exe}}" publish "{{native-dir}}/repo" "{{native-dir}}/gh" a/r
+sh "{{dir}}/ghs{{exe}}" serve "$(cc_native_path "$(command -v git)")" "{{native-dir}}/gh" < /dev/null > "{{dir}}/gh.log" 2>&1 & echo $! > "{{dir}}/gh.pid"
+sh "{{dir}}/ghs{{exe}}" ready "{{native-dir}}/gh"
 sh git -C "{{dir}}/repo" init -q && git -C "{{dir}}/repo" -c core.autocrlf=false add . && env GIT_AUTHOR_DATE=2001-01-01T00:00:00Z GIT_COMMITTER_DATE=2001-01-01T00:00:00Z git -C "{{dir}}/repo" -c user.name=Fixture -c user.email=fixture@example.invalid commit -q -m fixture
 sh test "$(git -C "{{dir}}/repo" rev-parse HEAD)" = 8e09d02ed6cdc2ed35e93d4dd812b0d9994e1e5f
 step first-run-without-lock
-exec env GIT_CONFIG_GLOBAL="{{native-dir}}/gitconfig" GIT_ALLOW_PROTOCOL=file "{{compiler}}" doc --manifest-path "{{dir}}/app/typelisp.pkg" > "{{dir}}/first"
+exec env XDG_CONFIG_HOME="{{dir}}/gh/config" APPDATA="{{dir}}/gh/config" "{{compiler}}" doc --manifest-path "{{dir}}/app/typelisp.pkg" > "{{dir}}/first"
 exit 0
 test -s "{{dir}}/app/typelisp.lock"
 sh test "$(ls "{{dir}}/app/target/doc/deps" | tr '\n' ' ')" = "bare-0.1.0-b1ea7e1b33a76c24 remote_lib-0.1.0-6c82501e734f6c35 util-0.1.0-beafa9c4a73e1cd8 util-0.1.0-fc316917a5040621 "
@@ -378,7 +378,7 @@ sh grep -qF '{"alias":"remote","packageIdentity":"remote_lib@0.1.0 git:https://g
 sh cp -r "{{dir}}/app/target/doc" "{{dir}}/first-site"
 step offline-lock-replay
 sh mv "{{dir}}/repo" "{{dir}}/repo.offline"
-exec env GIT_CONFIG_GLOBAL="{{native-dir}}/gitconfig" GIT_ALLOW_PROTOCOL=file "{{compiler}}" doc --manifest-path "{{dir}}/app/typelisp.pkg" > "{{dir}}/replay"
+exec env XDG_CONFIG_HOME="{{dir}}/gh/config" APPDATA="{{dir}}/gh/config" "{{compiler}}" doc --manifest-path "{{dir}}/app/typelisp.pkg" > "{{dir}}/replay"
 exit 0
 sh diff -r "{{dir}}/first-site" "{{dir}}/app/target/doc"
 step no-deps
@@ -392,7 +392,7 @@ sh test "$(grep -o 'data-unresolved-external="remote.src.lib"' "{{dir}}/root-onl
 sh grep -qF 'data-unresolved-external="bare.src.lib.hidden"' "{{dir}}/root-only/target/doc/index.html"
 step foreign-dependency-site
 sh printf 'foreign\n' > "{{dir}}/app/target/doc/deps/bare-0.1.0-b1ea7e1b33a76c24/index.html" && rm "{{dir}}/app/target/doc/index.html"
-exec env GIT_CONFIG_GLOBAL="{{native-dir}}/gitconfig" "{{compiler}}" doc --manifest-path "{{dir}}/app/typelisp.pkg"
+exec env XDG_CONFIG_HOME="{{dir}}/gh/config" APPDATA="{{dir}}/gh/config" "{{compiler}}" doc --manifest-path "{{dir}}/app/typelisp.pkg"
 exit 1
 stderr contains another package identity than 'bare@0.1.0 path:vendor/bare'
 test ! -e "{{dir}}/app/target/doc/index.html"

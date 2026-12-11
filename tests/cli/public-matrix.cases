@@ -828,13 +828,11 @@ sh git -C "{{dir}}/native-repo" init -q && git -C "{{dir}}/native-repo" add . &&
 sh git -C "{{dir}}/escape-repo" init -q && git -C "{{dir}}/escape-repo" add . && git -C "{{dir}}/escape-repo" -c user.name=Fixture -c user.email=fixture@example.invalid commit -q -m "native path fixture"
 sh CCV_native_rev=$(git -C "{{dir}}/native-repo" rev-parse HEAD)
 sh CCV_escape_rev=$(git -C "{{dir}}/escape-repo" rev-parse HEAD)
-file -x native-gitconfig
-[url "{{dir}}/native-repo"]
-    insteadOf = https://github.com/a/n.git
-[url "{{dir}}/escape-repo"]
-    insteadOf = https://github.com/a/e.git
-end-file
-sh CCV_gitconfig=$(cc_native_path "{{dir}}/native-gitconfig")
+sh "{{compiler}}" build "{{native-root}}/tests/fixtures/git_http_server.tl" --opt-level 0 -o "{{native-dir}}/ghs{{exe}}" > /dev/null
+sh "{{dir}}/ghs{{exe}}" publish "{{native-dir}}/native-repo" "{{native-dir}}/gh" a/n
+sh "{{dir}}/ghs{{exe}}" publish "{{native-dir}}/escape-repo" "{{native-dir}}/gh" a/e
+sh "{{dir}}/ghs{{exe}}" serve "$(cc_native_path "$(command -v git)")" "{{native-dir}}/gh" < /dev/null > "{{dir}}/gh.log" 2>&1 & echo $! > "{{dir}}/gh.pid"
+sh "{{dir}}/ghs{{exe}}" ready "{{native-dir}}/gh"
 file -x fetched/typelisp.pkg
 (package
   (name "fetched_app")
@@ -860,7 +858,7 @@ file escape/src/main.tl
 (define (main) : i64 (remote.remote-add 35))
 end-file
 step fetched-build
-exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --manifest-path "{{dir}}/fetched/typelisp.pkg" --target linux-x86_64 --opt-level 0
+exec env XDG_CONFIG_HOME="{{dir}}/gh/config" APPDATA="{{dir}}/gh/config" "{{compiler}}" build --manifest-path "{{dir}}/fetched/typelisp.pkg" --target linux-x86_64 --opt-level 0
 stderr empty
 step fetched-run
 exec "{{dir}}/fetched/target/dev/fetched_app"
@@ -870,18 +868,18 @@ test -f "{{archive}}"
 sh mv "{{dir}}/native-repo" "{{dir}}/native-repo.offline"
 sh printf x >> "{{archive}}"
 step fetched-native-input-changed
-exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --locked --manifest-path "{{dir}}/fetched/typelisp.pkg" --target linux-x86_64 --opt-level 0
+exec env XDG_CONFIG_HOME="{{dir}}/gh/config" APPDATA="{{dir}}/gh/config" "{{compiler}}" build --locked --manifest-path "{{dir}}/fetched/typelisp.pkg" --target linux-x86_64 --opt-level 0
 exit 1
 stdout empty
 stderr contains error[E0410]:
 stderr contains checkout inventory: changed file at `vendor/libffi_add7.a`
 sh mv "{{dir}}/native-repo.offline" "{{dir}}/native-repo"
 step fetched-native-input-refetched
-exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --locked --manifest-path "{{dir}}/fetched/typelisp.pkg" --target linux-x86_64 --opt-level 0
+exec env XDG_CONFIG_HOME="{{dir}}/gh/config" APPDATA="{{dir}}/gh/config" "{{compiler}}" build --locked --manifest-path "{{dir}}/fetched/typelisp.pkg" --target linux-x86_64 --opt-level 0
 stderr empty
 same "{{archive}}" "{{dir}}/wrap/vendor/libffi_add7.a"
 step fetched-escape
-exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --manifest-path "{{dir}}/escape/typelisp.pkg" --target linux-x86_64 --opt-level 0
+exec env XDG_CONFIG_HOME="{{dir}}/gh/config" APPDATA="{{dir}}/gh/config" "{{compiler}}" build --manifest-path "{{dir}}/escape/typelisp.pkg" --target linux-x86_64 --opt-level 0
 exit nonzero
 stderr contains error[E0410]:
 stderr contains field `linux-search-paths` path `../..` is not confined to locked checkout

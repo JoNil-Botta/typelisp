@@ -5,8 +5,8 @@
 ;; constant/cast folding, CFG simplification, bounds-check elimination,
 ;; CFG/dominance/SSA verification, opt-level policy, fixed-point iteration,
 ;; self-tail-recursion lowering, sparse conditional constant propagation,
-;; global value numbering, loop-invariant code motion, induction variables,
-;; scratch regions and the call graph).
+;; global value numbering, loop-invariant code motion, induction variables
+;; and the call graph).
 (import stdlib.iterator)
 (import stdlib.str_cat_runtime as str_cat)
 (import compiler_optimize_tests as ot)

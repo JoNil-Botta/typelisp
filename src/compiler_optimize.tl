@@ -134392,16 +134392,15 @@
 
 ;; --- noalias / alias fact model ---------------------------------------------
 ;;
-;; Optimizer-internal alias facts for IR temporaries. This section models facts
-;; and conservative invalidation, proves the conservatism with self-tests, and
-;; feeds the local redundant-load CSE consumer.
+;; Optimizer-internal alias facts for IR temporaries: pointer VALUE provenance
+;; for the redundant-load CSE (opt-load-alias-update-facts!), not cached memory
+;; contents.
 ;;
 ;; A fact binds an IR temporary (var id) to one of six deliberately
 ;; conservative kinds:
 ;;   - Unique epoch : a freshly allocated root no other tracked pointer aliases,
 ;;                    tagged with the allocation epoch (the load-GVN state's
-;;                    allocation counter at the moment the allocation ran; a
-;;                    counter-free consumer passes 0)
+;;                    allocation counter at the moment the allocation ran)
 ;;   - ExclusiveRef : a checked mutable-reference parameter root; no other
 ;;                    checked root in the function may alias it
 ;;   - SharedRef    : a checked immutable-reference parameter root; another
@@ -134410,14 +134409,15 @@
 ;;                    pointer arithmetic (Gep); it aliases only that root's
 ;;                    allocation/reference storage
 ;;   - MayAlias     : unknown provenance; may alias anything tracked
-;;   - Invalidated  : a previously known fact a memory effect explicitly cleared
+;;   - Invalidated  : what a stale or unknown code decodes to
+;; The transfer binds only the first four; MayAlias and Invalidated read like
+;; an absent var.
 ;;
-;; Invalidation keys off `compiler-ir-instr-effect`: pure instructions keep the
-;; surrounding facts (and (re)bind only their destination), memory reads keep
-;; facts (the loaded value itself is MayAlias), and any instruction that can
-;; mutate or unknown-observe memory (stores, vector/predicated stores, direct
-;; and indirect calls, tail calls) conservatively clears ALL facts rather than
-;; assuming C-style noalias. Control-flow joins intersect the per-edge sets.
+;; An absent var reads as MayAlias everywhere, so ordinary loads and untracked
+;; copies leave their destination absent. Stores and calls clear the load table
+;; (opt-alias-instr-clears-all?), not these facts: they do not change which
+;; root an unchanged pointer value designates. Control-flow joins intersect
+;; the per-edge sets.
 (defenum OptAliasKind
   (Unique i64)
   (ExclusiveRef)

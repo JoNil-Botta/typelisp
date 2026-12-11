@@ -2534,26 +2534,28 @@
       (ir.compiler-ir-blocks
         (ir.CompilerIrBlock.Block 0 (ir.clone-compiler-ir-instr-seq instrs))))))
 
-(define (opt-alias-run-from
-  [marks : (& marks (__tl_dyn-array bool))]
-  [facts : opt.OptAliasFacts]
-  [instrs : ir.CompilerIrInstrSeq]
-  [index : i64]) : opt.OptAliasFacts
-  (if (>= index (ir.compiler-ir-instr-seq-count instrs))
-    facts
-    (opt-alias-run-from
-      marks
-      (opt-alias-update-facts
-        marks
-        (& facts)
-        (ir.compiler-ir-instr-seq-borrow instrs index))
-      instrs
-      (+ index 1))))
-
-(define (opt-alias-run
-  [facts : opt.OptAliasFacts]
-  [instrs : ir.CompilerIrInstrSeq]) : opt.OptAliasFacts
-  (opt-alias-run-from (& (opt-test-instr-marks (& instrs))) facts instrs 0))
+;; Step production's load-CSE alias transfer (opt-load-alias-update-facts!)
+;; over `instrs` from empty facts, with no descriptor headers or pointer kinds,
+;; bumping the allocation epoch the way the load-CSE state does.
+(define (opt-alias-run [instrs : ir.CompilerIrInstrSeq]) : opt.OptAliasFacts
+  (let
+    [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    [hs : opt.OptLoadHeaderSet (opt.opt-load-header-set-empty)]
+    [kinds : opt.OptLoadPtrKinds (opt.opt-load-kinds-empty)]
+    [facts : opt.OptAliasFacts (opt.opt-alias-empty)]
+    [epoch : i64 0]
+    (for [index (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
+      (let
+        [instr (ir.compiler-ir-instr-seq-borrow instrs index)]
+        (set! epoch (opt.opt-load-cse-epoch-step epoch instr))
+        (opt.opt-load-alias-update-facts!
+          bases
+          (& hs)
+          (&mut facts)
+          (& kinds)
+          instr
+          epoch)))
+    facts))
 
 (test
   value-source-counts-dense-semantics
@@ -3844,13 +3846,11 @@
     [hygienic-abort : ir.CompilerIrInstr
       (irt.instr "%94 = call .L_tl_abort() : unit")]
     [runtime-facts : opt.OptAliasFacts
-      (let
-        [facts (opt.opt-alias-empty)]
-        (opt-alias-update-value-facts facts runtime-alloc 0))]
+      (opt-alias-run
+        (opt-test-instrs (ir.clone-compiler-ir-instr (& runtime-alloc))))]
     [hygienic-facts : opt.OptAliasFacts
-      (let
-        [facts (opt.opt-alias-empty)]
-        (opt-alias-update-value-facts facts hygienic-alloc 0))]
+      (opt-alias-run
+        (opt-test-instrs (ir.clone-compiler-ir-instr (& hygienic-alloc))))]
     (cond
       [(= generated-alloc cbi.compiler-builtin-id-tl-alloc) 1]
       [(not
@@ -3886,7 +3886,7 @@
           [(Some _ _ _) true])
         6]
       [(match (opt.opt-alias-lookup (& runtime-facts) 91)
-          [(Some kind) (not (opt-alias-kind-eq kind (Unique 0)))]
+          [(Some kind) (not (opt-alias-kind-eq kind (Unique 1)))]
           [(No) true])
         9]
       [(match (opt.opt-alias-lookup (& hygienic-facts) 92)
@@ -61607,6 +61607,11 @@ done:
   (irt.instrs "%0 = alloc i64
      %9 = call tl_noop() : i64"))
 
+(define (opt-alias-test-epoch-instrs) : ir.CompilerIrInstrSeq
+  (irt.instrs "%0 = alloc i64
+     %1 = alloc i64
+     %2 = mov %0 : i64"))
+
 (define (opt-alias-test-copy-instrs) : ir.CompilerIrInstrSeq
   (irt.instrs "%0 = alloc i64
      %1 = mov %0 : i64
@@ -61630,48 +61635,52 @@ done:
             (opt-alias-sample-store)
             (opt-alias-sample-tail-call)
             (opt-alias-sample-binop))))]
-    [unique : opt.OptAliasFacts
-      (opt-alias-run (opt.opt-alias-empty) (opt-alias-test-unique-instrs))]
+    [unique : opt.OptAliasFacts (opt-alias-run (opt-alias-test-unique-instrs))]
     [transitive : opt.OptAliasFacts
-      (opt-alias-run (opt.opt-alias-empty) (opt-alias-test-transitive-instrs))]
-    [loaded : opt.OptAliasFacts
-      (opt-alias-run (opt.opt-alias-empty) (opt-alias-test-load-instrs))]
-    [stored : opt.OptAliasFacts
-      (opt-alias-run (opt.opt-alias-empty) (opt-alias-test-store-instrs))]
-    [called : opt.OptAliasFacts
-      (opt-alias-run (opt.opt-alias-empty) (opt-alias-test-call-instrs))]
-    [copied : opt.OptAliasFacts
-      (opt-alias-run (opt.opt-alias-empty) (opt-alias-test-copy-instrs))]
+      (opt-alias-run (opt-alias-test-transitive-instrs))]
+    [loaded : opt.OptAliasFacts (opt-alias-run (opt-alias-test-load-instrs))]
+    [stored : opt.OptAliasFacts (opt-alias-run (opt-alias-test-store-instrs))]
+    [called : opt.OptAliasFacts (opt-alias-run (opt-alias-test-call-instrs))]
+    [copied : opt.OptAliasFacts (opt-alias-run (opt-alias-test-copy-instrs))]
+    [epochs : opt.OptAliasFacts (opt-alias-run (opt-alias-test-epoch-instrs))]
     [invalidated : opt.OptAliasFacts
-      (opt-alias-mark-invalidated
-        (opt-alias-mark-unique (& (opt.opt-alias-empty)) 0 0)
-        0)]
+      (opt-alias-mark-invalidated (opt.opt-alias-empty) 0)]
     [seeded : opt.OptAliasFacts
       (opt.opt-alias-seed-params
         (ast.ast-node-pool-reader-type-segment-bases)
         (& (opt-load-cse-mixed-ref-params)))]
     (cond
-      [(not (opt-alias-contains? unique 0 (Unique 0))) 1]
+      ;; An allocation is a fresh root tagged with its (bumped) epoch; a gep
+      ;; off it derives from that root, and a scalar stays untracked.
+      [(not (opt-alias-contains? unique 0 (Unique 1))) 1]
       [(not (opt-alias-contains? unique 1 (Derived 0))) 2]
       [(not (opt-alias-absent? unique 2)) 3]
-      [(not (= (opt-alias-facts-len unique) 2)) 4]
+      [(!= (opt-alias-facts-len unique) 2) 4]
+      ;; A gep off a derived pointer derives from the canonical root.
       [(not (opt-alias-contains? transitive 2 (Derived 0))) 5]
-      [(not (opt-alias-contains? loaded 0 (Unique 0))) 6]
-      [(not (opt-alias-contains? loaded 1 (MayAlias))) 7]
-      [(not (= (opt-alias-facts-len stored) 0)) 8]
+      ;; An ordinary load result stays absent (every reader's MayAlias).
+      [(not (opt-alias-contains? loaded 0 (Unique 1))) 6]
+      [(not (opt-alias-absent? loaded 1)) 7]
+      ;; Facts are pointer provenance, not memory contents: a store or a call
+      ;; leaves the root in place (the load table, not the facts, is cleared).
+      [(not (opt-alias-contains? stored 0 (Unique 1))) 8]
       [(not
           (opt.opt-alias-instr-clears-all?
             (& marks)
             (& (opt-alias-sample-store))))
         9]
-      [(not (= (opt-alias-facts-len called) 0)) 10]
+      [(not (opt-alias-contains? called 0 (Unique 1))) 10]
+      [(not (opt-alias-absent? called 9)) 14]
       [(not
           (opt.opt-alias-instr-clears-all?
             (& marks)
             (& (opt-alias-sample-tail-call))))
         11]
       [(not (opt-alias-contains? copied 1 (Derived 0))) 12]
-      [(not (opt-alias-contains? copied 2 (MayAlias))) 13]
+      [(not (opt-alias-absent? copied 2)) 13]
+      ;; Each allocation opens a new epoch, so two roots stay distinguishable.
+      [(not (opt-alias-contains? epochs 1 (Unique 2))) 15]
+      [(not (opt-alias-contains? epochs 2 (Derived 0))) 16]
       [(opt.opt-alias-instr-clears-all? (& marks) (& (opt-alias-sample-binop)))
         17]
       [(not (opt-alias-contains? invalidated 0 (Invalidated))) 18]
@@ -89176,7 +89185,8 @@ exit:
   (opt-function-seq-find-from functions name))
 
 (define (opt-alias-mark-invalidated [facts : opt.OptAliasFacts] [var : i64]) : opt.OptAliasFacts
-  (opt-alias-bind facts var (Invalidated)))
+  (opt.opt-alias-bind! (&mut facts) var (Invalidated))
+  facts)
 
 (define (opt-alias-contains?
   [facts : (& facts opt.OptAliasFacts)]
@@ -102256,11 +102266,15 @@ i0.cont:
       "AddrOf in a loop with a call must not hoist")))
 
 ;; Under side-exit-kind=1 (every non-latch exit is return-shaped: `mid` may
-;; leave for `early`) a global's descriptor header leaves the loop only when the
-;; references pay for it and the raw store summary proves no header store.
-;; `chains` handle/length chains over `og_a` sit in the header; `call?` adds a
-;; per-trip call to `og_plain` (opt-og-loop-blocks), so that only the handle
-;; could leave; `store?` writes the length word through the first chain.
+;; leave for `early`) a global's descriptor header needs four references to
+;; leave a loop with a call. `chains` handle/length chains over `og_a` sit in the
+;; header; `call?` adds a per-trip call to `og_plain` (opt-og-loop-blocks), so
+;; that only the handle could leave; `store?` writes `og_a`'s length word
+;; through the first chain. That store already marks `og_a`'s storage written
+;; (the object-write row), so the case guards the refusal end to end but does
+;; not isolate the raw header-store proof (side-exit-global-ok?): every header
+;; store this shape can carry (own chain, another global's handle, an unknown
+;; pointer, a fresh allocation) is refused before that proof is consulted.
 (define (c290-side-exit-header-preheader-loads
   [chains : i64]
   [call? : bool]
@@ -102337,8 +102351,7 @@ i0.cont:
 ;;
 ;; Helpers no production path calls: entry points that drive one production pass
 ;; or summary builder outside the pipeline, with the context, verification and
-;; empty tables a fixture needs, and the counter-free alias transfer the alias
-;; fact fixtures step instruction by instruction.
+;; empty tables a fixture needs.
 (define (opt-cast-hoist-function [func : ir.CompilerIrFunction]) : ir.CompilerIrFunction
   (opt.opt-cast-hoist-function-cached (&mut (opt.opt-use-cache-new)) func))
 
@@ -102891,138 +102904,6 @@ i0.cont:
       functions
       facts
       (opt_i64_i64_map.with-capacity 1))))
-
-(define (opt-alias-bind
-  [facts : opt.OptAliasFacts]
-  [var : i64]
-  [kind : opt.OptAliasKind]) : opt.OptAliasFacts
-  (opt.opt-alias-bind! (&mut facts) var kind)
-  facts)
-
-(define (opt-alias-mark-unique
-  [facts : (& opt.OptAliasFacts)]
-  [var : i64]
-  [epoch : i64]) : opt.OptAliasFacts
-  (opt-alias-bind
-    (owned_view.compiler-owned-reference-shared-view facts)
-    var
-    (Unique epoch)))
-
-(define (opt-alias-mark-may-alias!
-  [facts : (&mut opt.OptAliasFacts)]
-  [var : i64]) : unit
-  (opt.opt-alias-bind! facts var (MayAlias)))
-
-;; Copy a value's fact onto `dst` (Mov/Cast of a tracked var). Root facts become
-;; Derived(root) so aliases of one root retain one canonical identity; blindly
-;; copying Unique/ExclusiveRef would incorrectly make the copy look disjoint.
-;; An untracked source conservatively yields a MayAlias destination.
-(define (opt-alias-copy-var!
-  [facts : (&mut opt.OptAliasFacts)]
-  [dst : i64]
-  [src : i64]) : unit
-  (match (opt.opt-alias-lookup (& (deref facts)) src)
-    [(Some kind)
-      (unless
-        (= dst src)
-        (match kind
-          [(or (Unique _) (ExclusiveRef) (SharedRef))
-            (opt.opt-alias-bind! facts dst (Derived src))]
-          [(Derived root) (opt.opt-alias-bind! facts dst (Derived root))]
-          [(or (MayAlias) (Invalidated)) (opt-alias-mark-may-alias! facts dst)]))]
-    [(No) (opt-alias-mark-may-alias! facts dst)]))
-
-;; Derive `dst` through safe pointer arithmetic (Gep) from base var `base`.
-;; A unique or already-derived base propagates the underlying root; anything
-;; else is conservatively MayAlias.
-(define (opt-alias-derive-var!
-  [facts : (&mut opt.OptAliasFacts)]
-  [dst : i64]
-  [base : i64]) : unit
-  (match (opt.opt-alias-lookup (& (deref facts)) base)
-    [(Some kind)
-      (match kind
-        [(or (Unique _) (ExclusiveRef) (SharedRef))
-          (opt.opt-alias-bind! facts dst (Derived base))]
-        [(Derived root) (opt.opt-alias-bind! facts dst (Derived root))]
-        [(or (MayAlias) (Invalidated)) (opt-alias-mark-may-alias! facts dst)])]
-    [(No) (opt-alias-mark-may-alias! facts dst)]))
-
-(define (opt-alias-update-gep!
-  [facts : (&mut opt.OptAliasFacts)]
-  [dst : i64]
-  [base : (& ir.CompilerIrValue)]) : unit
-  (match base
-    [(Var base-var) (opt-alias-derive-var! facts dst base-var)]
-    [_ (opt-alias-mark-may-alias! facts dst)]))
-
-(define (opt-alias-update-copy!
-  [facts : (&mut opt.OptAliasFacts)]
-  [dst : i64]
-  [value : (& ir.CompilerIrValue)]) : unit
-  (match value
-    [(Var src) (opt-alias-copy-var! facts dst src)]
-    [_ (opt-alias-mark-may-alias! facts dst)]))
-
-;; Value/provenance transfer independent of memory invalidation. Every
-;; definition first removes an older binding for the reused var id; recognized
-;; pointer producers then bind the new value. This matters in the pre-SSA local
-;; pipeline, where a scalar BinOp may reuse a former pointer var id.
-;;
-;; `epoch` is the allocation epoch to tag a fresh allocation with. Callers that
-;; run an allocation counter (load GVN) pass the ALREADY-BUMPED value, so the
-;; allocation's epoch is strictly greater than every load-table entry created
-;; before it; a counter-free consumer passes 0.
-(define (opt-alias-update-value-facts!
-  [facts : (&mut opt.OptAliasFacts)]
-  [instr : (& instr ir.CompilerIrInstr)]
-  [epoch : i64]) : unit
-  (match (opt.opt-instr-def-var instr)
-    [(Some dst) (opt.opt-alias-remove-var! facts dst)]
-    [(None) unit])
-  (match instr
-    [(Alloc dst _) (opt.opt-alias-bind! facts dst (Unique epoch))]
-    [(Gep dst source _ _) (opt-alias-update-gep! facts dst source)]
-    [(or (Mov dst value _) (Cast dst value _ _) (Bitcast dst value _ _))
-      (opt-alias-update-copy! facts dst value)]
-    ;; A direct runtime allocation call returns a fresh root for subsequent
-    ;; scalar-store filtering, and opens a new allocation epoch: storage that
-    ;; did not exist before the call cannot alias anything cached before it.
-    [(Call dst name _ _)
-      (when
-        (ir.compiler-ir-symbol-eq? name cbi.compiler-builtin-id-tl-alloc)
-        (opt.opt-alias-bind! facts dst (Unique epoch)))]
-    [(or (Load dst _ _) (EntryArgv dst) (EntryEnvp dst) (AddrOf dst _ _)
-         (VectorLoad dst _ _ _ _))
-      (opt-alias-mark-may-alias! facts dst)]
-    [(PredicatedLoad payload-box)
-      (opt-alias-mark-may-alias! facts (deref payload-box).dst)]
-    [(GatherLoad payload-box)
-      (opt-alias-mark-may-alias! facts (deref payload-box).dst)]
-    [(VectorShuffle payload-box)
-      (opt-alias-mark-may-alias! facts (deref payload-box).dst)]
-    [_ unit]))
-
-(define (opt-alias-update-value-facts
-  [facts : opt.OptAliasFacts]
-  [instr : (& instr ir.CompilerIrInstr)]
-  [epoch : i64]) : opt.OptAliasFacts
-  (opt-alias-update-value-facts! (&mut facts) instr epoch)
-  facts)
-
-;; Counter-free transfer function for a whole instruction. Memory-mutating or
-;; unknown instructions still clear every fact; load GVN uses the provenance-
-;; preserving transfer defined beside its pointer-kind model below.
-(define (opt-alias-update-facts
-  [marks : (& marks (__tl_dyn-array bool))]
-  [facts : (& opt.OptAliasFacts)]
-  [instr : (& ir.CompilerIrInstr)]) : opt.OptAliasFacts
-  (if (opt.opt-alias-instr-clears-all? marks instr)
-    (opt.opt-alias-empty)
-    (opt-alias-update-value-facts
-      (owned_view.compiler-owned-reference-shared-view facts)
-      instr
-      0)))
 
 (define (opt-load-cse-no-cells-view) : opt.OptGlobalCellSummary
   (unsafe

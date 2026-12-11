@@ -1,4 +1,4 @@
-# Native integration cases: opt 2/s scratch-reset non-SSA loop-carried Box UAF (#11149).
+# Native integration cases: non-SSA loop-carried Box lifetime under arena poisoning (#11149).
 # Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
 
 c264_11149_opt2_uaf|all|0,1,2|tests/integration/c264_11149_opt2_uaf.tl|42|-|-|-|-

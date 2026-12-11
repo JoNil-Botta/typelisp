@@ -19,7 +19,7 @@
 # changed a function when its block or instruction count moved. That is a lower
 # bound: pure moves (LICM, sinks) and in-place rewrites go unseen.
 # Unobserved steps (const-length rewrite, prune, LGA-1 specialize,
-# the late scratch reset, ...) are charged to the next observed slot. The
+# the late total switch, ...) are charged to the next observed slot. The
 # runtime module is left out: every program carries the same copy.
 #
 # Writes DIR/firing.tsv (pass, program, functions_changed, method) and

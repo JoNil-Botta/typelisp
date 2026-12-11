@@ -1,6 +1,6 @@
-;; Regression for #11149 at --opt-level 0, 1, 2:
-;; Late scratch-reset must not free loop-carried non-SSA Boxes across the
-;; backedge (single-block rotated loop or multi-block conditional loop).
+;; Regression for #11149 at --opt-level 0, 1, 2, run with arena poisoning:
+;; loop-carried non-SSA Boxes stay live across the backedge (single-block
+;; rotated loop or multi-block conditional loop); a premature free poisons them.
 (extern (tl_arena_poison_enable) : unit)
 
 (defstruct In

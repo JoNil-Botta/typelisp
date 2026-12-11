@@ -521,3 +521,64 @@
       (reserved-golden? (profiles.freestanding-profile (n.WindowsX86_64)))
       (reserved-golden? (profiles.freestanding-elf-dwarf-profile)))
     "reserved profile records match their golden digests"))
+
+;; The canonical frames sort these sets, so check the original rows directly.
+(test
+  native-link-freestanding-profile-row-order
+  (for [variant (iterator.range 0 3)]
+    (let
+      [profile
+        (match variant
+          [0 (profiles.freestanding-profile (n.LinuxX86_64))]
+          [1 (profiles.freestanding-profile (n.WindowsX86_64))]
+          [_ (profiles.freestanding-elf-dwarf-profile)])]
+      (test.assert-i64-eq
+        (array-length profile.capabilities)
+        35
+        "capability count")
+      (for [i (iterator.range 0 35)]
+        (let
+          [row (& (array-ref profile.capabilities i))]
+          [bit (cond [(= i 24) 33] [(and (> i 24) (< i 34)) (- i 1)] [else i])]
+          (test.assert-i64-eq
+            (core.capability-index (& row.kind))
+            bit
+            "profile capability order")
+          (when
+            (= i 24)
+            (test.assert-true
+              (string.eq
+                (& row.helper-id)
+                (if (= variant 1)
+                  "typelisp.windows-system-imports.v1"
+                  ""))
+              "only Windows supplies the system import helper"))
+          (when
+            (and (= variant 2) (or (= i 17) (= i 18)))
+            (test.assert-true
+              (match (& row.support)
+                [(n.Supported (n.Implemented))
+                  (string.eq (& row.helper-id) "typelisp.runtime.v1")]
+                [_ false])
+              "the DWARF profile enables unwind and debug support"))))
+      (test.assert-i64-eq (array-length profile.hardening) 9 "hardening count")
+      (for [i (iterator.range 0 9)]
+        (test.assert-i64-eq
+          (core.hardening-index (& (array-ref profile.hardening i).feature))
+          i
+          "profile hardening order")))))
+
+(test
+  native-link-normalization-preserves-search-order
+  (let
+    [profile (profiles.freestanding-profile (n.LinuxX86_64))]
+    (set! profile.search-roots (__tl_make-array n.ProfileSearchRoot 2))
+    (set! (array-ref profile.search-roots 0) (n.ProfileSearchRoot "z" "lib64"))
+    (set! (array-ref profile.search-roots 1) (n.ProfileSearchRoot "a" "lib"))
+    (let
+      [ordered (codec.normalize-profile profile)]
+      (test.assert-true
+        (and
+          (string.eq (& (array-ref ordered.search-roots 0).root-id) "z")
+          (string.eq (& (array-ref ordered.search-roots 1).root-id) "a"))
+        "the first declared search root takes precedence"))))

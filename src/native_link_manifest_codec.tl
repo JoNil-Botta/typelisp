@@ -31,68 +31,23 @@
   (NativeDigest n.ContentIdentity)
   (NativeDigestFailed NativeCodecError))
 
-(define (output-key [value : (& v n.NativeOutputKind)]) : String
-  (match value
-    [(n.Relocatable) "Relocatable"]
-    [(n.FreestandingStaticExecutable) "FreestandingStaticExecutable"]
-    [(n.StaticExecutable) "StaticExecutable"]
-    [(n.StaticPieExecutable) "StaticPieExecutable"]
-    [(n.PieExecutable) "PieExecutable"]
-    [(n.DynamicExecutable) "DynamicExecutable"]
-    [(n.StaticArchive) "StaticArchive"]
-    [(n.ElfSharedObject) "ElfSharedObject"]
-    [(n.PeDll) "PeDll"]
-    [(n.MicrosoftImportLibrary) "MicrosoftImportLibrary"]))
-
-(define (capability-key [value : (& v n.CapabilityKind)]) : String
-  (match value
-    [(n.ObjectInputs) "ObjectInputs"]
-    [(n.ArchiveInputs) "ArchiveInputs"]
-    [(n.SharedInputs) "SharedInputs"]
-    [(n.ImportLibraryInputs) "ImportLibraryInputs"]
-    [(n.LibrarySearch) "LibrarySearch"]
-    [(n.Groups) "Groups"]
-    [(n.WholeArchive) "WholeArchive"]
-    [(n.StaticDynamicPreference) "StaticDynamicPreference"]
-    [(n.DefaultLibraries) "DefaultLibraries"]
-    [(n.Directives) "Directives"]
-    [(n.Exports) "Exports"]
-    [(n.DefinitionFiles) "DefinitionFiles"]
-    [(n.VersionMaps) "VersionMaps"]
-    [(n.Resources) "Resources"]
-    [(n.Tls) "Tls"]
-    [(n.Ifunc) "Ifunc"]
-    [(n.Constructors) "Constructors"]
-    [(n.Unwind) "Unwind"]
-    [(n.Dwarf) "Dwarf"]
-    [(n.CodeView) "CodeView"]
-    [(n.Relocations) "Relocations"]
-    [(n.DelayLoad) "DelayLoad"]
-    [(n.ExternalArguments) "ExternalArguments"]
-    [(n.RuntimeHelpers) "RuntimeHelpers"]
-    [(n.SystemImports) "SystemImports"]
-    [(n.OutputRelocatable) "OutputRelocatable"]
-    [(n.OutputFreestandingStatic) "OutputFreestandingStatic"]
-    [(n.OutputStatic) "OutputStatic"]
-    [(n.OutputStaticPie) "OutputStaticPie"]
-    [(n.OutputPie) "OutputPie"]
-    [(n.OutputDynamic) "OutputDynamic"]
-    [(n.OutputArchive) "OutputArchive"]
-    [(n.OutputElfDso) "OutputElfDso"]
-    [(n.OutputPeDll) "OutputPeDll"]
-    [(n.OutputImportLibrary) "OutputImportLibrary"]))
-
-(define (hardening-feature-key [value : (& v n.HardeningFeature)]) : String
-  (match value
-    [(n.PositionIndependent) "PositionIndependent"]
-    [(n.AddressRandomization) "AddressRandomization"]
-    [(n.NoExecute) "NoExecute"]
-    [(n.NonExecutableStack) "NonExecutableStack"]
-    [(n.Relro) "Relro"]
-    [(n.ControlFlowGuard) "ControlFlowGuard"]
-    [(n.Cet) "Cet"]
-    [(n.EhContinuation) "EhContinuation"]
-    [(n.StackProtector) "StackProtector"]))
+;; Canonical keys are the wire spellings of payload-free variants.
+(defmacro (enum-key [T : type (:kind enum)] [value : comptime.Expr]) : String
+  (let
+    [arms : comptime.MatchArmList (comptime.match-arm-list-empty)]
+    [i : i64 (- (enum-variant-count T) 1)]
+    (while (>= i 0)
+      (let
+        [name : String (enum-variant-name T i)]
+        (set!
+          arms
+          (comptime.match-arm-list-cons
+            (comptime.match-arm
+              (comptime.pattern-variant name (comptime.pattern-list-empty))
+              (comptime.expr-string name))
+            arms)))
+      (set! i (- i 1)))
+    (comptime.expr-match value arms)))
 
 ;; The stable key order contains every index exactly once. Transfer the
 ;; already owned rows after computing the order, with one live bit per row.
@@ -118,75 +73,51 @@
       (set! (array-ref live i) true))
     live))
 
+(defmacro (id-key [row : comptime.Expr]) : String
+  `(string.copy (& ,(comptime.expr-struct-get row "id"))))
+
+(defmacro (symbol-key [row : comptime.Expr]) : String
+  `(string.copy (& ,(comptime.expr-struct-get row "symbol"))))
+
+(defmacro (output-key [row : comptime.Expr]) : String
+  `(enum-key n.NativeOutputKind (& ,row)))
+
+(defmacro (capability-key [row : comptime.Expr]) : String
+  `(enum-key n.CapabilityKind (& ,(comptime.expr-struct-get row "kind"))))
+
+(defmacro (hardening-feature-key [row : comptime.Expr]) : String
+  `(enum-key n.HardeningFeature (& ,(comptime.expr-struct-get row "feature"))))
+
 ;; Compute keys once and retain the key sorter's stable order for equal keys.
-(define (sort-outputs [items : (__tl_dyn-array n.NativeOutputKind)]) : (__tl_dyn-array
-    n.NativeOutputKind)
-  (let
-    [count (array-length items)]
-    [keys (__tl_make-array String count)]
-    (for [i (iterator.range 0 count)]
-      (set! (array-ref keys i) (output-key (& (array-ref items i)))))
-    (take-rows-in-order n.NativeOutputKind items (wire.key-order (& keys)))))
+(defmacro (define-row-sort
+  [name : comptime.Expr]
+  [T : type]
+  [key : comptime.Expr]) : Decls
+  `(define (,name [items : (__tl_dyn-array ,T)]) : (__tl_dyn-array ,T)
+    (let
+      [count (array-length items)]
+      [keys (__tl_make-array String count)]
+      (for [i (iterator.range 0 count)]
+        (set! (array-ref keys i) (,key (array-ref items i))))
+      (take-rows-in-order ,T items (wire.key-order (& keys))))))
 
-(define (sort-roots [items : (__tl_dyn-array n.LogicalRoot)]) : (__tl_dyn-array
-    n.LogicalRoot)
-  (let
-    [count (array-length items)]
-    [keys (__tl_make-array String count)]
-    (for [i (iterator.range 0 count)]
-      (set! (array-ref keys i) (string.copy (& (array-ref items i).id))))
-    (take-rows-in-order n.LogicalRoot items (wire.key-order (& keys)))))
+(define-row-sort sort-outputs n.NativeOutputKind output-key)
 
-(define (sort-files [items : (__tl_dyn-array n.ProfileFile)]) : (__tl_dyn-array
-    n.ProfileFile)
-  (let
-    [count (array-length items)]
-    [keys (__tl_make-array String count)]
-    (for [i (iterator.range 0 count)]
-      (set! (array-ref keys i) (string.copy (& (array-ref items i).id))))
-    (take-rows-in-order n.ProfileFile items (wire.key-order (& keys)))))
+(define-row-sort sort-roots n.LogicalRoot id-key)
 
-(define (sort-tools [items : (__tl_dyn-array n.ProfileTool)]) : (__tl_dyn-array
-    n.ProfileTool)
-  (let
-    [count (array-length items)]
-    [keys (__tl_make-array String count)]
-    (for [i (iterator.range 0 count)]
-      (set! (array-ref keys i) (string.copy (& (array-ref items i).id))))
-    (take-rows-in-order n.ProfileTool items (wire.key-order (& keys)))))
+(define-row-sort sort-files n.ProfileFile id-key)
+
+(define-row-sort sort-tools n.ProfileTool id-key)
+
+(define-row-sort sort-imports n.SystemImport symbol-key)
+
+(define-row-sort sort-capabilities n.CapabilityRow capability-key)
+
+(define-row-sort sort-hardening n.HardeningRow hardening-feature-key)
 
 (define (sort-identities [items : (__tl_dyn-array String)]) : (__tl_dyn-array
     String)
   (take-rows-in-order String items (wire.key-order (& items))))
-
-(define (sort-imports [items : (__tl_dyn-array n.SystemImport)]) : (__tl_dyn-array
-    n.SystemImport)
-  (let
-    [count (array-length items)]
-    [keys (__tl_make-array String count)]
-    (for [i (iterator.range 0 count)]
-      (set! (array-ref keys i) (string.copy (& (array-ref items i).symbol))))
-    (take-rows-in-order n.SystemImport items (wire.key-order (& keys)))))
-
-(define (sort-capabilities [items : (__tl_dyn-array n.CapabilityRow)]) : (__tl_dyn-array
-    n.CapabilityRow)
-  (let
-    [count (array-length items)]
-    [keys (__tl_make-array String count)]
-    (for [i (iterator.range 0 count)]
-      (set! (array-ref keys i) (capability-key (& (array-ref items i).kind))))
-    (take-rows-in-order n.CapabilityRow items (wire.key-order (& keys)))))
-
-(define (sort-hardening [items : (__tl_dyn-array n.HardeningRow)]) : (__tl_dyn-array
-    n.HardeningRow)
-  (let
-    [count (array-length items)]
-    [keys (__tl_make-array String count)]
-    (for [i (iterator.range 0 count)]
-      (set!
-        (array-ref keys i)
-        (hardening-feature-key (& (array-ref items i).feature))))
-    (take-rows-in-order n.HardeningRow items (wire.key-order (& keys)))))
 
 (define (normalize-profile [value : n.NativeToolchainProfile]) : n.NativeToolchainProfile
   (set! value.outputs (sort-outputs value.outputs))

@@ -3662,7 +3662,7 @@
   [lane-offset : bool]) : compiler_ir_types.CompilerIrValue
   (if lane-offset
     (I64 0)
-    (owned_view.compiler-owned-reference-shared-view index)))
+    (deref index)))
 
 (define (compiler-backend-emit-simd-gather-adjustments
   [mode : be_state.CompilerBackendMode]

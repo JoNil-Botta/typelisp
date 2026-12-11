@@ -486,23 +486,19 @@
 (define (compiler-backend-call-arg-at
   [args : (& args compiler_ir_types.CompilerIrCallArgs)]
   [index : i64]) : compiler_ir_types.CompilerIrValue
-  (let
-    [args : compiler_ir_types.CompilerIrCallArgs
-      (owned_view.compiler-owned-reference-shared-view args)]
-    (match args
-      [(Nil) (Unit)]
-      [(One value)
-        (if (= index 0)
-          value
-          (Unit))]
-      [(Two (box pair))
-        (if (= index 0)
-          pair.first
-          (if (= index 1)
-            pair.second
-            (Unit)))]
-      [(or (Array values) (Sret values _))
-        (owned_view.compiler-owned-element-view values index)])))
+  (match args
+    [(Nil) (Unit)]
+    [(One value)
+      (if (= index 0)
+        value
+        (Unit))]
+    [(Two pair)
+      (if (= index 0)
+        pair.first
+        (if (= index 1)
+          pair.second
+          (Unit)))]
+    [(or (Array values) (Sret values _)) (array-ref values index)]))
 
 (define (compiler-backend-call-register-count
   [target : be_state.CompilerBackendTarget]
@@ -1513,11 +1509,11 @@
                                   (compiler_ir_types.CompilerIrInstr.Pack
                                     pdst
                                     (compiler_ir_types.compiler-ir-value-seq2
-                                      (compiler_ir_types.compiler-ir-clone-value
+                                      (deref
                                         (compiler_ir_types.compiler-ir-value-seq-borrow
                                           (& words)
                                           0))
-                                      (compiler_ir_types.compiler-ir-clone-value
+                                      (deref
                                         (compiler_ir_types.compiler-ir-value-seq-borrow
                                           (& words)
                                           1)))
@@ -1575,7 +1571,7 @@
             entry)
             [(Pack _ words _)
               (Some
-                (compiler_ir_types.compiler-ir-clone-value
+                (deref
                   (compiler_ir_types.compiler-ir-value-seq-borrow
                     (& words)
                     word-index)))]
@@ -3159,25 +3155,32 @@
         name
         be_state.compiler-backend-reference-address)]
     [(String text)
-      (unless
-        (= (string.string-length text) 0)
-        (be_state.compiler-backend-program-collections-add-string!
-          collections
-          (string.copy text)))]
+      (let
+        [text : String (compiler_ir_types.compiler-ir-payload-text text)]
+        (unless
+          (= (string.string-length (& text)) 0)
+          (be_state.compiler-backend-program-collections-add-string!
+            collections
+            (string.copy (& text)))))]
     [(StrDesc text)
-      (be_state.compiler-backend-program-collections-add-str-desc!
-        collections
-        (string.copy text))]
+      (let
+        [text : String (compiler_ir_types.compiler-ir-payload-text text)]
+        (be_state.compiler-backend-program-collections-add-str-desc!
+          collections
+          (string.copy (& text))))]
     [(F64 bits)
       (compiler-backend-collect-float-both-collections! collections bits)]
     [(Bytes text)
-      (be_state.compiler-backend-program-collections-add-bytes!
-        collections
-        (string.copy text))]
+      (let
+        [text : String (compiler_ir_types.compiler-ir-payload-text text)]
+        (be_state.compiler-backend-program-collections-add-bytes!
+          collections
+          (string.copy (& text))))]
     [(StaticArray payload)
       (let
+        [payload : String (compiler_ir_types.compiler-ir-payload-text payload)]
         [relocs : (__tl_dyn-array compiler_ir_types.CompilerIrStaticDataReloc)
-          (compiler_ir_types.compiler-ir-static-data-relocs payload)]
+          (compiler_ir_types.compiler-ir-static-data-relocs (& payload))]
         (for [reloc (& relocs)]
           (be_state.compiler-backend-program-collections-add-string!
             collections

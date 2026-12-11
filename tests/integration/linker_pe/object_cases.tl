@@ -140,7 +140,8 @@
   [library : String]) : Linked
   (let
     [in (inputs! dir primary library)]
-    [explained (linker.link (& in.object) (& in.libraries) 0 true)]
+    [explained
+      (linker.link (& in.object) (& in.libraries) 0 true "primary.exe")]
     [ledger (string.copy (& explained.explanation))]
     (match explained.result
       [(Linked image) (Linked (buf.to-string image.bytes) ledger)]
@@ -159,7 +160,13 @@
   (let
     [in (inputs! dir primary library)]
     [explained
-      (linker.link-debug (& in.object) (& in.libraries) 0 "primary.pdb" true)]
+      (linker.link-debug
+        (& in.object)
+        (& in.libraries)
+        0
+        "primary.exe"
+        "primary.pdb"
+        true)]
     (match (& explained.result)
       [(Linked _) unit]
       [_ (test.assert-true false "debug link")])
@@ -496,7 +503,8 @@
 (define (link-libraries [dir : (& str)] [primary : (__tl_dyn-array u8)]) : String
   (let
     [in (lazy-inputs! dir primary)]
-    [explained (linker.link (& in.object) (& in.libraries) 0 true)]
+    [explained
+      (linker.link (& in.object) (& in.libraries) 0 true "primary.exe")]
     (match explained.result
       [(Linked _) (string.copy (& explained.explanation))]
       [(NeedsHost why) why]
@@ -574,7 +582,7 @@
         "example.dll  7 0\nexample.dll Data 0 1\nexample.dll Func 0 0\n"
         "GNU import rows")
       (let
-        [explained (linker.link (& object) (& libraries) 0 true)]
+        [explained (linker.link (& object) (& libraries) 0 true "primary.exe")]
         (match explained.result
           [(Linked _)
             (test.assert-true

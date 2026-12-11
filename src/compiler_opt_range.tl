@@ -2135,6 +2135,7 @@
 ;; Check `idx = x & (len - 1)` when `len >= 1`.
 (define (opt-range-mask-len-minus-one?
   [st : (& OptRangeState)]
+  [nonneg-globals : (& opt_i64_i64_map.Map)]
   [block-dense : (& (__tl_dyn-array ir.CompilerIrBlock))]
   [idx : (& ir.CompilerIrValue)]
   [len : (& ir.CompilerIrValue)]
@@ -2156,6 +2157,26 @@
                       (or
                         (opt-range-is-len-minus-one? st block-dense (& lhs) len)
                         (opt-range-is-len-minus-one? st block-dense (& rhs) len))]
+                    [(BinOp _ (or (Mod) (SafeMod)) lhs rhs ty)
+                      (and
+                        (= len-r.kind opt-range-kind-known)
+                        (not (opt-range-value-addr-taken? st idx))
+                        (not (opt-range-value-addr-taken? st len))
+                        (not (opt-range-value-addr-taken? st rhs))
+                        (opt-range-val-same? st rhs len)
+                        (let
+                          [b-r (opt-range-value-get st nonneg-globals rhs)]
+                          (and (= b-r.kind opt-range-kind-known) (>= b-r.lo 1)))
+                        (match ty
+                          [(or (U64) (U32) (U16) (U8)) true]
+                          [(or (I64) (I32) (I16) (I8))
+                            (let
+                              [a-r (opt-range-value-get st nonneg-globals lhs)]
+                              (and
+                                (not (opt-range-value-addr-taken? st lhs))
+                                (= a-r.kind opt-range-kind-known)
+                                (>= a-r.lo 0)))]
+                          [_ false]))]
                     [_ false])]))
             false))]
       [_ false])))
@@ -2255,6 +2276,7 @@
 
 (define (opt-range-bounds-check-provable?
   [st : (& OptRangeState)]
+  [nonneg-globals : (& opt_i64_i64_map.Map)]
   [block-dense : (& (__tl_dyn-array ir.CompilerIrBlock))]
   [idx : (& ir.CompilerIrValue)]
   [len : (& ir.CompilerIrValue)]
@@ -2271,8 +2293,9 @@
         (< idx-r.hi len-r.lo)
         (not (opt-range-is-loop-header-phi? st idx)))
       true]
-    ;; 2. Mask by (len - 1) when len >= 1.
-    [(opt-range-mask-len-minus-one? st block-dense idx len len-r) true]
+    ;; 2. Mask by (len - 1) or remainder `a % b` (a >= 0, b >= 1, b == len).
+    [(opt-range-mask-len-minus-one? st nonneg-globals block-dense idx len len-r)
+      true]
     ;; 3. Dominating relational `idx < len` with `idx >= 0` (defer counted-loop
     ;;    header Phi indices so bce_version/fill_call/copy_call see the check first).
     [(and
@@ -3168,6 +3191,7 @@
                       (set! (array-ref st.block-dead bid) true)]
                     [(opt-range-bounds-check-provable?
                       st
+                      cfg.nonneg-globals
                       cfg.block-dense
                       (& idx)
                       (& len)
@@ -3470,20 +3494,10 @@
         (set! st.next-var (+ masked 1))
         (ir.compiler-ir-instr-builder-push!
           builder
-          (BinOp
-            masked
-            (BitAnd)
-            (ir.compiler-ir-clone-value rhs)
-            (I64 (- width 1))
-            count-ty))
+          (BinOp masked (BitAnd) rhs (I64 (- width 1)) count-ty))
         (ir.compiler-ir-instr-builder-push!
           builder
-          (BinOp
-            dst
-            op
-            (ir.compiler-ir-clone-value lhs)
-            (Var masked)
-            (ast.clone-ast-type ty))))]
+          (BinOp dst op lhs (Var masked) (ast.clone-ast-type ty))))]
     [_ (ir.compiler-ir-instr-builder-push! builder instr)]))
 
 (define (opt-range-rewrite-instr

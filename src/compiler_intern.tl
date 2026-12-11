@@ -281,6 +281,11 @@
 (define (intern-ir-symbol-domain-limit) : i64
   (* 3 (intern-compiler-identity-domain-width)))
 
+;; IR string, byte and static-array payloads, interned by `compiler_ir_types`
+;; next to its derived symbols but in a domain of their own.
+(define (intern-ir-payload-domain-base) : i64
+  (intern-ir-symbol-domain-limit))
+
 (define (intern-compiler-identity-domain-overflow-abort) : never
   (intern-runtime-abort-string "tl: compiler identity domain exhausted\n"))
 

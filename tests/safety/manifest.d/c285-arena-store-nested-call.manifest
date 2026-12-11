@@ -1,0 +1,4 @@
+# Safety corpus cases: an explicit in-arena call's borrow exemption does not reach a nested call's borrow.
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+arena_store_explicit_arg_nested_call_reject|check-fail|tests/safety/arena_store_explicit_arg_nested_call_reject.tl|tests/safety/arena_store_explicit_arg_nested_call_reject.tl:31:22|error[E0205]: typecheck: cannot call `add-fact` here: it allocates in the active arena and may store an allocation into a global, which would outlive the arena (via add-fact)

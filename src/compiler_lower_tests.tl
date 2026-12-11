@@ -9179,14 +9179,16 @@
             (match initial
               [(I64 _) "i64"]
               [(StaticArray bytes)
-                (str_cat.str-cat
-                  "static:"
-                  (lower-test-byte-list
-                    (string.substring
-                      bytes
-                      0
-                      (ir.compiler-ir-static-data-size bytes))
-                    0))]
+                (let
+                  [bytes : String (ir.compiler-ir-payload-text bytes)]
+                  (str_cat.str-cat
+                    "static:"
+                    (lower-test-byte-list
+                      (string.substring
+                        (& bytes)
+                        0
+                        (ir.compiler-ir-static-data-size (& bytes)))
+                      0)))]
               [(RuntimeGlobal _) "runtime"]
               [(Function found)
                 (str_cat.str-cat "function:" (ir.compiler-ir-symbol-text found))]

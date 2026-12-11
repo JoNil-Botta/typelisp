@@ -876,8 +876,7 @@
     (match args
       [(ir.CompilerIrCallArgs.Sret values index)
         (if (and (>= index 0) (< index (array-length values)))
-          (ir.CompilerIrMaybeValue.Some
-            (ir.compiler-ir-array-shared-view values index))
+          (ir.CompilerIrMaybeValue.Some (array-ref values index))
           (ir.CompilerIrMaybeValue.No))]
       [_ (ir.CompilerIrMaybeValue.No)])))
 

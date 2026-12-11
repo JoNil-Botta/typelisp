@@ -431,7 +431,7 @@
     [(GlobalAddr g) (ir.CompilerIrValue.GlobalAddr g)]
     [(Global g) (ir.CompilerIrValue.Global g)]
     [(Unit) (ir.CompilerIrValue.Unit)]
-    [_ (ir.compiler-ir-clone-value v)]))
+    [_ (deref v)]))
 
 (define (call-arg-at [args : (& ir.CompilerIrCallArgs)] [i : i64]) : ir.CompilerIrValue
   (match args
@@ -2441,8 +2441,8 @@
                 [ot : i64 (cmp-op-ty ctx pi lhs rhs bty)]
                 [w : i64 (ty-w ot)]
                 [cc0 : i64 (cmp-cc op (ty-u? ot))]
-                [rl : (& c ir.CompilerIrValue) (resolve-val ctx lhs)]
-                [rr : (& c ir.CompilerIrValue) (resolve-val ctx rhs)]
+                [rl (resolve-val ctx (& lhs))]
+                [rr (resolve-val ctx (& rhs))]
                 [lhs-hit : bool
                   (match rl
                     [(Var id) (= id ldst)]
@@ -2463,7 +2463,7 @@
                       (if lhs-hit
                         cc0
                         (swap-cc cc0))]
-                    [other : (& c ir.CompilerIrValue)
+                    [other
                       (if lhs-hit
                         rr
                         rl)]
@@ -2556,8 +2556,8 @@
                     (= (ty-w bt) (ty-w lt))
                     (>= bdr 0))
                   (let
-                    [rl : (& c ir.CompilerIrValue) (resolve-val ctx lhs)]
-                    [rr : (& c ir.CompilerIrValue) (resolve-val ctx rhs)]
+                    [rl (resolve-val ctx (& lhs))]
+                    [rr (resolve-val ctx (& rhs))]
                     [rhs-hit : bool
                       (match rr
                         [(Var id) (= id ldst)]
@@ -2980,7 +2980,7 @@
         (if (>= dr 0)
           (ok-next (load! b ctx pi src t dr) ii)
           (let
-            [rv : (& c ir.CompilerIrValue) (resolve-val ctx src)]
+            [rv (resolve-val ctx src)]
             [doff : i64 (array-ref ctx.slots dst)]
             (match rv
               [(Var sid)
@@ -3237,7 +3237,7 @@
       (let
         [tb : i64 (lbl-blk ctx tl)]
         [fb : i64 (lbl-blk ctx fl)]
-        [rc : (& c ir.CompilerIrValue) (resolve-val ctx cond)]
+        [rc (resolve-val ctx (& cond))]
         (when (or (< tb 0) (< fb 0)) (return -1))
         (match (const-val rc)
           [(Some n)

@@ -572,8 +572,25 @@
               (try (select-symbol! g s (&mut libs.policy.replaceable) b node)))))))
     (Ok)))
 
-;; Root every /INCLUDE symbol admitted so far, defining it first, like the
-;; entry point. Members loaded for one may add more.
+;; Root `name` for `reason`, defining it first, like the entry point.
+(define (root!
+  [g : (&mut graph.Graph)]
+  [libs : (&mut Libraries)]
+  [s : (&mut imp.State)]
+  [inspect : (&mut Inspection)]
+  [name : (& str)]
+  [reason : gc.Root]) : graph.Status
+  (when (< (graph.global g name) 0) (try (define! g libs s inspect -1 name 0)))
+  (let
+    [id (graph.global g name)]
+    (when
+      (>= (array-ref g.symbols.slots id).section 0)
+      (graph.root! g (array-ref g.symbols.slots id).section reason))
+    (try (select-symbol! g s (&mut libs.policy.replaceable) id -1))
+    (graph.flush-roots! g)))
+
+;; Root every /INCLUDE symbol admitted so far. Members loaded for one may add
+;; more.
 (define (include!
   [g : (&mut graph.Graph)]
   [libs : (&mut Libraries)]
@@ -582,21 +599,13 @@
   (let
     [name (rc.next-include! (&mut libs.policy))]
     (while (> (string.string-length (& name)) 0)
-      (when
-        (< (graph.global g (& name)) 0)
-        (try (define! g libs s inspect -1 (& name) 0)))
-      (let
-        [id (graph.global g (& name))]
-        (when
-          (>= (array-ref g.symbols.slots id).section 0)
-          (graph.root! g (array-ref g.symbols.slots id).section (gc.Forced)))
-        (try (select-symbol! g s (&mut libs.policy.replaceable) id -1))
-        (try (graph.flush-roots! g)))
+      (try (root! g libs s inspect (& name) (gc.Forced)))
       (set! name (rc.next-include! (&mut libs.policy))))
     (Ok)))
 
 ;; Marking drives archive extraction: an unresolved relocation loads its
 ;; member, whose sections enter as typed roots before the walk continues.
+;; The caller may add roots and `mark!` again before finishing the walk.
 (define (select!
   [g : (&mut graph.Graph)]
   [libs : (&mut Libraries)]
@@ -615,6 +624,14 @@
     (try (select-symbol! g s (&mut libs.policy.replaceable) start -1))
     (try (graph.flush-roots! g)))
   (try (include! g libs s inspect))
+  (mark! g libs s inspect))
+
+;; Walk every pending root.
+(define (mark!
+  [g : (&mut graph.Graph)]
+  [libs : (&mut Libraries)]
+  [s : (&mut imp.State)]
+  [inspect : (&mut Inspection)]) : graph.Status
   (let
     [node (gc.next! (&mut g.gc))]
     (while (>= node 0)
@@ -633,5 +650,5 @@
                 (set! id (graph.winner g ref))))
             (try (select-symbol! g s (&mut libs.policy.replaceable) id node))
             (set! e (array-ref g.edges.slots e).next))))
-      (set! node (gc.next! (&mut g.gc)))))
-  (graph.gc-status (gc.finish! (&mut g.gc))))
+      (set! node (gc.next! (&mut g.gc))))
+    (Ok)))

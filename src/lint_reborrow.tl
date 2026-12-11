@@ -329,6 +329,7 @@
 ;; a generic body or a macro argument, and any dissenting check keeps it.
 (define (reborrow-collect
   [snapshot : (& snapshot facts.CompilerSemanticFacts)]
+  [path : (& str)]
   [scan : (& scan ReborrowScan)]
   [findings : lint_core.LintFindings]) : lint_core.LintFindings
   (let
@@ -359,7 +360,7 @@
                 (reborrow-pack (& fact.span))
                 -1)]
             (when
-              (>= candidate 0)
+              (and (>= candidate 0) (string.eq (& fact.path) path))
               (let
                 [kind : i64
                   (if fact.source-mutable

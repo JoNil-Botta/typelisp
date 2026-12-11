@@ -1370,10 +1370,15 @@
       [observer : tc.TcSemanticObserver
         (facts.compiler-semantic-fact-recorder-observer
           (facts.compiler-semantic-fact-recorder-new
-            "nested.tl"
-            false
-            false
-            (& (__tl_make-array i64 0))))]
+            (&
+              (__tl_make-array
+                (facts.CompilerSemanticFactSource
+                  "nested.tl"
+                  (__tl_make-array i64 0)
+                  (__tl_make-array i64 0)
+                  (__tl_make-array i64 0)
+                  false)))
+            false))]
       (tc.tc-job-state-set-semantic-observer! outer observer)
       (tc.tc-job-state-set-semantic-observer! inner (tc.TcSemanticObserver 0))
       (tc.tc-job-state-set-semantic-observer! outer observer)
@@ -1819,32 +1824,44 @@
       [inner : tc.TcJobState (tc.tc-job-state-new)]
       [discard-recorder : facts.CompilerSemanticFactRecorder
         (facts.compiler-semantic-fact-recorder-new
-          "discard.tl"
-          false
-          true
-          (& (__tl_make-array i64 0)))]
+          (&
+            (__tl_make-array
+              (facts.CompilerSemanticFactSource
+                "discard.tl"
+                (__tl_make-array i64 0)
+                (__tl_make-array i64 0)
+                (__tl_make-array i64 0)
+                false)))
+          true)]
       [discard-observer : tc.TcSemanticObserver
         (facts.compiler-semantic-fact-recorder-observer discard-recorder)]
       [full-recorder : facts.CompilerSemanticFactRecorder
         (facts.compiler-semantic-fact-recorder-new
-          "full.tl"
-          false
-          false
-          (& (__tl_make-array i64 0)))]
+          (&
+            (__tl_make-array
+              (facts.CompilerSemanticFactSource
+                "full.tl"
+                (__tl_make-array i64 0)
+                (__tl_make-array i64 0)
+                (__tl_make-array i64 0)
+                false)))
+          false)]
       [full-observer : tc.TcSemanticObserver
         (facts.compiler-semantic-fact-recorder-observer full-recorder)]
-      [cov-recorder : facts.CompilerSemanticFactRecorder
-        (facts.compiler-semantic-fact-recorder-new
-          "cov.tl"
-          false
-          true
-          (& (__tl_make-array i64 0)))]
       [cov-pos : (__tl_dyn-array i64) (__tl_make-array i64 1)]
       (set! (array-ref cov-pos 0) 1048577)
-      (facts.compiler-semantic-fact-recorder-coverage-positions!
-        cov-recorder
-        (& cov-pos))
       (let
+        [cov-recorder : facts.CompilerSemanticFactRecorder
+          (facts.compiler-semantic-fact-recorder-new
+            (&
+              (__tl_make-array
+                (facts.CompilerSemanticFactSource
+                  "cov.tl"
+                  (__tl_make-array i64 0)
+                  cov-pos
+                  (__tl_make-array i64 0)
+                  false)))
+            true)]
         [cov-observer : tc.TcSemanticObserver
           (facts.compiler-semantic-fact-recorder-observer cov-recorder)]
         (test.assert-true
@@ -1904,3 +1921,47 @@
           tc.tc-semantic-expression-observed-jobs
           0
           "expression-observed stays zero")))))
+
+(test
+  semantic-facts-each-source-keeps-its-generated-provenance
+  (with-scratch
+    (let
+      [none : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+      [recorder : facts.CompilerSemanticFactRecorder
+        (facts.compiler-semantic-fact-recorder-new
+          (&
+            (__tl_make-array
+              (facts.CompilerSemanticFactSource
+                "entry.tl"
+                (__tl_make-array i64 0)
+                (__tl_make-array i64 0)
+                (__tl_make-array i64 0)
+                false)
+              (facts.CompilerSemanticFactSource
+                "generated.tl"
+                (__tl_make-array i64 0)
+                (__tl_make-array i64 0)
+                none
+                true)))
+          true)]
+      [slot : (__tl_dyn-array facts.CompilerSemanticFactRecorderData)
+        (facts.compiler-semantic-fact-recorder-slot recorder)]
+      (facts.compiler-semantic-fact-recorder-activate!
+        (&mut (array-ref slot 0))
+        1)
+      (test.assert-true
+        (match (array-ref slot 0).source-provenance
+          [(CheckedGenerated) true]
+          [_ false])
+        "a generated non-entry source records checked-generated facts")
+      (test.assert-true
+        (string.eq (& (array-ref slot 0).request-path) "generated.tl")
+        "activation switches the requested path")
+      (facts.compiler-semantic-fact-recorder-activate!
+        (&mut (array-ref slot 0))
+        0)
+      (test.assert-true
+        (match (array-ref slot 0).source-provenance
+          [(Source) true]
+          [_ false])
+        "the entry source records source facts again"))))

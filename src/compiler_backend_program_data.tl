@@ -1222,8 +1222,9 @@
     ;; through another's), and padded to 8 bytes so the next global stays
     ;; aligned. The cell keeps the pointer every `(Array T N)` value is. A
     ;; string literal's data word is its address.
-    [(StaticArray (box bytes))
+    [(StaticArray bytes)
       (let
+        [bytes : String (compiler_ir_types.compiler-ir-payload-text bytes)]
         [payload (str_cat.str-cat ".L_tl_array_data_" (string.copy symbol))]
         (Ok
           (compiler-backend-static-data-asm
@@ -1246,8 +1247,9 @@
           (be_operand.compiler-backend-closure-descriptor-label
             (be_state.compiler-backend-symbol-text-index program-index name))
           "\n"))]
-    [(String (box text))
+    [(String text)
       (let
+        [text : String (compiler_ir_types.compiler-ir-payload-text text)]
         [n : i64 (string.string-length (& text))]
         (if (= n 0)
           (Ok "    .quad 0\n    .quad 0\n")
@@ -1258,12 +1260,14 @@
               "\n    .quad "
               (string.int->string n)
               "\n"))))]
-    [(Bytes (box text))
-      (Ok
-        (str_cat.str-cat
-          "    .quad "
-          (be_operand.compiler-backend-bytes-fat-label text)
-          "\n"))]
+    [(Bytes text)
+      (let
+        [text : String (compiler_ir_types.compiler-ir-payload-text text)]
+        (Ok
+          (str_cat.str-cat
+            "    .quad "
+            (be_operand.compiler-backend-bytes-fat-label (& text))
+            "\n")))]
     [_
       (Err
         (box
@@ -1711,11 +1715,12 @@
       (Ok (text_buf.empty))]
     [(StaticArray bytes)
       (let
+        [bytes : String (compiler_ir_types.compiler-ir-payload-text bytes)]
         [payload : String
           (str_cat.str-cat ".L_tl_array_data_" (string.copy symbol))]
         (mir_obj.mir-data-sink-push-word-symbol! sink (& payload) 0 8)
         (mir_obj.mir-data-sink-push-label! sink (& payload))
-        (compiler-backend-emit-static-data-direct! sink bytes)
+        (compiler-backend-emit-static-data-direct! sink (& bytes))
         (Ok (text_buf.empty)))]
     [(or (Global name) (GlobalAddr name))
       (let
@@ -1734,20 +1739,23 @@
         (Ok (text_buf.empty)))]
     [(String text)
       (let
-        [n : i64 (string.string-length text)]
+        [text : String (compiler_ir_types.compiler-ir-payload-text text)]
+        [n : i64 (string.string-length (& text))]
         (if (= n 0)
           (begin
             (mir_obj.mir-data-sink-push-word-const! sink 0 8)
             (mir_obj.mir-data-sink-push-word-const! sink 0 8))
           (let
             [data-label : String
-              (be_facts.compiler-backend-string-data-label text)]
+              (be_facts.compiler-backend-string-data-label (& text))]
             (mir_obj.mir-data-sink-push-word-symbol! sink (& data-label) 0 8)
             (mir_obj.mir-data-sink-push-word-const! sink n 8)))
         (Ok (text_buf.empty)))]
     [(Bytes text)
       (let
-        [fat-label : String (be_operand.compiler-backend-bytes-fat-label text)]
+        [text : String (compiler_ir_types.compiler-ir-payload-text text)]
+        [fat-label : String
+          (be_operand.compiler-backend-bytes-fat-label (& text))]
         (mir_obj.mir-data-sink-push-word-symbol! sink (& fat-label) 0 8)
         (Ok (text_buf.empty)))]
     [_

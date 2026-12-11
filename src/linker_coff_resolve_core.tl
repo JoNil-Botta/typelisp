@@ -1,6 +1,7 @@
 ;; Link-wide AMD64 COFF symbol policy (#7102) over the shared static graph:
 ;; COMDAT leaders, weak-external and /ALTERNATENAME aliases, /INCLUDE roots,
-;; /FAILIFMISMATCH pairs and /DEFAULTLIB suppression. The checked readers
+;; /FAILIFMISMATCH pairs, /DEFAULTLIB suppression and /EXPORT collection.
+;; The checked readers
 ;; (linker_coff_object_reader, linker_coff_directive_reader) decide only
 ;; well-formedness; linker_pe_input admits each object through this policy and
 ;; linker_pe_resolve applies its aliases, roots and library checks while
@@ -27,6 +28,9 @@
 ;;   a duplicate.
 ;; - /ALTERNATENAME:from=to applies only to a name with no weak alias, after
 ;;   the archives cannot define it; conflicting pairs fail.
+;; - /EXPORT records are kept with their object or member provenance, in
+;;   admission order; linker_pe_static normalizes them through
+;;   linker_pe_export_policy once marking settles and roots their targets.
 ;; - /DEFAULTLIB must name a library on the link unless a /NODEFAULTLIB
 ;;   admitted before it suppresses it, as in lld-link; the internal linker
 ;;   searches no path.
@@ -50,6 +54,8 @@
 (import (vector.vector Named core) as named)
 (import (vector.vector i64 core) as ints)
 (import (vector.vector String core) as strings)
+(import linker_coff_directive_reader as dr)
+(import (vector.vector dr.CoffDirectiveRecord core) as records)
 
 ;; IMAGE_COMDAT_SELECT_* values.
 (define no-duplicates : i64
@@ -127,7 +133,9 @@
   ;; Selected names whose winner a later input may still replace.
   (replaceable names.Map)
   ;; Pairs: a graph symbol binding an alias, and its `aliases` index.
-  (bound ints.Vec))
+  (bound ints.Vec)
+  ;; /EXPORT records not yet taken by the export fixpoint.
+  (exports records.Vec))
 
 (define (new) : Policy
   (Policy
@@ -146,7 +154,8 @@
     (named.new)
     0
     (names.with-capacity 8)
-    (ints.new)))
+    (ints.new)
+    (records.new)))
 
 (define (index [map : (& names.Map)] [name : (& str)]) : i64
   (names.lookup-value-or (names.get-borrowed map name) -1))
@@ -459,6 +468,9 @@
             (explain.section-input-label (& g.explain) origin)
             " has value "
             (explain.quoted value)))))))
+
+(define (export! [p : (&mut Policy)] [record : dr.CoffDirectiveRecord]) : unit
+  (records.push-ref! (&mut p.exports) record))
 
 (define (include! [p : (&mut Policy)] [name : (& str)] [origin : i64]) : unit
   (named.push-ref! (&mut p.includes) (Named (string.copy name) "" origin)))

@@ -3804,11 +3804,14 @@
   (define (compiler-driver-cfgs-match-default?
     [actual : sym_i64_env.SymI64Env]
     [target : be_state.CompilerBackendTarget]) : bool
+    ;; The embedded prelude surface is produced without `compiler-backtrace`,
+    ;; so a debug job's cfgs must not match its default configuration.
     (let
       [expected : sym_i64_env.SymI64Env
-        (compiler-driver-target-cfgs
+        (compiler-driver-target-cfgs-with-debug
           target
-          (compiler_parse_core.compiler-cfg-empty))]
+          (compiler_parse_core.compiler-cfg-empty)
+          false)]
       (and
         (compiler-driver-cfg-bindings-match? actual expected)
         (compiler-driver-cfg-bindings-match? expected actual)))))
@@ -4708,11 +4711,9 @@
             (& state.parser-state)))
         unit)]
     [parse-cfgs : sym_i64_env.SymI64Env
-      (if (!= (compiler_parse_core.compiler-parse-control-from-cfg cfgs) 0)
-        cfgs
-        (compiler_parse_core.compiler-parse-state-cfgs
-          (& state.parser-state)
-          cfgs))]
+      (compiler_parse_core.compiler-parse-state-cfgs-unless-attached
+        (& state.parser-state)
+        cfgs)]
     [load-start : i64 (events.compiler-phase-start)]
     ;; The sysroot archive is compiled for the executable code model (non-PIC),
     ;; so shared-object compiles stay on source stdlib.

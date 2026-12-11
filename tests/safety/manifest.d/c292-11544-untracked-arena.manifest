@@ -39,8 +39,8 @@ c292_11544_ambient_alias_ok|run-exit|tests/safety/c292_11544_ambient_alias_ok.tl
 c292_11544_forged_brand_reject|check-fail|tests/safety/c292_11544_forged_brand_reject.tl|-|scoped-region and lifetime-parameterized values cannot cross thread boundaries
 c292_11544_forged_brand_value_reject|check-fail|tests/safety/c292_11544_forged_brand_value_reject.tl|-|scoped-region and lifetime-parameterized values cannot cross thread boundaries
 c292_11544_phase_before_spawn_reject|check-fail|tests/safety/c292_11544_phase_before_spawn_reject.tl|-|it holds an arena of unknown origin
-c292_11544_phase_helper_reject|check-fail|tests/safety/c292_11544_phase_helper_reject.tl|-|arena.rewind-safe! requires a direct arena phase token
-c292_11544_phase_struct_reject|check-fail|tests/safety/c292_11544_phase_struct_reject.tl|-|arena.rewind-safe! requires a direct arena phase token
+c292_11544_phase_helper_reject|check-fail|tests/safety/c292_11544_phase_helper_reject.tl|-|error[E0212]: typecheck: arena.rewind-safe! requires a direct arena phase token
+c292_11544_phase_struct_reject|check-fail|tests/safety/c292_11544_phase_struct_reject.tl|-|error[E0212]: typecheck: arena.rewind-safe! requires a direct arena phase token
 c292_11544_phase_closure_reject|check-fail|tests/safety/c292_11544_phase_closure_reject.tl|-|cannot end an arena reached through `ph`, which the closure captures
 c292_11544_task_lambda_phase_reject|check-fail|tests/safety/c292_11544_task_lambda_phase_reject.tl|-|a spawned worker cannot rewind an arena it captures
 c292_11544_task_own_phase_ok|run-exit|tests/safety/c292_11544_task_own_phase_ok.tl|42|-

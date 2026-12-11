@@ -73501,37 +73501,39 @@
         (tc-expr-var-name-id-ref
           (tc-context-expr-segment-bases ctx)
           (& phase-expr))]
-      (if (>= pid 0)
-        (match (tc-arena-phase-token-region-active env pid)
-          [(Some _)
-            (match (tc-arena-phase-token-owner-active env pid)
-              [(Some owner)
-                (if (tc-active-region-owned-by-arena-id? env owner)
-                  (Err
-                    (tc-ctx-locate-error
-                      ctx
-                      (& phase-expr)
-                      (tc-kind-message
-                        (ArenaOwnership)
-                        "typecheck: arena.rewind-safe! cannot run inside the arena it rewinds")))
-                  (Ok (Unit)))]
-              [(No) (Ok (Unit))])]
-          [(No)
-            (Err
-              (tc-ctx-locate-error
-                ctx
-                (& phase-expr)
-                "typecheck: arena.rewind-safe! requires a direct arena phase token"))])
-        (Err
-          (tc-ctx-locate-error
-            ctx
-            (& phase-expr)
-            "typecheck: arena.rewind-safe! requires a direct arena phase token"))))
+      [region : TcMaybeNameId
+        (if (>= pid 0)
+          (tc-arena-phase-token-region-active env pid)
+          (No))]
+      (match region
+        [(Some _)
+          (match (tc-arena-phase-token-owner-active env pid)
+            [(Some owner)
+              (if (tc-active-region-owned-by-arena-id? env owner)
+                (Err
+                  (tc-ctx-locate-error
+                    ctx
+                    (& phase-expr)
+                    (tc-kind-message
+                      (ArenaOwnership)
+                      "typecheck: arena.rewind-safe! cannot run inside the arena it rewinds")))
+                (Ok (Unit)))]
+            [(No) (Ok (Unit))])]
+        [(No)
+          (Err
+            (tc-ctx-locate-error
+              ctx
+              (& phase-expr)
+              (tc-kind-message
+                (ArenaOwnership)
+                "typecheck: arena.rewind-safe! requires a direct arena phase token")))]))
     (Err
       (tc-ctx-locate-error
         ctx
         (& phase-expr)
-        "typecheck: arena.rewind-safe! phase must be ArenaPhase"))))
+        (tc-kind-message
+          (ArenaOwnership)
+          "typecheck: arena.rewind-safe! phase must be ArenaPhase")))))
 
 ;; A brand a safe destroy or an `:invalidate` call may end: a local arena's
 ;; generated brand, or a lifetime the enclosing body's parameters invalidate.

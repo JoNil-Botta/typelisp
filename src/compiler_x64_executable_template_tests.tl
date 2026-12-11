@@ -211,11 +211,11 @@
         "bounded all-row construction capacity")
       (test.assert-i64-eq
         event-count
-        4411
+        4515
         "reviewed ordered control/frame event count")
       (test.assert-i64-eq
         event-bytes
-        26051
+        26295
         "reviewed event-transcript byte count")
       (test.assert-i64-eq
         pinned-payloads

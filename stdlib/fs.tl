@@ -22,7 +22,6 @@
 ;#     (fs.path-join (& left) (& right))))
 ;# ```
 (cfg test (import stdlib.byte_buf))
-(cfg (not windows) (import stdlib.clone))
 (import stdlib.byte_buf_core)
 (import stdlib.comptime)
 (import stdlib.env)
@@ -1252,52 +1251,6 @@
         (ptr-read (ptr-offset ptr offset)))
       : i64)))
 
-;: Return true when a directory entry name is `.` or `..`. The caller must
-;: provide at least three readable initialized bytes or an earlier NUL.
-(unsafe
-  (define (read-dir-dot-entry? [name : (Ptr u8)]) : bool
-    (if (!=
-      (unsafe
-        (stdlib.fs.c-string-byte name 0))
-      46)
-      false
-      (let
-        [second : i64
-          (unsafe
-            (stdlib.fs.c-string-byte name 1))]
-        (if (= second 0)
-          true
-          (if (= second 46)
-            (=
-              (unsafe
-                (stdlib.fs.c-string-byte name 2))
-              0)
-            false))))))
-
-;: Append one non-dot entry name plus a newline to `out`. The caller must
-;: provide a live initialized NUL-terminated byte sequence.
-(unsafe
-  (define (read-dir-append-entry!
-    [out : (&mut out byte_buf_core.ByteBufBuilder)]
-    [name : (Ptr u8)]) : unit
-    (if (unsafe
-      (stdlib.fs.read-dir-dot-entry? name))
-      unit
-      (let
-        [i : i64 0]
-        [done : bool false]
-        (while (not done)
-          (let
-            [byte : u8
-              (unsafe
-                (ptr-read (ptr-offset name i)))]
-            (if (= (cast byte : i64) 0)
-              (set! done true)
-              (begin
-                (__tl_array-push! out.slots byte)
-                (set! i (+ i 1))))))
-        (__tl_array-push! out.slots (cast 10 : u8))))))
-
 ;: Append a raw entry name only when its terminator occurs within `capacity`.
 ;: The caller must prove that `name` addresses that many initialized bytes.
 (unsafe
@@ -1343,15 +1296,16 @@
               true
               (let
                 [index : i64 0]
+                (byte_buf_core.byte-buf-builder-reserve out (+ len 1))
                 (while (< index len)
-                  (__tl_array-push!
-                    out.slots
+                  (byte_buf_core.byte-buf-builder-push
+                    out
                     (cast
                       (unsafe
                         (c-string-byte name index))
                       : u8))
                   (set! index (+ index 1)))
-                (__tl_array-push! out.slots separator)
+                (byte_buf_core.byte-buf-builder-push out separator)
                 true))))))))
 
 ;: A complete directory scan payload or the status of a failed scan.
@@ -1360,9 +1314,8 @@
   (DirectoryError i64))
 
 ;: Convert the accumulated directory entry bytes into a String.
-(define (read-dir-bytes-string [out : (&mut out byte_buf_core.ByteBufBuilder)]) : String
-  (set! out.len (array-length out.slots))
-  (byte_buf_core.byte-buf-builder-finish-string (& out)))
+(define (read-dir-bytes-string [out : (& out byte_buf_core.ByteBufBuilder)]) : String
+  (byte_buf_core.byte-buf-builder-finish-string out))
 
 ;: Read the Linux `d_reclen` field from a `linux_dirent64` record.
 (cfg
@@ -1418,13 +1371,13 @@
 (cfg
   (not windows)
   (define (linux-read-dir-append-page!
-    [buf : (__tl_dyn-array u8)]
+    [buf : (& buf (__tl_dyn-array u8))]
     [read-count : i64]
     [out : (&mut out byte_buf_core.ByteBufBuilder)]
     [separator : u8]) : bool
     (let
       [buffer-len : i64 (array-length buf)]
-      [base : (Ptr u8) (io.array-const-ptr buf)]
+      [base : (Ptr u8) (io.array-const-ptr (deref buf))]
       [offset : i64 0]
       (if (or (< read-count 0) (> read-count buffer-len))
         false
@@ -1473,15 +1426,15 @@
             (cond
               [(< count 0) (return (DirectoryError (io.last-error-code)))]
               [(= count 0)
-                (return (DirectoryPayload (read-dir-bytes-string (&mut out))))]
+                (return (DirectoryPayload (read-dir-bytes-string (& out))))]
               [(not
                   (linux-read-dir-append-page!
-                    (clone.deep buf)
+                    (& buf)
                     count
                     (&mut out)
                     separator))
                 (return (DirectoryError io.io-status-io-error))]
-              [(> (array-length out.slots) byte-limit)
+              [(> out.len byte-limit)
                 (return (DirectoryError io.io-status-io-error))]
               [else unit])))
         (DirectoryError io.io-status-io-error)))))
@@ -1665,7 +1618,7 @@
               [(= closed (cast 0 : i32))
                 (DirectoryError
                   (fs-windows-nonzero-status (fs-windows-last-error-status)))]
-              [else (DirectoryPayload (read-dir-bytes-string (&mut out)))])))))))
+              [else (DirectoryPayload (read-dir-bytes-string (& out)))])))))))
 
 ;: Return the host status code for reading a directory listing.
 (define (read-dir-status [path : String]) : i64
@@ -4182,11 +4135,11 @@
         (byte_buf_core.ByteBufBuilder (__tl_make-array u8 0) 0)]
       [valid-result : bool
         (linux-read-dir-append-page!
-          (clone.deep valid)
+          (& valid)
           24
           (&mut valid-out)
           (cast '\n' : u8))]
-      [valid-text : String (read-dir-bytes-string (&mut valid-out))]
+      [valid-text : String (read-dir-bytes-string (& valid-out))]
       [short : (__tl_dyn-array u8) (fs-test-linux-dirent-page 19 true)]
       [short-out : byte_buf_core.ByteBufBuilder
         (byte_buf_core.ByteBufBuilder (__tl_make-array u8 0) 0)]
@@ -4202,18 +4155,22 @@
         "a\n"
         "valid Linux dirent name")
       (test.assert-false
-        (linux-read-dir-append-page! short 24 (&mut short-out) (cast '\n' : u8))
+        (linux-read-dir-append-page!
+          (& short)
+          24
+          (&mut short-out)
+          (cast '\n' : u8))
         "short Linux dirent record rejected")
       (test.assert-false
         (linux-read-dir-append-page!
-          unterminated
+          (& unterminated)
           24
           (&mut unterminated-out)
           (cast '\n' : u8))
         "unterminated Linux dirent name rejected")
       (test.assert-false
         (linux-read-dir-append-page!
-          oversized
+          (& oversized)
           25
           (&mut oversized-out)
           (cast '\n' : u8))

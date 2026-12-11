@@ -6813,6 +6813,10 @@
   (cbi.compiler-builtin-refresh!)
   cbi.compiler-builtin-id-tl-alloc)
 
+(define (lower-tl-alloc-tail-symbol) : i64
+  (cbi.compiler-builtin-refresh!)
+  cbi.compiler-builtin-id-tl-alloc-tail)
+
 (define (lower-tl-oob-abort-symbol) : i64
   (cbi.compiler-builtin-refresh!)
   cbi.compiler-builtin-id-tl-oob-abort)
@@ -46305,22 +46309,18 @@
                                               (Jump header-label))
                                             exit-label)])])])]))]))])])])]))
 
+;; Store the pushed value at `buf[old-len]` and publish `{buf, new-len}` to the
+;; inline descriptor.
 (define (lower-array-push-finish
   [ctx : tc_core.TcContext]
   [state : LowerState]
   [arr-value : ir.CompilerIrValue]
-  [old-buf : ir.CompilerIrValue]
   [old-len : (& ir.CompilerIrValue)]
-  [new-buf : (& ir.CompilerIrValue)]
+  [buf : ir.CompilerIrValue]
   [new-len : ir.CompilerIrValue]
   [elem-ty : (& ast.AstType)]
   [value-ir : ir.CompilerIrValue]) : LowerExpr
-  (match (lower-emit-elem-addr-gep
-    ctx
-    (lower-array-push-copy-loop ctx state old-buf new-buf old-len elem-ty)
-    new-buf
-    old-len
-    elem-ty)
+  (match (lower-emit-elem-addr-gep ctx state (& buf) old-len elem-ty)
     [(Expr tail-gep-state tail-ptr _)
       (Expr
         (lower-store-at-offset
@@ -46333,7 +46333,7 @@
               (ast.clone-ast-type elem-ty))
             arr-value
             0
-            new-buf
+            buf
             (U64))
           arr-value
           8
@@ -46342,6 +46342,26 @@
         Unit
         (Unit))]))
 
+;; Round a byte count up to `tl_alloc`'s 8-byte allocation granule.
+(define (lower-array-push-granule-bytes
+  [state : LowerState]
+  [bytes : (& ir.CompilerIrValue)]) : LowerExpr
+  (match (lower-emit-binop-borrowed state Add bytes (& (I64 7)) (& (I64)))
+    [(Expr add-state padded _)
+      (lower-emit-binop add-state BitAnd padded (I64 -8) (I64))]))
+
+;; Grow the element buffer by one element. The arena bump-allocates, so when
+;; the old buffer ends exactly at the current arena segment's bump cursor,
+;; claiming the extra granule bytes extends it in place: a run of pushes with
+;; no interleaved allocation is amortized O(1) instead of copying the whole
+;; buffer each time. `tl_alloc_tail(old-end, new-span - old-span)` claims them
+;; only in that case (a delta of 0, a push that stays in the old granule, claims
+;; nothing) and returns `old-end`, else 0 having claimed nothing. A buffer in
+;; another arena or segment, or in static data, never ends at the cursor. Safe
+;; code never holds a second descriptor of a dynamic array (they are move-only),
+;; so no alias can observe the extension; a descriptor byte-copied with unsafe
+;; `ptr-read` is a move of it under the unsafe contract. When the claim fails,
+;; the elements are copied into a fresh `new-len` buffer.
 (define (lower-array-push-alloc-buffer
   [ctx : tc_core.TcContext]
   [state : LowerState]
@@ -46356,24 +46376,131 @@
       (match (lower-emit-binop-borrowed
         len-state
         Mul
-        (& new-len)
+        (& old-len)
         (& (I64 elem-size))
         (& (I64)))
-        [(Expr byte-state byte-count _)
-          (match (lower-state-alloc-var byte-state)
-            [(Alloc buf-alloc buf-var)
-              (lower-array-push-finish
-                ctx
-                (lower-state-emit
-                  buf-alloc
-                  (Call buf-var (lower-tl-alloc-symbol) (One byte-count) (U64)))
-                arr-value
-                old-buf
-                (& old-len)
-                (& (Var buf-var))
-                new-len
-                (& elem-ty)
-                value-ir)])])]))
+        [(Expr old-bytes-state old-bytes _)
+          (match (lower-emit-binop-borrowed
+            old-bytes-state
+            Mul
+            (& new-len)
+            (& (I64 elem-size))
+            (& (I64)))
+            [(Expr new-bytes-state new-bytes _)
+              (match (lower-array-push-granule-bytes
+                new-bytes-state
+                (& old-bytes))
+                [(Expr old-span-state old-span _)
+                  (match (lower-array-push-granule-bytes
+                    old-span-state
+                    (& new-bytes))
+                    [(Expr new-span-state new-span _)
+                      (match (lower-emit-binop
+                        new-span-state
+                        Sub
+                        new-span
+                        (ir.compiler-ir-clone-value (& old-span))
+                        (I64))
+                        [(Expr delta-state delta _)
+                          (match (lower-emit-gep
+                            delta-state
+                            (& old-buf)
+                            old-span
+                            (& (U8)))
+                            [(Expr end-state old-end _)
+                              (match (lower-state-alloc-var end-state)
+                                [(Alloc claim-alloc claim-var)
+                                  (match (lower-emit-binop
+                                    (lower-state-emit
+                                      claim-alloc
+                                      (Call
+                                        claim-var
+                                        (lower-tl-alloc-tail-symbol)
+                                        (ir.compiler-ir-call-args-from-seq
+                                          (&
+                                            (ir.compiler-ir-value-seq2
+                                              old-end
+                                              delta)))
+                                        (U64)))
+                                    Ne
+                                    (Var claim-var)
+                                    (I64 0)
+                                    (U64))
+                                    [(Expr same-state at-tail _)
+                                      (lower-array-push-extend-or-copy
+                                        ctx
+                                        same-state
+                                        at-tail
+                                        arr-value
+                                        old-buf
+                                        old-len
+                                        new-len
+                                        new-bytes
+                                        elem-ty
+                                        value-ir)])])])])])])])])]))
+
+(define (lower-array-push-extend-or-copy
+  [ctx : tc_core.TcContext]
+  [state : LowerState]
+  [at-tail : ir.CompilerIrValue]
+  [arr-value : ir.CompilerIrValue]
+  [old-buf : ir.CompilerIrValue]
+  [old-len : ir.CompilerIrValue]
+  [new-len : ir.CompilerIrValue]
+  [new-bytes : ir.CompilerIrValue]
+  [elem-ty : ast.AstType]
+  [value-ir : ir.CompilerIrValue]) : LowerExpr
+  (match (lower-state-fresh-label state "array_push_extend")
+    [(Label extend-label-state extend-label)
+      (match (lower-state-fresh-label extend-label-state "array_push_copy")
+        [(Label copy-label-state copy-label)
+          (match (lower-state-fresh-label copy-label-state "array_push_store")
+            [(Label store-label-state store-label)
+              (match (lower-state-alloc-var store-label-state)
+                [(Alloc buf-alloc buf-var)
+                  (match (lower-state-alloc-var
+                    (lower-state-finish-block
+                      (lower-state-emit
+                        (lower-state-emit
+                          (lower-state-finish-block
+                            (lower-state-emit
+                              buf-alloc
+                              (Branch at-tail extend-label copy-label))
+                            extend-label)
+                          (Mov
+                            buf-var
+                            (ir.compiler-ir-clone-value (& old-buf))
+                            (U64)))
+                        (Jump store-label))
+                      copy-label))
+                    [(Alloc fresh-alloc fresh-var)
+                      (lower-array-push-finish
+                        ctx
+                        (lower-state-finish-block
+                          (lower-state-emit
+                            (lower-state-emit
+                              (lower-array-push-copy-loop
+                                ctx
+                                (lower-state-emit
+                                  fresh-alloc
+                                  (Call
+                                    fresh-var
+                                    (lower-tl-alloc-symbol)
+                                    (One new-bytes)
+                                    (U64)))
+                                old-buf
+                                (& (Var fresh-var))
+                                (& old-len)
+                                (& elem-ty))
+                              (Mov buf-var (Var fresh-var) (U64)))
+                            (Jump store-label))
+                          store-label)
+                        arr-value
+                        (& old-len)
+                        (Var buf-var)
+                        new-len
+                        (& elem-ty)
+                        value-ir)])])])])]))
 
 (define (lower-array-push-after-max-check
   [ctx : tc_core.TcContext]
@@ -46412,10 +46539,11 @@
         [(Expr buf-state old-buf _)
           (let
             [elem-size : i64 (lower-type-size ctx elem-ty)]
+            ;; Bounded so the granule-rounded new byte count cannot overflow.
             [max-old-len : i64
               (if (= elem-size 0)
                 9223372036854775806
-                (- (/ 9223372036854775807 elem-size) 1))]
+                (- (/ 9223372036854775800 elem-size) 1))]
             (match (lower-state-fresh-label buf-state "array_push_alloc")
               [(Label alloc-label-state alloc-label)
                 (match (lower-state-fresh-label
@@ -46460,9 +46588,10 @@
         [(ResultLowerStorePlace.Err error) (ResultLowerStorePlace.Err error)])]
     [_ (ResultLowerStorePlace.Ok state place)]))
 
-;; `(__tl_array-push! arr value)` -> allocate a new element buffer in the active
-;; arena, copy old elements, append `value`, and update the inline 16B `{ptr, len}`
-;; descriptor at the captured mutable place.
+;; `(__tl_array-push! arr value)` -> extend the element buffer in place when it
+;; is the active arena's last allocation, else copy it into a new buffer there;
+;; append `value` and update the inline 16B `{ptr, len}` descriptor at the
+;; captured mutable place.
 (define (lower-array-push
   [scope : LowerExprScope]
   [state : LowerState]

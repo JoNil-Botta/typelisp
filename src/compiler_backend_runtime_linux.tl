@@ -1067,6 +1067,20 @@ tl_backtrace_stack_set:
 
 ")
 
+;; `tl_alloc_tail(end, delta)` (see runtime_common). A segment's usable end is
+;; its fixed end, so a claim past it fails and the caller copies into a fresh
+;; segment.
+(define (compiler-backend-runtime-linux-alloc-tail-functions [profile : bool]) : String
+  (runtime_common.compiler-backend-runtime-alloc-tail-function
+    (& (compiler-backend-current-arena-load "%r8"))
+    (& (compiler-backend-runtime-usable-end-offset))
+    (& "%rdi")
+    (& "%rsi")
+    true
+    profile
+    (& ".L_tl_alloc_tail_fail")
+    ""))
+
 ;; `tl_alloc_zeroed(bytes)`: the backend fuses an allocation and its zero fill
 ;; into this one entry. An exhausted segment tail-jumps into `tl_alloc`'s
 ;; new-segment path: its buffer comes from a fresh, zero-filled mapping, so it
@@ -1217,7 +1231,8 @@ tl_backtrace_stack_set:
             profile
             debug-text)
           (compiler-backend-runtime-linux-aligned-alloc-functions-base)
-          (compiler-backend-runtime-linux-alloc-zeroed-functions profile)))
+          (compiler-backend-runtime-linux-alloc-zeroed-functions profile)
+          (compiler-backend-runtime-linux-alloc-tail-functions profile)))
       (compiler-backend-runtime-linux-render
         closed
         (and

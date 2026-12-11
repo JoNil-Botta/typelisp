@@ -653,6 +653,7 @@ surface:test	lsp/keyword,parser/declaration,parser/dispatch	-	-	public	unassesse
 surface:tl_alloc	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	runtime-symbol	unassessed	src/compiler_builtin_ids.tl
 surface:tl_alloc_aligned	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	runtime-symbol	unassessed	src/compiler_builtin_ids.tl
 surface:tl_alloc_global	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	runtime-symbol	unassessed	src/compiler_builtin_ids.tl
+surface:tl_alloc_tail	builtin/fixed	-	-	compiler-private	safe	unavailable	src/compiler_backend_runtime_common.tl	-	-	-	-	-	runtime-symbol	linux-x86_64,windows-x86_64	src/compiler_builtin_ids.tl
 surface:tl_alloc_zeroed	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	runtime-symbol	unassessed	src/compiler_builtin_ids.tl
 surface:tl_arena_current	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	runtime-symbol	unassessed	src/compiler_builtin_ids.tl
 surface:tl_arena_debug_assert_pool_install	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	runtime-symbol	unassessed	src/compiler_builtin_ids.tl

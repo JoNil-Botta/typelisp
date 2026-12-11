@@ -94,6 +94,8 @@ consistent raw-pointer atomics (`atomic-load`, `atomic-store!`,
 elements. Inside `unsafe`, `(deref p).field` reads one field of a raw
 pointer's struct pointee in place, and `(set! (deref p).field v)` stores one
 through a `(MutPtr T)`; `ptr-read` and `ptr-write!` copy the whole pointee.
+A raw byte copy of a dynamic-array descriptor is a move of that array (SPEC
+5.20): the source must not be used again.
 
 Borrowed Slice references are not C `extern` parameter or return types. A C
 boundary must spell an explicit `(Ptr T)` or `(MutPtr T)` plus a scalar length;

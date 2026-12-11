@@ -1245,7 +1245,6 @@ reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-clear-current-tre
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-clear-current-tree	surface:>
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-clear-current-tree	surface:>=
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-clear-current-tree	surface:__tl_array-data
-reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-clear-current-tree	surface:__tl_array-push!
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-clear-current-tree	surface:__tl_array-set!
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-clear-current-tree	surface:__tl_box-take
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-clear-current-tree	surface:__tl_make-array
@@ -1284,7 +1283,6 @@ reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-clear-owned-direc
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-clear-owned-directory	surface:>
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-clear-owned-directory	surface:>=
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-clear-owned-directory	surface:__tl_array-data
-reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-clear-owned-directory	surface:__tl_array-push!
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-clear-owned-directory	surface:__tl_array-set!
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-clear-owned-directory	surface:__tl_box-take
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-clear-owned-directory	surface:__tl_make-array
@@ -1323,7 +1321,6 @@ reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-clear-owned-entry
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-clear-owned-entry	surface:>
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-clear-owned-entry	surface:>=
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-clear-owned-entry	surface:__tl_array-data
-reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-clear-owned-entry	surface:__tl_array-push!
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-clear-owned-entry	surface:__tl_array-set!
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-clear-owned-entry	surface:__tl_box-take
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-clear-owned-entry	surface:__tl_make-array
@@ -2177,7 +2174,6 @@ reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-remove-owned-tree
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-remove-owned-tree	surface:>
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-remove-owned-tree	surface:>=
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-remove-owned-tree	surface:__tl_array-data
-reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-remove-owned-tree	surface:__tl_array-push!
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-remove-owned-tree	surface:__tl_array-set!
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-remove-owned-tree	surface:__tl_box-take
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-remove-owned-tree	surface:__tl_make-array
@@ -2216,7 +2212,6 @@ reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-remove-tree	surfa
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-remove-tree	surface:>
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-remove-tree	surface:>=
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-remove-tree	surface:__tl_array-data
-reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-remove-tree	surface:__tl_array-push!
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-remove-tree	surface:__tl_array-set!
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-remove-tree	surface:__tl_box-take
 reaches-operation	function:stdlib.fs_rooted_linux/linux-rooted-remove-tree	surface:__tl_make-array

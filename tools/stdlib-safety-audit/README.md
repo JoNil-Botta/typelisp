@@ -282,7 +282,8 @@ group: a row belongs to the source file that declares its first ID, and the
 authority rows stay together. `profiles.d/<source>.tsv`, at the source's
 stdlib-relative path (`roots.tsv` for the root program), holds one
 `profile<TAB>name<TAB>SHA-256` row for each profile with rows from that
-source. `profiles.d/authority.tsv` commits each profile's authority rows.
+source. `profiles.d/authority.d/<profile>.tsv` commits that profile's
+authority rows.
 A change to one module rewrites only its own shard, so changes to independent
 modules do not edit the same commitment. The stream header `profile<TAB>id`
 identifies the body and is outside the hashes.

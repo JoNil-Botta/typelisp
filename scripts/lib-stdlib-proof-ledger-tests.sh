@@ -71,7 +71,7 @@ test_census
 test_policy_snapshot() (
     pinned=$w/pinned-join; generated=$w/generated-join; rows=$w/join-fixture
     graph=$w/join-fixture.graph
-    mkdir -p "$pinned/profiles.d/nested" "$rows"
+    mkdir -p "$pinned/profiles.d/nested" "$pinned/profiles.d/authority.d" "$rows"
     printf 'decl\tfunction:%s\tfunction\t%s\t1\t1\tordinary\t-\t-\t-\n' \
         zero stdlib/zero.tl other stdlib/nested/other.tl root "$tool/roots.tl" > "$graph"
     printf 'authority-columns\tid\tsafety\n' > "$rows/linux-0.rows"
@@ -80,7 +80,7 @@ test_policy_snapshot() (
     printf 'operation\tfunction:other\tsurface:+\tsafe\noperation\tfunction:root\tsurface:+\tsafe\n' >> "$rows/linux-0.rows"
 
     # Precomputed from the literal LF slices, including their final newlines.
-    printf 'profile\tlinux-0\t3182d372b3794f1fc47e8fa8164de3170c220f5cb31a80286c34edc3b7bb227a\n' > "$pinned/profiles.d/authority.tsv"
+    printf 'profile\tlinux-0\t3182d372b3794f1fc47e8fa8164de3170c220f5cb31a80286c34edc3b7bb227a\n' > "$pinned/profiles.d/authority.d/linux-0.tsv"
     printf 'profile\tlinux-0\t74e7ccaf70d4d17a7d9af5946d385d079efaed89ecadc71695b2fc543228cea8\n' > "$pinned/profiles.d/zero.tl.tsv"
     printf 'profile\tlinux-0\te0c71de15edf1b5af9f6de882061c7fcc7e4234410fba02137337523874ccf0c\n' > "$pinned/profiles.d/nested/other.tl.tsv"
     printf 'profile\tlinux-0\t90f5a7e569c98c3cfe4d5cc7eee5040cec944d1c8c07f6dfab0e4aa98a45af92\n' > "$pinned/profiles.d/roots.tsv"
@@ -98,15 +98,16 @@ test_policy_snapshot() (
         check_policy_snapshot "$pinned" "$generated"
     }
     check_join_fixture
-    shard=$pinned/profiles.d/nested/other.tl.tsv
-    mv "$shard" "$w/saved-commitment"
-    expect_failure 'missing or orphan policy snapshot file' check_join_fixture
-    cp "$w/saved-commitment" "$pinned/profiles.d/orphan.tl.tsv"
-    expect_failure 'missing or orphan policy snapshot file' check_join_fixture
-    mv "$pinned/profiles.d/orphan.tl.tsv" "$shard"
-    sed 's/[0-9a-f]$/0/' "$w/saved-commitment" > "$shard"
-    expect_failure 'boundary projection drift' check_join_fixture
-    mv "$w/saved-commitment" "$shard"
+    for shard in "$pinned/profiles.d/nested/other.tl.tsv" "$pinned/profiles.d/authority.d/linux-0.tsv"; do
+        mv "$shard" "$w/saved-commitment"
+        expect_failure 'missing or orphan policy snapshot file' check_join_fixture
+        cp "$w/saved-commitment" "${shard%/*}/orphan.tsv"
+        expect_failure 'missing or orphan policy snapshot file' check_join_fixture
+        mv "${shard%/*}/orphan.tsv" "$shard"
+        sed 's/[0-9a-f]$/0/' "$w/saved-commitment" > "$shard"
+        expect_failure 'boundary projection drift' check_join_fixture
+        mv "$w/saved-commitment" "$shard"
+    done
     check_join_fixture
     cp "$rows/linux-0.rows" "$w/policy-original"
     for mutation in missing extra duplicate owner unowned; do
@@ -133,7 +134,7 @@ test_policy_snapshot() (
     expect_failure 'boundary authority drift' check_join_fixture
     mv "$rows/linux-0.rows" "$rows/windows-0.rows"
     cp "$w/policy-original" "$rows/windows-0.rows"
-    expect_failure 'boundary projection drift' check_join_fixture
+    expect_failure 'missing or orphan policy snapshot file' check_join_fixture
 )
 test_policy_snapshot
 # Exercise the same charging and allocator check with a one-unit budget.

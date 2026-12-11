@@ -1,8 +1,9 @@
 # `check --package` publishes the configured lint result (#7428): with a
-# project lint policy or baseline, the entry's syntax and semantic findings
-# and the syntax findings of the closure's other package sources render as
+# project lint policy or baseline, every package source its one check reaches
+# gets lint's syntax findings and its semantic findings from that check, as
 # `lint` renders them, after the check's own diagnostics; deny fails the
-# command without the passed line. Without one, output is unchanged.
+# command without the passed line. `build` gates package artifacts on the same
+# result. Without a policy, output is unchanged.
 do none
 target -
 opt -
@@ -136,3 +137,140 @@ exit 0
 stdout contains Type checking passed!
 stderr contains warning[unused-variable]
 stderr not-contains covered-match-arm
+
+case check-configured-lint-non-entry-semantic
+file pkg/typelisp.pkg
+(package (name "root") (version "1") (kind "bin")
+  (lint (rule unused-must-use-value deny) (rule unused-unsafe deny)
+        (rule covered-match-arm warn)))
+end-file
+file pkg/src/main.tl
+(import helper)
+
+(define (main) : i64 (helper.value 1))
+end-file
+file pkg/src/helper.tl
+(defenum Outcome (:must-use) (Done) (Failed))
+(defenum Kind (Name) (Tilde))
+
+(define (attempt) : Outcome (Outcome.Done))
+
+(define (one) : i64 1)
+
+;; The syntax classifier cannot decide a call through a lexical value; the
+;; check's unsafe tracking does.
+(define (apply [f : (-> i64)]) : i64
+  (unsafe (f)))
+
+(define (kind-code [k : Kind]) : i64
+  (match k
+    [(Name) 1]
+    [(Tilde) 2]
+    [_ 3]))
+
+(define (value [x : i64]) : i64
+  (attempt)
+  (+ x (+ (apply one) (kind-code (Name)))))
+end-file
+cwd pkg
+# The non-entry source's semantic findings come from the one package check
+# and read exactly as `lint` prints them.
+step lint
+exec "{{compiler}}" lint > "{{dir}}/lint.out"
+exit 1
+step check-matches-lint
+exec "{{compiler}}" check 2> "{{dir}}/check.err"
+exit 1
+stdout empty
+sh grep -v -e '^--- ' -e '^lint: ' "{{dir}}/lint.out" > "{{dir}}/lint.diag"
+same "{{dir}}/lint.diag" "{{dir}}/check.err"
+sh grep -q 'error\[unused-must-use-value\]' "{{dir}}/check.err" && grep -q 'error\[unused-unsafe\]' "{{dir}}/check.err" && grep -q 'warning\[covered-match-arm\]' "{{dir}}/check.err"
+# The package artifact gates on the same result.
+step build-gates
+exec "{{compiler}}" build 2> "{{dir}}/build.err"
+exit 1
+same "{{dir}}/lint.diag" "{{dir}}/build.err"
+
+# The closure is lint's production sources: a package source the entry does
+# not import is not linted; a failed load still publishes the reliable syntax
+# findings; redundant-reborrow and a source with inline tests read as lint
+# prints them.
+case check-configured-lint-closure
+file pkg/typelisp.pkg
+(package (name "root") (version "1") (kind "bin")
+  (lint (rule unused-variable warn) (rule redundant-reborrow warn)))
+end-file
+file pkg/src/main.tl
+(import helper)
+
+(define (main) : i64 (helper.value 1))
+end-file
+file pkg/src/helper.tl
+(defstruct H (v i64))
+
+(define (get [h : (& H)]) : i64 h.v)
+
+(define (shared [h : (& a H)]) : i64 (get (& h)))
+
+(define (value [x : i64]) : i64
+  (let [unused : i64 2] (+ x (shared (& (H 1))))))
+
+(test value-is-identity
+  (let [_ : i64 (value 3)] unit))
+end-file
+file pkg/src/extra.tl
+(define (outside) : i64
+  (let [unimported : i64 2] 0))
+end-file
+file broken.tl
+(import helper)
+(import missing)
+
+(define (main) : i64
+  (let [stale : i64 2] (helper.value 1)))
+end-file
+cwd pkg
+step lint
+exec "{{compiler}}" lint > "{{dir}}/lint.out"
+exit 0
+sh awk '/^--- / { keep = ($0 ~ /helper\.tl$/) } keep && !/^--- / && !/^lint: / { print }' "{{dir}}/lint.out" > "{{dir}}/helper.diag"
+sh grep -q 'redundant reborrow' "{{dir}}/helper.diag" && grep -q 'unimported' "{{dir}}/lint.out"
+step check-matches-lint-closure
+exec "{{compiler}}" check 2> "{{dir}}/check.err"
+exit 0
+stdout contains Type checking passed!
+same "{{dir}}/helper.diag" "{{dir}}/check.err"
+step load-failure-keeps-syntax-findings
+sh cp "{{dir}}/broken.tl" "{{dir}}/pkg/src/main.tl"
+exec "{{compiler}}" check 2> "{{dir}}/broken.err"
+exit 1
+stdout empty
+sh grep -q 'missing' "{{dir}}/broken.err" && grep -q 'stale is never used' "{{dir}}/broken.err"
+
+# A warn-only library build over a non-entry source publishes the warnings,
+# commits its artifact and stamp, and replays them when fresh.
+case check-configured-lint-library-stamp
+file lib/typelisp.pkg
+(package (name "plib") (version "1") (kind "lib") (entry "src/lib.tl")
+  (lint (rule unused-variable warn)))
+end-file
+file lib/src/lib.tl
+(import helper)
+
+(define (api [x : i64]) : i64 (helper.value x))
+end-file
+file lib/src/helper.tl
+(define (value [x : i64]) : i64
+  (let [y : i64 2] x))
+end-file
+cwd lib
+step build-warns
+exec "{{compiler}}" build 2> "{{dir}}/first.err"
+exit 0
+sh ls "{{dir}}/lib/target/dev" | grep -qE '^(libplib[.]a|plib[.]lib)$' && ls "{{dir}}/lib/target/dev" | grep -qE '^(libplib[.]a|plib[.]lib)[.]lint$'
+sh grep -q 'y is never used' "{{dir}}/first.err"
+step fresh-replays-stamp
+exec "{{compiler}}" build 2> "{{dir}}/second.err"
+exit 0
+stdout contains Fresh
+same "{{dir}}/first.err" "{{dir}}/second.err"

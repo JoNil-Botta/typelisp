@@ -68546,31 +68546,25 @@
 ;; point with the same environment as the walk that recorded the fact, so the
 ;; recorded type is exactly the type a re-walk would recompute.
 ;;
-;; The key is the immediate payload id of the first source view under the
-;; argument's expansion wrappers, and it indexes the owning body's fact table.
-;; Peeling a wrapper reads a node, so the chain must be read from the caller's
-;; expression owner: an unrelated installed pool can hold another valid view at
-;; the same id and would select a different body fact. Peeling cannot expand a
-;; macro or install a pool, so one owner snapshot covers the whole chain. An
-;; unwrapped source view needs no read and takes no snapshot.
-;; A call argument's type fact is keyed by the node holding its own source
-;; span, found through expansion frames; -1 for any other argument.
-(define (tc-call-arg-fact-key-id-with-bases [expr-bases : i64] [id : i64]) : i64
-  (if (match (if (= expr-bases (ast.ast-node-pool-active-expr-segment-bases))
-    (ast.ast-expr-own-span id)
-    (ast.AstMaybeSourceSpan.No))
-    [(Some _) true]
-    [(No) false])
-    id
-    (match (ast.ast-expr-segment-bases-get expr-bases id)
-      [(MacroExpansion inner-box _ _)
-        (tc-call-arg-fact-key-id-with-bases expr-bases inner-box)]
-      [_ -1])))
+;;
+;; The key is the nearest row at or under the argument's expansion frames that
+;; holds a source span of its own, and it indexes the owning body's fact table.
+;; The rows and their provenance are read through the caller's expression
+;; owner: an unrelated installed pool can hold another source-bearing row at the
+;; same id and would select a different body fact. -1 for any other argument.
+(define (tc-call-arg-fact-key-id [ctx : TcContext] [id : i64]) : i64
+  (if (< id 0)
+    -1
+    (match (ast.ast-node-pool-context-expr-own-span (tc-context-pools-ref (& ctx)) id)
+      [(Some _) id]
+      [(No)
+        (match (tc-context-expr-get ctx id)
+          [(MacroExpansion inner-box _ _) (tc-call-arg-fact-key-id ctx inner-box)]
+          [_ -1])])))
 
 (define (tc-call-arg-fact-key [ctx : TcContext] [arg : (& ast.AstExpr)]) : i64
   (match arg
-    [(MacroExpansion inner-box _ _)
-      (tc-call-arg-fact-key-id-with-bases (tc-context-expr-bases ctx) inner-box)]
+    [(MacroExpansion inner-box _ _) (tc-call-arg-fact-key-id ctx inner-box)]
     [_ -1]))
 
 (define (tc-call-arg-fact-lookup [state : TcBodyState] [key : i64]) : TcBodyTypeFact
@@ -68602,7 +68596,7 @@
   (let
     [key : i64
       (if (>= arg-id 0)
-        (tc-call-arg-fact-key-id-with-bases (tc-context-expr-bases ctx) arg-id)
+        (tc-call-arg-fact-key-id ctx arg-id)
         (tc-call-arg-fact-key ctx arg))]
     [state : TcBodyState (tc-context-body-state ctx)]
     (match (tc-call-arg-fact-lookup state key)

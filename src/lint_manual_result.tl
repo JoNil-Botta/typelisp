@@ -409,10 +409,11 @@
     (>= id 0)
     (let
       [node : ast.AstExpr (ast.ast-node-get id)]
-      ;; Each source match is visited once, through the `Spanned` wrapper
-      ;; directly around it: an arm body holds a second wrapper (the pattern's
-      ;; span) around that one, which must not see the match again.
-      (match (& node)
+      (match (ast.ast-node-get id)
+        [(ast.AstExpr.Match match-box)
+          (match (__tl-box-place match-box)
+            [(Match scrutinee arms)
+              (manual-result-scan-match! build id tail? scrutinee (& arms))])]
         [_ unit])
       (let
         [children : ast.AstExprList

@@ -13,6 +13,7 @@
 (import source_text_core as source_text)
 (import cli_option_core as cli_option)
 (import compiler_target_cfg_core as target_cfg)
+(import compiler_cfg_core as cfg_core)
 (import compiler_check_core)
 (import package_profile_core as pkg_profile)
 (import stdlib.clone as clone_gen)
@@ -318,6 +319,7 @@
       (selfhost-check-lint-result-report
         path
         source
+        (!= collector.baseline 0)
         (lint_driver_core.selfhost-lint-must-use-collector-result
           collector
           policy))]
@@ -326,10 +328,15 @@
 (define (selfhost-check-lint-result-report
   [path : (& str)]
   [source : (& str)]
+  [baselined : bool]
   [result : lint_result.LintResult])
   (:cold) : SelfhostCheckLintReport
   (SelfhostCheckLintReport
-    (lint_driver_core.selfhost-lint-render-result path source (& result))
+    (lint_driver_core.selfhost-lint-render-result
+      path
+      source
+      (& result)
+      baselined)
     result.len
     result.denied))
 
@@ -689,6 +696,10 @@
       (when
         (selfhost-check-lint-configured? lint)
         (let
+          ;; The closure walk resets the interns `cfgs` was built with, so
+          ;; each source's pass rebuilds its cfgs from their names.
+          [cfg-names : cfg_core.CompilerCfgSnapshot
+            (cfg_core.compiler-cfg-snapshot-from-env cfgs)]
           [paths : svec.Vec
             (events.compiler-phase
               "lint-scan"
@@ -719,7 +730,7 @@
                       (& path)
                       (& text)
                       roots
-                      cfgs
+                      (cfg_core.compiler-cfg-snapshot-to-env (& cfg-names))
                       policy))))))
           (return
             (lint_driver_core.selfhost-lint-sources-collector sources run))))]
@@ -763,6 +774,7 @@
                 (selfhost-check-lint-result-report
                   (& path)
                   (& text)
+                  (!= owned.baseline 0)
                   (lint_driver_core.selfhost-lint-collector-source-result
                     (&mut owned)
                     index
@@ -849,7 +861,8 @@
               lint
               collector))]
         (unsafe
-          ;; unsafe: installs the global load session; replaced before this arena ends
+          ;; unsafe: drops the scratch-owned global load session as this arena's
+          ;; last act, so no global outlives the state it points into
           (compiler_driver_core.compiler-driver-reset-file-state!))
         (unsafe
           ;; unsafe: resets the global persistent intern arena

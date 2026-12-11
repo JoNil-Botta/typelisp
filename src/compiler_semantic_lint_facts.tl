@@ -3097,10 +3097,15 @@
                   (deref (& ty))
                   fact-ty.nominal.declaration
                   early-exit-allowed?))]
+            ;; As every must-use type is shown: without its source's own
+            ;; module prefix, as lint prints it.
             [must-use-type : String
               (match (& must-use)
                 [(Unmarked) ""]
-                [_ (tc.tc-type-render (tc.tc-type-strip-region (deref (& ty))))])]
+                [_
+                  (compiler-semantic-fact-source-type-text
+                    data
+                    (tc.tc-type-render (tc.tc-type-strip-region (deref (& ty)))))])]
             [path : String
               (compiler-semantic-fact-expansion-path
                 data

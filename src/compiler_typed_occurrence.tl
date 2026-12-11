@@ -623,7 +623,11 @@
   ;; occurrences, InvalidateParameter binders). Sticky: a rollback never
   ;; decrements it, so it may overcount but never misses a mint. Zero means
   ;; the body has no lender and normalization skips all lender work.
-  (lender-sites i64))
+  (lender-sites i64)
+  ;; Type record index + 1 by shallow type (`typed-type-add!`), 0 empty; the
+  ;; used count includes entries a rollback left stale past `type-count`.
+  (type-slots (__tl_dyn-array i64))
+  (type-slots-used i64))
 
 (defenum TypedStoreResult
   (Ok TypedStore)
@@ -819,6 +823,8 @@
           ;; store's identity is copied from it.
           lease.serial
           capacity.records
+          0
+          (__tl_make-array i64 0)
           0))]))
 
 ;; The full check of a store against a lease, run once when a store binds a
@@ -1190,21 +1196,86 @@
     (TypedResult.Ok unit)
     (TypedResult.Err TypedError.Unknown)))
 
+(define (typed-type-slot
+  [store : (& store TypedStore)]
+  [type : (& type ast.AstType)]) : i64
+  (let
+    [mask : i64 (- (array-length store.type-slots) 1)]
+    [slot : i64
+      (ast.ty-node-dedup-slot-index (ast.ty-node-dedup-hash type) mask)]
+    [entry : i64 (array-ref store.type-slots slot)]
+    ;; A stale entry (past `type-count`) is skipped, never returned.
+    (while (and
+      (> entry 0)
+      (not
+        (and
+          (<= entry store.type-count)
+          (ast.ty-node-shallow-ref-eq?
+            (& (array-ref store.types (- entry 1)).value)
+            type))))
+      (set! slot (bit-and (+ slot 1) mask))
+      (set! entry (array-ref store.type-slots slot)))
+    slot))
+
+;; Rebuilds the slots from the live records alone, at most a quarter full.
+(define (typed-type-slots-rehash!
+  [store : (&mut store TypedStore)]
+  [lease : (& lease (TypedBodyLease intern))]) : TypedResult
+  (let
+    [size : i64 16]
+    [index : i64 0]
+    (while (<= size (* 4 (+ store.type-count 1)))
+      (set! size (* size 2)))
+    (try (typed-charge! store lease (+ size store.type-count)))
+    (set! store.type-slots (__tl_make-array i64 size))
+    (while (< index store.type-count)
+      (set!
+        (array-ref
+          store.type-slots
+          (typed-type-slot store (& (array-ref store.types index).value)))
+        (+ index 1))
+      (set! index (+ index 1)))
+    (set! store.type-slots-used store.type-count)
+    (TypedResult.Ok unit)))
+
+;; Records never change and a rollback truncates them, so an equal type's live
+;; record is the type added: a body records few types over many occurrences.
 (define (typed-type-add!
   [store : (&mut store TypedStore)]
   [lease : (& lease (TypedBodyLease intern))]
   [type : ast.AstType]) : TypedTypeIdResult
   (try (typed-charge! store lease 1))
-  (try (typed-mint-ok store store.type-count))
-  (try
-    (typed-reserve-records! store lease (+ store.type-count 1) TypedTable.Types))
+  (when
+    (>= (* 2 (+ store.type-slots-used 1)) (array-length store.type-slots))
+    (try (typed-type-slots-rehash! store lease)))
   (let
-    [handle : TypedHandle (typed-fresh! store store.type-count)]
-    (set!
-      (array-ref store.types store.type-count)
-      (TypedType handle.serial type))
-    (set! store.type-count (+ store.type-count 1))
-    (TypedTypeIdResult.Ok (TypedTypeId handle))))
+    [slot : i64 (typed-type-slot store (& type))]
+    [at : i64 (- (array-ref store.type-slots slot) 1)]
+    (when
+      (>= at 0)
+      (return
+        (TypedTypeIdResult.Ok
+          (TypedTypeId
+            (TypedHandle
+              (typed-body-copy (& store.body))
+              at
+              (array-ref store.types at).serial)))))
+    (try (typed-mint-ok store store.type-count))
+    (try
+      (typed-reserve-records!
+        store
+        lease
+        (+ store.type-count 1)
+        TypedTable.Types))
+    (let
+      [handle : TypedHandle (typed-fresh! store store.type-count)]
+      (set!
+        (array-ref store.types store.type-count)
+        (TypedType handle.serial type))
+      (set! store.type-count (+ store.type-count 1))
+      (set! (array-ref store.type-slots slot) store.type-count)
+      (set! store.type-slots-used (+ store.type-slots-used 1))
+      (TypedTypeIdResult.Ok (TypedTypeId handle)))))
 
 (define (typed-origin-ok
   [store : (& store TypedStore)]
@@ -1737,82 +1808,39 @@
       (TypedResult.Ok unit)
       (TypedResult.Err TypedError.Shape))))
 
+;; `typed-operation-ok` has checked the place itself.
 (define (typed-place-operation-type-ok
   [store : (& store TypedStore)]
   [place : (& place TypedPlaceId)]
   [type : (& type TypedTypeId)]) : TypedResult
-  (try (typed-place-shape-ok store place))
   (if (typed-handle-equal?
     (& type.handle)
     (& (array-ref store.places place.handle.index).type.handle))
     (TypedResult.Ok unit)
     (TypedResult.Err TypedError.Shape)))
 
-(define (typed-category-ok
-  [store : (& store TypedStore)]
-  [node : (& node TypedOccurrence)]) : TypedResult
-  (match (& node.operation)
-    [(TypedOperation.FormPlace place)
-      (try (typed-place-operation-type-ok store place (& node.type)))
-      (if (match (& node.category)
-        [(TypedOccurrenceCategory.Place actual)
-          (typed-handle-equal? (& actual.handle) (& place.handle))]
-        [(TypedOccurrenceCategory.Value) false])
-        (TypedResult.Ok unit)
-        (TypedResult.Err TypedError.Shape))]
-    ;; ArenaScope (as Sequence) takes this arm.
-    [_
-      (if (match (& node.category)
-        [(TypedOccurrenceCategory.Value) true]
-        [(TypedOccurrenceCategory.Place _) false])
-        (TypedResult.Ok unit)
-        (TypedResult.Err TypedError.Shape))]))
-
-(define (typed-acquisition-child-ok
-  [place : (& place TypedPlaceId)]
-  [child : (& child TypedOccurrence)]) : TypedResult
-  (if (match (& child.category)
-    [(TypedOccurrenceCategory.Place actual)
-      (typed-handle-equal? (& actual.handle) (& place.handle))]
-    [(TypedOccurrenceCategory.Value) false])
-    (TypedResult.Ok unit)
-    (TypedResult.Err TypedError.Shape)))
-
+;; Whether `operation` takes a formed place as a child. A child's own category
+;; is not checked again: its append derived it from its operation, and rows are
+;; never rewritten.
 (define (typed-child-category-ok
-  [store : (& store TypedStore)]
   [operation : (& operation TypedOperation)]
-  [child : (& child TypedOccurrence)]) : TypedResult
-  (try (typed-category-ok store child))
-  (match operation
-    [(TypedOperation.CopyPlace place) (typed-acquisition-child-ok place child)]
-    [(TypedOperation.MovePlace place) (typed-acquisition-child-ok place child)]
-    ;; The formed place, then the assigned value.
-    [(TypedOperation.AssignPlace _) (TypedResult.Ok unit)]
-    [(TypedOperation.ReplacePlace _) (TypedResult.Ok unit)]
-    [(TypedOperation.Borrow _)
-      (match (& child.category)
-        [(TypedOccurrenceCategory.Place _) (TypedResult.Ok unit)]
-        [(TypedOccurrenceCategory.Value) (TypedResult.Err TypedError.Shape)])]
-    ;; A scrutinee or pattern position may be a formed place.
-    [(TypedOperation.Match _) (TypedResult.Ok unit)]
-    [(TypedOperation.Pattern _) (TypedResult.Ok unit)]
+  [formed : (& formed TypedPlaceId)]) : TypedResult
+  (if (match operation
+    [(or (TypedOperation.CopyPlace place) (TypedOperation.MovePlace place))
+      (typed-handle-equal? (& formed.handle) (& place.handle))]
+    ;; An assignment's place, a borrow's referent, and a scrutinee or pattern
+    ;; position.
+    [(or (TypedOperation.AssignPlace _) (TypedOperation.ReplacePlace _)
+         (TypedOperation.Borrow _) (TypedOperation.Match _)
+         (TypedOperation.Pattern _))
+      true]
     ;; An element moved out of a `for` loop's private array (builtin form
     ;; 152) takes the array's formed place.
-    [(TypedOperation.Primitive (TypedPrimitive.Builtin code _))
-      (if (or
-        (= code 152)
-        (match (& child.category)
-          [(TypedOccurrenceCategory.Value) true]
-          [(TypedOccurrenceCategory.Place _) false]))
-        (TypedResult.Ok unit)
-        (TypedResult.Err TypedError.Shape))]
+    [(TypedOperation.Primitive (TypedPrimitive.Builtin code _)) (= code 152)]
     ;; ArenaScope (as Sequence) takes this arm.
-    [_
-      (if (match (& child.category)
-        [(TypedOccurrenceCategory.Value) true]
-        [(TypedOccurrenceCategory.Place _) false])
-        (TypedResult.Ok unit)
-        (TypedResult.Err TypedError.Shape))]))
+    [_ false])
+    (TypedResult.Ok unit)
+    (TypedResult.Err TypedError.Shape)))
 
 (define (typed-occurrence-add!
   [store : (&mut store TypedStore)]
@@ -1833,15 +1861,6 @@
   (try (typed-type-ok (& store) (& type)))
   (try (typed-origin-ok (& store) (& origin)))
   (try (typed-operation-payload-ok! store lease (& operation)))
-  (match (& operation)
-    [(TypedOperation.FormPlace place)
-      (try (typed-place-operation-type-ok (& store) place (& type)))]
-    [(TypedOperation.CopyPlace place)
-      (try (typed-place-operation-type-ok (& store) place (& type)))]
-    [(TypedOperation.MovePlace place)
-      (try (typed-place-operation-type-ok (& store) place (& type)))]
-    ;; ArenaScope (as Sequence) takes this arm.
-    [_ unit])
   (match (& syntax)
     [(TypedSyntax.Source index)
       (unless
@@ -1852,7 +1871,20 @@
     [(TypedSyntax.Generated) unit])
   (let
     [count : i64 (array-length children)]
+    ;; Only an acquisition or a borrow needs its child to be a formed place.
+    [place-child? : bool
+      (match (& operation)
+        [(or (TypedOperation.CopyPlace _) (TypedOperation.MovePlace _)
+             (TypedOperation.Borrow _))
+          true]
+        [_ false])]
     (try (typed-operation-ok (& store) (& operation) count))
+    (match (& operation)
+      [(or (TypedOperation.FormPlace place) (TypedOperation.CopyPlace place)
+           (TypedOperation.MovePlace place))
+        (try (typed-place-operation-type-ok store place (& type)))]
+      ;; ArenaScope (as Sequence) takes this arm.
+      [_ unit])
     (unless
       (<= count (- store.limits.children store.child-count))
       (try (typed-resource-fail! store TypedError.Budget)))
@@ -1863,14 +1895,16 @@
       (while (< index count)
         (begin
           (try (typed-occurrence-ok (& store) (& (array-ref children index))))
-          (try
-            (typed-child-category-ok
-              (& store)
-              (& operation)
-              (&
-                (array-ref
-                  store.occurrences
-                  (array-ref children index).handle.index))))
+          (match (&
+            (array-ref
+              store.occurrences
+              (array-ref children index).handle.index).category)
+            [(TypedOccurrenceCategory.Value)
+              (when
+                place-child?
+                (return (TypedOccurrenceResult.Err TypedError.Shape)))]
+            [(TypedOccurrenceCategory.Place formed)
+              (try (typed-child-category-ok (& operation) formed))])
           (set! index (+ index 1)))))
     ;; All checks precede mutation; a rejected parent cannot publish edges.
     (let

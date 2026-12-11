@@ -144641,6 +144641,191 @@
         (Cold)))
     (Cold)))
 
+;; Target module of a plain import at `index`, or -1. Generator calls parse as
+;; imports too (`macro-import-placeholder-kind?`) and are not plain imports.
+(define (macro-cycle-import-target-at
+  [decls : (& decls ast.AstDeclList)]
+  [index : i64]) : i64
+  (if (ast.ast-decl-list-unwrapped-import-at? decls index)
+    (match (ast.ast-decl-unwrapped (ast.ast-decl-list-ref-borrowed decls index))
+      [(Import _ (Spec kind _ (Some target) _ _))
+        (if (macro-import-placeholder-kind? kind)
+          -1
+          target)]
+      [_ -1])
+    -1))
+
+(define (macro-cycle-generator-at?
+  [decls : (& decls ast.AstDeclList)]
+  [index : i64]) : bool
+  (and
+    (ast.ast-decl-list-unwrapped-import-at? decls index)
+    (cload.compiler-load-decl-pending-generator?
+      (ast.ast-decl-list-ref-borrowed decls index))))
+
+(defstruct MacroCycleGeneratorOrder
+  (hoisted bool)
+  (program ast.AstProgram)
+  (paths ast.AstDeclPathList))
+
+(define (macro-cycle-path-push-from!
+  [out : (&mut out ast.AstDeclPathList)]
+  [paths : (& paths ast.AstDeclPathList)]
+  [index : i64]) : unit
+  (ast.ast-decl-path-list-push-with-owner-and-provenance-id
+    out
+    (ast.ast-decl-path-list-get paths index "")
+    (ast.ast-decl-path-list-owner-id paths index -1)
+    (ast.ast-decl-path-list-provenance-id paths index -1)))
+
+;; The loader flattens imports depth first and skips an import of a module it
+;; is still loading, so in an import cycle the rest of that module, including
+;; its declaration-generator calls, follows the importer's body. The expansion
+;; walk is one pass in this order, and a type-directed macro in the importer
+;; typechecks its operand before those generators have produced the names it
+;; uses (#11320). Move each such module's pending generator calls to just after
+;; the back-edge import, between module markers, so they expand first.
+;;
+;; Any other import follows every declaration of its target, which then has no
+;; generator call left after it: a program with no import cycle through a
+;; generator is returned as is.
+(define (macro-cycle-generators-hoisted
+  [program : (& program ast.AstProgram)]
+  [paths : (& paths ast.AstDeclPathList)]) : MacroCycleGeneratorOrder
+  (match program
+    [(Program decls-box)
+      (let
+        [decls : (& program ast.AstDeclList) (& (deref decls-box))]
+        [count : i64 (ast.ast-decl-list-len decls)]
+        ;; Module id -> index of its last generator call.
+        [last-generator : tc_i64_i64_map.Map (tc_i64_i64_map.with-capacity 8)]
+        [cur-module : i64 cbi.compiler-builtin-id-fix-empty]
+        [back-edge? : bool false]
+        ;; Modules whose body the flattened order has already entered. A
+        ;; lazily skipped import can precede its target's body; only an
+        ;; entered target with generator calls still ahead is mid-load.
+        [entered : tc_i64_i64_map.Map (tc_i64_i64_map.with-capacity 64)]
+        (for [index (iterator.range 0 count)]
+          (let
+            [next-module : i64 (ast.ast-decl-list-module-id-at decls index -1)]
+            (if (>= next-module 0)
+              (set! cur-module next-module)
+              (when
+                (macro-cycle-generator-at? decls index)
+                (tc_i64_i64_map.insert-ref!
+                  (&mut last-generator)
+                  cur-module
+                  index)))))
+        (when
+          (> (tc_i64_i64_map.len (& last-generator)) 0)
+          (set! cur-module cbi.compiler-builtin-id-fix-empty)
+          (for [index (iterator.range 0 count)]
+            (let
+              [next-module : i64
+                (ast.ast-decl-list-module-id-at decls index -1)]
+              [target : i64 (macro-cycle-import-target-at decls index)]
+              (if (>= next-module 0)
+                (begin
+                  (set! cur-module next-module)
+                  (tc_i64_i64_map.insert-ref! (&mut entered) next-module 1))
+                (when
+                  (and
+                    (>= target 0)
+                    (!= target cur-module)
+                    (tc_i64_i64_map.contains? (& entered) target)
+                    (>
+                      (tc_i64_i64_map.get-value-or (& last-generator) target -1)
+                      index))
+                  (set! back-edge? true))))))
+        (if (not back-edge?)
+          (MacroCycleGeneratorOrder
+            false
+            (ast.ast-program (ast.ast-decl-list-new))
+            (ast.ast-decl-path-list-new))
+          (let
+            [out-decls : ast.AstDeclList
+              (ast.ast-decl-list-with-capacity (+ count 8))]
+            [out-paths : ast.AstDeclPathList
+              (ast.ast-decl-path-list-with-capacity (+ count 8))]
+            [moved : tc_i64_i64_map.Map (tc_i64_i64_map.with-capacity 8)]
+            (set! cur-module cbi.compiler-builtin-id-fix-empty)
+            (tc_i64_i64_map.clear-ref! (&mut entered))
+            (for [index (iterator.range 0 count)]
+              (unless
+                (tc_i64_i64_map.contains? (& moved) index)
+                (ast.ast-decl-list-push-from
+                  (&mut out-decls)
+                  (& decls.slots)
+                  (+ decls.offset index))
+                (macro-cycle-path-push-from! (&mut out-paths) paths index)
+                (let
+                  [next-module : i64
+                    (ast.ast-decl-list-module-id-at decls index -1)]
+                  [target : i64 (macro-cycle-import-target-at decls index)]
+                  [last : i64
+                    (if (>= target 0)
+                      (tc_i64_i64_map.get-value-or (& last-generator) target -1)
+                      -1)]
+                  (if (>= next-module 0)
+                    (begin
+                      (set! cur-module next-module)
+                      (tc_i64_i64_map.insert-ref! (&mut entered) next-module 1))
+                    (when
+                      (and
+                        (!= target cur-module)
+                        (> last index)
+                        (tc_i64_i64_map.contains? (& entered) target))
+                      (let
+                        [scan-module : i64 cur-module]
+                        [framed? : bool false]
+                        (for [later (iterator.range (+ index 1) (+ last 1))]
+                          (let
+                            [later-module : i64
+                              (ast.ast-decl-list-module-id-at decls later -1)]
+                            (if (>= later-module 0)
+                              (set! scan-module later-module)
+                              (when
+                                (and
+                                  (= scan-module target)
+                                  (not
+                                    (tc_i64_i64_map.contains? (& moved) later))
+                                  (macro-cycle-generator-at? decls later))
+                                (unless
+                                  framed?
+                                  (ast.ast-decl-list-push
+                                    (&mut out-decls)
+                                    (ast.ast-decl-module-id target))
+                                  (macro-cycle-path-push-from!
+                                    (&mut out-paths)
+                                    paths
+                                    later)
+                                  (set! framed? true))
+                                (ast.ast-decl-list-push-from
+                                  (&mut out-decls)
+                                  (& decls.slots)
+                                  (+ decls.offset later))
+                                (macro-cycle-path-push-from!
+                                  (&mut out-paths)
+                                  paths
+                                  later)
+                                (tc_i64_i64_map.insert-ref!
+                                  (&mut moved)
+                                  later
+                                  1)))))
+                        (when
+                          framed?
+                          (ast.ast-decl-list-push
+                            (&mut out-decls)
+                            (ast.ast-decl-module-id cur-module))
+                          (macro-cycle-path-push-from!
+                            (&mut out-paths)
+                            paths
+                            index))))))))
+            (MacroCycleGeneratorOrder
+              true
+              (ast.ast-program out-decls)
+              out-paths))))]))
+
 ;; Expand all macro calls in a parsed program before typechecking. Programs that
 ;; need no macro or guard-compatibility expansion are returned unchanged without
 ;; rebuilding the AST, so the expansion phase adds no allocation for the common
@@ -145406,8 +145591,16 @@
         (let
           [macro-result : ResultMacroExpand
             (let
-              [program : ast.AstProgram (tc-global-shared-view program)]
-              [paths : ast.AstDeclPathList (tc-global-shared-view paths)]
+              [order : MacroCycleGeneratorOrder
+                (macro-cycle-generators-hoisted (& program) (& paths))]
+              [program : ast.AstProgram
+                (if order.hoisted
+                  order.program
+                  (tc-global-shared-view program))]
+              [paths : ast.AstDeclPathList
+                (if order.hoisted
+                  order.paths
+                  (tc-global-shared-view paths))]
               [macro-state : TcMacroState (tc-job-state-macro-state job-state)]
               [_scratch-begin : unit (macro-expand-scratch-begin! macro-state)]
               [scratch : i64 (macro-expand-scratch-arena-get macro-state)]
@@ -147597,9 +147790,6 @@
   ;; Where the representative scan may start for a type already looked up, or
   ;; -1 - its match once it has one (`tc-selected-representative-noting!`).
   (memo TcSelectedShallowIndex)
-  ;; The representative of each record type already classified
-  ;; (`tc-selected-classify!`).
-  (raw TcSelectedShallowIndex)
   ;; The representatives hashed by structural selected-type hash
   ;; (`tc-selected-hash-type`) in order: each power-of-2 bucket's first and
   ;; last representative (index + 1, 0 none), each representative's next in its
@@ -147621,23 +147811,17 @@
   (slots (__tl_dyn-array i64))
   (count i64))
 
-;; An empty index over a shared view of an empty `types` lane. Its lanes are
-;; replaced before their first write (`tc-selected-shallow-grow!`), so they
-;; share empty arrays.
-(define (tc-selected-shallow-index-new [types : (__tl_dyn-array ast.AstType)]) : TcSelectedShallowIndex
-  (TcSelectedShallowIndex
-    types
-    (tc-global-shared-view tc-chain-empty-i64-array)
-    (tc-global-shared-view tc-chain-empty-i64-array)
-    0))
-
 (define (tc-selected-type-table-new [regions : (__tl_dyn-array i64)]) : TcSelectedTypeTable
   (let
     [representatives : (__tl_dyn-array ast.AstType) (tc-selected-no-types)]
+    ;; Its lanes share empty arrays until the first write replaces them
+    ;; (`tc-selected-shallow-grow!`).
     [memo : TcSelectedShallowIndex
-      (tc-selected-shallow-index-new (tc-global-shared-view representatives))]
-    [raw : TcSelectedShallowIndex
-      (tc-selected-shallow-index-new (tc-global-shared-view representatives))]
+      (TcSelectedShallowIndex
+        (tc-global-shared-view representatives)
+        (tc-global-shared-view tc-chain-empty-i64-array)
+        (tc-global-shared-view tc-chain-empty-i64-array)
+        0)]
     (TcSelectedTypeTable
       regions
       (tc-selected-no-type-classes)
@@ -147648,7 +147832,6 @@
       (__tl_make-array ownership_normalize.OwnershipNormalizeProduct 0)
       (ownership_normalize.ownership-normalize-variances-empty)
       memo
-      raw
       (tc-selected-no-i64s)
       (tc-selected-no-i64s)
       (tc-selected-no-i64s)
@@ -148669,48 +148852,6 @@
   [mask : i64]) : i64
   (bit-and (* (ast.ty-node-hash-value ty) 2654435761) mask))
 
-(define (tc-ast-type-shallow-eq-ref?
-  [a : (& a ast.AstType)]
-  [b : (& b ast.AstType)]) : bool
-  (if (!= (ast.ast-type-tag a) (ast.ast-type-tag b))
-    false
-    (match a
-      [(or (DynArray ax) (Box ax) (Enum ax) (Struct ax) (Var ax) (Ptr ax)
-           (MutPtr ax) (Slice ax))
-        (match b
-          [(or (DynArray bx) (Box bx) (Enum bx) (Struct bx) (Var bx) (Ptr bx)
-               (MutPtr bx) (Slice bx))
-            (= ax bx)]
-          [_ false])]
-      [(or (Array ax ay) (Region ax ay) (Ref ax ay) (MutRef ax ay)
-           (Invalidate ax ay))
-        (match b
-          [(or (Array bx by) (Region bx by) (Ref bx by) (MutRef bx by)
-               (Invalidate bx by))
-            (and (= ax bx) (= ay by))]
-          [_ false])]
-      [(CFunc a-sig a-mode)
-        (match b
-          [(CFunc b-sig b-mode)
-            (and (= a-sig b-sig) (ast.ast-c-function-mode-eq? a-mode b-mode))]
-          [_ false])]
-      [(Func a-args a-ret)
-        (match b
-          [(Func b-args b-ret) (and (= a-ret b-ret) (= a-args b-args))]
-          [_ false])]
-      [(Tuple a-elems)
-        (match b
-          [(Tuple b-elems) (= a-elems b-elems)]
-          [_ false])]
-      [(or (EnumArgs a-name a-ls) (StructArgs a-name a-ls)
-           (VarArgs a-name a-ls))
-        (match b
-          [(or (EnumArgs b-name b-ls) (StructArgs b-name b-ls)
-               (VarArgs b-name b-ls))
-            (and (= a-name b-name) (= a-ls b-ls))]
-          [_ false])]
-      [_ true])))
-
 ;; The slot of `index` holding the entry of a type shallow-equal to `ty`, or
 ;; the empty slot where one goes (the index is never full).
 (define (tc-selected-shallow-slot
@@ -148725,7 +148866,7 @@
         [entry : i64 (array-ref index.slots slot)]
         (if (or
           (= entry 0)
-          (tc-ast-type-shallow-eq-ref?
+          (ast.ty-node-shallow-ref-eq?
             (& (array-ref index.types (- entry 1)))
             ty))
           (set! done true)
@@ -148889,12 +149030,11 @@
     [(typed.TypedCountResult.Err _) 0]))
 
 ;; Classifies every record the table has not seen, including records added
-;; for referents while classifying. A body has a type record per occurrence, so
-;; the classes are gathered in a buffer that doubles when full (a private
-;; dynamic array copies its backing on every push, which would make this
-;; quadratic in the body's size) and stored once at their exact length. The
-;; buffer starts at the store's record count, so unless indexing referents
-;; added records it already has that length.
+;; for referents while classifying. The classes are gathered in a buffer that
+;; doubles when full (a private dynamic array copies its backing on every push,
+;; which would make this quadratic in the body's size) and stored once at their
+;; exact length. The buffer starts at the store's record count, so unless
+;; indexing referents added records it already has that length.
 ;;
 ;; With `variances?`, it also records in `table.variances` the declared
 ;; variance of each lifetime parameter of every struct and enum the records'
@@ -148930,64 +149070,38 @@
     (while (< count total)
       (let
         [index : i64 count]
-        [_room : unit (tc-selected-shallow-reserve! (&mut table.raw))]
-        ;; Set for a record type not seen before.
         [resolved : ast.AstType ast.AstType.Never]
         [hash : i64 0]
         [primitive? : bool false]
         ;; The record's type is read in place through a view of the store,
         ;; which ends here, before a referent is indexed (that can add
-        ;; records). A record type seen before has that record's
-        ;; representative: it resolves and canonicalizes to an equal type,
-        ;; whose first match among the representatives is the same (or, had
-        ;; it none, is the representative it became: `tc-selected-same-type?`
-        ;; matches equal types). Its variances are recorded already: the
-        ;; first call on a table is the one with `variances?`, and an equal
-        ;; type names the same declarations, which
-        ;; `tc-selected-nominal-variance-add!` keeps once. A new one is noted
-        ;; under the representative it matches, or the one it becomes (-1
-        ;; then).
+        ;; records). The store keeps one record per type
+        ;; (`typed.typed-type-add!`), so each is new here: it is noted under
+        ;; the representative it matches, or the one it becomes (-1 then).
         [found : i64
           (let
             [ty : ast.AstType
               (match (typed.typed-type-view-at! store lease index)
                 [(typed.TypedTypeResult.Ok view) (deref view)]
                 [(typed.TypedTypeResult.Err _) ast.AstType.Never])]
-            [raw-slot : i64 (tc-selected-shallow-slot (& table.raw) (& ty))]
-            [raw-entry : i64 (array-ref table.raw.slots raw-slot)]
-            (if (> raw-entry 0)
-              (array-ref table.raw.values (- raw-entry 1))
-              (let
-                [_variances : unit
-                  (when
-                    variances?
-                    (tc-selected-nominal-variances-in!
-                      ctx
-                      ty
-                      (&mut table.variances)
-                      0))]
-                [_resolved : unit
-                  (set!
-                    resolved
-                    (tc-selected-canonical-type-in
-                      ctx
-                      (& table.arena-regions)
-                      (tc-resolve-type-ref ctx (& ty))))]
-                [_hash : unit
-                  (set!
-                    hash
-                    (tc-selected-hash-type (tc-type-walk-table) (& resolved)))]
-                [rep : i64
-                  (tc-selected-representative-noting! table resolved hash)]
-                (set! primitive? (tc-selected-primitive-type? (& ty)))
-                (tc-selected-shallow-put!
-                  (&mut table.raw)
-                  raw-slot
-                  ty
-                  (if (>= rep 0)
-                    rep
-                    table.representative-count))
-                rep)))]
+            (when
+              variances?
+              (tc-selected-nominal-variances-in!
+                ctx
+                ty
+                (&mut table.variances)
+                0))
+            (set!
+              resolved
+              (tc-selected-canonical-type-in
+                ctx
+                (& table.arena-regions)
+                (tc-resolve-type-ref ctx (& ty))))
+            (set!
+              hash
+              (tc-selected-hash-type (tc-type-walk-table) (& resolved)))
+            (set! primitive? (tc-selected-primitive-type? (& ty)))
+            (tc-selected-representative-noting! table resolved hash))]
         (when
           (< found 0)
           (let

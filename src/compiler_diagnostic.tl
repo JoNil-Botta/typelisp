@@ -3242,6 +3242,7 @@
 (define (diagnostic-json-record
   [diag : (& diag CompilerDiagnostic)]
   [phase : (& str)]
+  [baseline : (& str)]
   [sources : (&mut CompilerDiagnosticSources)]
   [read-source : (-> (& callback-path str) CompilerDiagnosticSource)]
   [resolve : (-> (& callback-path str) bool bool String)]
@@ -3255,6 +3256,11 @@
     (events.string-field (&mut out) "message" (& diag.message))
     (events.string-field (&mut out) "position_encoding" "utf-8")
     (events.nullable-string-field (&mut out) "phase" phase)
+    ;; A lint finding under an active baseline says whether it is new or
+    ;; recorded debt; no other diagnostic carries the field.
+    (unless
+      (string.eq baseline "")
+      (events.string-field (&mut out) "baseline" baseline))
     (diagnostic-json-optional (&mut out) "code" (& diag.code))
     (diagnostic-json-optional (&mut out) "category" (& diag.category))
     (diagnostic-json-optional (&mut out) "help" (& diag.help))
@@ -3297,6 +3303,7 @@
 (define (diagnostic-emit-with-sources!
   [diag : (& diag CompilerDiagnostic)]
   [phase : (& str)]
+  [baseline : (& str)]
   [sources : (&mut CompilerDiagnosticSources)]
   [read-source : (-> (& callback-path str) CompilerDiagnosticSource)]
   [resolve : (-> (& callback-path str) bool bool String)]
@@ -3304,7 +3311,14 @@
   (when
     (events.enabled?)
     (events.finish-record!
-      (diagnostic-json-record diag phase sources read-source resolve primary))))
+      (diagnostic-json-record
+        diag
+        phase
+        baseline
+        sources
+        read-source
+        resolve
+        primary))))
 
 ;; The `diagnostic` record for `diag` as one NDJSON line, with sources from
 ;; `read-source`. The emitters write this same record.
@@ -3318,6 +3332,7 @@
       (diagnostic-json-record
         diag
         phase
+        ""
         (&mut sources)
         read-source
         diagnostic-identity-path
@@ -3340,6 +3355,7 @@
     (diagnostic-emit-with-sources!
       diag
       phase
+      ""
       sources
       read-source
       resolve
@@ -3348,6 +3364,7 @@
 (define (diagnostic-emit-from-disk!
   [diag : (& CompilerDiagnostic)]
   [phase : (& str)]
+  [baseline : (& str)]
   [primary : (& primary CompilerDiagnosticSource)]) : unit
   (when
     (events.enabled?)
@@ -3357,6 +3374,7 @@
         (diagnostic-emit-with-sources!
           diag
           phase
+          baseline
           (&mut sources)
           diagnostic-json-source
           diagnostic-identity-path
@@ -3367,7 +3385,15 @@
   [diag : (& CompilerDiagnostic)]
   [phase : (& str)]
   [source : (& CompilerDiagnosticSource)]) : unit
-  (with-scratch (diagnostic-emit-from-disk! diag phase source)))
+  (with-scratch (diagnostic-emit-from-disk! diag phase "" source)))
+
+;: Emit the lint finding `diag` with its `baseline` classification (`new` or
+;: `recorded`), or none when "" because no baseline is active.
+(define (compiler-diagnostic-emit-lint-indexed!
+  [diag : (& CompilerDiagnostic)]
+  [source : (& CompilerDiagnosticSource)]
+  [baseline : (& str)]) : unit
+  (with-scratch (diagnostic-emit-from-disk! diag "lint" baseline source)))
 
 (define (compiler-diagnostic-emit!
   [diag : (& CompilerDiagnostic)]
@@ -3378,6 +3404,7 @@
       (diagnostic-emit-from-disk!
         diag
         phase
+        ""
         (& (compiler-diagnostic-source-unavailable))))))
 
 (define (compiler-diagnostic-report-tool-error

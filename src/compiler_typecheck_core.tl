@@ -23443,6 +23443,7 @@
   [evidence : (& evidence TcCallEvidence)]
   [arena-region : i64]
   [staging : TcSelectedCallStaging]
+  [foreign? : bool]
   [foreign-read? : bool]
   [semantic-error? : (&mut semantic-error? bool)]
   [source : (& source ownership.OwnershipSource)]
@@ -23640,7 +23641,8 @@
               (tc-global-shared-view func)
               (tc-global-shared-view effective)
               index
-              (Some (tc-global-shared-view got)))
+              (Some (tc-global-shared-view got))
+              foreign?)
             (when
               (and
                 (tc-type-contains-any-region (& got))
@@ -23805,7 +23807,8 @@
           (tc-global-shared-view func)
           func
           -1
-          (No))
+          (No)
+          foreign?)
         (TcSelectedCallArgsResult.Ok staging sink))
       (TcSelectedCallArgsResult.Err
         (tc-call-arity-count-message
@@ -25073,6 +25076,7 @@
               (& (deref evidence))
               (tc-call-arena-store-region ctx env)
               staging
+              foreign?
               foreign-read?
               semantic-error?
               (& source)
@@ -105285,26 +105289,34 @@
           (and caller? (>= ph 0))
           (tc-arena-store-record-call-type! ctx (& plist) arity ph))
         (tc-arena-store-select-bucket! ctx indirect arity ph rh caller? dag?))]
-    ;; A C function pointer runs foreign code, which reaches TypeLisp code
-    ;; only through the foreign node, or a TypeLisp function of the same
-    ;; signature. One that hands foreign code a callback reaches the union
-    ;; and the foreign node.
     [(CFunc signature _)
-      (let
-        [inner : ast.AstType (ast.ty-node-get signature)]
-        (cond
-          [(not caller?) (tc-arena-store-wild-node indirect)]
-          [(not dag?) indirect]
-          [(tc-arena-store-signature-takes-callback? ctx (& inner))
-            (tc-arena-store-cfunc-call-node! ctx indirect)]
-          [else
-            (tc-arena-store-cfunc-call-node!
-              ctx
-              (tc-arena-store-func-node! ctx indirect (& inner) true dag?))]))]
+      (if caller?
+        (let
+          [inner : ast.AstType (ast.ty-node-get signature)]
+          (tc-arena-store-cfunc-node! ctx indirect (& inner) dag?))
+        (tc-arena-store-wild-node indirect))]
     [_
       (if caller?
         indirect
         (tc-arena-store-wild-node indirect))]))
+
+;; The node a call through a C function pointer of function type `inner`
+;; reaches. It runs foreign code, which reaches TypeLisp code only through
+;; the foreign node, or a TypeLisp function of the same signature. One that
+;; hands foreign code a callback reaches the union and the foreign node.
+(define (tc-arena-store-cfunc-node!
+  [ctx : TcContext]
+  [indirect : i64]
+  [inner : (& inner ast.AstType)]
+  [dag? : bool]) : i64
+  (cond
+    [(not dag?) indirect]
+    [(tc-arena-store-signature-takes-callback? ctx inner)
+      (tc-arena-store-cfunc-call-node! ctx indirect)]
+    [else
+      (tc-arena-store-cfunc-call-node!
+        ctx
+        (tc-arena-store-func-node! ctx indirect inner true dag?))]))
 
 (define (tc-arena-store-param-bucket!
   [ctx : TcContext]
@@ -105703,7 +105715,9 @@
       [_ -1])))
 
 ;; Record a call of a parameter of the declaration being scanned, found by
-;; its innermost binding, made inside an arena-scoping form.
+;; its innermost binding, made inside an arena-scoping form. A C function
+;; pointer parameter is a plain argument at callers, so its call is checked
+;; in place instead.
 (define (tc-arena-store-parameter-call!
   [ctx : TcContext]
   [collector : (&mut collector TcGlobalEffectCollector)]
@@ -105718,15 +105732,29 @@
         -1)]
     [index : i64 (- collector.bindings.len 1)]
     [found : i64 -1]
+    [c-pointer? : bool false]
     (while (and (>= name 0) (< found 0) (>= index 0))
       (match (ast.ast-let-binding-list-get
         (& collector.bindings)
         index
         (ast.ast-let-binding-fallback))
-        [(Binding local _ _) (when (= local name) (set! found index))])
+        [(Binding local annotation _)
+          (when
+            (= local name)
+            (set! found index)
+            (match annotation
+              [(Some ty)
+                (match (tc-type-strip-region (tc-resolve-type-ref ctx (& ty)))
+                  [(CFunc _ _) (set! c-pointer? true)]
+                  [_ unit])]
+              [(No) unit]))])
       (-= index 1))
     (when
-      (and (>= found 0) (< found collector.params) (< collector.foreign 0))
+      (and
+        (>= found 0)
+        (< found collector.params)
+        (< collector.foreign 0)
+        (not c-pointer?))
       (global_effects.add-write!
         (&mut collector.graph)
         collector.declaration
@@ -110474,7 +110502,8 @@
         (tc-context-expr-get ctx cleanup-box)
         (tc-context-expr-get ctx cleanup-box)
         -1
-        (No))
+        (No)
+        false)
       (tc-call-arena-store-note!
         ctx
         env
@@ -110485,7 +110514,8 @@
         (tc-context-expr-get ctx cleanup-box)
         (tc-context-expr-get ctx init-box)
         0
-        (Some init-ty)))))
+        (Some init-ty)
+        false))))
 
 ;; A borrowed temporary whose struct or enum declares `:cleanup` runs that
 ;; disposer when the enclosing call returns, under the active arena: queue the
@@ -110549,9 +110579,11 @@
 ;; itself be stored either way. A function value passed where the callee
 ;; calls it inside an arena scope is checked the same way (kind 2). A
 ;; function value, a local binding included, may be any function or lambda
-;; of its parameter types `params`. The summary answers once every body is
-;; checked; `arg` is No for the check made once per call. Calls in `unsafe`
-;; are exempt, and an exemption that matters uses the block.
+;; of its parameter types `params`; a `foreign?` one is a C function pointer,
+;; which captures nothing but may reach what foreign code reaches. The
+;; summary answers once every body is checked; `arg` is No for the check made
+;; once per call. Calls in `unsafe` are exempt, and an exemption that matters
+;; uses the block.
 (define (tc-call-arena-store-note!
   [ctx : TcContext]
   [env : TcTypeEnv]
@@ -110562,7 +110594,8 @@
   [func : ast.AstExpr]
   [at : ast.AstExpr]
   [index : i64]
-  [arg : ast.AstMaybeType]) : unit
+  [arg : ast.AstMaybeType]
+  [foreign? : bool]) : unit
   (when (= region -2) (return unit))
   ;; A scalar, string or shared reference to one carries no region, reaches no
   ;; writable storage and is no function value: most arguments stop here.
@@ -110598,15 +110631,26 @@
           (tc-global-shared-view func)
           indirect)]
       [callee : i64
-        (if (= direct indirect)
-          (tc-arena-store-call-node-with-ret
-            ctx
-            indirect
-            params
-            ret
-            has-ret?
-            true)
-          direct)]
+        (cond
+          [(!= direct indirect) direct]
+          ;; A C function pointer takes no function value query (kind 2), so
+          ;; its call queries nothing outside an arena scope.
+          [(and foreign? (< region 0) (not tagged?)) -1]
+          [foreign?
+            (let
+              [inner : ast.AstType
+                (ast.AstType.Func
+                  (ast.ty-node-list-intern (& params.slots) params.len)
+                  (ast.ast-node-pool-reader-type-push ret))]
+              (tc-arena-store-cfunc-node! ctx indirect (& inner) true))]
+          [else
+            (tc-arena-store-call-node-with-ret
+              ctx
+              indirect
+              params
+              ret
+              has-ret?
+              true)])]
       (when (< callee 0) (return unit))
       (let
         [exempt : i64 (tc-arena-store-exempt ctx env)]
@@ -110630,8 +110674,9 @@
                   false
                   exempt
                   primary)
+                ;; A C function pointer captures nothing.
                 (when
-                  (>= callee indirect)
+                  (and (>= callee indirect) (not foreign?))
                   (tc-arena-store-record!
                     ctx
                     1
@@ -110648,6 +110693,17 @@
                   (and
                     tagged?
                     (tc-type-has-foreign-scratch-region? (& ty) region))]
+                ;; The node of a function value argument that a C function
+                ;; pointer, or a declared callee, may call.
+                [function : i64
+                  (if (and function? (or foreign? (< callee indirect)))
+                    (tc-arena-store-value-node
+                      ctx
+                      env
+                      (tc-global-shared-view at)
+                      (& ty)
+                      indirect)
+                    -1)]
                 (when
                   foreign
                   (tc-arena-store-record!
@@ -110672,10 +110728,14 @@
                         false
                         true
                         Nil)))
+                  ;; Foreign code stores nothing through a function value: it
+                  ;; reaches what the value stores through by calling it.
                   (tc-arena-store-record!
                     ctx
                     1
-                    callee
+                    (if (and foreign? function?)
+                      function
+                      callee)
                     head
                     -1
                     -1
@@ -110687,27 +110747,10 @@
                 (when
                   (and function? (< callee indirect))
                   (match (tc-type-strip-region-ref (& ty))
-                    [(Func arg-params arg-ret)
+                    [(Func arg-params _)
                       (let
                         [param-list : ast.AstTypeList
                           (ast.ty-node-type-list arg-params)]
-                        [ret-ty : ast.AstType (ast.ty-node-get arg-ret)]
-                        [value : i64
-                          (tc-arena-store-typed-callee
-                            ctx
-                            env
-                            (tc-global-shared-view at)
-                            indirect)]
-                        [function : i64
-                          (if (= value indirect)
-                            (tc-arena-store-call-node-with-ret
-                              ctx
-                              indirect
-                              (& param-list)
-                              (& ret-ty)
-                              true
-                              true)
-                            value)]
                         (when
                           (>= function 0)
                           (tc-arena-store-record!
@@ -110729,6 +110772,32 @@
                             exempt
                             primary)))]
                     [_ unit])))]))))))
+
+;; The effect node of function value argument `at` of function type `ty`: its
+;; declaration, or the bucket of every function or lambda of that type.
+(define (tc-arena-store-value-node
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [at : ast.AstExpr]
+  [ty : (& ty ast.AstType)]
+  [indirect : i64]) : i64
+  (let
+    [value : i64 (tc-arena-store-typed-callee ctx env at indirect)]
+    (if (= value indirect)
+      (match (tc-type-strip-region-ref ty)
+        [(Func arg-params arg-ret)
+          (let
+            [param-list : ast.AstTypeList (ast.ty-node-type-list arg-params)]
+            [ret-ty : ast.AstType (ast.ty-node-get arg-ret)]
+            (tc-arena-store-call-node-with-ret
+              ctx
+              indirect
+              (& param-list)
+              (& ret-ty)
+              true
+              true))]
+        [_ indirect])
+      value)))
 
 ;; A C function pointer is a code address, like an integer (C277).
 (define (tc-arena-store-plain-argument? [ty : (& ty ast.AstType)]) : bool

@@ -526,7 +526,9 @@
         (&mut out)
         (&mut context)
         (& (CFunc signature NonNull)))
-      ;; Empty declaration, path, module, and seen lists.
+      ;; No expression provenance; empty declaration, path, module, and seen
+      ;; lists.
+      (codec.surface-ast-write-i64! (&mut out) 0)
       (codec.surface-ast-write-i64! (&mut out) 0)
       (codec.surface-ast-write-i64! (&mut out) 0)
       (codec.surface-ast-write-i64! (&mut out) 0)
@@ -1575,10 +1577,12 @@
                           [(or (Err _) (Limit _)) false]
                           [(Ok hydration)
                             (and
+                              ;; The sum takes its first source view in place;
+                              ;; only its outer view is a copy row.
                               (=
                                 (ast.ast-node-pool-context-expr-len
                                   hydration.pools)
-                                19)
+                                18)
                               (= (ast.ast-decl-list-len (& hydration.decls)) 4)
                               (surface_identity.surface-identity-string-eq?
                                 (ci.intern-str

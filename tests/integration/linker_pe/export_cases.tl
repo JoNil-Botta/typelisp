@@ -1,7 +1,8 @@
 ;; DLL exports through the public PE link (#7125, #7126). A clang AMD64
 ;; object, a `.def` file, a package C-ABI record and an `/EXPORT` directive
-;; normalize into one table; `linker.link-with-exports` lays the export
-;; directory out in `.rdata`, marks the image IMAGE_FILE_DLL and verifies it.
+;; normalize into one table; `linker.link-with-exports` normalizes the same
+;; sources, lays the export directory out in `.rdata`, marks the image
+;; IMAGE_FILE_DLL and verifies it.
 ;; The directory read back in process matches the checked-in
 ;; `llvm-readobj --coff-exports` view of the same image
 ;; (fixtures/pe_exports_amd64/README.md), so no LLVM tool runs here. A
@@ -91,6 +92,8 @@
 (define (link-rebased
   [object : (& str)]
   [rebase : reloc.Rebase]
+  [sources : policy.ExportSources]
+  [dll? : bool]
   [table : (&mut ex.ExportTable)]) : Outcome
   (match (linker.link-with-exports
     object
@@ -98,13 +101,18 @@
     0
     false
     rebase
+    sources
+    dll?
     table).result
     [(Linked image) (Image (buf.to-string image.bytes))]
     [(NeedsHost why) (Failure why)]
     [(Failed failure) (Failure (string.copy (& failure.message)))]))
 
-(define (link-object [object : (& str)] [table : (&mut ex.ExportTable)]) : Outcome
-  (link-rebased object (reloc.Fixed) table))
+(define (link-object
+  [object : (& str)]
+  [sources : policy.ExportSources]
+  [table : (&mut ex.ExportTable)]) : Outcome
+  (link-rebased object (reloc.Fixed) sources true table))
 
 (define (image-tests [dir : (& str)]) : unit
   (let
@@ -113,6 +121,7 @@
     [def-text (text-of (& def-bytes))]
     [table (table-of (& (fixture-sources (& def-text) false)))]
     [again (table-of (& (fixture-sources (& def-text) true)))]
+    [bound (ex.empty)]
     (io.write-file (& object) (buf.as-bytes (& object-data)))
     (test.assert-string-eq
       (& (dump.dump (& table) false))
@@ -122,7 +131,10 @@
       (& (dump.dump (& again) true))
       (& (dump.dump (& table) true))
       "declaration order does not change the table")
-    (match (link-object (& object) (&mut table))
+    (match (link-object
+      (& object)
+      (fixture-sources (& def-text) false)
+      (&mut bound))
       [(Failure why) (test.assert-true false why)]
       [(Image bytes)
         (let
@@ -132,7 +144,7 @@
             (& (cat.str-cat (string.copy dir) "/sample.dll"))
             (buf.as-bytes (& written)))
           (test.assert-string-eq
-            (& (dump.dump (& table) false))
+            (& (dump.dump (& bound) false))
             "dll sample.dll\n@1 alpha code local `alpha`\n@2 alias code local `alpha`\n@3 beta code local `beta_impl`\n@4 fwd_name code forward `kernel32.HeapAlloc`\n@5 fwd_ord PRIVATE code forward `kernel32.#5`\n@6 version const local `version`\n@9 counter data local `counter`\n@12 hidden NONAME code local `alpha`\n"
             "bound kinds")
           (test.assert-i64-eq
@@ -150,21 +162,29 @@
                   (string.eq (& s.name) "visible")
                   "a link-visible global stays private"))]
             [(Err why) (test.assert-true false why)])
-          (match (link-object (& object) (&mut again))
+          (match (link-object
+            (& object)
+            (fixture-sources (& def-text) true)
+            (&mut again))
             [(Image second)
               (test.assert-true
                 (string.eq (& second) (& bytes))
                 "identical links give identical images")]
             [(Failure why) (test.assert-true false why)])
           ;; The bound table is the import library's contract as is.
-          (match (implib.write (& table.dll) (& (policy.rows (& table))))
+          (match (implib.write (& bound.dll) (& (policy.rows (& bound))))
             [(Ok _) unit]
             [(Err why) (test.assert-true false why)]))])
     ;; A dynamically rebased DLL carries the same verified exports beside its
     ;; `.reloc` directory.
     (let
-      [dynamic (table-of (& (fixture-sources (& def-text) false)))]
-      (match (link-rebased (& object) (reloc.Dynamic) (&mut dynamic))
+      [dynamic (ex.empty)]
+      (match (link-rebased
+        (& object)
+        (reloc.Dynamic)
+        (fixture-sources (& def-text) false)
+        true
+        (&mut dynamic))
         [(Image bytes)
           (let
             [image (buf.to-array (buf.from-string bytes))]
@@ -176,8 +196,14 @@
                   "dynamic DLL address table")]
               [(Err why) (test.assert-true false why)]))]
         [(Failure why) (test.assert-true false why)]))
-    ;; An executable link has no export directory and no DLL flag.
-    (match (link-object (& object) (&mut (ex.empty)))
+    ;; An executable link with no export source has no export directory and
+    ;; no DLL flag.
+    (match (link-rebased
+      (& object)
+      (reloc.Fixed)
+      (policy.sources "sample.exe")
+      false
+      (&mut (ex.empty)))
       [(Image bytes)
         (let
           [image (buf.to-array (buf.from-string bytes))]
@@ -195,16 +221,15 @@
           "LIBRARY sample\nEXPORTS\n  alpha\n  ghost = nowhere\n"
           false)]
       [wrong (fixture-sources "LIBRARY sample\nEXPORTS\n  alpha DATA\n" false)]
-      [missing-table (table-of (& missing))]
-      [wrong-table (table-of (& wrong))]
-      (match (link-object (& object) (&mut missing-table))
+      [out (ex.empty)]
+      (match (link-object (& object) missing (&mut out))
         [(Failure why)
           (test.assert-string-eq
             (& why)
             "export `ghost` (exports.def:4:3): target `nowhere` is not defined"
             "missing target names its origin")]
         [(Image _) (test.assert-true false "missing export target linked")])
-      (match (link-object (& object) (&mut wrong-table))
+      (match (link-object (& object) wrong (&mut out))
         [(Failure why)
           (test.assert-string-eq
             (& why)

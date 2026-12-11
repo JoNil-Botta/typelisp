@@ -2,7 +2,9 @@
 # only saves: every exit of a function must reload each callee-saved xmm it
 # saved and then wrote. The first exit below returns with %xmm14 clobbered
 # (written at ymm width) while the other exit restores it; a switch dispatch
-# (`jmp *reg`) reaches every local label.
+# (`jmp *reg`) reaches every local label. The asm is fixed text, so one mode
+# suffices; a mode-filtered lane skips it.
+mode scalar
 
 case c292-win64-xmm-restore-missing-on-one-exit
 do none

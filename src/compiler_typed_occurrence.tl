@@ -623,7 +623,11 @@
   ;; occurrences, InvalidateParameter binders). Sticky: a rollback never
   ;; decrements it, so it may overcount but never misses a mint. Zero means
   ;; the body has no lender and normalization skips all lender work.
-  (lender-sites i64))
+  (lender-sites i64)
+  ;; Whether each record re-checks what typing already guarantees of it: a
+  ;; place operation's type and a child's category (`typed-occurrence-add!`).
+  ;; Stale and foreign handles are refused either way.
+  (rechecked? bool))
 
 (defenum TypedStoreResult
   (Ok TypedStore)
@@ -716,14 +720,15 @@
 (define (typed-store-new
   [lease : (& lease (TypedBodyLease intern))]
   [limits : TypedLimits]) : TypedStoreResult
-  (typed-store-new-reserved lease limits limits))
+  (typed-store-new-reserved lease limits limits true))
 
 ;; Production inference does not know the selected occurrence count in advance.
 ;; Start small and charge later growth as it occurs, without traversing the AST
 ;; or replaying inference to predict storage. The configured maxima remain hard.
 (define (typed-store-new-growing
   [lease : (& lease (TypedBodyLease intern))]
-  [limits : TypedLimits]) : TypedStoreResult
+  [limits : TypedLimits]
+  [rechecked? : bool]) : TypedStoreResult
   (typed-store-new-reserved
     lease
     limits
@@ -737,12 +742,14 @@
       (if (< limits.attempts 16)
         limits.attempts
         16)
-      limits.work)))
+      limits.work)
+    rechecked?))
 
 (define (typed-store-new-reserved
   [lease : (& lease (TypedBodyLease intern))]
   [limits : TypedLimits]
-  [capacity : TypedLimits]) : TypedStoreResult
+  [capacity : TypedLimits]
+  [rechecked? : bool]) : TypedStoreResult
   (cond
     [(not
         (and
@@ -819,7 +826,8 @@
           ;; store's identity is copied from it.
           lease.serial
           capacity.records
-          0))]))
+          0
+          rechecked?))]))
 
 ;; The full check of a store against a lease, run once when a store binds a
 ;; lease: liveness, every identity the store pinned at open (body,
@@ -1833,15 +1841,17 @@
   (try (typed-type-ok (& store) (& type)))
   (try (typed-origin-ok (& store) (& origin)))
   (try (typed-operation-payload-ok! store lease (& operation)))
-  (match (& operation)
-    [(TypedOperation.FormPlace place)
-      (try (typed-place-operation-type-ok (& store) place (& type)))]
-    [(TypedOperation.CopyPlace place)
-      (try (typed-place-operation-type-ok (& store) place (& type)))]
-    [(TypedOperation.MovePlace place)
-      (try (typed-place-operation-type-ok (& store) place (& type)))]
-    ;; ArenaScope (as Sequence) takes this arm.
-    [_ unit])
+  (when
+    store.rechecked?
+    (match (& operation)
+      [(TypedOperation.FormPlace place)
+        (try (typed-place-operation-type-ok (& store) place (& type)))]
+      [(TypedOperation.CopyPlace place)
+        (try (typed-place-operation-type-ok (& store) place (& type)))]
+      [(TypedOperation.MovePlace place)
+        (try (typed-place-operation-type-ok (& store) place (& type)))]
+      ;; ArenaScope (as Sequence) takes this arm.
+      [_ unit]))
   (match (& syntax)
     [(TypedSyntax.Source index)
       (unless
@@ -1863,14 +1873,16 @@
       (while (< index count)
         (begin
           (try (typed-occurrence-ok (& store) (& (array-ref children index))))
-          (try
-            (typed-child-category-ok
-              (& store)
-              (& operation)
-              (&
-                (array-ref
-                  store.occurrences
-                  (array-ref children index).handle.index))))
+          (when
+            store.rechecked?
+            (try
+              (typed-child-category-ok
+                (& store)
+                (& operation)
+                (&
+                  (array-ref
+                    store.occurrences
+                    (array-ref children index).handle.index)))))
           (set! index (+ index 1)))))
     ;; All checks precede mutation; a rejected parent cannot publish edges.
     (let

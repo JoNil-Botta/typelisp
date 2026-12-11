@@ -14123,7 +14123,8 @@
   [lease : (& lease (typed.TypedBodyLease intern))]) : typed.TypedStore
   (match (typed.typed-store-new-growing
     lease
-    (typed.TypedLimits 128 256 128 1000000))
+    (typed.TypedLimits 128 256 128 1000000)
+    true)
     [(typed.TypedStoreResult.Ok store) store]
     [(typed.TypedStoreResult.Err error)
       (io.panic (tc_core.tc-selected-error error))]))

@@ -247,10 +247,10 @@ jobs:
         env:
           TYPELISP_CI_TIMING: '1'
           TYPELISP_CI_COMPILER_ENVELOPES: '1'
-          LANE_GATES: }
-          GH_TOKEN: } # Authenticates stage0 release-list and compare requests.
-          TYPELISP_SELF_COMPILE_PR_NUMBER: }
-          TYPELISP_SELF_COMPILE_PR_HEAD: }
+          LANE_GATES: ${{ steps.plan.outputs.gates }}
+          GH_TOKEN: ${{ github.token }} # Authenticates stage0 release-list and compare requests.
+          TYPELISP_SELF_COMPILE_PR_NUMBER: ${{ github.event.pull_request.number }}
+          TYPELISP_SELF_COMPILE_PR_HEAD: ${{ github.event.pull_request.head.sha }}
         run: scripts/ci-verify.sh --gates "$LANE_GATES" --jobs 4 --memory-mib 14336
 
       # scripts/ci-gates.d/ci-compiler-artifact-envelope-self-tests.tsv.

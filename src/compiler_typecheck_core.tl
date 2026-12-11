@@ -88099,21 +88099,20 @@
         (= code (tc-selected-form-code-slice-store)))]
     [_ false]))
 
-;; Aliases share storage, whereas a copy only carries a value. Keep the
-;; latter edges separate until the external destinations have been found.
+;; Values flow forward, even through a borrow. Mutable aliases additionally
+;; share storage in both directions. Reading a borrowed field must not write
+;; its value back into the storage of the enclosing record.
 (define (tc-selected-arena-transfer!
   [graph : (&mut graph global_effects.Graph)]
-  [copies : (&mut copies (__tl_dyn-array i64))]
+  [storage : i64]
   [to : i64]
   [from : i64]
   [alias? : bool]) : unit
-  (if alias?
-    (begin
-      (global_effects.add-call! graph to from)
-      (global_effects.add-call! graph from to))
-    (begin
-      (tc-selected-i64s-push! copies to)
-      (tc-selected-i64s-push! copies from))))
+  (global_effects.add-call! graph to from)
+  (when
+    alias?
+    (global_effects.add-call! graph (+ storage to) (+ storage from))
+    (global_effects.add-call! graph (+ storage from) (+ storage to))))
 
 (define (tc-selected-mut-ref-type?
   [store : (& store typed.TypedStore)]
@@ -88142,9 +88141,9 @@
         -1)))
   (> (array-ref cache type) 0))
 
-;; One body-local reachability graph, with occurrence indices followed by
-;; binder indices. Use the same fixed point for copies through local bindings
-;; and for stores into local aggregates, including loop-carried copies.
+;; Each half of the graph has occurrence indices followed by binder indices.
+;; The first tracks values, the second storage. Only actual stores move a
+;; value into storage, including stores through aliases of local aggregates.
 (define (tc-selected-arena-store-failure
   [ctx : TcContext]
   [store : (& store typed.TypedStore)]) : TcMaybeString
@@ -88154,61 +88153,68 @@
     (return TcMaybeString.No))
   (let
     [base : i64 store.occurrence-count]
+    [storage : i64 (+ base store.binder-count)]
     [loan : i64 1]
     [outside : i64 2]
     [stores : (__tl_dyn-array i64) (tc-selected-no-i64s)]
-    [copies : (__tl_dyn-array i64) (tc-selected-no-i64s)]
-    ;; Borrowing and forwarding without a store need no graph. Record the
-    ;; store edges here so the graph pass need not classify stores again.
+    ;; Borrowing and forwarding without a store need no graph.
     (for [i (iterator.range 0 base)]
       (let
         [node : (& store typed.TypedOccurrence)
           (& (array-ref store.occurrences i))]
         (when
           (tc-selected-arena-store? (& node.operation))
-          (tc-selected-i64s-push! (&mut stores) i)
-          (tc-selected-i64s-push!
-            (&mut copies)
-            (array-ref store.children node.child-start).handle.index)
-          (tc-selected-i64s-push!
-            (&mut copies)
-            (array-ref
-              store.children
-              (- (+ node.child-start node.child-count) 1)).handle.index))))
+          (tc-selected-i64s-push! (&mut stores) i))))
     (when (= (array-length stores) 0) (return TcMaybeString.No))
     (let
-      [graph : global_effects.Graph
-        (global_effects.new (+ base store.binder-count))]
+      [graph : global_effects.Graph (global_effects.new (* 2 storage))]
       [roots : (__tl_dyn-array i64) (__tl_make-array i64 store.place-count)]
+      [fields : (__tl_dyn-array i64) (__tl_make-array i64 store.place-count)]
+      [borrowed : (__tl_dyn-array i64) (__tl_make-array i64 store.binder-count)]
       [cache : (__tl_dyn-array i64) (__tl_make-array i64 store.type-count)]
       (for [i (iterator.range 0 store.binder-count)]
         (let
           [binder : (& store typed.TypedBinder) (& (array-ref store.binders i))]
           [type : i64 binder.type.handle.index]
+          [slot : i64 (+ storage (+ base i))]
+          (global_effects.add-call! (&mut graph) (+ base i) slot)
           (match (& binder.kind)
             [(typed.TypedBinderKind.Global _)
-              (global_effects.add-write! (&mut graph) (+ base i) outside)]
+              (global_effects.add-write! (&mut graph) slot outside)]
             [(typed.TypedBinderKind.Parameter)
               (when
                 (tc-selected-mut-ref-type? store type)
-                (global_effects.add-write! (&mut graph) (+ base i) outside))
+                (global_effects.add-write! (&mut graph) slot outside))
               (when
                 (tc-selected-bare-handle?
                   (& (array-ref store.types type).value))
-                (global_effects.add-write! (&mut graph) (+ base i) loan))]
+                (set! (array-ref borrowed i) -1))]
             [_ unit])))
       (unless
         (global_effects.written? (& graph) outside)
         (return TcMaybeString.No))
-      ;; A borrowed parameter can also supply a bare handle through a
-      ;; reference or a field, as in a cleanup taking a resource by value.
+      ;; Remember which field of a parameter supplies a bare handle. A whole
+      ;; value still includes that field. Zero means no field selection and
+      ;; -1 conservatively covers a direct loan or multiple borrowed fields.
       (for [i (iterator.range 0 store.place-count)]
         (let
           [place : (& store typed.TypedPlace) (& (array-ref store.places i))]
           [root : i64
             (match (& place.kind)
               [(typed.TypedPlaceKind.Root binder) binder.handle.index]
-              [(typed.TypedPlaceKind.Projection parent _)
+              [(typed.TypedPlaceKind.Projection parent projection)
+                (let
+                  [field : i64 (array-ref fields parent.handle.index)]
+                  (set!
+                    (array-ref fields i)
+                    (if (!= field 0)
+                      field
+                      (match (&
+                        (array-ref store.projections projection.handle.index).kind)
+                        [(typed.TypedProjectionKind.StructField _ ordinal)
+                          (+ ordinal 1)]
+                        [(typed.TypedProjectionKind.Deref) 0]
+                        [_ -1]))))
                 (array-ref roots parent.handle.index)])]
           (set! (array-ref roots i) root)
           (when
@@ -88220,9 +88226,17 @@
                      (typed.TypedBinderKind.OwnerParameter _))
                   true]
                 [_ false]))
-            (global_effects.add-write! (&mut graph) (+ base root) loan))))
+            (let
+              [field : i64 (array-ref fields i)]
+              [prior : i64 (array-ref borrowed root)]
+              (set!
+                (array-ref borrowed root)
+                (if (or (= field 0) (and (!= prior 0) (!= prior field)))
+                  -1
+                  field))))))
       (unless
-        (global_effects.written? (& graph) loan)
+        (any? [field (& borrowed)]
+          (!= (deref field) 0))
         (return TcMaybeString.No))
       (for [i (iterator.range 0 base)]
         (let
@@ -88233,16 +88247,28 @@
           [end : i64 (+ start node.child-count)]
           (match (& node.operation)
             [(typed.TypedOperation.FormPlace place)
-              (tc-selected-arena-transfer!
-                (&mut graph)
-                (&mut copies)
-                i
-                (+ base (array-ref roots place.handle.index))
-                true)]
+              (let
+                [root : i64 (array-ref roots place.handle.index)]
+                [field : i64 (array-ref fields place.handle.index)]
+                [source : i64 (array-ref borrowed root)]
+                (when
+                  (and
+                    (!= source 0)
+                    (or (= source -1) (= field 0) (= field source)))
+                  (global_effects.add-write! (&mut graph) i loan))
+                (tc-selected-arena-transfer!
+                  (&mut graph)
+                  storage
+                  i
+                  (+ base root)
+                  true))]
             [(typed.TypedOperation.Read binder)
+              (when
+                (!= (array-ref borrowed binder.handle.index) 0)
+                (global_effects.add-write! (&mut graph) i loan))
               (tc-selected-arena-transfer!
                 (&mut graph)
-                (&mut copies)
+                storage
                 i
                 (+ base binder.handle.index)
                 (tc-selected-mut-ref-type? store type))]
@@ -88253,7 +88279,7 @@
                 (< start end)
                 (tc-selected-arena-transfer!
                   (&mut graph)
-                  (&mut copies)
+                  storage
                   (+ base binder.handle.index)
                   (array-ref store.children start).handle.index
                   (tc-selected-mut-ref-type?
@@ -88280,24 +88306,27 @@
               (for [at (iterator.range start end)]
                 (tc-selected-arena-transfer!
                   (&mut graph)
-                  (&mut copies)
+                  storage
                   i
                   (array-ref store.children at).handle.index
                   (tc-selected-mut-ref-type? store type)))])))
       (let
-        [external : (__tl_dyn-array i64)
-          (__tl_make-array i64 (+ base store.binder-count))]
-        [at : i64 0]
+        [external : (__tl_dyn-array i64) (__tl_make-array i64 (* 2 storage))]
         (global_effects.reach! (& graph) outside (&mut external))
-        (while (< at (array-length copies))
-          (global_effects.add-call!
-            (&mut graph)
-            (array-ref copies at)
-            (array-ref copies (+ at 1)))
-          (+= at 2))
+        (for [i (& stores)]
+          (let
+            [node : (& store typed.TypedOccurrence)
+              (& (array-ref store.occurrences (deref i)))]
+            [dest : i64
+              (array-ref store.children node.child-start).handle.index]
+            [value : i64
+              (array-ref
+                store.children
+                (- (+ node.child-start node.child-count) 1)).handle.index]
+            (global_effects.add-call! (&mut graph) (+ storage dest) value)
+            (global_effects.add-call! (&mut graph) dest (+ storage dest))))
         (let
-          [loans : (__tl_dyn-array i64)
-            (__tl_make-array i64 (+ base store.binder-count))]
+          [loans : (__tl_dyn-array i64) (__tl_make-array i64 (* 2 storage))]
           (global_effects.reach! (& graph) loan (&mut loans))
           (for [i (& stores)]
             (let
@@ -88311,7 +88340,7 @@
                   (- (+ node.child-start node.child-count) 1)).handle.index]
               (when
                 (and
-                  (!= (array-ref external dest) 0)
+                  (!= (array-ref external (+ storage dest)) 0)
                   (!= (array-ref loans value) 0)
                   (tc-selected-carries-arena?
                     ctx

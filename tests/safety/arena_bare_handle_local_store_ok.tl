@@ -25,6 +25,18 @@
   (set! dst.n (use a))
   dst.n)
 
+;; Reading the allocation target does not lend it to a disjoint field.
+(defstruct Table
+  (home arena.Arena)
+  (item Holder))
+
+(define (transfer [table : (&mut Table)]) : unit
+  (in-arena
+    table.home
+    (let
+      [old (replace! table.item (Holder (mk) 0))]
+      (set! table.item old))))
+
 (define (refresh [a : arena.Arena]) : unit
   (set! saved (arena.make))
   (let

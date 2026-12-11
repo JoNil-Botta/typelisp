@@ -1034,6 +1034,7 @@
   [decls : ast.AstDeclList]
   [paths : ast.AstDeclPathList]
   [stdlib-roots : doc_svec.Vec]
+  [source-root : (& str)]
   [pools : ast.AstNodePoolContext]
   [intern-state : ci.InternCompatState])
   (:cold) : ResultDocExpandedModules
@@ -1053,6 +1054,7 @@
       (ast.ast-program decls)
       paths
       stdlib-roots
+      source-root
       pools
       intern-state)
       [(Ok expanded _)
@@ -1208,6 +1210,8 @@
               (ast.ast-node-pool-context-install! pools))
             (ci.intern-compat-state-install! intern-state)
             (let
+              [source-root : String
+                (compiler_load.compiler-load-dirname (& source-path))]
               [path : String (str_cat.str-cat source-path ".doc-examples.tl")]
               [source : String (doc-expanded-example-source (& scan.forms))]
               [loaded : compiler_load.ResultCompilerLoadWithPaths
@@ -1233,6 +1237,7 @@
                     decls
                     paths
                     (doc_svec.clone-vec stdlib-roots)
+                    (& source-root)
                     pools
                     intern-state)]
                 [(Err diag) (ResultDocExpandedModules.Err diag)])

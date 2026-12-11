@@ -6202,6 +6202,232 @@
         (Some module-id)
         alias))))
 
+;; The dotted identity a normalized source PATH has below ROOT, or "" when it
+;; lies outside ROOT or a directory or file name holds a dot.
+(define (compiler-load-source-identity-below-root
+  [path : (& str)]
+  [root : (& str)]) : String
+  (let
+    [prefix : String
+      (if (compiler-load-cwd-directory? root)
+        ""
+        (compiler-load-root-prefix root))]
+    [prefix-len : i64 (string.string-length prefix)]
+    [path-len : i64 (string.string-length path)]
+    [relative : String
+      (cond
+        [(> prefix-len 0)
+          (if (compiler-load-string-prefix-at? path prefix 0)
+            (string.substring path prefix-len (- path-len prefix-len))
+            "")]
+        [(or
+            (compiler-load-absolute-path? path)
+            (fs.path-normalized-escapes? path))
+          ""]
+        [else (string.copy path)])]
+    (if (compiler-load-tl-path? (& relative))
+      (let
+        [stem : String
+          (compiler-load-strip-tl-extension (string.copy relative))]
+        (if (>= (compiler-load-dotted-module-last-dot (& stem)) 0)
+          ""
+          (compiler-load-module-id-from-path-text (& relative))))
+      "")))
+
+;; The identity PATH has below the root of a dependency that the manifest at
+;; MANIFEST-PATH names, qualified by its alias as a dependency import spells
+;; it; a dependency's own dependencies (DEPTH levels deep) name theirs. ""
+;; when no such root holds PATH as a dotted path.
+(define (compiler-load-source-identity-below-dependency
+  [path : (& str)]
+  [manifest-path : (& str)]
+  [depth : i64]) : String
+  (match (compiler-load-read-manifest manifest-path)
+    [(Err _) ""]
+    [(Ok manifest)
+      (let
+        [manifest-dir : String (compiler-load-dirname manifest-path)]
+        (for [index
+          (iterator.range
+            0
+            (compiler-pkg-dep-list-count (& manifest.deps.ordered)))]
+          (let
+            [dep : CompilerPkgDep
+              (compiler-pkg-dep-list-at (& manifest.deps.ordered) index)]
+            [dep-root : String
+              (compiler-load-normalize-path
+                (compiler-load-dependency-root
+                  (string.copy manifest-dir)
+                  (string.copy dep.path)))]
+            [nested : String
+              (if (> depth 0)
+                (compiler-load-source-identity-below-dependency
+                  path
+                  (&
+                    (compiler-load-join-root-path
+                      (string.copy dep-root)
+                      "typelisp.pkg"))
+                  (- depth 1))
+                "")]
+            [below : String
+              (compiler-load-source-identity-below-root path (& dep-root))]
+            (cond
+              [(> (string.string-length nested) 0) (return nested)]
+              [(> (string.string-length below) 0)
+                (return (str_cat.str-cat dep.alias "." below))]
+              [else unit])))
+        "")]))
+
+;; The identity PATH has below a stdlib root, in its absolute or its CLI
+;; spelling (`compiler-load-root-source-path`); "" when none holds it.
+(define (compiler-load-source-identity-below-stdlib-root
+  [path : (& str)]
+  [stdlib-roots : (& svec.Vec)]) : String
+  (for [i (iterator.range 0 (svec.len stdlib-roots))]
+    (let
+      [root : String (svec.get stdlib-roots i "")]
+      [spelled : String
+        (compiler-load-source-identity-below-root
+          path
+          (&
+            (compiler-load-normalize-path
+              (&
+                (compiler-load-root-source-path
+                  (& root)
+                  ""
+                  (string.copy (& root))
+                  (& compiler-load-active-session-state.invocation-paths))))))]
+      [below : String
+        (if (> (string.string-length spelled) 0)
+          spelled
+          (compiler-load-source-identity-below-root
+            path
+            (& (compiler-load-normalize-path (& root)))))]
+      (when (> (string.string-length below) 0) (return below))))
+  "")
+
+;; The module identity of a moduleless source at normalized PATH: its dotted
+;; path below SOURCE-ROOT, the directory of the load's entry, or below a stdlib
+;; root; else the alias-qualified path below a dependency root; else its path
+;; below the manifest directory, where package imports fall back. Spelled
+;; imports never cross a dotted directory below a root, so these names are
+;; the spellings that reach the file from its root. "" when no root names it.
+(define (compiler-load-source-identity
+  [path : (& str)]
+  [source-root : (& str)]
+  [stdlib-roots : (& svec.Vec)]) : String
+  (let
+    [below-root : String
+      (compiler-load-source-identity-below-root path source-root)]
+    (when (> (string.string-length below-root) 0) (return below-root))
+    (let
+      [below-stdlib-root : String
+        (compiler-load-source-identity-below-stdlib-root path stdlib-roots)]
+      (when
+        (> (string.string-length below-stdlib-root) 0)
+        (return below-stdlib-root)))
+    (match (compiler-load-discover-manifest
+      (&
+        (compiler-load-join-root-path (string.copy source-root) "typelisp.pkg")))
+      [(CompilerLoadNoPath) ""]
+      [(CompilerLoadSomePath manifest-path)
+        (let
+          [below-dependency : String
+            (compiler-load-source-identity-below-dependency
+              path
+              (& manifest-path)
+              8)]
+          (if (> (string.string-length below-dependency) 0)
+            below-dependency
+            (compiler-load-source-identity-below-root
+              path
+              (& (compiler-load-dirname manifest-path)))))])))
+
+;; A dotted import resolves beside its importer before the load root, so its
+;; spelling alone does not name the file: `helper` from `src/nested/user.tl`
+;; and from `src/main.tl` are different sources (#11301). A module found
+;; beside a nested importer takes its source identity
+;; (`compiler-load-source-identity`, here `nested.helper`), whatever module
+;; the importer declares; root files keep the spelling, which is that
+;; identity. A declared module still overrides this loader identity. An
+;; import no root names fails rather than share a spelling.
+(define (compiler-load-resolved-import-beside-importer
+  [result : ResultCompilerLoadResolvedImport]
+  [importer-path : (& str)]
+  [source-root : (& str)]
+  [stdlib-roots : (& svec.Vec)]) : ResultCompilerLoadResolvedImport
+  (match result
+    [(Ok import)
+      (compiler-load-name-import-beside-importer
+        import
+        importer-path
+        (& (compiler-load-normalize-path source-root))
+        stdlib-roots)]
+    [(Err message) (Err message)]
+    [(ManifestError diag) (ManifestError diag)]))
+
+(define (compiler-load-name-import-beside-importer
+  [import : CompilerLoadResolvedImport]
+  [importer-path : (& str)]
+  [root : (& str)]
+  [stdlib-roots : (& svec.Vec)]) : ResultCompilerLoadResolvedImport
+  (if (or
+    (compiler-load-string-prefix-at? (& import.module-name) "stdlib." 0)
+    (match import.kind
+      [(or (Module) (ModuleAll) (ModuleItem _)) false]
+      [_ true]))
+    (Ok import)
+    (let
+      [importer-dir : String (compiler-load-dirname importer-path)]
+      (if (string.eq
+        (compiler-load-root-prefix
+          (& (compiler-load-normalize-path (& importer-dir))))
+        (compiler-load-root-prefix root))
+        (Ok import)
+        (let
+          [module-path : String
+            (compiler-load-dotted-module-path-uncached (& import.module-name))]
+          (if (not
+            (and
+              (string.eq
+                import.resolved
+                (compiler-load-normalize-path
+                  (compiler-load-join-root-path
+                    importer-dir
+                    (string.copy module-path))))
+              (not
+                (string.eq
+                  import.resolved
+                  (compiler-load-normalize-path
+                    (compiler-load-join-root-path
+                      (string.copy root)
+                      module-path))))))
+            (Ok import)
+            (let
+              [module-name : String
+                (compiler-load-source-identity
+                  (& import.resolved)
+                  root
+                  stdlib-roots)]
+              (cond
+                [(= (string.string-length module-name) 0)
+                  (Err
+                    (str_cat.str-cat
+                      "compiler-load: import "
+                      import.module-name
+                      " resolves beside its importer to "
+                      import.resolved
+                      ", which no source or dependency root names as a dotted path"))]
+                [(string.eq module-name import.module-name) (Ok import)]
+                [else
+                  (Ok
+                    (CompilerLoadResolvedImport
+                      import.resolved
+                      import.kind
+                      (string.copy module-name)
+                      (Some (compiler-load-import-module-id (& module-name)))
+                      import.alias))]))))))))
+
 (define (compiler-load-invalid-selected-import-message
   [import-path : (& str)]
   [module-name : String]) : String
@@ -13711,14 +13937,18 @@
                       rest-modules)
                     rest-seen)]
                 [(Err diag) (Err diag)])
-              (match (compiler-load-resolve-import-spec-with-tli-and-roots-classified
-                (array-ref traversal.load-state.tli-catalog-ptr 0)
-                (owned_view.compiler-owned-shared-view importer-path)
-                (owned_view.compiler-owned-shared-view import-root)
-                kind
-                (string.copy import-path)
-                expected-module
-                alias
+              (match (compiler-load-resolved-import-beside-importer
+                (compiler-load-resolve-import-spec-with-tli-and-roots-classified
+                  (array-ref traversal.load-state.tli-catalog-ptr 0)
+                  (owned_view.compiler-owned-shared-view importer-path)
+                  (owned_view.compiler-owned-shared-view import-root)
+                  kind
+                  (string.copy import-path)
+                  expected-module
+                  alias
+                  stdlib-roots)
+                (& importer-path)
+                (& import-root)
                 stdlib-roots)
                 [(Ok import)
                   (let
@@ -16788,6 +17018,12 @@
               expected-module
               true
               (& dep-dir)
+              (&
+                (compiler-load-dirname
+                  (&
+                    (compiler-load-join-root-path
+                      (string.copy dep-dir)
+                      (string.copy (& manifest.entry))))))
               (& manifest.deps)
               effective.cfgs
               true
@@ -16983,6 +17219,7 @@
   [seen : sym_i64_env.SymI64Env]
   [stdlib-roots : (& svec.Vec)]
   [manifest-dir : String]
+  [source-root : (& str)]
   [deps : (& CompilerPkgDeps)]
   [cfgs : sym_i64_env.SymI64Env]) : ResultCompilerLoadWithPaths
   (match (ast.ast-decl-list-step decls)
@@ -17011,6 +17248,7 @@
                 seen
                 stdlib-roots
                 (string.copy manifest-dir)
+                source-root
                 deps
                 cfgs)
                 [(Ok body-decls body-paths body-modules body-seen)
@@ -17026,6 +17264,7 @@
                     body-seen
                     stdlib-roots
                     manifest-dir
+                    source-root
                     deps
                     cfgs)
                     [(Ok rest-decls rest-paths rest-modules rest-seen)
@@ -17075,6 +17314,7 @@
                 seen
                 stdlib-roots
                 (string.copy manifest-dir)
+                source-root
                 deps
                 cfgs)
                 [(Ok rest-decls rest-paths rest-modules rest-seen)
@@ -17092,15 +17332,19 @@
                       rest-modules)
                     rest-seen)]
                 [(Err diag) (Err diag)])
-              (match (compiler-load-resolve-package-import-spec-classified
-                (owned_view.compiler-owned-shared-view importer-path)
-                kind
-                (string.copy import-path)
-                expected-module
-                alias
-                stdlib-roots
-                (owned_view.compiler-owned-shared-view manifest-dir)
-                deps)
+              (match (compiler-load-resolved-import-beside-importer
+                (compiler-load-resolve-package-import-spec-classified
+                  (owned_view.compiler-owned-shared-view importer-path)
+                  kind
+                  (string.copy import-path)
+                  expected-module
+                  alias
+                  stdlib-roots
+                  (owned_view.compiler-owned-shared-view manifest-dir)
+                  deps)
+                (& importer-path)
+                source-root
+                stdlib-roots)
                 [(Ok import)
                   (let
                     [resolved : String import.resolved]
@@ -17234,6 +17478,7 @@
                             expected-module
                             true
                             (& (string.copy manifest-dir))
+                            source-root
                             deps
                             cfgs
                             true
@@ -17332,6 +17577,7 @@
                             after-import-seen
                             stdlib-roots
                             manifest-dir
+                            source-root
                             deps
                             cfgs)
                             [(Ok rest-decls rest-paths rest-modules rest-seen)
@@ -17434,6 +17680,7 @@
                             seen
                             stdlib-roots
                             (string.copy manifest-dir)
+                            source-root
                             deps
                             cfgs)
                           (Err diag))]))]
@@ -17473,6 +17720,7 @@
                     seen
                     stdlib-roots
                     (string.copy manifest-dir)
+                    source-root
                     deps
                     cfgs)]))]
           [(IncludeStr name include-path)
@@ -17508,6 +17756,7 @@
                   seen
                   stdlib-roots
                   (string.copy manifest-dir)
+                  source-root
                   deps
                   cfgs)))]
           [(IncludeStrComptime name include-path)
@@ -17543,6 +17792,7 @@
                   seen
                   stdlib-roots
                   (string.copy manifest-dir)
+                  source-root
                   deps
                   cfgs)))]
           [(IncludeStrLzss name include-path)
@@ -17578,6 +17828,7 @@
                   seen
                   stdlib-roots
                   (string.copy manifest-dir)
+                  source-root
                   deps
                   cfgs)))]
           [(IncludeBin name include-path)
@@ -17613,6 +17864,7 @@
                   seen
                   stdlib-roots
                   (string.copy manifest-dir)
+                  source-root
                   deps
                   cfgs)))]
           [_
@@ -17628,6 +17880,7 @@
               seen
               stdlib-roots
               (string.copy manifest-dir)
+              source-root
               deps
               cfgs)
               [(Ok rest-decls rest-paths rest-modules rest-seen)
@@ -17717,6 +17970,7 @@
   [expected-module : ast.AstMaybeModuleName]
   [adopt-declared-module : bool]
   [manifest-dir : (& str)]
+  [source-root : (& str)]
   [deps : (& CompilerPkgDeps)]
   [cfgs : sym_i64_env.SymI64Env]
   [module-id-fallback : String]
@@ -17834,6 +18088,7 @@
                               source-path-id)
                             stdlib-roots
                             (string.copy manifest-dir)
+                            source-root
                             deps
                             cfgs)]
                         [(Err diag) (Err diag)]))]
@@ -17874,6 +18129,7 @@
     expected-module
     false
     manifest-dir
+    (& (compiler-load-dirname path))
     deps
     cfgs
     (compiler-load-canonical-module-id-from-path path)
@@ -17889,6 +18145,7 @@
   [expected-module : ast.AstMaybeModuleName]
   [adopt-declared-module : bool]
   [manifest-dir : (& str)]
+  [source-root : (& str)]
   [deps : (& CompilerPkgDeps)]
   [cfgs : sym_i64_env.SymI64Env]
   [cache-current : bool]
@@ -18009,6 +18266,7 @@
             expected-module
             adopt-declared-module
             (& (string.copy manifest-dir))
+            source-root
             deps
             parse-cfgs
             (string.copy module-id-fallback)
@@ -18065,6 +18323,7 @@
                 expected-module
                 adopt-declared-module
                 (& (string.copy manifest-dir))
+                source-root
                 deps
                 parse-cfgs
                 (string.copy module-id-fallback)
@@ -18094,6 +18353,7 @@
     expected-module
     false
     manifest-dir
+    (& (compiler-load-dirname path))
     deps
     cfgs
     cache-current

@@ -160,6 +160,7 @@
           (ast.AstProgram.Program (box decls))
           decl-paths
           roots
+          ""
           cfgs
           (tc.tc-prefix-default-cache-scope))]
       [cfg-digest : (Array u8 32)

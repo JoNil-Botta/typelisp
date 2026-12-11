@@ -141790,6 +141790,7 @@
   [module-id : i64]
   [can-share : bool]
   [stdlib-roots : svec.Vec]
+  [source-root : (& str)]
   [cfgs : sym_i64_env.SymI64Env]
   [initial-materialize-seen : sym_i64_env.SymI64Env]
   [initial-out-rev : ast.AstDeclList]
@@ -142241,6 +142242,7 @@
                             cur-module-id
                             cur-materialize-seen
                             (tc-global-shared-view stdlib-roots)
+                            source-root
                             cfgs
                             (tc-context-pools cur-ctx))
                             [(Ok
@@ -142685,6 +142687,7 @@
   [source-names : ci.InternSourceNameSessionHandle]
   [job-state : TcJobState]
   [stdlib-roots : svec.Vec]
+  [source-root : (& str)]
   [cfgs : sym_i64_env.SymI64Env]) : ResultMacroExpand
   (tc-install-pools! pools)
   (match (tc-global-shared-view program)
@@ -142858,6 +142861,7 @@
                                           cbi.compiler-builtin-id-fix-empty
                                           true
                                           stdlib-roots
+                                          source-root
                                           cfgs
                                           (macro-materialize-seen-from
                                             (& decls)
@@ -142886,6 +142890,7 @@
                                           module-id
                                           true
                                           stdlib-roots
+                                          source-root
                                           cfgs
                                           materialize-seen
                                           prefix-rev
@@ -143096,6 +143101,7 @@
   [module-id : i64]
   [seen : sym_i64_env.SymI64Env]
   [stdlib-roots : svec.Vec]
+  [source-root : (& str)]
   [cfgs : sym_i64_env.SymI64Env]
   [pools : ast.AstNodePoolContext]) : ResultMacroMaterializeImport
   (match (macro-generated-normal-import decl)
@@ -143115,16 +143121,20 @@
             (string.copy (& decl-path))
             decl-provenance-id)]
         [import-root : String (cload.compiler-load-dirname source-path)]
-        (match (macro-resolve-generated-import
-          (tc-global-shared-view load-state)
-          source-path
-          (tc-global-shared-view import-root)
-          kind
-          import-path
-          expected
-          alias
-          seen
-          (tc-global-shared-view stdlib-roots))
+        (match (cload.compiler-load-resolved-import-beside-importer
+          (macro-resolve-generated-import
+            (tc-global-shared-view load-state)
+            (string.copy (& source-path))
+            (tc-global-shared-view import-root)
+            kind
+            import-path
+            expected
+            alias
+            seen
+            (tc-global-shared-view stdlib-roots))
+          (& source-path)
+          source-root
+          (& stdlib-roots))
           [(Ok import)
             (let
               [resolved : String import.resolved]
@@ -143298,6 +143308,7 @@
   [source-names : ci.InternSourceNameSessionHandle]
   [job-state : TcJobState]
   [stdlib-roots : svec.Vec]
+  [source-root : (& str)]
   [cfgs : sym_i64_env.SymI64Env]
   [intern-state-input : ci.InternCompatState]) : ResultMacroExpand
   (let
@@ -143311,6 +143322,7 @@
         source-names
         job-state
         stdlib-roots
+        source-root
         cfgs
         intern-state-input)]
     (tc-type-walk-restore! binding)
@@ -143324,6 +143336,7 @@
   [source-names : ci.InternSourceNameSessionHandle]
   [job-state : TcJobState]
   [stdlib-roots : svec.Vec]
+  [source-root : (& str)]
   [cfgs : sym_i64_env.SymI64Env]
   [intern-state-input : ci.InternCompatState]) : ResultMacroExpand
   (let
@@ -143446,6 +143459,7 @@
                     source-names
                     job-state
                     stdlib-roots
+                    source-root
                     cfgs))]
               (tc-macro-unsafe-enforcement-leave! job-state prev-unsafe-active)
               result)]
@@ -143628,6 +143642,7 @@
   [source-names : ci.InternSourceNameSessionHandle]
   [job-state : TcJobState]
   [stdlib-roots : svec.Vec]
+  [source-root : (& str)]
   [cfgs : sym_i64_env.SymI64Env]) : ResultMacroExpand
   (macro-expand-program-with-paths-and-pools-roots-cfg-and-source-names-and-job-state-and-intern-state
     load-state
@@ -143637,6 +143652,7 @@
     source-names
     job-state
     stdlib-roots
+    source-root
     cfgs
     (ci.intern-compat-state-capture-active)))
 
@@ -143647,6 +143663,7 @@
   [paths : ast.AstDeclPathList]
   [pools : ast.AstNodePoolContext]
   [stdlib-roots : svec.Vec]
+  [source-root : (& str)]
   [cfgs : sym_i64_env.SymI64Env]
   [intern-state : ci.InternCompatState]) : ResultMacroExpand
   (macro-expand-program-with-paths-and-pools-roots-cfg-and-source-names-and-job-state-and-intern-state
@@ -143657,6 +143674,7 @@
     (ci.intern-source-name-session-handle-from-state intern-state)
     job-state
     stdlib-roots
+    source-root
     cfgs
     intern-state))
 
@@ -143671,6 +143689,7 @@
     (ci.intern-source-name-session-capture-active-handle)
     (tc-serial-job-state)
     (svec.new)
+    ""
     (parser.compiler-cfg-empty)))
 
 (define (tc-struct-name-cleanup-owning? [ctx : TcContext] [struct-name : i64]) : bool

@@ -976,6 +976,7 @@
           (ast.ast-program decls)
           paths
           (cli_svec.clone-vec roots)
+          ""
           cfgs
           (tltest-typecheck-cache-scope roots target))
           [(ResultCompilerTypecheck.Ok _) true]

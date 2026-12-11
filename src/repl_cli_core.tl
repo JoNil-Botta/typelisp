@@ -692,6 +692,7 @@
           (ast.ast-program decls)
           paths
           stdlib-roots
+          ""
           cfgs
           "typecheck-prefix-repl")]
       [(Err diag) (Err (cdiag.compiler-diagnostic-list-box-single diag))])))

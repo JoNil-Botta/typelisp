@@ -4265,6 +4265,7 @@
           program
           paths
           stdlib-roots
+          source-root
           cfgs
           cache-scope
           pools
@@ -4314,6 +4315,7 @@
                         generated-paths
                         pools
                         (strings.clone-vec (& stdlib-roots))
+                        (& source-root)
                         cfgs
                         (intern.intern-compat-state-capture-active))]
                     (intern.intern-compat-state-capture-from-globals!

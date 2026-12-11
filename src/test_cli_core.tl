@@ -1134,6 +1134,7 @@
 ;; read the origins the parser recorded (#10699).
 (define (tltest-lower-harness
   [lower-state : lower.CompilerLowerState]
+  [source-root : String]
   [entry-path : String]
   [program : ast.AstProgram]
   [paths : ast.AstDeclPathList]
@@ -1155,6 +1156,7 @@
     (io.panic "test harness: checked lowering pools would drop the prune"))
   (lower.lower-compiler-program-with-decl-paths-mode-cache-and-state
     lower-state
+    source-root
     entry-path
     program
     paths
@@ -2268,6 +2270,7 @@
   [program : ast.AstProgram]
   [paths : ast.AstDeclPathList]
   [roots : cli_svec.Vec]
+  [source-root : (& str)]
   [cfgs : sym_i64_env.SymI64Env]
   [cache-scope : String])
   (:cold) : tc_core.ResultCompilerTypecheck
@@ -2277,6 +2280,7 @@
         program
         paths
         roots
+        source-root
         cfgs
         cache-scope)
       tltest-prune-expanded)))
@@ -2381,6 +2385,11 @@
                 cache-scope-prefix
                 (& roots)
                 cfgs)]
+            ;; SOURCE may be a package-owned path; the loader rooted the
+            ;; physical file at its own directory.
+            [source-root : String
+              (compiler_load.compiler-load-dirname
+                (& diagnostic-source.physical-path))]
             (match (tltest-typecheck-harness
               (ast.ast-program
                 (tltest-with-test-decls
@@ -2392,6 +2401,7 @@
                 (& tests)
                 (ast.ast-decl-path-list-new))
               roots
+              (& source-root)
               cfgs
               cache-scope)
               [(ResultCompilerTypecheck.Ok _) (ResultTlTestInlineCheck.Ok)]
@@ -2912,6 +2922,9 @@
           (ast.ast-program decls)
           harness-paths
           roots
+          (&
+            (compiler_load.compiler-load-dirname
+              (& diagnostic-source.physical-path)))
           (tltest-cfgs target invocation)
           cache-scope)])
       [(ResultCompilerTypecheck.Ok _)
@@ -5480,6 +5493,8 @@
     [status : i64
       (match (tltest-lower-harness
         lower-state
+        (compiler_load.compiler-load-dirname
+          (& diagnostic-source.physical-path))
         (string.copy (& entry-path))
         program
         paths
@@ -5679,6 +5694,7 @@
       (ast.ast-program decls)
       paths
       roots
+      (& (compiler_load.compiler-load-dirname (& source)))
       (tltest-cfgs target invocation)
       cache-scope)
       [(ResultCompilerTypecheck.Ok _)
@@ -6049,6 +6065,7 @@
             (ast.ast-program decls)
             paths
             roots
+            (& (compiler_load.compiler-load-dirname (& source)))
             cfgs
             scope)
             [(ResultCompilerTypecheck.Ok _) (Ok 1 1)]
@@ -7540,6 +7557,7 @@
             [(Decls compiled-decls compiled-paths)
               (match (tltest-lower-harness
                 lower-state
+                (compiler_load.compiler-load-dirname first-source)
                 (string.copy first-source)
                 (ast.ast-program compiled-decls)
                 compiled-paths

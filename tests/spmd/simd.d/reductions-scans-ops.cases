@@ -131,19 +131,22 @@ not-match vextract|vpsrldq
 end-if
 
 # Prefix work registers 14 and 15 are backend scratch, but their low halves
-# are nonvolatile on Win64.
+# are nonvolatile on Win64: the SIMD function saves them in its prologue and
+# restores them on return (#11451).
 case scan-prefix-win64-scratch
 source tests/integration/spmd_scan_scalar.tl
 target windows-x86_64
 mode avx2 avx512
 opt 2
 in fn _tl_spmd_scan_scalar_scan_min_i64
+match movdqu %xmm14, -?[0-9]+\(%r[sb]p\)
+match movdqu %xmm15, -?[0-9]+\(%r[sb]p\)
+match movdqu -?[0-9]+\(%r[sb]p\), %xmm14
+match movdqu -?[0-9]+\(%r[sb]p\), %xmm15
 if-mode avx2
-match vmovdqu %ymm14, [0-9]+\(%rsp\)
-match vmovdqu [0-9]+\(%rsp\), %ymm14
+match , %ymm14$
 else
-match vmovdqu64 %zmm14, [0-9]+\(%rsp\)
-match vmovdqu64 [0-9]+\(%rsp\), %zmm14
+match , %zmm14$
 end-if
 
 # Scan range and destination checks stay scalar-observable with vector

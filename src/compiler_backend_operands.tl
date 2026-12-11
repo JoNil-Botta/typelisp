@@ -505,14 +505,6 @@
         var
         backend-state)
         [(Some operand)
-          (when
-            (and
-              (string.eq width "xmm")
-              (be_state.compiler-backend-current-fn-win64? backend-state)
-              (or (string.eq scratch "%xmm14") (string.eq scratch "%xmm15")))
-            (compiler-backend-emergency-add!
-              (be_state.compiler-backend-state-function-state backend-state)
-              (string.copy scratch)))
           (Ok
             (Use
               (compiler-backend-vector-load-stack-asm
@@ -1506,10 +1498,36 @@
     function-state
     (compiler_abi.compiler-abi-register-id-from-spelling reg)))
 
+;; Win64 keeps xmm6..xmm15 callee-saved, yet the SIMD backend writes %xmm14 and
+;; %xmm15 as fixed scratch at every width (compiler-backend-vector-spill-scratch,
+;; gather indices, prefix carries, SPMD argument and result staging) and the
+;; allocator never homes a value there. A Win64 function whose IR uses SIMD
+;; (compiler-backend-function-bool-win64-simd-scratch, set before regalloc)
+;; therefore saves both in its prologue, so no individual write needs a guard.
+(define compiler-backend-win64-simd-scratch-mask : i64
+  (bit-or
+    (shl 1 (compiler_abi.compiler-abi-xmm-register-id 14))
+    (shl 1 (compiler_abi.compiler-abi-xmm-register-id 15))))
+
+(define (compiler-backend-win64-simd-scratch-reg?
+  [function-state : be_state.CompilerBackendFunctionState]
+  [reg : i64]) : bool
+  (and
+    (be_state.compiler-backend-function-state-bool?
+      function-state
+      be_state.compiler-backend-function-bool-win64-simd-scratch)
+    (!=
+      (bit-and
+        (compiler-backend-plan-reg-id-bit reg)
+        compiler-backend-win64-simd-scratch-mask)
+      0)))
+
 ;; A callee-saved reg must be saved by the prologue iff the allocator plan homes a
-;; value there or reserves it as early divmod scratch. Scavenge picks of callee-saved registers are restricted to the
-;; plan-saved set (scavenge-candidate-ok?'s plan-mask clause) or emergency-wrapped
-;; locally, so no dynamic callee-save tracking is needed -- and it would be unsound:
+;; value there, reserves it as early divmod scratch, or it is Win64 SIMD scratch
+;; (above). Scavenge picks of callee-saved registers are restricted to the
+;; plan-saved set (scavenge-candidate-ok?'s plan-mask clause) or
+;; emergency-wrapped locally, so no dynamic callee-save tracking is needed --
+;; and it would be unsound:
 ;; the prologue SAVE is emitted post-body (final set) while every RESTORE is emitted
 ;; inline during the body, so an early return would restore a partial set.
 ;; Callers select from the common Internal GP CSR order or the Win64 XMM CSR
@@ -1533,6 +1551,9 @@
   (or
     (compiler-backend-plan-uses-reg? backend-state assignments reg)
     (compiler-backend-const-hoist-uses-reg?
+      (be_state.compiler-backend-state-function-state backend-state)
+      reg)
+    (compiler-backend-win64-simd-scratch-reg?
       (be_state.compiler-backend-state-function-state backend-state)
       reg)
     (and

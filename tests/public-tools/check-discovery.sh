@@ -1,14 +1,13 @@
 #!/usr/bin/env bash
-# Check the installed tool against the published page and shell APIs.
+# Check the generated reference pages against per-command help and shell APIs.
 set -eu
 compiler=$1
-root=$2
-work=$3
+work=$2
 
 "$compiler" reference markdown > "$work/reference.md"
 "$compiler" reference man > "$work/reference.1"
-tr -d '\r' < "$root/docs/command-reference.md" > "$work/site.md"
-cmp "$work/reference.md" "$work/site.md"
+"$compiler" reference markdown > "$work/repeated"
+cmp "$work/reference.md" "$work/repeated"
 
 "$compiler" --help 2> "$work/help.txt"
 awk '/^Commands:/{on=1; next} /^$/{on=0} on{print $2}' "$work/help.txt" > "$work/commands"

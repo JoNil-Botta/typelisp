@@ -51036,39 +51036,89 @@
         [_ (No)])]
     [_ (No)]))
 
+(defenum OptSwitchEqTag
+  (No)
+  (Some i64 i64 i64))
+
+(define (opt-switch-eq-tag [instr : (& ir.CompilerIrInstr)] [cv : i64]) : OptSwitchEqTag
+  (match instr
+    [(BinOp eq-var op lhs rhs ty)
+      (if (and
+        (= eq-var cv)
+        (opt-binop-eq (& op) (& (Eq)))
+        (> (opt-switch-type-tag ty) 0))
+        (match (opt-switch-index-tag-from-values lhs rhs)
+          [(Some idx tag)
+            (Some
+              idx
+              (opt-switch-type-tag ty)
+              (opt-thread-normalize-literal tag ty))]
+          [(No) (No)])
+        (No))]
+    [_ (No)]))
+
+;; A branch cond defined by a dominating block's `Eq`: a defs-index lookup and
+;; an O(1) dominance test. Single-def cannot see stores through a pointer, so an
+;; address-taken cond or index var refuses; so does a def in the head's block.
+(define (opt-switch-ssa-eq
+  [ctx : (& (OptSwitchCollectCtx blocks index doms defs uses copies))]
+  [label : i64]
+  [cond-var : i64]) : OptSwitchEqTag
+  (match ctx.defs
+    [(Index defs)
+      (match (opt-verify-def-lookup defs cond-var)
+        [(Some (Def _ def-id pos))
+          (let
+            [ix (& ctx.doms.index)]
+            [id : i64 (option_i64.value-or (opt-cfg-index-id ix label) -1)]
+            (if (or
+              (= def-id id)
+              (< pos 1)
+              (opt-addr-taken-var? (& opt-function-addr-taken.marks) cond-var)
+              (not (opt-dom-info-dominates-id? ctx.doms def-id id)))
+              (No)
+              (match (opt-cfg-index-block-at ctx.blocks ix def-id)
+                [(Block _ instrs)
+                  (match (opt-switch-eq-tag
+                    (ir.compiler-ir-instr-seq-borrow instrs (- pos 1))
+                    cond-var)
+                    [(Some index-var cmp-tag tag)
+                      (if (opt-addr-taken-var?
+                        (& opt-function-addr-taken.marks)
+                        index-var)
+                        (No)
+                        (Some index-var cmp-tag tag))]
+                    [(No) (No)])])))]
+        [(No) (No)])]
+    [_ (No)]))
+
 (define (opt-switch-parse-compare-block
   [block : (& block ir.CompilerIrBlock)]
-  [uses : (& uses (__tl_dyn-array i64))]) : OptSwitchCompare
+  [ctx : (& (OptSwitchCollectCtx blocks index doms defs uses copies))]) : OptSwitchCompare
   (match block
-    [(Block _ instrs)
-      (if (= (ir.compiler-ir-instr-seq-count instrs) 2)
-        (match (ir.compiler-ir-instr-seq-borrow instrs 0)
-          [(BinOp eq-var op lhs rhs ty)
-            (let
-              [cmp-tag : i64 (opt-switch-type-tag (& ty))]
-              (if (and (opt-binop-eq (& op) (& (Eq))) (> cmp-tag 0))
-                (match (opt-switch-index-tag-from-values (& lhs) (& rhs))
-                  [(Some index-var tag)
-                    (match (opt-switch-branch
-                      (ir.compiler-ir-instr-seq-borrow instrs 1))
-                      [(Some (Var cond-var) arm-label next-label total-enum?)
-                        (if (and
-                          (= cond-var eq-var)
-                          (= (opt-switch-use-count uses eq-var) 1))
-                          (Some
-                            index-var
-                            cmp-tag
-                            (opt-thread-normalize-literal tag (& ty))
-                            eq-var
-                            arm-label
-                            next-label
-                            total-enum?)
-                          (No))]
-                      [_ (No)])]
-                  [(No) (No)])
-                (No)))]
-          [_ (No)])
-        (No))]))
+    [(Block bl instrs)
+      (let
+        [n : i64 (ir.compiler-ir-instr-seq-count instrs)]
+        (if (or (= n 2) (and (= n 1) (!= ctx.index-var -1)))
+          (match (opt-switch-branch
+            (ir.compiler-ir-instr-seq-borrow instrs (- n 1)))
+            [(Some (Var cv) arm nxt tot?)
+              (let
+                [ev : i64
+                  (if (= n 2)
+                    cv
+                    -1)]
+                (match (if (= n 2)
+                  (if (= (opt-switch-use-count ctx.uses cv) 1)
+                    (opt-switch-eq-tag
+                      (ir.compiler-ir-instr-seq-borrow instrs 0)
+                      cv)
+                    (OptSwitchEqTag.No))
+                  (opt-switch-ssa-eq ctx bl cv))
+                  [(Some idx ct t) (Some idx ct t ev arm nxt tot?)]
+                  [(No) (No)]))]
+            [_ (No)])
+          (No)))]))
 
 ;; Head-block-only variant: the dispatch compare may TRAIL a non-empty prefix
 ;; of instructions that execute unconditionally before the branch (a bytecode
@@ -51100,52 +51150,32 @@
 
 (define (opt-switch-parse-compare-block-tail
   [block : (& block ir.CompilerIrBlock)]
-  [uses : (& uses (__tl_dyn-array i64))]) : OptSwitchCompareTail
+  [ctx : (& (OptSwitchCollectCtx blocks index doms defs uses copies))]) : OptSwitchCompareTail
   (match block
-    [(Block _ instrs)
+    [(Block bl instrs)
       (let
         [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
         (if (= count 0)
           (No)
           (match (opt-switch-branch
             (ir.compiler-ir-instr-seq-borrow instrs (- count 1)))
-            [(Some (Var cond-var) true-label false-label total-enum?)
+            [(Some (Var cv) tl fl te?)
               (if (>= count 2)
                 (match (ir.compiler-ir-instr-seq-borrow instrs (- count 2))
-                  [(BinOp eq-var op lhs rhs ty)
-                    (let
-                      [cmp-tag : i64 (opt-switch-type-tag (& ty))]
-                      (if (and
-                        (opt-binop-eq (& op) (& (Eq)))
-                        (> cmp-tag 0)
-                        (= cond-var eq-var)
-                        (= (opt-switch-use-count uses eq-var) 1))
-                        (match (opt-switch-index-tag-from-values
-                          (& lhs)
-                          (& rhs))
-                          [(Some index-var tag)
-                            (Some
-                              index-var
-                              cmp-tag
-                              (opt-thread-normalize-literal tag (& ty))
-                              eq-var
-                              true-label
-                              false-label
-                              (- count 2)
-                              total-enum?)]
-                          [(No) (No)])
-                        (No)))]
+                  [(BinOp _ _ _ _ _)
+                    (if (= (opt-switch-use-count ctx.uses cv) 1)
+                      (match (opt-switch-eq-tag
+                        (ir.compiler-ir-instr-seq-borrow instrs (- count 2))
+                        cv)
+                        [(Some idx ct t)
+                          (Some idx ct t cv tl fl (- count 2) te?)]
+                        [(No) (No)])
+                      (No))]
                   [_
-                    (Some
-                      cond-var
-                      0
-                      0
-                      (- 0 1)
-                      false-label
-                      true-label
-                      (- count 1)
-                      total-enum?)])
-                (Some cond-var 0 0 (- 0 1) false-label true-label 0 total-enum?))]
+                    (match (opt-switch-ssa-eq ctx bl cv)
+                      [(Some idx ct t) (Some idx ct t -1 tl fl (- count 1) te?)]
+                      [(No) (Some cv 0 0 (- 0 1) fl tl (- count 1) te?)])])
+                (Some cv 0 0 (- 0 1) fl tl 0 te?))]
             [_ (No)])))]))
 
 ;; Chain-head prefix copy facts: a `Mov dst, src` in the head block's prefix
@@ -51720,9 +51750,12 @@
         (No)))))
 
 (defstruct OptSwitchCollectCtx
-  (:lifetimes blocks index uses copies)
+  (:lifetimes blocks index doms defs uses copies)
   (blocks (& blocks ir.CompilerIrBlockList))
   (index (& index OptCfgIndex))
+  (doms (& doms OptDomInfo))
+  ;; Built only when a lone branch tests an `Eq` of another block.
+  (defs (& defs OptVarDefsIndex))
   (uses (& uses (__tl_dyn-array i64)))
   (frame i64)
   (index-var i64)
@@ -51740,7 +51773,7 @@
   (total-enum? bool))
 
 (define (opt-switch-collect-parsed
-  [ctx : (OptSwitchCollectCtx blocks index uses copies)]
+  [ctx : (OptSwitchCollectCtx blocks index doms defs uses copies)]
   [label : i64]
   [prev-label : i64]
   [seen : OptLabelSet]
@@ -51805,6 +51838,8 @@
             (OptSwitchCollectCtx
               ctx.blocks
               ctx.index
+              ctx.doms
+              ctx.defs
               ctx.uses
               ctx.frame
               chain-index
@@ -51874,7 +51909,7 @@
   (opt-switch-thread-arm-from index label (opt-switch-thread-arm-fuel)))
 
 (define (opt-switch-collect-chain
-  [ctx : (OptSwitchCollectCtx blocks index uses copies)]
+  [ctx : (OptSwitchCollectCtx blocks index doms defs uses copies)]
   [label : i64]
   [prev-label : i64]
   [seen : OptLabelSet]
@@ -51891,13 +51926,13 @@
           label
           ctx.head-prefix)]
       [(Some block)
-        (match (opt-switch-parse-compare-block block ctx.uses)
+        (match (opt-switch-parse-compare-block block (& ctx))
           [(No)
             ;; A chain may still START here: the head block's compare+branch
             ;; may trail an unconditional prefix (fetch/addressing work) that
             ;; the rewrite preserves ahead of the Switch.
             (if (= ctx.index-var (- 0 1))
-              (match (opt-switch-parse-compare-block-tail block ctx.uses)
+              (match (opt-switch-parse-compare-block-tail block (& ctx))
                 [(No)
                   (opt-switch-finalize-chain
                     ctx.index
@@ -51930,6 +51965,8 @@
                           (OptSwitchCollectCtx
                             ctx.blocks
                             ctx.index
+                            ctx.doms
+                            ctx.defs
                             ctx.uses
                             ctx.frame
                             ctx.index-var
@@ -52159,6 +52196,8 @@
   [blocks : (& ir.CompilerIrBlockList)]
   [next-frame : (&mut i64)]
   [index : (& OptCfgIndex)]
+  [doms : (& OptDomInfo)]
+  [defs : (& OptVarDefsIndex)]
   [uses : (& (__tl_dyn-array i64))]
   [frame : i64]
   [skip : OptLabelSet]) : OptSwitchRewriteResult
@@ -52171,7 +52210,17 @@
           (if (opt-label-contains skip label)
             (set! changed? true)
             (match (opt-switch-collect-chain
-              (OptSwitchCollectCtx blocks index uses frame -1 0 0 (& copies))
+              (OptSwitchCollectCtx
+                blocks
+                index
+                doms
+                defs
+                uses
+                frame
+                -1
+                0
+                0
+                (& copies))
               label
               (ir.compiler-ir-label-none)
               (Nil)
@@ -52207,27 +52256,56 @@
     (Result skip changed?)))
 
 ;; A switch chain can only start from a two-instruction compare-and-branch
-;; block. Most functions have none, so scan for that shape before paying for
-;; the use-count array, the CFG index, and the full rewrite walk.
+;; block, or join three lone branches on `Eq`s in dominating blocks. Most
+;; functions have neither, so scan for those shapes before paying for the
+;; use-count array, the CFG index, the defs index, and the full rewrite walk.
 (define (opt-switch-block-is-compare-shaped? [block : ir.CompilerIrBlock]) : bool
   (match block
     [(Block _ instrs)
-      (if (= (ir.compiler-ir-instr-seq-count instrs) 2)
-        (match (ir.compiler-ir-instr-seq-borrow instrs 0)
-          [(BinOp eq-var op lhs rhs ty)
-            (if (and
-              (opt-binop-eq (& op) (& (Eq)))
-              (> (opt-switch-type-tag (& ty)) 0))
-              (match (opt-switch-index-tag-from-values (& lhs) (& rhs))
-                [(Some _ _)
-                  (match (opt-switch-branch
-                    (ir.compiler-ir-instr-seq-borrow instrs 1))
-                    [(Some (Var cond-var) _ _ _) (= cond-var eq-var)]
-                    [_ false])]
-                [(No) false])
-              false)]
-          [_ false])
-        false)]))
+      (and
+        (= (ir.compiler-ir-instr-seq-count instrs) 2)
+        (match (opt-switch-branch (ir.compiler-ir-instr-seq-borrow instrs 1))
+          [(Some (Var cv) _ _ _)
+            (match (opt-switch-eq-tag
+              (ir.compiler-ir-instr-seq-borrow instrs 0)
+              cv)
+              [(Some _ _ _) true]
+              [(No) false])]
+          [_ false]))]))
+
+;; Counts lone branches; once `marks` holds the `Eq`-defined vars, only those whose
+;; cond is one: the middles a cross-block chain needs.
+(define (opt-switch-lones
+  [marks : (& marks (__tl_dyn-array bool))]
+  [count : i64]
+  [block : ir.CompilerIrBlock]) : i64
+  (match block
+    [(Block _ instrs)
+      (match (if (= (ir.compiler-ir-instr-seq-count instrs) 1)
+        (opt-switch-branch (ir.compiler-ir-instr-seq-borrow instrs 0))
+        (OptSwitchBranch.No))
+        [(Some (Var cv) _ _ _)
+          (if (or
+            (= (array-length marks) 0)
+            (and (< cv (array-length marks)) (array-ref marks cv)))
+            (+ count 1)
+            count)]
+        [_ count])]))
+
+(define (opt-switch-mark-eqs!
+  [marks : (&mut marks (__tl_dyn-array bool))]
+  [block : ir.CompilerIrBlock]) : unit
+  (match block
+    [(Block _ instrs)
+      (for [i (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
+        (let
+          [instr (ir.compiler-ir-instr-seq-borrow instrs i)]
+          (match instr
+            [(BinOp var _ _ _ _)
+              (match (opt-switch-eq-tag instr var)
+                [(Some _ _ _) (opt-var-set-add-unique! marks var)]
+                [(No) true])]
+            [_ true])))]))
 
 (define (opt-switch-form-function-plan
   [func : (& ir.CompilerIrFunction)]
@@ -52235,41 +52313,62 @@
   [ctx-valid? : bool]
   [cache : (&mut cache OptUseCache)]) : OptBlockRewriteResult
   (match func
-    [(Function _ _ _ frame blocks _ _)
-      (if (not
-        (opt-blocks-any-block? blocks opt-switch-block-is-compare-shaped?))
-        (Result (opt-function-blocks func) frame false)
-        (let
-          [uses (opt-use-cache-counts cache frame blocks)]
-          [owned : OptMaybeCfgIndex
-            (if ctx-valid?
-              (No)
-              (Some (opt-cfg-index-build blocks)))]
-          [index (opt-cfg-index-pick (& owned) ctx)]
-          [next-frame : i64 frame]
-          [rewritten-out : ir.CompilerIrBlockBuilder
-            (ir.compiler-ir-block-builder-with-capacity
-              (ir.compiler-ir-block-list-count blocks))]
-          [rewrite : OptSwitchRewriteResult
-            (opt-switch-rewrite-blocks-from!
-              (&mut rewritten-out)
-              (ir.compiler-ir-block-list-view blocks)
-              blocks
-              (&mut next-frame)
-              index
-              uses
-              frame
-              (Nil))]
-          [rewritten : ir.CompilerIrBlockList
-            (ir.compiler-ir-block-builder-to-list rewritten-out)]
-          (match rewrite
-            [(Result _ changed)
-              (Result
-                (if changed
-                  (opt-cfg-reachable-block-order (& rewritten))
-                  rewritten)
-                next-frame
-                changed)])))]))
+    [(Function _ params _ frame blocks _ _)
+      (let
+        [none : i64 0]
+        [compare? : bool
+          (opt-blocks-any-block? blocks opt-switch-block-is-compare-shaped?)]
+        [marks : (__tl_dyn-array bool) (__tl_make-array bool 0)]
+        [lone : i64
+          (opt-blocks-fold-block blocks none opt-switch-lones (& marks))]
+        [eq-lone : i64
+          (if (or (>= lone 3) (and compare? (> lone 0)))
+            (begin
+              (set! marks (__tl_make-array bool frame))
+              (opt-blocks-visit-block blocks opt-switch-mark-eqs! (&mut marks))
+              (opt-blocks-fold-block blocks none opt-switch-lones (& marks)))
+            0)]
+        (if (not (or compare? (and ctx-valid? (>= eq-lone 3))))
+          (Result (opt-function-blocks func) frame false)
+          (let
+            [uses (opt-use-cache-counts cache frame blocks)]
+            [owned : OptMaybeCfgIndex
+              (if ctx-valid?
+                (No)
+                (Some (opt-cfg-index-build blocks)))]
+            [index (opt-cfg-index-pick (& owned) ctx)]
+            [defs : OptVarDefsIndex
+              (if (and ctx-valid? (> eq-lone 0))
+                (begin
+                  (opt-addr-taken-refresh! frame blocks)
+                  (opt-var-defs-index-checked params frame blocks))
+                (OutOfBounds))]
+            [next-frame : i64 frame]
+            [rewritten-out : ir.CompilerIrBlockBuilder
+              (ir.compiler-ir-block-builder-with-capacity
+                (ir.compiler-ir-block-list-count blocks))]
+            [rewrite : OptSwitchRewriteResult
+              (opt-switch-rewrite-blocks-from!
+                (&mut rewritten-out)
+                (ir.compiler-ir-block-list-view blocks)
+                blocks
+                (&mut next-frame)
+                index
+                (& ctx.doms)
+                (& defs)
+                uses
+                frame
+                (Nil))]
+            [rewritten : ir.CompilerIrBlockList
+              (ir.compiler-ir-block-builder-to-list rewritten-out)]
+            (match rewrite
+              [(Result _ changed)
+                (Result
+                  (if changed
+                    (opt-cfg-reachable-block-order (& rewritten))
+                    rewritten)
+                  next-frame
+                  changed)]))))]))
 
 (define (opt-switch-blocks-have-var-switch?
   [blocks : (& ir.CompilerIrBlockList)]) : bool
@@ -54375,12 +54474,13 @@
 ;; --- dominator-scoped load CSE (the `gvn` stage) ------------------------------
 ;;
 ;; The block-local load-CSE step (opt-load-cse-dispatch-with-facts) walks the
-;; reachable blocks in reverse postorder. A block starts from a copy of its
-;; immediate dominator's exit state when no back edge is on a path from the
-;; dominator to it and no block on such a path may write memory past what the
-;; walk replays (opt-dom-load-region); the dominator itself is excluded, since
-;; its exit state already accounts for its own instructions. Otherwise the
-;; block starts from the function's empty state. Only a function the verifier
+;; reachable blocks in reverse postorder. A block starts from a copy of a
+;; dominator's exit state (opt-dom-load-source) when no block on a path from
+;; the dominator to it may write memory past what the walk replays
+;; (opt-dom-load-region); the dominator itself is excluded, since its exit
+;; state already accounts for its own instructions. A block that reads memory
+;; may take the state across a loop it is not in: replay only kills, so one
+;; pass covers every trip. Otherwise the block starts from the empty state. Only a function the verifier
 ;; accepts carries anything across blocks: there every var has one definition,
 ;; which dominates its uses, so a fact about a var (a table key or value, or
 ;; the alias kind of an address) holds wherever the state is inherited. In a
@@ -54429,14 +54529,16 @@
   64)
 
 ;; Append `id`'s reachable predecessors not yet stamped with `stamp` to
-;; `region` from `top`, answering the new end, or -1 at a back edge.
+;; `region` from `top`, answering the new end, or -1 at a back edge unless
+;; `loops?`.
 (define (opt-dom-load-push-preds!
   [index : (& index OptCfgIndex)]
   [seen : (&mut seen (__tl_dyn-array i64))]
   [region : (&mut region (__tl_dyn-array i64))]
   [top : i64]
   [stamp : i64]
-  [id : i64]) : i64
+  [id : i64]
+  [loops? : bool]) : i64
   (let
     [preds (& index.preds)]
     [rpo : i64 (opt-cfg-index-rpo-num index id)]
@@ -54450,7 +54552,8 @@
         (when
           (and (>= next 0) (array-ref index.reachable pred))
           (cond
-            [(>= (opt-cfg-index-rpo-num index pred) rpo) (set! next (- 0 1))]
+            [(and (not loops?) (>= (opt-cfg-index-rpo-num index pred) rpo))
+              (set! next (- 0 1))]
             [(!= (array-ref seen pred) stamp)
               (set! (array-ref seen pred) stamp)
               (set! (array-ref region next) pred)
@@ -54460,19 +54563,20 @@
 
 ;; The blocks on the paths from `idom` to `id` (`idom` excluded), collected into
 ;; `region` by a backward walk from `id`'s predecessors that stops at `idom`;
-;; answers their count. It answers -1 when a back edge is on the way, or after
-;; `opt-dom-load-walk-cap` blocks: a value carried across a loop would only
-;; stretch its live range.
+;; answers their count. It answers -1 after `opt-dom-load-walk-cap` blocks, or
+;; at a back edge unless `loops?`, when the region takes in each loop on the way
+;; (and `id` if `id` is in one).
 (define (opt-dom-load-region
   [index : (& index OptCfgIndex)]
   [seen : (&mut seen (__tl_dyn-array i64))]
   [region : (&mut region (__tl_dyn-array i64))]
   [stamp : i64]
   [idom : i64]
-  [id : i64]) : i64
+  [id : i64]
+  [loops? : bool]) : i64
   (set! (array-ref seen idom) stamp)
   (let
-    [top : i64 (opt-dom-load-push-preds! index seen region 0 stamp id)]
+    [top : i64 (opt-dom-load-push-preds! index seen region 0 stamp id loops?)]
     [read : i64 0]
     (while (< read top)
       (let
@@ -54482,8 +54586,151 @@
           top
           (if (> read opt-dom-load-walk-cap)
             (- 0 1)
-            (opt-dom-load-push-preds! index seen region top stamp block)))))
+            (opt-dom-load-push-preds! index seen region top stamp block loops?)))))
     top))
+
+;; Whether block `id` loads or writes memory.
+(define (opt-dom-load-block-facts?
+  [index : (& index OptCfgIndex)]
+  [classes : (& classes (__tl_dyn-array i64))]
+  [id : i64]) : bool
+  (or
+    (!= (array-ref classes id) 0)
+    (match (opt-cfg-index-block index id)
+      [(Some (Block _ instrs))
+        (for [k (iterator.range 0 (ir.compiler-ir-instr-seq-count (& instrs)))]
+          (match (ir.compiler-ir-instr-seq-borrow instrs k)
+            [(or (Load _ _ _) (Word _ _ _ _)) (return true)]
+            [_ unit]))
+        false]
+      [(No) false])))
+
+;; The dominator `id` inherits from, or -1: the idom, or past a memory-free loop
+;; header the preheader. Its region to `id` (`reg-size`, or with loops for a
+;; block that reads memory) is clean and leaves `id` out: a block in a loop
+;; never takes a state from outside it.
+(define (opt-dom-load-source
+  [index : (& index OptCfgIndex)]
+  [idoms : (& idoms (__tl_dyn-array i64))]
+  [classes : (& classes (__tl_dyn-array i64))]
+  [sources : (& sources (__tl_dyn-array i64))]
+  [seen : (&mut seen (__tl_dyn-array i64))]
+  [region : (&mut region (__tl_dyn-array i64))]
+  [stamp : i64]
+  [reg-size : i64]
+  [id : i64]) : i64
+  (let
+    [reads? : bool (opt-dom-load-block-facts? index classes id)]
+    [idom : i64 (array-ref idoms id)]
+    [s : i64 idom]
+    [src : i64 (- 0 1)]
+    (while (>= s 0)
+      (let
+        [walk : i64
+          (if (= s idom)
+            stamp
+            (+ stamp 1))]
+        [size : i64
+          (cond
+            [(and (= s idom) (>= reg-size 0)) reg-size]
+            [reads? (opt-dom-load-region index seen region walk s id true)]
+            [else (- 0 1)])]
+        (if (and
+          (>= size 0)
+          (!= (array-ref seen id) walk)
+          (opt-dom-load-region-clean? classes (& (deref region)) size))
+          (begin
+            (set! src s)
+            (set!
+              s
+              (if (or
+                (not reads?)
+                (!= s idom)
+                (= (array-ref idoms s) s)
+                (>= (array-ref sources s) 0)
+                (opt-dom-load-block-facts? index classes s))
+                (- 0 1)
+                (array-ref idoms s))))
+          (set! s (- 0 1)))))
+    src))
+
+;; Stamp `var` and the base of a field address it holds.
+(define (opt-dom-load-stamp-use!
+  [marks : (&mut marks (__tl_dyn-array i64))]
+  [kinds : (& kinds OptLoadPtrKinds)]
+  [stamp : i64]
+  [var : i64]) : unit
+  (let
+    [n : u64 (cast (array-length marks) : u64)]
+    (when (< (cast var : u64) n) (set! (array-ref marks var) stamp))
+    (match (opt-load-kinds-lookup kinds var)
+      [(OptLoadLocField base _ _ _)
+        (when (< (cast base : u64) n) (set! (array-ref marks base) stamp))]
+      [_ unit])))
+
+(define (opt-dom-load-stamp-uses!
+  [marks : (&mut marks (__tl_dyn-array i64))]
+  [kinds : (& kinds OptLoadPtrKinds)]
+  [stamp : i64]
+  [instr : (& ir.CompilerIrInstr)]) : unit
+  (match instr
+    [(Phi _ _ _) unit]
+    [_
+      (opt-update-instr-uses!
+        instr
+        opt-dom-load-stamp-use!
+        opt-dom-load-stamp-use!
+        marks
+        kinds
+        stamp)]))
+
+;; Whether `entry` holds a constant, a marked var or a marked base's header.
+(define (opt-dom-load-entry-kept?
+  [entry : (& entry OptLoadEntry)]
+  [marks : (& marks (__tl_dyn-array i64))]
+  [stamp : i64]) : bool
+  (let
+    [n : i64 (array-length marks)]
+    (or
+      (match (& entry.key)
+        [(Field base _ _ header?)
+          (and header? (< base n) (= (array-ref marks base) stamp))]
+        [_ false])
+      (match (& entry.value)
+        [(Var v) (and (< v n) (= (array-ref marks v) stamp))]
+        [_ true]))))
+
+;; Past a loop keep only facts the loop reads outside phis, or header slots of a
+;; descriptor it reads: any other would stretch a live range across the loop.
+(define (opt-dom-load-keep-region-used!
+  [index : (& index OptCfgIndex)]
+  [region : (& region (__tl_dyn-array i64))]
+  [size : i64]
+  [marks : (&mut marks (__tl_dyn-array i64))]
+  [kinds : (& kinds OptLoadPtrKinds)]
+  [stamp : i64]
+  [table : (&mut OptLoadTable)]) : unit
+  (when (= table.len 0) (return unit))
+  (for [at (iterator.range 0 size)]
+    (match (opt-cfg-index-block index (array-ref region at))
+      [(Some (Block _ instrs))
+        (for [k (iterator.range 0 (ir.compiler-ir-instr-seq-count (& instrs)))]
+          (let
+            [instr (ir.compiler-ir-instr-seq-borrow instrs k)]
+            (opt-dom-load-stamp-uses! marks kinds stamp instr)))]
+      [(No) unit]))
+  (let
+    [row : i64 table.newest]
+    (while (>= row 0)
+      (let
+        [older : i64 (opt-load-table-older (& (deref table)) row)]
+        (unless
+          (opt-dom-load-entry-kept?
+            (& (array-ref table.rows.slots row))
+            (& (deref marks))
+            stamp)
+          (opt-load-table-remove! table row))
+        (set! row older)))))
 
 ;; Whether a state may cross the region's `size` blocks: none of them is class 2.
 (define (opt-dom-load-region-clean?
@@ -55200,7 +55447,8 @@
       [seen : (__tl_dyn-array i64) (__tl_make-array i64 count)]
       [region : (__tl_dyn-array i64) (__tl_make-array i64 count)]
       [inherit : (__tl_dyn-array i64) (__tl_make-array i64 count)]
-      [state-sizes : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+      [state-sources : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+      [marks : (__tl_dyn-array i64) (__tl_make-array i64 (+ size 1))]
       [remaining : (__tl_dyn-array i64) (__tl_make-array i64 count)]
       [facts : OptGlobalFactTable
         (OptGlobalFactTable
@@ -55228,45 +55476,53 @@
         (let
           [id : i64 (opt-cfg-index-rpo-id index slot)]
           [idom : i64 (array-ref context.doms.idom id)]
+          [walk? : bool (and verified? (> slot 0) (>= idom 0))]
           [reg-size : i64
-            (if (and verified? (> slot 0) (>= idom 0))
+            (if walk?
               (opt-dom-load-region
                 index
                 (&mut seen)
                 (&mut region)
-                (+ slot 1)
+                (+ (* 4 slot) 1)
                 idom
-                id)
+                id
+                false)
               (- 0 1))]
-          [state-size : i64
-            (if (and
-              (>= reg-size 0)
-              (opt-dom-load-region-clean? (& classes) (& region) reg-size))
-              reg-size
+          [src : i64
+            (if walk?
+              (opt-dom-load-source
+                index
+                (& context.doms.idom)
+                (& classes)
+                (& state-sources)
+                (&mut seen)
+                (&mut region)
+                (+ (* 4 slot) 2)
+                reg-size
+                id)
               (- 0 1))]
           (set!
             (array-ref inherit id)
             (if (>= reg-size 0)
               idom
               (- 0 1)))
-          (set! (array-ref state-sizes id) state-size)
+          (set! (array-ref state-sources id) src)
           (when
-            (>= state-size 0)
-            (set! (array-ref remaining idom) (+ (array-ref remaining idom) 1)))))
+            (>= src 0)
+            (set! (array-ref remaining src) (+ (array-ref remaining src) 1)))))
       (for [slot (iterator.range 0 index.reach-count)]
         (let
           [id : i64 (opt-cfg-index-rpo-id index slot)]
-          [idom : i64 (array-ref context.doms.idom id)]
-          [state-size : i64 (array-ref state-sizes id)]
+          [src : i64 (array-ref state-sources id)]
           [needs-exit? : bool (> (array-ref remaining id) 0)]
           (match (opt-cfg-index-block index id)
             [(Some (Block label instrs))
               (let
                 [take-idom? : bool
-                  (if (>= state-size 0)
+                  (if (>= src 0)
                     (let
-                      [rem : i64 (- (array-ref remaining idom) 1)]
-                      (set! (array-ref remaining idom) rem)
+                      [rem : i64 (- (array-ref remaining src) 1)]
+                      (set! (array-ref remaining src) rem)
                       (= rem 0))
                     false)]
                 [use-scratch? : bool (not (or needs-exit? take-idom?))]
@@ -55274,7 +55530,7 @@
                   (cond
                     [take-idom?
                       (match (replace!
-                        (array-ref exits idom)
+                        (array-ref exits src)
                         (OptMaybeLoadCseState.No))
                         [(Some exit) exit]
                         [(No)
@@ -55297,8 +55553,8 @@
                         (match (&
                           (array-ref
                             exits
-                            (if (>= state-size 0)
-                              idom
+                            (if (>= src 0)
+                              src
                               id)))
                           [(Some exit)
                             (opt-load-cse-state-copy-into!
@@ -55314,8 +55570,8 @@
                       (match (&
                         (array-ref
                           exits
-                          (if (>= state-size 0)
-                            idom
+                          (if (>= src 0)
+                            src
                             id)))
                         [(Some exit)
                           (opt-load-cse-state-clone-facts
@@ -55328,16 +55584,17 @@
                             kinds-cap
                             (& seed-facts))])])]
                 (when
-                  (> state-size 0)
+                  (>= src 0)
                   (let
                     [replay-size : i64
                       (opt-dom-load-region
                         index
                         (&mut seen)
                         (&mut region)
-                        (+ index.reach-count slot 1)
-                        idom
-                        id)]
+                        (+ (* 4 slot) 4)
+                        src
+                        id
+                        true)]
                     (opt-dom-load-replay!
                       (& load)
                       (&mut canon)
@@ -55345,7 +55602,17 @@
                       (& classes)
                       (&mut region)
                       replay-size
-                      (&mut state))))
+                      (&mut state))
+                    (when
+                      (!= (array-ref inherit id) src)
+                      (opt-dom-load-keep-region-used!
+                        index
+                        (& region)
+                        replay-size
+                        (&mut marks)
+                        (& state.kinds)
+                        (+ slot 1)
+                        (&mut state.table)))))
                 (let
                   [rewritten : ir.CompilerIrInstrSeq
                     (opt-dom-load-block
@@ -91432,7 +91699,8 @@
         (&mut mem.region)
         mem.stamp
         ld-block
-        pred-id)]
+        pred-id
+        false)]
     (when (< size 0) (return false))
     (for [k (iterator.range 0 size)]
       (when

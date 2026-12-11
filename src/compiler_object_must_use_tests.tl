@@ -2,7 +2,7 @@
 ;; object, unwind and machine-check modules (#7605) and for the compiler
 ;; driver, its command frontends and the loader (#7457).
 ;;
-;; See tests/tlci/must-use-inventory.md for the decisions.
+;; See tests/tlci/must-use-inventory.d/ for the decisions.
 (import stdlib.iterator)
 (import compiler_ast_types as ast)
 (import compiler_intern as ci)

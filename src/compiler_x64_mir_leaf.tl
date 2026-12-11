@@ -125,7 +125,11 @@
   (compact? bool)
   (framed? bool)
   (daddr (__tl_dyn-array MirAddr))
-  (calls? bool))
+  (calls? bool)
+  ;; Block layout: IR block `bi` is MIR block `pos[bi] + boff`, and `order`
+  ;; is the inverse.
+  (pos (__tl_dyn-array i64))
+  (order (__tl_dyn-array i64)))
 
 (defstruct ClobberAcc
   (gp i64)
@@ -494,9 +498,43 @@
     [(Sret vals _) (copy-val (& (array-ref vals i)))]
     [(Nil) (ir.CompilerIrValue.Unit)]))
 
-;; GP word position of each direct-call arg (a group param takes two
-;; consecutive positions) into `pos` (when long enough). Returns the word count,
-;; or -1 when a group would not sit wholly in Internal argument registers.
+;; Place one argument of one GP word, or two for a group, at `cur` =
+;; [register index, stack slot] as the legacy bank walk
+;; (`compiler-backend-abi-bank-step!`) does. Returns the first word's code: code
+;; c < rcnt is argument register c, c >= rcnt stack slot c - rcnt; a group's
+;; second word is code + 1. SysV moves a group that does not fit wholly onto the
+;; stack (later scalars still take the free registers); Win64 positions split it
+;; between the last register and the first stack slot.
+(define (word-step!
+  [sysv? : bool]
+  [rcnt : i64]
+  [g : bool]
+  [cur : (&mut cur (Array i64 2))]) : i64
+  (let
+    [r : i64 (array-ref cur 0)]
+    [s : i64 (array-ref cur 1)]
+    [n : i64 (pick g 2 1)]
+    (cond
+      [(<= (+ r n) rcnt)
+        (set! (array-ref cur 0) (+ r n))
+        r]
+      [(and (not sysv?) (< r rcnt))
+        (set! (array-ref cur 0) rcnt)
+        (set! (array-ref cur 1) (+ s 1))
+        r]
+      [else
+        (set! (array-ref cur 1) (+ s n))
+        (+ rcnt s)])))
+
+;; Word count whose excess over `rcnt` is the stack slot count.
+(define (step-words [rcnt : i64] [cur : (& cur (Array i64 2))]) : i64
+  (if (> (array-ref cur 1) 0)
+    (+ rcnt (array-ref cur 1))
+    (array-ref cur 0)))
+
+;; Word code (see `word-step!`) of each direct-call arg into `pos` (when long
+;; enough). Returns the word count (stack slots = excess over the register
+;; count), or -1 for a group passed to a non-Internal callee.
 (define (call-words
   [bases : i64]
   [fa : abi.CompilerRegTargetAbi]
@@ -508,27 +546,28 @@
     [conv : abi.CompilerCallConvention
       (regalloc.compiler-reg-direct-call-convention name)]
     [rcnt : i64 (abi.compiler-abi-gp-arg-register-count fa conv)]
+    [sysv? : bool (abi.compiler-abi-aggregate-eightbyte-classes? fa conv)]
     [ptypes : ast.AstTypeList
       (bc.compiler-backend-call-param-types-index name pi)]
-    [p : i64 0]
+    [cur : (Array i64 2) (array 0 0)]
     (for [i (it.range 0 ac)]
-      (when (< i (array-length pos)) (set! (array-ref pos i) p))
-      (if (and
-        (< i ptypes.len)
-        (grp?
-          (ty-of
-            bases
-            pi
-            (&
-              (ast.ast-type-segment-bases-get bases (array-ref ptypes.slots i)))
-            false)))
-        (begin
-          (when
-            (or (> (+ p 2) rcnt) (not (abi.compiler-abi-internal? conv)))
-            (return -1))
-          (+= p 2))
-        (+= p 1)))
-    p))
+      (let
+        [g : bool
+          (and
+            (< i ptypes.len)
+            (grp?
+              (ty-of
+                bases
+                pi
+                (&
+                  (ast.ast-type-segment-bases-get
+                    bases
+                    (array-ref ptypes.slots i)))
+                false)))]
+        [c : i64 (word-step! sysv? rcnt g (&mut cur))]
+        (when (and g (not (abi.compiler-abi-internal? conv))) (return -1))
+        (when (< i (array-length pos)) (set! (array-ref pos i) c))))
+    (step-words rcnt (& cur))))
 
 (define (call-ok?
   [bases : i64]
@@ -1121,25 +1160,25 @@
             (return false)))]))
   true)
 
-;; Incoming GP word position of each param (groups take two register
-;; positions); -1 when a group param would not sit wholly in registers.
+;; Incoming word code (see `word-step!`) of each Internal param into `ppos`.
+;; Returns the word count (stack slots = excess over the register count).
 (define (param-words
   [bases : i64]
+  [fa : abi.CompilerRegTargetAbi]
   [pi : bs.CompilerBackendProgramIndex]
   [params : (& ir.CompilerIrParamSeq)]
   [rcnt : i64]
   [ppos : (&mut (__tl_dyn-array i64))]) : i64
   (let
-    [n : i64 0]
+    [sysv? : bool (abi.compiler-abi-aggregate-eightbyte-classes? fa (Internal))]
+    [cur : (Array i64 2) (array 0 0)]
     (for [p (it.range 0 params.len)]
       (match (& (array-ref params.slots p))
         [(Param _ pty _)
-          (let
-            [g : bool (grp? (ty-of bases pi pty false))]
-            (set! (array-ref ppos p) n)
-            (+= n (pick g 2 1))
-            (when (and g (> n rcnt)) (return -1)))]))
-    n))
+          (set!
+            (array-ref ppos p)
+            (word-step! sysv? rcnt (grp? (ty-of bases pi pty false)) (&mut cur)))]))
+    (step-words rcnt (& cur))))
 
 ;; Room for the MIR of `seq`: about two machine instructions per IR
 ;; instruction plus the prologue and epilogue.
@@ -1182,10 +1221,9 @@
     [in-reg-cnt : i64
       (abi.compiler-abi-gp-arg-register-count tp.abi (Internal))]
     [ppos : (__tl_dyn-array i64) (__tl_make-array i64 params.len)]
-    [in-words : i64 (param-words bases pi params in-reg-cnt (&mut ppos))]
+    [in-words : i64 (param-words bases tp.abi pi params in-reg-cnt (&mut ppos))]
     [in-stack : i64 (pick (> in-words in-reg-cnt) (- in-words in-reg-cnt) 0)]
     [none : (__tl_dyn-array i64) (__tl_make-array i64 0)]
-    (when (< in-words 0) (set! ok false))
     (for [p (it.range 0 params.len)]
       (match (& (array-ref params.slots p))
         [(Param _ pty pid)
@@ -2255,24 +2293,29 @@
                   (grp? (array-ref var-tys pid)))
                 (for [k (it.range 0 2)]
                   (let
-                    [ar : i64
-                      (abi.compiler-abi-gp-arg-register-id
-                        fn-abi
-                        (Internal)
-                        (+ p k))]
+                    [c : i64 (+ p k)]
+                    [ski : i64 (pick (< c rcnt) 0 1)]
+                    [svi : i64
+                      (if (< c rcnt)
+                        (abi.compiler-abi-gp-arg-register-id
+                          fn-abi
+                          (Internal)
+                          c)
+                        (+ in-base (* (- c rcnt) 8)))]
+                    [dki : i64 (pick (>= dr 0) 0 1)]
                     [dv : i64
                       (cond
                         [(< dr 0) (+ (array-ref var-slots pid) (* k 8))]
                         [(= k 0) dr]
                         [else (array-ref var-regs1 pid)])]
-                    (when (or (< ar 0) (>= (+ p k) rcnt)) (return false))
+                    (when (and (= ski 0) (< svi 0)) (return false))
                     (when
                       (>= dr 0)
                       (when (!= (bit-and ldst (shl 1 dv)) 0) (return false))
                       (set! ldst (bit-or ldst (shl 1 dv))))
                     (unless
-                      (and (>= dr 0) (= dv ar))
-                      (par-add-loc! (&mut pm) (pick (>= dr 0) 0 1) dv 0 ar))))
+                      (and (= dki ski) (= dv svi))
+                      (par-add-loc! (&mut pm) dki dv ski svi))))
                 (continue))
               (when
                 (>= dr 0)
@@ -2521,7 +2564,7 @@
         (match (& (array-ref instrs.slots 0))
           [(Return mv) (return (emit-return! b ctx pi mv))]
           [_ unit])]))
-  (br! b mo.mir-op-jmp 0 (+ bi ctx.boff))
+  (br! b mo.mir-op-jmp 0 (blk-lbl ctx bi))
   true)
 
 (define (emit-phi-br!
@@ -2536,8 +2579,8 @@
   [fb : i64]
   [cur : i64]) : bool
   (let
-    [mtb : i64 (+ tb ctx.boff)]
-    [mfb : i64 (+ fb ctx.boff)]
+    [mtb : i64 (blk-lbl ctx tb)]
+    [mfb : i64 (blk-lbl ctx fb)]
     [tp? : bool (phi-edge-moves? ctx pi seq from-lbl tb)]
     [fp? : bool (phi-edge-moves? ctx pi seq from-lbl fb)]
     [nxt : i64 (+ cur 1)]
@@ -3390,7 +3433,14 @@
       (emit-store-addr! b ctx pi (MirAddr true breg mo.mir-no-reg 0 0) rv ty))))
 
 (define (lbl-blk [ctx : (& LeafCtx)] [l : i64]) : i64
-  (lmap.lookup-value-or (lmap.get-borrowed (& ctx.lbls) l) -1))
+  (lbl-of (& ctx.lbls) l))
+
+(define (lbl-of [lbls : (& lmap.Map)] [l : i64]) : i64
+  (lmap.lookup-value-or (lmap.get-borrowed lbls l) -1))
+
+;; The MIR block of IR block `bi`.
+(define (blk-lbl [ctx : (& LeafCtx)] [bi : i64]) : i64
+  (+ (array-ref ctx.pos bi) ctx.boff))
 
 ;; `t = load a; u = t op x; store a, u` with single-use t and u becomes one
 ;; memory-destination `op x, a`, as the legacy read-modify-write form.
@@ -4003,14 +4053,19 @@
           (vgrp? (& ctx.tys) (& av))
           (match (& av)
             [(Var sid)
-              (unless
-                (par-add-gregs!
-                  (&mut pm)
-                  ctx
-                  sid
-                  dvi
-                  (abi.compiler-abi-gp-arg-register-id fa conv (+ p 1)))
-                (return false))]
+              (let
+                [c1 : i64 (+ p 1)]
+                [dk1 : i64 (pick (< c1 rcnt) 0 1)]
+                [dv1 : i64
+                  (if (< c1 rcnt)
+                    (abi.compiler-abi-gp-arg-register-id fa conv c1)
+                    (+ stack-base (* (- c1 rcnt) 8)))]
+                (unless
+                  (and
+                    (or (= dk1 1) (>= dv1 0))
+                    (par-add-gword! (&mut pm) ctx dki dvi sid 0)
+                    (par-add-gword! (&mut pm) ctx dk1 dv1 sid 1))
+                  (return false)))]
             [_ (return false)])
           (continue))
         (unless
@@ -4319,7 +4374,9 @@
   [aux : i64]) : unit
   (let
     [tid : i64 (+ (+ seq.len ctx.boff) tramps.len)]
-    (phi_tramps.push-ref! tramps (PhiTramp (- cur ctx.boff) ii tid true aux))
+    (phi_tramps.push-ref!
+      tramps
+      (PhiTramp (array-ref ctx.order (- cur ctx.boff)) ii tid true aux))
     (br! b mo.mir-op-jcc cc tid)))
 
 ;; Forward inline copy: 16-byte `movups` chunks through %xmm2, then an
@@ -4399,7 +4456,7 @@
           size
           (cond
             [os? 32]
-            [(blk-in-loop? ctx seq (- cur ctx.boff)) 64]
+            [(blk-in-loop? ctx seq (array-ref ctx.order (- cur ctx.boff))) 64]
             [o2? 32]
             [else 48])))
       (return 0))
@@ -4731,7 +4788,7 @@
               [tid : i64 (+ (+ seq.len ctx.boff) tramps.len)]
               (phi_tramps.push-ref! tramps (PhiTramp from-lbl db tid false 0))
               (br! b mo.mir-op-jcc 7 tid))
-            (br! b mo.mir-op-jcc 7 (+ db ctx.boff)))))
+            (br! b mo.mir-op-jcc 7 (blk-lbl ctx db)))))
       (let
         [tbl : i64
           (mo.mir-fn-builder-intern-sym!
@@ -4778,7 +4835,7 @@
                         tramps
                         (PhiTramp from-lbl tb tid false 0))
                       tid)
-                    (+ tb ctx.boff))]
+                    (blk-lbl ctx tb))]
                 [nm : String
                   (bo.compiler-backend-asm-label
                     (& scope)
@@ -5430,7 +5487,7 @@
         [tb : i64 (lbl-blk ctx tl)]
         (when (< tb 0) (return -1))
         (unless (emit-phi-edge! b ctx pi seq from-lbl tb) (return -1))
-        (if (= (+ tb ctx.boff) (+ cur 1))
+        (if (= (blk-lbl ctx tb) (+ cur 1))
           (+ ii 1)
           (ok-next (emit-jump-or-ret! b ctx pi seq tb) ii)))]
     [(or (Branch cond tl fl) (TotalEnumBranch cond tl fl))
@@ -5444,7 +5501,7 @@
             (let
               [ch : i64 (pick (!= n 0) tb fb)]
               (unless (emit-phi-edge! b ctx pi seq from-lbl ch) (return -1))
-              (emit-br! b 0 (+ ch ctx.boff) (+ ch ctx.boff) cur)
+              (emit-br! b 0 (blk-lbl ctx ch) (blk-lbl ctx ch) cur)
               (+ ii 1))]
           [(None)
             (match rc
@@ -6179,6 +6236,237 @@
         (+= bi 1))
       (set! b.instrs.len wp))))
 
+;; ---------------------------------------------------------------------------
+;; Block layout: the order MIR emits a function's IR blocks in. The entry
+;; stays first (the prologue, its SEH description and the block-0 split
+;; anchor there). A block that leaves the function from inside a loop's IR
+;; span sinks, in order, to the end, out of the loop's way. Then every loop
+;; laid out as one run, header first, whose bottom block jumps back to the
+;; header, is rotated to end at an exiting block X whose other arm stays in
+;; the loop at X's layout successor (the last one that exits to the block
+;; after the run, else the last one): the latch falls into the header and
+;; the back edge is X's `jcc`, for one `jmp` per loop entry instead of one
+;; per iteration (LLVM `rotateLoop`; the legacy
+;; `compiler-backend-placement-rotate!`). Phi
+;; edges, trampolines and branch inversion all follow from MIR block ids, so
+;; they need nothing here. A block without a terminator falls into its IR
+;; successor: such a function keeps IR order.
+;; -1 falls through (no terminator), 1 leaves the function, else 0.
+(define (layout-class [instrs : (& ir.CompilerIrInstrSeq)]) : i64
+  (when (= instrs.len 0) (return -1))
+  (let
+    [last (& (array-ref instrs.slots (- instrs.len 1)))]
+    (cond
+      [(not (ir.compiler-ir-instr-terminator? last)) -1]
+      [(match last
+          [(or (Return _) (TailCall _ _ _)) true]
+          [_ false])
+        1]
+      [else 0])))
+
+;; Whether the terminator of block `bi` (`instrs`) has a backward edge; mark
+;; in `span` (a difference array, `n + 1` long) the blocks strictly between
+;; its lowest target and `bi`.
+(define (mark-back-span!
+  [lbls : (& lmap.Map)]
+  [instrs : (& ir.CompilerIrInstrSeq)]
+  [bi : i64]
+  [span : (&mut (__tl_dyn-array i64))]) : bool
+  (let
+    [t1 : i64 -1]
+    [t2 : i64 -1]
+    (match (& (array-ref instrs.slots (- instrs.len 1)))
+      [(Jump t) (set! t1 (lbl-of lbls t))]
+      [(or (Branch _ t f) (TotalEnumBranch _ t f))
+        (set! t1 (lbl-of lbls t))
+        (set! t2 (lbl-of lbls f))]
+      [_ unit])
+    (let
+      [t : i64 (pick (and (>= t2 0) (or (< t1 0) (< t2 t1))) t2 t1)]
+      [back? : bool (and (>= t 0) (<= t bi))]
+      (when
+        (and back? (< t bi))
+        (set! (array-ref span (+ t 1)) (+ (array-ref span (+ t 1)) 1))
+        (set! (array-ref span bi) (- (array-ref span bi) 1)))
+      back?)))
+
+;; The block the two-arm terminator of `instrs` leaves the loop stamped `gen`
+;; for, when its other arm continues the loop at layout successor `nb`; else
+;; -1.
+(define (loop-exit
+  [nest : (& regalloc.CompilerRegLoopNest)]
+  [lbls : (& lmap.Map)]
+  [instrs : (& ir.CompilerIrInstrSeq)]
+  [nb : i64]
+  [gen : i64]) : i64
+  (match (& (array-ref instrs.slots (- instrs.len 1)))
+    [(or (Branch _ tl fl) (TotalEnumBranch _ tl fl))
+      (let
+        [tb : i64 (lbl-of lbls tl)]
+        [fb : i64 (lbl-of lbls fl)]
+        [tin : bool (regalloc.compiler-reg-loop-nest-member? nest tb gen)]
+        [fin : bool (regalloc.compiler-reg-loop-nest-member? nest fb gen)]
+        (cond
+          [(and tin (not fin) (= tb nb)) fb]
+          [(and fin (not tin) (= fb nb)) tb]
+          [else -1]))]
+    [_ -1]))
+
+(define (blk-instrs [seq : (& s ir.CompilerIrBlockSeq)] [bi : i64]) : (&
+    s
+    ir.CompilerIrInstrSeq)
+  (match (& (array-ref seq.slots bi))
+    [(Block _ instrs) instrs]))
+
+;; Rotate the loop headed by `h` (see the block layout note).
+(define (rotate-loop!
+  [nest : (& regalloc.CompilerRegLoopNest)]
+  [seq : (& ir.CompilerIrBlockSeq)]
+  [lbls : (& lmap.Map)]
+  [order : (&mut (__tl_dyn-array i64))]
+  [pos : (&mut (__tl_dyn-array i64))]
+  [h : i64]
+  [gen : i64]) : unit
+  (let
+    [total : i64 (regalloc.compiler-reg-loop-nest-header-members! nest h gen)]
+    [lo : i64 (array-ref pos h)]
+    [hi : i64 lo]
+    [x : i64 (- lo 1)]
+    [ex : i64 -1]
+    [after : i64 -1]
+    (for [k (it.range 0 total)]
+      (let
+        [p : i64 (array-ref pos (array-ref nest.members k))]
+        (when (< p lo) (return unit))
+        (when (> p hi) (set! hi p))))
+    (when (or (= lo 0) (!= (- hi lo) total)) (return unit))
+    (when (< (+ hi 1) seq.len) (set! after (array-ref order (+ hi 1))))
+    (let
+      [bot (blk-instrs seq (array-ref order hi))]
+      (match (& (array-ref bot.slots (- bot.len 1)))
+        [(Jump t) (when (!= (lbl-of lbls t) h) (return unit))]
+        [_ (return unit)]))
+    (for [p (it.range lo hi)]
+      (let
+        [e : i64
+          (loop-exit
+            nest
+            lbls
+            (blk-instrs seq (array-ref order p))
+            (array-ref order (+ p 1))
+            gen)]
+        (when
+          (and (>= e 0) (or (< x lo) (!= ex after) (= e after)))
+          (set! x p)
+          (set! ex e))))
+    (when (< x lo) (return unit))
+    (let
+      [run : (__tl_dyn-array i64) (__tl_make-array i64 (+ (- hi lo) 1))]
+      [w : i64 0]
+      (for [p (it.range (+ x 1) (+ hi 1))]
+        (set! (array-ref run w) (array-ref order p))
+        (+= w 1))
+      (for [p (it.range lo (+ x 1))]
+        (set! (array-ref run w) (array-ref order p))
+        (+= w 1))
+      (for [k (it.range 0 w)]
+        (set! (array-ref order (+ lo k)) (array-ref run k))
+        (set! (array-ref pos (array-ref run k)) (+ lo k))))))
+
+;; The first layout position from which every block sinks: those blocks
+;; branch nowhere, so once it is reached every branch into them is emitted.
+(define (sunk-tail [ctx : (& LeafCtx)] [seq : (& ir.CompilerIrBlockSeq)]) : i64
+  (let
+    [p : i64 seq.len]
+    (while (and
+      (> p 1)
+      (> (layout-class (blk-instrs seq (array-ref ctx.order (- p 1)))) 0))
+      (-= p 1))
+    p))
+
+;; Per MIR block below `n`: some emitted `jmp`, `jcc` or switch entry names it.
+(define (blk-targets [b : (& mo.MirFnBuilder)] [n : i64]) : (__tl_dyn-array
+    bool)
+  (let
+    [hit : (__tl_dyn-array bool) (__tl_make-array bool n)]
+    (for [k (it.range 0 n)]
+      (set! (array-ref hit k) false))
+    (for [i (it.range 0 b.instrs.len)]
+      (let
+        [ins : mo.MirInstr (array-ref b.instrs.slots i)]
+        [op : i64 (cast ins.op : i64)]
+        [t : i64
+          (cond
+            [(or (= op mo.mir-op-jmp) (= op mo.mir-op-jcc)) ins.imm]
+            [(= op mo.mir-op-blk-label) (bit-and ins.imm 0xfffff)]
+            [else -1])]
+        (when (and (>= t 0) (< t n)) (set! (array-ref hit t) true))))
+    hit))
+
+;; The last instruction emitted may run on into the next block.
+(define (falls-in? [b : (& mo.MirFnBuilder)]) : bool
+  (or
+    (= b.instrs.len 0)
+    (let
+      [op : i64 (cast (array-ref b.instrs.slots (- b.instrs.len 1)).op : i64)]
+      (not
+        (or
+          (= op mo.mir-op-jmp)
+          (= op mo.mir-op-ret)
+          (= op mo.mir-op-jmp-sym)
+          (= op mo.mir-op-jmp-r))))))
+
+;; Fill `order` (and its inverse `pos`) with the layout of `seq`.
+(define (layout-blocks!
+  [seq : (& ir.CompilerIrBlockSeq)]
+  [lbls : (& lmap.Map)]
+  [order : (&mut (__tl_dyn-array i64))]
+  [pos : (&mut (__tl_dyn-array i64))]) : unit
+  (let
+    [n : i64 seq.len]
+    [w : i64 0]
+    [back? : bool false]
+    [span : (__tl_dyn-array i64) (__tl_make-array i64 (+ n 1))]
+    (for [bi (it.range 0 (+ n 1))]
+      (set! (array-ref span bi) 0))
+    ;; IR order first: a block without a terminator keeps it whole.
+    (for [bi (it.range 0 n)]
+      (set! (array-ref order bi) bi)
+      (set! (array-ref pos bi) bi))
+    (for [bi (it.range 0 n)]
+      (let
+        [instrs (blk-instrs seq bi)]
+        (when (< (layout-class instrs) 0) (return unit))
+        (when (mark-back-span! lbls instrs bi (&mut span)) (set! back? true))))
+    (for [bi (it.range 1 n)]
+      (set!
+        (array-ref span bi)
+        (+ (array-ref span bi) (array-ref span (- bi 1)))))
+    (for [pass (it.range 0 2)]
+      (for [bi (it.range 0 n)]
+        (let
+          [c : i64 (layout-class (blk-instrs seq bi))]
+          [sink? : bool (and (> bi 0) (= c 1) (> (array-ref span bi) 0))]
+          (when
+            (= (pick sink? 1 0) pass)
+            (set! (array-ref order w) bi)
+            (set! (array-ref pos bi) w)
+            (+= w 1)))))
+    (when
+      back?
+      (let
+        [nest : regalloc.CompilerRegLoopNest
+          (regalloc.compiler-reg-loop-nest-build-seq seq)]
+        (for [k (it.range 0 nest.header-count)]
+          (rotate-loop!
+            (& nest)
+            seq
+            lbls
+            order
+            pos
+            (array-ref nest.headers k)
+            (+ k 1)))))))
+
 (define (emit-fn-body!
   [b : (&mut mo.MirFnBuilder)]
   [ctx : (& c LeafCtx)]
@@ -6194,21 +6482,32 @@
     [tramps : phi_tramps.Vec (phi_tramps.new)]
     [clob : ClobberAcc (ClobberAcc 0 0 false)]
     [ret-gp : i64 0]
-    (for [bi (it.range 0 seq.len)]
-      (when (> bi 0) (mo.mir-fn-builder-begin-block! b))
-      (match (& (array-ref seq.slots bi))
+    [tail : i64 (sunk-tail ctx seq)]
+    [hit : (__tl_dyn-array bool) (__tl_make-array bool 0)]
+    [open? : bool true]
+    (for [p (it.range 0 seq.len)]
+      (when (> p 0) (mo.mir-fn-builder-begin-block! b))
+      (when (= p tail) (set! hit (blk-targets b (+ seq.len ctx.boff))))
+      (match (& (array-ref seq.slots (array-ref ctx.order p)))
         [(Block blbl instrs)
           (let
+            [bi : i64 (array-ref ctx.order p)]
             [blk-start : i64 b.instrs.len]
-            [cur : i64 (+ bi ctx.boff)]
-            [ii : i64
-              (if (bc.compiler-backend-dead-total-switch-trap-block?
-                seq
-                bi
-                blbl
-                instrs)
-                instrs.len
-                0)]
+            [cur : i64 (+ p ctx.boff)]
+            [skip? : bool
+              (or
+                (bc.compiler-backend-dead-total-switch-trap-block?
+                  seq
+                  bi
+                  blbl
+                  instrs)
+                (and
+                  (>= p tail)
+                  ctx.framed?
+                  (ret-blk? ctx seq bi)
+                  (not (array-ref hit cur))
+                  (not open?)))]
+            [ii : i64 (pick skip? instrs.len 0)]
             (while (< ii instrs.len)
               (let
                 [nxt : i64
@@ -6227,7 +6526,10 @@
                     cur)]
                 (when (< nxt 0) (return (None)))
                 (set! ii nxt)))
-            (compact-block! b blk-start ctx.framed?))]))
+            (compact-block! b blk-start ctx.framed?)
+            (unless
+              skip?
+              (set! open? (or (= b.instrs.len blk-start) (falls-in? b)))))]))
     ;; Writes on a cold abort path never reach a caller: summarize the body
     ;; and the Phi edges only, as the legacy IPRA skips noreturn aborts.
     (set! ret-gp (mo.mir-fn-builder-clobber-gp b))
@@ -6244,7 +6546,7 @@
               (unless
                 (emit-phi-edge! b ctx pi seq tr.from-lbl tr.dst-bi)
                 (return (None)))
-              (br! b mo.mir-op-jmp 0 (+ tr.dst-bi ctx.boff))))
+              (br! b mo.mir-op-jmp 0 (blk-lbl ctx tr.dst-bi))))
           (compact-block! b tstart ctx.framed?)
           (unless
             tr.abort?
@@ -6492,60 +6794,66 @@
                     (array-ref b.block-starts.slots (- b.block-starts.len 1))))
                 (mo.mir-fn-builder-begin-block! (&mut b)))
               (let
-                [da0 : (__tl_dyn-array MirAddr)
-                  (defer-scan
-                    bases
+                [order : (__tl_dyn-array i64) (__tl_make-array i64 seq.len)]
+                [pos : (__tl_dyn-array i64) (__tl_make-array i64 seq.len)]
+                (layout-blocks! seq (& scan.lbl-to-blk) (&mut order) (&mut pos))
+                (let
+                  [da0 : (__tl_dyn-array MirAddr)
+                    (defer-scan
+                      bases
+                      seq
+                      use-vars
+                      framed?
+                      (& regs)
+                      (& (word1-regs (& scan.var-tys) (& regs) (& regs1)))
+                      (& scan.use-counts))]
+                  [ctx : LeafCtx
+                    (LeafCtx
+                      bases
+                      tp.windows
+                      regs
+                      regs1
+                      slots
+                      remats
+                      remats1
+                      rloads
+                      scan.var-tys
+                      scan.use-counts
+                      sb
+                      scan.blk-phi-end
+                      scan.lbl-to-blk
+                      (ty-of bases pi ret-ty true)
+                      used
+                      s1
+                      s2
+                      (- b.block-starts.len 1)
+                      sub-bytes
+                      saved-regs
+                      saved-cnt
+                      in-stack-args
+                      scan.has-alloc?
+                      ipra-ctx
+                      cur-scc
+                      (abort-sites spans fname seq)
+                      (bs.compiler-backend-state-function-sections? st target)
+                      fname
+                      compact?
+                      framed?
+                      da0
+                      scan.has-calls?
+                      pos
+                      order)]
+                  (emit-fn-body!
+                    (&mut b)
+                    (& ctx)
+                    target
+                    st
+                    plan
+                    pi
+                    tp.abi
                     seq
-                    use-vars
-                    framed?
-                    (& regs)
-                    (& (word1-regs (& scan.var-tys) (& regs) (& regs1)))
-                    (& scan.use-counts))]
-                [ctx : LeafCtx
-                  (LeafCtx
-                    bases
-                    tp.windows
-                    regs
-                    regs1
-                    slots
-                    remats
-                    remats1
-                    rloads
-                    scan.var-tys
-                    scan.use-counts
-                    sb
-                    scan.blk-phi-end
-                    scan.lbl-to-blk
-                    (ty-of bases pi ret-ty true)
-                    used
-                    s1
-                    s2
-                    (- b.block-starts.len 1)
-                    sub-bytes
-                    saved-regs
-                    saved-cnt
-                    in-stack-args
-                    scan.has-alloc?
-                    ipra-ctx
-                    cur-scc
-                    (abort-sites spans fname seq)
-                    (bs.compiler-backend-state-function-sections? st target)
-                    fname
-                    compact?
-                    framed?
-                    da0
-                    scan.has-calls?)]
-                (emit-fn-body!
-                  (&mut b)
-                  (& ctx)
-                  target
-                  st
-                  plan
-                  pi
-                  tp.abi
-                  seq
-                  cold?
-                  sym))))))]))
+                    cold?
+                    sym)))))))]))
 
 ;; The function needs no frame: no call, phi, stack slot, saved register,
 ;; remat load or referenced stack parameter.
@@ -6569,9 +6877,14 @@
     (when
       (or (>= (array-ref dparam v) 0) (>= (array-ref rloads v) 0))
       (return false)))
-  (for [p (it.range in-reg-cnt params.len)]
+  (for [p (it.range 0 params.len)]
     (match (& (array-ref params.slots p))
-      [(Param _ _ pid) (when (array-ref scan.var-refs pid) (return false))]))
+      [(Param _ _ pid)
+        (when
+          (and
+            (>= (array-ref scan.ppos p) in-reg-cnt)
+            (array-ref scan.var-refs pid))
+          (return false))]))
   true)
 
 (define (lower-planned!

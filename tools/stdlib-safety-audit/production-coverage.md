@@ -44,8 +44,10 @@ shard holds one `group` row for each program whose graph contains rows that
 belong to the file, then the file's `module` row, as the sorted shard orders
 them. A `group` row records the
 SHA-256 digests of the file's exact sorted graph rows and policy rows in
-that program, with `-` when it has no policy rows. `authority.tsv` records one
-digest of the authority rows for each program. `coverage-templates.tsv` holds
+that program, with `-` when it has no policy rows. Each program has its own
+`authority.d/<program>.tsv` with the digest of its authority rows: those rows
+copy the metadata columns of `tools/public-language-surface/policy.tsv`, which
+the per-file digests do not fix. `coverage-templates.tsv` holds
 the template program's specializations and its own rows. `index.tsv` holds the
 fixed header. Together the digests fix the bytes of every program's graph and
 policy, and an edit to one module changes only the shards of files whose

@@ -3644,7 +3644,12 @@
   (let-lambda-pretyped-lease u64)
   ;; Active during post-typecheck SPMD classification passes that re-query
   ;; already-validated subexpressions without outer expected types.
-  (spmd-classifying? bool))
+  (spmd-classifying? bool)
+  ;; Records of three i64s (#11467): `-1 owner -1`, a spawn task body being
+  ;; checked may rewind or destroy atomic arena `owner` (-2: any); `id owner
+  ;; name`, `id` is the worker-rewind owner of atomic arena `owner`, named
+  ;; `name` (`tc-worker-rewind-owner!`).
+  (worker-rewinds (__tl_dyn-array i64)))
 
 ;; Serialized identity allocation, not a registry of bodies or payloads.
 ;; Structural interner owners use a packed-key range and cannot supply this
@@ -11843,6 +11848,13 @@
             env
             (tc-context-expr-get ctx arena-id)
             (& arena-ty))]
+        ;; Allocating in an arena a live spawned worker may rewind (#11467).
+        [rewinds : TcNameIdList
+          (tc-worker-rewind-owners
+            ctx
+            (tc-name-id-list-add Nil (tc-arena-type-owner ctx env (& arena-ty))))]
+        [check-source : ownership.OwnershipSource
+          (tc-ownership-source-copy (& source))]
         [next : (TcSelectedSink store lease intern bind)
           (if (tc-name-id-list-empty? regions)
             (begin
@@ -11920,15 +11932,21 @@
                         ctx
                         body-env
                         (& body-ty))))))
-                (tc-selected-publish-primitive
-                  (ResultTcType.Ok result-ty)
+                (tc-selected-with-release-checks
+                  ctx
+                  env
+                  rewinds
                   syntax
-                  source
-                  (typed.TypedPrimitive.Builtin
-                    (tc-selected-form-code-in-arena)
-                    2)
-                  (tc-selected-children2 arena-occurrence body-occurrence)
-                  after)
+                  check-source
+                  (tc-selected-publish-primitive
+                    (ResultTcType.Ok result-ty)
+                    syntax
+                    source
+                    (typed.TypedPrimitive.Builtin
+                      (tc-selected-form-code-in-arena)
+                      2)
+                    (tc-selected-children2 arena-occurrence body-occurrence)
+                    after))
                 (TcSelectedResult.Ok
                   result-ty
                   TcSelectedOccurrence.Unrepresented
@@ -14731,9 +14749,19 @@
   (let
     [index : i64 0]
     [len : i64 (array-length bindings.atomic-owner-ids)]
+    ;; A cached binder a rolled-back attempt discarded, replaced below.
+    [stale : i64 -1]
     (while (< index len)
       (when
-        (= (array-ref bindings.atomic-owner-ids index) owner)
+        (and
+          (= (array-ref bindings.atomic-owner-ids index) owner)
+          (match (typed.typed-binder-ok
+            store
+            (& (array-ref bindings.atomic-owner-binders index)))
+            [(typed.TypedResult.Ok _) true]
+            [(typed.TypedResult.Err _)
+              (set! stale index)
+              false]))
         (let
           [found : typed.TypedBinderId
             (typed.TypedBinderId
@@ -14769,10 +14797,16 @@
         [(TcSelectedSyntheticBinder.Err message)
           (TcSelectedSyntheticBinder.Err message)]
         [(TcSelectedSyntheticBinder.Ok created)
-          (tc-selected-i64s-push! (&mut bindings.atomic-owner-ids) owner)
-          (tc-selected-binders-push!
-            (&mut bindings.atomic-owner-binders)
-            (typed.TypedBinderId (typed.typed-handle-copy (& created.handle))))
+          (if (< stale 0)
+            (begin
+              (tc-selected-i64s-push! (&mut bindings.atomic-owner-ids) owner)
+              (tc-selected-binders-push!
+                (&mut bindings.atomic-owner-binders)
+                (typed.TypedBinderId
+                  (typed.typed-handle-copy (& created.handle)))))
+            (set!
+              (array-ref bindings.atomic-owner-binders stale)
+              (typed.TypedBinderId (typed.typed-handle-copy (& created.handle)))))
           (TcSelectedSyntheticBinder.Ok created)]))))
 
 ;; Emit `TrackThreadUser` (when `user` is `Found`) or unconditional
@@ -16431,6 +16465,7 @@
         Nil)]
     [pending? : bool true]
     [strict? : bool true]
+    (tc-selected-note-worker-rewinds! ctx env owners)
     (while (not (tc-name-id-list-empty? cursor))
       (let
         [owner : i64 (tc-name-id-list-head cursor)]
@@ -16524,6 +16559,30 @@
               (tc-env-lambda-level env)
               (tc-env-marker-level env (tc-spawn-task-level-marker-id)))))))
     (TcSelectedReleaseChecks.Ok checks)))
+
+;; In a spawn task body, the worker may rewind or destroy `owners` (-2: any)
+;; here: note them for its spawn (`tc-infer-selected-spawn`, #11467).
+(define (tc-selected-note-worker-rewinds!
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [owners : TcNameIdList]) : unit
+  (when
+    (> (tc-env-marker-level env (tc-spawn-task-level-marker-id)) 0)
+    (let
+      [cursor : TcNameIdList owners]
+      (while (not (tc-name-id-list-empty? cursor))
+        (let
+          [owner : i64 (tc-name-id-list-head cursor)]
+          (when
+            (or
+              (= owner -2)
+              (and (>= owner 0) (< (tc-worker-rewind-field ctx owner 1) 0)))
+            (tc-body-worker-rewinds-push!
+              (tc-context-body-state ctx)
+              -1
+              owner
+              -1))
+          (set! cursor (tc-name-id-list-rest cursor)))))))
 
 ;; The atomic owners that may have thread users here: each with a thread
 ;; users marker, and each a thread handle in scope holds (#11304).
@@ -22722,45 +22781,137 @@
               [_ ast.AstType.Never])]
           (match (& task)
             [(ast.AstType.Func _ _)
-              (match (let
-                [saved : TcTypeEnvScopedRuntimeSave
-                  (tc-type-env-scoped-runtime-save env)]
+              (let
+                ;; The task body's notes follow (`tc-selected-note-worker-rewinds!`).
+                [mark : i64
+                  (array-length
+                    (tc-body-worker-rewinds (tc-context-body-state ctx)))]
                 [checked : (TcSelectedResult store lease intern bind)
-                  (tc-infer-selected-direct-closure
-                    ctx
-                    ;; The task body is a release-check root: no may-rewind
-                    ;; call checks it (#11304).
-                    (tc-bind-runtime-marker-id
-                      env
-                      (tc-spawn-task-level-marker-id)
-                      (ast.ast-ty-array
-                        (& (Unit))
-                        (+ (tc-env-lambda-level env) 1))
-                      Other)
-                    arg-id
-                    (ResultTcType.Ok task)
-                    (tc-ownership-source-copy (& source))
-                    sink)]
-                (tc-type-env-scoped-runtime-restore! saved)
-                checked)
-                [(TcSelectedResult.Err message next)
-                  (TcSelectedResult.Err message next)]
-                [(TcSelectedResult.Ok _ closure next)
-                  (match closure
-                    [(TcSelectedOccurrence.Unrepresented)
-                      (tc-selected-unrepresented (ResultTcType.Ok ty) next)]
-                    [(TcSelectedOccurrence.Selected child)
-                      (tc-selected-publish
-                        (ResultTcType.Ok ty)
-                        syntax
-                        (& source)
-                        (typed.TypedOperation.Primitive
-                          (typed.TypedPrimitive.Builtin
-                            (tc-selected-form-code-spawn)
-                            1))
-                        (__tl_make-array child)
-                        next)])])]
+                  (let
+                    [saved : TcTypeEnvScopedRuntimeSave
+                      (tc-type-env-scoped-runtime-save env)]
+                    [checked : (TcSelectedResult store lease intern bind)
+                      (tc-infer-selected-direct-closure
+                        ctx
+                        ;; The task body is a release-check root: no
+                        ;; may-rewind call checks it (#11304).
+                        (tc-bind-runtime-marker-id
+                          env
+                          (tc-spawn-task-level-marker-id)
+                          (ast.ast-ty-array
+                            (& (Unit))
+                            (+ (tc-env-lambda-level env) 1))
+                          Other)
+                        arg-id
+                        (ResultTcType.Ok task)
+                        (tc-ownership-source-copy (& source))
+                        sink)]
+                    (tc-type-env-scoped-runtime-restore! saved)
+                    checked)]
+                (match checked
+                  [(TcSelectedResult.Err message next)
+                    (TcSelectedResult.Err message next)]
+                  [(TcSelectedResult.Ok _ closure next)
+                    (let
+                      [owners : TcNameIdList
+                        (tc-selected-worker-rewound-owners ctx env (& ty) mark)]
+                      [handle : ast.AstType (tc-tag-regions owners ty)]
+                      (match (tc-selected-worker-rewind-ambient-error
+                        ctx
+                        env
+                        owners)
+                        [(TcMaybeString.Some message)
+                          (TcSelectedResult.Err
+                            (tc-ctx-locate-error
+                              ctx
+                              (& (tc-context-expr-get ctx arg-id))
+                              message)
+                            next)]
+                        [(TcMaybeString.No)
+                          (match closure
+                            [(TcSelectedOccurrence.Unrepresented)
+                              (tc-selected-unrepresented
+                                (ResultTcType.Ok handle)
+                                next)]
+                            [(TcSelectedOccurrence.Selected child)
+                              (tc-selected-publish
+                                (ResultTcType.Ok handle)
+                                syntax
+                                (& source)
+                                (typed.TypedOperation.Primitive
+                                  (typed.TypedPrimitive.Builtin
+                                    (tc-selected-form-code-spawn)
+                                    1))
+                                (__tl_make-array child)
+                                next)])]))]))]
             [_ (tc-selected-unrepresented (ResultTcType.Ok ty) sink)])))]))
+
+;; The worker-rewind owners of the atomic arenas a spawn result `ty` holds
+;; that its task may rewind or destroy, as the task body's notes from `mark`
+;; on say (#11467).
+(define (tc-selected-worker-rewound-owners
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [ty : (& ty ast.AstType)]
+  [mark : i64]) : TcNameIdList
+  (let
+    [records : (__tl_dyn-array i64)
+      (tc-body-worker-rewinds (tc-context-body-state ctx))]
+    [rewound : TcNameIdList Nil]
+    [out : TcNameIdList Nil]
+    [i : i64 mark]
+    (while (< i (array-length records))
+      (when
+        (= (array-ref records i) -1)
+        (set! rewound (tc-name-id-list-add rewound (array-ref records (+ i 1)))))
+      (set! i (+ i 3)))
+    (let
+      [cursor : TcNameIdList
+        (if (tc-name-id-list-empty? rewound)
+          Nil
+          (tc-thread-user-atomic-owners ctx env ty))]
+      (while (not (tc-name-id-list-empty? cursor))
+        (let
+          [owner : i64 (tc-name-id-list-head cursor)]
+          (when
+            (and
+              (< (tc-worker-rewind-field ctx owner 1) 0)
+              (or
+                (tc-name-id-list-contains rewound -2)
+                (tc-name-id-list-contains rewound owner)))
+            (set!
+              out
+              (tc-name-id-list-add out (tc-worker-rewind-owner! ctx env owner))))
+          (set! cursor (tc-name-id-list-rest cursor)))))
+    out))
+
+;; A worker that may rewind an atomic arena cannot start while this thread
+;; allocates in that arena implicitly (an enclosing `in-arena`) (#11467).
+(define (tc-selected-worker-rewind-ambient-error
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [owners : TcNameIdList]) : TcMaybeString
+  (let
+    [cursor : TcNameIdList owners]
+    (while (not (tc-name-id-list-empty? cursor))
+      (let
+        [id : i64 (tc-name-id-list-head cursor)]
+        (when
+          (tc-active-region-owned-by-arena-id?
+            env
+            (tc-worker-rewind-field ctx id 1))
+          (return
+            (TcMaybeString.Some
+              (tc-kind-message
+                (cdiag.CompilerTypecheckKind.ArenaOwnership)
+                (str_cat.str-cat
+                  "typecheck: cannot spawn a worker that may rewind atomic arena `"
+                  (tc-hygiene-name-text-id-for-session
+                    (tc-context-structural-session ctx)
+                    (tc-worker-rewind-field ctx id 2))
+                  "` while this thread allocates in it")))))
+        (set! cursor (tc-name-id-list-rest cursor))))
+    TcMaybeString.No))
 
 ;; A safe thread spawn: its one operand, the task closure, moves into the
 ;; new thread.
@@ -23443,6 +23594,7 @@
   [evidence : (& evidence TcCallEvidence)]
   [arena-region : i64]
   [staging : TcSelectedCallStaging]
+  [foreign? : bool]
   [foreign-read? : bool]
   [semantic-error? : (&mut semantic-error? bool)]
   [source : (& source ownership.OwnershipSource)]
@@ -23640,7 +23792,8 @@
               (tc-global-shared-view func)
               (tc-global-shared-view effective)
               index
-              (Some (tc-global-shared-view got)))
+              (Some (tc-global-shared-view got))
+              foreign?)
             (when
               (and
                 (tc-type-contains-any-region (& got))
@@ -23700,6 +23853,18 @@
                 collect-owners?
                 (tc-formal-reaches-bare-arena? ctx (tc-global-shared-view want)))
               (tc-call-collect-owners! ctx env arg-id (& got) summary))
+            ;; An argument holding an arena (through fields, elements or
+            ;; references) is a use of it (#11467).
+            (when
+              (and
+                (not spawn?)
+                (tc-worker-rewind-owners? ctx)
+                (tc-type-arena-handle? ctx got Nil true))
+              (set!
+                summary.arena-owners
+                (tc-name-id-list-add
+                  (tc-clone-name-id-list (& summary.arena-owners))
+                  (tc-arena-type-owner ctx env (& got)))))
             (when
               (= index send-index)
               (set!
@@ -23805,7 +23970,8 @@
           (tc-global-shared-view func)
           func
           -1
-          (No))
+          (No)
+          foreign?)
         (TcSelectedCallArgsResult.Ok staging sink))
       (TcSelectedCallArgsResult.Err
         (tc-call-arity-count-message
@@ -24991,6 +25157,7 @@
             (if invalidates?
               args.len
               0))
+          Nil
           Nil)]
       [checked-escape? : bool (and represented? (or lifetime? (not foreign?)))]
       [discharge? : bool
@@ -25073,6 +25240,7 @@
               (& (deref evidence))
               (tc-call-arena-store-region ctx env)
               staging
+              foreign?
               foreign-read?
               semantic-error?
               (& source)
@@ -25317,7 +25485,14 @@
                                     (tc-selected-with-release-checks
                                       ctx
                                       env
-                                      rel
+                                      ;; The arenas its arguments hold, which
+                                      ;; it may allocate in (#11467).
+                                      (tc-name-id-list-add-all
+                                        rel
+                                        (tc-worker-rewind-owners
+                                          ctx
+                                          (tc-clone-name-id-list
+                                            (& summary.arena-owners))))
                                       syntax
                                       (tc-ownership-source-copy (& source))
                                       (tc-selected-with-region-ends
@@ -29385,7 +29560,8 @@
         false
         (__tl_make-array i64 0)
         (cast 0 : u64)
-        false))
+        false
+        (__tl_make-array i64 0)))
     (TcBodyState
       (cast
         (unsafe
@@ -29410,12 +29586,32 @@
   (unsafe
     (set! (deref (tc-body-state-ptr state)).let-lambda-pretyped-lease serial)))
 
-;; Open the named body's synchronization owner proofs, or close them.
+(define (tc-body-worker-rewinds [state : TcBodyState]) : (__tl_dyn-array i64)
+  (unsafe
+    (deref (tc-body-state-view state)).worker-rewinds))
+
+;; Append record `key owner name` to `worker-rewinds`.
+(define (tc-body-worker-rewinds-push!
+  [state : TcBodyState]
+  [key : i64]
+  [owner : i64]
+  [name : i64]) : unit
+  (let
+    [records : (__tl_dyn-array i64) (tc-body-worker-rewinds state)]
+    (tc-selected-i64s-push! (&mut records) key)
+    (tc-selected-i64s-push! (&mut records) owner)
+    (tc-selected-i64s-push! (&mut records) name)
+    (unsafe
+      (set! (deref (tc-body-state-ptr state)).worker-rewinds records))))
+
+;; Open the named body's synchronization owner proofs, or close them; its
+;; worker-rewind records start empty either way.
 (define (tc-body-sync-proof-open! [state : TcBodyState] [open? : bool]) : unit
   (let
     [data : TcBodyStateData (tc-body-state-data-value state)]
     (set! data.sync-proof-open? open?)
     (set! data.sync-proofs (__tl_make-array i64 0))
+    (set! data.worker-rewinds (__tl_make-array i64 0))
     (tc-body-state-data-set! state data)))
 
 ;; Defer the owner proof of publication call `call-id` to the certificate of
@@ -39148,6 +39344,83 @@
   (or
     (tc-generated-ordinary-arena-brand-id? name-id)
     (tc-generated-atomic-arena-brand-id? name-id)))
+
+;; A spawned worker that may rewind atomic arena owner `owner` holds this
+;; generated atomic brand too, its worker-rewind owner: its thread handle
+;; carries the region, so the handle is tracked as the brand's thread user,
+;; and a use of `owner` while the handle is unjoined is checked like a rewind
+;; against the brand (#11467).
+(define (tc-worker-rewind-owner!
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [owner : i64]) : i64
+  (let
+    [state : TcBodyState (tc-context-body-state ctx)]
+    [records : (__tl_dyn-array i64) (tc-body-worker-rewinds state)]
+    [i : i64 0]
+    (while (< i (array-length records))
+      (when
+        (and (>= (array-ref records i) 0) (= (array-ref records (+ i 1)) owner))
+        (return (array-ref records i)))
+      (set! i (+ i 3)))
+    (let
+      [id : i64 (tc-arena-brand-id (tc-arena-owner-kind-atomic) (- -1 owner))]
+      (tc-body-worker-rewinds-push!
+        state
+        id
+        owner
+        (tc-atomic-owner-display-name ctx env owner))
+      id)))
+
+;; Field `field` (1: the atomic arena owner, 2: its name) of worker-rewind
+;; owner `id`, or -1 when `id` is not one.
+(define (tc-worker-rewind-field [ctx : TcContext] [id : i64] [field : i64]) : i64
+  (let
+    [records : (__tl_dyn-array i64)
+      (tc-body-worker-rewinds (tc-context-body-state ctx))]
+    [i : i64 0]
+    (when
+      (>= id 0)
+      (while (< i (array-length records))
+        (when
+          (= (array-ref records i) id)
+          (return (array-ref records (+ i field))))
+        (set! i (+ i 3))))
+    -1))
+
+;; Whether a spawned worker may rewind an atomic arena in this body.
+(define (tc-worker-rewind-owners? [ctx : TcContext]) : bool
+  (> (array-length (tc-body-worker-rewinds (tc-context-body-state ctx))) 0))
+
+;; The worker-rewind owners of atomic arena owners `owners`, -2 for every
+;; one (#11467).
+(define (tc-worker-rewind-owners [ctx : TcContext] [owners : TcNameIdList]) : TcNameIdList
+  (let
+    [records : (__tl_dyn-array i64)
+      (tc-body-worker-rewinds (tc-context-body-state ctx))]
+    [out : TcNameIdList Nil]
+    [i : i64 0]
+    (while (< i (array-length records))
+      (when
+        (and
+          (>= (array-ref records i) 0)
+          (or
+            (tc-name-id-list-contains owners -2)
+            (tc-name-id-list-contains owners (array-ref records (+ i 1)))))
+        (set! out (tc-name-id-list-add out (array-ref records i))))
+      (set! i (+ i 3)))
+    out))
+
+;; The atomic arena owner an arena-holding type `ty` names: an arena's (or a
+;; reference to one's) brand owner, else -2 (any).
+(define (tc-arena-type-owner
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [ty : (& ty ast.AstType)]) : i64
+  (match (tc-arena-target ctx ty)
+    [(TcArenaTarget.Target _ _ (TcMaybeNameId.Some brand))
+      (tc-arena-region-owner-id env brand)]
+    [_ -2]))
 
 (define (tc-return-type-id) : i64
   cbi.compiler-builtin-id-tc-return-type)
@@ -58854,7 +59127,10 @@
   (first-arg i64)
   (send-type ast.AstMaybeType)
   (invalidate-types ast.AstTypeList)
-  (lost-thread-owners TcNameIdList))
+  (lost-thread-owners TcNameIdList)
+  ;; The atomic arena owners its arguments hold (`tc-arena-type-owner`), once
+  ;; a spawned worker may rewind one (#11467).
+  (arena-owners TcNameIdList))
 
 (define (tc-call-collect-owners!
   [ctx : TcContext]
@@ -105703,26 +105979,34 @@
           (and caller? (>= ph 0))
           (tc-arena-store-record-call-type! ctx (& plist) arity ph))
         (tc-arena-store-select-bucket! ctx indirect arity ph rh caller? dag?))]
-    ;; A C function pointer runs foreign code, which reaches TypeLisp code
-    ;; only through the foreign node, or a TypeLisp function of the same
-    ;; signature. One that hands foreign code a callback reaches the union
-    ;; and the foreign node.
     [(CFunc signature _)
-      (let
-        [inner : ast.AstType (ast.ty-node-get signature)]
-        (cond
-          [(not caller?) (tc-arena-store-wild-node indirect)]
-          [(not dag?) indirect]
-          [(tc-arena-store-signature-takes-callback? ctx (& inner))
-            (tc-arena-store-cfunc-call-node! ctx indirect)]
-          [else
-            (tc-arena-store-cfunc-call-node!
-              ctx
-              (tc-arena-store-func-node! ctx indirect (& inner) true dag?))]))]
+      (if caller?
+        (let
+          [inner : ast.AstType (ast.ty-node-get signature)]
+          (tc-arena-store-cfunc-node! ctx indirect (& inner) dag?))
+        (tc-arena-store-wild-node indirect))]
     [_
       (if caller?
         indirect
         (tc-arena-store-wild-node indirect))]))
+
+;; The node a call through a C function pointer of function type `inner`
+;; reaches. It runs foreign code, which reaches TypeLisp code only through
+;; the foreign node, or a TypeLisp function of the same signature. One that
+;; hands foreign code a callback reaches the union and the foreign node.
+(define (tc-arena-store-cfunc-node!
+  [ctx : TcContext]
+  [indirect : i64]
+  [inner : (& inner ast.AstType)]
+  [dag? : bool]) : i64
+  (cond
+    [(not dag?) indirect]
+    [(tc-arena-store-signature-takes-callback? ctx inner)
+      (tc-arena-store-cfunc-call-node! ctx indirect)]
+    [else
+      (tc-arena-store-cfunc-call-node!
+        ctx
+        (tc-arena-store-func-node! ctx indirect inner true dag?))]))
 
 (define (tc-arena-store-param-bucket!
   [ctx : TcContext]
@@ -106121,7 +106405,9 @@
       [_ -1])))
 
 ;; Record a call of a parameter of the declaration being scanned, found by
-;; its innermost binding, made inside an arena-scoping form.
+;; its innermost binding, made inside an arena-scoping form. A C function
+;; pointer parameter is a plain argument at callers, so its call is checked
+;; in place instead.
 (define (tc-arena-store-parameter-call!
   [ctx : TcContext]
   [collector : (&mut collector TcGlobalEffectCollector)]
@@ -106136,15 +106422,29 @@
         -1)]
     [index : i64 (- collector.bindings.len 1)]
     [found : i64 -1]
+    [c-pointer? : bool false]
     (while (and (>= name 0) (< found 0) (>= index 0))
       (match (ast.ast-let-binding-list-get
         (& collector.bindings)
         index
         (ast.ast-let-binding-fallback))
-        [(Binding local _ _) (when (= local name) (set! found index))])
+        [(Binding local annotation _)
+          (when
+            (= local name)
+            (set! found index)
+            (match annotation
+              [(Some ty)
+                (match (tc-type-strip-region (tc-resolve-type-ref ctx (& ty)))
+                  [(CFunc _ _) (set! c-pointer? true)]
+                  [_ unit])]
+              [(No) unit]))])
       (-= index 1))
     (when
-      (and (>= found 0) (< found collector.params) (< collector.foreign 0))
+      (and
+        (>= found 0)
+        (< found collector.params)
+        (< collector.foreign 0)
+        (not c-pointer?))
       (global_effects.add-write!
         (&mut collector.graph)
         collector.declaration
@@ -110892,7 +111192,8 @@
         (tc-context-expr-get ctx cleanup-box)
         (tc-context-expr-get ctx cleanup-box)
         -1
-        (No))
+        (No)
+        false)
       (tc-call-arena-store-note!
         ctx
         env
@@ -110903,7 +111204,8 @@
         (tc-context-expr-get ctx cleanup-box)
         (tc-context-expr-get ctx init-box)
         0
-        (Some init-ty)))))
+        (Some init-ty)
+        false))))
 
 ;; A borrowed temporary whose struct or enum declares `:cleanup` runs that
 ;; disposer when the enclosing call returns, under the active arena: queue the
@@ -110967,9 +111269,11 @@
 ;; itself be stored either way. A function value passed where the callee
 ;; calls it inside an arena scope is checked the same way (kind 2). A
 ;; function value, a local binding included, may be any function or lambda
-;; of its parameter types `params`. The summary answers once every body is
-;; checked; `arg` is No for the check made once per call. Calls in `unsafe`
-;; are exempt, and an exemption that matters uses the block.
+;; of its parameter types `params`; a `foreign?` one is a C function pointer,
+;; which captures nothing but may reach what foreign code reaches. The
+;; summary answers once every body is checked; `arg` is No for the check made
+;; once per call. Calls in `unsafe` are exempt, and an exemption that matters
+;; uses the block.
 (define (tc-call-arena-store-note!
   [ctx : TcContext]
   [env : TcTypeEnv]
@@ -110980,7 +111284,8 @@
   [func : ast.AstExpr]
   [at : ast.AstExpr]
   [index : i64]
-  [arg : ast.AstMaybeType]) : unit
+  [arg : ast.AstMaybeType]
+  [foreign? : bool]) : unit
   (when (= region -2) (return unit))
   ;; A scalar, string or shared reference to one carries no region, reaches no
   ;; writable storage and is no function value: most arguments stop here.
@@ -111016,15 +111321,26 @@
           (tc-global-shared-view func)
           indirect)]
       [callee : i64
-        (if (= direct indirect)
-          (tc-arena-store-call-node-with-ret
-            ctx
-            indirect
-            params
-            ret
-            has-ret?
-            true)
-          direct)]
+        (cond
+          [(!= direct indirect) direct]
+          ;; A C function pointer takes no function value query (kind 2), so
+          ;; its call queries nothing outside an arena scope.
+          [(and foreign? (< region 0) (not tagged?)) -1]
+          [foreign?
+            (let
+              [inner : ast.AstType
+                (ast.AstType.Func
+                  (ast.ty-node-list-intern (& params.slots) params.len)
+                  (ast.ast-node-pool-reader-type-push ret))]
+              (tc-arena-store-cfunc-node! ctx indirect (& inner) true))]
+          [else
+            (tc-arena-store-call-node-with-ret
+              ctx
+              indirect
+              params
+              ret
+              has-ret?
+              true)])]
       (when (< callee 0) (return unit))
       (let
         [exempt : i64 (tc-arena-store-exempt ctx env)]
@@ -111048,8 +111364,9 @@
                   false
                   exempt
                   primary)
+                ;; A C function pointer captures nothing.
                 (when
-                  (>= callee indirect)
+                  (and (>= callee indirect) (not foreign?))
                   (tc-arena-store-record!
                     ctx
                     1
@@ -111066,6 +111383,17 @@
                   (and
                     tagged?
                     (tc-type-has-foreign-scratch-region? (& ty) region))]
+                ;; The node of a function value argument that a C function
+                ;; pointer, or a declared callee, may call.
+                [function : i64
+                  (if (and function? (or foreign? (< callee indirect)))
+                    (tc-arena-store-value-node
+                      ctx
+                      env
+                      (tc-global-shared-view at)
+                      (& ty)
+                      indirect)
+                    -1)]
                 (when
                   foreign
                   (tc-arena-store-record!
@@ -111090,10 +111418,14 @@
                         false
                         true
                         Nil)))
+                  ;; Foreign code stores nothing through a function value: it
+                  ;; reaches what the value stores through by calling it.
                   (tc-arena-store-record!
                     ctx
                     1
-                    callee
+                    (if (and foreign? function?)
+                      function
+                      callee)
                     head
                     -1
                     -1
@@ -111105,27 +111437,10 @@
                 (when
                   (and function? (< callee indirect))
                   (match (tc-type-strip-region-ref (& ty))
-                    [(Func arg-params arg-ret)
+                    [(Func arg-params _)
                       (let
                         [param-list : ast.AstTypeList
                           (ast.ty-node-type-list arg-params)]
-                        [ret-ty : ast.AstType (ast.ty-node-get arg-ret)]
-                        [value : i64
-                          (tc-arena-store-typed-callee
-                            ctx
-                            env
-                            (tc-global-shared-view at)
-                            indirect)]
-                        [function : i64
-                          (if (= value indirect)
-                            (tc-arena-store-call-node-with-ret
-                              ctx
-                              indirect
-                              (& param-list)
-                              (& ret-ty)
-                              true
-                              true)
-                            value)]
                         (when
                           (>= function 0)
                           (tc-arena-store-record!
@@ -111147,6 +111462,32 @@
                             exempt
                             primary)))]
                     [_ unit])))]))))))
+
+;; The effect node of function value argument `at` of function type `ty`: its
+;; declaration, or the bucket of every function or lambda of that type.
+(define (tc-arena-store-value-node
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [at : ast.AstExpr]
+  [ty : (& ty ast.AstType)]
+  [indirect : i64]) : i64
+  (let
+    [value : i64 (tc-arena-store-typed-callee ctx env at indirect)]
+    (if (= value indirect)
+      (match (tc-type-strip-region-ref ty)
+        [(Func arg-params arg-ret)
+          (let
+            [param-list : ast.AstTypeList (ast.ty-node-type-list arg-params)]
+            [ret-ty : ast.AstType (ast.ty-node-get arg-ret)]
+            (tc-arena-store-call-node-with-ret
+              ctx
+              indirect
+              (& param-list)
+              (& ret-ty)
+              true
+              true))]
+        [_ indirect])
+      value)))
 
 ;; A C function pointer is a code address, like an integer (C277).
 (define (tc-arena-store-plain-argument? [ty : (& ty ast.AstType)]) : bool
@@ -149935,6 +150276,18 @@
         (deref state).temporary-callers)]
     (> (tc_i64_i64_map.len (& callers)) 0)))
 
+;; Whether the global effect graph already exists and grows
+;; (`tc-global-effects-growing?`). Temporary callers are only ever added, so
+;; collecting more roots cannot change the answer for a later body then.
+(define (tc-global-effects-already-growing? [ctx : TcContext]) : bool
+  (and
+    (!=
+      (tc-macro-state-slot-address
+        (tc-context-macro-state ctx)
+        tc-macro-state-slot-global-call-effects)
+      0)
+    (tc-global-effects-growing? (tc-global-call-effects-ensure! ctx))))
+
 ;; The calls of a certified body at which a loan of a module value is live
 ;; while their effect on it is still unknown: each becomes a query the global
 ;; effect graph answers once every body has supplied its edges
@@ -149977,8 +150330,24 @@
 
 ;; Normalize a selected body. Only a body some loan of which borrows a module
 ;; value can conflict with a call's effect on a global (#7904), so only such
-;; a body asks the global effect graph, and is normalized again with the
-;; global writes its calls and cleanups make, if any.
+;; a body asks the global effect graph, and is normalized with the global
+;; writes its calls and cleanups make, if any.
+;;
+;; Which globals a loan borrows is known only once the body is normalized, but
+;; a loan almost always borrows a module value of a move-only class: a Copy
+;; one is read by copy. So a body naming such globals is normalized at once
+;; with the writes to them, and the result stands when it is the fixpoint the
+;; two-pass route reaches (`tc-selected-normalize-two-pass`): every global the
+;; writes name is one the result borrows, and every global it borrows is one
+;; they were computed for. A global write or probe adds no loan, so the
+;; borrowed globals are those of the body normalized without writes; the
+;; writes of exactly those globals are then the ones used, and the second pass
+;; would repeat this one. Any other outcome, an error included, takes the
+;; two-pass route. Computing the writes collects the callees' effects, which
+;; the two-pass route does only for a body that borrows a global; so the
+;; writes are computed first only once the graph grows, when collecting cannot
+;; change what a later body is told (`tc-global-effects-already-growing?`).
+;; `--verify-ir` always takes the two-pass route.
 ;; A certified body's mutable views are noted for lowering
 ;; (`tc-selected-mutable-view?`).
 (define (tc-selected-normalize-body
@@ -149995,83 +150364,73 @@
     [result : ownership_normalize.OwnershipNormalizeResult
       (let
         [table : TcSelectedTypeTable (tc-selected-type-shapes! ctx store lease)]
-        [first : ownership_normalize.OwnershipNormalizeResult
-          (ownership_normalize.ownership-normalize-with-products!
+        [movable : (__tl_dyn-array i64)
+          (let
+            [found : (__tl_dyn-array i64)
+              (if limits.verify-ir?
+                (tc-selected-no-i64s)
+                (tc-selected-movable-globals store lease (& table)))]
+            (if (or
+              (= (array-length found) 0)
+              (tc-global-effects-already-growing? ctx))
+              found
+              (tc-selected-no-i64s)))]
+        [writes : ownership_normalize.OwnershipNormalizeGlobalWrites
+          (if (= (array-length movable) 0)
+            (ownership_normalize.ownership-normalize-global-writes-empty)
+            (tc-selected-global-call-writes!
+              ctx
+              store
+              lease
+              (& table)
+              (& movable)
+              false))]
+        (if (tc-selected-global-writes-none? (& writes))
+          (tc-selected-normalize-two-pass
+            ctx
             store
             lease
-            (typed.TypedOccurrenceId (typed.typed-handle-copy (& root.handle)))
-            (typed.TypedTypeId (typed.typed-handle-copy (& return-type.handle)))
-            table.classes
-            table.products
-            table.variances
-            (ownership_normalize.ownership-normalize-global-writes-empty)
-            limits)]
-        (match first
-          [(ownership_normalize.OwnershipNormalizeResult.Ok output)
-            (if (> (array-length output.borrowed-globals) 0)
-              (let
-                [again : TcSelectedTypeTable
-                  (tc-selected-type-shapes! ctx store lease)]
-                [writes : ownership_normalize.OwnershipNormalizeGlobalWrites
-                  (tc-selected-global-call-writes!
-                    ctx
-                    store
-                    lease
-                    (& again)
-                    (& output.borrowed-globals)
-                    false)]
-                ;; Without a write the inputs are the first pass's.
-                (if (tc-selected-global-writes-none? (& writes))
+            root
+            return-type
+            table
+            limits)
+          (let
+            [written : (__tl_dyn-array i64)
+              (tc-selected-global-writes-binders (& writes))]
+            (match (ownership_normalize.ownership-normalize-with-products!
+              store
+              lease
+              (typed.TypedOccurrenceId
+                (typed.typed-handle-copy (& root.handle)))
+              (typed.TypedTypeId
+                (typed.typed-handle-copy (& return-type.handle)))
+              table.classes
+              table.products
+              table.variances
+              writes
+              limits)
+              [(ownership_normalize.OwnershipNormalizeResult.Ok output)
+                (if (and
+                  (tc-i64-array-subset? (& written) (& output.borrowed-globals))
+                  (tc-i64-array-subset? (& output.borrowed-globals) (& movable)))
                   (ownership_normalize.OwnershipNormalizeResult.Ok output)
-                  (ownership_normalize.ownership-normalize-with-products!
-                    store
-                    lease
-                    root
-                    return-type
-                    again.classes
-                    again.products
-                    again.variances
-                    writes
-                    limits)))
-              (ownership_normalize.OwnershipNormalizeResult.Ok output))]
-          ;; An ownership error the first pass finds may come after a call that
-          ;; assigns a borrowed global: normalized again with every global's
-          ;; writes, the body reports its first error, whichever it is.
-          [(ownership_normalize.OwnershipNormalizeResult.Err failure)
-            (if (tc-selected-normalize-diagnostic? (& failure))
-              (let
-                [again : TcSelectedTypeTable
-                  (tc-selected-type-shapes! ctx store lease)]
-                [none : (__tl_dyn-array i64) (tc-selected-no-i64s)]
-                [writes : ownership_normalize.OwnershipNormalizeGlobalWrites
-                  (tc-selected-global-call-writes!
+                  (tc-selected-normalize-two-pass
                     ctx
                     store
                     lease
-                    (& again)
-                    (& none)
-                    true)]
-                (if (tc-selected-global-writes-none? (& writes))
-                  (ownership_normalize.OwnershipNormalizeResult.Err failure)
-                  (match (ownership_normalize.ownership-normalize-with-products!
-                    store
-                    lease
                     root
                     return-type
-                    again.classes
-                    again.products
-                    again.variances
-                    writes
-                    limits)
-                    [(ownership_normalize.OwnershipNormalizeResult.Err retried)
-                      (if (tc-selected-normalize-diagnostic? (& retried))
-                        (ownership_normalize.OwnershipNormalizeResult.Err
-                          retried)
-                        (ownership_normalize.OwnershipNormalizeResult.Err
-                          failure))]
-                    [(ownership_normalize.OwnershipNormalizeResult.Ok _)
-                      (ownership_normalize.OwnershipNormalizeResult.Err failure)])))
-              (ownership_normalize.OwnershipNormalizeResult.Err failure))]))]
+                    (tc-selected-type-shapes! ctx store lease)
+                    limits))]
+              [(ownership_normalize.OwnershipNormalizeResult.Err _)
+                (tc-selected-normalize-two-pass
+                  ctx
+                  store
+                  lease
+                  root
+                  return-type
+                  (tc-selected-type-shapes! ctx store lease)
+                  limits)]))))]
     (match (& result)
       [(ownership_normalize.OwnershipNormalizeResult.Ok output)
         (when
@@ -150099,6 +150458,166 @@
               (tc-body-state-data-set! (tc-context-body-state ctx) data))))]
       [_ unit])
     result))
+
+;; Normalize a body without global writes, then, when some loan borrows a
+;; module value, again with the writes the calls and cleanups make to the
+;; borrowed globals, if any. `table` is the body's type table.
+(define (tc-selected-normalize-two-pass
+  [ctx : TcContext]
+  [store : (&mut store typed.TypedStore)]
+  [lease : (& lease (typed.TypedBodyLease intern))]
+  [root : typed.TypedOccurrenceId]
+  [return-type : typed.TypedTypeId]
+  [table : TcSelectedTypeTable]
+  [limits : ownership_normalize.OwnershipNormalizeLimits]) : ownership_normalize.OwnershipNormalizeResult
+  (let
+    [first : ownership_normalize.OwnershipNormalizeResult
+      (ownership_normalize.ownership-normalize-with-products!
+        store
+        lease
+        (typed.TypedOccurrenceId (typed.typed-handle-copy (& root.handle)))
+        (typed.TypedTypeId (typed.typed-handle-copy (& return-type.handle)))
+        table.classes
+        table.products
+        table.variances
+        (ownership_normalize.ownership-normalize-global-writes-empty)
+        limits)]
+    (match first
+      [(ownership_normalize.OwnershipNormalizeResult.Ok output)
+        (if (> (array-length output.borrowed-globals) 0)
+          (let
+            [again : TcSelectedTypeTable
+              (tc-selected-type-shapes! ctx store lease)]
+            [writes : ownership_normalize.OwnershipNormalizeGlobalWrites
+              (tc-selected-global-call-writes!
+                ctx
+                store
+                lease
+                (& again)
+                (& output.borrowed-globals)
+                false)]
+            ;; Without a write the inputs are the first pass's.
+            (if (tc-selected-global-writes-none? (& writes))
+              (ownership_normalize.OwnershipNormalizeResult.Ok output)
+              (ownership_normalize.ownership-normalize-with-products!
+                store
+                lease
+                root
+                return-type
+                again.classes
+                again.products
+                again.variances
+                writes
+                limits)))
+          (ownership_normalize.OwnershipNormalizeResult.Ok output))]
+      ;; An ownership error the first pass finds may come after a call that
+      ;; assigns a borrowed global: normalized again with every global's
+      ;; writes, the body reports its first error, whichever it is.
+      [(ownership_normalize.OwnershipNormalizeResult.Err failure)
+        (if (tc-selected-normalize-diagnostic? (& failure))
+          (let
+            [again : TcSelectedTypeTable
+              (tc-selected-type-shapes! ctx store lease)]
+            [none : (__tl_dyn-array i64) (tc-selected-no-i64s)]
+            [writes : ownership_normalize.OwnershipNormalizeGlobalWrites
+              (tc-selected-global-call-writes!
+                ctx
+                store
+                lease
+                (& again)
+                (& none)
+                true)]
+            (if (tc-selected-global-writes-none? (& writes))
+              (ownership_normalize.OwnershipNormalizeResult.Err failure)
+              (match (ownership_normalize.ownership-normalize-with-products!
+                store
+                lease
+                root
+                return-type
+                again.classes
+                again.products
+                again.variances
+                writes
+                limits)
+                [(ownership_normalize.OwnershipNormalizeResult.Err retried)
+                  (if (tc-selected-normalize-diagnostic? (& retried))
+                    (ownership_normalize.OwnershipNormalizeResult.Err retried)
+                    (ownership_normalize.OwnershipNormalizeResult.Err failure))]
+                [(ownership_normalize.OwnershipNormalizeResult.Ok _)
+                  (ownership_normalize.OwnershipNormalizeResult.Err failure)])))
+          (ownership_normalize.OwnershipNormalizeResult.Err failure))])))
+
+;; The global binders of the body whose class is move-only (`copy?` false)
+;; or unknown: the module values a loan of the body may borrow
+;; (`tc-selected-normalize-body`).
+(define (tc-selected-movable-globals
+  [store : (&mut store typed.TypedStore)]
+  [lease : (& lease (typed.TypedBodyLease intern))]
+  [table : (& table TcSelectedTypeTable)]) : (__tl_dyn-array i64)
+  (let
+    [out : (__tl_dyn-array i64) (tc-selected-no-i64s)]
+    [count : i64
+      (match (typed.typed-binder-count! store lease)
+        [(typed.TypedCountResult.Ok value) value]
+        [(typed.TypedCountResult.Err _) 0])]
+    [index : i64 0]
+    (while (< index count)
+      (match (typed.typed-binder-at! store lease index)
+        [(typed.TypedBinderResult.Ok id)
+          (match (typed.typed-binder-get! store lease id)
+            [(typed.TypedBinderView.Ok binder)
+              (match (& binder.kind)
+                [(typed.TypedBinderKind.Global _)
+                  (let
+                    [type : i64 binder.type.handle.index]
+                    (when
+                      (or
+                        (< type 0)
+                        (>= type (array-length table.classes))
+                        (and
+                          (>= (array-ref table.classes type).key 0)
+                          (not (array-ref table.classes type).copy?)))
+                      (tc-selected-i64s-push! (&mut out) index)))]
+                [_ unit])]
+            [(typed.TypedBinderView.Err _) unit])]
+        [(typed.TypedBinderResult.Err _) unit])
+      (set! index (+ index 1)))
+    out))
+
+;; The global binders some call, cleanup or owner of the body may write.
+(define (tc-selected-global-writes-binders
+  [writes : (& writes ownership_normalize.OwnershipNormalizeGlobalWrites)]) : (__tl_dyn-array
+    i64)
+  (let
+    [out : (__tl_dyn-array i64) (tc-selected-no-i64s)]
+    [index : i64 0]
+    (while (< index (array-length writes.binders))
+      (tc-selected-i64s-push! (&mut out) (array-ref writes.binders index))
+      (set! index (+ index 1)))
+    (set! index 0)
+    (while (< index (array-length writes.cleanup-binders))
+      (tc-selected-i64s-push!
+        (&mut out)
+        (array-ref writes.cleanup-binders index))
+      (set! index (+ index 1)))
+    (set! index 0)
+    (while (< index (array-length writes.owner-binders))
+      (tc-selected-i64s-push! (&mut out) (array-ref writes.owner-binders index))
+      (set! index (+ index 1)))
+    out))
+
+;; Whether every item of `items` is one of `among`.
+(define (tc-i64-array-subset?
+  [items : (& items (__tl_dyn-array i64))]
+  [among : (& among (__tl_dyn-array i64))]) : bool
+  (let
+    [index : i64 0]
+    (while (< index (array-length items))
+      (unless
+        (tc-i64-array-contains? among (array-ref items index))
+        (return false))
+      (set! index (+ index 1)))
+    true))
 
 ;; Whether no call, cleanup or owner of the body may write a global.
 (define (tc-selected-global-writes-none?
@@ -150393,7 +150912,8 @@
         ;; Exits 9-11: a `with` owner holding values of an ended arena.
         [(and (>= diagnostic.exit 9) (<= diagnostic.exit 11))
           (tc-selected-unheld-failure "" "" diagnostic)]
-        [(>= diagnostic.exit 6) (tc-selected-release-failure "" "" diagnostic)]
+        [(>= diagnostic.exit 6)
+          (tc-selected-release-failure "" "" false diagnostic)]
         [else (tc-selected-obligation-failure "" diagnostic)])]
     [(ownership_normalize.OwnershipNormalizeFailure.Escaped diagnostic)
       (tc-selected-escape-failure "" (& diagnostic))]))
@@ -150476,6 +150996,7 @@
 (define (tc-selected-release-failure
   [owner : String]
   [name : String]
+  [worker? : bool]
   [diagnostic : ownership_normalize.OwnershipObligationDiagnostic])
   (:cold) : ResultTcUnit
   (ResultTcUnit.Err
@@ -150484,6 +151005,20 @@
       (tc-located-error
         (tc-selected-source-span (& diagnostic.source))
         (cond
+          ;; A use of an arena a live spawned worker may rewind (#11467).
+          [worker?
+            (str_cat.str-cat
+              (cdiag.compiler-diagnostic-typecheck-tag (ArenaOwnership))
+              "typecheck: cannot use atomic arena `"
+              owner
+              (if (= diagnostic.exit 7)
+                (str_cat.str-cat
+                  "` while spawned worker `"
+                  (string.copy (& name))
+                  "` may rewind it; join `"
+                  name
+                  "` first")
+                "` while an unjoined spawned worker may rewind it"))]
           [(= diagnostic.exit 6)
             (str_cat.str-cat
               (cdiag.compiler-diagnostic-typecheck-tag (ArenaOwnership))
@@ -150966,14 +151501,19 @@
                             (tc-kind-message
                               (RegionEscape)
                               (cdiag.compiler-diagnostic-message (& first))))))))))
-              (tc-selected-release-failure
-                (if (< diagnostic.arena 0)
-                  ""
-                  (tc-hygiene-name-text-id-for-session
-                    (tc-context-structural-session ctx)
-                    diagnostic.arena))
-                name
-                diagnostic)]
+              (let
+                [worker : i64 (tc-worker-rewind-field ctx diagnostic.arena 2)]
+                (tc-selected-release-failure
+                  (if (< diagnostic.arena 0)
+                    ""
+                    (tc-hygiene-name-text-id-for-session
+                      (tc-context-structural-session ctx)
+                      (if (< worker 0)
+                        diagnostic.arena
+                        worker)))
+                  name
+                  (>= worker 0)
+                  diagnostic))]
             [else (tc-selected-obligation-failure name diagnostic)]))]
       [(ownership_normalize.OwnershipNormalizeFailure.Escaped diagnostic)
         (tc-selected-escape-failure

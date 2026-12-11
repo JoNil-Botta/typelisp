@@ -31,6 +31,7 @@
 (import stdlib.test)
 (import stdlib.text_buf)
 (import stdlib.vector)
+(import (hashmap.hashmap i64 i64) as lmap)
 (import (vector.vector i64 core) as i64_vec)
 
 (define (unwrap-object [res : archive.ResultObject]) : archive.Object
@@ -2799,6 +2800,90 @@
               "target/exp/c288/review_txt.bin")
             "review-case MIR binary exit code must match legacy"))))))
 
+;; Group words past the Internal argument registers: SysV moves a straddling
+;; Pair wholly onto the stack and backfills r9 with the next scalar, Win64
+;; splits it between rdi and the first stack slot. Covers stack-only group
+;; params, a direct self tail call permuting stack groups in the incoming area,
+;; a tail call whose stack words exceed the caller's (plain call fallback), and
+;; legacy (float) callers/callees on both sides of the boundary.
+(define (mir-group-stack-source) : String
+  "(defstruct Pair (x i64) (y i64))
+(define (straddle [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [p : Pair] [g : i64]) (:cold) : i64
+  (+ (- a b) (+ (* c d) (+ e (+ (* 3 p.x) (+ (* 5 p.y) (* 7 g)))))))
+(define (deep [p : Pair] [q : Pair] [r : Pair] [s : Pair] [k : i64]) (:cold) : i64
+  (+ (* p.x 2) (+ (* p.y 3) (+ (* q.x 5) (+ (* q.y 7) (+ (* r.x 11) (+ (* r.y 13) (+ (* s.x 17) (+ (* s.y 19) (* k 23))))))))))
+(define (rot [p : Pair] [q : Pair] [r : Pair] [s : Pair] [k : i64]) (:cold) : i64
+  (if (> k 0)
+    (rot q r s p (- k 1))
+    (deep p q r s 1)))
+(define (grow [p : Pair] [k : i64]) (:cold) : i64
+  (rot p (Pair k 1) p (Pair 2 k) 3))
+(define (fdeep [a : i64] [p : Pair] [q : Pair] [r : Pair] [k : i64]) (:cold) : i64
+  (+ (cast (* (cast a : f64) 1.5) : i64) (+ (* p.x q.y) (+ (* r.x k) (+ p.y (+ q.x r.y))))))
+(define (to-legacy [a : i64] [p : Pair] [b : i64]) (:cold) : i64
+  (+ (fdeep a p (Pair b a) p b) (straddle a b a b a p b)))
+(define (from-legacy [a : i64] [p : Pair]) (:cold) : i64
+  (+ (cast (* (cast a : f64) 0.5) : i64)
+    (+ (straddle 1 a 3 a 5 p 8) (deep p (Pair a 2) p (Pair 3 a) a))))
+(define (main) : i64
+  (let [r1 : i64 (straddle 1 2 3 4 5 (Pair 6 7) 8)]
+    [r2 : i64 (rot (Pair 1 2) (Pair 3 4) (Pair 5 6) (Pair 7 8) 5)]
+    [r3 : i64 (grow (Pair 4 9) 6)]
+    [r4 : i64 (to-legacy 3 (Pair 4 5) 6)]
+    [r5 : i64 (from-legacy 7 (Pair 2 3))]
+    (bit-and (+ r1 (+ (* 3 r2) (+ (* 5 r3) (+ (* 7 r4) (* 11 r5))))) 255)))")
+
+(test
+  mir-group-stack-words-parity
+  (for [opt-lvl (iterator.range 1 3)]
+    (let
+      [src : String (mir-group-stack-source)]
+      [cnt : i64 0]
+      [wcnt : i64 0]
+      [mir-obj : String
+        (mir-group-emit-object
+          (& src)
+          (be_state.CompilerBackendTarget.Linux)
+          opt-lvl
+          true
+          (&mut cnt))]
+      [_win : String
+        (mir-group-emit-object
+          (& src)
+          (be_state.CompilerBackendTarget.Windows)
+          opt-lvl
+          true
+          (&mut wcnt))]
+      (test.assert-true
+        (or (> opt-lvl 1) (>= cnt 5))
+        "-O1 stack-passed group params/args must route through MIR")
+      (test.assert-true
+        (or (> opt-lvl 1) (>= wcnt 5))
+        "Win64 stack-passed group params/args must route through MIR")
+      (when
+        (cfg linux true false)
+        (let
+          [_mk (fs.mkdir-status "target")]
+          [_mk2 (fs.mkdir-status "target/exp")]
+          [_mk3 (fs.mkdir-status "target/exp/c293")]
+          [txt-obj : String
+            (mir-group-emit-object
+              (& src)
+              (be_state.CompilerBackendTarget.Linux)
+              opt-lvl
+              false
+              (&mut wcnt))]
+          (test.assert-i64-eq
+            (mir-group-link-run
+              (& mir-obj)
+              "target/exp/c293/stack_mir.o"
+              "target/exp/c293/stack_mir.bin")
+            (mir-group-link-run
+              (& txt-obj)
+              "target/exp/c293/stack_txt.o"
+              "target/exp/c293/stack_txt.bin")
+            "stack-passed group MIR binary exit code must match legacy"))))))
+
 ;; -Os never routes framed or calling functions (groups included) through MIR,
 ;; so typed MIR cannot widen size-optimized code (#11479 is the leaf case).
 (test
@@ -2825,3 +2910,246 @@
         true
         (&mut cnt))]
     (test.assert-i64-eq cnt 0 "-Os must not emit framed MIR functions")))
+
+(defstruct MirBackEdges
+  (found bool)
+  (jmp i64)
+  (jcc i64))
+
+;; Backward `jmp`s and `jcc`s (to a block at or above the branch) of the MIR
+;; function of `u` whose symbol contains `needle`.
+(define (unit-back-edges [u : (& mir_obj.MirObjectUnit)] [needle : (& str)]) : MirBackEdges
+  (let
+    [e : MirBackEdges (MirBackEdges false 0 0)]
+    (for [fi (iterator.range 0 u.fn-units.len)]
+      (let
+        [fu (& (array-ref u.fn-units.slots fi))]
+        (when
+          (string.contains (& fu.symbol) needle)
+          (set! e.found true)
+          (for [bi (iterator.range 0 fu.block-count)]
+            (let
+              [k : i64 (+ fu.block-start bi)]
+              [lo : i64 (array-ref u.fn-block-starts.slots k)]
+              [hi : i64
+                (if (< (+ bi 1) fu.block-count)
+                  (array-ref u.fn-block-starts.slots (+ k 1))
+                  (+ fu.instr-start fu.instr-len))]
+              (for [ii (iterator.range lo hi)]
+                (let
+                  [ins : mir_obj.MirInstr (array-ref u.fn-instrs.slots ii)]
+                  [op : i64 (cast ins.op : i64)]
+                  (when
+                    (<= ins.imm bi)
+                    (when (= op mir_obj.mir-op-jmp) (+= e.jmp 1))
+                    (when (= op mir_obj.mir-op-jcc) (+= e.jcc 1))))))))))
+    e))
+
+;; The loop function `needle` emits through MIR with only bottom tests.
+(define (assert-rotated [u : (& mir_obj.MirObjectUnit)] [needle : (& str)]) : unit
+  (let
+    [e : MirBackEdges (unit-back-edges u needle)]
+    (test.assert-true e.found "loop function must emit via -O1 MIR")
+    (test.assert-i64-eq e.jmp 0 "a rotated loop has no backward jmp")
+    (test.assert-true (>= e.jcc 1) "a rotated loop's back edge is a jcc")))
+
+(test
+  mir-block-layout-rotates-loops-with-phi-edges
+  ;; Every loop below is laid out bottom-tested: its back edge is a `jcc` and
+  ;; no `jmp` goes backward. `swap-fib` carries a Phi swap cycle around the
+  ;; back edge, `find-key` sinks the return out of its loop, `nested` rotates
+  ;; both levels, and `two-test` moves its two-test exit chain to the bottom.
+  (let
+    [src
+      "(define (die [code : i64]) : never
+  (cfg windows unit (unsafe (syscall 231 code)))
+  (die code))
+(unsafe
+  (define (stub-oob-at [site : (Ptr i64)] [i : i64] [n : i64])
+    (:export-symbol \"tl_oob_abort_at\") : never
+    (die (+ 100 i))))
+(define (swap-fib [n : i64]) (:cold) : i64
+  (let [a : i64 0] [b : i64 1] [i : i64 0]
+    (while (< i n)
+      (let [t : i64 b]
+        (set! b (bit-and (+ a b) 0xffff))
+        (set! a t)
+        (set! i (+ i 1))))
+    (+ a (* b 3))))
+(define (find-key [xs : (& (Array i64 8))] [k : i64]) (:cold) : i64
+  (let [i : i64 0]
+    (while (< i 8)
+      (when (= (array-ref (deref xs) i) k) (return (* i 10)))
+      (set! i (+ i 1)))
+    -1))
+(define (nested [n : i64]) (:cold) : i64
+  (let [s : i64 0] [i : i64 0]
+    (while (< i n)
+      (let [j : i64 0]
+        (while (< j i)
+          (set! s (+ s (bit-xor i j)))
+          (set! j (+ j 1))))
+      (set! i (+ i 1)))
+    s))
+(define (two-test [n : i64]) (:cold) : i64
+  (let [s : i64 0] [i : i64 0]
+    (while (if (< i n) (< s 300) false)
+      (set! s (+ s i))
+      (set! i (+ i 1)))
+    s))
+(define (main) : i64
+  (let [xs : (Array i64 8) (array 5 3 9 1 7 2 8 4)]
+    (bit-and
+      (+ (swap-fib 19) (+ (find-key (& xs) 7) (+ (find-key (& xs) 6) (+ (nested 9) (two-test 30)))))
+      127)))
+"]
+    (match (backend.compiler-backend-lower-source-for-target
+      (string.copy src)
+      (be_state.CompilerBackendTarget.Linux))
+      [(Ok prog spans owner)
+        (match (opt.optimize-program-with-spans-and-level (& prog) spans 1)
+          [(Program opt-prog opt-spans)
+            (let
+              [pools (ast.ast-node-pool-reader-context-current)]
+              [ps (profile_state.compiler-profile-state-new)]
+              [bst
+                (be_state.compiler-backend-state-new
+                  (ci.intern-compat-state-capture-active))]
+              (be_state.compiler-backend-state-set-opt-level! bst 1)
+              (let
+                [u
+                  (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+                    bst
+                    pools
+                    opt-prog
+                    (be_state.CompilerBackendTarget.Linux)
+                    (be_state.CompilerBackendMode.Scalar)
+                    opt-spans
+                    true
+                    false
+                    ps)
+                    [(Ok u) u]
+                    [(Err _) (io.panic "layout mir emit failed")])]
+                (assert-rotated (& u) "swap_fib")
+                (assert-rotated (& u) "find_key")
+                (assert-rotated (& u) "nested")
+                (assert-rotated (& u) "two_test")
+                (lower.compiler-lower-arena-state-release!
+                  (lower.compiler-lower-state-arenas owner))))])]
+      [(Err diag) (io.panic (deref diag).message)])
+    (let
+      [cnt : i64 0]
+      [win : String
+        (mir-group-emit-object
+          src
+          (be_state.CompilerBackendTarget.Windows)
+          1
+          true
+          (&mut cnt))]
+      (test.assert-true (>= cnt 4) "Win64 loop functions route through MIR")
+      (test.assert-true
+        (string.contains (& win) ".pdata")
+        "Win64 rotated-loop COFF64 must emit .pdata"))
+    (when
+      (cfg linux true false)
+      (let
+        [cnt : i64 0]
+        [_mk (fs.mkdir-status "target")]
+        [_mk2 (fs.mkdir-status "target/exp")]
+        [_mk3 (fs.mkdir-status "target/exp/c293")]
+        [mir-obj : String
+          (mir-group-emit-object
+            src
+            (be_state.CompilerBackendTarget.Linux)
+            1
+            true
+            (&mut cnt))]
+        [txt-obj : String
+          (mir-group-emit-object
+            src
+            (be_state.CompilerBackendTarget.Linux)
+            1
+            false
+            (&mut cnt))]
+        (test.assert-i64-eq
+          (mir-group-link-run
+            (& mir-obj)
+            "target/exp/c293/layout_mir.o"
+            "target/exp/c293/layout_mir.bin")
+          (mir-group-link-run
+            (& txt-obj)
+            "target/exp/c293/layout_txt.o"
+            "target/exp/c293/layout_txt.bin")
+          "rotated-loop MIR binary exit code must match legacy")))))
+
+;; The blocks of a loop whose body (block 3) has no terminator and falls
+;; through into its latch (block 4); the entry jumps to the header (block 2),
+;; which exits to block 1. `lbls` maps each label to its block.
+(define (fallthrough-loop-blocks [lbls : (&mut lmap.Map)]) : ir.CompilerIrBlockList
+  (let
+    [bb (ir.compiler-ir-block-builder-with-capacity 5)]
+    [l0 (ir.compiler-ir-label "entry")]
+    [l1 (ir.compiler-ir-label "exit")]
+    [l2 (ir.compiler-ir-label "head")]
+    [l3 (ir.compiler-ir-label "body")]
+    [l4 (ir.compiler-ir-label "latch")]
+    [ib0 (ir.compiler-ir-instr-builder-with-capacity 1)]
+    [ib1 (ir.compiler-ir-instr-builder-with-capacity 1)]
+    [ib2 (ir.compiler-ir-instr-builder-with-capacity 1)]
+    [ib3 (ir.compiler-ir-instr-builder-with-capacity 1)]
+    [ib4 (ir.compiler-ir-instr-builder-with-capacity 1)]
+    (ir.compiler-ir-instr-builder-push! (&mut ib0) (ir.CompilerIrInstr.Jump l2))
+    (ir.compiler-ir-instr-builder-push!
+      (&mut ib1)
+      (ir.CompilerIrInstr.Return
+        (ir.CompilerIrMaybeValue.Some (ir.CompilerIrValue.Var 1))))
+    (ir.compiler-ir-instr-builder-push!
+      (&mut ib2)
+      (ir.CompilerIrInstr.Branch (ir.CompilerIrValue.Var 2) l3 l1))
+    (ir.compiler-ir-instr-builder-push!
+      (&mut ib3)
+      (ir.CompilerIrInstr.Mov 1 (ir.CompilerIrValue.Var 0) (ast.AstType.I64)))
+    (ir.compiler-ir-instr-builder-push! (&mut ib4) (ir.CompilerIrInstr.Jump l2))
+    (ir.compiler-ir-block-builder-push!
+      (&mut bb)
+      (ir.CompilerIrBlock.Block l0 (ir.compiler-ir-instr-builder-to-seq ib0)))
+    (ir.compiler-ir-block-builder-push!
+      (&mut bb)
+      (ir.CompilerIrBlock.Block l1 (ir.compiler-ir-instr-builder-to-seq ib1)))
+    (ir.compiler-ir-block-builder-push!
+      (&mut bb)
+      (ir.CompilerIrBlock.Block l2 (ir.compiler-ir-instr-builder-to-seq ib2)))
+    (ir.compiler-ir-block-builder-push!
+      (&mut bb)
+      (ir.CompilerIrBlock.Block l3 (ir.compiler-ir-instr-builder-to-seq ib3)))
+    (ir.compiler-ir-block-builder-push!
+      (&mut bb)
+      (ir.CompilerIrBlock.Block l4 (ir.compiler-ir-instr-builder-to-seq ib4)))
+    (lmap.insert-ref! lbls l0 0)
+    (lmap.insert-ref! lbls l1 1)
+    (lmap.insert-ref! lbls l2 2)
+    (lmap.insert-ref! lbls l3 3)
+    (lmap.insert-ref! lbls l4 4)
+    (ir.compiler-ir-block-builder-to-list bb)))
+
+(test
+  mir-block-layout-keeps-unterminated-block-order
+  ;; A block with no terminator falls through to its IR successor, so the
+  ;; whole function keeps IR order: every block is laid out exactly once.
+  (let
+    [lbls : lmap.Map (lmap.with-capacity 5)]
+    [blocks : ir.CompilerIrBlockList (fallthrough-loop-blocks (&mut lbls))]
+    [order : (__tl_dyn-array i64) (__tl_make-array i64 5)]
+    [pos : (__tl_dyn-array i64) (__tl_make-array i64 5)]
+    (match (& blocks)
+      [(Array seq)
+        (mir_leaf.layout-blocks! seq (& lbls) (&mut order) (&mut pos))])
+    (for [bi (iterator.range 0 5)]
+      (test.assert-i64-eq
+        (array-ref order bi)
+        bi
+        "an unterminated block keeps every block in IR order")
+      (test.assert-i64-eq
+        (array-ref pos bi)
+        bi
+        "an unterminated block keeps every block at its IR position"))))

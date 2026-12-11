@@ -1,7 +1,7 @@
-# #8348: AVX-512 vector temps (the mask-store byte rows) may only take a Win64
-# callee-saved xmm6..xmm15 that the prologue saves; otherwise the temp is
-# bracketed by an emergency save. Every vector register but zmm6 is homed in
-# these loops, so the temps land on zmm7/zmm8.
+# #8348/#11451: AVX-512 vector temps (the mask-store byte rows) may only take a
+# Win64 callee-saved xmm6..xmm15 that the prologue saves; otherwise the temp is
+# bracketed by an emergency save. A Win64 SIMD function saves its %xmm14/%xmm15
+# scratch in the prologue, so the temps land there and need no bracket.
 target -
 
 case c278-8348-win64-avx512-temp-callee-saved
@@ -10,10 +10,10 @@ target windows-x86_64
 mode avx512
 opt 2
 in fn _tl_c278_8348_spmd_math_classify_f64_finite_map
-match vmovdqu64 %zmm7, [0-9]+\(%rsp\)
-match vmovdqu64 %zmm8, [0-9]+\(%rsp\)
-match vmovdqu64 [0-9]+\(%rsp\), %zmm7
-match vmovdqu64 [0-9]+\(%rsp\), %zmm8
+match movdqu %xmm14, -?[0-9]+\(%r[sb]p\)
+match movdqu %xmm15, -?[0-9]+\(%r[sb]p\)
+match vmovdqu8 %zmm15, %zmm14[{]%k[0-9][}]
+not-match vmovdqu64 %zmm([6-9]|1[0-5]), -?[0-9]+\(%r[sb]p\)
 
 case c278-8348-win64-avx512-sqrt-temp-callee-saved
 source tests/integration/spmd_math_sign.tl
@@ -21,5 +21,7 @@ target windows-x86_64
 mode avx512
 opt 2
 in fn _tl_spmd_math_sign_sqrt32
-match vmovdqu64 %zmm6, [0-9]+\(%rsp\)
-match vmovdqu64 [0-9]+\(%rsp\), %zmm6
+match movdqu %xmm14, -?[0-9]+\(%r[sb]p\)
+match movdqu %xmm15, -?[0-9]+\(%r[sb]p\)
+match vpcmpub \$4, %zmm15, %zmm14, %k[0-9]
+not-match vmovdqu64 %zmm([6-9]|1[0-5]), -?[0-9]+\(%r[sb]p\)

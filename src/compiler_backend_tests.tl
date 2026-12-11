@@ -54228,13 +54228,22 @@ entry:
                   (asm-lacks? body "    movq %r8, -40(%rsp)\n")
                   (asm-lacks? body "    movq %r8, -32(%rsp)\n")
                   (asm-lacks? body "    movq %r8, -24(%rsp)\n"))
+                ;; Win64: the %ymm14 spill scratch is callee-saved, so the
+                ;; SIMD function saves %xmm14/%xmm15 at the bottom of its
+                ;; frame (#11451) and the vector slot sits above them.
                 (and
-                  (asm-has? body "    vmovdqu %ymm14, 0(%rsp)\n")
-                  (asm-has? body "    leaq 0(%rsp), %r10\n")
-                  (asm-lacks? body "    movq %r8, 0(%rsp)\n")
-                  (asm-lacks? body "    movq %r8, 8(%rsp)\n")
-                  (asm-lacks? body "    movq %r8, 16(%rsp)\n")
-                  (asm-lacks? body "    movq %r8, 24(%rsp)\n")))
+                  (asm-has?
+                    body
+                    "    movdqu %xmm14, -240(%rbp)\n"
+                    "    movdqu %xmm15, -256(%rbp)\n"
+                    "    movdqu 0(%rsp), %xmm15\n"
+                    "    movdqu 16(%rsp), %xmm14\n")
+                  (asm-has? body "    vmovdqu %ymm14, 208(%rsp)\n")
+                  (asm-has? body "    leaq 208(%rsp), %r10\n")
+                  (asm-lacks? body "    movq %r8, 208(%rsp)\n")
+                  (asm-lacks? body "    movq %r8, 216(%rsp)\n")
+                  (asm-lacks? body "    movq %r8, 224(%rsp)\n")
+                  (asm-lacks? body "    movq %r8, 232(%rsp)\n")))
               "spilled AddrOf alongside 4-word vector rematerializes leaq without clobbering vector sub-slots"))]
         [(Err _)
           (test.assert-true

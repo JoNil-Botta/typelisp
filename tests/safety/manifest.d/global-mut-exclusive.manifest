@@ -6,3 +6,5 @@ global_mut_param_callee_reads_reject|check-fail|tests/safety/global_mut_param_ca
 global_mut_let_callee_reads_reject|check-fail|tests/safety/global_mut_let_callee_reads_reject.tl|-|error[E0222]: typecheck: cannot call `rd` while global `counts` is borrowed: it may read `counts`
 global_mut_vec_callee_shared_reject|check-fail|tests/safety/global_mut_vec_callee_shared_reject.tl|-|error[E0222]: typecheck: cannot call `push-len!` while global `gv` is borrowed: it may read `gv`
 global_mut_unsafe_read_exempt_ok|run-exit|tests/safety/global_mut_unsafe_read_exempt_ok.tl|6|-
+global_mut_unsafe_plain_read_reject|check-fail|tests/safety/global_mut_unsafe_plain_read_reject.tl|-|error[E0222]: typecheck: cannot call `bump` while global `counts` is borrowed: it may read `counts`
+global_mut_lambda_in_unsafe_reject|check-fail|tests/safety/global_mut_lambda_in_unsafe_reject.tl|-|error[E0222]: typecheck: cannot call `bump` while global `counts` is borrowed: it may read `counts`

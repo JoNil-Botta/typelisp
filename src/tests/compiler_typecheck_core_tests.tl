@@ -13865,7 +13865,8 @@
               0
               -1
               (tc_i64_i64_map.with-capacity 0)
-              0)]
+              0
+              -1)]
           (tc_core.tc-global-effect-bind-push!
             (&mut collector)
             (ci.intern "outer")

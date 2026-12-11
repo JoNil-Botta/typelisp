@@ -1224,7 +1224,8 @@
         0
         -1
         (i64_map.with-capacity 0)
-        0)]
+        0
+        -1)]
     (tc.tc-global-effect-scan-declaration! ctx (&mut collector) index)
     (let
       [needed : i64 (array-length collector.graph.callers)]

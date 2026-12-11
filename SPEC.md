@@ -2247,6 +2247,10 @@ Reference types are lifetime-bearing:
   other, so mutable borrows of disjoint sibling fields may coexist while
   overlapping whole-field, same-field, and field-element borrows are rejected.
   The same exclusivity rules apply to direct mutation of a borrowed global.
+  A call that may read a global (directly or through its callees) conflicts
+  with a live `&mut` of that global or any part of it; only deriving a raw
+  pointer from the global (`ptr-addr-of`, array data) inside `unsafe` is
+  exempt.
   Borrows end at their last use under the non-lexical lifetime rule below.
 - Array operations accept reference receivers: `array-ref` reads through an
   immutable or mutable array reference, and `(set! (array-ref place index)

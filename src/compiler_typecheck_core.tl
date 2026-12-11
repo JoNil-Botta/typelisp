@@ -103070,7 +103070,10 @@
   ;; contexts enclosing the expression it scans.
   (foreign i64)
   (foreign-joined tc_i64_i64_map.Map)
-  (foreign-unsafe i64))
+  (foreign-unsafe i64)
+  ;; The operand of the raw-pointer derivation scanned last: naming a global
+  ;; there takes its address, not a safe read of it (#11464).
+  (raw-operand i64))
 
 ;; A runtime global initializer checked once every body has supplied its
 ;; inferred temporary cleanup edges (#7994).
@@ -105623,7 +105626,8 @@
           0
           -1
           (tc_i64_i64_map.with-capacity 0)
-          0)]
+          0
+          -1)]
       (for [index (iterator.range 0 indexed)]
         (tc-global-effect-scan-declaration! ctx (&mut collector) index)
         (when (< collector.first-contextual-declaration indexed) (break)))
@@ -105784,6 +105788,7 @@
           collector.expr-bases
           (tc-global-effect-unwrapped-id collector.expr-bases ptr))
           [(PtrAddrOf place)
+            (tc-global-effect-raw-operand! collector place)
             (tc-global-effect-scan! ctx collector node place false)]
           [_ (tc-global-effect-scan! ctx collector node ptr false)])]
       [(Lambda payload)
@@ -106155,6 +106160,7 @@
         (tc-global-effect-scan! ctx collector node value false)]
       [(PtrAddrOf place)
         (tc-global-effect-write-place! (deref ctx) collector node place)
+        (tc-global-effect-raw-operand! collector place)
         (tc-global-effect-scan! ctx collector node place false)]
       [(PtrWrite ptr value)
         (tc-arena-store-effect!
@@ -106194,17 +106200,19 @@
         (ast.ast-expr-list-get items index 0)))))
 
 ;; The row of expression `id`, addressed through the pool's segment bases.
-;; Record that `node` reads the global value `handle` names.
+;; Record that `node` reads the global value `handle` names; `raw?` when it
+;; only derives a raw pointer from it (`raw-operand`).
 (define (tc-global-effect-read!
   [collector : (&mut collector TcGlobalEffectCollector)]
   [node : i64]
-  [handle : i64]) : unit
+  [handle : i64]
+  [raw? : bool]) : unit
   (let
-    ;; The low bit marks a read inside `unsafe` (`foreign-unsafe`, #11464).
+    ;; The low bit marks a raw-pointer derivation: no safe read (#11464).
     [code : i64
       (+
         (* 2 (csym.compiler-symbol-handle-index handle))
-        (if (> collector.foreign-unsafe 0)
+        (if raw?
           1
           0))]
     (tc-global-effect-record! collector node 3 code)
@@ -106300,6 +106308,15 @@
             (ptr-read (ptr-offset row 1))))))
     cur))
 
+;; `id` is the operand of a raw-pointer derivation (`ptr-addr-of`,
+;; `__tl_array-data`): see `raw-operand`.
+(define (tc-global-effect-raw-operand!
+  [collector : (&mut collector TcGlobalEffectCollector)]
+  [id : i64]) : unit
+  (set!
+    collector.raw-operand
+    (tc-global-effect-unwrapped-id collector.expr-bases id)))
+
 (define (tc-global-effect-scan!
   [ctx : (& ctx TcContext)]
   [collector : (&mut collector TcGlobalEffectCollector)]
@@ -106339,6 +106356,8 @@
               [name : i64
                 (unsafe
                   (ptr-read (ptr-offset node-ptr 1)))]
+              [raw? : bool (= cur collector.raw-operand)]
+              (set! collector.raw-operand -1)
               (if (!= collector.spawn-state 0)
                 (tc-spawn-global-scan-var!
                   (deref ctx)
@@ -106376,7 +106395,11 @@
                               (csym.compiler-symbol-kind-value-define))
                               (when
                                 need-read
-                                (tc-global-effect-read! collector node handle))
+                                (tc-global-effect-read!
+                                  collector
+                                  node
+                                  handle
+                                  raw?))
                               (unless
                                 cur-head
                                 (tc-global-effect-function-value!
@@ -106400,8 +106423,10 @@
               [(or (Unary _ a) (Return a) (Try a) (Cast a _) (Ann a _)
                    (TupleRef a _) (Box a) (BoxGet a) (BoxTake a)
                    (PtrNullCheck a) (PtrCast a _) (PtrToInt a) (IntToPtr a _)
-                   (StringData a) (ArrayData a) (MakeArray _ a)
-                   (FixedMakeArray _ a))
+                   (StringData a) (MakeArray _ a) (FixedMakeArray _ a))
+                (set! next-id a)]
+              [(ArrayData a)
+                (tc-global-effect-raw-operand! collector a)
                 (set! next-id a)]
               [(or (Binary _ a b) (ArrayRef a b) (StringRef a b)
                    (PtrOffset a b))
@@ -106518,7 +106543,11 @@
                                 (=
                                   (csym.compiler-symbol-handle-kind handle)
                                   (csym.compiler-symbol-kind-value-define)))
-                              (tc-global-effect-read! collector node handle))))))
+                              (tc-global-effect-read!
+                                collector
+                                node
+                                handle
+                                false))))))
                     (tc-global-effect-scan!
                       ctx
                       collector
@@ -108721,7 +108750,8 @@
             0
             -1
             (tc_i64_i64_map.with-capacity 0)
-            0)]
+            0
+            -1)]
         [cursor : i64 0]
         [union : effect_words.Vec
           (unsafe
@@ -110001,7 +110031,8 @@
           0
           -1
           (tc_i64_i64_map.with-capacity 0)
-          0)]
+          0
+          -1)]
       [mask : i64 0]
       (tc-global-effect-scan-declaration! ctx (&mut collector) node)
       (for [index (iterator.range 0 63)]
@@ -111425,7 +111456,8 @@
         0
         -1
         (tc_i64_i64_map.with-capacity 0)
-        0)]
+        0
+        -1)]
     (for [i (iterator.range 0 (+ count 1))]
       (set! (array-ref collector.collected i) 1))
     (global_effects.add-call! (&mut collector.graph) count (+ count 1))

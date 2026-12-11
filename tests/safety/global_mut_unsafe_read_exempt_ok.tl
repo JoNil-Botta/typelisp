@@ -1,17 +1,17 @@
-;; #11464: the deliberate `unsafe` exemption. A read the callee makes only
-;; inside `unsafe` is its author's responsibility (as for the spawn check and
-;; for raw-pointer writes), so it is accepted while a `&mut` of the global is
-;; live.
-(define counts : (Array i64 4)
-  (array 5 0 0 0))
+;; #11464: the deliberate `unsafe` exemption. Deriving a raw pointer from a
+;; global (here `ptr-addr-of x`) inside `unsafe` takes its address rather than
+;; reading it safely, so it is accepted while a `&mut` of the global is live;
+;; what the pointer is used for is the `unsafe` author's responsibility.
+(define x : i64
+  5)
 
 (define (rd) : i64
   (unsafe
-    (ptr-read (ptr-addr-of (array-ref counts 0)))))
+    (ptr-read (ptr-addr-of x))))
 
 (define (bump [m : (&mut i64)]) : unit
   (set! (deref m) (+ (rd) 1)))
 
 (define (main) : i64
-  (bump (&mut (array-ref counts 0)))
-  (array-ref counts 0))
+  (bump (&mut x))
+  x)

@@ -9451,9 +9451,8 @@
 
 ;: Pin the file at `path` with a read handle that denies write and delete
 ;: sharing, so the pinned file cannot be rewritten or renamed while the
-;: handle lives. The path itself can still be replaced (a POSIX-semantics
-;: rename succeeds despite the handle), so callers check
-;: `image-path-current?` immediately before `CreateProcess`, which resolves
+;: handle lives. Callers still check `image-path-current?`, which does not
+;: rely on that sharing, immediately before `CreateProcess`, which resolves
 ;: `path` again, and after the child exits. The handle's final path must
 ;: equal `path`, so no reparse point lies on it when sealed.
 (cfg

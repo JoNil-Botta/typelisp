@@ -1568,8 +1568,8 @@
 ;: executable memfd copy (write, grow, shrink, exec and seal seals); on
 ;: Windows it is a read handle that denies write and delete sharing, on a
 ;: path that must equal the handle's final path when sealed; the pinned file
-;: cannot be rewritten, but the path can be replaced, which
-;: `sealed-image-names-path?` detects. It is released exactly once, when its owner's scope
+;: cannot be rewritten, and `sealed-image-names-path?` detects a path that
+;: no longer names it. It is released exactly once, when its owner's scope
 ;: ends.
 (defstruct ProcessSealedImage
   (:cleanup cleanup-process-sealed-image)

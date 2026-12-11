@@ -518,10 +518,10 @@
     (fs.remove-file-status (& copy))
     unit))
 
-;; Replace the selected path with identical bytes before a probe. Linux runs
-;; its sealed copy and Windows `CreateProcess` would resolve the new file;
-;; either way the replaced path is detected before spawn and no provenance
-;; is returned. Windows admits the replacement despite the pinned handle.
+;; Replace the selected path with identical bytes before a probe. Linux admits
+;; it; Windows may refuse it through the pinned handle's denied delete
+;; sharing. A replaced path is detected before spawn and no provenance is
+;; returned; otherwise the pinned path runs.
 (define (check-replacement-before-spawn) : unit
   (let
     [copy : String (child-path "replaced.exe")]
@@ -532,19 +532,35 @@
           (open (& copy) (probe.default-limits))
           probe.cleanup-probe-session])
       (copy-self (& twin))
-      (test.assert-true
-        (>=
-          (fs.atomic-replace-status-owned
-            (string.copy (& twin))
-            (string.copy (& copy)))
-          0)
-        "replace the selected path with identical bytes")
+      ;; Zero commits the replacement, and so does a negative status (the
+      ;; rename committed and closing the source failed); a positive status
+      ;; is the host error that refused it.
       (let
-        [changed : probe.ProbeResult
-          (probe.run (&mut session) (& (mode-request "exit" (no-args) "")))]
-        (expect-kind (& changed) "identity-changed" "path replacement"))
-      (test.assert-true (not (provenance-ok? (& session))) "no provenance"))
+        [replaced : bool
+          (<=
+            (fs.atomic-replace-status-owned
+              (string.copy (& twin))
+              (string.copy (& copy)))
+            0)]
+        (test.assert-true
+          (or replaced (cfg windows true false))
+          "Linux admits a path replacement")
+        (let
+          [result : probe.ProbeResult
+            (probe.run (&mut session) (& (mode-request "exit" (no-args) "")))]
+          (if replaced
+            (begin
+              (expect-kind (& result) "identity-changed" "path replacement")
+              (test.assert-true
+                (not (provenance-ok? (& session)))
+                "no provenance"))
+            (begin
+              (expect-kind (& result) "exit-status" "the pinned path runs")
+              (test.assert-true
+                (provenance-ok? (& session))
+                "unchanged provenance"))))))
     (fs.remove-file-status (& copy))
+    (fs.remove-file-status (& twin))
     unit))
 
 ;; Rename the directory holding the selected path while a session is open.

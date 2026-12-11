@@ -1,0 +1,3 @@
+# Sealed launch images (#7509): logical argv[0], in-place rewrite after sealing, refusals (including a FIFO) and descriptor release on Linux.
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+process_sealed_image|linux|-|tests/integration/process_sealed_image.tl|42|-|-|stdlib/process.tl stdlib/process_runtime.tl stdlib/fs.tl stdlib/io.tl stdlib/byte_buf.tl|stage-stdlib

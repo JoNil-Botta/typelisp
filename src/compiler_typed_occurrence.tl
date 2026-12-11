@@ -1737,82 +1737,39 @@
       (TypedResult.Ok unit)
       (TypedResult.Err TypedError.Shape))))
 
+;; `typed-operation-ok` has checked the place itself.
 (define (typed-place-operation-type-ok
   [store : (& store TypedStore)]
   [place : (& place TypedPlaceId)]
   [type : (& type TypedTypeId)]) : TypedResult
-  (try (typed-place-shape-ok store place))
   (if (typed-handle-equal?
     (& type.handle)
     (& (array-ref store.places place.handle.index).type.handle))
     (TypedResult.Ok unit)
     (TypedResult.Err TypedError.Shape)))
 
-(define (typed-category-ok
-  [store : (& store TypedStore)]
-  [node : (& node TypedOccurrence)]) : TypedResult
-  (match (& node.operation)
-    [(TypedOperation.FormPlace place)
-      (try (typed-place-operation-type-ok store place (& node.type)))
-      (if (match (& node.category)
-        [(TypedOccurrenceCategory.Place actual)
-          (typed-handle-equal? (& actual.handle) (& place.handle))]
-        [(TypedOccurrenceCategory.Value) false])
-        (TypedResult.Ok unit)
-        (TypedResult.Err TypedError.Shape))]
-    ;; ArenaScope (as Sequence) takes this arm.
-    [_
-      (if (match (& node.category)
-        [(TypedOccurrenceCategory.Value) true]
-        [(TypedOccurrenceCategory.Place _) false])
-        (TypedResult.Ok unit)
-        (TypedResult.Err TypedError.Shape))]))
-
-(define (typed-acquisition-child-ok
-  [place : (& place TypedPlaceId)]
-  [child : (& child TypedOccurrence)]) : TypedResult
-  (if (match (& child.category)
-    [(TypedOccurrenceCategory.Place actual)
-      (typed-handle-equal? (& actual.handle) (& place.handle))]
-    [(TypedOccurrenceCategory.Value) false])
-    (TypedResult.Ok unit)
-    (TypedResult.Err TypedError.Shape)))
-
+;; Whether `operation` takes a formed place as a child. A child's own category
+;; is not checked again: its append derived it from its operation, and rows are
+;; never rewritten.
 (define (typed-child-category-ok
-  [store : (& store TypedStore)]
   [operation : (& operation TypedOperation)]
-  [child : (& child TypedOccurrence)]) : TypedResult
-  (try (typed-category-ok store child))
-  (match operation
-    [(TypedOperation.CopyPlace place) (typed-acquisition-child-ok place child)]
-    [(TypedOperation.MovePlace place) (typed-acquisition-child-ok place child)]
-    ;; The formed place, then the assigned value.
-    [(TypedOperation.AssignPlace _) (TypedResult.Ok unit)]
-    [(TypedOperation.ReplacePlace _) (TypedResult.Ok unit)]
-    [(TypedOperation.Borrow _)
-      (match (& child.category)
-        [(TypedOccurrenceCategory.Place _) (TypedResult.Ok unit)]
-        [(TypedOccurrenceCategory.Value) (TypedResult.Err TypedError.Shape)])]
-    ;; A scrutinee or pattern position may be a formed place.
-    [(TypedOperation.Match _) (TypedResult.Ok unit)]
-    [(TypedOperation.Pattern _) (TypedResult.Ok unit)]
+  [formed : (& formed TypedPlaceId)]) : TypedResult
+  (if (match operation
+    [(or (TypedOperation.CopyPlace place) (TypedOperation.MovePlace place))
+      (typed-handle-equal? (& formed.handle) (& place.handle))]
+    ;; An assignment's place, a borrow's referent, and a scrutinee or pattern
+    ;; position.
+    [(or (TypedOperation.AssignPlace _) (TypedOperation.ReplacePlace _)
+         (TypedOperation.Borrow _) (TypedOperation.Match _)
+         (TypedOperation.Pattern _))
+      true]
     ;; An element moved out of a `for` loop's private array (builtin form
     ;; 152) takes the array's formed place.
-    [(TypedOperation.Primitive (TypedPrimitive.Builtin code _))
-      (if (or
-        (= code 152)
-        (match (& child.category)
-          [(TypedOccurrenceCategory.Value) true]
-          [(TypedOccurrenceCategory.Place _) false]))
-        (TypedResult.Ok unit)
-        (TypedResult.Err TypedError.Shape))]
+    [(TypedOperation.Primitive (TypedPrimitive.Builtin code _)) (= code 152)]
     ;; ArenaScope (as Sequence) takes this arm.
-    [_
-      (if (match (& child.category)
-        [(TypedOccurrenceCategory.Value) true]
-        [(TypedOccurrenceCategory.Place _) false])
-        (TypedResult.Ok unit)
-        (TypedResult.Err TypedError.Shape))]))
+    [_ false])
+    (TypedResult.Ok unit)
+    (TypedResult.Err TypedError.Shape)))
 
 (define (typed-occurrence-add!
   [store : (&mut store TypedStore)]
@@ -1833,15 +1790,6 @@
   (try (typed-type-ok (& store) (& type)))
   (try (typed-origin-ok (& store) (& origin)))
   (try (typed-operation-payload-ok! store lease (& operation)))
-  (match (& operation)
-    [(TypedOperation.FormPlace place)
-      (try (typed-place-operation-type-ok (& store) place (& type)))]
-    [(TypedOperation.CopyPlace place)
-      (try (typed-place-operation-type-ok (& store) place (& type)))]
-    [(TypedOperation.MovePlace place)
-      (try (typed-place-operation-type-ok (& store) place (& type)))]
-    ;; ArenaScope (as Sequence) takes this arm.
-    [_ unit])
   (match (& syntax)
     [(TypedSyntax.Source index)
       (unless
@@ -1852,7 +1800,20 @@
     [(TypedSyntax.Generated) unit])
   (let
     [count : i64 (array-length children)]
+    ;; Only an acquisition or a borrow needs its child to be a formed place.
+    [place-child? : bool
+      (match (& operation)
+        [(or (TypedOperation.CopyPlace _) (TypedOperation.MovePlace _)
+             (TypedOperation.Borrow _))
+          true]
+        [_ false])]
     (try (typed-operation-ok (& store) (& operation) count))
+    (match (& operation)
+      [(or (TypedOperation.FormPlace place) (TypedOperation.CopyPlace place)
+           (TypedOperation.MovePlace place))
+        (try (typed-place-operation-type-ok store place (& type)))]
+      ;; ArenaScope (as Sequence) takes this arm.
+      [_ unit])
     (unless
       (<= count (- store.limits.children store.child-count))
       (try (typed-resource-fail! store TypedError.Budget)))
@@ -1863,14 +1824,16 @@
       (while (< index count)
         (begin
           (try (typed-occurrence-ok (& store) (& (array-ref children index))))
-          (try
-            (typed-child-category-ok
-              (& store)
-              (& operation)
-              (&
-                (array-ref
-                  store.occurrences
-                  (array-ref children index).handle.index))))
+          (match (&
+            (array-ref
+              store.occurrences
+              (array-ref children index).handle.index).category)
+            [(TypedOccurrenceCategory.Value)
+              (when
+                place-child?
+                (return (TypedOccurrenceResult.Err TypedError.Shape)))]
+            [(TypedOccurrenceCategory.Place formed)
+              (try (typed-child-category-ok (& operation) formed))])
           (set! index (+ index 1)))))
     ;; All checks precede mutation; a rejected parent cannot publish edges.
     (let

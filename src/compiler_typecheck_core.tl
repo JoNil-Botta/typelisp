@@ -103625,9 +103625,13 @@
 
 ;; The plain graph's key of a `with-escape` that rewinds an arena other than
 ;; the function's own `arena.make` scratch: a call that reaches it while an
-;; atomic arena is shared must check the arena released first (#11304).
-(define (tc-escape-rewind-key [indirect : i64]) : i64
-  (+ indirect 2))
+;; atomic arena is shared must check the arena released first (#11304). The
+;; other plain keys are global indices or lie past `indirect` (reads, markers),
+;; and `compiler_tli_extract` merges the plain graph with arena-store keys
+;; `(- -1 node)` and `(- -2 expr)`. This one lies below all of them and still
+;; survives the scan cache's `(shl target 3)` event encoding.
+(define (tc-escape-rewind-key) : i64
+  (- 0 (shl 1 58)))
 
 (define (tc-global-effect-mark-with-escape!
   [collector : (&mut collector TcGlobalEffectCollector)]
@@ -103638,7 +103642,7 @@
       (= collector.spawn-state 0)
       (not collector.prefix-only))
     (let
-      [k : i64 (tc-escape-rewind-key collector.graph.indirect)]
+      [k : i64 (tc-escape-rewind-key)]
       (tc-global-effect-record! collector node 1 k)
       (unless
         collector.address-only
@@ -103739,7 +103743,7 @@
     (tc-global-call-effects-collect! ctx st node false)
     (>
       (effect_words.len
-        (& (tc-global-effect-witness! st node (tc-escape-rewind-key n))))
+        (& (tc-global-effect-witness! st node (tc-escape-rewind-key))))
       0)))
 
 ;; A function allocates in whatever arena its caller made active (SPEC 3.9).

@@ -926,7 +926,7 @@
             spawn-callbacks
             routed-indirect
             indirect
-            (effects.summary! (&mut graph) (tc.tc-escape-rewind-key count))
+            (effects.summary! (&mut graph) (tc.tc-escape-rewind-key))
             (effects.summary!
               (&mut arena-graph)
               (tc.tc-arena-store-global-key count))

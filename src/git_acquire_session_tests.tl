@@ -23,6 +23,7 @@
 (import stdlib.iterator)
 (import stdlib.net.http_body_decode as body)
 (import stdlib.net.http_exchange as exchange)
+(import stdlib.net.resolver_config)
 (import stdlib.net.url)
 (import stdlib.str_cat)
 (import stdlib.string)
@@ -162,7 +163,9 @@
 (define (http-close [_context : i64]) : unit
   (+= closes 1))
 
-(define (http-connect [_repository : (& url.HttpUrl)]) : http.Connection
+(define (http-connect
+  [_repository : (& url.HttpUrl)]
+  [_dns : (& resolver_config.ResolverConfigResult)]) : http.Connection
   (if (or refuse (>= connects 3))
     (http.Unavailable (acquire.ConnectFault.Refused))
     (begin
@@ -194,6 +197,9 @@
       [(HttpUrlOk value) value]
       [(HttpUrlErr _) (io.panic "fixture URL")])
     (gh.git-http-default-limits)
+    ;; The scripted connections never resolve a name.
+    (resolver_config.ResolverConfigErr
+      (resolver_config.error-at (ConfigAdapters) 0 0 (ConfigUnavailable)))
     http-connect
     http-wait
     keep-going))

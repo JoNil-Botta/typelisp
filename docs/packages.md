@@ -298,6 +298,14 @@ locked ID, then verifies the checkout's names, file contents, and Git mode
 intent. Git line-ending or filter conversions that change committed bytes are
 rejected.
 
+Native fetch sends no credentials and reads no Git configuration. It does not
+consult credential helpers or `.netrc`, so private repositories are not
+supported: a remote that asks for authentication fails the fetch. It also
+ignores `https_proxy` and `http.proxy`, does not apply `url.<base>.insteadOf`
+rewrites, and does not follow redirects. To fetch through a proxy, from a
+private network, or from a rewritten location, set `github-origin` to a mirror
+that serves the repositories without authentication.
+
 Cache bookkeeping files are outside the inventory; an entry with any other
 extra file, such as a `.git` directory left by an older compiler, fails
 verification and is refetched (or reported under `--offline`). Additional

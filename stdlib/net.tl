@@ -12,7 +12,6 @@
 ;# ```
 (import stdlib.arena)
 (import stdlib.byte_buf)
-(import stdlib.local_ipc)
 (import stdlib.net.ip)
 (import stdlib.string)
 
@@ -299,12 +298,16 @@
 ;: Validate context/token/generation/kind/ranges/capabilities before host calls.
 ;: Create, accept and duplicate make native handles non-inheritable before
 ;: publication, and close unpublished resources on every failure path.
-;: Native sockets remain nonblocking; waits <= local_ipc.wait-slice-ms; stream
+;: Native sockets remain nonblocking; waits <= wait-slice-ms; stream
 ;: writes suppress SIGPIPE. A callback may keep its owned buffer and return a replacement.
 (defstruct NetAdapter
   (context i64)
   (now-ms (-> i64 i64))
   (dispatch (-> i64 NetRequest byte_buf.ByteBuf NetReply)))
+
+;: Longest single host wait in milliseconds.
+(define wait-slice-ms : i64
+  100)
 
 ;: TCP transfer chunk. Longer borrowed ranges are valid, including > INT_MAX.
 (define stream-transfer-max : i64
@@ -739,7 +742,7 @@
 ;: No caller deadline still produces a bounded slice, never a host sentinel.
 (define (wait-slice [adapter : NetAdapter] [limits : NetLimits]) : NetWaitSlice
   (match limits.deadline
-    [(NoDeadline) (SliceMs local_ipc.wait-slice-ms)]
+    [(NoDeadline) (SliceMs wait-slice-ms)]
     [(Deadline deadline)
       (let
         [now : i64 (adapter.now-ms adapter.context)]
@@ -750,8 +753,8 @@
             (let
               [left : i64 (- deadline now)]
               (SliceMs
-                (if (> left local_ipc.wait-slice-ms)
-                  local_ipc.wait-slice-ms
+                (if (> left wait-slice-ms)
+                  wait-slice-ms
                   left)))]))]))
 
 ;: True for a data operation with read readiness interest.

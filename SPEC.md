@@ -4676,6 +4676,13 @@ Example:
   `github-origin` redirects where GitHub fetches connect (an `https` origin,
   or `http` to `127.0.0.1` or `[::1]`); it is never read from a manifest, and
   lock entries and cache keys keep the canonical GitHub remote.
+- Native fetch sends no credentials and reads no Git configuration: it
+  does not consult credential helpers or `.netrc`, so private repositories are
+  unsupported (a remote demanding authentication fails the fetch), and it
+  honours neither `https_proxy`/`http.proxy` nor `url.<base>.insteadOf`
+  rewrites; redirects are not followed. Where these are needed, point
+  `github-origin` at a reachable mirror that serves the repository without
+  authentication.
 - Every package consumer (`build`, `run`, `check`, `test`, `doc`, `lint`,
   `config show`, and `fetch`) applies one package policy with three
   independent axes, and passes it unchanged to its dependency and graph

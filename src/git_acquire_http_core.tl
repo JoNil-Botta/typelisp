@@ -6,6 +6,7 @@
 (import git_http_transport_core as gh)
 (import git_protocol_core as proto)
 (import stdlib.net.http_exchange as exchange)
+(import stdlib.net.resolver_config)
 (import stdlib.net.url)
 
 (defenum Connection
@@ -17,9 +18,13 @@
 (defstruct Link
   (repository url.HttpUrl)
   (limits gh.GitHttpLimits)
+  ;; The DNS configuration loaded once for this fetch; every connection
+  ;; resolves the origin against it.
+  (dns resolver_config.ResolverConfigResult)
   ;; A fresh connection to the repository's origin: the first one, and one
   ;; whenever a response closed the connection the next request needs.
-  (connect (-> (& url.HttpUrl) Connection))
+  (connect
+    (-> (& url.HttpUrl) (& resolver_config.ResolverConfigResult) Connection))
   ;; Answer one readiness wait.
   (wait (-> exchange.HttpExchangeInterest exchange.HttpExchangeControl))
   ;; Polled between session events and inside pack ingestion.
@@ -83,7 +88,7 @@
         [(GitHttpWait interest transport)
           (set! step (gh.git-http-step transport (link.wait interest)))]
         [(GitHttpNeedConnection transport)
-          (match (link.connect (& link.repository))
+          (match (link.connect (& link.repository) (& link.dns))
             [(Open connection)
               (set! step (gh.git-http-connect transport connection))]
             [(Unavailable why)
@@ -153,7 +158,7 @@
         [(Ok endpoint) endpoint]
         [(Err) (return (Stopped (Transport (Refused))))])]
     [step : gh.GitHttpStep
-      (match (link.connect (& link.repository))
+      (match (link.connect (& link.repository) (& link.dns))
         [(Open connection)
           (gh.git-http-start endpoint session limits connection)]
         [(Unavailable why) (return (Stopped (Transport (Connect why))))])]
@@ -162,7 +167,7 @@
         [(GitHttpWait interest transport)
           (set! step (gh.git-http-step transport (link.wait interest)))]
         [(GitHttpNeedConnection transport)
-          (match (link.connect (& link.repository))
+          (match (link.connect (& link.repository) (& link.dns))
             [(Open connection)
               (set! step (gh.git-http-connect transport connection))]
             [(Unavailable why)

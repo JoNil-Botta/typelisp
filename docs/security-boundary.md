@@ -2898,13 +2898,9 @@ The ledger's `proof` and `evidence` records carry the contracts, risk classes an
 
 - `function:stdlib.process/output` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
 
-- `function:stdlib.process/output-mask-shared-writes` (safe-wrapper, blocked). Applicability: G3. Issue: JoNil/typelisp#7469.
-
 - `function:stdlib.process/output-stderr` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
 
 - `function:stdlib.process/output-stdout` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
-
-- `function:stdlib.process/output-with-creation-mask` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
 
 - `function:stdlib.process/process-checked-count-add` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil/typelisp#7469.
 

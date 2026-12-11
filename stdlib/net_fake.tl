@@ -8,7 +8,6 @@
 (import stdlib.byte_buf)
 (import stdlib.net)
 (import stdlib.net.ip)
-(import stdlib.local_ipc)
 
 ;: Maximum independent fixtures in one process.
 (define capacity : i64
@@ -305,11 +304,11 @@
           [(SetOption)
             (net.option-valid req.kind family req.option req.value true)]
           [(WaitRead)
-            (if (and (> req.value 0) (<= req.value local_ipc.wait-slice-ms))
+            (if (and (> req.value 0) (<= req.value net.wait-slice-ms))
               (net.Ok)
               (net.Err (net.error (net.InvalidRange))))]
           [(WaitWrite)
-            (if (and (> req.value 0) (<= req.value local_ipc.wait-slice-ms))
+            (if (and (> req.value 0) (<= req.value net.wait-slice-ms))
               (net.Ok)
               (net.Err (net.error (net.InvalidRange))))]
           [(Create)
@@ -596,7 +595,7 @@
                   (put! context (group-slot group 1) -1)
                   (reply (net.Complete) buffer 1)]
                 [(WaitRead)
-                  (if (or (< req.value 1) (> req.value local_ipc.wait-slice-ms))
+                  (if (or (< req.value 1) (> req.value net.wait-slice-ms))
                     (failure (net.InvalidRange) buffer)
                     (begin
                       (if (> req.value (max-wait context))
@@ -605,7 +604,7 @@
                       (put! context 0 (+ (get context 0) req.value))
                       (reply (net.Complete) buffer 1)))]
                 [(WaitWrite)
-                  (if (or (< req.value 1) (> req.value local_ipc.wait-slice-ms))
+                  (if (or (< req.value 1) (> req.value net.wait-slice-ms))
                     (failure (net.InvalidRange) buffer)
                     (begin
                       (if (> req.value (max-wait context))

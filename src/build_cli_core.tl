@@ -2221,17 +2221,15 @@
         (str_cat.str-cat ": " stdout)
         ""))))
 
-(define (build-git-event!
-  [operation : (& str)]
-  [alias : (& str)]
-  [status : i64]) : unit
+(define (build-git-event! [status : i64]) : unit
   (when
     (events.enabled?)
     (with-scratch
       (let
         [out : events.EventRecord (events.begin-record "git-invocation")]
-        (events.string-field (&mut out) "operation" operation)
-        (events.nullable-string-field (&mut out) "dependency" alias)
+        (events.string-field (&mut out) "operation" "rev-parse")
+        (events.field (&mut out) "dependency")
+        (events.append (&mut out) "null")
         (events.field (&mut out) "exit_code")
         (events.append
           (&mut out)
@@ -2242,16 +2240,13 @@
 
 (define (build-run-captured
   [context : String]
-  [captured : process.ResultProcessOutput]
-  [git-operation : (& str)]
-  [alias : (& str)]
-  [report-invocation? : bool])
+  [captured : process.ResultProcessOutput])
   (:cold) : ResultBuildString
   (match captured
     [(OkProcessOutput output)
       (let
         [status : i64 (process.output-status output)]
-        (when report-invocation? (build-git-event! git-operation alias status))
+        (build-git-event! status)
         (if (process.success? output)
           (Ok (process.output-stdout output))
           (Err
@@ -2263,7 +2258,7 @@
                 ""
                 (build-process-output-detail output))))))]
     [(ErrProcessOutput error)
-      (when report-invocation? (build-git-event! git-operation alias -1))
+      (build-git-event! -1)
       (Err
         (if (events.machine?)
           (str_cat.str-cat context ": Git process error")
@@ -4031,10 +4026,7 @@
           (process.output
             (build_run_core.source-tool-git-rev-parse-command
               (string.copy repo-root)
-              "HEAD"))
-          "rev-parse"
-          ""
-          true))]
+              "HEAD"))))]
     [identity : String (build-trim-command-output output)]
     [tree-output
       (try
@@ -4043,10 +4035,7 @@
           (process.output
             (build_run_core.source-tool-git-rev-parse-command
               repo-root
-              "HEAD^{tree}"))
-          "rev-parse"
-          ""
-          true))]
+              "HEAD^{tree}"))))]
     [tree : String (build-trim-command-output tree-output)]
     (cond
       [(not

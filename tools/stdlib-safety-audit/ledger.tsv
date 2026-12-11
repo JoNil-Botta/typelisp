@@ -1834,7 +1834,6 @@ coverage	value:stdlib.process_runtime/process-linux-child-stage-dup-stderr	unrev
 coverage	value:stdlib.process_runtime/process-linux-child-stage-dup-stdin	unreviewed
 coverage	value:stdlib.process_runtime/process-linux-child-stage-dup-stdout	unreviewed
 coverage	value:stdlib.process_runtime/process-linux-child-stage-exec	unreviewed
-coverage	value:stdlib.process_runtime/process-linux-child-stage-umask	unreviewed
 coverage	value:stdlib.process_runtime/process-linux-child-syscall-chdir	unreviewed
 coverage	value:stdlib.process_runtime/process-linux-child-syscall-close-exec-read	unreviewed
 coverage	value:stdlib.process_runtime/process-linux-child-syscall-close-stderr	unreviewed
@@ -5514,18 +5513,10 @@ evidence	function:stdlib.process/output	abi-callback	-	-
 evidence	function:stdlib.process/output	lifetime-ownership	-	-
 evidence	function:stdlib.process/output	resource-state	-	-
 evidence	function:stdlib.process/output	untrusted-input	-	-
-evidence	function:stdlib.process/output-mask-shared-writes	abi-callback	-	-
-evidence	function:stdlib.process/output-mask-shared-writes	lifetime-ownership	-	-
-evidence	function:stdlib.process/output-mask-shared-writes	resource-state	-	-
-evidence	function:stdlib.process/output-mask-shared-writes	untrusted-input	-	-
 evidence	function:stdlib.process/output-stderr	lifetime-ownership	-	-
 evidence	function:stdlib.process/output-stderr	memory-validity	-	-
 evidence	function:stdlib.process/output-stdout	lifetime-ownership	-	-
 evidence	function:stdlib.process/output-stdout	memory-validity	-	-
-evidence	function:stdlib.process/output-with-creation-mask	abi-callback	-	-
-evidence	function:stdlib.process/output-with-creation-mask	lifetime-ownership	-	-
-evidence	function:stdlib.process/output-with-creation-mask	resource-state	-	-
-evidence	function:stdlib.process/output-with-creation-mask	untrusted-input	-	-
 evidence	function:stdlib.process/process-checked-count-add	memory-validity	-	-
 evidence	function:stdlib.process/process-checked-count-add	untrusted-input	-	-
 evidence	function:stdlib.process/process-child-authority-cleanup	abi-callback	-	-
@@ -9272,10 +9263,8 @@ proof	function:stdlib.process/env-vec-validation-error-from	safe-wrapper	blocked
 proof	function:stdlib.process/env-vec-with-capacity	safe-wrapper	blocked	-	-	-	JoNil/typelisp#7469
 proof	function:stdlib.process/inherit	safe-wrapper	blocked	An owned command. On Linux the process keeps a waitable SIGCHLD disposition and leaves the wait status of runtime-owned children to this runtime.	Validates the command, then spawns from the argument vector without a shell or returns a structured error. A start returns a runtime-issued child authority.	-	JoNil/typelisp#7469
 proof	function:stdlib.process/output	safe-wrapper	blocked	An owned command. On Linux the process keeps a waitable SIGCHLD disposition and leaves the wait status of runtime-owned children to this runtime.	Validates the command, then spawns from the argument vector without a shell or returns a structured error. A start returns a runtime-issued child authority.	-	JoNil/typelisp#7469
-proof	function:stdlib.process/output-mask-shared-writes	safe-wrapper	blocked	An owned command. On Linux the process keeps a waitable SIGCHLD disposition and leaves the wait status of runtime-owned children to this runtime.	Validates the command, then spawns from the argument vector without a shell or returns a structured error. A start returns a runtime-issued child authority.	-	JoNil/typelisp#7469
 proof	function:stdlib.process/output-stderr	safe-wrapper	blocked	-	-	-	JoNil/typelisp#7469
 proof	function:stdlib.process/output-stdout	safe-wrapper	blocked	-	-	-	JoNil/typelisp#7469
-proof	function:stdlib.process/output-with-creation-mask	safe-wrapper	blocked	An owned command. On Linux the process keeps a waitable SIGCHLD disposition and leaves the wait status of runtime-owned children to this runtime.	Validates the command, then spawns from the argument vector without a shell or returns a structured error. A start returns a runtime-issued child authority.	-	JoNil/typelisp#7469
 proof	function:stdlib.process/process-checked-count-add	safe-wrapper	blocked	Two builder element counts.	Returns their sum when both are nonnegative and within the process storage cap. Otherwise panics before any allocation.	-	JoNil/typelisp#7469
 proof	function:stdlib.process/process-child-authority-cleanup	safe-wrapper	blocked	A live runtime-issued child authority. Fabricated or consumed tokens are rejected by the runtime registry.	Waits for, terminates, measures or releases the child once and maps its status or failure into a structured result.	-	JoNil/typelisp#7469
 proof	function:stdlib.process/result-output-eq?	safe-wrapper	blocked	-	-	-	JoNil/typelisp#7469

@@ -38,8 +38,6 @@ blocked-call-closure	function:stdlib.process/inherit	unknown
 blocked-call-closure	function:stdlib.process/linux-exec-args-error	unknown
 blocked-call-closure	function:stdlib.process/linux-exec-env-error	unknown
 blocked-call-closure	function:stdlib.process/output	unknown
-blocked-call-closure	function:stdlib.process/output-mask-shared-writes	unknown
-blocked-call-closure	function:stdlib.process/output-with-creation-mask	unknown
 blocked-call-closure	function:stdlib.process/process-checked-count-add	unknown
 blocked-call-closure	function:stdlib.process/result-stderr-nonempty?	unknown
 blocked-call-closure	function:stdlib.process/run	unknown
@@ -208,22 +206,20 @@ call	function:stdlib.process/inherit	function:stdlib.process/runtime-command
 call	function:stdlib.process/inherit	function:stdlib.process_runtime/tl_process_inherit
 call	function:stdlib.process/linux-exec-args-error	function:stdlib.process/args-count
 call	function:stdlib.process/linux-exec-env-error	function:stdlib.process/env-count
-call	function:stdlib.process/output	function:stdlib.process/output-with-creation-mask
+call	function:stdlib.process/output	function:stdlib.process/command-validation-error
+call	function:stdlib.process/output	function:stdlib.process/error-from-runtime-kind
+call	function:stdlib.process/output	function:stdlib.process/maybe-string-info
+call	function:stdlib.process/output	function:stdlib.process/maybe-string-info-present?
+call	function:stdlib.process/output	function:stdlib.process/output-error-public
+call	function:stdlib.process/output	function:stdlib.process/output-from-runtime
+call	function:stdlib.process/output	function:stdlib.process/runtime-command
+call	function:stdlib.process/output	function:stdlib.process_runtime/tl_process_output
 call	function:stdlib.process/output-from-runtime	function:stdlib.process/error-from-runtime-kind
 call	function:stdlib.process/output-from-runtime	function:stdlib.process/output-error-public
 call	function:stdlib.process/output-from-runtime	function:stdlib.process/output-ok-public
 call	function:stdlib.process/output-from-runtime	function:stdlib.process_runtime/result-output-info
-call	function:stdlib.process/output-mask-shared-writes	function:stdlib.process/output-with-creation-mask
 call	function:stdlib.process/output-stderr	function:stdlib.string/copy
 call	function:stdlib.process/output-stdout	function:stdlib.string/copy
-call	function:stdlib.process/output-with-creation-mask	function:stdlib.process/command-validation-error
-call	function:stdlib.process/output-with-creation-mask	function:stdlib.process/error-from-runtime-kind
-call	function:stdlib.process/output-with-creation-mask	function:stdlib.process/maybe-string-info
-call	function:stdlib.process/output-with-creation-mask	function:stdlib.process/maybe-string-info-present?
-call	function:stdlib.process/output-with-creation-mask	function:stdlib.process/output-error-public
-call	function:stdlib.process/output-with-creation-mask	function:stdlib.process/output-from-runtime
-call	function:stdlib.process/output-with-creation-mask	function:stdlib.process/runtime-command
-call	function:stdlib.process/output-with-creation-mask	function:stdlib.process_runtime/tl_process_output
 call	function:stdlib.process/process-checked-count-add	function:stdlib.io/panic
 call	function:stdlib.process/process-child-authority-cleanup	function:stdlib.process_runtime/process-runtime-child-authority-cleanup
 call	function:stdlib.process/result-error-message-or	function:stdlib.process/error-message
@@ -341,7 +337,7 @@ decl	enum:stdlib.process/ProcessWaitResult	enum	stdlib/process.tl	235	1	ordinary
 decl	enum:stdlib.process/ResultProcessCaptureLimits	enum	stdlib/process.tl	184	1	ordinary	-	-	-
 decl	enum:stdlib.process/ResultProcessChild	enum	stdlib/process.tl	227	1	ordinary	-	-	-
 decl	enum:stdlib.process/ResultProcessOutput	enum	stdlib/process.tl	221	1	ordinary	-	-	-
-decl	function:stdlib.process/apply-capture-limits	function	stdlib/process.tl	1552	1	ordinary	-	-	-
+decl	function:stdlib.process/apply-capture-limits	function	stdlib/process.tl	1535	1	ordinary	-	-	-
 decl	function:stdlib.process/args-append	function	stdlib/process.tl	441	1	ordinary	-	-	-
 decl	function:stdlib.process/args-cons	function	stdlib/process.tl	424	1	ordinary	-	-	-
 decl	function:stdlib.process/args-copy-into	function	stdlib/process.tl	410	1	ordinary	-	-	-
@@ -352,11 +348,11 @@ decl	function:stdlib.process/args-ref	function	stdlib/process.tl	404	1	ordinary	
 decl	function:stdlib.process/args-single	function	stdlib/process.tl	434	1	ordinary	-	-	-
 decl	function:stdlib.process/args-validation-error	function	stdlib/process.tl	1030	1	ordinary	-	-	-
 decl	function:stdlib.process/args-validation-error-from	function	stdlib/process.tl	1015	1	ordinary	-	-	-
-decl	function:stdlib.process/capture-failure-from-runtime	function	stdlib/process.tl	1514	1	ordinary	-	-	-
+decl	function:stdlib.process/capture-failure-from-runtime	function	stdlib/process.tl	1497	1	ordinary	-	-	-
 decl	function:stdlib.process/capture-limits	function	stdlib/process.tl	191	1	ordinary	-	-	-
-decl	function:stdlib.process/capture-sizes	function	stdlib/process.tl	1535	1	ordinary	-	-	-
-decl	function:stdlib.process/capture-wait-from-runtime	function	stdlib/process.tl	1594	1	ordinary	-	-	-
-decl	function:stdlib.process/captured-output-from-runtime	function	stdlib/process.tl	1589	1	ordinary	-	-	-
+decl	function:stdlib.process/capture-sizes	function	stdlib/process.tl	1518	1	ordinary	-	-	-
+decl	function:stdlib.process/capture-wait-from-runtime	function	stdlib/process.tl	1577	1	ordinary	-	-	-
+decl	function:stdlib.process/captured-output-from-runtime	function	stdlib/process.tl	1572	1	ordinary	-	-	-
 decl	function:stdlib.process/child-error-public	function	stdlib/process.tl	1274	1	ordinary	-	-	-
 decl	function:stdlib.process/child-from-runtime	function	stdlib/process.tl	1376	1	ordinary	-	-	-
 decl	function:stdlib.process/child-ok-public	function	stdlib/process.tl	1270	1	ordinary	-	-	-
@@ -436,7 +432,7 @@ decl	function:stdlib.process/error-spawn-failed?	function	stdlib/process.tl	997	
 decl	function:stdlib.process/error-unsupported?	function	stdlib/process.tl	1009	1	ordinary	-	-	-
 decl	function:stdlib.process/error-wait-failed?	function	stdlib/process.tl	1003	1	ordinary	-	-	-
 decl	function:stdlib.process/executable-path-absolute?	function	stdlib/process.tl	1142	1	ordinary	-	-	-
-decl	function:stdlib.process/inherit	function	stdlib/process.tl	1418	1	ordinary	-	-	-
+decl	function:stdlib.process/inherit	function	stdlib/process.tl	1401	1	ordinary	-	-	-
 decl	function:stdlib.process/linux-exec-args-error	function	stdlib/process.tl	1164	1	ordinary	-	-	-
 decl	function:stdlib.process/linux-exec-env-error	function	stdlib/process.tl	1185	1	ordinary	-	-	-
 decl	function:stdlib.process/maybe-string-info	function	stdlib/process.tl	380	1	ordinary	-	-	-
@@ -444,15 +440,13 @@ decl	function:stdlib.process/maybe-string-info-present?	function	stdlib/process.
 decl	function:stdlib.process/maybe-string-info-value	function	stdlib/process.tl	390	1	ordinary	-	-	-
 decl	function:stdlib.process/no-cwd	function	stdlib/process.tl	642	1	ordinary	-	-	-
 decl	function:stdlib.process/no-stdin	function	stdlib/process.tl	634	1	ordinary	-	-	-
-decl	function:stdlib.process/output	function	stdlib/process.tl	1403	1	ordinary	-	-	-
+decl	function:stdlib.process/output	function	stdlib/process.tl	1386	1	ordinary	-	-	-
 decl	function:stdlib.process/output-error-public	function	stdlib/process.tl	1266	1	ordinary	-	-	-
 decl	function:stdlib.process/output-from-runtime	function	stdlib/process.tl	1366	1	ordinary	-	-	-
-decl	function:stdlib.process/output-mask-shared-writes	function	stdlib/process.tl	1410	3	ordinary	-	-	-
 decl	function:stdlib.process/output-ok-public	function	stdlib/process.tl	1262	1	ordinary	-	-	-
 decl	function:stdlib.process/output-status	function	stdlib/process.tl	874	1	ordinary	-	-	-
 decl	function:stdlib.process/output-stderr	function	stdlib/process.tl	882	1	ordinary	-	-	-
 decl	function:stdlib.process/output-stdout	function	stdlib/process.tl	878	1	ordinary	-	-	-
-decl	function:stdlib.process/output-with-creation-mask	function	stdlib/process.tl	1386	1	ordinary	-	-	-
 decl	function:stdlib.process/process-checked-count-add	function	stdlib/process.tl	79	1	ordinary	-	-	-
 decl	function:stdlib.process/process-child-authority-cleanup	function	stdlib/process.tl	153	1	ordinary	-	-	-
 decl	function:stdlib.process/process-count-min	function	stdlib/process.tl	72	1	ordinary	-	-	-
@@ -464,7 +458,7 @@ decl	function:stdlib.process/result-output-normalize	function	stdlib/process.tl	
 decl	function:stdlib.process/result-status-or	function	stdlib/process.tl	912	1	ordinary	-	-	-
 decl	function:stdlib.process/result-stderr-nonempty?	function	stdlib/process.tl	933	1	ordinary	-	-	-
 decl	function:stdlib.process/result-success?	function	stdlib/process.tl	900	1	ordinary	-	-	-
-decl	function:stdlib.process/run	function	stdlib/process.tl	1429	1	ordinary	-	-	-
+decl	function:stdlib.process/run	function	stdlib/process.tl	1412	1	ordinary	-	-	-
 decl	function:stdlib.process/runtime-args	function	stdlib/process.tl	1299	1	ordinary	-	-	-
 decl	function:stdlib.process/runtime-args-from	function	stdlib/process.tl	1287	1	ordinary	-	-	-
 decl	function:stdlib.process/runtime-command	function	stdlib/process.tl	1343	1	ordinary	-	-	-
@@ -472,10 +466,10 @@ decl	function:stdlib.process/runtime-command-env	function	stdlib/process.tl	1328
 decl	function:stdlib.process/runtime-env	function	stdlib/process.tl	1318	1	ordinary	-	-	-
 decl	function:stdlib.process/runtime-env-from	function	stdlib/process.tl	1303	1	ordinary	-	-	-
 decl	function:stdlib.process/runtime-maybe-string	function	stdlib/process.tl	1322	1	ordinary	-	-	-
-decl	function:stdlib.process/start	function	stdlib/process.tl	1441	1	ordinary	-	-	-
-decl	function:stdlib.process/start-bounded	function	stdlib/process.tl	1546	1	ordinary	-	-	-
-decl	function:stdlib.process/start-contained	function	stdlib/process.tl	1462	1	ordinary	-	-	-
-decl	function:stdlib.process/start-test-harness	function	stdlib/process.tl	1573	3	unsafe	-	-	-
+decl	function:stdlib.process/start	function	stdlib/process.tl	1424	1	ordinary	-	-	-
+decl	function:stdlib.process/start-bounded	function	stdlib/process.tl	1529	1	ordinary	-	-	-
+decl	function:stdlib.process/start-contained	function	stdlib/process.tl	1445	1	ordinary	-	-	-
+decl	function:stdlib.process/start-test-harness	function	stdlib/process.tl	1556	3	unsafe	-	-	-
 decl	function:stdlib.process/stdin-string	function	stdlib/process.tl	638	1	ordinary	-	-	-
 decl	function:stdlib.process/string-contains-char?	function	stdlib/process.tl	495	1	ordinary	-	-	-
 decl	function:stdlib.process/string-step	function	stdlib/process.tl	280	1	ordinary	-	-	-
@@ -483,18 +477,18 @@ decl	function:stdlib.process/string-step-present?	function	stdlib/process.tl	299
 decl	function:stdlib.process/string-step-rest	function	stdlib/process.tl	308	1	ordinary	-	-	-
 decl	function:stdlib.process/string-step-value	function	stdlib/process.tl	303	1	ordinary	-	-	-
 decl	function:stdlib.process/success?	function	stdlib/process.tl	886	1	ordinary	-	-	-
-decl	function:stdlib.process/terminate-and-wait	function	stdlib/process.tl	1507	1	ordinary	-	-	-
-decl	function:stdlib.process/terminate-and-wait-capture	function	stdlib/process.tl	1633	1	ordinary	-	-	-
-decl	function:stdlib.process/test-assert	function	stdlib/process.tl	1649	1	ordinary	-	-	-
-decl	function:stdlib.process/test-assert-env-head	function	stdlib/process.tl	1665	1	ordinary	-	-	-
-decl	function:stdlib.process/test-assert-env-list2	function	stdlib/process.tl	1674	1	ordinary	-	-	-
-decl	function:stdlib.process/test-assert-i64-eq	function	stdlib/process.tl	1655	1	ordinary	-	-	-
-decl	function:stdlib.process/test-assert-string-eq	function	stdlib/process.tl	1659	1	ordinary	-	-	-
-decl	function:stdlib.process/test-env-dense-api	function	stdlib/process.tl	1688	1	ordinary	-	-	-
-decl	function:stdlib.process/test-fail	function	stdlib/process.tl	1644	1	ordinary	-	-	-
-decl	function:stdlib.process/wait	function	stdlib/process.tl	1476	1	ordinary	-	-	-
-decl	function:stdlib.process/wait-for	function	stdlib/process.tl	1486	1	ordinary	-	-	-
-decl	function:stdlib.process/wait-for-capture	function	stdlib/process.tl	1616	1	ordinary	-	-	-
+decl	function:stdlib.process/terminate-and-wait	function	stdlib/process.tl	1490	1	ordinary	-	-	-
+decl	function:stdlib.process/terminate-and-wait-capture	function	stdlib/process.tl	1616	1	ordinary	-	-	-
+decl	function:stdlib.process/test-assert	function	stdlib/process.tl	1632	1	ordinary	-	-	-
+decl	function:stdlib.process/test-assert-env-head	function	stdlib/process.tl	1648	1	ordinary	-	-	-
+decl	function:stdlib.process/test-assert-env-list2	function	stdlib/process.tl	1657	1	ordinary	-	-	-
+decl	function:stdlib.process/test-assert-i64-eq	function	stdlib/process.tl	1638	1	ordinary	-	-	-
+decl	function:stdlib.process/test-assert-string-eq	function	stdlib/process.tl	1642	1	ordinary	-	-	-
+decl	function:stdlib.process/test-env-dense-api	function	stdlib/process.tl	1671	1	ordinary	-	-	-
+decl	function:stdlib.process/test-fail	function	stdlib/process.tl	1627	1	ordinary	-	-	-
+decl	function:stdlib.process/wait	function	stdlib/process.tl	1459	1	ordinary	-	-	-
+decl	function:stdlib.process/wait-for	function	stdlib/process.tl	1469	1	ordinary	-	-	-
+decl	function:stdlib.process/wait-for-capture	function	stdlib/process.tl	1599	1	ordinary	-	-	-
 decl	function:stdlib.process/windows-path-separator?	function	stdlib/process.tl	1159	1	ordinary	-	-	-
 decl	struct:stdlib.process/ProcessCaptureLimits	struct	stdlib/process.tl	178	1	ordinary	-	-	-
 decl	struct:stdlib.process/ProcessCapturedOutput	struct	stdlib/process.tl	245	1	ordinary	-	-	-
@@ -697,10 +691,9 @@ operation	function:stdlib.process/linux-exec-env-error	surface:if
 operation	function:stdlib.process/linux-exec-env-error	surface:not
 operation	function:stdlib.process/linux-exec-env-error	surface:string-length
 operation	function:stdlib.process/linux-exec-env-error	surface:while
+operation	function:stdlib.process/output	surface:if
+operation	function:stdlib.process/output	surface:unsafe
 operation	function:stdlib.process/output-from-runtime	surface:if
-operation	function:stdlib.process/output-with-creation-mask	surface:begin
-operation	function:stdlib.process/output-with-creation-mask	surface:if
-operation	function:stdlib.process/output-with-creation-mask	surface:unsafe
 operation	function:stdlib.process/process-checked-count-add	surface:+
 operation	function:stdlib.process/process-checked-count-add	surface:-
 operation	function:stdlib.process/process-checked-count-add	surface:<
@@ -1987,50 +1980,6 @@ reaches-operation	function:stdlib.process/output	surface:while
 reaches-operation	function:stdlib.process/output-from-runtime	surface:-
 reaches-operation	function:stdlib.process/output-from-runtime	surface:=
 reaches-operation	function:stdlib.process/output-from-runtime	surface:if
-reaches-operation	function:stdlib.process/output-mask-shared-writes	surface:!=
-reaches-operation	function:stdlib.process/output-mask-shared-writes	surface:*
-reaches-operation	function:stdlib.process/output-mask-shared-writes	surface:+
-reaches-operation	function:stdlib.process/output-mask-shared-writes	surface:-
-reaches-operation	function:stdlib.process/output-mask-shared-writes	surface:/
-reaches-operation	function:stdlib.process/output-mask-shared-writes	surface:<
-reaches-operation	function:stdlib.process/output-mask-shared-writes	surface:<=
-reaches-operation	function:stdlib.process/output-mask-shared-writes	surface:=
-reaches-operation	function:stdlib.process/output-mask-shared-writes	surface:>
-reaches-operation	function:stdlib.process/output-mask-shared-writes	surface:>=
-reaches-operation	function:stdlib.process/output-mask-shared-writes	surface:__tl_array-data
-reaches-operation	function:stdlib.process/output-mask-shared-writes	surface:__tl_array-set!
-reaches-operation	function:stdlib.process/output-mask-shared-writes	surface:__tl_box-take
-reaches-operation	function:stdlib.process/output-mask-shared-writes	surface:__tl_make-array
-reaches-operation	function:stdlib.process/output-mask-shared-writes	surface:__tl_string_length
-reaches-operation	function:stdlib.process/output-mask-shared-writes	surface:array
-reaches-operation	function:stdlib.process/output-mask-shared-writes	surface:array-length
-reaches-operation	function:stdlib.process/output-mask-shared-writes	surface:array-ref
-reaches-operation	function:stdlib.process/output-mask-shared-writes	surface:atomic-load
-reaches-operation	function:stdlib.process/output-mask-shared-writes	surface:begin
-reaches-operation	function:stdlib.process/output-mask-shared-writes	surface:bit-and
-reaches-operation	function:stdlib.process/output-mask-shared-writes	surface:bit-or
-reaches-operation	function:stdlib.process/output-mask-shared-writes	surface:cast
-reaches-operation	function:stdlib.process/output-mask-shared-writes	surface:if
-reaches-operation	function:stdlib.process/output-mask-shared-writes	surface:int->ptr
-reaches-operation	function:stdlib.process/output-mask-shared-writes	surface:neg
-reaches-operation	function:stdlib.process/output-mask-shared-writes	surface:not
-reaches-operation	function:stdlib.process/output-mask-shared-writes	surface:program-argc
-reaches-operation	function:stdlib.process/output-mask-shared-writes	surface:program-argv
-reaches-operation	function:stdlib.process/output-mask-shared-writes	surface:ptr->int
-reaches-operation	function:stdlib.process/output-mask-shared-writes	surface:ptr-cast
-reaches-operation	function:stdlib.process/output-mask-shared-writes	surface:ptr-null?
-reaches-operation	function:stdlib.process/output-mask-shared-writes	surface:ptr-offset
-reaches-operation	function:stdlib.process/output-mask-shared-writes	surface:ptr-read
-reaches-operation	function:stdlib.process/output-mask-shared-writes	surface:ptr-write!
-reaches-operation	function:stdlib.process/output-mask-shared-writes	surface:return
-reaches-operation	function:stdlib.process/output-mask-shared-writes	surface:shr
-reaches-operation	function:stdlib.process/output-mask-shared-writes	surface:string-data
-reaches-operation	function:stdlib.process/output-mask-shared-writes	surface:string-from-bytes
-reaches-operation	function:stdlib.process/output-mask-shared-writes	surface:string-length
-reaches-operation	function:stdlib.process/output-mask-shared-writes	surface:string-ref
-reaches-operation	function:stdlib.process/output-mask-shared-writes	surface:syscall
-reaches-operation	function:stdlib.process/output-mask-shared-writes	surface:unsafe
-reaches-operation	function:stdlib.process/output-mask-shared-writes	surface:while
 reaches-operation	function:stdlib.process/output-stderr	surface:-
 reaches-operation	function:stdlib.process/output-stderr	surface:<
 reaches-operation	function:stdlib.process/output-stderr	surface:>
@@ -2053,50 +2002,6 @@ reaches-operation	function:stdlib.process/output-stdout	surface:ptr-offset
 reaches-operation	function:stdlib.process/output-stdout	surface:string-data
 reaches-operation	function:stdlib.process/output-stdout	surface:string-from-bytes
 reaches-operation	function:stdlib.process/output-stdout	surface:unsafe
-reaches-operation	function:stdlib.process/output-with-creation-mask	surface:!=
-reaches-operation	function:stdlib.process/output-with-creation-mask	surface:*
-reaches-operation	function:stdlib.process/output-with-creation-mask	surface:+
-reaches-operation	function:stdlib.process/output-with-creation-mask	surface:-
-reaches-operation	function:stdlib.process/output-with-creation-mask	surface:/
-reaches-operation	function:stdlib.process/output-with-creation-mask	surface:<
-reaches-operation	function:stdlib.process/output-with-creation-mask	surface:<=
-reaches-operation	function:stdlib.process/output-with-creation-mask	surface:=
-reaches-operation	function:stdlib.process/output-with-creation-mask	surface:>
-reaches-operation	function:stdlib.process/output-with-creation-mask	surface:>=
-reaches-operation	function:stdlib.process/output-with-creation-mask	surface:__tl_array-data
-reaches-operation	function:stdlib.process/output-with-creation-mask	surface:__tl_array-set!
-reaches-operation	function:stdlib.process/output-with-creation-mask	surface:__tl_box-take
-reaches-operation	function:stdlib.process/output-with-creation-mask	surface:__tl_make-array
-reaches-operation	function:stdlib.process/output-with-creation-mask	surface:__tl_string_length
-reaches-operation	function:stdlib.process/output-with-creation-mask	surface:array
-reaches-operation	function:stdlib.process/output-with-creation-mask	surface:array-length
-reaches-operation	function:stdlib.process/output-with-creation-mask	surface:array-ref
-reaches-operation	function:stdlib.process/output-with-creation-mask	surface:atomic-load
-reaches-operation	function:stdlib.process/output-with-creation-mask	surface:begin
-reaches-operation	function:stdlib.process/output-with-creation-mask	surface:bit-and
-reaches-operation	function:stdlib.process/output-with-creation-mask	surface:bit-or
-reaches-operation	function:stdlib.process/output-with-creation-mask	surface:cast
-reaches-operation	function:stdlib.process/output-with-creation-mask	surface:if
-reaches-operation	function:stdlib.process/output-with-creation-mask	surface:int->ptr
-reaches-operation	function:stdlib.process/output-with-creation-mask	surface:neg
-reaches-operation	function:stdlib.process/output-with-creation-mask	surface:not
-reaches-operation	function:stdlib.process/output-with-creation-mask	surface:program-argc
-reaches-operation	function:stdlib.process/output-with-creation-mask	surface:program-argv
-reaches-operation	function:stdlib.process/output-with-creation-mask	surface:ptr->int
-reaches-operation	function:stdlib.process/output-with-creation-mask	surface:ptr-cast
-reaches-operation	function:stdlib.process/output-with-creation-mask	surface:ptr-null?
-reaches-operation	function:stdlib.process/output-with-creation-mask	surface:ptr-offset
-reaches-operation	function:stdlib.process/output-with-creation-mask	surface:ptr-read
-reaches-operation	function:stdlib.process/output-with-creation-mask	surface:ptr-write!
-reaches-operation	function:stdlib.process/output-with-creation-mask	surface:return
-reaches-operation	function:stdlib.process/output-with-creation-mask	surface:shr
-reaches-operation	function:stdlib.process/output-with-creation-mask	surface:string-data
-reaches-operation	function:stdlib.process/output-with-creation-mask	surface:string-from-bytes
-reaches-operation	function:stdlib.process/output-with-creation-mask	surface:string-length
-reaches-operation	function:stdlib.process/output-with-creation-mask	surface:string-ref
-reaches-operation	function:stdlib.process/output-with-creation-mask	surface:syscall
-reaches-operation	function:stdlib.process/output-with-creation-mask	surface:unsafe
-reaches-operation	function:stdlib.process/output-with-creation-mask	surface:while
 reaches-operation	function:stdlib.process/process-checked-count-add	surface:+
 reaches-operation	function:stdlib.process/process-checked-count-add	surface:-
 reaches-operation	function:stdlib.process/process-checked-count-add	surface:<
@@ -3081,12 +2986,10 @@ scc	function:stdlib.process/no-stdin	function:stdlib.process/no-stdin
 scc	function:stdlib.process/output	function:stdlib.process/output
 scc	function:stdlib.process/output-error-public	function:stdlib.process/output-error-public
 scc	function:stdlib.process/output-from-runtime	function:stdlib.process/output-from-runtime
-scc	function:stdlib.process/output-mask-shared-writes	function:stdlib.process/output-mask-shared-writes
 scc	function:stdlib.process/output-ok-public	function:stdlib.process/output-ok-public
 scc	function:stdlib.process/output-status	function:stdlib.process/output-status
 scc	function:stdlib.process/output-stderr	function:stdlib.process/output-stderr
 scc	function:stdlib.process/output-stdout	function:stdlib.process/output-stdout
-scc	function:stdlib.process/output-with-creation-mask	function:stdlib.process/output-with-creation-mask
 scc	function:stdlib.process/process-checked-count-add	function:stdlib.process/process-checked-count-add
 scc	function:stdlib.process/process-child-authority-cleanup	function:stdlib.process/process-child-authority-cleanup
 scc	function:stdlib.process/process-count-min	function:stdlib.process/process-count-min
@@ -3201,10 +3104,8 @@ unsafe-declaration-path	function:stdlib.process/env-vec-validation-error-from	pr
 unsafe-declaration-path	function:stdlib.process/env-vec-with-capacity	present
 unsafe-declaration-path	function:stdlib.process/inherit	present
 unsafe-declaration-path	function:stdlib.process/output	present
-unsafe-declaration-path	function:stdlib.process/output-mask-shared-writes	present
 unsafe-declaration-path	function:stdlib.process/output-stderr	present
 unsafe-declaration-path	function:stdlib.process/output-stdout	present
-unsafe-declaration-path	function:stdlib.process/output-with-creation-mask	present
 unsafe-declaration-path	function:stdlib.process/process-checked-count-add	present
 unsafe-declaration-path	function:stdlib.process/process-child-authority-cleanup	present
 unsafe-declaration-path	function:stdlib.process/result-output-eq?	present
@@ -3269,7 +3170,6 @@ blocked-call-closure	function:stdlib.process/inherit	unknown
 blocked-call-closure	function:stdlib.process/linux-exec-args-error	unknown
 blocked-call-closure	function:stdlib.process/linux-exec-env-error	unknown
 blocked-call-closure	function:stdlib.process/output	unknown
-blocked-call-closure	function:stdlib.process/output-with-creation-mask	unknown
 blocked-call-closure	function:stdlib.process/process-checked-count-add	unknown
 blocked-call-closure	function:stdlib.process/process-child-authority-cleanup	unknown
 blocked-call-closure	function:stdlib.process/result-stderr-nonempty?	unknown
@@ -3441,21 +3341,20 @@ call	function:stdlib.process/inherit	function:stdlib.process/runtime-command
 call	function:stdlib.process/inherit	function:stdlib.process_runtime/tl_process_inherit
 call	function:stdlib.process/linux-exec-args-error	function:stdlib.process/args-count
 call	function:stdlib.process/linux-exec-env-error	function:stdlib.process/env-count
-call	function:stdlib.process/output	function:stdlib.process/output-with-creation-mask
+call	function:stdlib.process/output	function:stdlib.process/command-validation-error
+call	function:stdlib.process/output	function:stdlib.process/error-from-runtime-kind
+call	function:stdlib.process/output	function:stdlib.process/maybe-string-info
+call	function:stdlib.process/output	function:stdlib.process/maybe-string-info-present?
+call	function:stdlib.process/output	function:stdlib.process/output-error-public
+call	function:stdlib.process/output	function:stdlib.process/output-from-runtime
+call	function:stdlib.process/output	function:stdlib.process/runtime-command
+call	function:stdlib.process/output	function:stdlib.process_runtime/tl_process_output
 call	function:stdlib.process/output-from-runtime	function:stdlib.process/error-from-runtime-kind
 call	function:stdlib.process/output-from-runtime	function:stdlib.process/output-error-public
 call	function:stdlib.process/output-from-runtime	function:stdlib.process/output-ok-public
 call	function:stdlib.process/output-from-runtime	function:stdlib.process_runtime/result-output-info
 call	function:stdlib.process/output-stderr	function:stdlib.string/copy
 call	function:stdlib.process/output-stdout	function:stdlib.string/copy
-call	function:stdlib.process/output-with-creation-mask	function:stdlib.process/command-validation-error
-call	function:stdlib.process/output-with-creation-mask	function:stdlib.process/error-from-runtime-kind
-call	function:stdlib.process/output-with-creation-mask	function:stdlib.process/maybe-string-info
-call	function:stdlib.process/output-with-creation-mask	function:stdlib.process/maybe-string-info-present?
-call	function:stdlib.process/output-with-creation-mask	function:stdlib.process/output-error-public
-call	function:stdlib.process/output-with-creation-mask	function:stdlib.process/output-from-runtime
-call	function:stdlib.process/output-with-creation-mask	function:stdlib.process/runtime-command
-call	function:stdlib.process/output-with-creation-mask	function:stdlib.process_runtime/tl_process_output
 call	function:stdlib.process/process-checked-count-add	function:stdlib.io/panic
 call	function:stdlib.process/process-child-authority-cleanup	function:stdlib.process_runtime/process-runtime-child-authority-cleanup
 call	function:stdlib.process/result-error-message-or	function:stdlib.process/error-message
@@ -3573,7 +3472,7 @@ decl	enum:stdlib.process/ProcessWaitResult	enum	stdlib/process.tl	235	1	ordinary
 decl	enum:stdlib.process/ResultProcessCaptureLimits	enum	stdlib/process.tl	184	1	ordinary	-	-	-
 decl	enum:stdlib.process/ResultProcessChild	enum	stdlib/process.tl	227	1	ordinary	-	-	-
 decl	enum:stdlib.process/ResultProcessOutput	enum	stdlib/process.tl	221	1	ordinary	-	-	-
-decl	function:stdlib.process/apply-capture-limits	function	stdlib/process.tl	1552	1	ordinary	-	-	-
+decl	function:stdlib.process/apply-capture-limits	function	stdlib/process.tl	1535	1	ordinary	-	-	-
 decl	function:stdlib.process/args-append	function	stdlib/process.tl	441	1	ordinary	-	-	-
 decl	function:stdlib.process/args-cons	function	stdlib/process.tl	424	1	ordinary	-	-	-
 decl	function:stdlib.process/args-copy-into	function	stdlib/process.tl	410	1	ordinary	-	-	-
@@ -3584,11 +3483,11 @@ decl	function:stdlib.process/args-ref	function	stdlib/process.tl	404	1	ordinary	
 decl	function:stdlib.process/args-single	function	stdlib/process.tl	434	1	ordinary	-	-	-
 decl	function:stdlib.process/args-validation-error	function	stdlib/process.tl	1030	1	ordinary	-	-	-
 decl	function:stdlib.process/args-validation-error-from	function	stdlib/process.tl	1015	1	ordinary	-	-	-
-decl	function:stdlib.process/capture-failure-from-runtime	function	stdlib/process.tl	1514	1	ordinary	-	-	-
+decl	function:stdlib.process/capture-failure-from-runtime	function	stdlib/process.tl	1497	1	ordinary	-	-	-
 decl	function:stdlib.process/capture-limits	function	stdlib/process.tl	191	1	ordinary	-	-	-
-decl	function:stdlib.process/capture-sizes	function	stdlib/process.tl	1535	1	ordinary	-	-	-
-decl	function:stdlib.process/capture-wait-from-runtime	function	stdlib/process.tl	1594	1	ordinary	-	-	-
-decl	function:stdlib.process/captured-output-from-runtime	function	stdlib/process.tl	1589	1	ordinary	-	-	-
+decl	function:stdlib.process/capture-sizes	function	stdlib/process.tl	1518	1	ordinary	-	-	-
+decl	function:stdlib.process/capture-wait-from-runtime	function	stdlib/process.tl	1577	1	ordinary	-	-	-
+decl	function:stdlib.process/captured-output-from-runtime	function	stdlib/process.tl	1572	1	ordinary	-	-	-
 decl	function:stdlib.process/child-error-public	function	stdlib/process.tl	1274	1	ordinary	-	-	-
 decl	function:stdlib.process/child-from-runtime	function	stdlib/process.tl	1376	1	ordinary	-	-	-
 decl	function:stdlib.process/child-ok-public	function	stdlib/process.tl	1270	1	ordinary	-	-	-
@@ -3668,7 +3567,7 @@ decl	function:stdlib.process/error-spawn-failed?	function	stdlib/process.tl	997	
 decl	function:stdlib.process/error-unsupported?	function	stdlib/process.tl	1009	1	ordinary	-	-	-
 decl	function:stdlib.process/error-wait-failed?	function	stdlib/process.tl	1003	1	ordinary	-	-	-
 decl	function:stdlib.process/executable-path-absolute?	function	stdlib/process.tl	1142	1	ordinary	-	-	-
-decl	function:stdlib.process/inherit	function	stdlib/process.tl	1418	1	ordinary	-	-	-
+decl	function:stdlib.process/inherit	function	stdlib/process.tl	1401	1	ordinary	-	-	-
 decl	function:stdlib.process/linux-exec-args-error	function	stdlib/process.tl	1164	1	ordinary	-	-	-
 decl	function:stdlib.process/linux-exec-env-error	function	stdlib/process.tl	1185	1	ordinary	-	-	-
 decl	function:stdlib.process/maybe-string-info	function	stdlib/process.tl	380	1	ordinary	-	-	-
@@ -3676,14 +3575,13 @@ decl	function:stdlib.process/maybe-string-info-present?	function	stdlib/process.
 decl	function:stdlib.process/maybe-string-info-value	function	stdlib/process.tl	390	1	ordinary	-	-	-
 decl	function:stdlib.process/no-cwd	function	stdlib/process.tl	642	1	ordinary	-	-	-
 decl	function:stdlib.process/no-stdin	function	stdlib/process.tl	634	1	ordinary	-	-	-
-decl	function:stdlib.process/output	function	stdlib/process.tl	1403	1	ordinary	-	-	-
+decl	function:stdlib.process/output	function	stdlib/process.tl	1386	1	ordinary	-	-	-
 decl	function:stdlib.process/output-error-public	function	stdlib/process.tl	1266	1	ordinary	-	-	-
 decl	function:stdlib.process/output-from-runtime	function	stdlib/process.tl	1366	1	ordinary	-	-	-
 decl	function:stdlib.process/output-ok-public	function	stdlib/process.tl	1262	1	ordinary	-	-	-
 decl	function:stdlib.process/output-status	function	stdlib/process.tl	874	1	ordinary	-	-	-
 decl	function:stdlib.process/output-stderr	function	stdlib/process.tl	882	1	ordinary	-	-	-
 decl	function:stdlib.process/output-stdout	function	stdlib/process.tl	878	1	ordinary	-	-	-
-decl	function:stdlib.process/output-with-creation-mask	function	stdlib/process.tl	1386	1	ordinary	-	-	-
 decl	function:stdlib.process/process-checked-count-add	function	stdlib/process.tl	79	1	ordinary	-	-	-
 decl	function:stdlib.process/process-child-authority-cleanup	function	stdlib/process.tl	153	1	ordinary	-	-	-
 decl	function:stdlib.process/process-count-min	function	stdlib/process.tl	72	1	ordinary	-	-	-
@@ -3695,7 +3593,7 @@ decl	function:stdlib.process/result-output-normalize	function	stdlib/process.tl	
 decl	function:stdlib.process/result-status-or	function	stdlib/process.tl	912	1	ordinary	-	-	-
 decl	function:stdlib.process/result-stderr-nonempty?	function	stdlib/process.tl	933	1	ordinary	-	-	-
 decl	function:stdlib.process/result-success?	function	stdlib/process.tl	900	1	ordinary	-	-	-
-decl	function:stdlib.process/run	function	stdlib/process.tl	1429	1	ordinary	-	-	-
+decl	function:stdlib.process/run	function	stdlib/process.tl	1412	1	ordinary	-	-	-
 decl	function:stdlib.process/runtime-args	function	stdlib/process.tl	1299	1	ordinary	-	-	-
 decl	function:stdlib.process/runtime-args-from	function	stdlib/process.tl	1287	1	ordinary	-	-	-
 decl	function:stdlib.process/runtime-command	function	stdlib/process.tl	1343	1	ordinary	-	-	-
@@ -3703,10 +3601,10 @@ decl	function:stdlib.process/runtime-command-env	function	stdlib/process.tl	1328
 decl	function:stdlib.process/runtime-env	function	stdlib/process.tl	1318	1	ordinary	-	-	-
 decl	function:stdlib.process/runtime-env-from	function	stdlib/process.tl	1303	1	ordinary	-	-	-
 decl	function:stdlib.process/runtime-maybe-string	function	stdlib/process.tl	1322	1	ordinary	-	-	-
-decl	function:stdlib.process/start	function	stdlib/process.tl	1441	1	ordinary	-	-	-
-decl	function:stdlib.process/start-bounded	function	stdlib/process.tl	1546	1	ordinary	-	-	-
-decl	function:stdlib.process/start-contained	function	stdlib/process.tl	1462	1	ordinary	-	-	-
-decl	function:stdlib.process/start-test-harness	function	stdlib/process.tl	1573	3	unsafe	-	-	-
+decl	function:stdlib.process/start	function	stdlib/process.tl	1424	1	ordinary	-	-	-
+decl	function:stdlib.process/start-bounded	function	stdlib/process.tl	1529	1	ordinary	-	-	-
+decl	function:stdlib.process/start-contained	function	stdlib/process.tl	1445	1	ordinary	-	-	-
+decl	function:stdlib.process/start-test-harness	function	stdlib/process.tl	1556	3	unsafe	-	-	-
 decl	function:stdlib.process/stdin-string	function	stdlib/process.tl	638	1	ordinary	-	-	-
 decl	function:stdlib.process/string-contains-char?	function	stdlib/process.tl	495	1	ordinary	-	-	-
 decl	function:stdlib.process/string-step	function	stdlib/process.tl	280	1	ordinary	-	-	-
@@ -3714,18 +3612,18 @@ decl	function:stdlib.process/string-step-present?	function	stdlib/process.tl	299
 decl	function:stdlib.process/string-step-rest	function	stdlib/process.tl	308	1	ordinary	-	-	-
 decl	function:stdlib.process/string-step-value	function	stdlib/process.tl	303	1	ordinary	-	-	-
 decl	function:stdlib.process/success?	function	stdlib/process.tl	886	1	ordinary	-	-	-
-decl	function:stdlib.process/terminate-and-wait	function	stdlib/process.tl	1507	1	ordinary	-	-	-
-decl	function:stdlib.process/terminate-and-wait-capture	function	stdlib/process.tl	1633	1	ordinary	-	-	-
-decl	function:stdlib.process/test-assert	function	stdlib/process.tl	1649	1	ordinary	-	-	-
-decl	function:stdlib.process/test-assert-env-head	function	stdlib/process.tl	1665	1	ordinary	-	-	-
-decl	function:stdlib.process/test-assert-env-list2	function	stdlib/process.tl	1674	1	ordinary	-	-	-
-decl	function:stdlib.process/test-assert-i64-eq	function	stdlib/process.tl	1655	1	ordinary	-	-	-
-decl	function:stdlib.process/test-assert-string-eq	function	stdlib/process.tl	1659	1	ordinary	-	-	-
-decl	function:stdlib.process/test-env-dense-api	function	stdlib/process.tl	1688	1	ordinary	-	-	-
-decl	function:stdlib.process/test-fail	function	stdlib/process.tl	1644	1	ordinary	-	-	-
-decl	function:stdlib.process/wait	function	stdlib/process.tl	1476	1	ordinary	-	-	-
-decl	function:stdlib.process/wait-for	function	stdlib/process.tl	1486	1	ordinary	-	-	-
-decl	function:stdlib.process/wait-for-capture	function	stdlib/process.tl	1616	1	ordinary	-	-	-
+decl	function:stdlib.process/terminate-and-wait	function	stdlib/process.tl	1490	1	ordinary	-	-	-
+decl	function:stdlib.process/terminate-and-wait-capture	function	stdlib/process.tl	1616	1	ordinary	-	-	-
+decl	function:stdlib.process/test-assert	function	stdlib/process.tl	1632	1	ordinary	-	-	-
+decl	function:stdlib.process/test-assert-env-head	function	stdlib/process.tl	1648	1	ordinary	-	-	-
+decl	function:stdlib.process/test-assert-env-list2	function	stdlib/process.tl	1657	1	ordinary	-	-	-
+decl	function:stdlib.process/test-assert-i64-eq	function	stdlib/process.tl	1638	1	ordinary	-	-	-
+decl	function:stdlib.process/test-assert-string-eq	function	stdlib/process.tl	1642	1	ordinary	-	-	-
+decl	function:stdlib.process/test-env-dense-api	function	stdlib/process.tl	1671	1	ordinary	-	-	-
+decl	function:stdlib.process/test-fail	function	stdlib/process.tl	1627	1	ordinary	-	-	-
+decl	function:stdlib.process/wait	function	stdlib/process.tl	1459	1	ordinary	-	-	-
+decl	function:stdlib.process/wait-for	function	stdlib/process.tl	1469	1	ordinary	-	-	-
+decl	function:stdlib.process/wait-for-capture	function	stdlib/process.tl	1599	1	ordinary	-	-	-
 decl	function:stdlib.process/windows-path-separator?	function	stdlib/process.tl	1159	1	ordinary	-	-	-
 decl	struct:stdlib.process/ProcessCaptureLimits	struct	stdlib/process.tl	178	1	ordinary	-	-	-
 decl	struct:stdlib.process/ProcessCapturedOutput	struct	stdlib/process.tl	245	1	ordinary	-	-	-
@@ -3929,10 +3827,9 @@ operation	function:stdlib.process/linux-exec-env-error	surface:if
 operation	function:stdlib.process/linux-exec-env-error	surface:not
 operation	function:stdlib.process/linux-exec-env-error	surface:string-length
 operation	function:stdlib.process/linux-exec-env-error	surface:while
+operation	function:stdlib.process/output	surface:if
+operation	function:stdlib.process/output	surface:unsafe
 operation	function:stdlib.process/output-from-runtime	surface:if
-operation	function:stdlib.process/output-with-creation-mask	surface:begin
-operation	function:stdlib.process/output-with-creation-mask	surface:if
-operation	function:stdlib.process/output-with-creation-mask	surface:unsafe
 operation	function:stdlib.process/process-checked-count-add	surface:+
 operation	function:stdlib.process/process-checked-count-add	surface:-
 operation	function:stdlib.process/process-checked-count-add	surface:<
@@ -5293,53 +5190,6 @@ reaches-operation	function:stdlib.process/output-stdout	surface:ptr-offset
 reaches-operation	function:stdlib.process/output-stdout	surface:string-data
 reaches-operation	function:stdlib.process/output-stdout	surface:string-from-bytes
 reaches-operation	function:stdlib.process/output-stdout	surface:unsafe
-reaches-operation	function:stdlib.process/output-with-creation-mask	surface:!=
-reaches-operation	function:stdlib.process/output-with-creation-mask	surface:*
-reaches-operation	function:stdlib.process/output-with-creation-mask	surface:+
-reaches-operation	function:stdlib.process/output-with-creation-mask	surface:-
-reaches-operation	function:stdlib.process/output-with-creation-mask	surface:/
-reaches-operation	function:stdlib.process/output-with-creation-mask	surface:<
-reaches-operation	function:stdlib.process/output-with-creation-mask	surface:<=
-reaches-operation	function:stdlib.process/output-with-creation-mask	surface:=
-reaches-operation	function:stdlib.process/output-with-creation-mask	surface:>
-reaches-operation	function:stdlib.process/output-with-creation-mask	surface:>=
-reaches-operation	function:stdlib.process/output-with-creation-mask	surface:__tl_array-data
-reaches-operation	function:stdlib.process/output-with-creation-mask	surface:__tl_array-set!
-reaches-operation	function:stdlib.process/output-with-creation-mask	surface:__tl_box-take
-reaches-operation	function:stdlib.process/output-with-creation-mask	surface:__tl_make-array
-reaches-operation	function:stdlib.process/output-with-creation-mask	surface:__tl_string_length
-reaches-operation	function:stdlib.process/output-with-creation-mask	surface:array
-reaches-operation	function:stdlib.process/output-with-creation-mask	surface:array-length
-reaches-operation	function:stdlib.process/output-with-creation-mask	surface:array-ref
-reaches-operation	function:stdlib.process/output-with-creation-mask	surface:atomic-cas!
-reaches-operation	function:stdlib.process/output-with-creation-mask	surface:atomic-fetch-add!
-reaches-operation	function:stdlib.process/output-with-creation-mask	surface:atomic-load
-reaches-operation	function:stdlib.process/output-with-creation-mask	surface:atomic-store!
-reaches-operation	function:stdlib.process/output-with-creation-mask	surface:begin
-reaches-operation	function:stdlib.process/output-with-creation-mask	surface:bit-and
-reaches-operation	function:stdlib.process/output-with-creation-mask	surface:bit-or
-reaches-operation	function:stdlib.process/output-with-creation-mask	surface:break
-reaches-operation	function:stdlib.process/output-with-creation-mask	surface:cast
-reaches-operation	function:stdlib.process/output-with-creation-mask	surface:if
-reaches-operation	function:stdlib.process/output-with-creation-mask	surface:int->ptr
-reaches-operation	function:stdlib.process/output-with-creation-mask	surface:make-array
-reaches-operation	function:stdlib.process/output-with-creation-mask	surface:neg
-reaches-operation	function:stdlib.process/output-with-creation-mask	surface:not
-reaches-operation	function:stdlib.process/output-with-creation-mask	surface:ptr->int
-reaches-operation	function:stdlib.process/output-with-creation-mask	surface:ptr-addr-of
-reaches-operation	function:stdlib.process/output-with-creation-mask	surface:ptr-cast
-reaches-operation	function:stdlib.process/output-with-creation-mask	surface:ptr-offset
-reaches-operation	function:stdlib.process/output-with-creation-mask	surface:ptr-read
-reaches-operation	function:stdlib.process/output-with-creation-mask	surface:ptr-write!
-reaches-operation	function:stdlib.process/output-with-creation-mask	surface:return
-reaches-operation	function:stdlib.process/output-with-creation-mask	surface:shl
-reaches-operation	function:stdlib.process/output-with-creation-mask	surface:shr
-reaches-operation	function:stdlib.process/output-with-creation-mask	surface:string-data
-reaches-operation	function:stdlib.process/output-with-creation-mask	surface:string-from-bytes
-reaches-operation	function:stdlib.process/output-with-creation-mask	surface:string-length
-reaches-operation	function:stdlib.process/output-with-creation-mask	surface:string-ref
-reaches-operation	function:stdlib.process/output-with-creation-mask	surface:unsafe
-reaches-operation	function:stdlib.process/output-with-creation-mask	surface:while
 reaches-operation	function:stdlib.process/process-checked-count-add	surface:!=
 reaches-operation	function:stdlib.process/process-checked-count-add	surface:+
 reaches-operation	function:stdlib.process/process-checked-count-add	surface:-
@@ -6371,7 +6221,6 @@ scc	function:stdlib.process/output-ok-public	function:stdlib.process/output-ok-p
 scc	function:stdlib.process/output-status	function:stdlib.process/output-status
 scc	function:stdlib.process/output-stderr	function:stdlib.process/output-stderr
 scc	function:stdlib.process/output-stdout	function:stdlib.process/output-stdout
-scc	function:stdlib.process/output-with-creation-mask	function:stdlib.process/output-with-creation-mask
 scc	function:stdlib.process/process-checked-count-add	function:stdlib.process/process-checked-count-add
 scc	function:stdlib.process/process-child-authority-cleanup	function:stdlib.process/process-child-authority-cleanup
 scc	function:stdlib.process/process-count-min	function:stdlib.process/process-count-min
@@ -6488,7 +6337,6 @@ unsafe-declaration-path	function:stdlib.process/inherit	present
 unsafe-declaration-path	function:stdlib.process/output	present
 unsafe-declaration-path	function:stdlib.process/output-stderr	present
 unsafe-declaration-path	function:stdlib.process/output-stdout	present
-unsafe-declaration-path	function:stdlib.process/output-with-creation-mask	present
 unsafe-declaration-path	function:stdlib.process/process-checked-count-add	present
 unsafe-declaration-path	function:stdlib.process/process-child-authority-cleanup	present
 unsafe-declaration-path	function:stdlib.process/result-output-eq?	present

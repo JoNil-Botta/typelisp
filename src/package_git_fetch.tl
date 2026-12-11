@@ -19,6 +19,7 @@
 (import stdlib.net.http_connector as connector)
 (import stdlib.net.http_exchange as exchange)
 (import stdlib.net.resolver)
+(import stdlib.net.resolver_config)
 (cfg (not windows) (import stdlib.net.resolver_config_linux as system_dns))
 (cfg windows (import stdlib.net.resolver_config_windows as system_dns))
 (import stdlib.net.resolver_socket)
@@ -120,10 +121,11 @@
     [(TimedOut) "connecting to the remote timed out"]
     [(Other) "could not connect to the remote"]))
 
-;; A fresh connection per call: DNS from the system configuration, then TCP,
-;; then verified TLS for `https` against the platform trust store.
+;; A fresh connection per call: DNS from the fetch's system configuration,
+;; then TCP, then verified TLS for `https` against the platform trust store.
 (define (connect
   [repository : (& url.HttpUrl)]
+  [dns-config : (& resolver_config.ResolverConfigResult)]
   [deadline : i64]
   [keep-going : (-> bool)]) : acquire_http.Connection
   (let
@@ -135,7 +137,9 @@
     [session : connector.HttpTlsSession
       (connector.tls-session
         (connector.HttpTlsVerified (connector.tls-profile-system)))]
-    (match (resolver.open (system_dns.load-system) 0)
+    (match (resolver.open
+      (resolver_config.clone-resolver-config-result dns-config)
+      0)
       [(OpenFailed _) (Unavailable (acquire.ConnectFault.Dns))]
       [(Opened state)
         (let
@@ -162,8 +166,11 @@
     (acquire_http.Link
       repository
       (gh.git-http-default-limits)
-      (lambda ([target : (& url.HttpUrl)]) : acquire_http.Connection
-        (connect target deadline keep-going))
+      ;; One system DNS load per fetch, shared by its connections.
+      (system_dns.load-system)
+      (lambda ([target : (& url.HttpUrl)]
+        [dns : (& resolver_config.ResolverConfigResult)]) : acquire_http.Connection
+        (connect target dns deadline keep-going))
       (lambda ([_interest : exchange.HttpExchangeInterest]) : exchange.HttpExchangeControl
         (cond
           [(not (keep-going)) (exchange.HttpExchangeCancel)]

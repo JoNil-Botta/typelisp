@@ -173,6 +173,13 @@
         function-state
         be_state.compiler-backend-scratch-bool-const-hoist-frame-rbx)
       (set! mask (bit-or mask (shl 1 compiler_abi.compiler-reg-id-rbx))))
+    (when
+      (be_state.compiler-backend-function-state-bool?
+        function-state
+        be_state.compiler-backend-function-bool-win64-simd-scratch)
+      (set!
+        mask
+        (bit-or mask be_operand.compiler-backend-win64-simd-scratch-mask)))
     (be_state.compiler-backend-function-state-set-i64!
       function-state
       be_state.compiler-backend-function-i64-emit-callee-mask

@@ -237,8 +237,9 @@
   -1)
 
 ;; Win64 keeps xmm6..xmm15 callee-saved, but the prologue saves only the
-;; plan's homes. A temp prefers a register that is volatile or already saved;
-;; an unsaved callee-saved one is bracketed by an emergency save instead.
+;; plan's homes and the %xmm14/%xmm15 SIMD scratch. A temp prefers a register
+;; that is volatile or already saved; an unsaved callee-saved one is bracketed
+;; by an emergency save instead.
 (define (compiler-backend-vector-temp-zmm
   [backend-state : be_state.CompilerBackendState]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
@@ -2714,16 +2715,7 @@
     assignments
     dst
     backend-state)
-    [(Some _)
-      (when
-        (and
-          (string.eq width "xmm")
-          (be_state.compiler-backend-current-fn-win64? backend-state)
-          (or (string.eq scratch "%xmm14") (string.eq scratch "%xmm15")))
-        (be_operand.compiler-backend-emergency-add!
-          (be_state.compiler-backend-state-function-state backend-state)
-          (string.copy (& scratch))))
-      (Ok scratch)]
+    [(Some _) (Ok scratch)]
     [(No)
       (be_operand.compiler-backend-vector-var-reg
         backend-state
@@ -5014,15 +5006,6 @@
         work
         "\n"))))
 
-(define (compiler-backend-preserve-prefix-scratch!
-  [backend-state : be_state.CompilerBackendState]
-  [reg : String]) : unit
-  (when
-    (be_state.compiler-backend-current-fn-win64? backend-state)
-    (be_operand.compiler-backend-emergency-add!
-      (be_state.compiler-backend-state-function-state backend-state)
-      reg)))
-
 (define (compiler-backend-emit-vector-splat-last
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [dst : i64]
@@ -5061,9 +5044,6 @@
             (string.copy (& width))
             (be_operand.compiler-backend-vector-spill-scratch (& width) 0)
             backend-state))]
-      (when
-        (or (string.eq dst-reg "%ymm14") (string.eq dst-reg "%zmm14"))
-        (compiler-backend-preserve-prefix-scratch! backend-state "%xmm14"))
       (match (be_operand.compiler-backend-vector-register-use
         assignments
         src
@@ -5186,12 +5166,6 @@
           (be_operand.compiler-backend-vector-spill-scratch (& width) 1)
           backend-state)]
       [dst-reg (simd-try-operand instr-diag dst-result)]
-      (unless
-        local?
-        (compiler-backend-preserve-prefix-scratch! backend-state "%xmm14"))
-      (when
-        (or (string.eq dst-reg "%ymm15") (string.eq dst-reg "%zmm15"))
-        (compiler-backend-preserve-prefix-scratch! backend-state "%xmm15"))
       (match (if local?
         (be_state.ResultBackendVectorUse.Ok
           (be_state.CompilerBackendVectorUse.Use "" ""))

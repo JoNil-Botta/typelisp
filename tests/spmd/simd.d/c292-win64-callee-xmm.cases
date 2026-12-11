@@ -1,0 +1,526 @@
+# #11451: Win64 keeps the low 128 bits of xmm6..xmm15 callee-saved. No
+# function of an SPMD corpus program may write one of them, at any width,
+# without a prologue save or an emergency bracket in force. The rows mirror
+# tests/spmd/corpus.d; a source a mode rejects runs in the modes it compiles.
+target windows-x86_64
+opt 0 1 2
+mode scalar sse2 avx2 avx512
+
+case c292-win64-xmm-perfbench-gathers
+source benchmarks/ispc/perfbench_gathers/bench.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-c278-10962-prebuilt-spmd-and-or
+source tests/integration/c278_10962_prebuilt_spmd_and_or.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-foreach-active-effects
+source tests/integration/foreach_active_effects.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-spmd-compact-scalar
+source tests/integration/spmd_compact_scalar.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-spmd-foreach
+source tests/integration/spmd_foreach.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-spmd-gather-read
+source tests/integration/spmd_gather_read.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-spmd-inline-helper-composition
+source tests/integration/spmd_inline_helper_composition.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-spmd-loop-carried-copy-shape
+source tests/integration/spmd_loop_carried_copy_shape.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-spmd-math-classify
+source tests/integration/spmd_math_classify.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-spmd-math-minmax
+source tests/integration/spmd_math_minmax.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-spmd-math-rounding
+source tests/integration/spmd_math_rounding.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-spmd-math-sign
+source tests/integration/spmd_math_sign.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-spmd-reduce-scalar
+source tests/integration/spmd_reduce_scalar.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-spmd-scan-scalar
+source tests/integration/spmd_scan_scalar.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-spmd-shuffle-reduce
+source tests/integration/spmd_shuffle_reduce.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-spmd-shuffle-simd
+source tests/integration/spmd_shuffle_simd.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-spmd-shuffle-types
+source tests/integration/spmd_shuffle_types.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-spmd-uniform-index-write
+source tests/integration/spmd_uniform_index_write.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-stdlib-math-mul-add
+source tests/integration/stdlib_math_mul_add.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-bool-lanes
+source tests/spmd/bool_lanes.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-byte-mul-value-types
+source tests/spmd/byte_mul_value_types.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-byte-shift-inactive-invalid
+source tests/spmd/byte_shift_inactive_invalid.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-byte-shift-value-types
+source tests/spmd/byte_shift_value_types.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-c114-spmd-sqrt-shadow
+source tests/spmd/c114_spmd_sqrt_shadow.tl
+mode scalar sse2
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-c114-spmd-sqrt
+source tests/spmd/c114_spmd_sqrt.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-c278-8348-spmd-math
+source tests/spmd/c278_8348_spmd_math.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-c278-8405-computed-gather
+source tests/spmd/c278_8405_computed_gather.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-c278-simd-float-nan-order
+source tests/spmd/c278_simd_float_nan_order.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-empty-private-params
+source tests/spmd/empty_private_params.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-fixed-array-sources
+source tests/spmd/fixed_array_sources.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-fixed-array-whole-use-keeps-array
+source tests/spmd/fixed_array_whole_use_keeps_array.tl
+mode scalar sse2
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-foreach-2d-native
+source tests/spmd/foreach_2d_native.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-foreach-2d-row-major
+source tests/spmd/foreach_2d_row_major.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-foreach-active-dependent-guard
+source tests/spmd/foreach_active_dependent_guard.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-foreach-active-guard-call
+source tests/spmd/foreach_active_guard_call.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-foreach-active-histogram
+source tests/spmd/foreach_active_histogram.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-foreach-active-masks
+source tests/spmd/foreach_active_masks.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-foreach-active-order
+source tests/spmd/foreach_active_order.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-foreach-active-pressure
+source tests/spmd/foreach_active_pressure.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-foreach-active-simd-reject
+source tests/spmd/foreach_active_simd_reject.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-foreach-active-types
+source tests/spmd/foreach_active_types.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-foreach-bound-extremes
+source tests/spmd/foreach_bound_extremes.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-full-gang-all-active-i64
+source tests/spmd/full_gang_all_active_i64.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-inline-helper-f64
+source tests/spmd/inline_helper_f64.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-inline-helper-i64
+source tests/spmd/inline_helper_i64.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-inline-helper-masked-if-i64
+source tests/spmd/inline_helper_masked_if_i64.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-inline-helper-shadow-i64
+source tests/spmd/inline_helper_shadow_i64.tl
+mode scalar sse2
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-map-compare-surface
+source tests/spmd/map_compare_surface.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-map-fused-reduce-i64
+source tests/spmd/map_fused_reduce_i64.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-map-shift-value-types
+source tests/spmd/map_shift_value_types.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-masked-cast-f32-i32-reject
+source tests/spmd/masked_cast_f32_i32_reject.tl
+mode scalar sse2
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-masked-cast-f32-u32-reject
+source tests/spmd/masked_cast_f32_u32_reject.tl
+mode scalar sse2
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-masked-cast-i32-f32-reject
+source tests/spmd/masked_cast_i32_f32_reject.tl
+mode scalar sse2
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-masked-cast-u32-f32-reject
+source tests/spmd/masked_cast_u32_f32_reject.tl
+mode scalar sse2
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-masked-if-bitand-value-i64
+source tests/spmd/masked_if_bitand_value_i64.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-masked-if-bitwise-value-types
+source tests/spmd/masked_if_bitwise_value_types.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-masked-if-i16-u16
+source tests/spmd/masked_if_i16_u16.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-masked-if-i64
+source tests/spmd/masked_if_i64.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-masked-if-index-mod-i64
+source tests/spmd/masked_if_index_mod_i64.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-masked-if-index-value-i64
+source tests/spmd/masked_if_index_value_i64.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-masked-if-match-i64
+source tests/spmd/masked_if_match_i64.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-masked-if-nested-i64
+source tests/spmd/masked_if_nested_i64.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-masked-if-offset-i64
+source tests/spmd/masked_if_offset_i64.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-masked-if-shift-inactive
+source tests/spmd/masked_if_shift_inactive.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-masked-if-shift-value-types
+source tests/spmd/masked_if_shift_value_types.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-masked-if-value-i64
+source tests/spmd/masked_if_value_i64.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-masked-if-value-types
+source tests/spmd/masked_if_value_types.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-masked-if-varying-while-i64
+source tests/spmd/masked_if_varying_while_i64.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-masked-load-cache-fault-suppression
+source tests/spmd/masked_load_cache_fault_suppression.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-masked-move-fault-suppression
+source tests/spmd/masked_move_fault_suppression.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-multi-output-i64
+source tests/spmd/multi_output_i64.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-native-slice-multi-output-i64
+source tests/spmd/native_slice_multi_output_i64.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-native-slice-surface-i64
+source tests/spmd/native_slice_surface_i64.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-predicated-map-tail-fault-suppression
+source tests/spmd/predicated_map_tail_fault_suppression.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-private-helper-bool
+source tests/spmd/private_helper_bool.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-private-helper-effects
+source tests/spmd/private_helper_effects.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-private-helper-entry-uniform-float
+source tests/spmd/private_helper_entry_uniform_float.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-private-helper-f64
+source tests/spmd/private_helper_f64.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-private-helper-i64
+source tests/spmd/private_helper_i64.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-private-helper-mask-arg
+source tests/spmd/private_helper_mask_arg.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-private-helper-masked-load
+source tests/spmd/private_helper_masked_load.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-private-helper-store
+source tests/spmd/private_helper_store.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-private-helper-uniform-stack-f64
+source tests/spmd/private_helper_uniform_stack_f64.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-private-helper-uniform-stack-f64-wide
+source tests/spmd/private_helper_uniform_stack_f64_wide.tl
+mode scalar sse2 avx2
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-private-helper-uniform-stack
+source tests/spmd/private_helper_uniform_stack.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-private-uniform-call-clamp
+source tests/spmd/private_uniform_call_clamp.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-private-uniform-call-float
+source tests/spmd/private_uniform_call_float.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-private-uniform-call-numeric
+source tests/spmd/private_uniform_call_numeric.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-stdlib-math-abs
+source tests/spmd/stdlib_math_abs.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-stdlib-math-sqrt
+source tests/spmd/stdlib_math_sqrt.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-store-alias-i64
+source tests/spmd/store_alias_i64.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-tail-i32-add
+source tests/spmd/tail_i32_add.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-tail-i64-add
+source tests/spmd/tail_i64_add.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-uniform-zip-i64
+source tests/spmd/uniform_zip_i64.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-varying-match-enum-helper-reject
+source tests/spmd/varying_match_enum_helper_reject.tl
+mode scalar sse2
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-varying-match-enum-payload
+source tests/spmd/varying_match_enum_payload.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-varying-match-i64
+source tests/spmd/varying_match_i64.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-varying-while-f32-i32
+source tests/spmd/varying_while_f32_i32.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-varying-while-i64
+source tests/spmd/varying_while_i64.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-varying-while-nested-i64
+source tests/spmd/varying_while_nested_i64.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-word-shift-inactive-invalid
+source tests/spmd/word_shift_inactive_invalid.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0
+
+case c292-win64-xmm-word-shift-value-types
+source tests/spmd/word_shift_value_types.tl
+in asm
+metric win64-unsaved-callee-xmm-writes = 0

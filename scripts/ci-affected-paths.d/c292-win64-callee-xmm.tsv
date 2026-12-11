@@ -1,0 +1,6 @@
+path	required	advisory	reason
+tests/integration/c278_10962_prebuilt_spmd_and_or.tl	stage2-spmd-simd-comparison,stage2-sde-fallback-spmd-simd	@corpus	Win64 callee-saved xmm source in simd.d/c292-win64-callee-xmm.cases.
+tests/integration/spmd_math_classify.tl	stage2-spmd-simd-comparison,stage2-sde-fallback-spmd-simd	@corpus	Win64 callee-saved xmm source in simd.d/c292-win64-callee-xmm.cases.
+tests/integration/spmd_math_minmax.tl	stage2-spmd-simd-comparison,stage2-sde-fallback-spmd-simd	@corpus	Win64 callee-saved xmm source in simd.d/c292-win64-callee-xmm.cases.
+tests/integration/spmd_math_rounding.tl	stage2-spmd-simd-comparison,stage2-sde-fallback-spmd-simd	@corpus	Win64 callee-saved xmm source in simd.d/c292-win64-callee-xmm.cases.
+tests/integration/stdlib_math_mul_add.tl	stage2-spmd-simd-comparison,stage2-sde-fallback-spmd-simd	@corpus	Win64 callee-saved xmm source in simd.d/c292-win64-callee-xmm.cases.

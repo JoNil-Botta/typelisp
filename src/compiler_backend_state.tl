@@ -3322,8 +3322,15 @@
   21)
 (define compiler-backend-function-bool-direct-rsp-red-zone : i64
   22)
-(define compiler-backend-function-bool-count : i64
+
+;; Win64 SIMD scratch duty (set before regalloc). The SIMD backend writes the
+;; Win64 callee-saved %xmm14/%xmm15 as fixed scratch at every width, so a Win64
+;; function whose IR uses SIMD saves both in its prologue
+;; (compiler-backend-win64-simd-scratch-reg?).
+(define compiler-backend-function-bool-win64-simd-scratch : i64
   23)
+(define compiler-backend-function-bool-count : i64
+  24)
 (define compiler-backend-function-string-shrinkwrap-bare-label : i64
   0)
 (define compiler-backend-function-string-abort-site-path-asm : i64

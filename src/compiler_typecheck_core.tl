@@ -104785,7 +104785,9 @@
                 [(Extern _ _ extern-kind metadata ty)
                   (match (& (deref metadata))
                     [(ast.AstExternMetadata.Metadata (TypeLisp) _ _ _ _)
-                      extern-index]
+                      (match extern-kind
+                        [(Function) extern-index]
+                        [(Value) indirect])]
                     [_
                       (if (match extern-kind
                         [(Function) true]
@@ -105104,6 +105106,19 @@
                     (match annotation
                       [(Some ty) (Some (tc-resolve-type owner ty))]
                       [(No) (No)]))]
+                [(Extern _ _ extern-kind _ ty)
+                  (match extern-kind
+                    [(Function)
+                      (if called
+                        (match (tc-type-strip-region (tc-resolve-type owner ty))
+                          [(Func _ ret)
+                            (Some (tc-resolve-type owner (ast.ty-node-get ret)))]
+                          [_ (No)])
+                        (No))]
+                    [(Value)
+                      (if called
+                        (No)
+                        (Some (tc-resolve-type owner ty)))])]
                 [_ (No)])]
             [_ (No)]))))))
 
@@ -108810,7 +108825,10 @@
   (wild i64)
   (next-bucket i64)
   (track-unsafe bool)
-  (exempt-unsafes (__tl_dyn-array TcSpawnExemptUnsafe)))
+  (exempt-unsafes (__tl_dyn-array TcSpawnExemptUnsafe))
+  ;; Per declaration: whether safe code or TLI hydration registered it as an
+  ;; escaping spawn callback (not merely called directly from a lambda).
+  (callbacks (__tl_dyn-array bool)))
 
 (define (tc-spawn-scan-ptr [addr : i64]) : (MutPtr TcSpawnScanState)
   (unsafe
@@ -108819,6 +108837,15 @@
 (define (tc-spawn-scan-wild [addr : i64]) : i64
   (unsafe
     (deref (tc-spawn-scan-ptr addr)).wild))
+
+(define (tc-spawn-global-mark-callback! [addr : i64] [target : i64]) : unit
+  (let
+    [callbacks : (__tl_dyn-array bool)
+      (unsafe
+        (deref (tc-spawn-scan-ptr addr)).callbacks)]
+    (when
+      (and (>= target 0) (< target (array-length callbacks)))
+      (set! (array-ref callbacks target) true))))
 
 (define (tc-spawn-query-read [addr : i64]) : TcSpawnGlobalQuery
   (unsafe
@@ -109388,6 +109415,7 @@
                 (let
                   [bucket : i64
                     (tc-spawn-global-decl-bucket! ctx collector target)]
+                  (tc-spawn-global-mark-callback! collector.spawn-state target)
                   (global_effects.add-call!
                     (&mut collector.graph)
                     bucket
@@ -109484,7 +109512,7 @@
                     (& call-ty))]
                 (global_effects.add-call! (&mut collector.graph) index target)))))
         (when
-          (!= (bit-and row.effect-flags tli.tli-fn-arena-callback) 0)
+          (!= (bit-and row.effect-flags tli.tli-fn-spawn-callback) 0)
           (let
             [bucket : i64
               (tc-spawn-global-func-node!
@@ -109492,6 +109520,7 @@
                 collector
                 ty
                 (tc-spawn-scan-wild collector.spawn-state))]
+            (tc-spawn-global-mark-callback! collector.spawn-state index)
             (global_effects.add-call! (&mut collector.graph) bucket index))))
       true)))
 
@@ -109812,7 +109841,8 @@
           (+ count 1)
           (+ (+ count 2) queries)
           track-unsafe
-          (__tl_make-array TcSpawnExemptUnsafe 0)))]
+          (__tl_make-array TcSpawnExemptUnsafe 0)
+          (__tl_make-array bool count)))]
     [scan-addr : i64
       (cast
         (unsafe
@@ -146049,10 +146079,13 @@
     [(Ok decl)
       (match (ast.ast-decl-unwrapped (& decl))
         [(or (DefFn _ _ _ _ _ _) (DefDispatch _ _ _)) index]
-        [(Extern _ _ _ metadata _)
+        [(Extern _ _ extern-kind metadata _)
           (match (ast.ast-extern-metadata-abi
             (ast.ast-extern-metadata-box-shared-view metadata))
-            [(TypeLisp) index]
+            [(TypeLisp)
+              (match extern-kind
+                [(Function) index]
+                [(Value) indirect])]
             [_ -1])]
         [(or (DefStruct _ _ _ _ _) (DefStructLifetimes _ _ _ _ _ _)
              (DefEnum _ _ _ _) (DefEnumLifetimes _ _ _ _ _))

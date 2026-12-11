@@ -699,6 +699,7 @@ surface:tl_profile_alloc_live	builtin/fixed	-	-	compiler-private	unassessed	unas
 surface:tl_profile_alloc_peak	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	runtime-symbol	unassessed	src/compiler_builtin_ids.tl
 surface:tl_profile_alloc_reset_peak	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	runtime-symbol	unassessed	src/compiler_builtin_ids.tl
 surface:tl_profile_alloc_total	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	runtime-symbol	unassessed	src/compiler_builtin_ids.tl
+surface:tl_region_escape_reset	builtin/fixed	-	-	compiler-private	conditional	unavailable	SPEC.md#5.16	E0201	lifetime-ownership	Use the entry mark of the current arena. On an ordinary arena, ensure no value allocated since the mark remains live.	-	-	runtime-symbol	linux-x86_64,windows-x86_64	src/compiler_builtin_ids.tl
 surface:tl_region_mark	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	runtime-symbol	unassessed	src/compiler_builtin_ids.tl
 surface:tl_region_reset	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	runtime-symbol	unassessed	src/compiler_builtin_ids.tl
 surface:tl_shift_abort	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	runtime-symbol	unassessed	src/compiler_builtin_ids.tl

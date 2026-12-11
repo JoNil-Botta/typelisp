@@ -41,7 +41,7 @@ The ledger producer resolves calls and declaration identities for its checked ro
 
 ### Source operations
 
-Identities in the [checked policy](../tools/public-language-surface/policy.tsv): 766. 673 have unassessed safety. 0 compiler-private fallback names are reachable from ordinary source. The table includes classified safety rows and private fallbacks. For every other ID, the policy supplies its compiler spelling, defining sites and ordinary-source classification.
+Identities in the [checked policy](../tools/public-language-surface/policy.tsv): 767. 673 have unassessed safety. 0 compiler-private fallback names are reachable from ordinary source. The table includes classified safety rows and private fallbacks. For every other ID, the policy supplies its compiler spelling, defining sites and ordinary-source classification.
 
 | Surface ID | Class | Safety | Ordinary source | Evidenced route or target | Risk and obligation | Defining sites |
 |---|---|---|---|---|---|---|
@@ -142,6 +142,7 @@ Identities in the [checked policy](../tools/public-language-surface/policy.tsv):
 | `surface:substring` | stdlib | unsafe | unassessed | linux-x86_64,windows-x86_64 | memory-read / The source must remain initialized and readable for the full selected byte range. | [builtin/fixed,stdlib/runtime.tl/linux-x86_64/unsafe,stdlib/runtime.tl/windows-x86_64/unsafe](../stdlib/runtime.tl) |
 | `surface:syscall` | public | unsafe | conditional | unshadowed-call | host-call / Observe the target syscall ABI and uphold each kernel argument and buffer contract. | [builtin/ctfe,builtin/unsafe-call,lsp/builtin,typechecker/process-entry,typechecker/unsafe-context/tc-builtin-start,typechecker/unsafe-context/tc-syscall-type](../src/compiler_typecheck_core.tl) |
 | `surface:tl_alloc_tail` | compiler-private | safe | unavailable | linux-x86_64,windows-x86_64 | - / - | [builtin/fixed](../src/compiler_builtin_ids.tl) |
+| `surface:tl_region_escape_reset` | compiler-private | conditional | unavailable | linux-x86_64,windows-x86_64 | lifetime-ownership / Use the entry mark of the current arena. On an ordinary arena, ensure no value allocated since the mark remains live. | [builtin/fixed](../src/compiler_builtin_ids.tl) |
 | `surface:tls-current-arena-set!` | public | unsafe | conditional | unshadowed-call | arena-lifetime / Install a valid live arena and restore the previous thread-local arena before retirement. | [builtin/fixed,builtin/unsafe-call,typechecker/unsafe-context/tc-builtin-start](../src/compiler_typecheck_core.tl) |
 | `surface:volatile-load` | public | unsafe | conditional | unshadowed-call | volatile-memory / Provide live aligned storage with appropriate access rights. Volatile access supplies no synchronization. | [builtin/unsafe-call](../src/compiler_builtin_ids.tl) |
 | `surface:volatile-store!` | public | unsafe | conditional | unshadowed-call | volatile-memory / Provide live aligned storage with appropriate access rights. Volatile access supplies no synchronization. | [builtin/unsafe-call](../src/compiler_builtin_ids.tl) |

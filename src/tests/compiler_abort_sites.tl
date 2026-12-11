@@ -3,6 +3,7 @@
 (import compiler_intern_state as cis)
 (import compiler_optimize as opt)
 (import compiler_ast_types as ast)
+(import compiler_ir_types as ir)
 (import token)
 (import stdlib.io)
 (import stdlib.string)
@@ -55,6 +56,12 @@
             (ast.ast-node-pool-context-type-retire! (& pools))
             (ast.ast-node-pool-context-reset-to! pools 0 0)
             0)]
+        [(string.eq operation "payload")
+          (let
+            [payload : i64 (ir.compiler-ir-payload "minted in another pool")]
+            (ast.ast-node-pool-reader-use!
+              (ast.ast-node-pool-context-new-with-capacities 1 1))
+            (ir.compiler-ir-payload-length payload))]
         [(string.eq operation "valid")
           (let
             [env : opt.OptSsaRenameEnv

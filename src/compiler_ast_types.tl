@@ -3273,6 +3273,8 @@
 ;; replay re-finds its lists instead of growing the store. A fresh pool starts
 ;; with an empty store, `ast-type-pool-dedup-copy!` copies it verbatim into a
 ;; clone (ids carry over), and compaction re-interns lists into its destination.
+;; IR payload bytes are lists too (`compiler-ir-payload`). Growth leaves the old
+;; buffer in the pool's storage arena, so a view of one lives as long as the pool.
 (define ast-type-pool-list-store-slot : i64
   ast-node-pool-max-segments)
 

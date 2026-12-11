@@ -349,23 +349,13 @@
         (arena.from-raw-handle generation))
       (let
         [slots : (__tl_dyn-array String) (__tl_make-array String capacity)]
-        [index : (__tl_dyn-array i64) (__tl_make-array i64 (* 2 capacity))]
-        [position : i64 0]
-        (while (< position (array-length index))
-          (set! (array-ref index position) -1)
-          (+= position 1))
+        [index : (__tl_dyn-array i64)
+          (compiler-ir-spelling-empty-index (* 2 capacity))]
         (for [id (iterator.range 0 compiler-ir-label-count)]
           (set!
             (array-ref slots id)
             (compiler-ir-array-shared-view compiler-ir-label-slots id))
-          ;; Spellings are distinct, so each id takes the first empty
-          ;; position of its probe sequence.
-          (set!
-            position
-            (compiler-ir-label-home (& (array-ref slots id)) (& index)))
-          (while (>= (array-ref index position) 0)
-            (set! position (bit-and (+ position 1) (- (array-length index) 1))))
-          (set! (array-ref index position) id))
+          (compiler-ir-spelling-index-place! (&mut index) (& slots) id))
         (set! compiler-ir-label-slots slots)
         (set! compiler-ir-label-index index)))
     (set! compiler-ir-label-generation-arena-handle generation)
@@ -382,22 +372,35 @@
     [hash : i64 (hash.string-key name)]
     (bit-and (bit-xor hash (shr hash 15)) (- (array-length index) 1))))
 
-;; The index position holding `name`'s id, or the empty position where it
-;; would go.
-(define (compiler-ir-label-position [name : (& name str)]) : i64
+;; The position in `index` holding `name`'s id in `slots`, or the empty position
+;; where it would go.
+(define (compiler-ir-spelling-position
+  [name : (& name str)]
+  [index : (& index (__tl_dyn-array i64))]
+  [slots : (& slots (__tl_dyn-array String))]) : i64
   (let
-    [mask : i64 (- (array-length compiler-ir-label-index) 1)]
-    [position : i64 (compiler-ir-label-home name (& compiler-ir-label-index))]
+    [mask : i64 (- (array-length index) 1)]
+    [position : i64 (compiler-ir-label-home name index)]
     [found : bool false]
     (while (not found)
       (let
-        [id : i64 (array-ref compiler-ir-label-index position)]
-        (if (< id 0)
+        [id : i64 (array-ref index position)]
+        (if (or (< id 0) (string.eq (& (array-ref slots id)) name))
           (set! found true)
-          (if (string.eq (& (array-ref compiler-ir-label-slots id)) name)
-            (set! found true)
-            (set! position (bit-and (+ position 1) mask))))))
+          (set! position (bit-and (+ position 1) mask)))))
     position))
+
+(define (compiler-ir-label-position [name : (& name str)]) : i64
+  (compiler-ir-spelling-position
+    name
+    (& compiler-ir-label-index)
+    (& compiler-ir-label-slots)))
+
+(define (compiler-ir-symbol-position [name : (& name str)]) : i64
+  (compiler-ir-spelling-position
+    name
+    (& compiler-ir-symbol-index)
+    (& compiler-ir-symbol-slots)))
 
 ;; The spellings outlive every lowering/optimizer scratch arena and every intern
 ;; floor reset -- an id handed to the backend must still render -- so they are
@@ -579,10 +582,7 @@
 
 ;; Storage. Each spelling is copied once, into the symbol arena below: `slots`
 ;; holds it and `index` is an open-addressing table keyed by the spelling's hash
-;; and compared against `slots`. The same slots also hold the IR's interned
-;; payloads (`compiler-ir-payload`), so an index entry is `slot * 2` for a
-;; symbol and `slot * 2 + 1` for a payload: one spelling can be both, and a
-;; payload never answers a symbol lookup.
+;; and compared against `slots`.
 (define compiler-ir-symbol-slots : (__tl_dyn-array String)
   (__tl_make-array String 1024))
 (define compiler-ir-symbol-count : i64
@@ -594,24 +594,24 @@
 (define compiler-ir-symbol-seeded : bool
   false)
 
-(define (compiler-ir-symbol-empty-index [capacity : i64]) : (__tl_dyn-array i64)
+(define (compiler-ir-spelling-empty-index [capacity : i64]) : (__tl_dyn-array
+    i64)
   (let
     [index : (__tl_dyn-array i64) (__tl_make-array i64 capacity)]
     (for [position (iterator.range 0 capacity)]
       (set! (array-ref index position) -1))
     index))
 
-;; `entry` into the first empty position of its probe sequence in `index`.
-(define (compiler-ir-symbol-index-place!
+;; `slot`, whose spelling `index` lacks, into its first empty probe position.
+(define (compiler-ir-spelling-index-place!
   [index : (&mut (__tl_dyn-array i64))]
   [slots : (& (__tl_dyn-array String))]
-  [entry : i64]) : unit
+  [slot : i64]) : unit
   (let
-    [position : i64
-      (compiler-ir-label-home (& (array-ref slots (shr entry 1))) index)]
+    [position : i64 (compiler-ir-label-home (& (array-ref slots slot)) index)]
     (while (>= (array-ref index position) 0)
       (set! position (bit-and (+ position 1) (- (array-length index) 1))))
-    (set! (array-ref index position) entry)))
+    (set! (array-ref index position) slot)))
 
 ;; Called inside the symbol arena when `slots` is full.
 (define (compiler-ir-symbol-grow!) : unit
@@ -619,16 +619,16 @@
     [old-len : i64 (array-length compiler-ir-symbol-slots)]
     [next : (__tl_dyn-array String) (__tl_make-array String (* old-len 2))]
     [index : (__tl_dyn-array i64)
-      (compiler-ir-symbol-empty-index (* old-len 4))]
+      (compiler-ir-spelling-empty-index (* old-len 4))]
     (for [slot (iterator.range 0 old-len)]
       (set!
         (array-ref next slot)
         (owned_view.compiler-owned-element-view compiler-ir-symbol-slots slot)))
     (for [position (iterator.range 0 (array-length compiler-ir-symbol-index))]
       (let
-        [entry : i64 (array-ref compiler-ir-symbol-index position)]
-        (if (>= entry 0)
-          (compiler-ir-symbol-index-place! (&mut index) (& next) entry)
+        [slot : i64 (array-ref compiler-ir-symbol-index position)]
+        (if (>= slot 0)
+          (compiler-ir-spelling-index-place! (&mut index) (& next) slot)
           unit)))
     (set! compiler-ir-symbol-slots next)
     (set! compiler-ir-symbol-index index)))
@@ -658,34 +658,13 @@
         (unsafe
           (arena.from-raw-handle (compiler-ir-symbol-arena)))
         (set! compiler-ir-symbol-slots (__tl_make-array String 1024))
-        (set! compiler-ir-symbol-index (compiler-ir-symbol-empty-index 2048)))
+        (set! compiler-ir-symbol-index (compiler-ir-spelling-empty-index 2048)))
       (set! compiler-ir-symbol-count 0)
       (set! compiler-ir-symbol-seeded true))))
 
 (define (compiler-ir-symbol [name : String]) : i64
   (compiler-ir-symbol-seed!)
   (compiler-ir-symbol-lookup name))
-
-;; The index position holding `name` with entry kind `kind` (0 symbol,
-;; 1 payload), or the empty position where it would go.
-(define (compiler-ir-symbol-position [name : (& name str)] [kind : i64]) : i64
-  (let
-    [mask : i64 (- (array-length compiler-ir-symbol-index) 1)]
-    [position : i64 (compiler-ir-label-home name (& compiler-ir-symbol-index))]
-    [found : bool false]
-    (while (not found)
-      (let
-        [entry : i64 (array-ref compiler-ir-symbol-index position)]
-        (if (or
-          (< entry 0)
-          (and
-            (= (bit-and entry 1) kind)
-            (string.eq
-              (& (array-ref compiler-ir-symbol-slots (shr entry 1)))
-              name)))
-          (set! found true)
-          (set! position (bit-and (+ position 1) mask)))))
-    position))
 
 ;; Resolution order, and the reason for it: this table's own answer first, so a
 ;; spelling it has already answered for never changes id; then the intern pool's
@@ -697,10 +676,10 @@
 ;; pool says.
 (define (compiler-ir-symbol-lookup [name : String]) : i64
   (let
-    [position : i64 (compiler-ir-symbol-position (& name) 0)]
-    [entry : i64 (array-ref compiler-ir-symbol-index position)]
-    (if (>= entry 0)
-      (+ (compiler-ir-symbol-base) (shr entry 1))
+    [position : i64 (compiler-ir-symbol-position (& name))]
+    [slot : i64 (array-ref compiler-ir-symbol-index position)]
+    (if (>= slot 0)
+      (+ (compiler-ir-symbol-base) slot)
       (let
         [pooled : i64
           (ci.intern-generated-canonical-name-existing
@@ -708,21 +687,17 @@
         (if (>= pooled 0)
           pooled
           (compiler-ir-symbol-domain-id-for-index
-            (compiler-ir-symbol-slot-mint! (& name) 0 position)))))))
+            (compiler-ir-symbol-slot-mint! (& name) position)))))))
 
 ;; A fresh id for `name` even when it already has one; lookups of `name` answer
 ;; the fresh id from then on.
 (define (compiler-ir-symbol-mint! [name : (& str)]) : i64
   (compiler-ir-symbol-domain-id-for-index
-    (compiler-ir-symbol-slot-mint! name 0 (compiler-ir-symbol-position name 0))))
+    (compiler-ir-symbol-slot-mint! name (compiler-ir-symbol-position name))))
 
 ;; Copies `name` into a fresh slot, enters it at `position` (from
-;; `compiler-ir-symbol-position` for `kind`, replacing what it holds) and
-;; returns the slot.
-(define (compiler-ir-symbol-slot-mint!
-  [name : (& str)]
-  [kind : i64]
-  [position : i64]) : i64
+;; `compiler-ir-symbol-position`, replacing what it holds) and returns the slot.
+(define (compiler-ir-symbol-slot-mint! [name : (& str)] [position : i64]) : i64
   (let
     [slot : i64 compiler-ir-symbol-count]
     [at : i64 position]
@@ -736,20 +711,18 @@
         unit
         (begin
           (compiler-ir-symbol-grow!)
-          (set! at (compiler-ir-symbol-position name kind))))
+          (set! at (compiler-ir-symbol-position name))))
       (set! (array-ref compiler-ir-symbol-slots slot) (string.copy name)))
-    (set! (array-ref compiler-ir-symbol-index at) (+ (* slot 2) kind))
+    (set! (array-ref compiler-ir-symbol-index at) slot)
     (set! compiler-ir-symbol-count (+ slot 1))
     slot))
 
-;: Number of slots this table has filled, symbols and payloads together. Dense
-;: slot indices cover [0, count).
+;: Number of slots this table has filled. Dense slot indices cover [0, count).
 (define (compiler-ir-symbol-count-value) : i64
   compiler-ir-symbol-count)
 
 ;: True for the ids this table minted. Domain membership alone is insufficient:
-;: the unallocated payload tail must never index the table. Payload ids live in
-;: their own domain, so they are never owned symbols.
+;: the unallocated tail must never index the table.
 (define (compiler-ir-symbol-owned? [symbol : i64]) : bool
   (and
     (compiler-ir-symbol-domain? symbol)
@@ -757,40 +730,56 @@
 
 ;; String, byte and static-array payloads of `CompilerIrValue`, interned so the
 ;; value stays a scalar `Copy` word. Equal bytes get equal ids, so payload
-;; equality is id equality. The bytes share the symbol table's slots and arena,
-;; so a payload id stays valid across every module, scratch arena and intern
-;; reset of the process; only its bytes ever cross a process boundary.
-(define (compiler-ir-payload-base) : i64
-  (ci.intern-ir-payload-domain-base))
-
+;; equality is id equality. A payload is a list `[byte length, bytes...]` in the
+;; list store of the reader's type pool, so it lives and is copied with the types
+;; of its IR; only its bytes leave the pool.
 (define (compiler-ir-payload [text : (& str)]) : i64
-  (compiler-ir-symbol-seed!)
   (let
-    [position : i64 (compiler-ir-symbol-position text 1)]
-    [entry : i64 (array-ref compiler-ir-symbol-index position)]
-    (+
-      (compiler-ir-payload-base)
-      (if (>= entry 0)
-        (shr entry 1)
-        (compiler-ir-symbol-slot-mint! text 1 position)))))
+    [length : i64 (string.string-length text)]
+    [count : i64 (compiler-ir-payload-word-count length)]
+    (with-scratch
+      (let
+        [words : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+        (set! (array-ref words 0) length)
+        (unsafe
+          (string.str-copy-borrowed-bytes-into
+            text
+            (ptr-cast (ptr-offset (__tl_array-data words) 1) : (MutPtr u8))
+            0
+            length)
+          (ast.ast-id-list-intern (& words) count))))))
 
-;; The slot holding `payload`'s bytes. Aborts for an id outside
-;; [base, base + count): only ids this table minted may index its slots.
-(define (compiler-ir-payload-slot [payload : i64]) : i64
+(define (compiler-ir-payload-word-count [length : i64]) : i64
+  (+ (shr (+ length 7) 3) 1))
+
+;; The words of `payload` in the reader's type pool. Aborts unless that pool holds
+;; a list of this shape under the id.
+(define (compiler-ir-payload-words [payload : i64]) : (MutPtr i64)
   (let
-    [slot : i64 (- payload (compiler-ir-payload-base))]
-    (if (or (< slot 0) (>= slot compiler-ir-symbol-count))
-      (ci.intern-runtime-abort-string "tl: IR payload id outside the table\n")
-      slot)))
+    [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    (unsafe
+      (if (and
+        (ast.ast-type-list-store-valid? bases payload)
+        (> (ast.ast-type-list-store-len bases payload) 0)
+        (=
+          (ast.ast-type-list-store-len bases payload)
+          (compiler-ir-payload-word-count
+            (ast.ast-type-list-store-get bases payload 0))))
+        (ptr-offset (ast.ast-type-list-store-words bases) (+ payload 1))
+        (ci.intern-runtime-abort-string "tl: IR payload id outside the pool\n")))))
 
+;; A view of `payload`'s bytes, valid until its pool is destroyed.
 (define (compiler-ir-payload-text [payload : i64]) : String
-  (compiler-ir-array-shared-view
-    compiler-ir-symbol-slots
-    (compiler-ir-payload-slot payload)))
+  (unsafe
+    (let
+      [words : (MutPtr i64) (compiler-ir-payload-words payload)]
+      (string-from-bytes
+        (ptr-cast (ptr-offset words 1) : (Ptr u8))
+        (ptr-read words)))))
 
 (define (compiler-ir-payload-length [payload : i64]) : i64
-  (string.string-length
-    (& (array-ref compiler-ir-symbol-slots (compiler-ir-payload-slot payload)))))
+  (unsafe
+    (ptr-read (compiler-ir-payload-words payload))))
 
 ;; Variants 0..4 (`Var`, `Global`, `GlobalAddr`, `Function`, `RuntimeGlobal`)
 ;; are kept contiguous and aligned with `CompilerIrUseKind` tags 0..4 so

@@ -1033,7 +1033,13 @@
   (let
     [cfgs : sym_i64_env.SymI64Env
       (driver.compiler-driver-target-cfgs target (cfg_core.compiler-cfg-empty))]
-    [pools : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
+    ;; Each example's types and IR payloads die with its own pools.
+    [home-pools : ast.AstPoolSelection (ast.ast-pool-selection-save)]
+    [pools : ast.AstNodePoolContext
+      (driver.compiler-driver-state-new-checked-lower-pools)]
+    [_install : unit
+      (unsafe
+        (ast.ast-node-pool-context-install! pools))]
     [result : build_run_core.ResultSourceToolString
       (match (driver.compiler-driver-load-source-with-runtime-with-pools
         (string.copy virtual-path)
@@ -1079,7 +1085,13 @@
               (doc-test-diagnostic-err virtual-path code (deref diag))])]
         [(Err diag) (doc-test-diagnostic-err virtual-path code (deref diag))])]
     (driver.compiler-driver-state-clear-pool-backed-caches!)
-    (driver.compiler-driver-reset-file-state!)
+    (let
+      [retired : ast.AstNodePoolContext
+        (ast.ast-node-pool-context-capture-active)]
+      (driver.compiler-driver-reset-file-state!)
+      (unsafe
+        (ast.ast-pool-selection-restore! home-pools))
+      (driver.compiler-driver-state-destroy-uncommitted-pools! retired))
     result))
 
 (define (doc-test-emit-package-runnable-in-scope

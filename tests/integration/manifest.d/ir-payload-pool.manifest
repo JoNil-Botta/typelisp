@@ -1,0 +1,4 @@
+# #11509: an IR payload id aborts under another type pool, and distinct literals compiled in one process are not retained.
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+compiler_abort_payload|all|0,1,2|src/tests/compiler_abort_sites.tl|134|-|payload|compiler_abort.tl compiler_intern.tl compiler_intern_state.tl compiler_optimize.tl compiler_ast_types.tl token.tl stdlib/io.tl stdlib/string.tl compiler_ir_return_storage.tl|stage-stdlib+expected-stderr:tl: IR payload id outside the pool\n
+ir_payload_memory|all|-|src/tests/ir_payload_memory_smoke.tl|42|-|-|test_cli_core_tests.tl compiler_ast_types_tests.tl compiler_intern_tests.tl|-

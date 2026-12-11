@@ -1526,7 +1526,10 @@ leaf still compiles and executes its test each time; all eight measured entries
 must retain at most 1 MiB in total. This also covers repeated unbound-name
 snapshot recording and clearing after implicit global storage copies acquire
 program lifetime; the snapshot container must be reused. The native integration
-manifest runs it on both hosts. `test_cli_entry_state_smoke.tl` checks parent selectors and explicit intern
+manifest runs it on both hosts. `ir_payload_memory_smoke.tl` compiles
+sources that differ only in a 24 KB literal through batch entries and runnable
+doctests; a distinct literal may not retain more than a repeated one, because IR
+payload bytes live in the compile's type pool. `test_cli_entry_state_smoke.tl` checks parent selectors and explicit intern
 bindings after success/error scalar results, and verifies copied cache hits and
 misses survive cache reset after the caller scratch arena has been destroyed.
 Macro hygiene retirement requires no active root; the debug runtime permits that explicit

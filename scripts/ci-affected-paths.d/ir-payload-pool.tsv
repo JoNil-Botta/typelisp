@@ -1,0 +1,2 @@
+path	required	advisory	reason
+src/tests/ir_payload_memory_smoke.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@compiler	Declared primary source or suite member in the reviewed fixture inventories.

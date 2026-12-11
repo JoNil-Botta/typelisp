@@ -132711,6 +132711,9 @@
       (ast.ast-node-pool-context-type-segment-bases pools)]
     [prev-library-mode? : bool opt-inline-library-mode?]
     [_set-lib : unit (set! opt-inline-library-mode? request.library-mode?)]
+    [prev-reader? : bool ast.ast-node-pool-reader-explicit?]
+    [prev-reader : ast.AstNodePoolContext ast.ast-node-pool-reader-context]
+    [_set-reader : unit (ast.ast-node-pool-reader-use! pools)]
     [result : CompilerOptimizedProgram
       (optimize-program-with-context
         pools
@@ -132732,6 +132735,9 @@
         request.input-chunk-bounds
         request.external-summaries)]
     [_restore-lib : unit (set! opt-inline-library-mode? prev-library-mode?)]
+    (if prev-reader?
+      (ast.ast-node-pool-reader-use! prev-reader)
+      (ast.ast-node-pool-reader-clear!))
     result))
 
 ;; The entry with the installed reader's pools, as tests and standalone tools

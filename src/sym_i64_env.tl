@@ -22,20 +22,22 @@
 (defstruct SymI64Env
   (store-address u64)
   (head i64)
-  ;; Keep this handle on the aggregate-memory ABI path. Exact two-word structs
-  ;; are register-flattened, which can interleave their fields with adjacent
-  ;; aggregate parameters during self-hosting.
-  (abi-reserved i64))
+  ;; Keep this handle on the aggregate-memory ABI path (3 words) while using
+  ;; the third word as a conservative 64-bit Bloom filter over bound keys.
+  (key-bloom i64))
 
 (defenum SymI64View
   (SymI64ViewNil)
   (SymI64ViewBind i64 i64 SymI64Env))
 
+(define (sym-i64-key-mask [k : i64]) : i64
+  (cast (shl (cast 1 : u64) (bit-and (cast k : u64) 63)) : i64))
+
 ;; Persistent environment snapshots are scalar handles into append-only arena
-;; storage. Copying the two scalar fields preserves the snapshot head without
-;; duplicating any owned aggregate.
+;; storage. Copying the scalar fields preserves the snapshot head and Bloom
+;; filter without duplicating any owned aggregate.
 (define (sym-i64-shared-view [e : (& e SymI64Env)]) : SymI64Env
-  (SymI64Env e.store-address e.head 0))
+  (SymI64Env e.store-address e.head e.key-bloom))
 
 (define (sym-i64-store-read [address : u64]) : SymI64Store
   (unsafe
@@ -114,7 +116,7 @@
     [store : SymI64Store (sym-i64-store-read address)]
     [head : i64 (sym-i64-store-push! (&mut store) (SymI64Binding k v e.head))]
     (sym-i64-store-write! address store)
-    (SymI64Env address head 0)))
+    (SymI64Env address head (bit-or e.key-bloom (sym-i64-key-mask k)))))
 
 (define (sym-i64-view [e : SymI64Env]) : SymI64View
   (if (< e.head 0)
@@ -128,7 +130,7 @@
       (SymI64ViewBind
         binding.key
         binding.value
-        (SymI64Env e.store-address binding.parent 0)))))
+        (SymI64Env e.store-address binding.parent e.key-bloom)))))
 
 ;; The head binding without building a view or its rest environment. An empty
 ;; environment yields `(SymI64Binding missing-key 0 -1)`.
@@ -143,53 +145,44 @@
 ; Store mutation checks every appended index against array capacity. Lookups
 ; then follow only those stored head/parent indices, so their raw reads retain
 ; the same bounds invariant without paying a dynamic check on every parent hop.
+(define (sym-i64-find-slot [e : (& e SymI64Env)] [k : i64]) : u64
+  (if (= (bit-and e.key-bloom (sym-i64-key-mask k)) 0)
+    0
+    (unsafe
+      (let
+        [cursor : i64 e.head]
+        (if (< cursor 0)
+          0
+          (let
+            [bindings : (Ptr SymI64Binding)
+              (ptr-cast
+                (__tl_array-data
+                  (deref (int->ptr e.store-address : (Ptr SymI64Store))).slots)
+                : (Ptr SymI64Binding))]
+            (while (>= cursor 0)
+              (let
+                [slot : (Ptr SymI64Binding) (ptr-offset bindings cursor)]
+                (if (= (deref slot).key k)
+                  (return (ptr->int slot))
+                  (set! cursor (deref slot).parent))))
+            0))))))
+
 (define (sym-i64-lookup-id [e : (& e SymI64Env)] [k : i64]) : option_i64.Option
-  (if (= e.store-address 0)
-    None
-    (let
-      [store : SymI64Store (sym-i64-store-read e.store-address)]
-      [cursor : i64 e.head]
-      [bindings : (Ptr SymI64Binding) (sym-i64-store-bindings (& store))]
-      (while (>= cursor 0)
-        (let
-          [binding : SymI64Binding
-            (unsafe
-              (ptr-read (ptr-offset bindings cursor)))]
-          (if (= binding.key k)
-            (return (Some binding.value))
-            (set! cursor binding.parent))))
-      None)))
+  (let
+    [slot : u64 (sym-i64-find-slot e k)]
+    (if (= slot 0)
+      None
+      (Some
+        (unsafe
+          (deref (int->ptr slot : (Ptr SymI64Binding))).value)))))
 
 (define (sym-i64-lookup-id-or [e : (& e SymI64Env)] [k : i64] [fallback : i64]) : i64
-  (if (= e.store-address 0)
-    fallback
-    (let
-      [store : SymI64Store (sym-i64-store-read e.store-address)]
-      [cursor : i64 e.head]
-      [bindings : (Ptr SymI64Binding) (sym-i64-store-bindings (& store))]
-      (while (>= cursor 0)
-        (let
-          [binding : SymI64Binding
-            (unsafe
-              (ptr-read (ptr-offset bindings cursor)))]
-          (if (= binding.key k)
-            (return binding.value)
-            (set! cursor binding.parent))))
-      fallback)))
+  (let
+    [slot : u64 (sym-i64-find-slot e k)]
+    (if (= slot 0)
+      fallback
+      (unsafe
+        (deref (int->ptr slot : (Ptr SymI64Binding))).value))))
 
 (define (sym-i64-contains-id [e : (& e SymI64Env)] [k : i64]) : bool
-  (if (= e.store-address 0)
-    false
-    (let
-      [store : SymI64Store (sym-i64-store-read e.store-address)]
-      [cursor : i64 e.head]
-      [bindings : (Ptr SymI64Binding) (sym-i64-store-bindings (& store))]
-      (while (>= cursor 0)
-        (let
-          [binding : SymI64Binding
-            (unsafe
-              (ptr-read (ptr-offset bindings cursor)))]
-          (if (= binding.key k)
-            (return true)
-            (set! cursor binding.parent))))
-      false)))
+  (!= (sym-i64-find-slot e k) 0))

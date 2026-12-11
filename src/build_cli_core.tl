@@ -5908,6 +5908,10 @@
               (build-package-transcript-field
                 "runtime artifact tool"
                 "typelisp-static-pe-v1")]
+            [(build_run_core.source-tool-linux-crt-entry? target link-inputs)
+              (build-package-transcript-field
+                "runtime artifact tool"
+                "typelisp-dynamic-elf-v1")]
             [(build_run_core.source-tool-static-elf? target link-inputs)
               (str_cat.str-cat
                 (build-package-transcript-field

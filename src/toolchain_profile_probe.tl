@@ -79,7 +79,9 @@
   (total-ms i64)
   (total-output-bytes i64))
 
-;: Setup-only discovery authority. Ordinary build, run, test and link code
+;: Discovery authority. The setup actions and `typelisp build`'s native
+;: dynamic link (`native-link-discovery-authority`, which probes the C driver
+;: that link replaces) hold it; every other build, run, test and link path
 ;: holds `no-discovery-authority`, which makes every probe launch fail.
 (defstruct ProbeAuthority
   (granted bool (:opaque)))
@@ -178,6 +180,11 @@
 
 ;: Grant probe launches to an explicit setup or import action.
 (define (setup-discovery-authority) : ProbeAuthority
+  (ProbeAuthority true))
+
+;: Grant probe launches to `typelisp build`'s native dynamic link, which
+;: derives its sealed toolchain profile from the configured C driver.
+(define (native-link-discovery-authority) : ProbeAuthority
   (ProbeAuthority true))
 
 ;: The authority held by ordinary operations: every launch fails.

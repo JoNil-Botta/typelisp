@@ -91,19 +91,31 @@ assert_events() {
     }
 }
 
-# A foreign link request must reach the host-linker branch and fail to spawn.
-# On Windows the Linux C-driver override names an absolute missing executable,
-# since CreateProcess can search locations beyond PATH.
+# A foreign link request must reach the host-linker branch and fail to spawn;
+# for Linux it is the internal dynamic link (C282), which fails closed when
+# the C driver it takes its sealed profile from is missing. On Windows the
+# Linux C-driver override names an absolute missing executable, since
+# CreateProcess can search locations beyond PATH.
 if denied_build single.tl --link-lib typelisp_cross_denial_control -o "denied$exe" \
     > denial.events 2> denial.stderr; then
     fail "the denied host linker unexpectedly ran"
 fi
 test ! -e "denied$exe"
-assert_events denial --arg missing 'tool-must-not-run.exe' '
-    any(.[]; .kind == "native-tool" and .target == $target and .role == "linker"
-        and (.tool | endswith($missing)) and .exit_code == null)
-    and any(.[]; .kind == "command-status" and .command == "build" and .exit_code != 0)
-'
+if [ "$target" = linux-x86_64 ]; then
+    assert_events denial '
+        any(.[]; .kind == "native-tool" and .target == $target and .role == "linker"
+            and .tool == "typelisp-dynamic-elf-v1" and .exit_code == 1)
+        and any(.[]; .kind == "command-status" and .command == "build" and .exit_code != 0)
+    '
+    grep -Fq 'toolchain discovery of' denial.stderr \
+        || fail "the missing C driver was not reported ($NL_BOOTSTRAP_TARGET -> $target)"
+else
+    assert_events denial --arg missing 'tool-must-not-run.exe' '
+        any(.[]; .kind == "native-tool" and .target == $target and .role == "linker"
+            and (.tool | endswith($missing)) and .exit_code == null)
+        and any(.[]; .kind == "command-status" and .command == "build" and .exit_code != 0)
+    '
+fi
 echo "[cross-static-link] verified host linker spawn denial ($NL_BOOTSTRAP_TARGET -> $target)"
 
 require_link() {

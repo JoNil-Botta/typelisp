@@ -357,10 +357,10 @@ expect "$WORK/crt-typelisp.view" '^R R_X86_64_JUMP_SLOT getpid@GLIBC_2\.2\.5$'
 # libc.so, crtend.o and crtn.o, at GNU ld's fixed base. A gcc -fno-pie object
 # copies `stdout`, takes `puts`'s address as a 32-bit immediate and a data
 # word (one canonical PLT entry, hashed for the loader), calls libm's `cos`
-# and runs a constructor. A TypeLisp object in the executable code model links
-# with the prebuilt stdlib archive, whose jump tables hold R_X86_64_32S and
-# R_X86_64_32 addresses, and its abort row table. Both run as ld.lld's
-# -no-pie links do, with the same loader view, and no text relocation.
+# and runs a constructor; it runs as ld.lld's -no-pie link does, with the same
+# loader view. A TypeLisp program in the executable code model links with the
+# prebuilt stdlib archive, whose jump tables hold R_X86_64_32S and R_X86_64_32
+# addresses, and its abort row table. Neither image has a text relocation.
 CRT1=$(crt crt1.o); EXEC_BEGIN=$(crt crtbegin.o); EXEC_END=$(crt crtend.o)
 LIBM=$(crt libm.so); LIBM_PROFILE=
 if grep -q '^GROUP' "$LIBM"; then
@@ -390,39 +390,41 @@ if [ ! -s "$sysroot/lib/x86_64-unknown-linux-gnu/stdlib.tli" ] ||
     sysroot="$WORK/sysroot"
     scripts/build-stdlib-sysroot.sh "$TL" "$sysroot" --target linux-x86_64 --jobs 1
 fi
-# `build --link-lib m` still hands its C-runtime link to the host cc; a
-# wrapper keeps the object (with the C-runtime `main` that starts the
-# TypeLisp runtime) and the archive it passes, and cc's -no-pie link is a
-# third image that must run alike.
-cat > "$WORK/capture-cc" <<EOF
-#!/bin/sh
-for arg in "\$@"; do
-    case "\$arg" in
-        *.o) cp "\$arg" "$WORK/exec-tl.o" ;;
-        *.a) printf '%s\n' "\$arg" > "$WORK/exec-tl.archive" ;;
-    esac
-done
-exec cc "\$@"
-EOF
-chmod +x "$WORK/capture-cc"
-TYPELISP_SYSROOT="$sysroot" TYPELISP_LINUX_CC="$WORK/capture-cc" "$TL" build \
-    "$SRC/dynamic-exec-main.tl" --link-lib m -o "$WORK/exec-tl-cc" > /dev/null
-ARCHIVE=$(cat "$WORK/exec-tl.archive")
-status=0
-"$WORK/exec-tl-cc" one two > "$WORK/exec-tl-cc.out" || status=$?
-echo "status $status" >> "$WORK/exec-tl-cc.out"
-readelf -W -s "$WORK/exec-tl.o" > "$WORK/exec-tl.symbols"
-expect "$WORK/exec-tl.symbols" ' UND _tl_stdlib_'
+ARCHIVE="$sysroot/lib/x86_64-unknown-linux-gnu/libstdlib.a"
 mkdir "$WORK/archive-objects"
 (cd "$WORK/archive-objects" && ar x "$ARCHIVE")
 readelf -W -r "$WORK"/archive-objects/*.o > "$WORK/archive.relocs"
 expect "$WORK/archive.relocs" 'R_X86_64_32S '
-crt_link exec exec-typelisp "$WORK/exec-tl.o" "$ARCHIVE"
+# `typelisp build --link-lib m` is that link: the compiler's C-runtime
+# object and the archive under the C driver's sealed dyn-nonpie profile, with
+# libm found on the profile's search roots. The driver only answers probes;
+# no external linker runs. The gate-only TYPELISP_TEST_LINK_INPUTS keeps the
+# object and writes the link's ordered inputs, which ld.lld links with full
+# RELRO: the build's hardening policy gives every native dynamic executable
+# RELRO (with BIND_NOW) unless its profile says norelro. Both images run alike
+# and have the same loader view.
+TYPELISP_TEST_LINK_INPUTS="$WORK/exec-typelisp" TYPELISP_SYSROOT="$sysroot" "$TL" build \
+    "$SRC/dynamic-exec-main.tl" --link-lib m -o "$WORK/exec-typelisp" --message-format json \
+    > "$WORK/exec-typelisp.events"
+expect "$WORK/exec-typelisp.events" '"role":"linker","target":"linux-x86_64","tool":"typelisp-dynamic-elf-v1","exit_code":0'
+expect "$WORK/exec-typelisp.link-inputs" "^$ARCHIVE\$"
+"$LLD" -no-pie -z relro -z now --hash-style=gnu --eh-frame-hdr \
+    --dynamic-linker /lib64/ld-linux-x86-64.so.2 -o "$WORK/exec-typelisp.lld" \
+    @"$WORK/exec-typelisp.link-inputs"
+for image in exec-typelisp exec-typelisp.lld; do
+    status=0
+    "$WORK/$image" one two > "$WORK/$image.out" || status=$?
+    echo "status $status" >> "$WORK/$image.out"
+    loader_view "$WORK/$image" > "$WORK/$image.view"
+done
 printf '%s\n' 'typelisp exec: 42' 'status 42' | cmp -s - "$WORK/exec-typelisp.out" \
     || fail "TypeLisp ET_EXEC output differs: $(cat "$WORK/exec-typelisp.out")"
-cmp -s "$WORK/exec-tl-cc.out" "$WORK/exec-typelisp.out" \
-    || fail "TypeLisp ET_EXEC runs differently from cc's link: $(cat "$WORK/exec-tl-cc.out")"
+cmp -s "$WORK/exec-typelisp.out" "$WORK/exec-typelisp.lld.out" \
+    || fail "TypeLisp ET_EXEC runs differently from ld.lld's link: $(cat "$WORK/exec-typelisp.lld.out")"
+diff -u "$WORK/exec-typelisp.lld.view" "$WORK/exec-typelisp.view" >&2 \
+    || fail "TypeLisp ET_EXEC's loader view differs from ld.lld's"
 exec_view exec-typelisp
+expect "$WORK/exec-typelisp.view" '^R R_X86_64_JUMP_SLOT cos@GLIBC_2\.2\.5$'
 
 # A TypeLisp shared-object code-model DSO (#7042), linked with
 # dynamic-dso.map.in's export allowlist: exactly the shim's five listed

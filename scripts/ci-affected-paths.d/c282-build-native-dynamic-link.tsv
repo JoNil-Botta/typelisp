@@ -1,0 +1,2 @@
+path	required	advisory	reason
+src/build_native_dynamic_link.tl	stage2-elf-dynamic-image-oracle,stage2-native-link-generated-programs,stage2-static-elf-link,stage2-rooted-linux-filesystem-boundary,stage2-cross-static-link	-	`typelisp build`'s C-runtime link through the internal dynamic linker under the C driver's sealed profile (C282).

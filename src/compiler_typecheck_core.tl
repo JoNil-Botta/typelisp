@@ -75610,10 +75610,19 @@
                   (& (tc-selected-strip-regions (& ty)))
                   (& ty))
                   (cond
-                    [(not
-                        (tc-reference-lifetimes-visible?
-                          env
-                          (tc-type-collect-regions (& ty))))
+                    ;; An elided signature lifetime is visible to the
+                    ;; references a `let` binds (#8853), but a move-only value
+                    ;; read through it binds the owned value: the move out of
+                    ;; the reference (E0208), not a view.
+                    [(or
+                        (match (tc-type-outer-region (& ty))
+                          [(Some region)
+                            (tc-elaborated-lifetime-hidden? region)]
+                          [(No) false])
+                        (not
+                          (tc-reference-lifetimes-visible?
+                            env
+                            (tc-type-collect-regions (& ty)))))
                       (ast.AstMaybeType.Some (tc-selected-strip-regions (& ty)))]
                     [(match (& maybe-want)
                         [(ast.AstMaybeType.Some _) true]

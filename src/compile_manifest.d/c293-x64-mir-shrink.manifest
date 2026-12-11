@@ -1,0 +1,5 @@
+# Selfhost compile manifest fragment for the typed-MIR closed-image shrink pass.
+# Format: case|id|source|assembly|main-policy|direct|stage ... end
+
+case|selfhost_compiler_x64_mir_shrink|src/compiler_x64_mir_shrink.tl|assembly|none|direct
+end

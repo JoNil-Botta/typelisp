@@ -10,6 +10,7 @@
 (import compiler_backend_program_data as be_data)
 (import compiler_x64_mir_object as mir_obj)
 (import compiler_x64_mir_leaf as mir_leaf)
+(import compiler_x64_mir_shrink as mir_shrink)
 (import compiler_backend_runtime_prune as runtime_prune)
 (import compiler_backend_operands as be_operand)
 (import compiler_backend_program_facts as be_facts)
@@ -4291,7 +4292,7 @@
                     op
                     lhs
                     rhs
-                    (be_state.compiler-backend-global-shared-view ty)
+                    ty
                     (not keep-live)
                     ctx.backend-state))]
               (be_state.compiler-backend-asm-append
@@ -6906,7 +6907,7 @@
         ctx
         addr
         load-dst
-        (owned_view.compiler-owned-reference-shared-view load-ty)
+        (deref load-ty)
         value-var
         instrs
         stop)]))
@@ -10095,7 +10096,7 @@
                   gep-dst
                   base
                   offset
-                  (be_state.compiler-backend-global-shared-view elem-ty)))))]
+                  elem-ty))))]
         [gep-disp : i64
           (compiler-backend-gep-fold-next!
             function-state
@@ -12615,9 +12616,7 @@
               (be_scalar.compiler-backend-shift-guard-asm
                 ctx.type-segment-bases
                 ty
-                (compiler_ir_types.compiler-ir-binop-rhs-type
-                  op
-                  (be_state.compiler-backend-global-shared-view ty))
+                (compiler_ir_types.compiler-ir-binop-rhs-type op ty)
                 count-reg
                 backend-state)
               "")
@@ -13592,7 +13591,7 @@
             op
             lhs
             rhs
-            (be_state.compiler-backend-global-shared-view ty)
+            ty
             false
             ctx.backend-state))]
       (be_state.compiler-backend-asm-append
@@ -24950,7 +24949,7 @@
               (Function
                 name
                 (be_state.compiler-backend-global-shared-view params)
-                (be_state.compiler-backend-global-shared-view ret-ty)
+                ret-ty
                 factored-vars
                 factored-blocks
                 (be_state.compiler-backend-global-shared-view function-abi)
@@ -25025,7 +25024,7 @@
           (Function
             name
             (be_state.compiler-backend-global-shared-view params)
-            (be_state.compiler-backend-global-shared-view ret-ty)
+            ret-ty
             walk-vars
             blocks
             (be_state.compiler-backend-global-shared-view function-abi)
@@ -25270,7 +25269,7 @@
               (Function
                 name
                 (be_state.compiler-backend-global-shared-view params)
-                (be_state.compiler-backend-global-shared-view ret-ty)
+                ret-ty
                 scratch-vars
                 (be_state.compiler-backend-global-shared-view rewritten-blocks)
                 (be_state.compiler-backend-global-shared-view function-abi)
@@ -25646,7 +25645,7 @@
                         name
                         (be_state.compiler-backend-global-shared-view
                           emit-params)
-                        (be_state.compiler-backend-global-shared-view ret-ty)
+                        ret-ty
                         emit-vars
                         (be_state.compiler-backend-global-shared-view
                           emit-blocks-list)
@@ -30118,11 +30117,8 @@ tl_shared_object_init:
                     (when
                       (and
                         (not pic-emit?)
-                        (be_state.compiler-backend-state-closed-executable?
-                          backend-state)
-                        (not
-                          (be_state.compiler-backend-state-debug-info?
-                            backend-state)))
+                        (be_state.compiler-backend-state-closed-link?
+                          backend-state))
                       (set!
                         (deref export-hashes)
                         (in-arena
@@ -30945,6 +30941,9 @@ tl_shared_object_init:
                   (arena.destroy peephole-arena))
                 (compiler-backend-clear-scratch-escaped-emit-state!
                   backend-state)
+                (compiler-backend-fold-mir-functions!
+                  backend-state
+                  (& export-hashes))
                 (cond
                   [(be_state.compiler-backend-state-emission-target-policy
                     backend-state).shared-object
@@ -31124,6 +31123,18 @@ tl_shared_object_init:
 
 ;; Last, over the final bodies of a closed image: identical functions share
 ;; one body (runtime_prune.fold-identical-functions).
+;; Typed MIR functions are encoded after the closed-image text passes, so
+;; they fold their identical bodies on their own (compiler_x64_mir_shrink), in
+;; every complete native link without debug info, -O1 included.
+(define (compiler-backend-fold-mir-functions!
+  [backend-state : be_state.CompilerBackendState]
+  [export-hashes : (& (__tl_dyn-array i64))]) : unit
+  (when
+    (be_state.compiler-backend-state-closed-link? backend-state)
+    (mir_shrink.fold-identical-functions!
+      (be_state.compiler-backend-state-mir-data-sink-address backend-state)
+      export-hashes)))
+
 (define (compiler-backend-fold-closed-image
   [backend-state : be_state.CompilerBackendState]
   [target : be_state.CompilerBackendTarget]
@@ -31190,6 +31201,12 @@ tl_shared_object_init:
             (&mut compiler-backend-cold-outline-starts)
             (&mut compiler-backend-cold-outline-ends)
             (& mir-roots))))]
+    ;; Typed MIR functions share identical tails as the ELF size-mode text
+    ;; does below; at -O2 the extra jumps cost more than the bytes they save.
+    (when
+      (and opt-size? (not coff?))
+      (mir_shrink.merge-tails!
+        (be_state.compiler-backend-state-mir-data-sink-address backend-state)))
     (cond
       [cold-outline?
         (let

@@ -331,7 +331,7 @@
   [node : (& ast.AstType)]) : i64
   (ast.ast-node-pool-context-type-push
     (owned_view.compiler-owned-array-element-shared-view owner.pools 0)
-    (owned_view.compiler-owned-reference-shared-view node)))
+    (deref node)))
 
 (define (spec-owner-ctfe-env
   [owner : (& owner SpecOwnerContext)]

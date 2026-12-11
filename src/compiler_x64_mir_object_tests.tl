@@ -4,12 +4,17 @@
 (import compiler_assemble_windows_x64 as windows_asm)
 (import compiler_ast_types as ast)
 (import compiler_backend as backend)
+(import compiler_backend_runtime_prune as runtime_prune)
 (import compiler_backend_state as be_state)
 (import compiler_intern as ci)
 (import compiler_lower as lower)
 (import compiler_object_archive as archive)
 (import compiler_profile_state as profile_state)
+(import compiler_linux_asm_layout as asm_layout)
+(import compiler_linux_asm_reader as reader)
+(import compiler_linux_asm_symbols as sym)
 (import compiler_x64_mir_object as mir_obj)
+(import compiler_x64_mir_shrink as mir_shrink)
 (import linker_elf_object_reader as elf_reader)
 (import stdlib.byte_buf as buf)
 (import stdlib.byte_buf_core as buf_core)
@@ -588,7 +593,7 @@ entry_fn:
             (ci.intern-compat-state-capture-active))]
         (when
           closed-elf?
-          (be_state.compiler-backend-state-set-closed-executable! bs-mir true))
+          (be_state.compiler-backend-state-set-closed-link! bs-mir true))
         (let
           [mir-out
             (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
@@ -633,7 +638,7 @@ entry_fn:
             (ci.intern-compat-state-capture-active))]
         (when
           closed-elf?
-          (be_state.compiler-backend-state-set-closed-executable! bs-txt true))
+          (be_state.compiler-backend-state-set-closed-link! bs-txt true))
         (let
           [txt-out
             (match (backend.compiler-backend-emit-program-target-with-mode-with-pools-and-crt-and-profile-state-backend-state
@@ -868,3 +873,227 @@ entry_fn:
     (test.assert-true
       (string.eq (& win-big-obj.bytes) (& win-big-ref.bytes))
       "Windows COFF64 __chkstk SEH MIR must match reference assembly byte-for-byte")))
+
+;; `head`, then a 10-byte tail: addq $9, %rax; call ext; ret. An `abort?`
+;; call carries an abort row.
+(define (shrink-test-commit!
+  [sink : mir_obj.MirDataSinkHandle]
+  [name : (& str)]
+  [head : i64]
+  [abort? : bool]) : unit
+  (let
+    [b (mir_obj.mir-fn-builder-new)]
+    [ext (mir_obj.mir-fn-builder-intern-sym! (&mut b) "ext")]
+    (mir_obj.mir-fn-builder-begin-block! (&mut b))
+    (mir_obj.mir-fn-builder-push-instr!
+      (&mut b)
+      mir_obj.mir-op-mov-ri
+      8
+      0
+      0
+      0
+      0
+      0
+      0
+      head)
+    (mir_obj.mir-fn-builder-push-instr!
+      (&mut b)
+      mir_obj.mir-op-alu-ri
+      8
+      mir_obj.mir-alu-add
+      0
+      0
+      0
+      0
+      0
+      9)
+    (mir_obj.mir-fn-builder-push-instr!
+      (&mut b)
+      mir_obj.mir-op-call-sym
+      0
+      0
+      0
+      0
+      0
+      0
+      0
+      ext)
+    (when
+      abort?
+      (mir_obj.mir-fn-builder-add-abort-row! (&mut b) 1 1 "shrink.tl" "abort"))
+    (mir_obj.mir-fn-builder-push-instr!
+      (&mut b)
+      mir_obj.mir-op-ret
+      0
+      0
+      0
+      0
+      0
+      0
+      0
+      0)
+    (mir_obj.mir-fn-builder-commit! sink name false 16 (& b))))
+
+;; `fd`: leaq target(%rip), %rax; ret.
+(define (shrink-test-commit-taker!
+  [sink : mir_obj.MirDataSinkHandle]
+  [target : (& str)]) : unit
+  (let
+    [b (mir_obj.mir-fn-builder-new)]
+    [t (mir_obj.mir-fn-builder-intern-sym! (&mut b) target)]
+    (mir_obj.mir-fn-builder-begin-block! (&mut b))
+    (mir_obj.mir-fn-builder-push-instr!
+      (&mut b)
+      mir_obj.mir-op-lea-sym
+      8
+      0
+      0
+      0
+      0
+      0
+      0
+      t)
+    (mir_obj.mir-fn-builder-push-instr!
+      (&mut b)
+      mir_obj.mir-op-ret
+      0
+      0
+      0
+      0
+      0
+      0
+      0
+      0)
+    (mir_obj.mir-fn-builder-commit! sink "fd" false 16 (& b))))
+
+;; The twins fa and fb, folded with `exports`: fb's fold, or -1.
+(define (shrink-test-fold-fb
+  [sink : mir_obj.MirDataSinkHandle]
+  [exports : (& (__tl_dyn-array i64))]) : i64
+  (mir_shrink.fold-identical-functions! sink.address exports)
+  (let
+    [ou (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
+    (if (> ou.fn-fold.len 1)
+      (array-ref ou.fn-fold.slots 1)
+      -1)))
+
+(define (shrink-test-position [image : (& asm_layout.Image)] [name : (& str)]) : i64
+  (let
+    [id : i64 (sym.lookup-named (& image.table) name)]
+    [pos (array-ref image.table.entries.slots id).position]
+    (+ (* pos.section 1000000) (+ (* pos.fragment 1000) pos.delta))))
+
+(test
+  mir-shrink-folds-identical-functions-and-shares-tails
+  (let
+    [sink (mir_obj.mir-data-sink-new false false)]
+    [exports : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+    (shrink-test-commit! sink "fa" 7 false)
+    (shrink-test-commit! sink "fb" 7 false)
+    (shrink-test-commit! sink "fc" 5 false)
+    (mir_shrink.fold-identical-functions! sink.address (& exports))
+    (mir_shrink.merge-tails! sink.address)
+    (let
+      [ou (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
+      [parser (reader.new-reader)]
+      (test.assert-true
+        (and
+          (= ou.fn-fold.len 3)
+          (= (array-ref ou.fn-fold.slots 0) -1)
+          (= (array-ref ou.fn-fold.slots 1) 0)
+          (= (array-ref ou.fn-fold.slots 2) -1))
+        "fb folds into its identical twin fa; fc keeps its body")
+      (test.assert-true
+        (and
+          (= ou.fn-tail.len 12)
+          (= (array-ref ou.fn-tail.slots 1) 1)
+          (= (array-ref ou.fn-tail.slots 9) -3))
+        "fc's 10-byte addq/call/ret tail jumps into fa's copy")
+      (match (mir_obj.mir-emit-all-functions!
+        (&mut parser.image)
+        (&mut parser.unwind)
+        (& ou))
+        [(Ok _) unit]
+        [(Err reason) (io.panic reason)])
+      (test.assert-true
+        (=
+          (shrink-test-position (& parser.image) "fa")
+          (shrink-test-position (& parser.image) "fb"))
+        "the folded symbol is defined at its twin's body")
+      (unwrap-object (mir_obj.mir-object-unit-assemble-linux (& ou) false))
+      (unwrap-object (mir_obj.mir-object-unit-assemble-windows (& ou) false))
+      unit)))
+
+(test
+  mir-shrink-keeps-observable-addresses-and-abort-calls
+  (let
+    [none : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+    [lea-sink (mir_obj.mir-data-sink-new false false)]
+    [word-sink (mir_obj.mir-data-sink-new false false)]
+    [export-sink (mir_obj.mir-data-sink-new false false)]
+    [exports : (__tl_dyn-array i64) (__tl_make-array i64 1)]
+    (set! (array-ref exports 0) (runtime_prune.fold-symbol-hash "fb"))
+    (shrink-test-commit! lea-sink "fa" 7 false)
+    (shrink-test-commit! lea-sink "fb" 7 false)
+    (shrink-test-commit-taker! lea-sink "fb")
+    (test.assert-i64-eq
+      (shrink-test-fold-fb lea-sink (& none))
+      -1
+      "a leaq of fb keeps its own body")
+    (shrink-test-commit! word-sink "fa" 7 false)
+    (shrink-test-commit! word-sink "fb" 7 false)
+    (mir_obj.mir-data-sink-push-word-symbol! word-sink "fb" 0 8)
+    (test.assert-i64-eq
+      (shrink-test-fold-fb word-sink (& none))
+      -1
+      "a data word holding fb keeps its own body")
+    (shrink-test-commit! export-sink "fa" 7 false)
+    (shrink-test-commit! export-sink "fb" 7 false)
+    (test.assert-i64-eq
+      (shrink-test-fold-fb export-sink (& exports))
+      -1
+      "an exported fb keeps its own body"))
+  ;; The plan folds fb, but the legacy text takes its address.
+  (let
+    [sink (mir_obj.mir-data-sink-new false false)]
+    [none : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+    (shrink-test-commit! sink "fa" 7 false)
+    (shrink-test-commit! sink "fb" 7 false)
+    (mir_shrink.fold-identical-functions! sink.address (& none))
+    (let
+      [ou (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
+      [parser (reader.new-reader)]
+      (test.assert-true
+        (and (= ou.fn-fold.len 2) (= (array-ref ou.fn-fold.slots 1) 0))
+        "the MIR plan folds fb into fa")
+      (match (reader.parse-final!
+        (&mut parser)
+        ".text\nuser:\n\tleaq fb(%rip), %rax\n\tret\n")
+        [(Ok _) unit]
+        [(Err reason) (io.panic reason)])
+      (match (mir_obj.mir-emit-all-functions!
+        (&mut parser.image)
+        (&mut parser.unwind)
+        (& ou))
+        [(Ok _) unit]
+        [(Err reason) (io.panic reason)])
+      (test.assert-true
+        (!=
+          (shrink-test-position (& parser.image) "fa")
+          (shrink-test-position (& parser.image) "fb"))
+        "a legacy-text leaq of fb keeps its own body at encode")))
+  ;; The 10-byte suffixes match, but their calls carry abort rows (keyed by
+  ;; return pc): only the 1-byte `ret` could be shared.
+  (let
+    [sink (mir_obj.mir-data-sink-new false false)]
+    (shrink-test-commit! sink "fa" 7 true)
+    (shrink-test-commit! sink "fc" 5 true)
+    (mir_shrink.merge-tails! sink.address)
+    (let
+      [ou (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
+      (test.assert-i64-eq
+        ou.fn-tail.len
+        0
+        "a call with an abort row ends a shared tail")
+      (unwrap-object (mir_obj.mir-object-unit-assemble-linux (& ou) false))
+      unit)))

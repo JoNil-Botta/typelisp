@@ -5684,9 +5684,7 @@
       (let
         [index : i64 (lower_i64_i64_map.get-value-or ids name-id -1)]
         (if (>= index 0)
-          (Ok
-            (owned_view.compiler-owned-reference-shared-view
-              (& (array-ref values index))))
+          (Ok (deref (& (array-ref values index))))
           (match parent
             [(None)
               (Err
@@ -8381,7 +8379,7 @@
       ;; Threshold compaction over the program environment would instead
       ;; build and collapse partial caches every few dozen binds, all of
       ;; which the module view's arena keeps until the view is released.
-      (tc_core.tc-bind-raw-id env name-id (lower-global-shared-view ty))
+      (tc_core.tc-bind-raw-id env name-id ty)
       (tc_core.tc-bind-id local-env name-id ty))))
 
 ;; A module's first enum declaring a variant name owns the module's bare
@@ -17136,7 +17134,7 @@
         word-index
         (lower-register-word-type-merge
           current
-          (tc_core.tc-inline-field-layout-type (lower-global-shared-view field))
+          (tc_core.tc-inline-field-layout-type field)
           (tc_core.tc-inline-field-layout-offset field)
           word-index)
         (+ index 1)))))
@@ -17162,8 +17160,7 @@
         word-index
         (lower-register-word-type-merge
           current
-          (tc_core.tc-inline-payload-layout-type
-            (lower-global-shared-view payload))
+          (tc_core.tc-inline-payload-layout-type payload)
           (tc_core.tc-inline-payload-layout-offset payload)
           word-index)
         (+ index 1)))))
@@ -21714,7 +21711,7 @@
                       scope.ctx
                       lifetime
                       mutable
-                      (lower-global-shared-view elem-ty))
+                      elem-ty)
                     elem-ty
                     external-storage)
                   (Ok elements-state elements-env elements-type-env))]
@@ -23683,9 +23680,7 @@
             (ir.CompilerIrValue.Var 0)
             captures
             (sym_i64_env.sym-i64-empty)
-            (tc_core.tc-bind-return-type
-              top-env
-              (lower-global-shared-view ret-ty)))
+            (tc_core.tc-bind-return-type top-env ret-ty))
             [(ResultLowerEnv.Ok captured-state captured-env captured-type-env)
               (let
                 [_result-root : unit
@@ -23769,7 +23764,7 @@
                             (ir.CompilerIrFunction.Function
                               logical-name
                               (lower-global-shared-view all-params)
-                              (lower-global-shared-view ret-ir-ty)
+                              ret-ir-ty
                               (lower-state-next-var final-state)
                               blocks
                               (lower-return-storage-function-abi
@@ -23806,7 +23801,7 @@
           (box
             (ast.AstLambda.Lambda
               (lower-global-shared-view params)
-              (lower-global-shared-view maybe-ret)
+              maybe-ret
               body-id)))))
     maybe-ret)
     [(Err message) (Err (lower-err-at-id ctx origin message))]
@@ -23861,7 +23856,7 @@
           (box
             (ast.AstLambda.Lambda
               (lower-global-shared-view params)
-              (lower-global-shared-view maybe-ret)
+              maybe-ret
               body-id)))))
     maybe-ret)
     [(Err message) (Err (lower-err-at-id scope.ctx origin message))]
@@ -24834,11 +24829,9 @@
   [return-info : tc_core.TcResultInfo]
   [payload : ir.CompilerIrValue]) : ResultLowerState
   (let
-    [enum-id : i64
-      (tc_core.tc-result-info-enum-id (lower-global-shared-view return-info))]
+    [enum-id : i64 (tc_core.tc-result-info-enum-id return-info)]
     [enum-name : String (tc_core.tc-nominal-name-id-display enum-id)]
-    [err-id : i64
-      (tc_core.tc-result-info-err-id (lower-global-shared-view return-info))]
+    [err-id : i64 (tc_core.tc-result-info-err-id return-info)]
     [err-name : String
       (tc_core.tc-qualified-variant-name
         (lower-global-shared-view enum-name)
@@ -24941,7 +24934,7 @@
       scope.ctx
       err-start
       (& result-value)
-      (tc_core.tc-result-info-err-type (lower-global-shared-view operand-info)))
+      (tc_core.tc-result-info-err-type operand-info))
       [(Expr err-payload-state err-payload _)
         (let
           [returned-state : LowerState
@@ -24969,18 +24962,16 @@
   [return-info : tc_core.TcResultInfo]
   [origin : i64]) : ResultLowerExpr
   (let
-    [ok-id : i64
-      (tc_core.tc-result-info-ok-id (lower-global-shared-view operand-info))]
+    [ok-id : i64 (tc_core.tc-result-info-ok-id operand-info)]
     [ok-name : String
       (tc_core.tc-qualified-variant-name
         (tc_core.tc-nominal-name-id-display
-          (tc_core.tc-result-info-enum-id
-            (lower-global-shared-view operand-info)))
+          (tc_core.tc-result-info-enum-id operand-info))
         (tc_core.tc-env-key-name-text ok-id))]
     [ok-handle : i64
       (lower-result-info-variant-handle-or
         scope.ctx
-        (lower-global-shared-view operand-info)
+        operand-info
         ok-id
         (csym.compiler-symbols-missing-handle))]
     (if (csym.compiler-symbols-handle-found? ok-handle)
@@ -27344,7 +27335,7 @@
           (if (tc_core.tc-call-array-ref-to-slice-ref-shape?
             scope.ctx
             (deref arg-ty)
-            (lower-global-shared-view actual-ty))
+            actual-ty)
             (match (try
               (lower-call-array-ref-to-slice-pack
                 scope
@@ -27535,8 +27526,7 @@
   (match (lower-scope-lookup-type-id scope state name-id)
     [(Ok place-ty)
       (let
-        [referent-ty : ast.AstType
-          (tc_core.tc-borrow-referent-type (lower-global-shared-view place-ty))]
+        [referent-ty : ast.AstType (tc_core.tc-borrow-referent-type place-ty)]
         [referent-ir-ty : ast.AstType
           (tc_core.tc-type-without-regions
             (lower-resolve-type-borrowed scope.ctx (& place-ty)))]
@@ -27708,7 +27698,7 @@
                   [(LowerExpr.Expr passed-state passed-value _)
                     (if (tc_core.tc-cleanup-owning-aggregate-type?
                       scope.ctx
-                      (lower-global-shared-view resolved-ty))
+                      resolved-ty)
                       (match (lower-cleanup-symbol-for-type
                         scope.ctx
                         passed-state
@@ -29726,10 +29716,7 @@
                   right-id
                   (& right)
                   (& operand-ty)))]
-            (match (tc_core.tc-binop-type
-              op
-              (lower-global-shared-view left-ty)
-              (lower-global-shared-view right-ty))
+            (match (tc_core.tc-binop-type op left-ty right-ty)
               [(Ok result-ty)
                 (if (lower-type-compatible-borrowed? (& expr-ty) (& result-ty))
                   (Ok
@@ -29816,8 +29803,8 @@
                       ctx
                       type-env
                       (lower-global-shared-view inner)
-                      (lower-global-shared-view operand-ty))))))]
-          (match (tc_core.tc-unop-type op (lower-global-shared-view inner-ty))
+                      operand-ty)))))]
+          (match (tc_core.tc-unop-type op inner-ty)
             [(Ok result-ty)
               (if (lower-type-compatible-borrowed? (& expr-ty) (& result-ty))
                 (Ok (tc_core.tc-contextual-result-type expr-ty result-ty))
@@ -29911,7 +29898,7 @@
                 (tc_core.tc-let-binding-plain-type
                   ctx
                   type-env
-                  (lower-global-shared-view resolved)
+                  resolved
                   init-id
                   (lower-context-expr-get ctx init-id)))]
             [_
@@ -29927,7 +29914,7 @@
                     (tc_core.tc-let-binding-plain-type
                       ctx
                       type-env
-                      (lower-global-shared-view resolved)
+                      resolved
                       init-id
                       (lower-context-expr-get ctx init-id)))])]))]
       (Ok (tc_core.tc-let-binding-plain-bind-type ctx resolved source-ty)))))
@@ -31104,9 +31091,7 @@
           [result-ty : ast.AstType (lower-float-without-region tagged-result)]
           [lowered
             (try
-              (match (tc_core.tc-unop-contextual-operand-type
-                op
-                (lower-global-shared-view result-ty))
+              (match (tc_core.tc-unop-contextual-operand-type op result-ty)
                 [(No) (lower-expr-id scope state inner-box)]
                 [(Some operand-ty)
                   (lower-expr-expected-id
@@ -31124,11 +31109,7 @@
                       (lower-state-emit-at-id
                         scope.ctx
                         allocated
-                        (UnOp
-                          var-id
-                          (lower-unop op)
-                          value
-                          (lower-global-shared-view result-ty))
+                        (UnOp var-id (lower-unop op) value result-ty)
                         origin)
                       (Var var-id)
                       result-ty))])]))]
@@ -31666,8 +31647,7 @@
                                               (if (ir.compiler-ir-binop-compare?
                                                 (& (lower-binop op right-ty)))
                                                 left-ty
-                                                (owned_view.compiler-owned-shared-view
-                                                  result-ty)))
+                                                result-ty))
                                             origin)
                                           (ir.CompilerIrValue.Var var-id)
                                           result-ty))]))])]))]))])]
@@ -32087,10 +32067,7 @@
                             ;; self-assignment copies each word onto itself,
                             ;; so the value's bytes go straight to the home.
                             (ResultLowerExpr.Ok
-                              (LowerExpr.Expr
-                                value-state
-                                value-ir
-                                (lower-global-shared-view target-ty)))
+                              (LowerExpr.Expr value-state value-ir target-ty))
                             (lower-local-storage-value
                               scope.ctx
                               value-state
@@ -34818,7 +34795,7 @@
         (lower-sysv-classify-type
           abi
           ctx
-          (tc_core.tc-inline-field-layout-type (lower-global-shared-view field))
+          (tc_core.tc-inline-field-layout-type field)
           (+ base-offset (tc_core.tc-inline-field-layout-offset field))
           slots)
         (+ index 1)))))
@@ -34851,8 +34828,7 @@
         (lower-sysv-classify-type
           abi
           ctx
-          (tc_core.tc-inline-payload-layout-type
-            (lower-global-shared-view payload))
+          (tc_core.tc-inline-payload-layout-type payload)
           (+ base-offset (tc_core.tc-inline-payload-layout-offset payload))
           slots)
         (+ index 1)))))
@@ -36319,7 +36295,7 @@
   (let
     [resolved : ast.AstType
       (tc_core.tc-type-strip-region (tc_core.tc-resolve-type ctx ty))]
-    (match (lower-global-shared-view resolved)
+    (match resolved
       [(Tuple elem-types)
         (let
           [types : ast.AstTypeList
@@ -37776,8 +37752,7 @@
   [params : ast.AstTypeList]) : tc_core.ResultTcTypeList
   (match (tc_core.tc-call-extern-abi-for-name-id ctx name-id)
     [(Some abi)
-      (if (tc_core.tc-call-dynamic-c-varargs-abi?
-        (lower-global-shared-view abi))
+      (if (tc_core.tc-call-dynamic-c-varargs-abi? abi)
         (tc_core.tc-call-extern-varargs-params
           ctx
           type-env
@@ -39949,7 +39924,7 @@
                 scope.ctx
                 scope.type-env
                 (lower-global-shared-view params)
-                (lower-global-shared-view maybe-ret)
+                maybe-ret
                 (lower-global-shared-view body)))
               [(Ok fn-ty)
                 (let
@@ -42818,7 +42793,7 @@
                             dynamic-label
                             fixed-label))
                         dynamic-label)
-                      (lower-global-shared-view place)
+                      place
                       origin)
                       [(LowerExpr.Expr dynamic-state dynamic-pointer _)
                         (let
@@ -42831,7 +42806,7 @@
                                 dynamic-state
                                 (ir.CompilerIrInstr.Jump merge-label))
                               fixed-label)
-                            (lower-global-shared-view place))
+                            place)
                             [(LowerExpr.Expr fixed-state fixed-pointer _)
                               (let
                                 [fixed-end : i64
@@ -43779,10 +43754,7 @@
                       (lower-state-emit
                         (lower-state-emit
                           addressed
-                          (ir.CompilerIrInstr.Mov
-                            local
-                            value
-                            (lower-global-shared-view ty)))
+                          (ir.CompilerIrInstr.Mov local value ty))
                         (ir.CompilerIrInstr.AddrOf address local 0))
                       (ir.CompilerIrValue.Var address)
                       ty)])])]
@@ -44220,7 +44192,7 @@
             scope
             (lower-state-clone state)
             (LowerStoreDestination.Place
-              (box (LowerDeferredStore (lower-global-shared-view place) origin)))
+              (box (LowerDeferredStore place origin)))
             value
             place.ty
             origin)
@@ -44290,9 +44262,7 @@
     state
     (& (lower-context-expr-get scope.ctx box-expr-box)))
     [(Ok box-ty)
-      (match (tc_core.tc-box-set-inner-type
-        scope.ctx
-        (lower-global-shared-view box-ty))
+      (match (tc_core.tc-box-set-inner-type scope.ctx box-ty)
         [(Ok inner-ty)
           (let
             [inner-ir-ty : ast.AstType
@@ -46302,7 +46272,7 @@
                             ctx
                             type-env
                             (lower-global-shared-view params)
-                            (lower-global-shared-view lambda-ret)
+                            lambda-ret
                             (lower-global-shared-view body)))
                           [(Ok lambda-ty)
                             (lower-lambda
@@ -46427,7 +46397,7 @@
               body-id
               index
               name-id
-              (lower-global-shared-view maybe-ty)
+              maybe-ty
               init-box)]
           [lowered
             (try
@@ -46436,7 +46406,7 @@
                 state
                 scope.env
                 scope.type-env
-                (lower-global-shared-view maybe-ty)
+                maybe-ty
                 (lower-global-shared-view init)
                 init-box
                 name-id
@@ -71401,7 +71371,7 @@
         [(Ok fields)
           (Some
             variant-name
-            (lower-global-shared-view resolved-scrut-ty)
+            resolved-scrut-ty
             handle
             (lower-variant-payload-fields-for-handle
               ctx
@@ -72325,7 +72295,7 @@
                                 (tc_core.tc-let-binding-resolve-maybe-type
                                   ctx
                                   local-types
-                                  (lower-global-shared-view maybe-ty))
+                                  maybe-ty)
                                 init
                                 (lower-context-expr-get ctx init)))]
                           (pointer_proof.pointer-proof-input-push-operand!
@@ -72522,7 +72492,7 @@
             hidden-index
             (lower-type-size ctx resolved)
             (lower-type-align ctx resolved)
-            (lower-global-shared-view resolved)
+            resolved
             physical-result
             types
             (ast.ast-ty-func-with-pools
@@ -72998,7 +72968,7 @@
                           (ir.CompilerIrFunction.Function
                             logical-name
                             (lower-global-shared-view all-params)
-                            (lower-global-shared-view ret-ir-ty)
+                            ret-ir-ty
                             (lower-state-next-var final-state)
                             blocks
                             (lower-return-storage-function-abi

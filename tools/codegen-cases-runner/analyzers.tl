@@ -669,26 +669,103 @@
 (define (win64-callee-xmm? [family : i64]) : bool
   (and (>= family 6) (<= family 15)))
 
-;; Win64 keeps the low 128 bits of xmm6..xmm15 callee-saved. Count the
-;; instructions that write one of them, at any width, with no save of that
-;; register in force. A save in the prologue (before the function's first
-;; local label or control transfer) covers the whole function; a later save
-;; opens a bracket that the reload from the same slot closes. A reload from a
-;; slot the register was saved to is the restore, never a clobber. Compares and
-;; tests name no destination register; an AVX2 gather also writes its mask.
-(define (metric-win64-unsaved-callee-xmm-writes [lines : (& lines svec.Vec)]) : String
+;; The dirty mask (bit N for xmmN) of local label `name`, else 0.
+(define (win64-label-mask
+  [labels : (& labels svec.Vec)]
+  [masks : (& masks ivec.Vec)]
+  [name : (& name str)]) : i64
   (let
-    [n : i64 (svec.len lines)]
+    [n : i64 (svec.len labels)]
+    [i : i64 0]
+    [out : i64 0]
+    (while (< i n)
+      (when
+        (string.eq (svec.get labels i "") name)
+        (set! out (ivec.get masks i 0))
+        (set! i n))
+      (+= i 1))
+    out))
+
+;; ORs `mask` into the dirty mask flowing into local label `name`.
+(define (win64-label-join!
+  [labels : (&mut labels svec.Vec)]
+  [masks : (&mut masks ivec.Vec)]
+  [name : (& name str)]
+  [mask : i64]) : unit
+  (let
+    [n : i64 (svec.len labels)]
+    [i : i64 0]
+    [found : bool false]
+    (while (< i n)
+      (when
+        (string.eq (svec.get labels i "") name)
+        (ivec.set-ref! masks i (bit-or (ivec.get masks i 0) mask))
+        (set! found true)
+        (set! i n))
+      (+= i 1))
+    (when
+      (not found)
+      (svec.push-ref! labels (string.copy name))
+      (ivec.push-ref! masks mask))))
+
+;; The number of callee-saved registers left dirty in `mask`.
+(define (win64-dirty-count [mask : i64]) : i64
+  (let
+    [r : i64 6]
+    [out : i64 0]
+    (while (<= r 15)
+      (when (!= (bit-and mask (shl 1 r)) 0) (+= out 1))
+      (+= r 1))
+    out))
+
+;; A stack slot operand in one spelling: `D(%rbp)` becomes `D+K(%rsp)` once
+;; the prologue fixed %rbp at %rsp + K (`frame` K, else -1), and `(%rsp)` is
+;; `0(%rsp)`. Any other operand is kept as written.
+(define (win64-slot-key [op : (& op str)] [frame : i64]) : String
+  (let
+    [paren : i64 (util.index-of-byte-from op 0 40)]
+    [base : String
+      (if (< paren 0)
+        ""
+        (string.substring op paren (- (string.string-length op) paren)))]
+    [disp : util.ParsedI64
+      (cond
+        [(< paren 0) (util.ParsedI64 false 0)]
+        [(= paren 0) (util.ParsedI64 true 0)]
+        [else (util.parse-i64-strict (& (string.substring op 0 paren)))])]
+    (cond
+      [(and disp.ok (string.eq (& base) "(%rsp)"))
+        (str_cat.str-cat (string.int->string disp.value) "(%rsp)")]
+      [(and disp.ok (>= frame 0) (string.eq (& base) "(%rbp)"))
+        (str_cat.str-cat (string.int->string (+ disp.value frame)) "(%rsp)")]
+      [else (string.copy op)])))
+
+;; One pass over the function whose label is line `start`, ending before line
+;; `end`. Returns its violations and ORs the dirty mask carried by each jump
+;; into `masks` for that local label.
+(define (win64-xmm-scan
+  [lines : (& lines svec.Vec)]
+  [start : i64]
+  [end : i64]
+  [labels : (&mut labels svec.Vec)]
+  [masks : (&mut masks ivec.Vec)]) : i64
+  (let
     [count : i64 0]
-    [in-fn : bool false]
-    [prologue : bool false]
+    [prologue : bool true]
     ;; Per register 6..15: 0 unsaved, 1 bracket open, 2 prologue-saved.
     [state : ivec.Vec (ivec.new)]
     [slots : svec.Vec (svec.new)]
-    [i : i64 0]
+    ;; Slots stored while the register still held the caller's value.
+    [clean-slots : svec.Vec (svec.new)]
+    ;; Bit N: a saved xmmN was written since its last restore.
+    [dirty : i64 0]
+    [live : bool true]
+    ;; %rbp - %rsp once the prologue sets up a frame pointer, else -1.
+    [frame : i64 -1]
+    [i : i64 (+ start 1)]
     (while (< (ivec.len (& state)) 16)
       (ivec.push-ref! (&mut state) 0))
-    (while (< i n)
+    (while (< i end)
       (let
         [raw : String (svec.get lines i "")]
         [line : String (util.trim-blanks (& raw))]
@@ -697,18 +774,25 @@
             (util.byte-at (& raw) 0)
             0)]
         (cond
+          [(is-label? (& raw))
+            (set! prologue false)
+            (set!
+              dirty
+              (bit-or
+                (if live
+                  dirty
+                  0)
+                (win64-label-mask labels masks "*")
+                (win64-label-mask
+                  labels
+                  masks
+                  (&
+                    (string.substring
+                      (& raw)
+                      0
+                      (- (string.string-length (& raw)) 1))))))
+            (set! live true)]
           [(and
-            (is-label? (& raw))
-            (or (util.is-alpha-byte? first) (= first 95)))
-            (set! in-fn true)
-            (set! prologue true)
-            (set! state (ivec.new))
-            (while (< (ivec.len (& state)) 16)
-              (ivec.push-ref! (&mut state) 0))
-            (set! slots (svec.new))]
-          [(is-label? (& raw)) (set! prologue false)]
-          [(and
-              in-fn
               (util.is-blank-byte? first)
               (> (string.string-length (& line)) 0)
               (util.is-lower-byte? (util.byte-at (& line) 0)))
@@ -751,12 +835,16 @@
                   move?
                   (win64-callee-xmm? src-family)
                   (>= (util.index-of-byte-from (& dst) 0 40) 0))
-                  (svec.push-ref!
-                    (&mut slots)
-                    (str_cat.str-cat
-                      (string.int->string src-family)
-                      " "
-                      (string.copy (& dst))))
+                  (let
+                    [key : String
+                      (str_cat.str-cat
+                        (string.int->string src-family)
+                        " "
+                        (win64-slot-key (& dst) frame))]
+                    (when
+                      (= (bit-and dirty (shl 1 src-family)) 0)
+                      (svec.push-ref! (&mut clean-slots) (string.copy (& key))))
+                    (svec.push-ref! (&mut slots) key))
                   (when
                     (< (ivec.get (& state) src-family 0) 2)
                     (ivec.set-ref!
@@ -784,31 +872,147 @@
                             dst-family
                             gather-mask)]
                         (when
-                          (and
-                            (win64-callee-xmm? w)
-                            (< (ivec.get (& state) w 0) 2))
-                          (cond
-                            [(and
+                          (win64-callee-xmm? w)
+                          (let
+                            [key : String
+                              (str_cat.str-cat
+                                (string.int->string w)
+                                " "
+                                (win64-slot-key (& src) frame))]
+                            (cond
+                              [(and
                                 move?
                                 (= k 0)
-                                (util.svec-has?
-                                  (& slots)
-                                  (&
-                                    (str_cat.str-cat
-                                      (string.int->string w)
-                                      " "
-                                      (string.copy (& src))))))
-                              (ivec.set-ref! (&mut state) w 0)]
-                            [(= (ivec.get (& state) w 0) 1) unit]
-                            [else (+= count 1)])))
+                                (util.svec-has? (& slots) (& key)))
+                                (when
+                                  (= (ivec.get (& state) w 0) 1)
+                                  (ivec.set-ref! (&mut state) w 0))
+                                (when
+                                  (util.svec-has? (& clean-slots) (& key))
+                                  (set!
+                                    dirty
+                                    (bit-and dirty (bit-not (shl 1 w)))))]
+                              [(= (ivec.get (& state) w 0) 0) (+= count 1)]
+                              [else (set! dirty (bit-or dirty (shl 1 w)))]))))
                       (+= k 1)))])
+              (when
+                prologue
+                (cond
+                  [(and
+                      (string.eq (& mn) "movq")
+                      (string.eq (& src) "%rsp")
+                      (string.eq (& dst) "%rbp"))
+                    (set! frame 0)]
+                  [(and (>= frame 0) (string.eq (& mn) "pushq")) (+= frame 8)]
+                  [(and
+                      (>= frame 0)
+                      (string.eq (& mn) "subq")
+                      (string.eq (& dst) "%rsp")
+                      (util.starts-with? (& src) "$"))
+                    (let
+                      [k : util.ParsedI64
+                        (util.parse-i64-strict
+                          (&
+                            (string.substring
+                              (& src)
+                              1
+                              (- (string.string-length (& src)) 1))))]
+                      (set!
+                        frame
+                        (if k.ok
+                          (+ frame k.value)
+                          -1)))]
+                  [else unit]))
               (when
                 (or
                   (util.starts-with? (& mn) "j")
                   (util.starts-with? (& mn) "call")
                   (util.starts-with? (& mn) "ret"))
-                (set! prologue false)))]
+                (set! prologue false))
+              ;; A `ret`, or a jump to anything but a local label, leaves the
+              ;; function: every saved register must be restored by then.
+              (cond
+                [(util.starts-with? (& mn) "ret")
+                  (+= count (win64-dirty-count dirty))
+                  (set! live false)]
+                [(util.starts-with? (& mn) "j")
+                  (cond
+                    [(util.starts-with? (& src) ".")
+                      (win64-label-join! labels masks (& src) dirty)]
+                    ;; A `jmp *reg` dispatches through a switch table to
+                    ;; local labels: its state flows into every label.
+                    [(util.starts-with? (& src) "*")
+                      (win64-label-join! labels masks "*" dirty)]
+                    ;; `Nf` / `Nb` name the numeric label `N:`; repeated
+                    ;; numbers share one join state.
+                    [(util.is-digit-byte? (util.byte-at (& src) 0))
+                      (win64-label-join!
+                        labels
+                        masks
+                        (&
+                          (string.substring
+                            (& src)
+                            0
+                            (- (string.string-length (& src)) 1)))
+                        dirty)]
+                    [else (+= count (win64-dirty-count dirty))])
+                  (when (string.eq (& mn) "jmp") (set! live false))]
+                [else unit]))]
           [else unit]))
+      (+= i 1))
+    count))
+
+;; Win64 keeps the low 128 bits of xmm6..xmm15 callee-saved. Count the
+;; instructions that write one of them, at any width, with no save of that
+;; register in force, plus the function exits (`ret`, or a jump out of the
+;; function) reached with a saved register written and not yet reloaded. A
+;; save in the prologue (before the function's first local label or control
+;; transfer) holds for the whole function; a later save opens a bracket that
+;; the reload from the same slot closes. A reload from a slot the register was
+;; saved to is the restore, never a clobber. Compares and tests name no
+;; destination register; an AVX2 gather also writes its mask. The dirty state
+;; flows linearly and along jumps into local labels (a `jmp *reg` switch
+;; dispatch into all of them), iterated to a fixpoint.
+(define (metric-win64-unsaved-callee-xmm-writes [lines : (& lines svec.Vec)]) : String
+  (let
+    [n : i64 (svec.len lines)]
+    [count : i64 0]
+    [start : i64 -1]
+    [i : i64 0]
+    (while (<= i n)
+      (let
+        [raw : String (svec.get lines i "")]
+        [first : i64
+          (if (> (string.string-length (& raw)) 0)
+            (util.byte-at (& raw) 0)
+            0)]
+        (when
+          (or
+            (= i n)
+            (and
+              (is-label? (& raw))
+              (or (util.is-alpha-byte? first) (= first 95))))
+          (when
+            (>= start 0)
+            (let
+              [labels : svec.Vec (svec.new)]
+              [masks : ivec.Vec (ivec.new)]
+              [sig : i64 -1]
+              [cur : i64 0]
+              [fn-count : i64 0]
+              (while (!= sig cur)
+                (set! sig cur)
+                (set!
+                  fn-count
+                  (win64-xmm-scan lines start i (&mut labels) (&mut masks)))
+                (set! cur (svec.len (& labels)))
+                (let
+                  [k : i64 0]
+                  (while (< k (ivec.len (& masks)))
+                    (+= cur (ivec.get (& masks) k 0))
+                    (+= k 1))))
+              (+= count fn-count)))
+          (set! start i)))
       (+= i 1))
     (string.int->string count)))
 

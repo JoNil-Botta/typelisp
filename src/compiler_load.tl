@@ -11085,7 +11085,7 @@
   [canonical : i64]
   [summary : (& summary CompilerLoadSurfaceSummary)]
   [locals : sym_i64_env.SymI64Env]) : CompilerLoadLazyAliasDemand
-  (match (owned_view.compiler-owned-reference-shared-view maybe-ty)
+  (match (deref maybe-ty)
     [(No) (compiler-load-lazy-alias-demand-none)]
     [(Some ty)
       (compiler-load-session-state-lazy-type-demand

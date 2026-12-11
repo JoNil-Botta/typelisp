@@ -3118,8 +3118,7 @@
     [ty : CompilerSemanticFactType
       (match (owned_view.compiler-owned-shared-view result)
         [(tc.ResultTcType.Ok resolved)
-          (if (tc.tc-poison-type?
-            (owned_view.compiler-owned-shared-view resolved))
+          (if (tc.tc-poison-type? resolved)
             (compiler-semantic-fact-type-empty)
             (compiler-semantic-fact-type
               ctx

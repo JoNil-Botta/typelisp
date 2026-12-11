@@ -4655,24 +4655,33 @@ Example:
   letters, digits, `-`, and `_`. Duplicate aliases are rejected.
 - Relative dependency paths are resolved relative to the manifest directory;
   absolute dependency paths are used as written. Remote dependencies resolve
-  through `typelisp.lock` and the package cache before falling back to `git`;
+  through `typelisp.lock` and the package cache before a native fetch;
   resolved commits are recorded as deterministic lock entries. The lock is
   complete: every declared remote dependency has an entry, whether or not the
   command, dependency context, or target activates it. `--locked` compares the
-  whole declared contract with the lock before any cache, source, or Git work
+  whole declared contract with the lock before any cache, source, or fetch work
   and never rewrites `typelisp.lock`; missing, stale, or extra entries fail,
   including entries of inactive dependencies. `--update-lock` refreshes every
   remote pin and rewrites `typelisp.lock` without reading the existing file.
   Only active remote dependencies are fetched, checked out, or built. An
   inactive dependency keeps its matching entry; a missing or refreshed one
-  records its `rev` pin directly or resolves its tag or branch with
-  `git ls-remote` alone, never creating a checkout or cache entry.
+  records its `rev` pin directly or resolves its tag or branch from the
+  remote's ref listing alone, never creating a checkout or cache entry.
+- Remote dependencies are fetched natively over smart HTTPS (Git protocol v2,
+  or v0/v1 when that is all the server offers); no Git process runs. A fetch
+  requests exactly the pinned commit, verifies every object of the received
+  pack, and checks out only that commit's tree into an exclusive staging
+  directory, which is admitted and published into the cache atomically or
+  discarded. An interrupted fetch leaves no cache entry. The user setting
+  `github-origin` redirects where GitHub fetches connect (an `https` origin,
+  or `http` to `127.0.0.1` or `[::1]`); it is never read from a manifest, and
+  lock entries and cache keys keep the canonical GitHub remote.
 - Every package consumer (`build`, `run`, `check`, `test`, `doc`, `lint`,
   `config show`, and `fetch`) applies one package policy with three
   independent axes, and passes it unchanged to its dependency and graph
   workers. The lock axis is default, `--locked`, or `--update-lock`. The
-  network axis is online or `--offline`: an offline command runs no remote Git
-  operation (`clone` or `ls-remote`). It uses only locally provable pins (a
+  network axis is online or `--offline`: an offline command makes no remote
+  fetch or ref listing. It uses only locally provable pins (a
   `rev`, or a matching lock entry; `--offline --update-lock` reads no lock, so
   only `rev` pins) and verified existing cache entries. An unprovable tag or
   branch fails with E0404; a missing (E0409) or corrupt (E0410) entry fails

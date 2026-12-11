@@ -16,8 +16,6 @@
   (Begin)
   (Populate)
   (Checkout)
-  (ReadRevision)
-  (ReadProof)
   (ValidateCheckout)
   (ValidateInventory)
   (Metadata)
@@ -42,8 +40,6 @@
       [(Begin) "stage claim"]
       [(Populate) "population"]
       [(Checkout) "checkout"]
-      [(ReadRevision) "revision lookup"]
-      [(ReadProof) "proof acquisition"]
       [(ValidateCheckout) "checkout validation"]
       [(ValidateInventory) "inventory validation"]
       [(Metadata) "metadata"]
@@ -231,6 +227,10 @@
 
 (define (stage-path [stage : (& stage Stage)]) : (& stage str)
   (& stage.path))
+
+;; The stage's own directory, for the population that writes into it.
+(define (stage-directory [stage : (& stage Stage)]) : (& stage rooted.Directory)
+  (& stage.directory))
 
 (define (finish! [stage : (&mut Stage)] [parent : (& rooted.Directory)]) : String
   (let

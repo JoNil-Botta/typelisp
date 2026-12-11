@@ -162,9 +162,9 @@
 (define (http-close [_context : i64]) : unit
   (+= closes 1))
 
-(define (http-connect) : http.Connection
+(define (http-connect [_repository : (& url.HttpUrl)]) : http.Connection
   (if (or refuse (>= connects 3))
-    (http.Unavailable)
+    (http.Unavailable (acquire.ConnectFault.Refused))
     (begin
       (+= connects 1)
       (set! served 0)
@@ -447,7 +447,7 @@
     (script! false 0 (& body))
     (set! refuse true)
     (match (fails (& branch) (plan.v1-limits) never).error
-      [(Transport (Refused)) unit]
+      [(Transport (Connect (Refused))) unit]
       [_ (io.panic "refused connection error")])
     (script! false 0 (& body))
     (set! status-line "404 Not Found")

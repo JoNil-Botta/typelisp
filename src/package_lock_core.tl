@@ -613,55 +613,6 @@
     (reader.sp-node-pool-truncate! mark)
     result))
 
-;: The commit a `git ls-remote` listing reports for exactly `ref`. Patterns
-;: match ref-name tails, so only exact names count. The peeled `<ref>^{}`
-;: line of an annotated tag wins over the tag object's own line.
-(define (package-lock-ls-remote-commit [output : (& str)] [ref : (& str)])
-  (:cold) : ResultPackageLockString
-  (let
-    [peeled : String (str_cat.str-cat (string.copy ref) "^{}")]
-    [direct : String ""]
-    [found : String ""]
-    [n : i64 (string.string-length output)]
-    [start : i64 0]
-    (while (< start n)
-      (let
-        [newline : i64 (string.index-of-byte output start (cast '\n' : u8))]
-        [end : i64
-          (if (< newline 0)
-            n
-            newline)]
-        [line : String (string.substring output start (- end start))]
-        [tab : i64 (string.index-of-byte (& line) 0 (cast '\t' : u8))]
-        (when
-          (> tab 0)
-          (let
-            [name : String
-              (string.trim-right
-                (&
-                  (string.substring
-                    (& line)
-                    (+ tab 1)
-                    (- (string.string-length (& line)) (+ tab 1)))))]
-            [oid : String (string.substring (& line) 0 tab)]
-            (cond
-              [(string.eq (& name) (& peeled)) (set! found oid)]
-              [(string.eq (& name) ref) (set! direct oid)]
-              [else unit])))
-        (set! start (+ end 1))))
-    (when (string.eq (& found) "") (set! found direct))
-    (cond
-      [(string.eq (& found) "")
-        (Err
-          (str_cat.str-cat "git ls-remote reported no `" (string.copy ref) "`"))]
-      [(not (package_cache_core.package-cache-canonical-commit? (& found)))
-        (Err
-          (str_cat.str-cat
-            "git ls-remote reported non-canonical commit for `"
-            (string.copy ref)
-            "`; expected a full lowercase hexadecimal object ID (40 or 64 digits)"))]
-      [else (Ok found)])))
-
 (define (package-lock-quote-text)
   (:cold) : String
   "\"")

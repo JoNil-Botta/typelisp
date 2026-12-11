@@ -191,92 +191,9 @@
         (& e))
       (& f))))
 
-(define (source-tool-command7
-  [executable : String]
-  [a : String]
-  [b : String]
-  [c : String]
-  [d : String]
-  [e : String]
-  [f : String]
-  [g : String])
-  (:cold) : process.ProcessCommand
-  (process.command
-    executable
-    (source-tool-args-append
-      (source-tool-args-append
-        (source-tool-args-append
-          (source-tool-args-append
-            (source-tool-args-append
-              (source-tool-args-append
-                (source-tool-args-append (process.args-empty) (& a))
-                (& b))
-              (& c))
-            (& d))
-          (& e))
-        (& f))
-      (& g))))
-
 (define (source-tool-git-executable)
   (:cold) : String
   (load.compiler-load-invocation-git))
-
-(define (source-tool-git-clone-command [remote : String] [root : String])
-  (:cold) : process.ProcessCommand
-  (process.command-with-env-unsets
-    (process.command-with-args
-      (source-tool-command6
-        (source-tool-git-executable)
-        "-c"
-        "core.longpaths=true"
-        "clone"
-        "--no-checkout"
-        "--config"
-        "core.autocrlf=false")
-      (process.args-cons remote (process.args-single root)))
-    (process.args-cons "GIT_DIR" (process.args-single "GIT_WORK_TREE"))))
-
-;; Resolve-only: lists the named refs of a remote without a repository,
-;; checkout, or cache. Locks record inactive tag/branch pins through it.
-;; The nonexistent --git-dir stops discovery of an enclosing repository, so
-;; its local config (url.*.insteadOf, core.sshCommand, http.*) is ignored
-;; exactly as it is for clone.
-(define (source-tool-git-ls-remote-command
-  [remote : String]
-  [refs : process.ProcessStringList])
-  (:cold) : process.ProcessCommand
-  (process.command-with-env-unsets
-    (process.command-with-args
-      (source-tool-command7
-        (source-tool-git-executable)
-        "-c"
-        "core.longpaths=true"
-        "--git-dir=.typelisp-ls-remote-no-repository"
-        "ls-remote"
-        "--exit-code"
-        "--"
-        remote)
-      refs)
-    (process.args-cons "GIT_DIR" (process.args-single "GIT_WORK_TREE"))))
-
-(define (source-tool-git-checkout-command
-  [root : String]
-  [checkout-ref : String])
-  (:cold) : process.ProcessCommand
-  ;; Dependency checkout must not discover a parent or inherit a different
-  ;; work tree, including core.worktree in separate/linked metadata.
-  (process.command-with-args
-    (source-tool-command6
-      (source-tool-git-executable)
-      "-c"
-      "core.longpaths=true"
-      "-C"
-      root
-      "--git-dir=.git"
-      "--work-tree=.")
-    (process.args-cons
-      "checkout"
-      (process.args-cons "--detach" (process.args-single checkout-ref)))))
 
 (define (source-tool-git-rev-parse-command [root : String] [revision : String])
   (:cold) : process.ProcessCommand
@@ -288,52 +205,6 @@
     root
     "rev-parse"
     revision))
-
-;; Reads root/.git only: --git-dir after -C disables enclosing-repository
-;; discovery and overrides an inherited GIT_DIR of any spelling.
-(define (source-tool-git-local-rev-parse-command
-  [root : String]
-  [revision : String])
-  (:cold) : process.ProcessCommand
-  (source-tool-command7
-    (source-tool-git-executable)
-    "-c"
-    "core.longpaths=true"
-    "-C"
-    root
-    "--git-dir=.git"
-    "rev-parse"
-    revision))
-
-(define (source-tool-git-object-command
-  [root : (& str)]
-  [args : process.ProcessStringList])
-  (:cold) : process.ProcessCommand
-  (process.command-with-env
-    (process.command-with-args
-      (source-tool-command6
-        (source-tool-git-executable)
-        "-c"
-        "core.longpaths=true"
-        "-C"
-        (string.copy root)
-        "--git-dir=.git"
-        "--no-replace-objects")
-      args)
-    "GIT_NO_LAZY_FETCH"
-    "1"))
-
-(define (source-tool-git-inventory-command [root : (& str)] [commit : (& str)])
-  (:cold) : process.ProcessCommand
-  (source-tool-git-object-command
-    root
-    (process.args-cons
-      "ls-tree"
-      (process.args-cons
-        "-rtlz"
-        (process.args-cons
-          "--full-tree"
-          (process.args-single (string.copy commit)))))))
 
 (define (source-tool-args-from-argv
   [idx : i64]
@@ -3975,7 +3846,7 @@
 ;; Keep only the subcommand, worker selector and header byte count on argv.
 ;; Manifest bytes follow the JSON header in the order declared by its options.
 (define worker-preference-count : i64
-  5)
+  6)
 
 (define (source-tool-frame-worker-command
   [command : process.ProcessCommand]
@@ -4006,6 +3877,7 @@
           [(not machine?) "human"]
           [(events.compiler-telemetry?) "json-telemetry"]
           [else "json"])))
+    (set! (array-ref items 5) (json.JsonString prefs.github-origin))
     (for [i (iterator.range prefix count)]
       (set!
         (array-ref items (+ worker-preference-count (- i prefix)))
@@ -4055,7 +3927,8 @@
                 (string.>int (& (cli_svec.get (& args.framed) 0 "")))
                 (cli_svec.get (& args.framed) 1 "")
                 (cli_svec.get (& args.framed) 2 "")
-                (cli_svec.get (& args.framed) 3 "")))
+                (cli_svec.get (& args.framed) 3 "")
+                (cli_svec.get (& args.framed) 5 "")))
             (let
               [format : String (cli_svec.get (& args.framed) 4 "")]
               (cond

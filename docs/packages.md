@@ -280,6 +280,7 @@ be a JSON object with `"version": 1`. The other fields are optional.
 | `colour` | `never` (default) or `always`. Controls ANSI colour on human source diagnostic severity labels. |
 | `verbosity` | `normal` (default) or `quiet`. Quiet builds suppress artifact status messages and still print errors. |
 | `cache-dir` | Directory for commit-pinned package checkouts. Relative paths resolve from the user file. Each project has its own subdirectory. The default cache is `target/typelisp/cache/packages/v2` within the project. |
+| `github-origin` | Where GitHub dependency fetches connect instead of `https://github.com`, such as a mirror: an `https` origin, or `http` to `127.0.0.1` or `[::1]` only, without a path. Locks and cache keys keep the canonical GitHub remote, and every fetched commit is still verified against its pin. Package manifests cannot set it. |
 
 Keep target, profiles, cfgs and other code-affecting settings in
 `typelisp.pkg`. The user file accepts only the keys listed above and its
@@ -287,15 +288,19 @@ version field. Explicit build flags retain precedence over project defaults.
 
 GitHub `rev` pins must be full lowercase hexadecimal object IDs (40 digits for
 SHA-1, or 64 for SHA-256). Use `tag` or `branch` for a named ref. Lock commits
-use the same format, and a newly fetched checkout must report the expected
-canonical HEAD before the package cache is marked complete. Valid complete
-cache hits require no Git process or network access. Before reading package
+use the same format. Dependencies are fetched natively over smart HTTPS; no
+Git process runs. A fetch verifies every received object and checks out only
+the pinned commit's tree into a private staging directory, which is published
+into the package cache atomically or removed, so an interrupted fetch leaves no
+cache entry. Valid complete cache hits require no network access. Before reading package
 inputs, TypeLisp checks the stored commit object and inventory against the
 locked ID, then verifies the checkout's names, file contents, and Git mode
 intent. Git line-ending or filter conversions that change committed bytes are
 rejected.
 
-The root `.git` and cache bookkeeping are outside the inventory. Additional
+Cache bookkeeping files are outside the inventory; an entry with any other
+extra file, such as a `.git` directory left by an older compiler, fails
+verification and is refetched (or reported under `--offline`). Additional
 files under the root `target/` directory are derived outputs. Tracked files
 there can serve as the manifest entry or as imported sources. The compiler
 checks the path and blob of every source or include it loads from the fetched
@@ -451,8 +456,8 @@ its inline tests are validated only when the library is itself the root.
 `context` and `targets`, so one lock serves every command and target. An
 inactive dependency is never fetched or checked out: its entry keeps its
 recorded commit, or a `rev` pin's commit, or a tag or branch resolved with
-`git ls-remote`. `--locked` requires an exact entry for every declared remote
-dependency before any cache or Git work. Run `--update-lock` once to replace
+the remote's ref listing. `--locked` requires an exact entry for every declared
+remote dependency before any cache or fetch work. Run `--update-lock` once to replace
 a version 1 lockfile.
 
 Every package command (`build`, `run`, `check`, `test`, `doc`, `lint`,
@@ -463,7 +468,7 @@ its workers:
 | --- | --- | --- | --- |
 | (none) | read and maintained | online | fetched and repaired as needed |
 | `--locked` | complete, never rewritten | online; may fetch a locked commit | fetched and repaired as needed |
-| `--offline` | maintained only when every row is provable locally | no `clone` or `ls-remote` | verified existing entries only |
+| `--offline` | maintained only when every row is provable locally | no fetch or ref listing | verified existing entries only |
 | `--frozen` | as `--locked` | as `--offline` | nothing created, repaired, or moved |
 | `--update-lock` | regenerated | online | fetched as needed |
 

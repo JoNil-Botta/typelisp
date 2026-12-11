@@ -36,6 +36,8 @@
 (import compiler_backend_runtime_linux as runtime_linux)
 (import compiler_backend_runtime_windows as runtime_windows)
 (import compiler_backend_runtime_prune as runtime_prune)
+(import stdlib.vector)
+(import (vector.vector String core) as prune_roots)
 (import compiler_parallel_move as pmove)
 (import compiler_builtin_ids as cbi)
 (import compiler_float as cfloat)
@@ -52572,7 +52574,12 @@ entry:
     [empty-labels : backend_i64_i64_map.Map
       (backend_i64_i64_map.with-capacity 0)]
     [pruned : String
-      (runtime_prune.prune-with-ranges! raw-asm 3 (&mut starts) (&mut ends))]
+      (runtime_prune.prune-with-ranges!
+        raw-asm
+        3
+        (&mut starts)
+        (&mut ends)
+        (& (prune_roots.new)))]
     [outlined : String
       (be_peephole.compiler-backend-machine-outline-ranges
         pruned

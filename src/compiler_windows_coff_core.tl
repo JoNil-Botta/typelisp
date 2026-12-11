@@ -171,7 +171,8 @@
           target
           cfgs)
         (>= opt-level 1)
-        opt-level)]
+        opt-level
+        compiler_driver_core.CompilerDriverAfterLoadObserver.None)]
     [closed-executable : bool
       (compiler_driver_core.compiler-driver-closed-executable-image?
         target

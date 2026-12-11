@@ -421,7 +421,7 @@
 
 (defenum OwnershipResult
   (Ok)
-  (Err OwnershipFailure))
+  (Err (Box OwnershipFailure)))
 
 (defstruct OwnershipLimits
   (max-nodes i64)
@@ -525,19 +525,20 @@
   [message : String])
   (:cold) : OwnershipResult
   (OwnershipResult.Err
-    (OwnershipFailure
-      kind
-      block
-      instruction
-      place
-      -1
-      -1
-      (OwnershipSource
-        (ownership-path-copy (& source.path))
-        source.line
-        source.column
-        source.expansion)
-      message)))
+    (box
+      (OwnershipFailure
+        kind
+        block
+        instruction
+        place
+        -1
+        -1
+        (OwnershipSource
+          (ownership-path-copy (& source.path))
+          source.line
+          source.column
+          source.expansion)
+        message))))
 
 (define (ownership-loan-failure
   [block : i64]
@@ -548,18 +549,21 @@
   [source : (& source OwnershipSource)]
   [message : String])
   (:cold) : OwnershipResult
-  (match (ownership-failure
-    OwnershipFailureKind.Loan
-    block
-    instruction
-    place
-    source
-    message)
-    [(OwnershipResult.Err failure)
-      (set! failure.loan loan)
-      (set! failure.conflicting-loan conflicting)
-      (OwnershipResult.Err failure)]
-    [(OwnershipResult.Ok) OwnershipResult.Ok]))
+  (OwnershipResult.Err
+    (box
+      (OwnershipFailure
+        OwnershipFailureKind.Loan
+        block
+        instruction
+        place
+        loan
+        conflicting
+        (OwnershipSource
+          (ownership-path-copy (& source.path))
+          source.line
+          source.column
+          source.expansion)
+        message))))
 
 (define (ownership-index? [index : i64] [length : i64]) : bool
   (and (>= index 0) (< index length)))
@@ -893,10 +897,10 @@
       loan.index]
     [_ -1]))
 
-;; Called after the place forest is validated. Full definition identities are
-;; checked before the single indexed census; a foreign ID never counts as a
-;; definition of a local loan. All dimensions are reserved before allocation.
-(define (ownership-validate-loans
+;; The loan solver's point and state dimensions, reserved before any loan
+;; table is allocated: O(blocks), it reads no instruction. Both the full
+;; `ownership-validate` and the `ownership-validate-limits` guard charge it.
+(define (ownership-validate-loan-budget!
   [body : (& body OwnershipBody)]
   [limits : OwnershipLimits]
   [work : (&mut work i64)]) : OwnershipResult
@@ -959,6 +963,29 @@
           -1
           fallback
           "ownership loan state budget exhausted")))
+    OwnershipResult.Ok))
+
+;; Called after the place forest is validated. Full definition identities are
+;; checked before the single indexed census; a foreign ID never counts as a
+;; definition of a local loan. All dimensions are reserved before allocation.
+(define (ownership-validate-loans
+  [body : (& body OwnershipBody)]
+  [limits : OwnershipLimits]
+  [work : (&mut work i64)]) : OwnershipResult
+  (let
+    [loans : i64 (array-length body.loans)]
+    [blocks : i64 (array-length body.blocks)]
+    [i : i64 0]
+    [fallback : OwnershipSource
+      (OwnershipSource
+        (ownership-placeholder-path ownership-path-body-placeholder-id)
+        1
+        1
+        (ownership-expansion-none))]
+    (when (= loans 0) (return OwnershipResult.Ok))
+    (match (ownership-validate-loan-budget! body limits work)
+      [(OwnershipResult.Err error) (return (OwnershipResult.Err error))]
+      [(OwnershipResult.Ok) unit])
     (set! i 0)
     (while (< i loans)
       (let
@@ -1117,9 +1144,10 @@
         (set! i (+ i 1))))
     OwnershipResult.Ok))
 
-(define (ownership-validate
-  [body : (& body OwnershipBody)]
-  [limits : OwnershipLimits]) : OwnershipResult
+(define (ownership-header-failure
+  [kind : OwnershipFailureKind]
+  [message : String])
+  (:cold) : OwnershipResult
   (let
     [fallback : OwnershipSource
       (OwnershipSource
@@ -1127,14 +1155,19 @@
         1
         1
         (ownership-expansion-none))]
+    (ownership-failure kind -1 -1 -1 (& fallback) message)))
+
+(define (ownership-validate-header-step!
+  [body : (& body OwnershipBody)]
+  [limits : OwnershipLimits]
+  [work : (&mut work i64)]
+  [state-cells : (&mut state-cells i64)]) : OwnershipResult
+  (let
     [types : i64 (array-length body.types)]
     [locals : i64 (array-length body.locals)]
     [places : i64 (array-length body.places)]
     [loans : i64 (array-length body.loans)]
     [blocks : i64 (array-length body.blocks)]
-    [work : i64 0]
-    [state-cells : i64 0]
-    [i : i64 0]
     (when
       (or
         (<= limits.max-nodes 0)
@@ -1153,37 +1186,40 @@
               blocks
               1))))
       (return
-        (ownership-exhausted -1 fallback "ownership graph exceeds limits")))
+        (ownership-header-failure
+          OwnershipFailureKind.Resource
+          "ownership graph exceeds limits")))
     (when
       (not
         (and
           (ownership-product-charge!
-            (&mut state-cells)
+            state-cells
             limits.max-state-cells
             blocks
             (ownership-state-words places))
           (ownership-product-charge!
-            (&mut state-cells)
+            state-cells
             limits.max-state-cells
             places
             3)))
       (return
-        (ownership-exhausted -1 fallback "ownership place index exceeds limits")))
+        (ownership-header-failure
+          OwnershipFailureKind.Resource
+          "ownership place index exceeds limits")))
     (when
       (not
         (and
-          (ownership-charge! (&mut work) limits.max-work types)
-          (ownership-charge! (&mut work) limits.max-work locals)
-          (ownership-charge! (&mut work) limits.max-work places)
-          (ownership-charge! (&mut work) limits.max-work blocks)
+          (ownership-charge! work limits.max-work types)
+          (ownership-charge! work limits.max-work locals)
+          (ownership-charge! work limits.max-work places)
+          (ownership-charge! work limits.max-work blocks)
           (ownership-charge!
-            (&mut work)
+            work
             limits.max-work
             (* blocks (ownership-state-words places)))))
       (return
-        (ownership-exhausted
-          -1
-          fallback
+        (ownership-header-failure
+          OwnershipFailureKind.Resource
           "ownership graph initialization work exhausted")))
     (when
       (or
@@ -1192,7 +1228,55 @@
         (= body.id.revision (cast 0 : u64))
         (not (ownership-block-id? body (& body.entry))))
       (return
-        (ownership-malformed -1 fallback "invalid body or entry identity")))
+        (ownership-header-failure
+          OwnershipFailureKind.Structural
+          "invalid body or entry identity")))
+    OwnershipResult.Ok))
+
+;; The budget and identity guard that replaces full structural
+;; `ownership-validate` for normalizer-built bodies unless `--verify-ir` is on:
+;; every dimension the check walk and the loan solver allocate from is reserved
+;; (O(1), plus O(blocks) when the body has loans), but no index is re-checked.
+;; A body with cleanup metadata never reaches it (`ownership-check-validated`).
+(define (ownership-validate-limits
+  [body : (& body OwnershipBody)]
+  [limits : OwnershipLimits]) : OwnershipResult
+  (let
+    [work : i64 0]
+    [state-cells : i64 0]
+    (match (ownership-validate-header-step!
+      body
+      limits
+      (&mut work)
+      (&mut state-cells))
+      [(OwnershipResult.Err error) (return (OwnershipResult.Err error))]
+      [(OwnershipResult.Ok) unit])
+    (ownership-validate-loan-budget! body limits (&mut work))))
+
+(define (ownership-validate
+  [body : (& body OwnershipBody)]
+  [limits : OwnershipLimits]) : OwnershipResult
+  (let
+    [fallback : OwnershipSource
+      (OwnershipSource
+        (ownership-placeholder-path ownership-path-body-placeholder-id)
+        1
+        1
+        (ownership-expansion-none))]
+    [types : i64 (array-length body.types)]
+    [locals : i64 (array-length body.locals)]
+    [places : i64 (array-length body.places)]
+    [blocks : i64 (array-length body.blocks)]
+    [work : i64 0]
+    [state-cells : i64 0]
+    [i : i64 0]
+    (match (ownership-validate-header-step!
+      body
+      limits
+      (&mut work)
+      (&mut state-cells))
+      [(OwnershipResult.Err error) (return (OwnershipResult.Err error))]
+      [(OwnershipResult.Ok) unit])
     ;; Field types precede their product type, making recursion finite without
     ;; relying on the machine stack or trusting an AST pool's numeric ids.
     (while (< i types)
@@ -3656,11 +3740,13 @@
           (& instr.source)
           work
           limit)
-          [(OwnershipResult.Err error)
-            (match (& error.kind)
-              [(OwnershipFailureKind.Loan) (set! error.loan definition)]
-              [_ unit])
-            (return (OwnershipResult.Err error))]
+          [(OwnershipResult.Err error-box)
+            (let
+              [error : OwnershipFailure (deref error-box)]
+              (match (& error.kind)
+                [(OwnershipFailureKind.Loan) (set! error.loan definition)]
+                [_ unit])
+              (return (OwnershipResult.Err (box error))))]
           [(OwnershipResult.Ok) unit])
         (return OwnershipResult.Ok)))
     (when
@@ -4718,63 +4804,69 @@
   [limit : i64]) : OwnershipResult
   (match result
     [(OwnershipResult.Ok) OwnershipResult.Ok]
-    [(OwnershipResult.Err error)
+    [(OwnershipResult.Err error-box)
       ;; A semantic failure is recorded and the walk continues with the
       ;; conservative continuation, so the final states (and the `RequireEmpty`
       ;; sweep) are complete; only an inspection keeps per-point tables.
-      (if (match error.kind
-        [(or (OwnershipFailureKind.Loan) (OwnershipFailureKind.Uninitialized)
-             (OwnershipFailureKind.Cleanup))
-          true]
-        [_ false])
-        (begin
-          (when
-            observation.enabled?
-            (unless
-              (and
-                (ownership-source-charge! work limit (& error.source))
-                (ownership-charge!
-                  work
-                  limit
-                  (string.string-length (& error.message))))
-              (set! error.kind OwnershipFailureKind.Resource)
-              (set!
-                error.message
-                "ownership observation diagnostics budget exhausted")
-              (return (OwnershipResult.Err error)))
-            (unless
-              (and
-                (ownership-index?
-                  error.block
-                  (- (array-length observation.offsets) 1))
-                (>= error.instruction 0)
-                (<
-                  error.instruction
-                  (-
-                    (array-ref observation.offsets (+ error.block 1))
-                    (array-ref observation.offsets error.block))))
-              (set! error.kind OwnershipFailureKind.Structural)
-              (set! error.message "invalid diagnostic observation point")
-              (return (OwnershipResult.Err error)))
+      (let
+        [error : (& error-box OwnershipFailure) (& (deref error-box))]
+        (if (match (& error.kind)
+          [(or (OwnershipFailureKind.Loan) (OwnershipFailureKind.Uninitialized)
+               (OwnershipFailureKind.Cleanup))
+            true]
+          [_ false])
+          (begin
+            (when
+              observation.enabled?
+              (unless
+                (and
+                  (ownership-source-charge! work limit (& error.source))
+                  (ownership-charge!
+                    work
+                    limit
+                    (string.string-length (& error.message))))
+                (let
+                  [updated : OwnershipFailure (deref error-box)]
+                  (set! updated.kind OwnershipFailureKind.Resource)
+                  (set!
+                    updated.message
+                    "ownership observation diagnostics budget exhausted")
+                  (return (OwnershipResult.Err (box updated)))))
+              (unless
+                (and
+                  (ownership-index?
+                    error.block
+                    (- (array-length observation.offsets) 1))
+                  (>= error.instruction 0)
+                  (<
+                    error.instruction
+                    (-
+                      (array-ref observation.offsets (+ error.block 1))
+                      (array-ref observation.offsets error.block))))
+                (let
+                  [updated : OwnershipFailure (deref error-box)]
+                  (set! updated.kind OwnershipFailureKind.Structural)
+                  (set! updated.message "invalid diagnostic observation point")
+                  (return (OwnershipResult.Err (box updated)))))
+              (let
+                [point : i64
+                  (+
+                    (array-ref observation.offsets error.block)
+                    error.instruction)]
+                [kind : i64
+                  (match (& error.kind)
+                    [(OwnershipFailureKind.Uninitialized) 1]
+                    [(OwnershipFailureKind.Loan) 2]
+                    [(OwnershipFailureKind.Cleanup) 4]
+                    [_ 0])]
+                (set!
+                  (array-ref observation.failure-kinds point)
+                  (bit-or (array-ref observation.failure-kinds point) kind))))
             (let
-              [point : i64
-                (+
-                  (array-ref observation.offsets error.block)
-                  error.instruction)]
-              [kind : i64
-                (match error.kind
-                  [(OwnershipFailureKind.Uninitialized) 1]
-                  [(OwnershipFailureKind.Loan) 2]
-                  [(OwnershipFailureKind.Cleanup) 4]
-                  [_ 0])]
-              (set!
-                (array-ref observation.failure-kinds point)
-                (bit-or (array-ref observation.failure-kinds point) kind))))
-          (let
-            [empty? : bool (ownership-result-ok? (& (deref first)))]
-            (when empty? (set! (deref first) (OwnershipResult.Err error))))
-          OwnershipResult.Ok)
-        (OwnershipResult.Err error))]))
+              [empty? : bool (ownership-result-ok? (& (deref first)))]
+              (when empty? (set! (deref first) (OwnershipResult.Err error-box))))
+            OwnershipResult.Ok)
+          (OwnershipResult.Err error-box)))]))
 
 ;; Whether `error` comes before the recorded failure in `first` (block, then
 ;; instruction), or nothing is recorded.
@@ -4783,12 +4875,14 @@
   [first : (& first OwnershipResult)]) : bool
   (match first
     [(OwnershipResult.Ok) true]
-    [(OwnershipResult.Err prior)
-      (or
-        (< error.block prior.block)
-        (and
-          (= error.block prior.block)
-          (< error.instruction prior.instruction)))]))
+    [(OwnershipResult.Err prior-box)
+      (let
+        [prior : (& prior-box OwnershipFailure) (& (deref prior-box))]
+        (or
+          (< error.block prior.block)
+          (and
+            (= error.block prior.block)
+            (< error.instruction prior.instruction))))]))
 
 ;; A `RequireEmpty` failure found by the sweep is reported in place of the
 ;; walk's first failure when it comes earlier.
@@ -4799,13 +4893,14 @@
     [(OwnershipResult.Ok) unit]
     [(OwnershipResult.Err error)
       (when
-        (ownership-failure-earlier? (& error) first)
+        (ownership-failure-earlier? (& (deref error)) first)
         (set! (deref first) (OwnershipResult.Err error)))]))
 
 (define (ownership-check-recording
   [body : (& body OwnershipBody)]
   [limits : OwnershipLimits]
-  [observation : (&mut observation OwnershipObservation)]) : OwnershipResult
+  [observation : (&mut observation OwnershipObservation)]
+  [validate? : bool]) : OwnershipResult
   (let
     [first-failure : OwnershipResult OwnershipResult.Ok]
     ;; The first loan conflict an Invalidate raises (`ownership-defer-loan!`).
@@ -4816,7 +4911,8 @@
         limits
         observation
         (&mut first-failure)
-        (&mut deferred))]
+        (&mut deferred)
+        validate?)]
     (match first-failure
       [(OwnershipResult.Err error)
         (ownership-prefer-deferred body error (& deferred))]
@@ -4830,8 +4926,11 @@
   [limits : OwnershipLimits]
   [observation : (&mut observation OwnershipObservation)]
   [first-failure : (&mut first-failure OwnershipResult)]
-  [deferred : (&mut deferred OwnershipResult)]) : OwnershipResult
-  (match (ownership-validate body limits)
+  [deferred : (&mut deferred OwnershipResult)]
+  [validate? : bool]) : OwnershipResult
+  (match (if validate?
+    (ownership-validate body limits)
+    (ownership-validate-limits body limits))
     [(OwnershipResult.Err error) (OwnershipResult.Err error)]
     [(OwnershipResult.Ok)
       (let
@@ -4856,7 +4955,7 @@
         [liveness : OwnershipLoanLiveness
           (match (ownership-loan-liveness body limits)
             [(OwnershipLoanLivenessResult.Err error)
-              (return (ownership-prefer-deferred body error deferred))]
+              (return (ownership-prefer-deferred body (box error) deferred))]
             [(OwnershipLoanLivenessResult.Ok value) value])]
         [_prepared : unit
           (unless
@@ -5503,21 +5602,23 @@
   [first : (& first OwnershipResult)]
   [invalidate? : bool]) : OwnershipResult
   (match result
-    [(OwnershipResult.Err error)
-      (match error.kind
-        [(OwnershipFailureKind.Loan)
-          (if (not invalidate?)
-            (OwnershipResult.Err error)
-            (begin
-              ;; Only a conflict before the walk's first failure is deferred:
-              ;; the walk continues past a failure only to finish the states.
-              (when
-                (and
-                  (ownership-result-ok? (& (deref deferred)))
-                  (ownership-result-ok? first))
-                (set! (deref deferred) (OwnershipResult.Err error)))
-              OwnershipResult.Ok))]
-        [_ (OwnershipResult.Err error)])]
+    [(OwnershipResult.Err error-box)
+      (let
+        [error : (& error-box OwnershipFailure) (& (deref error-box))]
+        (match (& error.kind)
+          [(OwnershipFailureKind.Loan)
+            (if (not invalidate?)
+              (OwnershipResult.Err error-box)
+              (begin
+                ;; Only a conflict before the walk's first failure is deferred:
+                ;; the walk continues past a failure only to finish the states.
+                (when
+                  (and
+                    (ownership-result-ok? (& (deref deferred)))
+                    (ownership-result-ok? first))
+                  (set! (deref deferred) (OwnershipResult.Err error-box)))
+                OwnershipResult.Ok))]
+          [_ (OwnershipResult.Err error-box)]))]
     [(OwnershipResult.Ok) OwnershipResult.Ok]))
 
 ;; An uninitialized use of a reference holding the deferred conflict's loan
@@ -5526,43 +5627,47 @@
 ;; other failure is reported after the earlier conflict.
 (define (ownership-prefer-deferred
   [body : (& body OwnershipBody)]
-  [error : OwnershipFailure]
+  [error-box : (Box OwnershipFailure)]
   [deferred : (& deferred OwnershipResult)]) : OwnershipResult
   (match deferred
-    [(OwnershipResult.Err first)
-      (if (or
-        (and
-          (match error.kind
-            [(OwnershipFailureKind.Uninitialized) true]
-            [_ false])
-          (ownership-demands-loan-before?
-            body
-            error.block
-            error.instruction
-            first.loan
-            first.conflicting-loan))
-        ;; A check made once the states are final (`RequireEmpty`) that
-        ;; comes before the conflict in its block is the earlier failure.
-        (and
-          (match error.kind
-            [(OwnershipFailureKind.Cleanup) true]
-            [_ false])
-          (= error.block first.block)
-          (>= error.instruction 0)
-          (< error.instruction first.instruction)))
-        (OwnershipResult.Err error)
-        (OwnershipResult.Err
-          ;; Only loan conflicts are deferred.
-          (OwnershipFailure
-            OwnershipFailureKind.Loan
-            first.block
-            first.instruction
-            first.place
-            first.loan
-            first.conflicting-loan
-            (ownership-source-copy (& first.source))
-            (string.copy (& first.message)))))]
-    [(OwnershipResult.Ok) (OwnershipResult.Err error)]))
+    [(OwnershipResult.Err first-box)
+      (let
+        [error : (& error-box OwnershipFailure) (& (deref error-box))]
+        [first : (& first-box OwnershipFailure) (& (deref first-box))]
+        (if (or
+          (and
+            (match (& error.kind)
+              [(OwnershipFailureKind.Uninitialized) true]
+              [_ false])
+            (ownership-demands-loan-before?
+              body
+              error.block
+              error.instruction
+              first.loan
+              first.conflicting-loan))
+          ;; A check made once the states are final (`RequireEmpty`) that
+          ;; comes before the conflict in its block is the earlier failure.
+          (and
+            (match (& error.kind)
+              [(OwnershipFailureKind.Cleanup) true]
+              [_ false])
+            (= error.block first.block)
+            (>= error.instruction 0)
+            (< error.instruction first.instruction)))
+          (OwnershipResult.Err error-box)
+          (OwnershipResult.Err
+            (box
+              ;; Only loan conflicts are deferred.
+              (OwnershipFailure
+                OwnershipFailureKind.Loan
+                first.block
+                first.instruction
+                first.place
+                first.loan
+                first.conflicting-loan
+                (ownership-source-copy (& first.source))
+                (string.copy (& first.message)))))))]
+    [(OwnershipResult.Ok) (OwnershipResult.Err error-box)]))
 
 ;; Whether the loan uses immediately before (block, instruction) include
 ;; `loan` or `other`.
@@ -5696,15 +5801,22 @@
       (set! block-id (+ block-id 1)))
     OwnershipResult.Ok))
 
-(define (ownership-check
+;; Full structural `ownership-validate` runs when `validate?`; otherwise only
+;; the `ownership-validate-limits` budget guard, which suffices for a body the
+;; normalizer built (`--verify-ir` restores full validation there): its ids all
+;; come from the normalizer's own appenders, it never builds an `Unsupported`
+;; operation or terminator, and it has no cleanup metadata. A body with cleanup
+;; metadata is always fully validated by `ownership-cleanup-expand`.
+(define (ownership-check-validated
   [body : (& body OwnershipBody)]
-  [limits : OwnershipLimits]) : OwnershipResult
+  [limits : OwnershipLimits]
+  [validate? : bool]) : OwnershipResult
   (if (and
     (= (array-length body.cleanups) 0)
     (= (array-length body.obligations) 0))
     (let
       [observation : OwnershipObservation (ownership-observation-new false)]
-      (ownership-check-recording body limits (&mut observation)))
+      (ownership-check-recording body limits (&mut observation) validate?))
     (match (ownership-cleanup-expand body limits)
       [(OwnershipCleanupExpansionResult.Err error) (OwnershipResult.Err error)]
       [(OwnershipCleanupExpansionResult.Ok expanded)
@@ -5716,7 +5828,14 @@
             (ownership-check-recording
               (& expanded.body)
               expanded.remaining
-              (&mut observation))))])))
+              (&mut observation)
+              true)))])))
+
+;; Hand-built IR is always fully validated.
+(define (ownership-check
+  [body : (& body OwnershipBody)]
+  [limits : OwnershipLimits]) : OwnershipResult
+  (ownership-check-validated body limits true))
 
 (define (ownership-inspect
   [body : (& body OwnershipBody)]
@@ -5727,7 +5846,7 @@
     (let
       [observation : OwnershipObservation (ownership-observation-new true)]
       [result : OwnershipResult
-        (ownership-check-recording body limits (&mut observation))]
+        (ownership-check-recording body limits (&mut observation) true)]
       (OwnershipInspection result observation))
     (let
       [checked : OwnershipCleanupChecked
@@ -5759,7 +5878,7 @@
 
 (defenum OwnershipScopePlanResult
   (Ok OwnershipScopePlan)
-  (Err OwnershipFailure))
+  (Err (Box OwnershipFailure)))
 
 (define (ownership-cleanup-metadata
   [body : (& body OwnershipBody)]
@@ -6184,15 +6303,16 @@
   [source : Expr]
   [message : Expr]) : Expr
   `(OwnershipScopePlanResult.Err
-    (OwnershipFailure
-      ,kind
-      ,block
-      ,instruction
-      -1
-      -1
-      -1
-      (ownership-source-copy (& ,source))
-      ,message)))
+    (box
+      (OwnershipFailure
+        ,kind
+        ,block
+        ,instruction
+        -1
+        -1
+        -1
+        (ownership-source-copy (& ,source))
+        ,message))))
 
 ;; Structural scope flow has an exact state. A join cannot merge two different
 ;; lexical stacks and later invent a conditional destructor. Each block is
@@ -6675,19 +6795,20 @@
 
 (defenum OwnershipCleanupBodyResult
   (Ok OwnershipBody)
-  (Err OwnershipFailure))
+  (Err (Box OwnershipFailure)))
 
 (define (ownership-cleanup-budget-failure [source : (& source OwnershipSource)])
-  (:cold) : OwnershipFailure
-  (OwnershipFailure
-    OwnershipFailureKind.Resource
-    -1
-    -1
-    -1
-    -1
-    -1
-    (ownership-source-copy source)
-    "ownership cleanup expansion budget exhausted"))
+  (:cold) : (Box OwnershipFailure)
+  (box
+    (OwnershipFailure
+      OwnershipFailureKind.Resource
+      -1
+      -1
+      -1
+      -1
+      -1
+      (ownership-source-copy source)
+      "ownership cleanup expansion budget exhausted")))
 
 (define (ownership-cleanup-body
   [body : (& body OwnershipBody)]
@@ -7818,7 +7939,7 @@
 
 (defenum OwnershipCleanupExpansionResult
   (Ok OwnershipCleanupExpansion)
-  (Err OwnershipFailure))
+  (Err (Box OwnershipFailure)))
 
 (define (ownership-cleanup-expand
   [body : (& body OwnershipBody)]
@@ -8044,40 +8165,43 @@
   [result : OwnershipResult]) : OwnershipResult
   (match result
     [(OwnershipResult.Ok) OwnershipResult.Ok]
-    [(OwnershipResult.Err error)
-      (when
-        (and
-          (>= error.block 0)
-          (< error.block (array-length origins))
-          (>= error.instruction 0))
-        (set!
-          error.instruction
-          (if (<
+    [(OwnershipResult.Err error-box)
+      (let
+        [error : OwnershipFailure (deref error-box)]
+        (when
+          (and
+            (>= error.block 0)
+            (< error.block (array-length origins))
+            (>= error.instruction 0))
+          (set!
             error.instruction
-            (array-length (array-ref origins error.block)))
-            (array-ref (array-ref origins error.block) error.instruction)
-            (array-length (array-ref original.blocks error.block).instructions))))
-      (when
-        (>= error.place (array-length original.places))
-        (let
-          [owner : i64 (- error.place (array-length original.places))]
-          (when
-            (< owner (array-length original.obligations))
-            (set!
-              error.place
-              (array-ref original.obligations owner).place.index)
-            (let
-              [partial? : bool
-                (match (& error.kind)
-                  [(OwnershipFailureKind.Uninitialized) true]
-                  [_ false])]
-              (when
-                partial?
-                (set! error.kind OwnershipFailureKind.Cleanup)
-                (set!
-                  error.message
-                  "cleanup obligation has an unresolved partial transfer"))))))
-      (OwnershipResult.Err error)]))
+            (if (<
+              error.instruction
+              (array-length (array-ref origins error.block)))
+              (array-ref (array-ref origins error.block) error.instruction)
+              (array-length
+                (array-ref original.blocks error.block).instructions))))
+        (when
+          (>= error.place (array-length original.places))
+          (let
+            [owner : i64 (- error.place (array-length original.places))]
+            (when
+              (< owner (array-length original.obligations))
+              (set!
+                error.place
+                (array-ref original.obligations owner).place.index)
+              (let
+                [partial? : bool
+                  (match (& error.kind)
+                    [(OwnershipFailureKind.Uninitialized) true]
+                    [_ false])]
+                (when
+                  partial?
+                  (set! error.kind OwnershipFailureKind.Cleanup)
+                  (set!
+                    error.message
+                    "cleanup obligation has an unresolved partial transfer"))))))
+        (OwnershipResult.Err (box error)))]))
 
 (defstruct OwnershipCleanupChecked
   (inspection OwnershipInspection)
@@ -8167,7 +8291,8 @@
           (ownership-check-recording
             (& expanded.body)
             inner-limits
-            (&mut inner))]
+            (&mut inner)
+            true)]
         [output : OwnershipObservation
           (OwnershipObservation
             true

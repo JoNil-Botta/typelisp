@@ -189,7 +189,11 @@
     (let
       [func (call-function (= mode 1))]
       [_addr-taken (install! (& func))]
-      [out (opt.opt-pure-call-dedupe-function (& (call-memory)) (& func))]
+      [out
+        (opt.opt-pure-call-dedupe-function-sites
+          (& (call-memory))
+          (& (opt.opt-pure-call-table-empty))
+          (ir.clone-compiler-ir-function (& func)))]
       (valid! (& func))
       (valid! (& out))
       (test.assert-i64-eq
@@ -362,7 +366,11 @@
     (let
       [func (call-function false)]
       [_addr-taken (install! (& func))]
-      [out (opt.opt-pure-call-dedupe-function (& (call-memory)) (& func))]
+      [out
+        (opt.opt-pure-call-dedupe-function-sites
+          (& (call-memory))
+          (& (opt.opt-pure-call-table-empty))
+          (ir.clone-compiler-ir-function (& func)))]
       (test.assert-i64-eq
         (count (& out) 3)
         1
@@ -403,7 +411,11 @@
     [_valid (valid! (& func))]
     [mul (opt.opt-const-global-mul-shift-final (& (constants)) func)]
     [div (div-run mul)]
-    [out (opt.opt-pure-call-dedupe-function (& (call-memory)) (& div))]
+    [out
+      (opt.opt-pure-call-dedupe-function-sites
+        (& (call-memory))
+        (& (opt.opt-pure-call-table-empty))
+        div)]
     (valid! (& out))
     (test.assert-i64-eq
       (count (& out) 2)
@@ -599,7 +611,11 @@
        %3 = call sink(%1) : i64
        return %3
        }")]
-    [out (opt.opt-pure-call-dedupe-function (& (call-memory)) (& func))]
+    [out
+      (opt.opt-pure-call-dedupe-function-sites
+        (& (call-memory))
+        (& (opt.opt-pure-call-table-empty))
+        func)]
     (test.assert-i64-eq
       (count (& out) 3)
       2

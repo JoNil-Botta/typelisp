@@ -21,7 +21,11 @@
   (links words.Vec)
   (writers ids.Map)
   (summaries ids.Map)
+  ;; The first `summary-count` arrays are current. A forgotten one is reused
+  ;; once the nodes its walk set (`summary-nodes`) are zeroed again.
   (summary-arrays (__tl_dyn-array (__tl_dyn-array i64)))
+  (summary-nodes (__tl_dyn-array words.Vec))
+  (summary-count i64)
   (indirect i64))
 
 (define (new [node-count : i64]) : Graph
@@ -37,6 +41,8 @@
     (ids.with-capacity 0)
     (ids.with-capacity 0)
     (__tl_make-array (__tl_dyn-array i64) 0)
+    (__tl_make-array words.Vec 0)
+    0
     node-count))
 
 ;; An arena-store graph may discover another synthetic node during collection.
@@ -106,7 +112,7 @@
   (unless
     (ids.is-empty? (& graph.summaries))
     (ids.clear-ref! (&mut graph.summaries))
-    (set! graph.summary-arrays (__tl_make-array (__tl_dyn-array i64) 0))))
+    (set! graph.summary-count 0)))
 
 (define (add-call! [graph : (&mut graph Graph)] [caller : i64] [callee : i64]) : unit
   (forget-summaries! graph)
@@ -133,12 +139,36 @@
     (if (!= cached 0)
       (- cached 1)
       (let
+        [slot : i64 graph.summary-count]
+        [spare? : bool
+          (and
+            (< slot (array-length graph.summary-arrays))
+            (=
+              (array-length (array-ref graph.summary-arrays slot))
+              (array-length graph.callers)))]
         [result : (__tl_dyn-array i64)
-          (__tl_make-array i64 (array-length graph.callers))]
-        (reach! graph global (&mut result))
+          (if spare?
+            (replace!
+              (array-ref graph.summary-arrays slot)
+              (__tl_make-array i64 0))
+            (__tl_make-array i64 (array-length graph.callers)))]
+        (when
+          spare?
+          (let
+            [stale : (& graph words.Vec)
+              (& (array-ref graph.summary-nodes slot))]
+            (for [at (iterator.range 0 (words.len stale))]
+              (set! (array-ref result (words.get stale at 0)) 0))))
         (let
-          [slot : i64 (array-length graph.summary-arrays)]
-          (__tl_array-push! graph.summary-arrays result)
+          [nodes : words.Vec (reach! graph global (&mut result))]
+          (if (< slot (array-length graph.summary-arrays))
+            (begin
+              (set! (array-ref graph.summary-arrays slot) result)
+              (set! (array-ref graph.summary-nodes slot) nodes))
+            (begin
+              (__tl_array-push! graph.summary-arrays result)
+              (__tl_array-push! graph.summary-nodes nodes)))
+          (set! graph.summary-count (+ slot 1))
           (ids.insert-ref! (&mut graph.summaries) global (+ slot 1))
           slot)))))
 
@@ -181,12 +211,21 @@
           (+= index 1))))
     queue))
 
+;; A copy the caller may keep: `summary-index!` reuses a forgotten array.
 (define (summary! [graph : (&mut graph Graph)] [global : i64]) : (__tl_dyn-array
     i64)
   (let
     [slot : i64 (summary-index! graph global)]
-    (unsafe
-      (ptr-read (ptr-offset (__tl_array-data graph.summary-arrays) slot)))))
+    [out : (__tl_dyn-array i64)
+      (__tl_make-array i64 (array-length graph.callers))]
+    [nodes : (& graph words.Vec) (& (array-ref graph.summary-nodes slot))]
+    (for [at (iterator.range 0 (words.len nodes))]
+      (let
+        [node : i64 (words.get nodes at 0)]
+        (set!
+          (array-ref out node)
+          (array-ref (array-ref graph.summary-arrays slot) node))))
+    out))
 
 (define (witness! [graph : (&mut graph Graph)] [callee : i64] [global : i64]) : words.Vec
   ;; No call path can write a global without a direct writer. Recheck this

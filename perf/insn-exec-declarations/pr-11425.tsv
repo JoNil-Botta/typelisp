@@ -1,0 +1,1 @@
+benchmark/typelisp/spmd_image_conv	+15240	#8348 masked sqrt inactive-tail-lane sanitization: sobel-sqrt emits one pand %xmm6, %xmm7 before sqrtps in its masked tail gang (254 rows x 60 passes = +15,240 Ir, +0.015141%, 100653674 -> 100668914 vs fda9cff2d4); full gangs add 0 instructions and all 52 other instruction-main/heavy rows are +0.000000%

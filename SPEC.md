@@ -8967,15 +8967,22 @@ among names visible at that source location.
 `cpuid-ebx`, `cpuid-ecx`, `cpuid-edx`, and `xgetbv` are compiler intrinsics.
 Public CPU capability checks use `stdlib.cpu`. The private polymorphic
 `__tl_float_sqrt` intrinsic accepts exactly one `f64` or `f32` and lowers to
-SSE2 `sqrtsd` or `sqrtss`. Results follow the active MXCSR rounding mode and
-the instruction's IEEE-754 special-value behavior. The private polymorphic
-`__tl_float_to_bits` and `__tl_float_from_bits` intrinsics reinterpret
-`f64`/`u64` or `f32`/`u32` values without conversion. They lower to the
-existing register bitcast operation and never allocate or call a runtime
-symbol. Public `stdlib.math.f64-sqrt` and `stdlib.math.f32-sqrt` wrappers expose
-typed square root, and `stdlib.math.sqrt` evaluates one `f64` or `f32`
-expression once while preserving its type. They emit the matching scalar SSE2
-instruction without allocation, runtime calls, libm, or CRT dependencies.
+SSE2 `sqrtsd` or `sqrtss` in scalar code, and to packed `sqrtpd`/`sqrtps`
+(SSE2) or `vsqrtpd`/`vsqrtps` (AVX2, AVX-512) inside eligible SIMD `foreach`
+gangs (direct and masked). Predicated tails and masked branches suppress
+inactive lanes—using EVEX zero-masking (`{%k}{z}`) on AVX-512 and active-mask
+sanitization of inactive lanes to `+0.0` before `vsqrt*`/`sqrt*` on AVX2 and
+SSE2—so inactive negative or signaling-NaN operands never raise faults while
+active lanes follow the active MXCSR rounding mode and IEEE-754 special-value
+behavior. The private polymorphic `__tl_float_to_bits` and
+`__tl_float_from_bits` intrinsics reinterpret `f64`/`u64` or `f32`/`u32` values
+without conversion. They lower to the register bitcast operation (in-place
+vector register reinterpretation in eligible SIMD `foreach` gangs, direct and
+masked) and never allocate or call a runtime symbol. Public
+`stdlib.math.f64-sqrt` and `stdlib.math.f32-sqrt` wrappers expose typed square
+root, and `stdlib.math.sqrt` evaluates one `f64` or `f32` expression once while
+preserving its type. They emit the matching scalar or packed hardware square
+root instruction without allocation, runtime calls, libm, or CRT dependencies.
 Under the default MXCSR round-to-nearest, ties-to-even mode, positive finite
 normal and subnormal inputs are correctly rounded, signed zeros retain their
 sign, positive infinity is unchanged, and negative inputs produce NaN. NaN
@@ -10899,6 +10906,7 @@ ordered or non-canonical execution; it is not an unsupported fallback.
 | Gather-only reads from dynamic buffers, Slices and fixed arrays | Supported: reference semantics | Supported: native gather with active-lane checks | Supported: native gather with active-lane checks | Gather integration, fixed-array source and benchmark gates |
 | Explicit atomic scatter | Supported: ordered reference | Supported: scalarized atomic lanes | Supported: scalarized atomic lanes | Atomic-scatter fixtures; this is the specified overlap-safe path |
 | Masked varying `if`, `while`, and scalar/enum `match` | Supported: reference semantics | Supported: native masked gangs | Supported: native masked gangs | Masked-control differential and shape gates, including packed `i8`/`u8` multiplication |
+| `stdlib.math` float bitcasts, classification, `abs`/`copy-sign`, and `sqrt` (direct and masked) | Supported: reference semantics | Supported: packed in-place bitcasts, bitwise/compare classification, and `vsqrtps`/`vsqrtpd` with active-mask lane sanitization before masked/tail `sqrt` | Supported: packed in-place bitcasts, bitwise/compare classification, and `vsqrtps`/`vsqrtpd` (`{%k}{z}` in masked/tail lanes) | SSE2 also packs eligible gangs; `tests/spmd/simd.d/c278-8348.cases`, `c257-spmd-bitcast.cases`, and `c114-sqrt.cases`; cross-width `scalbn` vectorization remains tracked by `#7162`/`#7163` |
 | `spmd-reduce` | Supported: reference semantics | Supported: native eligible folds; scalar reference for other supported value shapes | Supported: native eligible folds; scalar reference for other supported value shapes | Reduction-matrix and gather-reduce gates; direct byte-product results receive the specified unsupported sum-result type diagnostic |
 | `spmd-scan` | Supported: reference semantics | Supported: native canonical range-wide prefixes; scalar reference for other supported shapes | Supported: native canonical range-wide prefixes; scalar reference for other supported shapes | AVX2 and AVX-512 prefix-shape gates |
 | `spmd-compact` | Supported: ordered scalar reference | Supported: ordered scalar reference | Supported: ordered scalar reference | Cross-mode runtime, overflow-order, and destination-proof gates |

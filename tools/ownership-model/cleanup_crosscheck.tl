@@ -529,10 +529,10 @@
               [(core.OwnershipResult.Err _) false])
             (actions-match? (& body) (& actual.actions) (& report)))]
         [(model.Outcome.Rejected event)
-          (match actual.result
+          (match (& actual.result)
             [(core.OwnershipResult.Ok) false]
             [(core.OwnershipResult.Err error)
-              (rejection-match? (& body) (& error) event)])]
+              (rejection-match? (& body) error event)])]
         [(model.Outcome.InvalidInput) false]))))
 
 (define (case?

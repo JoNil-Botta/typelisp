@@ -770,6 +770,9 @@
                 (compiler_driver_core.compiler-driver-state-owned-lower-state
                   state)
                 request.verify-ir)
+              (tc_core.tc-job-state-set-verify-ir!
+                (compiler_driver_core.compiler-driver-state-typecheck state)
+                request.verify-ir)
               (be_state.compiler-backend-state-set-shared-object-code-model!
                 (compiler_driver_core.compiler-driver-state-backend state)
                 request.shared-object)
@@ -1021,6 +1024,9 @@
           (compiler_driver_core.compiler-driver-state-reset-file-state! state)
           (lower.compiler-lower-state-debug-verify-set!
             (compiler_driver_core.compiler-driver-state-owned-lower-state state)
+            request.verify-ir)
+          (tc_core.tc-job-state-set-verify-ir!
+            (compiler_driver_core.compiler-driver-state-typecheck state)
             request.verify-ir)
           (let
             [previous-debug : opt.CompilerOptDebugScope

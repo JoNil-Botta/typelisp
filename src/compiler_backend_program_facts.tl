@@ -3343,7 +3343,11 @@
         (& payload.lhs)
         (& payload.rhs))]
     [(VectorUnOp payload)
-      (compiler-backend-collect-value-collections! collections (& payload.src))]
+      (compiler-backend-collect-value-collections! collections (& payload.src))
+      (match (& payload.mask)
+        [(Some mask)
+          (compiler-backend-collect-value-collections! collections mask)]
+        [(No) unit])]
     [(VectorPrefix payload)
       (compiler-backend-collect-2-values!
         collections

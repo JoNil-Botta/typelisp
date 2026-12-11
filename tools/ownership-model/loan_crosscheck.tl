@@ -381,7 +381,7 @@
             (match expected
               [(model.Outcome.Rejected _) true]
               [_ false])
-            (match actual
+            (match (& actual)
               [(core.OwnershipResult.Err failure)
                 (and
                   (match failure.kind
@@ -401,7 +401,7 @@
             (match expected
               [(model.Outcome.Rejected _) true]
               [_ false])
-            (match actual
+            (match (& actual)
               [(core.OwnershipResult.Err failure)
                 (and
                   (match failure.kind
@@ -422,7 +422,7 @@
             [(core.OwnershipResult.Ok) true]
             [_ false])]
         [(model.Outcome.Rejected at)
-          (match actual
+          (match (& actual)
             [(core.OwnershipResult.Ok) false]
             [(core.OwnershipResult.Err failure)
               (and

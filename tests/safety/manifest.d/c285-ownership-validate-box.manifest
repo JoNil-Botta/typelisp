@@ -1,0 +1,8 @@
+# Safety corpus cases: gating structural ownership-validate behind --verify-ir and boxing OwnershipResult.Err preserve borrow, move, cleanup, arena, and global-borrow rejections (#9264).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+c285_own_borrow_conflict_reject|check-fail|tests/safety/c285_own_borrow_conflict_reject.tl|tests/safety/c285_own_borrow_conflict_reject.tl:10:17|error[E0207]: typecheck: cannot mutably borrow borrowed place `x`
+c285_own_move_reuse_reject|check-fail|tests/safety/c285_own_move_reuse_reject.tl|tests/safety/c285_own_move_reuse_reject.tl:13:14|error[E0208]: typecheck: use of moved value `pkt`
+c285_own_cleanup_undischarged_reject|check-fail|tests/safety/c285_own_cleanup_undischarged_reject.tl|tests/safety/c285_own_cleanup_undischarged_reject.tl:13:3|error[E0211]: typecheck: cleanup obligation of `guard` is not discharged at the end of its let scope
+c285_own_arena_end_live_reject|check-fail|tests/safety/c285_own_arena_end_live_reject.tl|tests/safety/c285_own_arena_end_live_reject.tl:13:27|error[E0208]: typecheck: use of moved value `s`
+c285_own_global_borrow_call_reject|check-fail|tests/safety/c285_own_global_borrow_call_reject.tl|tests/safety/c285_own_global_borrow_call_reject.tl:18:9|error[E0222]: typecheck: cannot call `clear-cell!` while global `cell` is borrowed: it may assign `cell` (via clear-cell!)

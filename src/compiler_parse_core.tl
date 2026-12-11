@@ -2765,6 +2765,17 @@
     compiler-parse-state-marker-id
     (compiler-parse-state-control-addr state)))
 
+;; Attach STATE unless CFGS already carry a parser state, such as the one an
+;; observing check attached before handing its cfgs to the driver.
+(define (compiler-parse-state-cfgs-unless-attached
+  [state : (& CompilerParseState)]
+  [cfgs : sym_i64_env.SymI64Env]) : sym_i64_env.SymI64Env
+  (if (=
+    (compiler-parse-env-marker-value cfgs compiler-parse-state-marker-id)
+    0)
+    (compiler-parse-state-cfgs state cfgs)
+    cfgs))
+
 ;; Compatibility state for direct parser helpers and parser-only tests. Driver
 ;; paths always attach their own state with compiler-parse-state-cfgs.
 (define compiler-parse-default-state : (__tl_dyn-array CompilerParseState)

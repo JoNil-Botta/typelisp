@@ -21028,8 +21028,14 @@
       (opt-inline-hot-d0-test-summary a 80 0 0 false)]
     [s-loop81 : opt.OptInlineCalleeSummary
       (opt-inline-hot-d0-test-summary a 81 0 0 false)]
+    [s-guard8 : opt.OptInlineCalleeSummary
+      (opt-inline-hot-d0-test-summary a 8 1 1 true)]
     [s-1call : opt.OptInlineCalleeSummary
       (opt-inline-hot-d0-test-summary a 16 1 1 true)]
+    [s-large-1call : opt.OptInlineCalleeSummary
+      (opt-inline-hot-d0-test-summary a 32 1 1 true)]
+    [s-2call : opt.OptInlineCalleeSummary
+      (opt-inline-hot-d0-test-summary a 16 2 2 true)]
     (opt.opt-inline-callee-summaries-reset!)
     (test.assert-true
       (opt.opt-inline-checked-hot-d0-admit? 0 256 (& s-trap-leaf80))
@@ -21062,8 +21068,20 @@
       (not (opt.opt-inline-checked-hot-d0-admit? 0 65536 (& s-loop81)))
       "81-instr loop-bearing leaf refuses at freq 65536")
     (test.assert-true
+      (opt.opt-inline-checked-hot-d0-admit? 0 1024 (& s-guard8))
+      "minimal <=8i cold-tail-guard 1-call callee admits at hot-d0 freq>=1024")
+    (test.assert-true
+      (not (opt.opt-inline-checked-hot-d0-admit? 0 1023 (& s-guard8)))
+      "minimal <=8i cold-tail-guard 1-call callee refuses at hot-d0 freq<1024")
+    (test.assert-true
       (not (opt.opt-inline-checked-hot-d0-admit? 0 65536 (& s-1call)))
-      "non-trap call-carrying callee is refused at hot-d0")))
+      "16i 1-call 4b callee is refused at compact scale<4 hot-d0")
+    (test.assert-true
+      (not (opt.opt-inline-checked-hot-d0-admit? 0 65536 (& s-large-1call)))
+      "non-guard 1-call callee (>24 instrs) is refused at hot-d0")
+    (test.assert-true
+      (not (opt.opt-inline-checked-hot-d0-admit? 0 65536 (& s-2call)))
+      "multi-call callee is refused at hot-d0")))
 
 (test
   inline-static-hot-loop-and-site-budgets
@@ -21336,8 +21354,26 @@
       (opt-inline-large-test-summary a 13 3 1 true)]
     [s-loop : opt.OptInlineCalleeSummary
       (opt-inline-large-test-summary a 24 6 0 false)]
+    [s-leaf56 : opt.OptInlineCalleeSummary
+      (opt-inline-large-test-summary a 56 1 0 true)]
+    [s-cap-leaf : opt.OptInlineCalleeSummary
+      (opt-inline-large-test-summary a 22 5 0 true)]
+    [s-big-leaf : opt.OptInlineCalleeSummary
+      (opt-inline-large-test-summary a 25 5 0 true)]
     (opt.opt-inline-callee-summaries-reset!)
     (opt.opt-inline-static-caller-begin!)
+    (test.assert-true
+      (opt.opt-inline-cap-exempt-leaf-summary? (& s-cap-leaf))
+      "<=24i/<=5b/0-non-trap-call acyclic leaf is cap-exempt")
+    (test.assert-true
+      (not (opt.opt-inline-cap-exempt-leaf-summary? (& s-big-leaf)))
+      "25i acyclic leaf is not cap-exempt")
+    (test.assert-true
+      (opt.opt-inline-static-site-budget-ok? (& s-cap-leaf) 200 1 64 0 22)
+      "compact scale<4 exempts a cap-exempt leaf from copy-cap at depth>=1")
+    (test.assert-true
+      (not (opt.opt-inline-static-site-budget-ok? (& s-big-leaf) 200 1 64 0 25))
+      "compact scale<4 copy-cap still bounds a 25i leaf at depth>=1")
     (opt.opt-inline-static-set-program-instrs! 262144)
     (test.assert-i64-eq
       (opt.opt-inline-static-icache-scale)
@@ -21345,20 +21381,44 @@
       "262144 instrs sets icache-scale to 4")
     (test.assert-i64-eq
       (opt.opt-inline-static-max-callees)
+      10
+      "mid-scale (4..7) max-callees is 10")
+    (test.assert-i64-eq
+      (opt.opt-inline-static-max-caller-sites)
+      18
+      "mid-scale (4..7) max-caller-sites is 18")
+    (test.assert-i64-eq
+      (opt.opt-inline-static-max-caller-instrs false)
+      640
+      "mid-scale (4..7) non-specializing max-caller-instrs is 640")
+    (test.assert-i64-eq
+      (opt.opt-inline-static-max-caller-vars)
+      1280
+      "mid-scale (4..7) max-caller-vars is 1280")
+    (opt.opt-inline-static-set-program-instrs! 524288)
+    (test.assert-i64-eq
+      (opt.opt-inline-static-icache-scale)
+      8
+      "524288 instrs sets icache-scale to 8")
+    (test.assert-i64-eq
+      (opt.opt-inline-static-max-callees)
       6
-      "large-scale max-callees is 6")
+      "large-scale (>=8) max-callees is 6")
     (test.assert-i64-eq
       (opt.opt-inline-static-max-caller-sites)
       8
-      "large-scale max-caller-sites is 8")
+      "large-scale (>=8) max-caller-sites is 8")
     (test.assert-i64-eq
       (opt.opt-inline-static-max-caller-instrs false)
       256
-      "large-scale non-specializing max-caller-instrs is 256")
+      "large-scale (>=8) non-specializing max-caller-instrs is 256")
     (test.assert-i64-eq
       (opt.opt-inline-static-max-caller-vars)
       768
-      "large-scale max-caller-vars is 768")
+      "large-scale (>=8) max-caller-vars is 768")
+    (test.assert-true
+      (not (opt.opt-inline-static-site-budget-ok? (& s-leaf56) 2 1 64 0 56))
+      "large-scale (>=8) refuses a 56i 1-block leaf at depth>=1")
     (test.assert-true
       (opt.opt-inline-checked-hot-d0-admit? 0 1024 (& s-tiny5))
       "scale>=4 admits <=5b/<=16i acyclic leaf at depth-0 freq>=1024")
@@ -21422,7 +21482,11 @@
     (opt.opt-inline-static-generation-begin!)
     (test.assert-true
       (not (opt.opt-inline-static-site-budget-ok? (& s-tiny5) 2 1 1024 0 16))
-      "scale>=4 budget stays capped at generation 1")
+      "scale>=8 budget stays capped at generation 1")
+    (opt.opt-inline-static-set-program-instrs! 262144)
+    (test.assert-true
+      (opt.opt-inline-static-site-budget-ok? (& s-tiny5) 2 1 1024 0 16)
+      "mid-scale (4..7) budget allows generation 2")
     (opt.opt-inline-callee-summaries-reset!)
     (opt.opt-inline-static-caller-begin!)
     (test.assert-i64-eq
@@ -21792,15 +21856,29 @@
       pools
       bases
       (& scan.called)
+      false
       (& uncalled))
       [(opt.OptInlinePreCleanupResult.Unchanged)
         (test.assert-true true "uncalled helper is skipped by pre-cleanup")]
       [(opt.OptInlinePreCleanupResult.Cleaned _)
         (test.assert-true false "expected uncalled helper to be skipped")])
+    ;; Post-inline re-clean skips the call-graph check: a tiny rewritten callee
+    ;; is cleaned regardless of call-graph membership.
     (match (opt.opt-inline-pre-cleanup-function
       pools
       bases
       (& scan.called)
+      true
+      (& uncalled))
+      [(opt.OptInlinePreCleanupResult.Cleaned _)
+        (test.assert-true true "post-inline mode re-cleans a tiny function")]
+      [(opt.OptInlinePreCleanupResult.Unchanged)
+        (test.assert-true false "expected post-inline mode to clean helper")])
+    (match (opt.opt-inline-pre-cleanup-function
+      pools
+      bases
+      (& scan.called)
+      false
       (& foldable))
       [(opt.OptInlinePreCleanupResult.Cleaned cleaned)
         (match (& cleaned)

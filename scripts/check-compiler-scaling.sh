@@ -29,8 +29,10 @@ set -eu
 # passes, with a notice, an improvement main already measured beyond the band
 # that the PR does not move beyond the same tolerance again, and fails a PR
 # that moves such a number back up by more than the tolerance (a regression
-# against main). Every other improvement fails the PR, and so does every
-# improvement when no reference is found. The ratchet then holds on main: that workflow's `Compiler scaling
+# against main). Any other improvement fails the PR when main's reference is
+# the tested base itself, or when the lookup failed; against an older
+# reference, or none, it cannot be attributed to the PR and passes with a
+# notice. The ratchet then holds on main: that workflow's `Compiler scaling
 # ratchet` job (--main-check) fails a main commit whose own measurements are
 # outside any checked band, until a PR refreshes the stale rows.
 #
@@ -169,9 +171,11 @@ validate_budgets() {
     ' "$1"
 }
 
-# compare BUDGETS MEASUREMENTS [REFERENCE REFERENCE_COMMIT]
+# compare BUDGETS MEASUREMENTS [REFERENCE REFERENCE_COMMIT [IMPROVEMENT_FAILS]]
 #   MEASUREMENTS rows: dimension phase ir_small ir_medium ir_large
 #   REFERENCE: main's reference record (validate_reference) at REFERENCE_COMMIT
+#   IMPROVEMENT_FAILS: 0 reports an improvement that is not inherited without
+#   failing (default 1)
 # Prints one report line per budget row and fails on any row that is missing,
 # unmeasurable, regressed or improved beyond tolerance, and on any measurement
 # that has no budget row. A regression beyond the checked band always fails.
@@ -185,7 +189,8 @@ compare() {
         -v marginal_pct="$MARGINAL_TOLERANCE_PCT" \
         -v growth_tol="$GROWTH_TOLERANCE_MILLI" \
         -v reference="${3:-}" \
-        -v ref_commit="${4:-}" '
+        -v ref_commit="${4:-}" \
+        -v improvement_fails="${5:-1}" '
         FNR == NR {
             if ($0 ~ /^#/ || $0 ~ /^[[:space:]]*$/) next
             key = $1 SUBSEP $2
@@ -277,10 +282,10 @@ compare() {
                     } else if (key in ref_marginal) {
                         status = sprintf("IMPROVEMENT (refresh the row; %s measures %d, %.3f)", \
                             main_name, ref_marginal[key], ref_growth[key] / 1000)
-                        failed = 1
+                        if (improvement_fails) failed = 1
                     } else {
                         status = "IMPROVEMENT (refresh the row)"
-                        failed = 1
+                        if (improvement_fails) failed = 1
                     }
                 }
                 printf "%s | %d (%d) | %.3f (%.3f) | %s | %s\n", name, marginal, \
@@ -408,16 +413,20 @@ main_check() {
 # main_reference_lookup BASE DIR
 #   Find main's reference for BASE, the tested merge's first parent, or for the
 #   nearest of its first-parent ancestors that has one (a newer main commit's
-#   reference may still be pending). Sets REFERENCE (the record, or empty),
+#   reference may still be pending). A commit whose push run was coalesced
+#   never has one and is not counted. Sets REFERENCE (the record, or empty),
 #   REFERENCE_COMMIT and REFERENCE_NOTE, the one line that says which reference
-#   was used or why none was. Without one every improvement fails.
+#   was used or why none was, and REFERENCE_LOOKUP_FAILED=yes when the GitHub
+#   API failed.
 main_reference_lookup() {
     REFERENCE=
     REFERENCE_COMMIT=
+    REFERENCE_LOOKUP_FAILED=yes
     _mrl_commit=$1
     _mrl_n=0
-    while [ "$_mrl_n" -lt "$REFERENCE_WALK_LIMIT" ]; do
-        _mrl_dir=$2/$_mrl_n
+    _mrl_step=0
+    while [ "$_mrl_n" -lt "$REFERENCE_WALK_LIMIT" ] && [ "$_mrl_step" -lt 200 ]; do
+        _mrl_dir=$2/$_mrl_step
         sc_fetch_run_artifact reference "$_mrl_commit" "$SC_REFERENCE_JOB_NAME" \
             "$REFERENCE_ARTIFACT" "$_mrl_dir"
         if [ "$SC_RUN_STATUS" = api-error ]; then
@@ -432,8 +441,9 @@ main_reference_lookup() {
                 2>> "$_mrl_dir/reasons"; then
                 REFERENCE=$_mrl_dir/artifact/record.tsv
                 REFERENCE_COMMIT=$_mrl_commit
-                REFERENCE_NOTE="$_mrl_commit (run $SC_RUN_ID, $_mrl_n first-parent commits before the tested base $1)"
-                [ "$_mrl_n" -eq 0 ] || REFERENCE_NOTE="$REFERENCE_NOTE; skipped: $2/skipped.log"
+                REFERENCE_NOTE="$_mrl_commit (run $SC_RUN_ID, $_mrl_step first-parent commits before the tested base $1)"
+                [ "$_mrl_step" -eq 0 ] || REFERENCE_NOTE="$REFERENCE_NOTE; skipped: $2/skipped.log"
+                REFERENCE_LOOKUP_FAILED=no
                 return 0
             fi
         fi
@@ -444,9 +454,11 @@ main_reference_lookup() {
             REFERENCE_NOTE="none (reading the parent of $_mrl_commit failed)"
             return 0
         fi
-        _mrl_n=$((_mrl_n + 1))
+        [ "$SC_RUN_COALESCED" = yes ] || _mrl_n=$((_mrl_n + 1))
+        _mrl_step=$((_mrl_step + 1))
     done
-    REFERENCE_NOTE="none within $REFERENCE_WALK_LIMIT first-parent commits of the tested base $1"
+    REFERENCE_LOOKUP_FAILED=no
+    REFERENCE_NOTE="none within $REFERENCE_WALK_LIMIT measured first-parent commits of the tested base $1"
 }
 
 self_test() {
@@ -597,6 +609,13 @@ self_test() {
     printf 'cfg\topt1\t100\t200\t400\t50000\t60000\t100000\n' >> "$_st/ref-regressed"
     expect regression-with-reference 1 compare "$_st/budgets" "$_st/m3" "$_st/ref-regressed" "$_st_main"
     expect_text regression-with-reference "decls check | 200 (100) | 2.000 (1.000) | - | REGRESSION"
+    # Against an older main reference, or none, a PR's improvement is not its
+    # own: it passes, reported. Regressions still fail.
+    expect pr-improvement-unattributed 0 compare "$_st/budgets" "$_st/m" "$_st/ref-ok" "$_st_main" 0
+    expect_text pr-improvement-unattributed "| IMPROVEMENT (refresh the row; main 111111111111 measures 200, 2.000)"
+    expect pr-improvement-no-reference 0 compare "$_st/budgets" "$_st/m" "" "" 0
+    expect regression-unattributed 1 compare "$_st/budgets" "$_st/m3" "$_st/ref-ok" "$_st_main" 0
+    expect regression-against-main-unattributed 1 compare "$_st/budgets" "$_st/m6" "$_st/ref-improved" "$_st_main" 0
 
     # Main ratchet: main's own record judged against its checked rows.
     expect main-check-stale 1 main_check "$_st/budgets" "$_st/ref-improved" "$_st_main" "$_st/mc"
@@ -666,10 +685,10 @@ self_test() {
     printf '# %s\n# commit %s\n' "$REFERENCE_SCHEMA" "$_st_b" > "$_st/api/artifact-55.tsv"
     rm "$_st/api/commits_$_st_q"
     main_reference_lookup "$_st_b" "$_st/lookup-error" 2> "$_st/err"
-    case "$REFERENCE_COMMIT|$REFERENCE_NOTE" in
-        "|none (reading the parent of $_st_q failed)") ;;
+    case "$REFERENCE_COMMIT|$REFERENCE_NOTE|$REFERENCE_LOOKUP_FAILED" in
+        "|none (reading the parent of $_st_q failed)|yes") ;;
         *)
-            echo "self-test lookup-api-error: unexpected '$REFERENCE_COMMIT|$REFERENCE_NOTE'" >&2
+            echo "self-test lookup-api-error: unexpected '$REFERENCE_COMMIT|$REFERENCE_NOTE|$REFERENCE_LOOKUP_FAILED'" >&2
             _st_status=1
             ;;
     esac
@@ -677,8 +696,21 @@ self_test() {
     _sv_limit=$REFERENCE_WALK_LIMIT
     REFERENCE_WALK_LIMIT=2
     main_reference_lookup "$_st_b" "$_st/lookup-limit" 2> "$_st/err"
-    [ "$REFERENCE_NOTE" = "none within 2 first-parent commits of the tested base $_st_b" ] || {
-        echo "self-test lookup-limit: unexpected '$REFERENCE_NOTE'" >&2
+    [ "$REFERENCE_NOTE|$REFERENCE_LOOKUP_FAILED" = "none within 2 measured first-parent commits of the tested base $_st_b|no" ] || {
+        echo "self-test lookup-limit: unexpected '$REFERENCE_NOTE|$REFERENCE_LOOKUP_FAILED'" >&2
+        _st_status=1
+    }
+    # A coalesced run (cancelled before `measure` started) never publishes a
+    # reference and does not count toward the limit.
+    api_fixture "actions/workflows/self-compile-reference.yml/runs?event=push&branch=main&head_sha=$_st_p&per_page=50" \
+        "{\"total_count\":1,\"workflow_runs\":[{\"id\":6,\"run_number\":6,\"run_attempt\":1,\"status\":\"completed\",\"conclusion\":\"cancelled\",\"event\":\"push\",\"head_branch\":\"main\",\"head_sha\":\"$_st_p\",\"path\":\"$SC_REFERENCE_WORKFLOW\",\"repository\":{\"full_name\":\"o/r\"},\"head_repository\":{\"full_name\":\"o/r\"}}]}"
+    api_fixture "actions/runs/6/jobs?filter=all&per_page=100" '{"jobs":[]}'
+    api_fixture "commits/$_st_q" '{"parents":[{"sha":"0000000000000000000000000000000000000000"}]}'
+    printf '# %s\n# commit %s\n' "$REFERENCE_SCHEMA" "$_st_q" > "$_st/api/artifact-55.tsv"
+    tail -n +3 "$_st/ref-improved" >> "$_st/api/artifact-55.tsv"
+    main_reference_lookup "$_st_b" "$_st/lookup-coalesced" 2> "$_st/err"
+    [ "$REFERENCE_COMMIT|$REFERENCE_LOOKUP_FAILED" = "$_st_q|no" ] || {
+        echo "self-test lookup-coalesced: unexpected '$REFERENCE_NOTE'" >&2
         _st_status=1
     }
     REFERENCE_WALK_LIMIT=$_sv_limit
@@ -884,11 +916,22 @@ else
     main_reference_lookup "$base" "$WORKDIR/main-reference"
 fi
 echo "[compiler-scaling] main reference: $REFERENCE_NOTE"
+# Only main's measurement of the tested base itself attributes an improvement
+# to the PR: against an older reference, or none, main may have moved since.
+# A failed lookup proves nothing, so its improvements still fail.
+improvement_fails=1
+if [ -n "${base:-}" ] && [ "${REFERENCE_LOOKUP_FAILED:-yes}" = no ] && [ "$REFERENCE_COMMIT" != "$base" ]; then
+    improvement_fails=0
+fi
 
 status=0
-compare "$BUDGETS" "$WORKDIR/measurements.tsv" "$REFERENCE" "$REFERENCE_COMMIT" \
+compare "$BUDGETS" "$WORKDIR/measurements.tsv" "$REFERENCE" "$REFERENCE_COMMIT" "$improvement_fails" \
     > "$WORKDIR/report.txt" || status=$?
 cat "$WORKDIR/report.txt"
+if [ "$improvement_fails" -eq 0 ] && grep -F ' | IMPROVEMENT ' "$WORKDIR/report.txt" > /dev/null; then
+    echo "::notice title=compiler scaling::main has no reference for the tested base $base," \
+        "so the IMPROVEMENT rows are not attributed to this PR; main's Compiler scaling ratchet job reports them"
+fi
 if grep -F ' | improvement inherited from main ' "$WORKDIR/report.txt" > /dev/null; then
     echo "[compiler-scaling] notice: main $REFERENCE_COMMIT already measures the rows marked" \
         "inherited beyond their bands; this PR need not refresh them (main's Compiler scaling" \

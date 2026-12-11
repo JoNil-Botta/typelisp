@@ -608,14 +608,17 @@ only the change that moves a counter has to refresh its row:
   bootstrapped and uploads the `compiler-scaling-reference` artifact
   (`dimension phase S M L Ir(S) Ir(M) Ir(L)` under a `# commit <sha>` line).
 - A pull_request run looks for the nearest such reference on the first-parent
-  chain from the tested merge's base (up to 20 commits; a newer commit's
-  reference may still be pending) and prints `main reference: <sha>` or
-  `main reference: none (<reason>)`. For each improved number of a row, the
-  improvement is *inherited* when main's reference row, at the same sizes, is
-  itself beyond the band and the PR's value is within the same tolerance of
-  main's. An inherited row passes with a notice. Any other improvement fails
-  as `IMPROVEMENT (refresh the row)`, and so does every improvement when no
-  reference is found (local runs, API errors), exactly as before. A number
+  chain from the tested merge's base (up to 20 measured commits; a newer
+  commit's reference may still be pending, and a coalesced run never publishes
+  one) and prints `main reference: <sha>` or `main reference: none (<reason>)`.
+  For each improved number of a row, the improvement is *inherited* when
+  main's reference row, at the same sizes, is itself beyond the band and the
+  PR's value is within the same tolerance of main's. An inherited row passes
+  with a notice. Any other improvement fails as `IMPROVEMENT (refresh the
+  row)` when the reference is main's measurement of the tested base itself, in
+  local runs, and when the lookup failed (API errors). Against an older
+  reference, or none, main may have moved since, so the improvement is not
+  attributed to the PR: it passes with a notice. A number
   main measures beyond the band is also held to main from above: rising more
   than the tolerance above main's value fails as `REGRESSION against main`,
   so a stale row cannot absorb a regression.

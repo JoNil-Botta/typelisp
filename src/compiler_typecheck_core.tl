@@ -125457,16 +125457,18 @@
           (= result expr-id)
           (= (+ result 1) (ast.ast-node-pool-context-expr-len env.pools))))]
     [out : i64
-      (if (and reuse? (!= result expr-id))
-        (let
-          [replacement : ast.AstExpr (macro-hygiene-expr-get env result)]
-          (ast.ast-node-pool-context-expr-set!
-            env.pools
-            expr-id
-            (& replacement))
-          (ast.ast-node-pool-context-expr-truncate! env.pools result)
-          expr-id)
-        result)]
+      (cond
+        [(= result expr-id) result]
+        [reuse?
+          (let
+            [replacement : ast.AstExpr (macro-hygiene-expr-get env result)]
+            (ast.ast-node-pool-context-expr-set!
+              env.pools
+              expr-id
+              (& replacement))
+            (ast.ast-node-pool-context-expr-truncate! env.pools result)
+            expr-id)]
+        [else (macro-hygiene-keep-source-views env expr-id result)])]
     (begin
       (cfg
         compile-profile
@@ -125475,6 +125477,28 @@
           (counters.bump! tc-profile-hygiene-nodes-copied)))
       (cfg compile-profile (compiler-tc-walk-hygiene-finish!))
       out)))
+
+;; A rebuilt copy RESULT of the row at EXPR-ID shows the source views EXPR-ID
+;; holds of its own. A row the walk did not just push is copied first, so the
+;; views never land on syntax another tree shares.
+(define (macro-hygiene-keep-source-views
+  [env : MacroHygieneEnv]
+  [expr-id : i64]
+  [result : i64]) : i64
+  (if (or
+    (< result 0)
+    (match (ast.ast-node-pool-context-expr-own-span (& env.pools) expr-id)
+      [(Some _) false]
+      [(No) true]))
+    result
+    (ast.ast-expr-copy-source-views-with-pools
+      (& env.pools)
+      expr-id
+      (if (= (+ result 1) (ast.ast-node-pool-context-expr-len env.pools))
+        result
+        (ast.ast-node-pool-context-expr-push
+          env.pools
+          (macro-hygiene-expr-get env result))))))
 
 ;; Include ownership discovery in the hygiene profile lane, then disable the
 ;; transient side table before produced-node expansion starts.

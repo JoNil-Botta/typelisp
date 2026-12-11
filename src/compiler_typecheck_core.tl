@@ -146097,7 +146097,9 @@
   [owner-name : i64]
   [name : i64]) : i64
   (if (tc-forwarding-plain-name? ctx name)
-    (tc-value-declaration-handle ctx (tc-cleanup-field-helper-name ctx owner-name name))
+    (tc-value-declaration-handle
+      ctx
+      (tc-cleanup-field-helper-name ctx owner-name name))
     (csym.compiler-symbols-missing-handle)))
 
 ;; Whether `name` is a source name as written: inside the intern pool and not
@@ -146404,9 +146406,7 @@
         (if (and
           unsafe
           (let
-            [symbols : (& ctx csym.CompilerSymbols) (tc-context-symbols ctx)]
-            [handle : i64
-              (tc-value-declaration-handle ctx lookup-name)]
+            [handle : i64 (tc-value-declaration-handle ctx lookup-name)]
             (or
               (not (csym.compiler-symbols-handle-found? handle))
               (tc-opaque-foreign-index?

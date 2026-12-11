@@ -18663,7 +18663,6 @@
 (define (lower-string-concat-call-parts
   [ctx : tc_core.TcContext]
   [env : sym_i64_env.SymI64Env]
-  [state : LowerState]
   [type-env : tc_core.TcTypeEnv]
   [expr : ast.AstExpr]) : LowerMaybeStringConcatCall
   (let
@@ -18727,7 +18726,6 @@
 (define (lower-string-concat-exprs-all
   [ctx : tc_core.TcContext]
   [env : sym_i64_env.SymI64Env]
-  [state : LowerState]
   [type-env : tc_core.TcTypeEnv]
   [exprs : (& exprs ast.AstExprList)]) : ast.AstExprList
   (let
@@ -18743,7 +18741,7 @@
       (let
         [expr-id : i64 (lower-string-concat-work-pop (&mut pending))]
         [expr : ast.AstExpr (tc_core.tc-context-expr-get ctx expr-id)]
-        (match (lower-string-concat-call-parts ctx env state type-env expr)
+        (match (lower-string-concat-call-parts ctx env type-env expr)
           [(Some nested-left nested-right)
             (ast.ast-expr-list-push (&mut pending) nested-right)
             (ast.ast-expr-list-push (&mut pending) nested-left)]
@@ -34611,12 +34609,7 @@
   [origin : i64]) : ResultLowerExpr
   (let
     [exprs : ast.AstExprList
-      (lower-string-concat-exprs-all
-        scope.ctx
-        scope.env
-        state
-        scope.type-env
-        args)]
+      (lower-string-concat-exprs-all scope.ctx scope.env scope.type-env args)]
     ;; A single public stdlib wrapper call already has compact, stable codegen.
     ;; Keep it on the ordinary direct-call path; only a nested public tree needs
     ;; the fused runtime batches. Legacy intrinsics have always used the runtime

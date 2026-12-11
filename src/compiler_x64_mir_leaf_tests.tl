@@ -3840,3 +3840,246 @@
             "target/exp/c293/tails_txt.o"
             "target/exp/c293/tails_txt.bin")
           "tail-merged MIR binary exit code must match legacy")))))
+
+;; C293: the remaining common -O1 fallbacks: a Global branch condition,
+;; unproven shift counts (guarded, also from a Global), String words to a
+;; Platform callee, function descriptors, a tag compare on a word group and a
+;; copy whose tail has no free GP register. `(:cold)` keeps each out of line.
+(define (coverage-tail-program-source [mode : i64]) : String
+  (str_cat.str-cat
+    "(define (stub-exit [code : i64]) : never
+  (cfg windows unit (unsafe (syscall 231 code)))
+  (stub-exit code))
+(unsafe
+  (define (stub-shift-at [site : (Ptr i64)] [n : i64] [w : i64] [u? : bool])
+    (:export-symbol \"tl_shift_abort_at\") : never
+    (stub-exit (bit-and (+ (+ (* n 3) w) (if u? 100 0)) 255))))
+(defenum MaybeI (Nothing) (Just i64))
+(defstruct Rec3 (a i64) (b i64) (c i64))
+(defenum Holder (Wrap i64 MaybeI) (Flat i64 i64 i64))
+(define g_on : bool false)
+(define g_cnt : i64 3)
+(define g_cnt8 : u8 (cast 2 : u8))
+(define (set_globals [n : i64]) (:cold) : unit
+  (set! g_on (> n 0))
+  (set! g_cnt n))
+(define (flag_branch [x : i64]) (:cold) : i64
+  (if g_on (+ x 1) (- x 1)))
+(define (shift_global [x : i64] [y : u32]) (:cold) : i64
+  (+ (shl x g_cnt) (cast (shr y g_cnt8) : i64)))
+(define (shift_i64 [x : i64] [n : i64]) (:cold) : i64
+  (bit-xor (shl x n) (shr x n)))
+(define (shift_i32 [x : i32] [n : i32]) (:cold) : i32
+  (shl x n))
+(define (shift_u64 [x : u64] [n : u64]) (:cold) : u64
+  (shr x n))
+(define (fn_inc [x : i64]) (:cold) : i64 (+ x 1))
+(define (fn_dec [x : i64]) (:cold) : i64 (- x 1))
+(define (fn_pick [c : bool]) (:cold) : (-> i64 i64)
+  (if c fn_inc fn_dec))
+(define (tag_compare [h : (& Holder)]) (:cold) : i64
+  (match (deref h) [(Wrap k (Just v)) (+ k v)] [(Wrap k (Nothing)) (* k 5)] [(Flat a b c) (+ a (* b c))]))
+(unsafe
+  (define (copy_no_gp [pp : (Ptr (MutPtr Rec3))] [w : (Ptr i64)]) (:cold) : i64
+    (unsafe
+      (let
+        [a : i64 (ptr-read w)] [b : i64 (ptr-read (ptr-offset w 1))]
+        [c : i64 (ptr-read (ptr-offset w 2))] [d : i64 (ptr-read (ptr-offset w 3))]
+        [e : i64 (* a b)] [f : i64 (* c d)] [g : i64 (* a c)] [h : i64 (* b d)]
+        [i : i64 (* a d)] [j : i64 (* b c)]
+        [dst : (MutPtr Rec3) (ptr-read pp)] [src : (MutPtr Rec3) (ptr-read (ptr-offset pp 1))]
+        (ptr-write! dst (ptr-read src))
+        (+ (+ (+ e f) (+ g h)) (+ (+ i j) (+ (+ a b) (+ c d))))))))
+(define (main) : i64
+  (let
+    [mode : i64 "
+    (string.int->string mode)
+    "]
+    [h1 : Holder (Wrap 1 (Just 7))] [h2 : Holder (Flat 2 3 4)]
+    [h3 : Holder (Wrap 3 (Nothing))]
+    [r1 : Rec3 (Rec3 4 5 6)] [r2 : Rec3 (Rec3 0 0 0)]
+    [ws : (Array i64 4) (array 1 2 3 4)]
+    [ps : (Array (MutPtr Rec3) 2) (array (unsafe (ptr-addr-of r2)) (unsafe (ptr-addr-of r1)))]
+    [s : i64 0]
+    (set_globals 0)
+    (set! s (+ s (flag_branch 10)))
+    (set_globals 4)
+    (set! s (+ s (+ (flag_branch 10) (shift_global 3 (cast 40 : u32)))))
+    (set! s (+ s (+ (shift_i64 -77 5) (cast (shift_i32 (cast 3 : i32) (cast 31 : i32)) : i64))))
+    (set! s (+ s (cast (shift_u64 (cast -1 : u64) (cast 60 : u64)) : i64)))
+    (set! s (+ s (+ ((fn_pick true) 100) (* 3 ((fn_pick false) 100)))))
+    (set! s (+ s (+ (tag_compare (& h1)) (+ (tag_compare (& h2)) (tag_compare (& h3))))))
+    (set! s (+ s (unsafe (copy_no_gp (ptr-cast (ptr-addr-of ps) : (Ptr (MutPtr Rec3)))
+                                     (ptr-cast (ptr-addr-of ws) : (Ptr i64))))))
+    (set! s (+ s (+ r2.a (+ (* r2.b 2) (* r2.c 3)))))
+    (when (= mode 1) (set! s (shift_i64 s (- 0 mode))))
+    (when (= mode 2) (set! s (shift_i64 s (* mode 33))))
+    (when (= mode 3) (set! s (cast (shift_i32 (cast s : i32) (cast (+ mode 30) : i32)) : i64)))
+    (when (= mode 4) (set! s (cast (shift_u64 (cast s : u64) (cast (- 0 mode) : u64)) : i64)))
+    (when (= mode 5) (set_globals 65) (set! s (shift_global s (cast 1 : u32))))
+    (bit-and s 127)))
+"))
+
+(test
+  mir-coverage-tail-shapes-match-legacy
+  (let
+    [src0 (coverage-tail-program-source 0)]
+    (match (backend.compiler-backend-lower-source-for-target
+      (string.copy (& src0))
+      (be_state.CompilerBackendTarget.Linux))
+      [(Ok prog spans owner)
+        (match (opt.optimize-program-with-spans-and-level (& prog) spans 1)
+          [(Program opt-prog opt-spans)
+            (let
+              [pools (ast.ast-node-pool-reader-context-current)]
+              [ps (profile_state.compiler-profile-state-new)]
+              [st
+                (be_state.compiler-backend-state-new
+                  (ci.intern-compat-state-capture-active))]
+              (be_state.compiler-backend-state-set-opt-level! st 1)
+              (be_state.compiler-backend-state-set-closed-link! st true)
+              (let
+                [u
+                  (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+                    st
+                    pools
+                    opt-prog
+                    (be_state.CompilerBackendTarget.Linux)
+                    (be_state.CompilerBackendMode.Scalar)
+                    opt-spans
+                    true
+                    false
+                    ps)
+                    [(Ok u) u]
+                    [(Err e) (io.panic (deref e).message)])]
+                [shifts : (Array String 4)
+                  (array "shift_global" "shift_i64" "shift_i32" "shift_u64")]
+                [plain : (Array String 4)
+                  (array "flag_branch" "fn_pick" "tag_compare" "copy_no_gp")]
+                (for [k (iterator.range 0 4)]
+                  (test.assert-true
+                    (and
+                      (>=
+                        (unit-fn-op-count
+                          (& u)
+                          (& (array-ref shifts k))
+                          mir_obj.mir-op-shift-cl)
+                        1)
+                      (>=
+                        (unit-fn-op-count
+                          (& u)
+                          (& (array-ref shifts k))
+                          mir_obj.mir-op-call-sym)
+                        1))
+                    (str_cat.str-cat
+                      "a guarded shift must emit via -O1 MIR: "
+                      (string.copy (& (array-ref shifts k))))))
+                (for [k (iterator.range 0 4)]
+                  (test.assert-true
+                    (>=
+                      (unit-fn-op-count
+                        (& u)
+                        (& (array-ref plain k))
+                        mir_obj.mir-op-ret)
+                      0)
+                    (str_cat.str-cat
+                      "must emit via -O1 MIR: "
+                      (string.copy (& (array-ref plain k))))))
+                (lower.compiler-lower-arena-state-release!
+                  (lower.compiler-lower-state-arenas owner))))])]
+      [(Err diag) (io.panic (deref diag).message)]))
+  (let
+    ;; Mode 0 exits with the folded results; every other one aborts in a shift
+    ;; guard whose handler exits with `count * 3 + width` (+ 100 if unsigned).
+    [codes : (Array i64 6) (array -1 61 6 131 152 3)]
+    (for [mode (iterator.range 0 6)]
+      (let
+        [src (coverage-tail-program-source mode)]
+        [mir-out (checked-ops-build-run (& src) 1 true 9)]
+        [txt-out (checked-ops-build-run (& src) 1 false 0)]
+        (test.assert-true
+          (string.eq (& mir-out) (& txt-out))
+          "coverage tail MIR must match legacy exit code")
+        (when
+          (and (cfg linux true false) (> mode 0))
+          (test.assert-true
+            (string.is-string-prefix-at
+              (& mir-out)
+              (&
+                (str_cat.str-cat
+                  (string.int->string (array-ref codes mode))
+                  "|"))
+              0)
+            "a rejected count reaches the handler with its width and sign"))))))
+
+(test
+  mir-platform-call-passes-string-words
+  ;; The sixth argument's two words do not fit in %r9, so both go to the stack
+  ;; and the seventh argument takes %r9, as the legacy bank walk places them.
+  (match (backend.compiler-backend-lower-source-for-target
+    "(extern (str-sink [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [m : String] [g : i64]) : i64
+  (:symbol \"str_sink_c\"))
+(define (str_platform [m : String] [k : i64]) (:cold) : i64
+  (str-sink 1 2 3 4 5 m k))
+(define (main) : i64 (str_platform \"abc\" 7))
+"
+    (be_state.CompilerBackendTarget.Linux))
+    [(Ok prog spans owner)
+      (match (opt.optimize-program-with-spans-and-level (& prog) spans 1)
+        [(Program opt-prog opt-spans)
+          (let
+            [pools (ast.ast-node-pool-reader-context-current)]
+            [ps (profile_state.compiler-profile-state-new)]
+            [st
+              (be_state.compiler-backend-state-new
+                (ci.intern-compat-state-capture-active))]
+            (be_state.compiler-backend-state-set-opt-level! st 1)
+            (be_state.compiler-backend-state-set-closed-link! st true)
+            (let
+              [u
+                (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+                  st
+                  pools
+                  opt-prog
+                  (be_state.CompilerBackendTarget.Linux)
+                  (be_state.CompilerBackendMode.Scalar)
+                  opt-spans
+                  true
+                  false
+                  ps)
+                  [(Ok u) u]
+                  [(Err e) (io.panic (deref e).message)])]
+              [words : i64 0]
+              [last-reg : bool false]
+              (for [fi (iterator.range 0 u.fn-units.len)]
+                (when
+                  (string.contains
+                    (& (array-ref u.fn-units.slots fi).symbol)
+                    "str_platform")
+                  (let
+                    [start : i64 (array-ref u.fn-units.slots fi).instr-start]
+                    [len : i64 (array-ref u.fn-units.slots fi).instr-len]
+                    (for [ii (iterator.range start (+ start len))]
+                      (let
+                        [ins : mir_obj.MirInstr
+                          (array-ref u.fn-instrs.slots ii)]
+                        [op : i64 (cast ins.op : i64)]
+                        (when (= op mir_obj.mir-op-call-sym) (break))
+                        (when
+                          (and
+                            (= op mir_obj.mir-op-store-r)
+                            (= (cast ins.src1 : i64) mir_leaf.r-rsp)
+                            (or (= ins.imm 0) (= ins.imm 8)))
+                          (set! words (bit-or words (+ 1 (shr ins.imm 3)))))
+                        (when
+                          (and
+                            (or
+                              (= op mir_obj.mir-op-mov-rr)
+                              (= op mir_obj.mir-op-load))
+                            (= (cast ins.dst : i64) 9))
+                          (set! last-reg true)))))))
+              (test.assert-i64-eq words 3 "both String words are stack slots")
+              (test.assert-true last-reg "the next argument takes %r9")
+              (lower.compiler-lower-arena-state-release!
+                (lower.compiler-lower-state-arenas owner))))])]
+    [(Err diag) (io.panic (deref diag).message)]))

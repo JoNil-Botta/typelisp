@@ -8771,6 +8771,32 @@
 ;; MODULE-ID's view, built on first use into its epoch's arena. The
 ;; lowering-wide declaration index is filled first, in the enclosing arena; the
 ;; alias-overlay set and the interner already allocate in their own arenas.
+;; Build MODULE's local view with VIEW-ARENA current, so everything the view
+;; holds lives in that arena and is released with it.
+(define (lower-module-local-view-build-in-arena
+  [lower-state : CompilerLowerState]
+  [ctx : tc_core.TcContext]
+  [top-env : tc_core.TcTypeEnv]
+  [module : (& module str)]
+  [module-id : i64]
+  [view-arena : i64]) : ResultLowerModuleLocalView
+  (if (string.eq module "")
+    unit
+    (match (tc_core.tc-context-program ctx)
+      [(Program decls-box)
+        (lower-module-decl-index-ensure! lower-state (deref decls-box))]))
+  (let
+    [home : i64 (arena.tl_arena_current)]
+    [_enter : unit
+      (unsafe
+        (arena.tl_arena_set view-arena))]
+    [built : ResultLowerModuleLocalView
+      (lower-module-local-view-build lower-state ctx top-env module module-id)]
+    [_leave : unit
+      (unsafe
+        (arena.tl_arena_set home))]
+    built))
+
 (define (lower-module-local-view-cached
   [lower-state : CompilerLowerState]
   [ctx : tc_core.TcContext]
@@ -8781,11 +8807,6 @@
   (match (lower-active-module-local-view-lookup lower-state module-id)
     [(Some view) (Ok view)]
     [(No)
-      (if (string.eq module "")
-        unit
-        (match (tc_core.tc-context-program ctx)
-          [(Program decls-box)
-            (lower-module-decl-index-ensure! lower-state (deref decls-box))]))
       (let
         [epoch : i64 (lower-module-view-epoch epochs module-id)]
         [view-arena : i64
@@ -8796,21 +8817,15 @@
               (ast.compiler-arena-debug-protect-never-reset! created)
               (set! (array-ref epochs.arenas epoch) created)
               created))]
-        [home : i64 (arena.tl_arena_current)]
-        [_enter : unit
-          (unsafe
-            (arena.tl_arena_set view-arena))]
-        [built : ResultLowerModuleLocalView
-          (lower-module-local-view-build
-            lower-state
-            ctx
-            top-env
-            module
-            module-id)]
-        [_leave : unit
-          (unsafe
-            (arena.tl_arena_set home))]
-        [view (try built)]
+        [view
+          (try
+            (lower-module-local-view-build-in-arena
+              lower-state
+              ctx
+              top-env
+              module
+              module-id
+              view-arena))]
         (lower-active-module-local-view-insert!
           lower-state
           module-id
@@ -76764,24 +76779,74 @@
       original)
     result))
 
-;; Return the lowering module view for a foreign defdispatch variant's defining
-;; module, reusing the active cached view when present or building one on top
-;; of the global top-level environment.
-(define (lower-dispatch-variant-module-view
-  [lower-state : CompilerLowerState]
+;; A variant declared in another module lowers its body under that module's
+;; local view, so its free names resolve where they were written, not in the
+;; dispatch's module. The view is the module's active one, or one built for
+;; this body alone in an arena retired once the body is lowered: as for the
+;; declaration loop's views, lowered functions escape into the enclosing arena
+;; and nothing they hold points into a view.
+(define (lower-dispatch-lower-foreign-variant-decl
   [ctx : tc_core.TcContext]
   [global-top-env : tc_core.TcTypeEnv]
-  [owner-module : (& owner-module str)]
-  [owner-module-id : i64]) : ResultLowerModuleLocalView
-  (match (lower-active-module-local-view-lookup lower-state owner-module-id)
-    [(Some view) (Ok view)]
-    [(No)
-      (lower-module-local-view-build
-        lower-state
-        ctx
-        global-top-env
-        owner-module
-        owner-module-id)]))
+  [owner-module-id : i64]
+  [internal-name : i64]
+  [isa : ast.AstDispatchIsa]
+  [decl : ast.AstDecl]
+  [spans : ir.CompilerSourceSpans]
+  [names : LowerNameCache]
+  [mode : CompilerLowerMode]) : ResultLowerFunction
+  (let
+    [lower-state : CompilerLowerState
+      (compiler-lower-state-from-name-cache names)]
+    [owner-module : String (tc_core.tc-env-key-name-text owner-module-id)]
+    [owner-ctx : tc_core.TcContext
+      (tc_core.tc-context-with-module-id ctx (& owner-module) owner-module-id)]
+    ;; A prebuilt module carries no source view to re-lower a body under.
+    (if (tc_core.tc-tli-hydrated-module? ctx owner-module-id)
+      (Err
+        (lower-err
+          "lower: defdispatch variant from a prebuilt module cannot be specialized"))
+      (match (lower-active-module-local-view-lookup lower-state owner-module-id)
+        [(Some view)
+          (lower-dispatch-lower-variant-decl
+            owner-ctx
+            view.local-top-env
+            view.type-cache
+            internal-name
+            isa
+            decl
+            spans
+            view.name-cache
+            mode)]
+        [(No)
+          (let
+            [view-arena : i64 (arena.tl_arena_make_small)]
+            [_protect : unit
+              (ast.compiler-arena-debug-protect-never-reset! view-arena)]
+            [built : ResultLowerModuleLocalView
+              (lower-module-local-view-build-in-arena
+                lower-state
+                ctx
+                global-top-env
+                (& owner-module)
+                owner-module-id
+                view-arena)]
+            [result : ResultLowerFunction
+              (match built
+                [(Ok view)
+                  (lower-dispatch-lower-variant-decl
+                    owner-ctx
+                    view.local-top-env
+                    view.type-cache
+                    internal-name
+                    isa
+                    decl
+                    spans
+                    view.name-cache
+                    mode)]
+                [(Err message) (Err (lower-err message))])]
+            (ast.compiler-arena-retire-protected-owner! view-arena)
+            result)]))))
 
 (define (lower-dispatch-lower-variant
   [ctx : tc_core.TcContext]
@@ -76809,53 +76874,36 @@
         (if (csym.compiler-symbols-handle-found? handle)
           (let
             [decl-index : i64 (csym.compiler-symbol-handle-index handle)]
+            [owner-module-id : i64
+              (csym.compiler-symbols-owner-module-id-at-index-or
+                (tc_core.tc-context-symbols ctx)
+                decl-index
+                module-id)]
             (match (csym.compiler-symbols-decl-at-index
               (tc_core.tc-context-symbols ctx)
               decl-index)
               [(Ok decl)
-                (let
-                  [owner-module-id : i64
-                    (csym.compiler-symbols-owner-module-id-at-index-or
-                      (tc_core.tc-context-symbols ctx)
-                      decl-index
-                      module-id)]
-                  (if (= owner-module-id module-id)
-                    (lower-dispatch-lower-variant-decl
-                      ctx
-                      top-env
-                      type-cache
-                      internal-name
-                      isa
-                      decl
-                      spans
-                      names
-                      mode)
-                    (let
-                      [lower-state : CompilerLowerState
-                        (compiler-lower-state-from-name-cache (& names))]
-                      [owner-module : String
-                        (lower-name-id-text lower-state owner-module-id)]
-                      (match (lower-dispatch-variant-module-view
-                        lower-state
-                        ctx
-                        global-top-env
-                        (& owner-module)
-                        owner-module-id)
-                        [(Ok view)
-                          (lower-dispatch-lower-variant-decl
-                            (tc_core.tc-context-with-module-id
-                              ctx
-                              (& owner-module)
-                              owner-module-id)
-                            view.local-top-env
-                            view.type-cache
-                            internal-name
-                            isa
-                            decl
-                            spans
-                            view.name-cache
-                            mode)]
-                        [(Err message) (Err (lower-err message))]))))]
+                (if (= owner-module-id module-id)
+                  (lower-dispatch-lower-variant-decl
+                    ctx
+                    top-env
+                    type-cache
+                    internal-name
+                    isa
+                    decl
+                    spans
+                    names
+                    mode)
+                  (lower-dispatch-lower-foreign-variant-decl
+                    ctx
+                    global-top-env
+                    owner-module-id
+                    internal-name
+                    isa
+                    decl
+                    spans
+                    names
+                    mode))]
               [(Err message) (Err (lower-err message))]))
           (Err
             (lower-err

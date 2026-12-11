@@ -13860,35 +13860,29 @@
               -1
               -1
               false
-              (effect_words.new))]
-          [outer : tc_core.TcNameIdList
-            (tc_core.tc-global-effect-bind!
-              (&mut collector)
-              tc_core.TcNameIdList.Nil
-              (ci.intern "outer")
-              (ast.AstMaybeType.Some (ast.AstType.Bool))
-              -1)]
-          [scope : tc_core.TcNameIdList outer]
+              (effect_words.new)
+              0)]
+          (tc_core.tc-global-effect-bind-push!
+            (&mut collector)
+            (ci.intern "outer")
+            (ast.AstMaybeType.Some (ast.AstType.Bool))
+            -1)
           (for [index (iterator.range 0 rank)]
-            (set!
-              scope
-              (tc_core.tc-global-effect-bind!
-                (&mut collector)
-                scope
-                (ci.intern
-                  (if (= index 0)
-                    "i"
-                    "j"))
-                (ast.AstMaybeType.Some (ast.AstType.I64))
-                -1)))
+            (tc_core.tc-global-effect-bind-push!
+              (&mut collector)
+              (ci.intern
+                (if (= index 0)
+                  "i"
+                  "j"))
+              (ast.AstMaybeType.Some (ast.AstType.I64))
+              -1))
+          (tc_core.tc-global-effect-sync-cache! a (&mut collector))
           (tc_core.tc-global-effect-scan-scoped-children!
-            a
+            (& a)
             (&mut collector)
             0
-            outer
-            expr
+            (& expr)
             body
-            scope
             rank)
           (for [index (iterator.range 0 rank)]
             (match (ast.ast-let-binding-list-get

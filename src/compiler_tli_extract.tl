@@ -1176,7 +1176,8 @@
         -1
         -1
         false
-        (effect_words.new))]
+        (effect_words.new)
+        0)]
     (tc.tc-global-effect-scan-declaration! ctx (&mut collector) index)
     (let
       [needed : i64 (array-length collector.graph.callers)]

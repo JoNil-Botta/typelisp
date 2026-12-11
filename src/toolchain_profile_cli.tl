@@ -7,7 +7,10 @@
 ;# roots without running anything; `discover-windows` derives those roots from
 ;# one Visual Studio installation (named directly or selected through a
 ;# caller-named vswhere) and one Windows SDK root. This is the only command
-;# that receives the probe discovery authority.
+;# that receives the probe discovery authority. `--store` persists each
+;# imported profile, with its root bindings, in `toolchain_profile_store`'s
+;# configuration root, keyed by profile id and mode; `show` lists the stored
+;# profiles by logical identity with local roots redacted unless `--local`.
 (import native_link_manifest_types as n)
 (import native_link_manifest_profiles as profiles)
 (import toolchain_profile_probe as probe)
@@ -18,6 +21,12 @@
 (import toolchain_profile_linux_import_types as t)
 (import toolchain_profile_windows_import_types as wt)
 (import toolchain_profile_windows_discovery as windows)
+(import toolchain_profile_windows_import_core as wi)
+(import toolchain_profile_revalidate as rv)
+(import toolchain_profile_store as store)
+(import stdlib.json)
+(import stdlib.crypto_sha256 as sha)
+(import stdlib.sort)
 (import compiler_allocation_profile as allocation)
 (import stdlib.arena)
 (import stdlib.clone)
@@ -39,7 +48,8 @@
   (scratch String)
   (floor n.RuntimeVersion)
   (profile-id String)
-  (out-dir String))
+  (out-dir String)
+  (store? bool))
 
 ;: Parsed `discover-linux` options, or the usage error.
 (defenum ToolchainConfig
@@ -52,7 +62,7 @@
     [args : cli_option.CliArgs
       (cli_option.cli-args
         "toolchain discover-linux"
-        "--driver <path> --dialect <gcc|clang> --scratch <dir> --runtime-floor <ver> --profile-id <id> --out-dir <dir>"
+        "--driver <path> --dialect <gcc|clang> --scratch <dir> --runtime-floor <ver> --profile-id <id> --out-dir <dir> --store"
         start
         count)]
     [driver : String ""]
@@ -61,8 +71,10 @@
     [floor : String ""]
     [profile-id : String ""]
     [out-dir : String ""]
+    [store? : bool false]
     (while (cli_option.cli-args-next! (&mut args))
       (cond
+        [(string.eq args.name "--store") (set! store? true)]
         [(string.eq args.name "--driver")
           (set! driver (cli_option.cli-args-value (& args)))]
         [(string.eq args.name "--dialect")
@@ -108,12 +120,16 @@
                 (if (= (string.string-length (& profile-id)) 0)
                   (str_cat.str-cat "linux-" dialect)
                   profile-id)
-                out-dir))])])))
+                out-dir
+                store?))])])))
 
 (define (fail [message : (& str)]) : i64
-  (io.print-error
-    (& (str_cat.str-cat "toolchain: " (string.copy message) "\n")))
+  (report message)
   1)
+
+(define (report [message : (& str)]) : unit
+  (io.print-error
+    (& (str_cat.str-cat "toolchain: " (string.copy message) "\n"))))
 
 ;: Write each sealed profile frame as `<out-dir>/<profile-id>.<mode>.profile`.
 (define (write-frames
@@ -227,18 +243,85 @@
                 [text : String
                   (discovery_import.render-import (& planned) result)]
                 (io.stdout-write (byte_buf.str-as-bytes (& text))))
-              (if (and
-                (> (string.string-length (& config.out-dir)) 0)
-                (not
-                  (write-frames (& config.out-dir) (& config.profile-id) result)))
-                (fail "cannot write a profile frame")
-                0)])])]))
+              (cond
+                [(and
+                    (> (string.string-length (& config.out-dir)) 0)
+                    (not
+                      (write-frames
+                        (& config.out-dir)
+                        (& config.profile-id)
+                        result)))
+                  (fail "cannot write a profile frame")]
+                [(and
+                    config.store?
+                    (not (store-linux result (& planned.roots))))
+                  1]
+                [else 0])])])]))
+
+(define (say [line : String]) : bool
+  (io.stdout-write (byte_buf.str-as-bytes (& line)))
+  true)
+
+;: Store `frame` of `profile`, imported as `mode`, with `bindings` in the
+;: configuration root; print `stored` or `unchanged` with its id and mode.
+(define (store-one
+  [dir : (& str)]
+  [profile : (& n.NativeToolchainProfile)]
+  [mode : (& str)]
+  [frame : (& (__tl_dyn-array u8))]
+  [bindings : (& rv.ToolchainRootBindings)]) : bool
+  (let
+    [name : String
+      (str_cat.str-cat (string.copy (& profile.id)) " " (string.copy mode))]
+    (match (store.save!
+      (& (store.entry-path dir (& profile.id) mode))
+      (& (store.import-key (& profile.id) mode))
+      frame
+      bindings)
+      [(Saved) (say (str_cat.str-cat "stored " name "\n"))]
+      [(Unchanged) (say (str_cat.str-cat "unchanged " name "\n"))]
+      [(SaveFailed why)
+        (report (& (str_cat.str-cat "cannot store " name ": " why)))
+        false])))
+
+(define (store-dir) : String
+  (let
+    [dir : String (store.config-dir true)]
+    (when
+      (string.eq (& dir) "")
+      (report
+        "no configuration root to store profiles in (set XDG_CONFIG_HOME or HOME)"))
+    dir))
+
+(define (store-linux
+  [result : (& t.LinuxImportResult)]
+  [roots : (& (__tl_dyn-array n.NativeRootBinding))]) : bool
+  (let
+    [dir : String (store-dir)]
+    [bindings : rv.ToolchainRootBindings
+      (rv.ToolchainRootBindings rv.bindings-version (rv.copy-roots roots))]
+    (when (string.eq (& dir) "") (return false))
+    (for [i (iterator.range 0 (array-length (& result.modes)))]
+      (match (& (array-ref result.modes i).status)
+        [(ModeProfile profile frame _)
+          (when
+            (not
+              (store-one
+                (& dir)
+                profile
+                (& (import_core.mode-key i))
+                frame
+                (& bindings)))
+            (return false))]
+        [_ unit]))
+    true))
 
 ;: Options shared by `import-windows` and `discover-windows`; `""` is unset.
 (defstruct WindowsOptions
   (values (Array String 17))
   (prerelease bool)
-  (probe-crt bool))
+  (probe-crt bool)
+  (store? bool))
 
 (define windows-flags : (Array String 17)
   (array
@@ -279,12 +362,13 @@
     [args : cli_option.CliArgs
       (cli_option.cli-args
         command
-        (str_cat.str-cat specs " --arch <x64> --prerelease --probe-crt")
+        (str_cat.str-cat specs " --arch <x64> --prerelease --probe-crt --store")
         start
         count)]
     [values : (Array String 17) (make-array String 17)]
     [prerelease : bool false]
     [probe-crt : bool false]
+    [store? : bool false]
     [arch : String "x64"]
     (while (cli_option.cli-args-next! (&mut args))
       (let
@@ -305,6 +389,7 @@
             (set! prerelease true)]
           [(and discover (string.eq args.name "--probe-crt"))
             (set! probe-crt true)]
+          [(string.eq args.name "--store") (set! store? true)]
           [(cli_option.cli-flag? args.arg)
             (cli_option.cli-args-fail-arg!
               (&mut args)
@@ -374,7 +459,7 @@
         (= (string.string-length (& (array-ref values 16))) 0))
       (return
         (WindowsErr "toolchain: --vswhere and --probe-crt need --scratch <dir>")))
-    (WindowsOk (WindowsOptions values prerelease probe-crt))))
+    (WindowsOk (WindowsOptions values prerelease probe-crt store?))))
 
 (define (family-of [text : (& str)] [family : (&mut f wt.WindowsToolFamily)]) : bool
   (cond
@@ -524,7 +609,332 @@
                   (let
                     [text : String (windows.render (& value))]
                     (io.stdout-write (byte_buf.str-as-bytes (& text)))
-                    0)))])))]))
+                    (if (and options.store? (not (store-windows (& value))))
+                      1
+                      0))))])))]))
+
+(define (store-windows [value : (& windows.WindowsImport)]) : bool
+  (let
+    [dir : String (store-dir)]
+    [bindings : rv.ToolchainRootBindings
+      (rv.ToolchainRootBindings
+        rv.bindings-version
+        (rv.copy-roots (& value.binding.roots)))]
+    (when (string.eq (& dir) "") (return false))
+    (match (& value.outcome)
+      [(wt.OkWindowsImport result)
+        (for [i (iterator.range 0 (array-length (& result.profiles)))]
+          (let
+            [row (& (array-ref result.profiles i))]
+            (match (& row.status)
+              [(wt.WindowsProfile profile frame _)
+                (when
+                  (not
+                    (store-one
+                      (& dir)
+                      profile
+                      (&
+                        (str_cat.str-cat
+                          (wi.mode-key (wi.mode-index (& row.mode)))
+                          "."
+                          (wi.output-key (- i (* 5 (/ i 5))))))
+                      frame
+                      (& bindings)))
+                  (return false))]
+              [_ unit])))]
+      [_ unit])
+    true))
+
+;: One stored import for `show`: its output mode and record.
+(defstruct Shown
+  (mode String)
+  (stored store.StoredProfile))
+
+(define (runtime-name [family : (& n.RuntimeFamily)]) : String
+  (match family
+    [(n.CompilerFreestanding) "freestanding"]
+    [(n.GlibcRuntime) "glibc"]
+    [(n.MuslRuntime) "musl"]
+    [(n.MsvcRuntime) "msvc"]
+    [(n.UcrtRuntime) "ucrt"]))
+
+(define (frame-hex [frame : (& (__tl_dyn-array u8))]) : String
+  (let
+    [bytes : byte_buf.ByteBuf (byte_buf.from-array (clone-frame frame))]
+    (match (sha.digest (byte_buf.as-bytes (& bytes)))
+      [(Sha256FinalizeOk digest) (sha.to-hex (& digest))]
+      [_ ""])))
+
+(define (quoted [text : (& str)]) : String
+  (str_cat.str-cat "\"" (json.escape-string text) "\""))
+
+;: One logical file row: id (or "" for a search root), root id and path.
+(define (row-text
+  [machine? : bool]
+  [kind : (& str)]
+  [id : (& str)]
+  [root : (& str)]
+  [path : (& str)]) : String
+  (if machine?
+    (str_cat.str-cat
+      "{"
+      (if (string.eq id "")
+        ""
+        (str_cat.str-cat "\"id\":" (quoted id) ","))
+      "\"root\":"
+      (quoted root)
+      ",\"path\":"
+      (quoted path)
+      "}")
+    (str_cat.str-cat
+      "  "
+      (string.copy kind)
+      " "
+      (if (string.eq id "")
+        ""
+        (str_cat.str-cat (string.copy id) " "))
+      (string.copy root)
+      " "
+      (quoted path)
+      "\n")))
+
+(define (joined [machine? : bool] [rows : (& svec.Vec)]) : String
+  (let
+    [out : String ""]
+    (for [i (iterator.range 0 (svec.len rows))]
+      (set!
+        out
+        (str_cat.str-cat
+          out
+          (if (and machine? (> i 0))
+            ","
+            "")
+          (svec.get rows i ""))))
+    (if machine?
+      (str_cat.str-cat "[" out "]")
+      out)))
+
+(define (shown-text [shown : (& s Shown)] [machine? : bool] [local? : bool]) : String
+  (let
+    [stored : (& s store.StoredProfile) (& shown.stored)]
+    [profile : (& s n.NativeToolchainProfile) (& stored.profile)]
+    [files : svec.Vec (svec.new)]
+    [tools : svec.Vec (svec.new)]
+    [search : svec.Vec (svec.new)]
+    [roots : svec.Vec (svec.new)]
+    (for [i (iterator.range 0 (array-length (& profile.files)))]
+      (let
+        [file : (& s n.ProfileFile) (& (array-ref profile.files i))]
+        (svec.push-ref!
+          (&mut files)
+          (row-text
+            machine?
+            "file"
+            (& file.id)
+            (& file.path.root-id)
+            (& file.path.relative)))))
+    (for [i (iterator.range 0 (array-length (& profile.tools)))]
+      (let
+        [tool : (& s n.ProfileTool) (& (array-ref profile.tools i))]
+        (svec.push-ref!
+          (&mut tools)
+          (row-text
+            machine?
+            "tool"
+            (& tool.id)
+            (& tool.root-id)
+            (& tool.relative)))))
+    (for [i (iterator.range 0 (array-length (& profile.search-roots)))]
+      (let
+        [row : (& s n.ProfileSearchRoot) (& (array-ref profile.search-roots i))]
+        (svec.push-ref!
+          (&mut search)
+          (row-text machine? "search" "" (& row.root-id) (& row.relative)))))
+    (for [i (iterator.range 0 (array-length (& stored.bindings.roots)))]
+      (let
+        [root : (& s n.NativeRootBinding)
+          (& (array-ref stored.bindings.roots i))]
+        [path : String
+          (if local?
+            (string.copy (& root.host-path))
+            "<redacted>")]
+        (svec.push-ref!
+          (&mut roots)
+          (if machine?
+            (str_cat.str-cat
+              "{\"id\":"
+              (quoted (& root.root-id))
+              ",\"path\":"
+              (quoted (& path))
+              "}")
+            (str_cat.str-cat
+              "  root "
+              (string.copy (& root.root-id))
+              " "
+              (if local?
+                (quoted (& path))
+                path)
+              "\n")))))
+    (if machine?
+      (str_cat.str-cat
+        "{\"id\":"
+        (quoted (& profile.id))
+        ",\"mode\":"
+        (quoted (& shown.mode))
+        ",\"schema\":"
+        (string.int->string (cast profile.schema-version : i64))
+        ",\"target\":"
+        (quoted (& profile.target-triple))
+        ",\"runtime\":"
+        (quoted (& (runtime-name (& profile.runtime))))
+        ",\"sha256\":"
+        (quoted (& (frame-hex (& stored.frame))))
+        ",\"files\":"
+        (joined true (& files))
+        ",\"tools\":"
+        (joined true (& tools))
+        ",\"search\":"
+        (joined true (& search))
+        ",\"roots\":"
+        (joined true (& roots))
+        "}")
+      (str_cat.str-cat
+        "profile "
+        (string.copy (& profile.id))
+        " mode "
+        (string.copy (& shown.mode))
+        " schema "
+        (string.int->string (cast profile.schema-version : i64))
+        " target "
+        (string.copy (& profile.target-triple))
+        " runtime "
+        (runtime-name (& profile.runtime))
+        " sha256 "
+        (frame-hex (& stored.frame))
+        "\n"
+        (joined false (& files))
+        (joined false (& tools))
+        (joined false (& search))
+        (joined false (& roots))))))
+
+(define (shown-order [shown : (& Shown)]) : String
+  (str_cat.str-cat
+    (string.copy (& shown.stored.profile.id))
+    " "
+    (string.copy (& shown.mode))))
+
+;: `toolchain show [--machine] [--local]`: every stored import, ordered by
+;: profile id and mode. A record that does not load is reported and makes
+;: the status 1; it is never repaired or removed.
+(define (run-show [start : i64] [count : i64])
+  (:cold) : i64
+  (let
+    [args : cli_option.CliArgs
+      (cli_option.cli-args "toolchain show" "--machine --local" start count)]
+    [machine? : bool false]
+    [local? : bool false]
+    [status : i64 0]
+    (while (cli_option.cli-args-next! (&mut args))
+      (cond
+        [(string.eq args.name "--machine") (set! machine? true)]
+        [(string.eq args.name "--local") (set! local? true)]
+        [(cli_option.cli-flag? args.arg)
+          (cli_option.cli-args-fail-arg! (&mut args) "toolchain: unknown flag ")]
+        [else
+          (cli_option.cli-args-fail-arg!
+            (&mut args)
+            "toolchain: unexpected argument ")]))
+    (when
+      args.failed
+      (io.print-error (& (str_cat.str-cat args.error "\n")))
+      (return 1))
+    (let
+      [dir : String (store.config-dir false)]
+      [names : svec.Vec
+        (if (string.eq (& dir) "")
+          (svec.new)
+          (match (fs.try-read-dir (& dir))
+            [(OkIoStringVector entries) entries.items]
+            [(ErrIoStringVector _) (svec.new)]))]
+      [shown : (__tl_dyn-array Shown)
+        (__tl_make-array Shown (svec.len (& names)))]
+      [found : i64 0]
+      (for [i (iterator.range 0 (svec.len (& names)))]
+        (let
+          [name : String (svec.get (& names) i "")]
+          (when
+            (and
+              (> (string.string-length (& name)) 8)
+              (string.is-string-prefix-at
+                (& name)
+                ".profile"
+                (- (string.string-length (& name)) 8))
+              (not (string.contains (& name) ".stage.")))
+            (match (store.load-any (& (fs.path-join (& dir) (& name))))
+              [(Stale why)
+                (report
+                  (& (str_cat.str-cat "unreadable record " name ": " why)))
+                (set! status 1)]
+              [(Loaded stored)
+                (let
+                  [prefix : String (store.import-key (& stored.profile.id) "")]
+                  (if (string.is-string-prefix-at (& stored.key) (& prefix) 0)
+                    (begin
+                      (set!
+                        (array-ref shown found)
+                        (Shown
+                          (string.substring
+                            (& stored.key)
+                            (string.string-length (& prefix))
+                            (-
+                              (string.string-length (& stored.key))
+                              (string.string-length (& prefix))))
+                          stored))
+                      (+= found 1))
+                    (begin
+                      (report
+                        (&
+                          (str_cat.str-cat
+                            "record "
+                            name
+                            " is not an imported profile")))
+                      (set! status 1))))]))))
+      ;; Insertion sort of the record order by id, then mode.
+      (let
+        [order : (__tl_dyn-array i64) (__tl_make-array i64 found)]
+        [out : String
+          (if machine?
+            "{\"version\":1,\"profiles\":["
+            "")]
+        (for [i (iterator.range 0 found)]
+          (set! (array-ref order i) i)
+          (let
+            [j : i64 i]
+            (while (and
+              (> j 0)
+              (sort.string-less?
+                (shown-order (& (array-ref shown (array-ref order j))))
+                (shown-order (& (array-ref shown (array-ref order (- j 1)))))))
+              (let
+                [held : i64 (array-ref order j)]
+                (set! (array-ref order j) (array-ref order (- j 1)))
+                (set! (array-ref order (- j 1)) held))
+              (-= j 1))))
+        (for [i (iterator.range 0 found)]
+          (set!
+            out
+            (str_cat.str-cat
+              out
+              (if (and machine? (> i 0))
+                ","
+                "")
+              (shown-text
+                (& (array-ref shown (array-ref order i)))
+                machine?
+                local?))))
+        (when machine? (set! out (str_cat.str-cat out "]}\n")))
+        (io.stdout-write (byte_buf.str-as-bytes (& out))))
+      status)))
 
 ;: Run `typelisp toolchain <subcommand>` from argv index `start`.
 (define (toolchain-run-from [start : i64] [count : i64])
@@ -539,9 +949,10 @@
         (run-windows (+ start 1) count false)]
       [(string.eq (& command) "discover-windows")
         (run-windows (+ start 1) count true)]
+      [(string.eq (& command) "show") (run-show (+ start 1) count)]
       [(not (string.eq (& command) "discover-linux"))
         (io.print-error
-          "toolchain: expected the discover-linux, import-windows or discover-windows subcommand\n")
+          "toolchain: expected the discover-linux, import-windows, discover-windows or show subcommand\n")
         1]
       [else
         (match (discover-linux-config (+ start 1) count)

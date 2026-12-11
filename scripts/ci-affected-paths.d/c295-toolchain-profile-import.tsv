@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/toolchain/profile-store.cases	stage2-toolchain-windows-import	@corpus	Toolchain profile --store and show CLI cases (#7368).

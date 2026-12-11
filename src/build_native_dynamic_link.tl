@@ -224,7 +224,11 @@
       [(Discovered sealed frame key probes)
         (let
           [stored : store.StoredProfile
-            (store.StoredProfile sealed.profile frame sealed.bindings)]
+            (store.StoredProfile
+              (string.copy (& key))
+              sealed.profile
+              frame
+              sealed.bindings)]
           [stale : String (store.stale-file (& stored))]
           (unless
             (string.eq (& stale) "")
@@ -236,7 +240,7 @@
           (unless
             (string.eq (& entry) "")
             (let
-              [_ignored : String
+              [_ignored : store.SaveResult
                 (store.save!
                   (& entry)
                   (& key)

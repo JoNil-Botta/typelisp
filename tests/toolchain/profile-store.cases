@@ -1,0 +1,42 @@
+# `typelisp toolchain ... --store` and `toolchain show` (#7368): explicit
+# imports of the committed fake xwin tree persist in the configuration root
+# keyed by profile id and mode; an identical import leaves every record
+# untouched; `show` lists them by logical identity with local roots redacted
+# unless --local, in a human and a versioned machine form.
+do none
+target -
+opt -
+
+case toolchain-store-and-show
+hosts linux
+exec env XDG_CONFIG_HOME="{{dir}}/config" "{{compiler}}" toolchain show
+exit 0
+stdout empty
+stderr empty
+exec env XDG_CONFIG_HOME="{{dir}}/config" "{{compiler}}" toolchain import-windows --vc-lib "{{root}}/tests/toolchain/windows/xwin/crt/lib/x86_64" --ucrt-lib "{{root}}/tests/toolchain/windows/xwin/sdk/lib/ucrt/x86_64" --um-lib "{{root}}/tests/toolchain/windows/xwin/sdk/lib/um/x86_64" --linker "{{root}}/tests/toolchain/windows/xwin-tools/lld-link" --archiver "{{root}}/tests/toolchain/windows/xwin-tools/llvm-lib" --family llvm --toolset-version 14.44.35207 --sdk-version 10.0.26100.0 --crt-modes md --profile-id xwin --store
+exit 0
+stderr empty
+stdout contains stored xwin.md.console md.console
+stdout contains stored xwin.md.dll md.dll
+exec env XDG_CONFIG_HOME="{{dir}}/config" "{{compiler}}" toolchain import-windows --vc-lib "{{root}}/tests/toolchain/windows/xwin/crt/lib/x86_64" --ucrt-lib "{{root}}/tests/toolchain/windows/xwin/sdk/lib/ucrt/x86_64" --um-lib "{{root}}/tests/toolchain/windows/xwin/sdk/lib/um/x86_64" --linker "{{root}}/tests/toolchain/windows/xwin-tools/lld-link" --archiver "{{root}}/tests/toolchain/windows/xwin-tools/llvm-lib" --family llvm --toolset-version 14.44.35207 --sdk-version 10.0.26100.0 --crt-modes md --profile-id xwin --store
+exit 0
+stdout contains unchanged xwin.md.console md.console
+stdout not-contains stored
+exec env XDG_CONFIG_HOME="{{dir}}/config" "{{compiler}}" toolchain show
+exit 0
+stderr empty
+stdout contains profile xwin.md.console mode md.console schema 2 target x86_64-pc-windows-msvc runtime msvc sha256
+stdout contains   file msvcrt vc-lib "msvcrt.lib"
+stdout contains   root vc-lib <redacted>
+stdout not-contains tests/toolchain/windows/xwin
+exec env XDG_CONFIG_HOME="{{dir}}/config" "{{compiler}}" toolchain show --local
+exit 0
+stdout contains   root vc-lib "{{root}}/tests/toolchain/windows/xwin/crt/lib/x86_64"
+exec env XDG_CONFIG_HOME="{{dir}}/config" "{{compiler}}" toolchain show --machine
+exit 0
+stdout contains {"version":1,"profiles":[{"id":"xwin.md.console","mode":"md.console","schema":2,
+stdout contains {"id":"vc-lib","path":"<redacted>"}
+stdout not-contains tests/toolchain/windows/xwin
+exec env XDG_CONFIG_HOME="{{dir}}/config" "{{compiler}}" toolchain show --bogus
+exit nonzero
+stderr contains toolchain: unknown flag --bogus

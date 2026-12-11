@@ -792,11 +792,12 @@ Summary:
   (CommandPage
     "toolchain"
     "Discover an installed toolchain for explicit import"
-    "discover-linux import-windows discover-windows"
+    "discover-linux import-windows discover-windows show"
     "Usage:
-    typelisp toolchain discover-linux --driver <path> --dialect <gcc|clang> --scratch <dir> --runtime-floor <ver> [--profile-id <id>] [--out-dir <dir>]
+    typelisp toolchain discover-linux --driver <path> --dialect <gcc|clang> --scratch <dir> --runtime-floor <ver> [--profile-id <id>] [--out-dir <dir>] [--store]
     typelisp toolchain import-windows --vc-lib <dir> --ucrt-lib <dir> --um-lib <dir> --linker <path> --archiver <path> --toolset-version <v> --sdk-version <v> [options]
     typelisp toolchain discover-windows --sdk-root <dir> (--vs-root <dir> | --vswhere <path> --scratch <dir>) [options]
+    typelisp toolchain show [--machine] [--local]
 
 Commands:
     discover-linux    Probe one x86-64 Linux GCC or Clang driver in a clean
@@ -809,6 +810,7 @@ Commands:
     discover-windows  Derive those roots from one Visual Studio installation,
                       named directly or selected through a caller-named vswhere,
                       and one Windows SDK root, then import them
+    show              List the stored profiles by logical identity
 
 Summary:
     PATH is never searched. Probes run with an empty environment in a new
@@ -817,6 +819,14 @@ Summary:
     installations or SDK versions: name one exactly.
     No command a Linux driver emits is executed. The libc runtime floor of
     discover-linux is declared by the caller, never discovered.
+    --store keeps each imported profile, after a byte-identical canonical
+    round trip, with the machine-local bindings of its roots in
+    toolchain-profiles beside the user configuration ($XDG_CONFIG_HOME/typelisp,
+    else ~/.config/typelisp; %APPDATA%\\typelisp on Windows), one record per
+    profile id and mode, replaced atomically; an identical import leaves the
+    record untouched. Reimport after moving or changing a toolchain. Nothing
+    stored is discovered again or repaired. show redacts local roots unless
+    --local.
 "
     "    --driver <path>	                discover-linux: absolute path of the driver to probe
     --dialect <gcc|clang>	          discover-linux: declared driver command-line dialect
@@ -842,6 +852,9 @@ Summary:
     --sdk-version <v>	              Exact Windows SDK version
     --crt-modes <list>	             Comma list of md, mdd, mt, mtd (default all)
     --profile-id <id>	              Profile id prefix (default linux-<dialect> or windows-msvc)
+    --store	                        Store each imported profile in the configuration root
+    --machine	                      show: print the versioned JSON form
+    --local	                        show: reveal the bound local roots
 "
     ""))
 

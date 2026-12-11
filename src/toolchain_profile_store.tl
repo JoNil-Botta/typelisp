@@ -21,6 +21,7 @@
 (import native_link_manifest_core as core)
 (import native_link_manifest_profile_codec as profile_codec)
 (import toolchain_profile_revalidate as rv)
+(import user_config_core as user_config)
 (import stdlib.byte_buf)
 (import stdlib.crypto_sha256 as sha)
 (import stdlib.env)
@@ -39,8 +40,10 @@
 (define max-record-bytes : i64
   16777216)
 
-;: A loaded record: the decoded profile, its canonical frame and bindings.
+;: A loaded record: its key, the decoded profile, its canonical frame and
+;: bindings.
 (defstruct StoredProfile
+  (key String)
   (profile n.NativeToolchainProfile)
   (frame (__tl_dyn-array u8))
   (bindings rv.ToolchainRootBindings))
@@ -162,9 +165,9 @@
           true)]
       [_ false])))
 
-;: Decode `data` as a record under `key`. The frame must decode as a profile
-;: whose canonical re-encoding is byte-identical.
-(define (decode-record [data : (__tl_dyn-array u8)] [key : (& str)]) : LoadResult
+;: Decode `data` as a record under any key. The frame must decode as a
+;: profile whose canonical re-encoding is byte-identical.
+(define (decode-record [data : (__tl_dyn-array u8)]) : LoadResult
   (let
     [length : i64 (array-length data)]
     (when (< length (+ 8 32)) (return (Stale "record is truncated")))
@@ -183,10 +186,8 @@
       (when
         (!= (get-u32 (&mut c)) (cast rv.bindings-version : i64))
         (return (Stale "bindings version differs")))
-      (when
-        (not (string.eq (& (get-text (&mut c))) key))
-        (return (Stale "record key differs")))
       (let
+        [key : String (get-text (&mut c))]
         [frame : (__tl_dyn-array u8) (get-bytes (&mut c))]
         [count : i64 (get-u32 (&mut c))]
         [limits : core.NativeLinkLimits (core.default-limits)]
@@ -207,13 +208,14 @@
             [(NativeProfile profile)
               (Loaded
                 (StoredProfile
+                  key
                   profile
                   frame
                   (rv.ToolchainRootBindings rv.bindings-version roots)))]))))))
 
 ;; Entries on disk.
-;: Load the record at `path` under `key`.
-(define (load [path : (& str)] [key : (& str)]) : LoadResult
+;: Load the record at `path` under any key.
+(define (load-any [path : (& str)]) : LoadResult
   (match (fs.try-file-metadata path)
     [(ErrFsMetadata _) (Stale "no record")]
     [(OkFsMetadata metadata)
@@ -225,7 +227,16 @@
         [else
           (match (io.try-read-file path)
             [(ErrIoBytes _) (Stale "record cannot be read")]
-            [(OkIoBytes bytes) (decode-record (byte_buf.to-array bytes) key)])])]))
+            [(OkIoBytes bytes) (decode-record (byte_buf.to-array bytes))])])]))
+
+;: Load the record at `path` under `key`.
+(define (load [path : (& str)] [key : (& str)]) : LoadResult
+  (match (load-any path)
+    [(Stale why) (Stale why)]
+    [(Loaded stored)
+      (if (string.eq (& stored.key) key)
+        (Loaded stored)
+        (Stale "record key differs"))]))
 
 ;: The rejection text of the first file `stored` seals that no longer
 ;: matches its row, or "" when every one does.
@@ -297,18 +308,48 @@
                 unit))))]
       [_ unit])))
 
-;: Publish a record at `path` (its directory must exist): stale stages of
-;: the entry removed, a create-only stage, flushed and closed, atomically
-;: renamed over the entry. The empty string is success.
+;: Whether the entry at `path` holds exactly `record`'s bytes.
+(define (holds? [path : (& str)] [record : (& byte_buf.ByteBuf)]) : bool
+  (match (fs.try-file-metadata path)
+    [(ErrFsMetadata _) false]
+    [(OkFsMetadata metadata)
+      (and
+        (fs.file-kind-regular? (fs.metadata-kind metadata))
+        (= (fs.metadata-size metadata) (byte_buf.len record))
+        (match (io.try-read-file path)
+          [(ErrIoBytes _) false]
+          [(OkIoBytes held)
+            (all? [i (iterator.range 0 (byte_buf.len record))]
+              (=
+                (byte_buf.get (& held) i (cast 0 : u8))
+                (byte_buf.get record i (cast 0 : u8))))]))]))
+
+;: Publish a record at `path` (its directory must exist). The frame must
+;: decode as a profile and re-encode byte-identically first; an entry that
+;: already holds the same bytes is left untouched (`Unchanged`). Otherwise a
+;: create-only stage, flushed and closed, is atomically renamed over it.
+(defenum SaveResult
+  (Saved)
+  (Unchanged)
+  (SaveFailed String))
+
 (define (save!
   [path : (& str)]
   [key : (& str)]
   [frame : (& (__tl_dyn-array u8))]
-  [bindings : (& rv.ToolchainRootBindings)]) : String
+  [bindings : (& rv.ToolchainRootBindings)]) : SaveResult
   (let
+    [limits : core.NativeLinkLimits (core.default-limits)]
     [record : byte_buf.ByteBuf (encode-record key frame bindings)]
     [why : String "cannot stage the record"]
-    (when (byte_buf.empty? (& record)) (return "cannot encode the record"))
+    (match (profile_codec.decode-profile-record frame (& limits.wire))
+      [(NativeProfileFailed _)
+        (return (SaveFailed "profile frame is not canonical"))]
+      [(NativeProfile _) unit])
+    (when
+      (byte_buf.empty? (& record))
+      (return (SaveFailed "cannot encode the record")))
+    (when (holds? path (& record)) (return (Unchanged)))
     (remove-stale-stages! path)
     (for [attempt (iterator.range 0 8)]
       (let
@@ -318,15 +359,15 @@
           (string.eq (& why) "")
           (return
             (match (fs.try-atomic-replace (& stage) path)
-              [(OkIoUnit) ""]
+              [(OkIoUnit) (Saved)]
               [(ErrIoUnit replace-why)
                 (let
                   [_ (fs.try-remove-file-if-exists (& stage))]
-                  (io.error-message replace-why))])))
+                  (SaveFailed (io.error-message replace-why)))])))
         (let
           [_ (fs.try-remove-file-if-exists (& stage))]
           unit)))
-    why))
+    (SaveFailed why)))
 
 ;: Create `dir` and each missing ancestor; false when it is not a directory
 ;: afterwards. A symbolic link to a directory, as a relocated `~/.cache` is,
@@ -372,6 +413,30 @@
           dir
           ""))
       "")))
+
+;: The imported profiles' directory beside the machine-local user
+;: configuration (`$XDG_CONFIG_HOME/typelisp`, else `$HOME/.config/typelisp`;
+;: `%APPDATA%\typelisp` on Windows), created on demand when `create?`; ""
+;: when no absolute root exists or it cannot be made.
+(define (config-dir [create? : bool]) : String
+  (let
+    [config : String (user_config.user-config-path)]
+    (if (string.eq (& config) "")
+      ""
+      (let
+        [dir : String
+          (fs.path-join (& (fs.dirname (& config))) "toolchain-profiles")]
+        (if (or (not create?) (ensure-dir (& dir)))
+          dir
+          "")))))
+
+;: The key of an explicitly imported profile: its id and output mode.
+(define (import-key [profile-id : (& str)] [mode : (& str)]) : String
+  (cat.str-cat
+    "import profile "
+    (string.copy profile-id)
+    " mode "
+    (string.copy mode)))
 
 ;: The entry path for `name` in `dir`: a hex SHA-256 of the name keeps any
 ;: host spelling out of the file name.

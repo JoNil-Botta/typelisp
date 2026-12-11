@@ -1,8 +1,10 @@
 ;; The sealed toolchain profile store (#11469): a record round-trips its
 ;; canonical profile frame and root bindings under its key; another key, a
 ;; changed store version, a flipped or truncated byte and a noncanonical frame
-;; are stale; a frame holding another tree fails to decode; a changed sealed file makes the record stale for reuse; a
-;; rewrite publishes the new record and leaves no stage, a killed writer's
+;; are stale; a frame holding another tree fails to decode; a noncanonical
+;; frame is never stored and an identical save is a no-op; a changed sealed
+;; file makes the record stale for reuse; a rewrite publishes the new record
+;; and leaves no stage, a killed writer's
 ;; included. No toolchain runs.
 (import native_link_manifest_types as n)
 (import native_link_manifest_codec as codec)
@@ -77,6 +79,12 @@
   (match result
     [(Stale why) why]
     [(Loaded _) "loaded"]))
+
+(define (saved [result : profile_store.SaveResult]) : String
+  (match result
+    [(Saved) "saved"]
+    [(Unchanged) "unchanged"]
+    [(SaveFailed why) why]))
 
 (define (read-record [path : (& str)]) : byte_buf.ByteBuf
   (match (io.try-read-file path)
@@ -220,9 +228,20 @@
       failures
       (check
         (string.eq
-          (& (profile_store.save! (& entry) "key one" (& canonical) (& roots)))
-          "")
+          (&
+            (saved
+              (profile_store.save! (& entry) "key one" (& canonical) (& roots))))
+          "saved")
         "save"))
+    (+=
+      failures
+      (check
+        (string.eq
+          (&
+            (saved
+              (profile_store.save! (& entry) "key one" (& canonical) (& roots))))
+          "unchanged")
+        "an identical save leaves the entry untouched"))
     (+=
       failures
       (check
@@ -358,9 +377,16 @@
         failures
         (check
           (string.eq
-            (& (profile_store.save! (& entry) "key one" (& bogus) (& roots)))
-            "")
-          "save a bogus frame"))
+            (&
+              (saved
+                (profile_store.save! (& entry) "key one" (& bogus) (& roots))))
+            "profile frame is not canonical")
+          "a bogus frame is never stored"))
+      (+=
+        failures
+        (write-bytes!
+          (& entry)
+          (& (profile_store.encode-record "key one" (& bogus) (& roots)))))
       (+=
         failures
         (check
@@ -377,8 +403,13 @@
         (check
           (string.eq
             (&
-              (profile_store.save! (& entry) "key two" (& canonical) (& roots)))
-            "")
+              (saved
+                (profile_store.save!
+                  (& entry)
+                  "key two"
+                  (& canonical)
+                  (& roots))))
+            "saved")
           "rewrite"))
       (+=
         failures

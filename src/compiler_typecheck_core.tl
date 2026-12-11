@@ -5060,11 +5060,9 @@
     source.column
     source.expansion))
 
+;; bridge: deleted by #9278 slice 2b (mechanical rewrite)
 (define (tc-clone-ast-maybe-type [ty : (& ty ast.AstMaybeType)]) : ast.AstMaybeType
-  (match ty
-    [(ast.AstMaybeType.No) ast.AstMaybeType.No]
-    [(ast.AstMaybeType.Some inner)
-      (ast.AstMaybeType.Some (ast.clone-ast-type inner))]))
+  (deref ty))
 
 (define (tc-selected-publish-flow
   [result : ResultTcType]

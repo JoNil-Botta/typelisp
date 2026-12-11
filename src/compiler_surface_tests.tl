@@ -1422,7 +1422,7 @@
         (array-ref view-param-slots 0)
         (ast.AstParam.Param
           view-param-id
-          (ast.clone-ast-type-boxed (& borrowed-slice))
+          (ast.clone-ast-type (& borrowed-slice))
           false))
       (set!
         (array-ref view-param-slots 1)

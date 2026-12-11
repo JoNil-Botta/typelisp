@@ -862,16 +862,17 @@
   (slots (__tl_dyn-array AstPattern))
   (len i64))
 
+;; bridge: deleted by #9278 slice 2b (mechanical rewrite)
 (define (clone-ast-type [ty : (& ty AstType)]) : AstType
   (deref ty))
 
+;; bridge: deleted by #9278 slice 2b (mechanical rewrite)
 (define (ty-node-persist [node : (& AstType)]) : AstType
   (deref node))
 
+;; bridge: deleted by #9278 slice 2b (mechanical rewrite)
 (define (clone-ast-maybe-type [ty : (& AstMaybeType)]) : AstMaybeType
-  (match ty
-    [(AstMaybeType.No) AstMaybeType.No]
-    [(AstMaybeType.Some inner) (AstMaybeType.Some (clone-ast-type inner))]))
+  (deref ty))
 
 (define (clone-ast-literal [literal : (& AstLiteral)]) : AstLiteral
   (match literal

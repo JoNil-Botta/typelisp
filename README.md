@@ -160,7 +160,7 @@ point. Library code (a `staticlib` package, or `typelisp compile --no-entry`)
 needs no `main`.
 
 For a guided introduction, start with the [getting-started
-guide](https://jonil-botta.github.io/typelisp/getting-started.html). The checked
+guide](https://jonil.github.io/typelisp/getting-started.html). The checked
 source is [`docs/getting_started.tl`](docs/getting_started.tl), and CI compiles
 its examples so the guide cannot silently drift from the language.
 
@@ -222,7 +222,7 @@ for active work and design decisions.
 
 ## Documentation
 
-- [Getting started](https://jonil-botta.github.io/typelisp/getting-started.html)
+- [Getting started](https://jonil.github.io/typelisp/getting-started.html)
 - [Language guide](docs/language-guide.md)
 - [Language specification](SPEC.md)
 - [Memory and ownership](docs/memory-model.md)
@@ -234,7 +234,7 @@ for active work and design decisions.
 - [Compiler invariants and CLI](docs/compiler-invariants.md)
 - [Standard library reference](stdlib/README.md)
 - [VS Code extension](tools/vs-code-extension/README.md)
-- [Generated documentation site](https://jonil-botta.github.io/typelisp/)
+- [Generated documentation site](https://jonil.github.io/typelisp/)
 
 ### Syntax conventions
 

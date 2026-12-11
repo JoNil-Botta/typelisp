@@ -1,0 +1,5 @@
+path	required	advisory	reason
+src/package_git_fetch.tl	stage2-public-tool-cli-transcripts-1	@compiler	Native GitHub package fetch over smart HTTP(S), exercised by the loopback fixture transcripts.
+tests/cli/public-git-native.cases	stage2-public-tool-cli-transcripts-1	@corpus	Native fetch, cache hit, locked non-tip replay, fault and github-origin transcripts.
+tests/cli/git-http-fixture.sh	stage2-public-tool-cli-transcripts-1	@corpus	Loopback smart-HTTP fixture driver for package fetch transcripts.
+tests/fixtures/git_http_server.tl	stage2-public-tool-cli-transcripts-1	@corpus	Loopback smart-HTTP Git server over git http-backend for package fetch transcripts.

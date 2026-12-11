@@ -8343,29 +8343,34 @@
           (if owner?
             (Literal (Bool true))
             (Literal (Int 42 "42"))))]
+      ;; Only the newest row takes a first span in place. Give the decoy
+      ;; its span before pushing the second row so both pools keep the same ids.
+      [decoy : i64
+        (if owner?
+          -1
+          (ast.ast-expr-source-view-with-pools
+            (& pools)
+            first
+            (ast.ast-source-span 41 3 41 5)))]
       [second : i64
         (ast.ast-node-pool-context-expr-push
           pools
           (if owner?
             (Literal (Int 17 "17"))
             (Literal (Bool true))))]
-      [line : i64
-        (if owner?
-          7
-          41)]
       [own : i64
-        (ast.ast-expr-source-view-with-pools
-          (& pools)
-          (if owner?
+        (if owner?
+          (ast.ast-expr-source-view-with-pools
+            (& pools)
             second
-            first)
-          (ast.ast-source-span line 3 line 5))]
+            (ast.ast-source-span 7 3 7 5))
+          decoy)]
       [view : i64
         (if owner?
           (ast.ast-expr-source-view-with-pools
             (& pools)
             own
-            (ast.ast-source-span (+ line 1) 3 (+ line 1) 5))
+            (ast.ast-source-span 8 3 8 5))
           (ast.ast-node-pool-context-expr-push pools (MacroExpansion first 0 0)))]
       [expanded : i64
         (ast.ast-node-pool-context-expr-push

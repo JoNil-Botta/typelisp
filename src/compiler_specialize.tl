@@ -4039,8 +4039,7 @@
 
 (define (spec-ctfe-value-to-expr-with-owner
   [owner : (& owner SpecOwnerContext)]
-  [value : (& ctfe.CompilerCtfeValue)]
-  [origin : (& ast.AstExpr)]) : ResultSpecSubExpr
+  [value : (& ctfe.CompilerCtfeValue)]) : ResultSpecSubExpr
   (match value
     [(I64 n)
       (Ok (spec-owner-expr-push owner (& (Literal (ast.ast-lit-int n)))))]
@@ -5344,8 +5343,7 @@
               [(Some _)
                 (match (spec-ctfe-value-to-expr-with-owner
                   owner
-                  (& (spec-value-subst-value (& subs.values) name))
-                  expr)
+                  (& (spec-value-subst-value (& subs.values) name)))
                   [(Ok literal) (Ok literal)]
                   [(Err diag)
                     (spec-subst-hold-value-failure! (&mut walk.held) diag)

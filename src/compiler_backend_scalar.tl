@@ -4039,7 +4039,7 @@
 ;; abort-only leaf can call from its red zone), and Win64 gets its own outgoing
 ;; shadow space. A linker may pad between COFF contributions with zeros; a
 ;; real row's return-address field is never zero, so the scan steps over them.
-;; MIR-KINDS marks the handlers (bit 1 bounds, bit 2 div) whose rows MIR
+;; MIR-KINDS marks the handlers (1 bounds, 2 div, 4 shift) whose rows MIR
 ;; functions emit after this text is read, so their stubs exist here.
 (define (compiler-backend-abort-table-trailer
   [target : be_state.CompilerBackendTarget]
@@ -4078,6 +4078,9 @@
             "")
           (if (!= (bit-and mir-kinds 2) 0)
             "    .set .L_tl_abort_used_tl_div_abort_at, 1\n"
+            "")
+          (if (!= (bit-and mir-kinds 4) 0)
+            "    .set .L_tl_abort_used_tl_shift_abort_at, 1\n"
             "")))
       "    .section .text\n    .ifdef .L_tl_abort_table\n"
       (if (and local-table? (not windows?))

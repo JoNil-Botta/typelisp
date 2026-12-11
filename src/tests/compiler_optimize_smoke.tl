@@ -869,13 +869,14 @@
               (Case 0 (ir.compiler-ir-label "arm")))
             (ir.compiler-ir-label "default")
             (ir.compiler-ir-label "trap"))]
-        (opt.opt-inline-clone-instr
+        [prefix : String "cloned"]
+        (opt.opt-inline-clone-instr-with-prefix
           (&mut (ir.compiler-ir-instr-rewrite-new))
           instr
           (& (Nil))
           0
           10
-          "cloned"))]
+          (& prefix)))]
     [cloned-pending-total : ir.CompilerIrInstr
       (let
         [instr
@@ -886,13 +887,14 @@
               (Case 0 (ir.compiler-ir-label "arm")))
             (ir.compiler-ir-label "default")
             (ir.compiler-ir-label-none))]
-        (opt.opt-inline-clone-instr
+        [prefix : String "pending"]
+        (opt.opt-inline-clone-instr-with-prefix
           (&mut (ir.compiler-ir-instr-rewrite-new))
           instr
           (& (Nil))
           0
           10
-          "pending"))]
+          (& prefix)))]
     [preheader-forwarded-total : ir.CompilerIrInstr
       (opt.opt-loop-preheaders-retarget-instr
         (TotalEnumSwitch

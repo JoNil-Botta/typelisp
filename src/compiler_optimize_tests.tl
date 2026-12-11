@@ -45,7 +45,7 @@
 ;; caller's mode so later band-only and explicitly armed probes stay distinct.
 (defmacro (with-test-inline-mode [body : comptime.Expr]) : comptime.Expr
   `(let
-    [armed : bool (opt.opt-inline-checked-armed?)]
+    [armed : bool opt.opt-inline-checked-active?]
     [result ,body]
     (opt.opt-inline-checked-set-active! armed)
     result))
@@ -2041,7 +2041,7 @@
 (test
   whole-program-fixture-restores-inline-mode
   (let
-    [previous : bool (opt.opt-inline-checked-armed?)]
+    [previous : bool opt.opt-inline-checked-active?]
     (for [mode (iterator.range 0 2)]
       (let
         [armed : bool (= mode 1)]
@@ -2052,7 +2052,7 @@
               (opt-spans-program (irt.instrs "return 0"))
               2)]
           (test.assert-bool-eq
-            (opt.opt-inline-checked-armed?)
+            opt.opt-inline-checked-active?
             armed
             "whole-program fixtures restore the caller's inliner mode"))))
     (opt.opt-inline-checked-set-active! false)
@@ -2208,24 +2208,29 @@
   [np : i64]
   [base : i64]
   [label-prefix : String]) : ir.CompilerIrInstrSeq
-  (match (let
+  (let
     [source-spans (ir.compiler-source-spans-empty)]
-    (opt.opt-inline-expand-instrs-with-spans
+    [call-instr (opt-test-inline-no-span-call)]
+    [edits : opt.OptInlineSpanEdits
+      (opt.OptInlineSpanEdits.Editing (ir.compiler-source-spans-empty))]
+    [builder : ir.CompilerIrInstrBuilder
+      (ir.compiler-ir-instr-builder-with-capacity
+        (ir.compiler-ir-instr-seq-count instrs))]
+    (opt.opt-inline-expand-site!
       instrs
-      dst
-      (& ret)
+      (opt.OptInlineExit.Bind dst)
+      (opt.OptInlineExpansion
+        (& ret)
+        (opt.OptInlineCloneCtx 0 0 np base)
+        (& label-prefix)
+        (& source-spans)
+        (& call-instr))
       (& sa)
       (& (ir.compiler-ir-param-seq-empty))
-      (& (opt.OptInlineArgStaging false -1 (__tl_make-array bool 0) 0))
-      np
-      base
-      label-prefix
-      source-spans
-      (ir.compiler-source-spans-empty)
-      0
-      (& (opt-test-inline-no-span-call))
-      0))
-    [(State expanded _ _ _) expanded]))
+      (& (opt.OptInlineMaybeArgStaging.Unstaged))
+      (&mut edits)
+      (&mut builder))
+    (ir.compiler-ir-instr-builder-to-seq builder)))
 
 ;; Keep an inliner rewrite only when its caller still has a valid structure.
 (define (opt-test-inline-revert-or-keep
@@ -19581,6 +19586,14 @@
     (ir.CompilerIrValue.Bool true)
     (ir.CompilerIrValue.I64 7)))
 
+;; A body that leaves only through tail calls: no `Return`, at least one
+;; direct `TailCall`.
+(define (opt-test-inline-tail-only-body?
+  [blocks : (& blocks ir.CompilerIrBlockList)]) : bool
+  (and
+    (<= (opt.opt-inline-return-count-blocks blocks) 0)
+    (opt.opt-inline-blocks-have-tail-call? blocks)))
+
 (define (compiler-optimize-inline-checked-specialization-self-test) : i64
   (let
     [symbols : OptInlineMultiTestSymbols (opt-inline-multi-test-symbols)]
@@ -19606,14 +19619,14 @@
       [(not
           (let
             [blocks (opt.opt-function-blocks forwarder)]
-            (opt.opt-inline-checked-tail-only-body? blocks)))
+            (opt-test-inline-tail-only-body? blocks)))
         7]
       [(let
           [blocks
             (let
               [func (opt-inline-switch-callee-named symbols.inline-switch)]
               (opt.opt-function-blocks func))]
-          (opt.opt-inline-checked-tail-only-body? blocks))
+          (opt-test-inline-tail-only-body? blocks))
         8]
       ;; two `I64` arguments of three are literals; branching on %0 gives
       ;; positive bounded local literal-fold credit, and clearing yields zero
@@ -20015,7 +20028,7 @@
     (and
       ;; generation one: the tier has reshaped nothing, so the clause is inert
       ;; for either body and answers without asking the caller anything.
-      (= (opt.opt-inline-checked-generation-current) 1)
+      (= opt.opt-inline-checked-generation 1)
       (not (opt.opt-inline-checked-rescan-loop-import? cyclic))
       (not (opt.opt-inline-checked-rescan-loop-import? acyclic))
       ;; ...and the shape it separates: a loop behind the bounds check, against
@@ -22468,7 +22481,7 @@
     ;; one-block spine that selects one of its two successors, and the site runs
     ;; at most once per invocation whatever the sibling then does. The clause
     ;; that gates it is the callee's, not the caller's, and the corpus is
-    ;; byte-identical either way (see opt-inline-checked-dispatch-callee-ok?).
+    ;; byte-identical either way (see THE DISPATCH ARM'S OWN CLAUSE).
     (=
       (opt-inline-pos-site 5 1 "arm_work")
       (opt.opt-inline-checked-pos-dispatch))
@@ -22592,11 +22605,11 @@
     ;; them.
     (let
       [blocks (opt-inline-pos-blocks 10)]
-      (opt.opt-inline-checked-dispatch-callee-ok? blocks))
+      (opt.opt-inline-tiny-predicate-acyclic-reclaiming? blocks))
     (not
       (let
         [blocks (opt-inline-pos-blocks 5)]
-        (opt.opt-inline-checked-dispatch-callee-ok? blocks)))
+        (opt.opt-inline-tiny-predicate-acyclic-reclaiming? blocks)))
     ;; THE TRUE ENTRY SITE is untouched by the caller clause: the caller of
     ;; shape 1 carries three calls and its entry block is still entry-equivalent
     (= (opt-inline-pos-site 1 0 "entry") (opt.opt-inline-checked-pos-entry))
@@ -27113,10 +27126,8 @@
 
 ;; The SPANS variant of the multiblock clone, carrying a call.
 ;;
-;; opt-inline-clone-multiblock-blocks-with-spans is a second copy of the clone
-;; walk, so the fact that the plain walk clones a call correctly says nothing
-;; about this one. The callee's call is rebased into the caller's frame -- the
-;; callee's `Call 0` becomes the caller's `Call 1`, because the caller already
+;; The multiblock clone (opt-inline-clone-span-blocks) rebases the callee's
+;; call into the caller's frame -- the callee's `Call 0` becomes the caller's `Call 1`, because the caller already
 ;; owns var 0 -- and the span the cloned call carries has to follow it to that
 ;; new key, or the merged caller reports the CALL SITE's line for an
 ;; instruction that came from the callee.
@@ -53546,26 +53557,24 @@ exit:
       [source-spans (ir.compiler-source-spans-empty)]
       [out-spans (ir.compiler-source-spans-empty)]
       [call-instr (opt-test-inline-no-span-call)]
-      (opt.opt-inline-clone-multiblock-blocks-with-spans
+      (opt.opt-inline-clone-span-blocks
         (ir.compiler-ir-block-list-view blocks)
-        prefix
-        cont
-        ;; The tail-call result slot base production would hand this clone:
-        ;; base 5 + (callee frame 9 - 3 params). This callee carries no tail
-        ;; call, so no block reads it.
-        11
-        ;; A call SITE, so the clone's exits converge on `cont` as before; the
-        ;; site return type is unread on that path.
-        false
+        (opt.OptInlineMultiCloneCtx
+          (opt.OptInlineCloneCtx 0 0 3 5)
+          cont
+          ;; The tail-call result slot base production would hand this clone:
+          ;; base 5 + (callee frame 9 - 3 params). This callee carries no tail
+          ;; call, so no block reads it.
+          11
+          ;; A call SITE, so the clone's exits converge on `cont` as before;
+          ;; the site return type is unread on that path.
+          false)
+        (& prefix)
         (& site-ret)
         (& sa)
-        3
-        5
-        source-spans
-        out-spans
-        0
-        call-instr
-        0))
+        (& call-instr)
+        (& source-spans)
+        out-spans))
       [(Clone cloned return-inputs _)
         (let
           [entry-blocks : ir.CompilerIrBlockList

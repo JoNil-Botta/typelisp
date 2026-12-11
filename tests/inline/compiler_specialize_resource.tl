@@ -87,8 +87,9 @@
           cbi.compiler-builtin-id-fix-x
           (I64 5)
           (spec.spec-value-subst-new)))]
+    [expr-id : i64 (spec.spec-owner-expr-push (& owner) (& expr))]
     [ambient-count : i64 (ast.ast-node-pool-len)]
-    (match (spec.spec-substitute-expr-with-owner (& owner) (& expr) (& subs))
+    (match (spec.spec-substitute-expr-with-owner (& owner) expr-id (& subs))
       [(Ok result)
         (test.assert-true
           (rewritten-resource-ok? (& owner) result)

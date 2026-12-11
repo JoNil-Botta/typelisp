@@ -526,7 +526,9 @@
         (&mut out)
         (&mut context)
         (& (CFunc signature NonNull)))
-      ;; Empty declaration, path, module, and seen lists.
+      ;; No expression provenance; empty declaration, path, module, and seen
+      ;; lists.
+      (codec.surface-ast-write-i64! (&mut out) 0)
       (codec.surface-ast-write-i64! (&mut out) 0)
       (codec.surface-ast-write-i64! (&mut out) 0)
       (codec.surface-ast-write-i64! (&mut out) 0)
@@ -1299,12 +1301,12 @@
           source-pools
           (Binary Add left right))]
       [sum : i64
-        (ast.ast-expr-spanned-with-pools
+        (ast.ast-expr-source-view-with-pools
           source-pools
           sum-inner
           (ast.ast-source-span 4 2 4 9))]
       [sum-outer : i64
-        (ast.ast-expr-spanned-with-pools
+        (ast.ast-expr-source-view-with-pools
           source-pools
           sum
           (ast.ast-source-span 40 1 40 8))]
@@ -1575,12 +1577,12 @@
                           [(or (Err _) (Limit _)) false]
                           [(Ok hydration)
                             (and
+                              ;; The sum takes its first source view in place;
+                              ;; only its outer view is a copy row.
                               (=
                                 (ast.ast-node-pool-context-expr-len
                                   hydration.pools)
-                                19)
-                              (ast.ast-node-pool-context-expr-span-oracle-ok?
-                                hydration.pools)
+                                18)
                               (= (ast.ast-decl-list-len (& hydration.decls)) 4)
                               (surface_identity.surface-identity-string-eq?
                                 (ci.intern-str
@@ -1680,31 +1682,33 @@
                                                     (ci.intern-str name)
                                                     "borrow-region")]
                                                 [_ false])
-                                              (match (ast.ast-node-pool-context-expr-get
-                                                hydration.pools
-                                                hydrated-sum)
-                                                [(Spanned
-                                                    hydrated-inner
-                                                    hydrated-span)
-                                                  (and
-                                                    (=
-                                                      (ast.ast-source-span-start-line
-                                                        hydrated-span)
-                                                      4)
-                                                    (match (ast.ast-node-pool-context-expr-span-oracle
-                                                      hydration.pools
-                                                      hydrated-sum)
-                                                      [(CanonicalMatch) true]
-                                                      [_ false])
-                                                    (match (ast.ast-node-pool-context-expr-get
-                                                      hydration.pools
-                                                      hydrated-inner)
-                                                      [(Binary op _ _)
-                                                        (match op
-                                                          [(Add) true]
-                                                          [_ false])]
-                                                      [_ false]))]
-                                                [_ false]))]
+                                              (and
+                                                (match (ast.ast-node-pool-context-expr-view-span
+                                                  hydration.pools
+                                                  hydrated-sum)
+                                                  [(Some span)
+                                                    (and
+                                                      (=
+                                                        (ast.ast-source-span-start-line
+                                                          span)
+                                                        4)
+                                                      (match (ast.ast-node-pool-context-expr-located-span
+                                                        hydration.pools
+                                                        hydrated-sum)
+                                                        [(Some located)
+                                                          (ast.ast-source-span-eq?
+                                                            located
+                                                            span)]
+                                                        [(No) false]))]
+                                                  [(No) false])
+                                                (match (ast.ast-node-pool-context-expr-get
+                                                  hydration.pools
+                                                  hydrated-sum)
+                                                  [(Binary op _ _)
+                                                    (match op
+                                                      [(Add) true]
+                                                      [_ false])]
+                                                  [_ false])))]
                                           [_ false])]
                                       [_ false]))]
                                 [_ false])
@@ -1723,10 +1727,14 @@
                                       (ast.ast-macro-param-list-len
                                         (& hydrated-params))
                                       1)
-                                    (match (ast.ast-node-pool-context-expr-span-oracle
+                                    (match (ast.ast-node-pool-context-expr-located-span
                                       hydration.pools
                                       hydrated-macro-body)
-                                      [(ReSpanMatch) true]
+                                      [(Some located)
+                                        (=
+                                          (ast.ast-source-span-start-line
+                                            located)
+                                          4)]
                                       [_ false])
                                     (match (ast.ast-node-pool-context-expr-view-span
                                       hydration.pools

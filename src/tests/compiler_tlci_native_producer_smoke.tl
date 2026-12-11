@@ -65,28 +65,27 @@
         session
         (ci.intern name)))))
 
-;; A native expansion rebuilds the parser's `Spanned` wrapper around every
-;; template node, exactly as the interpreted quote does, so every shape probe
-;; below reads a node through its wrappers. `producer-test-node-span` is the
-;; complementary reader: the wrapper the probes see through is itself asserted
-;; where a template span is the point of the case. Refs #5212.
+;; A native expansion gives every template node the template node's own source
+;; views, exactly as the interpreted quote does, so every shape probe below
+;; reads a node directly. `producer-test-node-span` is the complementary
+;; reader: the view is itself asserted where a template span is the point of
+;; the case. Refs #5212.
 (define (producer-test-expr-get
   [pools : (& pools ast.AstNodePoolContext)]
   [node : i64]) : ast.AstExpr
-  (let
-    [expr : ast.AstExpr (ast.ast-node-pool-context-expr-get pools node)]
-    (match (& expr)
-      [(Spanned inner _) (producer-test-expr-get pools inner)]
-      [_ expr])))
+  (ast.ast-node-pool-context-expr-get pools node))
 
-;; The outermost source span on `node`, or the four-zero span when it carries
-;; none. A template node always carries one; a synthesized node never does.
+;; The source view `node` holds of its own, or the four-zero span when it holds
+;; none. A template node always holds one; a synthesized node never does.
 (define (producer-test-node-span
   [pools : (& pools ast.AstNodePoolContext)]
   [node : i64]) : ast.AstSourceSpan
-  (match (ast.ast-node-pool-context-expr-get pools node)
-    [(Spanned _ span) span]
-    [_ (ast.ast-source-span 0 0 0 0)]))
+  (match (ast.ast-node-pool-context-expr-own-span pools node)
+    [(Some _)
+      (match (ast.ast-node-pool-context-expr-view-span pools node)
+        [(Some span) span]
+        [(No) (ast.ast-source-span 0 0 0 0)])]
+    [(No) (ast.ast-source-span 0 0 0 0)]))
 
 (define (producer-test-node-span-at?
   [pools : (& pools ast.AstNodePoolContext)]
@@ -97,19 +96,7 @@
     [span : ast.AstSourceSpan (producer-test-node-span pools node)]
     (and
       (= (ast.ast-source-span-start-line span) line)
-      (= (ast.ast-source-span-start-col span) col)
-      ;; Keep the legacy wrapper as a live oracle while #6329 migrates readers.
-      ;; This fixture covers template-produced nodes, unquoted caller operands,
-      ;; repeated splices, and both interpreted/package-native expansion routes.
-      (match (ast.ast-node-pool-context-expr-view-span pools node)
-        [(No) false]
-        [(Some sidecar-span)
-          (and
-            (ast.ast-source-span-eq? span sidecar-span)
-            (match (ast.ast-node-pool-context-expr-span-oracle pools node)
-              [(CanonicalMatch) true]
-              [(ReSpanMatch) true]
-              [_ false]))]))))
+      (= (ast.ast-source-span-start-col span) col))))
 
 ;; An operand arrives from a parsed call site, so it carries its own span the
 ;; way a real macro argument does. That origin survives substitution: a
@@ -119,7 +106,7 @@
   [node : i64]
   [line : i64]
   [col : i64]) : i64
-  (ast.ast-expr-spanned-with-pools
+  (ast.ast-expr-source-view-with-pools
     pools
     node
     (ast.ast-source-span line col line (+ col 1))))
@@ -1204,15 +1191,14 @@
 (define (producer-test-foldlike-callee-ok?
   [pools : (& pools ast.AstNodePoolContext)]
   [callee : i64]) : bool
-  (match (ast.ast-node-pool-context-expr-get pools callee)
-    [(Spanned inner span)
-      (and
-        (> (ast.ast-source-span-start-line span) 0)
-        (> (ast.ast-source-span-start-col span) 0)
-        (match (producer-test-expr-get pools inner)
-          [(Var name) (= name (producer-test-name-id "foldlike"))]
-          [_ false]))]
-    [_ false]))
+  (let
+    [span : ast.AstSourceSpan (producer-test-node-span pools callee)]
+    (and
+      (> (ast.ast-source-span-start-line span) 0)
+      (> (ast.ast-source-span-start-col span) 0)
+      (match (producer-test-expr-get pools callee)
+        [(Var name) (= name (producer-test-name-id "foldlike"))]
+        [_ false]))))
 
 (define (producer-test-foldlike-result-ok?
   [pools : ast.AstNodePoolContext]
@@ -1287,7 +1273,7 @@
                     2
                     0))))]
           (if (= check 3)
-            (ast.ast-expr-spanned-with-pools
+            (ast.ast-expr-source-view-with-pools
               pools
               (producer-test-push-spanned
                 (& pools)

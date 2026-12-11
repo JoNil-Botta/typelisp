@@ -2501,7 +2501,7 @@
   (when (or (<= st.budget 0) (> st.depth 48)) (return (Err unit)))
   (-= st.budget 1)
   (match (tc.tc-context-expr-get ctx expr-id)
-    [(or (Spanned inner-id _) (MacroExpansion inner-id _ _))
+    [(MacroExpansion inner-id _ _)
       (+= st.budget 1)
       (tli-extract-spmd-expr-node ctx st locals inner-id)]
     [(Literal lit)

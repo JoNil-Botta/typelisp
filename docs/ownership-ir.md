@@ -1963,7 +1963,7 @@ no AST normalizer. Existing source-unsupported forms continue to diagnose.
 
 | Source/AST family | Required normalization |
 | --- | --- |
-| `Spanned`, `MacroExpansion`, annotations | Preserve primary span, definition and invocation chain; annotations supply checked type, not a new ownership operation. |
+| Source spans (expression span sidecar), `MacroExpansion`, annotations | Preserve primary span, definition and invocation chain; annotations supply checked type, not a new ownership operation. |
 | `Literal`, `Var`, `TypeLiteral`, `BinaryData`, `Init` | Typed constants, place reads, static data or explicit initialization. Runtime type values retain existing admission policy. |
 | `Binary`, `Unary`, `Cast` | Ordered operand temporaries and typed primitive operation; boolean short-circuit branches. |
 | `Call` | Typed target, ordered captured arguments, explicit transfers/reborrows and instantiated effects. |
@@ -2121,8 +2121,7 @@ failure. Contextual literals, unary operations, contextual binary operations,
 `if`, `begin` and ordinary `let` use explicit selected
 child results; their type-only entry points project the same implementation in
 Query mode. A shared AST ID can therefore have distinct contextual occurrences,
-and generated literals retain their canonical value without an AST ID. Plain
-span wrappers forward the selected child while preserving its actual origin.
+and generated literals retain their canonical value without an AST ID.
 Unsupported and ordinary fallback paths preserve the original ID entry points,
 including dotted-place normalization; they do not infer a second time to fill
 the store. Failed or unrepresented parents roll back their selected children.

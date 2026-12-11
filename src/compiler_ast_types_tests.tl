@@ -211,7 +211,6 @@
 
 (define (ast-expr-tag [expr : ast.AstExpr]) : i64
   (match expr
-    [(Spanned _ _) 1]
     [(Literal _) 2]
     [(Var _) 3]
     [(Binary _ _ _) 4]

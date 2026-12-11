@@ -728,6 +728,10 @@
     (lower_i64_i64_map.with-capacity 8)]
   [current-source-path-id : i64 0]
   [expression-source-path-id : i64 -1]
+  ;; The node lowered as its own semantic node rather than as the source view
+  ;; it carries: instructions it emits are located by its first source-bearing
+  ;; child (`lower-with-self-located-expr`).
+  [self-located-expr-id : i64 -1]
   [spmd-source-present : bool true]
   [spmd-rejected-spans
     : ir.CompilerSourceSpans
@@ -1912,21 +1916,26 @@
   [origin : (&mut origin LowerSpmdOrigin)]
   [frames : (&mut frames ir.CompilerSpmdMacroFrameList)]) : unit
   (when (< expr-id 0) (return unit))
-  (let
-    [spanned-inner : i64 (lower-context-span-wrapper-inner (& ctx) expr-id)]
-    (when
-      (>= spanned-inner 0)
+  ;; A node with its own source span is the primary origin of what it holds.
+  (match (ast.ast-node-pool-context-expr-own-span
+    (tc_core.tc-context-pools-ref (& ctx))
+    expr-id)
+    [(No) (lower-spmd-enumerate-node! ctx state expr-id parent origin frames)]
+    [(Some span)
       (let
         [prior-span : ast.AstSourceSpan
           (ir.clone-ast-source-span (& origin.primary.span))]
-        (match (ast.ast-node-pool-context-expr-view-span
-          (tc_core.tc-context-pools-ref (& ctx))
-          expr-id)
-          [(Some span) (set! origin.primary.span span)]
-          [(No) unit])
-        (lower-spmd-enumerate! ctx state spanned-inner parent origin frames)
-        (set! origin.primary.span prior-span)
-        (return unit))))
+        (set! origin.primary.span span)
+        (lower-spmd-enumerate-node! ctx state expr-id parent origin frames)
+        (set! origin.primary.span prior-span))]))
+
+(define (lower-spmd-enumerate-node!
+  [ctx : tc_core.TcContext]
+  [state : LowerState]
+  [expr-id : i64]
+  [parent : i64]
+  [origin : (&mut origin LowerSpmdOrigin)]
+  [frames : (&mut frames ir.CompilerSpmdMacroFrameList)]) : unit
   (let
     [expr : ast.AstExpr (tc_core.tc-context-expr-get ctx expr-id)]
     [next-parent : i64 parent]
@@ -3984,28 +3993,19 @@
           (string.concat3-borrowed "ir." (& point) ".instructions")
           (ir.compiler-ir-function-seq-instruction-count functions))])))
 
-;; The inner expression id when ID is a source-span wrapper in POOLS, or -1.
-;; The fast path reads the installed pool directly; isolated multi-pool tests
-;; fall back to reading POOLS without touching the active global pool.
-(define (lower-expr-span-wrapper-inner
+;; ID when its node holds a source span of its own in POOLS (a former span
+;; wrapper position), or -1.
+(define (lower-expr-own-span-node
   [pools : (& pools ast.AstNodePoolContext)]
   [id : i64]) : i64
-  (if (< id 0)
-    -1
-    (if (=
-      (ast.ast-node-pool-context-expr-segment-bases pools)
-      (ast.ast-node-pool-active-expr-segment-bases))
-      (ast.ast-expr-span-wrapper-inner id)
-      (let
-        [expr : ast.AstExpr (ast.ast-node-pool-context-expr-get pools id)]
-        (if (string.eq (ast.ast-expr-kind-name (& expr)) "spanned")
-          (ast.ast-expr-list-get (& (ast.ast-expr-ref-child-ids (& expr))) 0 -1)
-          -1)))))
+  (match (ast.ast-node-pool-context-expr-own-span pools id)
+    [(Some _) id]
+    [(No) -1]))
 
-(define (lower-context-span-wrapper-inner
+(define (lower-context-own-span-node
   [ctx : (& ctx tc_core.TcContext)]
   [id : i64]) : i64
-  (lower-expr-span-wrapper-inner (tc_core.tc-context-pools-ref ctx) id))
+  (lower-expr-own-span-node (tc_core.tc-context-pools-ref ctx) id))
 
 (define (lower-context-semantic-id [ctx : (& ctx tc_core.TcContext)] [id : i64]) : i64
   (if (< id 0)
@@ -4026,7 +4026,7 @@
 (define (lower-expr-id-direct-span
   [pools : (& pools ast.AstNodePoolContext)]
   [expr-id : i64]) : ir.CompilerMaybeSourceSpan
-  (if (< (lower-expr-span-wrapper-inner pools expr-id) 0)
+  (if (< (lower-expr-own-span-node pools expr-id) 0)
     (No)
     (match (ast.ast-node-pool-context-expr-view-span pools expr-id)
       [(Some span) (Some span)]
@@ -4079,7 +4079,7 @@
   [expr-id : i64]
   [path : i64]) : ir.CompilerMaybeSourceLocation
   (let
-    [inner : i64 (lower-expr-span-wrapper-inner pools expr-id)]
+    [inner : i64 (lower-expr-own-span-node pools expr-id)]
     (if (>= inner 0)
       (match (ast.ast-node-pool-context-expr-view-span pools expr-id)
         [(No) (No)]
@@ -4109,7 +4109,7 @@
   (if (< expr-id 0)
     (No)
     (let
-      [inner : i64 (lower-expr-span-wrapper-inner pools expr-id)]
+      [inner : i64 (lower-expr-own-span-node pools expr-id)]
       (if (>= inner 0)
         (match (ast.ast-node-pool-context-expr-view-span pools expr-id)
           [(Some span)
@@ -4117,26 +4117,36 @@
               (Some (ir.CompilerSourceLocation path span))
               (lower-wrapped-expr-location-with-span pools inner span path))]
           [(No) (No)])
-        (let
-          [expr : ast.AstExpr
-            (ast.ast-node-pool-context-expr-get pools expr-id)]
-          (match (& expr)
-            [(MacroExpansion inner provenance _)
-              (if (< path 0)
-                (No)
-                (lower-expr-id-location
-                  pools
-                  (lower-macro-origin-path-or provenance path)
-                  inner))]
-            [(or (ForOwnedState _) (ForOwnedStep _)) (No)]
-            [_
-              (ast.ast-expr-list-fold
-                (ast.ast-expr-ref-child-ids (& expr))
-                lower-first-location
-                (ir.CompilerMaybeSourceLocation.No)
-                lower-expr-id-location
-                pools
-                path)]))))))
+        (lower-expr-id-self-location pools path expr-id)))))
+
+;; The location of instructions emitted for expression EXPR-ID itself: found
+;; through its expansion frame or its first source-bearing child, as the node
+;; under its source view (its own span locates it only for its parent).
+(define (lower-expr-id-self-location
+  [pools : (& pools ast.AstNodePoolContext)]
+  [path : i64]
+  [expr-id : i64]) : ir.CompilerMaybeSourceLocation
+  (if (< expr-id 0)
+    (No)
+    (let
+      [expr : ast.AstExpr (ast.ast-node-pool-context-expr-get pools expr-id)]
+      (match (& expr)
+        [(MacroExpansion inner provenance _)
+          (if (< path 0)
+            (No)
+            (lower-expr-id-location
+              pools
+              (lower-macro-origin-path-or provenance path)
+              inner))]
+        [(or (ForOwnedState _) (ForOwnedStep _)) (No)]
+        [_
+          (ast.ast-expr-list-fold
+            (ast.ast-expr-ref-child-ids (& expr))
+            lower-first-location
+            (ir.CompilerMaybeSourceLocation.No)
+            lower-expr-id-location
+            pools
+            path)]))))
 
 (define (lower-expr-id-span
   [pools : (& pools ast.AstNodePoolContext)]
@@ -4171,6 +4181,31 @@
   [message : String])
   (:cold) : (Box cdiag.CompilerDiagnostic)
   (box (lower-diagnostic-at-expr-id ctx expr-id message)))
+
+;; `lower-err-at-id` for an error STATE raises while lowering EXPR-ID: the node
+;; lowered as itself (`lower-with-self-located-expr`) is located by its first
+;; source-bearing child, as its instructions are.
+(define (lower-err-at-expression-id
+  [ctx : (& ctx tc_core.TcContext)]
+  [state : LowerState]
+  [expr-id : i64]
+  [message : String])
+  (:cold) : (Box cdiag.CompilerDiagnostic)
+  (if (and
+    (>= expr-id 0)
+    (not (tc_core.tc-encoded-error? message))
+    (=
+      expr-id
+      (compiler-lower-state-self-located-expr-id (lower-state-owner state))))
+    (box
+      (match (lower-expr-id-self-location
+        (tc_core.tc-context-pools-ref ctx)
+        -1
+        expr-id)
+        [(Some location)
+          (cdiag.compiler-diagnostic-from-ast-span "" location.span message)]
+        [(No) (lower-diagnostic message)]))
+    (lower-err-at-id ctx expr-id message)))
 
 (define (lower-emission-diagnostic-at-expr-id
   [kind : cdiag.CompilerEmissionKind]
@@ -8971,11 +9006,6 @@
 (define (compiler-lower-function-memo-storage [state : CompilerLowerState]) : CompilerLowerFunctionMemoStorage
   (compiler-lower-state-function-memo-storage state))
 
-(define (compiler-lower-function-memo-storage-set!
-  [state : CompilerLowerState]
-  [storage : CompilerLowerFunctionMemoStorage]) : unit
-  (compiler-lower-state-set-function-memo-storage! state storage))
-
 (define (compiler-lower-function-memo-storage-ensure!
   [state : CompilerLowerState]) : unit
   (let
@@ -9133,13 +9163,6 @@
         (deref data).facts.loop-set-values)]
     (or (not complete) (lower_i64_i64_map.contains? (& roots) value-id))))
 
-(define (compiler-lower-function-state-written-roots-invalidate!
-  [state : CompilerLowerFunctionState]) : unit
-  (unsafe
-    (set!
-      (deref (compiler-lower-function-state-ptr state)).facts.written-roots-complete
-      false)))
-
 ;; A synthesized helper changes this function's analyzed body. Keep all
 ;; body-derived proofs, including the fused quick summary, invalid together.
 (define (compiler-lower-function-state-body-proofs-invalidate!
@@ -9250,6 +9273,7 @@
     cbi.compiler-builtin-id-fix-empty)
   (compiler-lower-state-set-current-source-path-id! lower-state 0)
   (compiler-lower-state-set-expression-source-path-id! lower-state -1)
+  (compiler-lower-state-set-self-located-expr-id! lower-state -1)
   (compiler-lower-state-set-current-decl-generated! lower-state false)
   (compiler-lower-state-set-decls-global-type-cache!
     lower-state
@@ -9302,6 +9326,20 @@
   (match (tc_core.tc-context-expr-get ctx id)
     [(MacroExpansion inner _ _) (lower-context-expr-transparent-id ctx inner)]
     [_ id]))
+
+;; The first row at or under ID's expansion frames that holds a source span of
+;; its own, or -1: the node a source view at that position shows.
+(define (lower-context-expr-first-own-span-id
+  [ctx : (& ctx tc_core.TcContext)]
+  [id : i64]) : i64
+  (if (< id 0)
+    -1
+    (if (>= (lower-context-own-span-node ctx id) 0)
+      id
+      (match (tc_core.tc-context-expr-get (deref ctx) id)
+        [(MacroExpansion inner _ _)
+          (lower-context-expr-first-own-span-id ctx inner)]
+        [_ -1]))))
 
 (define (lower-context-expr-push [ctx : tc_core.TcContext] [expr : ast.AstExpr]) : i64
   (ast.ast-node-pool-context-expr-push (tc_core.tc-context-pools ctx) expr))
@@ -9832,7 +9870,12 @@
             subst
             shadowed
             children))]
-      (ast.ast-expr-list-push out (lower-context-expr-push ctx rewritten-head))
+      (ast.ast-expr-list-push
+        out
+        (ast.ast-expr-copy-source-views-with-pools
+          (tc_core.tc-context-pools-ref (& ctx))
+          head-id
+          (lower-context-expr-push ctx rewritten-head)))
       unit))
   (Ok (ast.ast-expr-list-new)))
 
@@ -9905,7 +9948,10 @@
             (ast.ast-let-binding-id
               bind-id
               maybe-ty
-              (lower-context-expr-push ctx rewritten-init)))
+              (ast.ast-expr-copy-source-views-with-pools
+                (tc_core.tc-context-pools-ref (& ctx))
+                init-box
+                (lower-context-expr-push ctx rewritten-init))))
           (lower-spmd-inline-let-bindings-into
             ctx
             function-state
@@ -10740,14 +10786,17 @@
                 ctx
                 (ast.ast-expr-call-with-pools
                   (tc_core.tc-context-pools ctx)
-                  (lower-context-expr-push ctx rewritten-func)
+                  (ast.ast-expr-copy-source-views-with-pools
+                    (tc_core.tc-context-pools-ref (& ctx))
+                    func-id
+                    (lower-context-expr-push ctx rewritten-func))
                   rewritten-args))))]))))
 
 ;; The nodes `lower-spmd-inline-expr` rebuilds from their inlined expression
 ;; children. It hands every other node it has no rule for back as it is.
 (define (lower-spmd-inline-rebuilds? [expr : (& ast.AstExpr)]) : bool
   (or
-    (string.eq (ast.ast-expr-kind-name expr) "spanned")
+    false
     (match expr
       [(or (Binary _ _ _) (Unary _ _) (If _ _ _) (Begin _) (Ann _ _) (Cast _ _)
            (ArrayRef _ _) (ArraySet _ _ _) (ArrayTake _ _ _) (Replace _ _)
@@ -10887,7 +10936,10 @@
                         (ast.ast-expr-let-with-pools
                           (tc_core.tc-context-pools ctx)
                           rewritten-bindings
-                          (lower-context-expr-push ctx rewritten-body)))))]))])]
+                          (ast.ast-expr-copy-source-views-with-pools
+                            (tc_core.tc-context-pools-ref (& ctx))
+                            body-box
+                            (lower-context-expr-push ctx rewritten-body))))))]))])]
       [_
         (if (lower-spmd-inline-rebuilds? (& expr))
           (let
@@ -10947,7 +10999,11 @@
             (& (lower-context-expr-get ctx child))
             (& next-expr))
             child
-            (lower-context-expr-push ctx next-expr))]
+            (lower-spmd-inline-keep-views
+              ctx
+              (ast.ast-expr-list-get (& children.ids) index -1)
+              child
+              (lower-context-expr-push ctx next-expr)))]
         (when (!= next child) (set! changed? true))
         (ast.ast-expr-list-set! (&mut children.ids) index next)))
     (Ok
@@ -10960,6 +11016,30 @@
             (&mut children.structural)
             (&mut cursor)))
         expr))))
+
+;; The rebuilt row NEXT for CHILD, which `lower-context-expr-transparent-id`
+;; reached from the child slot FROM, shows the source views of CHILD and then
+;; of every expansion frame between FROM and CHILD that holds its own.
+(define (lower-spmd-inline-keep-views
+  [ctx : tc_core.TcContext]
+  [from : i64]
+  [child : i64]
+  [next : i64]) : i64
+  (let
+    [shown : i64
+      (ast.ast-expr-copy-source-views-with-pools
+        (tc_core.tc-context-pools-ref (& ctx))
+        child
+        next)]
+    (if (= from child)
+      shown
+      (match (lower-context-expr-get ctx from)
+        [(MacroExpansion inner _ _)
+          (ast.ast-expr-copy-source-views-with-pools
+            (tc_core.tc-context-pools-ref (& ctx))
+            from
+            (lower-spmd-inline-keep-views ctx inner child shown))]
+        [_ shown]))))
 
 (define (lower-function-logical-id-from-decl
   [lower-state : CompilerLowerState]
@@ -11622,120 +11702,102 @@
     [cur : i64 expr-id]
     (while (>= cur 0)
       (let
-        [spanned : i64
-          (if state.active-pool?
-            (ast.ast-expr-span-wrapper-inner cur)
-            -1)]
-        (if (>= spanned 0)
-          (set! cur spanned)
-          (let
-            [expr : ast.AstExpr
-              (ast.ast-expr-segment-bases-get state.bases cur)]
-            (match (& expr)
-              [(MacroExpansion inner _ _) (set! cur inner)]
-              [(or (Literal _) (Quote _) (Quasiquote _)) (return unit)]
-              [(Var name)
-                (lower-reach-add-source-id! all-functions names state name)
-                (return unit)]
-              [(Call callee-box args)
-                (let
-                  [callee-raw : ast.AstExpr
-                    (ast.ast-expr-segment-bases-get state.bases callee-box)]
-                  (match (ast.ast-expr-unspan-with-segment-bases
-                    state.bases
-                    (& callee-raw))
-                    [(Var name)
-                      ;; Literal public-wrapper calls disappear into integer
-                      ;; constants during lowering, so do not keep an otherwise-
-                      ;; dead wrapper just for that call.
-                      (unless
-                        (and
-                          (= args.len 1)
-                          (lower-reach-float-to-bits-literal-arg?
-                            state.bases
-                            (ast.ast-expr-list-get args 0 0))
-                          (lower-reach-public-float-to-bits-source-id?
-                            names
-                            name))
-                        (lower-reach-add-source-id!
-                          all-functions
-                          names
-                          state
-                          name))
-                      (when
+        [expr : ast.AstExpr (ast.ast-expr-segment-bases-get state.bases cur)]
+        (match (& expr)
+          [(MacroExpansion inner _ _) (set! cur inner)]
+          [(or (Literal _) (Quote _) (Quasiquote _)) (return unit)]
+          [(Var name)
+            (lower-reach-add-source-id! all-functions names state name)
+            (return unit)]
+          [(Call callee-box args)
+            (let
+              [callee-raw : ast.AstExpr
+                (ast.ast-expr-segment-bases-get state.bases callee-box)]
+              (match (ast.ast-expr-unspan-with-segment-bases
+                state.bases
+                (& callee-raw))
+                [(Var name)
+                  ;; Literal public-wrapper calls disappear into integer
+                  ;; constants during lowering, so do not keep an otherwise-
+                  ;; dead wrapper just for that call.
+                  (unless
+                    (and
+                      (= args.len 1)
+                      (lower-reach-float-to-bits-literal-arg?
+                        state.bases
+                        (ast.ast-expr-list-get args 0 0))
+                      (lower-reach-public-float-to-bits-source-id? names name))
+                    (lower-reach-add-source-id! all-functions names state name))
+                  (when
+                    (or
+                      (lower-reach-legacy-string-concat-source-id?
+                        (lower-name-cache-structural-session names)
+                        name)
+                      (and
+                        (= args.len 2)
+                        (lower-reach-public-string-concat-source-id? names name)
                         (or
-                          (lower-reach-legacy-string-concat-source-id?
-                            (lower-name-cache-structural-session names)
-                            name)
-                          (and
-                            (= args.len 2)
-                            (lower-reach-public-string-concat-source-id?
-                              names
-                              name)
-                            (or
-                              (lower-reach-string-concat-call?
-                                state.bases
-                                names
-                                (ast.ast-expr-list-get args 0 0))
-                              (lower-reach-string-concat-call?
-                                state.bases
-                                names
-                                (ast.ast-expr-list-get args 1 0)))))
-                        (lower-reach-add-string-concat-runtime!
-                          all-functions
-                          names
-                          state))]
-                    [_ (lower-reach-expr! all-functions names state callee-box)]))
-                (for [index (iterator.range 0 args.len)]
-                  (lower-reach-expr!
-                    all-functions
-                    names
-                    state
-                    (ast.ast-expr-list-get args index 0)))
-                (return unit)]
-              [(Lambda lambda-box)
-                (match lambda-box
-                  [(Lambda _ _ body-box)
-                    (lower-reach-add-string-snapshot-runtime!
+                          (lower-reach-string-concat-call?
+                            state.bases
+                            names
+                            (ast.ast-expr-list-get args 0 0))
+                          (lower-reach-string-concat-call?
+                            state.bases
+                            names
+                            (ast.ast-expr-list-get args 1 0)))))
+                    (lower-reach-add-string-concat-runtime!
                       all-functions
                       names
-                      state)
-                    (set! cur body-box)])]
-              [(Match match-box)
-                (match match-box
-                  [(Match value-box arms)
-                    (lower-reach-expr! all-functions names state value-box)
-                    (lower-reach-match-arms! all-functions names state arms)
-                    (return unit)])]
-              [(ForOwnedState payload)
+                      state))]
+                [_ (lower-reach-expr! all-functions names state callee-box)]))
+            (for [index (iterator.range 0 args.len)]
+              (lower-reach-expr!
+                all-functions
+                names
+                state
+                (ast.ast-expr-list-get args index 0)))
+            (return unit)]
+          [(Lambda lambda-box)
+            (match lambda-box
+              [(Lambda _ _ body-box)
+                (lower-reach-add-string-snapshot-runtime!
+                  all-functions
+                  names
+                  state)
+                (set! cur body-box)])]
+          [(Match match-box)
+            (match match-box
+              [(Match value-box arms)
+                (lower-reach-expr! all-functions names state value-box)
+                (lower-reach-match-arms! all-functions names state arms)
+                (return unit)])]
+          [(ForOwnedState payload)
+            (lower-reach-expr!
+              all-functions
+              names
+              state
+              (ast.ast-for-owned-state-source payload))
+            (set! cur (ast.ast-for-owned-state-body payload))]
+          [(ForOwnedStep payload)
+            (let
+              [expected-type : i64
+                (ast.ast-for-owned-step-expected-type payload)]
+              (when
+                (>= expected-type 0)
+                (lower-reach-expr! all-functions names state expected-type))
+              (set! cur (ast.ast-for-owned-step-body payload)))]
+          [_
+            (let
+              [start : i64 state.child-ids.len]
+              (ast.ast-expr-ref-child-ids-into! (& expr) (&mut state.child-ids))
+              (for [index (iterator.range start state.child-ids.len)]
                 (lower-reach-expr!
                   all-functions
                   names
                   state
-                  (ast.ast-for-owned-state-source payload))
-                (set! cur (ast.ast-for-owned-state-body payload))]
-              [(ForOwnedStep payload)
-                (let
-                  [expected-type : i64
-                    (ast.ast-for-owned-step-expected-type payload)]
-                  (when
-                    (>= expected-type 0)
-                    (lower-reach-expr! all-functions names state expected-type))
-                  (set! cur (ast.ast-for-owned-step-body payload)))]
-              [_
-                (let
-                  [start : i64 state.child-ids.len]
-                  (ast.ast-expr-ref-child-ids-into!
-                    (& expr)
-                    (&mut state.child-ids))
-                  (for [index (iterator.range start state.child-ids.len)]
-                    (lower-reach-expr!
-                      all-functions
-                      names
-                      state
-                      (ast.ast-expr-list-get (& state.child-ids) index -1)))
-                  (ast.ast-expr-list-truncate! (&mut state.child-ids) start)
-                  (return unit))])))))))
+                  (ast.ast-expr-list-get (& state.child-ids) index -1)))
+              (ast.ast-expr-list-truncate! (&mut state.child-ids) start)
+              (return unit))])))))
 
 (define (lower-reach-global-decl-expr-box [decl : (& ast.AstDecl)]) : i64
   (match decl
@@ -12825,9 +12887,6 @@
     [(Unsafe inner-box) (lower-type-decl-ref? (& inner-box))]
     [_ false]))
 
-(define (lower-type-decl? [decl : ast.AstDecl]) : bool
-  (lower-type-decl-ref? (& decl)))
-
 (define (lower-type-decl-used?
   [session : cis.InternStructuralSessionHandle]
   [used-types : (& used-types lower_i64_i64_map.Map)]
@@ -13823,19 +13882,15 @@
   [ctx : tc_core.TcContext]
   [expr-id : i64]
   [path : i64]) : i64
-  (let
-    [inner : i64 (lower-context-span-wrapper-inner (& ctx) expr-id)]
-    (if (>= inner 0)
-      (lower-wrapped-expr-id-path ctx inner path)
-      (if (< expr-id 0)
-        path
-        (match (tc_core.tc-context-expr-get ctx expr-id)
-          [(MacroExpansion macro-inner provenance _)
-            (lower-wrapped-expr-id-path
-              ctx
-              macro-inner
-              (lower-macro-origin-path-or provenance path))]
-          [_ path])))))
+  (if (< expr-id 0)
+    path
+    (match (tc_core.tc-context-expr-get ctx expr-id)
+      [(MacroExpansion macro-inner provenance _)
+        (lower-wrapped-expr-id-path
+          ctx
+          macro-inner
+          (lower-macro-origin-path-or provenance path))]
+      [_ path])))
 
 (define (lower-state-current-decl-generated? [state : LowerState]) : bool
   (compiler-lower-state-current-decl-generated (lower-state-owner state)))
@@ -14455,8 +14510,7 @@
     (when
       (and (= kind 0) (>= scope 0))
       (let
-        [transparent : i64 (lower-context-expr-transparent-id ctx scope)]
-        [inner : i64 (lower-context-span-wrapper-inner (& ctx) transparent)]
+        [inner : i64 (lower-context-expr-first-own-span-id (& ctx) scope)]
         (when
           (>= inner 0)
           (let
@@ -14716,6 +14770,7 @@
                             next-types
                             name
                             ty
+                            init
                             (lower-context-expr-get ctx init)))]
                       [(Err _) (set! scan.facts.complete false)])
                     (set!
@@ -15518,10 +15573,37 @@
   [ctx : (& ctx tc_core.TcContext)]
   [state : LowerState]
   [expr-id : i64]) : ir.CompilerMaybeSourceLocation
-  (lower-expr-id-location
-    (tc_core.tc-context-pools-ref ctx)
-    (lower-state-expression-source-path-id state)
-    expr-id))
+  (if (and
+    (>= expr-id 0)
+    (=
+      expr-id
+      (compiler-lower-state-self-located-expr-id (lower-state-owner state))))
+    (lower-expr-id-self-location
+      (tc_core.tc-context-pools-ref ctx)
+      (lower-state-expression-source-path-id state)
+      expr-id)
+    (lower-expr-id-location
+      (tc_core.tc-context-pools-ref ctx)
+      (lower-state-expression-source-path-id state)
+      expr-id)))
+
+;; Lower BODY with EXPR-ID located as its own semantic node: a node lowered
+;; under its source view by a walk that sees through that view (a tail
+;; expression, a call in tail position) has the instructions it emits located
+;; by its first source-bearing child, as the view's span locates the node only
+;; for its parent. Saved and restored like `lower-with-expression-source`.
+(defmacro (lower-with-self-located-expr
+  [state : Expr]
+  [expr-id : Expr]
+  [body : Expr]) : Expr
+  `(let
+    [owner : CompilerLowerState (lower-state-owner ,state)]
+    [saved : i64 (compiler-lower-state-self-located-expr-id owner)]
+    [_enter : unit
+      (compiler-lower-state-set-self-located-expr-id! owner ,expr-id)]
+    [result ,body]
+    (compiler-lower-state-set-self-located-expr-id! owner saved)
+    result))
 
 ;; Bounds-check helpers emit their BoundsCheck before the final GEP/load and do
 ;; not otherwise carry the source expression. Immediately after such a helper
@@ -26486,19 +26568,14 @@
   (let
     [cur : i64 pointer]
     (while (>= cur 0)
-      (let
-        [spanned : i64 (ast.ast-expr-span-wrapper-inner cur)]
-        (if (>= spanned 0)
-          (set! cur spanned)
-          (match (ast.ast-expr-segment-bases-get scan.bases cur)
-            [(or (ast.AstExpr.MacroExpansion inner _ _)
-                 (ast.AstExpr.Ann inner _) (ast.AstExpr.PtrCast inner _)
-                 (ast.AstExpr.PtrOffset inner _))
-              (set! cur inner)]
-            [(ast.AstExpr.PtrAddrOf _)
-              (set! scan.pointer-address true)
-              (return unit)]
-            [_ (return unit)]))))))
+      (match (ast.ast-expr-segment-bases-get scan.bases cur)
+        [(or (ast.AstExpr.MacroExpansion inner _ _) (ast.AstExpr.Ann inner _)
+             (ast.AstExpr.PtrCast inner _) (ast.AstExpr.PtrOffset inner _))
+          (set! cur inner)]
+        [(ast.AstExpr.PtrAddrOf _)
+          (set! scan.pointer-address true)
+          (return unit)]
+        [_ (return unit)]))))
 
 ;; A write place contributes all names, including from a computed place.
 (define (lower-written-roots-note-mentions-id!
@@ -26508,65 +26585,60 @@
   (let
     [cur : i64 expr-id]
     (while (>= cur 0)
+      ;; Each source view the row carries is one step of the budget.
+      (for [_view
+        (iterator.range
+          0
+          (ast.ast-node-pool-context-expr-span-view-count
+            (tc_core.tc-context-pools-ref (& ctx))
+            cur))]
+        (when (<= scan.write-budget 0) (return false))
+        (-= scan.write-budget 1))
       (let
-        [spanned : i64 (ast.ast-expr-span-wrapper-inner cur)]
-        (if (>= spanned 0)
-          (begin
+        [expr : ast.AstExpr (ast.ast-expr-segment-bases-get scan.bases cur)]
+        (match (& expr)
+          [(ast.AstExpr.MacroExpansion inner _ _) (set! cur inner)]
+          [_
             (when (<= scan.write-budget 0) (return false))
             (-= scan.write-budget 1)
-            (set! cur spanned))
-          (let
-            [expr : ast.AstExpr (ast.ast-expr-segment-bases-get scan.bases cur)]
             (match (& expr)
-              [(ast.AstExpr.MacroExpansion inner _ _) (set! cur inner)]
+              [(ast.AstExpr.Literal _) (return true)]
+              [(ast.AstExpr.Var name)
+                (lower-body-proof-note-name! ctx name scan)
+                (return true)]
+              [(ast.AstExpr.Set name value)
+                (lower-body-proof-note-name! ctx name scan)
+                (set! cur value)]
+              [(or (ast.AstExpr.StructGet inner _)
+                   (ast.AstExpr.TupleRef inner _) (ast.AstExpr.Unary _ inner)
+                   (ast.AstExpr.Cast inner _) (ast.AstExpr.Ann inner _))
+                (set! cur inner)]
               [_
-                (when (<= scan.write-budget 0) (return false))
-                (-= scan.write-budget 1)
-                (match (& expr)
-                  [(ast.AstExpr.Literal _) (return true)]
-                  [(ast.AstExpr.Var name)
-                    (lower-body-proof-note-name! ctx name scan)
-                    (return true)]
-                  [(ast.AstExpr.Set name value)
-                    (lower-body-proof-note-name! ctx name scan)
-                    (set! cur value)]
-                  [(or (ast.AstExpr.StructGet inner _)
-                       (ast.AstExpr.TupleRef inner _)
-                       (ast.AstExpr.Unary _ inner) (ast.AstExpr.Cast inner _)
-                       (ast.AstExpr.Ann inner _))
-                    (set! cur inner)]
-                  [_
-                    (let
-                      [start : i64 scan.child-ids.len]
-                      (ast.ast-expr-ref-child-ids-into!
-                        (& expr)
-                        (&mut scan.child-ids))
-                      (for [index (iterator.range start scan.child-ids.len)]
-                        (unless
-                          (lower-written-roots-note-mentions-id!
-                            ctx
-                            (ast.ast-expr-list-get (& scan.child-ids) index -1)
-                            scan)
-                          (ast.ast-expr-list-truncate!
-                            (&mut scan.child-ids)
-                            start)
-                          (return false)))
+                (let
+                  [start : i64 scan.child-ids.len]
+                  (ast.ast-expr-ref-child-ids-into!
+                    (& expr)
+                    (&mut scan.child-ids))
+                  (for [index (iterator.range start scan.child-ids.len)]
+                    (unless
+                      (lower-written-roots-note-mentions-id!
+                        ctx
+                        (ast.ast-expr-list-get (& scan.child-ids) index -1)
+                        scan)
                       (ast.ast-expr-list-truncate! (&mut scan.child-ids) start)
-                      (return true))])])))))
+                      (return false)))
+                  (ast.ast-expr-list-truncate! (&mut scan.child-ids) start)
+                  (return true))])])))
     true))
 
 (define (lower-body-proof-unspan-var-id [bases : i64] [id : i64]) : i64
   (let
     [cur : i64 id]
     (while (>= cur 0)
-      (let
-        [spanned : i64 (ast.ast-expr-span-wrapper-inner cur)]
-        (if (>= spanned 0)
-          (set! cur spanned)
-          (match (ast.ast-expr-segment-bases-get bases cur)
-            [(ast.AstExpr.MacroExpansion inner _ _) (set! cur inner)]
-            [(ast.AstExpr.Var name) (return name)]
-            [_ (return -1)]))))
+      (match (ast.ast-expr-segment-bases-get bases cur)
+        [(ast.AstExpr.MacroExpansion inner _ _) (set! cur inner)]
+        [(ast.AstExpr.Var name) (return name)]
+        [_ (return -1)]))
     -1))
 
 (define (lower-body-proof-borrow-vars-contains?
@@ -26591,34 +26663,36 @@
   (let
     [cur : i64 expr-id]
     (while (>= cur 0)
+      ;; Each source view the row carries is one step of every budget.
+      (for [_view
+        (iterator.range
+          0
+          (ast.ast-node-pool-context-expr-span-view-count
+            (tc_core.tc-context-pools-ref (& ctx))
+            cur))]
+        (when (<= scan.walk-budget 0) (return false))
+        (-= scan.walk-budget 1)
+        (when
+          (and (>= exposure 0) (not scan.address-found))
+          (if (<= scan.address-budget 0)
+            (set! scan.address-found true)
+            (-= scan.address-budget 1)))
+        (when (<= scan.write-budget 0) (return false))
+        (-= scan.write-budget 1))
       (let
-        [spanned : i64 (ast.ast-expr-span-wrapper-inner cur)]
-        (if (>= spanned 0)
-          (begin
-            (when (<= scan.walk-budget 0) (return false))
-            (-= scan.walk-budget 1)
-            (when
-              (and (>= exposure 0) (not scan.address-found))
-              (if (<= scan.address-budget 0)
-                (set! scan.address-found true)
-                (-= scan.address-budget 1)))
-            (when (<= scan.write-budget 0) (return false))
-            (-= scan.write-budget 1)
-            (set! cur spanned))
-          (let
-            [expr : ast.AstExpr (ast.ast-expr-segment-bases-get scan.bases cur)]
-            (match (& expr)
-              [(ast.AstExpr.MacroExpansion inner _ _) (set! cur inner)]
-              [_
-                (return
-                  (lower-body-proof-expr!
-                    ctx
-                    (& expr)
-                    exposure
-                    inside-loop?
-                    write-mode
-                    false
-                    scan))])))))
+        [expr : ast.AstExpr (ast.ast-expr-segment-bases-get scan.bases cur)]
+        (match (& expr)
+          [(ast.AstExpr.MacroExpansion inner _ _) (set! cur inner)]
+          [_
+            (return
+              (lower-body-proof-expr!
+                ctx
+                (& expr)
+                exposure
+                inside-loop?
+                write-mode
+                false
+                scan))])))
     true))
 
 (define (lower-body-proof-expr!
@@ -27224,18 +27298,22 @@
               (lower-checked-type-key-id ctx arg-id)
               ast.AstMaybeType.No
               false
-              (tc_core.tc-call-arg-expr-type ctx type-env effective-arg))
+              (tc_core.tc-call-arg-expr-type ctx type-env arg-id effective-arg))
             (match (tc_core.tc-lookup-id type-env name)
               [(Ok ty) (Ok ty)]
               [(Err _)
-                (tc_core.tc-call-arg-expr-type ctx type-env effective-arg)]))]
+                (tc_core.tc-call-arg-expr-type
+                  ctx
+                  type-env
+                  arg-id
+                  effective-arg)]))]
         [_
           (lower-checked-type-or-query
             ctx
             (lower-checked-type-key-id ctx arg-id)
             ast.AstMaybeType.No
             false
-            (tc_core.tc-call-arg-expr-type ctx type-env effective-arg))])]))
+            (tc_core.tc-call-arg-expr-type ctx type-env arg-id effective-arg))])]))
 
 (define (lower-call-arg-normal-as
   [scope : LowerExprScope]
@@ -29834,6 +29912,7 @@
                   ctx
                   type-env
                   (lower-global-shared-view resolved)
+                  init-id
                   (lower-context-expr-get ctx init-id)))]
             [_
               (match (tc_core.tc-checked-expr-type-fact
@@ -29849,6 +29928,7 @@
                       ctx
                       type-env
                       (lower-global-shared-view resolved)
+                      init-id
                       (lower-context-expr-get ctx init-id)))])]))]
       (Ok (tc_core.tc-let-binding-plain-bind-type ctx resolved source-ty)))))
 
@@ -30012,7 +30092,7 @@
   [type-cache : (& LowerTypeCache)]
   [expr : (& ast.AstExpr)]) : tc_core.ResultTcType
   (match (match expr
-    [(or (Spanned inner-id _) (MacroExpansion inner-id _ _))
+    [(MacroExpansion inner-id _ _)
       (lower-expr-type-id scope type-cache inner-id)]
     [_ (lower-expr-syntactic-type scope type-cache expr)])
     [(Ok expr-ty) (Ok expr-ty)]
@@ -30848,17 +30928,14 @@
   [expr-id : i64]
   [origin : i64]) : ResultLowerExpr
   (let
-    [inner : i64 (lower-context-span-wrapper-inner (& scope.ctx) expr-id)]
-    (if (>= inner 0)
-      (begin
-        (lower-exposure-enter-scope! state scope.env inner)
-        (lower-expr-origin-id scope state inner origin))
-      (lower-expr-origin-unwrapped
-        scope
-        state
-        (tc_core.tc-context-expr-get scope.ctx expr-id)
-        expr-id
-        origin))))
+    [inner : i64 (lower-context-own-span-node (& scope.ctx) expr-id)]
+    (when (>= inner 0) (lower-exposure-enter-scope! state scope.env inner))
+    (lower-expr-origin-unwrapped
+      scope
+      state
+      (tc_core.tc-context-expr-get scope.ctx expr-id)
+      expr-id
+      origin)))
 
 (define (lower-expr-origin-unwrapped
   [scope : LowerExprScope]
@@ -31817,17 +31894,14 @@
   [origin : i64]
   [expr-ty : ast.AstType]) : ResultLowerExpr
   (let
-    [inner : i64 (lower-context-span-wrapper-inner (& scope.ctx) expr-id)]
-    (if (>= inner 0)
-      (begin
-        (lower-exposure-enter-scope! state scope.env inner)
-        (lower-expr-with-type-id scope state inner origin expr-ty))
-      (lower-expr-with-type-unwrapped
-        scope
-        state
-        (tc_core.tc-context-expr-get scope.ctx expr-id)
-        origin
-        expr-ty))))
+    [inner : i64 (lower-context-own-span-node (& scope.ctx) expr-id)]
+    (when (>= inner 0) (lower-exposure-enter-scope! state scope.env inner))
+    (lower-expr-with-type-unwrapped
+      scope
+      state
+      (tc_core.tc-context-expr-get scope.ctx expr-id)
+      origin
+      expr-ty)))
 
 (define (lower-expr-with-type
   [scope : LowerExprScope]
@@ -31835,13 +31909,7 @@
   [expr : ast.AstExpr]
   [origin : i64]
   [expr-ty : ast.AstType]) : ResultLowerExpr
-  (if (string.eq (ast.ast-expr-kind-name (& expr)) "spanned")
-    (let
-      [inner : i64
-        (ast.ast-expr-list-get (& (ast.ast-expr-ref-child-ids (& expr))) 0 -1)]
-      (lower-exposure-enter-scope! state scope.env inner)
-      (lower-expr-with-type-id scope state inner origin expr-ty))
-    (lower-expr-with-type-unwrapped scope state expr origin expr-ty)))
+  (lower-expr-with-type-unwrapped scope state expr origin expr-ty))
 
 (define (lower-expr-with-type-unwrapped
   [scope : LowerExprScope]
@@ -32754,18 +32822,22 @@
                       (deref expected-ty)))]))]))]
     (match checked
       [(Ok actual-ty)
-        (lower-expr-with-type-and-coerce
-          scope
+        ;; The node is lowered as itself, below its source view.
+        (lower-with-self-located-expr
           state
-          expr
-          (if (>= expr-id 0)
-            expr-id
-            origin)
-          (if fast?
-            actual-ty
-            (tc_core.tc-type-without-regions
-              (tc_core.tc-resolve-type scope.ctx actual-ty)))
-          (deref expected-ty))]
+          expr-id
+          (lower-expr-with-type-and-coerce
+            scope
+            state
+            expr
+            (if (>= expr-id 0)
+              expr-id
+              origin)
+            (if fast?
+              actual-ty
+              (tc_core.tc-type-without-regions
+                (tc_core.tc-resolve-type scope.ctx actual-ty)))
+            (deref expected-ty)))]
       [(Err message) (Err (lower-err-at-id scope.ctx origin message))])))
 
 ;; The expected enum type supplies constructor resolution. For an ordinary
@@ -32812,20 +32884,17 @@
   [expected-ty : (& ast.AstType)]
   [origin : i64]) : ResultLowerExpr
   (let
-    [inner : i64 (lower-context-span-wrapper-inner (& scope.ctx) expr-id)]
-    (if (>= inner 0)
-      (begin
-        (lower-exposure-enter-scope! state scope.env inner)
-        (lower-expr-expected-id scope state inner expected-ty origin))
-      (let
-        [expr : ast.AstExpr (tc_core.tc-context-expr-get scope.ctx expr-id)]
-        (lower-expr-expected-unwrapped
-          scope
-          state
-          (& expr)
-          expr-id
-          expected-ty
-          origin)))))
+    [inner : i64 (lower-context-own-span-node (& scope.ctx) expr-id)]
+    (when (>= inner 0) (lower-exposure-enter-scope! state scope.env inner))
+    (let
+      [expr : ast.AstExpr (tc_core.tc-context-expr-get scope.ctx expr-id)]
+      (lower-expr-expected-unwrapped
+        scope
+        state
+        (& expr)
+        expr-id
+        expected-ty
+        origin))))
 
 (define (lower-expr-expected-with-origin-id
   [scope : LowerExprScope]
@@ -32833,13 +32902,7 @@
   [expr : (& ast.AstExpr)]
   [expected-ty : (& ast.AstType)]
   [origin : i64]) : ResultLowerExpr
-  (if (string.eq (ast.ast-expr-kind-name expr) "spanned")
-    (let
-      [inner : i64
-        (ast.ast-expr-list-get (& (ast.ast-expr-ref-child-ids expr)) 0 -1)]
-      (lower-exposure-enter-scope! state scope.env inner)
-      (lower-expr-expected-id scope state inner expected-ty origin))
-    (lower-expr-expected-unwrapped scope state expr -1 expected-ty origin)))
+  (lower-expr-expected-unwrapped scope state expr -1 expected-ty origin))
 
 (define (lower-expr-expected-unwrapped
   [scope : LowerExprScope]
@@ -34439,119 +34502,6 @@
               (String)))
           (Var var-id)
           (String)))]))
-
-(define (lower-substring-finish-after-len-check
-  [state : LowerState]
-  [src-ptr : ir.CompilerIrValue]
-  [start-value : ir.CompilerIrValue]
-  [len-value : ir.CompilerIrValue]
-  [len-ok-var : i64]
-  [fail-label : i64]
-  [copy-label : i64]) : ResultLowerExpr
-  (let
-    [fail-start : LowerState
-      (lower-state-finish-block
-        (lower-state-emit state (Branch (Var len-ok-var) copy-label fail-label))
-        fail-label)]
-    [copy-start : LowerState
-      (lower-state-finish-block (lower-oob-abort fail-start) copy-label)]
-    (lower-substring-call-runtime copy-start src-ptr start-value len-value)))
-
-(define (lower-substring-check-len
-  [state : LowerState]
-  [src-ptr : ir.CompilerIrValue]
-  [src-len : ir.CompilerIrValue]
-  [start-value : (& ir.CompilerIrValue)]
-  [len-value : ir.CompilerIrValue]
-  [fail-label : i64]
-  [copy-label : i64]) : ResultLowerExpr
-  (match (lower-state-alloc-var state)
-    [(Alloc rem-alloc rem-var)
-      (let
-        [rem-state : LowerState
-          (lower-state-emit
-            rem-alloc
-            (BinOp rem-var Sub src-len (deref start-value) (I64)))]
-        (match (lower-cast-value rem-state (& (Var rem-var)) (& (I64)) (U64))
-          [(Expr rem-u-state rem-u _)
-            (match (lower-cast-value rem-u-state (& len-value) (& (I64)) (U64))
-              [(Expr len-u-state len-u _)
-                (match (lower-state-alloc-var len-u-state)
-                  [(Alloc len-ok-alloc len-ok-var)
-                    (let
-                      [len-ok-state : LowerState
-                        (lower-state-emit
-                          len-ok-alloc
-                          (BinOp len-ok-var Le len-u rem-u (U64)))]
-                      (lower-substring-finish-after-len-check
-                        len-ok-state
-                        src-ptr
-                        (deref start-value)
-                        len-value
-                        len-ok-var
-                        fail-label
-                        copy-label))])])]))]))
-
-(define (lower-substring-bounds-checked
-  [state : LowerState]
-  [src-ptr : ir.CompilerIrValue]
-  [src-len : ir.CompilerIrValue]
-  [start-value : ir.CompilerIrValue]
-  [len-value : ir.CompilerIrValue]) : ResultLowerExpr
-  (match (lower-range-start-checked state (& src-len) (& start-value) "substr")
-    [(Checked rem-start fail-label copy-label)
-      (lower-substring-check-len
-        rem-start
-        src-ptr
-        src-len
-        (& start-value)
-        len-value
-        fail-label
-        copy-label)]))
-
-(define (lower-substring
-  [scope : LowerExprScope]
-  [state : LowerState]
-  [str-id : i64]
-  [start-id : i64]
-  [len-id : i64]) : ResultLowerExpr
-  (match (try (lower-expr-id scope state str-id))
-    [(Expr str-state str-value str-ty)
-      (if (lower-string-handle-type? scope.ctx (& str-ty))
-        (match (lower-string-fields-for-type
-          scope.ctx
-          str-state
-          str-value
-          (& str-ty))
-          [(Fields fields-state src-ptr src-len)
-            (match (try
-              (lower-integer-expr-with-expected-or-actual
-                scope
-                fields-state
-                start-id
-                (& (I64))
-                "lower: substring start must be integer"))
-              [(Expr start-state start-raw start-ty)
-                (match (lower-cast-value start-state start-raw start-ty (I64))
-                  [(Expr start-i-state start-value _)
-                    (match (try
-                      (lower-integer-expr-with-expected-or-actual
-                        scope
-                        start-i-state
-                        len-id
-                        (& (I64))
-                        "lower: substring length must be integer"))
-                      [(Expr len-state len-raw len-ty)
-                        (match (lower-cast-value len-state len-raw len-ty (I64))
-                          [(Expr len-i-state len-value _)
-                            (lower-substring-bounds-checked
-                              len-i-state
-                              src-ptr
-                              src-len
-                              start-value
-                              len-value)])])])])])
-        (Err
-          (lower-err-at-id scope.ctx str-id "lower: substring requires String")))]))
 
 (define (lower-string-concat
   [scope : LowerExprScope]
@@ -37526,7 +37476,8 @@
             (match (lower-cast-value copied copy-ptr source-ty (U64))
               [(Expr cast-state pointer _)
                 (Ok cast-state (ir.compiler-ir-value-seq1 pointer))]))])]
-    [(Unsupported message) (Err (lower-err-at-id ctx origin message))]
+    [(Unsupported message)
+      (Err (lower-err-at-expression-id (& ctx) state origin message))]
     [(Sret _)
       (Err
         (lower-err-at-id
@@ -38079,7 +38030,8 @@
     (& result-ty))
     [(Sret size)
       (lower-call-sret-values ctx state target values result-ty size origin)]
-    [(Unsupported message) (Err (lower-err-at-id ctx origin message))]
+    [(Unsupported message)
+      (Err (lower-err-at-expression-id (& ctx) state origin message))]
     [_
       (match (lower-state-alloc-var state)
         [(Alloc allocated var-id)
@@ -38316,23 +38268,6 @@
         result-ty
         origin)]))
 
-(define (lower-substring-call
-  [scope : LowerExprScope]
-  [state : LowerState]
-  [source-id : i64]
-  [name : String]
-  [args : ast.AstExprList]
-  [result-ty : ast.AstType]
-  [origin : i64]) : ResultLowerExpr
-  (if (= args.len 3)
-    (lower-substring
-      scope
-      state
-      (ast.ast-expr-list-get (& args) 0 0)
-      (ast.ast-expr-list-get (& args) 1 0)
-      (ast.ast-expr-list-get (& args) 2 0))
-    (lower-direct-call-id scope state source-id name args result-ty origin)))
-
 (define (lower-string-concat-call
   [scope : LowerExprScope]
   [state : LowerState]
@@ -38344,18 +38279,6 @@
   (if (= args.len 2)
     (lower-string-concat scope state source-id name args result-ty origin)
     (lower-direct-call-id scope state source-id name args result-ty origin)))
-
-(define (lower-string-runtime-call
-  [scope : LowerExprScope]
-  [state : LowerState]
-  [source-id : i64]
-  [name : String]
-  [args : ast.AstExprList]
-  [result-ty : ast.AstType]
-  [origin : i64]) : ResultLowerExpr
-  (if (or (string.eq name "substring") (string.eq name "string-slice"))
-    (lower-substring-call scope state source-id name args result-ty origin)
-    (lower-string-concat-call scope state source-id name args result-ty origin)))
 
 (define (lower-runtime-call-values
   [state : LowerState]
@@ -45141,10 +45064,7 @@
     [(Ok receiver-ty) (tc_core.ResultTcType.Ok receiver-ty)]
     ;; A raw-pointer `deref` has a type only as a field receiver.
     [(Err _)
-      (tc_core.tc-field-receiver-type
-        scope.ctx
-        scope.type-env
-        (lower-global-shared-view receiver))])
+      (tc_core.tc-field-receiver-type scope.ctx scope.type-env receiver-id)])
     [(Ok receiver-ty)
       (if (ast.ast-tuple-set-field-id? field-id)
         (lower-tuple-set
@@ -45892,26 +45812,21 @@
   (let
     [cur : i64 place-id]
     (while (>= cur 0)
-      (let
-        [spanned : i64 (ast.ast-expr-span-wrapper-inner cur)]
-        (if (>= spanned 0)
-          (set! cur spanned)
-          (match (ast.ast-expr-segment-bases-get proof.bases cur)
-            [(or (ast.AstExpr.MacroExpansion inner _ _)
-                 (ast.AstExpr.Ann inner _) (ast.AstExpr.Cast inner _)
-                 (ast.AstExpr.StructGet inner _) (ast.AstExpr.TupleRef inner _)
-                 (ast.AstExpr.ArrayRef inner _))
-              (set! cur inner)]
-            [(ast.AstExpr.Var name)
-              (return
-                (lower-snapshot-name-may-denote-root-with-cap?
-                  (& proof.ctx)
-                  (& proof.type-env)
-                  name
-                  proof.name
-                  proof.intern-capacity
-                  proof.plain-root?))]
-            [_ (return false)]))))
+      (match (ast.ast-expr-segment-bases-get proof.bases cur)
+        [(or (ast.AstExpr.MacroExpansion inner _ _) (ast.AstExpr.Ann inner _)
+             (ast.AstExpr.Cast inner _) (ast.AstExpr.StructGet inner _)
+             (ast.AstExpr.TupleRef inner _) (ast.AstExpr.ArrayRef inner _))
+          (set! cur inner)]
+        [(ast.AstExpr.Var name)
+          (return
+            (lower-snapshot-name-may-denote-root-with-cap?
+              (& proof.ctx)
+              (& proof.type-env)
+              name
+              proof.name
+              proof.intern-capacity
+              proof.plain-root?))]
+        [_ (return false)]))
     false))
 
 ;; -1 means sharing is unsafe or unproven. Otherwise the result records
@@ -45927,232 +45842,226 @@
   (let
     [cur : i64 expr-id]
     (while (>= cur 0)
+      ;; Each source view the row carries is one step of the budget.
+      (for [_view
+        (iterator.range
+          0
+          (ast.ast-node-pool-context-expr-span-view-count
+            (tc_core.tc-context-pools-ref (& proof.ctx))
+            cur))]
+        (when (<= (deref budget) 0) (return -1))
+        (set! (deref budget) (- (deref budget) 1)))
       (let
-        [spanned : i64 (ast.ast-expr-span-wrapper-inner cur)]
-        (if (>= spanned 0)
-          (begin
+        [expr : ast.AstExpr (ast.ast-expr-segment-bases-get proof.bases cur)]
+        (match (& expr)
+          [(ast.AstExpr.MacroExpansion inner _ _) (set! cur inner)]
+          [_
             (when (<= (deref budget) 0) (return -1))
             (set! (deref budget) (- (deref budget) 1))
-            (set! cur spanned))
-          (let
-            [expr : ast.AstExpr
-              (ast.ast-expr-segment-bases-get proof.bases cur)]
-            (match (& expr)
-              [(ast.AstExpr.MacroExpansion inner _ _) (set! cur inner)]
-              [_
-                (when (<= (deref budget) 0) (return -1))
-                (set! (deref budget) (- (deref budget) 1))
-                (let
-                  [children-in-call? : bool in-call?]
-                  [writes? : bool false]
-                  [captures? : bool false]
-                  (match (& expr)
-                    [(ast.AstExpr.Literal _) (return written)]
-                    [(ast.AstExpr.Var name)
+            (let
+              [children-in-call? : bool in-call?]
+              [writes? : bool false]
+              [captures? : bool false]
+              (match (& expr)
+                [(ast.AstExpr.Literal _) (return written)]
+                [(ast.AstExpr.Var name)
+                  (return
+                    (if (lower-snapshot-name-may-denote-root-with-cap?
+                      (& proof.ctx)
+                      (& proof.type-env)
+                      name
+                      proof.name
+                      proof.intern-capacity
+                      proof.plain-root?)
+                      -1
+                      written))]
+                [(or (ast.AstExpr.StructGet place _)
+                     (ast.AstExpr.TupleRef place _))
+                  (when
+                    (lower-alias-place-roots-at? proof place)
+                    (return
+                      (if (or in-call? (= written 1))
+                        -1
+                        written)))]
+                ;; An element of the binding is loaded after its index runs.
+                [(ast.AstExpr.ArrayRef place index)
+                  (when
+                    (lower-alias-place-roots-at? proof place)
+                    (let
+                      [after : i64
+                        (lower-alias-scan
+                          proof
+                          index
+                          written
+                          in-call?
+                          budget
+                          child-ids)]
                       (return
-                        (if (lower-snapshot-name-may-denote-root-with-cap?
-                          (& proof.ctx)
-                          (& proof.type-env)
-                          name
-                          proof.name
-                          proof.intern-capacity
-                          proof.plain-root?)
+                        (if (or in-call? (!= after 0))
                           -1
-                          written))]
-                    [(or (ast.AstExpr.StructGet place _)
-                         (ast.AstExpr.TupleRef place _))
-                      (when
-                        (lower-alias-place-roots-at? proof place)
-                        (return
-                          (if (or in-call? (= written 1))
-                            -1
-                            written)))]
-                    ;; An element of the binding is loaded after its index runs.
-                    [(ast.AstExpr.ArrayRef place index)
-                      (when
-                        (lower-alias-place-roots-at? proof place)
-                        (let
-                          [after : i64
-                            (lower-alias-scan
-                              proof
-                              index
-                              written
-                              in-call?
-                              budget
-                              child-ids)]
-                          (return
-                            (if (or in-call? (!= after 0))
-                              -1
-                              after))))]
-                    [(ast.AstExpr.Set target value)
-                      (return
-                        (if (lower-snapshot-name-may-denote-root-with-cap?
-                          (& proof.ctx)
-                          (& proof.type-env)
-                          target
-                          proof.name
-                          proof.intern-capacity
-                          proof.plain-root?)
-                          -1
-                          (lower-alias-scan-written
-                            (lower-alias-scan
-                              proof
-                              value
-                              written
-                              in-call?
-                              budget
-                              child-ids))))]
-                    [(or (ast.AstExpr.Replace place _)
-                         (ast.AstExpr.StructSet place _ _)
-                         (ast.AstExpr.ArraySet place _ _)
-                         (ast.AstExpr.ArrayTake place _ _)
-                         (ast.AstExpr.ArrayPush place _)
-                         (ast.AstExpr.BoxSet place _)
-                         (ast.AstExpr.BoxTake place)
-                         (ast.AstExpr.PtrAddrOf place)
-                         (ast.AstExpr.Borrow _ _ place))
-                      (when
-                        (lower-alias-place-roots-at? proof place)
-                        (return -1))
-                      (set! writes? true)]
-                    [(or (ast.AstExpr.PtrWrite _ _) (ast.AstExpr.Call _ _)
-                         (ast.AstExpr.Syscall _))
-                      (set! children-in-call? true)
-                      (set! writes? true)]
-                    [(ast.AstExpr.If condition left right)
-                      (let
-                        [after : i64
-                          (lower-alias-scan
-                            proof
-                            condition
-                            written
-                            in-call?
-                            budget
-                            child-ids)]
-                        (return
-                          (lower-alias-scan-join
-                            (lower-alias-scan
-                              proof
-                              left
-                              after
-                              in-call?
-                              budget
-                              child-ids)
-                            (lower-alias-scan
-                              proof
-                              right
-                              after
-                              in-call?
-                              budget
-                              child-ids))))]
-                    ;; The scrutinee runs once. Each arm starts from the resulting state.
-                    [(ast.AstExpr.Match _)
-                      (let
-                        [start : i64 child-ids.len]
-                        (ast.ast-expr-ref-child-ids-into! (& expr) child-ids)
-                        (let
-                          [end : i64 child-ids.len]
-                          [scrutinee : i64
-                            (ast.ast-expr-list-get child-ids start -1)]
-                          [after : i64
-                            (lower-alias-scan
-                              proof
-                              scrutinee
-                              written
-                              in-call?
-                              budget
-                              child-ids)]
-                          [joined : i64 after]
-                          [at : i64 (+ start 1)]
-                          (while (and (>= joined 0) (< at end))
-                            (let
-                              [arm : i64
-                                (ast.ast-expr-list-get child-ids at -1)]
-                              (set!
-                                joined
-                                (lower-alias-scan-join
-                                  joined
-                                  (lower-alias-scan
-                                    proof
-                                    arm
-                                    after
-                                    in-call?
-                                    budget
-                                    child-ids))))
-                            (+= at 1))
-                          (ast.ast-expr-list-truncate! child-ids start)
-                          (return joined)))]
-                    ;; Reads in the next iteration can see writes from this one.
-                    [(ast.AstExpr.While _ _)
-                      (let
-                        [start : i64 child-ids.len]
-                        (ast.ast-expr-ref-child-ids-into! (& expr) child-ids)
-                        (let
-                          [before : i64 (deref budget)]
-                          [once : i64
-                            (lower-alias-scan-children
-                              proof
-                              start
-                              written
-                              in-call?
-                              budget
-                              child-ids)]
-                          [after : i64
-                            (cond
-                              [(< once 0) once]
-                              [(= once written)
-                                (let
-                                  [spent : i64 (- before (deref budget))]
-                                  (if (>= (deref budget) spent)
-                                    (begin
-                                      (set!
-                                        (deref budget)
-                                        (- (deref budget) spent))
-                                      once)
-                                    (begin
-                                      (set! (deref budget) 0)
-                                      -1)))]
-                              [else
-                                (lower-alias-scan-children
-                                  proof
-                                  start
-                                  once
-                                  in-call?
-                                  budget
-                                  child-ids)])]
-                          (ast.ast-expr-list-truncate! child-ids start)
-                          (return after)))]
-                    ;; A closure captures by value. Its body only tells us which names it
-                    ;; captures, so every mention refuses the alias.
-                    [(ast.AstExpr.Lambda _)
-                      (set! children-in-call? true)
-                      (set! captures? true)]
-                    [(or (ast.AstExpr.Foreach _) (ast.AstExpr.SpmdReduce _)
-                         (ast.AstExpr.SpmdScan _) (ast.AstExpr.SpmdCompact _)
-                         (ast.AstExpr.WithResource _)
-                         (ast.AstExpr.ForOwnedState _)
-                         (ast.AstExpr.ForOwnedStep _))
-                      (return -1)]
-                    [_ unit])
+                          after))))]
+                [(ast.AstExpr.Set target value)
+                  (return
+                    (if (lower-snapshot-name-may-denote-root-with-cap?
+                      (& proof.ctx)
+                      (& proof.type-env)
+                      target
+                      proof.name
+                      proof.intern-capacity
+                      proof.plain-root?)
+                      -1
+                      (lower-alias-scan-written
+                        (lower-alias-scan
+                          proof
+                          value
+                          written
+                          in-call?
+                          budget
+                          child-ids))))]
+                [(or (ast.AstExpr.Replace place _)
+                     (ast.AstExpr.StructSet place _ _)
+                     (ast.AstExpr.ArraySet place _ _)
+                     (ast.AstExpr.ArrayTake place _ _)
+                     (ast.AstExpr.ArrayPush place _)
+                     (ast.AstExpr.BoxSet place _) (ast.AstExpr.BoxTake place)
+                     (ast.AstExpr.PtrAddrOf place)
+                     (ast.AstExpr.Borrow _ _ place))
+                  (when (lower-alias-place-roots-at? proof place) (return -1))
+                  (set! writes? true)]
+                [(or (ast.AstExpr.PtrWrite _ _) (ast.AstExpr.Call _ _)
+                     (ast.AstExpr.Syscall _))
+                  (set! children-in-call? true)
+                  (set! writes? true)]
+                [(ast.AstExpr.If condition left right)
+                  (let
+                    [after : i64
+                      (lower-alias-scan
+                        proof
+                        condition
+                        written
+                        in-call?
+                        budget
+                        child-ids)]
+                    (return
+                      (lower-alias-scan-join
+                        (lower-alias-scan
+                          proof
+                          left
+                          after
+                          in-call?
+                          budget
+                          child-ids)
+                        (lower-alias-scan
+                          proof
+                          right
+                          after
+                          in-call?
+                          budget
+                          child-ids))))]
+                ;; The scrutinee runs once. Each arm starts from the resulting state.
+                [(ast.AstExpr.Match _)
                   (let
                     [start : i64 child-ids.len]
                     (ast.ast-expr-ref-child-ids-into! (& expr) child-ids)
                     (let
+                      [end : i64 child-ids.len]
+                      [scrutinee : i64
+                        (ast.ast-expr-list-get child-ids start -1)]
                       [after : i64
+                        (lower-alias-scan
+                          proof
+                          scrutinee
+                          written
+                          in-call?
+                          budget
+                          child-ids)]
+                      [joined : i64 after]
+                      [at : i64 (+ start 1)]
+                      (while (and (>= joined 0) (< at end))
+                        (let
+                          [arm : i64 (ast.ast-expr-list-get child-ids at -1)]
+                          (set!
+                            joined
+                            (lower-alias-scan-join
+                              joined
+                              (lower-alias-scan
+                                proof
+                                arm
+                                after
+                                in-call?
+                                budget
+                                child-ids))))
+                        (+= at 1))
+                      (ast.ast-expr-list-truncate! child-ids start)
+                      (return joined)))]
+                ;; Reads in the next iteration can see writes from this one.
+                [(ast.AstExpr.While _ _)
+                  (let
+                    [start : i64 child-ids.len]
+                    (ast.ast-expr-ref-child-ids-into! (& expr) child-ids)
+                    (let
+                      [before : i64 (deref budget)]
+                      [once : i64
                         (lower-alias-scan-children
                           proof
                           start
                           written
-                          children-in-call?
+                          in-call?
                           budget
                           child-ids)]
-                      (ast.ast-expr-list-truncate! child-ids start)
-                      (return
+                      [after : i64
                         (cond
-                          [(< after 0) after]
-                          [captures? written]
-                          [writes? 1]
-                          [else after])))))])))))
+                          [(< once 0) once]
+                          [(= once written)
+                            (let
+                              [spent : i64 (- before (deref budget))]
+                              (if (>= (deref budget) spent)
+                                (begin
+                                  (set! (deref budget) (- (deref budget) spent))
+                                  once)
+                                (begin
+                                  (set! (deref budget) 0)
+                                  -1)))]
+                          [else
+                            (lower-alias-scan-children
+                              proof
+                              start
+                              once
+                              in-call?
+                              budget
+                              child-ids)])]
+                      (ast.ast-expr-list-truncate! child-ids start)
+                      (return after)))]
+                ;; A closure captures by value. Its body only tells us which names it
+                ;; captures, so every mention refuses the alias.
+                [(ast.AstExpr.Lambda _)
+                  (set! children-in-call? true)
+                  (set! captures? true)]
+                [(or (ast.AstExpr.Foreach _) (ast.AstExpr.SpmdReduce _)
+                     (ast.AstExpr.SpmdScan _) (ast.AstExpr.SpmdCompact _)
+                     (ast.AstExpr.WithResource _) (ast.AstExpr.ForOwnedState _)
+                     (ast.AstExpr.ForOwnedStep _))
+                  (return -1)]
+                [_ unit])
+              (let
+                [start : i64 child-ids.len]
+                (ast.ast-expr-ref-child-ids-into! (& expr) child-ids)
+                (let
+                  [after : i64
+                    (lower-alias-scan-children
+                      proof
+                      start
+                      written
+                      children-in-call?
+                      budget
+                      child-ids)]
+                  (ast.ast-expr-list-truncate! child-ids start)
+                  (return
+                    (cond
+                      [(< after 0) after]
+                      [captures? written]
+                      [writes? 1]
+                      [else after])))))])))
     written))
 
 (define (lower-alias-scan-children
@@ -46200,13 +46109,9 @@
         (set! found true)
         (set!
           id
-          (let
-            [spanned : i64 (lower-context-span-wrapper-inner (& ctx) id)]
-            (if (>= spanned 0)
-              spanned
-              (match (tc_core.tc-context-expr-get ctx id)
-                [(ast.AstExpr.MacroExpansion expanded _ _) expanded]
-                [_ -1])))))
+          (match (tc_core.tc-context-expr-get ctx id)
+            [(ast.AstExpr.MacroExpansion expanded _ _) expanded]
+            [_ -1])))
       (set! steps (+ steps 1)))
     found))
 
@@ -46596,6 +46501,7 @@
                           scope.type-env
                           name-id
                           source-ty
+                          init-box
                           init)]
                       ;; A copy or an adopted temporary is a fresh root
                       ;; made by this initializer; the binding becomes
@@ -71765,22 +71671,18 @@
   [ret-ty : (& ast.AstType)]
   [sret-var : i64]) : ResultLowerState
   (let
-    [spanned-inner : i64
-      (lower-context-span-wrapper-inner (& scope.ctx) expr-id)]
+    [spanned-inner : i64 (lower-context-own-span-node (& scope.ctx) expr-id)]
     (when
       (>= spanned-inner 0)
-      (lower-exposure-enter-scope! state scope.env spanned-inner)
-      (return
-        (lower-tail-expr-at
-          scope
-          state
-          spanned-inner
-          (if (>= origin-id 0)
-            origin-id
-            expr-id)
-          ret-ty
-          sret-var))))
+      (lower-exposure-enter-scope! state scope.env spanned-inner)))
   (let
+    ;; A node with its own source span is its own origin.
+    [origin-id : i64
+      (if (and
+        (< origin-id 0)
+        (>= (lower-context-own-span-node (& scope.ctx) expr-id) 0))
+        expr-id
+        origin-id)]
     [expr : ast.AstExpr (tc_core.tc-context-expr-get scope.ctx expr-id)]
     (match expr
       [(MacroExpansion inner-box provenance _)
@@ -71801,21 +71703,27 @@
                 (& (tc_core.tc-type-without-regions inner-ty))
                 ret-ty)
                 (lower-tail-expr scope state inner-box ret-ty sret-var)
-                (lower-return-expr scope state expr-id ret-ty sret-var))]
+                (lower-with-self-located-expr
+                  state
+                  expr-id
+                  (lower-return-expr scope state expr-id ret-ty sret-var)))]
             [(Err message)
               (Err (lower-err-at-id (& scope.ctx) inner-box message))]))]
       [(Call callee-box args)
         (let
           [callee : ast.AstExpr (lower-context-expr-get scope.ctx callee-box)]
-          (lower-tail-call
-            scope
+          (lower-with-self-located-expr
             state
-            callee-box
-            callee
-            args
-            ret-ty
-            sret-var
-            expr-id))]
+            expr-id
+            (lower-tail-call
+              scope
+              state
+              callee-box
+              callee
+              args
+              ret-ty
+              sret-var
+              expr-id)))]
       [(Let let-box)
         (match (__tl-box-place let-box)
           [(Let bindings body-box)
@@ -71883,8 +71791,14 @@
             [path : i64 (compiler-lower-state-expression-source-path-id owner)]
             (if (>= path 0)
               (lower-return-expr-generic scope state expr-id origin-id ret-ty)
-              (lower-return-expr scope state expr-id ret-ty sret-var)))
-          (lower-return-expr scope state expr-id ret-ty sret-var))])))
+              (lower-with-self-located-expr
+                state
+                expr-id
+                (lower-return-expr scope state expr-id ret-ty sret-var))))
+          (lower-with-self-located-expr
+            state
+            expr-id
+            (lower-return-expr scope state expr-id ret-ty sret-var)))])))
 
 (define (lower-param-count [params : (& params ast.AstParamList)]) : i64
   (ast.ast-param-list-len (& params)))
@@ -72035,7 +71949,8 @@
         (lower-local-storage-value ctx state physical source-ty)
         (Ok (Expr state physical source-ty)))]
     [(or (Memory _) (ByRef _)) (Ok (Expr state physical source-ty))]
-    [(Unsupported message) (Err (lower-err-at-id ctx origin message))]
+    [(Unsupported message)
+      (Err (lower-err-at-expression-id (& ctx) state origin message))]
     [(Sret _)
       (Err
         (lower-err-at-id
@@ -72299,32 +72214,28 @@
   [id : i64]
   [span : ir.CompilerMaybeSourceSpan]) : pointer_proof.PointerProofRef
   (let
-    [transparent : i64 (lower-context-expr-transparent-id ctx id)]
-    [spanned-inner : i64 (lower-context-span-wrapper-inner (& ctx) transparent)]
-    (if (>= spanned-inner 0)
-      (let
-        [next-span : ir.CompilerMaybeSourceSpan
-          (match (ast.ast-node-pool-context-expr-view-span
-            (tc_core.tc-context-pools-ref (& ctx))
-            transparent)
-            [(Some own-span) (Some own-span)]
-            [(No) span])]
-        (lower-pointer-proof-capture-id
-          input
-          ctx
-          state
-          bindings
-          type-env
-          spanned-inner
-          next-span))
-      (lower-pointer-proof-capture-expr
-        input
-        ctx
-        state
-        bindings
-        type-env
-        (tc_core.tc-context-expr-get ctx transparent)
-        span))))
+    [transparent : i64 id]
+    [span : ir.CompilerMaybeSourceSpan span]
+    ;; The innermost source view along the expansion frames locates the node.
+    (while (>= transparent 0)
+      (when
+        (>= (lower-context-own-span-node (& ctx) transparent) 0)
+        (match (ast.ast-node-pool-context-expr-located-span
+          (tc_core.tc-context-pools-ref (& ctx))
+          transparent)
+          [(Some own-span) (set! span (Some own-span))]
+          [(No) unit]))
+      (match (tc_core.tc-context-expr-get ctx transparent)
+        [(MacroExpansion inner _ _) (set! transparent inner)]
+        [_ (break)]))
+    (lower-pointer-proof-capture-expr
+      input
+      ctx
+      state
+      bindings
+      type-env
+      (tc_core.tc-context-expr-get ctx transparent)
+      span)))
 
 (define (lower-pointer-proof-source-path
   [input : pointer_proof.PointerProofInput]
@@ -72415,6 +72326,7 @@
                                   ctx
                                   local-types
                                   (lower-global-shared-view maybe-ty))
+                                init
                                 (lower-context-expr-get ctx init)))]
                           (pointer_proof.pointer-proof-input-push-operand!
                             input

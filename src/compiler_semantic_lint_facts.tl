@@ -1860,9 +1860,11 @@
         0
         (if (and
           (>= path 0)
-          (match (tc.tc-context-expr-get ctx inner)
-            [(ast.AstExpr.Spanned _ span) (> span.start-line 0)]
-            [_ false]))
+          (match (ast.ast-node-pool-context-expr-own-span
+            (tc.tc-context-pools-ref (& ctx))
+            inner)
+            [(Some span) (> span.start-line 0)]
+            [(No) false]))
           CompilerSemanticFactProvenance.MacroArgument
           CompilerSemanticFactProvenance.Unknown)
         path)]))
@@ -1883,8 +1885,6 @@
   [expression : i64]
   [fallback : CompilerSemanticFactExpansion]) : CompilerSemanticFactExpansion
   (match (tc.tc-context-expr-get ctx expression)
-    [(ast.AstExpr.Spanned inner _)
-      (compiler-semantic-fact-expression-expansion ctx inner fallback)]
     [(ast.AstExpr.MacroExpansion inner provenance name)
       (let
         [expansion : CompilerSemanticFactExpansion
@@ -1905,8 +1905,7 @@
   [ctx : tc.TcContext]
   [expression : i64]) : i64
   (match (tc.tc-context-expr-get ctx expression)
-    [(or (ast.AstExpr.Spanned inner _) (ast.AstExpr.Ann inner _)
-         (ast.AstExpr.MacroExpansion inner _ _))
+    [(or (ast.AstExpr.Ann inner _) (ast.AstExpr.MacroExpansion inner _ _))
       inner]
     [_ -1]))
 
@@ -2954,7 +2953,7 @@
   (expansion-path i64)
   (span ast.AstSourceSpan))
 
-;; Walk transparent `Spanned` / `Ann` / `MacroExpansion` wrappers to match the
+;; Walk transparent `Ann` / `MacroExpansion` wrappers to match the
 ;; full recorder's `wrapper-result-index` promotion of a `MacroArgument` operand.
 (define (compiler-semantic-fact-discard-location
   [ctx : tc.TcContext]
@@ -2989,33 +2988,6 @@
           [fallback : CompilerSemanticFactLocation
             (CompilerSemanticFactLocation provenance expansion.path span)]
           (match (tc.tc-context-expr-get ctx expression)
-            [(ast.AstExpr.Spanned inner _)
-              (let
-                [child : CompilerSemanticFactLocation
-                  (match (tc.tc-context-expr-get ctx inner)
-                    [(ast.AstExpr.MacroExpansion expanded prov name)
-                      (compiler-semantic-fact-discard-location
-                        ctx
-                        pools
-                        expanded
-                        (compiler-semantic-fact-expansion
-                          ctx
-                          current
-                          (tc.macro-expansion-origin-path-id prov)
-                          name
-                          expanded))]
-                    [_
-                      (compiler-semantic-fact-discard-location
-                        ctx
-                        pools
-                        inner
-                        current)])]
-                (match (& child.provenance)
-                  [(MacroArgument)
-                    (if (> child.span.start-line 0)
-                      child
-                      fallback)]
-                  [_ fallback]))]
             [(ast.AstExpr.MacroExpansion expanded prov name)
               (let
                 [child : CompilerSemanticFactLocation

@@ -4214,7 +4214,7 @@
         [(Err _) false])
       (match (ctfe.ctfe-eval-unquote-splice
         (& list-var)
-        (& list-var)
+        -1
         env
         (ctfe.ctfe-fuel-limit))
         [(Ok quoted _)

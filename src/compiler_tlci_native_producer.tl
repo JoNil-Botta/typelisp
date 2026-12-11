@@ -301,7 +301,7 @@
   [node : i64])
   (:cold) : ast.AstExpr
   (match (ast.ast-node-pool-context-expr-get context.pools node)
-    [(or (Spanned inner _) (MacroExpansion inner _ _))
+    [(MacroExpansion inner _ _)
       (embedded-stdlib-tlci-unwrap-expr context inner)]
     [_ (ast.ast-node-pool-context-expr-get context.pools node)]))
 
@@ -525,7 +525,7 @@
   (:cold) : String
   (match e
     [(Literal (Float _)) "float-literal"]
-    [(or (Spanned _ _) (MacroExpansion _ _ _) (TypeLiteral _) (ForOwnedState _)
+    [(or (MacroExpansion _ _ _) (TypeLiteral _) (ForOwnedState _)
          (ForOwnedStep _) (SpmdBroadcast _ _) (SpmdShuffle _ _)
          (SpmdProgramIndex) (SpmdProgramCount) (BinaryData _) (ProgramArgc)
          (ProgramArgv) (ProgramEnvp) (CpuIdEax _ _) (CpuIdEbx _ _)
@@ -1366,13 +1366,14 @@
       (native-expr-kind-name (embedded-stdlib-tlci-unwrap-expr context node))))
   (native-template-spanned-ops context params node ops ops-count))
 
-;; The parser wraps every expression it reads, and `ctfe-quote-expr` rebuilds
-;; that wrapper around every template node it reconstructs. A native expansion
-;; that dropped the wrappers handed lowering a differently spanned tree than
-;; the interpreted one -- same instructions, different located runtime-abort
-;; sites -- so rebuild each wrapper here in the same order and leave the node
-;; kinds themselves to `native-template-ops-inner`. A MacroExpansion
-;; wrapper stays transparent, as the reconstruction has always treated it.
+;; `ctfe-quote-expr` gives every template node it reconstructs the template
+;; node's own source views (its located span, then its view span when they
+;; differ). A native expansion that dropped them handed lowering a differently
+;; spanned tree than the interpreted one -- same instructions, different
+;; located runtime-abort sites -- so apply each view here in the same order and
+;; leave the node kinds themselves to `native-template-ops-inner`. A
+;; MacroExpansion wrapper stays transparent, as the reconstruction has always
+;; treated it.
 (define (native-template-spanned-ops
   [context : (& context TlciNativeSourceContext)]
   [params : (& params ast.AstMacroParamList)]
@@ -1380,30 +1381,50 @@
   [ops : (&mut ops (__tl_dyn-array String))]
   [ops-count : (&mut ops-count (__tl_dyn-array i64))])
   (:cold) : i64
-  (match (ast.ast-node-pool-context-expr-get context.pools node)
-    [(Spanned inner span)
-      (let
-        [inner-opened : i64
+  (let
+    [opened : i64
+      (match (ast.ast-node-pool-context-expr-get context.pools node)
+        [(MacroExpansion inner _ _)
           (native-template-spanned-ops context params inner ops ops-count)]
-        (if (< inner-opened 0)
+        [_ (native-template-ops-inner context params node ops ops-count)])]
+    (match (ast.ast-node-pool-context-expr-own-span context.pools node)
+      [(No) opened]
+      [(Some located)
+        (if (< opened 0)
           -1
-          (begin
-            (native-template-push!
-              ops
-              ops-count
-              (if (native-unquote-template-node? context inner)
-                (tlci_core.tlci-host-callback-name expr-span-unquoted)
-                (tlci_core.tlci-host-callback-name expr-span))
-              (string.int->string (ast.ast-source-span-start-line span))
-              (string.int->string (ast.ast-source-span-start-col span))
-              (string.int->string
-                (bit-or
-                  (shl (ast.ast-source-span-end-line span) 32)
-                  (ast.ast-source-span-end-col span))))
-            (+ inner-opened 1))))]
-    [(MacroExpansion inner _ _)
-      (native-template-spanned-ops context params inner ops ops-count)]
-    [_ (native-template-ops-inner context params node ops ops-count)]))
+          (let
+            [view : ast.AstSourceSpan
+              (match (ast.ast-node-pool-context-expr-view-span
+                context.pools
+                node)
+                [(Some span) span]
+                [(No) located])]
+            [unquoted? : bool (native-unquote-template-node? context node)]
+            (native-template-span-op! ops ops-count unquoted? located)
+            (if (ast.ast-source-span-eq? located view)
+              (+ opened 1)
+              (begin
+                (native-template-span-op! ops ops-count unquoted? view)
+                (+ opened 2)))))])))
+
+(define (native-template-span-op!
+  [ops : (&mut ops (__tl_dyn-array String))]
+  [ops-count : (&mut ops-count (__tl_dyn-array i64))]
+  [unquoted? : bool]
+  [span : ast.AstSourceSpan])
+  (:cold) : unit
+  (native-template-push!
+    ops
+    ops-count
+    (if unquoted?
+      (tlci_core.tlci-host-callback-name expr-span-unquoted)
+      (tlci_core.tlci-host-callback-name expr-span))
+    (string.int->string (ast.ast-source-span-start-line span))
+    (string.int->string (ast.ast-source-span-start-col span))
+    (string.int->string
+      (bit-or
+        (shl (ast.ast-source-span-end-line span) 32)
+        (ast.ast-source-span-end-col span)))))
 
 ;; Stage each child in order and skip the remaining operations on the first
 ;; unsupported child. Expansion retains the unrolled, straight-line staging.

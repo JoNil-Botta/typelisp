@@ -585,17 +585,19 @@
     [a-literal : i64
       (ast.ast-node-pool-context-expr-push a (Literal (ast.ast-lit-int 11)))]
     [a-spanned : i64
-      (ast.ast-node-pool-context-expr-push
-        a
-        (Spanned a-literal (ast.ast-source-span 1 1 1 2)))]
+      (ast.ast-expr-source-view-with-pools
+        (& a)
+        a-literal
+        (ast.ast-source-span 1 1 1 2))]
     [a-macro : i64
       (ast.ast-node-pool-context-expr-push a (MacroExpansion a-spanned 101 201))]
     [b-literal : i64
       (ast.ast-node-pool-context-expr-push b (Literal (ast.ast-lit-int 91)))]
     [b-spanned : i64
-      (ast.ast-node-pool-context-expr-push
-        b
-        (Spanned b-literal (ast.ast-source-span 2 1 2 2)))]
+      (ast.ast-expr-source-view-with-pools
+        (& b)
+        b-literal
+        (ast.ast-source-span 2 1 2 2))]
     [b-macro : i64
       (ast.ast-node-pool-context-expr-push b (MacroExpansion b-spanned 102 202))]
     [a-bases : i64 (ast.ast-node-pool-context-expr-segment-bases (& a))]
@@ -603,11 +605,13 @@
     [initial-ok : bool
       (and
         (= a-literal b-literal)
-        (= a-spanned b-spanned)
+        ;; A row without provenance of its own takes the span in place.
+        (= a-spanned a-literal)
+        (= b-spanned b-literal)
         (= a-macro b-macro)
         (not (= a-bases b-bases))
-        (= (ast.ast-expr-semantic-node-from-bases a-bases 3 a-macro) a-literal)
-        (= (ast.ast-expr-semantic-node-from-bases b-bases 3 b-macro) b-literal)
+        (= (ast.ast-expr-semantic-node-from-bases a-bases 2 a-macro) a-literal)
+        (= (ast.ast-expr-semantic-node-from-bases b-bases 2 b-macro) b-literal)
         (compiler-ast-expr-int-lit-value?
           (ast.ast-expr-unspan-with-segment-bases
             a-bases
@@ -635,7 +639,7 @@
     [retired-wrapper : i64
       (ast.ast-node-pool-context-expr-push
         a
-        (Spanned retired-literal (ast.ast-source-span 3 1 3 2)))]
+        (MacroExpansion retired-literal 104 204))]
     [retired-ok : bool
       (compiler-ast-expr-int-lit-value?
         (ast.ast-expr-unspan-with-segment-bases
@@ -686,10 +690,13 @@
     (for [index (iterator.range 0 depth)]
       (set!
         root
-        (ast.ast-node-pool-context-expr-push
-          pools
-          (if (= (bit-and index 1) 0)
-            (Spanned root (ast.ast-source-span 1 1 1 2))
+        (if (= (bit-and index 1) 0)
+          (ast.ast-expr-source-view-with-pools
+            (& pools)
+            root
+            (ast.ast-source-span 1 1 1 2))
+          (ast.ast-node-pool-context-expr-push
+            pools
             (MacroExpansion root 101 201)))))
     (let
       [ok : bool
@@ -846,30 +853,21 @@
 (define (compiler-ast-context-shared-binary?
   [pools : (& pools ast.AstNodePoolContext)]
   [id : i64]
-  [old-lit : i64]
-  [old-span : i64]) : bool
+  [old-lit : i64]) : bool
   (match (ast.ast-node-pool-context-expr-get pools id)
     [(Binary _ left right)
-      (if (= left right)
-        (match (ast.ast-node-pool-context-expr-get pools left)
-          [(Spanned inner span)
+      (and
+        (= left right)
+        (!= left old-lit)
+        (match (ast.ast-node-pool-context-expr-view-span pools left)
+          [(Some span)
             (and
-              (not (= left old-span))
-              (not (= inner old-lit))
               (= (ast.ast-source-span-start-line span) 1)
               (= (ast.ast-source-span-start-col span) 2)
               (= (ast.ast-source-span-end-line span) 3)
-              (= (ast.ast-source-span-end-col span) 4)
-              (match (ast.ast-node-pool-context-expr-view-span pools left)
-                [(Some sidecar-span)
-                  (ast.ast-source-span-eq? span sidecar-span)]
-                [_ false])
-              (match (ast.ast-node-pool-context-expr-span-oracle pools left)
-                [(CanonicalMatch) true]
-                [_ false])
-              (compiler-ast-context-expr-int-lit? pools inner 7))]
+              (= (ast.ast-source-span-end-col span) 4))]
           [_ false])
-        false)]
+        (compiler-ast-context-expr-int-lit? pools left 7))]
     [_ false]))
 
 (define (compiler-ast-global-shared-binary? [id : i64] [ptr-ty-id : i64]) : bool
@@ -878,12 +876,9 @@
       [(Binary _ left right)
         (if (= left right)
           (match (ast.ast-node-get left)
-            [(Spanned inner _)
-              (match (ast.ast-node-get inner)
-                [(Literal lit)
-                  (match lit
-                    [(Int value _) (= value 7)]
-                    [_ false])]
+            [(Literal lit)
+              (match lit
+                [(Int value _) (= value 7)]
                 [_ false])]
             [_ false])
           false)]
@@ -900,7 +895,6 @@
   [program : (& ast.AstProgram)]
   [source-body : i64]
   [source-lit : i64]
-  [source-span : i64]
   [source-make : i64]) : bool
   (match program
     [(Program decls-box)
@@ -923,13 +917,12 @@
                         (match (ast.ast-test-metadata-ignore-reason metadata)
                           [(Some reason) (string.eq reason "compaction reason")]
                           [_ false])
-                        (= (ast.ast-node-pool-context-expr-len pools) 4)
+                        (= (ast.ast-node-pool-context-expr-len pools) 3)
                         (= (ast.ast-node-pool-context-type-len pools) 2)
                         (compiler-ast-context-shared-binary?
                           pools
                           first-body
-                          source-lit
-                          source-span)
+                          source-lit)
                         (match maybe-ty
                           [(Some ty)
                             (match ty
@@ -1014,9 +1007,10 @@
         source-pools
         (Literal (ast.ast-lit-int 7)))]
     [source-span : i64
-      (ast.ast-node-pool-context-expr-push
-        source-pools
-        (Spanned source-lit (ast.ast-source-span 1 2 3 4)))]
+      (ast.ast-expr-source-view-with-pools
+        (& source-pools)
+        source-lit
+        (ast.ast-source-span 1 2 3 4))]
     [source-body : i64
       (ast.ast-node-pool-context-expr-push
         source-pools
@@ -1078,7 +1072,6 @@
                 out-program
                 source-body
                 source-lit
-                source-span
                 source-make))]
           [installed-ok : bool
             (match out-program
@@ -1115,7 +1108,12 @@
               true)
             (if consume-source-spans?
               true
-              (ast.ast-node-pool-context-expr-span-oracle-ok? source-pools))))])))
+              ;; Copying compaction leaves the source's own provenance.
+              (match (ast.ast-node-pool-context-expr-view-span
+                (& source-pools)
+                source-lit)
+                [(Some span) (= (ast.ast-source-span-start-col span) 2)]
+                [_ false]))))])))
 
 (define (compiler-ast-generated-key-decl
   [name : String]
@@ -1297,9 +1295,10 @@
     [name : i64 (ci.intern-generated-name "borrow-child")]
     [var-id : i64 (ast.ast-node-pool-context-expr-push source-pools (Var name))]
     [spanned-id : i64
-      (ast.ast-node-pool-context-expr-push
-        source-pools
-        (Spanned var-id (ast.ast-source-span 1 1 1 2)))]
+      (ast.ast-expr-source-view-with-pools
+        (& source-pools)
+        var-id
+        (ast.ast-source-span 1 1 1 2))]
     [borrow-id : i64
       (ast.ast-node-pool-context-expr-push
         source-pools
@@ -1333,12 +1332,13 @@
                           (match (ast.ast-node-pool-context-expr-get
                             out-pools
                             inner)
-                            [(Spanned var _)
-                              (match (ast.ast-node-pool-context-expr-get
-                                out-pools
-                                var)
-                                [(Var got-name) (= got-name name)]
-                                [_ false])]
+                            [(Var got-name) (= got-name name)]
+                            [_ false])
+                          (match (ast.ast-node-pool-context-expr-view-span
+                            (& out-pools)
+                            inner)
+                            [(Some span)
+                              (= (ast.ast-source-span-start-line span) 1)]
                             [_ false]))]
                       [_ false])]
                   [_ false])]
@@ -1858,22 +1858,23 @@
         literal-pool.span-slot-segment-bases
         literal
         65)
-      (match (ast.ast-expr-node-pool-state-push
-        literal-pool
-        (Spanned literal (ast.ast-source-span 7 1 7 3)))
-        [(AstExprNodePoolPushOk recovered view)
-          (and
-            (= view 1)
-            (=
-              (ast.ast-expr-node-pool-state-canonical-span-count (& recovered))
-              1)
-            (match (ast.ast-expr-node-pool-state-span-oracle recovered view)
-              [(CanonicalMatch) true]
-              [_ false]))])]))
+      (and
+        (=
+          (ast.ast-expr-node-pool-state-canonical-span-count (& literal-pool))
+          0)
+        (match (ast.ast-expr-node-pool-state-view-span (& literal-pool) literal)
+          [(No) true]
+          [_ false])
+        (match (ast.ast-expr-node-pool-state-located-span
+          (& literal-pool)
+          literal)
+          [(No) true]
+          [_ false]))]))
 
-;; Canonical provenance is first-write/innermost.  A later wrapper with a
-;; different source location gets a sparse per-use ReSpan, while an identical
-;; wrapper shares the canonical record.  Truncation retires only suffix-owned
+;; A row without provenance of its own takes a source view in place as its
+;; canonical record; showing the span it already shows is a no-op. A different
+;; view of a row that has its own span is a copy of the row whose sparse
+;; ReSpan keeps the row's located span. Truncation retires only suffix-owned
 ;; records and clears reused slots before the next generation writes them.
 (define (compiler-ast-expression-span-sidecar-smoke?) : bool
   (let
@@ -1884,67 +1885,65 @@
     [inner-span : ast.AstSourceSpan (ast.ast-source-span 2 3 2 8)]
     [outer-span : ast.AstSourceSpan (ast.ast-source-span 9 1 9 6)]
     [inner-view : i64
-      (ast.ast-expr-spanned-with-pools pools literal inner-span)]
+      (ast.ast-expr-source-view-with-pools (& pools) literal inner-span)]
     [same-view : i64
-      (ast.ast-expr-spanned-with-pools pools inner-view inner-span)]
+      (ast.ast-expr-source-view-with-pools (& pools) inner-view inner-span)]
     [outer-view : i64
-      (ast.ast-expr-spanned-with-pools pools same-view outer-span)]
+      (ast.ast-expr-source-view-with-pools (& pools) same-view outer-span)]
     [mark : i64 (ast.ast-node-pool-context-expr-len pools)]
     [later-view : i64
-      (ast.ast-expr-spanned-with-pools
-        pools
+      (ast.ast-expr-source-view-with-pools
+        (& pools)
         outer-view
         (ast.ast-source-span 12 1 12 2))]
+    [later-ok : bool
+      (and
+        (= later-view 2)
+        (compiler-ast-maybe-span-start-line?
+          (ast.ast-node-pool-context-expr-view-span (& pools) later-view)
+          12)
+        ;; A copy of a copy keeps the original row's located span.
+        (compiler-ast-maybe-span-start-line?
+          (ast.ast-node-pool-context-expr-located-span (& pools) later-view)
+          2)
+        (= (ast.ast-node-pool-context-expr-canonical-span-count pools) 3)
+        (= (ast.ast-node-pool-context-expr-respan-count pools) 2))]
     [_reset-suffix : unit (ast.ast-node-pool-context-expr-truncate! pools mark)]
     [reused : i64
       (ast.ast-node-pool-context-expr-push pools (Literal (ast.ast-lit-int 11)))]
     [prefix-ok : bool
       (and
+        later-ok
         (= literal 0)
-        (= inner-view 1)
-        (= same-view 2)
-        (= outer-view 3)
-        (= later-view 4)
+        (= inner-view literal)
+        (= same-view literal)
+        (= outer-view 1)
         (= reused later-view)
-        (=
-          (ast.ast-node-pool-context-expr-source-owner pools literal)
-          inner-view)
-        (=
-          (ast.ast-node-pool-context-expr-source-owner pools same-view)
-          inner-view)
+        (= (ast.ast-node-pool-context-expr-source-owner pools literal) literal)
         (=
           (ast.ast-node-pool-context-expr-source-owner pools outer-view)
           outer-view)
         (= (ast.ast-node-pool-context-expr-source-owner pools reused) -1)
         (= (ast.ast-node-pool-context-expr-source-owner pools -1) -1)
         (= (ast.ast-node-pool-context-expr-source-owner pools 999999) -1)
-        (= (ast.ast-node-pool-context-expr-canonical-span-count pools) 1)
+        (= (ast.ast-node-pool-context-expr-canonical-span-count pools) 2)
         (= (ast.ast-node-pool-context-expr-respan-count pools) 1)
-        (ast.ast-node-pool-context-expr-span-oracle-ok? pools)
         (compiler-ast-maybe-span-start-line?
-          (ast_tests.ast-node-pool-context-expr-canonical-span pools outer-view)
+          (ast_tests.ast-node-pool-context-expr-canonical-span pools literal)
           2)
         (compiler-ast-maybe-span-start-line?
-          (ast.ast-node-pool-context-expr-view-span pools inner-view)
+          (ast.ast-node-pool-context-expr-view-span (& pools) literal)
           2)
         (compiler-ast-maybe-span-start-line?
-          (ast.ast-node-pool-context-expr-view-span pools same-view)
-          2)
-        (compiler-ast-maybe-span-start-line?
-          (ast.ast-node-pool-context-expr-view-span pools outer-view)
+          (ast.ast-node-pool-context-expr-view-span (& pools) outer-view)
           9)
-        (match (ast.ast-node-pool-context-expr-view-span pools reused)
+        (compiler-ast-maybe-span-start-line?
+          (ast.ast-node-pool-context-expr-located-span (& pools) outer-view)
+          2)
+        (match (ast.ast-node-pool-context-expr-view-span (& pools) reused)
           [(No) true]
-          [_ false])
-        (match (ast.ast-node-pool-context-expr-span-oracle pools inner-view)
-          [(CanonicalMatch) true]
-          [_ false])
-        (match (ast.ast-node-pool-context-expr-span-oracle pools outer-view)
-          [(ReSpanMatch) true]
           [_ false]))]
-    ;; If an exceptional per-use wrapper is rewritten into a semantic node,
-    ;; its view becomes the new identity's original provenance.  Keeping the
-    ;; negative ReSpan slot would make canonical reads fail after the rewrite.
+    ;; An in-place rewrite keeps the row's own provenance.
     (ast.ast-node-pool-context-expr-set!
       pools
       outer-view
@@ -1954,13 +1953,11 @@
         (and
           (= (ast.ast-node-pool-context-expr-canonical-span-count pools) 2)
           (compiler-ast-maybe-span-start-line?
-            (ast_tests.ast-node-pool-context-expr-canonical-span
-              pools
-              outer-view)
+            (ast.ast-node-pool-context-expr-view-span (& pools) outer-view)
             9)
           (compiler-ast-maybe-span-start-line?
-            (ast.ast-node-pool-context-expr-view-span pools outer-view)
-            9))]
+            (ast.ast-node-pool-context-expr-located-span (& pools) outer-view)
+            2))]
       (ast.ast-node-pool-context-expr-truncate! pools 0)
       (let
         [new-literal : i64
@@ -1968,18 +1965,17 @@
             pools
             (Literal (ast.ast-lit-int 13)))]
         [new-view : i64
-          (ast.ast-expr-spanned-with-pools
-            pools
+          (ast.ast-expr-source-view-with-pools
+            (& pools)
             new-literal
             (ast.ast-source-span 20 1 20 3))]
         (and
           prefix-ok
           rewrite-ok
           (= new-literal 0)
-          (= new-view 1)
+          (= new-view new-literal)
           (= (ast.ast-node-pool-context-expr-canonical-span-count pools) 1)
           (= (ast.ast-node-pool-context-expr-respan-count pools) 0)
-          (ast.ast-node-pool-context-expr-span-oracle-ok? pools)
           (compiler-ast-maybe-span-start-line?
             (ast_tests.ast-node-pool-context-expr-canonical-span
               pools
@@ -2005,8 +2001,8 @@
             (Literal (ast.ast-lit-int canonical-index)))]
         [line : i64 (+ canonical-index 1)]
         [view : i64
-          (ast.ast-expr-spanned-with-pools
-            pools
+          (ast.ast-expr-source-view-with-pools
+            (& pools)
             literal
             (ast.ast-source-span line 1 line 2))]
         (if (= canonical-index 0)
@@ -2022,8 +2018,8 @@
       (let
         [line : i64 (+ respan-index 100)]
         [view : i64
-          (ast.ast-expr-spanned-with-pools
-            pools
+          (ast.ast-expr-source-view-with-pools
+            (& pools)
             base-literal
             (ast.ast-source-span line 3 line 4))]
         (if (= respan-index 63)
@@ -2033,10 +2029,14 @@
           (set! respan-64 view)
           unit)))
     (and
-      (= (ast.ast-node-pool-context-expr-len pools) 195)
-      (= (ast.ast-node-pool-context-expr-canonical-span-count pools) 65)
+      ;; 65 literals that took their span in place, then 65 copies of the
+      ;; first one, each with its own located record and ReSpan.
+      (= (ast.ast-node-pool-context-expr-len pools) 130)
+      (= (ast.ast-node-pool-context-expr-canonical-span-count pools) 130)
       (= (ast.ast-node-pool-context-expr-respan-count pools) 65)
-      (ast.ast-node-pool-context-expr-span-oracle-ok? pools)
+      (compiler-ast-maybe-span-start-line?
+        (ast.ast-node-pool-context-expr-located-span (& pools) respan-64)
+        1)
       (compiler-ast-maybe-span-start-line?
         (ast.ast-node-pool-context-expr-view-span pools canonical-63)
         64)
@@ -2083,8 +2083,8 @@
         pools
         (Literal (ast.ast-lit-int index)))]
     [line : i64 (+ index 1)]
-    (ast.ast-expr-spanned-with-pools
-      pools
+    (ast.ast-expr-source-view-with-pools
+      (& pools)
       literal
       (ast.ast-source-span line 1 line 2))))
 
@@ -2143,9 +2143,7 @@
             (compiler-ast-span-segment-view-ok?
               (& early)
               (& views)
-              (- early-total 1))
-            (ast.ast-node-pool-context-expr-span-oracle-ok? early)
-            (ast.ast-node-pool-context-expr-span-oracle-ok? pools))]
+              (- early-total 1)))]
         [snapshot : ast.AstNodePoolContext
           (ast.ast-node-pool-context-snapshot pools)]
         [mark : i64 (ast.ast-node-pool-context-expr-len pools)]
@@ -2156,8 +2154,8 @@
             pools
             (Literal (ast.ast-lit-int -1)))]
         [extra-view : i64
-          (ast.ast-expr-spanned-with-pools
-            pools
+          (ast.ast-expr-source-view-with-pools
+            (& pools)
             extra-literal
             (ast.ast-source-span 999999 1 999999 2))]
         [count-after : i64
@@ -2187,8 +2185,8 @@
             pools
             (Literal (ast.ast-lit-int -2)))]
         [again-view : i64
-          (ast.ast-expr-spanned-with-pools
-            pools
+          (ast.ast-expr-source-view-with-pools
+            (& pools)
             again-literal
             (ast.ast-source-span 777777 1 777777 2))]
         (and
@@ -2205,8 +2203,7 @@
           (compiler-ast-span-segment-views-ok? (& pools) (& views) total)
           (compiler-ast-maybe-span-start-line?
             (ast.ast-node-pool-context-expr-view-span pools again-view)
-            777777)
-          (ast.ast-node-pool-context-expr-span-oracle-ok? pools))))))
+            777777))))))
 
 (define (compiler-ast-respan-capacity
   [pools : (& pools ast.AstNodePoolContext)]) : i64
@@ -2238,8 +2235,8 @@
     [literal : i64
       (ast.ast-node-pool-context-expr-push pools (Literal (ast.ast-lit-int 0)))]
     [_canonical : i64
-      (ast.ast-expr-spanned-with-pools
-        pools
+      (ast.ast-expr-source-view-with-pools
+        (& pools)
         literal
         (ast.ast-source-span 1 1 1 2))]
     [views : (__tl_dyn-array i64) (__tl_make-array i64 total)]
@@ -2252,8 +2249,8 @@
             alias)]
         (set!
           (array-ref views index)
-          (ast.ast-expr-spanned-with-pools
-            writer
+          (ast.ast-expr-source-view-with-pools
+            (& writer)
             literal
             (ast.ast-source-span line 3 line 4)))))
     (let
@@ -2272,9 +2269,7 @@
             (& pools)
             (& views)
             (+ size 1)
-            100)
-          (ast.ast-node-pool-context-expr-span-oracle-ok? pools)
-          (ast.ast-node-pool-context-expr-span-oracle-ok? alias))]
+            100))]
       [_rollback : unit
         (ast.ast-node-pool-context-reset-to!
           alias
@@ -2286,8 +2281,8 @@
           [line : i64 (+ index 500000)]
           (set!
             (array-ref views index)
-            (ast.ast-expr-spanned-with-pools
-              pools
+            (ast.ast-expr-source-view-with-pools
+              (& pools)
               literal
               (ast.ast-source-span line 3 line 4)))))
       (and
@@ -2299,7 +2294,6 @@
         (= (ast.ast-node-pool-context-expr-respan-count pools) total)
         (= (compiler-ast-respan-capacity (& pools)) filled-capacity)
         (compiler-ast-respan-segment-view-ok? (& alias) (& views) size 500000)
-        (ast.ast-node-pool-context-expr-span-oracle-ok? alias)
         (compiler-ast-respan-segment-view-ok? (& pools) (& views) 0 100)
         (compiler-ast-respan-segment-view-ok?
           (& pools)
@@ -2316,8 +2310,7 @@
           (& pools)
           (& views)
           (+ size 1)
-          500000)
-        (ast.ast-node-pool-context-expr-span-oracle-ok? pools)))))
+          500000)))))
 
 ;; Every row-id accessor splits an id with the segment shift, so the expression
 ;; segment size must be exactly 1 << shift (#9060).
@@ -2380,8 +2373,8 @@
         unit))
     (let
       [a-growth-view : i64
-        (ast.ast-expr-spanned-with-pools
-          a
+        (ast.ast-expr-source-view-with-pools
+          (& a)
           a-last-expr
           (ast.ast-source-span 31 1 31 4))]
       [a-dupe-type : i64 (ast.ast-node-pool-context-type-push a (Var 1024))]
@@ -2393,7 +2386,7 @@
           (= b-last-expr seg)
           (= a-last-type 2048)
           (= b-last-type 1024)
-          (= a-growth-view (+ (* 2 seg) 1))
+          (= a-growth-view a-last-expr)
           (= a-dupe-type 1024)
           (= (ast.ast-node-pool-context-expr-segment-count a) 3)
           (= (ast.ast-node-pool-context-expr-segment-count b) 2)
@@ -2678,7 +2671,7 @@
         [line : i64 (+ first-line index)]
         (ast.ast-expr-list-push
           (&mut views)
-          (ast.ast-expr-spanned-with-pools
+          (ast.ast-expr-source-view-with-pools
             (& pools)
             literal
             (ast.ast-source-span line 1 line 2)))))
@@ -2802,11 +2795,10 @@
               (& extra-views)
               (+ reach 1))))])))
 
-;; Traversal can pick a different first span than the source's canonical one.
-;; Here the canonical owner (span 1) is unreachable and view B (span 2) comes
-;; first, so the two later span-1 views each need a destination ReSpan: one
-;; canonical record and two ReSpans from a source holding one of each, as the
-;; unreserved compactor produced. The shared view B is copied once.
+;; Traversal can reach copies before the row they copy. Here view B (span 2,
+;; a copy of the literal) comes first, then view C (span 1 again, a copy of B),
+;; then the literal itself: every row keeps its own provenance (each copy its
+;; located record and ReSpan) and the shared view B is copied once.
 (define (compiler-ast-canonical-reserve-reordered-first-span?
   [consume-source-spans? : bool]) : bool
   (let
@@ -2819,28 +2811,29 @@
         source-pools
         (Literal (ast.ast-lit-int 5)))]
     [span-a : ast.AstSourceSpan (ast.ast-source-span 1 1 1 2)]
-    [_unreachable-owner : i64
-      (ast.ast-expr-spanned-with-pools source-pools literal span-a)]
+    [owner : i64
+      (ast.ast-expr-source-view-with-pools (& source-pools) literal span-a)]
     [view-b : i64
-      (ast.ast-expr-spanned-with-pools
-        source-pools
+      (ast.ast-expr-source-view-with-pools
+        (& source-pools)
         literal
         (ast.ast-source-span 2 1 2 2))]
-    [view-a1 : i64
-      (ast.ast-expr-spanned-with-pools source-pools literal span-a)]
-    [view-a2 : i64
-      (ast.ast-expr-spanned-with-pools source-pools literal span-a)]
+    [view-c : i64
+      (ast.ast-expr-source-view-with-pools (& source-pools) view-b span-a)]
     [views : ast.AstExprList (ast.ast-expr-list-new)]
     [_views : unit
       (begin
         (ast.ast-expr-list-push (&mut views) view-b)
-        (ast.ast-expr-list-push (&mut views) view-a1)
-        (ast.ast-expr-list-push (&mut views) view-a2)
+        (ast.ast-expr-list-push (&mut views) view-c)
+        (ast.ast-expr-list-push (&mut views) literal)
         (ast.ast-expr-list-push (&mut views) view-b))]
     [source-counts-ok : bool
       (and
-        (= (ast.ast-node-pool-context-expr-canonical-span-count source-pools) 1)
-        (= (ast.ast-node-pool-context-expr-respan-count source-pools) 1))]
+        (= owner literal)
+        (= view-b 1)
+        (= view-c 2)
+        (= (ast.ast-node-pool-context-expr-canonical-span-count source-pools) 3)
+        (= (ast.ast-node-pool-context-expr-respan-count source-pools) 2))]
     [program : ast.AstProgram
       (compiler-ast-reserve-program source-pools (& views) 4)]
     (match (ast.ast-program-compact-with-pools
@@ -2856,7 +2849,7 @@
             source-counts-ok
             (=
               (ast.ast-node-pool-context-expr-canonical-span-count out-pools)
-              1)
+              3)
             (= (ast.ast-node-pool-context-expr-respan-count out-pools) 2)
             (=
               (ast.ast-expr-list-get (& out) 0 -1)
@@ -2864,7 +2857,11 @@
             (compiler-ast-reserve-view-line? (& out-pools) (& out) 0 2)
             (compiler-ast-reserve-view-line? (& out-pools) (& out) 1 1)
             (compiler-ast-reserve-view-line? (& out-pools) (& out) 2 1)
-            (ast.ast-node-pool-context-expr-span-oracle-ok? out-pools)
+            (compiler-ast-maybe-span-start-line?
+              (ast.ast-node-pool-context-expr-located-span
+                (& out-pools)
+                (ast.ast-expr-list-get (& out) 0 -1))
+              1)
             (= (compiler-ast-canonical-span-capacity (& out-pools)) 64)))])))
 
 ;; A destination reused for a second, smaller compaction keeps the larger
@@ -2934,8 +2931,7 @@
                 (ast.ast-node-pool-context-expr-canonical-span-count out-pools)
                 70)
               (= (compiler-ast-canonical-span-capacity (& out-pools)) 150)
-              (compiler-ast-reserve-views-render? (& out-pools) (& out) 1000)
-              (ast.ast-node-pool-context-expr-span-oracle-ok? out-pools)))])]
+              (compiler-ast-reserve-views-render? (& out-pools) (& out) 1000)))])]
     (unsafe
       (arena.set! home))
     (ast.ast-node-pool-context-destroy-storage! dest-pools)
@@ -3030,8 +3026,8 @@
     [prefix : i64
       (ast.ast-node-pool-context-expr-push pools (Literal (ast.ast-lit-int 99)))]
     [prefix-view : i64
-      (ast.ast-expr-spanned-with-pools
-        pools
+      (ast.ast-expr-source-view-with-pools
+        (& pools)
         prefix
         (ast.ast-source-span 99 1 99 2))]
     [base : i64 (ast.ast-node-pool-context-expr-len pools)]
@@ -3047,8 +3043,8 @@
       (while (< index count)
         (let
           [view : i64
-            (ast.ast-expr-spanned-with-pools
-              pools
+            (ast.ast-expr-source-view-with-pools
+              (& pools)
               literal
               (ast.ast-source-span
                 (+ index 1)
@@ -3123,7 +3119,10 @@
                   (unless
                     (=
                       (ast.ast-expr-list-get (& retained) index -1)
-                      (+ base (+ 2 index)))
+                      ;; The first view took its span on the literal at
+                      ;; BASE in place; every later view is a copy after the
+                      ;; first view's frame.
+                      (+ base (+ 1 index)))
                     (set! ids-ok false))
                   (set! index (+ index 1))))]
             (and
@@ -3155,8 +3154,7 @@
                   (__tl-project-field
                     (ast.ast-expr-pool-cell-read out-pools.expr-pool)
                     respan-records))
-                respan-capacity)
-              (ast.ast-node-pool-context-expr-span-oracle-ok? out-pools)))])]
+                respan-capacity)))])]
     (ast.ast-node-pool-context-destroy-storage! pools)
     ok))
 
@@ -3581,8 +3579,8 @@
         pools
         (ast.AstExpr.Literal (ast.ast-lit-int 1)))]
     [first-view : i64
-      (ast.ast-expr-spanned-with-pools
-        pools
+      (ast.ast-expr-source-view-with-pools
+        (& pools)
         first
         (ast.ast-source-span 10 1 10 2))]
     [second : i64
@@ -3590,19 +3588,19 @@
         alias
         (ast.AstExpr.Literal (ast.ast-lit-int 2)))]
     [second-view : i64
-      (ast.ast-expr-spanned-with-pools
-        alias
+      (ast.ast-expr-source-view-with-pools
+        (& alias)
         second
         (ast.ast-source-span 20 1 20 2))]
     [i : i64 0]
     [ok : bool
       (and
         (= first 0)
-        (= first-view 1)
-        (= second 2)
-        (= second-view 3)
-        (= (ast.ast-node-pool-context-expr-len pools) 4)
-        (= (ast.ast-node-pool-context-expr-len alias) 4)
+        (= first-view first)
+        (= second 1)
+        (= second-view second)
+        (= (ast.ast-node-pool-context-expr-len pools) 2)
+        (= (ast.ast-node-pool-context-expr-len alias) 2)
         (compiler-ast-context-expr-int-lit? pools first 1)
         (compiler-ast-context-expr-int-lit? alias second 2)
         (compiler-ast-maybe-span-start-line?
@@ -3625,8 +3623,8 @@
             pools
             (ast.AstExpr.Literal (ast.ast-lit-int i)))]
         [av : i64
-          (ast.ast-expr-spanned-with-pools
-            pools
+          (ast.ast-expr-source-view-with-pools
+            (& pools)
             a
             (ast.ast-source-span (+ i 100) 1 (+ i 100) 2))]
         [b : i64
@@ -3634,17 +3632,17 @@
             alias
             (ast.AstExpr.Literal (ast.ast-lit-int (+ i 1))))]
         [bv : i64
-          (ast.ast-expr-spanned-with-pools
-            alias
+          (ast.ast-expr-source-view-with-pools
+            (& alias)
             b
             (ast.ast-source-span (+ i 101) 1 (+ i 101) 2))]
         (set!
           ok
           (and
             ok
-            (= av (+ a 1))
-            (= b (+ a 2))
-            (= bv (+ b 1))
+            (= av a)
+            (= b (+ a 1))
+            (= bv b)
             (compiler-ast-context-expr-int-lit? pools a i)
             (compiler-ast-context-expr-int-lit? alias b (+ i 1))
             (compiler-ast-maybe-span-start-line?
@@ -3656,13 +3654,13 @@
         (+= i 2)))
     (let
       [re-a : i64
-        (ast.ast-expr-spanned-with-pools
-          alias
+        (ast.ast-expr-source-view-with-pools
+          (& alias)
           first
           (ast.ast-source-span 900001 1 900001 2))]
       [re-b : i64
-        (ast.ast-expr-spanned-with-pools
-          pools
+        (ast.ast-expr-source-view-with-pools
+          (& pools)
           first
           (ast.ast-source-span 900002 1 900002 2))]
       (set!
@@ -3670,53 +3668,62 @@
         (and
           ok
           (= i 70000)
-          (= (ast.ast-node-pool-context-expr-canonical-span-count pools) 70002)
-          (= (ast.ast-node-pool-context-expr-canonical-span-count alias) 70002)
+          ;; Every row took its span in place; each re-view of `first` is a
+          ;; copy with a record for its located span and a ReSpan.
+          (= (ast.ast-node-pool-context-expr-canonical-span-count pools) 70004)
+          (= (ast.ast-node-pool-context-expr-canonical-span-count alias) 70004)
           (= (ast.ast-node-pool-context-expr-respan-count pools) 2)
           (= (ast.ast-node-pool-context-expr-respan-count alias) 2)
           (compiler-ast-maybe-span-start-line?
             (ast.ast-node-pool-context-expr-view-span (& pools) re-a)
             900001)
           (compiler-ast-maybe-span-start-line?
+            (ast.ast-node-pool-context-expr-located-span (& pools) re-a)
+            10)
+          (compiler-ast-maybe-span-start-line?
             (ast.ast-node-pool-context-expr-view-span (& alias) re-b)
-            900002)
-          (ast.ast-node-pool-context-expr-span-oracle-ok? pools)
-          (ast.ast-node-pool-context-expr-span-oracle-ok? alias))))
+            900002))))
     ;; A suffix rewind retires the same metadata through either state cell.
-    (ast.ast-node-pool-context-expr-truncate! alias 4)
+    (ast.ast-node-pool-context-expr-truncate! alias 2)
     (set!
       ok
       (and
         ok
-        (= (ast.ast-node-pool-context-expr-len pools) 4)
+        (= (ast.ast-node-pool-context-expr-len pools) 2)
         (= (ast.ast-node-pool-context-expr-canonical-span-count pools) 2)
         (= (ast.ast-node-pool-context-expr-canonical-span-count alias) 2)
         (= (ast.ast-node-pool-context-expr-respan-count pools) 0)
         (= (ast.ast-node-pool-context-expr-respan-count alias) 0)))
-    ;; Rewriting an older view makes record order non-monotonic. An alias
-    ;; must use that ordering fact when it retires the view's owner slot.
-    (ast.ast-node-pool-context-expr-set!
-      pools
-      first-view
-      (& (ast.AstExpr.Spanned first (ast.ast-source-span 30 1 30 2))))
-    (set!
-      ok
-      (and
+    ;; A view written through one cell is read through the other, and a
+    ;; rewind past it retires its records there too.
+    (let
+      [other-view : i64
+        (ast.ast-expr-source-view-with-pools
+          (& pools)
+          first
+          (ast.ast-source-span 30 1 30 2))]
+      (set!
         ok
-        (compiler-ast-maybe-span-start-line?
-          (ast.ast-node-pool-context-expr-view-span (& alias) first-view)
-          30)))
+        (and
+          ok
+          (= other-view 2)
+          (compiler-ast-maybe-span-start-line?
+            (ast.ast-node-pool-context-expr-view-span (& alias) other-view)
+            30)
+          (compiler-ast-maybe-span-start-line?
+            (ast.ast-node-pool-context-expr-located-span (& alias) other-view)
+            10))))
     (ast.ast-node-pool-context-expr-truncate! alias 1)
     (set!
       ok
       (and
         ok
         (= (ast.ast-node-pool-context-expr-len pools) 1)
-        (= (ast.ast-node-pool-context-expr-source-owner (& alias) first) -1)
-        (= (ast.ast-node-pool-context-expr-canonical-span-count pools) 2)
-        (= (ast.ast-node-pool-context-expr-canonical-span-count alias) 2)
-        (= (ast.ast-node-pool-context-expr-respan-count pools) 1)
-        (= (ast.ast-node-pool-context-expr-respan-count alias) 1)
+        (= (ast.ast-node-pool-context-expr-source-owner (& alias) first) first)
+        (= (ast.ast-node-pool-context-expr-canonical-span-count pools) 1)
+        (= (ast.ast-node-pool-context-expr-canonical-span-count alias) 1)
+        (= (ast.ast-node-pool-context-expr-respan-count pools) 0)
+        (= (ast.ast-node-pool-context-expr-respan-count alias) 0)
         (=
           (ast.ast-node-pool-context-expr-push
             pools
@@ -3724,20 +3731,19 @@
           1)))
     (let
       [view : i64
-        (ast.ast-expr-spanned-with-pools
-          pools
+        (ast.ast-expr-source-view-with-pools
+          (& pools)
           1
           (ast.ast-source-span 42 1 42 2))]
       (set!
         ok
         (and
           ok
+          (= view 1)
           (compiler-ast-maybe-span-start-line?
             (ast.ast-node-pool-context-expr-view-span (& alias) view)
-            42)
-          (ast.ast-node-pool-context-expr-span-oracle-ok? pools)
-          (ast.ast-node-pool-context-expr-span-oracle-ok? alias))))
-    ;; Whole reset clears both cursors even after a non-monotonic rewrite.
+            42))))
+    ;; Whole reset clears both cursors.
     (ast.ast-node-pool-context-expr-truncate! alias 0)
     (set!
       ok
@@ -3752,7 +3758,7 @@
       [literal : i64
         (ast.ast-node-push (ast.AstExpr.Literal (ast.ast-lit-int 4)))]
       [view : i64
-        (ast.ast-expr-spanned literal (ast.ast-source-span 43 1 43 2))]
+        (ast.ast-expr-source-view literal (ast.ast-source-span 43 1 43 2))]
       [fresh : ast.AstNodePoolContext
         (ast.ast-node-pool-context-capture-active)]
       (set!
@@ -3760,38 +3766,17 @@
         (and
           ok
           (= literal 0)
-          (= view 1)
+          (= view literal)
           (= (ast.ast-node-pool-context-expr-canonical-span-count alias) 1)
           (= (ast.ast-node-pool-context-expr-canonical-span-count fresh) 1)
           (compiler-ast-maybe-span-start-line?
             (ast.ast-node-pool-context-expr-view-span (& alias) view)
             43)
-          (ast.ast-node-pool-context-expr-span-oracle-ok? pools)
-          (ast.ast-node-pool-context-expr-span-oracle-ok? alias))))
+          (match (ast.ast-node-pool-context-expr-view-span (& alias) 1)
+            [(No) true]
+            [_ false]))))
     (unsafe
       (ast.ast-node-pool-context-install! saved))
-    (let
-      [mark : i64 (ast.ast-node-pool-context-expr-len pools)]
-      [invalid : i64
-        (ast.ast-node-pool-context-expr-push
-          alias
-          (ast.AstExpr.Spanned -1 (ast.ast-source-span 99 1 99 2)))]
-      (set!
-        ok
-        (and
-          ok
-          (match (ast.ast-node-pool-context-expr-view-span (& pools) invalid)
-            [(No) true]
-            [_ false])
-          (= (ast.ast-node-pool-context-expr-canonical-span-count alias) 1)
-          (not (ast.ast-node-pool-context-expr-span-oracle-ok? pools))))
-      (ast.ast-node-pool-context-expr-truncate! pools mark)
-      (set!
-        ok
-        (and
-          ok
-          (ast.ast-node-pool-context-expr-span-oracle-ok? pools)
-          (ast.ast-node-pool-context-expr-span-oracle-ok? alias))))
     (ast.ast-node-pool-context-destroy-storage! pools)
     ok))
 
@@ -3859,7 +3844,6 @@
     [home : arena.Arena (arena.current)]
     [scratch : arena.Arena (arena.make)]
     [base : i64 -1]
-    [other : i64 -1]
     [view : i64 -1]
     [ok : bool true]
     (unsafe
@@ -3872,37 +3856,34 @@
           (ast.ast-node-push-active (Literal (ast.ast-lit-int index)))]
         [line : i64 (+ index 1)]
         [_canonical : i64
-          (ast.ast-node-push-active
-            (Spanned
-              literal
-              (ast.ast-source-span
-                line
-                (if wide?
-                  65536
-                  1)
-                line
-                (if wide?
-                  65539
-                  2))))]
+          (ast.ast-expr-source-view
+            literal
+            (ast.ast-source-span
+              line
+              (if wide?
+                65536
+                1)
+              line
+              (if wide?
+                65539
+                2)))]
         (when (= index 0) (set! base literal))
-        (when (= index 1) (set! other literal))
         (unless (compiler-ast-captured-span-state? pools) (set! ok false))))
     (for [index (iterator.range 0 65)]
       (let
         [line : i64 (+ index 100)]
         [next : i64
-          (ast.ast-node-push-active
-            (Spanned
-              base
-              (ast.ast-source-span
-                line
-                (if wide?
-                  65536
-                  3)
-                line
-                (if wide?
-                  65539
-                  4))))]
+          (ast.ast-expr-source-view
+            base
+            (ast.ast-source-span
+              line
+              (if wide?
+                65536
+                3)
+              line
+              (if wide?
+                65539
+                4)))]
         (when (= index 0) (set! view next))
         (when
           (= index 63)
@@ -3920,7 +3901,9 @@
     (set!
       ok
       (and
-        (= (ast.ast-node-pool-context-expr-canonical-span-count pools) 65)
+        ;; 65 literals took their spans in place; 65 copies of `base` each
+        ;; hold a located record and a ReSpan.
+        (= (ast.ast-node-pool-context-expr-canonical-span-count pools) 130)
         (= (ast.ast-node-pool-context-expr-respan-count pools) 65)
         (= (ast.ast-node-pool-context-expr-respan-count old) 65)
         (>=
@@ -3931,9 +3914,7 @@
           65)
         (compiler-ast-maybe-span-start-line?
           (ast.ast-node-pool-context-expr-view-span old view)
-          100)
-        (ast.ast-node-pool-context-expr-span-oracle-ok? old)
-        (ast.ast-node-pool-context-expr-span-oracle-ok? pools)))
+          100)))
     (let
       [mark : i64 (ast.ast-node-pool-context-expr-len pools)]
       [frame : i64 (ast.ast-node-push-active (MacroExpansion base 0 0))]
@@ -3949,49 +3930,17 @@
             (ast.ast-node-pool-context-expr-view-span pools frame)
             1)))
       (ast.ast-node-protected-floor-set! mark)
-      (ast.ast-node-set!
-        view
-        (Spanned
-          other
-          (ast.ast-source-span
-            200
-            (if wide?
-              65536
-              5)
-            201
-            (if wide?
-              65539
-              6))))
+      ;; A protected in-place rewrite keeps the row's own provenance.
+      (ast.ast-node-set! view (Literal (ast.ast-lit-int 77)))
       (set!
         ok
         (and
           ok
           (compiler-ast-captured-span-state? pools)
-          (= (ast.ast-node-pool-context-expr-respan-count pools) 66)
+          (= (ast.ast-node-pool-context-expr-respan-count pools) 65)
           (compiler-ast-maybe-span-start-line?
             (ast.ast-node-pool-context-expr-view-span pools view)
-            200)))
-      (ast.ast-node-set!
-        view
-        (Spanned
-          -1
-          (ast.ast-source-span
-            300
-            (if wide?
-              65536
-              1)
-            300
-            (if wide?
-              65539
-              2))))
-      (set!
-        ok
-        (and
-          ok
-          (compiler-ast-captured-span-state? pools)
-          (match (ast.ast-node-pool-context-expr-view-span pools view)
-            [(No) true]
-            [_ false])))
+            100)))
       (ast.ast-node-protected-restore!)
       (ast.ast-node-protected-floor-set! 0)
       (set!
@@ -4000,8 +3949,7 @@
           ok
           (compiler-ast-maybe-span-start-line?
             (ast.ast-node-pool-context-expr-view-span pools view)
-            100)
-          (ast.ast-node-pool-context-expr-span-oracle-ok? pools)))
+            100)))
       (let
         [nested : ast.AstNodePoolContext
           (ast.ast-node-pool-context-new-with-capacities 1 1)]
@@ -4010,28 +3958,22 @@
         (ast.ast-node-push-active (Literal (ast.ast-lit-int 9)))
         (unsafe
           (ast.ast-node-pool-context-install! pools))
-        (set!
-          ok
-          (and
-            ok
-            (compiler-ast-captured-span-state? pools)
-            (ast.ast-node-pool-context-expr-span-oracle-ok? pools))))
+        (set! ok (and ok (compiler-ast-captured-span-state? pools))))
       (let
         [stale : ast.AstNodePoolContext
           (ast.ast-node-pool-context-snapshot pools)]
         [_appended : i64
-          (ast.ast-node-push-active
-            (Spanned
-              base
-              (ast.ast-source-span
-                400
-                (if wide?
-                  65536
-                  1)
-                400
-                (if wide?
-                  65539
-                  2))))]
+          (ast.ast-expr-source-view
+            base
+            (ast.ast-source-span
+              400
+              (if wide?
+                65536
+                1)
+              400
+              (if wide?
+                65539
+                2)))]
         (unsafe
           (ast.ast-node-pool-context-publish-newer! stale))
         (set! pools stale)
@@ -4040,24 +3982,23 @@
           (and
             ok
             (compiler-ast-captured-span-state? pools)
-            (= (ast.ast-node-pool-context-expr-respan-count pools) 67))))
+            (= (ast.ast-node-pool-context-expr-respan-count pools) 66))))
       (ast.ast-node-pool-reset-to! 130)
       (let
         [reset-respans : i64
           (ast.ast-node-pool-context-expr-respan-count pools)]
         [reused : i64
-          (ast.ast-node-push-active
-            (Spanned
-              base
-              (ast.ast-source-span
-                500
-                (if wide?
-                  65536
-                  1)
-                500
-                (if wide?
-                  65539
-                  2))))]
+          (ast.ast-expr-source-view
+            base
+            (ast.ast-source-span
+              500
+              (if wide?
+                65536
+                1)
+              500
+              (if wide?
+                65539
+                2)))]
         (set!
           ok
           (and
@@ -4069,8 +4010,7 @@
               (+ reset-respans 1))
             (compiler-ast-maybe-span-start-line?
               (ast.ast-node-pool-context-expr-view-span pools reused)
-              500)
-            (ast.ast-node-pool-context-expr-span-oracle-ok? pools)))))
+              500)))))
     (unsafe
       (ast.ast-node-pool-context-install! previous))
     ok))
@@ -4141,14 +4081,7 @@
   [expected : ast.AstExprCanonicalSpanRecord]) : bool
   (and
     (=
-      (ast.ast-expr-semantic-node-from-span-slot
-        (if (= kind 0)
-          (+ index 1)
-          (- 0 (+ index 1)))
-        table
-        (+ index 1)
-        table
-        (+ index 1))
+      (ast.ast-expr-packed-span-record-node table index kind)
       (cast
         (if (= kind 0)
           expected.semantic-node
@@ -4250,11 +4183,7 @@
       (array
         (ast.ast-expr-span-table-new owner-handle 64)
         (ast.ast-expr-span-table-new owner-handle 64))]
-    [ok : bool
-      (and
-        (= (ast.ast-expr-semantic-node-from-span-slot 0 0 0 0 0) -1)
-        (= (ast.ast-expr-semantic-node-from-span-slot 1 0 0 0 0) -1)
-        (= (ast.ast-expr-semantic-node-from-span-slot -1 0 0 0 0) -1))]
+    [ok : bool true]
     ;; The current scratch must own no overflow payload, even across growth.
     (in-arena
       scratch
@@ -4463,13 +4392,13 @@
     [literal : i64
       (ast.ast-node-pool-context-expr-push pools (Literal (ast.ast-lit-int 7)))]
     [canonical : i64
-      (ast.ast-expr-spanned-with-pools
-        pools
+      (ast.ast-expr-source-view-with-pools
+        (& pools)
         literal
         (ast.ast-source-span first-line 1 first-line 2))]
     [alternate : i64
-      (ast.ast-expr-spanned-with-pools
-        pools
+      (ast.ast-expr-source-view-with-pools
+        (& pools)
         literal
         (ast.ast-source-span (+ first-line 1) 1 (+ first-line 1) 2))]
     ;; Both creation orders: a wrapper over the alternate, and over the
@@ -4482,8 +4411,8 @@
       (ast.ast-node-pool-context-expr-push pools (MacroExpansion wrapped 2 2))]
     ;; A view created after a wrapper over the canonical one.
     [late : i64
-      (ast.ast-expr-spanned-with-pools
-        pools
+      (ast.ast-expr-source-view-with-pools
+        (& pools)
         literal
         (ast.ast-source-span (+ first-line 2) 1 (+ first-line 2) 2))]
     [late-wrapped : i64
@@ -4506,8 +4435,7 @@
         (+ first-line 2))
       (compiler-ast-maybe-span-start-line?
         (ast_tests.ast-node-pool-context-expr-canonical-span pools literal)
-        first-line)
-      (ast.ast-node-pool-context-expr-span-oracle-ok? pools))))
+        first-line))))
 
 (define (compiler-ast-macro-expansion-alternate-view-smoke?) : bool
   (let
@@ -4516,18 +4444,10 @@
         (=
           (ast.ast-expr-storage-tag (& (MacroExpansion 0 0 0)))
           ast.ast-expr-macro-expansion-storage-tag)
-        (=
-          (ast.ast-expr-storage-tag
-            (& (Spanned 0 (ast.ast-source-span 0 0 0 0))))
-          ast.ast-expr-spanned-storage-tag)
-        ;; The neighbouring variant no longer takes the wrapper path.
-        (let
-          [step-tag : i64
-            (ast.ast-expr-storage-tag
-              (& (ForOwnedStep (ast.ast-expr-list-new))))]
-          (and
-            (!= step-tag ast.ast-expr-macro-expansion-storage-tag)
-            (!= step-tag ast.ast-expr-spanned-storage-tag))))]
+        ;; The neighbouring variant does not take the wrapper path.
+        (!=
+          (ast.ast-expr-storage-tag (& (ForOwnedStep (ast.ast-expr-list-new))))
+          ast.ast-expr-macro-expansion-storage-tag))]
     ;; An independent pool, the issue's reproducer and its variants.
     [independent : ast.AstNodePoolContext
       (ast.ast-node-pool-context-new-with-capacities 8 8)]
@@ -4540,8 +4460,8 @@
     [growth-literal : i64
       (ast.ast-node-pool-context-expr-push growth (Literal (ast.ast-lit-int 3)))]
     [_growth-canonical : i64
-      (ast.ast-expr-spanned-with-pools
-        growth
+      (ast.ast-expr-source-view-with-pools
+        (& growth)
         growth-literal
         (ast.ast-source-span 1 1 1 2))]
     [last-view : i64 -1]
@@ -4549,8 +4469,8 @@
       (for [index (iterator.range 0 100)]
         (set!
           last-view
-          (ast.ast-expr-spanned-with-pools
-            growth
+          (ast.ast-expr-source-view-with-pools
+            (& growth)
             growth-literal
             (ast.ast-source-span (+ index 2) 1 (+ index 2) 2))))]
     [growth-wrapped : i64
@@ -4562,8 +4482,7 @@
         (>= (ast.ast-node-pool-context-expr-respan-count growth) 100)
         (compiler-ast-maybe-span-start-line?
           (ast.ast-node-pool-context-expr-view-span growth growth-wrapped)
-          101)
-        (ast.ast-node-pool-context-expr-span-oracle-ok? growth))]
+          101))]
     ;; Reset/reuse: truncating to the wrapper's id and pushing a wrapper over
     ;; another view there reports the new view, not the old one.
     [reuse-mark : i64 (- (ast.ast-node-pool-context-expr-len growth) 1)]
@@ -4577,8 +4496,7 @@
         (= reused growth-wrapped)
         (compiler-ast-maybe-span-start-line?
           (ast.ast-node-pool-context-expr-view-span growth reused)
-          1)
-        (ast.ast-node-pool-context-expr-span-oracle-ok? growth))]
+          1))]
     ;; The installed pool: the same through the active-pool push path.
     [previous : ast.AstNodePoolContext
       (ast.ast-node-pool-context-capture-active)]
@@ -4590,11 +4508,9 @@
     [active-literal : i64
       (ast.ast-node-push-active (Literal (ast.ast-lit-int 5)))]
     [_active-canonical : i64
-      (ast.ast-node-push-active
-        (Spanned active-literal (ast.ast-source-span 40 1 40 2)))]
+      (ast.ast-expr-source-view active-literal (ast.ast-source-span 40 1 40 2))]
     [active-alternate : i64
-      (ast.ast-node-push-active
-        (Spanned active-literal (ast.ast-source-span 41 1 41 2)))]
+      (ast.ast-expr-source-view active-literal (ast.ast-source-span 41 1 41 2))]
     [active-wrapped : i64
       (ast.ast-node-push-active (MacroExpansion active-alternate 0 0))]
     [captured : ast.AstNodePoolContext
@@ -4619,13 +4535,13 @@
     [source-literal : i64
       (ast.ast-node-pool-context-expr-push source (Literal (ast.ast-lit-int 9)))]
     [_source-canonical : i64
-      (ast.ast-expr-spanned-with-pools
-        source
+      (ast.ast-expr-source-view-with-pools
+        (& source)
         source-literal
         (ast.ast-source-span 60 1 60 2))]
     [source-alternate : i64
-      (ast.ast-expr-spanned-with-pools
-        source
+      (ast.ast-expr-source-view-with-pools
+        (& source)
         source-literal
         (ast.ast-source-span 61 1 61 2))]
     [source-wrapped : i64
@@ -4644,8 +4560,7 @@
             [out-views : ast.AstExprList
               (compiler-ast-reserve-compacted-views (& out-pools) out-program)]
             (and
-              (compiler-ast-reserve-view-line? (& out-pools) (& out-views) 0 61)
-              (ast.ast-node-pool-context-expr-span-oracle-ok? out-pools)))])]
+              (compiler-ast-reserve-view-line? (& out-pools) (& out-views) 0 61)))])]
     (and tags-ok independent-ok growth-ok reuse-ok installed-ok compacted-ok)))
 
 (define (main) : i64

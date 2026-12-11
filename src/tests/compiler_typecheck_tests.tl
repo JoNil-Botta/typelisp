@@ -6399,7 +6399,7 @@
   (let
     [span : ast.AstSourceSpan (ast.ast-source-span 7 5 7 12)]
     [inner : i64 (ast.ast-node-push (Var (ci.intern "missing")))]
-    [spanned-inner : i64 (ast.ast-expr-spanned inner span)]
+    [spanned-inner : i64 (ast.ast-expr-source-view inner span)]
     [wrapped : i64 (ast_tests.ast-expr-ann spanned-inner (I64))]
     [ret-id : i64 (ast.ast-expr-return spanned-inner)]
     [pools : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]

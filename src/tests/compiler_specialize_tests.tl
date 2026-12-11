@@ -352,7 +352,10 @@
     (spec_ci.intern-compat-state-install! intern-state)
     (let
       [result : spec.ResultSpecSubExpr
-        (spec.spec-substitute-expr-with-owner owner (& expr) (& combined))]
+        (spec.spec-substitute-expr-with-owner
+          owner
+          (spec.spec-owner-expr-push (& owner) (& expr))
+          (& combined))]
       (unsafe
         (ast.ast-node-pool-context-install! pools))
       (spec_ci.intern-compat-state-install! intern-state)
@@ -469,7 +472,9 @@
           cbi.compiler-builtin-id-fix-x
           (ast.ast-param-list-new)
           (I64)
-          (Literal (ast.ast-lit-int 1))
+          (spec.spec-owner-expr-push
+            (& owner)
+            (& (ast.AstExpr.Literal (ast.ast-lit-int 1))))
           false))]
     [_second : unit
       (spec.spec-template-list-push
@@ -480,7 +485,9 @@
           cbi.compiler-builtin-id-fix-second
           (ast.ast-param-list-new)
           (I64)
-          (Literal (ast.ast-lit-int 2))
+          (spec.spec-owner-expr-push
+            (& owner)
+            (& (ast.AstExpr.Literal (ast.ast-lit-int 2))))
           false))]
     [base : spec.SpecTemplateEnv
       (spec.spec-template-env-from-list (& items) (& owner) (& decls))]
@@ -1236,7 +1243,9 @@
             cbi.compiler-builtin-id-fix-x
             (ast.ast-param-list-new)
             (I64)
-            (Literal (ast.ast-lit-int 1))
+            (spec.spec-owner-expr-push
+              (& owner)
+              (& (ast.AstExpr.Literal (ast.ast-lit-int 1))))
             false))
         (spec.spec-template-list-push
           (&mut out)
@@ -1246,7 +1255,9 @@
             cbi.compiler-builtin-id-fix-second
             (ast.ast-param-list-new)
             (Bool)
-            (Literal (Bool true))
+            (spec.spec-owner-expr-push
+              (& owner)
+              (& (ast.AstExpr.Literal (Bool true))))
             false))
         out)]
     [template-env : spec.SpecTemplateEnv

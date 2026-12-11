@@ -17,7 +17,7 @@
 
 ;: Self-test: the nested-`if`-ladder rule and the AST walk.
 ;: Flat-AST test helpers: the self-test builds exprs with i64-returning
-;: constructors; lint-ladder-length / lint-walk-expr take AstExpr, so wrap.
+;: constructors; lint-ladder-length takes AstExpr, so wrap.
 (define (lint-test-ladder-length [e : i64]) : i64
   (lint_core.lint-ladder-length (& (ast.ast-node-get e))))
 
@@ -25,13 +25,13 @@
   [e : i64]
   [threshold : i64]
   [acc : lint_core.LintFindings]) : lint_core.LintFindings
-  (lint_core.lint-walk-expr (& (ast.ast-node-get e)) threshold acc))
+  (lint_core.lint-walk-expr e threshold acc))
 
 (define (lint-test-walk-tail
   [e : i64]
   [threshold : i64]
   [acc : lint_core.LintFindings]) : lint_core.LintFindings
-  (lint_core.lint-walk-tail-expr (& (ast.ast-node-get e)) threshold acc))
+  (lint_core.lint-walk-tail-expr e threshold acc))
 
 (define (lint-test-var [name : String]) : i64
   (ast.ast-node-push (Var (ci.intern-generated-name (& name)))))

@@ -15,7 +15,6 @@
 ;; imports, so this adds no cycle.
 (import stdlib.arena)
 (import stdlib.io)
-(import stdlib.runtime)
 (import stdlib.string)
 
 ;; One cursor per backing store owns the append position, segment growth and
@@ -1079,7 +1078,6 @@
       (ptr-read (int->ptr (cast address : u64) : (Ptr AstMatch))))))
 
 (defenum AstExpr
-  (Spanned i64 AstSourceSpan)
   (Literal AstLiteral)
   (Var i64)
   (Binary AstBinOp i64 i64)
@@ -1230,9 +1228,9 @@
   ;; while the provenance intern ID packs the caller path (-1 means inherit)
   ;; and primary-origin path, followed by the user-facing macro name. A negative
   ;; macro name marks caller-origin syntax without adding an expansion label.
-  ;; The enclosing `Spanned` node supplies the invocation span. Keeping this
-  ;; append-only preserves every established AstExpr tag and costs one node only
-  ;; at an actual expansion boundary.
+  ;; The node's own source view (see `ast-expr-source-view-with-pools`)
+  ;; supplies the invocation span. It costs one node only at an actual
+  ;; expansion boundary.
   (MacroExpansion i64 i64 i64)
   ;; `(foreach-active [lane : i64] body...)`: inside a foreach gang, run BODY
   ;; once per active lane in increasing lane order, with the lane-number
@@ -1301,7 +1299,7 @@
 ;; a negative value indexes the sparse ReSpan records used by an exceptional
 ;; view of an already-owned semantic node (principally quasiquote splices).
 ;;
-;; `owner-node` is the Spanned wrapper whose push first established a canonical
+;; `owner-node` is the newest row when the record first established a canonical
 ;; span.  It makes suffix rollback deterministic: records are appended in node
 ;; push order and can be retired when their owner/view id is at or above a mark.
 (defstruct AstExprCanonicalSpanRecord
@@ -1360,13 +1358,6 @@
   (No)
   (Some AstSourceSpan))
 
-(defenum AstExprSpanOracleResult
-  (NotSpanned)
-  (CanonicalMatch)
-  (ReSpanMatch)
-  (MissingSidecar)
-  (UnexpectedDifference))
-
 (define ast-expr-span-record-initial-capacity : i64
   64)
 (define ast-expr-span-slot-bytes : i64
@@ -1382,11 +1373,9 @@
   (unsafe
     (ptr-read (int->ptr (ast-place-address expr) : (Ptr i64)))))
 
-;; The two provenance-bearing variants' tags, read from constructed rows so they
-;; follow AstExpr's layout instead of a handwritten copy of its variant order
+;; The provenance-bearing variant's tag, read from a constructed row so it
+;; follows AstExpr's layout instead of a handwritten copy of its variant order
 ;; (a stale copy sent MacroExpansion wrappers past span registration, #8832).
-(define ast-expr-spanned-storage-tag : i64
-  (ast-expr-storage-tag (& (Spanned 0 (ast-source-span 0 0 0 0)))))
 (define ast-expr-macro-expansion-storage-tag : i64
   (ast-expr-storage-tag (& (MacroExpansion 0 0 0))))
 (define ast-expr-span-slot-segment-bytes : i64
@@ -2141,7 +2130,7 @@
     ;; never installs, resets, grows, or rewrites an expression pool, so no
     ;; view survives a generation or exact-row mutation boundary.
     (match (ast-expr-segment-bases-shared-view expr-segment-bases id)
-      [(or (Spanned inner _) (MacroExpansion inner _ _))
+      [(MacroExpansion inner _ _)
         (if (or (< inner 0) (>= inner count) (= inner id))
           -1
           (ast-expr-semantic-node-from-bases-fuel
@@ -2162,12 +2151,6 @@
     (if (< count ast-expr-semantic-wrapper-fuel-limit)
       count
       ast-expr-semantic-wrapper-fuel-limit)))
-
-(define (ast-node-canonical-span-records-grow!) : unit
-  (ast-expr-span-table-ensure!
-    ast-node-canonical-span-records
-    node-pool-base-arena
-    (ast-expr-span-table-count ast-node-canonical-span-records)))
 
 ;; In-place rewrites of persistent nodes (#8757). A session that caches parsed
 ;; programs (the LSP, `typelisp test`, `typelisp doc`) keeps them below its AST
@@ -2275,47 +2258,75 @@
           (array-ref ast-node-protected-journal (+ at (+ words 2)))
           (array-ref ast-node-protected-journal (+ at (+ words 3))))))))
 
-(define (ast-expr-semantic-node-from-span-slot
+;; Give the row at VIEW its own source provenance: LOCATED, the span that
+;; locates errors in it, as a canonical record (rollback watermark OWNER, the
+;; newest row when it is written), and when VIEWED? a sparse ReSpan showing
+;; VIEW-SPAN that names that record (a copy made to show another view of a row
+;; keeps the row's located span without a link to the row itself).
+(defmacro (ast-expr-span-attach-impl!
+  [base-arena : Expr]
+  [span-slots : Expr]
+  [canonical-records : Expr]
+  [respan-records : Expr]
+  [view : Expr]
+  [owner : Expr]
+  [located : Expr]
+  [viewed? : Expr]
+  [view-span : Expr]) : unit
+  `(let
+    [attach-view : i64 ,view]
+    [index : i64 (ast-expr-span-table-count ,canonical-records)]
+    (when
+      (>= index (ast-expr-span-table-capacity ,canonical-records))
+      (ast-expr-span-table-ensure! ,canonical-records ,base-arena index))
+    (ast-expr-canonical-record-set!
+      ,canonical-records
+      index
+      (AstExprCanonicalSpanRecord
+        (cast attach-view : i32)
+        (cast ,owner : i32)
+        ,located))
+    (ast-expr-span-table-set-count! ,canonical-records (+ index 1))
+    (if ,viewed?
+      (let
+        [view-index : i64 (ast-expr-span-table-count ,respan-records)]
+        (when
+          (>= view-index (ast-expr-span-table-capacity ,respan-records))
+          (ast-expr-span-table-ensure! ,respan-records ,base-arena view-index))
+        (ast-expr-respan-record-set!
+          ,respan-records
+          view-index
+          (AstExprReSpan
+            (cast attach-view : i32)
+            (cast (- 0 (+ index 1)) : i32)
+            ,view-span))
+        (ast-expr-span-table-set-count! ,respan-records (+ view-index 1))
+        (ast-expr-span-slot-store!
+          ,span-slots
+          attach-view
+          (- 0 (+ view-index 1))))
+      (ast-expr-span-slot-store! ,span-slots attach-view (+ index 1)))))
+
+;; Whether SLOT, the span slot of the row at ID, is the row's own provenance
+;; rather than a copy of its expansion child's.
+(define (ast-expr-span-slot-own?
   [slot : i64]
+  [id : i64]
   [canonical-records : i64]
-  [canonical-count : i64]
-  [respans : i64]
-  [respan-count : i64]) : i64
+  [respan-records : i64]) : bool
   (if (> slot 0)
-    (let
-      [index : i64 (- slot 1)]
-      (if (>= index canonical-count)
-        -1
-        (ast-expr-packed-span-record-node canonical-records index 0)))
+    (and
+      (<= slot (ast-expr-span-table-count canonical-records))
+      (= (ast-expr-packed-span-record-node canonical-records (- slot 1) 0) id))
     (if (< slot 0)
       (let
         [index : i64 (- (- 0 slot) 1)]
-        (if (>= index respan-count)
-          -1
-          (ast-expr-packed-span-record-node respans index 1)))
-      -1)))
-
-(define (ast-expr-span-record-direct-active! [id : i64] [span : AstSourceSpan]) : unit
-  (if (>=
-    (ast-expr-span-table-count ast-node-canonical-span-records)
-    (ast-expr-span-table-capacity ast-node-canonical-span-records))
-    (ast-node-canonical-span-records-grow!)
-    unit)
-  (let
-    [index : i64 (ast-expr-span-table-count ast-node-canonical-span-records)]
-    (ast-expr-canonical-record-set!
-      ast-node-canonical-span-records
-      index
-      (AstExprCanonicalSpanRecord (cast id : i32) (cast id : i32) span))
-    (ast-expr-span-table-set-count! ast-node-canonical-span-records (+ index 1))
-    (ast-expr-span-slot-set-in-bases!
-      ast-node-span-slot-segment-bases
-      id
-      (+ index 1))))
+        (and
+          (< index (ast-expr-span-table-count respan-records))
+          (= (ast-expr-packed-span-record-node respan-records index 0) id)))
+      false)))
 
 (defmacro (ast-expr-span-note-impl!
-  [seg-bases : Expr]
-  [base-arena : Expr]
   [span-slots : Expr]
   [canonical-records : Expr]
   [respan-records : Expr]
@@ -2323,115 +2334,6 @@
   [id : Expr]
   [node : Expr]) : unit
   `(match ,node
-    [(Spanned inner span)
-      (let
-        [span-pool-len : i64 ,pool-len]
-        [inner-in-range? : bool (and (>= inner 0) (< inner span-pool-len))]
-        [inner-slot : i64
-          (if inner-in-range?
-            (ast-expr-span-slot-get-from-bases ,span-slots inner)
-            0)]
-        ;; The common push wraps a fresh semantic row: no slot yet and not a
-        ;; wrapper itself. Its tag word settles that without the sidecar or
-        ;; the wrapper walk, which would both return `inner` unchanged.
-        [fresh-semantic? : bool
-          (and
-            inner-in-range?
-            (= inner-slot 0)
-            (let
-              [inner-tag : i64
-                (unsafe
-                  (ptr-read
-                    (int->ptr
-                      (+
-                        (ptr-read
-                          (ptr-offset
-                            (int->ptr ,seg-bases : (Ptr i64))
-                            (shr inner ast-expr-node-pool-segment-shift)))
-                        (* inner (ast-expr-node-bytes)))
-                      : (Ptr i64))))]
-              (not
-                (or
-                  (= inner-tag ast-expr-spanned-storage-tag)
-                  (= inner-tag ast-expr-macro-expansion-storage-tag)))))]
-        [semantic : i64
-          (if fresh-semantic?
-            inner
-            (let
-              [stored-semantic : i64
-                (ast-expr-semantic-node-from-span-slot
-                  inner-slot
-                  ,canonical-records
-                  (ast-expr-span-table-count ,canonical-records)
-                  ,respan-records
-                  (ast-expr-span-table-count ,respan-records))]
-              (if (>= stored-semantic 0)
-                stored-semantic
-                (ast-expr-semantic-node-from-bases
-                  ,seg-bases
-                  span-pool-len
-                  inner))))]
-        (if (< semantic 0)
-          unit
-          (let
-            [slot : i64
-              (if (= semantic inner)
-                inner-slot
-                (ast-expr-span-slot-get-from-bases ,span-slots semantic))]
-            ;; Invalid slots cannot address a record outside the shared extent.
-            (if (or
-              (<= slot 0)
-              (> slot (ast-expr-span-table-count ,canonical-records)))
-              (let
-                [index : i64 (ast-expr-span-table-count ,canonical-records)]
-                (when
-                  (>= index (ast-expr-span-table-capacity ,canonical-records))
-                  (ast-expr-span-table-ensure!
-                    ,canonical-records
-                    ,base-arena
-                    index))
-                (ast-expr-canonical-record-set!
-                  ,canonical-records
-                  index
-                  (AstExprCanonicalSpanRecord
-                    (cast semantic : i32)
-                    (cast ,id : i32)
-                    span))
-                (ast-expr-span-table-set-count! ,canonical-records (+ index 1))
-                (ast-expr-span-slot-store! ,span-slots semantic (+ index 1))
-                (ast-expr-span-slot-store! ,span-slots ,id (+ index 1)))
-              (let
-                [canonical-index : i64 (- slot 1)]
-                [canonical : AstExprCanonicalSpanRecord
-                  (ast-expr-canonical-record-get
-                    ,canonical-records
-                    canonical-index)]
-                (if (and
-                  (= canonical.span.start-line span.start-line)
-                  (= canonical.span.start-col span.start-col)
-                  (= canonical.span.end-line span.end-line)
-                  (= canonical.span.end-col span.end-col))
-                  (ast-expr-span-slot-store! ,span-slots ,id slot)
-                  (let
-                    [index : i64 (ast-expr-span-table-count ,respan-records)]
-                    (when
-                      (>= index (ast-expr-span-table-capacity ,respan-records))
-                      (ast-expr-span-table-ensure!
-                        ,respan-records
-                        ,base-arena
-                        index))
-                    (ast-expr-respan-record-set!
-                      ,respan-records
-                      index
-                      (AstExprReSpan
-                        (cast ,id : i32)
-                        (cast semantic : i32)
-                        span))
-                    (ast-expr-span-table-set-count! ,respan-records (+ index 1))
-                    (ast-expr-span-slot-store!
-                      ,span-slots
-                      ,id
-                      (- 0 (+ index 1))))))))))]
     [(MacroExpansion inner _ _)
       (let
         [span-pool-len : i64 ,pool-len]
@@ -2439,25 +2341,22 @@
           (if (or (< inner 0) (>= inner span-pool-len))
             0
             (ast-expr-span-slot-get-from-bases ,span-slots inner))]
-        [semantic : i64
-          (ast-expr-semantic-node-from-span-slot
-            inner-slot
-            ,canonical-records
-            (ast-expr-span-table-count ,canonical-records)
-            ,respan-records
-            (ast-expr-span-table-count ,respan-records))]
+        [valid? : bool
+          (if (> inner-slot 0)
+            (<= inner-slot (ast-expr-span-table-count ,canonical-records))
+            (and
+              (< inner-slot 0)
+              (<= (- 0 inner-slot) (ast-expr-span-table-count ,respan-records))))]
         (ast-expr-span-slot-store!
           ,span-slots
           ,id
-          (if (< semantic 0)
-            0
-            inner-slot)))]
+          (if valid?
+            inner-slot
+            0)))]
     [_ unit]))
 
 (define (ast-expr-span-note-active! [id : i64] [node : (& AstExpr)]) : unit
   (ast-expr-span-note-impl!
-    ast-node-pool-segment-bases
-    node-pool-base-arena
     ast-node-span-slot-segment-bases
     ast-node-canonical-span-records
     ast-node-respan-records
@@ -2508,10 +2407,8 @@
       (ast-expr-span-slot-set-in-bases! ast-node-span-slot-segment-bases id 0)
       ;; Avoid a full AstExpr variant dispatch on the overwhelmingly common
       ;; non-wrapper push path. The inline tag is already in the source row
-      ;; copied above; only the two provenance-bearing variants need work.
-      (if (or
-        (= storage-tag ast-expr-spanned-storage-tag)
-        (= storage-tag ast-expr-macro-expansion-storage-tag))
+      ;; copied above; only the provenance-bearing variant needs work.
+      (if (= storage-tag ast-expr-macro-expansion-storage-tag)
         (ast-expr-span-note-active! id (& node))
         unit)
       (ast-node-pool-active-context-capture-expr!)
@@ -2581,67 +2478,24 @@
         (when
           (= (comptime (size-of (type String))) 16)
           (ptr-write! (ptr-offset dest 4) (ptr-read (ptr-offset source 4)))))
-      ;; In-place semantic rewrites retain the identity's canonical slot.  A
-      ;; copied wrapper additionally establishes its per-use view immediately;
-      ;; prefix rollback later rebuilds records in id order.
+      ;; An in-place rewrite keeps the row's own source provenance. Only an
+      ;; expansion frame without one takes its child's provenance.
       (match (& node)
-        [(Spanned _ _)
-          (let
-            [canonical-before : i64
-              (ast-expr-span-table-count ast-node-canonical-span-records)]
-            [respan-before : i64
-              (ast-expr-span-table-count ast-node-respan-records)]
+        [(MacroExpansion _ _ _)
+          (when
+            (not
+              (ast-expr-span-slot-own?
+                prior-slot
+                id
+                ast-node-canonical-span-records
+                ast-node-respan-records))
             (ast-expr-span-slot-set-in-bases!
               ast-node-span-slot-segment-bases
               id
               0)
             (ast-expr-span-note-active! id (& node))
-            (if (or
-              (>
-                (ast-expr-span-table-count ast-node-canonical-span-records)
-                canonical-before)
-              (>
-                (ast-expr-span-table-count ast-node-respan-records)
-                respan-before))
-              (ast-expr-span-table-set-monotonic!
-                ast-node-canonical-span-records
-                false)
-              unit)
             (ast-node-pool-active-context-capture-expr!))]
-        [(MacroExpansion _ _ _)
-          ;; Expansion frames delegate source ownership to their child.
-          (ast-expr-span-slot-set-in-bases!
-            ast-node-span-slot-segment-bases
-            id
-            0)
-          (ast-expr-span-note-active! id (& node))
-          (ast-node-pool-active-context-capture-expr!)]
-        [_
-          (if (< prior-slot 0)
-            (let
-              [index : i64 (- (- 0 prior-slot) 1)]
-              (if (or
-                (< index 0)
-                (>= index (ast-expr-span-table-count ast-node-respan-records)))
-                (begin
-                  (ast-expr-span-slot-set-in-bases!
-                    ast-node-span-slot-segment-bases
-                    id
-                    0)
-                  (ast-node-pool-active-context-capture-expr!))
-                (begin
-                  ;; The per-use wrapper became a new semantic identity. Its
-                  ;; prior view is now that identity's original provenance.
-                  (ast-expr-span-table-set-monotonic!
-                    ast-node-canonical-span-records
-                    false)
-                  (ast-expr-span-record-direct-active!
-                    id
-                    (__tl-project-field
-                      (ast-expr-respan-record-get ast-node-respan-records index)
-                      span))
-                  (ast-node-pool-active-context-capture-expr!))))
-            unit)]))))
+        [_ unit]))))
 
 ;: Truncate the pool back to `mark` nodes (used to discard nodes from a failed
 ;: parse). Reset to 0 between compiles so a fresh compile reuses its segments.
@@ -2885,9 +2739,6 @@
     [seg-bases : i64
       (unsafe
         (deref cell).segment-bases)]
-    [base-arena : i64
-      (unsafe
-        (deref cell).base-arena)]
     [span-slots : i64
       (unsafe
         (deref cell).span-slot-segment-bases)]
@@ -2899,8 +2750,6 @@
         (deref cell).respan-records)]
     [pool-len : i64 (ast-expr-pool-cursor-count seg-bases)]
     (ast-expr-span-note-impl!
-      seg-bases
-      base-arena
       span-slots
       canonical-records
       respan-records
@@ -3012,41 +2861,104 @@
           pool.respan-records
           (ast-expr-span-table-count pool.respan-records))))))
 
+;; The span that locates an error arising inside the row at ID: the row's own
+;; source provenance, or, for a copy made to show another source view, that of
+;; the row it copies (`ast-expr-node-pool-state-source-view-cell-ptr!`).
+(define (ast-expr-located-span-from-store
+  [expr-segment-bases : i64]
+  [span-slot-segment-bases : i64]
+  [count : i64]
+  [canonical-records : i64]
+  [respan-records : i64]
+  [id : i64]) : AstMaybeSourceSpan
+  (let
+    [cur : i64 id]
+    [fuel : i64 ast-expr-semantic-wrapper-fuel-limit]
+    [canonical-count : i64 (ast-expr-span-table-count canonical-records)]
+    [respan-count : i64 (ast-expr-span-table-count respan-records)]
+    (while (and (>= cur 0) (< cur count) (> fuel 0))
+      (let
+        [slot : i64
+          (ast-expr-span-slot-get-from-bases span-slot-segment-bases cur)]
+        (if (< slot 0)
+          (let
+            [index : i64 (- (- 0 slot) 1)]
+            (when (>= index respan-count) (return (No)))
+            (let
+              [view : i64
+                (ast-expr-packed-span-record-node respan-records index 0)]
+              [source : i64
+                (ast-expr-packed-span-record-node respan-records index 1)]
+              (cond
+                [(!= view cur) (set! cur view)]
+                [(and (< source 0) (<= (- 0 source) canonical-count))
+                  (return
+                    (Some
+                      (__tl-project-field
+                        (ast-expr-canonical-record-get
+                          canonical-records
+                          (- (- 0 source) 1))
+                        span)))]
+                [else
+                  (return
+                    (ast-expr-span-from-slot
+                      slot
+                      canonical-records
+                      canonical-count
+                      respan-records
+                      respan-count))])))
+          (return
+            (if (= slot 0)
+              (ast-expr-canonical-span-from-store
+                expr-segment-bases
+                span-slot-segment-bases
+                count
+                canonical-records
+                canonical-count
+                cur)
+              (ast-expr-span-from-slot
+                slot
+                canonical-records
+                canonical-count
+                respan-records
+                respan-count)))))
+      (-= fuel 1))
+    (No)))
+
+(define (ast-expr-node-pool-state-located-span
+  [pool : (& pool AstExprNodePoolState)]
+  [id : i64]) : AstMaybeSourceSpan
+  (ast-expr-located-span-from-store
+    pool.segment-bases
+    pool.span-slot-segment-bases
+    (ast-expr-node-pool-state-len pool)
+    pool.canonical-span-records
+    pool.respan-records
+    id))
+
+(define (ast-expr-own-span [id : i64]) : AstMaybeSourceSpan
+  (if (or (< id 0) (>= id (ast-node-pool-len)))
+    (No)
+    (if (ast-expr-span-slot-own?
+      (ast-expr-span-slot-get-from-bases ast-node-span-slot-segment-bases id)
+      id
+      ast-node-canonical-span-records
+      ast-node-respan-records)
+      (ast-expr-located-span id)
+      (No))))
+
+(define (ast-expr-located-span [id : i64]) : AstMaybeSourceSpan
+  (ast-expr-located-span-from-store
+    ast-node-pool-segment-bases
+    ast-node-span-slot-segment-bases
+    (ast-node-pool-len)
+    ast-node-canonical-span-records
+    ast-node-respan-records
+    id))
+
 (define (ast-expr-node-pool-state-canonical-span-count
   [pool : (& AstExprNodePoolState)]) : i64
   (ast-expr-span-table-count pool.canonical-span-records))
-
-(define (ast-expr-node-pool-state-span-oracle
-  [pool : (& pool AstExprNodePoolState)]
-  [id : i64]) : AstExprSpanOracleResult
-  (if (or (< id 0) (>= id (ast-expr-node-pool-state-len pool)))
-    (NotSpanned)
-    (match (ast-expr-node-pool-state-get pool id)
-      [(Spanned _ legacy-span)
-        (match (ast-expr-node-pool-state-view-span pool id)
-          [(No) (MissingSidecar)]
-          [(Some view-span)
-            (if (not (ast-source-span-eq? legacy-span view-span))
-              (UnexpectedDifference)
-              (match (ast-expr-node-pool-state-canonical-span pool id)
-                [(No) (MissingSidecar)]
-                [(Some canonical-span)
-                  (if (ast-source-span-eq? canonical-span view-span)
-                    (CanonicalMatch)
-                    (ReSpanMatch))]))])]
-      [_ (NotSpanned)])))
-
-(define (ast-expr-node-pool-state-span-oracle-ok?
-  [pool : (& AstExprNodePoolState)]) : bool
-  (let
-    [id : i64 0]
-    [ok : bool true]
-    (while (and ok (< id (ast-expr-node-pool-state-len pool)))
-      (match (ast-expr-node-pool-state-span-oracle pool id)
-        [(or (MissingSidecar) (UnexpectedDifference)) (set! ok false)]
-        [_ unit])
-      (+= id 1))
-    ok))
 
 (define (ast-expr-canonical-span [id : i64]) : AstMaybeSourceSpan
   (ast-expr-canonical-span-from-store
@@ -3128,57 +3040,20 @@
         (deref cell).respan-records)]
     [prior-slot : i64
       (ast-expr-node-pool-state-write-row-bases! seg-bases span-slots id node)]
+    ;; An in-place rewrite keeps the row's own source provenance. Only an
+    ;; expansion frame without one takes its child's provenance.
     (match node
-      [(Spanned _ _)
-        (let
-          [canonical-before : i64 (ast-expr-span-table-count canonical-records)]
-          [respan-before : i64 (ast-expr-span-table-count respan-records)]
-          (ast-expr-span-slot-set-in-bases! span-slots id 0)
-          (ast-expr-node-pool-state-note-span-cell-ptr! cell id node)
-          (when
-            (or
-              (> (ast-expr-span-table-count canonical-records) canonical-before)
-              (> (ast-expr-span-table-count respan-records) respan-before))
-            (ast-expr-span-table-set-monotonic! canonical-records false)))]
       [(MacroExpansion _ _ _)
-        (ast-expr-span-slot-set-in-bases! span-slots id 0)
-        (ast-expr-node-pool-state-note-span-cell-ptr! cell id node)]
-      [_
         (when
-          (< prior-slot 0)
-          (let
-            [index : i64 (- (- 0 prior-slot) 1)]
-            (if (or
-              (< index 0)
-              (>= index (ast-expr-span-table-count respan-records)))
-              (ast-expr-span-slot-set-in-bases! span-slots id 0)
-              (let
-                [span : AstSourceSpan
-                  (__tl-project-field
-                    (ast-expr-respan-record-get respan-records index)
-                    span)]
-                [rec-index : i64 (ast-expr-span-table-count canonical-records)]
-                (ast-expr-span-table-set-monotonic! canonical-records false)
-                (when
-                  (>=
-                    rec-index
-                    (ast-expr-span-table-capacity canonical-records))
-                  (ast-expr-span-table-ensure!
-                    canonical-records
-                    (unsafe
-                      (deref cell).base-arena)
-                    rec-index))
-                (ast-expr-canonical-record-set!
-                  canonical-records
-                  rec-index
-                  (AstExprCanonicalSpanRecord
-                    (cast id : i32)
-                    (cast id : i32)
-                    span))
-                (ast-expr-span-slot-set-in-bases! span-slots id (+ rec-index 1))
-                (ast-expr-span-table-set-count!
-                  canonical-records
-                  (+ rec-index 1))))))])))
+          (not
+            (ast-expr-span-slot-own?
+              prior-slot
+              id
+              canonical-records
+              respan-records))
+          (ast-expr-span-slot-set-in-bases! span-slots id 0)
+          (ast-expr-node-pool-state-note-span-cell-ptr! cell id node))]
+      [_ unit])))
 
 (define (ast-expr-node-pool-state-set!
   [pool : AstExprNodePoolState]
@@ -3205,7 +3080,7 @@
 ;; --- AstType node pool (segmented flat ty ids) ---
 ;; AstType's recursive children are stored as i64 ids into this pool instead of
 ;; (Box AstType), mirroring the AstExpr pool above. The pool is PERSISTENT for a
-;; compile (types live for the whole compile, never per-form like the spanned
+;; compile (types live for the whole compile, never per-form like the expression
 ;; pool); ty-node-pool-reset! clears it between compiles (REPL/LSP). The
 ;; process-global compatibility fallback is deliberately modest: normal compile
 ;; and lint entry points install state-owned pools before parsing. With
@@ -5060,17 +4935,15 @@
   [pools : AstNodePoolContext]
   [node : AstExpr]
   [span : AstSourceSpan]) : i64
-  ;; A parsed leaf and its source wrapper are published together. The wrapper
-  ;; observes the completed semantic row through the same pool cell.
+  ;; A parsed leaf and its source provenance are published together.
   (let
     [expr-cell : (MutPtr AstExprNodePoolState)
       (ast-expr-pool-cell-ptr pools.expr-pool)]
-    [inner : i64 (ast-expr-node-pool-state-push-cell-ptr! expr-cell (& node))]
-    [spanned : AstExpr (Spanned inner span)]
-    [outer : i64
-      (ast-expr-node-pool-state-push-cell-ptr! expr-cell (& spanned))]
+    [id : i64 (ast-expr-node-pool-state-push-cell-ptr! expr-cell (& node))]
+    [view : i64
+      (ast-expr-node-pool-state-source-view-cell-ptr! expr-cell id span)]
     (ast-node-pool-compat-context-sync-installed!)
-    outer))
+    view))
 
 ;; Mutate an `AstExprNodePoolState` cell directly in place from a borrowed
 ;; `AstExpr`, avoiding the 2x 72-byte cell copy (`tl_copy_chunks_9`) and
@@ -5124,9 +4997,7 @@
         (set! (deref cell).count (+ id 1))
         (ast-expr-span-slot-store! (deref cell).span-slot-segment-bases id 0))
       (when
-        (or
-          (= storage-tag ast-expr-spanned-storage-tag)
-          (= storage-tag ast-expr-macro-expansion-storage-tag))
+        (= storage-tag ast-expr-macro-expansion-storage-tag)
         (ast-expr-node-pool-state-note-span-cell-ptr! cell id node))
       id)))
 
@@ -5254,6 +5125,161 @@
     (ast-node-pool-context-expr-segment-bases pools)
     id))
 
+;; The source provenance the row at ID holds itself, as opposed to the one an
+;; expansion frame derives from its child when pushed.
+(defenum AstExprOwnProvenance
+  (Derived)
+  (Own AstSourceSpan)
+  ;; A copy made to show another source view: its located span, then the
+  ;; view span it shows.
+  (View AstSourceSpan AstSourceSpan))
+
+(define (ast-node-pool-context-expr-own-provenance
+  [pools : (& pools AstNodePoolContext)]
+  [id : i64]) : AstExprOwnProvenance
+  (let
+    [cell : (MutPtr AstExprNodePoolState)
+      (ast-expr-pool-cell-ptr pools.expr-pool)]
+    [seg-bases : i64
+      (unsafe
+        (deref cell).segment-bases)]
+    [span-slots : i64
+      (unsafe
+        (deref cell).span-slot-segment-bases)]
+    [canonical-records : i64
+      (unsafe
+        (deref cell).canonical-span-records)]
+    [respan-records : i64
+      (unsafe
+        (deref cell).respan-records)]
+    [slot : i64 (ast-expr-span-slot-get-from-bases span-slots id)]
+    [derived-slot : i64
+      (match (ast-expr-segment-bases-get seg-bases id)
+        [(MacroExpansion inner _ _)
+          (if (and (>= inner 0) (< inner id))
+            (ast-expr-span-slot-get-from-bases span-slots inner)
+            0)]
+        [_ 0])]
+    (cond
+      [(= slot derived-slot) (Derived)]
+      [(< slot 0)
+        (let
+          [record : AstExprReSpan
+            (ast-expr-respan-record-get respan-records (- (- 0 slot) 1))]
+          (if (= (cast record.view-node : i64) id)
+            (View
+              (ast-expr-respan-located-span canonical-records (& record))
+              record.span)
+            (Own record.span)))]
+      [else
+        (Own
+          (__tl-project-field
+            (ast-expr-canonical-record-get canonical-records (- slot 1))
+            span))])))
+
+;; How many source views the row at ID carries of its own: none, its own span,
+;; or a copy's located and view spans. Budgeted walks charge each view as one
+;; step, as they charged the span wrapper rows that carried them before #6927,
+;; so their limits fall where they did.
+(define (ast-node-pool-context-expr-span-view-count
+  [pools : (& pools AstNodePoolContext)]
+  [id : i64]) : i64
+  (if (< id 0)
+    0
+    (match (ast-node-pool-context-expr-own-provenance pools id)
+      [(Derived) 0]
+      [(Own _) 1]
+      [(View _ _) 2])))
+
+;; Give the row at ID, just pushed, the provenance PROVENANCE describes.
+(define (ast-node-pool-context-expr-attach-provenance!
+  [pools : (& pools AstNodePoolContext)]
+  [id : i64]
+  [provenance : (& AstExprOwnProvenance)]) : unit
+  (let
+    [cell : (MutPtr AstExprNodePoolState)
+      (ast-expr-pool-cell-ptr pools.expr-pool)]
+    (match provenance
+      [(Derived) unit]
+      [(Own span)
+        (ast-expr-span-attach-impl!
+          (unsafe
+            (deref cell).base-arena)
+          (unsafe
+            (deref cell).span-slot-segment-bases)
+          (unsafe
+            (deref cell).canonical-span-records)
+          (unsafe
+            (deref cell).respan-records)
+          id
+          id
+          span
+          false
+          span)]
+      [(View located view)
+        (ast-expr-span-attach-impl!
+          (unsafe
+            (deref cell).base-arena)
+          (unsafe
+            (deref cell).span-slot-segment-bases)
+          (unsafe
+            (deref cell).canonical-span-records)
+          (unsafe
+            (deref cell).respan-records)
+          id
+          id
+          located
+          true
+          view)])
+    (ast-node-pool-compat-context-sync-installed!)))
+
+(define (ast-node-pool-context-expr-located-span
+  [pools : (& pools AstNodePoolContext)]
+  [id : i64]) : AstMaybeSourceSpan
+  (let
+    [cell : (MutPtr AstExprNodePoolState)
+      (ast-expr-pool-cell-ptr pools.expr-pool)]
+    [seg-bases : i64
+      (unsafe
+        (deref cell).segment-bases)]
+    (ast-expr-located-span-from-store
+      seg-bases
+      (unsafe
+        (deref cell).span-slot-segment-bases)
+      (ast-expr-pool-cursor-count seg-bases)
+      (unsafe
+        (deref cell).canonical-span-records)
+      (unsafe
+        (deref cell).respan-records)
+      id)))
+
+;; The located span of the row at ID when that row holds source provenance of
+;; its own (a source view was applied to it), as opposed to none or one an
+;; expansion frame derived from its child.
+(define (ast-node-pool-context-expr-own-span
+  [pools : (& pools AstNodePoolContext)]
+  [id : i64]) : AstMaybeSourceSpan
+  (let
+    [cell : (MutPtr AstExprNodePoolState)
+      (ast-expr-pool-cell-ptr pools.expr-pool)]
+    [seg-bases : i64
+      (unsafe
+        (deref cell).segment-bases)]
+    (if (or (< id 0) (>= id (ast-expr-pool-cursor-count seg-bases)))
+      (No)
+      (if (ast-expr-span-slot-own?
+        (ast-expr-span-slot-get-from-bases
+          (unsafe
+            (deref cell).span-slot-segment-bases)
+          id)
+        id
+        (unsafe
+          (deref cell).canonical-span-records)
+        (unsafe
+          (deref cell).respan-records))
+        (ast-node-pool-context-expr-located-span pools id)
+        (No)))))
+
 (define (ast-node-pool-context-expr-view-span
   [pools : (& pools AstNodePoolContext)]
   [id : i64]) : AstMaybeSourceSpan
@@ -5320,57 +5346,14 @@
                 respan-records
                 (ast-expr-span-table-count respan-records)))])))))
 
-;; The recorded span start of expression ID packed as `(line << 32) | column`,
-;; or 0 when it has none: the view-span read for callers that only locate a
-;; source position, decoding the common packed canonical slot in place.
-(define (ast-node-pool-context-expr-span-start
-  [pools : (& pools AstNodePoolContext)]
-  [id : i64]) : i64
-  (let
-    [cell : (MutPtr AstExprNodePoolState)
-      (ast-expr-pool-cell-ptr pools.expr-pool)]
-    [span-slots : i64
-      (unsafe
-        (deref cell).span-slot-segment-bases)]
-    [canonical-records : i64
-      (unsafe
-        (deref cell).canonical-span-records)]
-    [slot : i64
-      (if (or
-        (< id 0)
-        (>=
-          id
-          (ast-expr-pool-cursor-count
-            (unsafe
-              (deref cell).segment-bases))))
-        0
-        (ast-expr-span-slot-get-from-bases span-slots id))]
-    [index : i64 (- slot 1)]
-    [coordinates : i64
-      (if (and
-        (> slot 0)
-        (< index (ast-expr-span-table-count canonical-records)))
-        (unsafe
-          (ptr-read
-            (ptr-offset
-              (int->ptr
-                (ast-expr-packed-span-record-address canonical-records index)
-                : (Ptr i64))
-              1)))
-        ast-expr-span-packed-escape-tag)]
-    (if (!= (bit-and coordinates 255) ast-expr-span-packed-escape-tag)
-      (bit-or (shl (shr coordinates 32) 32) (bit-and (shr coordinates 20) 4095))
-      (match (ast-node-pool-context-expr-view-span pools id)
-        [(Some span) (ast-source-span-start-packed span)]
-        [(No) 0]))))
-
 ;; SPAN's start packed as `(line << 32) | column`.
 (define (ast-source-span-start-packed [span : AstSourceSpan]) : i64
   (bit-or
     (shl (cast span.start-line : i64) 32)
     (bit-and (cast span.start-col : i64) 4294967295)))
 
-;; Recover the parser view that owns an expression's recorded source span.
+;; Recover the node that owns an expression's recorded source span: the node
+;; itself, or for an expansion frame the child whose provenance it shows.
 ;; Exceptional ReSpan views keep their own identity; missing or stale sidecar
 ;; entries cannot authorize a source identity.
 (define (ast-node-pool-context-expr-source-owner
@@ -5403,7 +5386,7 @@
             (ast-expr-canonical-record-get
               (unsafe
                 (deref cell).canonical-span-records)
-              (- slot 1)).owner-node
+              (- slot 1)).semantic-node
             : i64)]
         [(and
             (< slot 0)
@@ -5434,18 +5417,6 @@
   (ast-expr-span-table-count
     (unsafe
       (deref (ast-expr-pool-cell-ptr pools.expr-pool)).respan-records)))
-
-(define (ast-node-pool-context-expr-span-oracle
-  [pools : (& pools AstNodePoolContext)]
-  [id : i64]) : AstExprSpanOracleResult
-  (ast-expr-node-pool-state-span-oracle
-    (& (ast-expr-pool-cell-read pools.expr-pool))
-    id))
-
-(define (ast-node-pool-context-expr-span-oracle-ok?
-  [pools : (& pools AstNodePoolContext)]) : bool
-  (ast-expr-node-pool-state-span-oracle-ok?
-    (& (ast-expr-pool-cell-read pools.expr-pool))))
 
 (define (ast-node-pool-context-expr-set!
   [pools : AstNodePoolContext]
@@ -7699,8 +7670,25 @@
   minimum-one
   compiler-dense-list-unused-shared-zero-storage)
 
-(define (ast-expr-spanned [inner : i64] [span : AstSourceSpan]) : i64
-  (ast-node-push (Spanned inner span)))
+(define (ast-expr-source-view [node : i64] [span : AstSourceSpan]) : i64
+  (if ast-node-pool-compat-context-explicit?
+    (ast-expr-source-view-with-pools
+      (& (array-ref ast-node-pool-compat-context-cell 0))
+      node
+      span)
+    (let
+      [state : AstExprNodePoolState (ast-node-pool-state-capture)]
+      [view : i64
+        (ast-expr-node-pool-state-source-view-cell-ptr!
+          (unsafe
+            (int->ptr (ast-place-address state) : (MutPtr AstExprNodePoolState)))
+          node
+          span)]
+      (set! ast-node-pool-count state.count)
+      (set! ast-node-pool-storage-arena state.storage-arena)
+      (set! ast-node-pool-segment-count state.segment-count)
+      (ast-node-pool-active-context-capture-expr!)
+      view)))
 
 ;; A checked boundary keeps the invocation and definition paths in their
 ;; original lanes. Middle lane 1 means clean, 2 means pending. Ordinary pairs
@@ -8079,7 +8067,6 @@
     [p : Expr on-pattern]
     [x : ExprList contexts]
     `(match ,expr
-      [(AstExpr.Spanned a _) (ast-fold-1 ,c ,s ,e a ,@x)]
       [(or (AstExpr.Literal _) (AstExpr.Var _)) ,s]
       [(AstExpr.Binary _ a b) (ast-fold-2 ,c ,s ,e a b ,@x)]
       [(AstExpr.Unary _ a) (ast-fold-1 ,c ,s ,e a ,@x)]
@@ -8428,7 +8415,6 @@
     [p : Expr on-pattern]
     [x : ExprList contexts]
     `(match ,expr
-      [(AstExpr.Spanned a span) (AstExpr.Spanned (,e ,@x a) span)]
       [(AstExpr.Literal lit) (AstExpr.Literal (,on-literal ,@x lit))]
       [(AstExpr.Var name) (AstExpr.Var name)]
       [(AstExpr.Binary op a b) (AstExpr.Binary op (,e ,@x a) (,e ,@x b))]
@@ -8698,7 +8684,6 @@
 ;; diagnostics and reports that name an expression's kind.
 (define (ast-expr-kind-name [expr : (& AstExpr)]) : String
   (match expr
-    [(AstExpr.Spanned _ _) "spanned"]
     [(AstExpr.Literal _) "literal"]
     [(AstExpr.Var _) "var"]
     [(AstExpr.Binary _ _ _) "binary"]
@@ -8901,8 +8886,7 @@
 
 ;; A copy of one node that owns its payloads: fresh child lists and boxes, and
 ;; clones of every type, pattern, literal and byte string, over the same child
-;; ids. A `Spanned` node's span is the one payload the walk does not visit, so
-;; it is cloned here.
+;; ids.
 (defmacro (ast-child-clone-pattern [pattern : Expr]) : Expr
   `(clone-ast-pattern (& ,pattern)))
 
@@ -8913,18 +8897,14 @@
   `(string.copy (& ,bytes)))
 
 (define (ast-expr-clone-node [expr : (& AstExpr)]) : AstExpr
-  (match expr
-    [(AstExpr.Spanned inner span)
-      (AstExpr.Spanned inner (clone-ast-source-span span))]
-    [_
-      (ast-expr-map-children
-        (owned_view.compiler-owned-reference-shared-view expr)
-        ast-child-keep
-        ast-child-keep
-        ast-child-keep
-        ast-child-clone-pattern
-        ast-child-clone-literal
-        ast-child-clone-bytes)]))
+  (ast-expr-map-children
+    (owned_view.compiler-owned-reference-shared-view expr)
+    ast-child-keep
+    ast-child-keep
+    ast-child-keep
+    ast-child-clone-pattern
+    ast-child-clone-literal
+    ast-child-clone-bytes))
 
 (defmacro (ast-expr-child-push-expr! [out : Expr] [child : Expr]) : Expr
   `(ast-expr-child-list-push ,out (AstExprChild.Expr ,child)))
@@ -9158,11 +9138,6 @@
     [ty : Expr on-type]
     [x : ExprList contexts]
     `(match ,left
-      [(AstExpr.Spanned a0 s0)
-        (match ,r
-          [(AstExpr.Spanned b0 s1)
-            (and (,e ,@x a0 b0) (ast-source-span-eq? s0 s1))]
-          [_ false])]
       [(AstExpr.Literal a0)
         (match ,r
           [(AstExpr.Literal b0) (,on-literal ,@x (& a0) (& b0))]
@@ -10171,24 +10146,150 @@
 (define (ast-expr-string-data [value : i64]) : i64
   (ast-node-push (StringData value)))
 
-(define (ast-expr-syscall [args : AstExprList]) : i64
-  (ast-node-push (Syscall args)))
-
-(define (ast-expr-spanned-with-pools
-  [pools : (& pools AstNodePoolContext)]
-  [inner : i64]
+;; Show SPAN as the source view of NODE in the pool at CELL and return the row
+;; that carries it. NODE keeps the view when it already shows SPAN or has no
+;; provenance of its own yet (SPAN becomes its own provenance, recorded for
+;; rollback under the newest row). A NODE that already shows another span of
+;; its own is copied to a fresh row whose sparse ReSpan shows SPAN; NODE's own
+;; provenance still locates errors in the copy (`ast-expr-located-span`).
+(define (ast-expr-node-pool-state-source-view-cell-ptr!
+  [cell : (MutPtr AstExprNodePoolState)]
+  [node : i64]
   [span : AstSourceSpan]) : i64
-  (ast-node-pool-context-expr-push-borrowed pools (& (Spanned inner span))))
+  (let
+    [seg-bases : i64
+      (unsafe
+        (deref cell).segment-bases)]
+    [span-slots : i64
+      (unsafe
+        (deref cell).span-slot-segment-bases)]
+    [canonical-records : i64
+      (unsafe
+        (deref cell).canonical-span-records)]
+    [respan-records : i64
+      (unsafe
+        (deref cell).respan-records)]
+    [pool-len : i64 (ast-expr-pool-cursor-count seg-bases)]
+    [node-slot : i64 (ast-expr-span-slot-get-from-bases span-slots node)]
+    [shown? : bool
+      (match (if (= node-slot 0)
+        (ast-expr-canonical-span-from-store
+          seg-bases
+          span-slots
+          pool-len
+          canonical-records
+          (ast-expr-span-table-count canonical-records)
+          node)
+        (ast-expr-span-from-slot
+          node-slot
+          canonical-records
+          (ast-expr-span-table-count canonical-records)
+          respan-records
+          (ast-expr-span-table-count respan-records)))
+        [(Some shown) (ast-source-span-eq? shown span)]
+        [(No) false])]
+    [own? : bool
+      (ast-expr-span-slot-own? node-slot node canonical-records respan-records)]
+    ;; A row showing a span through a slot it does not own (an expansion
+    ;; marker's copy of its child's slot) still takes the span as its own.
+    (cond
+      [(and shown? (or own? (= node-slot 0))) node]
+      [(not own?)
+        (ast-expr-span-attach-impl!
+          (unsafe
+            (deref cell).base-arena)
+          span-slots
+          canonical-records
+          respan-records
+          node
+          (- pool-len 1)
+          span
+          false
+          span)
+        node]
+      [else
+        (let
+          [located : AstSourceSpan
+            (match (ast-expr-located-span-from-store
+              seg-bases
+              span-slots
+              pool-len
+              canonical-records
+              respan-records
+              node)
+              [(Some found) found]
+              [(No) span])]
+          [row : AstExpr (ast-expr-segment-bases-get seg-bases node)]
+          [copy : i64 (ast-expr-node-pool-state-push-cell-ptr! cell (& row))]
+          (ast-expr-span-attach-impl!
+            (unsafe
+              (deref cell).base-arena)
+            (unsafe
+              (deref cell).span-slot-segment-bases)
+            (unsafe
+              (deref cell).canonical-span-records)
+            (unsafe
+              (deref cell).respan-records)
+            copy
+            copy
+            located
+            true
+            span)
+          copy)])))
 
-;; Transitional per-use source view.  The legacy wrapper remains observable for
-;; #6329's dual-read migration, while the pool push records either the first
-;; canonical span or a sparse ReSpan without changing the semantic node's
-;; canonical provenance.
 (define (ast-expr-source-view-with-pools
-  [pools : AstNodePoolContext]
-  [inner : i64]
+  [pools : (& pools AstNodePoolContext)]
+  [node : i64]
   [span : AstSourceSpan]) : i64
-  (ast-expr-spanned-with-pools pools inner span))
+  (let
+    [view : i64
+      (ast-expr-node-pool-state-source-view-cell-ptr!
+        (ast-expr-pool-cell-ptr pools.expr-pool)
+        node
+        span)]
+    (ast-node-pool-compat-context-sync-installed!)
+    view))
+
+;; Show the source views the row at FROM holds itself on NODE, a row built
+;; from it: FROM's located span, then, when it differs, FROM's view span. Returns the
+;; row that shows them (`ast-expr-source-view-with-pools`).
+(define (ast-expr-copy-source-views-with-pools
+  [pools : (& pools AstNodePoolContext)]
+  [from : i64]
+  [node : i64]) : i64
+  (match (ast-node-pool-context-expr-own-span pools from)
+    [(No) node]
+    [(Some located)
+      (let
+        [view : AstSourceSpan
+          (match (ast-node-pool-context-expr-view-span pools from)
+            [(Some span) span]
+            [(No) located])]
+        [inner : i64 (ast-expr-source-view-with-pools pools node located)]
+        (if (ast-source-span-eq? located view)
+          inner
+          (ast-expr-source-view-with-pools pools inner view)))]))
+
+;; `ast-expr-copy-source-views-with-pools` over the installed pool, without
+;; building a pool context.
+(define (ast-expr-copy-source-views [from : i64] [node : i64]) : i64
+  (if ast-node-pool-compat-context-explicit?
+    (ast-expr-copy-source-views-with-pools
+      (& (array-ref ast-node-pool-compat-context-cell 0))
+      from
+      node)
+    (match (ast-expr-own-span from)
+      [(No) node]
+      [(Some located)
+        (let
+          [view : AstSourceSpan
+            (match (ast-expr-view-span from)
+              [(Some span) span]
+              [(No) located])]
+          [inner : i64 (ast-expr-source-view node located)]
+          (if (ast-source-span-eq? located view)
+            inner
+            (ast-expr-source-view inner view)))])))
 
 (define (ast-expr-binary-with-pools
   [pools : AstNodePoolContext]
@@ -11678,31 +11779,6 @@
               (shr index ast-expr-node-pool-segment-shift)))]
         (int->ptr (+ base (* index ast-expr-span-slot-bytes)) : (MutPtr i32))))))
 
-;; Compaction reconstructs provenance from wrapper rows, never from the source
-;; span sidecar. Only the consuming caller retires that sidecar before walking.
-;; Every slot segment is a whole, aligned allocation, so its unused tail is also
-;; writable. Clear it unconditionally: fresh-allocation zeroing can skip reused
-;; live storage while the current arena is still virgin.
-(define (ast-compaction-forwarding-slots-clear!
-  [source-pools : (& AstNodePoolContext)]) : unit
-  (let
-    [source : AstExprNodePoolState
-      (ast-expr-pool-cell-read source-pools.expr-pool)]
-    (for [segment (iterator.range 0 source.segment-count)]
-      (let
-        [first : i64 (* segment ast-expr-node-pool-segment-size)]
-        [base : i64
-          (unsafe
-            (ptr-read
-              (ptr-offset
-                (int->ptr source.span-slot-segment-bases : (Ptr i64))
-                segment)))]
-        (unsafe
-          (runtime.mem-fill8
-            (int->ptr (+ base (* first ast-expr-span-slot-bytes)) : (MutPtr u8))
-            (/ ast-expr-span-slot-segment-bytes 8)
-            0))))))
-
 ;; Compile-profile-only reachability census for the per-declaration macro
 ;; generation copy-out.  The copy walk is the ownership authority: ids below
 ;; the declaration's entry bases are source/shared references, while the first
@@ -11852,6 +11928,96 @@
   [remap : (& remap AstProgramCompactionRemap)]
   [node : (& AstType)]) : i64
   (ast-type-pool-cell-push! remap.dest-pools.type-pool node))
+
+;; A forwarding-map entry is the destination id plus this tag. Below it, a
+;; consumed source slot still holds that id's source provenance (an expression
+;; or span-record count never reaches 2^30).
+(define ast-compaction-forwarded-tag : i64
+  1073741824)
+
+;; Give the destination row NEW-ID the provenance SLOT gives the source row at
+;; ID. A pushed expansion frame already took its child's.
+;; The located span a ReSpan RECORD names through its canonical record.
+(define (ast-expr-respan-located-span
+  [canonical-records : i64]
+  [record : (& AstExprReSpan)]) : AstSourceSpan
+  (let
+    [source : i64 (cast record.semantic-node : i64)]
+    (if (and
+      (< source 0)
+      (<= (- 0 source) (ast-expr-span-table-count canonical-records)))
+      (__tl-project-field
+        (ast-expr-canonical-record-get canonical-records (- (- 0 source) 1))
+        span)
+      record.span)))
+
+(define (ast-compaction-copy-provenance!
+  [remap : (& remap AstProgramCompactionRemap)]
+  [id : i64]
+  [slot : i64]
+  [new-id : i64]) : unit
+  (when
+    (!= slot 0)
+    (let
+      [source : AstExprNodePoolState
+        (ast-expr-pool-cell-read remap.source-pools.expr-pool)]
+      (if (> slot 0)
+        (let
+          [record : AstExprCanonicalSpanRecord
+            (ast-expr-canonical-record-get
+              source.canonical-span-records
+              (- slot 1))]
+          (when
+            (or
+              (= (cast record.semantic-node : i64) id)
+              (!=
+                (ast-expr-storage-tag
+                  (& (ast-expr-segment-bases-get source.segment-bases id)))
+                ast-expr-macro-expansion-storage-tag))
+            (ast-compaction-attach-dest-span!
+              remap
+              new-id
+              record.span
+              false
+              record.span)))
+        (let
+          [record : AstExprReSpan
+            (ast-expr-respan-record-get source.respan-records (- (- 0 slot) 1))]
+          (when
+            (= (cast record.view-node : i64) id)
+            (ast-compaction-attach-dest-span!
+              remap
+              new-id
+              (ast-expr-respan-located-span
+                source.canonical-span-records
+                (& record))
+              true
+              record.span)))))))
+
+(define (ast-compaction-attach-dest-span!
+  [remap : (& remap AstProgramCompactionRemap)]
+  [view : i64]
+  [located : AstSourceSpan]
+  [viewed? : bool]
+  [view-span : AstSourceSpan]) : unit
+  (let
+    [cell : (MutPtr AstExprNodePoolState)
+      (ast-expr-pool-cell-ptr remap.dest-pools.expr-pool)]
+    (ast-expr-span-attach-impl!
+      (unsafe
+        (deref cell).base-arena)
+      (unsafe
+        (deref cell).span-slot-segment-bases)
+      (unsafe
+        (deref cell).canonical-span-records)
+      (unsafe
+        (deref cell).respan-records)
+      view
+      view
+      located
+      viewed?
+      view-span)
+    (ast-node-pool-compat-context-sync-installed!)))
 
 (define (ast-compaction-remap-dest-expr-set!
   [remap : (& remap AstProgramCompactionRemap)]
@@ -12390,10 +12556,10 @@
           (unsafe
             (ptr-read slot))]
         [persist? : bool remap.persist-in-place]
-        (if (> cached 0)
+        (if (>= (cast cached : i64) ast-compaction-forwarded-tag)
           (if persist?
             id
-            (cast (- cached 1) : i64))
+            (- (cast cached : i64) ast-compaction-forwarded-tag))
           (if persist?
             ;; Mark BEFORE descending: a shared subgraph reached twice must
             ;; return its id on the second visit rather than rebuild, and a
@@ -12407,7 +12573,7 @@
               [_mark : unit
                 (begin
                   (unsafe
-                    (ptr-write! slot (cast 1 : i32)))
+                    (ptr-write! slot (cast ast-compaction-forwarded-tag : i32)))
                   (cfg
                     compile-profile
                     (ast-compaction-profile-note-survivor-expr!)))]
@@ -12420,6 +12586,14 @@
               (ast-compaction-remap-dest-expr-set! remap id owned-expr)
               id)
             (let
+              ;; A consuming walk reads the provenance before forwarding
+              ;; overwrites this id's slot.
+              [source-slot : i64
+                (ast-expr-span-slot-get-from-bases
+                  (__tl-project-field
+                    (ast-expr-pool-cell-read remap.source-pools.expr-pool)
+                    span-slot-segment-bases)
+                  id)]
               [new-expr : AstExpr
                 (ast-compaction-remap-expr
                   remap
@@ -12428,8 +12602,11 @@
                     id))]
               [new-id : i64
                 (ast-compaction-remap-dest-expr-push remap new-expr)]
+              (ast-compaction-copy-provenance! remap id source-slot new-id)
               (unsafe
-                (ptr-write! slot (cast (+ new-id 1) : i32)))
+                (ptr-write!
+                  slot
+                  (cast (+ new-id ast-compaction-forwarded-tag) : i32)))
               new-id)))))))
 
 (define (ast-string-same-storage? [left : (& left str)] [right : (& right str)]) : bool
@@ -12659,7 +12836,7 @@
               (match (ptr-read ptr)
                 ;; These common rows carry only IDs or scalars. Every other
                 ;; variant goes through the exhaustive AST payload copier.
-                [(or (Spanned _ _) (Var _) (Binary _ _ _) (Unary _ _) (If _ _ _)
+                [(or (Var _) (Binary _ _ _) (Unary _ _) (If _ _ _)
                      (StructGet _ _) (BoxGet _) (Borrow _ _ _))
                   unit]
                 [(Call callee args)
@@ -12766,9 +12943,6 @@
     [dest-arena : i64 (ast-node-pool-context-base-arena dest-pools)]
     [out-program : AstProgram
       (begin
-        (when
-          consume-source-spans?
-          (ast-compaction-forwarding-slots-clear! (& source-pools)))
         (unsafe
           (arena.tl_arena_set dest-arena))
         (let
@@ -12944,55 +13118,9 @@
     [(Slice _) 37]
     [(Invalidate _ _) 39]))
 
-;; The expression a source-span wrapper at ID wraps, or -1 when the node at ID
-;; is not one. Readers peel a wrapper through this and read its span from the
-;; sidecar (ast-expr-view-span), so they never match the wrapper variant.
-(define (ast-expr-span-wrapper-inner [id : i64]) : i64
-  (match (ast-node-get id)
-    [(Spanned inner _) inner]
-    [_ -1]))
-
-;; The same for a node the caller already holds.
-(define (ast-expr-ref-span-wrapper-inner [expr : (& AstExpr)]) : i64
-  (match expr
-    [(Spanned inner _) inner]
-    [_ -1]))
-
-;; The inner id of the source-span wrapper at ID, or -1 when ID is not one,
-;; read through the row's tag and inner-id words without copying the row.
-(defmacro (ast-expr-segment-bases-span-wrapper-inner
-  [segment-bases : Expr]
-  [id : Expr]) : Expr
-  `(let
-    [wrapper-bases : i64 ,segment-bases]
-    [wrapper-id : i64 ,id]
-    (if (< wrapper-id 0)
-      -1
-      (let
-        [row : (Ptr i64)
-          (unsafe
-            (int->ptr
-              (+
-                (ptr-read
-                  (ptr-offset
-                    (int->ptr wrapper-bases : (Ptr i64))
-                    (shr wrapper-id ast-expr-node-pool-segment-shift)))
-                (* wrapper-id (ast-expr-node-bytes)))
-              : (Ptr i64)))]
-        (if (=
-          (unsafe
-            (ptr-read row))
-          ast-expr-spanned-storage-tag)
-          (unsafe
-            (ptr-read (ptr-offset row 1)))
-          -1)))))
-
-;; The id under the source-span wrappers at ID, and under macro-expansion
-;; wrappers too when EXPANSIONS?, read in place without copying wrapper rows.
-(define (ast-expr-segment-bases-peel-id
-  [segment-bases : i64]
-  [id : i64]
-  [expansions? : bool]) : i64
+;; The id under the macro-expansion wrappers at ID, read in place without
+;; copying wrapper rows.
+(define (ast-expr-segment-bases-peel-id [segment-bases : i64] [id : i64]) : i64
   (let
     [cur : i64 id]
     (while (>= cur 0)
@@ -13006,17 +13134,13 @@
                   (shr cur ast-expr-node-pool-segment-shift)))
               (* cur (ast-expr-node-bytes)))
             : (Ptr AstExpr))))
-        [(Spanned next _) (set! cur next)]
-        [(MacroExpansion next _ _)
-          (if expansions?
-            (set! cur next)
-            (return cur))]
+        [(MacroExpansion next _ _) (set! cur next)]
         [_ (return cur)]))
     cur))
 
 (define (ast-expr-unspan [expr : (& AstExpr)]) : AstExpr
   (match expr
-    [(or (Spanned inner-id _) (MacroExpansion inner-id _ _))
+    [(MacroExpansion inner-id _ _)
       (ast-expr-unspan (& (ast-node-get inner-id)))]
     [_ (owned_view.compiler-owned-reference-shared-view expr)]))
 
@@ -13037,7 +13161,7 @@
     (while true
       ;; Only Copy wrapper IDs survive reassignment of this shallow snapshot.
       (match (& current)
-        [(or (Spanned inner-id _) (MacroExpansion inner-id _ _))
+        [(MacroExpansion inner-id _ _)
           (set!
             current
             (ast-expr-segment-bases-shared-view segment-bases inner-id))]

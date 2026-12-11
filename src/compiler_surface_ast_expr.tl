@@ -368,10 +368,6 @@
     [expr : (& ast.AstExpr)])
     (:cold) : unit
     (match (owned_view.compiler-owned-reference-shared-view expr)
-      [(Spanned inner span)
-        (codec.surface-ast-write-i64! out 0)
-        (codec.surface-ast-write-i64! out inner)
-        (codec.surface-ast-write-span! out span)]
       [(Literal literal)
         (codec.surface-ast-write-i64! out 1)
         (codec.surface-ast-write-literal! out context (& literal))]
@@ -785,10 +781,6 @@
   (let
     [tag : i64 (codec.surface-ast-read-i64! reader)]
     (cond
-      [(= tag 0)
-        (Spanned
-          (codec.surface-ast-read-i64! reader)
-          (codec.surface-ast-read-span! reader))]
       [(= tag 1) (Literal (codec.surface-ast-read-literal! reader))]
       [(= tag 2) (Var (codec.surface-ast-read-name! reader))]
       [(= tag 3)

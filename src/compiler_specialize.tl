@@ -59,7 +59,7 @@
 ;; template is identified by its module and name, and its instances take its
 ;; place, in its module (#8597).
 (defenum SpecTemplate
-  (Item i64 i64 i64 ast.AstParamList ast.AstType ast.AstExpr bool))
+  (Item i64 i64 i64 ast.AstParamList ast.AstType i64 bool))
 
 ;; Templates are collected once per program and then only counted and indexed,
 ;; so the collection is one contiguous buffer plus a live count.
@@ -753,26 +753,50 @@
 
 (define (spec-diagnostic-at-expr
   [kind : cdiag.CompilerEmissionKind]
-  [expr : (& ast.AstExpr)]
+  [_expr : (& ast.AstExpr)]
   [message : String])
   (:cold) : cdiag.CompilerDiagnostic
   (cdiag.compiler-diagnostic-emission
     kind
-    (match expr
-      [(Spanned _ span)
-        (cdiag.compiler-diagnostic-from-ast-span "" span message)]
-      [_ (cdiag.compiler-diagnostic-at-start "" message)])))
+    (cdiag.compiler-diagnostic-at-start "" message)))
+
+;; A diagnostic at expression ID, located by its own source view when it has
+;; one.
+(define (spec-diagnostic-at-expr-id
+  [kind : cdiag.CompilerEmissionKind]
+  [owner : (& owner SpecOwnerContext)]
+  [id : i64]
+  [message : String])
+  (:cold) : cdiag.CompilerDiagnostic
+  (cdiag.compiler-diagnostic-emission
+    kind
+    (match (spec-expr-id-own-view owner id)
+      [(Some span) (cdiag.compiler-diagnostic-from-ast-span "" span message)]
+      [(None) (cdiag.compiler-diagnostic-at-start "" message)])))
+
+;; The source view expression ID holds of its own.
+(define (spec-expr-id-own-view [owner : (& owner SpecOwnerContext)] [id : i64]) : SpecMaybeSourceSpan
+  (match (ast.ast-node-pool-context-expr-own-span
+    (& (array-ref owner.pools 0))
+    id)
+    [(Some _)
+      (match (ast.ast-node-pool-context-expr-view-span
+        (& (array-ref owner.pools 0))
+        id)
+        [(Some span) (Some span)]
+        [(No) (None)])]
+    [(No) (None)]))
 
 (define (spec-expr-maybe-span-with-owner
   [owner : (& owner SpecOwnerContext)]
-  [expr : (& ast.AstExpr)]) : SpecMaybeSourceSpan
-  (match expr
-    [(Spanned _ span) (Some span)]
-    [(or (Unary _ inner) (Ann inner _) (Cast inner _) (Borrow _ _ inner))
-      (spec-expr-maybe-span-with-owner
-        owner
-        (& (spec-owner-expr-get owner inner)))]
-    [_ (None)]))
+  [id : i64]) : SpecMaybeSourceSpan
+  (match (spec-expr-id-own-view owner id)
+    [(Some span) (Some span)]
+    [(None)
+      (match (spec-owner-expr-get owner id)
+        [(or (Unary _ inner) (Ann inner _) (Cast inner _) (Borrow _ _ inner))
+          (spec-expr-maybe-span-with-owner owner inner)]
+        [_ (None)])]))
 
 (define (spec-expr-list-maybe-span-at-with-owner
   [owner : (& owner SpecOwnerContext)]
@@ -780,7 +804,7 @@
   (for [index (iterator.range 0 (ast.ast-expr-list-len exprs))]
     (match (spec-expr-maybe-span-with-owner
       owner
-      (& (spec-owner-expr-get owner (ast.ast-expr-list-get exprs index 0))))
+      (ast.ast-expr-list-get exprs index 0))
       [(Some span) (return (Some span))]
       [(None) unit]))
   (None))
@@ -795,9 +819,7 @@
   [decl : (& ast.AstDecl)]) : SpecMaybeSourceSpan
   (match decl
     [(or (Def _ _ _ body) (DefFn _ _ _ _ body _) (DefMacro _ _ _ _ body))
-      (spec-expr-maybe-span-with-owner
-        owner
-        (& (spec-owner-expr-get owner body)))]
+      (spec-expr-maybe-span-with-owner owner body)]
     [(Test _ _ _ span) (Some span)]
     [(Unsafe inner-box)
       (spec-decl-maybe-span-with-owner owner (& (deref inner-box)))]
@@ -1458,7 +1480,7 @@
             name
             params
             ret
-            (ast.ast-node-pool-context-expr-get pools body-box)
+            body-box
             (ast.ast-decl-meta-cold? (& decl-meta))))
         (None))]
     [(Unsafe inner-box)
@@ -3031,9 +3053,10 @@
             [_
               (Err
                 (box
-                  (spec-diagnostic-at-expr
+                  (spec-diagnostic-at-expr-id
                     (GeneratedIdentity)
-                    (& head-expr)
+                    owner
+                    head-id
                     "generated-decl: key expression must evaluate to String")))])]
         [(Err diag) (Err diag)]))))
 
@@ -4395,9 +4418,10 @@
                       [_
                         (Err
                           (box
-                            (spec-diagnostic-at-expr
+                            (spec-diagnostic-at-expr-id
                               (SpecializationArgument)
-                              (& arg)
+                              (spec-state-owner state)
+                              arg-id
                               (str_cat.str-cat
                                 "comptime argument '"
                                 (spec_ci.intern-compat-state-str
@@ -4424,9 +4448,10 @@
                         [(Err diag) (Err diag)])
                       (Err
                         (box
-                          (spec-diagnostic-at-expr
+                          (spec-diagnostic-at-expr-id
                             (SpecializationArgument)
-                            (& arg)
+                            (spec-state-owner state)
+                            arg-id
                             (str_cat.str-cat
                               "comptime argument '"
                               (spec_ci.intern-compat-state-str
@@ -4666,7 +4691,23 @@
 
 ;; Rewrites template calls inside `expr-id`, preserving physical identity
 ;; (zero node-pool pushes and zero list/box allocations) on unchanged subtrees.
+;; A rewritten node shows the source views of the node it replaces.
 (define (spec-rewrite-expr
+  [templates : (& templates SpecTemplateEnv)]
+  [state : (&mut state SpecState)]
+  [expr-id : i64]) : ResultSpecSubExpr
+  (match (spec-rewrite-expr-node templates state expr-id)
+    [(Ok rewritten)
+      (Ok
+        (if (= rewritten expr-id)
+          rewritten
+          (ast.ast-expr-copy-source-views-with-pools
+            (& (spec-state-pools state))
+            expr-id
+            rewritten)))]
+    [(Err diag) (Err diag)]))
+
+(define (spec-rewrite-expr-node
   [templates : (& templates SpecTemplateEnv)]
   [state : (&mut state SpecState)]
   [expr-id : i64]) : ResultSpecSubExpr
@@ -5006,23 +5047,34 @@
     (spec-owner-expr-get owner expr-id)
     (owned_view.compiler-owned-reference-shared-view expr)))
 
-;: Applies a specialization's type and value bindings to `expr` in one walk
-;: that rebuilds each node once. A type failure ends the walk. A value failure
-;: is held while the walk goes on checking types, because a type failure
-;: anywhere in the body outranks it: these were once two passes, types over the
-;: whole body first.
+;: Applies a specialization's type and value bindings to the template body
+;: BODY-ID in one walk that rebuilds each node once. A type failure ends the
+;: walk. A value failure is held while the walk goes on checking types, because
+;: a type failure anywhere in the body outranks it: these were once two passes,
+;: types over the whole body first.
 (define (spec-substitute-expr-with-owner
   [owner : (& owner SpecOwnerContext)]
-  [expr : (& ast.AstExpr)]
+  [body-id : i64]
   [subs : (& subs SpecSubst)]) : ResultSpecSubExpr
   (let
     [walk : SpecSubstWalk
       (SpecSubstWalk (None) (ast.ast-expr-child-list-with-capacity 16))]
     [rewritten : i64
       (try
-        (spec-substitute-walk-node-with-owner owner subs (&mut walk) -1 expr))]
+        (spec-substitute-walk-node-with-owner
+          owner
+          subs
+          (&mut walk)
+          -1
+          (& (spec-owner-expr-get owner body-id))))]
     (match walk.held
-      [(None) (Ok rewritten)]
+      ;; The instance body is a new row that shows the template body's views.
+      [(None)
+        (Ok
+          (ast.ast-expr-copy-source-views-with-pools
+            (& (spec-owner-pools owner))
+            body-id
+            rewritten))]
       [(Held diag) (Err diag)])))
 
 (define (spec-substitute-walk-resource-with-owner
@@ -5250,7 +5302,7 @@
               expr-id)))]
       ;; A borrow's lifetime is not an expression child; its operand and a
       ;; source wrapper's inner node are type syntax.
-      [(or (Spanned _ _) (Borrow _ _ _))
+      [(Borrow _ _ _)
         (let
           [ids : ast.AstExprList (ast.ast-expr-ref-child-ids (& expr))]
           [inner : i64 (ast.ast-expr-list-get (& ids) 0 -1)]

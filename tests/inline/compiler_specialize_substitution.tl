@@ -185,8 +185,9 @@
             cbi.compiler-builtin-id-fix-x
             (I64 5)
             (spec.spec-value-subst-new)))]
+      [body-id : i64 (spec.spec-owner-expr-push (& owner) (& body))]
       [rows-before-walk : i64 (ast.ast-node-pool-context-expr-len pools)]
-      (match (spec.spec-substitute-expr-with-owner (& owner) (& body) (& subs))
+      (match (spec.spec-substitute-expr-with-owner (& owner) body-id (& subs))
         [(Ok result)
           (begin
             (test.assert-true

@@ -3126,22 +3126,6 @@
     (selfhost-lint-unsafe-surface-cache-release!)
     findings))
 
-(define (selfhost-lint-source-with-roots-and-cfg
-  [path : String]
-  [source : String]
-  [stdlib-roots : lint_svec.Vec]
-  [cfgs : sym_i64_env.SymI64Env]) : lint_core.LintFindings
-  (selfhost-lint-source-with-roots-and-all-options-with-cfg
-    path
-    source
-    stdlib-roots
-    cfgs
-    false
-    false
-    false
-    false
-    false))
-
 ;; Package-level dead-code linting records top-level declarations as graph nodes.
 ;; Library packages expose every top-level declaration as API roots. Binary
 ;; packages report declarations unreachable from entry/test/generated roots.
@@ -3534,11 +3518,12 @@
       (selfhost-lint-dead-ref-add-raw refs name))))
 
 (define (selfhost-lint-dead-expr-span [expr-id : i64]) : ast.AstSourceSpan
-  (if (< (ast.ast-expr-span-wrapper-inner expr-id) 0)
-    (lint_core.lint-no-span)
-    (match (ast.ast-expr-view-span expr-id)
-      [(Some span) span]
-      [(No) (lint_core.lint-no-span)])))
+  (match (ast.ast-expr-own-span expr-id)
+    [(No) (lint_core.lint-no-span)]
+    [(Some _)
+      (match (ast.ast-expr-view-span expr-id)
+        [(Some span) span]
+        [(No) (lint_core.lint-no-span)])]))
 
 (define (selfhost-lint-dead-find-prefix-from
   [source : (& source str)]

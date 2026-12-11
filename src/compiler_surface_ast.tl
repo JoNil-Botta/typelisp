@@ -74,6 +74,11 @@
 (define surface-ast-magic : i64
   3544386045472754772)
 (define surface-ast-schema-version : i64
+  ;; 24: AstExpr tag 0 (the removed `Spanned` source-span wrapper) is rejected.
+  ;; Expression source provenance travels in a table ahead of the expression
+  ;; pool instead: ascending ids, each with its own span (tag 1) or, for a copy
+  ;; made to show another source view, its located span and that view (tag 2).
+  ;;
   ;; 23: identity references use surface-identity schema 3, which adds
   ;; validated RuntimePrivateIntrinsic macro-global role code 2 (3*N^2 lane).
   ;;
@@ -118,13 +123,6 @@
   ;; 6: identity references use surface-identity schema 2, whose template-source
   ;; and fresh-local records are capacity-independent portable components.
   ;;
-  ;; Expression-span sidecars do not change schema 5.  The canonical and sparse
-  ;; ReSpan records are generation-owned indexes derived deterministically while
-  ;; the decoder replays the still-required tag-0 AstExpr.Spanned rows through
-  ;; the destination pool's central push API.  They contain no additional wire
-  ;; data; malformed node references continue to fail in the existing decoder
-  ;; validation before a sidecar record can be observed.
-  ;;
   ;; 5: declaration paths encode physical provenance separately from effective
   ;; module ownership so hydrated dependency macros retain their package key.
   ;;
@@ -143,7 +141,7 @@
   ;; requires TlciProducerIdentityAdmission.ExactMatch and degrades to re-parse),
   ;; so this is a deployment invariant rather than a format-compatibility one --
   ;; but the version still moves whenever the encoding shape does.
-  23)
+  24)
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
@@ -1632,6 +1630,7 @@
           out
           context
           (& (ast.ast-node-pool-context-type-get pools index))))
+      (surface-ast-write-expr-provenance! out pools expr-count)
       (for [index (iterator.range 0 expr-count)]
         (expr_codec.surface-ast-write-expr!
           out
@@ -1782,6 +1781,37 @@
         (codec.surface-ast-relocate-names! (&mut context) (&mut bytes))
         (Ok identity-bytes bytes)))))
 
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  ;; The expressions' own source provenance, ascending by id, ahead of the
+  ;; pool: tag 1 is the row's own span, tag 2 a copy showing another source
+  ;; view (its located span, then the view span). Expansion frames derive
+  ;; theirs when decoded.
+  (define (surface-ast-write-expr-provenance!
+    [out : (&mut out byte_buf_core.ByteBufBuilder)]
+    [pools : ast.AstNodePoolContext]
+    [expr-count : i64])
+    (:cold) : unit
+    (let
+      [count : i64 0]
+      (for [index (iterator.range 0 expr-count)]
+        (match (ast.ast-node-pool-context-expr-own-provenance (& pools) index)
+          [(Derived) unit]
+          [_ (+= count 1)]))
+      (codec.surface-ast-write-i64! out count)
+      (for [index (iterator.range 0 expr-count)]
+        (match (ast.ast-node-pool-context-expr-own-provenance (& pools) index)
+          [(Derived) unit]
+          [(Own span)
+            (codec.surface-ast-write-i64! out index)
+            (codec.surface-ast-write-i64! out 1)
+            (codec.surface-ast-write-span! out span)]
+          [(View located span)
+            (codec.surface-ast-write-i64! out index)
+            (codec.surface-ast-write-i64! out 2)
+            (codec.surface-ast-write-span! out located)
+            (codec.surface-ast-write-span! out span)])))))
+
 (define (surface-ast-decode-pools!
   [reader : (&mut reader codec.SurfaceAstReader)]
   [pools : ast.AstNodePoolContext]
@@ -1801,17 +1831,63 @@
         (codec.surface-ast-reader-fail!
           reader
           "surface ast: non-canonical serialized type pool"))))
-  (for [index (iterator.range 0 expr-count)]
+  (let
+    [provenance-count : i64 (codec.surface-ast-read-count! reader)]
+    [provenance-ids : (__tl_dyn-array i64)
+      (__tl_make-array i64 provenance-count)]
+    [provenance : (__tl_dyn-array ast.AstExprOwnProvenance)
+      (__tl_make-array ast.AstExprOwnProvenance provenance-count)]
+    [previous : i64 -1]
+    (for [entry (iterator.range 0 provenance-count)]
+      (let
+        [id : i64 (codec.surface-ast-read-i64! reader)]
+        [tag : i64 (codec.surface-ast-read-i64! reader)]
+        (set! (array-ref provenance-ids entry) id)
+        (set!
+          (array-ref provenance entry)
+          (cond
+            [(= tag 1)
+              (ast.AstExprOwnProvenance.Own
+                (codec.surface-ast-read-span! reader))]
+            [(= tag 2)
+              (let
+                [located : ast.AstSourceSpan
+                  (codec.surface-ast-read-span! reader)]
+                (ast.AstExprOwnProvenance.View
+                  located
+                  (codec.surface-ast-read-span! reader)))]
+            [else
+              (codec.surface-ast-reader-fail!
+                reader
+                "surface ast: invalid expression provenance tag")
+              (ast.AstExprOwnProvenance.Derived)]))
+        (when
+          (or (<= id previous) (>= id expr-count))
+          (codec.surface-ast-reader-fail!
+            reader
+            "surface ast: non-canonical expression provenance"))
+        (set! previous id)))
     (let
-      [new-id : i64
-        (ast.ast-node-pool-context-expr-push
-          pools
-          (expr_codec.surface-ast-read-expr! reader))]
-      (if (= new-id index)
-        unit
-        (codec.surface-ast-reader-fail!
-          reader
-          "surface ast: non-canonical serialized expression pool")))))
+      [next : i64 0]
+      (for [index (iterator.range 0 expr-count)]
+        (let
+          [new-id : i64
+            (ast.ast-node-pool-context-expr-push
+              pools
+              (expr_codec.surface-ast-read-expr! reader))]
+          (if (= new-id index)
+            (when
+              (and
+                (< next provenance-count)
+                (= (array-ref provenance-ids next) index))
+              (ast.ast-node-pool-context-expr-attach-provenance!
+                (& pools)
+                index
+                (& (array-ref provenance next)))
+              (+= next 1))
+            (codec.surface-ast-reader-fail!
+              reader
+              "surface ast: non-canonical serialized expression pool")))))))
 
 (define (surface-ast-decode
   [bytes : (& (__tl_dyn-array u8))]

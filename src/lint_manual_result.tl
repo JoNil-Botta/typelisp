@@ -58,6 +58,9 @@
 
 (defstruct ManualResultCandidate
   (span ast.AstSourceSpan)
+  ;; The span its parent shows for the match, where its fact is recorded: an
+  ;; arm body shows its arm's pattern.
+  (view ast.AstSourceSpan)
   (scrutinee ast.AstSourceSpan)
   (arm-count i64)
   ;; The match is in its function's tail: a let body, the last form of a
@@ -209,29 +212,25 @@
     [(No) (manual-result-no-span)]
     [(Some span) span]))
 
-;; The span of the innermost `Spanned` wrapper of `id`: a match-arm body is
-;; wrapped once more with its arm's pattern location.
+;; The span locating `id`: a match-arm body is located by its own span, not by
+;; the arm's pattern location it shows.
 (define (manual-result-span [id : i64]) : ast.AstSourceSpan
-  (match (ast.ast-node-get id)
-    [(ast.AstExpr.Spanned inner _)
-      (match (ast.ast-node-get inner)
-        [(ast.AstExpr.Spanned _ _) (manual-result-span inner)]
-        [_ (manual-result-own-span id)])]
-    [_ (manual-result-own-span id)]))
+  (match (ast.ast-expr-own-span id)
+    [(Some span) span]
+    [(No) (manual-result-own-span id)]))
 
 ;; The span of a match arm's body `id`, which is wrapped in its pattern's span:
 ;; the body's own span, or none when the body has no span of its own or is
 ;; several forms (an implicit `begin`).
 (define (manual-result-body-span [id : i64]) : ast.AstSourceSpan
-  (match (ast.ast-node-get id)
-    [(ast.AstExpr.Spanned inner _)
-      (match (ast.ast-node-get inner)
-        [(ast.AstExpr.Spanned _ _)
-          (match (manual-result-unspan inner)
-            [(ast.AstExpr.Begin _) (manual-result-no-span)]
-            [_ (manual-result-span inner)])]
-        [_ (manual-result-no-span)])]
-    [_ (manual-result-no-span)]))
+  (match (ast.ast-expr-own-span id)
+    [(Some located)
+      (if (ast.ast-source-span-eq? located (manual-result-own-span id))
+        (manual-result-no-span)
+        (match (manual-result-unspan id)
+          [(ast.AstExpr.Begin _) (manual-result-no-span)]
+          [_ located]))]
+    [(No) (manual-result-no-span)]))
 
 ;; The variant spelling after any enum or module qualifier.
 (define (manual-result-last-segment [text : (& text str)]) : String
@@ -286,7 +285,9 @@
                   (set!
                     arm.constructor
                     (manual-result-last-segment (ci.intern-str name)))
-                  (set! arm.call (manual-result-span call-id))
+                  ;; A call written as the arm body shows the arm's view:
+                  ;; its fact is recorded at that view.
+                  (set! arm.call (manual-result-own-span call-id))
                   (set! arm.callee (manual-result-span callee))
                   (set! arm.argument (manual-result-span argument))
                   (set! arm.explicit-return explicit-return)
@@ -383,6 +384,7 @@
           build
           (ManualResultCandidate
             (manual-result-span id)
+            (manual-result-own-span id)
             (manual-result-span scrutinee)
             arms.len
             tail?
@@ -393,7 +395,6 @@
 
 (define (manual-result-tail-child? [expr : (& ast.AstExpr)] [child : i64]) : bool
   (match expr
-    [(ast.AstExpr.Spanned inner _) (= child inner)]
     [(ast.AstExpr.Let let-box)
       (match (& (deref let-box))
         [(Let _ body) (= child body)])]
@@ -414,17 +415,11 @@
     (>= id 0)
     (let
       [node : ast.AstExpr (ast.ast-node-get id)]
-      ;; Each source match is visited once, through the `Spanned` wrapper
-      ;; directly around it: an arm body holds a second wrapper (the pattern's
-      ;; span) around that one, which must not see the match again.
-      (match (& node)
-        [(ast.AstExpr.Spanned inner _)
-          (match (ast.ast-node-get inner)
-            [(ast.AstExpr.Match match-box)
-              (match (__tl-box-place match-box)
-                [(Match scrutinee arms)
-                  (manual-result-scan-match! build id tail? scrutinee (& arms))])]
-            [_ unit])]
+      (match (ast.ast-node-get id)
+        [(ast.AstExpr.Match match-box)
+          (match (__tl-box-place match-box)
+            [(Match scrutinee arms)
+              (manual-result-scan-match! build id tail? scrutinee (& arms))])]
         [_ unit])
       (let
         [children : ast.AstExprList
@@ -654,9 +649,11 @@
     [previous-end : i64 0]
     (for [candidate (iterator.range 0 (array-length scan.candidates))]
       (let
-        [span : ast.AstSourceSpan
-          (manual-result-slot-span (& (array-ref scan.candidates candidate)) 0)]
-        [start : i64 (manual-result-pack span.start-line span.start-col)]
+        [span : ast.AstSourceSpan (array-ref scan.candidates candidate).span]
+        ;; An arm body's view (its arm's pattern, where its fact is recorded)
+        ;; precedes the match itself.
+        [view : ast.AstSourceSpan (array-ref scan.candidates candidate).view]
+        [start : i64 (manual-result-pack view.start-line view.start-col)]
         [end : i64 (manual-result-pack span.end-line span.end-col)]
         (when
           (> span.start-line 0)
@@ -685,7 +682,7 @@
   [candidate : (& ManualResultCandidate)]
   [slot : i64]) : ast.AstSourceSpan
   (cond
-    [(= slot 0) candidate.span]
+    [(= slot 0) candidate.view]
     [(= slot 1) candidate.scrutinee]
     [(= slot 2) candidate.first.call]
     [(= slot 3) candidate.first.argument]

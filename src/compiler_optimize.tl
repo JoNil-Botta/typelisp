@@ -8768,16 +8768,9 @@
     [(F64 value) (hash.combine 6 (hash.i64 (cast value : i64)))]
     [(Bool value) (hash.combine 7 (hash.bool value))]
     [(Char value) (hash.combine 8 (hash.char value))]
-    [(String value)
-      (hash.combine 9 (hash.string-key (& (ir.compiler-ir-payload-text value))))]
-    [(StrDesc value)
-      (hash.combine
-        14
-        (hash.string-key (& (ir.compiler-ir-payload-text value))))]
-    [(Bytes value)
-      (hash.combine
-        11
-        (hash.string-key (& (ir.compiler-ir-payload-text value))))]
+    [(String value) (hash.combine 9 (hash.i64 value))]
+    [(StrDesc value) (hash.combine 14 (hash.i64 value))]
+    [(Bytes value) (hash.combine 11 (hash.i64 value))]
     [(RuntimeGlobal init) (hash.combine 12 (opt-symbol-hash init))]
     [(StaticArray _) (hash.i64 13)]
     [(Unit) (hash.i64 10)]))
@@ -29132,7 +29125,7 @@
   (match (opt-licm-deref-resolve
     facts.defs
     facts.sources
-    (owned_view.compiler-owned-reference-shared-view value)
+    (deref value)
     (opt-licm-deref-fuel))
     [(Var var)
       (if (and
@@ -29161,7 +29154,7 @@
       (opt-licm-deref-resolve
         facts.defs
         facts.sources
-        (owned_view.compiler-owned-reference-shared-view ptr)
+        (deref ptr)
         (opt-licm-deref-fuel))]
     [bare : i64
       (if data?
@@ -29196,7 +29189,7 @@
   (match (opt-licm-deref-resolve
     facts.defs
     facts.sources
-    (owned_view.compiler-owned-reference-shared-view value)
+    (deref value)
     (opt-licm-deref-fuel))
     [(Var var)
       (match (opt-licm-deref-def facts.defs facts.sources var)
@@ -29263,7 +29256,7 @@
       (opt-licm-deref-resolve
         facts.defs
         facts.sources
-        (owned_view.compiler-owned-reference-shared-view ptr)
+        (deref ptr)
         (opt-licm-deref-fuel))]
     [data-owner : i64
       (opt-licm-deref-word-owner
@@ -29326,7 +29319,7 @@
       (match (opt-licm-deref-resolve
         facts.defs
         facts.sources
-        (owned_view.compiler-owned-reference-shared-view index)
+        (deref index)
         (opt-licm-deref-fuel))
         [(Var var)
           (when
@@ -29355,10 +29348,8 @@
             (array-ref facts.positions row))]
         [len : ir.CompilerIrValue
           (if literal?
-            (compiler-opt-global-array-element-shared-view
-              facts.literal-lens
-              row)
-            (compiler-opt-global-array-element-shared-view facts.lens row))]
+            (array-ref facts.literal-lens row)
+            (array-ref facts.lens row))]
         [owner : i64
           (opt-licm-deref-word-owner
             type-segment-bases
@@ -36807,13 +36798,7 @@
       acc]
     [(No)
       (opt-flag-exit-list-cons
-        (EdgeItem
-          (Edge
-            pred
-            target
-            (owned_view.compiler-owned-reference-shared-view value)
-            (- 0 1)
-            (- 0 1)))
+        (EdgeItem (Edge pred target (deref value) (- 0 1) (- 0 1)))
         acc)]))
 
 (define (opt-flag-exit-walk-inputs
@@ -38666,14 +38651,7 @@
       (let
         [fix : OptFlagExitPhiFix
           (opt-flag-exit-phi-fixes-ref fixes (- (- fix-count 1) step))]
-        (match (opt-flag-exit-resolve
-          ctx
-          pos
-          labels
-          pred
-          (compiler-opt-global-shared-view fix.value)
-          at
-          ctx.fuel)
+        (match (opt-flag-exit-resolve ctx pos labels pred fix.value at ctx.fuel)
           [(No) (return (No))]
           [(Some resolved)
             (set!
@@ -38961,7 +38939,7 @@
         pos
         labels
         pred
-        (owned_view.compiler-owned-reference-shared-view value)
+        (deref value)
         at
         ctx.fuel)
         [(No) false]
@@ -39091,7 +39069,7 @@
           pos
           labels
           pred
-          (compiler-opt-global-shared-view value)
+          value
           (- len 1)
           ctx.fuel)
           [(No) false]
@@ -39449,8 +39427,7 @@
         (let
           [value : ir.CompilerIrValue
             (cond
-              [pin?
-                (owned_view.compiler-owned-reference-shared-view (& plan.seed))]
+              [pin? plan.seed]
               [(and
                   (not site.clear-target?)
                   (opt-label-contains
@@ -39458,12 +39435,10 @@
                     label)
                   (opt-flag-exit-closure-var? (& input.value) plan.closure))
                 (if (= label plan.exit-label)
-                  (match (owned_view.compiler-owned-reference-shared-view
-                    (& plan.cleared))
+                  (match plan.cleared
                     [(Some cleared) cleared]
                     [(No) input.value])
-                  (owned_view.compiler-owned-reference-shared-view
-                    (& plan.seed)))]
+                  plan.seed)]
               [else input.value])]
           [rewritten : ir.CompilerIrValue
             (if (and
@@ -39523,10 +39498,7 @@
               ty)]))]
     [(Mov dst src ty)
       (if (opt-flag-exit-closure-dst? (& plan.closure) dst)
-        (Mov
-          dst
-          (owned_view.compiler-owned-reference-shared-view (& plan.seed))
-          ty)
+        (Mov dst (deref (& plan.seed)) ty)
         (let
           [original (ir.CompilerIrInstr.Mov dst src ty)]
           (if site.class1?
@@ -39967,9 +39939,8 @@
                     gate-site.gate
                     gate-site.continue-label
                     exit-site.label
-                    (owned_view.compiler-owned-reference-shared-view
-                      inputs.seed)
-                    (owned_view.compiler-owned-reference-shared-view cleared)
+                    (deref inputs.seed)
+                    (deref cleared)
                     (owned_view.compiler-owned-reference-shared-view
                       inputs.flag-ty)
                     (owned_view.compiler-owned-reference-shared-view
@@ -65865,7 +65836,7 @@
       (if (= cloned input.label)
         (ir.compiler-ir-phi-input-seq-prepend input.value input.label (& tail))
         (ir.compiler-ir-phi-input-seq-prepend
-          (deref (& input.value))
+          input.value
           input.label
           (&
             (ir.compiler-ir-phi-input-seq-prepend
@@ -69339,7 +69310,7 @@
   (match (& shape.bound)
     [(I64 n) (I64 n)]
     [(Var id) (Var id)]
-    [_ (deref (& shape.bound))]))
+    [_ shape.bound]))
 
 (define (opt-loop-call-rewrite-block
   [label : i64]
@@ -69402,8 +69373,8 @@
                     (ir.compiler-ir-call-args-array
                       (&
                         (ir.compiler-ir-value-seq3
-                          (deref (& copy.dst-ptr))
-                          (deref (& copy.src-ptr))
+                          copy.dst-ptr
+                          copy.src-ptr
                           (opt-loop-call-bound-value shape))))
                     (Unit)))]
               [(No) unit]))]
@@ -77546,7 +77517,7 @@
         [guard-bound : ir.CompilerIrValue
           (match down-top
             [(Some top) top]
-            [(No) (deref (& shape.bound))])]
+            [(No) shape.bound])]
         [reason : i64
           (cond
             [(or (= exit-label label) (= exit-label pred-label))
@@ -91016,7 +90987,7 @@
                 (opt-unroll-mb-guard-label shape.header)
                 (&
                   (ir.compiler-ir-phi-input-seq-prepend
-                    (compiler-opt-global-shared-view back)
+                    back
                     shape.latch
                     (&
                       (ir.compiler-ir-phi-input-seq-prepend
@@ -91362,10 +91333,8 @@
               (BinOp
                 span
                 (Sub)
-                (compiler-opt-global-shared-view
-                  (__tl-project-field shape bound))
-                (compiler-opt-global-shared-view
-                  (__tl-project-field shape seed))
+                (__tl-project-field shape bound)
+                (__tl-project-field shape seed)
                 (I64))
               (BinOp odd (BitAnd) (Var span) (I64 1) (I64))
               (BinOp is-odd (Ne) (Var odd) (I64 0) (I64))
@@ -92838,7 +92807,7 @@
                     (if (= v old-var)
                       (Var new-var)
                       (Var v))]
-                  [_ (deref (& inp.value))])
+                  [_ inp.value])
                 inp.label))))
         (Phi dst (ir.compiler-ir-phi-input-builder-to-seq builder) ty))]
     [_
@@ -102723,18 +102692,16 @@
                 (array-ref out i)
                 (if (= i index)
                   (ir.CompilerIrValue.Var slot)
-                  (compiler-opt-global-array-element-shared-view values i))))
+                  (array-ref values i))))
             (ir.CompilerIrInstr.Call
               dst
               name
               (cond
-                [(= count 1)
-                  (ir.CompilerIrCallArgs.One
-                    (compiler-opt-global-array-element-shared-view out 0))]
+                [(= count 1) (ir.CompilerIrCallArgs.One (array-ref out 0))]
                 [(= count 2)
                   (ir.compiler-ir-call-args-two
-                    (compiler-opt-global-array-element-shared-view out 0)
-                    (compiler-opt-global-array-element-shared-view out 1))]
+                    (array-ref out 0)
+                    (array-ref out 1))]
                 [else (ir.CompilerIrCallArgs.Array out)])
               ty))]
         [_ instr])]
@@ -114659,8 +114626,8 @@
     [(One a) a]
     [(Two pair)
       (if (= id 0)
-        (deref (& pair.first))
-        (deref (& pair.second)))]
+        pair.first
+        pair.second)]
     [(or (Array arr) (Sret arr _)) (array-ref arr id)]))
 
 (define (opt-inline-remap-value
@@ -115221,7 +115188,7 @@
     [(= inputs.len 1)
       (let
         [input (ir.compiler-ir-phi-input-seq-ref (& inputs) 0)]
-        (Mov dst (deref (& input.value)) (ast.clone-ast-type ret)))]
+        (Mov dst input.value (ast.clone-ast-type ret)))]
     [else (Phi dst inputs (ast.clone-ast-type ret))]))
 
 (define (opt-function-is-cold? [func : (& ir.CompilerIrFunction)]) : bool
@@ -125054,7 +125021,7 @@
         [else (No)])]
     [(or (Array values) (Sret values _))
       (if (and (>= index 0) (< index (array-length values)))
-        (Some (compiler-opt-global-array-element-shared-view values index))
+        (Some (array-ref values index))
         (No))]))
 
 (define (opt-call-memory-map-callee-param-writes
@@ -127497,7 +127464,7 @@
             (I64 n)
             (Global name))]
         [(LookupMissing) (Global name)])]
-    [_ (owned_view.compiler-owned-reference-shared-view v)]))
+    [_ (deref v)]))
 
 (define (opt-const-global-subst-value
   [const-divisors : (& opt_i64_i64_map.Map)]
@@ -142549,7 +142516,7 @@
                     (ir.CompilerIrInstr.BinOp
                       frame
                       (Sub)
-                      (deref (& plan.bound))
+                      plan.bound
                       (Var plan.counter)
                       (ast.clone-ast-type (& plan.ty))))
                   (ir.compiler-ir-instr-builder-push!
@@ -142578,7 +142545,7 @@
                     (&mut b)
                     (ir.CompilerIrInstr.Mov
                       plan.next
-                      (deref (& plan.bound))
+                      plan.bound
                       (ast.clone-ast-type (& plan.ty))))
                   (ir.compiler-ir-instr-builder-push!
                     (&mut b)

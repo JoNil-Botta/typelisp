@@ -2532,7 +2532,7 @@
   (let
     [count : i64 (array-length items)]
     (for [index (iterator.range 0 count)]
-      (set! (array-ref items index) (compiler-reg-global-shared-view value)))
+      (set! (array-ref items index) value))
     unit))
 
 (define (compiler-reg-assignment-table-make [vars : i64]) : CompilerRegAssignmentTable
@@ -8691,7 +8691,7 @@
     (compiler-reg-assignment-table-insert
       (compiler-reg-assignment-table-copy-with-capacity assignments (+ var 1))
       var
-      (owned_view.compiler-owned-reference-shared-view location))))
+      (deref location))))
 
 ;; Compatibility name for expression-shaped builders. The input is consumed,
 ;; but the returned table still owns fresh arrays; retained snapshots call the
@@ -32977,7 +32977,7 @@
                     (compiler-reg-assignment-table-insert
                       assignments
                       (array-ref members m)
-                      (compiler-reg-global-shared-view pair)))]
+                      pair))]
                 unit)))
           unit))
       unit)))
@@ -40891,11 +40891,11 @@
           (__tl_make-array ast.AstType slots)]
         [_typed : unit
           (compiler-reg-color-var-tys
-            (compiler-reg-plan-types (compiler-reg-global-shared-view plan))
+            (compiler-reg-plan-types plan)
             (&mut var-tys))]
         [param-floor : i64
           (compiler-reg-color-param-pins
-            (compiler-reg-global-shared-view params)
+            params
             group-vars
             (& addr-groups)
             (& const-pack-groups)

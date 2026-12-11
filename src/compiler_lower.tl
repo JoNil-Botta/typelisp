@@ -14119,7 +14119,7 @@
                 index)
               mask))
             (Some
-              (lower-global-array-element-shared-view
+              (array-ref
                 (__tl-project-field (__tl-box-place cache) values)
                 index))
             (lower-masked-load-cache-get-at
@@ -15616,9 +15616,7 @@
               (while (< at inputs.len)
                 (let
                   [input : ir.CompilerIrPhiInput
-                    (lower-global-array-element-shared-view
-                      inputs.slots
-                      (+ inputs.start at))]
+                    (array-ref inputs.slots (+ inputs.start at))]
                   (when
                     (lower-label-kept? indexes reached input.label)
                     (set! (array-ref kept count) input)
@@ -21161,10 +21159,7 @@
                                     (match (if (and
                                       (> field-words 0)
                                       (not field-in-place?))
-                                      (Expr
-                                        field-state
-                                        (lower-global-shared-view field-value)
-                                        (I64))
+                                      (Expr field-state field-value (I64))
                                       (lower-load-at-offset
                                         field-state
                                         field-value
@@ -27329,7 +27324,7 @@
               (Ok
                 (Arg
                   arg-state
-                  (lower-global-shared-view storage)
+                  storage
                   (Some (Writeback local-id storage referent-ir-ty arg-id))))])))]
     [(Err _)
       (lower-call-arg-normal-as scope state arg-id arg effective-arg arg-ty)]))
@@ -27427,10 +27422,7 @@
                   (& value)
                   (& resolved-ty)
                   arg-ty))
-              (LowerExpr.Expr
-                value-state
-                (lower-global-shared-view value)
-                (ast.clone-ast-type arg-ty)))]
+              (LowerExpr.Expr value-state value (ast.clone-ast-type arg-ty)))]
           (match stored
             [(LowerExpr.Expr stored-state reference _)
               (let
@@ -27460,13 +27452,10 @@
                               arg-ty)])
                         (LowerExpr.Expr
                           stored-state
-                          (lower-global-shared-view reference)
+                          reference
                           (ast.AstType.Unit)))]
                     [_
-                      (LowerExpr.Expr
-                        stored-state
-                        (lower-global-shared-view reference)
-                        (ast.AstType.Unit))])]
+                      (LowerExpr.Expr stored-state reference (ast.AstType.Unit))])]
                 (match passed
                   [(LowerExpr.Expr passed-state passed-value _)
                     (if (tc_core.tc-cleanup-owning-aggregate-type?
@@ -38307,7 +38296,7 @@
     [(Expr slot-state slot-ptr _)
       (match (if (lower-internal-structural-type? ctx (& result-ty))
         (lower-cast-value slot-state (& slot-ptr) (& result-ty) (U64))
-        (Expr slot-state (lower-global-shared-view slot-ptr) (U64)))
+        (Expr slot-state slot-ptr (U64)))
         [(Expr pointer-state sret-pointer _)
           (match (lower-state-alloc-var pointer-state)
             [(Alloc allocated call-var)
@@ -43622,7 +43611,7 @@
               loaded
               (match (& place.pending)
                 [(LowerPendingBounds.Current evaluated _) evaluated]
-                [_ (deref (& place.index))])
+                [_ place.index])
               length)
             origin)])]))
 
@@ -43761,7 +43750,7 @@
                         (lower-state-emit
                           s3
                           (ir.CompilerIrInstr.Branch
-                            (lower-global-shared-view place.dynamic-when)
+                            place.dynamic-when
                             dynamic-label
                             fixed-label))
                         dynamic-label)
@@ -43899,8 +43888,8 @@
     [element : LowerStorePlace
       (LowerStorePlace
         false
-        (lower-global-shared-view place.dynamic-when)
-        (lower-global-shared-view place.base)
+        place.dynamic-when
+        place.base
         index
         (ir.CompilerIrValue.I64 0)
         (ast.clone-ast-type ty)
@@ -46292,7 +46281,7 @@
                         new-span-state
                         Sub
                         new-span
-                        (ir.compiler-ir-clone-value (& old-span))
+                        old-span
                         (I64))
                         [(Expr delta-state delta _)
                           (match (lower-emit-gep
@@ -46360,10 +46349,7 @@
                               buf-alloc
                               (Branch at-tail extend-label copy-label))
                             extend-label)
-                          (Mov
-                            buf-var
-                            (ir.compiler-ir-clone-value (& old-buf))
-                            (U64)))
+                          (Mov buf-var old-buf (U64)))
                         (Jump store-label))
                       copy-label))
                     [(Alloc fresh-alloc fresh-var)
@@ -57111,7 +57097,7 @@
       (match (& input)
         [(Value _) true]
         [(Array _) false])]
-    [saved-start (deref (& range.start))]
+    [saved-start range.start]
     [scaffold
       (lower-init-avx2-reduce-loops
         range.state
@@ -68547,12 +68533,7 @@
       (match (lower-capture-store-place scope state body-id body-id)
         [(ResultLowerStorePlace.Ok captured place)
           (match (try
-            (lower-publish-store-place
-              scope.ctx
-              captured
-              place
-              (lower-global-shared-view vars)
-              body-id))
+            (lower-publish-store-place scope.ctx captured place vars body-id))
             [(LowerExpr.Expr body-state _ ty)
               (let
                 [exits? : bool (tc_core.tc-never-type? ty)]
@@ -71507,7 +71488,7 @@
           (match (lower-construct-enum-with-handle-into
             scope
             state
-            (LowerStoreDestination.FixedAddress (lower-global-shared-view dst))
+            (LowerStoreDestination.FixedAddress dst)
             variant-name
             variant-handle
             args
@@ -71535,8 +71516,7 @@
               (match (lower-construct-struct-into
                 scope
                 state
-                (LowerStoreDestination.FixedAddress
-                  (lower-global-shared-view dst))
+                (LowerStoreDestination.FixedAddress dst)
                 struct-name
                 struct-handle
                 args

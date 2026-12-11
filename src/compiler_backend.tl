@@ -4473,9 +4473,9 @@
           ctx.function
           ctx.blocks
           ctx.current-label
-          (be_state.compiler-backend-global-shared-view op)
-          (be_state.compiler-backend-global-shared-view lhs)
-          (be_state.compiler-backend-global-shared-view rhs)
+          op
+          lhs
+          rhs
           operand-ty
           true-label
           false-label
@@ -5409,8 +5409,8 @@
                 ;; ALU destination's home before the memory operand is consumed.
                 [x : compiler_ir_types.CompilerIrValue
                   (if mem-is-rhs?
-                    (owned_view.compiler-owned-shared-view lhs)
-                    (owned_view.compiler-owned-shared-view rhs))]
+                    lhs
+                    rhs)]
                 [dst-home : String
                   (be_scalar.compiler-backend-var-register-home
                     backend-state
@@ -5962,7 +5962,7 @@
         base))
     "")
     base
-    (owned_view.compiler-owned-reference-shared-view offset)))
+    (deref offset)))
 
 ;; --- M6-H: the staging register when the LOAD DESTINATION is SPILLED ---------
 ;;
@@ -7510,7 +7510,7 @@
         (compiler-backend-gep-load-cmp-staged-value
           ctx.backend-state
           ctx.assignments
-          (be_state.compiler-backend-global-shared-view base)
+          base
           offset))
       staged-base
       staged-scavenged?
@@ -7902,11 +7902,7 @@
         (let
           [mnem : String (compiler-backend-gep-load-alu-mnemonic op)]
           [other-is-load1 : bool
-            (match (compiler-backend-gep-rmw-other-operand
-              op
-              (be_state.compiler-backend-global-shared-view lhs)
-              (be_state.compiler-backend-global-shared-view rhs)
-              load-dst)
+            (match (compiler-backend-gep-rmw-other-operand op lhs rhs load-dst)
               [(Some other)
                 (be_operand.compiler-backend-branch-uses-var? other load-dst1)]
               [(No) false])]
@@ -9681,7 +9677,7 @@
           ctx.type-segment-bases
           assignments
           producer-dst
-          (owned_view.compiler-owned-reference-shared-view producer-op)
+          (deref producer-op)
           producer-lhs
           producer-rhs
           producer-ty
@@ -10108,8 +10104,8 @@
               (&
                 (compiler_ir_types.CompilerIrInstr.Gep
                   gep-dst
-                  (be_state.compiler-backend-global-shared-view base)
-                  (be_state.compiler-backend-global-shared-view offset)
+                  base
+                  offset
                   (be_state.compiler-backend-global-shared-view elem-ty)))))]
         [gep-disp : i64
           (compiler-backend-gep-fold-next!
@@ -13720,7 +13716,7 @@
                     select-true
                     select-false
                     select-ty
-                    (be_state.compiler-backend-global-shared-view op)
+                    op
                     lhs
                     rhs
                     (be_scalar.compiler-backend-binop-operand-ty

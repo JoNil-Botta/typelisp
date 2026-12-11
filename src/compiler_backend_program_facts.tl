@@ -486,23 +486,19 @@
 (define (compiler-backend-call-arg-at
   [args : (& args compiler_ir_types.CompilerIrCallArgs)]
   [index : i64]) : compiler_ir_types.CompilerIrValue
-  (let
-    [args : compiler_ir_types.CompilerIrCallArgs
-      (owned_view.compiler-owned-reference-shared-view args)]
-    (match args
-      [(Nil) (Unit)]
-      [(One value)
-        (if (= index 0)
-          value
-          (Unit))]
-      [(Two (box pair))
-        (if (= index 0)
-          pair.first
-          (if (= index 1)
-            pair.second
-            (Unit)))]
-      [(or (Array values) (Sret values _))
-        (owned_view.compiler-owned-element-view values index)])))
+  (match args
+    [(Nil) (Unit)]
+    [(One value)
+      (if (= index 0)
+        value
+        (Unit))]
+    [(Two pair)
+      (if (= index 0)
+        pair.first
+        (if (= index 1)
+          pair.second
+          (Unit)))]
+    [(or (Array values) (Sret values _)) (array-ref values index)]))
 
 (define (compiler-backend-call-register-count
   [target : be_state.CompilerBackendTarget]

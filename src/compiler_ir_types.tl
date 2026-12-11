@@ -774,17 +774,23 @@
         (shr entry 1)
         (compiler-ir-symbol-slot-mint! text 1 position)))))
 
+;; The slot holding `payload`'s bytes. Aborts for an id outside
+;; [base, base + count): only ids this table minted may index its slots.
+(define (compiler-ir-payload-slot [payload : i64]) : i64
+  (let
+    [slot : i64 (- payload (compiler-ir-payload-base))]
+    (if (or (< slot 0) (>= slot compiler-ir-symbol-count))
+      (ci.intern-runtime-abort-string "tl: IR payload id outside the table\n")
+      slot)))
+
 (define (compiler-ir-payload-text [payload : i64]) : String
   (compiler-ir-array-shared-view
     compiler-ir-symbol-slots
-    (- payload (compiler-ir-payload-base))))
+    (compiler-ir-payload-slot payload)))
 
 (define (compiler-ir-payload-length [payload : i64]) : i64
   (string.string-length
-    (&
-      (array-ref
-        compiler-ir-symbol-slots
-        (- payload (compiler-ir-payload-base))))))
+    (& (array-ref compiler-ir-symbol-slots (compiler-ir-payload-slot payload)))))
 
 ;; Variants 0..4 (`Var`, `Global`, `GlobalAddr`, `Function`, `RuntimeGlobal`)
 ;; are kept contiguous and aligned with `CompilerIrUseKind` tags 0..4 so
@@ -1526,9 +1532,7 @@
   [kind : CompilerIrDescriptorPairKind]) : CompilerIrInstr
   (Pack
     dst
-    (compiler-ir-value-seq2
-      (owned_view.compiler-owned-reference-shared-view data)
-      (owned_view.compiler-owned-reference-shared-view length))
+    (compiler-ir-value-seq2 (deref data) (deref length))
     (compiler-ir-descriptor-pair-handle-type kind)))
 
 (define (ir-instr-descriptor-pair-data [dst : i64] [pair : CompilerIrValue]) : CompilerIrInstr
@@ -6503,7 +6507,7 @@
 (define (compiler-ir-value-seq-ref
   [values : (& values CompilerIrValueSeq)]
   [index : i64]) : CompilerIrValue
-  (compiler-ir-array-shared-view values.slots index))
+  (array-ref values.slots index))
 
 (define (compiler-ir-phi-input-seq-empty) : CompilerIrPhiInputSeq
   (CompilerIrPhiInputSeq (__tl_make-array CompilerIrPhiInput 0) 0 0))
@@ -6537,7 +6541,7 @@
 (define (compiler-ir-phi-input-seq-ref
   [inputs : (& inputs CompilerIrPhiInputSeq)]
   [index : i64]) : CompilerIrPhiInput
-  (compiler-ir-array-shared-view inputs.slots (+ inputs.start index)))
+  (array-ref inputs.slots (+ inputs.start index)))
 
 ;; Copy the visible inputs, preserving values and order while moving one edge.
 ;; A single allocation avoids the quadratic copying of recursive prepend.
@@ -7311,9 +7315,7 @@
   (let
     [builder : CompilerIrValueBuilder
       (compiler-ir-value-builder-with-capacity (+ values.len 1))]
-    (compiler-ir-value-builder-push!
-      (&mut builder)
-      (owned_view.compiler-owned-reference-shared-view value))
+    (compiler-ir-value-builder-push! (&mut builder) (deref value))
     (compiler-ir-value-builder-append-seq! (&mut builder) values)
     (compiler-ir-value-builder-to-seq builder)))
 
@@ -11805,15 +11807,11 @@
       (compiler-ir-value-var-or pair.first (- 0 1))]
     [(CompilerIrCallArgs.Array values)
       (if (> (array-length values) 0)
-        (compiler-ir-value-var-or
-          (compiler-ir-array-shared-view values 0)
-          (- 0 1))
+        (compiler-ir-value-var-or (array-ref values 0) (- 0 1))
         (- 0 1))]
     [(CompilerIrCallArgs.Sret values index)
       (if (and (>= index 0) (< index (array-length values)))
-        (compiler-ir-value-var-or
-          (compiler-ir-array-shared-view values index)
-          (- 0 1))
+        (compiler-ir-value-var-or (array-ref values index) (- 0 1))
         (- 0 1))]))
 
 ;; The var `instr` defines by a call that received `slot-var` as its hidden
@@ -13062,7 +13060,7 @@
       callee
       backend
       lanes
-      (owned_view.compiler-owned-reference-shared-view active-mask)
+      (deref active-mask)
       (owned_view.compiler-owned-reference-shared-view args)
       (owned_view.compiler-owned-reference-shared-view result)
       (compiler-ir-spmd-call-origin-private abi))))

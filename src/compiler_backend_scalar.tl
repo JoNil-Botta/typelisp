@@ -21480,8 +21480,7 @@
 (define (compiler-backend-binop-scavenge-exclude-for-op
   [op : (& op compiler_ir_types.CompilerIrBinOp)]) : (__tl_dyn-array String)
   (let
-    [op : compiler_ir_types.CompilerIrBinOp
-      (owned_view.compiler-owned-reference-shared-view op)]
+    [op : compiler_ir_types.CompilerIrBinOp (deref op)]
     [rax-extra : String
       (match (& op)
         [(or (Div) (Mod) (SafeDiv) (SafeMod) (Mul)) "%rax"]

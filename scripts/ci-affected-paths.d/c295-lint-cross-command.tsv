@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/cli/public-lint-cross-command.cases	stage2-public-tool-cli-transcripts-4	-	lint, check and build publish the same configured lint result (#11444, #7428).

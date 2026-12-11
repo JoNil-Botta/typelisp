@@ -749,22 +749,27 @@
     (unsafe
       (set! (deref ptr).semantic state.semantic))))
 
-;: The findings of one composed file result that are not recorded debt of the
-;: loaded baseline. Rows are consumed in source order per identity, as
-;: `evaluate` consumes them; a forbidden finding is never debt.
-(define (unrecorded
+;: Note the sites of every finding of one composed file result. Site
+;: witnesses span the whole file, so every site is noted, once, before any
+;: identity is chosen.
+(define (note-sites! [file : (&mut File)] [items : (& lint_result.LintResult)]) : unit
+  (for [i (iterator.range 0 items.len)]
+    (note-site! file (& (array-ref items.items i).finding))))
+
+;: For each item of one composed file result whose sites are noted, whether it
+;: is recorded debt of the loaded baseline. Rows are consumed in source order
+;: per identity, as `evaluate` consumes them; a forbidden finding is never debt.
+(define (recorded-flags
   [address : i64]
-  [file : (&mut File)]
-  [items : (& lint_result.LintResult)]) : lint_core.LintFindings
+  [file : (& File)]
+  [items : (& lint_result.LintResult)]) : (__tl_dyn-array bool)
   (let
     [state
       (unsafe
         (ptr-read
           (ptr-cast (int->ptr (cast address : u64) : (MutPtr Run)) : (Ptr Run))))]
     [keys (strings.new)]
-    [out (lint_core.lint-findings-empty)]
-    (for [i (iterator.range 0 items.len)]
-      (note-site! file (& (array-ref items.items i).finding)))
+    [flags (__tl_make-array bool items.len)]
     (for [i (iterator.range 0 items.len)]
       (strings.push-ref!
         (&mut keys)
@@ -803,19 +808,39 @@
                 (& (array-ref keys.slots i))
                 (& (array-ref state.old.slots j)))
               (+= recorded 1))))
-        (unless
-          (< earlier recorded)
-          (set!
-            out
-            (lint_core.lint-findings-add
-              (lint_core.clone-lint-finding
-                (& (array-ref items.items i).finding))
-              out)))))
+        (set! (array-ref flags i) (< earlier recorded))))
+    flags))
+
+;: The machine `baseline` classification of item `index` given its file
+;: result's `flags`, or "" when no baseline is active (`flags` is empty).
+(define (classification [flags : (& (__tl_dyn-array bool))] [index : i64]) : String
+  (cond
+    [(= (array-length (deref flags)) 0) ""]
+    [(array-ref (deref flags) index) "recorded"]
+    [else "new"]))
+
+;: The findings of one composed file result that are not recorded debt of the
+;: loaded baseline.
+(define (unrecorded
+  [address : i64]
+  [file : (&mut File)]
+  [items : (& lint_result.LintResult)]) : lint_core.LintFindings
+  (note-sites! file items)
+  (let
+    [flags (recorded-flags address file items)]
+    [out (lint_core.lint-findings-empty)]
+    (for [i (iterator.range 0 items.len)]
+      (unless
+        (array-ref flags i)
+        (set!
+          out
+          (lint_core.lint-findings-add
+            (lint_core.clone-lint-finding (& (array-ref items.items i).finding))
+            out))))
     out))
 
-;: Record every enabled finding of one composed file result in the run census
-;: under its canonical baseline identity. Site witnesses span the whole file,
-;: so every site is noted before any identity is chosen.
+;: Record every enabled finding of one composed file result, whose sites are
+;: noted, in the run census under its canonical baseline identity.
 (define (attach!
   [address : i64]
   [file : (&mut File)]
@@ -829,7 +854,5 @@
       (unsafe
         (set! (deref run).current.overflow true)))
     (return unit))
-  (for [i (iterator.range 0 items.len)]
-    (note-site! file (& (array-ref items.items i).finding)))
   (for [i (iterator.range 0 items.len)]
     (collect! address file (& (array-ref items.items i)))))

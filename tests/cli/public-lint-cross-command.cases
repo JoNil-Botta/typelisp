@@ -1,0 +1,198 @@
+# `lint`, `check` and `build` publish one configured lint result (#11444,
+# #7428): each variant compares the lint-phase diagnostic events of the three
+# commands on one package. Known differences are asserted as they stand:
+# - an entry that fails to parse: check and build withhold every lint
+#   finding, which lint still reports (#7428);
+# - recorded baseline debt: lint reports it with `"baseline":"recorded"`,
+#   check and build stay silent on it (#11366) and agree on the new findings;
+# - PR C: build does not yet report findings in inline-test bodies, nor the
+#   reliable findings after a compiler failure.
+do none
+target -
+opt -
+
+case lint-cross-command
+file xc.sh
+# usage: xc.sh COMPILER DIR [args...]: write DIR/{lint,check,build}.n, the
+# sorted lint-phase diagnostics of each command; fail on an empty lint.n.
+T=$1; D=$2; shift 2
+cd "$D" || exit 2
+norm() { jq -c 'select(.kind == "diagnostic" and .phase == "lint") | {code, severity, message, primary, secondary, fixes, help, notes, baseline}' | sort; }
+"$T" lint --message-format json "$@" | norm > lint.n
+"$T" check --message-format json "$@" | norm > check.n
+rm -rf target
+"$T" build --message-format json "$@" | norm > build.n
+test -s lint.n
+end-file
+file cfg/typelisp.pkg
+(package (name "root") (version "1") (kind "lib") (entry "src/main.tl")
+  (lint (rule unused-variable warn) (rule covered-match-arm warn)))
+end-file
+file cfg/src/main.tl
+(import helper)
+(cfg linux (define (only-os) : i64 (let [lx : i64 1] 2)))
+(cfg windows (define (only-os) : i64 (let [wx : i64 1] 3)))
+(define (main-value) : i64 (+ (only-os) (helper.value 1)))
+end-file
+file cfg/src/helper.tl
+(defenum Kind (A) (B))
+(define (kind-code [k : Kind]) : i64
+  (match k [(A) 1] [(B) 2] [_ 3]))
+(cfg linux (define (os-value) : i64 (let [hx : i64 1] 2)))
+(cfg windows (define (os-value) : i64 3))
+(define (value [x : i64]) : i64 (+ x (+ (os-value) (kind-code (A)))))
+end-file
+file sup/typelisp.pkg
+(package (name "root") (version "1") (kind "lib") (entry "src/main.tl")
+  (lint (rule unused-variable deny) (rule covered-match-arm forbid)))
+end-file
+file sup/src/main.tl
+(import helper)
+(define (main-value) : i64 (helper.value 1))
+end-file
+file sup/src/helper.tl
+(defenum Kind (A) (B))
+;; lint-allow: covered-match-arm -- forbid ignores this
+(define (kind-code [k : Kind]) : i64
+  (match k [(A) 1] [(B) 2] [_ 3]))
+(define (value [x : i64]) : i64
+  ;; lint-allow: unused-variable -- nested allow
+  (let [quiet : i64 2]
+    (let [loud : i64 3] (+ x (kind-code (A))))))
+end-file
+file mac/typelisp.pkg
+(package (name "root") (version "1") (kind "lib") (entry "src/main.tl")
+  (lint (rule unused-must-use-value warn) (rule unused-variable warn)))
+end-file
+file mac/src/main.tl
+(import helper)
+(define (main-value) : i64 (helper.value 1))
+end-file
+file mac/src/helper.tl
+(defenum Outcome (:must-use) (Done) (Failed))
+(define (attempt) : Outcome (Outcome.Done))
+(defmacro (twice [e : Expr]) : Expr `(begin ,e ,e))
+(define (value [x : i64]) : i64
+  (twice (attempt))
+  (let [gen : i64 1] x))
+end-file
+file bl/typelisp.pkg
+(package (name "root") (version "1") (kind "lib") (entry "src/main.tl")
+  (lint (rule unused-variable deny) (rule unused-must-use-value deny)
+        (baseline check "debt.jsonl")))
+end-file
+file bl/src/main.tl
+(import helper)
+(define (main-value) : i64 (helper.value 1))
+end-file
+file bl/src/helper.tl
+(defenum Outcome (:must-use) (Done) (Failed))
+(define (attempt) : Outcome (Outcome.Done))
+(define (value [x : i64]) : i64
+  (attempt)
+  (let [old : i64 1] x))
+end-file
+file fresh-main.tl
+(import helper)
+(define (main-value) : i64 (let [fresh : i64 2] (helper.value 1)))
+end-file
+file tb/typelisp.pkg
+(package (name "root") (version "1") (kind "lib") (entry "src/main.tl")
+  (lint (rule unused-must-use-value warn) (rule unused-variable warn)))
+end-file
+file tb/src/main.tl
+(import helper)
+(define (main-value) : i64 (helper.value 1))
+end-file
+file tb/src/helper.tl
+(defenum Outcome (:must-use) (Done) (Failed))
+(define (attempt) : Outcome (Outcome.Done))
+(define (value [x : i64]) : i64 x)
+(test discards-in-test
+  (attempt)
+  unit)
+end-file
+file rec/typelisp.pkg
+(package (name "root") (version "1") (kind "lib") (entry "src/main.tl")
+  (lint (rule unused-variable warn)))
+end-file
+file rec/src/main.tl
+(import helper)
+(define (main-value) : i64 (helper.value "text"))
+end-file
+file rec/src/helper.tl
+(define (value [x : i64]) : i64
+  (let [old : i64 1] x))
+end-file
+file pe/typelisp.pkg
+(package (name "root") (version "1") (kind "lib") (entry "src/main.tl")
+  (lint (rule unused-variable warn)))
+end-file
+file pe/src/main.tl
+(import helper)
+(define (main-value) : i64 (let [unused : i64 2] (helper.value 1)))
+(define (broken
+end-file
+file pe/src/helper.tl
+(define (value [x : i64]) : i64
+  (let [old : i64 1] x))
+end-file
+# Declaration cfgs select the same findings for the host, a cross target with
+# remapped paths, and a profile.
+step cfg-host
+sh sh "{{dir}}/xc.sh" "{{compiler}}" "{{dir}}/cfg"
+same "{{dir}}/cfg/lint.n" "{{dir}}/cfg/check.n"
+same "{{dir}}/cfg/lint.n" "{{dir}}/cfg/build.n"
+sh grep -q 'unused variable: hx' "{{dir}}/cfg/lint.n" && ! grep -q 'wx' "{{dir}}/cfg/lint.n"
+step cfg-windows-remapped
+sh TYPELISP_REMAP_PATH_PREFIX="{{dir}}/cfg=/logical" sh "{{dir}}/xc.sh" "{{compiler}}" "{{dir}}/cfg" --target windows-x86_64
+same "{{dir}}/cfg/lint.n" "{{dir}}/cfg/check.n"
+same "{{dir}}/cfg/lint.n" "{{dir}}/cfg/build.n"
+sh grep -q 'unused variable: wx' "{{dir}}/cfg/lint.n" && ! grep -q 'hx' "{{dir}}/cfg/lint.n"
+step cfg-release
+sh sh "{{dir}}/xc.sh" "{{compiler}}" "{{dir}}/cfg" --profile release
+same "{{dir}}/cfg/lint.n" "{{dir}}/cfg/check.n"
+same "{{dir}}/cfg/lint.n" "{{dir}}/cfg/build.n"
+# Nested allow comments and a forbidden rule that ignores them.
+step suppression
+sh sh "{{dir}}/xc.sh" "{{compiler}}" "{{dir}}/sup"
+same "{{dir}}/sup/lint.n" "{{dir}}/sup/check.n"
+same "{{dir}}/sup/lint.n" "{{dir}}/sup/build.n"
+sh grep -q 'loud' "{{dir}}/sup/lint.n" && ! grep -q 'quiet' "{{dir}}/sup/lint.n"
+# A must-use value discarded inside a macro expansion names the same type.
+step macro-expansion
+sh sh "{{dir}}/xc.sh" "{{compiler}}" "{{dir}}/mac"
+same "{{dir}}/mac/lint.n" "{{dir}}/mac/check.n"
+same "{{dir}}/mac/lint.n" "{{dir}}/mac/build.n"
+sh grep -q 'unused must-use value of type Outcome' "{{dir}}/mac/lint.n"
+# Recorded debt: lint marks it recorded; check and build report only the new
+# finding, marked new, exactly as lint does.
+step baseline-generate
+sh cp "{{dir}}/bl/typelisp.pkg" "{{dir}}/bl-check.pkg" && sed 's/baseline check/baseline generate/' "{{dir}}/bl-check.pkg" > "{{dir}}/bl/typelisp.pkg"
+sh cd "{{dir}}/bl" && { "{{compiler}}" lint > /dev/null || true; }
+sh cp "{{dir}}/bl-check.pkg" "{{dir}}/bl/typelisp.pkg" && cp "{{dir}}/fresh-main.tl" "{{dir}}/bl/src/main.tl"
+step baseline-new-and-recorded
+sh sh "{{dir}}/xc.sh" "{{compiler}}" "{{dir}}/bl"
+sh jq -e -s 'map(.baseline) | sort == ["new","recorded","recorded"]' "{{dir}}/bl/lint.n" >/dev/null
+sh jq -c 'select(.baseline == "new")' "{{dir}}/bl/lint.n" > "{{dir}}/bl/lint-new.n"
+same "{{dir}}/bl/lint-new.n" "{{dir}}/bl/check.n"
+same "{{dir}}/bl/lint-new.n" "{{dir}}/bl/build.n"
+sh grep -q 'fresh is never used' "{{dir}}/bl/check.n"
+# A finding in an inline-test body: check matches lint.
+step test-body
+sh sh "{{dir}}/xc.sh" "{{compiler}}" "{{dir}}/tb"
+same "{{dir}}/tb/lint.n" "{{dir}}/tb/check.n"
+# Known difference (PR C): build does not yet report test-body findings.
+sh test ! -s "{{dir}}/tb/build.n"
+# A type error in the entry: check still reports the reliable findings.
+step compiler-failure
+sh sh "{{dir}}/xc.sh" "{{compiler}}" "{{dir}}/rec"
+same "{{dir}}/rec/lint.n" "{{dir}}/rec/check.n"
+# Known difference (PR C): build prints no lint after a compiler failure.
+sh test ! -s "{{dir}}/rec/build.n"
+# Known difference: an entry that fails to parse withholds check's and build's
+# lint findings (#7428); lint still reports the other sources'.
+step entry-parse-error
+sh sh "{{dir}}/xc.sh" "{{compiler}}" "{{dir}}/pe"
+sh grep -q 'old is never used' "{{dir}}/pe/lint.n"
+sh test ! -s "{{dir}}/pe/check.n" && test ! -s "{{dir}}/pe/build.n"

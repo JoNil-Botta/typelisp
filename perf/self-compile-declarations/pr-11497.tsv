@@ -1,1 +1,0 @@
-self_compile/compile_cli_opt1	-23517.000	Macro expander memoizes transformer bodies proven unable to fire instead of rescanning macro-expr-id-might-fire? per expansion (111,499 scans, 6,465 can fire); local same-base stage1 src/main.tl --opt-level 1 -2.886 GIr; expansion output, diagnostics and .s identical

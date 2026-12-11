@@ -2437,6 +2437,7 @@
                       (& obj-path)
                       (& native.archives)
                       (process.args-count link-inputs.libs)
+                      (& (source-tool-fs-basename (& bin-path)))
                       (& pdb-name)
                       (source-tool-explaining? (& link-inputs))))
                     [(NeedsHost why)
@@ -2459,7 +2460,8 @@
                       (& obj-path)
                       (& native.archives)
                       (process.args-count link-inputs.libs)
-                      (source-tool-explaining? (& link-inputs))))
+                      (source-tool-explaining? (& link-inputs))
+                      (& (source-tool-fs-basename (& bin-path)))))
                     [(NeedsHost why)
                       (set! (deref external-fallback) true)
                       (Err why)]

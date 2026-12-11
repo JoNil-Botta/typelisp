@@ -452,9 +452,9 @@
 (define addr32nb : i64
   3)
 
-;: Add the directory to the graph as an `Exported` root before selection.
-;: Its ADDR32NB edges reach each local target by name, so marking extracts
-;: archive members for them and relocation writes their final RVAs.
+;: Add the directory to the graph as an `Exported` root once selection has
+;: rooted every local target. Its ADDR32NB edges reach each target by name,
+;: so relocation writes their final RVAs.
 (define (attach! [g : (&mut graph.Graph)] [table : (&mut ExportTable)]) : graph.Status
   (when (= table.exports.len 0) (return (Ok)))
   (let
@@ -569,11 +569,13 @@
         (set! (array-ref sorted k) (array-ref named.slots (array-ref order k))))
       (ImageExports dll name rva size rows sorted))))
 
-;: `class-rva` holds each section class's output section RVA after layout.
+;: `class-rva` holds each section class's output section RVA after layout;
+;: `dll?` marks a DLL, which an executable's export table does not make.
 (define (image-exports
   [g : (& graph.Graph)]
   [table : (& t ExportTable)]
-  [class-rva : (& r (__tl_dyn-array i64))]) : ImageExports
+  [class-rva : (& r (__tl_dyn-array i64))]
+  [dll? : bool]) : ImageExports
   (let
     [out (__tl_make-array Expected table.exports.len)]
     (for [i (iterator.range 0 table.exports.len)]
@@ -597,7 +599,7 @@
                 0
                 e.row.kind)]))))
     (expected-image
-      (> (string.string-length (& table.dll)) 0)
+      dll?
       (string.copy (& table.dll))
       (if (< table.section 0)
         0

@@ -14,11 +14,12 @@
 ;; unused ordinals in public-name order. A DLL basename without an extension
 ;; gets `.dll`; LIBRARY and manifest names must agree ignoring ASCII case.
 ;;
-;; Not yet wired into the compiler's link driver: the native-link manifest
-;; (#7037) will select a DLL target and pass the normalized table to
-;; linker_pe_static.link-with-exports.
+;; linker_pe_static.link-with-exports normalizes the caller's sources with the
+;; `/EXPORT` directives of every selected object and archive member (#7102).
+;; The native-link manifest (#7037) will select a DLL target and supply them.
 (import linker_coff_export_row as export_row)
 (import linker_pe_exports as ex)
+(import linker_explain as explain)
 (import stdlib.iterator)
 (import stdlib.str_cat_runtime as cat)
 (import stdlib.string)
@@ -338,9 +339,9 @@
       (& (array-ref decls.slots (array-ref order from)).public)]
     [text
       (cat.str-cat
-        "export `"
-        (string.copy public)
-        "`: conflicting "
+        "export "
+        (explain.quoted public)
+        ": conflicting "
         (string.copy field)
         ":")]
     (for [k (iterator.range from to)]

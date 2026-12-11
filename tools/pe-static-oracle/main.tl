@@ -2,6 +2,7 @@
 ;; independently corrupt verified output while retaining the original claims.
 (import linker_pe_static as linker)
 (import linker_pe_exports as ex)
+(import linker_pe_export_policy as policy)
 (import linker_pe_verify as verify)
 (import linker_pe_layout as layout)
 (import linker_pe_imports as imp)
@@ -22,6 +23,7 @@
 (import stdlib.byte_le as le)
 (import stdlib.process)
 (import stdlib.io)
+(import stdlib.fs)
 (import stdlib.string)
 (import stdlib.str_cat)
 (import stdlib.iterator)
@@ -381,17 +383,23 @@
         (graph.Status.Err "expected image and PDB paths"))]
     [(string.eq (io.arg 1) "--pdb") (codeview-lines true false)]
     [(string.eq (io.arg 1) "--msf-checks") (msf_checks.run)]
-    ;; A dynamic-base executable, so the Windows loader rebases its image.
-    [(string.eq (io.arg 1) "--dynamic")
+    ;; A dynamic-base executable, so the Windows loader rebases its image, or
+    ;; a DLL exporting what its inputs' directives name.
+    [(or (string.eq (io.arg 1) "--dynamic") (string.eq (io.arg 1) "--dll"))
       (let
-        [exports (ex.empty)]
+        [libs (process.args-empty)]
+        (when
+          (> (io.arg-count) 4)
+          (set! libs (process.args-cons (string.copy (io.arg 4)) libs)))
         (match (linker.link-with-exports
           (io.arg 2)
-          (& (process.args-empty))
+          (& libs)
           0
           false
           (reloc.Dynamic)
-          (&mut exports)).result
+          (policy.sources (fs.basename (io.arg 3)))
+          (string.eq (io.arg 1) "--dll")
+          (&mut (ex.empty))).result
           [(Failed e) (graph.Status.Err e.message)]
           [(NeedsHost e) (graph.Status.Err e)]
           [(Linked image) (write-image (& image) (io.arg 3))]))]
@@ -402,7 +410,12 @@
         (while (>= i 3)
           (set! libs (process.args-cons (string.copy (io.arg i)) libs))
           (-= i 1))
-        (match (linker.link (io.arg 1) (& libs) 0 false).result
+        (match (linker.link
+          (io.arg 1)
+          (& libs)
+          0
+          false
+          (& (fs.basename (io.arg 2)))).result
           [(Failed e) (graph.Status.Err e.message)]
           [(NeedsHost e) (graph.Status.Err e)]
           [(Linked image) (write-image (& image) (io.arg 2))]))])

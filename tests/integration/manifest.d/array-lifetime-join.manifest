@@ -1,0 +1,9 @@
+# Native integration cases: array literals whose element type joins at a
+# common element's shorter lifetime run with their values and source-order
+# element evaluation at every optimization level (#9089).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+array_lifetime_join_two_orders_ok|all|0,1,2|tests/safety/array_lifetime_join_two_orders_ok.tl|36|-|-|-|-
+array_lifetime_join_permutations_ok|all|0,1,2|tests/safety/array_lifetime_join_permutations_ok.tl|41|-|-|-|-
+array_lifetime_join_nested_ok|all|0,1,2|tests/safety/array_lifetime_join_nested_ok.tl|48|-|-|-|-
+array_lifetime_join_order_ok|all|0,1,2|tests/safety/array_lifetime_join_order_ok.tl|42|-|-|-|-

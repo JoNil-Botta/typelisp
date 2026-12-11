@@ -293,6 +293,124 @@
       (set! text (str_cat.str-cat (string.copy (& text)) text)))
     (string.substring text 0 n)))
 
+;; Linux rejects one `execve` string above 128 KiB; Windows keeps the
+;; storage field cap.
+(define (assert-process-field-cap-env
+  [value : process.ProcessMaybeString]
+  [message : (& message str)]) : unit
+  (cfg
+    windows
+    (assert-process-no-string (& value) message)
+    (assert-process-env-validation
+      value
+      "process: environment entry exceeds Linux exec string limit"
+      message)))
+
+;; `count` distinct one-letter rows, each `NAME=VALUE\0` exactly at the Linux
+;; exec string limit.
+(define (process-api-exec-limit-rows [count : i64]) : process.ProcessEnvList
+  (let
+    [env : process.ProcessEnvList (process.env-empty)]
+    [index : i64 0]
+    (while (< index count)
+      (set!
+        env
+        (process.env-cons
+          (string.substring "ABCDEFGHIJKLMNOPQRSTUVWXYZ" index 1)
+          (process-api-repeat-a
+            (- process.process-linux-exec-string-max-bytes 3))
+          env))
+      (set! index (+ index 1)))
+    env))
+
+;; Expect `expected` on Linux and no error on Windows.
+(define (assert-process-linux-only-validation
+  [value : process.ProcessMaybeString]
+  [expected : (& expected str)]
+  [message : (& message str)]) : unit
+  (cfg
+    windows
+    (assert-process-no-string (& value) message)
+    (assert-process-env-validation value expected message)))
+
+;; A cwd requires an absolute executable on every target.
+(define (process-api-absolute-echo) : String
+  (cfg windows "C:\\Windows\\System32\\cmd.exe" "/usr/bin/echo"))
+
+(define (process-api-cwd-command [executable : String]) : process.ProcessCommand
+  (process.command-with-cwd
+    (process.command executable (process.args-empty))
+    "/"))
+
+(define (assert-process-relative-cwd-rejected [executable : String]) : unit
+  (assert-process-env-validation
+    (process.command-validation-error (& (process-api-cwd-command executable)))
+    "process: executable path must be absolute when cwd is set"
+    "relative executable with cwd"))
+
+(define (assert-process-launch-validation) : unit
+  (let
+    [limit : i64 process.process-linux-exec-string-max-bytes]
+    (assert-process-no-string
+      (&
+        (process.command-validation-error
+          (&
+            (process.command
+              "echo"
+              (process.args-single (process-api-repeat-a (- limit 1)))))))
+      "argument at the Linux exec string limit")
+    (assert-process-linux-only-validation
+      (process.command-validation-error
+        (&
+          (process.command
+            "echo"
+            (process.args-single (process-api-repeat-a limit)))))
+      "process: argument exceeds Linux exec string limit"
+      "argument past the Linux exec string limit")
+    (assert-process-linux-only-validation
+      (process.command-validation-error
+        (& (process.command (process-api-repeat-a limit) (process.args-empty))))
+      "process: argument exceeds Linux exec string limit"
+      "executable is argv[0] for the Linux exec string limit")
+    (assert-process-linux-only-validation
+      (process.command-validation-error
+        (&
+          (process.command-with-env
+            (process.command "echo" (process.args-empty))
+            "A"
+            (process-api-repeat-a (- limit 2)))))
+      "process: environment entry exceeds Linux exec string limit"
+      "inherited env override past the Linux exec string limit")
+    (assert-process-relative-cwd-rejected "echo")
+    (assert-process-relative-cwd-rejected "bin/echo")
+    (assert-process-relative-cwd-rejected "./echo")
+    (assert-process-relative-cwd-rejected "C:echo")
+    (assert-process-relative-cwd-rejected "\\echo")
+    (assert-process-no-string
+      (&
+        (process.command-validation-error
+          (& (process-api-cwd-command (process-api-absolute-echo)))))
+      "absolute executable with cwd")
+    (cfg
+      windows
+      (begin
+        (assert-process-no-string
+          (&
+            (process.command-validation-error
+              (& (process-api-cwd-command "\\\\server\\share\\tool.exe"))))
+          "UNC executable with cwd")
+        (assert-process-env-validation
+          (process.command-validation-error
+            (& (process-api-cwd-command "/usr/bin/echo")))
+          "process: executable path must be absolute when cwd is set"
+          "root-relative executable with cwd"))
+      unit)
+    (assert-process-no-string
+      (&
+        (process.command-validation-error
+          (& (process.command "bin/echo" (process.args-empty)))))
+      "relative executable without cwd")))
+
 (define (process-api-exact-command [env : process.ProcessEnvList]) : process.ProcessCommand
   (process.command-with-exact-env-list
     (process.command "echo" (process.args-empty))
@@ -422,30 +540,40 @@
               (process-api-repeat-a process.process-storage-max-string-bytes)))))
       "process: exact environment exceeds storage limit"
       "exact env rejects rows past the block cap")
-    (assert-process-no-string
-      (&
-        (process.command-validation-error
-          (&
-            (process-api-exact-command
-              (process.env-cons
-                "A"
-                (process-api-repeat-a process.process-storage-max-string-bytes)
-                (process.env-empty))))))
+    (assert-process-field-cap-env
+      (process.command-validation-error
+        (&
+          (process-api-exact-command
+            (process.env-cons
+              "A"
+              (process-api-repeat-a process.process-storage-max-string-bytes)
+              (process.env-empty)))))
       "exact env accepts one row at the field cap")
     ;; The cap is inclusive and each row costs `NAME=VALUE\0`: rows totalling
     ;; exactly the cap are accepted, and one byte more is rejected.
+    (assert-process-field-cap-env
+      (process.command-validation-error
+        (&
+          (process-api-exact-command
+            (process-api-env2
+              "A"
+              (process-api-repeat-a process.process-storage-max-string-bytes)
+              "B"
+              (process-api-repeat-a
+                (- process.process-storage-max-string-bytes 6))))))
+      "exact env accepts rows totalling exactly the block cap")
+    ;; Sixteen rows at the Linux exec string limit fill the block cap on
+    ;; every target; a seventeenth row overflows it.
     (assert-process-no-string
       (&
         (process.command-validation-error
-          (&
-            (process-api-exact-command
-              (process-api-env2
-                "A"
-                (process-api-repeat-a process.process-storage-max-string-bytes)
-                "B"
-                (process-api-repeat-a
-                  (- process.process-storage-max-string-bytes 6)))))))
-      "exact env accepts rows totalling exactly the block cap")
+          (& (process-api-exact-command (process-api-exec-limit-rows 16)))))
+      "exact env accepts exec-limit rows totalling exactly the block cap")
+    (assert-process-env-validation
+      (process.command-validation-error
+        (& (process-api-exact-command (process-api-exec-limit-rows 17))))
+      "process: exact environment exceeds storage limit"
+      "exact env rejects exec-limit rows past the block cap")
     (assert-process-env-validation
       (process.command-validation-error
         (&
@@ -571,6 +699,7 @@
 (define (main) : i64
   (process-api-step-boundaries)
   (assert-process-capture-limit-validation)
+  (assert-process-launch-validation)
   (let
     [args : process.ProcessStringList
       (process.args-cons
@@ -582,7 +711,7 @@
           (process.command-with-stdin
             (process.command-with-cwd
               (process.command
-                "echo"
+                (process-api-absolute-echo)
                 (process.clone-process-string-list (& args)))
               "target")
             "stdin")
@@ -607,7 +736,7 @@
     (assert-process-env-policy-api)
     (assert-owned-string-eq
       (process.command-executable command)
-      "echo"
+      (process-api-absolute-echo)
       "process executable")
     (assert-process-string-list
       (& (process.clone-process-string-list (& args)))

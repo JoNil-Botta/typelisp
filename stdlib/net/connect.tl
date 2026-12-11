@@ -103,6 +103,7 @@
 
 ;: Connected owns the stream and names the reached endpoint. Stopped carries the failure and attempt history.
 (defenum Result
+  (:must-use)
   (:cleanup cleanup-connect-result)
   (Connected net.TcpStream (:owned) net.SocketAddr)
   (Stopped Failure Attempts))

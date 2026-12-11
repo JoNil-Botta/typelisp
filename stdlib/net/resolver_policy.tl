@@ -45,6 +45,7 @@
 
 ;: Local answers and failures terminate planning. Only Queries needs DNS.
 (defenum Plan
+  (:must-use)
   (Local Addresses)
   (Queries QueryPlan)
   (NotFound)
@@ -162,6 +163,7 @@
 
 ;: Parse once before entering the resolver or opening a socket.
 (defenum Host
+  (:must-use)
   (Literal ip.IpAddr)
   (Name names.DnsName)
   (BadName names.DnsNameError))

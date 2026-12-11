@@ -249,6 +249,7 @@
 
 ;: Outcomes shared by IPC and Internet socket waits.
 (defenum PollResult
+  (:must-use)
   (Idle)
   (Wake)
   (Lost)

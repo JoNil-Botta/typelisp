@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/cli/net-core-must-use.cases	stage2-net-core-must-use	@corpus	Source and embedded network outcome must-use cases.

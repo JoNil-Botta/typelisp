@@ -172,10 +172,12 @@
         [(StreamOk duplicate)
           (with
             ([other duplicate net.cleanup-tcp-stream])
-            (net.tcp-stream-close! (&mut stream))
+            (c.assert-ok (net.tcp-stream-close! (&mut stream)) "source close")
             (with
               ([fresh (c.open-stream f) net.cleanup-tcp-stream])
-              (net.tcp-stream-shutdown! (&mut fresh) (net.ShutdownBoth))
+              (c.assert-ok
+                (net.tcp-stream-shutdown! (&mut fresh) (net.ShutdownBoth))
+                "fresh shutdown")
               (let
                 [read : net.NetIoResult
                   (net.tcp-stream-try-read!
@@ -205,9 +207,10 @@
             (byte_buf.as-bytes (& bytes))
             0
             4)
-          (net.tcp-stream-close! (&mut stream))
           (let
+            [closed : net.NetStatus (net.tcp-stream-close! (&mut stream))]
             [delta : i64 (- (profile.alloc-total) before)]
+            (c.assert-ok closed "profiled close")
             (test.assert-i64-eq
               delta
               0

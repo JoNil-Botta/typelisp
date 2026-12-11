@@ -30,6 +30,7 @@
 
 ;: Checked name construction result.
 (defenum DnsNameResult
+  (:must-use)
   (DnsNameOk DnsName)
   (DnsNameErr DnsNameError))
 

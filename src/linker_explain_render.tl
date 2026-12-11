@@ -39,6 +39,7 @@
     [(= id (gc.discard-id (gc.ComdatLoser))) "COMDAT selection loser"]
     [(= id (gc.discard-id (gc.NotAllocated))) "not allocated"]
     [(= id gc.folded-id) "identical code"]
+    [(= id gc.merged-id) "merged contents"]
     [else "no reason recorded"]))
 
 (define (section-label [g : (& graph.Graph)] [section : i64]) : String
@@ -105,7 +106,9 @@
           (cat.str-cat ": " (reason-label (gc.reason (& g.gc) node)))]
         [(= outcome gc.folded)
           (cat.str-cat
-            ": identical to "
+            (if (= (gc.reason (& g.gc) node) gc.merged-id)
+              ": merged into "
+              ": identical to ")
             (node-label g (gc.witness (& g.gc) node)))]
         [else (cat.str-cat ": " (chain g node))]))))
 

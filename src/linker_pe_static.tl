@@ -13,6 +13,7 @@
 (import linker_pe_icf as icf)
 (import linker_pe_unwind as unwind)
 (import linker_pe_verify as verify)
+(import linker_pe_resources as resources)
 (import linker_pe_codeview as cv)
 (import linker_pe_pdb as pdb)
 (import linker_pe_codeview_types as cvt)
@@ -337,6 +338,7 @@
   [exports : (&mut ex.ExportTable)]
   [dll? : bool]) : ResultImage
   (let
+    [_ (try (resources.merge! g))]
     [imports (try (imp.layout! g s))]
     [tls (try (prepare-tls! g))]
     [_ (try (unwind.check g))]
@@ -631,7 +633,21 @@
                 -1
                 0
                 "COFF archive exceeds input limit"))))
-        (try (resolve.open! (&mut libs) (& path)))))
+        ;; Like link.exe, a compiled `.res` input is known by its header.
+        (match (io.try-read-file (& path))
+          [(ErrIoBytes error) (return (Err (io.error-message error)))]
+          [(OkIoBytes contents)
+            (if (resources.res? (& contents))
+              ;; A `.res` file counts against the archives' input budget.
+              (let
+                [raw (buf.to-array contents)]
+                (+= libs.bytes (array-length raw))
+                (resources.admit-res! g (& path) raw))
+              (try
+                (resolve.add-archive!
+                  (&mut libs)
+                  (& path)
+                  (buf.to-string contents))))])))
     (when
       (> (fs.file-size-status object) input.max-bytes)
       (return (Err "COFF object exceeds input limit")))

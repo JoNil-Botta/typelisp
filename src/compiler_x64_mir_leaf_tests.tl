@@ -3747,6 +3747,97 @@
           (array-ref want k)
           "each row starts at its own instruction")))))
 
+;; The same function behind a page-probing prologue (row 20; its loop is block
+;; 1), with the dead spill word above the one each page touch reads.
+(define (page-probed-fn) : mir_obj.MirFnBuilder
+  (let
+    [src (two-return-fn-with-rows true)]
+    [b (mir_obj.mir-fn-builder-new)]
+    [none : (Array i64 8) (array 0 0 0 0 0 0 0 0)]
+    [lc : i64 0]
+    (mir_obj.mir-fn-builder-begin-block! (&mut b))
+    (mir_obj.mir-fn-builder-note-loc! (&mut b) 20)
+    (mir_leaf.emit-prologue! (&mut b) false (& none) 0 12304 false)
+    (for [i (iterator.range 0 src.instrs.len)]
+      (let
+        [ins (array-ref src.instrs.slots i)]
+        [op : i64 (cast ins.op : i64)]
+        (for [bi (iterator.range 0 src.block-starts.len)]
+          (when
+            (= (array-ref src.block-starts.slots bi) i)
+            (mir_obj.mir-fn-builder-begin-block! (&mut b))))
+        (when
+          (and (< lc src.locs.len) (= (array-ref src.locs.slots lc) i))
+          (mir_obj.mir-fn-builder-note-loc!
+            (&mut b)
+            (array-ref src.locs.slots (+ lc 1)))
+          (+= lc 2))
+        (if (= op mir_obj.mir-op-store-r)
+          (mir_leaf.rsp-store-r! (&mut b) mir_leaf.r-rax 8)
+          (mir_obj.mir-fn-builder-push-instr!
+            (&mut b)
+            op
+            (cast ins.width : i64)
+            (cast ins.cc : i64)
+            (cast ins.dst : i64)
+            (cast ins.src1 : i64)
+            (cast ins.src2 : i64)
+            (cast ins.scale : i64)
+            (cast ins.flags : i64)
+            (if (= op mir_obj.mir-op-jcc)
+              (+ ins.imm 3)
+              ins.imm)))))
+    b))
+
+(test
+  mir-dead-store-drop-and-tail-merge-behind-a-page-probe
+  (let
+    [b (page-probed-fn)]
+    [cand : (__tl_dyn-array bool) (__tl_make-array bool 2)]
+    [ends (tail-ends-of (& b))]
+    [probe : i64 (array-ref b.block-starts.slots 3)]
+    [want : (Array i64 12) (array 0 1 2 2 2 3 4 7 6 8 8 9)]
+    (set! (array-ref cand 0) true)
+    (set! (array-ref cand 1) true)
+    (test.assert-i64-eq
+      (count-ops (& b) mir_obj.mir-op-cmp-rr)
+      1
+      "the prologue probes its pages in a loop")
+    (mir_leaf.drop-dead-spill-stores!
+      (&mut b)
+      (& (mir_leaf.DseSlots 0 cand))
+      (&mut ends))
+    (test.assert-i64-eq (rsp-stores-at (& b) 8) 0 "the dead stores go")
+    (mir_leaf.merge-tails! (&mut b) (& ends))
+    (test.assert-i64-eq
+      (count-ops (& b) mir_obj.mir-op-ret)
+      1
+      "the recorded tails still name the returns")
+    (test.assert-i64-eq
+      (count-ops (& b) mir_obj.mir-op-jcc)
+      1
+      "only the probe loop's `jcc` is left")
+    (test.assert-i64-eq
+      (array-ref b.block-starts.slots 1)
+      1
+      "the probe loop still starts after its bound")
+    (test.assert-i64-eq
+      (array-ref b.block-starts.slots 3)
+      probe
+      "the body still starts after the probe")
+    (test.assert-i64-eq b.instrs.len (+ probe 9) "the kept copy ends the code")
+    (test.assert-i64-eq (array-ref b.locs.slots 1) 20 "the prologue's row")
+    (test.assert-i64-eq b.locs.len 14 "rows of the dropped copy go")
+    (for [k (iterator.range 0 6)]
+      (test.assert-i64-eq
+        (array-ref b.locs.slots (+ (* k 2) 2))
+        (+ probe (array-ref want (* k 2)))
+        "each row starts at its own instruction")
+      (test.assert-i64-eq
+        (array-ref b.locs.slots (+ (* k 2) 3))
+        (array-ref want (+ (* k 2) 1))
+        "rows keep their order"))))
+
 (test
   mir-tail-merge-matches-calls-by-symbol-past-dead-stores
   ;; Each copy of `(g a b)` interns `g` anew and stores its result to a dead

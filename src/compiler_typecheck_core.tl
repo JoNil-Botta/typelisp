@@ -105170,6 +105170,104 @@
         (set! names (tc-name-id-list-rest names))))
     scope))
 
+;; The declared payload types of `variant-name` in the enum scrutinee type
+;; `scrut`, resolved as the checker binds a variant pattern's payloads, or an
+;; empty list when they are not known (C277).
+(define (tc-global-effect-variant-payloads
+  [ctx : TcContext]
+  [scrut : (& scrut ast.AstType)]
+  [variant-name : i64]) : ast.AstTypeList
+  (let
+    [empty : ast.AstTypeList (ast.ast-type-list-new)]
+    [enum-name : i64 -1]
+    [lifetimes : ast.AstLifetimeList (ast.ast-lifetime-list-new)]
+    (match (tc-type-strip-region
+      (tc-match-coverage-type ctx (ast.clone-ast-type scrut)))
+      [(ast.AstType.Enum name) (set! enum-name name)]
+      [(ast.AstType.EnumArgs name list)
+        (set! enum-name name)
+        (set! lifetimes (ast.ty-node-lifetimes list))]
+      [_ (return empty)])
+    (let
+      [handle : i64
+        (tc-source-variant-handle-for-enum-id-or
+          ctx
+          enum-name
+          variant-name
+          (csym.compiler-symbols-missing-handle))]
+      (unless (csym.compiler-symbols-handle-found? handle) (return empty))
+      (let
+        [owner-id : i64 (tc-variant-owner-id-or ctx handle -1)]
+        (unless
+          (and
+            (>= owner-id 0)
+            (or
+              (tc-nominal-name-id-eq? owner-id enum-name)
+              (tc-nominal-name-id-canonical-eq? ctx owner-id enum-name)))
+          (return empty))
+        (match (csym.compiler-registries-variant-fields-indexed
+          (tc-context-symbols ctx)
+          handle)
+          [(parser.ResultAstTypeList.Ok fields)
+            (match (tc-variant-pattern-payload-types
+              ctx
+              owner-id
+              (csym.compiler-registry-handle-owner-index handle)
+              (& lifetimes)
+              fields)
+              [(ResultTcVariantPayloadTypes.Ok types) types]
+              [(ResultTcVariantPayloadTypes.Err _) empty])]
+          [(parser.ResultAstTypeList.Err _) empty])))))
+
+;; A plain variable of a variant pattern on a known enum scrutinee has that
+;; payload's declared type, so the arena-store DAG buckets calls through it
+;; by signature instead of the whole union (C277). Other patterns keep the
+;; untyped bindings `tc-global-effect-bind-pattern` made.
+(define (tc-global-effect-bind-variant-types
+  [ctx : TcContext]
+  [collector : (&mut collector TcGlobalEffectCollector)]
+  [pattern : (& pattern ast.AstPattern)]
+  [scrut : (& scrut ast.AstMaybeType)]
+  [bound : TcNameIdList]) : TcNameIdList
+  (match pattern
+    [(ast.AstPattern.Variant variant-name args-box)
+      (match scrut
+        [(Some scrut-ty)
+          (let
+            [args : (& pattern ast.AstPatternList) args-box]
+            [payloads : ast.AstTypeList
+              (tc-global-effect-variant-payloads ctx scrut-ty variant-name)]
+            [scope : TcNameIdList bound]
+            (when
+              (= args.len (ast.ast-type-list-len (& payloads)))
+              (for [index (iterator.range 0 args.len)]
+                (let
+                  [payload : ast.AstType
+                    (tc-context-type-get
+                      ctx
+                      (ast.ast-type-list-get
+                        (& payloads)
+                        index
+                        (ast.ast-type-id-fallback)))]
+                  (match (ast.ast-pattern-list-get
+                    args
+                    index
+                    (ast.ast-pattern-fallback))
+                    [(or (ast.AstPattern.Var name (No))
+                         (ast.AstPattern.Binding name))
+                      (set!
+                        scope
+                        (tc-global-effect-bind!
+                          collector
+                          scope
+                          name
+                          (Some payload)
+                          -1))]
+                    [_ unit]))))
+            scope)]
+        [(No) bound])]
+    [_ bound]))
+
 (define (tc-global-effect-scan-list!
   [ctx : TcContext]
   [collector : (&mut collector TcGlobalEffectCollector)]
@@ -105728,6 +105826,17 @@
                         [_ false])]
                     [(No) true])]
                 [entry : i64 collector.bindings.len]
+                ;; Arena-store bucketing types plain variant payload bindings.
+                [typed : ast.AstMaybeType
+                  (cond
+                    [(not collector.arena) (No)]
+                    [needs-type (tc-global-shared-view known)]
+                    [else
+                      (tc-global-effect-known-type
+                        ctx
+                        collector
+                        (tc-global-effect-unwrap-borrow ctx scrut)
+                        collector.bindings.len)])]
                 (for [index (iterator.range 0 arms.len)]
                   (match (ast.ast-match-arm-list-get
                     (& arms)
@@ -105738,12 +105847,17 @@
                         ctx
                         collector
                         node
-                        (tc-global-effect-bind-pattern
+                        (tc-global-effect-bind-variant-types
                           ctx
                           collector
-                          (tc-global-shared-view pattern)
-                          bound
-                          enum-arm)
+                          (& pattern)
+                          (& typed)
+                          (tc-global-effect-bind-pattern
+                            ctx
+                            collector
+                            (tc-global-shared-view pattern)
+                            bound
+                            enum-arm))
                         body
                         false)
                       (set! collector.bindings.len entry)

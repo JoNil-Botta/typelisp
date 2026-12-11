@@ -3088,8 +3088,10 @@ contains main:
 
 # Poisoned declarations and origin aliases must fit below the check's memory
 # cap while preserving every diagnostic. A cap kill exits 137 instead of 1.
-# The switch-case and IR value-seq accessors return a plain-Copy element by
-# value, which carries no region tag (SPEC 3.9), so they add no diagnostic.
+# The switch-case, IR value-seq and SPMD private-param accessors return a
+# plain-Copy element by value (CompilerIrValue since #11432, the private
+# param since AstType became Copy in #9278), which carries no region tag
+# (SPEC 3.9), so they add no diagnostic.
 case check-type-errors-memory
 hosts linux
 sh mkdir -p "{{dir}}/tree" && cp -R src "{{dir}}/tree/src"
@@ -3097,8 +3099,8 @@ sh sed -E 's/^  \(compiler-ir-array-shared-view (seq|values|cases|params)\.slots
 cwd {{dir}}/tree
 exec "{{root}}/scripts/run-memory-bounded.sh" --limit-mib 2560 --timeout-seconds 600 --report "{{dir}}/memory.txt" -- "{{compiler}}" check src/main.tl --stdlib-root "{{root}}/stdlib" --stdlib-root src
 exit 1
-stderr count = 2 ^error\[
-stderr count = 2 ^error\[E0208\]
+stderr count = 1 ^error\[
+stderr count = 1 ^error\[E0208\]
 case check-global-noncall-mut-borrow-location
 target linux-x86_64 windows-x86_64
 opt 0 1 2

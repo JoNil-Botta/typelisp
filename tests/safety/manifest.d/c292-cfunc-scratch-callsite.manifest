@@ -1,0 +1,14 @@
+# Safety corpus cases: a C function pointer called directly inside a scoped
+# arena (#11481). The call-site arena-store query reaches the foreign node as
+# a call wrapped in a function does (#11447), whether the pointer is a
+# parameter, a local binding or extern data, and a callback it receives may be
+# invoked. The prebuilt-.tli route is tests/cli/public-prebuilt-cfunc-scratch.cases.
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+arena_store_cfunc_site_param_reject|check-fail|tests/safety/arena_store_cfunc_site_param_reject.tl|-|error[E0205]: typecheck: cannot call `<indirect call/lambda>` here: it allocates in the active arena and may store an allocation into a global
+arena_store_cfunc_site_local_reject|check-fail|tests/safety/arena_store_cfunc_site_local_reject.tl|-|error[E0205]: typecheck: cannot call `<indirect call/lambda>` here: it allocates in the active arena and may store an allocation into a global
+arena_store_cfunc_site_extern_data_reject|check-fail|tests/safety/arena_store_cfunc_site_extern_data_reject.tl|-|error[E0205]: typecheck: cannot call `<indirect call/lambda>` here: it allocates in the active arena and may store an allocation into a global
+arena_store_cfunc_site_callback_reject|check-fail|tests/safety/arena_store_cfunc_site_callback_reject.tl|-|error[E0205]: typecheck: cannot call `<indirect call/lambda>` here: it allocates in the active arena and may store an allocation into a global
+arena_store_cfunc_site_pure_callback_ok|check-ok|tests/safety/arena_store_cfunc_site_pure_callback_ok.tl|-|-
+arena_store_cfunc_site_no_callback_ok|check-ok|tests/safety/arena_store_cfunc_site_no_callback_ok.tl|-|-
+arena_store_cfunc_site_outside_scratch_ok|check-ok|tests/safety/arena_store_cfunc_site_outside_scratch_ok.tl|-|-

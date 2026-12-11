@@ -59,7 +59,12 @@ pe_manifest_res() {
 }
 
 # Whether the COFF object (or bigobj) at $1 has a `.rsrc` section: the output
-# of a published seed whose runtime still carries the manifest itself.
+# of a published seed whose runtime still carries the manifest itself. Every
+# Windows link of compiler output asks, so the whole section table is read in
+# one od | awk pass: the compiler's object has thousands of sections, and a
+# process per section costs minutes under MSYS2. A section matches when its
+# 8-byte name starts with `.rsrc` (`.rsrc`, `.rsrc$01`, ...).
+# scripts/verify-pe-resource-probe.sh is the self-test.
 pe_object_has_resources() {
     _pe_machine=$(od -An -tu2 -N2 "$1" | tr -d ' ')
     if [ "$_pe_machine" = 0 ]; then
@@ -69,13 +74,23 @@ pe_object_has_resources() {
         _pe_count=$(od -An -tu2 -j2 -N2 "$1" | tr -d ' ')
         _pe_table=20
     fi
-    _pe_i=0
-    while [ "$_pe_i" -lt "$_pe_count" ]; do
-        _pe_name=$(dd if="$1" bs=1 skip=$((_pe_table + 40 * _pe_i)) count=5 2>/dev/null | tr -d '\000')
-        [ "$_pe_name" = .rsrc ] && return 0
-        _pe_i=$((_pe_i + 1))
-    done
-    return 1
+    case "$_pe_count" in
+        '' | *[!0-9]*) return 1 ;;
+    esac
+    [ "$_pe_count" -gt 0 ] || return 1
+    od -An -v -tx1 -j "$_pe_table" -N $((40 * _pe_count)) "$1" | awk '
+        {
+            for (i = 1; i <= NF; i++) {
+                if (n % 40 < 5) name = name tolower($i)
+                if (n % 40 == 4) {
+                    if (name == "2e72737263") { found = 1; exit }
+                    name = ""
+                }
+                n++
+            }
+        }
+        END { exit !found }
+    '
 }
 
 pe_resource_bytes() {

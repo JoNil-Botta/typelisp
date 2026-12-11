@@ -2799,6 +2799,90 @@
               "target/exp/c288/review_txt.bin")
             "review-case MIR binary exit code must match legacy"))))))
 
+;; Group words past the Internal argument registers: SysV moves a straddling
+;; Pair wholly onto the stack and backfills r9 with the next scalar, Win64
+;; splits it between rdi and the first stack slot. Covers stack-only group
+;; params, a direct self tail call permuting stack groups in the incoming area,
+;; a tail call whose stack words exceed the caller's (plain call fallback), and
+;; legacy (float) callers/callees on both sides of the boundary.
+(define (mir-group-stack-source) : String
+  "(defstruct Pair (x i64) (y i64))
+(define (straddle [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [p : Pair] [g : i64]) (:cold) : i64
+  (+ (- a b) (+ (* c d) (+ e (+ (* 3 p.x) (+ (* 5 p.y) (* 7 g)))))))
+(define (deep [p : Pair] [q : Pair] [r : Pair] [s : Pair] [k : i64]) (:cold) : i64
+  (+ (* p.x 2) (+ (* p.y 3) (+ (* q.x 5) (+ (* q.y 7) (+ (* r.x 11) (+ (* r.y 13) (+ (* s.x 17) (+ (* s.y 19) (* k 23))))))))))
+(define (rot [p : Pair] [q : Pair] [r : Pair] [s : Pair] [k : i64]) (:cold) : i64
+  (if (> k 0)
+    (rot q r s p (- k 1))
+    (deep p q r s 1)))
+(define (grow [p : Pair] [k : i64]) (:cold) : i64
+  (rot p (Pair k 1) p (Pair 2 k) 3))
+(define (fdeep [a : i64] [p : Pair] [q : Pair] [r : Pair] [k : i64]) (:cold) : i64
+  (+ (cast (* (cast a : f64) 1.5) : i64) (+ (* p.x q.y) (+ (* r.x k) (+ p.y (+ q.x r.y))))))
+(define (to-legacy [a : i64] [p : Pair] [b : i64]) (:cold) : i64
+  (+ (fdeep a p (Pair b a) p b) (straddle a b a b a p b)))
+(define (from-legacy [a : i64] [p : Pair]) (:cold) : i64
+  (+ (cast (* (cast a : f64) 0.5) : i64)
+    (+ (straddle 1 a 3 a 5 p 8) (deep p (Pair a 2) p (Pair 3 a) a))))
+(define (main) : i64
+  (let [r1 : i64 (straddle 1 2 3 4 5 (Pair 6 7) 8)]
+    [r2 : i64 (rot (Pair 1 2) (Pair 3 4) (Pair 5 6) (Pair 7 8) 5)]
+    [r3 : i64 (grow (Pair 4 9) 6)]
+    [r4 : i64 (to-legacy 3 (Pair 4 5) 6)]
+    [r5 : i64 (from-legacy 7 (Pair 2 3))]
+    (bit-and (+ r1 (+ (* 3 r2) (+ (* 5 r3) (+ (* 7 r4) (* 11 r5))))) 255)))")
+
+(test
+  mir-group-stack-words-parity
+  (for [opt-lvl (iterator.range 1 3)]
+    (let
+      [src : String (mir-group-stack-source)]
+      [cnt : i64 0]
+      [wcnt : i64 0]
+      [mir-obj : String
+        (mir-group-emit-object
+          (& src)
+          (be_state.CompilerBackendTarget.Linux)
+          opt-lvl
+          true
+          (&mut cnt))]
+      [_win : String
+        (mir-group-emit-object
+          (& src)
+          (be_state.CompilerBackendTarget.Windows)
+          opt-lvl
+          true
+          (&mut wcnt))]
+      (test.assert-true
+        (or (> opt-lvl 1) (>= cnt 5))
+        "-O1 stack-passed group params/args must route through MIR")
+      (test.assert-true
+        (or (> opt-lvl 1) (>= wcnt 5))
+        "Win64 stack-passed group params/args must route through MIR")
+      (when
+        (cfg linux true false)
+        (let
+          [_mk (fs.mkdir-status "target")]
+          [_mk2 (fs.mkdir-status "target/exp")]
+          [_mk3 (fs.mkdir-status "target/exp/c293")]
+          [txt-obj : String
+            (mir-group-emit-object
+              (& src)
+              (be_state.CompilerBackendTarget.Linux)
+              opt-lvl
+              false
+              (&mut wcnt))]
+          (test.assert-i64-eq
+            (mir-group-link-run
+              (& mir-obj)
+              "target/exp/c293/stack_mir.o"
+              "target/exp/c293/stack_mir.bin")
+            (mir-group-link-run
+              (& txt-obj)
+              "target/exp/c293/stack_txt.o"
+              "target/exp/c293/stack_txt.bin")
+            "stack-passed group MIR binary exit code must match legacy"))))))
+
 ;; -Os never routes framed or calling functions (groups included) through MIR,
 ;; so typed MIR cannot widen size-optimized code (#11479 is the leaf case).
 (test

@@ -6,7 +6,6 @@ CALLER_DIR=$PWD
 cd "$ROOT"
 . "$ROOT/scripts/lib-ci-gates.sh"
 . "$ROOT/scripts/lib-ci-local.sh"
-TAB=$(printf '\t')
 
 usage() {
     cat >&2 <<'USAGE'
@@ -337,21 +336,10 @@ match_queries() {
     '
 }
 
-# Filters requests into canonical table order before asking ci-verify for the
-# actual host-specific dependency closure, once per distinct selection.
+# Every query mode shares this one plan: each host inventory is the validated,
+# topologically ordered, host-projected table from ci-verify.sh --list-gates,
+# so one reverse pass closes each distinct request over its needs.
 resolve_plans() {
-    cut -f 1,3 "$1" | LC_ALL=C sort -u > "$work/keys"
-    : > "$2"
-    while IFS=$TAB read -r _affected_host _affected_csv; do
-        _affected_plan=$("$ROOT/scripts/ci-verify.sh" --list-gates "$_affected_host" --gates "$_affected_csv")
-        printf '%s\t%s\t%s\n' "$_affected_host" "$_affected_csv" \
-            "$(printf '%s\n' "$_affected_plan" | sed '1d' | cut -f 1 | paste -sd, -)" >> "$2"
-    done < "$work/keys"
-}
-
-# Batch queries already have the validated, host-projected dependency table
-# from --list-gates. Close each distinct request over those same ordered rows.
-resolve_batch_plans() {
     cut -f 1,3 "$1" | LC_ALL=C sort -u > "$work/keys"
     awk -F '\t' -v cache="$work" '
         function load(host,   file, line, fields, row) {
@@ -449,7 +437,7 @@ if [ -n "$batch" ]; then
         expand_map "$each" "$work/map.$each"
     done < "$work/tiers"
     match_queries < "$batch" > "$work/jobs"
-    resolve_batch_plans "$work/jobs" "$work/plans"
+    resolve_plans "$work/jobs" "$work/plans"
     emit_plans "$work/plans" "$work/jobs"
 else
     inventory "$host" "$work/inventory.$host"

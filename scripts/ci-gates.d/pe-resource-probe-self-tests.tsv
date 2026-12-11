@@ -1,0 +1,2 @@
+id	priority	hosts	label	needs	compiler	memory	locks	command	linux_lane	windows_lane	input_classes	input_reason
+pe-resource-probe-self-tests	1090	all	PE resource section probe self-tests	-	-	256	-	scripts/verify-pe-resource-probe.sh	linux-2	windows-1	corpus	Reads the checked-in COFF object fixtures under tests/fixtures and synthetic section tables; no compiler or stdlib input.

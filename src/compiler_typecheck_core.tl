@@ -115513,6 +115513,14 @@
           (tc-context-pools-ref (& ctx))
           call-id)])))
 
+;; A declaration- or import-position call is located at the whole call form.
+(define (macro-expansion-whole-call-span-id [ctx : TcContext] [call-id : i64]) : TcMaybeAstSourceSpan
+  (match (tc-expr-id-maybe-span-with-pools
+    (tc-context-pools-ref (& ctx))
+    call-id)
+    [(Some span) (Some span)]
+    [(No) (macro-expansion-site-span-id ctx call-id)]))
+
 (define (macro-expansion-site-span
   [ctx : TcContext]
   [call-expr : (& ast.AstExpr)]) : TcMaybeAstSourceSpan
@@ -128872,6 +128880,20 @@
           (& arg)
           "typecheck: ExprClause macro operand expects bracket syntax"))]))
 
+;; The clause operand ARG read from node ARG-ID; a shape error points at it.
+(define (macro-expr-clause-from-arg-at
+  [ctx : TcContext]
+  [arg : ast.AstExpr]
+  [arg-id : i64]) : ResultMacroClause
+  (match (macro-expr-clause-from-arg ctx arg)
+    [(Ok clause) (Ok clause)]
+    [(Err diag)
+      (Err
+        (ctfe_support.ctfe-diagnostic-fill-expr-id-span
+          diag
+          (tc-context-pools-ref (& ctx))
+          arg-id))]))
+
 (define (macro-expr-clause-list-from-args
   [ctx : TcContext]
   [args : ast.AstExprList]) : ResultMacroClauseList
@@ -128893,7 +128915,12 @@
         (ast.ast-expr-segment-bases-get
           (tc-context-expr-bases ctx)
           (ast.ast-expr-list-get args index 0))]
-      [clause (try (macro-expr-clause-from-arg ctx head-expr))]
+      [clause
+        (try
+          (macro-expr-clause-from-arg-at
+            ctx
+            head-expr
+            (ast.ast-expr-list-get args index 0)))]
       (ast.ast-expr-clause-list-push out clause)
       (macro-expr-clause-list-from-args-into ctx args (+ index 1) out))))
 
@@ -128928,10 +128955,13 @@
 (define (macro-expr-binding-clause-from-arg-id
   [pools : (& pools ast.AstNodePoolContext)]
   [arg-id : i64]) : ResultMacroBindingClause
-  (macro-expr-binding-clause-from-arg-with-span
+  (match (macro-expr-binding-clause-from-arg-with-span
     pools
     (ast.ast-node-pool-context-expr-get pools arg-id)
-    (macro-expr-id-span-or-zero pools arg-id)))
+    (macro-expr-id-span-or-zero pools arg-id))
+    [(Ok clause) (Ok clause)]
+    [(Err diag)
+      (Err (ctfe_support.ctfe-diagnostic-fill-expr-id-span diag pools arg-id))]))
 
 (define (macro-expr-binding-clause-from-arg-with-span
   [pools : (& pools ast.AstNodePoolContext)]
@@ -129219,7 +129249,7 @@
   (cond
     [(tc-macro-expr-clause-type? resolved-expected)
       (let
-        [_ (try (macro-expr-clause-from-arg ctx arg))]
+        [_ (try (macro-expr-clause-from-arg-at ctx arg arg-id))]
         Ok)]
     [(tc-macro-expr-binding-clause-type? resolved-expected)
       (let
@@ -130137,7 +130167,7 @@
           [(tc-macro-expr-clause-type? (& resolved-expected))
             (let
               [clause : ast.AstExprClause
-                (try (macro-expr-clause-from-arg ctx arg-expr))]
+                (try (macro-expr-clause-from-arg-at ctx arg-expr arg-id))]
               (Ok (ExprClause (macro-caller-origin-expr-clause ctx clause))))]
           [(tc-macro-expr-binding-clause-type? (& resolved-expected))
             (let
@@ -133166,7 +133196,8 @@
   [depth : i64]
   [expanded-args : ast.AstExprList]
   [call-id : i64]
-  [call-expr : ast.AstExpr]) : ResultMacroValueEnv
+  [call-expr : ast.AstExpr]
+  [whole-call-site? : bool]) : ResultMacroValueEnv
   (let
     [env
       (try
@@ -133183,7 +133214,9 @@
           (tc-global-shared-view expanded-args)
           (tc-global-shared-view call-expr)))]
     [invocation-span : TcMaybeAstSourceSpan
-      (macro-expansion-site-span-id ctx call-id)]
+      (if whole-call-site?
+        (macro-expansion-whole-call-span-id ctx call-id)
+        (macro-expansion-site-span-id ctx call-id))]
     (begin
       ;; Both routes publish per-transformer syntax metadata. Reset before
       ;; native dispatch as well as before an interpreted fallback so an
@@ -133510,7 +133543,8 @@
         depth
         expanded-args
         call-id
-        call-expr)
+        call-expr
+        false)
         [(Ok value _) (Ok value)]
         [(Err diag) (Err diag)])]))
 
@@ -134372,9 +134406,10 @@
               (Ok (macro-produced-root-copy expr-id expr))
               (Err
                 (box
-                  (ctfe_support.ctfe-diagnostic-at-expr
+                  (ctfe_support.ctfe-diagnostic-at-expr-id
                     (MacroDepth)
-                    (& expr)
+                    (& (ast.ast-node-pool-context-capture-active))
+                    expr-id
                     "macro expansion exceeded depth limit"))))
             (macro-expand-expr-fire-expected
               ctx
@@ -136518,9 +136553,10 @@
       (Ok expr-id)
       (Err
         (box
-          (ctfe_support.ctfe-diagnostic-at-expr
+          (ctfe_support.ctfe-diagnostic-at-expr-id
             (MacroDepth)
-            (& expr)
+            (tc-context-pools-ref (& ctx))
+            expr-id
             "macro expansion exceeded depth limit"))))
     (macro-expand-expr-fire-expected ctx env decls depth expr-id expr expected)))
 
@@ -137073,9 +137109,10 @@
     (if (< (macro-expand-depth-limit) depth)
       (Err
         (box
-          (ctfe_support.ctfe-diagnostic-at-expr
+          (ctfe_support.ctfe-diagnostic-at-expr-id
             (MacroDepth)
-            (& expr)
+            (tc-context-pools-ref (& ctx))
+            expr-id
             "macro expansion exceeded depth limit")))
       (macro-expand-expr-fire-expected
         ctx
@@ -139653,7 +139690,9 @@
                               (tc-global-shared-view decl-path)
                               call-id
                               (if is-module
-                                (No)
+                                (tc-expr-id-maybe-span-with-pools
+                                  (tc-context-pools-ref (& call-ctx))
+                                  call-id)
                                 (Some span))
                               (tc-global-shared-view macro-display)
                               (not is-module)
@@ -139672,7 +139711,8 @@
                                 0
                                 expanded-args
                                 call-id
-                                (tc-global-shared-view call-expr))
+                                (tc-global-shared-view call-expr)
+                                true)
                                 [(Ok value macro-env)
                                   (let
                                     [_route : unit

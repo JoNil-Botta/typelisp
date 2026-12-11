@@ -26,6 +26,7 @@
 (import stdlib.io)
 (import stdlib.iterator)
 (import stdlib.process)
+(import stdlib.str_cat_runtime as str_cat)
 (import stdlib.string)
 (import stdlib.test)
 (import stdlib.text_buf)
@@ -2098,3 +2099,211 @@
           shape.jmp-only-blocks
           0
           "a coalesced phi edge must not get a jmp-only trampoline")))))
+
+;; C288 PR2: checked ops, CopyBytes, Div/Mod and dense switches through MIR.
+(define (checked-ops-program-source [oob? : bool]) : String
+  (str_cat.str-cat
+    "(define (stub-exit [code : i64]) : never
+  (cfg windows unit (unsafe (syscall 231 code)))
+  (stub-exit code))
+(unsafe
+  (define (stub-oob-at [site : (Ptr i64)] [i : i64] [n : i64])
+    (:export-symbol \"tl_oob_abort_at\") : never
+    (stub-exit (+ 100 (+ (* i 2) n)))))
+(unsafe
+  (define (stub-div-at [site : (Ptr i64)] [a : i64] [d : i64])
+    (:export-symbol \"tl_div_abort_at\") : never
+    (stub-exit (bit-and (+ 50 (+ a d)) 127))))
+(defstruct Rec (a i64) (b i64) (c i64) (d u8) (e u16))
+(defenum Op (Add) (Sub) (Mul) (Neg) (Nop) (Dup) (Swap) (Halt))
+(define (sum-upto [xs : (& (Array i64 16))] [n : i64]) (:cold) : i64
+  (let [s : i64 0] [i : i64 0]
+    (while (< i n) (set! s (+ s (array-ref (deref xs) i))) (set! i (+ i 1)))
+    s))
+(define (copy-rec [dst : (MutPtr Rec)] [src : (Ptr Rec)]) (:cold) : unit
+  (unsafe (ptr-write! dst (ptr-read src))))
+(define (run-ops [ops : (& (Array Op 8))] [n : i64] [a0 : i64]) (:cold) : i64
+  (let [a : i64 a0] [k : i64 0]
+    (while (< k n)
+      (set! a (match (array-ref (deref ops) k)
+        [(Add) (+ a k)] [(Sub) (- a k)] [(Mul) (* a k)] [(Neg) (- 0 a)]
+        [(Nop) a] [(Dup) (* a 2)] [(Swap) k] [(Halt) 0]))
+      (set! k (+ k 1)))
+    a))
+(define (divs [x : i64] [d : i64] [u : u32] [v : u32] [p : i8] [q : i8]) (:cold) : i64
+  (+ (+ (* (/ x d) 1000) (% x d))
+     (+ (cast (+ (/ u v) (% u v)) : i64)
+        (+ (cast (/ p q) : i64)
+           (+ (+ (/ x 7) (% x -7)) (+ (/ x 8) (cast (% (cast x : u64) (cast 10 : u64)) : i64)))))))
+(define (main) : i64
+  (let [xs : (Array i64 16) (make-array i64 16)] [k : i64 0]
+       [ops : (Array Op 8) (array (Add) (Sub) (Mul) (Neg) (Nop) (Dup) (Swap) (Halt))]
+       [r1 : Rec (Rec 1 2 3 (cast 4 : u8) (cast 5 : u16))]
+       [r2 : Rec (Rec 0 0 0 (cast 0 : u8) (cast 0 : u16))]
+    (while (< k 16) (set! (array-ref xs k) (* k 3)) (set! k (+ k 1)))
+    (copy-rec (unsafe (ptr-addr-of r2)) (unsafe (ptr-cast (ptr-addr-of r1) : (Ptr Rec))))
+    (bit-and (+ (sum-upto (& xs) "
+    (if oob?
+      "17"
+      "16")
+    ")
+                (+ (+ r2.c (cast r2.e : i64))
+                   (+ (run-ops (& ops) 7 5)
+                      (divs -123456789 -3 (cast 4000000000 : u32) (cast 7 : u32) (cast -128 : i8) (cast 3 : i8)))))
+             127)))
+"))
+
+;; Build SRC at LVL through MIR (mir? true) or legacy text, link it, run it on
+;; Linux, and return the exit code with stderr appended after a `|`.
+(define (checked-ops-build-run [src : (& str)] [lvl : i64] [mir? : bool]) : String
+  (let
+    [bytes : String ""]
+    [fns : i64 0]
+    (match (backend.compiler-backend-lower-source-for-target
+      (string.copy src)
+      (be_state.CompilerBackendTarget.Linux))
+      [(Ok prog spans owner)
+        (match (opt.optimize-program-with-spans-and-level (& prog) spans lvl)
+          [(Program opt-prog opt-spans)
+            (let
+              [pools (ast.ast-node-pool-reader-context-current)]
+              [ps (profile_state.compiler-profile-state-new)]
+              [st
+                (be_state.compiler-backend-state-new
+                  (ci.intern-compat-state-capture-active))]
+              (be_state.compiler-backend-state-set-opt-level! st lvl)
+              (be_state.compiler-backend-state-set-closed-executable! st true)
+              (if mir?
+                (let
+                  [u
+                    (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+                      st
+                      pools
+                      opt-prog
+                      (be_state.CompilerBackendTarget.Linux)
+                      (be_state.CompilerBackendMode.Scalar)
+                      opt-spans
+                      true
+                      false
+                      ps)
+                      [(Ok u) u]
+                      [(Err _) (io.panic "checked-ops mir emit failed")])]
+                  (set! fns (mir_obj.mir-object-unit-function-count (& u)))
+                  (set!
+                    bytes
+                    (unwrap-object
+                      (mir_obj.mir-object-unit-assemble (& u) false)).bytes))
+                (let
+                  [txt
+                    (match (backend.compiler-backend-emit-program-target-with-mode-with-pools-and-crt-and-profile-state-backend-state
+                      st
+                      pools
+                      opt-prog
+                      (be_state.CompilerBackendTarget.Linux)
+                      (be_state.CompilerBackendMode.Scalar)
+                      opt-spans
+                      true
+                      false
+                      ps)
+                      [(Ok s) s]
+                      [(Err _) (io.panic "checked-ops text emit failed")])]
+                  (set!
+                    bytes
+                    (unwrap-object
+                      (linux_asm.assemble-linux-x64-object (& txt) false)).bytes)))
+              (lower.compiler-lower-arena-state-release!
+                (lower.compiler-lower-state-arenas owner)))])]
+      [(Err diag) (io.panic (deref diag).message)])
+    (when
+      (and mir? (= lvl 1))
+      (test.assert-true
+        (>= fns 4)
+        "checked-op functions must route through -O1 MIR"))
+    (let
+      [_mk (fs.mkdir-status "target")]
+      [_mk2 (fs.mkdir-status "target/exp")]
+      [_mk3 (fs.mkdir-status "target/exp/c288")]
+      [obj "target/exp/c288/checked_ops.o"]
+      [bin "target/exp/c288/checked_ops.bin"]
+      [out : String ""]
+      (match (io.try-write-file obj (buf.str-as-bytes (& bytes)))
+        [(OkIoUnit) unit]
+        [(ErrIoUnit e) (io.panic (io.error-message e))])
+      (match (elf_link.link obj "" bin (elf_link.compiler-link-origins) true)
+        [(Linked) unit]
+        [(Failed f) (io.panic f.message)])
+      (when
+        (cfg linux true false)
+        (match (process.run
+          (process.command (string.copy bin) (process.args-empty)))
+          [(OkProcessOutput o)
+            (set!
+              out
+              (str_cat.str-cat
+                (string.int->string o.status)
+                "|"
+                (string.copy (& o.stderr))))]
+          [(ErrProcessOutput err) (io.panic (process.error-message err))]))
+      (let
+        [_r1 (fs.remove-file-status bin)]
+        [_r2 (fs.remove-file-status obj)]
+        out))))
+
+(test
+  mir-checked-ops-copy-divmod-switch-execution-parity
+  (for [oob (iterator.range 0 2)]
+    (let
+      [src (checked-ops-program-source (= oob 1))]
+      (for [opt-lvl (iterator.range 1 3)]
+        (let
+          [mir-out (checked-ops-build-run (& src) opt-lvl true)]
+          [txt-out (checked-ops-build-run (& src) opt-lvl false)]
+          (test.assert-true
+            (string.eq (& mir-out) (& txt-out))
+            "MIR checked ops must match legacy exit code and abort diagnostics")
+          (when
+            (and (= oob 1) (cfg linux true false))
+            (test.assert-true
+              (string.eq (& mir-out) "148|")
+              "MIR out-of-bounds abort must pass (index 16, length 16)")))))
+    ;; Win64 COFF64 (plain and COMDAT function sections) must assemble.
+    (for [fn-sec (iterator.range 0 2)]
+      (match (backend.compiler-backend-lower-source-for-target
+        (checked-ops-program-source (= oob 1))
+        (be_state.CompilerBackendTarget.Windows))
+        [(Ok prog spans owner)
+          (match (opt.optimize-program-with-spans-and-level (& prog) spans 2)
+            [(Program opt-prog opt-spans)
+              (let
+                [pools (ast.ast-node-pool-reader-context-current)]
+                [ps (profile_state.compiler-profile-state-new)]
+                [st
+                  (be_state.compiler-backend-state-new
+                    (ci.intern-compat-state-capture-active))]
+                (be_state.compiler-backend-state-set-opt-level! st 2)
+                (be_state.compiler-backend-state-set-function-sections!
+                  st
+                  fn-sec)
+                (let
+                  [u
+                    (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+                      st
+                      pools
+                      opt-prog
+                      (be_state.CompilerBackendTarget.Windows)
+                      (be_state.CompilerBackendMode.Scalar)
+                      opt-spans
+                      true
+                      false
+                      ps)
+                      [(Ok u) u]
+                      [(Err _) (io.panic "checked-ops win64 mir emit failed")])]
+                  [obj
+                    (unwrap-object
+                      (mir_obj.mir-object-unit-assemble (& u) false))]
+                  (test.assert-true
+                    (> (string.string-length (& obj.bytes)) 64)
+                    "checked-ops Win64 COFF64 object must assemble")
+                  (lower.compiler-lower-arena-state-release!
+                    (lower.compiler-lower-state-arenas owner))))])]
+        [(Err _) (io.panic "checked-ops win64 lower failed")]))))

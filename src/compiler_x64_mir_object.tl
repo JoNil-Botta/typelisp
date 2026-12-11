@@ -195,9 +195,14 @@
 (define mir-op-alu-mr : i64
   53)
 
+;; `ud2`: closes a Win64 body that ends in a noreturn call, so the call's
+;; return address stays inside the function's `.pdata` range.
+(define mir-op-ud2 : i64
+  54)
+
 ;; One past the last opcode.
 (define mir-op-count : i64
-  54)
+  55)
 (define mir-alu-add : i64
   0)
 (define mir-alu-sub : i64
@@ -744,7 +749,8 @@
           (= opcode mir-op-jmp-sym)
           (= opcode mir-op-jmp)
           (= opcode mir-op-jcc)
-          (= opcode mir-op-ret))
+          (= opcode mir-op-ret)
+          (= opcode mir-op-ud2))
         -1]
       [(= opcode mir-op-leave) abi.compiler-reg-id-rbp]
       [else (cast ins.dst : i64)])))
@@ -1762,6 +1768,9 @@
       [(= opcode mir-op-pop-r) (mir-code-plus-r! c 4 0x58 dst)]
       [(= opcode mir-op-ret) (mir-code-byte! c 0xc3)]
       [(= opcode mir-op-leave) (mir-code-byte! c 0xc9)]
+      [(= opcode mir-op-ud2)
+        (mir-code-byte! c 0x0f)
+        (mir-code-byte! c 0x0b)]
       [else (set! c.valid false)])))
 
 ;; Local label `k` (rebased to a unit-wide label count at commit).

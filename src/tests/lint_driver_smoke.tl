@@ -12,6 +12,9 @@
 (import compiler_load as load)
 (import compiler_parse_core as parse_core)
 (import lint_driver_core as lint_driver)
+(import lint_manual_result)
+(import lint_match_coverage)
+(import lint_reborrow)
 (import compiler_check_core as check)
 (import lint_driver_core_tests as driver_tests)
 (import lint_core)
@@ -1186,28 +1189,43 @@
     [raw-field-fallbacks : i64
       (driver_tests.selfhost-lint-unused-unsafe-fallback-count)]
     [_direct-error-findings : lint_core.LintFindings
-      (lint_driver.selfhost-lint-typed-findings
-        "target/lint_unsafe_surface/direct_type_error.tl"
-        (lint-driver-smoke-unsafe-surface-type-error-source)
-        (lint_svec.new)
+      (lint_driver.selfhost-lint-typed-findings-for-baseline
+        (& "target/lint_unsafe_surface/direct_type_error.tl")
+        (& (lint-driver-smoke-unsafe-surface-type-error-source))
+        (check.CompilerCheckEntry.Text
+          (string.copy (& (lint-driver-smoke-unsafe-surface-type-error-source))))
+        (& (lint_svec.new))
         (& (lint_driver.SelfhostLintCheckContext.FileContext))
         (lint_driver.selfhost-lint-language-cfgs
           (& (lint_driver.selfhost-lint-default-invocation true)))
         true
-        false)]
+        false
+        0
+        false
+        (lint_manual_result.manual-result-scan-disabled)
+        (lint_match_coverage.coverage-scan-disabled)
+        (lint_reborrow.reborrow-scan-disabled))]
     [direct-error : String
       (string.copy (& lint_driver.selfhost-lint-typed-error))]
     [_direct-parse-error-findings : lint_core.LintFindings
-      (lint_driver.selfhost-lint-typed-findings
-        "target/lint_unsafe_surface/direct_parse_error.tl"
-        "(define (main) : i64
-  (unsafe (+ 1 2))"
-        (lint_svec.new)
+      (lint_driver.selfhost-lint-typed-findings-for-baseline
+        (& "target/lint_unsafe_surface/direct_parse_error.tl")
+        (& "(define (main) : i64
+  (unsafe (+ 1 2))")
+        (check.CompilerCheckEntry.Text
+          "(define (main) : i64
+  (unsafe (+ 1 2))")
+        (& (lint_svec.new))
         (& (lint_driver.SelfhostLintCheckContext.FileContext))
         (lint_driver.selfhost-lint-language-cfgs
           (& (lint_driver.selfhost-lint-default-invocation true)))
         true
-        false)]
+        false
+        0
+        false
+        (lint_manual_result.manual-result-scan-disabled)
+        (lint_match_coverage.coverage-scan-disabled)
+        (lint_reborrow.reborrow-scan-disabled))]
     [direct-parse-error : String
       (string.copy (& lint_driver.selfhost-lint-typed-error))]
     [file-error-status : i64

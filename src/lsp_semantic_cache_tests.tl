@@ -241,9 +241,9 @@
           noise-text)]
       [roots : lsp_svec.Vec (lsp_svec.new)]
       [cold-state : lvf.LspServerState
-        (lsp.lsp-server-state-refresh-semantic-cache
+        (lsp.lsp-server-state-refresh-semantic-cache-ref
           workspace-state
-          (lsp.lsp-global-shared-view roots))]
+          (& (lsp.lsp-global-shared-view roots)))]
       [shared-doc-index : i64
         (lsp.lsp-documents-find-index (& cold-state.documents) (& shared-uri))]
       [shared-doc-view : (& cold-state (Slice lvf.LspDocument))
@@ -272,9 +272,9 @@
       [cold-source-checks : i64 cold-state.semantic-cache.source-checks]
       [cold-cache-len : i64 cold-state.semantic-cache.len]
       [warm-state : lvf.LspServerState
-        (lsp.lsp-server-state-refresh-semantic-cache
+        (lsp.lsp-server-state-refresh-semantic-cache-ref
           cold-state
-          (lsp.lsp-global-shared-view roots))]
+          (& (lsp.lsp-global-shared-view roots)))]
       [warm-query : lsp.LspWorkspaceSemanticQuery
         (lsp.lsp-workspace-semantic-query (& warm-state) roots canonical-key)]
       [warm-records : i64
@@ -288,7 +288,9 @@
           (lsp.lsp-global-shared-view shared-path))]
       [affected-only : bool (= invalidated-state.semantic-cache.len 1)]
       [final-state : lvf.LspServerState
-        (lsp.lsp-server-state-refresh-semantic-cache invalidated-state roots)]
+        (lsp.lsp-server-state-refresh-semantic-cache-ref
+          invalidated-state
+          (& roots))]
       [ok : bool
         (and
           (>= definition-index 0)
@@ -392,9 +394,9 @@
           text
           false)]
       [cold-state : lvf.LspServerState
-        (lsp.lsp-server-state-refresh-semantic-cache
+        (lsp.lsp-server-state-refresh-semantic-cache-ref
           state
-          (lsp.lsp-global-shared-view roots))]
+          (& (lsp.lsp-global-shared-view roots)))]
       [query : lsp.LspWorkspaceSemanticQuery
         (lsp.lsp-workspace-semantic-query
           (& cold-state)
@@ -407,7 +409,7 @@
       [cold-source-checks : i64 cold-state.semantic-cache.source-checks]
       [cold-cache-len : i64 cold-state.semantic-cache.len]
       [final-state : lvf.LspServerState
-        (lsp.lsp-server-state-refresh-semantic-cache cold-state roots)]
+        (lsp.lsp-server-state-refresh-semantic-cache-ref cold-state (& roots))]
       [ok : bool
         (and
           (= cold-source-checks 1)
@@ -471,9 +473,9 @@
           false)]
       [roots : lsp_svec.Vec (lsp_svec.new)]
       [cold-state : lvf.LspServerState
-        (lsp.lsp-server-state-refresh-semantic-cache
+        (lsp.lsp-server-state-refresh-semantic-cache-ref
           workspace-state
-          (lsp.lsp-global-shared-view roots))]
+          (& (lsp.lsp-global-shared-view roots)))]
       [doc-view : (& cold-state (Slice lvf.LspDocument))
         (lsp_document_vec.view (& cold-state.documents))]
       [doc : (& cold-state lvf.LspDocument) (& (array-ref doc-view 0))]
@@ -504,7 +506,7 @@
       [cold-source-checks : i64 cold-state.semantic-cache.source-checks]
       [cold-cache-len : i64 cold-state.semantic-cache.len]
       [final-state : lvf.LspServerState
-        (lsp.lsp-server-state-refresh-semantic-cache cold-state roots)]
+        (lsp.lsp-server-state-refresh-semantic-cache-ref cold-state (& roots))]
       [ok : bool
         (and
           (>= definition-index 0)

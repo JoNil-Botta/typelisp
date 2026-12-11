@@ -14,6 +14,8 @@
 (import compiler_intern as ci)
 (import compiler_ir_types as ir)
 (import compiler_regalloc as regalloc)
+(import compiler_tli_types as tli)
+(import compiler_x64_mir_debug as mir_dbg)
 (import compiler_x64_mir_ipra as x64_ipra)
 (import compiler_x64_mir_object as mo)
 (import stdlib.arena)
@@ -949,7 +951,9 @@
   [has-spans? : bool]
   [framed? : bool]) : bool
   (when
-    (or (bs.compiler-backend-state-debug-info? st) tp.shared-object)
+    (or
+      tp.shared-object
+      (and (bs.compiler-backend-state-debug-info? st) (not framed?)))
     (return false))
   ;; Cheapest rejects first: id compares, then the instruction shape scan,
   ;; then per-instruction types and calls, and symbol-text scans last.
@@ -4254,12 +4258,18 @@
 
 (define (abort-site-val
   [spans : (& ir.CompilerSourceSpans)]
+  [ispans : (& ir.CompilerSourceSpansInstrEntryList)]
   [fname : i64]
   [ins : (& ir.CompilerIrInstr)]) : i64
-  (match (ir.compiler-source-spans-lookup-instr-location
-    spans
-    (ir.compiler-ir-symbol-typed-id fname)
-    ins)
+  (match (if (> ispans.len 0)
+    (ir.compiler-source-spans-instr-entries-lookup-location
+      ispans
+      (ir.compiler-ir-symbol-typed-id fname)
+      ins)
+    (ir.compiler-source-spans-lookup-instr-location
+      spans
+      (ir.compiler-ir-symbol-typed-id fname)
+      ins))
     [(Some loc)
       (if (> loc.path-id 0)
         (bit-or
@@ -4272,6 +4282,7 @@
 
 (define (abort-sites
   [spans : (& ir.CompilerSourceSpans)]
+  [ispans : (& ir.CompilerSourceSpansInstrEntryList)]
   [fname : i64]
   [seq : (& ir.CompilerIrBlockSeq)]) : lmap.Map
   (let
@@ -4290,6 +4301,7 @@
                     [v : i64
                       (abort-site-val
                         spans
+                        ispans
                         fname
                         (& (array-ref instrs.slots ii)))]
                     (when (>= v 0) (lmap.insert-ref! (&mut m) key v))))))])))
@@ -5918,7 +5930,8 @@
   [sub-bytes : i64]
   [has-calls? : bool]) : unit
   (for [ci (it.range 0 saved-cnt)]
-    (push-reg! b (array-ref saved-regs ci)))
+    (push-reg! b (array-ref saved-regs ci))
+    (when (= (array-ref saved-regs ci) r-rbp) (rr! b r-rbp r-rsp)))
   (cond
     [(<= sub-bytes 0) unit]
     [(and win? (>= sub-bytes 4096))
@@ -6035,7 +6048,10 @@
     [wp : i64 start]
     [z32 : i64 0]
     [s32 : i64 0]
+    [lc : i64 (mo.mir-fn-builder-loc-cursor b start)]
+    [remap? : bool (< lc b.locs.len)]
     (for [i (it.range start end)]
+      (when remap? (set! lc (mo.mir-fn-builder-remap-locs! b lc i wp)))
       (let
         [ins : mo.MirInstr (array-ref b.instrs.slots i)]
         [op : i64 (cast ins.op : i64)]
@@ -6114,13 +6130,17 @@
                         (set! z32 (bit-or z32 bit)))
                       (when (imm32? ins.imm) (set! s32 (bit-or s32 bit)))]
                     [else unit]))))))))
+    (when remap? (set! lc (mo.mir-fn-builder-remap-locs! b lc end wp)))
     (set! b.instrs.len wp))
   (let
     [end : i64 b.instrs.len]
     [wp : i64 start]
     [i : i64 start]
     [xmm-zero? : bool false]
+    [lc : i64 (mo.mir-fn-builder-loc-cursor b start)]
+    [remap? : bool (< lc b.locs.len)]
     (while (< i end)
+      (when remap? (set! lc (mo.mir-fn-builder-remap-locs! b lc i wp)))
       (let
         [ins : mo.MirInstr (array-ref b.instrs.slots i)]
         (if (zero-store-ok? ins)
@@ -6196,6 +6216,7 @@
             (when (!= wp i) (set! (array-ref b.instrs.slots wp) ins))
             (+= wp 1)
             (+= i 1)))))
+    (when remap? (set! lc (mo.mir-fn-builder-remap-locs! b lc end wp)))
     (set! b.instrs.len wp)))
 
 ;; Linux: a callee-saved register the body never names (an unused scratch)
@@ -6244,7 +6265,7 @@
 
 (define (drop-idle-saves! [b : (&mut mo.MirFnBuilder)] [ctx : (& LeafCtx)]) : unit
   (when
-    (or ctx.win? (<= ctx.sub-bytes 0) (> (+ ctx.sub-bytes 64) 4096))
+    (or ctx.win? (fp? ctx) (<= ctx.sub-bytes 0) (> (+ ctx.sub-bytes 64) 4096))
     (return unit))
   (let
     [n : i64 b.instrs.len]
@@ -6562,11 +6583,16 @@
   [seq : (& c ir.CompilerIrBlockSeq)]
   [cold? : bool]
   [sym : (& str)]
-  [dse : (& DseSlots)]) : opt64.Option
+  [dse : (& DseSlots)]
+  [ispans : (& ir.CompilerSourceSpansInstrEntryList)]
+  [span-index : (& bs.CompilerBackendSourceSpanIndex)]
+  [floc : i64]
+  [drec : (& mir_dbg.MirDebugFn)]) : opt64.Option
   (let
     [tramps : phi_tramps.Vec (phi_tramps.new)]
     [clob : ClobberAcc (ClobberAcc 0 0 false)]
     [ret-gp : i64 0]
+    [dbg? : bool (bs.compiler-backend-state-debug-info? st)]
     [tail : i64 (sunk-tail ctx seq)]
     [hit : (__tl_dyn-array bool) (__tl_make-array bool 0)]
     [open? : bool true]
@@ -6594,6 +6620,16 @@
                   (not open?)))]
             [ii : i64 (pick skip? instrs.len 0)]
             (while (< ii instrs.len)
+              (when
+                dbg?
+                (mo.mir-fn-builder-note-loc!
+                  b
+                  (dbg-instr-loc
+                    span-index
+                    ispans
+                    ctx.fname
+                    floc
+                    (& (array-ref instrs.slots ii)))))
               (let
                 [nxt : i64
                   (lower-ins!
@@ -6663,6 +6699,15 @@
           (cast (array-ref b.instrs.slots (- b.instrs.len 1)).op : i64)
           mo.mir-op-call-sym))
       (br! b mo.mir-op-ud2 0 0))
+    (when
+      dbg?
+      (set!
+        b.debug-fn
+        (mir_dbg.mir-debug-sink-push-fn!
+          (mo.mir-data-sink-debug
+            (mo.mir-data-sink-from-address
+              (bs.compiler-backend-state-mir-data-sink-address st)))
+          drec)))
     (mo.mir-fn-builder-commit!
       (mo.mir-data-sink-from-address
         (bs.compiler-backend-state-mir-data-sink-address st))
@@ -6697,6 +6742,7 @@
   [use-blocks : (& blk ir.CompilerIrBlockList)]
   [sym : (& str)]
   [spans : (& ir.CompilerSourceSpans)]
+  [span-index : (& bs.CompilerBackendSourceSpanIndex)]
   [fname : i64]
   [compact? : bool]
   [ipra-ctx : i64]
@@ -6776,8 +6822,11 @@
                 (first-free (bit-and free-caller (bit-not (shl 1 s1))))
                 -1)]
             [saved-mask : i64 (bit-and used callee-gp-mask)]
-            [saved-regs : (Array i64 8) (array 0 0 0 0 0 0 0 0)]
-            [saved-cnt : i64 0]
+            ;; A Linux debug build keeps the %rbp frame chain (saved first).
+            [fp : bool
+              (and (bs.compiler-backend-state-debug-info? st) (not tp.windows))]
+            [saved-regs : (Array i64 8) (array (pick fp r-rbp 0) 0 0 0 0 0 0 0)]
+            [saved-cnt : i64 (pick fp 1 0)]
             (when
               (and (< s1 0) need-scr?)
               (let
@@ -6851,6 +6900,24 @@
                   (__tl_make-array i64 0))]
               [b : mo.MirFnBuilder
                 (mo.mir-fn-builder-with-capacity (mir-capacity-hint seq))]
+              [dbg? : bool (bs.compiler-backend-state-debug-info? st)]
+              [fsrc : ir.CompilerMaybeSourceLocation
+                (if dbg?
+                  (bs.compiler-backend-source-span-index-lookup-location
+                    spans
+                    span-index
+                    (ir.compiler-ir-symbol-typed-id fname))
+                  (ir.CompilerMaybeSourceLocation.No))]
+              [floc : i64 (dbg-loc span-index (& fsrc))]
+              [ispans : ir.CompilerSourceSpansInstrEntryList
+                (if dbg?
+                  (bs.compiler-backend-function-instr-spans
+                    spans
+                    span-index
+                    fname)
+                  (ir.compiler-source-spans-instr-entry-list-empty false))]
+              [drec : mir_dbg.MirDebugFn
+                (dbg-record st pi fname (& fsrc) (and dbg? fp))]
               (when (> sub-bytes 2147483640) (return (None)))
               (for [v (it.range 0 use-vars)]
                 (if (>= (array-ref dparam v) 0)
@@ -6861,6 +6928,7 @@
                     (>= (array-ref slots v) 0)
                     (set! (array-ref slots v) (+ (array-ref slots v) loc-bias)))))
               (mo.mir-fn-builder-begin-block! (&mut b))
+              (mo.mir-fn-builder-note-loc! (&mut b) floc)
               (emit-prologue!
                 (&mut b)
                 tp.windows
@@ -6939,7 +7007,7 @@
                       scan.has-alloc?
                       ipra-ctx
                       cur-scc
-                      (abort-sites spans fname seq)
+                      (abort-sites spans (& ispans) fname seq)
                       (bs.compiler-backend-state-function-sections? st target)
                       fname
                       compact?
@@ -6959,7 +7027,11 @@
                     seq
                     cold?
                     sym
-                    (& dse))))))))]))
+                    (& dse)
+                    (& ispans)
+                    span-index
+                    floc
+                    (& drec))))))))]))
 
 ;; Spill words relative to `bias` (the rsp displacement of local byte 0):
 ;; `cand` marks each 8-byte spill slot no address is taken of, so only rsp-based
@@ -7031,7 +7103,8 @@
 
 ;; Drop spill stores to a candidate word nothing reads back: their reload became
 ;; a register copy in `compact-block!`, or the value was used only in place.
-;; Any rsp/rbp use this does not model as a plain access keeps every store.
+;; Any rsp/rbp use this does not model as a plain access keeps every store (so
+;; a Linux --debug %rbp frame skips this); --debug line rows move with the code.
 (define (drop-dead-spill-stores!
   [b : (&mut mo.MirFnBuilder)]
   [ds : (& DseSlots)]) : unit
@@ -7099,7 +7172,9 @@
       (let
         [wp : i64 0]
         [bi : i64 0]
+        [lc : i64 0]
         (for [i (it.range 0 n)]
+          (set! lc (mo.mir-fn-builder-remap-locs! b lc i wp))
           (while (and
             (< bi b.block-starts.len)
             (= (array-ref b.block-starts.slots bi) i))
@@ -7115,6 +7190,7 @@
         (while (< bi b.block-starts.len)
           (set! (array-ref b.block-starts.slots bi) wp)
           (+= bi 1))
+        (mo.mir-fn-builder-remap-locs! b lc n wp)
         (set! b.instrs.len wp)))))
 
 ;; The function needs no frame: no call, phi, stack slot, saved register,
@@ -7159,6 +7235,7 @@
   [func : (& fn ir.CompilerIrFunction)]
   [sym : (& str)]
   [spans : (& ir.CompilerSourceSpans)]
+  [span-index : (& bs.CompilerBackendSourceSpanIndex)]
   [ipra-ctx : i64]
   [cur-scc : i64]) : opt64.Option
   (match func
@@ -7197,6 +7274,7 @@
                 orig-blocks)
               sym
               spans
+              span-index
               fname
               compact?
               ipra-ctx
@@ -7218,6 +7296,7 @@
             orig-blocks
             sym
             spans
+            span-index
             fname
             compact?
             ipra-ctx
@@ -7236,6 +7315,7 @@
   [func : (& fn ir.CompilerIrFunction)]
   [sym : (& str)]
   [spans : (& ir.CompilerSourceSpans)]
+  [span-index : (& bs.CompilerBackendSourceSpanIndex)]
   [ipra-ctx : i64]
   [cur-scc : i64]) : opt64.Option
   (if (and
@@ -7264,9 +7344,98 @@
         (& pf)
         sym
         spans
+        span-index
         ipra-ctx
         cur-scc))
-    (lower-planned! bases target tp st plan pi func sym spans ipra-ctx cur-scc)))
+    (lower-planned!
+      bases
+      target
+      tp
+      st
+      plan
+      pi
+      func
+      sym
+      spans
+      span-index
+      ipra-ctx
+      cur-scc)))
+
+;; --debug (-O1, as the legacy optimized emitter): `.loc`/`.cv_loc` rows per
+;; IR instruction, the Linux %rbp frame chain (saved first, described by CFI
+;; and walked by the runtime backtrace) and the backtrace-map row. A packed
+;; location is `file << 40 | line << 16 | column`, 0 for none.
+(define (fp? [ctx : (& LeafCtx)]) : bool
+  (and (> ctx.saved-cnt 0) (= (array-ref ctx.saved-regs 0) r-rbp)))
+
+(define (dbg-loc
+  [span-index : (& bs.CompilerBackendSourceSpanIndex)]
+  [location : (& ir.CompilerMaybeSourceLocation)]) : i64
+  (match location
+    [(No) 0]
+    [(Some loc)
+      (let
+        [file : i64
+          (bs.compiler-backend-debug-file-number span-index loc.path-id)]
+        [line : i64 (ast.ast-source-span-start-line loc.span)]
+        [col : i64 (ast.ast-source-span-start-col loc.span)]
+        (if (or (<= file 0) (> file 0x7fffff) (<= line 0) (> line 0xffffff))
+          0
+          (bit-or
+            (shl file 40)
+            (bit-or (shl line 16) (pick (or (< col 0) (> col 0xffff)) 0 col)))))]))
+
+;; An instruction without its own location takes its function's.
+(define (dbg-instr-loc
+  [span-index : (& bs.CompilerBackendSourceSpanIndex)]
+  [ispans : (& ir.CompilerSourceSpansInstrEntryList)]
+  [fname : i64]
+  [floc : i64]
+  [ins : (& ir.CompilerIrInstr)]) : i64
+  (let
+    [loc : i64
+      (dbg-loc
+        span-index
+        (&
+          (ir.compiler-source-spans-instr-entries-lookup-location
+            ispans
+            (ir.compiler-ir-symbol-typed-id fname)
+            ins)))]
+    (pick (= loc 0) floc loc)))
+
+;; The function's debug record (`compiler-backend-backtrace-function-entry`).
+(define (dbg-record
+  [st : bs.CompilerBackendState]
+  [pi : bs.CompilerBackendProgramIndex]
+  [fname : i64]
+  [fsrc : (& ir.CompilerMaybeSourceLocation)]
+  [frame? : bool]) : mir_dbg.MirDebugFn
+  (unless
+    (bs.compiler-backend-state-debug-info? st)
+    (return (mir_dbg.MirDebugFn -1 "" "" 0 0 false 0 0)))
+  (mir_dbg.MirDebugFn
+    (match (bo.compiler-backend-index-function-slot pi fname)
+      [(LookupFound id) id]
+      [(LookupMissing) -1])
+    (tli.tli-package-display-name
+      (bs.compiler-backend-symbol-text-index pi fname))
+    (match fsrc
+      [(No) ""]
+      [(Some loc)
+        (bs.compiler-backend-remap-debug-path
+          st
+          (ci.intern-compat-state-str
+            (bs.compiler-backend-state-intern st)
+            loc.path-id))])
+    (match fsrc
+      [(No) 0]
+      [(Some loc) (ast.ast-source-span-start-line loc.span)])
+    (match fsrc
+      [(No) 0]
+      [(Some loc) (ast.ast-source-span-start-col loc.span)])
+    frame?
+    0
+    0))
 
 (define (mir-leaf-active? [st : bs.CompilerBackendState]) : bool
   (!= (bs.compiler-backend-state-mir-data-sink-address st) 0))
@@ -7283,7 +7452,8 @@
   [scratch-handle : i64]
   [ipra-ctx : i64]
   [cur-scc : i64]
-  [spans : (& ir.CompilerSourceSpans)]) : opt64.Option
+  [spans : (& ir.CompilerSourceSpans)]
+  [span-index : (& bs.CompilerBackendSourceSpanIndex)]) : opt64.Option
   (let
     [st : bs.CompilerBackendState pi.backend-state]
     [has-spans? : bool (> (ir.compiler-source-spans-instr-count spans) 0)]
@@ -7326,5 +7496,6 @@
               func
               (& sym)
               spans
+              span-index
               ipra-ctx
               cur-scc)))))))

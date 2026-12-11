@@ -5,8 +5,10 @@
 (import compiler_assemble_linux_x64 as linux_asm)
 (import compiler_assemble_windows_x64 as windows_asm)
 (import compiler_backend_state as be_state)
+(import compiler_coff_asm_codeview as cv)
 (import compiler_coff_asm_unwind as unwind)
 (import compiler_diagnostic)
+(import compiler_linux_asm_debug as dbg)
 (import compiler_linux_asm_layout as asm)
 (import compiler_linux_asm_reader as reader)
 (import compiler_linux_asm_symbols as sym)
@@ -264,7 +266,8 @@
   (seh-stack-alloc i64)
   (seh-prolog-end i64)
   (row-start i64)
-  (row-count i64))
+  (row-count i64)
+  (debug-fn i64))
 
 (import (vector.vector MirFunctionUnit core) as mir_fn_units)
 
@@ -622,7 +625,9 @@
   (seh-prolog-end i64)
   (labels i64)
   (thunk-keys mir_strings.Vec)
-  (thunk-bodies mir_strings.Vec))
+  (thunk-bodies mir_strings.Vec)
+  (locs mir_i64s.Vec)
+  (debug-fn i64))
 
 (define (mir-fn-builder-new) : MirFnBuilder
   (mir-fn-builder-with-capacity 4))
@@ -640,7 +645,9 @@
     0
     0
     (mir_strings.new)
-    (mir_strings.new)))
+    (mir_strings.new)
+    (mir_i64s.new)
+    -1))
 
 ;; Queue a copy thunk for registration when the function commits.
 (define (mir-fn-builder-add-thunk!
@@ -705,6 +712,42 @@
 
 (define (mir-fn-builder-begin-block! [b : (&mut MirFnBuilder)]) : unit
   (mir_i64s.push-ref! (&mut b.block-starts) b.instrs.len))
+
+;; --debug line rows: (instruction index, packed location) pairs, one per
+;; location change; a later location at the same index replaces it.
+(define (mir-fn-builder-note-loc! [b : (&mut MirFnBuilder)] [packed : i64]) : unit
+  (let
+    [n : i64 b.locs.len]
+    (cond
+      [(= packed 0) unit]
+      [(and (> n 0) (= (array-ref b.locs.slots (- n 1)) packed)) unit]
+      [(and (> n 0) (= (array-ref b.locs.slots (- n 2)) b.instrs.len))
+        (set! (array-ref b.locs.slots (- n 1)) packed)]
+      [else
+        (mir_i64s.push-ref! (&mut b.locs) b.instrs.len)
+        (mir_i64s.push-ref! (&mut b.locs) packed)])))
+
+;; The first line row at an instruction index >= `start`.
+(define (mir-fn-builder-loc-cursor [b : (& MirFnBuilder)] [start : i64]) : i64
+  (let
+    [k : i64 b.locs.len]
+    (while (and (>= k 2) (>= (array-ref b.locs.slots (- k 2)) start))
+      (-= k 2))
+    k))
+
+;; Compaction moved instructions: rows from cursor `k` at indexes <= `i` now
+;; sit at `wp`. Returns the cursor past them.
+(define (mir-fn-builder-remap-locs!
+  [b : (&mut MirFnBuilder)]
+  [k : i64]
+  [i : i64]
+  [wp : i64]) : i64
+  (let
+    [c : i64 k]
+    (while (and (< c b.locs.len) (<= (array-ref b.locs.slots c) i))
+      (set! (array-ref b.locs.slots c) wp)
+      (+= c 2))
+    c))
 
 (define (mir-fn-builder-intern-sym! [b : (&mut MirFnBuilder)] [name : (& str)]) : i64
   (let
@@ -879,7 +922,14 @@
               b.seh-stack-alloc
               b.seh-prolog-end
               row-base
-              b.rows.len))
+              b.rows.len
+              b.debug-fn))
+          (when
+            (>= b.debug-fn 0)
+            (mir_dbg.mir-debug-sink-set-fn-locs!
+              (deref ptr).debug
+              b.debug-fn
+              (& b.locs)))
           (set! (deref ptr).fn-rows dst-rows)
           (set! (deref ptr).abort-kinds kinds)
           (set! (deref ptr).label-base (+ label-base b.labels))
@@ -1964,16 +2014,41 @@
     (set! (array-ref anchors k) (sym.temporary! (&mut image.table))))
   (array-ref anchors k))
 
+(define (mir-debug-kind [ins : (& MirInstr)]) : i64
+  (let
+    [opcode : i64 (cast ins.op : i64)]
+    (cond
+      [(= opcode mir-op-push-r) mir_dbg.mir-debug-kind-push]
+      [(and
+          (= opcode mir-op-mov-rr)
+          (= (cast ins.dst : i64) abi.compiler-reg-id-rbp)
+          (= (cast ins.src1 : i64) abi.compiler-reg-id-rsp))
+        mir_dbg.mir-debug-kind-frame]
+      [(and
+          (= opcode mir-op-pop-r)
+          (= (cast ins.dst : i64) abi.compiler-reg-id-rbp))
+        mir_dbg.mir-debug-kind-leave]
+      [(or
+          (= opcode mir-op-ret)
+          (= opcode mir-op-jmp-sym)
+          (= opcode mir-op-jmp-r))
+        mir_dbg.mir-debug-kind-exit]
+      [else mir_dbg.mir-debug-kind-other])))
+
 (define (mir-emit-function!
   [image : (&mut asm.Image)]
   [unwind-state : (&mut unwind.Unwind)]
-  [object-unit : (& MirObjectUnit)]
+  [debug : (&mut dbg.Debug)]
+  [codeview : (&mut cv.Debug)]
+  [object-unit : (& u MirObjectUnit)]
   [fn-unit : (& MirFunctionUnit)]
   [anchors : (&mut (__tl_dyn-array i64))]) : asm.Status
   (try (mir-select-function-section! image fn-unit))
   (when (> fn-unit.align 1) (try (asm.emit-align! image fn-unit.align)))
   (let
     [fn-id : i64 (sym.named! (&mut image.table) (& fn-unit.symbol))]
+    [dbg? : bool (>= fn-unit.debug-fn 0)]
+    [dst : mir_dbg.MirDebugEmit (mir_dbg.mir-debug-emit-none)]
     [seh? : bool (and image.coff (>= fn-unit.seh-push-count 0))]
     [ri : i64 fn-unit.row-start]
     [row-end : i64 (+ fn-unit.row-start fn-unit.row-count)]
@@ -1982,6 +2057,15 @@
     (sym.set-symbol-global! (&mut image.table) fn-id)
     (unless image.coff (sym.set-symbol-type! (&mut image.table) fn-id 2))
     (try (asm.define-label-id! image fn-id))
+    (when
+      dbg?
+      (set!
+        dst
+        (mir_dbg.mir-debug-emit-begin!
+          debug
+          image
+          (& object-unit.debug)
+          fn-unit.debug-fn)))
     (when
       seh?
       (try
@@ -2072,6 +2156,10 @@
                 (if (> (array-length anchors) 0)
                   (array-ref object-unit.fn-tail.slots k)
                   0)]
+              [dkind : i64
+                (if dbg?
+                  (mir-debug-kind (& ins))
+                  0)]
               (when cut? (continue))
               (when
                 (> tail 0)
@@ -2086,6 +2174,15 @@
                     (mir-anchor-id! image anchors (- -2 tail))))
                 (set! cut? true)
                 (continue))
+              (when
+                dbg?
+                (mir_dbg.mir-debug-emit-before!
+                  (&mut dst)
+                  debug
+                  codeview
+                  image
+                  (& object-unit.debug)
+                  (- k fn-unit.instr-start)))
               (when
                 (and
                   (= (cast ins.op : i64) mir-op-jmp)
@@ -2104,6 +2201,14 @@
                   (& ins)
                   (& block-labels)
                   (& object-unit.fn-syms)))
+              (when
+                dbg?
+                (mir_dbg.mir-debug-emit-after!
+                  (&mut dst)
+                  debug
+                  image
+                  dkind
+                  (cast ins.src1 : i64)))
               (when
                 (and
                   (= (cast ins.op : i64) mir-op-call-sym)
@@ -2153,24 +2258,51 @@
                           ".seh_endprologue"
                           ""
                           (arena.current))))))))))))
-    (when
-      seh?
-      (try
-        (unwind.record! unwind-state image ".seh_endproc" "" (arena.current))))
-    (unless
-      image.coff
-      (sym.set-symbol-size!
-        (&mut image.table)
-        fn-id
-        (asm.current-position image)))
-    (when (!= ri row-end) (return (Err "mir: abort row without call")))
-    (for [r (iterator.range 0 fn-unit.row-count)]
-      (try
-        (mir-emit-abort-row!
+    (let
+      [end-id : i64
+        (if (< dst.fn 0)
+          -1
+          (sym.temporary! (&mut image.table)))]
+      (when
+        (>= end-id 0)
+        (try (asm.define-label-id! image end-id))
+        (try
+          (mir_dbg.mir-debug-emit-end!
+            (&mut dst)
+            debug
+            codeview
+            image
+            (& object-unit.debug)
+            fn-unit.instr-len
+            fn-id
+            end-id)))
+      (when
+        seh?
+        (try
+          (unwind.record! unwind-state image ".seh_endproc" "" (arena.current))))
+      (unless
+        image.coff
+        (sym.set-symbol-size!
+          (&mut image.table)
+          fn-id
+          (asm.current-position image)))
+      (when (!= ri row-end) (return (Err "mir: abort row without call")))
+      (for [r (iterator.range 0 fn-unit.row-count)]
+        (try
+          (mir-emit-abort-row!
+            image
+            (& (array-ref object-unit.fn-rows.slots (+ fn-unit.row-start r)))
+            (array-ref row-labels r))))
+      (if (< dst.fn 0)
+        (Ok unit)
+        (mir_dbg.mir-debug-emit-backtrace-row!
           image
-          (& (array-ref object-unit.fn-rows.slots (+ fn-unit.row-start r)))
-          (array-ref row-labels r))))
-    (Ok unit)))
+          (& dst)
+          (& object-unit.debug)
+          fn-id
+          end-id
+          (& (mir-unquote-symbol (& fn-unit.symbol)))
+          fn-unit.function-section)))))
 
 ;; Symbols a non-branch field or an alias of the image names: their address
 ;; is observable, so such a function keeps its own body.
@@ -2245,6 +2377,8 @@
 (define (mir-emit-all-functions!
   [image : (&mut img asm.Image)]
   [unwind-state : (&mut unwind.Unwind)]
+  [debug : (&mut dbg.Debug)]
+  [codeview : (&mut cv.Debug)]
   [object-unit : (& u MirObjectUnit)]) : asm.Status
   (let
     [folds? : bool (> object-unit.fn-fold.len 0)]
@@ -2280,6 +2414,8 @@
             (mir-emit-function!
               image
               unwind-state
+              debug
+              codeview
               object-unit
               fn-unit
               (&mut anchors))))))
@@ -2299,6 +2435,8 @@
       (mir-emit-all-functions!
         (&mut parser.image)
         (&mut parser.unwind)
+        (&mut parser.debug)
+        (&mut parser.codeview)
         object-unit))
     (try (mir-emit-all-data! (&mut parser.image) object-unit))
     (try
@@ -2322,6 +2460,8 @@
       (mir-emit-all-functions!
         (&mut parser.image)
         (&mut parser.unwind)
+        (&mut parser.debug)
+        (&mut parser.codeview)
         object-unit))
     (try
       (mir_dbg.apply-post-parse-windows!

@@ -11576,30 +11576,38 @@
   [instr : (& CompilerIrInstr)]) : CompilerMaybeSourceLocation
   (match spans
     [(Spans _ instr-entries _ _)
-      (if (= instr-entries.len 0)
-        (No)
-        (match instr
-          [(BoundsCheck _ _ label)
-            (compiler-source-spans-lookup-bounds
-              (& instr-entries)
-              function
-              label)]
-          [(Store name _ _)
+      (compiler-source-spans-instr-entries-lookup-location
+        instr-entries
+        function
+        instr)]))
+
+;; `instr`'s location in one instruction entry list (the program's, or one
+;; function's indexed list).
+(define (compiler-source-spans-instr-entries-lookup-location
+  [instr-entries : (& CompilerSourceSpansInstrEntryList)]
+  [function : CompilerIrSymbolId]
+  [instr : (& CompilerIrInstr)]) : CompilerMaybeSourceLocation
+  (if (= instr-entries.len 0)
+    (No)
+    (match instr
+      [(BoundsCheck _ _ label)
+        (compiler-source-spans-lookup-bounds instr-entries function label)]
+      [(Store name _ _)
+        (compiler-source-spans-instr-entry-list-lookup-fields
+          instr-entries
+          function.value
+          name
+          (compiler-source-spans-instr-kind-store))]
+      [_
+        (let
+          [dst : i64 (compiler-ir-instr-dst instr)]
+          (if (< dst 0)
+            (No)
             (compiler-source-spans-instr-entry-list-lookup-fields
-              (& instr-entries)
+              instr-entries
               function.value
-              name
-              (compiler-source-spans-instr-kind-store))]
-          [_
-            (let
-              [dst : i64 (compiler-ir-instr-dst instr)]
-              (if (< dst 0)
-                (No)
-                (compiler-source-spans-instr-entry-list-lookup-fields
-                  (& instr-entries)
-                  function.value
-                  dst
-                  (compiler-source-spans-instr-kind-value))))]))]))
+              dst
+              (compiler-source-spans-instr-kind-value))))])))
 
 (define (compiler-source-spans-lookup-instr
   [spans : (& CompilerSourceSpans)]

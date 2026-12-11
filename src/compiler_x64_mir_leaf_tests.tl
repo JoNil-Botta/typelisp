@@ -3403,7 +3403,8 @@
   mir-leaf-dead-spill-store-elimination-keeps-read-slots
   ;; Six spill words at rsp+16.. : word 0 read by a lea, word 1 by a 4-byte
   ;; load of its upper half, word 2 by an alu-mr, word 3 (a packed-disp
-  ;; store-i) by a packed-disp cmp-mi; words 4 and 5 are never read.
+  ;; store-i) by a packed-disp cmp-mi; words 4 and 5 are never read. The line
+  ;; rows (packed 1..3) move with the instructions they start at.
   (let
     [b (mir_obj.mir-fn-builder-new)]
     [cand : (__tl_dyn-array bool) (__tl_make-array bool 6)]
@@ -3417,8 +3418,10 @@
     (mir_leaf.rsp-store-r! (&mut b) rax 24)
     (mir_leaf.rsp-store-r! (&mut b) rax 32)
     (mir_leaf.rsp-store-i! (&mut b) 7 40)
+    (mir_obj.mir-fn-builder-note-loc! (&mut b) 1)
     (mir_leaf.rsp-store-r! (&mut b) rax 48)
     (mir_leaf.rsp-store-i! (&mut b) 9 56)
+    (mir_obj.mir-fn-builder-note-loc! (&mut b) 2)
     (mir_leaf.mem!
       (&mut b)
       mir_obj.mir-op-lea-idx
@@ -3451,6 +3454,7 @@
       0
       32)
     (mir_leaf.rsp-cmp-i! (&mut b) 4 40 0)
+    (mir_obj.mir-fn-builder-note-loc! (&mut b) 3)
     (mir_obj.mir-fn-builder-push-instr!
       (&mut b)
       mir_obj.mir-op-ret
@@ -3470,4 +3474,17 @@
         1
         "a store to a read spill word stays"))
     (test.assert-i64-eq (rsp-stores-at (& b) 48) 0 "unread store-r is dropped")
-    (test.assert-i64-eq (rsp-stores-at (& b) 56) 0 "unread store-i is dropped")))
+    (test.assert-i64-eq (rsp-stores-at (& b) 56) 0 "unread store-i is dropped")
+    (test.assert-i64-eq b.locs.len 6 "every line row stays")
+    (test.assert-i64-eq
+      (array-ref b.locs.slots 0)
+      4
+      "a dropped store's row moves to the next kept instruction")
+    (test.assert-i64-eq
+      (array-ref b.locs.slots 2)
+      4
+      "a row after the dropped stores follows its instruction")
+    (test.assert-i64-eq
+      (array-ref b.locs.slots 4)
+      8
+      "the last row still starts at the ret")))

@@ -494,9 +494,43 @@
     [(Sret vals _) (copy-val (& (array-ref vals i)))]
     [(Nil) (ir.CompilerIrValue.Unit)]))
 
-;; GP word position of each direct-call arg (a group param takes two
-;; consecutive positions) into `pos` (when long enough). Returns the word count,
-;; or -1 when a group would not sit wholly in Internal argument registers.
+;; Place one argument of one GP word, or two for a group, at `cur` =
+;; [register index, stack slot] as the legacy bank walk
+;; (`compiler-backend-abi-bank-step!`) does. Returns the first word's code: code
+;; c < rcnt is argument register c, c >= rcnt stack slot c - rcnt; a group's
+;; second word is code + 1. SysV moves a group that does not fit wholly onto the
+;; stack (later scalars still take the free registers); Win64 positions split it
+;; between the last register and the first stack slot.
+(define (word-step!
+  [sysv? : bool]
+  [rcnt : i64]
+  [g : bool]
+  [cur : (&mut cur (Array i64 2))]) : i64
+  (let
+    [r : i64 (array-ref cur 0)]
+    [s : i64 (array-ref cur 1)]
+    [n : i64 (pick g 2 1)]
+    (cond
+      [(<= (+ r n) rcnt)
+        (set! (array-ref cur 0) (+ r n))
+        r]
+      [(and (not sysv?) (< r rcnt))
+        (set! (array-ref cur 0) rcnt)
+        (set! (array-ref cur 1) (+ s 1))
+        r]
+      [else
+        (set! (array-ref cur 1) (+ s n))
+        (+ rcnt s)])))
+
+;; Word count whose excess over `rcnt` is the stack slot count.
+(define (step-words [rcnt : i64] [cur : (& cur (Array i64 2))]) : i64
+  (if (> (array-ref cur 1) 0)
+    (+ rcnt (array-ref cur 1))
+    (array-ref cur 0)))
+
+;; Word code (see `word-step!`) of each direct-call arg into `pos` (when long
+;; enough). Returns the word count (stack slots = excess over the register
+;; count), or -1 for a group passed to a non-Internal callee.
 (define (call-words
   [bases : i64]
   [fa : abi.CompilerRegTargetAbi]
@@ -508,27 +542,28 @@
     [conv : abi.CompilerCallConvention
       (regalloc.compiler-reg-direct-call-convention name)]
     [rcnt : i64 (abi.compiler-abi-gp-arg-register-count fa conv)]
+    [sysv? : bool (abi.compiler-abi-aggregate-eightbyte-classes? fa conv)]
     [ptypes : ast.AstTypeList
       (bc.compiler-backend-call-param-types-index name pi)]
-    [p : i64 0]
+    [cur : (Array i64 2) (array 0 0)]
     (for [i (it.range 0 ac)]
-      (when (< i (array-length pos)) (set! (array-ref pos i) p))
-      (if (and
-        (< i ptypes.len)
-        (grp?
-          (ty-of
-            bases
-            pi
-            (&
-              (ast.ast-type-segment-bases-get bases (array-ref ptypes.slots i)))
-            false)))
-        (begin
-          (when
-            (or (> (+ p 2) rcnt) (not (abi.compiler-abi-internal? conv)))
-            (return -1))
-          (+= p 2))
-        (+= p 1)))
-    p))
+      (let
+        [g : bool
+          (and
+            (< i ptypes.len)
+            (grp?
+              (ty-of
+                bases
+                pi
+                (&
+                  (ast.ast-type-segment-bases-get
+                    bases
+                    (array-ref ptypes.slots i)))
+                false)))]
+        [c : i64 (word-step! sysv? rcnt g (&mut cur))]
+        (when (and g (not (abi.compiler-abi-internal? conv))) (return -1))
+        (when (< i (array-length pos)) (set! (array-ref pos i) c))))
+    (step-words rcnt (& cur))))
 
 (define (call-ok?
   [bases : i64]
@@ -1121,25 +1156,25 @@
             (return false)))]))
   true)
 
-;; Incoming GP word position of each param (groups take two register
-;; positions); -1 when a group param would not sit wholly in registers.
+;; Incoming word code (see `word-step!`) of each Internal param into `ppos`.
+;; Returns the word count (stack slots = excess over the register count).
 (define (param-words
   [bases : i64]
+  [fa : abi.CompilerRegTargetAbi]
   [pi : bs.CompilerBackendProgramIndex]
   [params : (& ir.CompilerIrParamSeq)]
   [rcnt : i64]
   [ppos : (&mut (__tl_dyn-array i64))]) : i64
   (let
-    [n : i64 0]
+    [sysv? : bool (abi.compiler-abi-aggregate-eightbyte-classes? fa (Internal))]
+    [cur : (Array i64 2) (array 0 0)]
     (for [p (it.range 0 params.len)]
       (match (& (array-ref params.slots p))
         [(Param _ pty _)
-          (let
-            [g : bool (grp? (ty-of bases pi pty false))]
-            (set! (array-ref ppos p) n)
-            (+= n (pick g 2 1))
-            (when (and g (> n rcnt)) (return -1)))]))
-    n))
+          (set!
+            (array-ref ppos p)
+            (word-step! sysv? rcnt (grp? (ty-of bases pi pty false)) (&mut cur)))]))
+    (step-words rcnt (& cur))))
 
 ;; Room for the MIR of `seq`: about two machine instructions per IR
 ;; instruction plus the prologue and epilogue.
@@ -1182,10 +1217,9 @@
     [in-reg-cnt : i64
       (abi.compiler-abi-gp-arg-register-count tp.abi (Internal))]
     [ppos : (__tl_dyn-array i64) (__tl_make-array i64 params.len)]
-    [in-words : i64 (param-words bases pi params in-reg-cnt (&mut ppos))]
+    [in-words : i64 (param-words bases tp.abi pi params in-reg-cnt (&mut ppos))]
     [in-stack : i64 (pick (> in-words in-reg-cnt) (- in-words in-reg-cnt) 0)]
     [none : (__tl_dyn-array i64) (__tl_make-array i64 0)]
-    (when (< in-words 0) (set! ok false))
     (for [p (it.range 0 params.len)]
       (match (& (array-ref params.slots p))
         [(Param _ pty pid)
@@ -2255,24 +2289,29 @@
                   (grp? (array-ref var-tys pid)))
                 (for [k (it.range 0 2)]
                   (let
-                    [ar : i64
-                      (abi.compiler-abi-gp-arg-register-id
-                        fn-abi
-                        (Internal)
-                        (+ p k))]
+                    [c : i64 (+ p k)]
+                    [ski : i64 (pick (< c rcnt) 0 1)]
+                    [svi : i64
+                      (if (< c rcnt)
+                        (abi.compiler-abi-gp-arg-register-id
+                          fn-abi
+                          (Internal)
+                          c)
+                        (+ in-base (* (- c rcnt) 8)))]
+                    [dki : i64 (pick (>= dr 0) 0 1)]
                     [dv : i64
                       (cond
                         [(< dr 0) (+ (array-ref var-slots pid) (* k 8))]
                         [(= k 0) dr]
                         [else (array-ref var-regs1 pid)])]
-                    (when (or (< ar 0) (>= (+ p k) rcnt)) (return false))
+                    (when (and (= ski 0) (< svi 0)) (return false))
                     (when
                       (>= dr 0)
                       (when (!= (bit-and ldst (shl 1 dv)) 0) (return false))
                       (set! ldst (bit-or ldst (shl 1 dv))))
                     (unless
-                      (and (>= dr 0) (= dv ar))
-                      (par-add-loc! (&mut pm) (pick (>= dr 0) 0 1) dv 0 ar))))
+                      (and (= dki ski) (= dv svi))
+                      (par-add-loc! (&mut pm) dki dv ski svi))))
                 (continue))
               (when
                 (>= dr 0)
@@ -4003,14 +4042,19 @@
           (vgrp? (& ctx.tys) (& av))
           (match (& av)
             [(Var sid)
-              (unless
-                (par-add-gregs!
-                  (&mut pm)
-                  ctx
-                  sid
-                  dvi
-                  (abi.compiler-abi-gp-arg-register-id fa conv (+ p 1)))
-                (return false))]
+              (let
+                [c1 : i64 (+ p 1)]
+                [dk1 : i64 (pick (< c1 rcnt) 0 1)]
+                [dv1 : i64
+                  (if (< c1 rcnt)
+                    (abi.compiler-abi-gp-arg-register-id fa conv c1)
+                    (+ stack-base (* (- c1 rcnt) 8)))]
+                (unless
+                  (and
+                    (or (= dk1 1) (>= dv1 0))
+                    (par-add-gword! (&mut pm) ctx dki dvi sid 0)
+                    (par-add-gword! (&mut pm) ctx dk1 dv1 sid 1))
+                  (return false)))]
             [_ (return false)])
           (continue))
         (unless
@@ -6569,9 +6613,14 @@
     (when
       (or (>= (array-ref dparam v) 0) (>= (array-ref rloads v) 0))
       (return false)))
-  (for [p (it.range in-reg-cnt params.len)]
+  (for [p (it.range 0 params.len)]
     (match (& (array-ref params.slots p))
-      [(Param _ _ pid) (when (array-ref scan.var-refs pid) (return false))]))
+      [(Param _ _ pid)
+        (when
+          (and
+            (>= (array-ref scan.ppos p) in-reg-cnt)
+            (array-ref scan.var-refs pid))
+          (return false))]))
   true)
 
 (define (lower-planned!

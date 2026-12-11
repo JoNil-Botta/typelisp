@@ -12354,6 +12354,37 @@
         summary
         locals)]))
 
+;; Each defdispatch variant names a function as a value reference does.
+(define (compiler-load-session-state-lazy-dispatch-variants-demand
+  [state : (& CompilerLoadSessionState)]
+  [variants : (& variants ast.AstDispatchVariantList)]
+  [alias : i64]
+  [canonical : i64]
+  [summary : (& summary CompilerLoadSurfaceSummary)]
+  [locals : sym_i64_env.SymI64Env]) : CompilerLoadLazyAliasDemand
+  (let
+    [demand : CompilerLoadLazyAliasDemand
+      (compiler-load-lazy-alias-demand-none)]
+    (for [index (iterator.range 0 variants.len)]
+      (match (ast.ast-dispatch-variant-list-get
+        variants
+        index
+        (ast.ast-dispatch-variant-fallback))
+        [(Variant _ name)
+          (set!
+            demand
+            (compiler-load-lazy-alias-demand-merge
+              demand
+              (compiler-load-session-state-lazy-name-demand
+                state
+                name
+                alias
+                canonical
+                summary
+                locals
+                true)))]))
+    demand))
+
 (define (compiler-load-session-state-lazy-decl-demand-inner
   [state : (& CompilerLoadSessionState)]
   [decl : (& ast.AstDecl)]
@@ -12362,9 +12393,17 @@
   [summary : (& summary CompilerLoadSurfaceSummary)]
   [locals : sym_i64_env.SymI64Env]) : CompilerLoadLazyAliasDemand
   (match (owned_view.compiler-owned-reference-shared-view decl)
-    [(or (Module _) (DefDispatch _ _ _) (IncludeStr _ _)
-         (IncludeStrComptime _ _) (IncludeStrLzss _ _) (IncludeBin _ _))
+    [(or (Module _) (IncludeStr _ _) (IncludeStrComptime _ _)
+         (IncludeStrLzss _ _) (IncludeBin _ _))
       (compiler-load-lazy-alias-demand-none)]
+    [(DefDispatch _ _ variants)
+      (compiler-load-session-state-lazy-dispatch-variants-demand
+        state
+        (& variants)
+        alias
+        canonical
+        summary
+        locals)]
     [(ModuleBody _ body)
       (compiler-load-session-state-lazy-decl-list-demand
         state

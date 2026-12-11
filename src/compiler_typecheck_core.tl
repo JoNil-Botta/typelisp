@@ -60955,6 +60955,30 @@
       (Err "typecheck: duplicate defdispatch ISA variant")
       (tc-dispatch-variant-signatures-from ctx name (& variants) 0 No))))
 
+;; Whether `decl` is a `defdispatch`.
+(define (tc-decl-dispatch? [decl : (& ast.AstDecl)]) : bool
+  (match decl
+    [(DefDispatch _ _ _) true]
+    [_ false]))
+
+;; Whether `decls` still holds a top-level macro call that splices
+;; declarations, so the program is not yet fully expanded.
+(define (tc-decl-list-has-decls-macro? [decls : (& decls ast.AstDeclList)]) : bool
+  (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
+    (let
+      [decl : (& decls ast.AstDecl)
+        (ast.ast-decl-list-ref-borrowed decls index)]
+      (when (macro-decl-decls-placeholder? decl) (return true))
+      (match decl
+        [(ModuleBody _ body)
+          (when (tc-decl-list-has-decls-macro? (& (deref body))) (return true))]
+        [_ unit])))
+  false)
+
+(define (tc-program-has-decls-macro? [program : (& ast.AstProgram)]) : bool
+  (match program
+    [(Program decls) (tc-decl-list-has-decls-macro? (& (deref decls)))]))
+
 (define (tc-top-decl-type [ctx : TcContext] [decl : ast.AstDecl]) : ResultTcType
   (match decl
     [(Def decl-meta _ maybe-ty expr-box)
@@ -61351,18 +61375,28 @@
         (Ok (tc-bind-id env (tc-module-name-id-by-id module-id name) ty)))]
     [(or (DefFn _ name _ _ _ _) (DefDispatch _ name _))
       (let
-        [ty : ast.AstType
-          (try
-            (tc-top-decl-type
-              (tc-context-with-module-id ctx module module-id)
-              decl))]
-        (ctfe_support.ctfe-module-value-add-id-for-state!
-          (tc-context-ctfe-macro-state ctx)
-          module-id
-          name
-          (& ty)
-          false)
-        (Ok (tc-bind-id env (tc-module-name-id-by-id module-id name) ty)))]
+        [dispatch? : bool (tc-decl-dispatch? (& decl))]
+        (match (tc-top-decl-type
+          (tc-context-with-module-id ctx module module-id)
+          decl)
+          [(Ok ty)
+            (ctfe_support.ctfe-module-value-add-id-for-state!
+              (tc-context-ctfe-macro-state ctx)
+              module-id
+              name
+              (& ty)
+              false)
+            (Ok (tc-bind-id env (tc-module-name-id-by-id module-id name) ty))]
+          [(Err message)
+            ;; A dispatch's type is its variants' signature. Before expansion a
+            ;; variant may be one a top-level macro has yet to generate: leave
+            ;; the dispatch unbound until the checked program, which holds every
+            ;; declaration, binds it or reports the error.
+            (if (and
+              dispatch?
+              (tc-program-has-decls-macro? (& (tc-context-program ctx))))
+              (Ok env)
+              (Err message))]))]
     [(Extern decl-meta name kind _ _)
       (let
         [extern-ctx : TcContext

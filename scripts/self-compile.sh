@@ -1348,9 +1348,10 @@ sc_ledger_skip_coalesced() {
 
 # sc_ledger_coalesced_attribution IN WORK  ->  IN/coalesced.tsv holds, for each
 #   merge of IN/coalesced, `commit<TAB>pr<TAB>own`: its PR's reported own cost,
-#   measured comparably with IN/landed.tsv. Otherwise IN/coalesced-problem
-#   names the first merge without one (`attribution|comparability<TAB>detail`).
-#   Returns 1 on an API error (SC_LEDGER_INFRA).
+#   when it has one. IN/coalesced-problem names a merge without a PR record
+#   (`attribution<TAB>detail`), else one whose PR was measured in another
+#   identity (`comparability<TAB>detail`): its own is reported but not
+#   subtracted. Returns 1 on an API error (SC_LEDGER_INFRA).
 sc_ledger_coalesced_attribution() {
     rm -f "$1/coalesced.tsv" "$1/coalesced-problem"
     [ -s "$1/coalesced" ] || return 0
@@ -1362,13 +1363,13 @@ sc_ledger_coalesced_attribution() {
             [ -z "$SC_LEDGER_INFRA" ] || return 1
             printf 'attribution\tcoalesced merge %s: %s\n' "$_slca_m" \
                 "$(cat "$_slca_d/attribution-problem" 2>/dev/null)" > "$1/coalesced-problem"
-            return 0
+            continue
         fi
-        if ! sc_records_comparable "$_slca_d/pr-head.tsv" "$1/landed.tsv" >/dev/null ||
-            ! sc_records_comparable "$_slca_d/pr-base.tsv" "$1/landed.tsv" >/dev/null; then
+        if { ! sc_records_comparable "$_slca_d/pr-head.tsv" "$1/landed.tsv" >/dev/null ||
+            ! sc_records_comparable "$_slca_d/pr-base.tsv" "$1/landed.tsv" >/dev/null; } &&
+            ! grep -q '^attribution' "$1/coalesced-problem" 2>/dev/null; then
             printf 'comparability\tcoalesced merge %s: its PR was measured in another identity\n' \
                 "$_slca_m" > "$1/coalesced-problem"
-            return 0
         fi
         printf '%s\t%s\t%s\n' "$_slca_m" "$(sc_record_get "$_slca_d/pr.tsv" pr)" \
             "$(sc_bn sub "$(sc_record_get "$_slca_d/pr-head.tsv" ir_count)" \
@@ -1948,7 +1949,7 @@ sc_cmd_ledger() {
     _scl_eff_p=$(cat "$_scl_in/parent")
     if [ "$_scl_pair_rc" -eq 4 ]; then
         _scl_pm_rc=0
-        sc_ledger_pair_measure "$_scl_c" "$_scl_p" "$_scl_in" "$_scl_work/pair" || _scl_pm_rc=$?
+        sc_ledger_pair_measure "$_scl_c" "$_scl_eff_p" "$_scl_in" "$_scl_work/pair" || _scl_pm_rc=$?
         case "$_scl_pm_rc" in
             0) _scl_eff_p=$SC_EFF_PARENT ;;
             1) _scl_outcome=infrastructure-failure; _scl_detail=$SC_LEDGER_INFRA ;;
@@ -1959,6 +1960,11 @@ sc_cmd_ledger() {
         printf '%s\n' "$_scl_p" > "$_scl_in/git-parent"
         printf '%s\n' "$_scl_eff_p" > "$_scl_in/parent"
         git rev-parse "$_scl_eff_p^{tree}" > "$_scl_in/tree.parent"
+        # An unbuildable ancestor moves the step below the coalesced merges:
+        # their costs are those of every merge the step spans.
+        if [ -s "$_scl_in/coalesced" ]; then
+            git log --first-parent --format=%H "$_scl_eff_p..$_scl_p" > "$_scl_in/coalesced"
+        fi
         if [ -f "$_scl_in/pr.tsv" ]; then
             rm -f "$_scl_in/merges-between"
             _scl_pr_b=$(sc_record_get "$_scl_in/pr.tsv" base)

@@ -333,8 +333,12 @@ these compact records. Every unresolved failure stays listed.
   ancestor (`effective_parent`, with `git_parent` and the `coalesced` merges)
   and subtracts the coalesced merges' PR-reported own costs with its own, so
   the landed window and A bound the residual of the whole span with the same
-  tolerances; a coalesced merge without a comparable PR record fails the entry
-  as attribution or comparability. Nothing is measured for a coalesced merge.
+  tolerances. A coalesced merge without a PR record fails the entry as
+  attribution until a later run re-attributes it; one whose PR was measured in
+  another identity has its own reported but not subtracted, and fails the entry
+  as comparability with step and own recorded, so a reviewed resolution can
+  clear it. Only the step's own parent is ever measured (when its reference is
+  missing or incomparable), never a coalesced merge.
   An entry uploaded before this, whose parent was coalesced, is rebuilt that way
   from its uploaded landed record and its ancestor's reference. Any other merge
   without an entry (its run failed or was skipped) is never measured beyond the

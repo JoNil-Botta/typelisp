@@ -2418,7 +2418,8 @@ st_e2e_dropped_push() {
 # A merge burst cancelled c2's pending push run before `measure` started
 # (`measure` coalesces to the newest main commit), so no run measured c2: c3's
 # entry steps from c1 and subtracts c2's PR-reported own cost with its own,
-# measuring nothing. SET's c3 measures C3_IR; c4 measures 10000 more.
+# measuring nothing. SET's c3 measures C3_IR; c4 measures 10000 more; c2's
+# PR records take C2_PR_OVERRIDES.
 st_e2e_coalesced_set() {
     st_e2e_ledger_set "$1" - 116000050100
     _secs_here=$PWD
@@ -2428,7 +2429,7 @@ st_e2e_coalesced_set() {
         st_git commit -qam "c$_secs_n"
         eval "_sec_c$_secs_n=\$(git rev-parse HEAD)"
     done
-    st_e2e_pr_api "$_sec_c2" 52 "$(printf '%040d' 2)" 7052 116000070100 116000060000 "$ST_SET_C1"
+    st_e2e_pr_api "$_sec_c2" 52 "$(printf '%040d' 2)" 7052 116000070100 116000060000 "$ST_SET_C1" "${3:-}"
     st_e2e_pr_api "$_sec_c3" 53 "$(printf '%040d' 3)" 7053 "$(($2 + 100))" "$(($2 - 10000))" "$_sec_c2"
     st_e2e_pr_api "$_sec_c4" 54 "$(printf '%040d' 4)" 7054 "$(($2 + 10100))" "$2" "$_sec_c3"
     st_record "$ST_E2E/$1-c3.tsv" commit="$_sec_c3" tree="$(st_tree "$_sec_c3")" ir_count="$2" run.id=903
@@ -2492,6 +2493,37 @@ st_e2e_coalesced() {
     st_eq "coalesced: the span fails the landed window and the class M bound" \
         "$(sc_record_get "$ST_E2E/coal-reg-burst/repo/target/self-compile/ledger/entry.tsv" failures)" \
         "landed-gate-window class-m"
+
+    # c1's reference is in another identity: the ledger measures c1, the
+    # step's own parent, never the coalesced c2.
+    st_e2e_coalesced_set coal-anc 116000080000
+    st_e2e_coalesced_drop cancelled
+    (cd "$ST_E2E/coal-anc-repo" &&
+        st_record "$ST_E2E/coal-anc-c1.tsv" commit="$ST_SET_C1" tree="$(st_tree "$ST_SET_C1")" ir_count=116000060000 \
+            run.id=901 key.valgrind=valgrind-old &&
+        st_reference_api "$ST_SET_C1" 901 "$ST_E2E/coal-anc-c1.tsv")
+    mkdir -p "$ST_E2E/coal-anc-ir"
+    echo 116000060000 > "$ST_E2E/coal-anc-ir/$ST_SET_C1"
+    st_eq "coalesced: an incomparable ancestor reference is measured in its place" \
+        "$(ST_FALLBACK_IR_DIR=$ST_E2E/coal-anc-ir st_e2e_ledger burst "$_sec_c3" 903 coal-anc)" "0 ok yes clean 3"
+    _sec_e=$ST_E2E/coal-anc-burst/repo/target/self-compile/ledger/entry.tsv
+    st_eq "coalesced: only the ancestor is measured, and the pair is that step's" \
+        "$(cut -d ' ' -f1 "$ST_E2E/coal-anc-burst/fallback-args" | paste -sd ' ' -) $(sc_record_get "$_sec_e" pair_problem 2>/dev/null || echo none) $(sc_record_get "$_sec_e" coalesced) $(sc_record_get "$_sec_e" a)" \
+        "$ST_SET_C1 none $_sec_c2 -200"
+
+    # c2's PR was measured in another identity: its own is reported, not
+    # subtracted, so the span fails as comparability with step and own
+    # recorded, and a reviewed resolution clears it.
+    st_e2e_coalesced_set coal-id 116000080000 key.valgrind=valgrind-old
+    st_e2e_coalesced_drop cancelled
+    st_eq "coalesced: an incomparable coalesced PR fails the span as comparability" \
+        "$(st_e2e_ledger burst "$_sec_c3" 903 coal-id)" "1 comparability-failure yes unresolved 3"
+    st_eq "coalesced: the failing span records its step and reported own" \
+        "$(awk -F '\t' -v c="$_sec_c3" '$1 == "entry" && $2 == c { print $6, $7, $8 }' "$ST_E2E/coal-id-burst/repo/target/self-compile/ledger/account.tsv")" \
+        "20000 20200 -"
+    printf '%s\tcomparability-failure\thttps://example.invalid/review\n' "$_sec_c3" > "$ST_E2E/coal-id-resolutions.tsv"
+    st_eq "coalesced: a reviewed resolution clears the span" \
+        "$(SC_RESOLUTIONS_FILE=$ST_E2E/coal-id-resolutions.tsv st_e2e_ledger next "$_sec_c4" 904 coal-id)" "0 ok yes clean 4"
 }
 
 # An API error left c1's entry an infrastructure failure: the next ledger

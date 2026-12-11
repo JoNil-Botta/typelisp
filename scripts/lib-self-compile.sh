@@ -767,13 +767,17 @@ sc_ledger_entry() {
     # cost is subtracted with c's and the window and A bound the residual of
     # the whole span with the same tolerances.
     _sle_cown=0
+    _sle_cproblem=
     if [ -s "$_sle_dir/coalesced" ]; then
         sc_record_line coalesced "$(tr '\n' ' ' < "$_sle_dir/coalesced" | sed 's/ *$//')"
-        if [ ! -f "$_sle_dir/coalesced.tsv" ] || [ -f "$_sle_dir/coalesced-problem" ]; then
-            sc_record_line coalesced_problem "$(cut -f2 "$_sle_dir/coalesced-problem" 2>/dev/null || echo unattributed)"
+        if [ -f "$_sle_dir/coalesced-problem" ] || [ ! -f "$_sle_dir/coalesced.tsv" ]; then
+            _sle_cproblem=$(cut -f2 "$_sle_dir/coalesced-problem" 2>/dev/null || echo "not attributed")
+            sc_record_line coalesced_problem "$_sle_cproblem"
+        fi
+        if [ ! -f "$_sle_dir/coalesced.tsv" ] || grep -q '^attribution' "$_sle_dir/coalesced-problem" 2>/dev/null; then
             sc_record_line class none
             sc_record_line attribution missing
-            sc_ledger_finish "$_sle_failures $(cut -f1 "$_sle_dir/coalesced-problem" 2>/dev/null || echo attribution)" ""
+            sc_ledger_finish "$_sle_failures attribution" ""
             return 0
         fi
         for _sle_o in $(cut -f3 "$_sle_dir/coalesced.tsv"); do
@@ -799,7 +803,8 @@ sc_ledger_entry() {
     fi
     _sle_d=$_sle_declared
     [ "$_sle_d" = none ] && _sle_d=0
-    if [ "$(sc_window "$(sc_bn sub "$_sle_step" "$_sle_cown")" "$_sle_mp" "$_sle_d" "$SC_TOLERANCE_PPM" "$_sle_mb")" != in ]; then
+    if [ -z "$_sle_cproblem" ] &&
+        [ "$(sc_window "$(sc_bn sub "$_sle_step" "$_sle_cown")" "$_sle_mp" "$_sle_d" "$SC_TOLERANCE_PPM" "$_sle_mb")" != in ]; then
         _sle_failures="$_sle_failures landed-gate-window"
     fi
     if [ "$(sc_ppm_exceeds "$_sle_step" "$_sle_mp" 5000)" = yes ]; then
@@ -864,6 +869,14 @@ sc_ledger_entry() {
     _sle_own_reported=$(sc_bn sub "$(sc_record_get "$_sle_dir/pr-head.tsv" ir_count)" \
         "$(sc_record_get "$_sle_dir/pr-base.tsv" ir_count)")
     _sle_own=$(sc_bn sub "$_sle_mt" "$(sc_record_get "$_sle_tbr" ir_count)")
+    if [ -n "$_sle_cproblem" ]; then
+        # A coalesced merge's own is only reported: the span's residual is not
+        # computed, and a reviewed resolution can name the failure.
+        sc_record_line own "$(sc_bn add "$_sle_own_reported" "$_sle_cown")"
+        sc_record_line class none
+        sc_ledger_finish "$_sle_failures comparability" "$_sle_warnings"
+        return 0
+    fi
     _sle_a=$(sc_bn sub "$(sc_bn sub "$_sle_step" "$_sle_own")" "$_sle_cown")
     sc_record_line own "$(sc_bn add "$_sle_own_reported" "$_sle_cown")"
     if [ "$_sle_reproduced" = yes ]; then

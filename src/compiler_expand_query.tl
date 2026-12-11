@@ -1302,6 +1302,7 @@
           (& prelude-paths)
           (& (ast.ast-decl-path-list-with-modules entry-paths entry-modules)))
         stdlib-roots
+        (& (cload.compiler-load-dirname (& path)))
         cfgs
         "typecheck-prefix-expand")
         [(Ok _ ctx env _)

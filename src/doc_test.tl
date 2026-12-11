@@ -1156,7 +1156,8 @@
                 decls
                 owned-paths
                 cfgs
-                opt-level)
+                opt-level
+                (compiler_load.compiler-load-dirname path))
               target
               true
               (be_state.clone-compiler-backend-mode (& package-run.mode))

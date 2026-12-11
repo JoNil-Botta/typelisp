@@ -403,6 +403,7 @@
             decls
             paths
             roots
+            ""
             pools
             intern-state)
             [(Ok modules)

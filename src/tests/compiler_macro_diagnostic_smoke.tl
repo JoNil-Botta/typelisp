@@ -216,6 +216,7 @@
         (ast.ast-program decls)
         paths
         (svec.clone-vec roots)
+        ""
         (tc_api.typecheck-compiler-source-language-cfgs)
         (tc_core.tc-prefix-default-cache-scope))
         [(Err diagnostics)

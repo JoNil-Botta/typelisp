@@ -58,6 +58,7 @@
               (ast.ast-program decls)
               (ast.ast-decl-path-list-with-modules paths (& modules))
               roots
+              ""
               cfgs
               "core-ir-dependency-boundary")
               [(tc.ResultCompilerTypecheck.Err errors) (check-failure errors)]

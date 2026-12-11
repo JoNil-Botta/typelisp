@@ -2268,6 +2268,7 @@
   [program : ast.AstProgram]
   [paths : ast.AstDeclPathList]
   [roots : cli_svec.Vec]
+  [source-root : (& str)]
   [cfgs : sym_i64_env.SymI64Env]
   [cache-scope : String])
   (:cold) : tc_core.ResultCompilerTypecheck
@@ -2277,6 +2278,7 @@
         program
         paths
         roots
+        source-root
         cfgs
         cache-scope)
       tltest-prune-expanded)))
@@ -2392,6 +2394,7 @@
                 (& tests)
                 (ast.ast-decl-path-list-new))
               roots
+              (& (compiler_load.compiler-load-dirname (& source)))
               cfgs
               cache-scope)
               [(ResultCompilerTypecheck.Ok _) (ResultTlTestInlineCheck.Ok)]
@@ -2912,6 +2915,7 @@
           (ast.ast-program decls)
           harness-paths
           roots
+          (& (compiler_load.compiler-load-dirname (& source)))
           (tltest-cfgs target invocation)
           cache-scope)])
       [(ResultCompilerTypecheck.Ok _)
@@ -5679,6 +5683,7 @@
       (ast.ast-program decls)
       paths
       roots
+      (& (compiler_load.compiler-load-dirname (& source)))
       (tltest-cfgs target invocation)
       cache-scope)
       [(ResultCompilerTypecheck.Ok _)
@@ -6049,6 +6054,7 @@
             (ast.ast-program decls)
             paths
             roots
+            (& (compiler_load.compiler-load-dirname (& source)))
             cfgs
             scope)
             [(ResultCompilerTypecheck.Ok _) (Ok 1 1)]

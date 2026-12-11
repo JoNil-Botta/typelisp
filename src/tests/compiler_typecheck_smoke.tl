@@ -2150,6 +2150,7 @@
         program
         paths
         (svec.clone-vec (& stdlib-roots))
+        ""
         cfgs
         (tc_api.compiler-typecheck-prefix-cache-scope
           "typecheck-prefix-smoke"
@@ -2279,6 +2280,7 @@
         (ast.ast-program decls)
         paths
         (svec.clone-vec stdlib-roots)
+        ""
         cfgs
         (tc_api.compiler-typecheck-prefix-cache-scope
           "typecheck-prefix-smoke"
@@ -2809,6 +2811,7 @@
           (ast.ast-program decls)
           paths
           (svec.clone-vec (& roots))
+          ""
           cfgs
           (tc_api.compiler-typecheck-prefix-cache-scope
             "typecheck-generated-import-call-site"
@@ -3148,6 +3151,7 @@
               (ast.ast-program decls)
               (ast.ast-decl-path-list-with-modules paths (& modules))
               (svec.clone-vec (& roots))
+              ""
               cfgs
               "typecheck-generated-import-state-threading"
               pools
@@ -3172,6 +3176,7 @@
                 "target/tc_state_controlled_failure.tl"
                 (ast.ast-decl-path-list-new))
               roots
+              ""
               cfgs
               "typecheck-controlled-failure-state-threading"
               pools
@@ -3291,6 +3296,7 @@
           (ast.ast-program decls)
           paths
           (svec.clone-vec (& roots))
+          ""
           cfgs
           (tc_api.compiler-typecheck-prefix-cache-scope
             "typecheck-specialized-import-path-smoke"
@@ -3336,6 +3342,7 @@
               (ast.ast-program decls)
               (ast.ast-decl-path-list-with-modules paths (& modules))
               roots
+              ""
               cfgs
               "typecheck-macro-transitive-dependency-state"
               pools

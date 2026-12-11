@@ -116,6 +116,7 @@
                   (& prelude-paths)
                   (& paths))
                 roots
+                ""
                 cfgs
                 (tc.tc-prefix-default-cache-scope))]
             [(Err failure)

@@ -7694,7 +7694,8 @@
             (compiler_check_core.compiler-check-observer-cfgs
               (& session.state)
               cfgs)
-            opt-level))]
+            opt-level
+            (load.compiler-load-dirname (& entry-path))))]
       ;; A denied lint result of the checked program stops the build before
       ;; any assembly, object, or fingerprint is written.
       [_lint : unit
@@ -8546,6 +8547,7 @@
             (ast.AstProgram.Program (box decls))
             owned-paths
             (cli_svec.clone-vec (& request.resolved.stdlib-bindings))
+            (load.compiler-load-dirname (& request.entry-path))
             (compiler_check_core.compiler-check-observer-cfgs
               (& session.state)
               cfgs)

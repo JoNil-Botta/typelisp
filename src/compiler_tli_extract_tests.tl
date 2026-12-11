@@ -84,6 +84,7 @@
               (ast.AstProgram.Program (box decls))
               paths
               roots
+              ""
               cfgs
               (tc.tc-prefix-default-cache-scope))
             (& sources)

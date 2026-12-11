@@ -2593,6 +2593,7 @@
                         (ast.AstProgram.Program (box decls))
                         (ast.ast-decl-path-list-with-modules paths (& modules))
                         (cli_svec.clone-vec (& stdlib-roots))
+                        (& (load.compiler-load-dirname (& input-path)))
                         emit-cfgs
                         (tc_core.tc-prefix-default-cache-scope))]
                     [cfg-digest : (Array u8 32)

@@ -5027,6 +5027,7 @@
                       (owned_view.compiler-owned-reference-shared-view
                         (& state.typecheck-prefix-cache))
                       (compiler-driver-state-typecheck state)
+                      (compiler_load.compiler-load-dirname (& input-path))
                       (string.copy input-path)
                       (compiler_ast_types.ast-program decls)
                       (compiler_ast_types.ast-decl-path-list-with-modules
@@ -5304,6 +5305,7 @@
                   (owned_view.compiler-owned-reference-shared-view
                     (& state.typecheck-prefix-cache))
                   (compiler-driver-state-typecheck state)
+                  (compiler_load.compiler-load-dirname input-path)
                   (string.copy input-path)
                   (compiler_ast_types.ast-program decls)
                   (compiler_ast_types.ast-decl-path-list-with-modules
@@ -5791,7 +5793,8 @@
   [decls : compiler_ast_types.AstDeclList]
   [paths : compiler_ast_types.AstDeclPathList]
   [cfgs : sym_i64_env.SymI64Env]
-  [opt-level : i64]) : ResultCompilerDriverLowered
+  [opt-level : i64]
+  [source-root : String]) : ResultCompilerDriverLowered
   (let
     [state : CompilerDriverState (compiler-driver-package-runtime-state scope)]
     [_configure-input : unit
@@ -5841,6 +5844,7 @@
         (owned_view.compiler-owned-shared-view state.load-session)
         (owned_view.compiler-owned-shared-view state.typecheck-prefix-cache)
         (compiler-driver-state-typecheck state)
+        source-root
         ""
         (compiler_ast_types.ast-program decls)
         paths

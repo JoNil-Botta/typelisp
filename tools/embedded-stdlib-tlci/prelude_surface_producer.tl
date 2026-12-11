@@ -245,6 +245,7 @@
           source-names
           job-state
           (owned_view.compiler-owned-shared-view roots)
+          ""
           (cfg_env.sym-i64-shared-view (& cfgs)))
           [(Err diag)
             (prelude-surface-facts-error

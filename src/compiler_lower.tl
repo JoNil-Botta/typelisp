@@ -79891,6 +79891,9 @@
   (pools ast.AstNodePoolContext)
   (program ast.AstProgram)
   (entry-path String)
+  ;; The directory generated imports name moduleless sources below; it
+  ;; outlives the frontend pools as the entry path does.
+  (source-root String)
   (cache-scope String)
   (paths ast.AstDeclPathList))
 
@@ -79901,6 +79904,7 @@
   [keep-retained? : bool]
   [program : ast.AstProgram]
   [entry-path : String]
+  [source-root : String]
   [cache-scope : String]
   [paths : ast.AstDeclPathList]) : LowerDriverDetachedPayload
   (if detach?
@@ -79922,9 +79926,16 @@
         out-pools
         out-program
         (lower-copy-string-into-pools entry-path out-pools)
+        (lower-copy-string-into-pools source-root out-pools)
         (lower-copy-string-into-pools cache-scope out-pools)
         (lower-copy-paths-into-pools paths out-pools)))
-    (LowerDriverDetachedPayload src-pools program entry-path cache-scope paths)))
+    (LowerDriverDetachedPayload
+      src-pools
+      program
+      entry-path
+      source-root
+      cache-scope
+      paths)))
 
 ;; Check source declarations once, apply the reachability keep-plan, and lower.
 (define (lower-driver-typecheck-and-lower
@@ -80233,6 +80244,7 @@
 ;; post-macro detach -> specialize -> prune -> typecheck -> lower.
 (define (lower-driver-run-program
   [driver : LowerDriverContext]
+  [source-root : String]
   [entry-path : String]
   [program : ast.AstProgram]
   [paths : ast.AstDeclPathList]
@@ -80294,6 +80306,7 @@
                 false
                 generated
                 entry-path
+                source-root
                 cache-scope
                 generated-paths)]
             (when
@@ -80346,6 +80359,7 @@
                     driver.source-names
                     driver.job-state
                     (lower-global-shared-view stdlib-roots)
+                    (& pre-macro.source-root)
                     cfgs
                     (ci.intern-global-shared-view intern-state))]
                 [macro-result : tc_core.ResultMacroExpand
@@ -80412,6 +80426,7 @@
                                 pre-macro.program
                                 expanded)
                               pre-macro.entry-path
+                              pre-macro.source-root
                               pre-macro.cache-scope
                               (if retain-macro-source?
                                 pre-macro.paths
@@ -80595,6 +80610,7 @@
       lower-state
       mode
       (ast.ast-node-pool-context-capture-active))
+    (load.compiler-load-dirname (& entry-path))
     entry-path
     program
     paths
@@ -80631,6 +80647,7 @@
   [load-state : load.CompilerLoadSessionState]
   [prefix-cache : tc_core.TcPrefixSnapshotCacheState]
   [job-state : tc_core.TcJobState]
+  [source-root : String]
   [entry-path : String]
   [program : ast.AstProgram]
   [paths : ast.AstDeclPathList]
@@ -80653,6 +80670,7 @@
       prefix-cache
       intern-state-input
       builtin-state)
+    source-root
     entry-path
     program
     paths
@@ -80676,6 +80694,7 @@
       owner
       (lower-driver-run-program
         (lower-driver-context-serial owner mode pools)
+        (load.compiler-load-dirname (& entry-path))
         entry-path
         program
         paths
@@ -80909,6 +80928,7 @@
                   (& context.prefix-cache))
                 (ci.intern-compat-state-capture-active)
                 (cbi.state-capture))
+              (load.compiler-load-dirname (& path))
               path
               (ast.ast-program decls)
               (ast.ast-decl-path-list-with-modules paths (& modules))
@@ -80978,6 +80998,7 @@
             program
             (ast.ast-decl-path-list-new)
             (svec.clone-vec (& request.stdlib-roots))
+            (load.compiler-load-dirname (& path))
             cfgs
             (load.compiler-load-prelude-cache-key
               "typecheck-prefix-lower"

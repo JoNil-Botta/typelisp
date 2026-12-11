@@ -219,9 +219,11 @@
             294
             "tl_tlci_call_macro_entry")
           (id compiler-builtin-id-tl-private-float-sqrt 296 "__tl_float_sqrt")
+          ;; Slot 329 belongs to `tl_alloc_tail` (#11383); a shared slot would
+          ;; make this id resolve to that spelling's intern id instead.
           (id
             compiler-builtin-id-tl-private-float-mul-add
-            329
+            330
             "__tl_float_mul_add")
           (id
             compiler-builtin-id-tl-private-float-to-bits

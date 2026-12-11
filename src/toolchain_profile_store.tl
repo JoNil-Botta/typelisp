@@ -8,6 +8,11 @@
 ;# complete record. Loading never runs a tool: every use of a loaded profile
 ;# still revalidates each sealed file (`toolchain_profile_revalidate`).
 ;#
+;# Limitation: only the driver's own bytes and the sealed files are checked.
+;# While those are unchanged, a toolchain installed later that the driver would
+;# now prefer (a newer GCC for Clang), or a wrapper driver pointed at another
+;# compiler, goes unnoticed. Deleting the entry forces rediscovery.
+;#
 ;# Record v1, little-endian: the 8-byte magic `TLTCPROF`, then u32 store
 ;# version, u32 bindings version, the key text, the profile frame, a u32 root
 ;# count and each root's id and host path (every text and the frame a u32
@@ -324,13 +329,14 @@
     why))
 
 ;: Create `dir` and each missing ancestor; false when it is not a directory
-;: afterwards.
+;: afterwards. A symbolic link to a directory, as a relocated `~/.cache` is,
+;: counts as one.
 (define (ensure-dir [dir : (& str)]) : bool
   (let
     [parent : String (fs.dirname dir)]
     (unless
       (or
-        (= (fs.file-kind-status-no-follow dir) fs.fs-file-kind-directory-code)
+        (= (fs.file-kind-status dir) fs.fs-file-kind-directory-code)
         (string.eq (& parent) dir)
         (string.eq (& parent) ""))
       (when
@@ -338,7 +344,7 @@
         (let
           [_ (fs.try-mkdir-if-missing dir)]
           unit)))
-    (= (fs.file-kind-status-no-follow dir) fs.fs-file-kind-directory-code)))
+    (= (fs.file-kind-status dir) fs.fs-file-kind-directory-code)))
 
 (define (absolute? [path : (& str)]) : bool
   (and (> (string.string-length path) 0) (fs.path-absolute? path)))

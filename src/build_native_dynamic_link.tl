@@ -210,10 +210,12 @@
             (& entry)
             (& (store-key driver-path pinned.size (& pinned.digest))))
             [(Loaded stored)
-              (return
-                (Ok
-                  (SealedProfile stored.profile stored.bindings)
-                  "toolchain profile: reused, 0 probes"))]
+              (let
+                [sealed : SealedProfile
+                  (SealedProfile stored.profile stored.bindings)]
+                (when
+                  (input-rows-resolve? (& sealed))
+                  (return (Ok sealed "toolchain profile: reused, 0 probes"))))]
             [(Stale _) unit])]
         [(ErrPinnedExecutable _) unit]))
     (match (discover-profile driver-path scratch cancel)
@@ -267,6 +269,15 @@
       [file : (& s n.ProfileFile) (& (array-ref s.profile.files i))]
       (when (string.eq (& file.id) id) (return (host-path s (& file.path))))))
   "")
+
+;: Whether each input row names a sealed file; a stored profile that fails
+;: this is a miss, not a link error.
+(define (input-rows-resolve? [s : (& s SealedProfile)]) : bool
+  (all? [i (iterator.range 0 (array-length s.profile.inputs))]
+    (not
+      (string.eq
+        (& (file-path s (& (array-ref s.profile.inputs i).file-id)))
+        ""))))
 
 (define (regular-file? [path : (& str)]) : bool
   (match (fs.try-file-metadata path)

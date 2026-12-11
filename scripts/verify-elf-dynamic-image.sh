@@ -433,7 +433,9 @@ expect "$WORK/exec-typelisp.view" '^R R_X86_64_JUMP_SLOT cos@GLIBC_2\.2\.5$'
 # The build reuses the sealed dyn-nonpie profile stored for the C driver's
 # identity (#11469): no probe runs until the driver's bytes or a file its
 # profile seals change. A copied clang driver, with copies of as, ld and ar
-# in its program directory, is a toolchain the gate may change.
+# in its program directory, is a toolchain the gate may change. Its cache
+# root holds that driver's record alone.
+XDG_CACHE_HOME="$WORK/driver-cache"
 mkdir "$WORK/driver"
 cp -L "$CLANG" "$WORK/driver/cc"
 for tool in as ld ar; do
@@ -457,6 +459,25 @@ store_build 'reused, 0 probes' "changed driver, stored again"
 printf '\0' >> "$WORK/driver/ld"
 store_build 'discovered, [1-9][0-9]* probes' "changed sealed linker"
 store_build 'reused, 0 probes' "changed sealed linker, stored again"
+# A record whose digest holds but whose first input row names no sealed file
+# is a miss: the row's `file-id` value starts 9 bytes after its key.
+record=$(find "$XDG_CACHE_HOME/typelisp/toolchain-profiles/v1" -name '*.profile')
+row=$(LC_ALL=C grep -aob 'file-id' "$record" | head -n 1 | cut -d : -f 1)
+[ -n "$row" ] || fail "profile store: no input row in $record"
+printf '~' | dd of="$record" bs=1 seek=$((row + 16)) conv=notrunc 2> /dev/null
+head -c -32 "$record" > "$WORK/record.body"
+digest=$(sha256sum < "$WORK/record.body" | cut -c 1-64 | sed 's/../\\x&/g')
+{ cat "$WORK/record.body"; env printf "$digest"; } > "$record"
+store_build 'discovered, [1-9][0-9]* probes' "input row without its file"
+store_build 'reused, 0 probes' "input row without its file, stored again"
+# A cache root that is a symbolic link, as a relocated ~/.cache is, serves
+# the store as a directory does.
+mkdir "$WORK/cache-target"
+ln -s "$WORK/cache-target" "$WORK/cache-link"
+XDG_CACHE_HOME="$WORK/cache-link"
+store_build 'discovered, [1-9][0-9]* probes' "symlinked cache root"
+store_build 'reused, 0 probes' "symlinked cache root, stored"
+XDG_CACHE_HOME="$WORK/cache"
 
 # A library that is a linker script naming its inputs by bare name and by
 # `-l`, as ncurses' libncursesw.so does (`INPUT(libncursesw.so.6 -ltinfo)`):

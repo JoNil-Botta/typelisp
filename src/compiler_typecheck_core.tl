@@ -132799,6 +132799,7 @@
           body-id
           (& source-body)
           env)]
+      [eval-id : i64 body-id]
       [eval-body : ast.AstExpr
         (if (or
           (< body-id 0)
@@ -132850,6 +132851,7 @@
                     (ctfe_support.ctfe-env-adopt-active-pools! (& literal-env))
                     (ctfe_support.ctfe-env-publish-owning-pools!
                       (& literal-env))
+                    (set! eval-id id)
                     (tc-context-expr-get ctx id))
                   source-body)]))
           source-body)]
@@ -132863,7 +132865,8 @@
       (macro-hygiene-produced-eval-start-with-pools!
         (tc-context-macro-state ctx)
         (tc-context-pools ctx))
-      (match (ctfe_support.ctfe-eval-node
+      ;; The body's own source views cost one step each and locate its errors.
+      (match (match (ctfe_support.ctfe-eval-node
         (& eval-body)
         (ctfe_support.ctfe-env-with-private-intrinsic-provider
           (ctfe_support.ctfe-env-extend-id
@@ -132875,7 +132878,21 @@
             declaration-id
             fallback-module-id
             macro-name-id))
-        (ctfe_support.ctfe-fuel-limit))
+        (-
+          (ctfe_support.ctfe-fuel-limit)
+          (ast.ast-node-pool-context-expr-span-view-count
+            (tc-context-pools-ref (& ctx))
+            eval-id)))
+        [(ctfe_support.ResultCtfe.Err diag)
+          (ctfe_support.ResultCtfe.Err
+            (if (>= eval-id 0)
+              (ctfe_support.ctfe-diagnostic-fill-expr-id-span
+                diag
+                (tc-context-pools-ref (& ctx))
+                eval-id)
+              diag))]
+        [(ctfe_support.ResultCtfe.Ok value next-fuel)
+          (ctfe_support.ResultCtfe.Ok value next-fuel)])
         [(Ok value _)
           (begin
             (macro-adopt-transformer-env-pools! ctx env)

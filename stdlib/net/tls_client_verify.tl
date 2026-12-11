@@ -1,5 +1,4 @@
 ;# Certificate authentication for the full TLS 1.3 client.
-(import stdlib.asn1_der as der)
 (import stdlib.byte_buf as buf)
 (import stdlib.crypto_ecdsa as ecdsa)
 (import stdlib.crypto_rsa_core as rsa)

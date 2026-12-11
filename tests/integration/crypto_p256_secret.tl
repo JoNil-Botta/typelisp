@@ -7,7 +7,6 @@
 (import stdlib.iterator)
 (import stdlib.string)
 (import stdlib.test)
-(import stdlib.tests.crypto_prime_curve_api as oracle)
 
 (define (nibble [c : char]) : i64
   (if (<= c '9')
@@ -124,7 +123,7 @@
   (define (write-field!
     [w : (MutPtr u32)]
     [slot : i64]
-    [field : prime_curve.Residue]) : unit
+    [field : (& prime_curve.Residue)]) : unit
     (for [i (iterator.range 0 8)]
       (unsafe
         (curve.put! w slot i (array-ref field.limbs i))))))
@@ -132,7 +131,7 @@
 (unsafe
   (define (read-field [w : (MutPtr u32)] [slot : i64]) : prime_curve.Residue
     (let
-      [field (oracle.zero-residue)]
+      [field (prime_curve.Residue (make-array u32 12))]
       (for [i (iterator.range 0 8)]
         (set!
           (array-ref field.limbs i)
@@ -140,30 +139,45 @@
             (cast (curve.word w slot i) : u32))))
       field)))
 
+(define (same-residue?
+  [a : (& prime_curve.Residue)]
+  [b : (& prime_curve.Residue)]) : bool
+  (= (prime_curve.limbs-compare (& a.limbs) (& b.limbs)) 0))
+
+;; Compare homogeneous coordinates without inverting Z, including at infinity.
+(define (same-point? [a : (& prime_curve.Point)] [b : (& prime_curve.Point)]) : bool
+  (let
+    [params (p.curve)]
+    (and
+      (same-residue?
+        (& (prime_curve.multiply (& a.x) (& b.z) (& params.field)))
+        (& (prime_curve.multiply (& b.x) (& a.z) (& params.field))))
+      (same-residue?
+        (& (prime_curve.multiply (& a.y) (& b.z) (& params.field)))
+        (& (prime_curve.multiply (& b.y) (& a.z) (& params.field)))))))
+
 (unsafe
   (define (check-add!
     [w : (MutPtr u32)]
-    [left : prime_curve.Point]
-    [right : prime_curve.Point]
-    [expected : prime_curve.Point]) : unit
+    [left : (& prime_curve.Point)]
+    [right : (& prime_curve.Point)]
+    [expected : (& prime_curve.Point)]) : unit
     (unsafe
-      (write-field! w 0 left.x)
-      (write-field! w 1 left.y)
-      (write-field! w 2 left.z)
-      (write-field! w 3 right.x)
-      (write-field! w 4 right.y)
-      (write-field! w 5 right.z)
+      (write-field! w 0 (& left.x))
+      (write-field! w 1 (& left.y))
+      (write-field! w 2 (& left.z))
+      (write-field! w 3 (& right.x))
+      (write-field! w 4 (& right.y))
+      (write-field! w 5 (& right.z))
       (curve.complete-add! w)
       (let
         [actual
           (prime_curve.Point (read-field w 6) (read-field w 7) (read-field w 8))]
-        (test.assert-true
-          (oracle.point-eq? actual expected)
-          "complete addition")
+        (test.assert-true (same-point? (& actual) expected) "complete addition")
         (when
-          (oracle.point-identity? expected)
+          (prime_curve.limbs-zero? (& expected.z.limbs))
           (test.assert-true
-            (not (oracle.residue-zero? actual.y))
+            (not (prime_curve.limbs-zero? (& actual.y.limbs)))
             "nondegenerate identity"))))))
 
 (define (projective-cases) : unit
@@ -182,31 +196,46 @@
                 [w
                   (unsafe
                     (ptr-cast raw : (MutPtr u32)))]
-                [g (oracle.point-generator)]
-                [identity (oracle.point-identity)]
-                [two (oracle.field-add (p.curve).one (p.curve).one)]
+                [params (p.curve)]
+                [g (prime_curve.Point params.gx params.gy params.one)]
+                [identity (prime_curve.point-identity (& params))]
+                [zero (prime_curve.Residue (make-array u32 12))]
+                [negative
+                  (prime_curve.Point
+                    g.x
+                    (prime_curve.subtract (& zero) (& g.y) (& params.field))
+                    g.z)]
+                [two
+                  (prime_curve.add
+                    (& params.one)
+                    (& params.one)
+                    (& params.field))]
                 [scaled
                   (prime_curve.Point
-                    (oracle.field-mul g.x two)
-                    (oracle.field-mul g.y two)
+                    (prime_curve.multiply (& g.x) (& two) (& params.field))
+                    (prime_curve.multiply (& g.y) (& two) (& params.field))
                     two)]
                 (unsafe
-                  (write-field! w 14 (p.curve).b)
-                  (write-field! w 15 (p.curve).one)
-                  (check-add! w g identity g)
-                  (check-add! w identity g g)
-                  (check-add! w g (oracle.point-negate g) identity)
-                  (check-add! w identity identity identity)
-                  (check-add! w scaled g (oracle.point-double g))
+                  (write-field! w 14 (& params.b))
+                  (write-field! w 15 (& params.one))
+                  (check-add! w (& g) (& identity) (& g))
+                  (check-add! w (& identity) (& g) (& g))
+                  (check-add! w (& g) (& negative) (& identity))
+                  (check-add! w (& identity) (& identity) (& identity))
+                  (check-add!
+                    w
+                    (& scaled)
+                    (& g)
+                    (& (prime_curve.point-double (& g) (& params))))
                   ;; Homogeneous affine recovery uses one power of Z inverse on both axes.
                   (curve.invert-z! w)
                   (curve.mul! w 0 0 17)
                   (curve.mul! w 1 1 17)
                   (test.assert-true
-                    (oracle.residue-eq? (read-field w 0) g.x)
+                    (same-residue? (& (read-field w 0)) (& g.x))
                     "rescaled x")
                   (test.assert-true
-                    (oracle.residue-eq? (read-field w 1) g.y)
+                    (same-residue? (& (read-field w 1)) (& g.y))
                     "rescaled y")))]))
         (for [i (iterator.range 0 640)]
           (test.assert-true

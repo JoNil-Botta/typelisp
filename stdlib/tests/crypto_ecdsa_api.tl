@@ -170,6 +170,7 @@
   (let
     [der : buf.ByteBuf (hex-bytes (rfc-der))]
     [converted : buf.ByteBuf (canonical-signature (rfc-r) (rfc-s))]
+    [terminated (buf.push (buf.from-string "sample") (cast 0 : u8))]
     [paired : buf.ByteBuf
       (canonical-signature
         (rfc-r)
@@ -194,7 +195,12 @@
       false)
     (message-vector
       (rfc-key)
-      (buf.str-as-bytes "sample\0")
+      (buf.str-as-bytes "sample0")
+      (buf.as-bytes (& der))
+      false)
+    (message-vector
+      (rfc-key)
+      (buf.as-bytes (& terminated))
       (buf.as-bytes (& der))
       false)
     (message-vector

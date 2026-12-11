@@ -307,6 +307,9 @@
         [items : svec.Vec (svec.new)]
         (svec.push-ref! (&mut items) "stdlib")
         items)]
+    ;; The scope restores the session and pools it captures here: end the
+    ;; earlier loads first so later default-session loads start clean.
+    [_reset : unit (driver.compiler-driver-reset-file-state!)]
     [home : arena.Arena (arena.current)]
     [scope : driver.CompilerDriverPackageRuntimeScope
       (driver.compiler-driver-package-runtime-scope-new home)]
@@ -327,6 +330,9 @@
         [(Ok _ _ _ _ _ _ lower-owner)
           (lower.compiler-lower-arena-state-release!
             (lower.compiler-lower-state-arenas lower-owner))
+          ;; Retirement left the scope's retained pools as the explicit reader;
+          ;; detach it before the scope release frees that storage.
+          (ast.ast-node-pool-reader-clear!)
           (driver.compiler-driver-restore-frontend-return-arena!)
           true]
         [(Err _ _)
@@ -381,6 +387,9 @@
           [(Ok _ _ _ _ _ _ lower-owner)
             (lower.compiler-lower-arena-state-release!
               (lower.compiler-lower-state-arenas lower-owner))
+            ;; Retirement left the scope's retained pools as the explicit reader;
+            ;; detach it before the scope release frees that storage.
+            (ast.ast-node-pool-reader-clear!)
             (driver.compiler-driver-restore-frontend-return-arena!)
             false]
           [(Err diag-box _)

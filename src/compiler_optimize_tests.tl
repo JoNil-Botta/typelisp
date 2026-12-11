@@ -43152,6 +43152,39 @@ exit:
       "guard admits a complete group with a zero-trip exit")))
 
 (test
+  unroll-load-store-plain-copy
+  (let
+    [copy
+      (irt.func
+        "function @copy(src=%0:i64, dst=%1:i64) -> i64 vars 9 {
+entry:
+  jump body
+body:
+  %2 = phi [0, entry], [%7, body] : i64
+  %3 = gep %0, %2 : u8
+  %4 = load %3 : u8
+  %5 = mov %4 : u8
+  %6 = gep %1, %2 : u8
+  store_ptr %6, %5 : u8
+  %7 = add %2, 1 : i64
+  %8 = lt %7, 16 : i64
+  branch %8, body, exit
+exit:
+  return %7
+}")]
+    [out
+      (opt.opt-unroll-function
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (& copy))]
+    [blocks (opt.opt-function-blocks out)]
+    (test.assert-i64-eq
+      (opt-unroll-test-count-store-ptr-in-block
+        blocks
+        (ir.compiler-ir-label "body__unroll_body"))
+      2
+      "a move of the loaded byte still counts as a plain copy")))
+
+(test
   unroll-load-store-trip-groups
   (let
     [two-loads

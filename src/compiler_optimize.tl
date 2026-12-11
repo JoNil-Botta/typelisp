@@ -64774,14 +64774,27 @@
       [last : i64 (- (ir.compiler-ir-instr-seq-count ctx.instrs) 1)]
       [body : i64 (- last ctx.phi-count)]
       [k : i64 (/ (opt-unroll-group-copies) 2)]
-      [accesses : i64 0]
+      [load-pos : i64 -1]
+      [store-src : i64 -1]
       ;; The mixed class already requires at least one of each.
       (for [pos (iterator.range ctx.phi-count last)]
         (match (ir.compiler-ir-instr-seq-borrow ctx.instrs pos)
-          [(or (Load _ _ _) (StorePtr _ _ _) (StoreOwned _ _ _))
-            (+= accesses 1)]
+          [(Load _ _ _)
+            (when (>= load-pos 0) (return ctx.copies))
+            (set! load-pos pos)]
+          [(or (StorePtr _ value _) (StoreOwned _ value _))
+            (when (>= store-src 0) (return ctx.copies))
+            (match value
+              [(Var id) (set! store-src id)]
+              [_ (return ctx.copies)])]
           [_ unit]))
-      (when (> accesses 2) (return ctx.copies))
+      ;; Widen updates with work between the load and store. A plain copy
+      ;; mainly duplicates indexed memory operands, even through Mov aliases.
+      (when
+        (<=
+          (opt-unroll-body-def-index ctx.instrs ctx.phi-count last store-src)
+          load-pos)
+        (return ctx.copies))
       (while (>= k (* 2 ctx.copies))
         (when
           (and

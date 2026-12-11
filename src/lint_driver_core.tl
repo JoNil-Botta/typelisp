@@ -1723,7 +1723,10 @@
   ;; The unused-unsafe tracker of the observed check while it tracks the
   ;; collected sources, or 0.
   (unsafe
-    i64))
+    i64)
+  ;; While test-phase checks add to it, each batch's finding count before
+  ;; them; empty otherwise.
+  (floor (__tl_dyn-array i64)))
 
 (define (selfhost-lint-must-use-batch-empty [path : String]) : SelfhostLintMustUseBatch
   (SelfhostLintMustUseBatch
@@ -1814,7 +1817,14 @@
             syntax-count))))
     (let
       [batches : (__tl_dyn-array i64) (selfhost-lint-batches (& batch))]
-      (SelfhostLintMustUseCollector batch batches texts run file 0))))
+      (SelfhostLintMustUseCollector
+        batch
+        batches
+        texts
+        run
+        file
+        0
+        (__tl_make-array i64 0)))))
 
 ;: The consumer context of the check that collects `batch`: its address and
 ;: count.
@@ -1832,22 +1842,36 @@
 (define (selfhost-lint-must-use-observation
   [collector : (& SelfhostLintMustUseCollector)]
   [facts-arena : i64]) : compiler_check_core.CompilerCheckObservation
+  (selfhost-lint-must-use-observation-of collector facts-arena ""))
+
+;: The observation of a check whose facts count only for the collected source
+;: `only`, or for every collected source when `only` is empty: a source's
+;: test-phase check reports on that source alone, as lint's does.
+(define (selfhost-lint-must-use-observation-of
+  [collector : (& SelfhostLintMustUseCollector)]
+  [facts-arena : i64]
+  [only : (& str)]) : compiler_check_core.CompilerCheckObservation
   (let
     [count : i64 (array-length collector.batch)]
     [sources : (__tl_dyn-array semantic.CompilerSemanticFactSource)
-      (__tl_make-array semantic.CompilerSemanticFactSource count)]
+      (__tl_make-array semantic.CompilerSemanticFactSource 0)]
     (for [index (iterator.range 0 count)]
-      (set!
-        (array-ref sources index)
-        (semantic.CompilerSemanticFactSource
-          (string.copy (& (array-ref collector.batch index).path))
-          (lint_manual_result.manual-result-ranges
-            (& (array-ref collector.batch index).propagation))
-          (lint_match_coverage.coverage-positions
-            (& (array-ref collector.batch index).coverage))
-          (lint_reborrow.reborrow-positions
-            (& (array-ref collector.batch index).reborrow))
-          (baseline.generated? (array-ref collector.batch index).baseline-file))))
+      (when
+        (or
+          (string.eq only "")
+          (string.eq only (& (array-ref collector.batch index).path)))
+        (__tl_array-push!
+          sources
+          (semantic.CompilerSemanticFactSource
+            (string.copy (& (array-ref collector.batch index).path))
+            (lint_manual_result.manual-result-ranges
+              (& (array-ref collector.batch index).propagation))
+            (lint_match_coverage.coverage-positions
+              (& (array-ref collector.batch index).coverage))
+            (lint_reborrow.reborrow-positions
+              (& (array-ref collector.batch index).reborrow))
+            (baseline.generated?
+              (array-ref collector.batch index).baseline-file)))))
     (semantic.compiler-semantic-check-observation
       (& sources)
       (unsafe
@@ -1856,6 +1880,58 @@
       (unsafe
         (cast (ptr->int (__tl_array-data collector.batches)) : i64))
       selfhost-lint-collect-must-use!)))
+
+;: Begin collecting test-phase checks: their findings follow each batch's
+;: current ones.
+(define (selfhost-lint-collector-begin-test-phase!
+  [collector : (&mut SelfhostLintMustUseCollector)]) : unit
+  (let
+    [count : i64 (array-length collector.batch)]
+    [floor : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+    (for [index (iterator.range 0 count)]
+      (set!
+        (array-ref floor index)
+        (array-ref collector.batch index).findings.len))
+    (set! collector.floor floor)))
+
+;: End the test phase `selfhost-lint-collector-begin-test-phase!` began: as
+;: lint composes a source's production and test-phase checks, a test-phase
+;: finding with the rule and span of an earlier one drops out.
+(define (selfhost-lint-collector-finish-test-phase!
+  [collector : (&mut SelfhostLintMustUseCollector)]) : unit
+  (when (= (array-length collector.floor) 0) (return unit))
+  (for [index (iterator.range 0 (array-length collector.batch))]
+    (let
+      [floor : i64 (array-ref collector.floor index)]
+      [findings : lint_core.LintFindings
+        (replace!
+          (array-ref collector.batch index).findings
+          (lint_core.lint-findings-empty))]
+      [out : lint_core.LintFindings (lint_core.lint-findings-empty)]
+      (for [at (iterator.range 0 findings.len)]
+        (let
+          [finding : lint_core.LintFinding
+            (lint_core.lint-findings-ref (& findings) at)]
+          (unless
+            (and
+              (>= at floor)
+              (selfhost-lint-findings-contain? (& out) floor (& finding)))
+            (set! out (lint_core.lint-findings-add finding out)))))
+      (set! (array-ref collector.batch index).findings out)))
+  (set! collector.floor (__tl_make-array i64 0)))
+
+;: Whether `collector` collects the source at `path`, or any source when
+;: `path` is empty.
+(define (selfhost-lint-collector-collects?
+  [collector : (& SelfhostLintMustUseCollector)]
+  [path : (& str)]) : bool
+  (for [index (iterator.range 0 (array-length collector.batch))]
+    (when
+      (or
+        (string.eq path "")
+        (string.eq path (& (array-ref collector.batch index).path)))
+      (return true)))
+  false)
 
 ;: The number of sources `collector` collects.
 (define (selfhost-lint-collector-count

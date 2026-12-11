@@ -99,6 +99,7 @@ cli_transcripts_files() {
                 tests/cli/public-lint-config.cases \
                 tests/cli/public-lint-integration.cases \
                 tests/cli/public-check-configured-lint.cases \
+                tests/cli/public-check-lint-sessions.cases \
                 tests/cli/public-prebuilt-stdlib.cases \
                 tests/cli/public-prebuilt-module-id-policy.cases \
                 tests/cli/public-prebuilt-spmd-10962.cases \

@@ -19,11 +19,11 @@ c254_9262_replace_discard_unjoined_reject|check-fail|tests/safety/c254_9262_repl
 c254_9262_loop_break_early_exit_reject|check-fail|tests/safety/c254_9262_loop_break_early_exit_reject.tl|-|cannot prove atomic arena `owner` is released while an unjoined thread handle may still use it
 c254_9262_rewind_unjoined_reject|check-fail|tests/safety/c254_9262_rewind_unjoined_reject.tl|-|cannot prove atomic arena `owner` is released while an unjoined thread handle may still use it
 c254_9262_invalidate_unjoined_reject|check-fail|tests/safety/c254_9262_invalidate_unjoined_reject.tl|-|cannot prove atomic arena `owner` is released while an unjoined thread handle may still use it
-c254_9262_with_escape_unjoined_reject|check-fail|tests/safety/c254_9262_with_escape_unjoined_reject.tl|-|cannot prove atomic arena `owner` is released while an unjoined thread handle may still use it
-c254_9262_with_escape_phase_reject|check-fail|tests/safety/c254_9262_with_escape_phase_reject.tl|-|cannot prove atomic arena `owner` is released while an unjoined thread handle may still use it
-c254_9262_with_escape_early_return_unjoined_reject|check-fail|tests/safety/c254_9262_with_escape_early_return_unjoined_reject.tl|-|cannot prove atomic arena `owner` is released while an unjoined thread handle may still use it
-c254_9262_with_escape_try_unjoined_reject|check-fail|tests/safety/c254_9262_with_escape_try_unjoined_reject.tl|-|cannot prove atomic arena `owner` is released while an unjoined thread handle may still use it
-c254_9262_with_escape_return_operand_unjoined_reject|check-fail|tests/safety/c254_9262_with_escape_return_operand_unjoined_reject.tl|-|cannot prove atomic arena `owner` is released after an owner-tagged value was sent to a channel
+c254_9262_with_escape_unjoined_ok|run-exit|tests/safety/c254_9262_with_escape_unjoined_ok.tl|42|-
+c254_9262_with_escape_phase_ok|run-exit|tests/safety/c254_9262_with_escape_phase_ok.tl|42|-
+c254_9262_with_escape_early_return_unjoined_ok|run-exit|tests/safety/c254_9262_with_escape_early_return_unjoined_ok.tl|42|-
+c254_9262_with_escape_try_unjoined_ok|run-exit|tests/safety/c254_9262_with_escape_try_unjoined_ok.tl|42|-
+c254_9262_with_escape_return_operand_unjoined_ok|run-exit|tests/safety/c254_9262_with_escape_return_operand_unjoined_ok.tl|42|-
 c254_9262_invalidate_arg_unjoined_reject|check-fail|tests/safety/c254_9262_invalidate_arg_unjoined_reject.tl|-|cannot prove atomic arena `owner` is released while an unjoined thread handle may still use it
 c254_9262_closure_capture_unjoined_reject|check-fail|tests/safety/c254_9262_closure_capture_unjoined_reject.tl|-|cannot prove atomic arena `owner` is released while an unjoined thread handle may still use it
 c254_9262_match_shadow_join_reject|check-fail|tests/safety/c254_9262_match_shadow_join_reject.tl|-|cannot prove atomic arena `owner` is released while an unjoined thread handle may still use it
@@ -39,16 +39,16 @@ c254_9262_with_shadow_phase_rewind_reject|check-fail|tests/safety/c254_9262_with
 c254_9262_with_shadow_moved_atomic_destroy_reject|check-fail|tests/safety/c254_9262_with_shadow_moved_atomic_destroy_reject.tl|-|arena.destroy-safe! requires a direct arena owner or branded local owner place
 c254_9262_match_owner_invalidate_arg_reject|check-fail|tests/safety/c254_9262_match_owner_invalidate_arg_reject.tl|-|cannot prove atomic arena `owner` is released while an unjoined thread handle may still use it
 c254_9262_match_owner_destroy_reject|check-fail|tests/safety/c254_9262_match_owner_destroy_reject.tl|-|cannot prove atomic arena `owner` is released while an unjoined thread handle may still use it
-c254_9262_with_noop_arena_escape_reject|check-fail|tests/safety/c254_9262_with_noop_arena_escape_reject.tl|-|requires atomic arena user `h` to be joined or released before invalidating `owner`
+c254_9262_with_noop_arena_escape_ok|run-exit|tests/safety/c254_9262_with_noop_arena_escape_ok.tl|42|-
 c254_9262_match_nested_owner_destroy_reject|check-fail|tests/safety/c254_9262_match_nested_owner_destroy_reject.tl|-|cannot prove atomic arena `owner` is released while an unjoined thread handle may still use it
 c254_9262_scope_move_owner_destroy_reject|check-fail|tests/safety/c254_9262_scope_move_owner_destroy_reject.tl|-|cannot prove atomic arena `owner2` is released while an unjoined thread handle may still use it
 c254_9262_maybe_arena_borrow_then_destroy_reject|check-fail|tests/safety/c254_9262_maybe_arena_borrow_then_destroy_reject.tl|-|cannot prove atomic arena `owner` is released while an unjoined thread handle may still use it
-c254_9262_holder_with_escape_unjoined_reject|check-fail|tests/safety/c254_9262_holder_with_escape_unjoined_reject.tl|-|requires atomic arena user `th` to be joined or released before invalidating `
-c254_9262_box_with_escape_unjoined_reject|check-fail|tests/safety/c254_9262_box_with_escape_unjoined_reject.tl|-|requires atomic arena user `th` to be joined or released before invalidating `
+c254_9262_holder_with_escape_unjoined_ok|run-exit|tests/safety/c254_9262_holder_with_escape_unjoined_ok.tl|42|-
+c254_9262_box_with_escape_unjoined_ok|run-exit|tests/safety/c254_9262_box_with_escape_unjoined_ok.tl|42|-
 c254_9262_holder_dummy_match_destroy_reject|check-fail|tests/safety/c254_9262_holder_dummy_match_destroy_reject.tl|-|cannot prove atomic arena `owner` is released while an unjoined thread handle may still use it
 c254_9262_holder_dummy_field_move_destroy_reject|check-fail|tests/safety/c254_9262_holder_dummy_field_move_destroy_reject.tl|-|cannot prove atomic arena `owner` is released while an unjoined thread handle may still use it
-c254_9262_global_owner_with_escape_unjoined_reject|check-fail|tests/safety/c254_9262_global_owner_with_escape_unjoined_reject.tl|-|requires atomic arena user `th` to be joined or released before invalidating `
-c254_9262_global_holder_dropped_with_escape_reject|check-fail|tests/safety/c254_9262_global_holder_dropped_with_escape_reject.tl|-|is released while an unjoined thread handle may still use it
+c254_9262_global_owner_with_escape_unjoined_ok|run-exit|tests/safety/c254_9262_global_owner_with_escape_unjoined_ok.tl|42|-
+c254_9262_global_holder_dropped_with_escape_ok|run-exit|tests/safety/c254_9262_global_holder_dropped_with_escape_ok.tl|42|-
 c254_9262_lambda_capture_text_drop_destroy_reject|check-fail|tests/safety/c254_9262_lambda_capture_text_drop_destroy_reject.tl|-|cannot prove atomic arena `owner` is released while an unjoined thread handle may still use it
 c254_9262_iife_capture_owner_drop_destroy_reject|check-fail|tests/safety/c254_9262_iife_capture_owner_drop_destroy_reject.tl|-|cannot prove atomic arena `owner` is released while an unjoined thread handle may still use it
 c254_9262_nested_lambda_drop_destroy_reject|check-fail|tests/safety/c254_9262_nested_lambda_drop_destroy_reject.tl|-|cannot prove atomic arena `owner` is released while an unjoined thread handle may still use it
@@ -57,20 +57,20 @@ c254_9262_lambda_early_return_handle_drop_destroy_reject|check-fail|tests/safety
 c254_9262_lambda_if_return_handle_drop_destroy_reject|check-fail|tests/safety/c254_9262_lambda_if_return_handle_drop_destroy_reject.tl|-|cannot prove atomic arena `owner` is released while an unjoined thread handle may still use it
 c254_9262_lambda_channel_send_no_ice_reject|check-fail|tests/safety/c254_9262_lambda_channel_send_no_ice_reject.tl|-|owned heap storage needs a static/program or spanning atomic owner proof
 c254_9262_lambda_channel_send_destroy_reject|check-fail|tests/safety/c254_9262_lambda_channel_send_destroy_reject.tl|-|cannot prove atomic arena `owner` is released after an owner-tagged value was sent to a channel
-c254_9262_global_owner_lambda_drop_with_escape_reject|check-fail|tests/safety/c254_9262_global_owner_lambda_drop_with_escape_reject.tl|-|is released while an unjoined thread handle may still use it
-c254_9262_global_owner_coerced_lambda_with_escape_reject|check-fail|tests/safety/c254_9262_global_owner_coerced_lambda_with_escape_reject.tl|-|is released while an unjoined thread handle may still use it
-c254_9262_global_owner_coerced_let_lambda_with_escape_reject|check-fail|tests/safety/c254_9262_global_owner_coerced_let_lambda_with_escape_reject.tl|-|is released while an unjoined thread handle may still use it
-c254_9262_higher_order_coerced_lambda_reject|check-fail|tests/safety/c254_9262_higher_order_coerced_lambda_reject.tl|-|is released while an unjoined thread handle may still use it
-c254_9262_box_coerced_lambda_reject|check-fail|tests/safety/c254_9262_box_coerced_lambda_reject.tl|-|is released while an unjoined thread handle may still use it
-c254_9262_array_coerced_lambda_reject|check-fail|tests/safety/c254_9262_array_coerced_lambda_reject.tl|-|is released while an unjoined thread handle may still use it
-c254_9262_tuple_coerced_lambda_reject|check-fail|tests/safety/c254_9262_tuple_coerced_lambda_reject.tl|-|is released while an unjoined thread handle may still use it
-c254_9262_let_box_coerced_lambda_reject|check-fail|tests/safety/c254_9262_let_box_coerced_lambda_reject.tl|-|is released while an unjoined thread handle may still use it
-c254_9262_struct_enum_args_lambda_reject|check-fail|tests/safety/c254_9262_struct_enum_args_lambda_reject.tl|-|is released while an unjoined thread handle may still use it
-c254_9262_tuple_partial_erasure_reject|check-fail|tests/safety/c254_9262_tuple_partial_erasure_reject.tl|-|is released while an unjoined thread handle may still use it
-c254_9262_higher_order_partial_tuple_reject|check-fail|tests/safety/c254_9262_higher_order_partial_tuple_reject.tl|-|is released while an unjoined thread handle may still use it
-c254_9262_poly_callee_func_arg_reject|check-fail|tests/safety/c254_9262_poly_callee_func_arg_reject.tl|-|is released while an unjoined thread handle may still use it
-c254_9262_lifetime_permuting_enum_lambda_reject|check-fail|tests/safety/c254_9262_lifetime_permuting_enum_lambda_reject.tl|-|is released while an unjoined thread handle may still use it
-c254_9262_deep_nested_struct_lambda_reject|check-fail|tests/safety/c254_9262_deep_nested_struct_lambda_reject.tl|-|is released while an unjoined thread handle may still use it
+c254_9262_global_owner_lambda_drop_with_escape_ok|run-exit|tests/safety/c254_9262_global_owner_lambda_drop_with_escape_ok.tl|42|-
+c254_9262_global_owner_coerced_lambda_with_escape_ok|run-exit|tests/safety/c254_9262_global_owner_coerced_lambda_with_escape_ok.tl|42|-
+c254_9262_global_owner_coerced_let_lambda_with_escape_ok|run-exit|tests/safety/c254_9262_global_owner_coerced_let_lambda_with_escape_ok.tl|42|-
+c254_9262_higher_order_coerced_lambda_ok|run-exit|tests/safety/c254_9262_higher_order_coerced_lambda_ok.tl|42|-
+c254_9262_box_coerced_lambda_ok|run-exit|tests/safety/c254_9262_box_coerced_lambda_ok.tl|42|-
+c254_9262_array_coerced_lambda_ok|run-exit|tests/safety/c254_9262_array_coerced_lambda_ok.tl|42|-
+c254_9262_tuple_coerced_lambda_ok|run-exit|tests/safety/c254_9262_tuple_coerced_lambda_ok.tl|42|-
+c254_9262_let_box_coerced_lambda_ok|run-exit|tests/safety/c254_9262_let_box_coerced_lambda_ok.tl|42|-
+c254_9262_struct_enum_args_lambda_ok|run-exit|tests/safety/c254_9262_struct_enum_args_lambda_ok.tl|42|-
+c254_9262_tuple_partial_erasure_ok|run-exit|tests/safety/c254_9262_tuple_partial_erasure_ok.tl|42|-
+c254_9262_higher_order_partial_tuple_ok|run-exit|tests/safety/c254_9262_higher_order_partial_tuple_ok.tl|42|-
+c254_9262_poly_callee_func_arg_ok|run-exit|tests/safety/c254_9262_poly_callee_func_arg_ok.tl|42|-
+c254_9262_lifetime_permuting_enum_lambda_ok|run-exit|tests/safety/c254_9262_lifetime_permuting_enum_lambda_ok.tl|42|-
+c254_9262_deep_nested_struct_lambda_ok|run-exit|tests/safety/c254_9262_deep_nested_struct_lambda_ok.tl|42|-
 c254_9262_joined_twin_ok|run-exit|tests/safety/c254_9262_joined_twin_ok.tl|42|-
 c254_9262_helper_join_ok|run-exit|tests/safety/c254_9262_helper_join_ok.tl|42|-
 c254_9262_joined_set_reinit_ok|run-exit|tests/safety/c254_9262_joined_set_reinit_ok.tl|42|-
@@ -86,3 +86,18 @@ c254_9262_lambda_outer_region_destroy_ok|run-exit|tests/safety/c254_9262_lambda_
 c254_9262_lambda_param_region_destroy_ok|run-exit|tests/safety/c254_9262_lambda_param_region_destroy_ok.tl|42|-
 c254_9262_local_struct_wrap_lambda_joined_ok|run-exit|tests/safety/c254_9262_local_struct_wrap_lambda_joined_ok.tl|42|-
 c254_9262_recursive_enum_tree_destroy_ok|run-exit|tests/safety/c254_9262_recursive_enum_tree_destroy_ok.tl|42|-
+c254_9262_array_coerced_lambda_destroy_reject|check-fail|tests/safety/c254_9262_array_coerced_lambda_destroy_reject.tl|-|reference-capturing closure value would escape lexical scope
+c254_9262_box_coerced_lambda_destroy_reject|check-fail|tests/safety/c254_9262_box_coerced_lambda_destroy_reject.tl|-|reference-capturing closure value would escape lexical scope
+c254_9262_deep_nested_struct_lambda_destroy_reject|check-fail|tests/safety/c254_9262_deep_nested_struct_lambda_destroy_reject.tl|-|reference-capturing closure value would escape lexical scope
+c254_9262_coerced_lambda_destroy_reject|check-fail|tests/safety/c254_9262_coerced_lambda_destroy_reject.tl|-|reference-capturing closure value would escape lexical scope
+c254_9262_coerced_let_lambda_destroy_reject|check-fail|tests/safety/c254_9262_coerced_let_lambda_destroy_reject.tl|-|is released while an unjoined thread handle may still use it
+c254_9262_higher_order_coerced_lambda_destroy_reject|check-fail|tests/safety/c254_9262_higher_order_coerced_lambda_destroy_reject.tl|-|reference-capturing closure value would escape lexical scope
+c254_9262_higher_order_partial_tuple_destroy_reject|check-fail|tests/safety/c254_9262_higher_order_partial_tuple_destroy_reject.tl|-|reference-capturing closure value would escape lexical scope
+c254_9262_let_box_coerced_lambda_destroy_reject|check-fail|tests/safety/c254_9262_let_box_coerced_lambda_destroy_reject.tl|-|reference-capturing closure value would escape lexical scope
+c254_9262_lifetime_permuting_enum_lambda_destroy_reject|check-fail|tests/safety/c254_9262_lifetime_permuting_enum_lambda_destroy_reject.tl|-|reference-capturing closure value would escape lexical scope
+c254_9262_poly_callee_func_arg_destroy_reject|check-fail|tests/safety/c254_9262_poly_callee_func_arg_destroy_reject.tl|-|reference-capturing closure value would escape lexical scope
+c254_9262_struct_enum_args_lambda_destroy_reject|check-fail|tests/safety/c254_9262_struct_enum_args_lambda_destroy_reject.tl|-|reference-capturing closure value would escape lexical scope
+c254_9262_tuple_coerced_lambda_destroy_reject|check-fail|tests/safety/c254_9262_tuple_coerced_lambda_destroy_reject.tl|-|reference-capturing closure value would escape lexical scope
+c254_9262_tuple_partial_erasure_destroy_reject|check-fail|tests/safety/c254_9262_tuple_partial_erasure_destroy_reject.tl|-|reference-capturing closure value would escape lexical scope
+c254_9262_global_owner_destroy_reject|check-fail|tests/safety/c254_9262_global_owner_destroy_reject.tl|-|cannot move out of global `g-owner`
+c254_9262_global_owner_rewind_reject|check-fail|tests/safety/c254_9262_global_owner_rewind_reject.tl|-|arena.phase requires a direct arena owner

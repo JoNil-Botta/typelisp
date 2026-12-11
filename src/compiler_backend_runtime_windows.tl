@@ -1333,11 +1333,19 @@ tl_alloc_aligned:
 ;; Rewinding a non-atomic arena marks it as reused with flags bit 2 (bit 0 is
 ;; the atomic flag, which runs a 1/3 lock protocol and is left untouched);
 ;; tl_array_zero consults that bit to skip its fill only for virgin arenas.
+;; tl_region_escape_reset is `with-escape`'s rewind, as on Linux.
 (define (compiler-backend-runtime-windows-region-reset-functions
   [profile : bool]
   [arena-debug : bool]) : String
   (str_cat.str-cat
-    "    .globl tl_region_reset
+    "    .globl tl_region_escape_reset
+tl_region_escape_reset:
+    movq %gs:0x28, %rax
+    testb $1, 48(%rax)
+    jz tl_region_reset
+    ret
+
+    .globl tl_region_reset
 tl_region_reset:
     push %rbp
     mov %rsp, %rbp

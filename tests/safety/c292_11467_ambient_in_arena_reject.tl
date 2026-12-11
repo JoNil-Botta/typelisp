@@ -1,4 +1,4 @@
-;; #11467: a worker that may rewind the atomic arena the spawner allocates in implicitly (enclosing in-arena) cannot start.
+;; #11467: a worker cannot start inside an `in-arena` of an atomic arena: the spawn would store into that arena.
 (import stdlib.arena)
 (import stdlib.string)
 (import stdlib.thread)

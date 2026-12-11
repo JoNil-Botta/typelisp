@@ -1,8 +1,8 @@
 # Prebuilt (--extra-tli) and source parity for #11544: a worker cannot capture
-# an arena from an imported helper, struct or enum, whose owner is unknown, and
-# a worker or spawner that rewinds a captured owner through an imported helper,
-# by a bare alias, a struct or a second helper, conflicts with the other thread
-# until join. Run by scripts/verify-public-tools.sh.
+# an arena from an imported helper, struct or enum, whose owner is unknown; a
+# worker or spawner may `with-escape` a captured owner through an imported
+# helper, a bare alias, a struct or a second helper, as that never rewinds an
+# atomic arena. Run by scripts/verify-public-tools.sh.
 do none
 target -
 opt -
@@ -267,20 +267,20 @@ exit nonzero
 stderr contains it holds an arena of unknown origin, which may be ordinary or in use here; bind `(arena.make-atomic)` in the function that spawns and capture that binding
 step prebuilt-alias-helper
 run compile "{{dir}}/use/alias_helper.tl" --extra-tli "{{dir}}/ua.tli" --target {{host-target}} -o "{{dir}}/alias_helper.s"
-exit nonzero
-stderr contains error[E0212]: typecheck: cannot use atomic arena `owner` while spawned worker `w` may rewind it; join `w` first
+exit 0
+stderr empty
 step prebuilt-struct-helper
 run compile "{{dir}}/use/struct_helper.tl" --extra-tli "{{dir}}/ua.tli" --target {{host-target}} -o "{{dir}}/struct_helper.s"
-exit nonzero
-stderr contains error[E0212]: typecheck: cannot use atomic arena `owner` while spawned worker `w` may rewind it; join `w` first
+exit 0
+stderr empty
 step prebuilt-outer-helper
 run compile "{{dir}}/use/outer_helper.tl" --extra-tli "{{dir}}/ua.tli" --target {{host-target}} -o "{{dir}}/outer_helper.s"
-exit nonzero
-stderr contains error[E0212]: typecheck: cannot use atomic arena `owner` while spawned worker `w` may rewind it; join `w` first
+exit 0
+stderr empty
 step prebuilt-spawner-helper
 run compile "{{dir}}/use/spawner_helper.tl" --extra-tli "{{dir}}/ua.tli" --target {{host-target}} -o "{{dir}}/spawner_helper.s"
-exit nonzero
-stderr contains requires atomic arena user `w` to be joined or released before invalidating `owner`
+exit 0
+stderr empty
 step prebuilt-alloc-ok
 run compile "{{dir}}/use/alloc_ok.tl" --extra-tli "{{dir}}/ua.tli" --target {{host-target}} -o "{{dir}}/alloc_ok.s"
 exit 0
@@ -308,20 +308,20 @@ exit nonzero
 stderr contains it holds an arena of unknown origin, which may be ordinary or in use here; bind `(arena.make-atomic)` in the function that spawns and capture that binding
 step source-alias-helper
 run compile "{{dir}}/use/alias_helper.tl" --target {{host-target}} -o "{{dir}}/alias_helper.s"
-exit nonzero
-stderr contains error[E0212]: typecheck: cannot use atomic arena `owner` while spawned worker `w` may rewind it; join `w` first
+exit 0
+stderr empty
 step source-struct-helper
 run compile "{{dir}}/use/struct_helper.tl" --target {{host-target}} -o "{{dir}}/struct_helper.s"
-exit nonzero
-stderr contains error[E0212]: typecheck: cannot use atomic arena `owner` while spawned worker `w` may rewind it; join `w` first
+exit 0
+stderr empty
 step source-outer-helper
 run compile "{{dir}}/use/outer_helper.tl" --target {{host-target}} -o "{{dir}}/outer_helper.s"
-exit nonzero
-stderr contains error[E0212]: typecheck: cannot use atomic arena `owner` while spawned worker `w` may rewind it; join `w` first
+exit 0
+stderr empty
 step source-spawner-helper
 run compile "{{dir}}/use/spawner_helper.tl" --target {{host-target}} -o "{{dir}}/spawner_helper.s"
-exit nonzero
-stderr contains requires atomic arena user `w` to be joined or released before invalidating `owner`
+exit 0
+stderr empty
 step source-alloc-ok
 run compile "{{dir}}/use/alloc_ok.tl" --target {{host-target}} -o "{{dir}}/alloc_ok.s"
 exit 0

@@ -86221,8 +86221,10 @@
 ;; Recompute each pending entry of `layouts` whose `alias.Name` now resolves in
 ;; `ctx`. A declaration whose field names a generated module that macro
 ;; expansion had not yet published is unknown when the metadata is first
-;; built; once a splice publishes that module, its entry takes the layout
-;; lowering uses (#11055). An entry still waiting is left as it is.
+;; built; once a splice publishes that module, or the importer's lazy-import
+;; stub for an instance another module generated first is recorded (#11252),
+;; its entry takes the layout lowering uses (#11055). An entry still waiting is
+;; left as it is. The entries are updated in place.
 (define (tc-ctfe-layouts-retry-pending
   [ctx : TcContext]
   [layouts : ctfe_support.CtfeLayoutInfoList]) : ctfe_support.CtfeLayoutInfoList
@@ -86385,9 +86387,12 @@
 ;; another module generated first, resolves through its lazy-import stub, not
 ;; through an import declaration. Reflection resolves a declaration's dotted
 ;; field types through the same aliases (#8474), so the cached env takes every
-;; stub recorded since it last synced. Returns the cached env.
-(define (tc-ctfe-env-sync-import-stubs! [state : TcMacroState]) : ctfe_support.CtfeEnv
+;; stub recorded since it last synced. A layout entry waiting for such an
+;; `alias.Name` is unknown until that stub exists, so each sync retries the
+;; waiting entries too (#11252). Returns the cached env.
+(define (tc-ctfe-env-sync-import-stubs! [ctx : TcContext]) : ctfe_support.CtfeEnv
   (let
+    [state : TcMacroState (tc-context-macro-state ctx)]
     [env : ctfe_support.CtfeEnv
       (tc-macro-walk-field state macro-expand-ctfe-env-value)]
     [lazy-state : TcLazyImportState (tc-macro-state-lazy-import state)]
@@ -86411,6 +86416,10 @@
             (unsafe
               (arena.from-raw-handle owner))
             (let
+              [_retried : ctfe_support.CtfeLayoutInfoList
+                (tc-ctfe-layouts-retry-pending
+                  ctx
+                  (ctfe_support.ctfe-env-layouts (& env)))]
               [reflections : ctfe_support.CtfeReflectInfoList
                 (ctfe_support.ctfe-env-reflections (& env))]
               [index : i64 synced]
@@ -86456,7 +86465,7 @@
         (tc-opaque-module-providers ctx))]
     (if (tc-macro-walk-field state macro-expand-ctfe-env-ready)
       (ctfe_support.ctfe-env-rebase-pools-and-representation
-        (tc-ctfe-env-sync-import-stubs! state)
+        (tc-ctfe-env-sync-import-stubs! ctx)
         (tc-context-pools ctx)
         representation)
       (if (tc-macro-walk-field state ctfe-needs-metadata)
@@ -86474,7 +86483,7 @@
     [state : TcMacroState (tc-context-macro-state ctx)]
     (if (tc-macro-walk-field state macro-expand-ctfe-env-ready)
       (ctfe_support.ctfe-env-rebase-pools
-        (tc-ctfe-env-sync-import-stubs! state)
+        (tc-ctfe-env-sync-import-stubs! ctx)
         (tc-context-pools ctx))
       (if (tc-macro-walk-field state ctfe-needs-metadata)
         (let
@@ -86515,7 +86524,7 @@
           (tc-macro-walk-set! state macro-expand-ctfe-env-has-metadata true)
           (tc-macro-walk-set! state macro-expand-ctfe-env-ready true)
           (tc-macro-walk-set! state macro-expand-ctfe-env-import-stubs 0)
-          (tc-ctfe-env-sync-import-stubs! state))
+          (tc-ctfe-env-sync-import-stubs! ctx))
         (ctfe_support.ctfe-env-empty-with-pools-and-source-names-and-macro-state
           (tc-context-pools ctx)
           (tc-context-source-names ctx)

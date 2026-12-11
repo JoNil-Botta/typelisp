@@ -40227,6 +40227,18 @@
                           args
                           result-ty
                           origin)]
+                      [(and
+                          (lower-mode-fma? (lower-state-mode state))
+                          (or
+                            (lower-float-mul-add-public-target? name)
+                            (lower-float-mul-add-public-target?
+                              (& lowered-name))))
+                        (lower-float-mul-add-call
+                          scope
+                          state
+                          args
+                          (& result-ty)
+                          origin)]
                       ;; Typecheck gives such a call no builtin spelling
                       ;; (`tc-builtin-call-name-id`), so none of the
                       ;; spelling-based arms below may claim it.
@@ -40278,18 +40290,6 @@
                           state
                           args
                           result-ty
-                          origin)]
-                      [(and
-                          (lower-mode-fma? (lower-state-mode state))
-                          (or
-                            (lower-float-mul-add-public-target? name)
-                            (lower-float-mul-add-public-target?
-                              (& lowered-name))))
-                        (lower-float-mul-add-call
-                          scope
-                          state
-                          args
-                          (& result-ty)
                           origin)]
                       [(and
                           (or

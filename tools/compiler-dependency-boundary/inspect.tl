@@ -41,6 +41,7 @@
       (cli_option.compiler-invocation-paths)]
     (set! paths.lazy-imports false)
     (let
+      [source-root : String (load.compiler-load-dirname (& root))]
       [session : load.CompilerCommandSession
         (load.compiler-command-session-enter (& paths))]
       [roots : strings.Vec (strings.new)]
@@ -58,7 +59,7 @@
               (ast.ast-program decls)
               (ast.ast-decl-path-list-with-modules paths (& modules))
               roots
-              ""
+              (& source-root)
               cfgs
               "core-ir-dependency-boundary")
               [(tc.ResultCompilerTypecheck.Err errors) (check-failure errors)]

@@ -6302,7 +6302,8 @@
   [paths : ast.AstDeclPathList]
   [stdlib-roots : svec.Vec]
   [cfgs : sym_i64_env.SymI64Env]
-  [cache-scope : String])
+  [cache-scope : String]
+  [track-unsafe? : bool])
   (:cold) : ResultCompilerCheckWithSemanticIndex
   (let
     [job-state : tc.TcJobState (tc.tc-serial-job-state)]
@@ -6311,6 +6312,13 @@
     [let-facts : tc.TcCheckedLetBindingFactState
       (tc.tc-job-state-checked-let-binding-facts job-state)]
     (begin
+      ;; Armed after loading: the load resets the job's file state. The
+      ;; caller reads the blocks from the job before its next reset.
+      (when
+        track-unsafe?
+        (tc.tc-unused-unsafe-tracking-reset!
+          (tc.tc-job-state-unused-unsafe job-state)
+          (string.copy (& path))))
       (tc.tc-checked-let-binding-facts-begin! let-facts true)
       (tc.tc-macro-call-site-state-set-enabled! macro-sites true)
       (cfg compile-profile (check_core.compiler-check-profile-start))
@@ -6410,7 +6418,8 @@
   [loaded : cload.ResultCompilerLoadWithPaths]
   [stdlib-roots : svec.Vec]
   [cfgs : sym_i64_env.SymI64Env]
-  [cache-scope : String])
+  [cache-scope : String]
+  [track-unsafe? : bool])
   (:cold) : ResultCompilerCheckWithSemanticIndex
   (match loaded
     [(Ok entry-decls entry-paths entry-modules _)
@@ -6430,7 +6439,8 @@
                 (& entry-modules))))
           stdlib-roots
           cfgs
-          cache-scope))]
+          cache-scope
+          track-unsafe?))]
     [(Err diag)
       (begin
         (cfg compile-profile (check_core.compiler-check-profile-finish "load"))
@@ -6493,25 +6503,23 @@
 (define compiler-semantic-index-parse-error-limit : i64
   100)
 
-(define (compiler-check-source-with-prelude-index-recovery
+(define (compiler-check-parsed-with-prelude-index-recovery
   [path : String]
   [source : String]
+  [parsed : parse_core.ResultAstProgramRecovery]
   [prelude-decls : ast.AstDeclList]
   [prelude-paths : ast.AstDeclPathList]
   [prelude-seen : sym_i64_env.SymI64Env]
   [stdlib-roots : svec.Vec]
   [cfgs : sym_i64_env.SymI64Env]
   [cache-scope : String]
-  [project : (& check_core.CompilerCheckSourceProject)])
+  [project : (& check_core.CompilerCheckSourceProject)]
+  [track-unsafe? : bool])
   (:cold) : ResultCompilerCheckWithSemanticIndex
-  (match (parse_core.parse-ast-source-recovery-diagnostic
-    (string.copy path)
-    (& source)
-    cfgs
-    compiler-semantic-index-parse-error-limit)
+  (match parsed
     [(Fatal diagnostics)
-      ;; Fatal also covers reader failures. The parser stops at the limit
-      ;; even at EOF, where it omits the truncation summary.
+      ;; Fatal also covers reader failures; at the limit the parser stopped
+      ;; before the end of the file.
       (let
         [parser-budget-exhausted : bool
           (>=
@@ -6558,16 +6566,37 @@
             loaded
             stdlib-roots
             cfgs
-            cache-scope)))]))
+            cache-scope
+            track-unsafe?)))]))
 
+;: The one parse of an index check: reset the session pools, then
+;: recovery-parse `source` into them. A caller may read the program (LSP
+;: lints it) before `compiler-check-source-index-in-project` checks it.
+(define (compiler-check-source-index-parse
+  [path : (& str)]
+  [source : (& str)]
+  [cfgs : sym_i64_env.SymI64Env])
+  (:cold) : parse_core.ResultAstProgramRecovery
+  (check_core.compiler-check-reset-pools!)
+  (parse_core.parse-ast-source-recovery-diagnostic
+    (string.copy path)
+    source
+    cfgs
+    compiler-semantic-index-parse-error-limit))
+
+;: Check the program `compiler-check-source-index-parse` parsed from
+;: `source` with the same `cfgs`, without parsing it again. With
+;: `track-unsafe?` the serial job records `path`'s unsafe blocks for the
+;: caller to read (and clear) after the check.
 (define (compiler-check-source-index-in-project
   [path : String]
   [source : String]
+  [parsed : parse_core.ResultAstProgramRecovery]
   [stdlib-roots : svec.Vec]
   [cfgs : sym_i64_env.SymI64Env]
   [project : (& check_core.CompilerCheckSourceProject)]
-  [observer : check_core.CompilerCheckObserver]) : ResultCompilerCheckWithSemanticIndex
-  (check_core.compiler-check-reset-pools!)
+  [observer : check_core.CompilerCheckObserver]
+  [track-unsafe? : bool]) : ResultCompilerCheckWithSemanticIndex
   (cfg compile-profile (check_core.compiler-check-profile-start))
   (let
     ;; An observer sees this one check. The check keeps its plain cfgs, so its
@@ -6595,9 +6624,10 @@
             deps
             cfgs)])
         [(Ok prelude-decls prelude-paths prelude-modules prelude-seen)
-          (compiler-check-source-with-prelude-index-recovery
+          (compiler-check-parsed-with-prelude-index-recovery
             path
             source
+            parsed
             prelude-decls
             (ast.ast-decl-path-list-with-modules
               prelude-paths
@@ -6609,7 +6639,8 @@
               "typecheck-prefix-semantic-index"
               stdlib-roots
               cfgs)
-            project)]
+            project
+            track-unsafe?)]
         [(Err diag)
           (cfg
             compile-profile
@@ -6628,13 +6659,18 @@
   [stdlib-roots : svec.Vec]
   [cfgs : sym_i64_env.SymI64Env])
   (:cold) : ResultCompilerCheckWithSemanticIndex
-  (compiler-check-source-index-in-project
-    path
-    source
-    stdlib-roots
-    cfgs
-    (& (check_core.CompilerCheckSourceProject.File))
-    check_core.CompilerCheckObserver.Unobserved))
+  (let
+    [parsed : parse_core.ResultAstProgramRecovery
+      (compiler-check-source-index-parse (& path) (& source) cfgs)]
+    (compiler-check-source-index-in-project
+      path
+      source
+      parsed
+      stdlib-roots
+      cfgs
+      (& (check_core.CompilerCheckSourceProject.File))
+      check_core.CompilerCheckObserver.Unobserved
+      false)))
 
 (define (compiler-semantic-source-index-find-editable-record-at
   [index : (& index CompilerSemanticSourceIndex)]

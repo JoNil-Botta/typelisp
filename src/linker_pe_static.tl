@@ -10,6 +10,7 @@
 (import linker_pe_layout as layout)
 (import linker_pe_base_reloc as reloc)
 (import linker_pe_icf as icf)
+(import linker_pe_unwind as unwind)
 (import linker_pe_verify as verify)
 (import linker_pe_codeview as cv)
 (import linker_pe_pdb as pdb)
@@ -334,6 +335,7 @@
   (let
     [imports (try (imp.layout! g s))]
     [tls (try (prepare-tls! g))]
+    [_ (try (unwind.check g))]
     [_ (try (ex.bind! g exports))]
     ;; Every base relocation site exists before layout, so the `.reloc`
     ;; header is reserved before any file offset is fixed.
@@ -579,8 +581,7 @@
         (try
           (resolve.admit!
             g
-            (&mut libs.keys)
-            (& libs.paths)
+            (&mut libs.policy)
             inspect
             (input.primary)
             (buf.to-array contents)))])

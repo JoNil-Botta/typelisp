@@ -117,16 +117,14 @@
           (doc_extract.doc-extraction-empty))))
     (unless
       (and
-        (= (doc_extract.doc-item-list-count items) 6)
+        (= (doc_item_vec.len (& items)) 6)
         (= (doc_import_form_vec.len (& forms)) 6)
         (= (doc_macro_import_example_vec.len (& macro-examples)) 6)
         (= (doc_generated_target_example_vec.len (& targets)) 6)
-        (string.eq
-          (doc_extract.doc-item-name (doc_extract.doc-item-list-ref items 0))
-          "0")
-        (string.eq
-          (doc_extract.doc-item-name (doc_extract.doc-item-list-ref items 5))
-          "5")
+        (match (doc_extract.doc-item-list-ref items 0)
+          [(Item _ name _ _ _) (string.eq name "0")])
+        (match (doc_extract.doc-item-list-ref items 5)
+          [(Item _ name _ _ _) (string.eq name "5")])
         (let
           [form-view : (& forms (Slice String))
             (doc_import_form_vec.view (& forms))]
@@ -348,11 +346,9 @@
         (doc_render.doc-module-list-ref (& modules) 0))
         [(Extraction _ flushed)
           (and
-            (= (doc_extract.doc-item-list-count flushed) 3)
-            (string.eq
-              (doc_extract.doc-item-name
-                (doc_extract.doc-item-list-ref flushed 2))
-              "push!"))]))
+            (= (doc_item_vec.len (& flushed)) 3)
+            (match (doc_extract.doc-item-list-ref flushed 2)
+              [(Item _ name _ _ _) (string.eq name "push!")]))]))
       42
       (io.panic "doc-expand: generated import collection mismatch"))))
 

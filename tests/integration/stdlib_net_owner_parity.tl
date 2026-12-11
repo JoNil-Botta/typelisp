@@ -16,7 +16,9 @@
             [(StreamOk duplicate)
               (with
                 ([other duplicate net.cleanup-tcp-stream])
-                (net.tcp-stream-close! (&mut owner))
+                (unless
+                  (net.status-ok? (net.tcp-stream-close! (&mut owner)))
+                  (return false))
                 (let
                   [option : net.NetOptionResult
                     (net.tcp-stream-set-option! (&mut other) (net.NoDelay) 1)]

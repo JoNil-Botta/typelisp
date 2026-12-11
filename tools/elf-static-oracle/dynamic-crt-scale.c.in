@@ -1,0 +1,12 @@
+/* The C half of the TypeLisp glibc PIE (#7042): a constructor sets the
+ * factor TypeLisp's `main` multiplies by through `crt_scale`. */
+#include <stdio.h>
+
+static long factor;
+
+__attribute__((constructor)) static void init(void) {
+    factor = 2;
+    puts("c: constructor");
+}
+
+long crt_scale(long value) { return value * factor; }

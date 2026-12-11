@@ -16753,7 +16753,29 @@
   (reg.compiler-reg-plan-function-stack-only-with-representations-and-metrics
     func
     (& (ir.compiler-ir-representation-index-empty))
-    (reg.compiler-reg-profile-metrics-new)))
+    (reg.compiler-reg-profile-metrics-new)
+    true))
+
+(test
+  regalloc-stack-only-uncolored-skips-intervals
+  (let
+    [func : ir.CompilerIrFunction
+      (compiler-reg-stack-only-storage-branch-function)]
+    [uncolored : reg.CompilerRegPlan
+      (reg.compiler-reg-plan-function-stack-only-with-representations-and-metrics
+        (& func)
+        (& (ir.compiler-ir-representation-index-empty))
+        (reg.compiler-reg-profile-metrics-new)
+        false)]
+    (match (& uncolored)
+      [(Plan assignments ineligible intervals types _)
+        (test.assert-true
+          (and
+            (reg.compiler-reg-assignment-table-empty? assignments)
+            (= (live.compiler-live-set-count ineligible) 0)
+            (reg.compiler-reg-interval-seq-empty? intervals)
+            (> (array-length (reg.compiler-reg-var-types-present types)) 0))
+          "uncolored stack-only plan skips intervals and memory exclusions while keeping var types")])))
 
 (define (compiler-reg-stack-only-storage-branch-ok?) : bool
   (let

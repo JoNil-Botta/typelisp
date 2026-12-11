@@ -7,6 +7,7 @@
 
 ;: Bounded byte-source result. Errors carry logical source identity, not input.
 (defenum ConfigBytesResult
+  (:must-use)
   (ConfigBytesOk byte_buf.ByteBuf)
   (ConfigBytesErr config.ConfigError))
 
@@ -27,6 +28,7 @@
 
 ;: Only scalar progress/error facts leave a temporary read arena.
 (defenum ConfigReadStep
+  (:must-use)
   (ConfigReadProgress i64 bool)
   (ConfigReadFailure i64))
 

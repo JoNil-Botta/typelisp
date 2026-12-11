@@ -1,139 +1,113 @@
 ;# Drive the public client over TCP against the disposable sshd from
-;# scripts/verify-ssh-openssh-loopback.sh.
+;# scripts/verify-ssh-openssh-loopback.sh. The client key and the host pin go
+;# into a private home's `.ssh`, and `stdlib.ssh_sources` discovers them as a
+;# user's `id_ed25519` or `id_rsa` and `known_hosts`. The Ed25519 run first
+;# checks that an unpinned host is refused without writing, then enrolls it
+;# with the explicit interactive opt-in and must write exactly the pin.
 (import stdlib.byte_buf as buf)
-(import stdlib.crypto_random as random)
 (import stdlib.io)
-(import stdlib.net.connect)
-(import stdlib.net.resolver_config as config)
-(import stdlib.net.resolver_linux as native)
-(import stdlib.net.resolver_policy as family)
 (import stdlib.ssh_client as ssh)
 (import stdlib.ssh_client_transport as client)
-(import stdlib.ssh_credentials as credentials)
 (import stdlib.ssh_exec as ex)
 (import stdlib.ssh_known_hosts_parse as parse)
-(import stdlib.ssh_private_key as private_key)
-(import stdlib.ssh_key_login as key_login)
-(import (key_login.login
-  stdlib.ssh_private_key
-  (adapter.Context r)
-  adapter.enumerate!
-  adapter.sign!
-  adapter.close!
-  ssh_openssh_loopback.ed25519_login) as ed25519_keys)
-(import (key_login.login
-  stdlib.ssh_private_key
-  (adapter.RsaContext r)
-  adapter.rsa-enumerate!
-  adapter.rsa-sign!
-  adapter.rsa-close!
-  ssh_openssh_loopback.rsa_login) as rsa_keys)
 (import stdlib.ssh_session as sess)
+(import stdlib.ssh_sources as sources)
+(import src.git_ssh_login_core as ssh_login)
 (import stdlib.ssh_userauth_client as ua)
+(import stdlib.str_cat)
 (import stdlib.string)
+(import stdlib.tests.ssh_sources_home as home)
 
-;: The fixture's uncancelable probe.
-(define (never) : bool
-  false)
+;: Whether the client key at `path` is RSA, from its `.pub` file.
+(define (rsa-key? [path : (& str)]) : bool
+  (match (io.try-read-file (& (str_cat.str-cat (string.copy path) ".pub")))
+    [(OkIoBytes data)
+      (string.is-string-prefix-at (& (buf.to-string data)) "ssh-rsa " 0)]
+    [_ (io.panic "SSH fixture client public key file unreadable")]))
 
-;: A configuration whose deadline is `ms` from now.
-(define (within [ms : i64]) : ssh.Config
-  (ssh.config (+ (ssh.now) ms) never))
-
-;: A resolver with an explicit empty configuration; the IP literal bypasses DNS.
-(define (open-resolver) : native.Resolver
+;: A private home beside the key file holding it under its default name and,
+;: unless empty, the pin as known_hosts.
+(define (stage-home [key-file : (& str)] [line : (& str)] [suffix : (& str)]) : String
   (let
-    [servers : (Array config.Nameserver 0) (make-array config.Nameserver 0)]
-    [suffixes : (Array String 0) (make-array String 0)]
-    [hosts (buf.str-as-bytes "")]
-    (match (native.open
-      (config.from-explicit (& servers) (& suffixes) hosts 1000))
-      [(Opened state) state]
-      [(OpenFailed _) (io.panic "SSH fixture resolver open failed")])))
-
-;: The clear fixture key must never prompt.
-(define (reject-passphrase-prompt) : private_key.Passphrase
-  (io.panic "SSH fixture clear client key requested a passphrase"))
-
-;: Wall-clock allowance for unlocking the client key, separate from the
-;: connection deadline. An RSA-3072 import runs 64 constant-time Miller-Rabin
-;: rounds on each factor plus a pairwise sign and verify before the deadline is
-;: checked: about 8 s on one uncontended desktop core and over 20 s on a busy
-;: hosted CI runner. 90 s keeps a 10x margin over the uncontended measurement.
-(define unlock-ms : i64
-  90000)
-
-;: Unlock the fixture's clear Ed25519 or RSA client key file within `unlock-ms`.
-(define (client-key [path : (& str)]) : private_key.UnlockResult
-  (let
-    [conf (within unlock-ms)]
-    [attempts (private_key.attempts 0)]
+    [root (str_cat.str-cat (string.copy key-file) (string.copy suffix))]
     [armor
-      (match (io.try-read-file path)
+      (match (io.try-read-file key-file)
         [(OkIoBytes data) data]
         [_ (io.panic "SSH fixture client key file unreadable")])]
-    [unlock
-      (private_key.unlock-within
-        (buf.as-bytes (& armor))
-        reject-passphrase-prompt
-        (&mut attempts)
-        conf.deadline
-        conf.work)]
-    (random.wipe! (buf.as-mut-bytes (&mut armor)))
-    unlock))
+    (home.put!
+      (& root)
+      (if (rsa-key? key-file)
+        "id_rsa"
+        "id_ed25519")
+      (buf.as-bytes (& armor)))
+    (unless
+      (string.eq line "")
+      (let
+        [pinned (str_cat.str-cat (string.copy line) "\n")]
+        (home.put! (& root) "known_hosts" (buf.str-as-bytes (& pinned)))))
+    root))
 
-;: Dial the fixture's validated loopback endpoint.
-(define (dial [identity : (& ssh.Endpoint)] [conf : (& ssh.Config)]) : ssh.Socket
+;: A non-interactive policy over `root` that allows `connect-ms` for the key
+;: unlock and for each connection. An RSA-3072 import runs 64 constant-time
+;: Miller-Rabin rounds on each factor plus a pairwise sign and verify: under
+;: 2 s on one uncontended desktop core, so 20 s keeps a 10x margin.
+(define (sources-policy [root : (& str)] [connect-ms : i64]) : sources.Policy
   (let
-    [state (open-resolver)]
-    (match (ssh.connect-port identity)
-      [(NoPort) (io.panic "invalid SSH fixture port")]
-      [(TcpPort port)
-        (match (native.resolve-and-connect!
-          (&mut state)
-          (& identity.host)
-          port
-          (connect.Request (family.V6ThenV4) conf.deadline conf.work 16)
-          conf.canceled)
-          [(Stopped _ _) (io.panic "SSH fixture TCP connect failed")]
-          [(Connected stream _) (ssh.socket stream conf)])])))
+    [p (sources.policy root "git" false sources.no-passphrase)]
+    (set! p.unlock-ms connect-ms)
+    (set! p.connect-ms connect-ms)
+    p))
 
-;: Unlock the fixture's Ed25519 or RSA key, then dial, pin the host and
-;: authenticate within `connect-ms` of the unlock finishing.
-(define (login
+;: Log in with the sources of `root`; a failure is reported as the client's.
+(define (login [identity : (& ssh.Endpoint)] [p : (& sources.Policy)]) : ssh.Connected
+  (match (ssh_login.login identity p)
+    [(LoggedIn live) (ssh.Connected live)]
+    [(LoginFailed why)
+      (match why
+        [(LoginRefused failure) (ssh.NotConnected failure)]
+        [_
+          (io.eprintln
+            "SSH fixture sources: {}"
+            (ssh_login.failure-label (& why)))
+          (io.panic "SSH fixture credential sources failed")])]))
+
+;: An unpinned host is refused without writing known_hosts; the interactive
+;: opt-in then enrolls exactly the script's pin and logs in.
+(define (enroll
   [identity : (& ssh.Endpoint)]
   [line : (& str)]
-  [key-file : (& str)]
-  [connect-ms : i64]) : ssh.Connected
+  [key-file : (& str)]) : ssh.Connected
   (let
-    [sources (array (buf.from-bytes (buf.str-as-bytes line)))]
-    [unlocked (client-key key-file)]
-    [settings (within connect-ms)]
-    [conf (& settings)]
-    (match unlocked
-      [(Rejected why)
-        (io.eprintln
-          "SSH fixture key unlock: {}"
-          (credentials.failure-label why))
-        (io.panic "SSH fixture credential provider failed")]
-      [(Unlocked key)
-        (with
-          ([owned key private_key.close-key])
-          (ed25519_keys.login
-            (dial identity conf)
-            identity
-            (& sources)
-            (private_key.context (&mut owned))
-            conf))]
-      [(UnlockedRsa key)
-        (with
-          ([owned key private_key.close-rsa-key])
-          (rsa_keys.login
-            (dial identity conf)
-            identity
-            (& sources)
-            (private_key.rsa-context (&mut owned))
-            conf))])))
+    [root (stage-home key-file "" ".enroll")]
+    [p (sources-policy (& root) 20000)]
+    (match (login identity (& p))
+      [(Connected session)
+        (ssh.close-session session)
+        (io.panic "SSH fixture admitted an unpinned host")]
+      [(NotConnected why)
+        (unless
+          (match (& why)
+            [(HostNotTrusted trust)
+              (match (& trust.decision)
+                [(Unknown _) true]
+                [_ false])]
+            [_ false])
+          (io.eprintln "SSH fixture: {}" (ssh.failure-label (& why)))
+          (io.panic "SSH fixture expected an unknown host"))])
+    (unless
+      (string.eq (& (home.contents (& root) "known_hosts")) "")
+      (io.panic "SSH fixture wrote known_hosts without the opt-in"))
+    (set! p.interactive true)
+    (set! p.enroll true)
+    (let
+      [connected (login identity (& p))]
+      (unless
+        (string.eq
+          (& (home.contents (& root) "known_hosts"))
+          (& (str_cat.str-cat (string.copy line) "\n")))
+        (io.eprintln "enrolled: {}" (home.contents (& root) "known_hosts"))
+        (io.panic "SSH fixture enrolled a line other than the pin"))
+      connected)))
 
 ;: Whether the drained stream equals `expected` exactly.
 (define (stream-equals!
@@ -303,7 +277,11 @@
       (io.panic "invalid SSH fixture host, port or mode"))
     (let
       [identity (ssh.Endpoint (io.arg 3) host (parse.KnownHostsHostName) port)]
-      (match (login (& identity) (& line) (& key-file) 20000)
+      (match (if (or wrong (rsa-key? (& key-file)))
+        (let
+          [root (stage-home (& key-file) (& line) ".home")]
+          (login (& identity) (& (sources-policy (& root) 20000))))
+        (enroll (& identity) (& line) (& key-file)))
         [(NotConnected why)
           (unless
             (and

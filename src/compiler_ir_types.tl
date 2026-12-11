@@ -429,6 +429,52 @@
   (compiler-ir-label-seed!)
   (compiler-ir-label-lookup name))
 
+(define (compiler-ir-label-prefixed [prefix : (& str)] [index : i64]) : i64
+  (let
+    [prefix-len : i64 (string.string-length prefix)]
+    (if (and (>= index 0) (<= prefix-len 40))
+      (unsafe
+        (let
+          [buf : (Array u8 64) (make-array u8 64)]
+          [src : (Ptr u8) (string-data prefix)]
+          [dst : (MutPtr u8) (ptr-cast (__tl_array-data buf) : (MutPtr u8))]
+          [pos : i64 64]
+          [n : i64 index]
+          [i : i64 0]
+          (if (< n 10)
+            (begin
+              (-= pos 1)
+              (ptr-write! (ptr-offset dst pos) (cast (+ 48 n) : u8)))
+            (while (> n 0)
+              (let
+                [q : i64 (/ n 10)]
+                (-= pos 1)
+                (ptr-write!
+                  (ptr-offset dst pos)
+                  (cast (+ 48 (- n (* q 10))) : u8))
+                (set! n q))))
+          (-= pos 1)
+          (ptr-write! (ptr-offset dst pos) (cast 46 : u8))
+          (-= pos prefix-len)
+          (while (<= (+ i 8) prefix-len)
+            (ptr-write!
+              (ptr-cast (ptr-offset dst (+ pos i)) : (MutPtr u64))
+              (ptr-read (ptr-cast (ptr-offset src i) : (Ptr u64))))
+            (+= i 8))
+          (while (< i prefix-len)
+            (ptr-write!
+              (ptr-offset dst (+ pos i))
+              (ptr-read (ptr-offset src i)))
+            (+= i 1))
+          (let
+            [view : String
+              (string-from-bytes
+                (ptr-cast (ptr-offset dst pos) : (Ptr u8))
+                (- 64 pos))]
+            (compiler-ir-label (& view)))))
+      (compiler-ir-label
+        (& (str_cat.str-cat prefix "." (string.int->string index)))))))
+
 (define (compiler-ir-label-lookup [name : (& str)]) : i64
   (let
     [position : i64 (compiler-ir-label-position name)]
@@ -11257,15 +11303,7 @@
   [spans : CompilerSourceSpans]
   [key : CompilerSourceSpansInstrKey]
   [span : ast.AstSourceSpan]) : CompilerSourceSpans
-  (match spans
-    [(Spans entries instr-entries instr-count spmd)
-      (Spans
-        entries
-        (compiler-source-spans-instr-entry-list-append
-          instr-entries
-          (compiler-source-spans-instr-entry key 0 span))
-        (+ instr-count 1)
-        spmd)]))
+  (compiler-source-spans-insert-instr-entry-located spans key 0 span))
 
 (define (compiler-source-spans-insert-instr-entry-located
   [spans : CompilerSourceSpans]
@@ -11314,9 +11352,7 @@
   [function : CompilerIrSymbolId]
   [instr : (& CompilerIrInstr)]
   [span : ast.AstSourceSpan]) : CompilerSourceSpans
-  (match (compiler-source-spans-instr-key function instr)
-    [(No) spans]
-    [(Some key) (compiler-source-spans-insert-instr-entry spans key span)]))
+  (compiler-source-spans-insert-instr-located spans function instr 0 span))
 
 (define (compiler-source-spans-insert-instr-located
   [spans : CompilerSourceSpans]

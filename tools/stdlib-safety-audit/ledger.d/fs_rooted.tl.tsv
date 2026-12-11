@@ -431,7 +431,6 @@ reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:=
 reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:>
 reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:>=
 reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:__tl_array-data
-reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:__tl_array-push!
 reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:__tl_array-set!
 reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:__tl_box-take
 reaches-operation	function:stdlib.fs_rooted/remove-entry-tree!	surface:__tl_make-array
@@ -471,7 +470,6 @@ reaches-operation	function:stdlib.fs_rooted/remove-owned-tree!	surface:=
 reaches-operation	function:stdlib.fs_rooted/remove-owned-tree!	surface:>
 reaches-operation	function:stdlib.fs_rooted/remove-owned-tree!	surface:>=
 reaches-operation	function:stdlib.fs_rooted/remove-owned-tree!	surface:__tl_array-data
-reaches-operation	function:stdlib.fs_rooted/remove-owned-tree!	surface:__tl_array-push!
 reaches-operation	function:stdlib.fs_rooted/remove-owned-tree!	surface:__tl_array-set!
 reaches-operation	function:stdlib.fs_rooted/remove-owned-tree!	surface:__tl_box-take
 reaches-operation	function:stdlib.fs_rooted/remove-owned-tree!	surface:__tl_make-array

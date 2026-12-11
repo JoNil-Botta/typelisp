@@ -68,7 +68,10 @@
 ;; (`section` > 0) or referenced (`section` 0): either makes an executable
 ;; definition of that name dynamic, and a definition at a copied symbol's
 ;; address is exported with the copy. `symbol` is the DSO's .dynsym index,
-;; `section` its st_shndx and `value` its st_value.
+;; `section` its st_shndx, `value` its st_value. `version`, set only on a
+;; row at the address of a bound object definition (a possible copy alias),
+;; names the version defining it; it is "" otherwise, or when unversioned or
+;; the base version.
 (defstruct Provider
   (name String)
   (dso i64)
@@ -79,7 +82,8 @@
   (protected bool)
   (symbol i64)
   (section i64)
-  (value i64))
+  (value i64)
+  (version String))
 
 ;; A DSO definition at the address of copied `symbol` other than the copied
 ;; one (a weak alias such as `environ` of `__environ`): exported at the copy.
@@ -246,29 +250,101 @@
 ;; selection bound to that row becomes a definition row; every default or
 ;; protected global of its .dynsym a row that makes an executable definition
 ;; of its name dynamic.
+;; The version defining .dynsym row `symbol` of `object`: "" when it is
+;; unversioned or the base version.
+(define (definition-version
+  [object : (& o (dso.DsoObject input))]
+  [symbol : i64]) : String
+  (let
+    [check : dso.DsoCheck
+      (dso.new-check
+        (&
+          (dso.DsoReadRequest
+            (elf.clone-elf-identity (& object.identity))
+            (dso.default-limits))))]
+    [span : elf.ElfSpan (dso.version-name! object symbol (&mut check))]
+    (if check.ok
+      (input.span-name object.bytes (& span))
+      "")))
+
+;; The provider row of the DSO's .dynsym entry `symbol`; `version` is its
+;; definition's version when the row may alias a copy, else "".
 (define (provider-row
   [name : String]
   [row : i64]
   [defined : bool]
-  [s : (& elf.ElfSymbol)]
-  [symbol : i64]) : Provider
-  (Provider
-    name
-    row
-    defined
-    (symbol-provider-kind (& s.symbol-type))
-    (cast s.size : i64)
-    (match s.binding
-      [(elf.Weak) true]
-      [_ false])
-    (match s.visibility
-      [(elf.Protected) true]
-      [_ false])
-    symbol
-    s.raw-section
-    (cast s.value : i64)))
+  [object : (& o (dso.DsoObject input))]
+  [symbol : i64]
+  [version : String]) : Provider
+  (let
+    [s : (& o elf.ElfSymbol) (& (array-ref object.symbols symbol))]
+    (Provider
+      name
+      row
+      defined
+      (symbol-provider-kind (& s.symbol-type))
+      (cast s.size : i64)
+      (match s.binding
+        [(elf.Weak) true]
+        [_ false])
+      (match s.visibility
+        [(elf.Protected) true]
+        [_ false])
+      symbol
+      s.raw-section
+      (cast s.value : i64)
+      version)))
 
+;; Whether `q` shares the address of a bound object row in [start, end).
+(define (at-bound-object?
+  [rows : (& r provider_vec.Vec)]
+  [start : i64]
+  [end : i64]
+  [q : (& Provider)]) : bool
+  (for [k (iterator.range start end)]
+    (let
+      [p : (& r Provider) (& (array-ref rows.slots k))]
+      (when (and (= p.kind provider-object) (same-address? p q)) (return true))))
+  false)
+
+;; Only a row at the address of a bound object definition can alias a copy
+;; (`copy-aliases`), so only such a row looks up its definition's version.
 (define (add-selected-providers!
+  [out : (&mut provider_vec.Vec)]
+  [selection : (& sel select.DsoSelection)]
+  [row : i64]
+  [object : (& o (dso.DsoObject input))]) : unit
+  (let
+    [bound-start : i64 out.len]
+    (add-bound-providers! out selection row object)
+    (let
+      [bound-end : i64 out.len]
+      (for [i (iterator.range 1 (array-length object.symbols))]
+        (let
+          [s : (& o elf.ElfSymbol) (& (array-ref object.symbols i))]
+          (when
+            (and
+              (match s.binding
+                [(or (elf.Global) (elf.Weak)) true]
+                [_ false])
+              (match s.visibility
+                [(or (elf.DefaultVisibility) (elf.Protected)) true]
+                [_ false]))
+            (let
+              [q : Provider
+                (provider-row
+                  (input.span-name object.bytes (& s.name))
+                  row
+                  false
+                  object
+                  i
+                  "")]
+              (when
+                (at-bound-object? out bound-start bound-end (& q))
+                (set! q.version (definition-version object i)))
+              (provider_vec.push-ref! out q))))))))
+
+(define (add-bound-providers!
   [out : (&mut provider_vec.Vec)]
   [selection : (& sel select.DsoSelection)]
   [row : i64]
@@ -290,23 +366,10 @@
                 (string.copy (& binding.reference))
                 row
                 true
-                (& (array-ref object.symbols symbol))
-                symbol)))]
-        [_ unit])))
-  (for [i (iterator.range 1 (array-length object.symbols))]
-    (let
-      [s : (& o elf.ElfSymbol) (& (array-ref object.symbols i))]
-      (when
-        (and
-          (match s.binding
-            [(or (elf.Global) (elf.Weak)) true]
-            [_ false])
-          (match s.visibility
-            [(or (elf.DefaultVisibility) (elf.Protected)) true]
-            [_ false]))
-        (provider_vec.push-ref!
-          out
-          (provider-row (input.span-name object.bytes (& s.name)) row false s i))))))
+                object
+                symbol
+                "")))]
+        [_ unit]))))
 
 ;; A parsed VERSION map as exports: with `local: *` in any node its exact-name
 ;; global scope is the export records; without, every default global but the

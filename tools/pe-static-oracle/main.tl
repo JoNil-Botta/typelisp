@@ -398,9 +398,10 @@
     [else
       (let
         [libs (process.args-empty)]
-        (when
-          (> (io.arg-count) 3)
-          (set! libs (process.args-cons (string.copy (io.arg 3)) libs)))
+        [i (- (io.arg-count) 1)]
+        (while (>= i 3)
+          (set! libs (process.args-cons (string.copy (io.arg i)) libs))
+          (-= i 1))
         (match (linker.link (io.arg 1) (& libs) 0 false).result
           [(Failed e) (graph.Status.Err e.message)]
           [(NeedsHost e) (graph.Status.Err e)]

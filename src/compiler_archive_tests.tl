@@ -492,8 +492,7 @@
     (try
       (pe.admit!
         (&mut g)
-        (&mut libs.keys)
-        (& libs.paths)
+        (&mut libs.policy)
         (&mut inspect)
         (input.primary)
         bytes))

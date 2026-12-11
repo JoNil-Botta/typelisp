@@ -56,14 +56,6 @@
 (define (compiler-backend-float-set-list [set : be_state.BackendFloatSet]) : be_state.BackendFloatSeq
   set.items)
 
-(define (compiler-backend-program-collections-functions
-  [collections : be_state.CompilerBackendProgramCollections]) : be_state.BackendSymbolSeq
-  (compiler-backend-symbol-set-list collections.functions))
-
-(define (compiler-backend-program-collections-strings
-  [collections : be_state.CompilerBackendProgramCollections]) : be_state.BackendStringSeq
-  (compiler-backend-string-set-list collections.strings))
-
 (define (compiler-backend-program-collections-floats
   [collections : be_state.CompilerBackendProgramCollections]) : be_state.BackendFloatSeq
   (compiler-backend-float-set-list collections.floats))
@@ -3019,7 +3011,6 @@
   (cond
     [(or
         (string.eq function "tl_alloc")
-        (string.eq function "tl_alloc_aligned")
         (string.eq function "tl_arena_set")
         (string.eq function "tl_backtrace_stack_set"))
       "%rax"]
@@ -3590,21 +3581,21 @@
       (LinuxStartupTail))
     (LinuxX64)
     (str_cat.str-cat
-      "    movq $0x40010000, %rsi
-    xorq %rdi, %rdi
-    xorq %rdx, %rdx
-    movq $0x22, %r10
+      "    xorl %edi, %edi
+    movl $0x40010000, %esi
+    xorl %edx, %edx
+    movl $0x22, %r10d
     movq $-1, %r8
-    xorq %r9, %r9
-    movq $9, %rax
+    xorl %r9d, %r9d
+    movl $9, %eax
     syscall
     testq %rax, %rax
     js .L_tl_main_stack_abort
     leaq 65536(%rax), %r8
     movq %r8, %rdi
-    movq $0x40000000, %rsi
-    movq $3, %rdx
-    movq $10, %rax
+    movl $0x40000000, %esi
+    movl $3, %edx
+    movl $10, %eax
     syscall
     testq %rax, %rax
     js .L_tl_main_stack_protect_abort
@@ -3629,7 +3620,7 @@
       global-inits
       "    call main
     movq %rax, %rdi
-    movq $231, %rax
+    movl $231, %eax
     syscall
 "
       "    .size _tl_start, . - _tl_start
@@ -3638,18 +3629,18 @@
     .ascii \"tl: main-stack reservation failed\\n\"
     .text
 .L_tl_main_stack_abort:
-    movq $1, %rax
-    movq $2, %rdi
+    movl $1, %eax
+    movl $2, %edi
     leaq .L_tl_main_stack_mmap_error(%rip), %rsi
-    movq $34, %rdx
+    movl $34, %edx
     syscall
-    movq $231, %rax
-    movq $134, %rdi
+    movl $231, %eax
+    movl $134, %edi
     syscall
 .L_tl_main_stack_protect_abort:
     leaq -65536(%r8), %rdi
-    movq $0x40010000, %rsi
-    movq $11, %rax
+    movl $0x40010000, %esi
+    movl $11, %eax
     syscall
     jmp .L_tl_main_stack_abort
 ")))

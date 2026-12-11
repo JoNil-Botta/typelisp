@@ -9,6 +9,7 @@
 (import stdlib.fs)
 (import stdlib.iterator)
 (import stdlib.str_cat_runtime as cat)
+(import stdlib.byte_buf_core as buf)
 (import (vector.vector Record core) as records)
 (import (vector.vector Input core) as inputs)
 (import (vector.vector String core) as strings)
@@ -248,6 +249,54 @@
     [(< r.a 0) ""]
     [(< r.b 0) (fs.basename (& (array-ref l.files.slots r.a)))]
     [else (member-label l r.a r.b -1)]))
+
+;; Input text a diagnostic shows is quoted and bounded: at most this many
+;; bytes, cut back to a UTF-8 boundary.
+(define quote-limit : i64
+  64)
+
+(define (hex-digit [n : i64]) : u8
+  (cast
+    (if (< n 10)
+      (+ n 48)
+      (+ n 87))
+    : u8))
+
+;; `text` in double quotes for a diagnostic. Quotes, backslashes, control
+;; bytes and DEL become `\xNN`, so input can neither forge a diagnostic line
+;; nor emit a terminal sequence; past `quote-limit` bytes the rest is counted.
+(define (quoted [text : (& str)]) : String
+  (let
+    [n (string.string-length text)]
+    [cut
+      (if (> n quote-limit)
+        quote-limit
+        n)]
+    [out (buf.byte-buf-builder-with-capacity (+ cut 24))]
+    (while (and
+      (< cut n)
+      (> cut 0)
+      (= (bit-and (cast (string.string-ref text cut) : i64) 0xc0) 0x80))
+      (-= cut 1))
+    (buf.byte-buf-builder-push (&mut out) (cast 34 : u8))
+    (for [i (iterator.range 0 cut)]
+      (let
+        [c (cast (string.string-ref text i) : i64)]
+        (if (or (< c 32) (= c 127) (= c 34) (= c 92))
+          (begin
+            (buf.byte-buf-builder-push (&mut out) (cast 92 : u8))
+            (buf.byte-buf-builder-push (&mut out) (cast 120 : u8))
+            (buf.byte-buf-builder-push (&mut out) (hex-digit (shr c 4)))
+            (buf.byte-buf-builder-push (&mut out) (hex-digit (bit-and c 15))))
+          (buf.byte-buf-builder-push (&mut out) (cast c : u8)))))
+    (buf.byte-buf-builder-push (&mut out) (cast 34 : u8))
+    (if (< cut n)
+      (cat.str-cat
+        (buf.byte-buf-builder-to-string (& out))
+        "...(+"
+        (string.int->string (- n cut))
+        " bytes)")
+      (buf.byte-buf-builder-to-string (& out)))))
 
 ;; The note a duplicate-definition failure carries.
 (define (duplicate-note [l : (& Ledger)] [first : i64] [again : i64]) : String

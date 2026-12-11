@@ -271,6 +271,7 @@ ssh_known_hosts_parse.tl
 ssh_message_fields.tl
 ssh_proposal.tl
 ssh_session.tl
+ssh_sources.tl
 ssh_transport.tl
 ssh_transport_policy.tl
 ssh_userauth_client.tl
@@ -513,6 +514,8 @@ stdlib/tests/crypto_aes_lifecycle_inline.tl|pass|-
 stdlib/tests/ssh_kex_exchange_inline.tl|pass|-
 stdlib/tests/ssh_client_transport_inline.tl|pass|-
 stdlib/tests/ssh_client_inline.tl|pass|-
+stdlib/tests/ssh_sources_inline.tl|pass|-
+stdlib/tests/ssh_sources_home.tl|pass|-
 stdlib/tests/crypto_aes_work_inline.tl|pass|-
 stdlib/tests/crypto_aes_key_reuse_reject.tl|fail|use of moved value `key`
 stdlib/tests/crypto_aes_variant_reject.tl|fail|argument 1 type mismatch

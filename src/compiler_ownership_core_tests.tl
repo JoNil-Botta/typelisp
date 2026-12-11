@@ -166,13 +166,13 @@
     [(own.OwnershipFailureKind.Cleanup) 5]
     [(own.OwnershipFailureKind.Resource) 3]))
 
-(define (ownership-test-error?
-  [body : own.OwnershipBody]
+(define (ownership-test-result-matches?
+  [result : own.OwnershipResult]
   [kind : i64]
   [block : i64]
   [instruction : i64]
   [place : i64]) : bool
-  (match (own.ownership-check (& body) (own.ownership-default-limits))
+  (match (& result)
     [(own.OwnershipResult.Ok) false]
     [(own.OwnershipResult.Err error)
       (and
@@ -182,6 +182,19 @@
         (= error.place place)
         (> error.source.line 0)
         (> (string.string-length (& error.message)) 0))]))
+
+(define (ownership-test-error?
+  [body : own.OwnershipBody]
+  [kind : i64]
+  [block : i64]
+  [instruction : i64]
+  [place : i64]) : bool
+  (ownership-test-result-matches?
+    (own.ownership-check (& body) (own.ownership-default-limits))
+    kind
+    block
+    instruction
+    place))
 
 (define (ownership-test-place-transfers?) : bool
   (and
@@ -501,8 +514,10 @@
         (ownership-test-instructions1 (ownership-test-op 0 0 10))
         (ownership-test-return))]
     (match (own.ownership-check (& body) limits)
-      [(own.OwnershipResult.Err error)
-        (= (ownership-test-kind-code (& error.kind)) 3)]
+      [(own.OwnershipResult.Err error-box)
+        (let
+          [error : (& error-box own.OwnershipFailure) (& (deref error-box))]
+          (= (ownership-test-kind-code (& error.kind)) 3))]
       [_ false])))
 
 (define (ownership-test-limits?) : bool
@@ -525,10 +540,12 @@
       [body : own.OwnershipBody
         (ownership-test-single instructions (ownership-test-return))]
       (match (own.ownership-check (& body) (own.OwnershipLimits 7 1000 1000))
-        [(own.OwnershipResult.Err error)
-          (and
-            (= (ownership-test-kind-code (& error.kind)) 3)
-            (= error.block 0))]
+        [(own.OwnershipResult.Err error-box)
+          (let
+            [error : (& error-box own.OwnershipFailure) (& (deref error-box))]
+            (and
+              (= (ownership-test-kind-code (& error.kind)) 3)
+              (= error.block 0)))]
         [_ false]))))
 
 (define (ownership-test-dump?) : bool
@@ -595,8 +612,10 @@
         [(own.OwnershipResult.Ok) true]
         [_ false])
       (match (own.ownership-check (& body) limits)
-        [(own.OwnershipResult.Err error)
-          (= (ownership-test-kind-code (& error.kind)) 3)]
+        [(own.OwnershipResult.Err error-box)
+          (let
+            [error : (& error-box own.OwnershipFailure) (& (deref error-box))]
+            (= (ownership-test-kind-code (& error.kind)) 3))]
         [_ false])
       (match (dump.ownership-dump (& body) limits "ownership-fixture.tl")
         [(dump.OwnershipDumpResult.Err error)
@@ -624,7 +643,7 @@
       (own.OwnershipTerminator.Return (own.OwnershipPlaceIds uses)))))
 
 (define (ownership-test-result-resource? [result : own.OwnershipResult]) : bool
-  (match result
+  (match (& result)
     [(own.OwnershipResult.Err error)
       (= (ownership-test-kind-code (& error.kind)) 3)]
     [_ false]))
@@ -1021,6 +1040,103 @@
           (ownership-test-return-place 0)))
       (ownership-test-error? joined 5 3 0 3))))
 
+(define (ownership-test-validate-gate?) : bool
+  (let
+    [defaults : own.OwnershipLimits (own.ownership-default-limits)]
+    [valid : own.OwnershipBody
+      (ownership-test-single
+        (ownership-test-instructions1 (ownership-test-op 0 0 10))
+        (ownership-test-return))]
+    [uninit : own.OwnershipBody
+      (ownership-test-single
+        (ownership-test-instructions2
+          (ownership-test-op 2 0 10)
+          (ownership-test-op 0 0 11))
+        (ownership-test-return))]
+    [malformed-local : own.OwnershipBody (ownership-test-malformed-body 6)]
+    [unsup-op : own.OwnershipBody (ownership-test-unsupported-body false)]
+    [unsup-term : own.OwnershipBody (ownership-test-unsupported-body true)]
+    [bad-entry : own.OwnershipBody (ownership-test-malformed-body 7)]
+    [inspected-unsup : own.OwnershipInspection
+      (own.ownership-inspect (& unsup-op) defaults)]
+    (and
+      ;; O(1) header guard enforces limits and body/entry identity.
+      (ownership-test-result-resource?
+        (own.ownership-validate-limits
+          (& valid)
+          (own.OwnershipLimits 6 1000 1000)))
+      (ownership-test-result-resource?
+        (own.ownership-validate-limits
+          (& valid)
+          (own.OwnershipLimits 1000 6 1000)))
+      (ownership-test-result-resource?
+        (own.ownership-validate-limits
+          (& valid)
+          (own.OwnershipLimits 1000 1000 1)))
+      (ownership-test-result-matches?
+        (own.ownership-validate-limits (& bad-entry) defaults)
+        0
+        -1
+        -1
+        -1)
+      ;; Direct entry points always validate malformed IR and Unsupported.
+      (ownership-test-result-matches?
+        (own.ownership-validate (& malformed-local) defaults)
+        0
+        -1
+        -1
+        -1)
+      (ownership-test-result-matches?
+        (own.ownership-validate (& unsup-op) defaults)
+        1
+        1
+        0
+        -1)
+      (ownership-test-result-matches?
+        (own.ownership-check (& unsup-term) defaults)
+        1
+        1
+        0
+        -1)
+      (ownership-test-result-matches? inspected-unsup.result 1 1 0 -1)
+      ;; With `validate?` (`--verify-ir` on a normalizer body) all of it runs.
+      (ownership-test-result-matches?
+        (own.ownership-check-validated (& malformed-local) defaults true)
+        0
+        -1
+        -1
+        -1)
+      (ownership-test-result-matches?
+        (own.ownership-check-validated (& unsup-op) defaults true)
+        1
+        1
+        0
+        -1)
+      (ownership-test-result-matches?
+        (own.ownership-check-validated (& unsup-term) defaults true)
+        1
+        1
+        0
+        -1)
+      ;; The guard alone keeps the limits and every semantic failure.
+      (ownership-test-result-resource?
+        (own.ownership-check-validated
+          (& valid)
+          (own.OwnershipLimits 6 1000 1000)
+          false))
+      (ownership-test-result-matches?
+        (own.ownership-check-validated (& uninit) defaults false)
+        2
+        0
+        1
+        0)
+      (ownership-test-result-matches?
+        (own.ownership-check-validated (& uninit) defaults true)
+        2
+        0
+        1
+        0))))
+
 (define (compiler-ownership-core-self-test) : i64
   (unless (ownership-test-place-transfers?) (return 1))
   (unless (ownership-test-branches?) (return 2))
@@ -1038,6 +1154,7 @@
   (unless (ownership-test-variable-work?) (return 14))
   (unless (ownership-test-place-scaling?) (return 15))
   (unless (ownership-test-fresh-initialization?) (return 16))
+  (unless (ownership-test-validate-gate?) (return 17))
   42)
 
 (test

@@ -607,7 +607,8 @@
   (match shape
     [(rv.ElfFile) "elf"]
     [(rv.ArchiveFile) "archive"]
-    [(rv.AnyFile) "file"]))
+    [(rv.AnyFile) "file"]
+    [(rv.DirectoryNode) "directory"]))
 
 ;: Deterministic text for goldens; never executed.
 (define (step-text [step : (& t plan.ExternalStep)]) : String

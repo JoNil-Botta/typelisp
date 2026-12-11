@@ -116,7 +116,7 @@
   (for [index (iterator.range 0 functions.len)]
     (let
       [function (ir.compiler-ir-function-seq-borrow functions index)]
-      (match (ir.compiler-ir-global-shared-view function)
+      (match function
         [(Function name _ _ _ _ _ _)
           (when
             (lower.lower-string-prefix-at?

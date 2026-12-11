@@ -1,4 +1,5 @@
 ;; compiler_driver_smoke_tests.tl - Shared driver/lowering integration smokes.
+(import stdlib.arena)
 (import compiler_backend_state as be_state)
 (import stdlib.str_cat_runtime as str_cat)
 (import stdlib.byte_buf)
@@ -605,30 +606,37 @@
         fallback-path))))
 
 (define (compiler-driver-smoke-module-macro-diagnostic-ok?) : bool
-  (match (driver.compiler-driver-emit-file-with-target-roots-level-mode-cfg-and-crt
-    (compiler-driver-smoke-write-module-macro-diagnostic-fixture)
-    (Linux)
-    true
-    (compiler-driver-pic-smoke-roots)
-    (compiler_optimize.compiler-optimize-default-level)
-    (Scalar)
-    (compiler_cfg_core.compiler-cfg-empty)
-    true
-    false)
-    [(Ok _ _) false]
-    [(Err diag _)
-      (let
-        [rendered : String (cdiag.compiler-diagnostic-render (deref diag))]
-        (and
-          (compiler-driver-pic-smoke-contains?
-            (& rendered)
-            "integer literal 300 does not fit expected type u8")
-          (compiler-driver-pic-smoke-contains?
-            (& rendered)
-            "in expansion of macro `gennum` invoked here")
-          (compiler-driver-pic-smoke-contains?
-            (& rendered)
-            "compiler_driver_module_macro_diagnostic_fixture.tl:9:1")))]))
+  (let
+    [home : arena.Arena (arena.current)]
+    [scope : driver.CompilerDriverPackageRuntimeScope
+      (driver.compiler-driver-package-runtime-scope-new home)]
+    [ok : bool
+      (match (driver.compiler-driver-state-emit-file-buffer-with-target-roots-level-mode-and-cfg
+        (& scope.state)
+        (compiler-driver-smoke-write-module-macro-diagnostic-fixture)
+        (Linux)
+        true
+        (compiler-driver-pic-smoke-roots)
+        (compiler_optimize.compiler-optimize-default-level)
+        (Scalar)
+        (compiler_cfg_core.compiler-cfg-empty)
+        true)
+        [(Ok _ _) false]
+        [(Err diag _)
+          (let
+            [rendered : String (cdiag.compiler-diagnostic-render (deref diag))]
+            (and
+              (compiler-driver-pic-smoke-contains?
+                (& rendered)
+                "integer literal 300 does not fit expected type u8")
+              (compiler-driver-pic-smoke-contains?
+                (& rendered)
+                "in expansion of macro `gennum` invoked here")
+              (compiler-driver-pic-smoke-contains?
+                (& rendered)
+                "compiler_driver_module_macro_diagnostic_fixture.tl:9:1")))])]
+    (driver.compiler-driver-package-runtime-scope-release! scope)
+    ok))
 
 (define (compiler-driver-reader-context-smoke-write-fixture) : String
   (let

@@ -11,6 +11,7 @@
 (import stdlib.string)
 (import compiler_str_cat as str_cat)
 (import (hashmap.hashmap i64 i64) as label_map)
+(import (vector.vector String core) as root_vec)
 
 ;; At -O2 every generated function entry starts on a 16-byte boundary, as
 ;; with GCC's -falign-functions: otherwise each entry lands wherever the
@@ -310,11 +311,12 @@
           (set! pos end))))))
 
 ;; Marks the fragments reachable from the text outside every fragment and
-;; returns how many are live.
+;; from the explicit `roots` symbol names, and returns how many are live.
 (define (reachable-fragments
   [data : (Ptr u8)]
   [length : i64]
   [ranges : (& fragment_vec.Vec)]
+  [roots : (& root_vec.Vec)]
   [live : (MutPtr u8)]) : i64
   (let
     [count : i64 (fragment_vec.len ranges)]
@@ -332,6 +334,17 @@
         (&mut labels)
         (&mut owners)
         (&mut next)))
+    (for [r (iterator.range 0 roots.len)]
+      (mark-references!
+        (unsafe
+          (string-data (& (array-ref roots.slots r))))
+        0
+        (string.string-length (& (array-ref roots.slots r)))
+        (& labels)
+        (& owners)
+        (& next)
+        live
+        (&mut work)))
     (for [index (iterator.range 0 count)]
       (let
         [range : RuntimeFragment (array-ref (fragment_vec.slots ranges) index)]
@@ -388,7 +401,7 @@
       [written : i64 0]
       (for [index (iterator.range 0 count)]
         (when
-          (= (ptr-read (ptr-offset live index)) 0)
+          (dead? live index)
           (let
             [range : RuntimeFragment
               (array-ref (fragment_vec.slots ranges) index)]
@@ -397,7 +410,7 @@
         [out : (MutPtr u8) (runtime.runtime-alloc (+ kept-length 1))]
         (for [index (iterator.range 0 count)]
           (when
-            (= (ptr-read (ptr-offset live index)) 0)
+            (dead? live index)
             (let
               [range : RuntimeFragment
                 (array-ref (fragment_vec.slots ranges) index)]
@@ -415,16 +428,17 @@
         (ptr-write! (ptr-offset out kept-length) 0)
         (string-from-bytes (ptr-cast out : (Ptr u8)) kept-length)))))
 
+(define (dead? [live : (MutPtr u8)] [f : i64]) : bool
+  (unsafe
+    (= (ptr-read (ptr-offset live f)) 0)))
+
 (define (prune-skip-fragment?
   [ranges : (& fragment_vec.Vec)]
   [live : (MutPtr u8)]
   [f : i64]
   [pos : i64]) : bool
   (or
-    (!=
-      (unsafe
-        (ptr-read (ptr-offset live f)))
-      0)
+    (not (dead? live f))
     (let
       [frag : RuntimeFragment (array-ref (fragment_vec.slots ranges) f)]
       (<= frag.end pos))))
@@ -436,12 +450,7 @@
   [f : i64]
   [removed : i64]
   [pos : i64]) : i64
-  (if (and
-    (< f count)
-    (=
-      (unsafe
-        (ptr-read (ptr-offset live f)))
-      0))
+  (if (and (< f count) (dead? live f))
     (let
       [frag : RuntimeFragment (array-ref (fragment_vec.slots ranges) f)]
       (if (< frag.start pos)
@@ -473,10 +482,7 @@
           (begin
             (while (and (< f count) (prune-skip-fragment? ranges live f rs))
               (when
-                (=
-                  (unsafe
-                    (ptr-read (ptr-offset live f)))
-                  0)
+                (dead? live f)
                 (let
                   [frag : RuntimeFragment
                     (array-ref (fragment_vec.slots ranges) f)]
@@ -486,10 +492,7 @@
               [new-rs : i64 (prune-map-offset ranges live count f removed rs)]
               (while (and (< f count) (prune-skip-fragment? ranges live f re))
                 (when
-                  (=
-                    (unsafe
-                      (ptr-read (ptr-offset live f)))
-                    0)
+                  (dead? live f)
                   (let
                     [frag : RuntimeFragment
                       (array-ref (fragment_vec.slots ranges) f)]
@@ -509,7 +512,8 @@
   [asm : String]
   [range-count : i64]
   [range-starts : (&mut (__tl_dyn-array i64))]
-  [range-ends : (&mut (__tl_dyn-array i64))]) : String
+  [range-ends : (&mut (__tl_dyn-array i64))]
+  [roots : (& root_vec.Vec)]) : String
   (let
     [data : (Ptr u8)
       (unsafe
@@ -529,7 +533,7 @@
           [kept : i64
             (with-arena
               scratch
-              (reachable-fragments data length (& ranges) live))]
+              (reachable-fragments data length (& ranges) roots live))]
           (if (= kept count)
             asm
             (begin
@@ -542,12 +546,6 @@
                   range-starts
                   range-ends))
               (render-kept data length (& ranges) live))))))))
-
-(define (prune [asm : String]) : String
-  (let
-    [empty-starts : (__tl_dyn-array i64) (__tl_make-array i64 0)]
-    [empty-ends : (__tl_dyn-array i64) (__tl_make-array i64 0)]
-    (prune-with-ranges! asm 0 (&mut empty-starts) (&mut empty-ends))))
 
 ;; -Os cross-function epilogue interning. A return tail is the run of
 ;; stack-releasing instructions (`addq $N, %rsp`, `popq %reg`, `leave`) that

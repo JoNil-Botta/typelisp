@@ -48,11 +48,20 @@
   (version u32)
   (roots (__tl_dyn-array n.NativeRootBinding)))
 
-;: The file kind a row requires, checked from its leading bytes.
+;: The file kind a row requires, checked from its leading bytes. A
+;: `DirectoryNode` row names a real directory (a default library search
+;: root): every component, the leaf included, is reopened as a directory and
+;: nothing is read; an empty relative path names the bound root itself.
 (defenum FileShape
   (ElfFile)
   (ArchiveFile)
-  (AnyFile))
+  (AnyFile)
+  (DirectoryNode))
+
+(define (directory? [shape : (& FileShape)]) : bool
+  (match shape
+    [(DirectoryNode) true]
+    [_ false]))
 
 ;: One declared file. `size` is -1 when the row declares none.
 (defstruct ToolchainFileSeal
@@ -217,7 +226,12 @@
         [(< (bound-root bindings (& seal.root-id)) 0)
           (return
             (reject i (& seal.root-id) (& seal.relative) (MissingBinding)))]
-        [(not (core.relative? (& seal.relative)))
+        [(not
+            (or
+              (core.relative? (& seal.relative))
+              (and
+                (directory? (& seal.shape))
+                (= (string.string-length (& seal.relative)) 0))))
           (return (reject i (& seal.root-id) (& seal.relative) (InvalidPath)))]
         [(or
             (> (string.string-length (& seal.relative)) max-path-bytes)
@@ -405,9 +419,14 @@
     [start : i64]
     [buffer : (&mut bytes)]
     [hash? : bool]
-    [limit : i64]) : Acquired
+    [limit : i64]
+    [leaf-directory? : bool]) : Acquired
     (let
-      [end : i64 (string.index-of-byte relative start (cast '/' : u8))]
+      [found : i64 (string.index-of-byte relative start (cast '/' : u8))]
+      [end : i64
+        (if (and (< found 0) leaf-directory?)
+          (string.string-length relative)
+          found)]
       (if (< end 0)
         (read-leaf-linux
           dir
@@ -429,9 +448,19 @@
           (let
             [opened : lx.FsLinuxRootedResult
               (lx.linux-rooted-directory-result (& child))]
-            (if (lx.linux-rooted-result-ok? opened)
-              (acquire (& child) relative (+ end 1) buffer hash? limit)
-              (AcquireFailed (linux-reason opened)))))))))
+            (cond
+              [(not (lx.linux-rooted-result-ok? opened))
+                (AcquireFailed (linux-reason opened))]
+              [(< found 0) (AcquiredFile (empty-observation))]
+              [else
+                (acquire
+                  (& child)
+                  relative
+                  (+ end 1)
+                  buffer
+                  hash?
+                  limit
+                  leaf-directory?)])))))))
 
 (cfg
   (not windows)
@@ -440,15 +469,20 @@
     [relative : (& str)]
     [buffer : (&mut bytes)]
     [hash? : bool]
-    [limit : i64]) : Acquired
+    [limit : i64]
+    [leaf-directory? : bool]) : Acquired
     (with
       ([dir
           (lx.linux-rooted-open-root root lx.linux-rooted-never-cancelled)
           lx.cleanup-linux-rooted-directory])
-      (if (lx.linux-rooted-result-ok?
-        (lx.linux-rooted-directory-result (& dir)))
-        (acquire (& dir) relative 0 buffer hash? limit)
-        (AcquireFailed (RootUnavailable))))))
+      (cond
+        [(not
+            (lx.linux-rooted-result-ok?
+              (lx.linux-rooted-directory-result (& dir))))
+          (AcquireFailed (RootUnavailable))]
+        [(= (string.string-length relative) 0)
+          (AcquiredFile (empty-observation))]
+        [else (acquire (& dir) relative 0 buffer hash? limit leaf-directory?)]))))
 
 (cfg
   windows
@@ -542,9 +576,14 @@
     [start : i64]
     [buffer : (&mut bytes)]
     [hash? : bool]
-    [limit : i64]) : Acquired
+    [limit : i64]
+    [leaf-directory? : bool]) : Acquired
     (let
-      [end : i64 (string.index-of-byte relative start (cast '/' : u8))]
+      [found : i64 (string.index-of-byte relative start (cast '/' : u8))]
+      [end : i64
+        (if (and (< found 0) leaf-directory?)
+          (string.string-length relative)
+          found)]
       (if (< end 0)
         (read-leaf-windows
           dir
@@ -567,9 +606,19 @@
           (let
             [status : wx.Status (wx.directory-status (& child))]
             [opened : wx.Outcome status.operation]
-            (if (wx.ok-outcome? opened)
-              (acquire (& child) relative (+ end 1) buffer hash? limit)
-              (AcquireFailed (windows-reason opened)))))))))
+            (cond
+              [(not (wx.ok-outcome? opened))
+                (AcquireFailed (windows-reason opened))]
+              [(< found 0) (AcquiredFile (empty-observation))]
+              [else
+                (acquire
+                  (& child)
+                  relative
+                  (+ end 1)
+                  buffer
+                  hash?
+                  limit
+                  leaf-directory?)])))))))
 
 (cfg
   windows
@@ -578,14 +627,19 @@
     [relative : (& str)]
     [buffer : (&mut bytes)]
     [hash? : bool]
-    [limit : i64]) : Acquired
+    [limit : i64]
+    [leaf-directory? : bool]) : Acquired
     (with
       ([dir (wx.open-root root wx.never-cancel) wx.drop-directory])
-      (if (let
-        [status : wx.Status (wx.directory-status (& dir))]
-        (wx.ok-outcome? status.operation))
-        (acquire (& dir) relative 0 buffer hash? limit)
-        (AcquireFailed (RootUnavailable))))))
+      (cond
+        [(not
+            (let
+              [status : wx.Status (wx.directory-status (& dir))]
+              (wx.ok-outcome? status.operation)))
+          (AcquireFailed (RootUnavailable))]
+        [(= (string.string-length relative) 0)
+          (AcquiredFile (empty-observation))]
+        [else (acquire (& dir) relative 0 buffer hash? limit leaf-directory?)]))))
 
 ;; True when the head starts with the first `count` bytes of `magic`.
 (define (head-is?
@@ -630,7 +684,7 @@
             (cast 62 : u8)
             (cast 10 : u8)))
         8)]
-    [(AnyFile) true]))
+    [(or (AnyFile) (DirectoryNode)) true]))
 
 (define (digest-ok?
   [content : (& n.ExpectedContent)]
@@ -669,9 +723,11 @@
     (shape-ok? (& seal.shape) observed)
     (digest-ok? (& seal.content) observed)))
 
-;: The seals of every file and tool row a sealed profile names, in profile
-;: order: files then tools. An object or shared object must be ELF and an
-;: archive an archive; every row keeps its sealed content, a tool its size.
+;: The seals of every file, tool and default search row a sealed profile
+;: names, in profile order: files, tools, then search directories. An object
+;: or shared object must be ELF and an archive an archive; every row keeps
+;: its sealed content, a tool its size; a search row must stay a real
+;: directory beneath its root.
 (define (profile-seals [profile : (& p n.NativeToolchainProfile)]) : (__tl_dyn-array
     ToolchainFileSeal)
   (let
@@ -679,7 +735,10 @@
     [out : (__tl_dyn-array ToolchainFileSeal)
       (__tl_make-array
         ToolchainFileSeal
-        (+ files (array-length (& profile.tools))))]
+        (+
+          files
+          (array-length (& profile.tools))
+          (array-length (& profile.search-roots))))]
     (for [i (iterator.range 0 files)]
       (let
         [path : (& p n.NativePathRef) (& (array-ref profile.files i).path)]
@@ -705,7 +764,22 @@
             (ElfFile)
             (cast tool.size : i64)
             (n.ExactContent (clone.deep tool.content))))))
+    (let
+      [base : i64 (+ files (array-length (& profile.tools)))]
+      (for [i (iterator.range 0 (array-length (& profile.search-roots)))]
+        (set!
+          (array-ref out (+ base i))
+          (directory-seal (& (array-ref profile.search-roots i))))))
     out))
+
+;: The seal of one default search directory.
+(define (directory-seal [row : (& p n.ProfileSearchRoot)]) : ToolchainFileSeal
+  (ToolchainFileSeal
+    (string.copy (& row.root-id))
+    (string.copy (& row.relative))
+    (DirectoryNode)
+    -1
+    (n.UnspecifiedContent)))
 
 ;: Acquire, read and check every row beneath its bound root. A row is hashed
 ;: in full when it declares a digest or `hash-all?` asks; otherwise only its
@@ -734,11 +808,13 @@
         [root : (& b n.NativeRootBinding)
           (& (array-ref bindings.roots (bound-root bindings (& seal.root-id))))]
         [hash? : bool
-          (or
-            hash-all?
-            (match (& seal.content)
-              [(n.ExactContent _) true]
-              [_ false]))]
+          (and
+            (not (directory? (& seal.shape)))
+            (or
+              hash-all?
+              (match (& seal.content)
+                [(n.ExactContent _) true]
+                [_ false])))]
         [limit : i64
           (if (>= seal.size 0)
             seal.size
@@ -750,7 +826,8 @@
           (& seal.relative)
           view
           hash?
-          limit)
+          limit
+          (directory? (& seal.shape)))
           [(AcquireFailed why)
             (return (reject i (& seal.root-id) (& seal.relative) why))]
           [(AcquiredFile observed)

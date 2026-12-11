@@ -5099,7 +5099,8 @@
         88
         (compiler_ir_types.CompilerIrValue.Var 4)
         (compiler_ir_types.CompilerIrCallArgs.One
-          (compiler_ir_types.CompilerIrValue.String (box "ok")))
+          (compiler_ir_types.CompilerIrValue.String
+            (compiler_ir_types.compiler-ir-payload "ok")))
         (ast.AstType.I64))]
     [binop : compiler_ir_types.CompilerIrInstr
       (compiler_ir_types.CompilerIrInstr.BinOp

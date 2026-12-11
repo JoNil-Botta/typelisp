@@ -11229,7 +11229,7 @@
           (not cleared.enabled)
           (= cleared.current-block -1)
           (string.eq cleared.current-path "")
-          (string.eq cleared.target-path ""))))))
+          (= (array-length cleared.target-paths) 0))))))
 
 (define (tc-unused-unsafe-state-isolation-ok?) : bool
   (let
@@ -11270,7 +11270,8 @@
           data-b.enabled
           (= data-b.current-block -1)
           (string.eq data-b.current-path path-b)
-          (string.eq data-b.target-path path-b))))))
+          (= (array-length data-b.target-paths) 1)
+          (string.eq (& (array-ref data-b.target-paths 0)) (& path-b)))))))
 
 (define (tc-unused-unsafe-state-isolation-self-test) : bool
   (and
@@ -13853,35 +13854,37 @@
               false
               (effect_words.new)
               (effect_words.new)
+              0
+              (__tl_make-array i64 256)
+              (effect_words.new)
+              (tc_i64_i64_map.with-capacity 0)
+              (tc_i64_i64_map.with-capacity 0)
+              -1
+              -1
+              false
+              (effect_words.new)
               0)]
-          [outer : tc_core.TcNameIdList
-            (tc_core.tc-global-effect-bind!
-              (&mut collector)
-              tc_core.TcNameIdList.Nil
-              (ci.intern "outer")
-              (ast.AstMaybeType.Some (ast.AstType.Bool))
-              -1)]
-          [scope : tc_core.TcNameIdList outer]
+          (tc_core.tc-global-effect-bind-push!
+            (&mut collector)
+            (ci.intern "outer")
+            (ast.AstMaybeType.Some (ast.AstType.Bool))
+            -1)
           (for [index (iterator.range 0 rank)]
-            (set!
-              scope
-              (tc_core.tc-global-effect-bind!
-                (&mut collector)
-                scope
-                (ci.intern
-                  (if (= index 0)
-                    "i"
-                    "j"))
-                (ast.AstMaybeType.Some (ast.AstType.I64))
-                -1)))
+            (tc_core.tc-global-effect-bind-push!
+              (&mut collector)
+              (ci.intern
+                (if (= index 0)
+                  "i"
+                  "j"))
+              (ast.AstMaybeType.Some (ast.AstType.I64))
+              -1))
+          (tc_core.tc-global-effect-sync-cache! a (&mut collector))
           (tc_core.tc-global-effect-scan-scoped-children!
-            a
+            (& a)
             (&mut collector)
             0
-            outer
-            expr
+            (& expr)
             body
-            scope
             rank)
           (for [index (iterator.range 0 rank)]
             (match (ast.ast-let-binding-list-get
@@ -18568,10 +18571,15 @@
             [_ (io.panic "immediate lambda fixture must parse")])]
         [recorder : facts.CompilerSemanticFactRecorder
           (facts.compiler-semantic-fact-recorder-new
-            (string.copy (& path))
-            false
-            false
-            (& (__tl_make-array i64 0)))]
+            (&
+              (__tl_make-array
+                (facts.CompilerSemanticFactSource
+                  (string.copy (& path))
+                  (__tl_make-array i64 0)
+                  (__tl_make-array i64 0)
+                  (__tl_make-array i64 0)
+                  false)))
+            false)]
         (tc_core.tc-job-state-set-parser-control!
           job
           (parser.compiler-parse-state-control-addr (& parse-state)))

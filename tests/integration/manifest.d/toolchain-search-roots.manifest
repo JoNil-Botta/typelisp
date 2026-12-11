@@ -1,0 +1,5 @@
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+# Discovered -L directories sealed as default search roots: in-root rows,
+# pinned out-of-root roots, rejected operands and use-time revalidation of a
+# changed search directory (#7511).
+toolchain_search_roots|linux|-|tests/integration/toolchain_search_roots.tl|42|-|-|compiler_abort.tl compiler_runtime_bindings.tl host_fs_link.tl linker_script_subset.tl native_link_manifest_binary.tl native_link_manifest_binary_reader.tl native_link_manifest_budget.tl native_link_manifest_builder.tl native_link_manifest_codec.tl native_link_manifest_core.tl native_link_manifest_encoder.tl native_link_manifest_profiles.tl native_link_manifest_records.tl native_link_manifest_types.tl native_link_manifest_windows_imports.tl native_link_manifest_wire.tl toolchain_profile_admit.tl toolchain_profile_host.tl toolchain_profile_linux_discovery_import.tl toolchain_profile_linux_discovery_parse.tl toolchain_profile_linux_discovery_types.tl toolchain_profile_linux_import.tl toolchain_profile_linux_import_core.tl toolchain_profile_linux_import_types.tl toolchain_profile_revalidate.tl|-

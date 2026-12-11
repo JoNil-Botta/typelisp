@@ -831,7 +831,8 @@
           [(ExternalFine) unit]
           [(ExternalReject _) (return checked)])))
     ;; The profile's default search roots follow the manifest's: every -L
-    ;; applies to every -l, and earlier directories are searched first.
+    ;; applies to every -l, and earlier directories are searched first. Each
+    ;; is rechecked as a real directory beneath its root before every spawn.
     (when
       c-runtime
       (for [root (& profile.search-roots)]
@@ -845,6 +846,14 @@
                 (MissingRootBinding)
                 -1
                 "profile search root has no binding")))
+          (when
+            (>= step.input-count (array-length step.inputs))
+            (return
+              (reject (UnsupportedEvent) -1 "input check capacity exceeded")))
+          (set!
+            (array-ref step.inputs step.input-count)
+            (rv.directory-seal root))
+          (set! step.input-count (+ step.input-count 1))
           (arg!
             step
             (&
@@ -997,7 +1006,9 @@
         (& request.helpers)
         (& request.env)
         (& request.roots)
-        (array-length (& request.input.manifest.events))
+        (+
+          (array-length (& request.input.manifest.events))
+          (array-length (& request.input.profile.search-roots)))
         (& request.output))]
     (for [i (iterator.range 0 (svec.len prefix))]
       (svec.push-ref! (&mut step.argv) (svec.get prefix i "")))

@@ -1,0 +1,1 @@
+self_compile/compile_cli_opt1	-15490.000	Normalizer-produced ownership bodies skip structural ownership-validate unless --verify-ir (guarded by node/state-cell/loan budgets) and OwnershipResult.Err is boxed; local stage1 src/main.tl --opt-level 1 -4.66 GIr; validation still runs under --verify-ir and on direct entry points

@@ -172,17 +172,14 @@
     [(Sret _ _) false]
     [_ true]))
 
-(define (ipa-pack-call-arg-borrow
-  [args : (& args ir.CompilerIrCallArgs)]
-  [index : i64]) : (& args ir.CompilerIrValue)
+(define (ipa-pack-call-arg [args : (& ir.CompilerIrCallArgs)] [index : i64]) : ir.CompilerIrValue
   (match args
     [(One a) a]
     [(Two pair)
       (if (= index 0)
-        (& pair.first)
-        (& pair.second))]
-    [(Array values) (& (array-ref values index))]
-    [(Sret values _) (& (array-ref values index))]
+        pair.first
+        pair.second)]
+    [(or (Array values) (Sret values _)) (array-ref values index)]
     [(Nil) (io.panic "ipa-pack: call arg index on empty call args")]))
 
 ;; Bitmask of packable params: kind in {1, 2}, distinct var IDs, never redefined
@@ -330,7 +327,7 @@
         (ipa-mask-has? mask p)
         (ir.compiler-ir-value-builder-push!
           (&mut vb)
-          (ir.compiler-ir-clone-value (ipa-pack-call-arg-borrow args p)))))
+          (ipa-pack-call-arg args p))))
     (let
       [vseq : ir.CompilerIrValueSeq (ir.compiler-ir-value-builder-to-seq vb)]
       (ir.compiler-ir-call-args-from-seq (& vseq)))))
@@ -441,7 +438,7 @@
         out
         (ir.CompilerIrInstr.Word
           w
-          (ir.compiler-ir-clone-value arg)
+          (deref arg)
           lane
           (ast.ty-node-persist (& ty))))
       (ipa-emit-store-slot! out nv ctx-addr slot (ir.CompilerIrValue.Var w) ty))))
@@ -784,7 +781,7 @@
                                 (let
                                   [pv : i64 (ipa-pack-param-var params p)]
                                   (unless
-                                    (match (ipa-pack-call-arg-borrow args p)
+                                    (match (ipa-pack-call-arg args p)
                                       [(Var av) (= av pv)]
                                       [_ false])
                                     (set!
@@ -902,7 +899,7 @@
                                                     (ipa-mask-has? used-g gp)))
                                                 (when
                                                   (and
-                                                    (match (ipa-pack-call-arg-borrow
+                                                    (match (ipa-pack-call-arg
                                                       args
                                                       gp)
                                                       [(Var av) (= av fv)]
@@ -956,9 +953,7 @@
                                         (unless
                                           (and
                                             (>= gp 0)
-                                            (match (ipa-pack-call-arg-borrow
-                                              args
-                                              gp)
+                                            (match (ipa-pack-call-arg args gp)
                                               [(Var av) (= av fv)]
                                               [_ false]))
                                           (set! (array-ref cand-alive j) false))))))]))))]
@@ -1302,7 +1297,7 @@
             cfg
             def-blk
             caller-vars
-            (ipa-pack-call-arg-borrow args p)
+            (& (ipa-pack-call-arg args p))
             target-blk))
         (set! out (bit-or out (ipa-mask-bit p)))))
     out))
@@ -2508,7 +2503,7 @@
         (let
           [s0 : i64 (ipa-plan-slot0 plan callee p)]
           [s1 : i64 (ipa-plan-slot1 plan callee p)]
-          [arg (ipa-pack-call-arg-borrow args p)]
+          [arg (ipa-pack-call-arg args p)]
           (match (ir.compiler-ir-param-seq-borrow callee-params p)
             [(Param _ pty _)
               (let
@@ -2520,11 +2515,11 @@
                       nv
                       ctx-addr
                       s0
-                      (ir.compiler-ir-clone-value arg)
+                      arg
                       (ast.ty-node-persist pty))]
                   [(= kind 2)
-                    (ipa-emit-fat-word-store! out nv ctx-addr s0 arg 0)
-                    (ipa-emit-fat-word-store! out nv ctx-addr s1 arg 1)]
+                    (ipa-emit-fat-word-store! out nv ctx-addr s0 (& arg) 0)
+                    (ipa-emit-fat-word-store! out nv ctx-addr s1 (& arg) 1)]
                   [else unit]))]))))))
 
 (define (ipa-build-scc-wrapper
@@ -2645,9 +2640,9 @@
             (when
               (and
                 (ipa-mask-has? mask p)
-                (match (ipa-pack-call-arg-borrow rep-args p)
+                (match (ipa-pack-call-arg rep-args p)
                   [(Var rv)
-                    (match (ipa-pack-call-arg-borrow args p)
+                    (match (ipa-pack-call-arg args p)
                       [(Var av) (!= rv av)]
                       [_ true])]
                   [_ true]))

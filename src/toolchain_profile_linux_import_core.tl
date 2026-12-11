@@ -18,6 +18,8 @@
   64)
 (define max-rows : i64
   32)
+(define max-search-roots : i64
+  32)
 (define max-observations : i64
   256)
 (define max-evidence-files : i64
@@ -288,7 +290,8 @@
   (match (array-ref request.roots root).role
     [(t.SysrootRoot) 0]
     [(t.CompilerRuntimeRoot) 1]
-    [(t.ToolsRoot) 2]))
+    [(t.ToolsRoot) 2]
+    [(t.LibrarySearchRoot) 3]))
 
 (define (check-header [request : (& r t.LinuxImportRequest)]) : Check
   (when
@@ -357,7 +360,7 @@
     (return
       (fail (t.LimitExceeded) "binding.roots" "root bindings exceed the bound")))
   (let
-    [counts : (Array i64 3) (make-array i64 3)]
+    [counts : (Array i64 4) (make-array i64 4)]
     (for [i (iterator.range 0 (array-length (& request.roots)))]
       (let
         [kind : i64 (root-kind request i)]
@@ -408,6 +411,71 @@
             (t.UnboundRoot)
             "binding.roots"
             "binding names an undeclared root or an empty host path")))))
+  (OkCheck))
+
+;: Default search rows name a declared root and the root itself or a
+;: normalized relative directory beneath it, at most once each. A library
+;: search root is only ever searched, never a file root, so every one of
+;: them must be named by a row.
+(define (check-search-roots [request : (& r t.LinuxImportRequest)]) : Check
+  (when
+    (> (array-length (& request.search-roots)) max-search-roots)
+    (return
+      (fail
+        (t.LimitExceeded)
+        "request.search-roots"
+        "search roots exceed the import bound")))
+  (for [i (iterator.range 0 (array-length (& request.search-roots)))]
+    (let
+      [row : (& r n.ProfileSearchRoot) (& (array-ref request.search-roots i))]
+      (when
+        (< (root-index request (& row.root-id)) 0)
+        (return
+          (fail
+            (t.InvalidRoot)
+            "request.search-roots.root-id"
+            (str_cat.str-cat
+              "search root names an undeclared root: "
+              (string.copy (& row.root-id))))))
+      (when
+        (not
+          (or
+            (= (string.string-length (& row.relative)) 0)
+            (core.relative? (& row.relative))))
+        (return
+          (fail
+            (t.PathTraversal)
+            "request.search-roots.relative"
+            "search root is not a normalized non-escaping relative path")))
+      (for [j (iterator.range 0 i)]
+        (let
+          [prior : (& r n.ProfileSearchRoot)
+            (& (array-ref request.search-roots j))]
+          (when
+            (and
+              (string.eq (& prior.root-id) (& row.root-id))
+              (string.eq (& prior.relative) (& row.relative)))
+            (return
+              (fail
+                (t.DuplicateRow)
+                "request.search-roots"
+                "search root is listed twice")))))))
+  (for [k (iterator.range 0 (array-length (& request.roots)))]
+    (when
+      (and
+        (= (root-kind request k) 3)
+        (not
+          (any? [i (iterator.range 0 (array-length (& request.search-roots)))]
+            (string.eq
+              (& (array-ref request.search-roots i).root-id)
+              (& (array-ref request.roots k).id)))))
+      (return
+        (fail
+          (t.InvalidRoot)
+          "request.roots.role"
+          (str_cat.str-cat
+            "library search root names no search row: "
+            (string.copy (& (array-ref request.roots k).id)))))))
   (OkCheck))
 
 ;; Returns the observation index agreeing with file `index` or an error.
@@ -1301,6 +1369,7 @@
   [binding : (& b t.LinuxImportBinding)]) : t.LinuxImportOutcome
   (try (check-header request))
   (try (check-roots request binding))
+  (try (check-search-roots request))
   (let
     [observed : (__tl_dyn-array i64)
       (__tl_make-array i64 (array-length (& request.files)))]

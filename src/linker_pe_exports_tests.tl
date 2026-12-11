@@ -115,14 +115,14 @@
     (add-directive! (&mut s) "foo,@2")
     (expect-error
       s
-      "export `foo`: conflicting ordinal: @1 (x.def:2:3) @2 (a.obj: section 4 .drectve bytes 0..14)"
+      "export \"foo\": conflicting ordinal: @1 (x.def:2:3) @2 (a.obj: section 4 .drectve bytes 0..14)"
       "ordinal conflict"))
   (let
     [s (with-def "lib" "EXPORTS\n  foo = a\n")]
     (add-directive! (&mut s) "foo=b")
     (expect-error
       s
-      "export `foo`: conflicting target: (x.def:2:3) (a.obj: section 4 .drectve bytes 0..13)"
+      "export \"foo\": conflicting target: (x.def:2:3) (a.obj: section 4 .drectve bytes 0..13)"
       "target conflict"))
   ;; An unwritten NONAME or PRIVATE is no constraint: a dllexport /EXPORT
   ;; coalesces with a NONAME .def entry.
@@ -146,7 +146,7 @@
     (add-directive! (&mut s) "foo,@2")
     (expect-error
       s
-      "export `foo`: conflicting ordinal: @1 (x.def:2:3) @2 (a.obj: section 4 .drectve bytes 0..14)"
+      "export \"foo\": conflicting ordinal: @1 (x.def:2:3) @2 (a.obj: section 4 .drectve bytes 0..14)"
       "NONAME does not hide an ordinal conflict"))
   (let
     [s (with-def "lib" "EXPORTS\n  foo DATA\n")]
@@ -155,7 +155,7 @@
       (policy.PackageExport "foo" "foo" ex.code-kind "pkg/ffi.tl" 1 1))
     (expect-error
       s
-      "export `foo`: conflicting kind: code (pkg/ffi.tl:1:1 (package C ABI)) data (x.def:2:3)"
+      "export \"foo\": conflicting kind: code (pkg/ffi.tl:1:1 (package C ABI)) data (x.def:2:3)"
       "kind conflict"))
   (let
     [s (with-def "lib" "EXPORTS\n  foo DATA\n")]
@@ -173,7 +173,7 @@
     (add-directive! (&mut s) "abc=y")
     (expect-error
       s
-      "export `abc`: conflicting target: (x.def:3:3) (a.obj: section 4 .drectve bytes 100..113)\nexport `zed`: conflicting ordinal: @1 (x.def:2:3) @2 (a.obj: section 4 .drectve bytes 0..14)"
+      "export \"abc\": conflicting target: (x.def:3:3) (a.obj: section 4 .drectve bytes 100..113)\nexport \"zed\": conflicting ordinal: @1 (x.def:2:3) @2 (a.obj: section 4 .drectve bytes 0..14)"
       "aggregated diagnostics"))
   ;; :export-symbol and other link-visible globals are not sources: only the
   ;; declared names appear.

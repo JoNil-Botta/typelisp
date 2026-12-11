@@ -2641,11 +2641,7 @@
       [(BackendArgMove dest _)
         (when
           (= (compiler-backend-parallel-reg-id-resource dest) want)
-          (return
-            (BackendSomeArgMove
-              (be_state.compiler-backend-global-array-element-shared-view
-                moves.slots
-                i))))]))
+          (return (BackendSomeArgMove (array-ref moves.slots i))))]))
   BackendNoArgMove)
 
 ;; Drops the FIRST move with this dest (the cons form returned the untouched
@@ -2664,9 +2660,7 @@
             (set! removed true)
             (compiler-backend-arg-move-push!
               (&mut out)
-              (be_state.compiler-backend-global-array-element-shared-view
-                moves.slots
-                i)))]))
+              (array-ref moves.slots i)))]))
     out))
 
 (define (compiler-backend-arg-move-list-redirect
@@ -2680,10 +2674,7 @@
       (compiler-backend-arg-move-seq-with-capacity moves.len)]
     (for [i (iterator.range 0 moves.len)]
       (let
-        [move : CompilerBackendArgMove
-          (be_state.compiler-backend-global-array-element-shared-view
-            moves.slots
-            i)]
+        [move : CompilerBackendArgMove (array-ref moves.slots i)]
         (match (& move)
           [(BackendArgMove dest source)
             (compiler-backend-arg-move-push!
@@ -6064,7 +6055,7 @@
   [var : i64]
   [replacement : (& compiler_ir_types.CompilerIrValue)]) : be_state.CompilerBackendPhiSource
   (if (compiler-backend-phi-source-is-var? source var)
-    (Value (owned_view.compiler-owned-reference-shared-view replacement))
+    (Value (deref replacement))
     source))
 
 (define (compiler-backend-phi-copy-list-has-source-var?
@@ -9296,8 +9287,7 @@
                               return-count
                               (Some
                                 (if forward-move?
-                                  (owned_view.compiler-owned-reference-shared-view
-                                    moved-src)
+                                  (deref moved-src)
                                   incoming))
                               assignments
                               vars
@@ -9613,7 +9603,7 @@
             ;; still require the typed narrowing path unless they are 8 bytes.
             (if (if (string.eq dst-home "")
               false
-              (match (& src)
+              (match src
                 [(Var _) true]
                 [_
                   (=

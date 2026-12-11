@@ -1,6 +1,7 @@
 ;; The optimizer's dense copy environment retains immutable snapshots until
 ;; an explicit truncate declares every longer snapshot of that lineage dead.
 (import stdlib.iterator)
+(import compiler_ir_types as ir)
 (import compiler_optimize as opt)
 (import compiler_owned_view as owned_view)
 (import stdlib.test)
@@ -163,7 +164,11 @@
       (test.assert-i64-eq g group "wide group")
       (test.assert-i64-eq w word "wide index")
       (match value
-        [(String actual) (test.assert-string-eq actual text "wide descriptor")]
+        [(String actual)
+          (test.assert-string-eq
+            (& (ir.compiler-ir-payload-text actual))
+            text
+            "wide descriptor")]
         [_ (test.assert-true false "expected string descriptor")])]
     [_ (test.assert-true false "expected pack-word entry")]))
 
@@ -176,12 +181,18 @@
         s
         (opt.opt-copy-env-push
           s
-          (opt.OptCopyEntry.PackWord index (+ index 1) (String (box "arena"))))))
+          (opt.OptCopyEntry.PackWord
+            index
+            (+ index 1)
+            (String (ir.compiler-ir-payload "arena"))))))
     (let
       [fork
         (opt.opt-copy-env-push
           (copy-test-prefix (& s) 2)
-          (opt.OptCopyEntry.PackWord 90 91 (String (box "fork"))))]
+          (opt.OptCopyEntry.PackWord
+            90
+            91
+            (String (ir.compiler-ir-payload "fork"))))]
       (test.assert-i64-eq s.len 9 "original length")
       (test.assert-i64-eq fork.len 3 "fork length")
       (copy-test-wide-entry (& s) 8 8 9 "arena")

@@ -558,14 +558,19 @@
       (tli.TliCompactValue.F64Bits (cast bits : i64))]
     [(ir.CompilerIrValue.Bool b) (tli.TliCompactValue.Bool b)]
     [(ir.CompilerIrValue.Char c) (tli.TliCompactValue.Char (cast c : i64))]
-    [(ir.CompilerIrValue.String s) (tli.TliCompactValue.String (string.copy s))]
+    [(ir.CompilerIrValue.String s)
+      (tli.TliCompactValue.String
+        (string.copy (& (ir.compiler-ir-payload-text s))))]
     [(ir.CompilerIrValue.StrDesc s)
-      (tli.TliCompactValue.StrDesc (string.copy s))]
+      (tli.TliCompactValue.StrDesc
+        (string.copy (& (ir.compiler-ir-payload-text s))))]
     [(ir.CompilerIrValue.Bytes s)
-      (tli.TliCompactValue.Bytes (tli-compact-bytes-from-string s))]
+      (tli.TliCompactValue.Bytes
+        (tli-compact-bytes-from-string (& (ir.compiler-ir-payload-text s))))]
     [(ir.CompilerIrValue.Unit) (tli.TliCompactValue.Unit)]
     [(ir.CompilerIrValue.StaticArray s)
-      (tli.TliCompactValue.StaticArray (tli-compact-bytes-from-string s))]
+      (tli.TliCompactValue.StaticArray
+        (tli-compact-bytes-from-string (& (ir.compiler-ir-payload-text s))))]
     [(ir.CompilerIrValue.RuntimeGlobal _)
       (set! st.ok? false)
       (tli.TliCompactValue.Unit)]))
@@ -1242,13 +1247,16 @@
                         [(ir.CompilerIrValue.Char c)
                           (tli.TliCompactValue.Char (cast c : i64))]
                         [(ir.CompilerIrValue.String s)
-                          (tli.TliCompactValue.String (string.copy s))]
+                          (tli.TliCompactValue.String
+                            (string.copy (& (ir.compiler-ir-payload-text s))))]
                         [(ir.CompilerIrValue.Bytes s)
                           (tli.TliCompactValue.Bytes
-                            (tli-compact-bytes-from-string s))]
+                            (tli-compact-bytes-from-string
+                              (& (ir.compiler-ir-payload-text s))))]
                         [(ir.CompilerIrValue.StaticArray s)
                           (tli.TliCompactValue.StaticArray
-                            (tli-compact-bytes-from-string s))]
+                            (tli-compact-bytes-from-string
+                              (& (ir.compiler-ir-payload-text s))))]
                         [_ (tli.TliCompactValue.Unit)])]
                     (global_vec.push-ref!
                       (&mut out-globals)
@@ -1913,14 +1921,16 @@
     [(tli.TliCompactValue.Bool b) (ir.CompilerIrValue.Bool b)]
     [(tli.TliCompactValue.Char c) (ir.CompilerIrValue.Char (cast c : char))]
     [(tli.TliCompactValue.String s)
-      (ir.CompilerIrValue.String (box (string.copy s)))]
+      (ir.CompilerIrValue.String (ir.compiler-ir-payload s))]
     [(tli.TliCompactValue.StrDesc s)
-      (ir.CompilerIrValue.StrDesc (box (string.copy s)))]
+      (ir.CompilerIrValue.StrDesc (ir.compiler-ir-payload s))]
     [(tli.TliCompactValue.Bytes raw)
-      (ir.CompilerIrValue.Bytes (box (tli-compact-string-from-bytes raw)))]
+      (ir.CompilerIrValue.Bytes
+        (ir.compiler-ir-payload (& (tli-compact-string-from-bytes raw))))]
     [(tli.TliCompactValue.Unit) (ir.CompilerIrValue.Unit)]
     [(tli.TliCompactValue.StaticArray raw)
-      (ir.CompilerIrValue.StaticArray (box (tli-compact-string-from-bytes raw)))]))
+      (ir.CompilerIrValue.StaticArray
+        (ir.compiler-ir-payload (& (tli-compact-string-from-bytes raw))))]))
 
 (define (tli-compact-dec-call-args [args : (& tli.TliCompactCallArgs)]) : ir.CompilerIrCallArgs
   (let

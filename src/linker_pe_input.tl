@@ -148,6 +148,7 @@
           [(AlternateName from to) (try (rc.alternate! policy g from to at))]
           [(FailIfMismatch key value)
             (try (rc.mismatch! policy g key value at))]
+          [(Export _) (rc.export! policy (dr.clone-coff-directive-record r))]
           [_
             (return
               (Err

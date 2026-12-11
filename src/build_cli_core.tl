@@ -9189,7 +9189,6 @@
   (defstruct BuildPackageLintSession
     (state compiler_check_core.CompilerCheckObserverState)
     (collector lint_driver_core.SelfhostLintMustUseCollector)
-    (source String)
     ;; The published findings as the lint stamp stores them, once the gate
     ;; passed.
     (rendered String)))
@@ -9208,15 +9207,16 @@
       (replace!
         session.state
         compiler_check_core.CompilerCheckObserverState.Idle))
+    (lint_driver_core.selfhost-lint-collector-finish-unsafe!
+      (&mut session.collector)
+      true)
     (let
       [report : check_cli_core.SelfhostCheckLintReport
-        (check_cli_core.selfhost-check-lint-report
+        (check_cli_core.selfhost-check-package-lint-report
           lint
           (replace!
             session.collector
-            (lint_driver_core.selfhost-lint-must-use-collector path))
-          path
-          (& session.source))]
+            (lint_driver_core.selfhost-lint-must-use-collector path)))]
       (check_cli_core.selfhost-check-print-lint
         (string.copy (& report.rendered)))
       (set! session.rendered (build-package-lint-stamp-findings (& report)))
@@ -9230,16 +9230,26 @@
     [check-closure : bool])
     (:cold) : ResultBuildPackageEmit
     (let
-      [source : String
-        (match (load.compiler-load-session-try-read-source-text
-          (& request.entry-path))
-          [(OkIoString text) text]
-          [(ErrIoString _) ""])]
+      ;; As `check` lints its package: a configured lint collects every
+      ;; package source the one check reaches.
       [collector : lint_driver_core.SelfhostLintMustUseCollector
-        (check_cli_core.selfhost-check-must-use-collector
+        (check_cli_core.selfhost-check-package-lint-collector
           (& request.lint)
           (& request.entry-path)
-          (& source))]
+          (& request.manifest-path)
+          (& request.manifest-dir)
+          (& request.manifest)
+          (& request.resolved.values)
+          (&
+            (lint_driver_core.selfhost-lint-package-import-roots
+              (& request.entry-path)
+              (& request.manifest-dir)
+              (& request.resolved.stdlib-bindings)))
+          (cfg_core.compiler-cfg-snapshot-to-env (& request.compile-cfgs)))]
+      [_track : unit
+        (lint_driver_core.selfhost-lint-collector-track-unsafe!
+          (&mut collector)
+          (tc_core.tc-job-state-unused-unsafe scope.state.typecheck-state))]
       [facts-arena : arena.Arena (arena.make)]
       [state : compiler_check_core.CompilerCheckObserverState
         (compiler_check_core.compiler-check-observer-begin!
@@ -9247,10 +9257,9 @@
           (check_cli_core.selfhost-check-must-use-observer
             (& request.lint)
             (& collector)
-            (& request.entry-path)
             (arena.raw-handle facts-arena)))]
       [session : BuildPackageLintSession
-        (BuildPackageLintSession state collector source "")]
+        (BuildPackageLintSession state collector "")]
       [released : i64
         (unsafe
           (cast (ptr->int (__tl_array-data scope.released)) : i64))]
@@ -9266,7 +9275,11 @@
       (unless
         (unsafe
           (ptr-read (int->ptr (cast released : u64) : (Ptr bool))))
-        (compiler_check_core.compiler-check-observer-abandon! session.state))
+        (begin
+          (compiler_check_core.compiler-check-observer-abandon! session.state)
+          (lint_driver_core.selfhost-lint-collector-finish-unsafe!
+            (&mut session.collector)
+            false)))
       (arena.destroy-safe! facts-arena)
       result)))
 
@@ -10894,7 +10907,6 @@
       (check_cli_core.selfhost-check-must-use-observer
         (& lint)
         (& collector)
-        (& source)
         (arena.raw-handle facts-arena))]
     [state : (__tl_dyn-array BuildSourceLint)
       (__tl_make-array

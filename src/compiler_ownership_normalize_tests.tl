@@ -174,7 +174,7 @@
 ;; The return consumes the scope result after its marker has been written.
 ;; Feed the production normalizer a tagged allocation, varying only which
 ;; authority it belongs to. No source program or storage access is involved.
-(define (normalize-test-lexical-authority? [local? : bool]) : bool
+(define (normalize-test-lexical-authority? [local? : bool] [verify-ir? : bool]) : bool
   (let
     [intern : ci.InternCompatState (ci.intern-compat-state-new)]
     [literal : i64 (ci.intern-compat-state-intern (&mut intern) "payload")]
@@ -210,6 +210,9 @@
         (normalize-test-one value))]
     [variances : norm.OwnershipNormalizeVariances
       (norm.ownership-normalize-variances-empty)]
+    [limits : norm.OwnershipNormalizeLimits
+      (norm.ownership-normalize-default-limits)]
+    (set! limits.verify-ir? verify-ir?)
     (set! store.lender-sites 1)
     (set!
       variances.lenders
@@ -229,7 +232,7 @@
       (__tl_make-array norm.OwnershipNormalizeProduct 0)
       variances
       (norm.ownership-normalize-global-writes-empty)
-      (norm.ownership-normalize-default-limits))
+      limits)
       [(norm.OwnershipNormalizeResult.Ok _) (not local?)]
       [(norm.OwnershipNormalizeResult.Err
           (norm.OwnershipNormalizeFailure.Core failure))
@@ -243,11 +246,20 @@
 (test
   ownership-lexical-authority
   (test.assert-true
-    (normalize-test-lexical-authority? true)
+    (normalize-test-lexical-authority? true false)
     "return demands the ended lexical authority")
   (test.assert-true
-    (normalize-test-lexical-authority? false)
+    (normalize-test-lexical-authority? false false)
     "return is independent of the lexical authority"))
+
+(test
+  ownership-normalize-verify-ir
+  (test.assert-true
+    (normalize-test-lexical-authority? true true)
+    "--verify-ir runs full validation and rejects lexical authority failure")
+  (test.assert-true
+    (normalize-test-lexical-authority? false true)
+    "--verify-ir runs full validation and accepts valid normalized body"))
 
 ;; A conditional RHS is the only initializer of x. Reading x afterwards must
 ;; fail; eager normalization would incorrectly certify this body. Shadow's

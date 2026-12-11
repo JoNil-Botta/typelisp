@@ -9,6 +9,7 @@
 (import linker_pe_icf as icf)
 (import linker_pe_imports as imp)
 (import linker_pe_input as input)
+(import linker_pe_exports as ex)
 (import linker_pe_layout as layout)
 (import linker_pe_resolve as resolve)
 (import linker_pe_static as linker)
@@ -16,6 +17,7 @@
 (import linker_static_graph as graph)
 (import stdlib.byte_buf as buf)
 (import stdlib.byte_le as le)
+(import stdlib.format)
 (import stdlib.iterator)
 (import stdlib.string)
 (import stdlib.test)
@@ -89,10 +91,11 @@
         (linker.VerifiedImage
           (buf.new)
           0
-          (layout.TlsClaim 0 0 0 0)
+          (layout.TlsClaim 0 0 0 0 0)
           0
           (reloc.fixed)
-          (linker.Selection.Omitted)))]))
+          (linker.Selection.Omitted)
+          (layout.directories)))]))
 
 (define (bytes-of [l : (& Linked)]) : (__tl_dyn-array u8)
   (buf.to-array (buf.from-bytes (buf.as-bytes (& l.image.bytes)))))
@@ -118,7 +121,8 @@
     l.image.entry
     (& l.image.tls)
     l.image.thunk
-    (& l.image.relocations))
+    (& l.image.relocations)
+    (& (ex.none)))
     [(Ok) ""]
     [(Err why) why]))
 
@@ -284,7 +288,7 @@
       (+ layout.pe 22)
       2
       0x23
-      "invalid PE32+ console headers")
+      "invalid PE header Characteristics at +0x56: found 0x23, expected a rebasing profile coherent with DllCharacteristics")
     (le.set-u16! (&mut out) (+ layout.optional 70) 0x100)
     (rejects
       (&mut out)
@@ -380,11 +384,94 @@
           (+ at 32)
           4
           4
-          "invalid PE static TLS directory")
+          "invalid PE static TLS directory: SizeOfZeroFill")
         (rejects
           (&mut out)
           (& l)
           (+ at 8)
           8
           (+ layout.base-va start 4)
-          "invalid PE static TLS directory"))]))
+          "invalid PE static TLS directory: raw data bounds"))]))
+
+;; Each mutated header field fails with its own name, offset and found value.
+(test
+  pe-header-field-mutations
+  (let
+    [l (linked (reloc.Dynamic))]
+    [out (bytes-of (& l))]
+    [o layout.optional]
+    [t layout.table]
+    [names : (Array String 15)
+      (array
+        "DOS header"
+        "e_lfanew"
+        "Machine"
+        "TimeDateStamp"
+        "SectionAlignment"
+        "FileAlignment"
+        "CheckSum"
+        "Subsystem"
+        "LoaderFlags"
+        "NumberOfRvaAndSizes"
+        "SizeOfHeaders"
+        "section 0 Name"
+        ".text VirtualAddress"
+        ".text Characteristics"
+        "SizeOfCode")]
+    [offsets : (Array i64 15)
+      (array
+        2
+        60
+        (+ layout.pe 4)
+        (+ layout.pe 8)
+        (+ o 32)
+        (+ o 36)
+        (+ o 64)
+        (+ o 68)
+        (+ o 104)
+        (+ o 108)
+        (+ o 60)
+        t
+        (+ t 12)
+        (+ t 36)
+        (+ o 4))]
+    [widths : (Array i64 15) (array 2 4 2 4 4 4 4 2 4 4 4 4 4 4 4)]
+    [values : (Array i64 15)
+      (array
+        1
+        0x80
+        0x14c
+        1
+        0x2000
+        0x400
+        1
+        2
+        1
+        15
+        0x1000
+        0x58585858
+        0x2000
+        0xe0000020
+        0)]
+    (for [i (iterator.range 0 15)]
+      (let
+        [at (array-ref offsets i)]
+        [value (array-ref values i)]
+        [old (le.read-u32 (& out) at)]
+        (if (= (array-ref widths i) 2)
+          (le.set-u16! (&mut out) at value)
+          (le.set-u32! (&mut out) at value))
+        (let
+          [why (verdict (& out) (& l))]
+          [prefix
+            (format.format
+              "invalid PE header {} at +{:#x}: found {:#x}, expected"
+              (string.copy (& (array-ref names i)))
+              at
+              (if (= i 11)
+                (le.read-u64 (& out) at)
+                value))]
+          (test.assert-true
+            (string.is-string-prefix-at (& why) (& prefix) 0)
+            why))
+        (le.set-u32! (&mut out) at old)))))

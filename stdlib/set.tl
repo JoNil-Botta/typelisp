@@ -30,9 +30,6 @@
 (import stdlib.checked_size)
 
 ;; lint-allow: unused-import
-(import stdlib.debug_unordered_hook)
-
-;; lint-allow: unused-import
 (import stdlib.string)
 
 ;: Emit a generated hash set module for key type `T`.
@@ -153,12 +150,15 @@
             `(define (hash-key [key : (& key ,T)]) : i64
               (key_hash.hash key))])]
       [unit-type : comptime.Expr (comptime.type-expr T)]
-      ;; Debug prints values ordered by their rendered bytes, never by bucket.
-      ;; A program that never loads stdlib.format never expands the hook.
+      ;; Debug is rendered on demand by stdlib.format from the module's own
+      ;; `len`, `next-occupied` and `slots`. Its format-free byte ordering
+      ;; loads once, with the first collection a formatting program builds.
       [debug-decls : comptime.ExprList
-        (if (comptime.module-value? "stdlib.format" "debug-hook-tail")
+        (if (if (comptime.module-value? "stdlib.format" "debug-hook-tail")
+          (not (comptime.module-value? "stdlib.debug_unordered" "record-order"))
+          false)
           (comptime.expr-list-cons
-            `(stdlib.debug_unordered_hook.debug-hook ,T ,T "set")
+            `(import stdlib.debug_unordered)
             (comptime.expr-list-empty))
           (comptime.expr-list-empty))]
       [string-imports : comptime.ExprList

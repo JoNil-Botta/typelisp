@@ -1330,9 +1330,12 @@ sc_ledger_walk_line() {
             fi
             ;;
     esac
-    # A merge of the reviewed gap list without its own entry is reconstructed
-    # by this ledger (sc_ledger_listed_entries).
-    if [ "$_slwl_entry" != present ] && [ "$SC_RUN_STATUS" != api-error ] && sc_listed_gap "$_slwl_x"; then
+    # A merge without its own entry is reconstructed by this ledger
+    # (sc_ledger_listed_entries) when the reviewed gap list names it or its
+    # push run was coalesced (sc_run_coalesced): a merge burst cancelled it
+    # before its measurement started.
+    if [ "$_slwl_entry" != present ] && [ "$SC_RUN_STATUS" != api-error ] &&
+        { [ "$SC_RUN_COALESCED" = yes ] || sc_listed_gap "$_slwl_x"; }; then
         _slwl_entry=listed
     fi
     printf '%s\tyes\t%s\t%s\t%s\n' "$_slwl_x" "$_slwl_account" "$_slwl_entry" "$_slwl_checkpoint"

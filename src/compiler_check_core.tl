@@ -314,27 +314,55 @@
         (cdiag.compiler-diagnostic-list-get incoming index)
         sorted))))
 
-(define (compiler-check-result-with-parse-diagnostics
+;; The job's configured per-root error limit (`--max-errors`).
+(define (compiler-check-error-limit [job-state : tc.TcJobState]) : i64
+  (cdiag.compiler-error-budget-limit (tc.tc-job-state-error-budget job-state)))
+
+(define (compiler-check-diagnostics-within-budget
+  [diagnostics : cdiag.CompilerDiagnosticList]
+  [budget : cdiag.CompilerErrorBudget])
+  (:cold) : (Box cdiag.CompilerDiagnosticList)
+  (let
+    [owned : cdiag.CompilerDiagnosticList diagnostics]
+    (cdiag.compiler-error-budget-apply! budget (&mut owned))
+    (box owned)))
+
+;; A root's parse errors join its check errors in source order, and its error
+;; budget applies once to that stream.
+(define (compiler-check-result-within-budget
   [parse-diagnostics : cdiag.CompilerDiagnosticList]
+  [budget : cdiag.CompilerErrorBudget]
   [result : ResultCompilerCheck])
   (:cold) : ResultCompilerCheck
-  (if (= (cdiag.compiler-diagnostic-list-count parse-diagnostics) 0)
-    result
-    (let
-      [count : i64 (cdiag.compiler-diagnostic-list-count parse-diagnostics)]
-      [owned-parse : cdiag.CompilerDiagnosticList
-        (cdiag.compiler-diagnostic-list-with-capacity count)]
-      (for [index (iterator.range 0 count)]
-        (cdiag.compiler-diagnostic-list-push!
-          (&mut owned-parse)
-          (cdiag.compiler-diagnostic-list-get parse-diagnostics index)))
-      (match result
-        [(Ok _ advisories) (Err (box owned-parse) advisories)]
-        [(Err semantic-diagnostics advisories)
-          (compiler-check-diagnostic-list-insert-all-source-order
-            (deref semantic-diagnostics)
-            (&mut owned-parse))
-          (Err (box owned-parse) advisories)]))))
+  (let
+    [count : i64 (cdiag.compiler-diagnostic-list-count parse-diagnostics)]
+    [owned-parse : cdiag.CompilerDiagnosticList
+      (cdiag.compiler-diagnostic-list-with-capacity count)]
+    (for [index (iterator.range 0 count)]
+      (cdiag.compiler-diagnostic-list-push!
+        (&mut owned-parse)
+        (cdiag.compiler-diagnostic-list-get parse-diagnostics index)))
+    (match result
+      [(Ok summary advisories)
+        (if (= count 0)
+          (Ok summary advisories)
+          (Err
+            (compiler-check-diagnostics-within-budget owned-parse budget)
+            advisories))]
+      [(Err semantic-diagnostics advisories)
+        (if (= count 0)
+          (Err
+            (compiler-check-diagnostics-within-budget
+              (deref semantic-diagnostics)
+              budget)
+            advisories)
+          (begin
+            (compiler-check-diagnostic-list-insert-all-source-order
+              (deref semantic-diagnostics)
+              (&mut owned-parse))
+            (Err
+              (compiler-check-diagnostics-within-budget owned-parse budget)
+              advisories)))])))
 
 (define (compiler-check-reset-pools!)
   (:cold) : unit
@@ -531,8 +559,9 @@
               No
               cfgs
               parse-identity))]
-        (compiler-check-result-with-parse-diagnostics
+        (compiler-check-result-within-budget
           (deref diagnostics)
+          (tc.tc-job-state-error-budget job-state)
           (compiler-check-loaded-with-prelude
             path
             prelude-decls
@@ -568,7 +597,12 @@
             cache-scope
             job-state)
             [(Ok summary advisories) (Ok summary owned-paths advisories)]
-            [(Err diag advisories) (Err diag advisories)])))]
+            [(Err diag advisories)
+              (Err
+                (compiler-check-diagnostics-within-budget
+                  (deref diag)
+                  (tc.tc-job-state-error-budget job-state))
+                advisories)])))]
     [(Err diag)
       (begin
         (cfg compile-profile (compiler-check-profile-finish "load"))
@@ -661,8 +695,9 @@
             (& deps)
             cfgs
             parse-identity)]
-        (compiler-check-result-with-parse-diagnostics
+        (compiler-check-result-within-budget
           (deref diagnostics)
+          (tc.tc-job-state-error-budget job-state)
           (compiler-check-loaded-with-prelude
             path
             prelude-decls
@@ -856,6 +891,9 @@
   (begin
     (compiler-check-entry-reset-pools! (& entry))
     (tc.tc-job-state-reset-advisories! job-state)
+    (cdiag.compiler-error-budget-begin!
+      (tc.tc-job-state-error-budget job-state)
+      error-limit)
     (cfg compile-profile (compiler-check-profile-start))
     (match (compiler-check-package-open-tli-and-deps!
       (& path)
@@ -922,7 +960,7 @@
     (cfg_core.compiler-cfg-snapshot-to-env (& config.cfgs))
     (& config.graph)
     (tc.tc-serial-job-state)
-    cdiag.compiler-error-budget-default
+    (compiler-check-error-limit (tc.tc-serial-job-state))
     CompilerCheckPreparation.Unchanged))
 
 (define (compiler-check-package-begin! [job-state : tc.TcJobState])
@@ -930,6 +968,9 @@
   (begin
     (compiler-check-reset-pools!)
     (tc.tc-job-state-reset-advisories! job-state)
+    (cdiag.compiler-error-budget-begin!
+      (tc.tc-job-state-error-budget job-state)
+      (compiler-check-error-limit job-state))
     (cfg compile-profile (compiler-check-profile-start))))
 
 (define (compiler-check-package-loaded
@@ -1035,7 +1076,7 @@
             request.stdlib-roots
             parse-cfgs
             job
-            cdiag.compiler-error-budget-default
+            (compiler-check-error-limit job)
             prepare)]
         [(PreparedPackageSource path entry manifest-dir deps graph prepare)
           (compiler-check-package-source-prepared
@@ -1047,7 +1088,7 @@
             parse-cfgs
             (& graph)
             job
-            cdiag.compiler-error-budget-default
+            (compiler-check-error-limit job)
             prepare)]
         [(File path)
           (compiler-check-source-with-roots-and-cfg-and-job-state
@@ -1084,6 +1125,9 @@
   (begin
     (compiler-check-entry-reset-pools! (& entry))
     (tc.tc-job-state-reset-advisories! job-state)
+    (cdiag.compiler-error-budget-begin!
+      (tc.tc-job-state-error-budget job-state)
+      error-limit)
     (cfg compile-profile (compiler-check-profile-start))
     (match (tli_cli.tli-open-catalog-for-session!
       (& (compiler_load.compiler-load-serial-test-session-state))
@@ -1145,7 +1189,7 @@
     stdlib-roots
     cfgs
     job-state
-    cdiag.compiler-error-budget-default
+    (compiler-check-error-limit job-state)
     CompilerCheckPreparation.Unchanged))
 
 (define (compiler-check-source-in-project

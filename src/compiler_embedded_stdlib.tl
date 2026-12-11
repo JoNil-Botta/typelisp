@@ -145,7 +145,7 @@
     (set! i (shl words 3))
     (while (< i n)
       (let
-        [byte : u64 (cast (__tl_string_ref src i) : u64)]
+        [byte : u64 (cast (string.string-ref src i) : u64)]
         (set!
           a
           (*
@@ -380,12 +380,19 @@
 (define (compiler-embedded-stdlib-suffix-at [index : i64]) : String
   (payload.compiler-embedded-stdlib-payload-suffix-at index))
 
-;; Whether `c` ends an atom: whitespace or one of `()[]";`. Most source bytes
-;; are letters, past `;`, so they take the two-compare branch.
+;; Whether `c` ends an atom: whitespace or one of `()[]";'`,`. Most source
+;; bytes are letters, past `;`, so they take the three-compare branch.
 (define (compiler-embedded-stdlib-delimiter? [c : char]) : bool
   (if (> c ';')
-    (or (= c '[') (= c ']'))
-    (or (lexer.is-space c) (= c '(') (= c ')') (= c '"') (= c ';'))))
+    (or (= c '[') (= c ']') (= c '`'))
+    (or
+      (lexer.is-space c)
+      (= c '(')
+      (= c ')')
+      (= c '"')
+      (= c ';')
+      (= c '\'')
+      (= c ','))))
 
 ;; The end of the atom starting at `start`: the first delimiter, or `n`.
 (define (compiler-embedded-stdlib-atom-end
@@ -396,7 +403,7 @@
     [j : i64 start]
     [keep : bool true]
     (while (and keep (< j n))
-      (if (compiler-embedded-stdlib-delimiter? (__tl_string_ref src j))
+      (if (compiler-embedded-stdlib-delimiter? (string.string-ref src j))
         (set! keep false)
         (+= j 1)))
     j))
@@ -420,7 +427,7 @@
     [j : i64 start]
     [keep : bool true]
     (while (and keep (< j n))
-      (if (lexer.is-space (__tl_string_ref src j))
+      (if (lexer.is-space (string.string-ref src j))
         (+= j 1)
         (set! keep false)))
     j))
@@ -448,53 +455,42 @@
     [j : i64 (+ start 1)]
     (if (and
       (< j end)
-      (or (= (__tl_string_ref src j) ':') (= (__tl_string_ref src j) '#')))
+      (or (= (string.string-ref src j) ':') (= (string.string-ref src j) '#')))
       true
       (begin
-        (while (and (< j end) (= (__tl_string_ref src j) ';'))
+        (while (and (< j end) (= (string.string-ref src j) ';'))
           (+= j 1))
-        (while (and (< j end) (= (__tl_string_ref src j) ' '))
+        (while (and (< j end) (= (string.string-ref src j) ' '))
           (+= j 1))
         (let
           [k : i64 j]
           (while (and
             (< k end)
             (let
-              [c : char (__tl_string_ref src k)]
+              [c : char (string.string-ref src k)]
               (or
                 (and (>= c 'a') (<= c 'z'))
                 (and (> k j) (>= c '0') (<= c '9'))
                 (and (> k j) (= c '-')))))
             (+= k 1))
-          (not (and (> k j) (< k end) (= (__tl_string_ref src k) ':'))))))))
+          (not (and (> k j) (< k end) (= (string.string-ref src k) ':'))))))))
 
-;; What the top-level form whose `(` precedes `start` is: 1 an inline
-;; `(test ...)`, 2 a `(cfg test ...)` (blanked only with exactly one body), 0
-;; anything else.
-(define (compiler-embedded-stdlib-inline-test-head
+;; Whether the top-level form whose `(` precedes `start` is an inline
+;; `(test ...)`.
+(define (compiler-embedded-stdlib-inline-test-head?
   [src : (& src str)]
   [start : i64]
-  [n : i64]) : i64
+  [n : i64]) : bool
   (let
     [head : i64 (compiler-embedded-stdlib-skip-space src start n)]
-    [head-end : i64 (compiler-embedded-stdlib-atom-end src head n)]
-    (cond
-      [(compiler-embedded-stdlib-atom-is? src head head-end "test") 1]
-      [(compiler-embedded-stdlib-atom-is? src head head-end "cfg")
-        (let
-          [predicate : i64 (compiler-embedded-stdlib-skip-space src head-end n)]
-          (if (compiler-embedded-stdlib-atom-is?
-            src
-            predicate
-            (compiler-embedded-stdlib-atom-end src predicate n)
-            "test")
-            2
-            0))]
-      [else 0])))
+    (compiler-embedded-stdlib-atom-is?
+      src
+      head
+      (compiler-embedded-stdlib-atom-end src head n)
+      "test")))
 
 ;; What the payload drops from a source, as byte ranges whose line breaks
-;; alone are kept: each top-level inline test, every `(test ...)` form and
-;; every `(cfg test BODY)` form with exactly one body (#8713); and each
+;; alone are kept: each top-level inline `(test ...)` form (#8713); and each
 ;; non-directive comment (prose or `;:`/`;#` doc) outside those forms along
 ;; with its immediately preceding horizontal whitespace before its line break.
 (defenum CompilerEmbeddedStdlibTestRanges
@@ -538,33 +534,23 @@
     [line-has-code : bool false]
     [depth : i64 0]
     [start : i64 -1]
-    [kind : i64 0]
-    [elements : i64 0]
+    [in-test : bool false]
     [valid : bool true]
     [ranges : (__tl_dyn-array i64) (__tl_make-array i64 16)]
     [count : i64 0]
     (while (and valid (< i n))
       (let
-        [c : char (__tl_string_ref src i)]
+        [c : char (string.string-ref src i)]
         (cond
           [(not (compiler-embedded-stdlib-delimiter? c))
             (set! line-has-code true)
-            (if (= c '\'')
-              (match (lexer.apostrophe-char-literal-result src i n)
-                [(Ok _ end)
-                  (when (= depth 1) (+= elements 1))
-                  (set! i end)]
-                [(No) (+= i 1)]
-                [(Err _) (set! valid false)])
-              (begin
-                (when (= depth 1) (+= elements 1))
-                (set! i (compiler-embedded-stdlib-atom-end src (+ i 1) n))))]
+            (set! i (compiler-embedded-stdlib-atom-end src (+ i 1) n))]
           [(lexer.is-space c)
             (let
               [j : i64 i]
-              (while (and (< j n) (lexer.is-space (__tl_string_ref src j)))
+              (while (and (< j n) (lexer.is-space (string.string-ref src j)))
                 (when
-                  (= (__tl_string_ref src j) '\n')
+                  (= (string.string-ref src j) '\n')
                   (set! line-start (+ j 1))
                   (set! line-has-code false))
                 (+= j 1))
@@ -573,12 +559,12 @@
             (let
               [end : i64 (compiler-embedded-stdlib-comment-end src (+ i 1) n)]
               [cut : i64
-                (if (and (> end i) (= (__tl_string_ref src (- end 1)) '\r'))
+                (if (and (> end i) (= (string.string-ref src (- end 1)) '\r'))
                   (- end 1)
                   end)]
               (when
                 (and
-                  (or (= depth 0) (= kind 0))
+                  (not in-test)
                   (compiler-embedded-stdlib-prose-comment? src i cut))
                 (let
                   [drop-start : i64
@@ -589,7 +575,7 @@
                         (while (and
                           (> ws line-start)
                           (let
-                            [prev : char (__tl_string_ref src (- ws 1))]
+                            [prev : char (string.string-ref src (- ws 1))]
                             (or (= prev ' ') (= prev '\t'))))
                           (-= ws 1))
                         ws))]
@@ -606,20 +592,31 @@
               (set! i end))]
           [(= c '"')
             (set! line-has-code true)
-            (when (= depth 1) (+= elements 1))
             (match (lexer.scan-str-end-result src (+ i 1) n)
               [(Ok end) (set! i (+ end 1))]
               [(Err _) (set! valid false)])]
+          [(= c '\'')
+            (set! line-has-code true)
+            (match (lexer.apostrophe-char-literal-result src i n)
+              [(Ok _ end) (set! i end)]
+              [(No) (+= i 1)]
+              [(Err _ _) (set! valid false)])]
+          [(= c '`')
+            (set! line-has-code true)
+            (+= i 1)]
+          [(= c ',')
+            (set! line-has-code true)
+            (if (and (< (+ i 1) n) (= (string.string-ref src (+ i 1)) '@'))
+              (+= i 2)
+              (+= i 1))]
           [(or (= c '(') (= c '['))
             (set! line-has-code true)
-            (when (= depth 1) (+= elements 1))
             (when
               (and (= depth 0) (= c '('))
               (set! start i)
               (set!
-                kind
-                (compiler-embedded-stdlib-inline-test-head src (+ i 1) n))
-              (set! elements 0))
+                in-test
+                (compiler-embedded-stdlib-inline-test-head? src (+ i 1) n)))
             (+= depth 1)
             (+= i 1)]
           [else
@@ -629,21 +626,23 @@
               [(< depth 0) (set! valid false)]
               [(and (= depth 0) (>= start 0))
                 (when
-                  (or (= kind 1) (and (= kind 2) (= elements 3)))
+                  in-test
                   (set!
                     ranges
                     (compiler-embedded-stdlib-ranges-push ranges count start i))
                   (+= count 1))
-                (set! start -1)]
+                (set! start -1)
+                (set! in-test false)]
               [else unit])
             (+= i 1)])))
     (if (and valid (= depth 0))
       (Ranges ranges count)
       (Unscannable))))
 
-;; The source a module's payload embeds. Each top-level inline test is
-;; replaced by the line breaks it contained: every `(test ...)` form and every
-;; `(cfg test BODY)` form with exactly one body. Each non-directive comment
+;; The source a module's payload embeds. Each top-level inline `(test ...)` is
+;; replaced by the line breaks it contained. `(cfg test ...)` forms are kept,
+;; top-level and nested alike, so the consumer's cfg selects both (#11236).
+;; Each non-directive comment
 ;; (prose, `;:` or `;#` doc) outside those forms is dropped along with its
 ;; immediately preceding horizontal whitespace while keeping `\r`/`\n` line
 ;; breaks; `name:` directives (`lint-allow:`, `doctest-exit:`, etc.) are kept
@@ -695,7 +694,7 @@
                 (string.substring (& src) start (- end start))))
             (for [j (iterator.range start end)]
               (let
-                [b : char (__tl_string_ref (& src) j)]
+                [b : char (string.string-ref (& src) j)]
                 (when
                   (compiler-embedded-stdlib-omission-retains-byte? b)
                   (text_buf.append! out (string.substring (& src) j 1)))))
@@ -769,7 +768,7 @@
     [breaks : i64 0]
     (for [j (iterator.range 0 n)]
       (let
-        [b : char (__tl_string_ref text j)]
+        [b : char (string.string-ref text j)]
         (when (compiler-embedded-stdlib-omission-retains-byte? b) (+= breaks 1))))
     breaks))
 
@@ -849,11 +848,11 @@
               (set! ok false))
             (while (and ok (<= j end))
               (let
-                [b : char (__tl_string_ref src j)]
+                [b : char (string.string-ref src j)]
                 (when
                   (compiler-embedded-stdlib-omission-retains-byte? b)
                   (if (< at m)
-                    (if (= (__tl_string_ref blanked at) b)
+                    (if (= (string.string-ref blanked at) b)
                       (+= at 1)
                       (set! ok false))
                     (set! ok false))))

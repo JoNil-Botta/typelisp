@@ -72,12 +72,7 @@
     [first : (__tl_dyn-array u8) (tlci-codec-test-source 0)]
     [second : (__tl_dyn-array u8) (tlci-codec-test-source 1)]
     [dictionary : (__tl_dyn-array u8) (tlci-codec-test-dictionary)]
-    [dictionary-stream : String
-      (tlci-codec-test-encode-group
-        (& dictionary)
-        (& (__tl_make-array u8 0))
-        (& model))]
-    [dictionary-len : i64 (string.string-length (& dictionary-stream))]
+    [dictionary-len : i64 (array-length (& dictionary))]
     [first-stream : String
       (tlci-codec-test-encode-group (& first) (& dictionary) (& model))]
     [second-stream : String
@@ -142,7 +137,11 @@
     (tlci.tlci-push-u64! (&mut out) 101)
     (tlci-codec-test-push-sha256! (&mut out) (& second))
     (buf.byte-buf-builder-append-string (&mut out) (string.copy (& name)))
-    (buf.byte-buf-builder-append-string (&mut out) dictionary-stream)
+    (buf.byte-buf-builder-append-array-range
+      (&mut out)
+      (& dictionary)
+      0
+      dictionary-len)
     (buf.byte-buf-builder-append-string (&mut out) first-stream)
     (buf.byte-buf-builder-append-string (&mut out) second-stream)
     (let
@@ -226,13 +225,10 @@
       (match (codec.compiler-embedded-stdlib-tlci-codec-model (& payload))
         [(Ok model) model]
         [(Err _) (return false)])]
-    [dictionary
-      (match (frames.compiler-embedded-stdlib-tlci-frames-dictionary
+    [dictionary : (__tl_dyn-array u8)
+      (frames.compiler-embedded-stdlib-tlci-frames-dictionary
         (& payload)
-        (& catalog)
-        (& model))
-        [(Ok bytes) bytes]
-        [(Err _) (return false)])]
+        (& catalog))]
     [first
       (match (frames.compiler-embedded-stdlib-tlci-frames-decode-group-prefix
         (& payload)
@@ -343,6 +339,27 @@
           [(Err _) unit])))
     ;; A consumer raw limit below the envelope's raw length rejects first.
     (when (not (tlci-codec-test-rejects? (& payload) 8)) (return 11))
+    ;; The dictionary is stored raw: a stream length other than its raw length
+    ;; is rejected.
+    (let
+      [broken : (__tl_dyn-array u8) (tlci-codec-test-copy (& payload))]
+      [catalog
+        (match (frames.compiler-embedded-stdlib-tlci-frames-parse
+          (& broken)
+          268435456)
+          [(Ok catalog) catalog]
+          [(Err _) (return 12)])]
+      (tlci.tlci-set-u64!
+        (&mut broken)
+        (codec.compiler-embedded-stdlib-tlci-codec-dictionary-stream-field)
+        (- catalog.dictionary-len 1))
+      (tlci.tlci-set-u64!
+        (&mut broken)
+        60
+        (frames.compiler-embedded-stdlib-tlci-frames-index-hash
+          (& broken)
+          catalog.index-end))
+      (when (not (tlci-codec-test-rejects? (& broken) 268435456)) (return 12)))
     0))
 
 (test

@@ -6,11 +6,11 @@
 ;; length (u64 each); the stored model as 4-bit code lengths, two symbols per
 ;; byte with the even one in the low half; a group table of 32-byte records (stream offset, stream length, raw
 ;; offset, raw length); the frame records; the frame names; then the token
-;; stream. The stream starts with the dictionary, coded on its own; every group
-;; after it is coded with the dictionary as its preset window, so a match may
-;; reach back into it. Frame zero is its own group and every other frame is a
-;; group of one, so a reader expands the dictionary once and then only the
-;; group holding the frame it needs.
+;; stream. The stream starts with the dictionary, stored raw; every group after
+;; it is coded with the dictionary as its preset window, so a match may reach
+;; back into it. Frame zero is its own group and every other frame is a group of
+;; one, so a reader copies the dictionary and then expands only the group
+;; holding the frame it needs.
 (import stdlib.string)
 (import compiler_lzss as lzss)
 
@@ -107,6 +107,24 @@
       (+= index 1))
     matches))
 
+;; The stored model's code lengths, unpacked without checking them.
+(define (compiler-embedded-stdlib-tlci-codec-model-lengths
+  [payload : (& payload (__tl_dyn-array u8))]) : (__tl_dyn-array i64)
+  (let
+    [count : i64 (lzss.compiler-lzss-model-spec-bytes)]
+    [start : i64 (compiler-embedded-stdlib-tlci-codec-model-start)]
+    [lengths : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+    [index : i64 0]
+    (while (< index count)
+      (let
+        [packed : i64 (cast (array-ref payload (+ start (shr index 1))) : i64)]
+        (set! (array-ref lengths index) (bit-and packed 15))
+        (when
+          (< (+ index 1) count)
+          (set! (array-ref lengths (+ index 1)) (shr packed 4))))
+      (set! index (+ index 2)))
+    lengths))
+
 ;; The model stored in the envelope. A short model, a code length outside 1..15
 ;; or a Kraft sum over one is a malformed payload, so the bounds are checked
 ;; before any symbol is decoded with it.
@@ -120,19 +138,8 @@
         (compiler-embedded-stdlib-tlci-codec-model-bytes)))
     (return (Err "embedded stdlib tlci codec: truncated model")))
   (let
-    [count : i64 (lzss.compiler-lzss-model-spec-bytes)]
-    [start : i64 (compiler-embedded-stdlib-tlci-codec-model-start)]
-    [lengths : (__tl_dyn-array i64) (__tl_make-array i64 count)]
-    [index : i64 0]
-    (while (< index count)
-      (let
-        [packed : i64 (cast (array-ref payload (+ start (/ index 2))) : i64)]
-        (set!
-          (array-ref lengths index)
-          (if (= (% index 2) 0)
-            (bit-and packed 15)
-            (shr packed 4))))
-      (set! index (+ index 1)))
+    [lengths : (__tl_dyn-array i64)
+      (compiler-embedded-stdlib-tlci-codec-model-lengths payload)]
     (match (lzss.compiler-lzss-model-check (& lengths))
       [(lzss.CompilerLzssCheck.Err message) (Err message)]
       [(lzss.CompilerLzssCheck.Ok _)

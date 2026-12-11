@@ -161,6 +161,7 @@
               (n.StartupInput)
               (n.EndInput))
             file
+            false
             (n.ProfileRowOrigin (clone.deep profile.id) "crt" (cast i : u64))))))
     (builder.append-profile-controls!
       (&mut events)

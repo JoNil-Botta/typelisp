@@ -5,6 +5,7 @@
 (import compiler_linux_asm_symbols as sym)
 (import compiler_x64_encode as x64)
 (import compiler_x64_encode_bytes as enc)
+(import compiler_x64_encode_operands as op)
 (import stdlib.arena)
 (import stdlib.byte_buf_core as buf)
 (import stdlib.byte_le)
@@ -598,3 +599,190 @@
   (try (assign-addresses! (&mut s) true))
   (sections.push-ref! (&mut image.items) s)
   (Ok unit))
+
+(define (select-elf-section!
+  [image : (&mut img Image)]
+  [name : (& str)]
+  [ty : i64]
+  [flags : i64]) : Status
+  (select-section! image name ty flags 0 -1 ""))
+
+(define (select-coff-section!
+  [image : (&mut img Image)]
+  [name : (& str)]
+  [ty : i64]
+  [flags : i64]
+  [comdat-kind : i64]
+  [comdat-key : i64]) : Status
+  (select-section! image name ty flags comdat-kind comdat-key ""))
+
+(define (emit-align! [image : (&mut img Image)] [alignment : i64]) : Status
+  (let
+    [s : (&mut img Section) (&mut (array-ref image.items.slots image.current))]
+    [fill : i64
+      (if (!= 0 (bit-and s.flags 4))
+        -1
+        0)]
+    (alignment! s alignment fill 0)))
+
+(define (emit-zero! [image : (&mut img Image)] [size : i64]) : Status
+  (when (< size 0) (return (Err "invalid section fill")))
+  (let
+    [s : (&mut img Section) (&mut (array-ref image.items.slots image.current))]
+    (end-run! s (Fill size 0) size)
+    (Ok unit)))
+
+(define (emit-data-bytes!
+  [image : (&mut img Image)]
+  [src : (& src (__tl_dyn-array u8))]
+  [start : i64]
+  [count : i64]) : Status
+  (let
+    [s : (&mut img Section) (&mut (array-ref image.items.slots image.current))]
+    (when (= s.ty 8) (return (Err "data in NOBITS section")))
+    (when
+      (> count 0)
+      (buf.byte-buf-builder-append-array-range (&mut s.raw) src start count))
+    (Ok unit)))
+
+(define (emit-data-le! [image : (&mut img Image)] [value : i64] [width : i64]) : Status
+  (let
+    [s : (&mut img Section) (&mut (array-ref image.items.slots image.current))]
+    (if (= s.ty 8)
+      (if (= value 0)
+        (begin
+          (end-run! s (Fill width 0) width)
+          (Ok unit))
+        (Err "nonzero data in NOBITS section"))
+      (begin
+        (emit-le! (&mut s.raw) value width)
+        (Ok unit)))))
+
+(define (emit-data-expr!
+  [image : (&mut img Image)]
+  [expr : sym.Expression]
+  [width : i64]) : Status
+  (let
+    [s : (&mut img Section) (&mut (array-ref image.items.slots image.current))]
+    (if (and (= expr.positive -1) (= expr.negative -1))
+      (if (= s.ty 8)
+        (if (= expr.constant 0)
+          (end-run! s (Fill width 0) width)
+          (return (Err "nonzero data in NOBITS section")))
+        (emit-le! (&mut s.raw) expr.constant width))
+      (begin
+        (when (= s.ty 8) (return (Err "relocation in NOBITS section")))
+        (fields.push-ref!
+          (&mut s.fixups)
+          (Field s.runs.len (- s.raw.len s.start) width 0 9 (Absolute) expr))
+        (emit-le! (&mut s.raw) 0 width)))
+    (Ok unit)))
+
+(define (define-label-id! [image : (&mut img Image)] [id : i64]) : Status
+  (when (< id 0) (return (Err "invalid assembly label")))
+  (when
+    (>= (array-ref image.table.entries.slots id).position.section 0)
+    (return
+      (Err
+        (str_cat.str-cat
+          "duplicate assembly label: "
+          (string.copy (& (array-ref image.table.entries.slots id).name))))))
+  (let
+    [pos
+      (position (& (array-ref image.items.slots image.current)) image.current)]
+    (set! (array-ref image.table.entries.slots id).position pos)
+    (Ok unit)))
+
+(define (define-alias-id!
+  [image : (&mut img Image)]
+  [id : i64]
+  [target-id : i64]
+  [offset : i64]) : Status
+  (when (or (< id 0) (< target-id 0)) (return (Err "invalid assembly alias")))
+  (let
+    [at
+      (position (& (array-ref image.items.slots image.current)) image.current)]
+    (set!
+      (array-ref image.table.entries.slots id).alias
+      (sym.symbol-expr target-id offset))
+    (set! (array-ref image.table.entries.slots id).position at)
+    (set! (array-ref image.table.entries.slots id).is-alias true)
+    (Ok unit)))
+
+(define (define-common-id!
+  [image : (&mut img Image)]
+  [id : i64]
+  [size : i64]
+  [align : i64]) : Status
+  (when (< id 0) (return (Err "invalid symbol name")))
+  (let
+    [effective-size : i64 size]
+    (when
+      image.coff
+      (unless
+        (and
+          (> align 0)
+          (<= align 32)
+          (= 0 (bit-and align (- align 1)))
+          (<= effective-size 0xffffffff))
+        (return (Err "invalid COFF common symbol extent or alignment")))
+      (when (< effective-size align) (set! effective-size align)))
+    (unless
+      (and (>= effective-size 0) (> align 0) (= 0 (bit-and align (- align 1))))
+      (return (Err "invalid common allocation")))
+    (if (= (array-ref image.table.entries.slots id).binding 0)
+      (try (reserve-bss! image id effective-size align))
+      (set! (array-ref image.table.entries.slots id).common-align align))
+    (set! (array-ref image.table.entries.slots id).kind 1)
+    (set!
+      (array-ref image.table.entries.slots id).size
+      (sym.constant effective-size))
+    (Ok unit)))
+
+(define (emit-encoded!
+  [image : (&mut img Image)]
+  [name : (& str)]
+  [ops : (& (Array op.Operand 4))]
+  [count : i64]) : Status
+  (let
+    [s : (&mut img Section) (&mut (array-ref image.items.slots image.current))]
+    (when (= s.ty 8) (return (Err "instruction in NOBITS section")))
+    (let
+      [instruction : enc.X64EncodedInstruction
+        (try (x64.x64-encode-operands! (&mut s.raw) name ops count))]
+      [i : i64 0]
+      (while (< i instruction.fixup-count)
+        (let
+          [f (& (array-ref instruction.fixups i))]
+          [sym-id : i64 (sym.named! (&mut image.table) (& f.expression))]
+          (when (< sym-id 0) (return (Err "invalid assembly symbol")))
+          (fields.push-ref!
+            (&mut s.fixups)
+            (Field
+              s.runs.len
+              (- f.field-offset s.start)
+              f.width
+              (- f.instruction-end f.field-offset)
+              9
+              (match f.intent
+                [(Absolute) (Absolute)]
+                [(SignedAbsolute) (SignedAbsolute)]
+                [(PcRelative) (PcRelative)]
+                [(BranchRelative) (BranchRelative)])
+              (sym.symbol-expr sym-id 0))))
+        (+= i 1))
+      (Ok unit))))
+
+(define (emit-branch-direct!
+  [image : (&mut img Image)]
+  [short-op : i64]
+  [target-id : i64]) : Status
+  (let
+    [s : (&mut img Section) (&mut (array-ref image.items.slots image.current))]
+    (when (= s.ty 8) (return (Err "instruction in NOBITS section")))
+    (when (< target-id 0) (return (Err "invalid branch target")))
+    (end-run! s (Branch short-op target-id 0) 2)
+    (Ok unit)))
+
+(define (current-position [image : (& Image)]) : sym.Position
+  (position (& (array-ref image.items.slots image.current)) image.current))

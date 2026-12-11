@@ -17,8 +17,7 @@ exit 1
 stderr count = 50 ^error\[E0103\]
 stderr count = 1 ^error\[E0900\]
 stderr contains error[E0900]: aborting after 50 errors; the rest of the file was not parsed
-stderr contains fix the reported errors and check this file again
-stderr not-contains --max-errors
+stderr contains = help: fix the errors above, or raise the limit with --max-errors <N> (1 to 1000000)
 step roots
 exec "{{compiler}}" check --message-format json --batch batch.txt > "{{dir}}/events"
 exit 0
@@ -50,3 +49,123 @@ step explain
 run explain E0900
 stdout contains E0900: error limit reached
 stdout contains Minimal failing example:
+
+case typecheck-budget
+cwd .
+sh for n in 10 50 60; do awk -v n=$n 'BEGIN {for (i=0;i<n;i++) printf "(define (f%d [v : i64]) : i64\n  (+ v missing_%d))\n", i, i}' > "{{dir}}/t$n.tl"; done
+sh { awk 'BEGIN {for (i=0;i<49;i++) print "(define)"}'; awk 'BEGIN {for (i=0;i<5;i++) printf "(define (g%d) : i64 missing%d)\n", i, i}'; } > "{{dir}}/mixed.tl"
+sh { printf '(define (broken) : i64\n  missing)\n'; awk 'BEGIN {for (i=0;i<20;i++) printf "(define (c%d) : i64\n  (broken))\n", i; for (i=0;i<5;i++) printf "(define (u%d) : i64\n  missing_%d)\n", i, i}'; } > "{{dir}}/poison.tl"
+file batch.txt
+t60.tl
+t10.tl
+t60.tl
+end-file
+step sixty
+run check t60.tl
+exit 1
+stderr count = 50 ^error\[E0201\]
+stderr count = 1 ^error\[E0900\]
+stderr contains error[E0900]: aborting after 50 errors; 10 later declarations were not checked
+stderr contains = help: fix the errors above, or raise the limit with --max-errors <N> (1 to 1000000)
+step exactly-fifty
+run check t50.tl
+exit 1
+stderr count = 50 ^error\[E0201\]
+stderr not-contains E0900
+step parse-then-typecheck
+run check mixed.tl
+exit 1
+stderr count = 49 ^error\[E0103\]
+stderr count = 1 ^error\[E0201\]
+stderr contains error[E0900]: aborting after 50 errors; 4 later declarations were not checked
+step flag
+run check t10.tl --max-errors 3
+exit 1
+stderr count = 3 ^error\[E0201\]
+stderr contains error[E0900]: aborting after 3 errors; 7 later declarations were not checked
+step flag-unlimited
+run check t10.tl --max-errors 1000000
+exit 1
+stderr count = 10 ^error\[E0201\]
+stderr not-contains E0900
+step poison
+exec "{{compiler}}" check --message-format json poison.tl --max-errors 2 > "{{dir}}/poison-events"
+exit 1
+sh jq -es '[.[] | select(.kind=="diagnostic-summary")] == [{"schema_version":1,"kind":"diagnostic-summary","code":"E0900","phase":"typecheck","reported_errors":2,"budget":2,"truncated":true,"suppressed_declarations":20,"unchecked_declarations":4}]' "{{dir}}/poison-events" >/dev/null
+step roots
+exec "{{compiler}}" check --message-format json --batch batch.txt --max-errors 5 > "{{dir}}/events"
+exit 0
+sh jq -es '[.[] | select(.kind=="diagnostic-summary") | [.phase, .reported_errors, .unchecked_declarations]] == [["typecheck",5,55],["typecheck",5,5],["typecheck",5,55]] and ([.[] | select(.kind=="diagnostic")] | length) == 15' "{{dir}}/events" >/dev/null
+step build
+run build t60.tl -o rejected{{exe}}
+exit 1
+stderr contains error[E0201]
+test ! -e "{{dir}}/rejected{{exe}}"
+step package
+sh mkdir -p "{{dir}}/pkg/src" && cp "{{dir}}/t60.tl" "{{dir}}/pkg/src/main.tl" && printf '(package (name "budget") (version "0.1.0") (kind "bin") (entry "src/main.tl"))\n' > "{{dir}}/pkg/typelisp.pkg"
+run check --manifest-path pkg/typelisp.pkg
+exit 1
+stderr count = 50 ^error\[E0201\]
+stderr contains error[E0900]: aborting after 50 errors; 10 later declarations were not checked
+exec "{{compiler}}" check --manifest-path pkg/typelisp.pkg --max-errors 4 --message-format json > "{{dir}}/pkg-events"
+exit 1
+sh jq -es '([.[] | select(.kind=="diagnostic")] | length) == 4 and [.[] | select(.kind=="diagnostic-summary") | [.phase, .reported_errors, .unchecked_declarations]] == [["typecheck",4,56]]' "{{dir}}/pkg-events" >/dev/null
+
+case max-errors-option
+each check build run compile test doc lint
+cwd .
+file ok.tl
+(define (main) : i64
+  0)
+end-file
+sh case "{{each}}" in check) CCV_prefix=selfhost-check ;; lint) CCV_prefix=selfhost-lint ;; *) CCV_prefix={{each}} ;; esac
+sh case "{{each}}" in lint) CCV_usage=2 ;; *) CCV_usage=1 ;; esac
+step range
+sh for v in 0 -1 +5 abc '' 1000001 123456789012345678901234567890; do "{{compiler}}" {{each}} ok.tl --max-errors "$v" > /dev/null 2> "{{dir}}/err"; s=$?; [ "$s" -eq {{usage}} ] || exit 1; grep -qF "{{prefix}}: --max-errors expects an integer from 1 to 1000000" "{{dir}}/err" || exit 1; done
+step missing
+exec "{{compiler}}" {{each}} ok.tl --max-errors
+exit nonzero
+test {{status}} -eq {{usage}}
+sh grep -qF "{{prefix}}: --max-errors requires a value" "{{stderr}}"
+step twice
+exec "{{compiler}}" {{each}} ok.tl --max-errors 3 --max-errors 3
+exit nonzero
+test {{status}} -eq {{usage}}
+sh grep -qF "{{prefix}}: --max-errors was provided more than once" "{{stderr}}"
+step help
+run {{each}} --help
+exit 0
+stderr contains --max-errors <n>
+stderr contains per compiled root
+
+case max-errors-accepted
+cwd .
+file ok.tl
+(define (main) : i64
+  0)
+end-file
+step leading-zeros
+run check ok.tl --max-errors 007
+exit 0
+step run
+run run ok.tl --max-errors 25
+exit 0
+step forwarded
+run run ok.tl -- --max-errors 0
+exit 0
+step root-help
+run --help
+exit 0
+stderr contains --max-errors <n>
+
+case max-errors-rejected
+each fmt clean
+cwd .
+file ok.tl
+(define (main) : i64
+  0)
+end-file
+step unknown
+exec "{{compiler}}" {{each}} ok.tl --max-errors 3
+exit nonzero
+sh grep -qF "unknown flag --max-errors" "{{stderr}}"

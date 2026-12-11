@@ -1,12 +1,15 @@
 ;; A program that never loads stdlib.format pays nothing for generated
-;; Map/Set Debug: no owner hook is emitted and no Debug runtime is loaded.
+;; Map/Set Debug: the generated modules import nothing for it, and neither
+;; stdlib.format (whose `debug-unordered!` renders a Map/Set on demand) nor the
+;; byte ordering in stdlib.debug_unordered is loaded.
 (import stdlib.comptime)
 (import stdlib.hashmap)
 (import stdlib.set)
 (import (hashmap.hashmap i64 i64) as int-map)
 (import (set.set i64) as int-set)
 
-;; Count of the Debug modules and hooks present at expansion time.
+;; Count of the Map/Set Debug rendering modules and macros present at
+;; expansion time.
 (defmacro (debug-loaded-count) : i64
   (let
     [count : i64 0]
@@ -14,13 +17,10 @@
       (comptime.module-value? "stdlib.format" "debug-hook-tail")
       (set! count (+ count 1)))
     (when
-      (comptime.module-value? "stdlib.debug_unordered" "finish-map!")
+      (comptime.module-export-macro? "stdlib.format" "debug-unordered!")
       (set! count (+ count 1)))
     (when
-      (comptime.module-value? "stdlib.hashmap.generated.i64.i64" "debug-Map")
-      (set! count (+ count 1)))
-    (when
-      (comptime.module-value? "stdlib.set.generated.i64" "debug-Set")
+      (comptime.module-value? "stdlib.debug_unordered" "record-order")
       (set! count (+ count 1)))
     (comptime.expr-int count)))
 

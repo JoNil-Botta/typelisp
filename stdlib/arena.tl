@@ -116,10 +116,12 @@
 (defstruct ArenaMark
   (handle i64 (:opaque)))
 
-;: Safe ordinary-arena phase token.
+;: Safe ordinary-arena phase token. Both fields are opaque: `rewind-safe!`
+;: trusts them, so code outside this module family can neither construct a
+;: phase, read its owner or mark, nor overwrite them (#10947).
 (defstruct ArenaPhase
-  (arena Arena)
-  (mark ArenaMark))
+  (arena Arena (:opaque))
+  (mark ArenaMark (:opaque)))
 
 ;: Runtime hook backing `make`.
 (extern (tl_arena_make) : i64)

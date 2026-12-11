@@ -281,6 +281,45 @@
                 (!= requirement 2)
                 "off/forbidden preserve absence; unsupported required policy rejects"))))))))
 
+(define (attested? [feature : n.HardeningFeature] [helper : (& str)]) : bool
+  (core.elf-hardening-attested?
+    (&
+      (n.HardeningRow
+        feature
+        (n.Required)
+        "typelisp.native-link.hardening.v1"
+        (string.copy helper)))))
+
+(test
+  native-link-elf-linker-hardening-contracts-attest-only-linker-rows
+  (test.assert-true
+    (attested? (n.Relro) n.elf-full-relro-contract)
+    "full RELRO is attested")
+  (test.assert-true
+    (attested? (n.Relro) n.elf-hardening-contract)
+    "RELRO is attested")
+  (test.assert-true
+    (attested? (n.NonExecutableStack) n.elf-hardening-contract)
+    "a non-executable stack is attested")
+  (test.assert-false
+    (attested? (n.NonExecutableStack) n.elf-full-relro-contract)
+    "the full-RELRO contract attests only RELRO")
+  (test.assert-false
+    (attested? (n.NoExecute) n.elf-hardening-contract)
+    "NoExecute has no ELF linker control")
+  (test.assert-false
+    (attested? (n.Relro) "typelisp.runtime.v1")
+    "a runtime contract does not attest hardening")
+  (let
+    [linux : n.NativeLinkSemanticInput (support.sample false)]
+    [windows : n.NativeLinkSemanticInput (support.sample true)]
+    (test.assert-true
+      (core.known-runtime? n.elf-full-relro-contract (& linux.profile))
+      "the ELF contracts are Linux identities")
+    (test.assert-false
+      (core.known-runtime? n.elf-hardening-contract (& windows.profile))
+      "the ELF contracts are not Windows identities")))
+
 (test
   native-link-windows-import-rejection-retains-event
   (let
@@ -392,7 +431,8 @@
           "unknown-root"
           "crt.o"
           (n.ObjectFile)
-          (n.UnspecifiedContent))))
+          (n.UnspecifiedContent))
+        false))
     (let
       [validation : core.NativeLinkValidation
         (core.validate (& input) (& limits))]
@@ -437,7 +477,8 @@
               (clone.deep (array-ref input.profile.inputs file).provenance)
               (n.ProfileFileInput
                 (clone.deep (array-ref input.profile.inputs file).position)
-                (clone.deep (array-ref input.profile.files file).path)))))
+                (clone.deep (array-ref input.profile.files file).path)
+                (array-ref input.profile.inputs file).as-needed))))
         (for [i (iterator.range 0 control-count)]
           (builder.append!
             (&mut events)
@@ -815,6 +856,7 @@
           0
           (& position)
           (& (array-ref input.profile.files 0).path)
+          false
           0)
         1
         "same path is selected at end through its declared alias")
@@ -826,6 +868,7 @@
           0
           (& missing)
           (& (array-ref input.profile.files 0).path)
+          false
           0)
         -1
         "a missing insertion position cannot match"))))

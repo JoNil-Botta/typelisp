@@ -2414,8 +2414,8 @@
 
 ;; Recovery is explicit: Parsed may carry a partial program together with one
 ;; or more syntax diagnostics, while Fatal means lexing failed or the root
-;; exhausted its diagnostic budget. Callers must not treat Parsed as successful unless the
-;; diagnostic list is empty.
+;; exhausted its diagnostic budget before the end of the file. Callers must not
+;; treat Parsed as successful unless the diagnostic list is empty.
 (defenum ResultAstProgramRecovery
   (:must-use)
   (Parsed ast.AstProgram (Box cdiag.CompilerDiagnosticList))
@@ -4018,10 +4018,18 @@
                 (if is-struct
                   (if (ast.ast-lifetime-list-empty? (& lifetimes))
                     (Struct raw-name-id)
-                    (ast.ast-ty-struct-args raw-name-id lifetimes))
+                    (StructArgs
+                      raw-name-id
+                      (ast.ast-lifetime-list-intern-with-pools
+                        (& pools)
+                        (& lifetimes))))
                   (if (ast.ast-lifetime-list-empty? (& lifetimes))
                     (Enum raw-name-id)
-                    (ast.ast-ty-enum-args raw-name-id lifetimes)))))]
+                    (EnumArgs
+                      raw-name-id
+                      (ast.ast-lifetime-list-intern-with-pools
+                        (& pools)
+                        (& lifetimes)))))))]
           [(Str _)
             (Err
               (parse-kind-message
@@ -4287,7 +4295,12 @@
                     rest
                     (compiler-parse-generic-type-policy-message
                       (compiler-parse-dispatch-syntax-id-text dispatch head))))]
-              (Ok (ast.ast-ty-var-args head-id lifetimes)))]))]
+              (Ok
+                (VarArgs
+                  head-id
+                  (ast.ast-lifetime-list-intern-with-pools
+                    (& pools)
+                    (& lifetimes)))))]))]
     [_ (Err (parse-kind-message (MalformedForm) "parse: expected type"))]))
 
 (define (compiler-parse-semantic-type-list-origins!
@@ -12141,13 +12154,13 @@
             (ptr-addr-of out.semantic-origins))
           (&mut out)
           (&mut diagnostics))]
+      ;; A parse that reached the end of the file is complete; the checker
+      ;; applies the budget to its errors together with the type errors.
       (when
-        (= diagnostics.len limit)
-        (when
-          truncated
-          (cdiag.compiler-diagnostic-list-push!
-            (&mut diagnostics)
-            (cdiag.compiler-diagnostic-parse-budget-summary limit)))
+        truncated
+        (cdiag.compiler-diagnostic-list-push!
+          (&mut diagnostics)
+          (cdiag.compiler-diagnostic-parse-budget-summary limit))
         (return (Fatal (box diagnostics))))
       (Parsed
         (ast.ast-program (parse-ast-decl-vec-to-list (& out)))

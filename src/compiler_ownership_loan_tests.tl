@@ -1294,6 +1294,11 @@
                         [fused : i64
                           (own.ownership-loan-conflict
                             (& body)
+                            ;; Without the local table every loan is a
+                            ;; candidate, as in the reference scan.
+                            (&
+                              (own.ownership-loan-liveness-row
+                                (__tl_make-array bool 0)))
                             (& state)
                             place
                             grant

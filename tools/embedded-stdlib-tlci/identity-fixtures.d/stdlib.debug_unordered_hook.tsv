@@ -1,4 +1,0 @@
-# identity	declared-params	shape	result	fixture	native-status	fuel	comparison
-stdlib.debug_unordered_hook/debug-hook	3	fixed	decls	stdlib/tests/format_debug_unordered.tl	ok	default	assembly
-stdlib.debug_unordered_hook/fragment-at!	5	fixed	expr	stdlib/tests/format_debug_unordered.tl	ok	default	assembly
-stdlib.debug_unordered_hook/fragment!	4	fixed	expr	stdlib/tests/format_debug_unordered.tl	ok	default	assembly

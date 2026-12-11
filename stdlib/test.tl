@@ -16,7 +16,6 @@
 (import stdlib.format)
 (import stdlib.str_cat)
 (import stdlib.string)
-(import stdlib.text_buf)
 (import stdlib.runtime)
 
 ;: Assert that `condition` is true, recording `message` when it is false.
@@ -86,8 +85,8 @@
   (if (= (cast actual : i64) (cast expected : i64))
     unit
     (assert-eq-failure
-      (str_cat.str-cat "'" (text_buf.char-string actual) "'")
-      (str_cat.str-cat "'" (text_buf.char-string expected) "'")
+      (str_cat.str-cat "'" (format.format-char-string actual) "'")
+      (str_cat.str-cat "'" (format.format-char-string expected) "'")
       message)))
 
 ;: Assert that two borrowed text values compare equal without allocating on success.

@@ -1,6 +1,7 @@
 ;; Exercise raw COFF inputs that public source builds cannot express, and
 ;; independently corrupt verified output while retaining the original claims.
 (import linker_pe_static as linker)
+(import linker_pe_exports as ex)
 (import linker_pe_verify as verify)
 (import linker_pe_layout as layout)
 (import linker_pe_imports as imp)
@@ -43,7 +44,8 @@
           verified.entry
           (& verified.tls)
           verified.thunk
-          (& verified.relocations))
+          (& verified.relocations)
+          (& (ex.none)))
           [(Err _) true]
           [(Ok) false])]
       (le.set-u32! out field old)
@@ -379,6 +381,20 @@
         (graph.Status.Err "expected image and PDB paths"))]
     [(string.eq (io.arg 1) "--pdb") (codeview-lines true false)]
     [(string.eq (io.arg 1) "--msf-checks") (msf_checks.run)]
+    ;; A dynamic-base executable, so the Windows loader rebases its image.
+    [(string.eq (io.arg 1) "--dynamic")
+      (let
+        [exports (ex.empty)]
+        (match (linker.link-with-exports
+          (io.arg 2)
+          (& (process.args-empty))
+          0
+          false
+          (reloc.Dynamic)
+          (&mut exports)).result
+          [(Failed e) (graph.Status.Err e.message)]
+          [(NeedsHost e) (graph.Status.Err e)]
+          [(Linked image) (write-image (& image) (io.arg 3))]))]
     [else
       (let
         [libs (process.args-empty)]

@@ -292,8 +292,8 @@
             (n.NativePathRef
               "loader"
               (if musl
-                "ld-musl-x86_64.so.1"
-                "ld-linux-x86-64.so.2")
+                "lib64/ld-musl-x86_64.so.1"
+                "lib64/ld-linux-x86-64.so.2")
               (n.SharedObjectFile)
               (n.UnspecifiedContent)))]
         [_ (n.NoInterpreter)]))
@@ -332,6 +332,7 @@
           (n.ProfileInput
             (clone.deep file.position)
             (string.copy (& file.id))
+            false
             (n.ProfileRowOrigin (clone.deep profile.id) "crt" (cast i : u64))))))
     (for [i (iterator.range 0 (array-length (& profile.capabilities)))]
       (let
@@ -410,7 +411,8 @@
               (cast i : u64))
             (n.ProfileFileInput
               (n.StartupInput)
-              (clone.deep (array-ref profile.files i).path)))]
+              (clone.deep (array-ref profile.files i).path)
+              (array-ref profile.inputs i).as-needed))]
         [_ unit]))
     (builder.append!
       (&mut events)
@@ -466,7 +468,8 @@
             (n.ProfileRowOrigin (clone.deep profile.id) "end" (cast i : u64))
             (n.ProfileFileInput
               (n.EndInput)
-              (clone.deep (array-ref profile.files i).path)))]
+              (clone.deep (array-ref profile.files i).path)
+              (array-ref profile.inputs i).as-needed))]
         [_ unit]))
     (match output
       [(n.ElfSharedObject)

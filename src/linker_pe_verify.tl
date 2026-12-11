@@ -6,6 +6,7 @@
 (import linker_pe_imports as imp)
 (import linker_pe_base_reloc as reloc)
 (import stdlib.format)
+(import linker_pe_exports as ex)
 (import linker_static_graph as graph)
 (import stdlib.byte_le as le)
 (import stdlib.byte_reader as reader)
@@ -159,7 +160,10 @@
   (when
     (= s.rows.len 0)
     (unless
-      (and (= r.size 0) (directory? out 1 0 0) (directory? out 12 0 0))
+      (and
+        (= r.size 0)
+        (directory? out layout.import-slot 0 0)
+        (directory? out layout.iat-slot 0 0))
       (return (import-failure "directory without imports" r.rva)))
     (return (Ok)))
   (let
@@ -174,8 +178,8 @@
       (and
         (contains? r r.rva size)
         (contains? r lookup (* table-size 2))
-        (directory? out 1 r.rva size)
-        (directory? out 12 iat table-size))
+        (directory? out layout.import-slot r.rva size)
+        (directory? out layout.iat-slot iat table-size))
       (return (import-failure "directory or IAT span" r.rva)))
     (for [i (iterator.range 0 s.rows.len)]
       (+= (array-ref counts (array-ref s.rows.slots i).dll) 1))
@@ -260,6 +264,153 @@
               (return (import-failure "hint" address)))))))
     (Ok)))
 
+;; Every failure names the field and the RVA it was read at.
+(define (export-failure [field : (& str)] [rva : i64]) : graph.Status
+  (Err
+    (format.format "invalid PE export {} at RVA {:#x}" (string.copy field) rva)))
+
+;; `text` and its NUL in `[from, limit)` of `r`.
+(define (export-text?
+  [out : (& (__tl_dyn-array u8))]
+  [r : (& layout.Span)]
+  [rva : i64]
+  [text : (& str)]
+  [from : i64]
+  [limit : i64]) : bool
+  (and
+    (>= rva from)
+    (<= (+ rva (string.string-length text) 1) limit)
+    (text? out (file-at r rva) text)))
+
+;; The section class whose span holds `rva`, or 0.
+(define (class-at [ss : (& ss (Array layout.Span 12))] [rva : i64]) : i64
+  (for [c (iterator.range 1 (+ layout.class-count 1))]
+    (when (contains? (& (array-ref (deref ss) c)) rva 1) (return c)))
+  0)
+
+;; Data directory 0 against the export table: zero reserved fields, the
+;; ordinal base and counts, tables inside the directory and apart, the DLL
+;; name, every address slot (a forwarder string inside the directory, a local
+;; RVA outside it in a section of the export's kind, or empty), and the
+;; strictly ascending name table with its unbiased ordinals.
+(define (export-table
+  [out : (& (__tl_dyn-array u8))]
+  [ss : (& ss (Array layout.Span 12))]
+  [x : (& x ex.ImageExports)]) : graph.Status
+  (let
+    [n (array-length x.expected)]
+    [names (array-length x.named)]
+    [r : (& ss layout.Span) (& (array-ref (deref ss) input.rodata))]
+    [dir x.rva]
+    [limit (+ x.rva x.size)]
+    (when
+      (= n 0)
+      (unless
+        (directory? out layout.export-slot 0 0)
+        (return (export-failure "directory" dir)))
+      (return (Ok)))
+    (unless
+      (and
+        (>= x.size 40)
+        (directory? out layout.export-slot dir x.size)
+        (contains? r dir x.size))
+      (return (export-failure "directory span" dir)))
+    (let
+      [h (file-at r dir)]
+      [base (array-ref x.expected 0).ordinal]
+      [slots (+ (- (array-ref x.expected (- n 1)).ordinal base) 1)]
+      [eat (le.read-u32 out (+ h 28))]
+      [npt (le.read-u32 out (+ h 32))]
+      [ords (le.read-u32 out (+ h 36))]
+      [tables (+ dir 40)]
+      [inside?
+        (and
+          (>= eat tables)
+          (<= (+ eat (* 4 slots)) limit)
+          (or
+            (and (= names 0) (= npt 0) (= ords 0))
+            (and
+              (>= npt tables)
+              (>= ords tables)
+              (<= (+ npt (* 4 names)) limit)
+              (<= (+ ords (* 2 names)) limit)
+              (or (<= (+ npt (* 4 names)) ords) (<= (+ ords (* 2 names)) npt))
+              (or (<= (+ npt (* 4 names)) eat) (<= (+ eat (* 4 slots)) npt))
+              (or (<= (+ ords (* 2 names)) eat) (<= (+ eat (* 4 slots)) ords)))))]
+      ;; Strings follow every table, whichever ends last.
+      [strings (+ eat (* 4 slots))]
+      [next : i64 0]
+      (unless
+        (and
+          (= (le.read-u64 out h) 0)
+          (= (le.read-u32 out (+ h 8)) 0)
+          (= (le.read-u32 out (+ h 16)) base)
+          (= (le.read-u32 out (+ h 20)) slots)
+          (= (le.read-u32 out (+ h 24)) names))
+        (return (export-failure "header" dir)))
+      (when
+        (> names 0)
+        (when
+          (> (+ npt (* 4 names)) strings)
+          (set! strings (+ npt (* 4 names))))
+        (when
+          (> (+ ords (* 2 names)) strings)
+          (set! strings (+ ords (* 2 names)))))
+      (unless inside? (return (export-failure "table span" dir)))
+      (unless
+        (export-text? out r (le.read-u32 out (+ h 12)) (& x.name) strings limit)
+        (return (export-failure "DLL name" dir)))
+      (for [i (iterator.range 0 slots)]
+        (let
+          [at (+ eat (* 4 i))]
+          [value (le.read-u32 out (file-at r at))]
+          (if (and
+            (< next n)
+            (= (array-ref x.expected next).ordinal (+ base i)))
+            (let
+              [e : (& x ex.Expected) (& (array-ref x.expected next))]
+              [class (class-at ss value)]
+              (+= next 1)
+              (if (> (string.string-length (& e.forward)) 0)
+                (unless
+                  (export-text? out r value (& e.forward) strings limit)
+                  (return (export-failure "forwarder" at)))
+                (unless
+                  (and
+                    (= value e.rva)
+                    (or (< value dir) (>= value limit))
+                    (> class 0)
+                    (= (= class input.code) (= e.kind ex.code-kind))
+                    (or (!= e.kind ex.const-kind) (= class input.rodata)))
+                  (return (export-failure "address" at)))))
+            (unless
+              (= value 0)
+              (return (export-failure "empty address slot" at))))))
+      (for [k (iterator.range 0 names)]
+        (let
+          [e : (& x ex.Expected)
+            (& (array-ref x.expected (array-ref x.named k)))]
+          [at (+ npt (* 4 k))]
+          (unless
+            (and
+              (or
+                (= k 0)
+                (sort.string-less-borrowed?
+                  (& (array-ref x.expected (array-ref x.named (- k 1))).name)
+                  (& e.name)))
+              (export-text?
+                out
+                r
+                (le.read-u32 out (file-at r at))
+                (& e.name)
+                strings
+                limit)
+              (=
+                (le.read-u16 out (file-at r (+ ords (* 2 k))))
+                (- e.ordinal base)))
+            (return (export-failure "name" at)))))
+      (Ok))))
+
 (define utf8-manifest : String
   "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n<assembly xmlns=\"urn:schemas-microsoft-com:asm.v1\" manifestVersion=\"1.0\">\r\n  <application xmlns=\"urn:schemas-microsoft-com:asm.v3\">\r\n    <windowsSettings>\r\n      <activeCodePage xmlns=\"http://schemas.microsoft.com/SMI/2019/WindowsSettings\">UTF-8</activeCodePage>\r\n    </windowsSettings>\r\n  </application>\r\n</assembly>\r\n")
 
@@ -303,6 +454,88 @@
             (return false)))
         true))))
 
+;; One expected header field: its name, file offset, width and value.
+(defstruct Field
+  (name String)
+  (at i64)
+  (width i64)
+  (value i64))
+
+(define (field [name : (& str)] [at : i64] [width : i64] [value : i64]) : Field
+  (Field (string.copy name) at width value))
+
+(define (read-field [out : (& (__tl_dyn-array u8))] [at : i64] [width : i64]) : i64
+  (cond
+    [(= width 2) (le.read-u16 out at)]
+    [(= width 4) (le.read-u32 out at)]
+    [else (le.read-u64 out at)]))
+
+;; The one header diagnostic: the field, where it is, what it holds and what
+;; the layout requires. Values are integers, so the quote is bounded.
+(define (header-failure
+  [name : (& str)]
+  [at : i64]
+  [found : i64]
+  [expected : (& str)]) : graph.Status
+  (Err
+    (format.format
+      "invalid PE header {} at +{:#x}: found {:#x}, expected {}"
+      (string.copy name)
+      at
+      found
+      (string.copy expected))))
+
+;; The first field of `fields` whose bytes differ from its value.
+(define (fields? [out : (& (__tl_dyn-array u8))] [fields : (& r (Slice Field))]) : graph.Status
+  (for [i (iterator.range 0 (array-length fields))]
+    (let
+      [f : (& r Field) (& (array-ref fields i))]
+      [found (read-field out f.at f.width)]
+      (unless
+        (= found f.value)
+        (return
+          (header-failure
+            (& f.name)
+            f.at
+            found
+            (& (format.format "{:#x}" f.value)))))))
+  (Ok))
+
+;; Reproducibility policy: no DOS stub program (the DOS header is zero apart
+;; from its magic and `e_lfanew`), a zero timestamp and checksum, no linker
+;; version, and fixed version, stack and heap fields. The rebasing profile is
+;; one of two coherent characteristics pairs.
+(define (fixed-header-fields) : (Array Field 25)
+  (let
+    [o layout.optional]
+    [pe layout.pe]
+    (array
+      (field "e_magic" 0 2 0x5a4d)
+      (field "e_lfanew" 60 4 pe)
+      (field "Signature" pe 4 0x4550)
+      (field "Machine" (+ pe 4) 2 0x8664)
+      (field "TimeDateStamp" (+ pe 8) 4 0)
+      (field "PointerToSymbolTable" (+ pe 12) 4 0)
+      (field "NumberOfSymbols" (+ pe 16) 4 0)
+      (field "SizeOfOptionalHeader" (+ pe 20) 2 240)
+      (field "Magic" o 2 0x20b)
+      (field "LinkerVersion" (+ o 2) 2 0)
+      (field "ImageBase" (+ o 24) 8 layout.base-va)
+      (field "SectionAlignment" (+ o 32) 4 4096)
+      (field "FileAlignment" (+ o 36) 4 512)
+      (field "OperatingSystemVersion" (+ o 40) 4 6)
+      (field "ImageVersion" (+ o 44) 4 0)
+      (field "SubsystemVersion" (+ o 48) 4 6)
+      (field "Win32VersionValue" (+ o 52) 4 0)
+      (field "CheckSum" (+ o 64) 4 0)
+      (field "Subsystem" (+ o 68) 2 3)
+      (field "SizeOfStackReserve" (+ o 72) 8 runtime.windows-stack-reserve)
+      (field "SizeOfStackCommit" (+ o 80) 8 4096)
+      (field "SizeOfHeapReserve" (+ o 88) 8 1048576)
+      (field "SizeOfHeapCommit" (+ o 96) 8 4096)
+      (field "LoaderFlags" (+ o 104) 4 0)
+      (field "NumberOfRvaAndSizes" (+ o 108) 4 16))))
+
 (define (read-layout!
   [out : (& out (__tl_dyn-array u8))]
   [entry : i64]
@@ -310,53 +543,52 @@
   (let
     [n (array-length out)]
     [o layout.optional]
+    [fixed (fixed-header-fields)]
     (unless
-      (and
-        (>= n layout.table)
-        (= (le.read-u16 out 0) 0x5a4d)
-        (= (le.read-u32 out 60) layout.pe)
-        (= (le.read-u32 out layout.pe) 0x4550)
-        (= (le.read-u16 out (+ layout.pe 4)) 0x8664)
-        (= (le.read-u16 out (+ layout.pe 20)) 240)
-        ;; One coherent rebasing profile: `verify` checks which one.
-        (or
-          (and
-            (= (le.read-u16 out (+ layout.pe 22)) 0x22)
-            (= (le.read-u16 out (+ o 70)) 0x160))
-          (and
-            (= (le.read-u16 out (+ layout.pe 22)) 0x23)
-            (= (le.read-u16 out (+ o 70)) 0x100)))
-        (= (le.read-u32 out (+ layout.pe 8)) 0)
-        (= (le.read-u64 out (+ layout.pe 12)) 0)
-        (= (le.read-u16 out (+ o 2)) 0)
-        (= (le.read-u32 out (+ o 40)) 6)
-        (= (le.read-u32 out (+ o 44)) 0)
-        (= (le.read-u32 out (+ o 48)) 6)
-        (= (le.read-u32 out (+ o 52)) 0)
-        (= (le.read-u32 out (+ o 64)) 0)
-        (= (le.read-u64 out (+ o 80)) 4096)
-        (= (le.read-u64 out (+ o 88)) 1048576)
-        (= (le.read-u64 out (+ o 96)) 4096)
-        (= (le.read-u32 out (+ o 104)) 0)
-        (= (le.read-u16 out o) 0x20b)
-        (= (le.read-u64 out (+ o 24)) layout.base-va)
-        (= (le.read-u32 out (+ o 32)) 4096)
-        (= (le.read-u32 out (+ o 36)) 512)
-        (= (le.read-u16 out (+ o 68)) 3)
-        (= (le.read-u64 out (+ o 72)) runtime.windows-stack-reserve)
-        (= (le.read-u32 out (+ o 108)) 16))
-      (return (Err "invalid PE32+ console headers")))
+      (>= n layout.table)
+      (return (header-failure "length" 0 n ">= 0x148")))
+    (for [at (iterator.range 2 60)]
+      (unless
+        (= (le.byte-le-at out at) 0)
+        (return (header-failure "DOS header" at (le.byte-le-at out at) "0x0"))))
+    (try (fields? out (& fixed)))
+    ;; One coherent rebasing profile: `verify` checks which one, and
+    ;; IMAGE_FILE_DLL against the export table.
+    (unless
+      (or
+        (and
+          (= (bit-and (le.read-u16 out (+ layout.pe 22)) 0xdfff) 0x22)
+          (= (le.read-u16 out (+ o 70)) 0x160))
+        (and
+          (= (bit-and (le.read-u16 out (+ layout.pe 22)) 0xdfff) 0x23)
+          (= (le.read-u16 out (+ o 70)) 0x100)))
+      (return
+        (header-failure
+          "Characteristics"
+          (+ layout.pe 22)
+          (le.read-u16 out (+ layout.pe 22))
+          "a rebasing profile coherent with DllCharacteristics")))
     (let
       [count (le.read-u16 out (+ layout.pe 6))]
       [image : i64 4096]
       [file (imp.align (+ layout.table (* count 40)) 512)]
       [previous : i64 0]
       (unless
-        (and
-          (<= count layout.class-count)
-          (<= file n)
-          (= file (le.read-u32 out (+ o 60))))
-        (return (Err "invalid PE section table")))
+        (<= count layout.class-count)
+        (return
+          (header-failure
+            "NumberOfSections"
+            (+ layout.pe 6)
+            count
+            "one per present section class")))
+      (unless
+        (and (<= file n) (= file (le.read-u32 out (+ o 60))))
+        (return
+          (header-failure
+            "SizeOfHeaders"
+            (+ o 60)
+            (le.read-u32 out (+ o 60))
+            (& (format.format "{:#x}" file)))))
       (for [i (iterator.range 0 count)]
         (let
           [at (+ layout.table (* 40 i))]
@@ -368,7 +600,20 @@
             (+= c 1))
           (when
             (> c layout.class-count)
-            (return (Err "unknown or unordered PE section")))
+            (return
+              (header-failure
+                (& (format.format "section {} Name" i))
+                at
+                (le.read-u64 out at)
+                "a known section after the previous one")))
+          (when
+            (= size 0)
+            (return
+              (header-failure
+                (& (format.format "section {} VirtualSize" i))
+                (+ at 8)
+                size
+                "nonzero")))
           (let
             [raw
               (if (= c input.bss)
@@ -378,17 +623,48 @@
               (if (= c input.bss)
                 0
                 file)]
+            [name (string.copy (& (array-ref layout.section-names c)))]
+            [expected : (Array Field 6)
+              (array
+                (field
+                  (& (format.format "{} VirtualAddress" name))
+                  (+ at 12)
+                  4
+                  image)
+                (field
+                  (& (format.format "{} SizeOfRawData" name))
+                  (+ at 16)
+                  4
+                  raw)
+                (field
+                  (& (format.format "{} PointerToRawData" name))
+                  (+ at 20)
+                  4
+                  pos)
+                (field
+                  (& (format.format "{} PointerToRelocations" name))
+                  (+ at 24)
+                  8
+                  0)
+                (field
+                  (& (format.format "{} NumberOfRelocations" name))
+                  (+ at 32)
+                  4
+                  0)
+                (field
+                  (& (format.format "{} Characteristics" name))
+                  (+ at 36)
+                  4
+                  (array-ref layout.permissions c)))]
+            (try (fields? out (& expected)))
             (unless
-              (and
-                (> size 0)
-                (= (le.read-u32 out (+ at 12)) image)
-                (= (le.read-u32 out (+ at 16)) raw)
-                (= (le.read-u32 out (+ at 20)) pos)
-                (= (le.read-u64 out (+ at 24)) 0)
-                (= (le.read-u32 out (+ at 32)) 0)
-                (= (le.read-u32 out (+ at 36)) (array-ref layout.permissions c))
-                (reader.range-present? n pos raw))
-              (return (Err "invalid PE section extent or permissions")))
+              (reader.range-present? n pos raw)
+              (return
+                (header-failure
+                  (& (format.format "{} raw data" name))
+                  (+ at 20)
+                  pos
+                  "inside the file")))
             (set!
               (array-ref (deref sections) c)
               (layout.Span size image pos raw (+ 1 i) 0))
@@ -396,28 +672,36 @@
             (+= file raw)
             (set! previous c))))
       (unless
-        (and
-          (= file n)
-          (=
-            (le.read-u32 out (+ o 4))
-            (array-ref (deref sections) input.code).raw-size)
-          (=
-            (le.read-u32 out (+ o 8))
-            (-
-              n
-              (+
-                (le.read-u32 out (+ o 60))
-                (array-ref (deref sections) input.code).raw-size)))
-          (=
-            (le.read-u32 out (+ o 12))
-            (array-ref (deref sections) input.bss).size)
-          (=
-            (le.read-u32 out (+ o 20))
-            (array-ref (deref sections) input.code).rva)
-          (= image (le.read-u32 out (+ o 56)))
-          (= entry (le.read-u32 out (+ o 16)))
-          (contains? (& (array-ref (deref sections) input.code)) entry 1))
-        (return (Err "invalid image length or entry RVA"))))
+        (= file n)
+        (return
+          (header-failure "file length" 0 n (& (format.format "{:#x}" file)))))
+      (let
+        [code (array-ref (deref sections) input.code)]
+        [derived : (Array Field 6)
+          (array
+            (field "SizeOfCode" (+ o 4) 4 code.raw-size)
+            (field
+              "SizeOfInitializedData"
+              (+ o 8)
+              4
+              (- n (+ (le.read-u32 out (+ o 60)) code.raw-size)))
+            (field
+              "SizeOfUninitializedData"
+              (+ o 12)
+              4
+              (array-ref (deref sections) input.bss).size)
+            (field "AddressOfEntryPoint" (+ o 16) 4 entry)
+            (field "BaseOfCode" (+ o 20) 4 code.rva)
+            (field "SizeOfImage" (+ o 56) 4 image))]
+        (try (fields? out (& derived)))
+        (unless
+          (contains? code entry 1)
+          (return
+            (header-failure
+              "AddressOfEntryPoint"
+              (+ o 16)
+              entry
+              "an RVA inside .text")))))
     (Ok)))
 
 (define (verify
@@ -426,7 +710,8 @@
   [entry : i64]
   [tls : (& layout.TlsClaim)]
   [thunk : i64]
-  [relocations : (& reloc.Table)]) : graph.Status
+  [relocations : (& reloc.Table)]
+  [exports : (& ex.ImageExports)]) : graph.Status
   (let
     [sections (layout.spans)]
     (try (read-layout! out entry (&mut sections)))
@@ -438,7 +723,9 @@
         (& (array-ref sections input.resource))]
       [prior : i64 0]
       (unless
-        (and (= (% pdata.size 12) 0) (directory? out 3 pdata.rva pdata.size))
+        (and
+          (= (% pdata.size 12) 0)
+          (directory? out layout.exception-slot pdata.rva pdata.size))
         (return (Err "invalid exception directory")))
       (for [i (iterator.range 0 (/ pdata.size 12))]
         (let
@@ -455,7 +742,7 @@
           (set! prior end)))
       (unless
         (and
-          (directory? out 2 resource.rva resource.size)
+          (directory? out layout.resource-slot resource.rva resource.size)
           (manifest? out resource))
         (return (Err "invalid UTF-8 manifest resource directory")))
       (try
@@ -465,21 +752,33 @@
           imports
           code
           thunk))
+      ;; TLS first: it names a directory VA missing from the planned sites,
+      ;; which `relocations?` then proves `.reloc` covers exactly.
+      (try (tls? out (& sections) tls relocations))
       (try (relocations? out (& sections) relocations))
       (unless
-        (tls? out (& sections) tls)
-        (return (Err "invalid PE static TLS directory")))
+        (=
+          (!= (bit-and (le.read-u16 out (+ layout.pe 22)) 0x2000) 0)
+          exports.dll)
+        (return (Err "IMAGE_FILE_DLL differs from the link kind")))
+      (try (export-table out (& sections) exports))
       (for [i (iterator.range 0 16)]
         (unless
           (or
-            (= i 1)
-            (= i 2)
-            (= i 3)
+            (= i layout.export-slot)
+            (= i layout.import-slot)
+            (= i layout.resource-slot)
+            (= i layout.exception-slot)
             (= i reloc.directory)
-            (= i 9)
-            (= i 12)
+            (= i layout.tls-slot)
+            (= i layout.iat-slot)
             (directory? out i 0 0))
-          (return (Err "unsupported PE directory claim")))))
+          (return
+            (header-failure
+              (& (format.format "data directory {}" i))
+              (+ layout.optional 112 (* 8 i))
+              (le.read-u32 out (+ layout.optional 112 (* 8 i)))
+              "no claim")))))
     (Ok)))
 
 ;; The headers claim exactly the planned rebasing profile; a dynamic base with
@@ -493,8 +792,9 @@
     [r : (& ss layout.Span) (& (array-ref (deref ss) input.reloc))]
     (unless
       (and
+        ;; IMAGE_FILE_DLL is the export table's, checked in `verify`.
         (=
-          (le.read-u16 out (+ layout.pe 22))
+          (bit-and (le.read-u16 out (+ layout.pe 22)) 0xdfff)
           (reloc.file-characteristics (& planned.rebase)))
         (=
           (le.read-u16 out (+ layout.optional 70))
@@ -507,21 +807,53 @@
       (return (Err "invalid PE base relocation directory")))
     (reloc.verify out r.file r.size (& (layout.extents ss)) planned)))
 
+;; A sorted RVA set's membership.
+(define (site? [sites : (& (__tl_dyn-array i64))] [rva : i64]) : bool
+  (let
+    [low : i64 0]
+    [high (array-length sites)]
+    (while (< low high)
+      (let
+        [mid (/ (+ low high) 2)]
+        (if (< (array-ref sites mid) rva)
+          (set! low (+ mid 1))
+          (set! high mid))))
+    (and (< low (array-length sites)) (= (array-ref sites low) rva))))
+
+(define (tls-failure [field : (& str)]) : graph.Status
+  (Err
+    (format.format "invalid PE static TLS directory: {}" (string.copy field))))
+
+;; With a dynamic base every directory VA field and callback row is a
+;; registered DIR64 site, so `relocations?` proves `.reloc` covers it.
 (define (tls?
   [out : (& (__tl_dyn-array u8))]
   [ss : (& ss (Array layout.Span 12))]
-  [claim : (& layout.TlsClaim)]) : bool
+  [claim : (& layout.TlsClaim)]
+  [planned : (& reloc.Table)]) : graph.Status
   (let
     [address claim.address]
     [t : (& ss layout.Span) (& (array-ref (deref ss) input.tls))]
     [cb : (& ss layout.Span) (& (array-ref (deref ss) input.callbacks))]
     [ro : (& ss layout.Span) (& (array-ref (deref ss) input.rodata))]
+    [dynamic?
+      (match (& planned.rebase)
+        [(Dynamic) true]
+        [(Fixed) false])]
     (when
       (= address 0)
-      (return (and (= t.size 0) (= cb.size 0) (directory? out 9 0 0))))
+      (return
+        (if (and
+          (= t.size 0)
+          (= cb.size 0)
+          (directory? out layout.tls-slot 0 0))
+          (Ok)
+          (tls-failure "TLS sections without a directory"))))
     (unless
-      (and (directory? out 9 address 40) (contains? ro address 40))
-      (return false))
+      (and
+        (directory? out layout.tls-slot address 40)
+        (contains? ro address 40))
+      (return (tls-failure "data directory entry")))
     (let
       [at (file-at ro address)]
       [index (- (le.read-u64 out (+ at 16)) layout.base-va)]
@@ -530,30 +862,64 @@
         (and
           (> t.size 0)
           (= (le.read-u64 out at) (+ layout.base-va t.rva))
-          (= (le.read-u64 out (+ at 8)) (+ layout.base-va t.rva t.size))
-          (= (le.read-u32 out (+ at 32)) 0)
-          (= (le.read-u32 out (+ at 36)) claim.alignment)
-          (= callbacks claim.first-callback)
+          (= claim.end (- (le.read-u64 out (+ at 8)) layout.base-va))
+          (> claim.end t.rva)
+          (<= claim.end (+ t.rva t.size)))
+        (return (tls-failure "raw data bounds")))
+      (unless
+        (= (le.read-u32 out (+ at 32)) 0)
+        (return (tls-failure "SizeOfZeroFill")))
+      (unless
+        (= (le.read-u32 out (+ at 36)) claim.alignment)
+        (return (tls-failure "Characteristics")))
+      (unless
+        (and
           (= index claim.index)
           (= (% index 4) 0)
           (or
             (contains? (& (array-ref (deref ss) input.data)) index 4)
             (contains? (& (array-ref (deref ss) input.bss)) index 4)))
-        (return false))
-      (if (= cb.size 0)
-        (= callbacks 0)
-        (let
-          [rva (- callbacks layout.base-va)]
-          (unless (and (= (% rva 8) 0) (contains? cb rva 8)) (return false))
-          (while (contains? cb rva 8)
-            (let
-              [v (le.read-u64 out (file-at cb rva))]
-              (when (= v 0) (return (= (+ rva 8) (+ cb.rva cb.size))))
-              (unless
-                (contains?
-                  (& (array-ref (deref ss) input.code))
-                  (- v layout.base-va)
-                  1)
-                (return false))
-              (+= rva 8)))
-          false)))))
+        (return (tls-failure "AddressOfIndex")))
+      (unless
+        (or
+          (not dynamic?)
+          (and
+            (site? (& planned.sites) address)
+            (site? (& planned.sites) (+ address 8))
+            (site? (& planned.sites) (+ address 16))
+            (or (= callbacks 0) (site? (& planned.sites) (+ address 24)))))
+        (return (tls-failure "VA field without a base relocation")))
+      (unless
+        (= callbacks claim.first-callback)
+        (return (tls-failure "AddressOfCallBacks")))
+      (when
+        (= cb.size 0)
+        (return
+          (if (= callbacks 0)
+            (Ok)
+            (tls-failure "AddressOfCallBacks"))))
+      (let
+        [rva (- callbacks layout.base-va)]
+        (unless
+          (and (= (% rva 8) 0) (contains? cb rva 8))
+          (return (tls-failure "AddressOfCallBacks")))
+        (while (contains? cb rva 8)
+          (let
+            [v (le.read-u64 out (file-at cb rva))]
+            (when
+              (= v 0)
+              (return
+                (if (= (+ rva 8) (+ cb.rva cb.size))
+                  (Ok)
+                  (tls-failure "callback array terminator"))))
+            (unless
+              (contains?
+                (& (array-ref (deref ss) input.code))
+                (- v layout.base-va)
+                1)
+              (return (tls-failure "callback outside .text")))
+            (unless
+              (or (not dynamic?) (site? (& planned.sites) rva))
+              (return (tls-failure "callback without a base relocation")))
+            (+= rva 8)))
+        (tls-failure "unterminated callback array")))))

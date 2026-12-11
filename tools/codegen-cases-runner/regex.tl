@@ -1003,12 +1003,3 @@
           [line : String (string.substring text start (- n start))]
           (when (regex-match-line? prog (& line)) (+= count 1))))
       count)))
-
-;; Count matching lines in text (grep -E | wc -l semantics). Returns -1 on invalid regex.
-(define (regex-count-lines
-  [pattern : (& pattern str)]
-  [text : (& text str)]
-  [case-insensitive : bool]) : i64
-  (let
-    [prog : RegexProg (regex-compile pattern case-insensitive)]
-    (regex-count-prog-lines (& prog) text)))

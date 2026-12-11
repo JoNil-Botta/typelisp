@@ -3962,7 +3962,13 @@
           9
           source
           source)
-        (__tl_make-array (ci.intern-structural-kind-macro-global) 4 9 source -1)
+        (__tl_make-array
+          (ci.intern-structural-kind-macro-global)
+          4
+          9
+          source
+          source)
+        (__tl_make-array (ci.intern-structural-kind-macro-global) 5 9 source -1)
         (__tl_make-array
           (ci.intern-structural-kind-template-source)
           1
@@ -4693,7 +4699,9 @@
               (tc_core.tc-context-structural-session ctx)
               name)
             name
-            (deref lifetimes))]
+            (ast.ast-lifetime-list-from-store
+              (ast.ast-node-pool-context-type-segment-bases (& pools))
+              lifetimes))]
         [(Var name)
           (tc_core.tc-resolve-type-name
             ctx
@@ -6964,11 +6972,11 @@
           (match (ast.ty-node-get (ast.ast-type-list-get (& renamed) 0 -1))
             [(StructArgs _ args)
               (let
-                [ok : bool (= 128 (ast.ast-lifetime-list-len (& (deref args))))]
+                [ok : bool (= 128 (ast.ty-node-list-len args))]
                 (for [i (iterator.range 0 128)]
                   (unless
                     (=
-                      (ast.ast-lifetime-list-get (& (deref args)) i -1)
+                      (ast.ty-node-list-get args i)
                       (if (= i 127)
                         128
                         i))
@@ -13273,6 +13281,35 @@
             [(No) true]))
           unit
           (io.panic "typecheck: preserving lazy-import handoff reset failed"))))))
+
+(cfg
+  test
+  (test
+    tc-job-state-reset-clears-opaque-program-flags
+    (let
+      [job-state : tc_core.TcJobState (tc_core.tc-job-state-new)]
+      (tc_core.tc-job-state-set-opaque-program! job-state 3)
+      (tc_core.tc-job-state-set-policy-type-name! job-state 7)
+      (unless
+        (and
+          (tc_core.tc-job-state-opaque-program? job-state)
+          (tc_core.tc-job-state-opaque-fields? job-state))
+        (io.panic "typecheck: expected opaque flags before file reset"))
+      (tc_core.tc-job-state-reset-file-state! job-state)
+      (when
+        (or
+          (tc_core.tc-job-state-opaque-program? job-state)
+          (tc_core.tc-job-state-opaque-fields? job-state))
+        (io.panic
+          "typecheck: tc-job-state-reset-file-state! leaked opaque flags"))
+      (tc_core.tc-job-state-set-opaque-program! job-state 3)
+      (tc_core.compiler-typecheck-reset-file-state-for-job! job-state)
+      (when
+        (or
+          (tc_core.tc-job-state-opaque-program? job-state)
+          (tc_core.tc-job-state-opaque-fields? job-state))
+        (io.panic
+          "typecheck: compiler-typecheck-reset-file-state-for-job! leaked opaque flags")))))
 
 ;; --- generated-declarations memo re-arm (#8158) ---------------------------------
 (cfg

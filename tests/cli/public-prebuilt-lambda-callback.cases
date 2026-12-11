@@ -1616,3 +1616,87 @@ exit 0
 step source-chain
 run compile "{{dir}}/use/chain.tl" --target {{host-target}} -o "{{dir}}/chain.s"
 exit 0
+
+# Block-granularity SCC loan liveness with passthrough blocks and holder-local
+# filtering keeps identical borrow rejections and acceptances across both
+# prebuilt (--extra-tli) and source routes (#9264).
+case ownership-liveness-scc-passthrough-extra-tli
+file lib/loan_pick.tl
+(define (pick-elem [xs : (& r (__tl_dyn-array i64))] [idx : i64]) : (& r i64)
+  (& (array-ref xs idx)))
+end-file
+file lib/root.tl
+(import loan_pick)
+
+(define (main) : i64 0)
+end-file
+file use/neg.tl
+(import loan_pick)
+
+(defstruct Pair
+  (a (__tl_dyn-array i64))
+  (b (__tl_dyn-array i64)))
+
+(define (main) : i64
+  (let
+    [p : Pair (Pair (__tl_make-array i64 4) (__tl_make-array i64 1))]
+    [prev : (& p i64) (loan_pick.pick-elem (& p.b) 0)]
+    [i : i64 0]
+    [scratch : i64 0]
+    [total : i64 0]
+    (while (< i 4)
+      (if (= (bit-and i 1) 0)
+        (set! scratch (+ scratch i 1))
+        (set! (array-ref p.a 0) 7))
+      (let
+        [cur : (& p i64) (loan_pick.pick-elem (& p.a) i)]
+        (set! total (+ total (deref prev) scratch))
+        (set! prev cur))
+      (set! i (+ i 1)))
+    total))
+end-file
+file use/ok.tl
+(import loan_pick)
+
+(defstruct Pair
+  (a (__tl_dyn-array i64))
+  (b (__tl_dyn-array i64)))
+
+(define (main) : i64
+  (let
+    [p : Pair (Pair (__tl_make-array i64 4) (__tl_make-array i64 1))]
+    [i : i64 0]
+    [scratch : i64 0]
+    (set! (array-ref p.b 0) 42)
+    (let
+      [prev : (& p i64) (loan_pick.pick-elem (& p.b) 0)]
+      (while (< i 4)
+        (set! prev (loan_pick.pick-elem (& p.b) 0))
+        (if (= (bit-and i 1) 0)
+          (set! scratch (+ scratch i 1))
+          (set! (array-ref p.a 0) 7))
+        (let
+          [cur : (& p i64) (loan_pick.pick-elem (& p.a) i)]
+          (set! scratch (+ scratch (deref cur))))
+        (set! i (+ i 1)))
+      (deref prev))))
+end-file
+step emit-loan-pick-tli
+run compile "{{dir}}/lib/root.tl" --emit-tli --target {{host-target}} -o "{{dir}}/lp.tli"
+exit 0
+stderr empty
+step prebuilt-scc-passthrough-reject
+run compile "{{dir}}/use/neg.tl" --extra-tli "{{dir}}/lp.tli" --target {{host-target}} -o "{{dir}}/neg.s"
+exit nonzero
+stderr contains cannot assign to borrowed place `p.a[0]`
+step prebuilt-scc-passthrough-ok
+run compile "{{dir}}/use/ok.tl" --extra-tli "{{dir}}/lp.tli" --target {{host-target}} -o "{{dir}}/ok.s"
+exit 0
+step source-scc-passthrough-reject
+sh cp "{{dir}}/lib/loan_pick.tl" "{{dir}}/use/"
+run compile "{{dir}}/use/neg.tl" --target {{host-target}} -o "{{dir}}/neg.s"
+exit nonzero
+stderr contains cannot assign to borrowed place `p.a[0]`
+step source-scc-passthrough-ok
+run compile "{{dir}}/use/ok.tl" --target {{host-target}} -o "{{dir}}/ok.s"
+exit 0

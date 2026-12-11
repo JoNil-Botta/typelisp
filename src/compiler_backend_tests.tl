@@ -27910,8 +27910,10 @@ entry:
         "    movups (%r13), %xmm2\n"
         "    movups %xmm2, (%r12)\n")
       (lacks "    movq %r13, " "    movq %r12, "))
-    ;; Warm non-loop copies with setup share a compact thunk when reuse
-    ;; covers its body. A small warm bucket and loop blocks stay inline.
+    ;; Warm non-loop 48 B copies with setup share a compact thunk when reuse
+    ;; covers its body. Non-loop 32-47 B copies stay inline at -O1/-O2 however
+    ;; hot their bucket: two `movups` pairs beat setup + `call` + `ret`.
+    ;; A small warm bucket and loop blocks stay inline.
     (asm-ok?
       (compiler-backend-copy-thunk-test-run
         "copy_bytes %0, %1, 48"
@@ -27935,15 +27937,14 @@ entry:
         3
         false
         false
-        16
+        200
         32)
       (has
-        "    movq %r13, %rax\n"
-        "    movq %r12, %rcx\n"
-        "    call tl_copy_chunks_0\n"
-        "    movups 16(%rax), %xmm3\n"
-        "    movups %xmm3, 16(%rcx)\n")
-      (lacks "    movups 32(%rax),"))
+        "    movups (%r13), %xmm2\n"
+        "    movups %xmm2, (%r12)\n"
+        "    movups 16(%r13), %xmm2\n"
+        "    movups %xmm2, 16(%r12)\n")
+      (lacks "call tl_copy_chunks_" "    movq %r13, %rax\n"))
     (asm-ok?
       (compiler-backend-copy-thunk-test-run
         "copy_bytes %0, %1, 32"

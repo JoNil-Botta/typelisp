@@ -1043,11 +1043,17 @@ inline_test_run_part() {
         set -- "$@" --no-prebuilt-stdlib
     fi
     _pool_rc=0
+    # Each job gets its own TMPDIR under WORKDIR: compiler temp dirs left by a
+    # job killed at its memory or time cap stay out of the host /tmp and go
+    # away with WORKDIR.
+    _pool_tmp="$WORKDIR/$_pool_job.tmp"
+    rm -rf "$_pool_tmp"
+    mkdir -p "$_pool_tmp"
     ci_timing_run "$_pool_job" "$_pool_phase" \
         "$INLINE_TEST_BOUNDED_RUN" \
         --limit-mib "$_pool_cap" --report "$WORKDIR/$_pool_job.memory" \
         --timeout-seconds "$INLINE_TEST_JOB_TIMEOUT_SECONDS" -- \
-        "$@" --target "$HOST_TARGET" \
+        env TMPDIR="$_pool_tmp" "$@" --target "$HOST_TARGET" \
         --stdlib-root "$ROOT/stdlib" --stdlib-root "$ROOT/src" \
         > "$WORKDIR/$_pool_job.stdout" 2> "$WORKDIR/$_pool_job.stderr" ||
         _pool_rc=$?

@@ -314,6 +314,8 @@
 ;; Transparent wrappers share a report expression with the checked operand.
 ;; Its row supplies the resolution while the outer row owns diagnostic
 ;; provenance. All indices in this join retire with the snapshot.
+;; The reliable resolution of each reported expression of `path`, or of every
+;; source when `path` is empty: expressions are unique within one check.
 (define (resolutions
   [snapshot : (& facts.CompilerSemanticFacts)]
   [path : (& str)]
@@ -330,7 +332,7 @@
           [(Found row)
             (when
               (and
-                (string.eq (& row.path) path)
+                (or (string.eq path "") (string.eq (& row.path) path))
                 (match (& row.reliability)
                   [(Reliable) true]
                   [_ false])

@@ -1214,6 +1214,15 @@
         false
         (effect_words.new)
         (effect_words.new)
+        0
+        (__tl_make-array i64 256)
+        (effect_words.new)
+        (i64_map.with-capacity 0)
+        (i64_map.with-capacity 0)
+        -1
+        -1
+        false
+        (effect_words.new)
         0)]
     (tc.tc-global-effect-scan-declaration! ctx (&mut collector) index)
     (let

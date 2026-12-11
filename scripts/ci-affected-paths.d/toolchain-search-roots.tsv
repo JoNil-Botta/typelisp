@@ -1,0 +1,3 @@
+path	required	advisory	reason
+tests/integration/toolchain_search_roots.tl	stage2-native-integration-corpus	@corpus	Discovered -L search-root sealing and revalidation fixture run as an integration row.
+tests/integration/manifest.d/toolchain-search-roots.manifest	stage2-native-integration-corpus	@corpus	Selects the search-root fixture.

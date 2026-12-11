@@ -7,6 +7,7 @@
 (import linker_ar_dialect_reader as ar)
 (import linker_pe_imports as imp)
 (import linker_pe_exports as ex)
+(import linker_pe_export_policy as policy)
 (import linker_pe_layout as layout)
 (import linker_pe_base_reloc as reloc)
 (import linker_pe_icf as icf)
@@ -29,9 +30,11 @@
 (import stdlib.string)
 (import stdlib.format)
 (import stdlib.iterator)
+(import stdlib.vector)
+(import linker_coff_directive_reader as drectve)
+(import (vector.vector drectve.CoffDirectiveRecord core) as records)
 (cfg test (import stdlib.test))
 (cfg test (import linker_archive_core as archive))
-(cfg test (import stdlib.vector))
 (cfg test (import (vector.vector cv.Contribution core) as contributions))
 (cfg test (import (vector.vector cv.Module core) as compilands))
 
@@ -322,16 +325,17 @@
   [rebase : reloc.Rebase]) : ResultImage
   (let
     [exports (ex.empty)]
-    (image-with-exports! g s inspect? rebase (&mut exports))))
+    (image-with-exports! g s inspect? rebase (&mut exports) false)))
 
-;; A DLL image carries `exports` in data directory 0; an empty table is an
-;; executable.
+;; `exports` fills data directory 0, of a DLL or, as lld-link writes it, of an
+;; executable whose inputs export symbols.
 (define (image-with-exports!
   [g : (&mut g graph.Graph)]
   [s : (& imp.State)]
   [inspect? : bool]
   [rebase : reloc.Rebase]
-  [exports : (&mut ex.ExportTable)]) : ResultImage
+  [exports : (&mut ex.ExportTable)]
+  [dll? : bool]) : ResultImage
   (let
     [imports (try (imp.layout! g s))]
     [tls (try (prepare-tls! g))]
@@ -406,7 +410,7 @@
         [out (__tl_make-array u8 p.file-size)]
         [dirs (layout.directories)]
         [image-exports
-          (ex.image-exports g exports (& (layout.class-rvas (& p))))]
+          (ex.image-exports g exports (& (layout.class-rvas (& p))) dll?)]
         (for [i (iterator.range 1 g.sections.len)]
           (let
             [sec : (& g graph.LinkSection) (& (array-ref g.sections.slots i))]
@@ -541,7 +545,61 @@
   [g : (&mut graph.Graph)]) : graph.Status
   (let
     [exports (ex.empty)]
-    (resolve-graph-with-exports! object libraries s inspect g (&mut exports))))
+    (resolve-graph-with-exports!
+      object
+      libraries
+      s
+      inspect
+      g
+      (policy.sources "")
+      false
+      (&mut exports))))
+
+;; Mark from the entry point. Then normalize `sources` with every /EXPORT
+;; admitted so far, root each local target and mark again, until no member
+;; those targets loaded brings another /EXPORT; then attach the directory to
+;; the selected targets. An executable with no export source keeps the empty
+;; table.
+(define (select!
+  [g : (&mut graph.Graph)]
+  [libs : (&mut resolve.Libraries)]
+  [s : (&mut imp.State)]
+  [inspect : (&mut resolve.Inspection)]
+  [sources : (&mut policy.ExportSources)]
+  [dll? : bool]
+  [table : (&mut ex.ExportTable)]) : graph.Status
+  (try (resolve.select! g libs s inspect))
+  (let
+    [pending true]
+    (while pending
+      (for [i (iterator.range 0 libs.policy.exports.len)]
+        (records.push-ref!
+          (&mut sources.directives)
+          (drectve.clone-coff-directive-record
+            (& (array-ref libs.policy.exports.slots i)))))
+      (set! libs.policy.exports (records.new))
+      (when
+        (or
+          dll?
+          (> (+ sources.directives.len sources.package.len) 0)
+          sources.has-def)
+        (match (policy.normalize sources (& (policy.default-limits)))
+          [(Ok t) (set! (deref table) t)]
+          [(Err diags) (return (Err (ex.messages (& diags))))])
+        (for [i (iterator.range 0 table.exports.len)]
+          (let
+            [name
+              (match (& (array-ref table.exports.slots i).target)
+                [(Local name) (string.copy name)]
+                [_ ""])]
+            (when
+              (> (string.string-length (& name)) 0)
+              (try (resolve.root! g libs s inspect (& name) (gc.Exported))))))
+        (try (resolve.mark! g libs s inspect)))
+      (set! pending (> libs.policy.exports.len 0))))
+  (try (ex.attach! g table))
+  (try (graph.flush-roots! g))
+  (resolve.mark! g libs s inspect))
 
 (define (resolve-graph-with-exports!
   [object : (& str)]
@@ -549,6 +607,8 @@
   [s : (&mut imp.State)]
   [inspect : (&mut resolve.Inspection)]
   [g : (&mut graph.Graph)]
+  [sources : policy.ExportSources]
+  [dll? : bool]
   [exports : (&mut ex.ExportTable)]) : graph.Status
   (let
     [libs (resolve.new)]
@@ -585,11 +645,7 @@
             inspect
             (input.primary)
             (buf.to-array contents)))])
-    ;; The export directory roots its local targets before marking, so the
-    ;; walk extracts their members; a target nothing defines is named with
-    ;; its export origin.
-    (try (ex.attach! g exports))
-    (match (resolve.select! g (&mut libs) s inspect)
+    (match (select! g (&mut libs) s inspect (&mut sources) dll? exports)
       [(Err why)
         (let
           [missing (ex.missing g exports)]
@@ -604,6 +660,7 @@
                     why)]
                 [_ why]))))]
       [(Ok) unit])
+    (try (graph.gc-status (gc.finish! (&mut g.gc))))
     ;; Fold before the ledger renders, so an explanation names each fold. A
     ;; debug link keeps every function: link.exe /DEBUG implies /OPT:NOICF.
     (if inspect.enabled
@@ -667,7 +724,8 @@
   [object : (& str)]
   [libraries : (& process.ProcessStringList)]
   [natives : i64]
-  [explain? : bool]) : Explained
+  [explain? : bool]
+  [name : (& str)]) : Explained
   (let
     [exports (ex.empty)]
     (link-with-exports
@@ -676,16 +734,23 @@
       natives
       explain?
       (reloc.Fixed)
+      (policy.sources (string.copy name))
+      false
       (&mut exports))))
 
-;; The release link of a DLL whose normalized `exports` (`policy.normalize`)
-;; are bound to their targets in place, ready for the import library.
+;; The release link of an image named by `sources.dll`: a DLL, or an
+;; executable whose `/EXPORT` directives give it an export table, as lld-link
+;; does. The directives every selected input brings merge into `sources`;
+;; `exports` receives the normalized table bound to its targets, ready for
+;; the import library.
 (define (link-with-exports
   [object : (& str)]
   [libraries : (& process.ProcessStringList)]
   [natives : i64]
   [explain? : bool]
   [rebase : reloc.Rebase]
+  [sources : policy.ExportSources]
+  [dll? : bool]
   [exports : (&mut ex.ExportTable)]) : Explained
   (let
     [s (imp.new)]
@@ -699,6 +764,8 @@
         (&mut s)
         (&mut inspect)
         (&mut g)
+        sources
+        dll?
         exports)]
     (match (& resolved)
       [(Err message)
@@ -721,7 +788,8 @@
           (& s)
           inspect.enabled
           rebase
-          exports)
+          exports
+          dll?)
           [(Ok image) (Linked image)]
           [(Err message)
             (link-failure (& s) natives (graph.failed (& g) message))])]
@@ -814,14 +882,25 @@
   [object : (& str)]
   [libraries : (& process.ProcessStringList)]
   [s : (&mut imp.State)]
+  [name : (& str)]
   [pdb-name : (& str)]
   [explain? : bool]
   [rendered : (&mut Rendered)]) : ResultDebugImage
   (let
     [inspect (resolve.inspection true)]
     [g (graph.new)]
+    [exports (ex.empty)]
     [_ (explain.set-enabled! (&mut g.explain) explain?)]
-    [resolved (resolve-graph! object libraries s (&mut inspect) (&mut g))]
+    [resolved
+      (resolve-graph-with-exports!
+        object
+        libraries
+        s
+        (&mut inspect)
+        (&mut g)
+        (policy.sources (string.copy name))
+        false
+        (&mut exports))]
     ;; Public --debug never gains a host fallback from a graph limit. A
     ;; resolution failure keeps the kind its decision site recorded; no PE
     ;; graph site records `Capacity`, which `debug-failure` reserves for PDB
@@ -840,7 +919,13 @@
             (render! rendered explain? (& g) (& resolved))
             (return (Err (graph.failed (& g) message)))])]
       [image
-        (match (image! (&mut g) s true (reloc.Fixed))
+        (match (image-with-exports!
+          (&mut g)
+          s
+          true
+          (reloc.Fixed)
+          (&mut exports)
+          false)
           [(Ok image) image]
           [(Err message)
             (render! rendered explain? (& g) (& resolved))
@@ -883,11 +968,12 @@
     (Failed failure)))
 
 ;; The image's RSDS record names `pdb-name`, which the caller places beside
-;; the image.
+;; the image named `name`.
 (define (link-debug
   [object : (& str)]
   [libraries : (& process.ProcessStringList)]
   [natives : i64]
+  [name : (& str)]
   [pdb-name : (& str)]
   [explain? : bool]) : ExplainedDebug
   (let
@@ -898,6 +984,7 @@
         object
         libraries
         (&mut s)
+        name
         pdb-name
         explain?
         (&mut rendered))

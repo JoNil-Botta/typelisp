@@ -18,6 +18,8 @@
 (import toolchain_profile_linux_import_types as t)
 (import toolchain_profile_windows_import_types as wt)
 (import toolchain_profile_windows_discovery as windows)
+(import compiler_allocation_profile as allocation)
+(import stdlib.arena)
 (import stdlib.clone)
 (import cli_option_core as cli_option)
 (import stdlib.byte_buf)
@@ -144,7 +146,52 @@
       (set! (array-ref out i) (array-ref frame i)))
     out))
 
+;: The command arena's bump bytes, a running total of what it handed out.
+(define (arena-bytes) : i64
+  (allocation.compiler-allocation-profile-arena-bump-bytes
+    (arena.tl_arena_current)))
+
+;: Peak resident set size in KiB (`getrusage` `ru_maxrss`) of this process
+;: (`who` 0) or of its largest reaped descendant, the probes included (-1);
+;: -1 when unavailable.
+(cfg
+  (not windows)
+  (define (peak-rss-kib [who : i64]) : i64
+    (let
+      [usage : (__tl_dyn-array i64) (__tl_make-array i64 18)]
+      (if (=
+        (unsafe
+          (syscall
+            98
+            who
+            (io.linux-ptr-arg (ptr-cast (__tl_array-data usage) : (Ptr u8)))))
+        0)
+        (array-ref usage 4)
+        -1))))
+
+(cfg
+  windows
+  (define (peak-rss-kib [_who : i64]) : i64
+    -1))
+
+;: The metrics line. Allocation is the net bytes the command arena gained
+;: since `start-bytes`; per-object counts exist only in allocation-profile
+;: builds.
 (define (metrics-text
+  [request : (& d.LinuxDiscoveredImportRequest)]
+  [run : (& discovery_import.ImportRun)]
+  [start-bytes : i64]) : String
+  (str_cat.str-cat
+    (metrics-head request run)
+    " peak-rss-kib "
+    (string.int->string (peak-rss-kib 0))
+    " child-peak-rss-kib "
+    (string.int->string (peak-rss-kib -1))
+    " alloc-bytes "
+    (string.int->string (- (arena-bytes) start-bytes))
+    "\n"))
+
+(define (metrics-head
   [request : (& d.LinuxDiscoveredImportRequest)]
   [run : (& discovery_import.ImportRun)]) : String
   (str_cat.str-cat
@@ -157,13 +204,13 @@
     " files-hashed "
     (string.int->string run.files-hashed)
     " bytes-hashed "
-    (string.int->string (cast run.bytes-hashed : i64))
-    "\n"))
+    (string.int->string (cast run.bytes-hashed : i64))))
 
 ;: Carry one discovered request through the explicit importer.
 (define (import-discovered
   [config : (& DiscoverLinux)]
-  [request : (& d.LinuxDiscoveredImportRequest)]) : i64
+  [request : (& d.LinuxDiscoveredImportRequest)]
+  [start-bytes : i64]) : i64
   (let
     [text : String (discovery.render request)]
     (io.stdout-write (byte_buf.str-as-bytes (& text))))
@@ -184,7 +231,7 @@
       (match (discovery_import.import-plan (& planned))
         [(ErrImportRun message) (fail (& message))]
         [(OkImportRun run)
-          (io.print-error (& (metrics-text request (& run))))
+          (io.print-error (& (metrics-text request (& run) start-bytes)))
           (match (& run.outcome)
             [(ErrLinuxImport error)
               (let
@@ -524,15 +571,17 @@
             (io.print-error (& (str_cat.str-cat message "\n")))
             1]
           [(ToolchainOk config)
-            (match (discovery.discover
-              (probe.setup-discovery-authority)
-              (& config.driver)
-              (match config.dialect
-                [(DialectGcc) (d.DialectGcc)]
-                [(DialectClang) (d.DialectClang)])
-              (& config.scratch)
-              (svec.new)
-              (svec.new))
-              [(ErrLinuxDiscovery message) (fail (& message))]
-              [(OkLinuxDiscovery request)
-                (import-discovered (& config) (& request))])])])))
+            (let
+              [start-bytes : i64 (arena-bytes)]
+              (match (discovery.discover
+                (probe.setup-discovery-authority)
+                (& config.driver)
+                (match config.dialect
+                  [(DialectGcc) (d.DialectGcc)]
+                  [(DialectClang) (d.DialectClang)])
+                (& config.scratch)
+                (svec.new)
+                (svec.new))
+                [(ErrLinuxDiscovery message) (fail (& message))]
+                [(OkLinuxDiscovery request)
+                  (import-discovered (& config) (& request) start-bytes)]))])])))

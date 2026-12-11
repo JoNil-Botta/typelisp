@@ -2,9 +2,10 @@
 # Invoked by verify-static-pe-link.sh with a host PE oracle (#7102). Each case
 # links one primary object and at most one archive with the internal PE linker
 # and with lld-link. Both must agree on failure, or on the dword the entry
-# point's (or its first callee's) `movl X(%rip), %eax` loads; Windows also
-# runs both images and checks their exit codes. The expected column is what
-# lld-link 23 produces; a mismatch prints both linkers' results.
+# point's (or its first callee's) `movl X(%rip), %eax` loads, and on the
+# export table (llvm-readobj --coff-exports, with the dword at each RVA);
+# Windows also runs both images and checks their exit codes. The expected
+# column is what lld-link 23 produces; a mismatch prints both linkers' results.
 set -eu
 RUN=$1
 ORACLE="$RUN/oracle.exe"
@@ -13,6 +14,8 @@ rm -rf "$W"
 mkdir -p "$W"
 case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) windows=1;; *) windows=0;; esac
 without_reference=
+reference_links=
+exports=
 LLD=$(command -v lld-link) || { echo 'COFF resolution policy oracle requires lld-link.' >&2; exit 127; }
 # Every link and image run is bounded, so a tool that loops fails its case
 # instead of hanging the lane. GNU timeout exits 124, or 137 after the kill.
@@ -69,8 +72,13 @@ loaded() {
         done
     fi
     [ -n "$target" ] || { echo "$1: no RIP-relative load at the entry point" >&2; return 1; }
+    dword_at "$1" "$target"
+}
+
+# The dword at virtual address $2 of image $1, in decimal.
+dword_at() {
     # `-s` dumps whole sections, 16 bytes a row; a dword may straddle rows.
-    llvm-objdump -s "$1" | awk -v want="$((target))" '
+    llvm-objdump -s "$1" | awk -v want="$(($2))" '
         function hex(s,  n, i) {
             s = tolower(s); n = 0
             for (i = 1; i <= length(s); ++i) n = n * 16 + index("0123456789abcdef", substr(s, i, 1)) - 1
@@ -87,6 +95,16 @@ loaded() {
         }'
 }
 
+# Each export of image $1 as `ORDINAL NAME DWORD`, DWORD the hex dword at its
+# RVA, one per line.
+exports_of() {
+    base=$(llvm-readobj --file-headers "$1" | awk '$1 == "ImageBase:" { print $2 }')
+    llvm-readobj --coff-exports "$1" | awk '$1 == "Ordinal:" { o = $2 } $1 == "Name:" { n = $2 } $1 == "RVA:" { print o, n, $2 }' |
+        while read -r ordinal export rva; do
+            printf '%s %s %x\n' "$ordinal" "$export" "$(dword_at "$1" $((base + rva)))"
+        done
+}
+
 run_image() {
     status=0
     "$WATCHDOG" -k 5 "$LIMIT" "$1" || status=$?
@@ -95,7 +113,9 @@ run_image() {
 }
 
 # check NAME EXPECTED PRIMARY [MEMBER...]: EXPECTED is a value or
-# `fail:TEXT`, which the internal linker's diagnostic must contain.
+# `fail:TEXT`, which the internal linker's diagnostic must contain. A linked
+# image's export table must be $exports (`;`-separated exports_of lines). With
+# $reference_links set, lld-link links a case the internal linker rejects.
 check() {
     name=$1 expected=$2 primary=$3
     shift 3
@@ -115,6 +135,7 @@ check() {
     "$WATCHDOG" -k 5 "$LIMIT" "$ORACLE" "$W/$primary.obj" "$W/$name.exe" ${lib:+"$lib"} 2>"$W/$name.log" || status=$?
     timed_out "$name: internal PE link" "$status"
     [ "$status" != 0 ] || ours=$(loaded "$W/$name.exe")
+    want=$(printf '%s' "$exports" | tr ';' '\n')
     if [ -z "$without_reference" ]; then
         reference=fail
         # Dash options and relative paths: MSYS rewrites `/option` and an
@@ -125,8 +146,12 @@ check() {
         timed_out "$name: lld-link" "$status"
         [ "$status" != 0 ] || reference=$(loaded "$W/$name.lld.exe")
         case "$expected" in
-            fail:*) [ "$reference" = fail ] ;;
-            *) [ "$reference" = "$expected" ] ;;
+            fail:*) if [ -n "$reference_links" ]; then
+                    [ "$reference" != fail ]
+                else
+                    [ "$reference" = fail ]
+                fi ;;
+            *) [ "$reference" = "$expected" ] && [ "$(exports_of "$W/$name.lld.exe")" = "$want" ] ;;
         esac || { echo "$name: lld-link gave $reference, expected $expected" >&2; cat "$W/$name.lld.log" >&2; exit 1; }
     fi
     case "$expected" in
@@ -137,6 +162,11 @@ check() {
             ;;
         *)
             [ "$ours" = "$expected" ] || { echo "$name: loaded $ours, expected $expected" >&2; cat "$W/$name.log" >&2; exit 1; }
+            [ "$(exports_of "$W/$name.exe")" = "$want" ] ||
+                { echo "$name: exports differ" >&2; exports_of "$W/$name.exe" >&2; exit 1; }
+            # As lld-link does, an executable's table names the image.
+            [ -z "$want" ] || llvm-objdump -p "$W/$name.exe" | grep -F "DLL name: $name.exe" >/dev/null ||
+                { echo "$name: export table does not name the image" >&2; exit 1; }
             if [ "$windows" = 1 ]; then
                 run_image "$W/$name.exe" "$expected"
                 run_image "$W/$name.lld.exe" "$expected"
@@ -427,3 +457,81 @@ check default-library-suppressed 11 suppressed wants-missing k
     printf '%s\n' .text .globl\ _tl_start _tl_start: "$load_k" ret
 } | asm default-library
 check default-library-missing fail:'names a library that is not on the link' default-library k
+
+# /EXPORT: every selected object's and archive member's directives, with
+# their provenance, give the executable an export table, as lld-link writes
+# it. A member's directives count only once it loads, and an export target
+# may load a member with more.
+c_obj() {
+    clang --target=x86_64-pc-windows-msvc -O2 -c -x c - -o "$W/$1.obj"
+}
+c_obj export-direct <<'C'
+#pragma comment(linker, "/export:answer=k,DATA")
+__declspec(dllexport) int k = 5;
+__declspec(dllexport) int f(void) { return 0x22334455; }
+int _tl_start(void) { return k; }
+C
+exports='1 answer 5;2 f 334455b8;3 k 5'
+check export-direct 5 export-direct
+printf '%s\n' .text .globl\ _tl_start _tl_start: 'call pull' ret | asm calls-pull
+c_obj export-member <<'C'
+#pragma comment(linker, "/export:alias=m,DATA")
+__declspec(dllexport) int m = 7;
+__declspec(dllexport) int n = 9;
+int pull(void) { return m; }
+C
+c_obj export-unloaded <<'C'
+__declspec(dllexport) int never = 1;
+C
+exports='1 alias 7;2 m 7;3 n 9'
+check export-member 7 calls-pull export-member export-unloaded
+asm export-root <<'ASM'
+.section .drectve,"yni"
+.ascii " /export:first,DATA"
+.text
+.globl _tl_start
+_tl_start:
+    movl base(%rip), %eax
+    ret
+.section .rdata,"dr"
+base: .long 1
+ASM
+asm export-first <<'ASM'
+.section .drectve,"yni"
+.ascii " /export:second,DATA"
+.section .rdata,"dr"
+.globl first
+first: .long 2
+ASM
+printf '%s\n' .section\ .rdata,\"dr\" .globl\ second 'second: .long 3' | asm export-second
+exports='1 first 2;2 second 3'
+check export-fixpoint 1 export-root export-first export-second
+exports=
+# lld-link keeps one of two unequal /EXPORT declarations (23 the first, with a
+# warning; 20 the later, silently); linker_pe_export_policy rejects them,
+# quoting the name bounded.
+long=$(printf 'x%.0s' $(seq 100))
+{
+    printf '.section .drectve,"yni"\n.ascii " /export:%s,@1"\n' "$long"
+    printf '%s\n' .text .globl\ _tl_start _tl_start: "$k_then_call" ret .globl\ "$long" "$long:" ret
+} | asm export-conflict
+{
+    printf '.section .drectve,"yni"\n.ascii " /export:%s,@2"\n' "$long"
+    printf '%s\n' .text .globl\ pull pull: ret
+} | asm export-conflict-member
+reference_links=1
+check export-conflict fail:"export \"$(printf 'x%.0s' $(seq 64))\"...(+36 bytes): conflicting ordinal: @2 (archive 0 member " \
+    export-conflict export-conflict-member k
+reference_links=
+# A DLL takes the same directives; its table also names the DLL.
+"$WATCHDOG" -k 5 "$LIMIT" "$ORACLE" --dll "$W/export-root.obj" "$W/export.dll" "$W/export-fixpoint.lib" 2>"$W/export-dll.log" ||
+    { echo 'export-dll: internal PE link failed' >&2; cat "$W/export-dll.log" >&2; exit 1; }
+mkdir "$W/lld"
+(cd "$W" && exec "$WATCHDOG" -k 5 "$LIMIT" "$LLD" -nologo -dll -entry:_tl_start -noimplib -out:lld/export.dll export-root.obj export-fixpoint.lib) \
+    >"$W/export-dll.lld.log" 2>&1 || { echo 'export-dll: lld-link failed' >&2; cat "$W/export-dll.lld.log" >&2; exit 1; }
+for image in "$W/export.dll" "$W/lld/export.dll"; do
+    [ "$(exports_of "$image")" = "$(printf '1 first 2\n2 second 3')" ] &&
+        llvm-readobj --file-headers "$image" | grep -F IMAGE_FILE_DLL >/dev/null &&
+        llvm-objdump -p "$image" | grep -F 'DLL name: export.dll' >/dev/null ||
+        { echo "$image: unexpected DLL export table" >&2; llvm-readobj --coff-exports "$image" >&2; exit 1; }
+done

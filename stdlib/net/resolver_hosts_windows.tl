@@ -232,7 +232,7 @@
 
 (cfg
   windows
-  (define (directory [buffer : (&mut (__tl_dyn-array u16))]) : u32
+  (define (system-directory [buffer : (&mut (__tl_dyn-array u16))]) : u32
     (unsafe
       (directory-w
         (__tl_array-data (deref buffer))
@@ -249,7 +249,7 @@
     (let
       [ops : FileOps
         (FileOps
-          directory
+          system-directory
           (lambda ([path : (& (__tl_dyn-array u16))]
             [access : u32]
             [share : u32]

@@ -147,7 +147,10 @@
 (cfg
   windows
   (define (identity? [module : u64]) : bool
-    (match (hosts.system-path "\\Iphlpapi.dll" hosts.directory hosts.last-error)
+    (match (hosts.system-path
+      "\\Iphlpapi.dll"
+      hosts.system-directory
+      hosts.last-error)
       [(PathError _) false]
       [(PathOk expected)
         (let

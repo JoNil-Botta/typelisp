@@ -5,11 +5,16 @@
 (cfg windows (import stdlib.net.resolver_hosts_windows as hosts))
 (cfg windows (import stdlib.net.resolver_iphelper_windows as helper))
 
+;: The adapter words a successful query filled and the capacity it used, or
+;: the query's failure.
+(defenum AdapterWords
+  (AdapterWordsOk (__tl_dyn-array u64) i64)
+  (AdapterWordsErr config.ConfigError))
+
 ;: Issue at most three synchronous calls. Only an overflow return authorizes
 ;: using SizePointer as a required size; success uses the attempted capacity.
-(define (load-adapters
-  [host-data : config.HostsSnapshot]
-  [query : (-> (&mut (__tl_dyn-array u64)) (&mut u32) u32)]) : config.ResolverConfigResult
+(define (query-adapters
+  [query : (-> (&mut (__tl_dyn-array u64)) (&mut u32) u32)]) : AdapterWords
   (let
     [capacity : i64 15000]
     [attempt : i64 0]
@@ -21,12 +26,7 @@
         [status : u32 (query (&mut words) (&mut size))]
         (set! attempt (+ attempt 1))
         (cond
-          [(= status 0)
-            (let
-              [base : u64
-                (unsafe
-                  (ptr->int (ptr-cast (__tl_array-data words) : (Ptr u8))))]
-              (return (adapters.decode words base capacity host-data)))]
+          [(= status 0) (return (AdapterWordsOk words capacity))]
           [(and
               (= status 111)
               (< attempt 3)
@@ -35,7 +35,7 @@
             (set! capacity (cast size : i64))]
           [else
             (return
-              (ResolverConfigErr
+              (AdapterWordsErr
                 (config.ConfigError
                   (ConfigAdapters)
                   0
@@ -48,8 +48,27 @@
                     [(= status 1228) (ConfigAdapterUnassociated)]
                     [else (ConfigUnavailable)])
                   (cast status : i64))))])))
-    (ResolverConfigErr
+    (AdapterWordsErr
       (config.ConfigError (ConfigAdapters) 0 0 (ConfigAdapterLimit) 111))))
+
+;: Decode the words of a successful query against the hosts snapshot.
+(define (decode-adapters
+  [words : AdapterWords]
+  [host-data : config.HostsSnapshot]) : config.ResolverConfigResult
+  (match words
+    [(AdapterWordsErr error) (ResolverConfigErr error)]
+    [(AdapterWordsOk raw capacity)
+      (let
+        [base : u64
+          (unsafe
+            (ptr->int (ptr-cast (__tl_array-data raw) : (Ptr u8))))]
+        (adapters.decode raw base capacity host-data))]))
+
+;: Query the adapters with `query` and decode them against `host-data`.
+(define (load-adapters
+  [host-data : config.HostsSnapshot]
+  [query : (-> (&mut (__tl_dyn-array u64)) (&mut u32) u32)]) : config.ResolverConfigResult
+  (decode-adapters (query-adapters query) host-data))
 
 ;: Compose complete independently acquired components before publication.
 (define (load-with
@@ -61,10 +80,10 @@
 
 (cfg
   windows
-  (define (system-adapters [host-data : config.HostsSnapshot]) : config.ResolverConfigResult
+  (define (system-adapter-words) : AdapterWords
     (match (helper.ensure-system)
       [(Unavailable code)
-        (ResolverConfigErr
+        (AdapterWordsErr
           (config.ConfigError
             (ConfigAdapters)
             0
@@ -72,18 +91,21 @@
             (ConfigUnavailable)
             (cast code : i64)))]
       [(Loaded cap)
-        (load-adapters
-          host-data
+        (query-adapters
           (lambda ([words : (&mut (__tl_dyn-array u64))] [size : (&mut u32)]) : u32
             (helper.query cap words size)))])))
 
-(cfg
-  windows
-  (define (system-candidate) : config.ResolverConfigResult
-    (load-with hosts.load-system system-adapters)))
-
-;: The snapshot owns its contents after the candidate arena is destroyed.
+;: The adapter query calls a dynamically loaded C function, so it runs before
+;: the candidate arena exists and its words stay in the caller's arena: about
+;: 15 KB per load, at most three attempts of up to 1 MiB each, and loads are
+;: rare (open and reload-system!). The snapshot owns its contents after the
+;: candidate arena is destroyed; a hosts failure still wins.
 (cfg
   windows
   (define (load-system) : config.ResolverConfigResult
-    (with-scratch (system-candidate))))
+    (let
+      [words : AdapterWords (system-adapter-words)]
+      (with-scratch
+        (match (hosts.load-system)
+          [(HostsSnapshotErr error) (ResolverConfigErr error)]
+          [(HostsSnapshotOk data) (decode-adapters words data)])))))

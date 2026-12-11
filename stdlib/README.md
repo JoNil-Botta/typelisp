@@ -339,11 +339,12 @@ complete replacement; any error leaves the caller's existing state untouched.
 There is no watcher, resolver state swap or DNS exchange in these modules.
 
 On Windows x64, `net/resolver_config_windows.load-system` returns the same
-`ResolverConfigResult`. It reads the System32 hosts file through a UTF-16
-path, then queries a process-lifetime System32 IP Helper capability. Eligible
-adapters contribute DNS servers and suffixes in encounter order, including
-IPv6 scope IDs. The factory copies a complete snapshot out of temporary
-storage. Explicit callers use `resolver_config.from-explicit` on either host.
+`ResolverConfigResult`. It first queries a process-lifetime System32 IP Helper
+capability, a dynamically loaded C function that runs outside temporary
+storage, then reads the System32 hosts file through a UTF-16 path; a hosts
+failure takes precedence. Eligible adapters contribute DNS servers and
+suffixes in encounter order, including IPv6 scope IDs. The factory copies a
+complete snapshot out of temporary storage. Explicit callers use `resolver_config.from-explicit` on either host.
 
 `net/resolver_policy.plan` takes a snapshot, borrowed host text and a
 `FamilyPolicy` and returns an owned plan. Strict IP literals take precedence.

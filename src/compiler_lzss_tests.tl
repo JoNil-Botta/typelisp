@@ -332,6 +332,61 @@
                 same))]
           [(Err _) false])))))
 
+;; The fixed model's parse of `text` after `window` is `count` tokens, the last
+;; of them a match of `length` bytes at `distance`.
+(define (compiler-lzss-test-parse?
+  [window : (& window str)]
+  [text : (& text str)]
+  [count : i64]
+  [length : i64]
+  [distance : i64]) : bool
+  (let
+    [joined : String (str_cat.str-cat (string.copy window) (string.copy text))]
+    [model : lzss.CompilerLzssModel
+      (lzss.compiler-lzss-model-from-spec (& lzss.compiler-lzss-fixed-spec))]
+    [tokens : (__tl_dyn-array lzss.CompilerLzssToken)
+      (lzss.compiler-lzss-tokenize
+        (& joined)
+        (string.string-length window)
+        (& model))]
+    (and
+      (compiler-lzss-test-history-round-trip? window text)
+      (= (array-length tokens) count)
+      (let
+        [last : lzss.CompilerLzssToken (array-ref tokens (- count 1))]
+        (and
+          (>= last.symbol (lzss.compiler-lzss-match-new))
+          (= last.length length)
+          (= last.distance distance))))))
+
+;; A run is one literal and maximum-length matches; a match reaches the first
+;; byte of the preset window and is cut at the maximum length; and two literals
+;; before one long match beat the two matches a greedy parse takes.
+(define (compiler-lzss-test-parses-ok?) : bool
+  (let
+    [run : byte_buf_core.ByteBufBuilder
+      (byte_buf_core.byte-buf-builder-with-capacity 1024)]
+    [noise : String (compiler-lzss-test-noise 99 300)]
+    [maximum : i64 (lzss.compiler-lzss-max-match)]
+    (while (<
+      (byte_buf_core.byte-buf-builder-length (& run))
+      (+ (* 3 maximum) 1))
+      (byte_buf_core.byte-buf-builder-append-string (&mut run) "a"))
+    (and
+      (compiler-lzss-test-parse?
+        ""
+        (& (byte_buf_core.byte-buf-builder-to-string (& run)))
+        4
+        maximum
+        1)
+      (compiler-lzss-test-parse? (& noise) (& noise) 2 (- 300 maximum) 300)
+      (compiler-lzss-test-parse?
+        "e index of the first byte ... the i"
+        "the index of the first byte "
+        3
+        26
+        37))))
+
 ;; The stored-model path: the same bytes decode through a model parsed from its
 ;; spec, and a prefix decode stops exactly at the requested length.
 (define (compiler-lzss-test-stored-model-ok?) : bool
@@ -625,6 +680,7 @@
             (compiler-lzss-test-rejects? packed 8)))
         15]
       [(not (compiler-lzss-test-word-reader?)) 19]
+      [(not (compiler-lzss-test-parses-ok?)) 24]
       [else 0])))
 
 (test

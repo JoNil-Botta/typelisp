@@ -38,15 +38,10 @@ sh CCV_extern_rev=$(git -C "{{dir}}/extern-repo" rev-parse HEAD)
 sh CCV_search_rev=$(git -C "{{dir}}/search-repo" rev-parse HEAD)
 sh git -C "{{dir}}/args-repo" init -q && git -C "{{dir}}/args-repo" add . && git -C "{{dir}}/args-repo" -c user.name=Fixture -c user.email=fixture@example.invalid commit -q -m "raw link args fixture"
 sh CCV_args_rev=$(git -C "{{dir}}/args-repo" rev-parse HEAD)
-file -x args-gitconfig
-[url "{{dir}}/args-repo"]
-    insteadOf = https://github.com/a/args.git
-[url "{{dir}}/extern-repo"]
-    insteadOf = https://github.com/a/extern.git
-[url "{{dir}}/search-repo"]
-    insteadOf = https://github.com/a/search.git
-end-file
-sh CCV_gitconfig=$(cc_native_path "{{dir}}/args-gitconfig")
+sh "{{root}}/tests/cli/git-http-fixture.sh" publish "{{dir}}/args-repo" "{{dir}}/gh" a/args
+sh "{{root}}/tests/cli/git-http-fixture.sh" publish "{{dir}}/extern-repo" "{{dir}}/gh" a/extern
+sh "{{root}}/tests/cli/git-http-fixture.sh" publish "{{dir}}/search-repo" "{{dir}}/gh" a/search
+sh "{{root}}/tests/cli/git-http-fixture.sh" serve "{{dir}}/gh" "{{compiler}}" "{{exe}}"
 file -x fetched/typelisp.pkg
 (package
   (name "fetched_app")
@@ -107,7 +102,7 @@ file local/src/main.tl
 (define (main) : i64 (wrap.local-add 35))
 end-file
 step fetched-args-rejected
-exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --manifest-path "{{dir}}/fetched/typelisp.pkg" --target linux-x86_64 --opt-level 0
+exec env XDG_CONFIG_HOME="{{dir}}/gh/config" APPDATA="{{dir}}/gh/config" "{{compiler}}" build --manifest-path "{{dir}}/fetched/typelisp.pkg" --target linux-x86_64 --opt-level 0
 exit 1
 stdout empty
 stderr contains error[E0404]:
@@ -115,25 +110,25 @@ stderr contains build: fetched dependency `args_wrap` declares raw linker argume
 test ! -e "{{dir}}/hijacked"
 test ! -e "{{dir}}/fetched/target/dev/fetched_app"
 step fetched-args-rejected-from-cache
-exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --manifest-path "{{dir}}/fetched/typelisp.pkg" --target linux-x86_64 --opt-level 0
+exec env XDG_CONFIG_HOME="{{dir}}/gh/config" APPDATA="{{dir}}/gh/config" "{{compiler}}" build --manifest-path "{{dir}}/fetched/typelisp.pkg" --target linux-x86_64 --opt-level 0
 exit 1
 stdout empty
 stderr contains build: fetched dependency `args_wrap` declares raw linker arguments in `(link (args ...))`
 test ! -e "{{dir}}/hijacked"
 step fetched-extern-args-rejected
-exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --manifest-path "{{dir}}/extern/typelisp.pkg" --target linux-x86_64 --opt-level 0
+exec env XDG_CONFIG_HOME="{{dir}}/gh/config" APPDATA="{{dir}}/gh/config" "{{compiler}}" build --manifest-path "{{dir}}/extern/typelisp.pkg" --target linux-x86_64 --opt-level 0
 exit 1
 stderr contains error[E0404]:
 stderr contains build: fetched dependency `extern_wrap` declares raw linker arguments in extern `abs` `(:link-arg ...)`; only the root package and local path dependencies may pass raw linker arguments
 test ! -e "{{dir}}/hijacked"
 test ! -e "{{dir}}/extern/target/dev/extern_app"
 step fetched-extern-args-rejected-from-cache
-exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --manifest-path "{{dir}}/extern/typelisp.pkg" --target linux-x86_64 --opt-level 0
+exec env XDG_CONFIG_HOME="{{dir}}/gh/config" APPDATA="{{dir}}/gh/config" "{{compiler}}" build --manifest-path "{{dir}}/extern/typelisp.pkg" --target linux-x86_64 --opt-level 0
 exit 1
 stderr contains declares raw linker arguments in extern `abs` `(:link-arg ...)`
 test ! -e "{{dir}}/hijacked"
 step fetched-extern-search-confined
-exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --manifest-path "{{dir}}/search/typelisp.pkg" --target linux-x86_64 --opt-level 0
+exec env XDG_CONFIG_HOME="{{dir}}/gh/config" APPDATA="{{dir}}/gh/config" "{{compiler}}" build --manifest-path "{{dir}}/search/typelisp.pkg" --target linux-x86_64 --opt-level 0
 exit 1
 stderr contains error[E0410]:
 stderr contains build: fetched package `search_wrap` field `:link-search` path `/usr/lib` is not confined to locked checkout

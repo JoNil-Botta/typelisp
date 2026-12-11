@@ -59,11 +59,8 @@ sh git -C "{{dir}}/d" -c user.email=fixture@example.invalid -c user.name=Fixture
 sh CCV_rev=$(git -C "{{dir}}/d" rev-parse HEAD)
 sh printf '(define (answer) : i64 43)\n' > "{{dir}}/d/src/lib.tl" && git -C "{{dir}}/d" -c user.email=fixture@example.invalid -c user.name=Fixture commit -q -a -m "second"
 sh CCV_rev2=$(git -C "{{dir}}/d" rev-parse HEAD)
-file -x gitconfig
-[url "{{dir}}/d"]
-    insteadOf = https://github.com/a/core.git
-end-file
-sh CCV_gitconfig=$(cc_native_path "{{dir}}/gitconfig")
+sh "{{root}}/tests/cli/git-http-fixture.sh" publish "{{dir}}/d" "{{dir}}/gh" a/core
+sh "{{root}}/tests/cli/git-http-fixture.sh" serve "{{dir}}/gh" "{{compiler}}" "{{exe}}"
 sh mkdir -p "{{dir}}/bin" && cp -p "{{fixture}}/git{{exe}}" "{{dir}}/bin/git{{exe}}"
 file util/typelisp.pkg
 (package (name "util") (version "0.2.0") (kind staticlib))
@@ -85,7 +82,7 @@ file p/src/main.tl
 (define (main) : i64 0)
 end-file
 step pm-fetch
-exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" fetch --manifest-path "{{dir}}/p/typelisp.pkg" --target {{host-target}}
+exec env XDG_CONFIG_HOME="{{dir}}/gh/config" APPDATA="{{dir}}/gh/config" "{{compiler}}" fetch --manifest-path "{{dir}}/p/typelisp.pkg" --target {{host-target}}
 stdout empty
 stderr empty
 # A missing local dependency and an unlocked remote join after the fetch.
@@ -178,11 +175,8 @@ end-file
 sh git -C "{{dir}}/d" init -q && git -C "{{dir}}/d" add .
 sh git -C "{{dir}}/d" -c user.email=fixture@example.invalid -c user.name=Fixture commit -q -m "meta fixture"
 sh CCV_rev=$(git -C "{{dir}}/d" rev-parse HEAD)
-file -x gitconfig
-[url "{{dir}}/d"]
-    insteadOf = https://github.com/a/remote.git
-end-file
-sh CCV_gitconfig=$(cc_native_path "{{dir}}/gitconfig")
+sh "{{root}}/tests/cli/git-http-fixture.sh" publish "{{dir}}/d" "{{dir}}/gh" a/remote
+sh "{{root}}/tests/cli/git-http-fixture.sh" serve "{{dir}}/gh" "{{compiler}}" "{{exe}}"
 file wrap/typelisp.pkg
 (package (name "wrap") (version "0.1.0") (kind staticlib)
   (link
@@ -217,13 +211,13 @@ file app/src/main.tl
 end-file
 sh CCV_manifest=$(cc_native_path "{{dir}}/app/typelisp.pkg")
 step pm-build
-exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" fetch --manifest-path "{{manifest}}" --target {{host-target}}
+exec env XDG_CONFIG_HOME="{{dir}}/gh/config" APPDATA="{{dir}}/gh/config" "{{compiler}}" fetch --manifest-path "{{manifest}}" --target {{host-target}}
 stderr empty
 exec "{{compiler}}" metadata --manifest-path "{{manifest}}" --target {{host-target}}
 stderr empty
 sh cp "{{stdout}}" "{{dir}}/m.json"
 sh cd "{{work}}" && jq -e -f consumer.jq "{{dir}}/m.json" > /dev/null
-exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --manifest-path "{{manifest}}" --target {{host-target}}
+exec env XDG_CONFIG_HOME="{{dir}}/gh/config" APPDATA="{{dir}}/gh/config" "{{compiler}}" build --manifest-path "{{manifest}}" --target {{host-target}}
 stderr empty
 step pm-compare
 file -x sidecar

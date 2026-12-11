@@ -44,12 +44,9 @@ sh git -C "{{dir}}/d" -c user.email=fixture@example.invalid -c user.name=Fixture
 sh CCV_rev=$(git -C "{{dir}}/d" rev-parse HEAD)
 sh printf '(define (answer) : i64 43)\n' > "{{dir}}/d/src/lib.tl" && git -C "{{dir}}/d" -c user.email=fixture@example.invalid -c user.name=Fixture commit -q -a -m "second"
 sh CCV_rev2=$(git -C "{{dir}}/d" rev-parse HEAD)
-file -x gitconfig
-[url "{{dir}}/d"]
-    insteadOf = https://github.com/a/core.git
-    insteadOf = https://github.com/a/tagged.git
-end-file
-sh CCV_gitconfig=$(cc_native_path "{{dir}}/gitconfig")
+sh "{{root}}/tests/cli/git-http-fixture.sh" publish "{{dir}}/d" "{{dir}}/gh" a/core
+sh "{{root}}/tests/cli/git-http-fixture.sh" publish "{{dir}}/d" "{{dir}}/gh" a/tagged
+sh "{{root}}/tests/cli/git-http-fixture.sh" serve "{{dir}}/gh" "{{compiler}}" "{{exe}}"
 sh mkdir -p "{{dir}}/bin" && cp -p "{{fixture}}/git{{exe}}" "{{dir}}/bin/git{{exe}}"
 file util/typelisp.pkg
 (package (name "util") (version "0.2.0") (kind staticlib))
@@ -72,7 +69,7 @@ file p/src/main.tl
 (define (main) : i64 0)
 end-file
 step pt-fetch
-exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" fetch --manifest-path "{{dir}}/p/typelisp.pkg" --target {{host-target}}
+exec env XDG_CONFIG_HOME="{{dir}}/gh/config" APPDATA="{{dir}}/gh/config" "{{compiler}}" fetch --manifest-path "{{dir}}/p/typelisp.pkg" --target {{host-target}}
 stdout empty
 stderr empty
 test -f "{{dir}}/p/typelisp.lock"

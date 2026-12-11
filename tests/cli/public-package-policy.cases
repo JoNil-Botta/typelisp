@@ -66,13 +66,10 @@ sh git -C "{{dir}}/d" init -q && git -C "{{dir}}/d" add .
 sh git -C "{{dir}}/d" -c user.email=fixture@example.invalid -c user.name=Fixture commit -q -m "policy fixture"
 sh git -C "{{dir}}/d" -c user.email=fixture@example.invalid -c user.name=Fixture tag -a v1 -m release && git -C "{{dir}}/d" branch side
 sh CCV_rev=$(git -C "{{dir}}/d" rev-parse HEAD)
-file -x gitconfig
-[url "{{dir}}/d"]
-    insteadOf = https://github.com/a/core.git
-    insteadOf = https://github.com/a/tagged.git
-    insteadOf = https://github.com/a/branched.git
-end-file
-sh CCV_gitconfig=$(cc_native_path "{{dir}}/gitconfig")
+sh "{{root}}/tests/cli/git-http-fixture.sh" publish "{{dir}}/d" "{{dir}}/gh" a/core
+sh "{{root}}/tests/cli/git-http-fixture.sh" publish "{{dir}}/d" "{{dir}}/gh" a/tagged
+sh "{{root}}/tests/cli/git-http-fixture.sh" publish "{{dir}}/d" "{{dir}}/gh" a/branched
+sh "{{root}}/tests/cli/git-http-fixture.sh" serve "{{dir}}/gh" "{{compiler}}" "{{exe}}"
 sh mkdir -p "{{dir}}/bin" && cp -p "{{fixture}}/git{{exe}}" "{{dir}}/bin/git{{exe}}"
 file -x p/typelisp.pkg
 (package (name "policy") (version "1") (kind bin)
@@ -154,7 +151,7 @@ stderr contains error[E0409]:
 test ! -f "{{dir}}/git.log"
 test ! -f "{{dir}}/p/typelisp.lock"
 step pp-fetch
-exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" fetch --manifest-path "{{dir}}/p/typelisp.pkg" --target {{host-target}}
+exec env XDG_CONFIG_HOME="{{dir}}/gh/config" APPDATA="{{dir}}/gh/config" "{{compiler}}" fetch --manifest-path "{{dir}}/p/typelisp.pkg" --target {{host-target}}
 stdout empty
 stderr empty
 same "{{dir}}/expected" "{{dir}}/p/typelisp.lock"
@@ -249,11 +246,8 @@ end-file
 sh git -C "{{dir}}/d" init -q && git -C "{{dir}}/d" add .
 sh git -C "{{dir}}/d" -c user.email=fixture@example.invalid -c user.name=Fixture commit -q -m "policy fixture"
 sh CCV_rev=$(git -C "{{dir}}/d" rev-parse HEAD)
-file -x gitconfig
-[url "{{dir}}/d"]
-    insteadOf = https://github.com/a/core.git
-end-file
-sh CCV_gitconfig=$(cc_native_path "{{dir}}/gitconfig")
+sh "{{root}}/tests/cli/git-http-fixture.sh" publish "{{dir}}/d" "{{dir}}/gh" a/core
+sh "{{root}}/tests/cli/git-http-fixture.sh" serve "{{dir}}/gh" "{{compiler}}" "{{exe}}"
 sh mkdir -p "{{dir}}/bin" && cp -p "{{fixture}}/git{{exe}}" "{{dir}}/bin/git{{exe}}"
 file -x p/typelisp.pkg
 (package (name "policy") (version "1") (kind bin)
@@ -263,7 +257,7 @@ file p/src/main.tl
 (import zcore.src.lib as remote)
 (define (main) : i64 (remote.answer))
 end-file
-exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" fetch --manifest-path "{{dir}}/p/typelisp.pkg" --target {{host-target}} --dependency-context normal
+exec env XDG_CONFIG_HOME="{{dir}}/gh/config" APPDATA="{{dir}}/gh/config" "{{compiler}}" fetch --manifest-path "{{dir}}/p/typelisp.pkg" --target {{host-target}} --dependency-context normal
 stderr empty
 sh mv "{{dir}}/p/typelisp.lock" "{{dir}}/expected"
 exec env PATH="{{dir}}/bin:$PATH" TYPELISP_TEST_GIT_LOG="{{native-dir}}/git.log" TYPELISP_TEST_GIT_FAIL=1 "{{compiler}}" fetch --offline --update-lock --manifest-path "{{dir}}/p/typelisp.pkg" --target {{host-target}}

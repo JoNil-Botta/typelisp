@@ -3,8 +3,11 @@
 (import package_cache_core as cache)
 (import package_cache_inventory as inventory)
 (import package_cache_transaction as tx)
+(import package_git_fetch as git_fetch)
+(import git_checkout_inventory_core as inv)
+(import git_object_core as git)
 (import package_policy_core as policy)
-(import stdlib.byte_buf_core as buffer)
+(import stdlib.fs_rooted as rooted)
 (import stdlib.fs)
 (import stdlib.io)
 (import stdlib.iterator)
@@ -16,6 +19,8 @@
   "ec9e3aa5960f02527116ea2a97423bb1d4997cd2")
 (define fixture-manifest : String
   "(package (name \"inventory_fixture\") (version \"1\") (kind staticlib))\n")
+(define fixture-raw : String
+  "tree e833cba2b4c03063ff8c0a363260651868bf4fbf\nauthor Fixture <fixture@example.invalid> 100 +0000\ncommitter Fixture <fixture@example.invalid> 100 +0000\n\nfixture\n")
 (define fixture-stop : tx.Checkpoint
   tx.Root)
 (define fixture-abrupt-exit-status : i64
@@ -43,7 +48,8 @@
   [_alias : String]
   [dep : (& dependency build.BuildGitDependency)]
   [stage : String]
-  [cancel : (-> tx.Checkpoint bool)]) : build.ResultBuildPackageString
+  [_dir : (& rooted.Directory)]
+  [cancel : (-> tx.Checkpoint bool)]) : build.ResultBuildPackageCheckout
   (let
     [source : String (fs.path-join (& stage) "src")]
     [manifest : String
@@ -73,12 +79,6 @@
         (& source)
         "lib.tl"
         "(define (answer) : i64 42)\n"))
-    (try
-      (build.build-package-cache-checkpoint
-        cancel
-        tx.ReadRevision
-        "fixture"
-        (& stage)))
     (when
       (string.eq (& dep.pin-kind) "population-error")
       (return (Err (OperationalFailure "fixture population error"))))
@@ -97,31 +97,47 @@
             (fs.path-join
               (& stage)
               (& inventory.package-cache-complete-marker-name))))))
-    (Ok (string.copy (& fixture-commit)))))
-
-(define (fixture-read-proof
-  [_alias : String]
-  [_stage : String]
-  [_key : (& key cache.PackageCacheKey)]
-  [_cancel : (-> tx.Checkpoint bool)]) : build.ResultBuildPackageCheckoutProof
-  (let
-    [listing : buffer.ByteBufBuilder (buffer.byte-buf-builder-new)]
-    (buffer.byte-buf-builder-append-string
-      (&mut listing)
-      "040000 tree 7b8e19383ed3d4844b9414c85a8029d94858f90d       -\tsrc")
-    (buffer.byte-buf-builder-push (&mut listing) (cast 0 : u8))
-    (buffer.byte-buf-builder-append-string
-      (&mut listing)
-      "100644 blob cdcdc0d0e2b99f0cc778d401fcfa636a02dfa306      27\tsrc/lib.tl")
-    (buffer.byte-buf-builder-push (&mut listing) (cast 0 : u8))
-    (buffer.byte-buf-builder-append-string
-      (&mut listing)
-      "100644 blob dc7768497192bea319b0e79bc584e02eb6841f2d      68\ttypelisp.pkg")
-    (buffer.byte-buf-builder-push (&mut listing) (cast 0 : u8))
     (Ok
-      (build.BuildPackageCheckoutProof
-        "tree e833cba2b4c03063ff8c0a363260651868bf4fbf\nauthor Fixture <fixture@example.invalid> 100 +0000\ncommitter Fixture <fixture@example.invalid> 100 +0000\n\nfixture\n"
-        (buffer.byte-buf-builder-finish-string (& listing))))))
+      (git_fetch.Checkout
+        (string.copy (& fixture-commit))
+        (string.copy (& fixture-raw))
+        (fixture-inventory)))))
+
+(define (fixture-binary [hex : (& str)]) : String
+  (match (git.git-object-id-from-hex (git.Sha1) hex)
+    [(Ok id) id.binary]
+    [(Err message) (io.panic (& message))]))
+
+(define (fixture-inventory) : inv.GitCheckoutInventory
+  (let
+    [entries : (__tl_dyn-array inv.GitInventoryEntry)
+      (__tl_make-array inv.GitInventoryEntry 3)]
+    (set!
+      (array-ref entries 0)
+      (inv.GitInventoryEntry
+        (inv.Directory)
+        "src"
+        (fixture-binary "7b8e19383ed3d4844b9414c85a8029d94858f90d")
+        0))
+    (set!
+      (array-ref entries 1)
+      (inv.GitInventoryEntry
+        (inv.Regular)
+        "src/lib.tl"
+        (fixture-binary "cdcdc0d0e2b99f0cc778d401fcfa636a02dfa306")
+        27))
+    (set!
+      (array-ref entries 2)
+      (inv.GitInventoryEntry
+        (inv.Regular)
+        "typelisp.pkg"
+        (fixture-binary "dc7768497192bea319b0e79bc584e02eb6841f2d")
+        68))
+    (inv.GitCheckoutInventory
+      (git.Sha1)
+      (fixture-binary (& fixture-commit))
+      (fixture-binary "e833cba2b4c03063ff8c0a363260651868bf4fbf")
+      entries)))
 
 (define (fixture-fetch-with
   [root : (& str)]
@@ -141,11 +157,7 @@
         ""
         (policy.package-policy-option! (&mut fetch-policy) flag))]
     [fetch : build.BuildPackageCacheFetch
-      (build.BuildPackageCacheFetch
-        fetch-policy
-        cancel
-        fixture-populate
-        fixture-read-proof)]
+      (build.BuildPackageCacheFetch fetch-policy cancel fixture-populate)]
     (build.build-fetch-github-dependency-cached
       (&mut sources)
       root
@@ -310,7 +322,7 @@
       (match (fs.try-create-temp-dir "typelisp-cache-fetch")
         [(OkIoString path) path]
         [(ErrIoString error) (io.panic (& (io.error-message error)))])]
-    [phases : (Array tx.Checkpoint 15)
+    [phases : (Array tx.Checkpoint 13)
       (array
         tx.Root
         tx.DestinationParent
@@ -318,8 +330,6 @@
         tx.Begin
         tx.Populate
         tx.Checkout
-        tx.ReadRevision
-        tx.ReadProof
         tx.ValidateCheckout
         tx.ValidateInventory
         tx.Metadata

@@ -3519,34 +3519,14 @@
   (:must-use)
   (Emitted ResultCompilerDriverEmit compiler_diagnostic.CompilerAdvisoryList))
 
-(define (compiler-driver-machine-outlining?
-  [closed-executable : bool]
-  [opt-level : i64]
-  [emit-entry : bool]
-  [crt-entry : bool]
-  [debug? : bool]) : bool
-  (and
-    closed-executable
-    (opt_level.opt-level-full? opt-level)
-    emit-entry
-    (not crt-entry)
-    (not debug?)))
-
+;; The backend derives its per-level closed-image passes from this flag and
+;; the opt level (`compiler-backend-state-closed-executable?`).
 (define (compiler-driver-set-closed-executable!
   [backend-state : be_state.CompilerBackendState]
   [closed-executable : bool]
-  [opt-level : i64]
   [emit-entry : bool]
   [crt-entry : bool]
   [debug? : bool]) : unit
-  (be_state.compiler-backend-state-set-closed-executable!
-    backend-state
-    (compiler-driver-machine-outlining?
-      closed-executable
-      opt-level
-      emit-entry
-      crt-entry
-      debug?))
   (be_state.compiler-backend-state-set-closed-link!
     backend-state
     (and closed-executable emit-entry (not crt-entry) (not debug?))))
@@ -3634,7 +3614,6 @@
             (compiler-driver-set-closed-executable!
               backend-state
               closed-executable
-              opt-level
               emit-entry
               crt-entry
               (compiler_ir_types.compiler-source-spans-debug? (& emit-spans)))

@@ -209,7 +209,6 @@
               (compiler_driver_core.compiler-driver-set-closed-executable!
                 backend-state
                 closed-executable
-                opt-level
                 emit-entry
                 false
                 (compiler_ir_types.compiler-source-spans-debug? (& emit-spans)))

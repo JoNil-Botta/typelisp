@@ -296,7 +296,8 @@
 
 ;; Encoded bytes of an instruction a shared tail may hold: straight-line code
 ;; and direct calls without an abort row (its row is keyed by return pc).
-(define (tail-bytes [ins : mir_obj.MirInstr]) : i64
+;; `code` is the pass's one scratch encoding.
+(define (tail-bytes [code : (&mut mir_obj.MirCode)] [ins : mir_obj.MirInstr]) : i64
   (let
     [op : i64 (cast ins.op : i64)]
     (cond
@@ -313,12 +314,11 @@
           (local-op? op))
         -1]
       [else
-        (let
-          [code : mir_obj.MirCode (mir_obj.mir-code-new)]
-          (mir_obj.mir-encode-instr! (&mut code) (& ins))
-          (if code.valid
-            code.len
-            -1))])))
+        (mir_obj.mir-code-reset! code)
+        (mir_obj.mir-encode-instr! code (& ins))
+        (if code.valid
+          code.len
+          -1)])))
 
 (define (tail-end? [ins : mir_obj.MirInstr]) : bool
   (let
@@ -401,6 +401,7 @@
     [trie : shrink_map.Map (shrink_map.with-capacity 4096)]
     [node-instr : mir_i64s.Vec (mir_i64s.with-capacity 4096)]
     [cuts : mir_i64s.Vec (mir_i64s.new)]
+    [code : mir_obj.MirCode (mir_obj.mir-code-new)]
     (for [f (iterator.range 0 units.len)]
       (let
         [fu (& (array-ref units.slots f))]
@@ -427,7 +428,8 @@
                   (let
                     [tok : i64
                       (tail-token! (& view) (&mut reps) (&mut tokens) k)]
-                    [size : i64 (tail-bytes (array-ref view.instrs.slots k))]
+                    [size : i64
+                      (tail-bytes (&mut code) (array-ref view.instrs.slots k))]
                     (when (or (< tok 0) (< size 0)) (break))
                     (let
                       [key : i64 (bit-or (shl node 32) tok)]

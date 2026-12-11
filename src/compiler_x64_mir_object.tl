@@ -1163,6 +1163,13 @@
 (define (mir-code-new) : MirCode
   (MirCode (make-array u8 16) 0 -1 true true))
 
+;; Empty `c` for the next instruction, keeping its byte buffer.
+(define (mir-code-reset! [c : (&mut MirCode)]) : unit
+  (set! c.len 0)
+  (set! c.fixup-at -1)
+  (set! c.fixup-pc true)
+  (set! c.valid true))
+
 (define (mir-code-byte! [c : (&mut MirCode)] [byte : i64]) : unit
   (set! (array-ref c.bytes c.len) (cast (bit-and byte 0xff) : u8))
   (+= c.len 1))

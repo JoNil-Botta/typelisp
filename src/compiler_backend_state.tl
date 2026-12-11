@@ -1246,11 +1246,9 @@
   ;; key, body or table outlives the emission that registered it.
   (copy-thunk-arena i64)
   (copy-thunk-mark i64)
-  ;; The caller owns the complete native link and has supplied no foreign
-  ;; objects or link options. Assembly and library requests leave this false.
-  (closed-executable bool)
-  ;; The same complete native link at any optimization level, without debug
-  ;; info: typed MIR functions fold identical bodies (compiler_x64_mir_shrink).
+  ;; The caller owns the complete native link of an entry program without a
+  ;; CRT entry or debug info, and has supplied no foreign objects or link
+  ;; options. Assembly and library requests leave this false.
   (closed-link bool)
   (debug-info bool)
   (archive-runtime bool)
@@ -1500,7 +1498,6 @@
         false
         false
         false
-        false
         (__tl_make-array String 0)
         (compiler_ir_types.compiler-debug-path-remap-parse debug-path-remap)
         compiler_ir_types.CompilerDebugFormals.None
@@ -1540,20 +1537,23 @@
   (unsafe
     (deref (compiler-backend-state-view state)).shared-object-code-model))
 
-(define (compiler-backend-state-closed-executable?
-  [state : CompilerBackendState]) : bool
-  (unsafe
-    (deref (compiler-backend-state-view state)).closed-executable))
-
-(define (compiler-backend-state-set-closed-executable!
-  [state : CompilerBackendState]
-  [enabled : bool]) : unit
-  (unsafe
-    (set! (deref (compiler-backend-state-ptr state)).closed-executable enabled)))
-
+;; A closed link above -O0 runs the closed-image passes that every optimized
+;; level shares: typed MIR identical-function folding
+;; (compiler_x64_mir_shrink). -O0 is the fast-compile path.
 (define (compiler-backend-state-closed-link? [state : CompilerBackendState]) : bool
   (unsafe
-    (deref (compiler-backend-state-view state)).closed-link))
+    (and
+      (deref (compiler-backend-state-view state)).closed-link
+      (not (deref (compiler-backend-state-view state)).unoptimized))))
+
+;; A closed link at full optimization (-O2/-Os, `opt_level.opt-level-full?`):
+;; whole-image machine outlining, folding and layout.
+(define (compiler-backend-state-closed-executable?
+  [state : CompilerBackendState]) : bool
+  (and
+    (compiler-backend-state-closed-link? state)
+    (unsafe
+      (not (deref (compiler-backend-state-view state)).opt1))))
 
 (define (compiler-backend-state-set-closed-link!
   [state : CompilerBackendState]

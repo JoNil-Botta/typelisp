@@ -617,9 +617,7 @@
                   (be_state.compiler-backend-state-new
                     (ci.intern-compat-state-capture-active))]
                 (be_state.compiler-backend-state-set-opt-level! bs-mir 2)
-                (be_state.compiler-backend-state-set-closed-executable!
-                  bs-mir
-                  true)
+                (be_state.compiler-backend-state-set-closed-link! bs-mir true)
                 (let
                   [mir-out
                     (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
@@ -698,9 +696,7 @@
                   (be_state.compiler-backend-state-new
                     (ci.intern-compat-state-capture-active))]
                 (be_state.compiler-backend-state-set-opt-level! bs-txt 2)
-                (be_state.compiler-backend-state-set-closed-executable!
-                  bs-txt
-                  true)
+                (be_state.compiler-backend-state-set-closed-link! bs-txt true)
                 (let
                   [txt-out
                     (match (backend.compiler-backend-emit-program-target-with-mode-with-pools-and-crt-and-profile-state-backend-state
@@ -884,9 +880,7 @@
                 (be_state.compiler-backend-state-new
                   (ci.intern-compat-state-capture-active))]
               (be_state.compiler-backend-state-set-opt-level! bs-mir 1)
-              (be_state.compiler-backend-state-set-closed-executable!
-                bs-mir
-                true)
+              (be_state.compiler-backend-state-set-closed-link! bs-mir true)
               (let
                 [mir-out
                   (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
@@ -937,9 +931,7 @@
                 (be_state.compiler-backend-state-new
                   (ci.intern-compat-state-capture-active))]
               (be_state.compiler-backend-state-set-opt-level! bs-txt 1)
-              (be_state.compiler-backend-state-set-closed-executable!
-                bs-txt
-                true)
+              (be_state.compiler-backend-state-set-closed-link! bs-txt true)
               (let
                 [txt-out
                   (match (backend.compiler-backend-emit-program-target-with-mode-with-pools-and-crt-and-profile-state-backend-state
@@ -1457,9 +1449,7 @@
                 (be_state.compiler-backend-state-new
                   (ci.intern-compat-state-capture-active))]
               (be_state.compiler-backend-state-set-opt-level! bs-mir 2)
-              (be_state.compiler-backend-state-set-closed-executable!
-                bs-mir
-                true)
+              (be_state.compiler-backend-state-set-closed-link! bs-mir true)
               (let
                 [mir-lin
                   (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
@@ -1526,9 +1516,7 @@
                 (be_state.compiler-backend-state-new
                   (ci.intern-compat-state-capture-active))]
               (be_state.compiler-backend-state-set-opt-level! bs-txt 2)
-              (be_state.compiler-backend-state-set-closed-executable!
-                bs-txt
-                true)
+              (be_state.compiler-backend-state-set-closed-link! bs-txt true)
               (let
                 [txt-out
                   (match (backend.compiler-backend-emit-program-target-with-mode-with-pools-and-crt-and-profile-state-backend-state
@@ -2188,7 +2176,7 @@
                 (be_state.compiler-backend-state-new
                   (ci.intern-compat-state-capture-active))]
               (be_state.compiler-backend-state-set-opt-level! st lvl)
-              (be_state.compiler-backend-state-set-closed-executable! st true)
+              (be_state.compiler-backend-state-set-closed-link! st true)
               (if mir?
                 (let
                   [u

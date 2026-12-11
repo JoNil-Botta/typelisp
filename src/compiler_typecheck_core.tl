@@ -105311,12 +105311,17 @@
       (tc-name-qualified-id? (tc-context-structural-session ctx) name)
       (>= (tc-name-first-dot-id (tc-context-structural-session ctx) name) 0))))
 
+;; Bind the locals of `pattern`, matched against scrutinee expression
+;; `scrut`. A pattern local has no initializer of its own; its binding keeps
+;; the scrutinee as `tc-global-effect-pattern-source`, which every reader of a
+;; binding's initializer takes as none, and the foreign walk follows.
 (define (tc-global-effect-bind-pattern
   [ctx : TcContext]
   [collector : (&mut collector TcGlobalEffectCollector)]
   [pattern : ast.AstPattern]
   [bound : TcNameIdList]
-  [enum-arm : bool]) : TcNameIdList
+  [enum-arm : bool]
+  [scrut : i64]) : TcNameIdList
   (let
     [names : TcNameIdList
       (if enum-arm
@@ -105328,9 +105333,24 @@
         [name : i64 (tc-name-id-list-head names)]
         (when
           (tc-global-effect-pattern-local? ctx name)
-          (set! scope (tc-global-effect-bind! collector scope name (No) -1)))
+          (set!
+            scope
+            (tc-global-effect-bind!
+              collector
+              scope
+              name
+              (No)
+              (tc-global-effect-pattern-source scrut))))
         (set! names (tc-name-id-list-rest names))))
     scope))
+
+;; The initializer a pattern local's binding records: below -1, so no reader
+;; takes it for an initializer, encoding the scrutinee `scrut` the local's
+;; value is part of; -1 when there is none.
+(define (tc-global-effect-pattern-source [scrut : i64]) : i64
+  (if (>= scrut 0)
+    (- -2 scrut)
+    -1))
 
 ;; The declared payload types of `variant-name` in the enum scrutinee type
 ;; `scrut`, resolved as the checker binds a variant pattern's payloads, or an
@@ -106022,7 +106042,8 @@
                             collector
                             (tc-global-shared-view pattern)
                             bound
-                            enum-arm))
+                            enum-arm
+                            scrut))
                         body
                         false)
                       (set! collector.bindings.len entry)
@@ -106039,7 +106060,8 @@
                             collector
                             pattern
                             bound
-                            true)
+                            true
+                            scrut)
                           body
                           false)
                         (set! collector.bindings.len entry))]))))])]
@@ -107095,32 +107117,37 @@
     [_ (tc-global-effect-known-type ctx collector id limit)]))
 
 ;; Whether a store into `place` may land in storage foreign code reads:
-;; extern data, or storage reached through a raw pointer. A temporary is
-;; nobody else's, and the checker admits no reference made from a raw
-;; pointer.
+;; extern data, or, when `raw` is true, storage reached through a raw
+;; pointer. A temporary is nobody else's. A borrow passes `raw` false: the
+;; checker admits no reference made from a raw pointer (E0207, "deref borrow
+;; requires Box or reference place"), so a borrowed place's dereferences
+;; step through a Box or a reference, whose referent's own borrow was checked.
 (define (tc-arena-store-foreign-place?
   [ctx : TcContext]
   [collector : (& collector TcGlobalEffectCollector)]
   [bound : TcNameIdList]
-  [place : i64]) : bool
+  [place : i64]
+  [raw : bool]) : bool
   (match (tc-context-expr-get ctx (tc-arena-store-node ctx place))
     [(Var name)
       (if (tc-name-id-list-contains bound name)
         false
         (>= (tc-arena-store-extern-value ctx bound name) 0))]
     [(or (StructGet base _) (ArrayRef base _) (TupleRef base _))
-      (tc-arena-store-foreign-place? ctx collector bound base)]
+      (tc-arena-store-foreign-place? ctx collector bound base raw)]
     [(or (BoxGet inner) (BoxTake inner))
-      (match (tc-arena-store-value-type
-        ctx
-        collector
-        inner
-        collector.bindings.len)
-        [(Some ty)
-          (match (tc-type-strip-region ty)
-            [(or (Ptr _) (MutPtr _)) true]
-            [_ (tc-arena-store-foreign-place? ctx collector bound inner)])]
-        [(No) true])]
+      (if (not raw)
+        (tc-arena-store-foreign-place? ctx collector bound inner raw)
+        (match (tc-arena-store-value-type
+          ctx
+          collector
+          inner
+          collector.bindings.len)
+          [(Some ty)
+            (match (tc-type-strip-region ty)
+              [(or (Ptr _) (MutPtr _)) true]
+              [_ (tc-arena-store-foreign-place? ctx collector bound inner raw)])]
+          [(No) true]))]
     [_ false]))
 
 ;; Value `id`, read below binding `limit`, reaches foreign code or storage
@@ -107259,7 +107286,7 @@
         (return unit)]
       [(Match payload)
         (match (__tl-box-place payload)
-          [(Match _ arms)
+          [(Match scrut arms)
             (let
               [entry : i64 collector.bindings.len]
               (for [index (iterator.range 0 arms.len)]
@@ -107276,7 +107303,8 @@
                           collector
                           pattern
                           bound
-                          false)]
+                          false
+                          scrut)]
                       (tc-arena-store-foreign-value!
                         ctx
                         collector
@@ -107290,7 +107318,8 @@
       [(Some ty) (tc-arena-store-foreign-known! ctx collector (& ty))]
       [(No)
         (match (tc-context-expr-get ctx source)
-          ;; An unannotated binding holds its initializer's value.
+          ;; An unannotated binding holds its initializer's value; a pattern
+          ;; local holds part of its scrutinee's.
           [(Var name)
             (let
               [index : i64 (- limit 1)]
@@ -107302,19 +107331,31 @@
                   [(Binding local _ init)
                     (when
                       (= local name)
-                      (if (>= init 0)
-                        (tc-arena-store-foreign-value!
-                          ctx
-                          collector
-                          bound
-                          init
-                          index)
-                        (tc-arena-store-foreign-add! collector indirect))
+                      (cond
+                        [(>= init 0)
+                          (tc-arena-store-foreign-value!
+                            ctx
+                            collector
+                            bound
+                            init
+                            index)]
+                        [(< init -1)
+                          (tc-arena-store-foreign-value!
+                            ctx
+                            collector
+                            bound
+                            (- -2 init)
+                            index)]
+                        [else (tc-arena-store-foreign-add! collector indirect)])
                       (return unit))])
                 (-= index 1))
               (tc-arena-store-foreign-add! collector indirect))]
-          ;; A reference or a raw read exposes the storage it reads.
-          [(or (Borrow _ _ inner) (BoxTake inner) (BoxGet inner))
+          ;; A reference or a raw read exposes the storage it reads; a
+          ;; projection, the old value `replace!` returns and the payload
+          ;; `try` unwraps hold part of their operand's value.
+          [(or (Borrow _ _ inner) (BoxTake inner) (BoxGet inner) (PtrRead inner)
+               (StructGet inner _) (TupleRef inner _) (ArrayRef inner _)
+               (Replace inner _) (Try inner))
             (tc-arena-store-foreign-value! ctx collector bound inner limit)]
           [(Call func _)
             (unless
@@ -107556,7 +107597,7 @@
     [(or (StructSet place _ value) (ArraySet place _ value) (BoxSet place value)
          (Replace place value) (ArrayPush place value))
       (when
-        (tc-arena-store-foreign-place? ctx collector bound place)
+        (tc-arena-store-foreign-place? ctx collector bound place true)
         (tc-arena-store-foreign-value!
           ctx
           collector
@@ -107565,7 +107606,7 @@
           collector.bindings.len))]
     [(Borrow _ _ place)
       (when
-        (tc-arena-store-foreign-place? ctx collector bound place)
+        (tc-arena-store-foreign-place? ctx collector bound place false)
         (tc-arena-store-foreign-value!
           ctx
           collector

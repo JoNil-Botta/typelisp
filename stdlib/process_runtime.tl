@@ -9042,11 +9042,14 @@
 
 ;: Raw positional image read (`pread64`), with the image-read fault hook.
 (unsafe
-  ;; lint-allow: unused-variable -- Linux-only syscall parameter
   (define (linux-raw-image-read
+    ;; lint-allow: unused-variable -- Linux-only syscall parameter
     [fd : i64]
+    ;; lint-allow: unused-variable -- Linux-only syscall parameter
     [address : i64]
+    ;; lint-allow: unused-variable -- Linux-only syscall parameter
     [count : i64]
+    ;; lint-allow: unused-variable -- Linux-only syscall parameter
     [offset : i64]) : i64
     (let
       [injected : i64 (linux-injected-result process-linux-syscall-image-read)]
@@ -9060,10 +9063,12 @@
 
 ;: Raw seal `fcntl`. `kind` names the add or verify fault hook.
 (unsafe
-  ;; lint-allow: unused-variable -- Linux-only syscall parameter
   (define (linux-raw-image-seal
+    ;; lint-allow: unused-variable -- Linux-only syscall parameter
     [fd : i64]
+    ;; lint-allow: unused-variable -- Linux-only syscall parameter
     [command : i64]
+    ;; lint-allow: unused-variable -- Linux-only syscall parameter
     [seals : i64]
     [kind : i64]) : i64
     (let

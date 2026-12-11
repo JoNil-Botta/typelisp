@@ -1,0 +1,3 @@
+path	required	advisory	reason
+scripts/lib-pe-resources.sh	stage2-static-pe-link	-	Compiled Windows resource inputs of the PE linker gate.
+tests/fixtures/pe-resources/*	stage2-inline-typelisp-tests	-	llvm-rc and llvm-cvtres inputs the resource inline tests read and merge.

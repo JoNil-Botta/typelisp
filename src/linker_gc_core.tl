@@ -94,6 +94,11 @@
 (define folded-id : i64
   48)
 
+;; A merged input, such as a resource tree, is likewise retired after marking:
+;; the linker-built node in its witness carries its contents.
+(define merged-id : i64
+  49)
+
 ;; Nodes stay below 2^28 so an edge key packs into one i64.
 (define max-nodes : i64
   268435456)
@@ -379,6 +384,14 @@
 ;; Retire a live node in favour of the equal live `keeper` once marking is
 ;; finished.
 (define (fold! [c : (&mut Core)] [node : i64] [keeper : i64]) : Status
+  (retire! c node keeper folded-id))
+
+;; Retire a live input in favour of the linker-built live `keeper` that merges
+;; its contents, once marking is finished.
+(define (merge! [c : (&mut Core)] [node : i64] [keeper : i64]) : Status
+  (retire! c node keeper merged-id))
+
+(define (retire! [c : (&mut Core)] [node : i64] [keeper : i64] [why : i64]) : Status
   (unless
     (and
       c.finished
@@ -387,7 +400,7 @@
       (= (array-ref c.outcomes.slots keeper) live))
     (return (Err "linker GC: invalid fold")))
   (set! (array-ref c.outcomes.slots node) folded)
-  (set! (array-ref c.reasons.slots node) folded-id)
+  (set! (array-ref c.reasons.slots node) why)
   (set! (array-ref c.witnesses.slots node) keeper)
   (Ok))
 

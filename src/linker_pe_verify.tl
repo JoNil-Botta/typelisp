@@ -7,6 +7,7 @@
 (import linker_pe_base_reloc as reloc)
 (import stdlib.format)
 (import linker_pe_exports as ex)
+(import linker_pe_resources as resources)
 (import linker_static_graph as graph)
 (import stdlib.byte_le as le)
 (import stdlib.byte_reader as reader)
@@ -468,49 +469,6 @@
             (return (export-failure "name" at)))))
       (Ok))))
 
-(define utf8-manifest : String
-  "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n<assembly xmlns=\"urn:schemas-microsoft-com:asm.v1\" manifestVersion=\"1.0\">\r\n  <application xmlns=\"urn:schemas-microsoft-com:asm.v3\">\r\n    <windowsSettings>\r\n      <activeCodePage xmlns=\"http://schemas.microsoft.com/SMI/2019/WindowsSettings\">UTF-8</activeCodePage>\r\n    </windowsSettings>\r\n  </application>\r\n</assembly>\r\n")
-
-(define (manifest? [out : (& (__tl_dyn-array u8))] [r : (& layout.Span)]) : bool
-  (when (= r.size 0) (return true))
-  (let
-    [offset : i64 0]
-    [keys : (Array i64 3) (array 24 1 1033)]
-    (for [i (iterator.range 0 3)]
-      (unless (reader.range-present? r.size offset 24) (return false))
-      (let
-        [at (+ r.file offset)]
-        [next (le.read-u32 out (+ at 20))]
-        (unless
-          (and
-            (= (le.read-u32 out (+ at 12)) 65536)
-            (= (le.read-u32 out (+ at 16)) (array-ref keys i))
-            (=
-              (shr next 31)
-              (if (< i 2)
-                1
-                0)))
-          (return false))
-        (set! offset (bit-and next 0x7fffffff))))
-    (unless (reader.range-present? r.size offset 16) (return false))
-    (let
-      [address (le.read-u32 out (+ r.file offset))]
-      [size (le.read-u32 out (+ r.file offset 4))]
-      (unless
-        (and
-          (= size (string.string-length (& utf8-manifest)))
-          (contains? r address size))
-        (return false))
-      (let
-        [at (file-at r address)]
-        (for [i (iterator.range 0 size)]
-          (unless
-            (=
-              (le.byte-le-at out (+ at i))
-              (cast (string.string-ref (& utf8-manifest) i) : i64))
-            (return false)))
-        true))))
-
 ;; One expected header field: its name, file offset, width and value.
 (defstruct Field
   (name String)
@@ -813,10 +771,14 @@
                   why))))
           (set! prior end)))
       (unless
-        (and
-          (directory? out layout.resource-slot resource.rva resource.size)
-          (manifest? out resource))
-        (return (Err "invalid UTF-8 manifest resource directory")))
+        (directory? out layout.resource-slot resource.rva resource.size)
+        (return (Err "invalid resource data directory")))
+      (let
+        [why
+          (resources.image-fault out resource.file resource.rva resource.size)]
+        (unless
+          (string.eq (& why) "")
+          (return (Err (format.format "invalid resource directory {}" why)))))
       (try
         (import-table
           out

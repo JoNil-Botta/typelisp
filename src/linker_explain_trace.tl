@@ -138,6 +138,7 @@
     [(= id (gc.discard-id (gc.ComdatLoser))) "gc/discard/comdat-loser"]
     [(= id (gc.discard-id (gc.NotAllocated))) "gc/discard/not-allocated"]
     [(= id gc.folded-id) "gc/folded"]
+    [(= id gc.merged-id) "gc/merged"]
     [else "gc/none"]))
 
 (define (outcome-name [outcome : i64]) : String

@@ -92,27 +92,15 @@
           [(verify.text? (& raw) at ".rsrc")
             (let
               [entry (+ file 72)]
-              [size (le.read-u32 (& raw) (+ entry 4))]
-              [payload
-                (+
-                  file
-                  (-
-                    (le.read-u32 (& raw) entry)
-                    (le.read-u32 (& raw) (+ at 12))))]
               (unless
                 (rejected? (&mut raw) (& s) (& verified) (+ file 20) 0)
                 (return (Err "bad resource tree accepted")))
               (unless
-                (rejected? (&mut raw) (& s) (& verified) (+ entry 4) 1)
-                (return (Err "one-byte manifest accepted")))
+                (rejected? (&mut raw) (& s) (& verified) entry 0)
+                (return (Err "resource payload outside .rsrc accepted")))
               (unless
-                (rejected?
-                  (&mut raw)
-                  (& s)
-                  (& verified)
-                  (+ payload (- size 4))
-                  0)
-                (return (Err "corrupt manifest suffix accepted"))))]
+                (rejected? (&mut raw) (& s) (& verified) (+ entry 4) 0x100000)
+                (return (Err "resource payload past .rsrc accepted"))))]
           [(and (verify.text? (& raw) at ".rdata") (> verified.tls.address 0))
             (let
               [dir

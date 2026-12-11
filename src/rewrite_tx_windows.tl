@@ -254,9 +254,8 @@
     (for [i (iterator.range 0 (length guards))]
       (unlock! (&mut (array-ref guards i))))))
 
-;; Read one regular entry with a byte bound; reparse points and directories
-;; fail.
-(define (read-file [dir : (& win.Directory)] [name : (& str)] [limit : i64]) : core.Read
+;; Read one regular entry; reparse points and directories fail.
+(define (read-file [dir : (& win.Directory)] [name : (& str)]) : core.Read
   (with
     ([reader
         (win.open-reader dir name name-budget core.never-cancelled)
@@ -284,8 +283,7 @@
                 buf
                 (byte_buf.as-bytes (& storage))
                 0
-                n))
-            (when (> (byte_buf.len (& buf)) limit) (return Unreadable))]
+                n))]
           [(EndOfFile) (break)]
           [_ (return Unreadable)]))
       (Found (byte_buf.to-string buf)))))
@@ -339,15 +337,14 @@
 (define (read-entry
   [session : (& session-l Session)]
   [path : (& str)]
-  [name : (& str)]
-  [limit : i64]) : core.Read
-  (read-file (s-dir session path) name limit))
+  [name : (& str)]) : core.Read
+  (read-file (s-dir session path) name))
 
-(define (read-entry-unguarded [dir : (& str)] [name : (& str)] [limit : i64]) : core.Read
+(define (read-entry-unguarded [dir : (& str)] [name : (& str)]) : core.Read
   (with
     ([held (win.open-root dir core.never-cancelled) win.drop-directory])
     (if (ok? (dir-result (& held)))
-      (read-file (& held) name limit)
+      (read-file (& held) name)
       Missing)))
 
 (define (write-entry

@@ -17,9 +17,9 @@
 ;;       One nonblocking attempt at `path`'s exclusive guard; the driver
 ;;       owns the deadline, retry and stale-guard policy.
 ;;   (release! s)             Remove, then release, every guard taken.
-;;   (read-entry s path name limit) : core.Read
-;;       One regular entry of at most `limit` bytes; links fail.
-;;   (read-entry-unguarded dir name limit) : core.Read
+;;   (read-entry s path name) : core.Read
+;;       One regular entry of any size; links fail.
+;;   (read-entry-unguarded dir name) : core.Read
 ;;       The same in directory `dir` opened as given, outside any session;
 ;;       a directory that does not open reads as Missing.
 ;;   (write-entry s path name data) : core.Effect
@@ -214,11 +214,8 @@
     (for [i (iterator.range 0 (length guards))]
       (unlock! (&mut (array-ref guards i))))))
 
-;; Read one regular entry with a byte bound; symlinks and specials fail.
-(define (read-file
-  [dir : (& lx.FsLinuxRootedDirectory)]
-  [name : (& str)]
-  [limit : i64]) : core.Read
+;; Read one regular entry; symlinks and specials fail.
+(define (read-file [dir : (& lx.FsLinuxRootedDirectory)] [name : (& str)]) : core.Read
   (with
     ([file
         (lx.linux-rooted-reopen-file dir name core.never-cancelled)
@@ -242,7 +239,6 @@
           (set!
             buf
             (byte_buf.append-bytes buf (byte_buf.as-bytes (& chunk.bytes))))
-          (when (> (byte_buf.len (& buf)) limit) (return Unreadable))
           (when chunk.eof (break))))
       (Found (byte_buf.to-string buf)))))
 
@@ -287,17 +283,16 @@
 (define (read-entry
   [session : (& session-l Session)]
   [path : (& str)]
-  [name : (& str)]
-  [limit : i64]) : core.Read
-  (read-file (s-dir session path) name limit))
+  [name : (& str)]) : core.Read
+  (read-file (s-dir session path) name))
 
-(define (read-entry-unguarded [dir : (& str)] [name : (& str)] [limit : i64]) : core.Read
+(define (read-entry-unguarded [dir : (& str)] [name : (& str)]) : core.Read
   (with
     ([held
         (lx.linux-rooted-open-root dir core.never-cancelled)
         lx.cleanup-linux-rooted-directory])
     (if (ok? (lx.linux-rooted-directory-result (& held)))
-      (read-file (& held) name limit)
+      (read-file (& held) name)
       Missing)))
 
 (define (write-entry

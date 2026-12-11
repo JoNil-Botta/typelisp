@@ -30396,7 +30396,8 @@
   (No)
   (Scalar)
   (Imported ast.AstType (Box ast.AstImportedSpmdCallableList))
-  (Some i64 i64 ast.AstParamList ast.AstType ast.AstExpr))
+  ;; The helper's name, module, parameters, return type and body id.
+  (Some i64 i64 ast.AstParamList ast.AstType i64))
 
 (defenum ResultTcSpmdInlineHelper
   (Ok TcSpmdInlineHelper)
@@ -40957,7 +40958,7 @@
                   (tc-spmd-env-from-type-env env)
                   index
                   resolved-index-ty
-                  body))]
+                  body-box))]
             (Ok (Unit)))]
         [(Foreach2
           outer
@@ -79065,10 +79066,7 @@
   [decl : ast.AstDecl]) : ResultTcSpmdInlineHelper
   (match decl
     [(DefFn decl-meta _ params ret body-box _)
-      (let
-        [body : ast.AstExpr
-          (ast.ast-expr-segment-bases-get expr-bases body-box)]
-        (Ok (Some name-id module-id params ret body)))]
+      (Ok (Some name-id module-id params ret body-box))]
     [(Extern _ fn-name (Function) metadata ty)
       (match (ast.ast-extern-metadata-imported-spmd
         (ast.ast-extern-metadata-box-shared-view metadata))
@@ -79080,17 +79078,11 @@
                 (tc-module-name-id-by-id module-id fn-name))]
             (match (tc-tli-hydrated-spmd-inline ctx canonical-id)
               [(Inline params ret body-id)
-                (let
-                  [body : ast.AstExpr
-                    (ast.ast-expr-segment-bases-get expr-bases body-id)]
-                  (Ok (Some name-id module-id params ret body)))]
+                (Ok (Some name-id module-id params ret body-id))]
               [_ (Ok (No))]))]
         [(Package _ _ _ callables) (Ok (Imported ty callables))]
         [(Inline params ret body-id)
-          (let
-            [body : ast.AstExpr
-              (ast.ast-expr-segment-bases-get expr-bases body-id)]
-            (Ok (Some name-id module-id params ret body)))])]
+          (Ok (Some name-id module-id params ret body-id))])]
     [(Unsafe inner-box)
       (let
         [inner : ast.AstDecl (ast.ast-decl-box-shared-view inner-box)]
@@ -79769,7 +79761,7 @@
                 [_set-provider : unit
                   (tc-context-set-provenance-id! helper-ctx helper-prov-id)]
                 [result : ResultTcSpmdExprInfo
-                  (tc-spmd-expr
+                  (tc-spmd-expr-id
                     helper-ctx
                     expr-bases
                     helper-env
@@ -79865,7 +79857,7 @@
                   expr-bases
                   helper-env
                   helper-spmd-env
-                  body)]
+                  (ast.ast-expr-segment-bases-get expr-bases body))]
               (tc-context-restore-provider!
                 helper-ctx
                 prev-provider
@@ -81374,7 +81366,7 @@
   [spmd-env : TcSpmdEnv]
   [index-id : i64]
   [index-ty : ast.AstType]
-  [body : ast.AstExpr]) : ResultTcUnit
+  [body-id : i64]) : ResultTcUnit
   (let
     [body-env : TcTypeEnv
       (tc-bind-id env index-id (tc-global-shared-view index-ty))]
@@ -81392,7 +81384,7 @@
       result
       (tc-with-spmd-classification
         ctx
-        (match (tc-spmd-expr ctx expr-bases body-env body-spmd-env body)
+        (match (tc-spmd-expr-id ctx expr-bases body-env body-spmd-env body-id)
           [(Ok _) ResultTcUnit.Ok]
           [(Err message) (ResultTcUnit.Err message)])))
     (tc-spmd-inline-helper-stack-reset-for-job! (tc-context-job-state ctx))
@@ -83001,7 +82993,7 @@
                                 end-env
                                 index
                                 (tc-resolve-type ctx index-ty)
-                                body))]
+                                body-box))]
                           (tc-spmd-finish expr-ty Uniform end-env))]))]))]
           [(Foreach2 outer _ a-box b-box inner _ c-box d-box body-box)
             (match (tc-spmd-uniform-bounds

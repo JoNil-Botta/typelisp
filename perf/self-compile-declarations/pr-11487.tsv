@@ -1,0 +1,1 @@
+self_compile/compile_cli_opt1	-4909.796	Lowering reach pre-scan memoizes per-name resolution (818K resolutions, 122.5K distinct) and the shared facts walk decides the raw-address proof, deleting the separate re-walk; CI own cost -568,614,786 Ir (run 48743919603); no work skipped, facts and .s identical

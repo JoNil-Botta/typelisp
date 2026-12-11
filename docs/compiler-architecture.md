@@ -67,7 +67,8 @@ under #7055 and #11277. The target assemblers share x86-64 instruction encoding,
 section layout and symbol resolution, then serialize ELF or COFF. PIC and
 native TLCI images consume the resolved section and relocation facts from
 the same assembler. `compiler_backend_peephole` owns post-emission
-passes, `compiler_backend_simd` AVX2/AVX-512, `compiler_backend_scalar`
+passes, `compiler_outline_miner` the repeated-run miner its outliner uses,
+`compiler_backend_simd` AVX2/AVX-512, `compiler_backend_scalar`
 scalar, frame-slot and cast, and `compiler_backend_calls`
 call and switch emission; all four use operands and program facts, scalar
 adds division planning, calls adds peephole, SIMD and scalar.

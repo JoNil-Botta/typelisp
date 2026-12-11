@@ -22,7 +22,7 @@
                 (match (ast.ast-node-pool-reader-type-get signature)
                   [(Func args result)
                     (let
-                      [params : ast.AstTypeList (deref args)]
+                      [params : ast.AstTypeList (ast.ty-node-type-list args)]
                       (and
                         (= params.len 2)
                         (ast.ast-type-eq?

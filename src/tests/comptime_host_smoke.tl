@@ -695,7 +695,8 @@
   (match (host.compiler-comptime-host-result-value)
     [(Type (Tuple elems-box))
       (let
-        [elems : ast.AstTypeList (deref elems-box)]
+        [elems : ast.AstTypeList
+          (ast.ast-node-pool-context-type-list (deref pools) elems-box)]
         (and
           (= (ast.ast-type-list-len (& elems)) 2)
           (match (ast.ast-node-pool-context-type-get
@@ -1359,7 +1360,7 @@
     (set! (array-ref operands 1) (ctfe.CompilerCtfeValue.Type (Enum choice-id)))
     (set!
       (array-ref operands 2)
-      (ctfe.CompilerCtfeValue.Type (Tuple (box tuple-items))))
+      (ctfe.CompilerCtfeValue.Type (ast.ast-ty-tuple tuple-items)))
     (set! (array-ref operands 3) (host-smoke-expr value-node))
     (set! (array-ref operands 4) (ctfe.CompilerCtfeValue.Expr body-node (Bool)))
     (host.compiler-comptime-host-session-open!

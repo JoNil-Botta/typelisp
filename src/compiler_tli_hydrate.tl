@@ -358,6 +358,13 @@
         (tli-hydrate-type-id (& (array-ref types index)))))
     out))
 
+;; The list id of the hydrated `types`, interned where `ty-node-push` appends.
+(define (tli-hydrate-type-list-id
+  [types : (& types (__tl_dyn-array tli.TliType))]) : i64
+  (let
+    [list : ast.AstTypeList (tli-hydrate-type-list types)]
+    (ast.ty-node-list-intern (& list.slots) list.len)))
+
 (define (tli-hydrate-type-id [ty : (& tli.TliType)]) : i64
   (ast.ty-node-push (& (tli-hydrate-type ty))))
 
@@ -384,9 +391,9 @@
     [(ExprList) (ast.AstType.ExprList)]
     [(Func args ret)
       (ast.AstType.Func
-        (box (tli-hydrate-type-list args))
+        (tli-hydrate-type-list-id args)
         (tli-hydrate-type-id (& (deref ret))))]
-    [(Tuple items) (ast.AstType.Tuple (box (tli-hydrate-type-list items)))]
+    [(Tuple items) (ast.AstType.Tuple (tli-hydrate-type-list-id items))]
     [(Array elem len)
       (ast.AstType.Array (tli-hydrate-type-id (& (deref elem))) len)]
     [(DynArray elem)
@@ -520,7 +527,7 @@
         (ast.ty-node-push
           (&
             (ast.AstType.Func
-              (box params)
+              (ast.ty-node-list-intern (& params.slots) params.len)
               (tli-hydrate-type-id (& row.return-type)))))
         abi
         row.summary.effect-flags))))
@@ -1595,6 +1602,7 @@
 (defstruct TliTemplateGraphBounds
   (expr-limit i64)
   (type-limit i64)
+  (type-bases i64)
   (valid bool))
 
 (define (tli-template-check-expr-id!
@@ -1613,7 +1621,11 @@
   [bounds : (&mut TliTemplateGraphBounds)]
   [ty : ast.AstType])
   (:cold) : unit
-  (ast.ast-type-for-each-child ty tli-template-check-type-id! bounds))
+  (ast.ast-type-for-each-child
+    ty
+    (deref bounds).type-bases
+    tli-template-check-type-id!
+    bounds))
 
 (define (tli-template-check-pattern!
   [bounds : (&mut TliTemplateGraphBounds)]
@@ -1641,7 +1653,12 @@
   [decls : (& ast.AstDeclList)])
   (:cold) : bool
   (let
-    [bounds : TliTemplateGraphBounds (TliTemplateGraphBounds 0 0 true)]
+    [bounds : TliTemplateGraphBounds
+      (TliTemplateGraphBounds
+        0
+        0
+        (ast.ast-node-pool-context-type-segment-bases (& pools))
+        true)]
     [children : ast.AstExprChildList (ast.ast-expr-child-list-with-capacity 0)]
     [types : i64 (ast.ast-node-pool-context-type-len pools)]
     [exprs : i64 (ast.ast-node-pool-context-expr-len pools)]

@@ -2594,8 +2594,11 @@
          (String) (Str) (Bytes) (Unit) (Never) (Expr) (ExprList))
       names]
     [(Func args ret)
-      (lint-type-id-names ret (lint-type-list-names (deref args) names))]
-    [(Tuple items) (lint-type-list-names (deref items) names)]
+      (lint-type-id-names
+        ret
+        (lint-type-list-names (& (ast.ty-node-type-list args)) names))]
+    [(Tuple items)
+      (lint-type-list-names (& (ast.ty-node-type-list items)) names)]
     [(or (Enum name) (EnumArgs name _) (Struct name) (StructArgs name _)
          (Var name) (VarArgs name _))
       (lint-names-add names name)]
@@ -7434,11 +7437,12 @@
     [(Func args ret)
       (lint-unused-variable-type
         (ast.ty-node-get ret)
-        (lint-unused-variable-type-list (deref args) state))]
+        (lint-unused-variable-type-list (& (ast.ty-node-type-list args)) state))]
     [(or (CFunc signature _) (Array signature _) (DynArray signature)
          (Box signature) (Ptr signature) (MutPtr signature))
       (lint-unused-variable-type (ast.ty-node-get signature) state)]
-    [(Tuple items) (lint-unused-variable-type-list (deref items) state)]
+    [(Tuple items)
+      (lint-unused-variable-type-list (& (ast.ty-node-type-list items)) state)]
     [(or (Region name inner) (Invalidate name inner) (Ref name inner)
          (MutRef name inner))
       (lint-unused-variable-type-lifetime name inner state)]

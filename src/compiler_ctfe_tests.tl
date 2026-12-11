@@ -2341,9 +2341,9 @@
         env
         (ast.ast-ty-func-with-pools
           pools
-          (ast.clone-ast-type-list (& pair))
+          (ast.ast-type-list-slice (& pair) 0)
           (& (String))))
-      (compiler-ctfe-type-expr-roundtrip-one? env (Tuple (box pair)))
+      (compiler-ctfe-type-expr-roundtrip-one? env (ast.ast-ty-tuple pair))
       (compiler-ctfe-type-expr-roundtrip-one?
         env
         (ast.ast-ty-array-with-pools pools (& (Char)) 17))
@@ -2381,19 +2381,28 @@
         env
         (StructArgs
           cbi.compiler-builtin-id-fix-Point
-          (ast.ast-lifetime-list-intern-with-pools (& pools) (& lifetimes))))
+          (ast.ast-id-list-intern-with-pools
+            (& pools)
+            (& lifetimes.slots)
+            lifetimes.len)))
       (compiler-ctfe-type-expr-roundtrip-one?
         env
         (EnumArgs
           cbi.compiler-builtin-id-fix-Maybe
-          (ast.ast-lifetime-list-intern-with-pools (& pools) (& lifetimes))))
+          (ast.ast-id-list-intern-with-pools
+            (& pools)
+            (& lifetimes.slots)
+            lifetimes.len)))
       (compiler-ctfe-type-expr-roundtrip-one? env (Var unknown))
       (compiler-ctfe-type-expr-roundtrip-one? env (Var qualified-status))
       (compiler-ctfe-type-expr-roundtrip-one?
         env
         (VarArgs
           unknown
-          (ast.ast-lifetime-list-intern-with-pools (& pools) (& lifetimes))))
+          (ast.ast-id-list-intern-with-pools
+            (& pools)
+            (& lifetimes.slots)
+            lifetimes.len)))
       (not (= left-same right-same))
       (compiler-ctfe-type-expr-roundtrip-one? env (Struct right-same))
       (compiler-ctfe-type-expr-roundtrip-one? env (Struct left-same))
@@ -3928,7 +3937,8 @@
       (ctfe.ctfe-materialize-generated-name-id "owner-region")]
     [text-region : i64 (ctfe.ctfe-materialize-generated-name-id "text-region")]
     [expected : ast.AstType
-      (ast.ast-ty-tuple
+      (ast.ast-ty-tuple-with-pools
+        pools
         (ast.ast-type-cons-with-pools
           pools
           (&
@@ -3946,9 +3956,13 @@
     [type-unquote : ast.AstType
       (VarArgs
         cbi.compiler-builtin-id-fix-unquote
-        (ast.ast-lifetime-list-intern-with-pools
-          (& pools)
-          (& (ast.ast-lifetime-cons type-name (& (ast.ast-lifetime-list-new))))))]
+        (let
+          [lives : ast.AstLifetimeList
+            (ast.ast-lifetime-cons type-name (& (ast.ast-lifetime-list-new)))]
+          (ast.ast-id-list-intern-with-pools
+            (& pools)
+            (& lives.slots)
+            lives.len)))]
     [body : i64 (ctfe.ctfe-ast-push env (Var param-name))]
     [lambda-node : i64
       (ast.ast-expr-lambda-with-pools
@@ -3999,9 +4013,13 @@
     [type-unquote : ast.AstType
       (VarArgs
         cbi.compiler-builtin-id-fix-unquote
-        (ast.ast-lifetime-list-intern-with-pools
-          (& pools)
-          (& (ast.ast-lifetime-cons type-name (& (ast.ast-lifetime-list-new))))))]
+        (let
+          [lives : ast.AstLifetimeList
+            (ast.ast-lifetime-cons type-name (& (ast.ast-lifetime-list-new)))]
+          (ast.ast-id-list-intern-with-pools
+            (& pools)
+            (& lives.slots)
+            lives.len)))]
     [pattern : ast.AstPattern
       (ast.ast-pat-tuple
         (ast.ast-pattern-cons
@@ -4063,7 +4081,8 @@
     [text-region : i64
       (ctfe.ctfe-materialize-generated-name-id "lambda1-text-region")]
     [parameter-type : ast.AstType
-      (ast.ast-ty-tuple
+      (ast.ast-ty-tuple-with-pools
+        pools
         (ast.ast-type-cons-with-pools
           pools
           (&
@@ -4842,11 +4861,11 @@
           cbi.compiler-builtin-id-fix-len
           expr)
         (compiler-ctfe-structural-field-ok?
-          (TypeInfoList (ast.clone-ast-type-list (& types)))
+          (TypeInfoList (ast.ast-type-list-slice (& types) 0))
           cbi.compiler-builtin-id-fix-items
           expr)
         (compiler-ctfe-structural-field-ok?
-          (TypeInfoList (ast.clone-ast-type-list (& types)))
+          (TypeInfoList (ast.ast-type-list-slice (& types) 0))
           cbi.compiler-builtin-id-fix-len
           expr)
         (compiler-ctfe-structural-field-ok?
@@ -4870,19 +4889,19 @@
           cbi.compiler-builtin-id-fix-ty
           expr)
         (compiler-ctfe-structural-field-ok?
-          (TypeVariantPayloadList (ast.clone-ast-type-list (& types)))
+          (TypeVariantPayloadList (ast.ast-type-list-slice (& types) 0))
           cbi.compiler-builtin-id-fix-items
           expr)
         (compiler-ctfe-structural-field-ok?
-          (TypeVariantPayloadList (ast.clone-ast-type-list (& types)))
+          (TypeVariantPayloadList (ast.ast-type-list-slice (& types) 0))
           cbi.compiler-builtin-id-fix-len
           expr)
         (compiler-ctfe-structural-field-ok?
-          (TypeVariant "Some" (ast.clone-ast-type-list (& types)))
+          (TypeVariant "Some" (ast.ast-type-list-slice (& types) 0))
           cbi.compiler-builtin-id-fix-name
           expr)
         (compiler-ctfe-structural-field-ok?
-          (TypeVariant "Some" (ast.clone-ast-type-list (& types)))
+          (TypeVariant "Some" (ast.ast-type-list-slice (& types) 0))
           cbi.compiler-builtin-id-fix-payloads
           expr)
         (compiler-ctfe-structural-field-ok?

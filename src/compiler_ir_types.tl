@@ -5377,10 +5377,11 @@
       (match ty
         [(ast.AstType.Func args result)
           (and
+            (ast.ast-type-list-store-valid? bases args)
             (compiler-ir-return-storage-type-list-valid?
               bases
               count
-              (deref args)
+              (& (ast.ast-type-list-from-store bases args))
               budget
               (- depth 1))
             (compiler-ir-return-storage-type-id-valid?
@@ -5390,12 +5391,14 @@
               budget
               (- depth 1)))]
         [(ast.AstType.Tuple items)
-          (compiler-ir-return-storage-type-list-valid?
-            bases
-            count
-            (deref items)
-            budget
-            (- depth 1))]
+          (and
+            (ast.ast-type-list-store-valid? bases items)
+            (compiler-ir-return-storage-type-list-valid?
+              bases
+              count
+              (& (ast.ast-type-list-from-store bases items))
+              budget
+              (- depth 1)))]
         [(ast.AstType.Array inner len)
           (and
             (>= len 0)
@@ -5782,7 +5785,9 @@
   (match signature
     [(ast.AstType.Func phys-params phys-ret-id)
       (let
-        [param-count : i64 (ast.ast-type-list-len (& (deref phys-params)))]
+        [phys-list : ast.AstTypeList
+          (ast.ast-type-list-from-store bases phys-params)]
+        [param-count : i64 (ast.ast-type-list-len (& phys-list))]
         (if (or
           (!= param-count (ast.ast-type-list-len (& decl.physical-params)))
           (not
@@ -5800,7 +5805,7 @@
                   (ast.ast-type-segment-bases-get
                     bases
                     (ast.ast-type-list-get
-                      (& (deref phys-params))
+                      (& phys-list)
                       i
                       (ast.ast-type-id-fallback)))
                   (ast.ast-type-segment-bases-get
@@ -7743,11 +7748,10 @@
   (match ty
     [(Func args ret)
       (Func
-        (box (compiler-ir-clone-type-list-memo pools memo (& (deref args))))
+        (compiler-ir-clone-type-list-id-memo pools memo args)
         (compiler-ir-clone-type-id pools memo ret))]
     [(Tuple elems)
-      (Tuple
-        (box (compiler-ir-clone-type-list-memo pools memo (& (deref elems)))))]
+      (Tuple (compiler-ir-clone-type-list-id-memo pools memo elems))]
     [(Array elem len) (Array (compiler-ir-clone-type-id pools memo elem) len)]
     [(DynArray elem) (DynArray (compiler-ir-clone-type-id pools memo elem))]
     [(Slice elem) (Slice (compiler-ir-clone-type-id pools memo elem))]
@@ -7844,6 +7848,25 @@
       (ast.ast-type-list-with-capacity (ast.ast-type-list-len tys))]
     (compiler-ir-clone-type-list-into pools memo tys (&mut out) 0)
     out))
+
+;; Re-push each child of list `list` of `pools`' type pool, like
+;; `compiler-ir-clone-type-list-memo`, and intern the result there.
+(define (compiler-ir-clone-type-list-id-memo
+  [pools : ast.AstNodePoolContext]
+  [memo : (&mut memo ir_i64_i64_map.Map)]
+  [list : i64]) : i64
+  (let
+    [bases : i64 (ast.ast-node-pool-context-type-segment-bases (& pools))]
+    [len : i64 (ast.ast-type-list-store-len bases list)]
+    [out : (__tl_dyn-array i64) (ast.ast-id-slots-with-capacity len)]
+    (for [i (iterator.range 0 len)]
+      (set!
+        (array-ref out i)
+        (compiler-ir-clone-type-id
+          pools
+          memo
+          (ast.ast-type-list-store-get bases list i))))
+    (ast.ast-id-list-intern-with-pools (& pools) (& out) len)))
 
 (define (compiler-ir-clone-type-list
   [pools : ast.AstNodePoolContext]
@@ -8268,7 +8291,7 @@
     abi.alignment
     (ast.clone-ast-type (& abi.output))
     (ast.clone-ast-type (& abi.physical-result))
-    (ast.clone-ast-type-list (& abi.physical-params))
+    (ast.ast-type-list-slice (& abi.physical-params) 0)
     (ast.clone-ast-type (& abi.source-signature))))
 
 (define (clone-compiler-ir-return-storage
@@ -8825,7 +8848,7 @@
         (compiler-ir-type-list-render
           structural-session
           type-segment-bases
-          (& (deref args)))
+          (& (ast.ast-type-list-from-store type-segment-bases args)))
         " "
         (compiler-ir-type-render
           structural-session
@@ -8848,7 +8871,7 @@
         (compiler-ir-type-list-render
           structural-session
           type-segment-bases
-          (& (deref elems)))
+          (& (ast.ast-type-list-from-store type-segment-bases elems)))
         ")")]
     [(Array elem count)
       (str_cat.str-cat
@@ -12137,7 +12160,9 @@
     [(Func args ret)
       (str_cat.str-cat
         "(->"
-        (compiler-ir-type-list-name type-segment-bases (& (deref args)))
+        (compiler-ir-type-list-name
+          type-segment-bases
+          (& (ast.ast-type-list-from-store type-segment-bases args)))
         " "
         (compiler-ir-type-name
           type-segment-bases
@@ -12155,7 +12180,9 @@
     [(Tuple elems)
       (str_cat.str-cat
         "(Tuple"
-        (compiler-ir-type-list-name type-segment-bases (& (deref elems)))
+        (compiler-ir-type-list-name
+          type-segment-bases
+          (& (ast.ast-type-list-from-store type-segment-bases elems)))
         ")")]
     [(Array elem count)
       (str_cat.str-cat
@@ -12689,7 +12716,7 @@
               visits
               require-layout
               index
-              (& (deref items)))]
+              (& (ast.ast-type-list-from-store type-segment-bases items)))]
           [_
             (compiler-ir-representation-collect-one-type!
               type-segment-bases
@@ -12721,7 +12748,7 @@
         type-segment-bases
         require-layout
         index
-        (& (deref args)))
+        (& (ast.ast-type-list-from-store type-segment-bases args)))
       (compiler-ir-representation-collect-one-type!
         type-segment-bases
         require-layout
@@ -12737,7 +12764,7 @@
           (&mut visits)
           require-layout
           index
-          (& (deref items))))]
+          (& (ast.ast-type-list-from-store type-segment-bases items))))]
     [(or (Region _ elem) (Invalidate _ elem))
       (compiler-ir-representation-collect-one-type!
         type-segment-bases

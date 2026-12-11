@@ -13121,12 +13121,12 @@
   [shapes : (&mut shapes NormalizeShapes)]
   [variances : (& variances OwnershipNormalizeVariances)]
   [name : i64]
-  [lifetimes : (& lifetimes ast.AstLifetimeList)]
+  [lifetimes : i64]
   [inv? : bool]) : NormalizeUnit
   (let
     [lender? : bool shapes.lender?]
     [index : i64 0]
-    (while (< index (ast.ast-lifetime-list-len lifetimes))
+    (while (< index (ast.ty-node-list-len lifetimes))
       (if lender?
         (let
           [variance : i64 (normalize-lender-variance variances name index)]
@@ -13136,14 +13136,14 @@
               (normalize-shape-seg!
                 shapes
                 -1
-                (ast.ast-lifetime-list-get lifetimes index -1)
+                (ast.ty-node-list-get lifetimes index)
                 (or inv? (= variance 0))
                 normalize-outer-inherit))))
         (try
           (normalize-shape-seg!
             shapes
             -1
-            (ast.ast-lifetime-list-get lifetimes index -1)
+            (ast.ty-node-list-get lifetimes index)
             (or inv? (not (normalize-nominal-covariant? variances name index)))
             normalize-outer-inherit)))
       (set! index (+ index 1)))
@@ -13153,20 +13153,20 @@
 (define (normalize-shape-children!
   [shapes : (&mut shapes NormalizeShapes)]
   [variances : (& variances OwnershipNormalizeVariances)]
-  [types : (& types ast.AstTypeList)]
+  [types : i64]
   [inv? : bool]
   [outer : i64]
   [depth : i64]) : NormalizeUnit
   (let
     [index : i64 0]
-    (while (< index (ast.ast-type-list-len types))
+    (while (< index (ast.ty-node-list-len types))
       (let
         [child : i64
           (try
             (normalize-shape-node!
               shapes
               variances
-              (ast.ast-type-list-get types index (ast.ast-type-id-fallback))
+              (ast.ty-node-list-get types index)
               inv?
               depth))]
         (try (normalize-shape-seg! shapes child -1 false outer)))
@@ -13221,27 +13221,15 @@
             (normalize-shape-seg! shapes child -1 false normalize-outer-head)))]
       [(or (ast.AstType.EnumArgs name lifetimes)
            (ast.AstType.StructArgs name lifetimes))
-        (try
-          (normalize-shape-lifetimes
-            shapes
-            variances
-            name
-            (& (ast.ty-node-lifetimes lifetimes))
-            inv?))]
+        (try (normalize-shape-lifetimes shapes variances name lifetimes inv?))]
       [(ast.AstType.VarArgs _ lifetimes)
-        (try
-          (normalize-shape-lifetimes
-            shapes
-            variances
-            -1
-            (& (ast.ty-node-lifetimes lifetimes))
-            true))]
+        (try (normalize-shape-lifetimes shapes variances -1 lifetimes true))]
       [(ast.AstType.Tuple elems)
         (try
           (normalize-shape-children!
             shapes
             variances
-            (& (deref elems))
+            elems
             inv?
             normalize-outer-inherit
             below))]
@@ -13251,7 +13239,7 @@
           (normalize-shape-children!
             shapes
             variances
-            (& (deref args))
+            args
             true
             normalize-outer-none
             below))
@@ -13580,13 +13568,13 @@
   [variances : (& variances OwnershipNormalizeVariances)]
   [start : i64]
   [name : i64]
-  [lifetimes : (& lifetimes ast.AstLifetimeList)]
+  [lifetimes : i64]
   [inv? : bool]
   [outer : i64]) : NormalizeInt
   (let
     [lender? : bool shapes.lender?]
     [index : i64 0]
-    (while (< index (ast.ast-lifetime-list-len lifetimes))
+    (while (< index (ast.ty-node-list-len lifetimes))
       (if lender?
         (let
           [variance : i64 (normalize-lender-variance variances name index)]
@@ -13598,7 +13586,7 @@
                   (normalize-flat-push!
                     shapes
                     start
-                    (ast.ast-lifetime-list-get lifetimes index -1)
+                    (ast.ty-node-list-get lifetimes index)
                     (or inv? (= variance 0))
                     outer))
                 0))
@@ -13609,7 +13597,7 @@
               (normalize-flat-push!
                 shapes
                 start
-                (ast.ast-lifetime-list-get lifetimes index -1)
+                (ast.ty-node-list-get lifetimes index)
                 (or
                   inv?
                   (not (normalize-nominal-covariant? variances name index)))
@@ -13703,7 +13691,7 @@
           variances
           start
           name
-          (& (ast.ty-node-lifetimes lifetimes))
+          lifetimes
           inv?
           outer)]
       [(ast.AstType.VarArgs _ lifetimes)
@@ -13712,30 +13700,15 @@
           variances
           start
           -1
-          (& (ast.ty-node-lifetimes lifetimes))
+          lifetimes
           true
           outer)]
       [(ast.AstType.Tuple elems)
-        (normalize-flat-list!
-          shapes
-          variances
-          start
-          (& (deref elems))
-          inv?
-          outer
-          below)]
+        (normalize-flat-list! shapes variances start elems inv? outer below)]
       ;; A function type's lifetimes are its own: nothing outlives through it.
       [(ast.AstType.Func args ret)
         (if (=
-          (try
-            (normalize-flat-list!
-              shapes
-              variances
-              start
-              (& (deref args))
-              true
-              -1
-              below))
+          (try (normalize-flat-list! shapes variances start args true -1 below))
           0)
           (Ok 0)
           (normalize-flat-walk!
@@ -13762,13 +13735,13 @@
   [shapes : (&mut shapes NormalizeShapes)]
   [variances : (& variances OwnershipNormalizeVariances)]
   [start : i64]
-  [types : (& types ast.AstTypeList)]
+  [types : i64]
   [inv? : bool]
   [outer : i64]
   [depth : i64]) : NormalizeInt
   (let
     [index : i64 0]
-    (while (< index (ast.ast-type-list-len types))
+    (while (< index (ast.ty-node-list-len types))
       (when
         (=
           (try
@@ -13776,8 +13749,7 @@
               shapes
               variances
               start
-              (ast.ty-node-get
-                (ast.ast-type-list-get types index (ast.ast-type-id-fallback)))
+              (ast.ty-node-get (ast.ty-node-list-get types index))
               inv?
               outer
               depth))
@@ -14351,9 +14323,8 @@
         (array-ref w.state.call-sigs.items index))
         [(typed.TypedTypeValueResult.Ok signature)
           (match signature
-            [(ast.AstType.Func params-box ret)
+            [(ast.AstType.Func params ret)
               (let
-                [params (& (deref params-box))]
                 [count : i64 (array-ref w.state.call-counts.items index)]
                 [first : i64
                   (if (array-ref w.state.call-indirect.items index)
@@ -14365,16 +14336,13 @@
                     [shape : i64
                       (if (and
                         (>= operand first)
-                        (< (- operand first) (ast.ast-type-list-len params)))
+                        (< (- operand first) (ast.ty-node-list-len params)))
                         (try
                           (normalize-shape-add!
                             (&mut shapes)
                             (& w.state.variances)
                             (ast.ty-node-get
-                              (ast.ast-type-list-get
-                                params
-                                (- operand first)
-                                (ast.ast-type-id-fallback)))))
+                              (ast.ty-node-list-get params (- operand first)))))
                         -1)]
                     (try (normalize-shape-call-room! (&mut shapes) false))
                     (normalize-i64s-push! (&mut shapes.call-shapes) shape)
@@ -14385,10 +14353,7 @@
                         (and
                           (>= shape 0)
                           (match (ast.ty-node-get
-                            (ast.ast-type-list-get
-                              params
-                              (- operand first)
-                              (ast.ast-type-id-fallback)))
+                            (ast.ty-node-list-get params (- operand first)))
                             [(ast.AstType.Invalidate _ _) true]
                             [_ false])))))
                   (set! operand (+ operand 1)))

@@ -16224,7 +16224,9 @@
     [nested-id : i64
       (ast.ast-node-pool-context-type-push
         pools
-        (Tuple (box (ast.clone-ast-type-list (& u8-u64-elements)))))]
+        (ast.ast-ty-tuple-with-pools
+          pools
+          (ast.ast-type-list-slice (& u8-u64-elements) 0)))]
     [array-u8-id : i64
       (ast.ast-node-pool-context-type-push pools (Array u8-id 3))]
     [nested-elements : ast.AstTypeList
@@ -16243,16 +16245,19 @@
         ""
         0
         pools)]
-    [empty : ast.AstType (Tuple (box empty-elements))]
-    [u8-tuple : ast.AstType (Tuple (box u8-elements))]
-    [u8-u64 : ast.AstType (Tuple (box u8-u64-elements))]
-    [f32-f32 : ast.AstType (Tuple (box f32-f32-elements))]
-    [u8-f64 : ast.AstType (Tuple (box u8-f64-elements))]
-    [nested : ast.AstType (Tuple (box nested-elements))]
-    [tuple-array : ast.AstType (Tuple (box tuple-array-elements))]
-    [tuple-string : ast.AstType (Tuple (box string-elements))]
+    [empty : ast.AstType (ast.ast-ty-tuple-with-pools pools empty-elements)]
+    [u8-tuple : ast.AstType (ast.ast-ty-tuple-with-pools pools u8-elements)]
+    [u8-u64 : ast.AstType (ast.ast-ty-tuple-with-pools pools u8-u64-elements)]
+    [f32-f32 : ast.AstType (ast.ast-ty-tuple-with-pools pools f32-f32-elements)]
+    [u8-f64 : ast.AstType (ast.ast-ty-tuple-with-pools pools u8-f64-elements)]
+    [nested : ast.AstType (ast.ast-ty-tuple-with-pools pools nested-elements)]
+    [tuple-array : ast.AstType
+      (ast.ast-ty-tuple-with-pools pools tuple-array-elements)]
+    [tuple-string : ast.AstType
+      (ast.ast-ty-tuple-with-pools pools string-elements)]
     [array-string : ast.AstType (Array string-id 2)]
-    [slice-ref-tuple : ast.AstType (Tuple (box slice-ref-elements))]
+    [slice-ref-tuple : ast.AstType
+      (ast.ast-ty-tuple-with-pools pools slice-ref-elements)]
     [array-u8 : ast.AstType (Array u8-id 3)]
     [array-nested : ast.AstType (Array nested-id 2)]
     [ok : bool false]

@@ -430,18 +430,32 @@
       (set! (array-ref slots index) (surface-ast-read-name! reader)))
     (ast.AstLifetimeList slots count)))
 
-;; A type's lifetime list, interned into the pool the types are decoded into.
+;; Intern a type's id list into the pool the types are decoded into.
+(define (surface-ast-intern-id-list
+  [reader : (& reader SurfaceAstReader)]
+  [items : (& items (__tl_dyn-array i64))]
+  [len : i64])
+  (:cold) : i64
+  (if (= reader.type-pool 0)
+    (ast.ast-id-list-intern items len)
+    (ast.ast-type-pool-list-intern!
+      (ast.ast-type-pool-cell-cursor reader.type-pool)
+      items
+      len)))
+
 (define (surface-ast-read-type-lifetimes!
   [reader : (&mut reader SurfaceAstReader)])
   (:cold) : i64
   (let
     [items : ast.AstLifetimeList (surface-ast-read-lifetime-list! reader)]
-    (if (= reader.type-pool 0)
-      (ast.ast-lifetime-list-intern (& items))
-      (ast.ast-type-pool-list-intern!
-        (ast.ast-type-pool-cell-cursor reader.type-pool)
-        (& items.slots)
-        items.len))))
+    (surface-ast-intern-id-list reader (& items.slots) items.len)))
+
+(define (surface-ast-read-type-list-id!
+  [reader : (&mut reader SurfaceAstReader)])
+  (:cold) : i64
+  (let
+    [items : ast.AstTypeList (surface-ast-read-type-list! reader)]
+    (surface-ast-intern-id-list reader (& items.slots) items.len)))
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
@@ -493,11 +507,15 @@
       [(ExprList) (surface-ast-write-i64! out 18)]
       [(Func args ret)
         (surface-ast-write-i64! out 19)
-        (surface-ast-write-type-list! out (& (deref args)))
+        (surface-ast-write-type-list!
+          out
+          (& (ast.ast-type-list-from-store context.type-bases args)))
         (surface-ast-write-i64! out ret)]
       [(Tuple items)
         (surface-ast-write-i64! out 20)
-        (surface-ast-write-type-list! out (& (deref items)))]
+        (surface-ast-write-type-list!
+          out
+          (& (ast.ast-type-list-from-store context.type-bases items)))]
       [(Array elem count)
         (surface-ast-write-i64! out 21)
         (surface-ast-write-i64! out elem)
@@ -594,9 +612,9 @@
       [(= tag 18) ExprList]
       [(= tag 19)
         (Func
-          (box (surface-ast-read-type-list! reader))
+          (surface-ast-read-type-list-id! reader)
           (surface-ast-read-i64! reader))]
-      [(= tag 20) (Tuple (box (surface-ast-read-type-list! reader)))]
+      [(= tag 20) (Tuple (surface-ast-read-type-list-id! reader))]
       [(= tag 21)
         (Array (surface-ast-read-i64! reader) (surface-ast-read-i64! reader))]
       [(= tag 22) (DynArray (surface-ast-read-i64! reader))]

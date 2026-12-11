@@ -12492,10 +12492,18 @@
       (lower-used-types-add-type-id
         session
         pools
-        (lower-used-types-add-type-list session pools used (deref args))
+        (lower-used-types-add-type-list
+          session
+          pools
+          used
+          (ast.ast-node-pool-context-type-list (deref pools) args))
         ret)]
     [(Tuple elems)
-      (lower-used-types-add-type-list session pools used (deref elems))]
+      (lower-used-types-add-type-list
+        session
+        pools
+        used
+        (ast.ast-node-pool-context-type-list (deref pools) elems))]
     [(or (Array elem _) (DynArray elem) (Slice elem) (Box elem) (Region _ elem)
          (Invalidate _ elem) (Ref _ elem) (MutRef _ elem) (Ptr elem)
          (MutPtr elem))
@@ -18812,7 +18820,7 @@
     [(Tuple elems)
       (lower-supported-reference-type-list-with-stack?
         ctx
-        (deref elems)
+        elems
         (& (lower-id-set-empty)))]
     ;; A fixed array stores its elements inline, so it is borrowable whenever
     ;; one element is a lowerable value: reference-bearing elements (shared
@@ -18877,21 +18885,21 @@
 
 (define (lower-supported-reference-type-list-with-stack?
   [ctx : tc_core.TcContext]
-  [types : ast.AstTypeList]
+  [types : i64]
   [stack : (& LowerIdSet)]) : bool
-  (lower-supported-reference-type-list-with-stack-at? ctx (& types) stack))
+  (lower-supported-reference-type-list-with-stack-at? ctx types stack))
 
 (define (lower-supported-reference-type-list-with-stack-at?
   [ctx : tc_core.TcContext]
-  [types : (& types ast.AstTypeList)]
+  [types : i64]
   [stack : (& LowerIdSet)]) : bool
-  (for [index (iterator.range 0 (ast.ast-type-list-len types))]
+  (for [index (iterator.range 0 (tc_core.tc-context-type-list-len ctx types))]
     (unless
       (lower-supported-reference-type-with-stack?
         ctx
         (tc_core.tc-context-type-get
           ctx
-          (ast.ast-type-list-get types index (ast.ast-type-id-fallback)))
+          (tc_core.tc-context-type-list-get ctx types index))
         stack)
       (return false))
     unit)
@@ -19055,10 +19063,7 @@
                 ctx
                 (tc_core.tc-context-type-get ctx inner))]
             [(Tuple elems)
-              (lower-supported-reference-type-list-with-stack?
-                ctx
-                (deref elems)
-                stack)]
+              (lower-supported-reference-type-list-with-stack? ctx elems stack)]
             [(or (Array elem _) (DynArray elem) (Box elem) (Region _ elem))
               (lower-supported-reference-type-with-stack?
                 ctx
@@ -19068,7 +19073,7 @@
               (and
                 (lower-supported-reference-type-list-with-stack?
                   ctx
-                  (deref params)
+                  params
                   stack)
                 (lower-supported-reference-type-with-stack?
                   ctx
@@ -22402,7 +22407,12 @@
             (tc_core.tc-context-type-get scope.ctx elem-ty))
           result-ty)]
       [(Tuple elem-tys)
-        (lower-copy-tuple-value scope state value (deref elem-tys) result-ty)]
+        (lower-copy-tuple-value
+          scope
+          state
+          value
+          (tc_core.tc-context-type-list scope.ctx elem-tys)
+          result-ty)]
       [(Array elem-ty count)
         (lower-copy-fixed-array-value
           scope
@@ -24373,7 +24383,7 @@
                   (match (lower-emit-cleanup-marker-tuple
                     (LowerExprScope ctx env rest-env)
                     cur-state
-                    (deref types))
+                    (tc_core.tc-context-type-list ctx types))
                     [(Ok next-state) (set! cur-state next-state)]
                     [(Err message)
                       (set! result (Err message))
@@ -24392,7 +24402,7 @@
                       ctx
                       cur-state
                       env
-                      (deref types))
+                      (tc_core.tc-context-type-list ctx types))
                       [(Ok next-state) (set! cur-state next-state)]
                       [(Err message)
                         (set! result (Err message))
@@ -24417,14 +24427,13 @@
 (define (lower-loop-target-type
   [break-label-id : i64]
   [continue-label-id : i64]) : ast.AstType
-  (Tuple
-    (box
-      (ast.ast-type-cons
-        (& (Var break-label-id))
-        (&
-          (ast.ast-type-cons
-            (& (Var continue-label-id))
-            (& (ast.ast-type-list-new))))))))
+  (ast.ast-ty-tuple
+    (ast.ast-type-cons
+      (& (Var break-label-id))
+      (&
+        (ast.ast-type-cons
+          (& (Var continue-label-id))
+          (& (ast.ast-type-list-new)))))))
 
 (define (lower-enter-loop-target
   [type-env : tc_core.TcTypeEnv]
@@ -24483,7 +24492,8 @@
       (match ty
         [(Tuple types-box)
           (let
-            [types : ast.AstTypeList (deref types-box)]
+            [types : ast.AstTypeList
+              (tc_core.tc-context-type-list ctx types-box)]
             (if (= (ast.ast-type-list-len (& types)) 2)
               (let
                 [break-ty : ast.AstType
@@ -30404,7 +30414,7 @@
                   index-name
                   source-var
                   item-ty
-                  (& (deref elem-tys))
+                  (& (tc_core.tc-context-type-list ctx elem-tys))
                   0)]
               [(Box elem-id)
                 (let
@@ -31043,14 +31053,14 @@
           count)]
       [(Tuple boxed)
         (let
-          [types (& (deref boxed))]
           [cursor : i64 0]
-          (for [i (iterator.range 0 types.len)]
+          (for [i
+            (iterator.range 0 (tc_core.tc-context-type-list-len ctx boxed))]
             (let
               [child
                 (tc_core.tc-context-type-get
                   ctx
-                  (ast.ast-type-list-get types i -1))]
+                  (tc_core.tc-context-type-list-get ctx boxed i))]
               [offset (lower-align-up cursor (lower-type-align ctx child))]
               (set! cursor (+ offset (lower-type-size ctx child)))
               (lower-equality-at comparison lhs rhs (+ base offset) child))))]
@@ -33336,7 +33346,9 @@
       (match (try
         (lower-reserve-inline-storage
           state
-          (lower-type-list-storage-size scope.ctx (& (deref elem-tys)))
+          (lower-type-list-storage-size
+            scope.ctx
+            (& (tc_core.tc-context-type-list scope.ctx elem-tys)))
           result-ty))
         [(Expr base-state base _)
           (let
@@ -33347,7 +33359,7 @@
                   base-state
                   base
                   values
-                  (& (deref elem-tys))))]
+                  (& (tc_core.tc-context-type-list scope.ctx elem-tys))))]
             (Ok (Expr final-state base result-ty)))])]
     [_
       (Err
@@ -33570,13 +33582,23 @@
   [message : String]) : ResultLowerFieldInfo
   (match (tc_core.tc-type-strip-region
     (tc_core.tc-resolve-type ctx receiver-ty))
-    [(Tuple elem-tys) (lower-tuple-elem-info ctx (deref elem-tys) index 0)]
+    [(Tuple elem-tys)
+      (lower-tuple-elem-info
+        ctx
+        (tc_core.tc-context-type-list ctx elem-tys)
+        index
+        0)]
     [(or (Ref _ referent-ty) (MutRef _ referent-ty))
       (match (tc_core.tc-type-strip-region
         (tc_core.tc-resolve-type
           ctx
           (tc_core.tc-context-type-get ctx referent-ty)))
-        [(Tuple elem-tys) (lower-tuple-elem-info ctx (deref elem-tys) index 0)]
+        [(Tuple elem-tys)
+          (lower-tuple-elem-info
+            ctx
+            (tc_core.tc-context-type-list ctx elem-tys)
+            index
+            0)]
         [_ (Err (lower-err-at-id ctx origin message))])]
     [_ (Err (lower-err-at-id ctx origin message))]))
 
@@ -34037,7 +34059,7 @@
   (match (tc_core.tc-resolve-type ctx (ast.clone-ast-type result-ty))
     [(Tuple elems-box)
       (let
-        [elems : ast.AstTypeList (deref elems-box)]
+        [elems : ast.AstTypeList (tc_core.tc-context-type-list ctx elems-box)]
         (if (= (ast.ast-type-list-len (& elems)) 2)
           (Ok
             (tc_core.tc-context-type-get
@@ -36065,7 +36087,7 @@
                   (if (lower-return-storage-c-params!
                     ctx
                     mode
-                    (deref source)
+                    (& (tc_core.tc-context-type-list ctx source))
                     (&mut physical))
                     (ir.CompilerIrReturnStorage.Some
                       (box
@@ -36106,7 +36128,9 @@
                   (tc_core.tc-context-type-push-value ctx (ast.AstType.U64))]
                 (ast.ast-type-list-push (&mut physical) pointer-id)
                 (for [index
-                  (iterator.range 0 (ast.ast-type-list-len (& (deref source))))]
+                  (iterator.range
+                    0
+                    (tc_core.tc-context-type-list-len ctx source))]
                   (ast.ast-type-list-push
                     (&mut physical)
                     (tc_core.tc-context-type-push-value
@@ -36116,10 +36140,7 @@
                         mode
                         (tc_core.tc-context-type-get
                           ctx
-                          (ast.ast-type-list-get
-                            (& (deref source))
-                            index
-                            (ast.ast-type-id-fallback)))))))
+                          (tc_core.tc-context-type-list-get ctx source index))))))
                 (let
                   [size : i64 (lower-type-size ctx resolved)]
                   [align : i64 (lower-type-align ctx resolved)]
@@ -36189,7 +36210,8 @@
     (match (lower-global-shared-view resolved)
       [(Tuple elem-types)
         (let
-          [types : ast.AstTypeList (deref elem-types)]
+          [types : ast.AstTypeList
+            (tc_core.tc-context-type-list ctx elem-types)]
           (lower-internal-sysv-classify-tuple-at ctx (& types) 0 0 offset slots))]
       [(Array elem-id count)
         (let
@@ -36564,7 +36586,8 @@
         [params : ast.AstTypeList (ast.ast-type-list-new)]
         [pointer-id : i64 (ast.ast-node-pool-context-type-push pools (U64))]
         (when leading-sret? (ast.ast-type-list-push (&mut params) pointer-id))
-        (for [index (iterator.range 0 (ast.ast-type-list-len (& (deref args))))]
+        (for [index
+          (iterator.range 0 (tc_core.tc-context-type-list-len ctx args))]
           (ast.ast-type-list-push
             (&mut params)
             (ast.ast-node-pool-context-type-push
@@ -36574,10 +36597,7 @@
                 mode
                 (tc_core.tc-context-type-get
                   ctx
-                  (ast.ast-type-list-get
-                    (& (deref args))
-                    index
-                    (ast.ast-type-id-fallback)))))))
+                  (tc_core.tc-context-type-list-get ctx args index))))))
         (ast.ast-ty-func-with-pools
           pools
           params
@@ -37802,7 +37822,9 @@
                 scope.type-env
                 names.source-id
                 (lower-global-shared-view args)
-                (tc_core.tc-resolve-type-list scope.ctx (deref param-types)))
+                (tc_core.tc-resolve-type-list
+                  scope.ctx
+                  (tc_core.tc-context-type-list scope.ctx param-types)))
                 [(Ok call-param-types)
                   (if (lower-c-abi-extern-call?
                     scope.ctx
@@ -37949,7 +37971,10 @@
         scope
         state
         args
-        (& (tc_core.tc-resolve-type-list scope.ctx (deref param-types))))]
+        (&
+          (tc_core.tc-resolve-type-list
+            scope.ctx
+            (tc_core.tc-context-type-list scope.ctx param-types))))]
     [_ (lower-args scope state args)]))
 
 (define (lower-indirect-call-args-with-writebacks
@@ -37964,7 +37989,10 @@
         scope
         state
         args
-        (& (tc_core.tc-resolve-type-list scope.ctx (deref param-types))))]
+        (&
+          (tc_core.tc-resolve-type-list
+            scope.ctx
+            (tc_core.tc-context-type-list scope.ctx param-types))))]
     [_
       (match (lower-args scope state args)
         [(Ok args-state values) (Ok args-state values (None))]
@@ -38063,7 +38091,9 @@
                 args-state
                 (LowerCallTarget.Indirect func-value)
                 values
-                (tc_core.tc-resolve-type-list scope.ctx (deref param-types))
+                (tc_core.tc-resolve-type-list
+                  scope.ctx
+                  (tc_core.tc-context-type-list scope.ctx param-types))
                 (lower-call-declared-result-type
                   scope.ctx
                   declared-result
@@ -38119,7 +38149,9 @@
         scope
         state
         args
-        (tc_core.tc-resolve-type-list scope.ctx (deref param-types)))
+        (tc_core.tc-resolve-type-list
+          scope.ctx
+          (tc_core.tc-context-type-list scope.ctx param-types)))
         [(ResultLowerArgs.Ok args-state values)
           (lower-c-abi-call-values
             scope.ctx
@@ -39523,7 +39555,9 @@
     [(Func param-types ret-id)
       (let
         [params : ast.AstParamList
-          (lower-imported-spmd-params scope.ctx (deref param-types))]
+          (lower-imported-spmd-params
+            scope.ctx
+            (tc_core.tc-context-type-list scope.ctx param-types))]
         [ret : ast.AstType (tc_core.tc-context-type-get scope.ctx ret-id)]
         (if (<=
           (lower-spmd-scalar-args-lanes
@@ -40745,7 +40779,9 @@
       (match (try
         (lower-reserve-inline-storage
           state
-          (lower-type-list-storage-size ctx (deref elem-tys))
+          (lower-type-list-storage-size
+            ctx
+            (& (tc_core.tc-context-type-list ctx elem-tys)))
           result-ty))
         [(Expr base-state base _)
           (let
@@ -42387,7 +42423,12 @@
   [origin : i64]) : ResultLowerExpr
   (match (lower-resolve-strip-region-borrowed ctx (& tuple-ty))
     [(Tuple elem-tys)
-      (match (try (lower-tuple-elem-info ctx (deref elem-tys) index 0))
+      (match (try
+        (lower-tuple-elem-info
+          ctx
+          (tc_core.tc-context-type-list ctx elem-tys)
+          index
+          0))
         [(Info offset elem-ty)
           (match (lower-gep-byte state base offset)
             [(Expr ptr-state ptr _)
@@ -42942,7 +42983,11 @@
         ctx
         state
         place
-        (lower-tuple-elem-info ctx (deref types) index 0))]
+        (lower-tuple-elem-info
+          ctx
+          (tc_core.tc-context-type-list ctx types)
+          index
+          0))]
     [(ast.AstType.MutRef _ inner)
       (match (lower-store-place-deref-mut-ref ctx state place inner origin)
         [(ResultLowerStorePlace.Ok captured referent)
@@ -44284,7 +44329,11 @@
           [(= kind 1)
             (match resolved
               [(Tuple elem-tys)
-                (match (lower-tuple-elem-info ctx (deref elem-tys) field 0)
+                (match (lower-tuple-elem-info
+                  ctx
+                  (tc_core.tc-context-type-list ctx elem-tys)
+                  field
+                  0)
                   [(Ok (Info offset elem-ty))
                     (Inline
                       (tc_core.tc-type-without-regions elem-ty)
@@ -51075,7 +51124,9 @@
       (let
         [ctx : tc_core.TcContext (lower-spmd-scope-ctx (& analysis.scope))]
         [params : ast.AstParamList
-          (lower-imported-spmd-params ctx (deref param-types))]
+          (lower-imported-spmd-params
+            ctx
+            (tc_core.tc-context-type-list ctx param-types))]
         [ret : ast.AstType (tc_core.tc-context-type-get ctx ret-id)]
         [arg-lanes : i64
           (lower-spmd-expr-list-lanes analysis index lane-locals args)]
@@ -62080,7 +62131,9 @@
           [(Ok result-ty)
             (let
               [params : ast.AstParamList
-                (lower-imported-spmd-params ctx (deref param-types))]
+                (lower-imported-spmd-params
+                  ctx
+                  (tc_core.tc-context-type-list ctx param-types))]
               [ret : ast.AstType (tc_core.tc-context-type-get ctx ret-id)]
               (match (lower-spmd-prepare-masked-call
                 m
@@ -69803,15 +69856,15 @@
 
 (define (lower-type-list-layout-eq-ignoring-lifetimes-borrowed
   [ctx : tc_core.TcContext]
-  [a : (& ast.AstTypeList)]
-  [b : (& ast.AstTypeList)]) : bool
+  [a : i64]
+  [b : i64]) : bool
   (let
-    [len : i64 (ast.ast-type-list-len a)]
-    (unless (= len (ast.ast-type-list-len b)) (return false))
+    [len : i64 (tc_core.tc-context-type-list-len ctx a)]
+    (unless (= len (tc_core.tc-context-type-list-len ctx b)) (return false))
     (for [index (iterator.range 0 len)]
       (let
-        [a-id : i64 (ast.ast-type-list-get a index (ast.ast-type-id-fallback))]
-        [b-id : i64 (ast.ast-type-list-get b index (ast.ast-type-id-fallback))]
+        [a-id : i64 (tc_core.tc-context-type-list-get ctx a index)]
+        [b-id : i64 (tc_core.tc-context-type-list-get ctx b index)]
         (unless
           (lower-type-layout-id-eq-ignoring-lifetimes ctx a-id b-id)
           (return false))))
@@ -70019,7 +70072,9 @@
       (match (tc_core.tc-type-strip-region
         (tc_core.tc-resolve-type scope.ctx fn-ty))
         [(Func param-types _)
-          (lower-internal-structural-type-list? scope.ctx (deref param-types))]
+          (lower-internal-structural-type-list?
+            scope.ctx
+            (tc_core.tc-context-type-list scope.ctx param-types))]
         [_ false])]
     [(Err _) false]))
 
@@ -70070,7 +70125,10 @@
             scope
             state
             args
-            (& (tc_core.tc-resolve-type-list scope.ctx (deref param-types))))]
+            (&
+              (tc_core.tc-resolve-type-list
+                scope.ctx
+                (tc_core.tc-context-type-list scope.ctx param-types))))]
         [_ (lower-args scope state args)])]
     [(Err _) (lower-args scope state args)]))
 
@@ -70092,7 +70150,9 @@
       [(Func param-types callee-ret)
         (let
           [resolved-params : ast.AstTypeList
-            (tc_core.tc-resolve-type-list scope.ctx (deref param-types))]
+            (tc_core.tc-resolve-type-list
+              scope.ctx
+              (tc_core.tc-context-type-list scope.ctx param-types))]
           (and
             (not
               (lower-tail-call-params-frame-risk?
@@ -70334,7 +70394,9 @@
                 scope.type-env
                 name-id
                 (lower-global-shared-view args)
-                (tc_core.tc-resolve-type-list scope.ctx (deref param-types)))
+                (tc_core.tc-resolve-type-list
+                  scope.ctx
+                  (tc_core.tc-context-type-list scope.ctx param-types)))
                 [(tc_core.ResultTcTypeList.Ok call-param-types)
                   (match (lower-call-args-as-needed
                     scope
@@ -71175,7 +71237,9 @@
       [(Func param-types _)
         (let
           [resolved-params : ast.AstTypeList
-            (tc_core.tc-resolve-type-list scope.ctx (deref param-types))]
+            (tc_core.tc-resolve-type-list
+              scope.ctx
+              (tc_core.tc-context-type-list scope.ctx param-types))]
           (lower-tail-call-params-frame-risk?
             scope
             state
@@ -75523,7 +75587,9 @@
           (tc_core.tc-type-without-regions
             (tc_core.tc-context-type-get ctx ret-box))]
         [clean-param-types : ast.AstTypeList
-          (lower-dispatch-type-list-without-regions ctx (deref param-types))]
+          (lower-dispatch-type-list-without-regions
+            ctx
+            (tc_core.tc-context-type-list ctx param-types))]
         [ret-class : LowerCAbiAggregate
           (lower-internal-return-class ctx mode (& ret-ty))]
         [ret-slot : LowerReturnSlot
@@ -78158,7 +78224,13 @@
     (match ty
       [(ast.AstType.String) (lower-debug-string-node ctx types name size align)]
       [(ast.AstType.Tuple elems)
-        (lower-debug-tuple-node ctx types name (deref elems) size align)]
+        (lower-debug-tuple-node
+          ctx
+          types
+          name
+          (tc_core.tc-context-type-list ctx elems)
+          size
+          align)]
       [(ast.AstType.Array elem count)
         (lower-debug-node
           ir.compiler-debug-type-array

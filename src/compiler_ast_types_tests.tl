@@ -115,12 +115,6 @@
   [node : ast.AstType]) : ast.AstTypeNodePoolState
   (let
     [count : i64 (ast.ast-type-node-pool-state-len pool)]
-    [base-arena : i64 pool.base-arena]
-    [persistent : ast.AstType
-      (in-arena
-        (unsafe
-          (arena.from-raw-handle base-arena))
-        (ast.ty-node-persist (& node)))]
     [biased-base : i64
       (unsafe
         (ptr-read
@@ -132,7 +126,7 @@
           : (MutPtr i64)))]
     [source : (Ptr i64)
       (unsafe
-        (ptr-cast (ptr-addr-of persistent) : (Ptr i64)))]
+        (ptr-cast (ptr-addr-of node) : (Ptr i64)))]
     (unsafe
       (ptr-write! dest (ptr-read source))
       (ptr-write! (ptr-offset dest 1) (ptr-read (ptr-offset source 1)))

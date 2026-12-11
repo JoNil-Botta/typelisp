@@ -262,7 +262,7 @@
     [(Func args ret)
       (str_cat.str-cat
         "(->"
-        (repl-type-list-render-spaced (deref args))
+        (repl-type-list-render-spaced (ast.ty-node-type-list args))
         " "
         (repl-type-render (ast.ty-node-get ret))
         ")")]
@@ -276,7 +276,7 @@
     [(Tuple elems)
       (str_cat.str-cat
         "(Tuple"
-        (repl-type-list-render-spaced (deref elems))
+        (repl-type-list-render-spaced (ast.ty-node-type-list elems))
         ")")]
     [(Array elem count)
       (str_cat.str-cat

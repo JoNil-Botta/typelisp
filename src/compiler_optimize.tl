@@ -8509,26 +8509,23 @@
         [(Unit) true]
         [_ false])]))
 
-(define (opt-type-list-eq-at
-  [type-segment-bases : i64]
-  [a : (& a ast.AstTypeList)]
-  [b : (& b ast.AstTypeList)]) : bool
-  (for [index (iterator.range 0 (ast.ast-type-list-len a))]
+(define (opt-type-list-eq-at [type-segment-bases : i64] [a : i64] [b : i64]) : bool
+  (for [index
+    (iterator.range 0 (ast.ast-type-list-store-len type-segment-bases a))]
     (unless
       (opt-type-ids-eq?
         type-segment-bases
-        (ast.ast-type-list-get a index (ast.ast-type-id-fallback))
-        (ast.ast-type-list-get b index (ast.ast-type-id-fallback)))
+        (ast.ast-type-list-store-get type-segment-bases a index)
+        (ast.ast-type-list-store-get type-segment-bases b index))
       (return false))
     unit)
   true)
 
-(define (opt-type-list-eq
-  [type-segment-bases : i64]
-  [a : (& ast.AstTypeList)]
-  [b : (& ast.AstTypeList)]) : bool
+(define (opt-type-list-eq [type-segment-bases : i64] [a : i64] [b : i64]) : bool
   (and
-    (= (ast.ast-type-list-len a) (ast.ast-type-list-len b))
+    (=
+      (ast.ast-type-list-store-len type-segment-bases a)
+      (ast.ast-type-list-store-len type-segment-bases b))
     (opt-type-list-eq-at type-segment-bases a b)))
 
 (define (opt-type-eq
@@ -8810,9 +8807,9 @@
 
 (define (opt-type-list-hash-at
   [type-segment-bases : i64]
-  [types : (& types ast.AstTypeList)]
+  [types : i64]
   [index : i64]) : i64
-  (if (>= index (ast.ast-type-list-len types))
+  (if (>= index (ast.ast-type-list-store-len type-segment-bases types))
     (hash.i64 0)
     (hash.combine
       1
@@ -8822,12 +8819,10 @@
           (&
             (ast.ast-type-segment-bases-get
               type-segment-bases
-              (ast.ast-type-list-get types index (ast.ast-type-id-fallback)))))
+              (ast.ast-type-list-store-get type-segment-bases types index))))
         (opt-type-list-hash-at type-segment-bases types (+ index 1))))))
 
-(define (opt-type-list-hash
-  [type-segment-bases : i64]
-  [types : (& ast.AstTypeList)]) : i64
+(define (opt-type-list-hash [type-segment-bases : i64] [types : i64]) : i64
   (opt-type-list-hash-at type-segment-bases types 0))
 
 (define (opt-lifetime-list-hash-at
@@ -8870,7 +8865,7 @@
       (hash.combine
         19
         (hash.combine
-          (opt-type-list-hash type-segment-bases (& (deref params)))
+          (opt-type-list-hash type-segment-bases params)
           (opt-type-hash
             type-segment-bases
             (& (ast.ast-type-segment-bases-get type-segment-bases ret)))))]
@@ -8883,9 +8878,7 @@
             type-segment-bases
             (& (ast.ast-type-segment-bases-get type-segment-bases signature)))))]
     [(Tuple items)
-      (hash.combine
-        20
-        (opt-type-list-hash type-segment-bases (& (deref items))))]
+      (hash.combine 20 (opt-type-list-hash type-segment-bases items))]
     [(Array item len)
       (hash.combine
         21

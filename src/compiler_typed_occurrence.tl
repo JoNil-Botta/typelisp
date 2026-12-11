@@ -663,7 +663,7 @@
 
 (define (typed-function-arity [value : (& value ast.AstType)]) : i64
   (match value
-    [(ast.AstType.Func params _) (ast.ast-type-list-len params)]
+    [(ast.AstType.Func params _) (ast.ty-node-list-len params)]
     [_ -1]))
 
 (define (typed-call-signature-arity

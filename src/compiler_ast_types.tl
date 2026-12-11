@@ -26,7 +26,6 @@
   (count i64)
   (segment-count i64)
   (segment-bases i64)
-  (parse-arena i64)
   (base-arena i64)
   (storage-arena i64)
   (dedup-slots (MutPtr i64))
@@ -68,7 +67,6 @@
           0
           segment-count
           segment-bases
-          -1
           base-arena
           storage-arena
           (ty-node-dedup-slots-new dedup-capacity)
@@ -574,8 +572,11 @@
   ;; CTFE values, not as a source-level type parameter.
   (Expr)
   (ExprList)
-  (Func (Box AstTypeList) i64)
-  (Tuple (Box AstTypeList))
+  ;; Func and Tuple carry a list id of child type ids in the type pool's list
+  ;; store (`ast-type-pool-list-intern!`); Func's second operand is the result
+  ;; type id.
+  (Func i64 i64)
+  (Tuple i64)
   (Array i64 i64)
   (DynArray i64)
   (Box i64)
@@ -861,34 +862,17 @@
   (slots (__tl_dyn-array AstPattern))
   (len i64))
 
-(define (clone-ast-type-list [items : (& AstTypeList)]) : AstTypeList
-  (let
-    [slots : (__tl_dyn-array i64)
-      (__tl_make-array i64 (array-length items.slots))]
-    (for [index (iterator.range 0 items.len)]
-      (set! (array-ref slots index) (array-ref items.slots index)))
-    (AstTypeList slots items.len)))
-
-(define (clone-ast-type-boxed [ty : (& ty AstType)]) : AstType
-  (match ty
-    [(AstType.Func params ret)
-      (AstType.Func (box (clone-ast-type-list params)) ret)]
-    [(AstType.Tuple items) (AstType.Tuple (box (clone-ast-type-list items)))]
-    [_
-      (unsafe
-        (ptr-read (int->ptr (ast-place-address ty) : (Ptr AstType))))]))
-
+;; bridge: deleted by #9278 slice 2b (mechanical rewrite)
 (define (clone-ast-type [ty : (& ty AstType)]) : AstType
-  (match ty
-    [(or (AstType.Func _ _) (AstType.Tuple _)) (clone-ast-type-boxed ty)]
-    [_
-      (unsafe
-        (ptr-read (int->ptr (ast-place-address ty) : (Ptr AstType))))]))
+  (deref ty))
 
+;; bridge: deleted by #9278 slice 2b (mechanical rewrite)
+(define (ty-node-persist [node : (& AstType)]) : AstType
+  (deref node))
+
+;; bridge: deleted by #9278 slice 2b (mechanical rewrite)
 (define (clone-ast-maybe-type [ty : (& AstMaybeType)]) : AstMaybeType
-  (match ty
-    [(AstMaybeType.No) AstMaybeType.No]
-    [(AstMaybeType.Some inner) (AstMaybeType.Some (clone-ast-type inner))]))
+  (deref ty))
 
 (define (clone-ast-literal [literal : (& AstLiteral)]) : AstLiteral
   (match literal
@@ -927,14 +911,6 @@
 ;; owner-bearing list with `__tl-box-place`. These read-only walkers need the
 ;; same shallow handle view used by arena-backed AST nodes, not ownership of the
 ;; boxed allocation itself.
-(define (ast-type-list-box-shared-view [value : (Box AstTypeList)]) : AstTypeList
-  (let
-    [address : i64
-      (unsafe
-        (ptr-read (ptr-cast (ptr-addr-of value) : (Ptr i64))))]
-    (unsafe
-      (ptr-read (int->ptr (cast address : u64) : (Ptr AstTypeList))))))
-
 (define (ast-pattern-list-box-shared-view [value : (Box AstPatternList)]) : AstPatternList
   (let
     [address : i64
@@ -3293,12 +3269,14 @@
         (set! (deref cursor).segment-count (+ segment-index 1))))))
 
 ;; --- type-pool list store ----------------------------------------------------
-;; Lists of plain i64 values carried by type nodes (the lifetime arguments of
-;; EnumArgs/StructArgs/VarArgs) are interned beside the segments, so a node
-;; holds a list id instead of a boxed list and copies as plain words. A list is
-;; `[len, item...]` at word offset `id` of one append-only buffer of the pool;
-;; id 0 is the empty list and is never stored. The buffer's address sits in the
-;; slot after the segment bases, so a `bases` reader resolves a list id exactly
+;; Lists of plain i64 values carried by type nodes (the child type ids of Func
+;; and Tuple, and the lifetime names of EnumArgs/StructArgs/VarArgs) are
+;; interned beside the segments, so a node holds a list id instead of a boxed
+;; list and copies as plain words. A list is `[len, item...]` at word offset
+;; `id` of one append-only buffer of the pool; id 0 is the empty list and is
+;; never stored, so word 0 holds the words in use, which lets a reader validate
+;; an untrusted list id (`ast-type-list-store-valid?`; the optimizer's
+;; return-storage verify still reads the installed reader pool, #11430). The buffer's address sits in the slot after the segment bases, so a `bases` reader resolves a list id exactly
 ;; as it resolves a node id, in the same pool. Interning is hash-consed: equal
 ;; contents get one id, so list equality is id equality within a pool.
 ;;
@@ -3323,6 +3301,20 @@
     0
     (unsafe
       (ptr-read (ptr-offset (ast-type-list-store-words bases) list)))))
+
+;: Whether `list` names a stored list of the type pool whose segment bases are
+;: `bases`: the empty list, or an id inside the words in use.
+(define (ast-type-list-store-valid? [bases : i64] [list : i64]) : bool
+  (when (= list 0) (return true))
+  (unsafe
+    (let
+      [words : (MutPtr i64) (ast-type-list-store-words bases)]
+      (when (or (< list 0) (= (cast (ptr->int words) : i64) 0)) (return false))
+      (let
+        [used : i64 (ptr-read words)]
+        (and
+          (< list used)
+          (<= (+ list (+ (ptr-read (ptr-offset words list)) 1)) used))))))
 
 ;: Item `index` of list `list`; `index` must be below the list's length.
 (define (ast-type-list-store-get [bases : i64] [list : i64] [index : i64]) : i64
@@ -3457,6 +3449,7 @@
                     (ptr-offset words (+ fresh (+ i 1)))
                     (ptr-read (ptr-offset source i))))
                 (set! (deref cursor).list-len (+ fresh (+ len 1)))
+                (ptr-write! words (deref cursor).list-len)
                 (ptr-write! (ptr-offset index at) fresh)
                 (set!
                   (deref cursor).list-index-count
@@ -3564,39 +3557,6 @@
 
 (define (ty-node-pool-exhausted-message) : String
   "compiler: AstType node pool exhausted")
-
-(define (ty-node-persist-type-list-into
-  [items : (& items AstTypeList)]
-  [out : (&mut out AstTypeList)]
-  [index : i64]) : unit
-  (unless
-    (>= index (ast-type-list-len items))
-    (ast-type-list-push
-      out
-      (ast-type-list-get items index (ast-type-id-fallback)))
-    (ty-node-persist-type-list-into items out (+ index 1))))
-
-(define (ty-node-persist-type-list [items : (& AstTypeList)]) : AstTypeList
-  (let
-    [out : AstTypeList (ast-type-list-with-capacity (ast-type-list-len items))]
-    (ty-node-persist-type-list-into items (&mut out) 0)
-    out))
-
-;; A deep copy of a type read through a reference: the child lists get fresh
-;; storage in the current arena and child ids are copied as they are.
-(define (ty-node-persist [node : (& AstType)]) : AstType
-  (let
-    [fallback : AstType (owned_view.compiler-owned-reference-shared-view node)]
-    (match node
-      [(Func args ret)
-        (Func (box (ty-node-persist-type-list (& (deref args)))) ret)]
-      [(Tuple args) (Tuple (box (ty-node-persist-type-list (& (deref args)))))]
-      [(Region name inner) (Region name inner)]
-      [(Ref name inner) (Ref name inner)]
-      [(MutRef name inner) (MutRef name inner)]
-      [(Invalidate name inner) (Invalidate name inner)]
-      [(Slice elem) (Slice elem)]
-      [_ fallback])))
 
 ;; State values retain a revision for stamping facts. The live append state
 ;; resides in the cursor, so copying this handle does not fork the index.
@@ -3712,17 +3672,10 @@
             (ptr-offset
               (int->ptr (deref cursor).segment-bases : (Ptr i64))
               (shr id 10)))]
-        [parse-arena : i64 (deref cursor).parse-arena]
-        [persistent : AstType
-          (in-arena
-            (arena.from-raw-handle
-              (if (= parse-arena -1)
-                (deref cursor).base-arena
-                parse-arena))
-            (ty-node-persist node))]
         [dest : (MutPtr i64)
           (int->ptr (+ biased-base (* id (ast-type-node-bytes))) : (MutPtr i64))]
-        [source : (Ptr i64) (ptr-cast (ptr-addr-of persistent) : (Ptr i64))]
+        [row : AstType (deref node)]
+        [source : (Ptr i64) (ptr-cast (ptr-addr-of row) : (Ptr i64))]
         (ptr-write! dest (ptr-read source))
         (ptr-write! (ptr-offset dest 1) (ptr-read (ptr-offset source 1)))
         (ptr-write! (ptr-offset dest 2) (ptr-read (ptr-offset source 2)))
@@ -3877,16 +3830,10 @@
 (define (ty-node-dedup-clear!) : unit
   (ast-type-pool-dedup-clear! ty-node-pool-revision-cell))
 
-(define (ty-type-list-hash-at
-  [items : (& items AstTypeList)]
-  [len : i64]
-  [seed : i64]) : i64
-  (for [index (iterator.range 0 len)]
-    (set! seed (hash.combine seed (array-ref items.slots index))))
+(define (ty-node-list-hash [list : i64] [seed : i64]) : i64
+  (for [index (iterator.range 0 (ty-node-list-len list))]
+    (set! seed (hash.combine seed (ty-node-list-get list index))))
   (hash.combine seed 13))
-
-(define (ty-type-list-hash [items : (& items AstTypeList)] [seed : i64]) : i64
-  (ty-type-list-hash-at items (ast-type-list-len items) seed))
 
 ;; Map a node hash onto a dedup slot. `ty-node-hash-value` is deliberately left
 ;; alone (its values are also the file's documented, test-pinned hash contract);
@@ -3932,8 +3879,8 @@
     [(Never) 16]
     [(Expr) 17]
     [(ExprList) 18]
-    [(Func args ret) (hash.combine (ty-type-list-hash (& (deref args)) 19) ret)]
-    [(Tuple elems) (ty-type-list-hash (& (deref elems)) 20)]
+    [(Func args ret) (hash.combine (ty-node-list-hash args 19) ret)]
+    [(Tuple elems) (ty-node-list-hash elems 20)]
     [(Array elem count) (hash.combine (hash.combine 21 elem) count)]
     [(DynArray elem) (hash.combine 22 elem)]
     [(Box inner) (hash.combine 23 inner)]
@@ -3957,7 +3904,7 @@
 ;; Shallow structural equality between a stored node and a candidate node. Child
 ;; ids compare as plain integers because children are themselves deduplicated.
 (define (ty-node-shallow-value-eq? [a : AstType] [b : AstType]) : bool
-  (ast-type-children-eq? a b false ast-type-id-same?))
+  (ast-type-children-eq? a b false ty-node-pool-segment-bases ast-type-id-same?))
 
 (define (ty-node-shallow-eq? [a-id : i64] [b : (& AstType)]) : bool
   (ty-node-shallow-value-eq?
@@ -3969,30 +3916,6 @@
 ;; contract intact while avoiding `stdlib.hash.combine`/`normalize` overhead on
 ;; every type interning probe. Because dedup equality is exact structural
 ;; equality, bucket choice never changes assigned type IDs.
-(define (ty-node-dedup-hash-boxed [node : (& node AstType)]) : i64
-  (match node
-    [(Func args ret)
-      (let
-        [items : (& node AstTypeList) (& (deref args))]
-        [len : i64 items.len]
-        [h : i64 (bit-xor (* (+ 19 len) 6364136223846793005) ret)]
-        [i : i64 0]
-        (while (< i len)
-          (set! h (bit-xor (* h 6364136223846793005) (array-ref items.slots i)))
-          (+= i 1))
-        h)]
-    [(Tuple elems)
-      (let
-        [items : (& node AstTypeList) (& (deref elems))]
-        [len : i64 items.len]
-        [h : i64 (* (+ 20 len) 6364136223846793005)]
-        [i : i64 0]
-        (while (< i len)
-          (set! h (bit-xor (* h 6364136223846793005) (array-ref items.slots i)))
-          (+= i 1))
-        h)]
-    [_ 0]))
-
 (define (ty-node-dedup-hash [node : (& node AstType)]) : i64
   (let
     [words : (Ptr i64)
@@ -4006,13 +3929,14 @@
            (Char) (String) (Str) (Bytes) (Unit) (Never) (Expr) (ExprList))
         (+ tag 1)]
       [(or (DynArray _) (Box _) (Enum _) (Struct _) (Var _) (Ptr _) (MutPtr _)
-           (Slice _))
+           (Slice _) (Tuple _))
         (bit-xor
           (* (+ tag 1) 6364136223846793005)
           (unsafe
             (ptr-read (ptr-offset words 1))))]
       [(or (Array _ _) (Region _ _) (Ref _ _) (MutRef _ _) (CFunc _ _)
-           (Invalidate _ _) (EnumArgs _ _) (StructArgs _ _) (VarArgs _ _))
+           (Invalidate _ _) (EnumArgs _ _) (StructArgs _ _) (VarArgs _ _)
+           (Func _ _))
         (bit-xor
           (*
             (bit-xor
@@ -4021,50 +3945,7 @@
                 (ptr-read (ptr-offset words 1))))
             1442695040888963407)
           (unsafe
-            (ptr-read (ptr-offset words 2))))]
-      [(or (Func _ _) (Tuple _)) (ty-node-dedup-hash-boxed node)])))
-
-(define (ty-node-shallow-ptr-eq-boxed? [a : (Ptr AstType)] [b : (& b AstType)]) : bool
-  (match b
-    [(Func b-args b-ret)
-      (match (unsafe
-        (ptr-read a))
-        [(Func a-args a-ret)
-          (and
-            (= a-ret b-ret)
-            (let
-              [al (& (deref a-args))]
-              [bl (& (deref b-args))]
-              (if (not (= al.len bl.len))
-                false
-                (let
-                  [i : i64 0]
-                  (while (< i al.len)
-                    (unless
-                      (= (array-ref al.slots i) (array-ref bl.slots i))
-                      (return false))
-                    (+= i 1))
-                  true))))]
-        [_ false])]
-    [(Tuple b-elems)
-      (match (unsafe
-        (ptr-read a))
-        [(Tuple a-elems)
-          (let
-            [al (& (deref a-elems))]
-            [bl (& (deref b-elems))]
-            (if (not (= al.len bl.len))
-              false
-              (let
-                [i : i64 0]
-                (while (< i al.len)
-                  (unless
-                    (= (array-ref al.slots i) (array-ref bl.slots i))
-                    (return false))
-                  (+= i 1))
-                true)))]
-        [_ false])]
-    [_ false]))
+            (ptr-read (ptr-offset words 2))))])))
 
 (define (ty-node-shallow-ptr-eq? [a : (Ptr AstType)] [b : (& b AstType)]) : bool
   (let
@@ -4086,14 +3967,15 @@
              (Char) (String) (Str) (Bytes) (Unit) (Never) (Expr) (ExprList))
           true]
         [(or (DynArray _) (Box _) (Enum _) (Struct _) (Var _) (Ptr _) (MutPtr _)
-             (Slice _))
+             (Slice _) (Tuple _))
           (=
             (unsafe
               (ptr-read (ptr-offset aw 1)))
             (unsafe
               (ptr-read (ptr-offset bw 1))))]
         [(or (Array _ _) (Region _ _) (Ref _ _) (MutRef _ _) (CFunc _ _)
-             (Invalidate _ _) (EnumArgs _ _) (StructArgs _ _) (VarArgs _ _))
+             (Invalidate _ _) (EnumArgs _ _) (StructArgs _ _) (VarArgs _ _)
+             (Func _ _))
           (and
             (=
               (unsafe
@@ -4104,8 +3986,7 @@
               (unsafe
                 (ptr-read (ptr-offset aw 2)))
               (unsafe
-                (ptr-read (ptr-offset bw 2)))))]
-        [(or (Func _ _) (Tuple _)) (ty-node-shallow-ptr-eq-boxed? a b)]))))
+                (ptr-read (ptr-offset bw 2)))))]))))
 
 ;; Rehash the immutable rows into a replacement index in the pool's base
 ;; arena. Publish the pointer and capacity together in the shared cursor.
@@ -4218,6 +4099,19 @@
       (array-ref ast-node-pool-compat-context-cell 0).type-pool
       node)
     (ast-type-pool-push! ty-node-pool-revision-cell node)))
+
+;: Intern the first `len` ids of `items` into the list store of the pool that
+;: `ty-node-push` appends to.
+(define (ty-node-list-intern
+  [items : (& items (__tl_dyn-array i64))]
+  [len : i64]) : i64
+  (ast-type-pool-list-intern!
+    (if ast-node-pool-compat-context-explicit?
+      (ast-type-pool-cell-cursor
+        (array-ref ast-node-pool-compat-context-cell 0).type-pool)
+      ty-node-pool-revision-cell)
+    items
+    len))
 
 ;: Read the type node at `id` from the installed type pool.
 ;;
@@ -4993,8 +4887,6 @@
   0)
 (define ast-edit-type-cursor : u64
   (cast 0 : u64))
-(define ast-edit-previous-type-arena : i64
-  -1)
 (define ast-edit-entry-selection : AstPoolSelection
   (AstPoolSelection (AstNodePoolContext 0 0 0) false 0))
 
@@ -5010,10 +4902,7 @@
           (= ast-edit-expr-bases ast-node-pool-segment-bases))
         (if ast-edit-entry-selection.installed
           (ast-pool-selection-restore! ast-edit-entry-selection)
-          (ast-node-pool-active-context-clear!)))
-      (set!
-        (deref (ast-type-pool-cursor-ptr ast-edit-type-cursor)).parse-arena
-        ast-edit-previous-type-arena))
+          (ast-node-pool-active-context-clear!))))
     (begin
       (set!
         ast-edit-entry-selection
@@ -5022,12 +4911,7 @@
           ast-node-pool-active-context-installed?
           ast-node-pool-active-context-owner))
       (set! ast-edit-expr-bases ast-node-pool-segment-bases)
-      (set! ast-edit-type-cursor ty-node-pool-revision-cell)
-      (unsafe
-        (let
-          [cursor (ast-type-pool-cursor-ptr ast-edit-type-cursor)]
-          (set! ast-edit-previous-type-arena (deref cursor).parse-arena)
-          (set! (deref cursor).parse-arena owner)))))
+      (set! ast-edit-type-cursor ty-node-pool-revision-cell)))
   (set! ast-edit-payload-arena owner))
 
 (define (ast-edit-capture-arena [bases : i64] [cursor : u64] [base : i64]) : i64
@@ -5748,28 +5632,33 @@
     (ast-type-pool-cell-push! ast-node-pool-reader-context.type-pool node)
     (ty-node-push node)))
 
-;: Intern `lifetimes` into the list store of `pools`' type pool.
-(define (ast-lifetime-list-intern-with-pools
+;: Intern the first `len` ids of `items` (type ids or lifetime names) into the
+;: list store of `pools`' type pool.
+(define (ast-id-list-intern-with-pools
   [pools : (& pools AstNodePoolContext)]
-  [lifetimes : (& lifetimes AstLifetimeList)]) : i64
+  [items : (& items (__tl_dyn-array i64))]
+  [len : i64]) : i64
   (ast-type-pool-list-intern!
     (ast-type-pool-cell-cursor pools.type-pool)
-    (& lifetimes.slots)
-    lifetimes.len))
+    items
+    len))
 
-;: Intern `lifetimes` into the list store of the type pool that
-;: `ast-node-pool-reader-type-push` appends to.
-(define (ast-lifetime-list-intern [lifetimes : (& lifetimes AstLifetimeList)]) : i64
-  (ast-type-pool-list-intern!
-    (cond
-      [ast-node-pool-reader-explicit?
-        (ast-type-pool-cell-cursor ast-node-pool-reader-context.type-pool)]
-      [ast-node-pool-compat-context-explicit?
-        (ast-type-pool-cell-cursor
-          (array-ref ast-node-pool-compat-context-cell 0).type-pool)]
-      [else ty-node-pool-revision-cell])
-    (& lifetimes.slots)
-    lifetimes.len))
+;: The type pool cursor that `ast-node-pool-reader-type-push` appends to.
+(define (ast-node-pool-reader-type-cursor) : u64
+  (cond
+    [ast-node-pool-reader-explicit?
+      (ast-type-pool-cell-cursor ast-node-pool-reader-context.type-pool)]
+    [ast-node-pool-compat-context-explicit?
+      (ast-type-pool-cell-cursor
+        (array-ref ast-node-pool-compat-context-cell 0).type-pool)]
+    [else ty-node-pool-revision-cell]))
+
+;: Intern the first `len` ids of `items` into the list store of the type pool
+;: that `ast-node-pool-reader-type-push` appends to.
+(define (ast-id-list-intern
+  [items : (& items (__tl_dyn-array i64))]
+  [len : i64]) : i64
+  (ast-type-pool-list-intern! (ast-node-pool-reader-type-cursor) items len))
 
 (define (ast-node-pool-reader-type-exhausted?) : bool
   (if ast-node-pool-reader-explicit?
@@ -6214,7 +6103,7 @@
     [(AstVariantDef.Def name types cleanups)
       (AstVariantDef.Def
         name
-        (clone-ast-type-list types)
+        (ast-type-list-slice types 0)
         (clone-ast-variant-payload-cleanup-list cleanups))]))
 
 (define (clone-ast-variant-def-list [items : (& AstVariantDefList)]) : AstVariantDefList
@@ -6461,13 +6350,30 @@
 (define ast-empty-i64-slots : (__tl_dyn-array i64)
   (__tl_make-array i64 0))
 
-(define (ast-type-list-with-capacity [capacity : i64]) : AstTypeList
+(define (ast-id-slots-with-capacity [capacity : i64]) : (__tl_dyn-array i64)
   (if (<= capacity 0)
-    (AstTypeList (ast-global-shared-view ast-empty-i64-slots) 0)
-    (AstTypeList (__tl_make-array i64 capacity) 0)))
+    (ast-global-shared-view ast-empty-i64-slots)
+    (__tl_make-array i64 capacity)))
+
+(define (ast-type-list-with-capacity [capacity : i64]) : AstTypeList
+  (AstTypeList (ast-id-slots-with-capacity capacity) 0))
 
 (define (ast-type-list-new) : AstTypeList
   (ast-type-list-with-capacity 0))
+
+;: A fresh builder copy of list `list` of the type pool whose segment bases are
+;: `bases`.
+(define (ast-type-list-from-store [bases : i64] [list : i64]) : AstTypeList
+  (let
+    [len : i64 (ast-type-list-store-len bases list)]
+    [out : AstTypeList (ast-type-list-with-capacity len)]
+    (for [i (iterator.range 0 len)]
+      (ast-type-list-push (&mut out) (ast-type-list-store-get bases list i)))
+    out))
+
+;: `ast-type-list-from-store` on the installed type pool.
+(define (ty-node-type-list [list : i64]) : AstTypeList
+  (ast-type-list-from-store ty-node-pool-segment-bases list))
 
 (define (ast-type-list-len [v : (& v AstTypeList)]) : i64
   v.len)
@@ -6562,20 +6468,22 @@
   (ast-type-list-cons-id (ast-node-pool-reader-type-push head) rest))
 
 (define (ast-ty-func [args : AstTypeList] [ret : (& AstType)]) : AstType
-  (Func (box args) (ast-node-pool-reader-type-push ret)))
+  (Func
+    (ast-id-list-intern (& args.slots) args.len)
+    (ast-node-pool-reader-type-push ret)))
 
 ;; Legacy/test adapter. Compile-job callers use the explicit-pools twin below.
 (define (ast-ty-tuple [elems : AstTypeList]) : AstType
-  (Tuple (box elems)))
+  (Tuple (ast-id-list-intern (& elems.slots) elems.len)))
 
 (define (ast-ty-enum-args [name : i64] [lifetimes : AstLifetimeList]) : AstType
-  (EnumArgs name (ast-lifetime-list-intern (& lifetimes))))
+  (EnumArgs name (ast-id-list-intern (& lifetimes.slots) lifetimes.len)))
 
 (define (ast-ty-struct-args [name : i64] [lifetimes : AstLifetimeList]) : AstType
-  (StructArgs name (ast-lifetime-list-intern (& lifetimes))))
+  (StructArgs name (ast-id-list-intern (& lifetimes.slots) lifetimes.len)))
 
 (define (ast-ty-var-args [name : i64] [lifetimes : AstLifetimeList]) : AstType
-  (VarArgs name (ast-lifetime-list-intern (& lifetimes))))
+  (VarArgs name (ast-id-list-intern (& lifetimes.slots) lifetimes.len)))
 
 (define (ast-ty-array [elem : (& AstType)] [count : i64]) : AstType
   (Array (ast-node-pool-reader-type-push elem) count))
@@ -6627,7 +6535,22 @@
   [pools : AstNodePoolContext]
   [args : AstTypeList]
   [ret : (& AstType)]) : AstType
-  (Func (box args) (ast-type-pool-cell-push! pools.type-pool ret)))
+  (Func
+    (ast-id-list-intern-with-pools (& pools) (& args.slots) args.len)
+    (ast-type-pool-cell-push! pools.type-pool ret)))
+
+(define (ast-ty-tuple-with-pools
+  [pools : AstNodePoolContext]
+  [elems : AstTypeList]) : AstType
+  (Tuple (ast-id-list-intern-with-pools (& pools) (& elems.slots) elems.len)))
+
+;: A fresh builder copy of type list `list` of `pools`' type pool.
+(define (ast-node-pool-context-type-list
+  [pools : AstNodePoolContext]
+  [list : i64]) : AstTypeList
+  (ast-type-list-from-store
+    (ast-node-pool-context-type-segment-bases (& pools))
+    list))
 
 (define (ast-ty-array-with-pools
   [pools : AstNodePoolContext]
@@ -6690,9 +6613,7 @@
   cbi.compiler-builtin-id-fix-empty)
 
 (define (ast-lifetime-list-with-capacity [capacity : i64]) : AstLifetimeList
-  (if (<= capacity 0)
-    (AstLifetimeList (ast-global-shared-view ast-empty-i64-slots) 0)
-    (AstLifetimeList (__tl_make-array i64 capacity) 0)))
+  (AstLifetimeList (ast-id-slots-with-capacity capacity) 0))
 
 (define (ast-lifetime-list-new) : AstLifetimeList
   (ast-lifetime-list-with-capacity 0))
@@ -9665,7 +9586,8 @@
 ;; names, lifetimes, regions, array lengths and C-function modes are not
 ;; children. Like the AstExpr schema, each macro expands to a direct match over
 ;; every variant with no wildcard arm and calls a pass-owned hook with the
-;; context expressions first and the child id last.
+;; context expressions first and the child id last. Func and Tuple children sit
+;; in a list of the type pool whose segment bases `bases` names.
 (defmacro (ast-type-id-list-fold
   [ids : Expr]
   [combine : Expr]
@@ -9687,48 +9609,7 @@
       (set! index (+ index 1)))
     acc))
 
-(defmacro (ast-type-fold-children
-  [ty : Expr]
-  [combine : Expr]
-  [seed : Expr]
-  [on-type-id : Expr]
-  [contexts : Expr ...]) : Expr
-  (let
-    [c : Expr combine]
-    [s : Expr seed]
-    [t : Expr on-type-id]
-    [x : ExprList contexts]
-    `(match ,ty
-      [(or (AstType.I64) (AstType.I32) (AstType.I16) (AstType.I8) (AstType.U64)
-           (AstType.U32) (AstType.U16) (AstType.U8) (AstType.F64) (AstType.F32)
-           (AstType.Bool) (AstType.Char) (AstType.String) (AstType.Str)
-           (AstType.Bytes) (AstType.Unit) (AstType.Never) (AstType.Expr)
-           (AstType.ExprList))
-        ,s]
-      [(AstType.Func args ret)
-        (,c (ast-type-id-list-fold (deref args) ,c ,s ,t ,@x) (,t ,@x ret))]
-      [(AstType.Tuple elems) (ast-type-id-list-fold (deref elems) ,c ,s ,t ,@x)]
-      [(AstType.Array elem _) (,c ,s (,t ,@x elem))]
-      [(or (AstType.DynArray elem) (AstType.Box elem)) (,c ,s (,t ,@x elem))]
-      [(or (AstType.Region _ inner) (AstType.Ref _ inner)
-           (AstType.MutRef _ inner))
-        (,c ,s (,t ,@x inner))]
-      [(or (AstType.Enum _) (AstType.EnumArgs _ _) (AstType.Struct _)
-           (AstType.StructArgs _ _) (AstType.Var _) (AstType.VarArgs _ _))
-        ,s]
-      [(or (AstType.Ptr elem) (AstType.MutPtr elem) (AstType.Slice elem))
-        (,c ,s (,t ,@x elem))]
-      [(AstType.CFunc signature _) (,c ,s (,t ,@x signature))]
-      [(AstType.Invalidate _ inner) (,c ,s (,t ,@x inner))])))
-
-(defmacro (ast-type-for-each-child
-  [ty : Expr]
-  [on-type-id : Expr]
-  [contexts : Expr ...]) : unit
-  `(ast-type-fold-children ,ty ast-fold-seq unit ,on-type-id ,@contexts))
-
-;; `ast-type-map-children` rebuilds the node with each child id replaced by its
-;; hook's result, in payload order, and copies the lifetime lists.
+;; `ast-type-id-list-fold` / `-map` walk a builder `AstTypeList` of type ids.
 (defmacro (ast-type-id-list-map
   [ids : Expr]
   [on-type-id : Expr]
@@ -9746,11 +9627,117 @@
       (set! index (+ index 1)))
     out))
 
+(defmacro (ast-type-store-list-fold
+  [bases : Expr]
+  [ids : Expr]
+  [combine : Expr]
+  [seed : Expr]
+  [on-type-id : Expr]
+  [contexts : Expr ...]) : Expr
+  `(let
+    [list-bases : i64 ,bases]
+    [list : i64 ,ids]
+    [acc ,seed]
+    [index : i64 0]
+    (while (< index (ast-type-list-store-len list-bases list))
+      (set!
+        acc
+        (,combine
+          acc
+          (,on-type-id
+            ,@contexts
+            (ast-type-list-store-get list-bases list index))))
+      (set! index (+ index 1)))
+    acc))
+
+(defmacro (ast-type-fold-children
+  [ty : Expr]
+  [bases : Expr]
+  [combine : Expr]
+  [seed : Expr]
+  [on-type-id : Expr]
+  [contexts : Expr ...]) : Expr
+  (let
+    [c : Expr combine]
+    [s : Expr seed]
+    [b : Expr bases]
+    [t : Expr on-type-id]
+    [x : ExprList contexts]
+    `(match ,ty
+      [(or (AstType.I64) (AstType.I32) (AstType.I16) (AstType.I8) (AstType.U64)
+           (AstType.U32) (AstType.U16) (AstType.U8) (AstType.F64) (AstType.F32)
+           (AstType.Bool) (AstType.Char) (AstType.String) (AstType.Str)
+           (AstType.Bytes) (AstType.Unit) (AstType.Never) (AstType.Expr)
+           (AstType.ExprList))
+        ,s]
+      [(AstType.Func args ret)
+        (,c (ast-type-store-list-fold ,b args ,c ,s ,t ,@x) (,t ,@x ret))]
+      [(AstType.Tuple elems) (ast-type-store-list-fold ,b elems ,c ,s ,t ,@x)]
+      [(AstType.Array elem _) (,c ,s (,t ,@x elem))]
+      [(or (AstType.DynArray elem) (AstType.Box elem)) (,c ,s (,t ,@x elem))]
+      [(or (AstType.Region _ inner) (AstType.Ref _ inner)
+           (AstType.MutRef _ inner))
+        (,c ,s (,t ,@x inner))]
+      [(or (AstType.Enum _) (AstType.EnumArgs _ _) (AstType.Struct _)
+           (AstType.StructArgs _ _) (AstType.Var _) (AstType.VarArgs _ _))
+        ,s]
+      [(or (AstType.Ptr elem) (AstType.MutPtr elem) (AstType.Slice elem))
+        (,c ,s (,t ,@x elem))]
+      [(AstType.CFunc signature _) (,c ,s (,t ,@x signature))]
+      [(AstType.Invalidate _ inner) (,c ,s (,t ,@x inner))])))
+
+(defmacro (ast-type-for-each-child
+  [ty : Expr]
+  [bases : Expr]
+  [on-type-id : Expr]
+  [contexts : Expr ...]) : unit
+  `(ast-type-fold-children ,ty ,bases ast-fold-seq unit ,on-type-id ,@contexts))
+
+;; `ast-type-map-children` rebuilds the node with each child id replaced by its
+;; hook's result, in payload order, and keeps the lifetime list ids. A Func or
+;; Tuple list is read from the pool whose segment bases are `bases` and the
+;; mapped list is interned into the pool of cursor `cell`, which must be the
+;; pool the rebuilt node is pushed into. An unchanged list of the same pool
+;; keeps its id.
+(defmacro (ast-type-store-list-map
+  [bases : Expr]
+  [cell : Expr]
+  [ids : Expr]
+  [on-type-id : Expr]
+  [contexts : Expr ...]) : Expr
+  `(let
+    [list-bases : i64 ,bases]
+    [list-cell : u64 ,cell]
+    [list : i64 ,ids]
+    [len : i64 (ast-type-list-store-len list-bases list)]
+    [out : (__tl_dyn-array i64) (ast-id-slots-with-capacity len)]
+    [changed : bool
+      (not
+        (=
+          (unsafe
+            (deref (ast-type-pool-cursor-ptr list-cell)).segment-bases)
+          list-bases))]
+    [index : i64 0]
+    (while (< index len)
+      (let
+        [item : i64 (ast-type-list-store-get list-bases list index)]
+        [mapped : i64 (,on-type-id ,@contexts item)]
+        (set! (array-ref out index) mapped)
+        (when (not (= mapped item)) (set! changed true)))
+      (set! index (+ index 1)))
+    (if changed
+      (ast-type-pool-list-intern! list-cell (& out) len)
+      list)))
+
 (defmacro (ast-type-map-children
   [ty : Expr]
+  [bases : Expr]
+  [cell : Expr]
   [on-type-id : Expr]
   [contexts : Expr ...]) : AstType
   (let
+    [b : Expr bases]
+    [k : Expr cell]
     [t : Expr on-type-id]
     [x : ExprList contexts]
     `(match ,ty
@@ -9774,11 +9761,9 @@
       [(AstType.Expr) (AstType.Expr)]
       [(AstType.ExprList) (AstType.ExprList)]
       [(AstType.Func args ret)
-        (AstType.Func
-          (box (ast-type-id-list-map (deref args) ,t ,@x))
-          (,t ,@x ret))]
+        (AstType.Func (ast-type-store-list-map ,b ,k args ,t ,@x) (,t ,@x ret))]
       [(AstType.Tuple elems)
-        (AstType.Tuple (box (ast-type-id-list-map (deref elems) ,t ,@x)))]
+        (AstType.Tuple (ast-type-store-list-map ,b ,k elems ,t ,@x))]
       [(AstType.Array elem count) (AstType.Array (,t ,@x elem) count)]
       [(AstType.DynArray elem) (AstType.DynArray (,t ,@x elem))]
       [(AstType.Box elem) (AstType.Box (,t ,@x elem))]
@@ -9799,33 +9784,40 @@
 
 ;; `ast-type-children-eq?` is structural equality of two nodes: the same
 ;; variant, equal non-child payloads, and child ids equal pairwise by the hook.
-(defmacro (ast-type-id-list-eq?
+(defmacro (ast-type-store-list-eq?
+  [bases : Expr]
   [left : Expr]
   [right : Expr]
   [on-type-id : Expr]
   [contexts : Expr ...]) : Expr
   `(let
-    [a ,left]
-    [b ,right]
-    [same : bool (= (ast-type-list-len (& a)) (ast-type-list-len (& b)))]
+    [list-bases : i64 ,bases]
+    [a : i64 ,left]
+    [b : i64 ,right]
+    [len : i64 (ast-type-list-store-len list-bases a)]
+    [same : bool (or (= a b) (= len (ast-type-list-store-len list-bases b)))]
     [index : i64 0]
-    (while (and same (< index (ast-type-list-len (& a))))
+    (while (and same (not (= a b)) (< index len))
       (set!
         same
         (,on-type-id
           ,@contexts
-          (ast-type-list-get (& a) index (ast-type-id-fallback))
-          (ast-type-list-get (& b) index (ast-type-id-fallback))))
+          (ast-type-list-store-get list-bases a index)
+          (ast-type-list-store-get list-bases b index)))
       (set! index (+ index 1)))
     same))
 
+;; Both nodes' Func and Tuple lists are read from the pool whose segment bases
+;; are `bases`; equal list ids are equal lists.
 (defmacro (ast-type-children-eq?
   [left : Expr]
   [right : Expr]
   [ignore-lifetimes? : Expr]
+  [bases : Expr]
   [on-type-id : Expr]
   [contexts : Expr ...]) : bool
   (let
+    [bb : Expr bases]
     [r : Expr right]
     [t : Expr on-type-id]
     [x : ExprList contexts]
@@ -9910,13 +9902,13 @@
         (match ,r
           [(AstType.Func b-args b-ret)
             (and
-              (ast-type-id-list-eq? (deref a-args) (deref b-args) ,t ,@x)
+              (ast-type-store-list-eq? ,bb a-args b-args ,t ,@x)
               (,t ,@x a-ret b-ret))]
           [_ false])]
       [(AstType.Tuple a-elems)
         (match ,r
           [(AstType.Tuple b-elems)
-            (ast-type-id-list-eq? (deref a-elems) (deref b-elems) ,t ,@x)]
+            (ast-type-store-list-eq? ,bb a-elems b-elems ,t ,@x)]
           [_ false])]
       [(AstType.Array a-elem a-count)
         (match ,r
@@ -11860,7 +11852,13 @@
 (define (ast-compaction-remap-type-list
   [remap : (& remap AstProgramCompactionRemap)]
   [types : AstTypeList]) : AstTypeList
-  (ast-type-id-list-map types ast-compaction-remap-type-id remap))
+  (let
+    [out : AstTypeList (ast-type-list-with-capacity types.len)]
+    (for [index (iterator.range 0 types.len)]
+      (ast-type-list-push
+        (&mut out)
+        (ast-compaction-remap-type-id remap (array-ref types.slots index))))
+    out))
 
 (define (ast-compaction-remap-type
   [remap : (& remap AstProgramCompactionRemap)]
@@ -11872,7 +11870,13 @@
       (StructArgs name (ast-compaction-remap-list remap lifetimes))]
     [(VarArgs name lifetimes)
       (VarArgs name (ast-compaction-remap-list remap lifetimes))]
-    [_ (ast-type-map-children ty ast-compaction-remap-type-id remap)]))
+    [_
+      (ast-type-map-children
+        ty
+        (ast-node-pool-context-type-segment-bases (& remap.source-pools))
+        (ast-type-pool-cell-cursor remap.dest-pools.type-pool)
+        ast-compaction-remap-type-id
+        remap)]))
 
 ;; A list id names an entry of the source pool's list store; re-intern its
 ;; items into the destination pool's store.
@@ -12527,35 +12531,6 @@
     [(Unsafe inner)
       (Unsafe (box (ast-compaction-remap-decl remap (& (deref inner)))))]))
 
-(define (ast-parsed-type-payload-arena-swap!
-  [pools : (& pools AstNodePoolContext)]
-  [arena : i64]) : i64
-  ;; Keep segment and dedup growth under their normal owners while a file's
-  ;; speculative type rows and their input lists are live in scratch.
-  (unsafe
-    (let
-      [cell : u64 (ast-type-pool-cell-read pools.type-pool).revision-cell]
-      [cursor : (MutPtr AstTypePoolCursor) (ast-type-pool-cursor-ptr cell)]
-      [previous : i64 (deref cursor).parse-arena]
-      (set! (deref cursor).parse-arena arena)
-      previous)))
-
-(define (ast-persist-parsed-type-payloads!
-  [pools : AstNodePoolContext]
-  [start : i64]) : unit
-  (let
-    [bases : i64 (ast-node-pool-context-type-segment-bases (& pools))]
-    [end : i64 (ast-node-pool-context-type-len pools)]
-    (for [id (iterator.range start end)]
-      (unsafe
-        (let
-          [base : i64
-            (ptr-read (ptr-offset (int->ptr bases : (Ptr i64)) (shr id 10)))]
-          [row : (MutPtr AstType)
-            (int->ptr (+ base (* id (ast-type-node-bytes))) : (MutPtr AstType))]
-          [node : AstType (ptr-read row)]
-          (ptr-write! row (ty-node-persist (& node))))))))
-
 (define (ast-parsed-payload-remap
   [pools : AstNodePoolContext]
   [key-cache : u64]) : AstProgramCompactionRemap
@@ -13096,7 +13071,12 @@
   true)
 
 (define (ast-type-eq? [a : AstType] [b : AstType]) : bool
-  (ast-type-children-eq? a b false ast-type-installed-ids-eq?))
+  (ast-type-children-eq?
+    a
+    b
+    false
+    (ast-node-pool-reader-type-segment-bases)
+    ast-type-installed-ids-eq?))
 
 (define (ast-extern-abi-eq? [a : (& AstExternAbi)] [b : (& AstExternAbi)]) : bool
   (match (owned_view.compiler-owned-reference-shared-view a)
@@ -13140,7 +13120,7 @@
       (unsafe
         (ptr-read (int->ptr (ast-place-address b) : (Ptr i64))))))
     false
-    (ast-type-children-eq? a b false ast-type-seg-ids-eq? seg-bases)))
+    (ast-type-children-eq? a b false seg-bases ast-type-seg-ids-eq? seg-bases)))
 
 (define (ast-type-erase-abi-lifetimes [bases : i64] [ty : AstType]) : AstType
   (match (& ty)
@@ -13171,6 +13151,7 @@
     (ast-type-erase-abi-lifetimes bases a)
     (ast-type-erase-abi-lifetimes bases b)
     true
+    bases
     ast-type-abi-ids-eq?
     bases))
 

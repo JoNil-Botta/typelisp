@@ -4424,7 +4424,8 @@
                         (ast.clone-ast-type ty)))]
                   [_ unit]))
               (set! compiler-comptime-host-stack-len start)
-              (compiler-comptime-host-push! (Type (Tuple (box items))))))]
+              (compiler-comptime-host-push!
+                (Type (ast.ast-ty-tuple-with-pools pools items)))))]
         (when
           (not (= result tlci.tlci-host-callback-status-ok))
           (set! host-session-status result))

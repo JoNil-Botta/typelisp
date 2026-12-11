@@ -99,11 +99,17 @@
       (let
         [ret-t : ast.AstType (ast.ast-node-pool-context-type-get pools ret-id)]
         (tli.TliType.Func
-          (tli-compact-type-list-from-ast pools interns (& (deref params-box)))
+          (tli-compact-type-list-from-ast
+            pools
+            interns
+            (& (ast.ast-node-pool-context-type-list pools params-box)))
           (box (tli-compact-type-from-ast pools interns (& ret-t)))))]
     [(ast.AstType.Tuple items-box)
       (tli.TliType.Tuple
-        (tli-compact-type-list-from-ast pools interns (& (deref items-box))))]
+        (tli-compact-type-list-from-ast
+          pools
+          interns
+          (& (ast.ast-node-pool-context-type-list pools items-box))))]
     [(ast.AstType.Array elem-id len)
       (let
         [et : ast.AstType (ast.ast-node-pool-context-type-get pools elem-id)]
@@ -203,20 +209,30 @@
           (box (tli-compact-type-from-ast pools interns (& st)))
           mode-tag))]))
 
-(define (tli-compact-lifetimes-to-ast [names : (& (__tl_dyn-array String))]) : ast.AstLifetimeList
+(define (tli-compact-lifetimes-intern
+  [pools : ast.AstNodePoolContext]
+  [names : (& (__tl_dyn-array String))]) : i64
   (let
     [n : i64 (array-length (deref names))]
-    [out : ast.AstLifetimeList (ast.ast-lifetime-list-with-capacity n)]
+    [out : (__tl_dyn-array i64) (ast.ast-id-slots-with-capacity n)]
     (for [i (iterator.range 0 n)]
-      (ast.ast-lifetime-list-push
-        (&mut out)
+      (set!
+        (array-ref out i)
         (intern.intern (string.copy (& (array-ref (deref names) i))))))
-    out))
+    (ast.ast-id-list-intern-with-pools (& pools) (& out) n)))
 
 (define (tli-compact-type-id-to-ast
   [pools : ast.AstNodePoolContext]
   [ty : (& tli.TliType)]) : i64
   (ast.ast-node-pool-context-type-push pools (tli-compact-type-to-ast pools ty)))
+
+;; The list id of the decoded `items`, interned in `pools`' type pool.
+(define (tli-compact-type-list-id-to-ast
+  [pools : ast.AstNodePoolContext]
+  [items : (& (__tl_dyn-array tli.TliType))]) : i64
+  (let
+    [list : ast.AstTypeList (tli-compact-type-list-to-ast pools items)]
+    (ast.ast-id-list-intern-with-pools (& pools) (& list.slots) list.len)))
 
 (define (tli-compact-type-list-to-ast
   [pools : ast.AstNodePoolContext]
@@ -258,10 +274,10 @@
     [(tli.TliType.ExprList) (ast.AstType.ExprList)]
     [(tli.TliType.Func args ret)
       (ast.AstType.Func
-        (box (tli-compact-type-list-to-ast pools args))
+        (tli-compact-type-list-id-to-ast pools args)
         (tli-compact-type-id-to-ast pools (& (deref ret))))]
     [(tli.TliType.Tuple items)
-      (ast.AstType.Tuple (box (tli-compact-type-list-to-ast pools items)))]
+      (ast.AstType.Tuple (tli-compact-type-list-id-to-ast pools items))]
     [(tli.TliType.Array elem len)
       (ast.AstType.Array
         (tli-compact-type-id-to-ast pools (& (deref elem)))
@@ -291,25 +307,19 @@
     [(tli.TliType.EnumArgs name lives)
       (ast.AstType.EnumArgs
         (tli-compact-nominal-name-to-ast name)
-        (ast.ast-lifetime-list-intern-with-pools
-          (& pools)
-          (& (tli-compact-lifetimes-to-ast lives))))]
+        (tli-compact-lifetimes-intern pools lives))]
     [(tli.TliType.Struct name)
       (ast.AstType.Struct (tli-compact-nominal-name-to-ast name))]
     [(tli.TliType.StructArgs name lives)
       (ast.AstType.StructArgs
         (tli-compact-nominal-name-to-ast name)
-        (ast.ast-lifetime-list-intern-with-pools
-          (& pools)
-          (& (tli-compact-lifetimes-to-ast lives))))]
+        (tli-compact-lifetimes-intern pools lives))]
     [(tli.TliType.Var name)
       (ast.AstType.Var (tli-compact-nominal-name-to-ast name))]
     [(tli.TliType.VarArgs name lives)
       (ast.AstType.VarArgs
         (tli-compact-nominal-name-to-ast name)
-        (ast.ast-lifetime-list-intern-with-pools
-          (& pools)
-          (& (tli-compact-lifetimes-to-ast lives))))]
+        (tli-compact-lifetimes-intern pools lives))]
     [(tli.TliType.Ptr elem)
       (ast.AstType.Ptr (tli-compact-type-id-to-ast pools (& (deref elem))))]
     [(tli.TliType.MutPtr elem)

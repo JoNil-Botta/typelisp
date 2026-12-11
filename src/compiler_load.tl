@@ -11113,6 +11113,7 @@
     [_
       (ast.ast-type-fold-children
         ty
+        (ast.ast-node-pool-reader-type-segment-bases)
         compiler-load-lazy-alias-demand-merge
         (compiler-load-lazy-alias-demand-none)
         compiler-load-lazy-type-id-demand-hook

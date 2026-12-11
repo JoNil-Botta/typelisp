@@ -483,8 +483,10 @@ grep -F 'address relocation into sorted .pdata' "$RUN/row-pointer.log" >/dev/nul
 # Windows walks (RtlCaptureStackBackTrace) and dispatches an exception
 # (ud2 caught by an EHANDLER frame, also inside a TLS callback) through the
 # image's exception directory: framed and saved-register frames, a chained
-# record, and a clang-cl /O2 /GS C frame. The decoded unwind records match
-# lld-link's for the same inputs. C sources are written here.
+# record, and a clang-cl /O2 /GS C frame. It also dispatches single-step
+# traps from inside an epilog and unwinds epilog addresses with
+# RtlVirtualUnwind, which kernel32.lib supplies. The decoded unwind records
+# match lld-link's for the same inputs. C sources are written here.
 cat > "$RUN/unwind-c.c" <<'C'
 typedef int (*step)(char *);
 int c_frame(step next) {
@@ -497,9 +499,11 @@ C
 clang --target=x86_64-pc-windows-msvc -c tools/pe-static-oracle/unwind.s -o "$RUN/unwind.obj"
 clang-cl --target=x86_64-pc-windows-msvc -nologo -c -O2 -GS -Zl "$RUN/unwind-c.c" "-Fo$RUN/unwind-c.obj"
 llvm-ar rcsD "$RUN/unwind-c.lib" "$RUN/unwind-c.obj"
-"$RUN/oracle.exe" "$RUN/unwind.obj" "$RUN/unwind.exe" "$RUN/unwind-c.lib"
+printf 'LIBRARY kernel32.dll\nEXPORTS\nRtlLookupFunctionEntry\nRtlVirtualUnwind\n' > "$RUN/unwind-kernel32.def"
+llvm-lib -nologo -machine:x64 "-def:$RUN/unwind-kernel32.def" "-out:$RUN/unwind-kernel32.lib"
+"$RUN/oracle.exe" "$RUN/unwind.obj" "$RUN/unwind.exe" "$RUN/unwind-c.lib" "$RUN/unwind-kernel32.lib"
 lld-link -nologo -entry:_tl_start -subsystem:console -nodefaultlib -dynamicbase:no -force:unresolved \
-    "$RUN/unwind.obj" "$RUN/unwind-c.lib" "-out:$RUN/unwind-lld.exe" > "$RUN/unwind-lld.log" 2>&1 ||
+    "$RUN/unwind.obj" "$RUN/unwind-c.lib" "$RUN/unwind-kernel32.lib" "-out:$RUN/unwind-lld.exe" > "$RUN/unwind-lld.log" 2>&1 ||
     { cat "$RUN/unwind-lld.log" >&2; exit 1; }
 unwind_records() {
     llvm-readobj --unwind "$1" | tr -d '\r' | grep -vE 'Address|Handler:|^File:|^Format:|^Arch:'
@@ -507,7 +511,7 @@ unwind_records() {
 unwind_records "$RUN/unwind.exe" > "$RUN/unwind.records"
 unwind_records "$RUN/unwind-lld.exe" > "$RUN/unwind-lld.records"
 diff -u "$RUN/unwind-lld.records" "$RUN/unwind.records"
-[ "$(grep -c 'RuntimeFunction {' "$RUN/unwind.records")" = 8 ]
+[ "$(grep -c 'RuntimeFunction {' "$RUN/unwind.records")" = 10 ]
 grep -F 'Chained {' "$RUN/unwind.records" >/dev/null
 grep -F 'ExceptionHandler (0x1)' "$RUN/unwind.records" >/dev/null
 execute "$RUN/unwind.exe"

@@ -2,12 +2,8 @@
 # Canonical #6883 provenance primitives from #6909 (before #8118), extended
 # as one versioned same-run envelope. POSIX shell and existing jq/coreutils.
 # Schema 4 (#7767 slice 2) binds each CI lane: its job, its gate plan and a
-# sealed receipt of that plan's results. A lane either bootstraps its compiler
-# (and may export that set to its sibling lane) or consumes the set its
-# sibling exported in the same run attempt and reproduces stage3 on its own
-# runner (scripts/lib-ci-bootstrap-transport.sh); its receipt's transport.tsv
-# says which. The lane aggregator compares the lanes' compilers and binds a
-# consumed set to the digest its producer sealed.
+# sealed receipt of that plan's results. No transported compiler is consumed;
+# the lane aggregator compares the lanes' independently built compilers.
 
 [ -z "${ROOT:-}" ] || . "$ROOT/scripts/lib-manifest.sh"
 [ -z "${ROOT:-}" ] || . "$ROOT/scripts/lib-ci-gates.sh"
@@ -334,7 +330,6 @@ cica_recipes() {
     cica_hash_map <<'PATHS'
 scripts/ci-verify.sh
 scripts/lib-ci-local.sh
-scripts/lib-ci-bootstrap-transport.sh
 scripts/lib-ci-timing.sh
 scripts/lib-benchmark.sh
 scripts/check-bootstrap-fixpoint.sh
@@ -762,16 +757,6 @@ cica_lane_results_ok() {
         { k++; if (NF != 3 || $1 != plan[k] || $2 != "0" || $3 !~ /^[0-9]+$/) exit 1 }
         END { if (k != n) exit 1 }' "$1/plan.txt" "$1/results.tsv" || cica_fail 'lane receipt does not prove every planned gate passed'
 }
-# One row: built - -, or exported|transported, the host's other lane and the
-# bootstrap set's sha256.
-cica_transport_ok() {
-    awk -F '\t' -v self="$2" -v host="$CICA_HOST" '
-        NR > 1 || NF != 3 { bad = 1; exit }
-        $1 == "built" { if ($2 != "-" || $3 != "-") bad = 1; next }
-        ($1 != "exported" && $1 != "transported") || $2 == self || $2 !~ ("^" host "-[12]$") ||
-            length($3) != 64 || $3 ~ /[^0-9a-f]/ { bad = 1 }
-        END { exit (bad || NR != 1) ? 1 : 0 }' "$1"
-}
 cica_owned_file() {
     case "$1" in
         "$CICA_ROOT"/target/*) cica_file "$CICA_ROOT" "${1#"$CICA_ROOT"/}" regular >/dev/null ;;
@@ -808,10 +793,6 @@ cica_lane_receipt() {
     if grep -qxF bootstrap-fixpoint "$_lr/plan.txt"; then
         cica_lane_handoff previous-stage "$CICA_ROOT/target/ci-verify-stage1.path"
         cica_lane_handoff converged "$CICA_ROOT/target/ci-verify-stage2.path"
-        cica_owned_file "$CICA_ROOT/target/ci-bootstrap-transport/receipt.tsv" 'bootstrap transport receipt'
-        tr -d '\r' < "$CICA_ROOT/target/ci-bootstrap-transport/receipt.tsv" > "$_lr/transport.tsv"
-        cica_transport_ok "$_lr/transport.tsv" "$(cica_jq -r .lane "$CICA_WORK/draft/context.json")" ||
-            cica_fail 'malformed bootstrap transport receipt'
     fi
     if grep -qxF stage2-compile-profile-verifier "$_lr/plan.txt"; then
         cica_lane_handoff compile-profile "$CICA_ROOT/target/ci-verify-compile-profile-cli.path"
@@ -872,8 +853,7 @@ cica_verify_transport() {
 cica_lane_verify() {
     _lv=$CICA_WORK/lane
     { printf '%s\n' checkout.txt handoffs.tsv plan.txt requested.txt results.tsv
-      if [ "$1" = github ] || [ -f "$_lv/timing.tsv" ]; then printf '%s\n' timing.tsv; fi
-      if grep -qxF bootstrap-fixpoint "$_lv/plan.txt"; then printf '%s\n' transport.tsv; fi; } | LC_ALL=C sort > "$CICA_SCRATCH/lane-expected"
+      if [ "$1" = github ] || [ -f "$_lv/timing.tsv" ]; then printf '%s\n' timing.tsv; fi; } | LC_ALL=C sort > "$CICA_SCRATCH/lane-expected"
     (cd "$_lv" && find . -type f -print) | sed 's|^[.]/||' | LC_ALL=C sort > "$CICA_SCRATCH/lane-actual" || cica_fail 'lane receipt missing'
     cmp -s "$CICA_SCRATCH/lane-expected" "$CICA_SCRATCH/lane-actual" || cica_fail 'lane receipt file set changed'
     [ "$(wc -l < "$_lv/checkout.txt")" -eq 1 ] && cica_checkout_ok "$(cat "$_lv/checkout.txt")" || cica_fail 'malformed checkout path receipt'
@@ -887,8 +867,6 @@ cica_lane_verify() {
     LC_ALL=C sort "$CICA_SCRATCH/handoffs-names" > "$CICA_SCRATCH/handoffs-actual"
     cmp -s "$CICA_SCRATCH/handoffs-expected" "$CICA_SCRATCH/handoffs-actual" || cica_fail 'handoff receipt set changed'
     if grep -qxF bootstrap-fixpoint "$_lv/plan.txt"; then
-        cica_transport_ok "$_lv/transport.tsv" "$(cica_jq -r .lane "$CICA_SCRATCH/context.json")" ||
-            cica_fail 'malformed bootstrap transport receipt'
         for _lv_pair in converged:compiler previous-stage:previous-stage; do
             _lv_name=${_lv_pair%%:*} _lv_payload=$CICA_WORK/roles/bootstrap-converged/payload/${_lv_pair#*:}
             [ -f "$_lv_payload" ] || cica_fail 'handoff payload missing'

@@ -904,7 +904,7 @@ vrepo="$work/verify-cache-repo"
 mkdir -p "$vrepo/scripts/ci-gates.d" "$vrepo/docs"
 printf '/target/\n' > "$vrepo/.gitignore"
 cp "$ROOT/scripts/ci-verify.sh" "$ROOT/scripts/lib-ci-gates.sh" "$ROOT/scripts/lib-ci-local.sh" \
-    "$ROOT/scripts/lib-ci-bootstrap-transport.sh" "$ROOT/scripts/lib-linux-entry.sh" "$ROOT/scripts/lib-ci-timing.sh" "$ROOT/scripts/lib-benchmark.sh" \
+    "$ROOT/scripts/lib-linux-entry.sh" "$ROOT/scripts/lib-ci-timing.sh" "$ROOT/scripts/lib-benchmark.sh" \
     "$ROOT/scripts/lib-bounded-pool.sh" "$ROOT/scripts/lib-gate.sh" "$vrepo/scripts/"
 printf 'tool\thosts\tgates\tcheck\tinstall\n' > "$vrepo/scripts/ci-host-tools.tsv"
 cat > "$vrepo/scripts/check-bootstrap-fixpoint.sh" <<'VBOOT'

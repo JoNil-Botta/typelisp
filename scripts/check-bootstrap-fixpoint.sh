@@ -21,9 +21,6 @@ set -eu
 # embedded parity. CI runs the two phases as two gates, so the
 # downstream gates start on the converged compiler while the proof finishes.
 # The default phase `all` runs both in one process, in the historical order.
-# TYPELISP_BOOTSTRAP_PHASE=transported replaces the compiler phase in a CI lane
-# that restored its sibling lane's stage3 fixpoint into the workdir
-# (scripts/lib-ci-bootstrap-transport.sh): it proves those bytes on this runner.
 #
 # Set TYPELISP_BOOTSTRAP_STAGE1_PATH_FILE / TYPELISP_BOOTSTRAP_STAGE2_PATH_FILE
 # to persist the stage1 / converged compiler paths for callers that reuse the
@@ -102,9 +99,9 @@ case "$BOOTSTRAP_TLCI_MUTATION" in
 esac
 BOOTSTRAP_PHASE=${TYPELISP_BOOTSTRAP_PHASE:-all}
 case "$BOOTSTRAP_PHASE" in
-    all | compiler | parity | transported) ;;
+    all | compiler | parity) ;;
     *)
-        echo "TYPELISP_BOOTSTRAP_PHASE must be all, compiler, parity or transported" >&2
+        echo "TYPELISP_BOOTSTRAP_PHASE must be all, compiler or parity" >&2
         exit 2
         ;;
 esac
@@ -203,11 +200,10 @@ bootstrap_require_isolated_workdir() {
 }
 bootstrap_require_isolated_workdir
 # The compiler phase owns the workdir. The parity phase reads the compiler it
-# produced and the assembly it left there, so it never wipes them, and the
-# transported phase proves the restored workdir in place.
-if [ "$BOOTSTRAP_PHASE" = parity ] || [ "$BOOTSTRAP_PHASE" = transported ]; then
+# produced and the assembly it left there, so it never wipes them.
+if [ "$BOOTSTRAP_PHASE" = parity ]; then
     if [ ! -d "$WORKDIR" ]; then
-        echo "bootstrap $BOOTSTRAP_PHASE phase needs a finished compiler phase workdir: $WORKDIR" >&2
+        echo "bootstrap parity phase needs a finished compiler phase workdir: $WORKDIR" >&2
         exit 1
     fi
 else
@@ -262,11 +258,10 @@ BOOTSTRAP_EMBEDDED_IMAGE="$BOOTSTRAP_EMBEDDED_WORKDIR/stdlib.tlci"
 # tree used for frontend/image admission. Keep these beside the selected src/
 # tree because compiler_build_identity includes it through src/../target.
 # The parity phase stamps nothing: both stage3.s and the envelope were built
-# with the identity the compiler phase wrote. The transported phase keeps the
-# restored stamps, which the consumer checked against HEAD and HEAD^{tree}.
+# with the identity the compiler phase wrote.
 BUILD_IDENTITY=
 BUILD_PRODUCER_IDENTITY=
-if [ "$BOOTSTRAP_PHASE" != parity ] && [ "$BOOTSTRAP_PHASE" != transported ]; then
+if [ "$BOOTSTRAP_PHASE" != parity ]; then
     BUILD_IDENTITY=$(build_provenance_hash "$0")
     BUILD_PRODUCER_IDENTITY=$(build_provenance_hash "$0" 'HEAD^{tree}')
     mkdir -p "$BOOTSTRAP_SOURCE_ROOT/target/build-stage0"
@@ -1118,118 +1113,6 @@ bootstrap_verify_stage3_route() {
     fi
 }
 
-# Reproduce the restored slim stage3 fixpoint on this runner: verify the
-# carried stage2 embedded stdlib image against its sealed producer digest,
-# recompile stage3.s with the transported stage2 (with the stage2 image it
-# embeds), assemble and link stage3 with this runner's toolchain, and require
-# the assembly, object, binary and route receipt to match the producer's sealed
-# digests byte for byte. Copy verified outputs into stage2.s, stage2's object
-# path and embedded-stdlib-tlci/stdlib.tlci so downstream gates and parity see
-# an identical workdir. Any difference fails; the lane never falls back to
-# trusting the transported compiler.
-bootstrap_transported_proof() {
-    bootstrap_require_isolated_workdir || return $?
-    _btp_sealed="$WORKDIR/transported-sealed-outputs.sha256"
-    if [ -e "$STAGE4_ASM" ] || [ -L "$STAGE4_ASM" ] || [ ! -f "$_btp_sealed" ] || [ ! -f "$WORKDIR/stage3-route" ]; then
-        echo "a transported bootstrap must carry sealed stage3 digests and route receipt" >&2
-        return 1
-    fi
-    _btp_conv="stage3$BIN_EXT"
-    _btp_obj_rel="stage3-object/compiler.$OBJ_EXT"
-    if [ "$HOST_OS" = windows ]; then
-        _btp_obj_rel="stage3.$OBJ_EXT"
-    fi
-    _btp_parsed=$(LC_ALL=C awk -v conv="bootstrap-fixpoint/$_btp_conv" \
-        -v obj="bootstrap-fixpoint/$_btp_obj_rel" '
-        BEGIN {
-            exp_path[1] = conv
-            exp_path[2] = obj
-            exp_path[3] = "bootstrap-fixpoint/stage3.s"
-            exp_path[4] = "embedded-stdlib-tlci/stdlib.tlci"
-        }
-        {
-            h = substr($0, 1, 64)
-            m = substr($0, 65, 2)
-            p = substr($0, 67)
-            if (NR > 4 || length(h) != 64 || h ~ /[^0-9a-f]/ || m != "  " || p != exp_path[NR]) {
-                bad = 1
-                exit 1
-            }
-            hashes[NR] = h
-        }
-        END {
-            if (bad || NR != 4) exit 1
-            printf "%s %s %s %s\n", hashes[1], hashes[2], hashes[3], hashes[4]
-        }
-    ' "$_btp_sealed") || {
-        echo "transported bootstrap sealed digests file is malformed" >&2
-        return 1
-    }
-    # shellcheck disable=SC2086
-    set -- $_btp_parsed
-    _btp_sealed_bin=$1 _btp_sealed_obj=$2 _btp_sealed_asm=$3 _btp_sealed_tlci=$4
-
-    _btp_s2_tlci="$WORKDIR/stage2-embedded-stdlib/stdlib.tlci"
-    if [ ! -f "$_btp_s2_tlci" ]; then
-        echo "transported bootstrap is missing stage2-embedded-stdlib/stdlib.tlci" >&2
-        return 1
-    fi
-    _btp_actual_tlci=$(sha256sum < "$_btp_s2_tlci" | cut -c 1-64)
-    if [ "$_btp_actual_tlci" != "$_btp_sealed_tlci" ]; then
-        echo "transported embedded-stdlib-tlci/stdlib.tlci differs from producer's sealed digest" >&2
-        return 1
-    fi
-    mkdir -p "$BOOTSTRAP_EMBEDDED_WORKDIR" || return 1
-    cp -p "$_btp_s2_tlci" "$BOOTSTRAP_EMBEDDED_IMAGE" || return 1
-
-    _btp_dir="$WORKDIR/transported"
-    rm -rf "$_btp_dir"
-    mkdir -p "$_btp_dir"
-    mv "$WORKDIR/stage3-route" "$_btp_dir/stage3-route" || return 1
-    rm -f "$STAGE2_ASM" "$STAGE3_ASM" "$STAGE2_OBJ" "$STAGE3_OBJ" "$STAGE3_BIN"
-
-    echo "[bootstrap] transported stage2 -> stage3.s on this runner"
-    bootstrap_stage3_compile || return $?
-    bootstrap_step stage3 link assemble_compiler_output_and_link "$STAGE2_BIN" "stage3" "$STAGE3_ASM" "$STAGE3_OBJ" "$STAGE3_BIN" || return $?
-    bootstrap_stage3_record || return $?
-
-    _btp_actual=$(sha256sum -- "$STAGE3_BIN" "$STAGE3_OBJ" "$STAGE3_ASM" | LC_ALL=C awk '
-        {
-            h = substr($0, 1, 64)
-            if (length(h) != 64 || h ~ /[^0-9a-f]/) { bad = 1; exit 1 }
-            out = (NR == 1 ? h : out " " h)
-        }
-        END { if (bad || NR != 3) exit 1; print out }
-    ') || return 1
-    # shellcheck disable=SC2086
-    set -- $_btp_actual
-    _btp_actual_bin=$1 _btp_actual_obj=$2 _btp_actual_asm=$3
-
-    if [ "$_btp_actual_asm" != "$_btp_sealed_asm" ]; then
-        echo "transported stage3.s differs from producer's sealed digest (a determinism defect or runner toolchain skew)" >&2
-        return 1
-    fi
-    if [ "$_btp_actual_obj" != "$_btp_sealed_obj" ]; then
-        echo "transported $_btp_obj_rel differs from producer's sealed digest (a determinism defect or runner toolchain skew)" >&2
-        return 1
-    fi
-    if [ "$_btp_actual_bin" != "$_btp_sealed_bin" ]; then
-        echo "transported $_btp_conv differs from producer's sealed digest (a determinism defect or runner toolchain skew)" >&2
-        return 1
-    fi
-    if ! cmp -s "$_btp_dir/stage3-route" "$WORKDIR/stage3-route"; then
-        echo "transported stage3-route differs from this runner's rebuild (a determinism defect or runner toolchain skew)" >&2
-        return 1
-    fi
-
-    cp -p "$STAGE3_ASM" "$STAGE2_ASM" || return 1
-    mkdir -p "$(dirname -- "$STAGE2_OBJ")" || return 1
-    cp -p "$STAGE3_OBJ" "$STAGE2_OBJ" || return 1
-    bootstrap_step stage3 object-parity cmp "$STAGE2_OBJ" "$STAGE3_OBJ" || return $?
-    rm -rf "$_btp_dir" "$_btp_sealed"
-    echo "[bootstrap] transported stage3 fixpoint reproduced byte for byte on this runner"
-}
-
 bootstrap_disk_parity() {
     _bdp_asm="$WORKDIR/stage3-disk.s"
     run_with_heartbeat "stage2 disk parity" env -u TYPELISP_STDLIB_ROOT -C "$BOOTSTRAP_SOURCE_ROOT" TYPELISP_SYSROOT=none TYPELISP_REMAP_PATH_PREFIX="$BOOTSTRAP_REMAP_PATH_PREFIX" "$STAGE2_BIN" compile "$BOOTSTRAP_SRC_ABS" -o "$_bdp_asm" --target "$BOOTSTRAP_TARGET" $(native_target_cfg_args) $(bootstrap_extra_cfg_args) --cfg compiler-build-identity --cfg embedded-stdlib-tlci --stdlib-root "$BOOTSTRAP_COMPILER_ROOT" --opt-level 2 --no-prebuilt-stdlib
@@ -1275,7 +1158,6 @@ bootstrap_strict_parity() {
 case "$BOOTSTRAP_PHASE" in
     compiler) bootstrap_compiler_phase ;;
     parity) bootstrap_parity_phase ;;
-    transported) bootstrap_step stage3 transported-proof bootstrap_transported_proof ;;
     *)
         bootstrap_compiler_phase
         bootstrap_parity_phase

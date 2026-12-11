@@ -1,13 +1,15 @@
 # AMD64 /NODEFAULTLIB console fixture for merged Windows resources. Its own
 # compiled tree (`.rsrc$01` directory, `.rsrc$02` payloads, like cvtres
 # output) merges with the llvm-rc `.res` that verify-static-pe-link.sh links
-# beside it; with `no_tree` defined the same two resources come from a second
-# `.res` instead. Every check finds one resource through FindResourceExW and
-# compares its size and, when the table gives one, its bytes with the file
-# llvm-rc compiled (`.incbin`, assembled from the run directory).
+# beside it and the linker's RT_MANIFEST 1; with `no_tree` defined the tree's
+# two resources come from a second `.res` instead. Every check finds one
+# resource through FindResourceExW and compares its size and, when the table
+# gives one, its bytes with the file llvm-rc compiled (`.incbin`, assembled
+# from the run directory). The manifest is the linker's default
+# (`manifest.xml`), or with `ansi` defined the supplied `ansi.xml`.
 #
-# Exit 42 is success. Check n fails with exit n; 100 means the embedded
-# manifest's UTF-8 active code page is not in effect.
+# Exit 42 is success. Check n fails with exit n; 100 means the process code
+# page is not UTF-8 under the default manifest, or is under `ansi.xml`.
 .text
 .globl _tl_start
 _tl_start:
@@ -18,7 +20,11 @@ _tl_start:
     callq *__imp_GetACP(%rip)
     movl $100, %ecx
     cmpl $65001, %eax
+.ifdef ansi
+    je fail
+.else
     jne fail
+.endif
     leaq checks(%rip), %rbx
     movl $1, %esi
 next:
@@ -97,6 +103,9 @@ checks:
     .quad asm_type, 5
     .long 1033, asm_end - asm
     .quad asm
+    .quad 23, 2
+    .long 1033, custom_end - custom
+    .quad custom
     .quad 24, 1
     .long 1033, manifest_end - manifest
     .quad manifest
@@ -123,41 +132,45 @@ asm:
     .incbin "asm.bin"
 asm_end:
 manifest:
+.ifdef ansi
+    .incbin "ansi.xml"
+.else
     .incbin "manifest.xml"
+.endif
 manifest_end:
 
 .ifndef no_tree
 
-# Named type "ASM" before ID 24; each holds one name with language 1033.
+# Named type "ASM" before ID 23; each holds one name with language 1033.
 .section .rsrc$01,"dr"
 .p2align 2
 tree:
     .long 0, 0
     .short 0, 0, 1, 1
     .long 0x80000000 + (asm_name - tree), 0x80000000 + (asm_names - tree)
-    .long 24, 0x80000000 + (manifest_names - tree)
+    .long 23, 0x80000000 + (html_names - tree)
 asm_names:
     .long 0, 0
     .short 0, 0, 0, 1
     .long 5, 0x80000000 + (asm_languages - tree)
-manifest_names:
+html_names:
     .long 0, 0
     .short 0, 0, 0, 1
-    .long 1, 0x80000000 + (manifest_languages - tree)
+    .long 2, 0x80000000 + (html_languages - tree)
 asm_languages:
     .long 0, 0
     .short 0, 0, 0, 1
     .long 1033, asm_entry - tree
-manifest_languages:
+html_languages:
     .long 0, 0
     .short 0, 0, 0, 1
-    .long 1033, manifest_entry - tree
+    .long 1033, html_entry - tree
 asm_entry:
     .rva asm_payload
     .long asm_payload_end - asm_payload, 0, 0
-manifest_entry:
-    .rva manifest_payload
-    .long manifest_payload_end - manifest_payload, 0, 0
+html_entry:
+    .rva html_payload
+    .long html_payload_end - html_payload, 0, 0
 asm_name:
     .short 3, 'A', 'S', 'M'
 
@@ -167,7 +180,7 @@ asm_payload:
     .incbin "asm.bin"
 asm_payload_end:
 .p2align 3
-manifest_payload:
-    .incbin "manifest.xml"
-manifest_payload_end:
+html_payload:
+    .incbin "custom.bin"
+html_payload_end:
 .endif

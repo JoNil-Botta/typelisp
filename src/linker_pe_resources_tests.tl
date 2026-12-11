@@ -101,7 +101,7 @@
       (output (&mut (inputs (owned (& app-res)) (owned (& tree-res)) (none))))]
     [reversed
       (output (&mut (inputs (owned (& tree-res)) (owned (& app-res)) (none))))]
-    ;; Named types ASM and CUSTOM; IDs 3, 6, 10, 14, 16 and 24.
+    ;; Named types ASM and CUSTOM; IDs 3, 6, 10, 14, 16 and 23.
     (test.assert-true (= (le.read-u16 (& tree) 12) 2) "named types")
     (test.assert-true (= (le.read-u16 (& tree) 14) 6) "ID types")
     (test.assert-string-eq

@@ -750,11 +750,14 @@
         (close-stream stderr)
         status))))
 
+;; `manifest` is the default-manifest `.res` a Windows link adds, as the
+;; driver does (scripts/lib-pe-resources.sh), or "".
 (defstruct Toolchain
   (assembler String)
   (linker String)
   (archive String)
-  (stack String))
+  (stack String)
+  (manifest String))
 
 (define (program-path [stem : (& stem str)]) : String
   (cfg windows (string.append stem ".exe") (string.copy stem)))
@@ -788,6 +791,9 @@
             (words.push-ref! (&mut link-args) "/OPT:REF"))
           (words.push-ref! (&mut link-args) "-NOLOGO"))
         (words.push-ref! (&mut link-args) obj)
+        (unless
+          (string.eq (& tools.manifest) "")
+          (words.push-ref! (&mut link-args) (string.copy (& tools.manifest))))
         (when
           needs-archive
           (words.push-ref! (&mut link-args) (string.copy (& tools.archive)))

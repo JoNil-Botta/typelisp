@@ -4,6 +4,15 @@
 # forced SDE pass share a content-addressed runner for the same compiler.
 . "$ROOT/scripts/lib-bounded-pool.sh"
 
+# The default-manifest `.res` the runner's Windows links add (written into
+# directory $1), in the runner's path form; empty on Linux.
+ci_gate_runner_manifest() {
+    if [ "$HOST_OS" = windows ]; then
+        . "$ROOT/scripts/lib-pe-resources.sh"
+        mkdir -p "$1" && pe_manifest_res "$1" && ci_gate_runner_path "$1/manifest.res"
+    fi
+}
+
 ci_gate_runner_path() {
     if [ "$HOST_OS" = windows ] && [ -n "$1" ]; then
         cygpath -am "$1"

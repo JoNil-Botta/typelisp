@@ -428,6 +428,10 @@ if [ "$HOST_OS" = windows ]; then
         LINKER=$(command -v lld-link.exe)
     fi
     [ -n "$LINKER" ] || fail "missing Windows COFF linker: lld-link"
+    # Every link below embeds the driver's default manifest.
+    . "$ROOT/scripts/lib-pe-resources.sh"
+    pe_manifest_res "$WORKDIR" || fail "cannot write the default manifest"
+    MANIFEST_WIN=$(cygpath -aw "$WORKDIR/manifest.res")
     CLANG=$(find_clang) ||
         fail "missing Windows COFF assembly differential tool: clang"
     command -v powershell.exe >/dev/null 2>&1 ||
@@ -440,6 +444,7 @@ if [ "$HOST_OS" = windows ]; then
     MSYS2_ARG_CONV_EXCL='*' "$LINKER" \
         /NOLOGO \
         "$DIRECT_OBJECT_WIN" \
+        "$MANIFEST_WIN" \
         "/OUT:$DIRECT_EXE_WIN" \
         /SUBSYSTEM:CONSOLE \
         /ENTRY:_tl_start \
@@ -466,6 +471,7 @@ if [ "$HOST_OS" = windows ]; then
         MSYS2_ARG_CONV_EXCL='*' "$LINKER" \
             /NOLOGO \
             "$_diff_object_win" \
+            "$MANIFEST_WIN" \
             "/OUT:$_diff_exe_win" \
             /SUBSYSTEM:CONSOLE \
             /ENTRY:_tl_start \
@@ -683,6 +689,7 @@ EOF
         MSYS2_ARG_CONV_EXCL='*' "$LINKER" \
             /NOLOGO \
             "$PREBUILT_OBJ_WIN" \
+            "$MANIFEST_WIN" \
             /OPT:REF \
             "$PREBUILT_ARCHIVE_WIN" \
             "/OUT:$PREBUILT_EXE_WIN" \

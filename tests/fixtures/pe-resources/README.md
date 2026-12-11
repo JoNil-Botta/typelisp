@@ -12,8 +12,7 @@ with lld-link's and, on Windows, through the Win32 resource APIs.
 - `app.res.in`: `app.res`. Eight resources: icon and group icon, version data,
   a string table, RCDATA 7 in languages 1033 and 1031, and the type
   `CUSTOM` with the names `BLOB` and 300.
-- `tree.res.in`: `tree.res`. The type `ASM` with name 5, and the UTF-8
-  code-page `RT_MANIFEST` 1.
+- `tree.res.in`: `tree.res`. The type `ASM` with name 5, and `RT_HTML` 2.
 - `tree.obj.in`: `llvm-cvtres -machine:x64 -timestamp:0 -out:tree.obj
   tree.res`, the same two resources as a compiled `.rsrc$01` tree whose data
   entries relocate into `.rsrc$02`.

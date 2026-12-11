@@ -84,7 +84,7 @@ ci_local_scope_report() {
 # The scripts the bootstrap runs; the source trees are hashed whole.
 CI_LOCAL_CACHE_SCRIPTS="scripts/ci-verify.sh scripts/check-bootstrap-fixpoint.sh
 scripts/build-stdlib-sysroot.sh scripts/build-embedded-stdlib-tlci.sh
-scripts/lib-native-link.sh scripts/lib-linux-entry.sh scripts/lib-gate.sh
+scripts/lib-native-link.sh scripts/lib-pe-resources.sh scripts/lib-linux-entry.sh scripts/lib-gate.sh
 scripts/lib-bootstrap-fixpoint-control.sh scripts/lib-build-provenance.sh
 scripts/lib-ci-compiler-artifact.sh scripts/lib-bounded-pool.sh
 scripts/lib-ci-timing.sh scripts/lib-ci-local.sh"

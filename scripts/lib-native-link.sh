@@ -332,7 +332,8 @@ link_native_object() {
         if [ -n "$_stdlib_archive" ]; then
             stdlib_archive_win=$(to_windows_path "$_stdlib_archive") || return $?
         fi
-        link_native_object_windows "$label" "$obj_win" "$bin_win" "$stdlib_archive_win"
+        manifest_win=$(native_link_windows_manifest "$obj") || return $?
+        link_native_object_windows "$label" "$obj_win" "$bin_win" "$stdlib_archive_win" "$manifest_win"
     else
         echo "[native-link] link $label with ld (freestanding: no libc, no loader)" || return $?
         # Runtime syscalls and libc-ABI shims are emitted in the object; this
@@ -368,12 +369,28 @@ native_link_windows_determinism_arg() {
     fi
 }
 
-# Object, executable and archive paths are already in native Windows form.
+# The internal linker's default manifest for the object at POSIX path $1, as a
+# Windows path to a `.res` written beside it, so a hand link embeds what the
+# driver's links embed. Empty for a published seed's object, whose runtime
+# still carries its own manifest resource, or a missing object.
+native_link_windows_manifest() {
+    . "$ROOT/scripts/lib-pe-resources.sh"
+    # No object (the link then fails on it) or a seed's own manifest: none.
+    if [ ! -f "$1" ] || pe_object_has_resources "$1"; then
+        return 0
+    fi
+    mkdir -p "$1.manifest" && pe_manifest_res "$1.manifest" &&
+        to_windows_path "$1.manifest/manifest.res"
+}
+
+# Object, executable, archive and manifest paths are already in native Windows
+# form; the manifest `.res` (native_link_windows_manifest) may be empty.
 link_native_object_windows() {
     label=$1
     obj_win=$2
     bin_win=$3
     stdlib_archive_win=$4
+    manifest_win=${5:-}
     opt_ref_arg=
     [ -z "$stdlib_archive_win" ] || opt_ref_arg=/OPT:REF
     native_link_windows_determinism_arg || return $?
@@ -388,6 +405,7 @@ link_native_object_windows() {
         "$NL_WINDOWS_DETERMINISM_ARG" \
         ${opt_ref_arg:+"$opt_ref_arg"} \
         "$obj_win" \
+        ${manifest_win:+"$manifest_win"} \
         ${stdlib_archive_win:+"$stdlib_archive_win"} \
         "/OUT:$bin_win" \
         /SUBSYSTEM:CONSOLE \

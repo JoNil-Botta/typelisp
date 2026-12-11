@@ -1106,8 +1106,11 @@ EOF
     # Link the package object directly with MSVC link.exe /DEBUG /PDB and verify
     # both the PE debug directory and emitted PDB file.
     export PATH="$msvc_tools:$PATH" MSYS2_ARG_CONV_EXCL='*'
+    . "$ROOT/scripts/lib-pe-resources.sh"
+    pe_manifest_res "$DEBUG_WORKDIR" || fail "cannot write the default manifest"
     if ! "$msvc_tools/link.exe" /NOLOGO /Brepro /OPT:REF /DEBUG \
         "$(to_windows_path "$DEBUG_OBJ")" \
+        "$(to_windows_path "$DEBUG_WORKDIR/manifest.res")" \
         "/OUT:$(to_windows_path "$NATIVE_EXE")" \
         /SUBSYSTEM:CONSOLE /ENTRY:_tl_start /NODEFAULTLIB /DYNAMICBASE:NO \
         /STACK:268435456 \

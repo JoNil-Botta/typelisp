@@ -204,8 +204,14 @@ address and section-offset relocations because sorting can move their target row
 their payload sections, form one Type/Name/Language graph. A duplicate key
 fails with every source; no input takes precedence. The merged tree replaces
 the inputs as the image's only `.rsrc` contribution in lld-link's layout, with
-zero timestamps and the inputs' code pages. No resource compiler or converter
-runs. After relocation the linker sorts runtime functions and re-reads the image's
+zero timestamps and the inputs' code pages. The link's
+[manifest request](../src/linker_pe_manifest.tl) adds one more input: no
+manifest, the default (`asInvoker` and the UTF-8 code page), or supplied bytes
+(at most 64 KiB of UTF-8 with no document type or entity declaration), as
+RT_MANIFEST 1 for an executable or 2 for a DLL in language 1033. A same-key
+input resource is a duplicate. Executables get the default, which the host
+linker route receives as the same `.res` file. No resource compiler,
+converter or manifest tool runs. After relocation the linker sorts runtime functions and re-reads the image's
 headers, mapped extents, imports, unwind records, resource directory and static
 TLS template, index and callbacks. The fixed-base profile sets NX compatibility
 and strips base relocations. The driver writes the verified bytes into its

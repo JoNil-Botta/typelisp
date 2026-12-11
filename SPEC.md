@@ -9557,8 +9557,9 @@ runtime contracts:
 
 ### 6.2 Runtime functions (emitted by the backend)
 
-Windows executables retain an application manifest selecting the UTF-8 active
-code page. Paths, arguments, environment names/values, and child command lines
+Linked Windows executables embed the linker's default application manifest
+(RT_MANIFEST 1, `asInvoker`), which selects the UTF-8 active code page; the
+generated assembly carries no resources. Paths, arguments, environment names/values, and child command lines
 use UTF-8 strings through the existing narrow `A` APIs; no separate OS-string
 representation or implicit wide-string conversion is introduced.
 

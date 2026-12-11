@@ -7861,6 +7861,10 @@ Two cases do not move the owner:
   checker-visible users, which its destroy or rewind must see joined or
   released.
 
+A tracked owner keeps its proof only while it holds the arena it was made
+with: `set!` accepts only another direct `arena.make` or `arena.make-atomic`
+call of the same kind, and a bare-annotated owner cannot be borrowed mutably.
+
 **Invalidation effects:** a helper that destroys a branded owner it receives
 declares `(:invalidate r)` on that parameter (section 3.3):
 
@@ -9933,6 +9937,12 @@ The accepted safe spawn shape is closure based:
   `(& r T)` / `(&mut r T)` values, scoped-region values, ordinary
   first-class arena values, raw pointer-derived ownership claims, mutable
   aliases still live in the parent, and lock/channel guard values.
+- A captured arena must be an atomic owner the spawning function itself binds
+  with `arena.make-atomic` (a branded `(arena.Arena fresh)`, or the
+  bare-annotated local). Any other `arena.Arena` handle is rejected, also
+  inside a struct, enum, tuple, array or `Box`: one a helper, parameter,
+  field, payload or `arena.current` provides may be an ordinary arena, or one
+  the spawner uses under another name.
 - A worker starts with its own per-thread default arena. It may allocate
   temporary data there, but aggregate results that leave the worker through
   join must already live in a spanning owner or be explicitly cloned/moved
@@ -10564,7 +10574,12 @@ shape is "join all users before reset/destroy": `arena.rewind-safe!` and
 `arena.destroy-safe!` accept direct or branded local-place atomic owners only
 after every checker-visible thread user carrying that owner has been consumed by join or
 an equivalent release point, and no live owner-tagged value or borrow
-remains usable after invalidation. The lower-level `arena.rewind` and
+remains usable after invalidation. `with-escape`
+on an atomic owner is such a reset, and on an arena whose owner is unknown (a
+parameter, a field or a bare alias) counts as one of every atomic owner in
+scope. A worker that may reset a captured owner makes the spawner's own uses of
+it, and of any arena of unknown owner, errors until the worker is joined. The
+lower-level `arena.rewind` and
 `arena.destroy` helpers remain unsafe-only manual operations. The runtime
 does not make use-after-reset deterministic for unsafe misuse; the no-UB
 guarantee is enforced by rejecting the safe program before lowering.

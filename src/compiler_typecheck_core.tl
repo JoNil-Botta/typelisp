@@ -8154,6 +8154,25 @@
             [(TcMaybeAstSourceSpan.No) TcBorrowSource.No]))
           [(ResultTcType.Err message) (TcSelectedResult.Err message sink)]
           [(ResultTcType.Ok ty)
+            ;; The callee could store another arena in a bare tracked owner
+            ;; (#11544).
+            (when
+              (and
+                mutable
+                (match (tc-arena-target ctx (& ty))
+                  [(TcArenaTarget.Target _ _ (TcMaybeNameId.No)) true]
+                  [_ false])
+                (tc-move-arena-owner-local?
+                  env
+                  (tc-expr-var-name-id
+                    (tc-context-expr-segment-bases ctx)
+                    (tc-context-expr-get ctx place-id))))
+              (return
+                (TcSelectedResult.Err
+                  (tc-kind-message
+                    (ArenaOwnership)
+                    "typecheck: cannot borrow a bare-annotated arena owner mutably; the borrower could replace its arena")
+                  sink)))
             (when
               (match (& sink)
                 [(TcSelectedSink.Query) true]
@@ -12169,6 +12188,7 @@
                 [cursor : TcNameIdList
                   (tc-clone-name-id-list (& escape-targets))]
                 [atomic-out : TcNameIdList Nil]
+                [known? : bool false]
                 (while (not (tc-name-id-list-empty? cursor))
                   (let
                     [owner-id : i64
@@ -12184,9 +12204,15 @@
                             owner-id)))
                       (set!
                         atomic-out
-                        (tc-name-id-list-add atomic-out owner-id))))
+                        (tc-name-id-list-add atomic-out owner-id)))
+                    (when
+                      (tc-move-arena-owner-local? env owner-id)
+                      (set! known? true)))
                   (set! cursor (tc-name-id-list-rest cursor)))
-                atomic-out)
+                ;; An arena of unknown owner may be any atomic one (#11544).
+                (if known?
+                  atomic-out
+                  (tc-name-id-list-add atomic-out -2)))
               Nil)]
           (match (let
             [source : ownership.OwnershipSource
@@ -72389,15 +72415,20 @@
               (match (& resolved)
                 [(StructArgs _ _) false]
                 [_ true]))))]
+      ;; An unbranded arena may be an ordinary one, or one this thread still
+      ;; uses (#11544).
       [(Struct name)
-        (tc-thread-transfer-aggregate-class-of
-          ctx
-          env
-          (tc-nominal-name-id-display name)
-          name
-          stack
-          owner-proof
-          false)]
+        (if (tc-arena-nominal-name-id? name)
+          (tc-thread-transfer-reject
+            "it holds an arena of unknown origin, which may be ordinary or in use here; bind `(arena.make-atomic)` in the function that spawns and capture that binding")
+          (tc-thread-transfer-aggregate-class-of
+            ctx
+            env
+            (tc-nominal-name-id-display name)
+            name
+            stack
+            owner-proof
+            false))]
       [(Enum name)
         (tc-thread-transfer-aggregate-class-of
           ctx
@@ -72527,6 +72558,11 @@
                           "typecheck: "
                           spawn-name
                           " cannot capture cleanup-required resource")))]
+                  ;; A bare-annotated atomic owner is its own proof.
+                  [(and
+                      (tc-atomic-arena-owner-active-id? root key)
+                      (tc-arena-type? ctx (& ty)))
+                    unit]
                   [else
                     (match (tc-thread-transfer-type-class
                       ctx
@@ -99783,6 +99819,20 @@
       (return (ResultTcUnit.Err message))]
     [(ResultTcUnit.Ok) unit])
   (try (tc-arena-phase-token-store-ok env name "assign to"))
+  ;; The owner proof of a tracked owner is its binding (#11544).
+  (when
+    (and
+      (tc-move-arena-owner-local? env name)
+      (!=
+        (tc-arena-owner-call-kind ctx env (& value))
+        (if (tc-atomic-arena-owner-active-id? env name)
+          (tc-arena-owner-kind-atomic)
+          (tc-arena-owner-kind-ordinary))))
+    (return
+      (ResultTcUnit.Err
+        (tc-kind-message
+          (ArenaOwnership)
+          "typecheck: an arena owner can only be assigned a direct `(arena.make)` or `(arena.make-atomic)` call of its own kind"))))
   (tc-arena-store-note-tagged!
     ctx
     (tc-arena-store-expr-node ctx (& value))

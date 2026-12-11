@@ -29,7 +29,9 @@
 
 ;; lint-allow: unused-import -- used only by cfg-gated code.
 (import stdlib.arena)
-(import compiler_cfg_core as cfg_core)
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (import compiler_cfg_core as cfg_core))
 (import stdlib.byte_buf)
 (import stdlib.crypto_sha256 as sha256)
 (import user_config_core as user_config)
@@ -41,7 +43,9 @@
 (import stdlib.str_cat_runtime as str_cat)
 (import stdlib.hashmap)
 (import stdlib.vector)
-(import compiler_builtin_ids as cbi)
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (import compiler_builtin_ids as cbi))
 (import (hashmap.hashmap String i64) as build_string_i64_map)
 (import (vector.vector String) as cli_svec)
 (import cli_option_core as cli_option)

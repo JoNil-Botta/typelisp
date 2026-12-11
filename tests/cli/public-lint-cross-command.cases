@@ -72,6 +72,10 @@ file mac/src/helper.tl
 (defenum Outcome (:must-use) (Done) (Failed))
 (define (attempt) : Outcome (Outcome.Done))
 (defmacro (twice [e : Expr]) : Expr `(begin ,e ,e))
+(defmacro (gen-runner) : Decls
+  `(begin
+     (define (run-it) : i64 (let [made : i64 2] (attempt) 1))))
+(gen-runner)
 (define (value [x : i64]) : i64
   (twice (attempt))
   (let [gen : i64 1] x))
@@ -183,12 +187,13 @@ sh sh "{{dir}}/xc.sh" "{{compiler}}" "{{dir}}/sup"
 same "{{dir}}/sup/lint.n" "{{dir}}/sup/check.n"
 same "{{dir}}/sup/lint.n" "{{dir}}/sup/build.n"
 sh grep -q 'loud' "{{dir}}/sup/lint.n" && ! grep -q 'quiet' "{{dir}}/sup/lint.n"
-# A must-use value discarded inside a macro expansion names the same type.
+# A must-use value discarded inside a macro expansion names the same type; a
+# generated declaration reports nothing.
 step macro-expansion
 sh sh "{{dir}}/xc.sh" "{{compiler}}" "{{dir}}/mac"
 same "{{dir}}/mac/lint.n" "{{dir}}/mac/check.n"
 same "{{dir}}/mac/lint.n" "{{dir}}/mac/build.n"
-sh grep -q 'unused must-use value of type Outcome' "{{dir}}/mac/lint.n"
+sh grep -q 'unused must-use value of type Outcome' "{{dir}}/mac/lint.n" && grep -q 'gen is never used' "{{dir}}/mac/lint.n" && ! grep -q 'made is never used' "{{dir}}/mac/lint.n"
 # Recorded debt: lint marks it recorded; check and build report only the new
 # finding, marked new, exactly as lint does.
 step baseline-generate

@@ -45,7 +45,7 @@
 ;; caller's mode so later band-only and explicitly armed probes stay distinct.
 (defmacro (with-test-inline-mode [body : comptime.Expr]) : comptime.Expr
   `(let
-    [armed : bool (opt.opt-inline-checked-armed?)]
+    [armed : bool opt.opt-inline-checked-active?]
     [result ,body]
     (opt.opt-inline-checked-set-active! armed)
     result))
@@ -2041,7 +2041,7 @@
 (test
   whole-program-fixture-restores-inline-mode
   (let
-    [previous : bool (opt.opt-inline-checked-armed?)]
+    [previous : bool opt.opt-inline-checked-active?]
     (for [mode (iterator.range 0 2)]
       (let
         [armed : bool (= mode 1)]
@@ -2052,7 +2052,7 @@
               (opt-spans-program (irt.instrs "return 0"))
               2)]
           (test.assert-bool-eq
-            (opt.opt-inline-checked-armed?)
+            opt.opt-inline-checked-active?
             armed
             "whole-program fixtures restore the caller's inliner mode"))))
     (opt.opt-inline-checked-set-active! false)
@@ -2208,24 +2208,29 @@
   [np : i64]
   [base : i64]
   [label-prefix : String]) : ir.CompilerIrInstrSeq
-  (match (let
+  (let
     [source-spans (ir.compiler-source-spans-empty)]
-    (opt.opt-inline-expand-instrs-with-spans
+    [call-instr (opt-test-inline-no-span-call)]
+    [edits : opt.OptInlineSpanEdits
+      (opt.OptInlineSpanEdits.Editing (ir.compiler-source-spans-empty))]
+    [builder : ir.CompilerIrInstrBuilder
+      (ir.compiler-ir-instr-builder-with-capacity
+        (ir.compiler-ir-instr-seq-count instrs))]
+    (opt.opt-inline-expand-site!
       instrs
-      dst
-      (& ret)
+      (opt.OptInlineExit.Bind dst)
+      (opt.OptInlineExpansion
+        (& ret)
+        (opt.OptInlineCloneCtx 0 0 np base)
+        (& label-prefix)
+        (& source-spans)
+        (& call-instr))
       (& sa)
       (& (ir.compiler-ir-param-seq-empty))
-      (& (opt.OptInlineArgStaging false -1 (__tl_make-array bool 0) 0))
-      np
-      base
-      label-prefix
-      source-spans
-      (ir.compiler-source-spans-empty)
-      0
-      (& (opt-test-inline-no-span-call))
-      0))
-    [(State expanded _ _ _) expanded]))
+      (& (opt.OptInlineMaybeArgStaging.Unstaged))
+      (&mut edits)
+      (&mut builder))
+    (ir.compiler-ir-instr-builder-to-seq builder)))
 
 ;; Keep an inliner rewrite only when its caller still has a valid structure.
 (define (opt-test-inline-revert-or-keep
@@ -19584,6 +19589,14 @@
     (ir.CompilerIrValue.Bool true)
     (ir.CompilerIrValue.I64 7)))
 
+;; A body that leaves only through tail calls: no `Return`, at least one
+;; direct `TailCall`.
+(define (opt-test-inline-tail-only-body?
+  [blocks : (& blocks ir.CompilerIrBlockList)]) : bool
+  (and
+    (<= (opt.opt-inline-return-count-blocks blocks) 0)
+    (opt.opt-inline-blocks-have-tail-call? blocks)))
+
 (define (compiler-optimize-inline-checked-specialization-self-test) : i64
   (let
     [symbols : OptInlineMultiTestSymbols (opt-inline-multi-test-symbols)]
@@ -19609,14 +19622,14 @@
       [(not
           (let
             [blocks (opt.opt-function-blocks forwarder)]
-            (opt.opt-inline-checked-tail-only-body? blocks)))
+            (opt-test-inline-tail-only-body? blocks)))
         7]
       [(let
           [blocks
             (let
               [func (opt-inline-switch-callee-named symbols.inline-switch)]
               (opt.opt-function-blocks func))]
-          (opt.opt-inline-checked-tail-only-body? blocks))
+          (opt-test-inline-tail-only-body? blocks))
         8]
       ;; two `I64` arguments of three are literals; branching on %0 gives
       ;; positive bounded local literal-fold credit, and clearing yields zero
@@ -20018,7 +20031,7 @@
     (and
       ;; generation one: the tier has reshaped nothing, so the clause is inert
       ;; for either body and answers without asking the caller anything.
-      (= (opt.opt-inline-checked-generation-current) 1)
+      (= opt.opt-inline-checked-generation 1)
       (not (opt.opt-inline-checked-rescan-loop-import? cyclic))
       (not (opt.opt-inline-checked-rescan-loop-import? acyclic))
       ;; ...and the shape it separates: a loop behind the bounds check, against
@@ -22471,7 +22484,7 @@
     ;; one-block spine that selects one of its two successors, and the site runs
     ;; at most once per invocation whatever the sibling then does. The clause
     ;; that gates it is the callee's, not the caller's, and the corpus is
-    ;; byte-identical either way (see opt-inline-checked-dispatch-callee-ok?).
+    ;; byte-identical either way (see THE DISPATCH ARM'S OWN CLAUSE).
     (=
       (opt-inline-pos-site 5 1 "arm_work")
       (opt.opt-inline-checked-pos-dispatch))
@@ -22595,11 +22608,11 @@
     ;; them.
     (let
       [blocks (opt-inline-pos-blocks 10)]
-      (opt.opt-inline-checked-dispatch-callee-ok? blocks))
+      (opt.opt-inline-tiny-predicate-acyclic-reclaiming? blocks))
     (not
       (let
         [blocks (opt-inline-pos-blocks 5)]
-        (opt.opt-inline-checked-dispatch-callee-ok? blocks)))
+        (opt.opt-inline-tiny-predicate-acyclic-reclaiming? blocks)))
     ;; THE TRUE ENTRY SITE is untouched by the caller clause: the caller of
     ;; shape 1 carries three calls and its entry block is still entry-equivalent
     (= (opt-inline-pos-site 1 0 "entry") (opt.opt-inline-checked-pos-entry))
@@ -27116,10 +27129,8 @@
 
 ;; The SPANS variant of the multiblock clone, carrying a call.
 ;;
-;; opt-inline-clone-multiblock-blocks-with-spans is a second copy of the clone
-;; walk, so the fact that the plain walk clones a call correctly says nothing
-;; about this one. The callee's call is rebased into the caller's frame -- the
-;; callee's `Call 0` becomes the caller's `Call 1`, because the caller already
+;; The multiblock clone (opt-inline-clone-span-blocks) rebases the callee's
+;; call into the caller's frame -- the callee's `Call 0` becomes the caller's `Call 1`, because the caller already
 ;; owns var 0 -- and the span the cloned call carries has to follow it to that
 ;; new key, or the merged caller reports the CALL SITE's line for an
 ;; instruction that came from the callee.
@@ -43886,7 +43897,7 @@ exit:
 ;; --- masked index with a loop-invariant mask ---------------------------------
 ;;
 ;; Five shapes over the shared `(n, len, base)` params, where `base` plays the
-;; MASK. Two drive the single-block pass, three the multi-block one; all go
+;; MASK. Two are single-block self-loops, three span several blocks; all go
 ;; through `opt.opt-bce-version-function`, so what they state is the pass verdict
 ;; (guard block present, fast clone check-free) rather than an internal.
 ;;
@@ -44809,8 +44820,8 @@ exit:
       ;; A zero scale does not involve the counter at all and still rejects.
       [(not (= (ir.compiler-ir-block-list-count zero-out) 3)) 26]
       ;; a LONE scale-1 variable-base check clears the RE-COSTED
-      ;; guard-economics gate (one eliminable check; see the re-cost note at
-      ;; opt-bce-version-guard-conds, where the guard this buys came down to
+      ;; guard-economics gate (one eliminable check; see
+      ;; opt-bce-mb-guard-conds-ranged, where the guard this buys is priced at
       ;; ~7 instructions): entry, guard, fast, slow loop, exit, with a
       ;; check-free clone, the check kept in the slow loop, and no division.
       [(not (= (ir.compiler-ir-block-list-count base-counter-out) 5)) 27]
@@ -53549,26 +53560,24 @@ exit:
       [source-spans (ir.compiler-source-spans-empty)]
       [out-spans (ir.compiler-source-spans-empty)]
       [call-instr (opt-test-inline-no-span-call)]
-      (opt.opt-inline-clone-multiblock-blocks-with-spans
+      (opt.opt-inline-clone-span-blocks
         (ir.compiler-ir-block-list-view blocks)
-        prefix
-        cont
-        ;; The tail-call result slot base production would hand this clone:
-        ;; base 5 + (callee frame 9 - 3 params). This callee carries no tail
-        ;; call, so no block reads it.
-        11
-        ;; A call SITE, so the clone's exits converge on `cont` as before; the
-        ;; site return type is unread on that path.
-        false
+        (opt.OptInlineMultiCloneCtx
+          (opt.OptInlineCloneCtx 0 0 3 5)
+          cont
+          ;; The tail-call result slot base production would hand this clone:
+          ;; base 5 + (callee frame 9 - 3 params). This callee carries no tail
+          ;; call, so no block reads it.
+          11
+          ;; A call SITE, so the clone's exits converge on `cont` as before;
+          ;; the site return type is unread on that path.
+          false)
+        (& prefix)
         (& site-ret)
         (& sa)
-        3
-        5
-        source-spans
-        out-spans
-        0
-        call-instr
-        0))
+        (& call-instr)
+        (& source-spans)
+        out-spans))
       [(Clone cloned return-inputs _)
         (let
           [entry-blocks : ir.CompilerIrBlockList
@@ -74212,10 +74221,9 @@ return 0" true)
 ;; loop there is: `entry` preheads `header` (the counter phi and the loop test),
 ;; `header` branches to `body` (the checks and the increments, closing the back
 ;; edge with a plain `Jump`) or to `exit` (a one-input phi carrying the counter
-;; out). The natural loop is two blocks, so the single-block pass leaves it to
-;; the multi-block one, and its preheader is outside every loop, so no phase or
-;; region clause is in the way -- what each variant exercises is exactly the
-;; clause it is built for.
+;; out). The natural loop is two blocks, and its preheader is outside every
+;; loop, so no phase or region clause is in the way -- what each variant
+;; exercises is exactly the clause it is built for.
 ;;
 ;;   0  DERIVED, positive. `cursor = phi(0, cursor + 3)` and the two checks
 ;;      `base + cursor` and `base + cursor + 1`, which is the strength-reduced
@@ -75860,7 +75868,7 @@ return 0" true)
             [(Result next _) next])]
         (opt.opt-function-blocks func))]
     ;; (d) the versioning unlock: the promoted bound is an invariant Var, which
-    ;; is what `opt-bce-version-invariant-operand` accepts
+    ;; is what `opt-bce-mb-invariant-operand` accepts
     [version-fixture : ir.CompilerIrFunction
       (opt-lp-test-version-function symbols)]
     [version-functions : ir.CompilerIrFunctionSeq
@@ -85211,8 +85219,8 @@ done:
               (Div))
             1))
         31]
-      ;; The call is the only difference: the call-free twin versions too (in
-      ;; the single-block pass), so this pair isolates the admission rather
+      ;; The call is the only difference: the call-free twin versions too, so
+      ;; this pair isolates the admission rather
       ;; than the derivation.
       [(not (opt-bce-mask-has-block? callfree-loop "loop__bce_guard")) 32]
       [(not (= (opt-bce-mask-block-checks callfree-loop "loop__bce_fast") 0))

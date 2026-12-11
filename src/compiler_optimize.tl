@@ -43,12 +43,10 @@
 (import compiler_ast_types as ast)
 (import compiler_owned_view as owned_view)
 
-;; The inliner's measured-plan check (opt-inline-checked-*) reads one register
-;; allocation plan per candidate to price the caller's prologue and spill
-;; traffic. The allocator is standalone-callable on a single IR function, and
-;; nothing downstream of the check reads the plan -- it feeds accept-or-revert
-;; only -- so this is a read-only dependency on the allocator's own facts, not a
-;; layering inversion in the pipeline.
+;; Read-only allocator facts: its register-eligibility and float-type
+;; predicates and address-of result type (so a rewrite's types are the ones the
+;; allocator will see), its per-block loop depths, and the debug toggle that
+;; makes `--trace-passes` also trace homes. Nothing here runs an allocation.
 (import compiler_regalloc as reg)
 
 ;; LICM's loop pressure estimate (opt-licm-loop-int-pressure) reads the
@@ -62600,8 +62598,8 @@
 ;;   B: phis...; body...; inext = iphi - 1; c = inext >= floor; Branch c B EXIT
 ;;
 ;; (`inext > floor` and the reversed operand orders `floor <= inext` /
-;; `floor < inext` too), which is exactly what ALIAS-1's versioner admits in
-;; `opt-bce-version-shape-counter`. The guard mirrors term for term:
+;; `floor < inext` too), which is the descending latch ALIAS-1's versioner
+;; reads in `opt-bce-mb-counter-direction`. The guard mirrors term for term:
 ;;
 ;;   ngroup = floor + K;  gok = (ngroup >= floor) and (seed >= ngroup)
 ;;
@@ -62958,7 +62956,7 @@
   (set! opt-unroll-trace-k copies))
 
 ;; Record the clause and hand back the `No` the clause was going to return
-;; anyway -- the versioner's `opt-bce-trace-refuse-shape`, for this pass.
+;; anyway -- the versioner's `opt-bce-trace-refuse-mb-shape`, for this pass.
 (define (opt-unroll-trace-refuse [reason : i64]) : OptUnrollMaybeShape
   (opt-unroll-trace-note! reason)
   (No))
@@ -64379,9 +64377,9 @@
 ;; rewrite is about to emit:
 ;;
 ;;  * UNIT MAGNITUDE. Every guard here states that the K-th counter value from
-;;    `seed` is exactly `seed +- K`, and only a unit step makes that true. The
-;;    versioner's descending arm refuses a non-unit magnitude for the same
-;;    reason under a different name (opt-bce-version-shape-step).
+;;    `seed` is exactly `seed +- K`, and only a unit step makes that true. (The
+;;    versioner admits any literal step, opt-bce-mb-counter-literal-step, but
+;;    its guard reasons about the SET of trip values, not the K-th one.)
 ;;  * DIRECTION AGREEMENT with the latch. An incrementing counter latched by
 ;;    `>= floor` is not a counted loop at all, and neither is a decrementing
 ;;    one latched by `< bound`; the latch fixed `mode`, so the step must agree
@@ -74524,10 +74522,10 @@
 ;;
 ;;   * T = scale*counter + k2 with a literal scale > 1 -- induction lowering
 ;;     has not (or not yet) strength-reduced the multiply. Scale 1 is admitted
-;;     under the guard-economics gate at opt-bce-version-guard-conds: one guard
-;;     per loop entry cannot pay for one removed check per trip on pico-trip
-;;     loops, so the form is gated on the loop having an eliminable check at
-;;     all;
+;;     under the guard-economics gate at opt-bce-mb-guard-conds-ranged: one
+;;     guard per loop entry cannot pay for one removed check per trip on
+;;     pico-trip loops, so the form is gated on the loop having an eliminable
+;;     check at all;
 ;;   * T = dphi + k2 with dphi a derived induction phi (invariant init d0,
 ;;     literal step > 1) -- the shape induction lowering leaves behind for
 ;;     `B + scale*counter + k` once the multiply becomes the phi's step.
@@ -76525,7 +76523,7 @@
 ;; see that call's dst. Without it the clone would re-define the ORIGINAL var:
 ;; the fresh-id pass would skip the dst (an SSA violation), the loop-def set
 ;; would report the result loop-INVARIANT to opt-bce-mb-invariant-operand and to
-;; opt-bce-fold-invariant-operand (unsound -- a per-iteration value would be
+;; opt-bce-guard-invariant-operand (unsound -- a per-iteration value would be
 ;; treated as a guard-provable constant), and the escape / exit-wiring scans
 ;; would miss an outside use of it (the fast clone's remapped def would never
 ;; reach that use). The shared accessor keeps its meaning for the unroller;
@@ -83741,13 +83739,13 @@
                       (or
                         (opt-binop-eq (& op) (& (Lt)))
                         (opt-binop-eq (& op) (& (Le))))
-                      (opt-bce-fold-counter-operand? body-blocks iphi lhs))
+                      (opt-bce-guard-counter-operand? body-blocks iphi lhs))
                     (opt-bce-mb-upper-candidate body-blocks bound (& rhs))]
                   [(and
                       (or
                         (opt-binop-eq (& op) (& (Gt)))
                         (opt-binop-eq (& op) (& (Ge))))
-                      (opt-bce-fold-counter-operand? body-blocks iphi rhs))
+                      (opt-bce-guard-counter-operand? body-blocks iphi rhs))
                     (opt-bce-mb-upper-candidate body-blocks bound (& lhs))]
                   [else (No)]))]
             [_ (No)])])]
@@ -83757,7 +83755,7 @@
   [body-blocks : (& ir.CompilerIrBlockList)]
   [bound : (& ir.CompilerIrValue)]
   [value : (& ir.CompilerIrValue)]) : ir.CompilerIrMaybeValue
-  (match (opt-bce-fold-invariant-operand body-blocks value)
+  (match (opt-bce-guard-invariant-operand body-blocks value)
     [(No) (No)]
     [(Some canon)
       (match (& canon)
@@ -85118,10 +85116,10 @@
 ;; --- guard-conjunct helpers ---------------------------------------------------
 ;; Conjunct-walk depth. The And chain is one node per emitted condition and a
 ;; loop derives a handful; this only bounds a malformed chain.
-(define (opt-bce-fold-conjunct-fuel) : i64
+(define (opt-bce-guard-conjunct-fuel) : i64
   64)
 
-(define (opt-bce-fold-counter-operand?
+(define (opt-bce-guard-counter-operand?
   [body-blocks : (& body-blocks ir.CompilerIrBlockList)]
   [iphi : i64]
   [value : (& value ir.CompilerIrValue)]) : bool
@@ -85132,7 +85130,7 @@
 ;; A compare operand's canonical invariant spelling: a literal, or a var that no
 ;; loop block defines once in-loop copies are resolved away. Anything the loop
 ;; itself computes is not invariant and never matches a guard conjunct.
-(define (opt-bce-fold-invariant-operand
+(define (opt-bce-guard-invariant-operand
   [body-blocks : (& body-blocks ir.CompilerIrBlockList)]
   [value : (& ir.CompilerIrValue)]) : ir.CompilerIrMaybeValue
   (match value
@@ -87913,7 +87911,7 @@
               (& instrs)
               uses
               (& cond)
-              (opt-bce-fold-conjunct-fuel)
+              (opt-bce-guard-conjunct-fuel)
               (&mut leaves)
               (&mut count))]
           [_ (return false)])
@@ -110266,7 +110264,7 @@
     ;; turns into a rip-relative address (compiler_backend.tl, the Store arm
     ;; of the instruction emitter), so the clone has exactly one operand to
     ;; remap -- the stored value -- and keeps the symbol as it stands
-    ;; (opt-inline-clone-instr's Store arm). It defines no var
+    ;; (opt-inline-clone-instr-with-prefix's Store arm). It defines no var
     ;; (opt-instr-def-var answers None), so it cannot be the "writes a
     ;; parameter slot" shape the dst-carrying arms above guard with `>= np`,
     ;; and it is admitted unconditionally for that reason.
@@ -110777,8 +110775,8 @@
     ;; class -- silently, before any band or the measured tier priced a single
     ;; one of its sites.
     ;;
-    ;; The clone rebases both like any other def (opt-inline-clone-instr, where
-    ;; the lifetime argument and the storage-run invariant are recorded), so
+    ;; The clone rebases both like any other def
+    ;; (opt-inline-clone-instr-with-prefix, where the lifetime argument and the storage-run invariant are recorded), so
     ;; the only thing the gate has to decide is whether the instruction can
     ;; touch a PARAMETER, which the clone substitutes rather than rebases:
     ;;
@@ -112373,15 +112371,6 @@
           rw
           (ir.clone-compiler-ir-instr instr)))]))
 
-(define (opt-inline-clone-instr
-  [rw : (&mut rw ir.CompilerIrInstrRewrite)]
-  [instr : (& instr ir.CompilerIrInstr)]
-  [sa : (& ir.CompilerIrCallArgs)]
-  [np : i64]
-  [base : i64]
-  [label-prefix : String]) : ir.CompilerIrInstr
-  (opt-inline-clone-instr-with-prefix rw instr sa np base (& label-prefix)))
-
 ;; A call site binds the rebased return value or turns a callee tail call
 ;; into an ordinary call. The binding keeps the site's result type.
 (define (opt-inline-exit->result-instr
@@ -112583,47 +112572,6 @@
         (ir.compiler-ir-instr-builder-push! builder cloned))
       (+= index 1))))
 
-(define (opt-inline-expand-staged-site!
-  [instrs : (& instrs ir.CompilerIrInstrSeq)]
-  [exit : OptInlineExit]
-  [expansion : (OptInlineExpansion ret prefix source-spans site)]
-  [args : (& ir.CompilerIrCallArgs)]
-  [params : (& ir.CompilerIrParamSeq)]
-  [staging : (& OptInlineArgStaging)]
-  [spans : (&mut OptInlineSpanEdits)]
-  [builder : (&mut ir.CompilerIrInstrBuilder)]) : i64
-  (if (> staging.count 0)
-    (let
-      [staged : ir.CompilerIrCallArgs
-        (opt-inline-staged-args
-          args
-          expansion.ctx.np
-          expansion.ctx.base
-          staging)]
-      (opt-inline-stage-param-instrs-into!
-        params
-        args
-        expansion.ctx.base
-        staging
-        0
-        builder)
-      (+= expansion.ctx.base expansion.ctx.np)
-      (opt-inline-expand-instrs-with-spans-into!
-        instrs
-        exit
-        expansion
-        (& staged)
-        spans
-        builder))
-    (opt-inline-expand-instrs-with-spans-into!
-      instrs
-      exit
-      expansion
-      args
-      spans
-      builder))
-  expansion.ctx.base)
-
 (define (opt-inline-expand-site!
   [instrs : (& instrs ir.CompilerIrInstrSeq)]
   [exit : OptInlineExit]
@@ -112635,64 +112583,40 @@
   [builder : (&mut ir.CompilerIrInstrBuilder)]) : i64
   (match staging
     [(Staging plan)
-      (opt-inline-expand-staged-site!
-        instrs
-        exit
-        expansion
-        args
-        params
-        plan
-        spans
-        builder)]
-    [(Unstaged)
-      (opt-inline-expand-instrs-with-spans-into!
-        instrs
-        exit
-        expansion
-        args
-        spans
-        builder)
-      expansion.ctx.base]))
-
-(define (opt-inline-expand-instrs-with-spans
-  [instrs : (& instrs ir.CompilerIrInstrSeq)]
-  [dst : i64]
-  [ret : (& ast.AstType)]
-  [sa : (& ir.CompilerIrCallArgs)]
-  [params : (& ir.CompilerIrParamSeq)]
-  [staging : (& staging OptInlineArgStaging)]
-  [np : i64]
-  [base : i64]
-  [label-prefix : String]
-  [source-spans : (& source-spans ir.CompilerSourceSpans)]
-  [out-spans : ir.CompilerSourceSpans]
-  [caller : i64]
-  [call-instr : (& ir.CompilerIrInstr)]
-  [callee : i64]) : OptInlineSpanState
-  (let
-    [edits : OptInlineSpanEdits (Editing out-spans)]
-    [builder : ir.CompilerIrInstrBuilder
-      (ir.compiler-ir-instr-builder-with-capacity (+ instrs.len staging.count))]
-    [clone-base : i64
-      (opt-inline-expand-staged-site!
-        instrs
-        (OptInlineExit.Bind dst)
-        (OptInlineExpansion
-          ret
-          (OptInlineCloneCtx caller callee np base)
-          (& label-prefix)
-          source-spans
-          call-instr)
-        sa
-        params
-        staging
-        (&mut edits)
-        (&mut builder))]
-    (State
-      (ir.compiler-ir-instr-builder-to-seq builder)
-      clone-base
-      0
-      (opt-inline-span-edits-finish edits))))
+      (when
+        (> plan.count 0)
+        (let
+          [staged : ir.CompilerIrCallArgs
+            (opt-inline-staged-args
+              args
+              expansion.ctx.np
+              expansion.ctx.base
+              plan)]
+          (opt-inline-stage-param-instrs-into!
+            params
+            args
+            expansion.ctx.base
+            plan
+            0
+            builder)
+          (+= expansion.ctx.base expansion.ctx.np)
+          (opt-inline-expand-instrs-with-spans-into!
+            instrs
+            exit
+            expansion
+            (& staged)
+            spans
+            builder)
+          (return expansion.ctx.base)))]
+    [(Unstaged) unit])
+  (opt-inline-expand-instrs-with-spans-into!
+    instrs
+    exit
+    expansion
+    args
+    spans
+    builder)
+  expansion.ctx.base)
 
 (define (opt-inline-single-block-instrs
   [blocks : (& blocks ir.CompilerIrBlockList)]) : ir.CompilerIrInstrSeq
@@ -114780,8 +114704,8 @@
 ;;          per invocation, which is the two-arm reading's guarantee stated
 ;;          for n arms rather than for two
 ;;          (opt-inline-checked-dispatch-arm-site?). Its own clause is on the
-;;          CALLEE rather than on the caller; see
-;;          opt-inline-checked-dispatch-callee-ok?.
+;;          CALLEE rather than on the caller; see THE DISPATCH ARM'S OWN
+;;          CLAUSE below.
 ;;
 ;; The three widened readings walk the caller, so they are asked only of a
 ;; depth-0 site whose composite frequency has already cleared the floor's own
@@ -115126,7 +115050,7 @@
 ;; What it does NOT carry is the two-arm reading's other half -- "the sibling
 ;; does no work". No caller clause can replace it, because a dispatch's every
 ;; arm holds a call by construction; what replaces it is a clause on the
-;; CALLEE, at opt-inline-checked-dispatch-callee-ok?.
+;; CALLEE; see THE DISPATCH ARM'S OWN CLAUSE below.
 (define (opt-inline-checked-dispatch-max-rounds) : i64
   128)
 
@@ -115262,10 +115186,12 @@
 ;; statement, but with the acyclic clause in place it decides nothing, because
 ;; every two-arm loser is loop-bearing anyway. The arm count is published for
 ;; the census (`arms=` on the trace line) and read by nothing.
-(define (opt-inline-checked-dispatch-callee-ok?
-  [blocks : (& blocks ir.CompilerIrBlockList)]) : bool
-  (opt-inline-tiny-predicate-acyclic-reclaiming? blocks))
-
+;;
+;; The clause is the callee summary's `acyclic?`
+;; (opt-inline-tiny-predicate-acyclic-reclaiming?, taken once per callee by the
+;; census), read where opt-inline-static-plan-call! settles the site's position
+;; class: a dispatch position over a cyclic callee falls back to none.
+;;
 ;; THE CALLER CLAUSE, asked ONLY of the two new readings. A true entry site
 ;; keeps the admission it has today, caller shape and all.
 ;;
@@ -116453,14 +116379,8 @@
     (set! (array-ref opt-inline-static-selected (+ base 2)) site-pos)
     (+= opt-inline-static-selected-count 1)))
 
-(define (opt-inline-checked-generation-current) : i64
-  opt-inline-checked-generation)
-
 (define (opt-inline-checked-set-active! [on : bool]) : unit
   (set! opt-inline-checked-active? on))
-
-(define (opt-inline-checked-armed?) : bool
-  opt-inline-checked-active?)
 
 ;; --- INL-18: literal-argument specialization --------------------------------
 ;;
@@ -116950,12 +116870,6 @@
 (define (opt-inline-checked-literal-count-now) : i64
   opt-inline-checked-current-literal-count)
 
-(define (opt-inline-checked-tail-only-body?
-  [blocks : (& blocks ir.CompilerIrBlockList)]) : bool
-  (and
-    (<= (opt-inline-return-count-blocks blocks) 0)
-    (opt-inline-blocks-have-tail-call? blocks)))
-
 (define (opt-inline-trace-enabled?) : bool
   (and compiler-opt-debug-trace-passes (not compiler-opt-debug-suppressed?)))
 
@@ -117039,7 +116953,7 @@
 ;; A cold arm's cost shows on the position clause rather than on this one: a
 ;; grow helper admitted at such an arm prices as a free inline and is still a
 ;; loss. So the over-credit is real and the instrument for it is
-;; opt-inline-checked-dispatch-callee-ok?, not a divisor here. A `cold-arm`
+;; the dispatch arm's acyclic-callee clause, not a divisor here. A `cold-arm`
 ;; mark read off a preceding compare against a length is refused for the same
 ;; reason plus one more: it
 ;; would name the ONE guard shape it was drawn from, where the clause that
@@ -119376,8 +119290,8 @@
 
 ;; `tail-dst` is THIS block's reserved result slot for a converted tail call.
 ;; A tail call is a terminator, so a block holds at most one and one slot per
-;; cloned block is exactly enough; opt-inline-clone-multiblock-blocks-with-spans
-;; hands each block the next slot, and the caller reserves the range above the
+;; cloned block is exactly enough; opt-inline-clone-span-blocks hands each
+;; block the next slot, and the caller reserves the range above the
 ;; clone's rebased frame (opt-inline-multiblock-build-span-site-rewrite-seq). It
 ;; is read only on the TailCall arm, so a tail-call-free body never touches it.
 ;;
@@ -119524,35 +119438,6 @@
       (ir.compiler-ir-block-builder-to-list out)
       (ir.compiler-ir-phi-input-builder-to-seq inputs)
       (opt-inline-span-edits-finish edits))))
-
-(define (opt-inline-clone-multiblock-blocks-with-spans
-  [blocks : (& blocks (Slice ir.CompilerIrBlock))]
-  [prefix : String]
-  [cont-label : i64]
-  [tail-dst : i64]
-  [tail-site? : bool]
-  [site-ret : (& ast.AstType)]
-  [sa : (& ir.CompilerIrCallArgs)]
-  [np : i64]
-  [base : i64]
-  [source-spans : (& source-spans ir.CompilerSourceSpans)]
-  [out-spans : ir.CompilerSourceSpans]
-  [caller : i64]
-  [call-instr : (& call-instr ir.CompilerIrInstr)]
-  [callee : i64]) : OptInlineMultiSpanClone
-  (opt-inline-clone-span-blocks
-    blocks
-    (OptInlineMultiCloneCtx
-      (OptInlineCloneCtx caller callee np base)
-      cont-label
-      tail-dst
-      tail-site?)
-    (& prefix)
-    site-ret
-    sa
-    call-instr
-    source-spans
-    out-spans))
 
 ;; After admission, walk the caller's prefix, then clone the callee. Binding
 ;; a result needs a continuation with the remaining caller instructions and

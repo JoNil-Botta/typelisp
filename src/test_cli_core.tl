@@ -2340,6 +2340,23 @@
   (cis.intern-structural-session-handle-from-source-names
     (ci.intern-source-name-session-capture-active-handle)))
 
+;; The functions the bodies of `tests` check as: unused-unsafe tracking skips
+;; them, so only declarations outside a test body report.
+(define (tltest-unsafe-excluded-functions
+  [tests : (& (__tl_dyn-array InlineTest))])
+  (:cold) : tc_core.TcUnusedUnsafeExcludedFunctions
+  (when
+    (= (array-length tests) 0)
+    (return tc_core.TcUnusedUnsafeExcludedFunctions.None))
+  (let
+    [index-by-name : tltest_name_map.Map
+      (tltest_name_map.with-capacity (* 2 (array-length tests)))]
+    (for [index (iterator.range 0 (array-length tests))]
+      (match (& (array-ref tests index))
+        [(Case _ _ _ _ _ _ _ private-id _ _ _ _)
+          (tltest_name_map.insert-ref! (&mut index-by-name) private-id 1)]))
+    (tc_core.TcUnusedUnsafeExcludedFunctions.Some index-by-name)))
+
 (define (tltest-prepare-check-program
   [source : (& source str)]
   [decls : ast.AstDeclList]
@@ -2361,18 +2378,8 @@
             (& tests)
             (ast.ast-decl-path-list-new))]
         [test-functions : tc_core.TcUnusedUnsafeExcludedFunctions
-          (if (and track-unsafe? (> (array-length tests) 0))
-            (let
-              [index-by-name : tltest_name_map.Map
-                (tltest_name_map.with-capacity (* 2 (array-length tests)))]
-              (for [index (iterator.range 0 (array-length tests))]
-                (match (& (array-ref tests index))
-                  [(Case _ _ _ _ _ _ _ private-id _ _ _ _)
-                    (tltest_name_map.insert-ref!
-                      (&mut index-by-name)
-                      private-id
-                      1)]))
-              (tc_core.TcUnusedUnsafeExcludedFunctions.Some index-by-name))
+          (if track-unsafe?
+            (tltest-unsafe-excluded-functions (& tests))
             tc_core.TcUnusedUnsafeExcludedFunctions.None)]
         (compiler_check_core.CompilerCheckLoadedProgram
           (tltest-with-test-decls
@@ -2402,6 +2409,15 @@
     [(Collect runtime-decls runtime-paths tests)
       (let
         [count : i64 (array-length tests)]
+        [unsafe-state : tc_core.TcUnusedUnsafeState
+          (tc_core.tc-job-state-unused-unsafe (tc_core.tc-serial-job-state))]
+        (when
+          (tc_core.tc-unused-unsafe-tracking-enabled? unsafe-state)
+          (if (= count 0)
+            (tc_core.tc-unused-unsafe-tracking-clear! unsafe-state)
+            (tc_core.tc-unused-unsafe-exclude-functions!
+              unsafe-state
+              (tltest-unsafe-excluded-functions (& tests)))))
         (if (= count 0)
           (ResultTlTestInlineCheck.Ok)
           (let
@@ -2799,20 +2815,49 @@
           (tltest-package-release-tli-and-deps!)
           status)])))
 
-;; The observer of one source's test-phase check, by normalized path.
-(defstruct TlTestInlineSourceObserver
+;; One source of a package inline preflight: the observer of its test-phase
+;; check and, when lint needs the check's unsafe tracking, the unsafe blocks
+;; that check leaves unused. A source without an active test is not checked and
+;; ends untracked.
+(defstruct TlTestInlineSource
   (path String)
-  (observer compiler_check_core.CompilerCheckObserver))
+  (observer compiler_check_core.CompilerCheckObserver)
+  (track-unsafe bool)
+  (unused-unsafe (__tl_dyn-array ast.AstSourceSpan)))
 
-;; How a package inline preflight observes the test-phase check of each
-;; source; a source without an entry is not observed.
-(defenum TlTestInlineObserve
-  (Unobserved)
-  (Observed (__tl_dyn-array TlTestInlineSourceObserver)))
+;; What one source's test-phase check left: its status and, when its unsafe
+;; blocks were tracked, those it left unused.
+(defstruct TlTestInlineOutcome
+  (status i64)
+  (tracked bool)
+  (unused-unsafe (__tl_dyn-array ast.AstSourceSpan)))
+
+(clone_gen.gen-clone TlTestInlineOutcome)
+
+;: The outcome of the check that ended with `status`, ending its unsafe
+;: tracking.
+(define (tltest-inline-outcome! [status : i64])
+  (:cold) : TlTestInlineOutcome
+  (let
+    [state : tc_core.TcUnusedUnsafeState
+      (tc_core.tc-job-state-unused-unsafe (tc_core.tc-serial-job-state))]
+    [tracked : bool (tc_core.tc-unused-unsafe-tracking-enabled? state)]
+    [unused : (__tl_dyn-array ast.AstSourceSpan)
+      (__tl_make-array ast.AstSourceSpan 0)]
+    (when
+      tracked
+      (for [index
+        (iterator.range 0 (tc_core.tc-unused-unsafe-block-count state))]
+        (unless
+          (tc_core.tc-unused-unsafe-block-used? state index)
+          (__tl_array-push!
+            unused
+            (tc_core.tc-unused-unsafe-block-span state index))))
+      (tc_core.tc-unused-unsafe-tracking-clear! state))
+    (TlTestInlineOutcome status tracked unused)))
 
 (define (tltest-inline-typecheck-package-source-scoped
-  [observe : (& TlTestInlineObserve)]
-  [source : (& str)]
+  [source : (& TlTestInlineSource)]
   [roots : (& cli_svec.Vec)]
   [manifest-dir : (& str)]
   [package-owner : (& str)]
@@ -2822,7 +2867,7 @@
   [graph-roots : (& cli_svec.Vec)]
   [cache-scope-prefix : (& str)]
   [invocation : (& TestInvocation)])
-  (:cold) : i64
+  (:cold) : TlTestInlineOutcome
   (let
     [home : arena.Arena (arena.current)]
     (with-scratch
@@ -2842,11 +2887,17 @@
         [_install : unit
           (unsafe
             (ast.ast-node-pool-context-install! pools))]
+        [_track : unit
+          (when
+            source.track-unsafe
+            (tc_core.tc-unused-unsafe-tracking-reset!
+              (tc_core.tc-job-state-unused-unsafe (tc_core.tc-serial-job-state))
+              (compiler_load.compiler-load-normalize-path (& source.path))))]
         [status : i64
           (unsafe
             ;; unsafe: interned names live in the persistent intern arena, not this one
             (tltest-inline-typecheck-package-source-with-cfg
-              source
+              (& source.path)
               roots
               manifest-dir
               package-owner
@@ -2856,7 +2907,10 @@
               graph-roots
               cache-scope-prefix
               invocation
-              (tltest-inline-observer observe source)))]
+              (compiler_check_core.compiler-check-observer-copy
+                (& source.observer))))]
+        [outcome : TlTestInlineOutcome
+          (in-arena home (tltest-inline-outcome! status))]
         [retired : ast.AstNodePoolContext
           (ast.ast-node-pool-context-capture-active)]
         ;; Retire all references before returning pool storage. Replacement
@@ -2874,27 +2928,12 @@
           (unsafe
             ;; unsafe: releases the global token buffers; they keep no allocation of this arena
             (compiler_load.compiler-load-transfer-frontend-handoff!)))
-        status))))
+        outcome))))
 
-(define (tltest-inline-observer
-  [observe : (& TlTestInlineObserve)]
-  [source : (& str)])
-  (:cold) : compiler_check_core.CompilerCheckObserver
-  (match observe
-    [(Observed entries)
-      (let
-        [path : String (compiler_load.compiler-load-normalize-path source)]
-        (for [index (iterator.range 0 (array-length entries))]
-          (when
-            (string.eq (& (array-ref entries index).path) (& path))
-            (return
-              (compiler_check_core.compiler-check-observer-copy
-                (& (array-ref entries index).observer)))))
-        compiler_check_core.CompilerCheckObserver.Unobserved)]
-    [(Unobserved) compiler_check_core.CompilerCheckObserver.Unobserved]))
-
+;: Typecheck the inline tests of `sources`, each with a test marker, in order
+;: until one fails.
 (define (tltest-inline-typecheck-package-sources-with-cfg
-  [sources : cli_svec.Vec]
+  [sources : (&mut (__tl_dyn-array TlTestInlineSource))]
   [roots : cli_svec.Vec]
   [manifest-dir : String]
   [package-owner : String]
@@ -2902,11 +2941,10 @@
   [cfgs : sym_i64_env.SymI64Env]
   [graph-cfgs : sym_i64_env.SymI64Env]
   [graph-roots : (& cli_svec.Vec)]
-  [cache-scope-prefix : String]
-  [observe : TlTestInlineObserve])
+  [cache-scope-prefix : String])
   (:cold) : i64
   (let
-    [count : i64 (cli_svec.len (& sources))]
+    [count : i64 (array-length sources)]
     [cursor : i64 0]
     [invocation : TestInvocation (tltest-invocation)]
     [status : i64 0]
@@ -2916,40 +2954,29 @@
       (cfg_core.compiler-cfg-snapshot-from-env graph-cfgs)]
     (while (and (= status 0) (< cursor count))
       (let
-        [source : String (cli_svec.get (& sources) cursor "")]
-        (match (tltest-discover-inline-tests (& source))
-          [(Readable found)
-            (when
-              found
-              (set!
-                status
-                (tltest-inline-typecheck-package-source-scoped
-                  (& observe)
-                  (& source)
-                  (& roots)
-                  (& manifest-dir)
-                  (& package-owner)
-                  (& deps)
-                  (& cfg-names)
-                  (& graph-cfg-names)
-                  graph-roots
-                  (& cache-scope-prefix)
-                  (& invocation))))]
-          [(Unreadable)
-            (events.report-error
-              (driver.compiler-driver-emit-or-render-source-diagnostic
-                (deref
-                  (compiler_load.compiler-load-source-read-diagnostic
-                    (& source)))))
-            (set! status 1)])
-        (if (= status 0)
-          unit
-          (io.print-error
-            (str_cat.str-cat
-              "test: package inline preflight failed: "
-              source
-              "\n")))
-        (+= cursor 1)))
+        [outcome : TlTestInlineOutcome
+          (tltest-inline-typecheck-package-source-scoped
+            (& (array-ref sources cursor))
+            (& roots)
+            (& manifest-dir)
+            (& package-owner)
+            (& deps)
+            (& cfg-names)
+            (& graph-cfg-names)
+            graph-roots
+            (& cache-scope-prefix)
+            (& invocation))]
+        (set! status outcome.status)
+        (set! (array-ref sources cursor).track-unsafe outcome.tracked)
+        (set! (array-ref sources cursor).unused-unsafe outcome.unused-unsafe))
+      (unless
+        (= status 0)
+        (io.print-error
+          (str_cat.str-cat
+            "test: package inline preflight failed: "
+            (string.copy (& (array-ref sources cursor).path))
+            "\n")))
+      (+= cursor 1))
     (tltest-inline-clear-load-only-caches!)
     (driver.compiler-driver-reset-file-state!)
     status))

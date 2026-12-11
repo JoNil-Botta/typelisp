@@ -170,10 +170,6 @@ if [ "$#" -gt 1 ] && [ "$2" = "--package-worker" ]; then
   printf '%s\n' 'this is an invalid package manifest' > "$manifest"
   printf '%s\n' "worker intercepted" > "$TEST_ROOT/worker.log"
   COMPILER_PATH=late-native-input LIBRARY_PATH=changing-native-input PATH="$TEST_ROOT/wrong-tool:$PATH" "$TEST_COMPILER" "$@"
-elif [ "$#" -gt 1 ] && [ "$2" = "--package-doctest-worker" ] && [ -f "$TEST_ROOT/dep/typelisp.pkg.saved" ]; then
-  check_worker_origins doctest "$@"
-  printf '%s\n' 'doctest worker intercepted' > "$TEST_ROOT/doctest-worker.log"
-  exec "$TEST_COMPILER" "$@"
 else
   exec "$TEST_COMPILER" "$@"
 fi
@@ -337,8 +333,6 @@ sh mv "{{dir}}/dep/typelisp.pkg.saved" "{{dir}}/dep/typelisp.pkg"
 sh cmp "{{dir}}/serial-parent/worker_parent.runtime-inputs" "{{dir}}/target/dev/worker_parent.runtime-inputs"
 in file {{dir}}/worker.log
 contains worker intercepted
-in file {{dir}}/doctest-worker.log
-contains doctest worker intercepted
 sh cmp "{{dir}}/dep/target/dev/libworker_dep.a" "{{dir}}/serial/libworker_dep.a"
 sh cmp "{{dir}}/dep/target/dev/libworker_dep.a.runtime-inputs" "{{dir}}/serial/libworker_dep.a.runtime-inputs"
 sh ! grep -Fq original-native-input "{{dir}}/dep/target/dev/libworker_dep.a.runtime-inputs" "{{dir}}/target/dev/worker_parent.runtime-inputs"

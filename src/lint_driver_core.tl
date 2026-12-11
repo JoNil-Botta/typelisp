@@ -1917,6 +1917,36 @@
         (array-ref collector.batch index).findings.len))
     (set! collector.floor floor)))
 
+;: Whether the unused-unsafe findings of the collected source at `path` come
+;: from its checks' unsafe tracking.
+(define (selfhost-lint-collector-tracks-unsafe?
+  [collector : (& SelfhostLintMustUseCollector)]
+  [path : (& str)]) : bool
+  (for [index (iterator.range 0 (array-length collector.batch))]
+    (when
+      (string.eq path (& (array-ref collector.batch index).path))
+      (return (array-ref collector.batch index).track-unsafe)))
+  false)
+
+;: During a test phase, collect the unsafe blocks at `spans` that the check of
+;: the source at `path` tracked and left unused.
+(define (selfhost-lint-collector-test-phase-unsafe!
+  [collector : (&mut SelfhostLintMustUseCollector)]
+  [path : (& str)]
+  [spans : (& (__tl_dyn-array ast.AstSourceSpan))]) : unit
+  (for [index (iterator.range 0 (array-length collector.batch))]
+    (when
+      (string.eq path (& (array-ref collector.batch index).path))
+      (for [at (iterator.range 0 (array-length spans))]
+        (set!
+          (array-ref collector.batch index).findings
+          (lint_core.lint-findings-add
+            (lint_core.lint-unused-unsafe-finding
+              (ast.clone-ast-source-span (& (array-ref spans at))))
+            (replace!
+              (array-ref collector.batch index).findings
+              (lint_core.lint-findings-empty))))))))
+
 ;: End the test phase `selfhost-lint-collector-begin-test-phase!` began: as
 ;: lint composes a source's production and test-phase checks, a test-phase
 ;: finding with the rule and span of an earlier one drops out.
@@ -2670,9 +2700,9 @@
 
 ;: `production` followed by the new findings of the test-phase check: the
 ;: text parsed with `test` enabled, prepared as its tests are built, with
-;: imports in the test-validation view. The production check tracks no
-;: unsafe, so its only error is a load or extra-tli one, which stays the
-;: reported error; otherwise the test phase decides, as when it ran alone. A
+;: imports in the test-validation view. A production check that reported an
+;: error (a load or extra-tli one, or any when it tracked unsafe blocks) stays
+;: the reported error; otherwise the test phase decides, as when it ran alone. A
 ;: production check skipped under a baseline stays reported as skipped.
 (define (selfhost-lint-with-test-phase
   [production : lint_core.LintFindings]
@@ -2938,8 +2968,9 @@
                   coverage
                   reborrow))]
             ;; `main`, `test`-deselected code or a production import the test
-            ;; view would hide: the production check, then the test phase. The source-position
-            ;; collectors and unused-unsafe run in the test phase, as before.
+            ;; view would hide: the production check, then the test phase. Both
+            ;; track unused-unsafe; the source-position collectors run in the
+            ;; test phase.
             [else
               (selfhost-lint-with-test-phase
                 (selfhost-lint-phase-findings
@@ -2950,7 +2981,7 @@
                   context
                   production-cfgs
                   cfgs
-                  false
+                  (> unknown-count 0)
                   observed?
                   baseline-file
                   (lint_manual_result.manual-result-scan-disabled)

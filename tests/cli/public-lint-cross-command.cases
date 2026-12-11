@@ -5,8 +5,8 @@
 #   finding, which lint still reports (#7428);
 # - recorded baseline debt: lint reports it with `"baseline":"recorded"`,
 #   check and build stay silent on it (#11366) and agree on the new findings;
-# - PR C: build does not yet report findings in inline-test bodies, nor the
-#   reliable findings after a compiler failure.
+# - package dead-code analysis needs sources outside the entry's closure, so
+#   only lint reports `dead-code`.
 do none
 target -
 opt -
@@ -112,6 +112,28 @@ file tb/src/helper.tl
   (attempt)
   unit)
 end-file
+file un/typelisp.pkg
+(package (name "root") (version "1") (kind "bin") (entry "src/main.tl")
+  (lint (rule unused-unsafe warn) (rule dead-code allow)))
+end-file
+file un/src/main.tl
+(import helper)
+(define (one) : i64 1)
+(define (main) : i64
+  (let [f : (-> i64) one] (unsafe (f))))
+(test one-is-one (helper.one) (one) unit)
+end-file
+file un/src/helper.tl
+(define (one) : i64 1)
+(define (apply [f : (-> i64)]) : i64
+  (unsafe (f)))
+(cfg test (define (test-helper [f : (-> i64)]) : i64
+  (unsafe (f))))
+(test in-body
+  (let [f : (-> i64) one] (unsafe (f)))
+  (test-helper one)
+  unit)
+end-file
 file rec/typelisp.pkg
 (package (name "root") (version "1") (kind "lib") (entry "src/main.tl")
   (lint (rule unused-variable warn)))
@@ -180,18 +202,23 @@ sh jq -c 'select(.baseline == "new")' "{{dir}}/bl/lint.n" > "{{dir}}/bl/lint-new
 same "{{dir}}/bl/lint-new.n" "{{dir}}/bl/check.n"
 same "{{dir}}/bl/lint-new.n" "{{dir}}/bl/build.n"
 sh grep -q 'fresh is never used' "{{dir}}/bl/check.n"
-# A finding in an inline-test body: check matches lint.
+# A finding in an inline-test body.
 step test-body
 sh sh "{{dir}}/xc.sh" "{{compiler}}" "{{dir}}/tb"
 same "{{dir}}/tb/lint.n" "{{dir}}/tb/check.n"
-# Known difference (PR C): build does not yet report test-body findings.
-sh test ! -s "{{dir}}/tb/build.n"
-# A type error in the entry: check still reports the reliable findings.
+same "{{dir}}/tb/lint.n" "{{dir}}/tb/build.n"
+# Unsafe blocks the syntax classifier cannot decide: in a test-only helper, in
+# a declaration no test reaches, and in the `main` of a source with tests.
+step test-phase-unsafe
+sh sh "{{dir}}/xc.sh" "{{compiler}}" "{{dir}}/un"
+same "{{dir}}/un/lint.n" "{{dir}}/un/check.n"
+same "{{dir}}/un/lint.n" "{{dir}}/un/build.n"
+sh jq -e -s 'map([(.primary.path | split("/") | last | split("\\") | last), .primary.start.line]) | sort == [["helper.tl",3],["helper.tl",5],["main.tl",4]]' "{{dir}}/un/lint.n" >/dev/null
+# A type error in the entry: the reliable findings follow it.
 step compiler-failure
 sh sh "{{dir}}/xc.sh" "{{compiler}}" "{{dir}}/rec"
 same "{{dir}}/rec/lint.n" "{{dir}}/rec/check.n"
-# Known difference (PR C): build prints no lint after a compiler failure.
-sh test ! -s "{{dir}}/rec/build.n"
+same "{{dir}}/rec/lint.n" "{{dir}}/rec/build.n"
 # Known difference: an entry that fails to parse withholds check's and build's
 # lint findings (#7428); lint still reports the other sources'.
 step entry-parse-error

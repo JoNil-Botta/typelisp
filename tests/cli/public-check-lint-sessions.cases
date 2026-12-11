@@ -1,8 +1,9 @@
 # Configured lint shares the sessions `check` and `build` already run
 # (#11444): `check` reports lint's findings inside inline-test code from its
 # own test-phase checks, a package's production source is loaded and
-# typechecked once, an up-to-date library build scans no lint source, and a
-# batch check retains nothing from one job to the next. Counts come from
+# typechecked once by either command, with inline tests and doctests too, an
+# up-to-date library build scans no lint source, and a batch check retains
+# nothing from one job to the next. Counts come from
 # `--message-format json-telemetry` phase records.
 do none
 target -
@@ -78,6 +79,9 @@ file pkg/src/main.tl
 (define (main-value) : i64 (helper.value 1))
 end-file
 file pkg/src/helper.tl
+;: ```typelisp
+;: (define (probe) : i64 1)
+;: ```
 (define (value [x : i64]) : i64 x)
 
 (test value-is-identity
@@ -86,19 +90,21 @@ file pkg/src/helper.tl
 end-file
 cwd pkg
 # One production load and one typecheck of the entry, though a reachable
-# source has inline tests; one lint scan of the closure and of each source.
+# source has inline tests and a doctest; one lint scan of the closure and of each source.
 step check-once
 exec "{{compiler}}" check --message-format json-telemetry > "{{dir}}/check.json"
 exit 0
 sh jq -e -s '[.[] | select(.kind == "compiler-phase" and .path == "src/main.tl") | .phase] == ["lint-scan","load","typecheck"]' "{{dir}}/check.json" >/dev/null
 sh jq -e -s '[.[] | select(.kind == "compiler-phase" and .phase == "lint-scan") | .path] == ["typelisp.pkg","src/helper.tl","src/main.tl"]' "{{dir}}/check.json" >/dev/null
-# A stale library build scans its lint sources and typechecks the entry once
-# per build attempt.
+# A stale library build does the same, its preflights included: each cache is
+# looked up once.
 step build-stale
 exec "{{compiler}}" build --message-format json-telemetry > "{{dir}}/stale.json"
 exit 0
-sh jq -e -s '[.[] | select(.kind == "compiler-phase" and .phase == "typecheck")] | length == 1' "{{dir}}/stale.json" >/dev/null
-sh jq -e -s 'any(.[]; .kind == "compiler-phase" and .phase == "lint-scan")' "{{dir}}/stale.json" >/dev/null
+sh jq -e -s '[.[] | select(.kind == "compiler-phase" and .phase == "load") | .path] == ["src/main.tl"]' "{{dir}}/stale.json" >/dev/null
+sh jq -e -s '[.[] | select(.kind == "compiler-phase" and .phase == "typecheck") | .path] == ["src/main.tl","src/helper.tl.doctest.1"]' "{{dir}}/stale.json" >/dev/null
+sh jq -e -s '[.[] | select(.kind == "compiler-phase" and .phase == "lint-scan") | .path] == ["typelisp.pkg","src/helper.tl","src/main.tl"]' "{{dir}}/stale.json" >/dev/null
+sh jq -e -s '[.[] | select(.kind == "compiler-cache") | .cache] == ["prebuilt-stdlib","package-library"]' "{{dir}}/stale.json" >/dev/null
 # An up-to-date build scans nothing for lint and checks nothing.
 step build-fresh
 exec "{{compiler}}" build --message-format json-telemetry > "{{dir}}/fresh.json"
@@ -109,18 +115,118 @@ step build-fresh-human
 exec "{{compiler}}" build > "{{dir}}/fresh.out"
 exit 0
 sh grep -q '^Fresh ' "{{dir}}/fresh.out"
-# An archive predicted fresh that its load proves stale is rebuilt with the
-# lint scanned, exactly as a stale build is.
+# An archive predicted fresh that its load proves stale is loaded once more
+# with the lint scanned, then built exactly as a stale build is.
 step build-mispredicted
 sh printf x >> "{{dir}}/pkg/$(sed -n 's/^Fresh //p' "{{dir}}/fresh.out")"
 exec "{{compiler}}" build --message-format json-telemetry > "{{dir}}/rescan.json"
 exit 0
-sh jq -e -s '[.[] | select(.kind == "compiler-phase" and .phase == "typecheck")] | length == 1' "{{dir}}/rescan.json" >/dev/null
-sh jq -e -s 'any(.[]; .kind == "compiler-phase" and .phase == "lint-scan")' "{{dir}}/rescan.json" >/dev/null
+sh jq -e -s '[.[] | select(.kind == "compiler-phase" and .phase == "load") | .path] == ["src/main.tl","src/main.tl"]' "{{dir}}/rescan.json" >/dev/null
+sh jq -e -s '[.[] | select(.kind == "compiler-phase" and .phase == "typecheck") | .path] == ["src/main.tl","src/helper.tl.doctest.1"]' "{{dir}}/rescan.json" >/dev/null
+sh jq -e -s '[.[] | select(.kind == "compiler-phase" and .phase == "lint-scan") | .path] == ["typelisp.pkg","src/helper.tl","src/main.tl"]' "{{dir}}/rescan.json" >/dev/null
+sh jq -e -s '[.[] | select(.kind == "compiler-cache") | [.cache, .result]] | length == 2 and .[1] == ["package-library","miss"]' "{{dir}}/rescan.json" >/dev/null
 step build-mispredicted-fresh-again
 exec "{{compiler}}" build
 exit 0
 stdout contains Fresh
+# A binary checks its program inside its one lowering.
+step build-binary
+sh sed 's/(kind "lib")/(kind "bin")/' "{{dir}}/pkg/typelisp.pkg" > "{{dir}}/bin.pkg" && cp "{{dir}}/bin.pkg" "{{dir}}/pkg/typelisp.pkg"
+sh sed 's/(main-value)/(main)/' "{{dir}}/pkg/src/main.tl" > "{{dir}}/bin.tl" && cp "{{dir}}/bin.tl" "{{dir}}/pkg/src/main.tl"
+exec "{{compiler}}" build --message-format json-telemetry > "{{dir}}/binary.json"
+exit 0
+sh jq -e -s '[.[] | select(.kind == "compiler-phase" and .path == "src/main.tl") | .phase | select(. == "lint-scan" or . == "load" or . == "lower" or . == "typecheck")] == ["lint-scan","load","lower"]' "{{dir}}/binary.json" >/dev/null
+
+# `build` runs its preflights after its production check, as `check` does, and
+# publishes nothing that fails one: a production type error wins over a failing
+# inline test, a failing inline test over the lint, and a failing doctest
+# follows the lint.
+case build-package-preflight-order
+file pkg/typelisp.pkg
+(package (name "root") (version "1") (kind "lib") (entry "src/main.tl")
+  (lint (rule unused-variable warn)))
+end-file
+file pkg/src/main.tl
+(import helper)
+
+(define (main-value) : i64 (helper.value 1))
+end-file
+file pkg/src/helper.tl
+;: ```typelisp
+;: (define (probe) : i64 true)
+;: ```
+(define (value [x : i64]) : i64 (let [quiet : i64 2] x))
+
+(test value-is-identity
+  (let [inside : i64 (value 1)] unit))
+end-file
+file type-error.tl
+(import helper)
+
+(define (main-value) : i64 (helper.value "text"))
+end-file
+cwd pkg
+step doctest-fails
+exec "{{compiler}}" build 2> "{{dir}}/doctest.err"
+exit 1
+stdout empty
+sh awk '/quiet is never used/ { q = NR } /inside is never used/ { i = NR } /doc tests failed/ { d = NR } END { exit !(q && i && d && q < d && i < d) }' "{{dir}}/doctest.err"
+sh test -z "$(ls "{{dir}}/pkg/target/dev")"
+step inline-test-fails
+sh cp "{{dir}}/pkg/src/helper.tl" "{{dir}}/helper.tl" && sed 's/(value 1)/(value true)/' "{{dir}}/helper.tl" > "{{dir}}/pkg/src/helper.tl"
+exec "{{compiler}}" build
+exit 1
+stdout empty
+stderr contains inline preflight failed
+stderr not-contains never used
+stderr not-contains doc tests failed
+sh test -z "$(ls "{{dir}}/pkg/target/dev")"
+step type-error-wins
+sh cp "{{dir}}/type-error.tl" "{{dir}}/pkg/src/main.tl"
+exec "{{compiler}}" build 2> "{{dir}}/type.err"
+exit 1
+stdout empty
+sh awk '/type mismatch/ { t = NR } /quiet is never used/ { q = NR } /preflight failed/ { exit 1 } END { exit !(t && q && t < q) }' "{{dir}}/type.err"
+
+# One process builds a linted dependency, its preflights and then the linted
+# root: the root's lint policy outlives the dependency's session.
+case build-lint-serial-packages
+if-host linux
+file config/typelisp/config.json
+{"version":1,"jobs":1}
+end-file
+file pkg/typelisp.pkg
+(package (name "root") (version "1") (kind "bin") (entry "src/main.tl")
+  (dependencies (dep "dep")) (lint (rule unused-variable warn)))
+end-file
+file pkg/src/main.tl
+(import dep.src.lib as dep)
+;: ```typelisp
+;: (import dep.src.lib as dep)
+;: (define (probe) : i64 (dep.value))
+;: ```
+(define (main) : i64 (let [root-unused : i64 2] (dep.value)))
+(test uses-dep (dep.value) unit)
+end-file
+file pkg/dep/typelisp.pkg
+(package (name "dep") (version "1") (kind "lib") (entry "src/lib.tl")
+  (lint (rule unused-variable warn)))
+end-file
+file pkg/dep/src/lib.tl
+;: ```typelisp
+;: (define (probe) : i64 1)
+;: ```
+(define (value) : i64 (let [dep-unused : i64 2] 0))
+(test value-runs (value) unit)
+end-file
+cwd pkg
+step build
+exec env XDG_CONFIG_HOME="{{dir}}/config" "{{compiler}}" build
+exit 0
+stdout contains Built target/dev/root
+stderr contains dep-unused is never used
+stderr contains root-unused is never used
+end-if
 
 # The production check runs first: a type error in the entry is the status
 # authority over a failing inline test, which is not run.

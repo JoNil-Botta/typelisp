@@ -1542,8 +1542,7 @@ stderr contains error[E0305]: compiler-load: import
 stderr contains {{each}}.tl:
 
 # One recorded holder per module identity. The compiler is also reached by bare
-# name through PATH: there the doctest worker cannot start, so the emit load
-# itself must reject these programs.
+# name through PATH. The build's one load must reject these programs.
 case package-dependency-module-holder-conflict
 opt -
 each local-after-closure-entry local-before-entry nonentry-before-local selected-nonentry

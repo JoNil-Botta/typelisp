@@ -20744,7 +20744,7 @@
           [(List (slice (Sym key _) (Sym subject _) value) _)
             (let
               [kind : String (compiler-load-symbol-text key)]
-              [name : String (compiler-load-symbol-text subject)]
+              [name : String (compiler-load-manifest-owned-syntax-text subject)]
               (cond
                 [(string.eq kind "baseline")
                   (let

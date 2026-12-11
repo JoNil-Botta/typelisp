@@ -795,29 +795,68 @@
         (lint_driver_core.selfhost-lint-collector-text (& owned) 0)]
       (selfhost-check-lint-report lint owned (& path) (& text)))))
 
-;: The observers of the test-phase checks of the collected `sources` with
-;: inline tests, each counting facts for its own source alone, as lint's
-;: test phase does. Their facts live in `facts-arena`.
-(define (selfhost-check-test-phase-observers
+;: The test-phase checks of `sources`, the package's with inline tests, whose
+;: findings join `collector`. Each counts facts for its own source alone, as
+;: lint's test phase does. `cfgs` and `graph-cfgs` carry no `test`.
+(define (selfhost-check-package-test-phase!
   [lint : (& SelfhostCheckLint)]
-  [collector : (& lint_driver_core.SelfhostLintMustUseCollector)]
+  [collector : (&mut lint_driver_core.SelfhostLintMustUseCollector)]
   [sources : (& svec.Vec)]
-  [facts-arena : i64])
-  (:cold) : test_cli_core.TlTestInlineObserve
+  [stdlib-roots : (& svec.Vec)]
+  [manifest-dir : (& str)]
+  [package-name : (& str)]
+  [deps : (& compiler_load.CompilerPkgDeps)]
+  [cfgs : sym_i64_env.SymI64Env]
+  [graph-cfgs : sym_i64_env.SymI64Env]
+  [graph-roots : (& svec.Vec)]
+  [cache-scope-prefix : (& str)])
+  (:cold) : i64
+  (lint_driver_core.selfhost-lint-collector-begin-test-phase! collector)
   (let
-    [entries : (__tl_dyn-array test_cli_core.TlTestInlineSourceObserver)
-      (__tl_make-array test_cli_core.TlTestInlineSourceObserver 0)]
+    [facts-arena : arena.Arena (arena.make)]
+    [inline : (__tl_dyn-array test_cli_core.TlTestInlineSource)
+      (__tl_make-array test_cli_core.TlTestInlineSource 0)]
     (for [index (iterator.range 0 (svec.len sources))]
       (let
-        [path : String
-          (compiler_load.compiler-load-normalize-path
-            (svec.get sources index ""))]
+        [source : String (svec.get sources index "")]
+        [path : String (compiler_load.compiler-load-normalize-path (& source))]
         (__tl_array-push!
-          entries
-          (test_cli_core.TlTestInlineSourceObserver
-            (string.copy (& path))
-            (selfhost-check-source-observer lint collector facts-arena (& path))))))
-    (test_cli_core.TlTestInlineObserve.Observed entries)))
+          inline
+          (test_cli_core.TlTestInlineSource
+            source
+            (selfhost-check-source-observer
+              lint
+              collector
+              (arena.raw-handle facts-arena)
+              (& path))
+            (lint_driver_core.selfhost-lint-collector-tracks-unsafe?
+              collector
+              (& path))
+            (__tl_make-array ast.AstSourceSpan 0)))))
+    (let
+      [status : i64
+        (test_cli_core.tltest-inline-typecheck-package-sources-with-cfg
+          (&mut inline)
+          (svec.clone-vec stdlib-roots)
+          (string.copy manifest-dir)
+          (string.copy package-name)
+          (compiler_load.clone-compiler-pkg-deps deps)
+          cfgs
+          graph-cfgs
+          graph-roots
+          (string.copy cache-scope-prefix))]
+      (arena.destroy-safe! facts-arena)
+      (for [index (iterator.range 0 (array-length inline))]
+        (when
+          (array-ref inline index).track-unsafe
+          (lint_driver_core.selfhost-lint-collector-test-phase-unsafe!
+            collector
+            (&
+              (compiler_load.compiler-load-normalize-path
+                (& (array-ref inline index).path)))
+            (& (array-ref inline index).unused-unsafe))))
+      (lint_driver_core.selfhost-lint-collector-finish-test-phase! collector)
+      status)))
 
 ;; What a package's production check leaves its preflights, owned by the
 ;; command's arena: whether it passed, and the paths and package sources it
@@ -987,14 +1026,17 @@
             (cdiag.compiler-diagnostic-list-box-shared-view diag))])
       (SelfhostCheckPackageProduction passed reachable sources))))
 
-(define (selfhost-check-package-has-inline-tests? [sources : (& svec.Vec)])
-  (:cold) : bool
-  (for [index (iterator.range 0 (svec.len sources))]
-    (when
-      (test_cli_core.tltest-source-has-inline-tests?
-        (svec.get sources index ""))
-      (return true)))
-  false)
+(define (selfhost-check-package-inline-sources [sources : (& svec.Vec)])
+  (:cold) : svec.Vec
+  (let
+    [out : svec.Vec (svec.new)]
+    (for [index (iterator.range 0 (svec.len sources))]
+      (let
+        [source : String (svec.get sources index "")]
+        (when
+          (test_cli_core.tltest-source-has-inline-tests? (& source))
+          (svec.push-ref! (&mut out) source))))
+    out))
 
 (define (selfhost-check-package
   [manifest-path : String]
@@ -1123,24 +1165,18 @@
         (let
           ;; Each test-bearing source's test-phase check adds its own
           ;; findings, as lint's does.
-          [_test-phase : unit
-            (lint_driver_core.selfhost-lint-collector-begin-test-phase!
-              (&mut collector))]
-          [test-facts : arena.Arena (arena.make)]
-          [test-observers : test_cli_core.TlTestInlineObserve
-            (selfhost-check-test-phase-observers
-              (& lint)
-              (& collector)
-              (& sources)
-              (arena.raw-handle test-facts))]
+          [inline-sources : svec.Vec
+            (selfhost-check-package-inline-sources (& sources))]
           [inline-status : i64
-            (if (selfhost-check-package-has-inline-tests? (& sources))
-              (test_cli_core.tltest-inline-typecheck-package-sources-with-cfg
-                sources
-                (svec.clone-vec (& options.stdlib-bindings))
-                (string.copy (& manifest-dir))
-                (string.copy (& manifest.name))
-                (compiler_load.clone-compiler-pkg-deps (& test-deps))
+            (if (> (svec.len (& inline-sources)) 0)
+              (selfhost-check-package-test-phase!
+                (& lint)
+                (&mut collector)
+                (& inline-sources)
+                (& options.stdlib-bindings)
+                (& manifest-dir)
+                (& manifest.name)
+                (& test-deps)
                 (compiler_load.compiler-pkg-graph-cfgs
                   (target_cfg.clone-compiler-target-cfg
                     (& options.values.target))
@@ -1152,13 +1188,8 @@
                   (& cli-options.cfgs)
                   cli-options.debug)
                 (& cli-options.stdlib-roots)
-                "typecheck-prefix-inline-check-package"
-                test-observers)
+                "typecheck-prefix-inline-check-package")
               0)]
-          [_test-facts : unit (arena.destroy-safe! test-facts)]
-          [_test-phase-end : unit
-            (lint_driver_core.selfhost-lint-collector-finish-test-phase!
-              (&mut collector))]
           (when (!= inline-status 0) (return inline-status))
           (let
             ;; Lint findings follow the entry check's advisories; a

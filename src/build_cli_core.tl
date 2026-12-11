@@ -801,7 +801,7 @@
     [(string.eq field "arg") (fs.string-vector-push! (&mut set.args) value)]
     [else (cli_option.cli-args-fail! args "build: invalid worker link field")]))
 
-;; Parse the private `--package-worker` / `--package-doctest-worker` protocol.
+;; Parse the private `--package-worker` protocol.
 (define (build-package-worker-origin
   [args : (& cli_option.CliArgs)]
   [index : i64]) : load.ResultResolvedCompilerOrigin
@@ -7743,7 +7743,7 @@
     [cfgs : sym_i64_env.SymI64Env]
     [stdlib-roots : (& cli_svec.Vec)]
     [session : (&mut BuildPackageLintSession)]
-    [lint : (& check_cli_core.SelfhostCheckLint)])
+    [request : (& BuildPackageEmitRequest)])
     (:cold) : i64
     (let
       [cfg-digest : String (build-package-runtime-cfg-digest cfgs)]
@@ -7780,12 +7780,12 @@
         (match (& lowered)
           [(Ok _ _ _ _ _ _ lower-state)
             (when
-              (build-package-lint-gate! session lint (& entry-path))
+              (build-package-lint-gate! session request)
               (compiler_driver_core.compiler-driver-release-lower-arenas-after-emit!
                 lower-state)
               (build-package-runtime-scope-release! scope)
               (return 1))]
-          [(Err _ _) unit])]
+          [(Err _ _) (build-package-lint-check-end! session false)])]
       ;; Archive members may reference runtime entry points absent from the
       ;; consumer's IR. Preserve the runtime when linking those members.
       [_archive-runtime : unit
@@ -7860,6 +7860,9 @@
           (events.report-error message)
           1]
         [(Ok asm)
+          (let
+            [status : i64 (build-package-preflight! session request)]
+            (when (!= status 0) (return status)))
           (build-package-finish-assembly-fresh-artifacts
             debug
             tools
@@ -8564,6 +8567,33 @@
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  ;: Run the staged library's preflights, then stage the lint stamp: the
+  ;: archive commits with the warnings it published, so a fresh archive under
+  ;: the same lint replays them.
+  (define (build-package-lib-validate-staged!
+    [session : (&mut BuildPackageLintSession)]
+    [request : (& BuildPackageEmitRequest)]
+    [stage : (& BuildPackageStagePaths)])
+    (:cold) : i64
+    (let
+      [status : i64 (build-package-preflight! session request)]
+      (when
+        (or
+          (!= status 0)
+          request.interface-only
+          (string.eq (& request.lint-stamp) ""))
+        (return status)))
+    (match (build_run_core.source-tool-write-file
+      (& stage.lint)
+      (& (str_cat.str-cat-scoped request.lint-stamp session.rendered))
+      "build: failed to stage package lint stamp")
+      [(Ok) 0]
+      [(Err message)
+        (events.report-error message)
+        1])))
+
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (define (build-package-emit-lib-tli!
     [scope : compiler_driver_core.CompilerDriverPackageRuntimeScope]
     [request : (& BuildPackageEmitRequest)]
@@ -8690,6 +8720,7 @@
                       (& (__tl-box-place diagnostics)))))]
               (tc_core.tc-global-call-effects-finish! job)
               (tc_core.tc-checked-let-binding-facts-finish! let-facts)
+              (build-package-lint-check-end! session false)
               (build-package-runtime-scope-release! scope)
               (build-package-lib-clean-mods-dir! (& mods-dir))
               (build-package-clean-stage (& stage))
@@ -8699,35 +8730,13 @@
             ;; A denied lint result stops the library before extraction,
             ;; lowering, or any staged artifact is committed.
             (when
-              (build-package-lint-gate!
-                session
-                (& request.lint)
-                (& request.entry-path))
+              (build-package-lint-gate! session request)
               (tc_core.tc-global-call-effects-finish! job)
               (tc_core.tc-checked-let-binding-facts-finish! let-facts)
               (build-package-runtime-scope-release! scope)
               (build-package-lib-clean-mods-dir! (& mods-dir))
               (build-package-clean-stage (& stage))
               (return 1))
-            ;; The archive commits with the warnings it published, so a
-            ;; fresh archive under the same lint replays them.
-            (when
-              (and
-                (not request.interface-only)
-                (> (string.string-length (& request.lint-stamp)) 0))
-              (match (build_run_core.source-tool-write-file
-                (& stage.lint)
-                (& (str_cat.str-cat-scoped request.lint-stamp session.rendered))
-                "build: failed to stage package lint stamp")
-                [(Ok) unit]
-                [(Err message)
-                  (tc_core.tc-global-call-effects-finish! job)
-                  (tc_core.tc-checked-let-binding-facts-finish! let-facts)
-                  (build-package-runtime-scope-release! scope)
-                  (build-package-lib-clean-mods-dir! (& mods-dir))
-                  (build-package-clean-stage (& stage))
-                  (events.report-error message)
-                  (return 1)]))
             (tc_core.tc-checked-let-binding-facts-freeze! let-facts)
             (let
               ;; Capture the expanded program: a `: Decls` or `: Module`
@@ -8914,6 +8923,17 @@
                                       "build: failed to write package tli: "
                                       (io.error-message err)))
                                   (return 1)]))])
+                        (let
+                          [status : i64
+                            (build-package-lib-validate-staged!
+                              session
+                              request
+                              (& stage))]
+                          (when
+                            (!= status 0)
+                            (build-package-lib-clean-mods-dir! (& mods-dir))
+                            (build-package-clean-stage (& stage))
+                            (return status)))
                         (match code
                           [(Emitted emitted)
                             (build-package-lib-finish-archive!
@@ -8936,83 +8956,6 @@
                               (& (cli_svec.new))
                               tlci-text
                               has-tlci)]))]))))])))))
-
-(define (build-package-doctest-paths
-  [owner : (& str)]
-  [paths : ast.AstDeclPathList])
-  (:cold) : ast.AstDeclPathList
-  (let
-    [owner-id : i64
-      (ast.ast-decl-path-list-owner-id
-        (& paths)
-        0
-        cbi.compiler-builtin-id-fix-empty)]
-    [provenance-id : i64
-      (ast.ast-decl-path-list-provenance-id
-        (& paths)
-        0
-        cbi.compiler-builtin-id-fix-empty)]
-    (match (ast.ast-decl-path-list-step paths)
-      [(Nil) (ast.ast-decl-path-list-new)]
-      [(Cons path rest)
-        (let
-          [tail : ast.AstDeclPathList (build-package-doctest-paths owner rest)]
-          (if (build-package-tlci-stdlib-path? owner path)
-            tail
-            (ast.ast-decl-path-list-prepend-builder-with-owner-and-provenance-id
-              path
-              owner-id
-              provenance-id
-              tail)))])))
-
-(define (build-package-closure-doctest-status
-  [owner : String]
-  [entry-path : String]
-  [target : be_state.CompilerBackendTarget]
-  [profile : pkg_profile.PackageProfile]
-  [stdlib-roots : cli_svec.Vec]
-  [cfg-names : (& cfg-names cli_svec.Vec)]
-  [graph-cfgs : (& cfg_core.CompilerCfgSnapshot)]
-  [graph-roots : (& cli_svec.Vec)]
-  [manifest-dir : String]
-  [deps : load.CompilerPkgDeps]
-  [emit-entry : bool]
-  [debug? : bool])
-  (:cold) : i64
-  (load.compiler-load-session-set-package-profile!
-    (load.compiler-load-serial-test-session-state)
-    profile)
-  (match (compiler_driver_core.compiler-driver-load-package-discovery-paths
-    entry-path
-    target
-    cfg-names
-    graph-cfgs
-    graph-roots
-    (& stdlib-roots)
-    (& manifest-dir)
-    (& deps)
-    emit-entry
-    true
-    debug?)
-    [(Err diag)
-      (events.report-error
-        (compiler_driver_core.compiler-driver-emit-or-render-source-diagnostic
-          (deref diag)))
-      1]
-    [(Ok paths)
-      (doc_test.doc-test-report-status
-        (doc_test.doc-test-typecheck-package-paths-with-roots-and-cfg
-          (build-package-doctest-paths (& owner) paths)
-          stdlib-roots
-          manifest-dir
-          deps
-          (compiler_check_core.compiler-check-package-config
-            (compiler_driver_core.compiler-driver-target-cfgs-with-debug
-              target
-              (target_cfg.compiler-target-user-cfgs cfg-names)
-              debug?)
-            (cfg_core.compiler-cfg-snapshot-to-env graph-cfgs)
-            (cli_svec.clone-vec graph-roots))))]))
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
@@ -9102,30 +9045,17 @@
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
-  (defenum ResultBuildPackageEmit
+  (defenum ResultBuildPackageAttempt
     (Finished i64)
-    (Preflight cli_svec.Vec bool)
     ;; The archive predicted fresh was stale: retry with the lint scanned.
     (Rescan)))
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
-  (define (clone-result-build-package-emit
-    [value : (& value ResultBuildPackageEmit)])
-    (:cold) : ResultBuildPackageEmit
-    (match value
-      [(Finished status) (Finished status)]
-      [(Preflight inline-sources doctests)
-        (Preflight (cli_svec.clone-vec inline-sources) doctests)]
-      [(Rescan) (Rescan)])))
-
-(cfg
-  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
-  (define (build-package-emit-attempt-unlocked
+  (define (build-package-emit-attempt
     [request : (& BuildPackageEmitRequest)]
-    [check-closure : bool]
     [predict : bool])
-    (:cold) : ResultBuildPackageEmit
+    (:cold) : ResultBuildPackageAttempt
     (let
       [home : arena.Arena (arena.current)]
       (with-scratch
@@ -9136,7 +9066,7 @@
               (compiler_driver_core.compiler-driver-package-runtime-scope-new-with-paths
                 home
                 (& request.invocation)))]
-          [result : ResultBuildPackageEmit
+          [result : ResultBuildPackageAttempt
             (in-arena
               home
               (unsafe
@@ -9144,16 +9074,21 @@
                 (build-package-emit-one-in-runtime-scope
                   (owned_view.compiler-owned-shared-view scope)
                   request
-                  check-closure
                   predict)))]
           (unsafe
             ;; unsafe: restores the enclosing load session before the scratch arena ends
-            (match (& result)
-              [(Preflight _ _)
-                (compiler_driver_core.compiler-driver-package-runtime-scope-release!
-                  scope)]
-              [_ (build-package-runtime-scope-release! scope)]))
+            (build-package-runtime-scope-release! scope))
           result)))))
+
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (define (build-package-emit-attempts
+    [request : (& BuildPackageEmitRequest)]
+    [predict : bool])
+    (:cold) : i64
+    (match (build-package-emit-attempt request predict)
+      [(Finished status) status]
+      [(Rescan) (build-package-emit-attempts request false)])))
 
 (define (build-package-profile-lock-path [output-dir : (& str)])
   (:cold) : String
@@ -9161,14 +9096,12 @@
 
 ;; Each package profile shares its artifact names across compiler processes.
 ;; Keep the guard beside the profile directory so clean can remove its outputs.
-;; Hold it from freshness through publication, with preflight workers between
-;; attempts.
+;; Hold it from freshness through publication.
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
-  (define (build-package-emit-attempt
-    [request : (& BuildPackageEmitRequest)]
-    [check-closure : bool])
-    (:cold) : ResultBuildPackageEmit
+  (define (build-package-emit-one-with-surface
+    [request : (& BuildPackageEmitRequest)])
+    (:cold) : i64
     (let
       [output-dir : String (fs.dirname (& request.artifact-path))]
       [guard : String (build-package-profile-lock-path (& output-dir))]
@@ -9180,32 +9113,24 @@
               (str_cat.str-cat
                 "build: lock package artifact directory: "
                 (io.error-message error)))
-            (return (Finished 1))])]
-      [result : ResultBuildPackageEmit
+            (return 1)])]
+      [status : i64
         (if (build-mkdir-ok? (& output-dir))
-          (match (build-package-emit-attempt-unlocked
-            request
-            check-closure
-            true)
-            [(Rescan)
-              (build-package-emit-attempt-unlocked request check-closure false)]
-            [(Finished status) (Finished status)]
-            [(Preflight inline-sources doctests)
-              (Preflight inline-sources doctests)])
+          (build-package-emit-attempts request true)
           (begin
             (events.report-error
               (str_cat.str-cat
                 "build: failed to create package output directory "
                 output-dir))
-            (Finished 1)))]
+            1))]
       (match (fs.file-lock-release lock)
-        [(OkIoUnit) result]
+        [(OkIoUnit) status]
         [(ErrIoUnit error)
           (events.report-error
             (str_cat.str-cat
               "build: unlock package artifact directory: "
               (io.error-message error)))
-          (Finished 1)]))))
+          1]))))
 
 (define (build-package-finish-job!
   [name : (& str)]
@@ -9228,93 +9153,57 @@
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
-  (define (build-package-emit-one-with-surface
-    [request : (& BuildPackageEmitRequest)])
-    (:cold) : i64
-    (match (build-package-emit-attempt request request.validate-tests)
-      [(Finished status) status]
-      [(Preflight inline-sources doctests)
-        (let
-          [inline-status : i64
-            (test_cli_core.tltest-inline-typecheck-package-sources-with-cfg
-              inline-sources
-              (cli_svec.clone-vec (& request.resolved.stdlib-bindings))
-              (string.copy (& request.manifest-dir))
-              (string.copy (& request.manifest.name))
-              (load.clone-compiler-pkg-deps (& request.validation-deps))
-              (cfg_core.compiler-cfg-snapshot-to-env (& request.compile-cfgs))
-              (cfg_core.compiler-cfg-snapshot-to-env (& request.graph-cfgs))
-              (& request.graph-roots)
-              "typecheck-prefix-inline-build-package"
-              test_cli_core.TlTestInlineObserve.Unobserved)]
-          (when (not (= inline-status 0)) (return inline-status))
-          (compiler_driver_core.compiler-driver-reset-file-state!)
-          (ci.intern-persistent-arena-reset!)
-          (when
-            doctests
-            (let
-              [status : i64
-                (build-package-run-doctest-worker
-                  (& request.resolved)
-                  (string.copy (& request.manifest-path))
-                  ;; The worker receives the exact validation view.
-                  (&
-                    (build-package-manifest-with-deps
-                      (load.clone-compiler-pkg-manifest (& request.manifest))
-                      (load.clone-compiler-pkg-deps (& request.validation-deps))))
-                  (& request.graph-cfgs)
-                  (& request.graph-roots)
-                  (& request.invocation))]
-              (when (not (= status 0)) (return status))
-              (compiler_driver_core.compiler-driver-reset-file-state!)
-              (ci.intern-persistent-arena-reset!)))
-          (match (build-package-emit-attempt request false)
-            [(Finished status) status]
-            [(or (Preflight _ _) (Rescan))
-              (events.report-error "build: package preflight did not complete")
-              1]))]
-      [(Rescan)
-        (events.report-error "build: package lint rescan did not complete")
-        1])))
-
-(cfg
-  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   ;; One artifact's observed production check: the observer installed on
   ;; its typecheck job and lint's collector.
   (defstruct BuildPackageLintSession
     (state compiler_check_core.CompilerCheckObserverState)
     (collector lint_driver_core.SelfhostLintMustUseCollector)
-    ;; The published findings as the lint stamp stores them, once the gate
-    ;; passed.
+    ;; The published findings as the lint stamp stores them.
     (rendered String)
     ;; Whether a configured lint skipped its scan for an archive predicted
     ;; fresh.
-    (pending bool)))
+    (pending bool)
+    ;; Whether the findings are printed, or withheld for a failed inline test.
+    (settled bool)
+    ;; The reachable package sources with inline tests, and every reachable
+    ;; path when one has doctests: the preflights left to run before the
+    ;; staged artifact is published.
+    (inline-sources cli_svec.Vec)
+    (doctest-paths ast.AstDeclPathList)))
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
-  ;: End the artifact's check and publish its configured lint result:
-  ;: warnings are printed, and true means the policy denies it, so the
-  ;: caller commits nothing.
-  (define (build-package-lint-gate!
+  ;: End the production check the session observed, while its scope is live.
+  (define (build-package-lint-check-end!
     [session : (&mut BuildPackageLintSession)]
-    [lint : (& check_cli_core.SelfhostCheckLint)]
-    [path : (& str)])
-    (:cold) : bool
+    [checked? : bool])
+    (:cold) : unit
     (compiler_check_core.compiler-check-observer-finish!
       (replace!
         session.state
         compiler_check_core.CompilerCheckObserverState.Idle))
     (lint_driver_core.selfhost-lint-collector-finish-unsafe!
       (&mut session.collector)
-      true)
+      checked?)))
+
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  ;: Publish the configured lint result once: its findings are printed, and
+  ;: true means the policy denies it.
+  (define (build-package-lint-publish!
+    [session : (&mut BuildPackageLintSession)]
+    [request : (& BuildPackageEmitRequest)])
+    (:cold) : bool
+    (when session.settled (return false))
+    (set! session.settled true)
     (let
       [report : check_cli_core.SelfhostCheckLintReport
         (check_cli_core.selfhost-check-package-lint-report
-          lint
+          (& request.lint)
           (replace!
             session.collector
-            (lint_driver_core.selfhost-lint-must-use-collector path)))]
+            (lint_driver_core.selfhost-lint-must-use-collector
+              (& request.entry-path))))]
       (check_cli_core.selfhost-check-print-lint
         (string.copy (& report.rendered)))
       (set! session.rendered (build-package-lint-stamp-findings (& report)))
@@ -9322,12 +9211,107 @@
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (define (build-package-preflight-pending?
+    [session : (& BuildPackageLintSession)])
+    (:cold) : bool
+    (or
+      (> (cli_svec.len (& session.inline-sources)) 0)
+      (> (ast.ast-decl-path-list-len (& session.doctest-paths)) 0))))
+
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  ;: End the artifact's passed production check; true means its lint result is
+  ;: denied, so the caller emits nothing. Findings in inline tests join the
+  ;: result, so with a preflight to run it is published there instead.
+  (define (build-package-lint-gate!
+    [session : (&mut BuildPackageLintSession)]
+    [request : (& BuildPackageEmitRequest)])
+    (:cold) : bool
+    (build-package-lint-check-end! session true)
+    (if (build-package-preflight-pending? session)
+      false
+      (build-package-lint-publish! session request))))
+
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  ;: Check the package's inline tests and doctests as `check` does, after its
+  ;: production check and emission, whose scope has retired, and before the
+  ;: staged artifact is published. The artifact's lint is published between
+  ;: them; a denied result fails the build after the doctests.
+  (define (build-package-preflight!
+    [session : (&mut BuildPackageLintSession)]
+    [request : (& BuildPackageEmitRequest)])
+    (:cold) : i64
+    (unless (build-package-preflight-pending? session) (return 0))
+    (when
+      (> (cli_svec.len (& session.inline-sources)) 0)
+      (let
+        [status : i64
+          (check_cli_core.selfhost-check-package-test-phase!
+            (& request.lint)
+            (&mut session.collector)
+            (& session.inline-sources)
+            (& request.resolved.stdlib-bindings)
+            (& request.manifest-dir)
+            (& request.manifest.name)
+            (& request.validation-deps)
+            (cfg_core.compiler-cfg-snapshot-to-env (& request.compile-cfgs))
+            (cfg_core.compiler-cfg-snapshot-to-env (& request.graph-cfgs))
+            (& request.graph-roots)
+            "typecheck-prefix-inline-build-package")]
+        (when
+          (!= status 0)
+          ;; As in `check`, the failed test is the report.
+          (set! session.settled true)
+          (return status))))
+    (let
+      [denied : bool (build-package-lint-publish! session request)]
+      [status : i64
+        (if (= (ast.ast-decl-path-list-len (& session.doctest-paths)) 0)
+          0
+          (build-package-doctest-status
+            request
+            (replace! session.doctest-paths (ast.ast-decl-path-list-new))))]
+      (compiler_driver_core.compiler-driver-reset-file-state!)
+      (ci.intern-persistent-arena-reset!)
+      (if (and denied (= status 0))
+        1
+        status))))
+
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  ;: Typecheck the doctests of the package sources among `paths`.
+  (define (build-package-doctest-status
+    [request : (& BuildPackageEmitRequest)]
+    [paths : ast.AstDeclPathList])
+    (:cold) : i64
+    (compiler_driver_core.compiler-driver-reset-file-state!)
+    (ci.intern-persistent-arena-reset!)
+    (load.compiler-load-session-set-package-profile!
+      (load.compiler-load-serial-test-session-state)
+      (pkg_profile.clone-package-profile (& request.resolved.values.profile)))
+    (doc_test.doc-test-report-status
+      (doc_test.doc-test-typecheck-package-paths-with-roots-and-cfg
+        paths
+        (cli_svec.clone-vec (& request.resolved.stdlib-bindings))
+        (string.copy (& request.manifest-dir))
+        (load.clone-compiler-pkg-deps (& request.validation-deps))
+        (compiler_check_core.compiler-check-package-config
+          (build-package-compile-cfgs
+            (be_state.clone-compiler-backend-target (& request.target))
+            false
+            (& request.resolved.values.cfgs)
+            request.resolved.values.debug)
+          (cfg_core.compiler-cfg-snapshot-to-env (& request.graph-cfgs))
+          (cli_svec.clone-vec (& request.graph-roots)))))))
+
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (define (build-package-emit-one-in-runtime-scope
     [scope : compiler_driver_core.CompilerDriverPackageRuntimeScope]
     [request : (& BuildPackageEmitRequest)]
-    [check-closure : bool]
     [predict : bool])
-    (:cold) : ResultBuildPackageEmit
+    (:cold) : ResultBuildPackageAttempt
     (let
       ;; As `check` lints its package: a configured lint collects every
       ;; package source the one check reaches. When the library archive
@@ -9358,27 +9342,35 @@
               (& collector)
               (arena.raw-handle facts-arena))))]
       [session : BuildPackageLintSession
-        (BuildPackageLintSession state collector "" pending)]
+        (BuildPackageLintSession
+          state
+          collector
+          ""
+          pending
+          false
+          (cli_svec.new)
+          (ast.ast-decl-path-list-new))]
       [released : i64
         (unsafe
           (cast (ptr->int (__tl_array-data scope.released)) : i64))]
-      [result : ResultBuildPackageEmit
-        (build-package-emit-one-observed
-          scope
-          request
-          check-closure
-          (&mut session))]
-      ;; A check that ended before the gate delivers nothing. A failure path
-      ;; that released the runtime scope released its job with it; the flag
-      ;; outlives the scope, as the caller's own release reads it.
+      [result : ResultBuildPackageAttempt
+        (build-package-emit-one-observed scope request (&mut session))]
+      ;; A check that ended before its scope was released is finished here. A
+      ;; path that released the runtime scope released its job with it; the
+      ;; flag outlives the scope, as the caller's own release reads it.
       (unless
         (unsafe
           (ptr-read (int->ptr (cast released : u64) : (Ptr bool))))
-        (begin
-          (compiler_check_core.compiler-check-observer-abandon! session.state)
-          (lint_driver_core.selfhost-lint-collector-finish-unsafe!
-            (&mut session.collector)
-            false)))
+        (build-package-lint-check-end! (&mut session) false))
+      ;; As in `check`, the reliable findings follow a failure's diagnostics.
+      (match (& result)
+        [(Finished status)
+          (when
+            (!= status 0)
+            (let
+              [_ : bool (build-package-lint-publish! (&mut session) request)]
+              unit))]
+        [(Rescan) unit])
       (arena.destroy-safe! facts-arena)
       result)))
 
@@ -9387,8 +9379,10 @@
   ;: Whether the library archive `request` publishes is fresh before its load:
   ;: its outputs exist, its stored fingerprint opens with `request`'s inputs,
   ;: every source its build read has the bytes it read, and its lint stamp
-  ;: holds `request`'s lint. The load's own freshness check stays the
-  ;: authority; this only lets a configured lint skip its scan.
+  ;: holds `request`'s lint. This only lets a configured lint skip its scan.
+  ;: The load's own freshness check stays the authority: only the load knows
+  ;: which stdlib TLI it hydrates and whether a new file in an earlier root
+  ;: now shadows a source the stored fingerprint names.
   (define (build-package-lib-predicted-fresh?
     [request : (& BuildPackageEmitRequest)])
     (:cold) : bool
@@ -9442,12 +9436,55 @@
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  ;: Find the preflights `session` owes the package sources among the
+  ;: `reachable` paths; false when one cannot be read, which is reported.
+  (define (build-package-discover-preflight!
+    [session : (&mut BuildPackageLintSession)]
+    [request : (& BuildPackageEmitRequest)]
+    [reachable : ast.AstDeclPathList])
+    (:cold) : bool
+    (let
+      [files : cli_svec.Vec
+        (package_source_core.package-source-reachable-owned-files
+          (& reachable)
+          (& request.manifest-dir)
+          (& request.resolved.stdlib-bindings)
+          (& request.invocation))]
+      [doctests : bool false]
+      (for [index (iterator.range 0 (cli_svec.len (& files)))]
+        (let
+          [path : String (cli_svec.get (& files) index "")]
+          [readable : bool
+            (match (test_cli_core.tltest-discover-inline-tests (& path))
+              [(Readable found)
+                (when
+                  found
+                  (cli_svec.push-ref!
+                    (&mut session.inline-sources)
+                    (string.copy (& path))))
+                true]
+              [(Unreadable) false])]
+          (when
+            (and readable (not doctests))
+            (match (doc_test.doc-test-discover-package-file (& path))
+              [(Readable has-examples) (set! doctests has-examples)]
+              [(Unreadable) (set! readable false)]))
+          (unless
+            readable
+            (events.report-error
+              (compiler_driver_core.compiler-driver-emit-or-render-source-diagnostic
+                (deref (load.compiler-load-source-read-diagnostic (& path)))))
+            (return false))))
+      (when doctests (set! session.doctest-paths reachable))
+      true)))
+
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (define (build-package-emit-one-observed
     [scope : compiler_driver_core.CompilerDriverPackageRuntimeScope]
     [request : (& BuildPackageEmitRequest)]
-    [check-closure : bool]
     [session : (&mut BuildPackageLintSession)])
-    (:cold) : ResultBuildPackageEmit
+    (:cold) : ResultBuildPackageAttempt
     (let
       [cfgs : sym_i64_env.SymI64Env
         (cfg_core.compiler-cfg-snapshot-to-env (& request.compile-cfgs))]
@@ -9469,6 +9506,7 @@
         request.resolved.values.opt-level
         (not is-lib))
         [(Err diag)
+          (when session.pending (return (Rescan)))
           (build_run_core.source-tool-report-package-diagnostic (deref diag))
           (return (Finished 1))]
         [(Ok) unit])
@@ -9520,53 +9558,60 @@
             false)]
         (match loaded
           [(Err diag)
+            (when session.pending (return (Rescan)))
             (events.report-error
               (compiler_driver_core.compiler-driver-emit-or-render-source-diagnostic
                 (deref diag)))
             (Finished 1)]
           [(Ok decls paths _ seen)
-            (events.compiler-cache-lookup!
-              "prebuilt-stdlib"
-              (& request.entry-path)
-              (load.compiler-load-session-state-tli-stdlib-hydrated?
-                (& scope.state.load-session)))
             (let
-              [archive : BuildPackageArchiveFreshness
-                (if (and
+              [archived : bool
+                (and
                   capture-inputs
                   (not verify-lib-deps?)
-                  (> (string.string-length (& input-transcript)) 0))
-                  (let
-                    ;; A fresh archive also needs the stamp of the lint this
-                    ;; build publishes; another lint rebuilds and gates it.
-                    [freshness : BuildPackageArchiveFreshness
-                      (match (build-package-lib-fresh-archive
-                        (string.copy (& input-transcript))
-                        (& request.tli-path)
-                        (& request.asm-path)
+                  (> (string.string-length (& input-transcript)) 0))]
+              ;; A fresh archive also needs the stamp of the lint this build
+              ;; publishes; another lint rebuilds and gates it.
+              [archive : BuildPackageArchiveFreshness
+                (if archived
+                  (match (build-package-lib-fresh-archive
+                    (string.copy (& input-transcript))
+                    (& request.tli-path)
+                    (& request.asm-path)
+                    (& request.artifact-path)
+                    (& request.tlci-path)
+                    (&
+                      (build-package-runtime-fingerprint-path
+                        (& request.artifact-path)))
+                    (match (& request.target)
+                      [(Windows) true]
+                      [(Linux) false]))
+                    [(Fresh digest members)
+                      (if (build-package-lint-stamp-replayed!
                         (& request.artifact-path)
-                        (& request.tlci-path)
-                        (&
-                          (build-package-runtime-fingerprint-path
-                            (& request.artifact-path)))
-                        (match (& request.target)
-                          [(Windows) true]
-                          [(Linux) false]))
-                        [(Fresh digest members)
-                          (if (build-package-lint-stamp-replayed!
-                            (& request.artifact-path)
-                            (& request.lint-stamp))
-                            (Fresh digest members)
-                            (Stale))]
-                        [(Stale) (Stale)])]
-                    (events.compiler-cache-lookup!
-                      "package-library"
-                      (& request.artifact-path)
-                      (match (& freshness)
-                        [(Fresh _ _) true]
-                        [(Stale) false]))
-                    freshness)
+                        (& request.lint-stamp))
+                        (Fresh digest members)
+                        (Stale))]
+                    [(Stale) (Stale)])
                   (Stale))]
+              [fresh : bool
+                (match (& archive)
+                  [(Fresh _ _) true]
+                  [(Stale) false])]
+              ;; A stale archive needs the lint the skipped scan would have
+              ;; collected; the retry reports this build's cache lookups.
+              (when (and session.pending (not fresh)) (return (Rescan)))
+              (events.compiler-cache-lookup!
+                "prebuilt-stdlib"
+                (& request.entry-path)
+                (load.compiler-load-session-state-tli-stdlib-hydrated?
+                  (& scope.state.load-session)))
+              (when
+                archived
+                (events.compiler-cache-lookup!
+                  "package-library"
+                  (& request.artifact-path)
+                  fresh))
               (match archive
                 [(Fresh digest members)
                   (build-package-library-artifacts!
@@ -9588,55 +9633,18 @@
                         false
                         request.announce)))]
                 [(Stale) unit]))
-            ;; A stale archive needs the lint the skipped scan would have
-            ;; collected.
-            (when session.pending (return (Rescan)))
             (when
-              check-closure
-              (let
-                [files : cli_svec.Vec
-                  (package_source_core.package-source-reachable-owned-files
-                    (&
-                      (load.compiler-load-package-reachable-paths
-                        (& request.entry-path)
-                        (& paths)
-                        seen))
-                    (& request.manifest-dir)
-                    (& request.resolved.stdlib-bindings)
-                    (& request.invocation))]
-                [inline-sources : cli_svec.Vec (cli_svec.new)]
-                [doctests : bool false]
-                (for [index (iterator.range 0 (cli_svec.len (& files)))]
-                  (let
-                    [path : String (cli_svec.get (& files) index "")]
-                    (match (test_cli_core.tltest-discover-inline-tests (& path))
-                      [(Readable found)
-                        (when
-                          found
-                          (cli_svec.push-ref!
-                            (&mut inline-sources)
-                            (string.copy (& path))))]
-                      [(Unreadable)
-                        (events.report-error
-                          (compiler_driver_core.compiler-driver-emit-or-render-source-diagnostic
-                            (deref
-                              (load.compiler-load-source-read-diagnostic
-                                (& path)))))
-                        (return (Finished 1))])
-                    (unless
-                      doctests
-                      (match (doc_test.doc-test-discover-package-file (& path))
-                        [(Readable has-examples) (set! doctests has-examples)]
-                        [(Unreadable)
-                          (events.report-error
-                            (compiler_driver_core.compiler-driver-emit-or-render-source-diagnostic
-                              (deref
-                                (load.compiler-load-source-read-diagnostic
-                                  (& path)))))
-                          (return (Finished 1))]))))
-                (when
-                  (or doctests (> (cli_svec.len (& inline-sources)) 0))
-                  (return (Preflight inline-sources doctests)))))
+              (and
+                request.validate-tests
+                (not
+                  (build-package-discover-preflight!
+                    session
+                    request
+                    (load.compiler-load-package-reachable-paths
+                      (& request.entry-path)
+                      (& paths)
+                      seen))))
+              (return (Finished 1)))
             (let
               [owned-paths : ast.AstDeclPathList
                 (load.compiler-load-package-owned-paths-for-decls
@@ -9719,7 +9727,7 @@
                       cfgs
                       (& request.resolved.stdlib-bindings)
                       session
-                      (& request.lint))))))])))))
+                      request)))))])))))
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
@@ -10275,95 +10283,6 @@
           "--graph-stdlib-root"))
       (string.copy (& tools.cwd)))))
 
-(define (build-package-doctest-worker-command
-  [manifest-path : String]
-  [config : (& load.ResolvedCompilerConfig)]
-  [manifest : (& load.CompilerPkgManifest)]
-  [graph-cfgs : (& cfg_core.CompilerCfgSnapshot)]
-  [graph-roots : (& cli_svec.Vec)]
-  [paths : (& cli_option.CompilerInvocationPaths)])
-  (:cold) : build_run_core.ResultSourceToolWorkerCommand
-  (let
-    [proofs
-      (build-package-worker-append-proofs
-        (process.args-empty)
-        paths
-        (& manifest-path)
-        (match (& manifest.kind)
-          [(CompilerPkgKindLib) true]
-          [_ false])
-        (& config.stdlib-bindings)
-        graph-roots)]
-    [args : process.ProcessStringList
-      (process.args-append
-        (build-package-worker-args-with-flag
-          paths
-          "--package-doctest-worker"
-          manifest-path
-          config
-          manifest)
-        proofs)]
-    (for [index (iterator.range 0 graph-cfgs.len)]
-      (set!
-        args
-        (build_run_core.source-tool-worker-append-option
-          args
-          "--graph-cfg"
-          (string.copy (& (array-ref graph-cfgs.slots index))))))
-    (build_run_core.source-tool-command-with-manifest-inputs
-      (process.command-with-cwd
-        (process.command
-          (string.copy (& paths.executable))
-          (build_run_core.source-tool-worker-append-values
-            (build-package-worker-append-cache-remote
-              args
-              (& events.cache-remote))
-            graph-roots
-            "--graph-stdlib-root"))
-        (string.copy (& paths.cwd)))
-      (& (load.compiler-load-serial-test-session-state))
-      1
-      (byte_buf.new)
-      (events.machine?)
-      (& manifest.deps))))
-
-(define (build-package-run-doctest-worker
-  [resolved : (& load.ResolvedCompilerConfig)]
-  [manifest-path : String]
-  [manifest : (& load.CompilerPkgManifest)]
-  [graph-cfgs : (& cfg_core.CompilerCfgSnapshot)]
-  [graph-roots : (& cli_svec.Vec)]
-  [paths : (& cli_option.CompilerInvocationPaths)])
-  (:cold) : i64
-  (let
-    [command : process.ProcessCommand
-      (match (build-package-doctest-worker-command
-        manifest-path
-        resolved
-        manifest
-        graph-cfgs
-        graph-roots
-        paths)
-        [(Ok command) command]
-        [(Err failure)
-          (build_run_core.source-tool-report-worker-manifest-failure failure)
-          (return 1)])]
-    (match (process.output command)
-      [(OkProcessOutput output)
-        (if (events.machine?)
-          (begin
-            (events.relay! (& (process.output-stdout (& output))))
-            (build_run_core.source-tool-stderr-write
-              (process.output-stderr (& output))))
-          (build_run_core.source-tool-forward-output (& output)))
-        (process.output-status output)]
-      [(ErrProcessOutput error)
-        (events.report-error
-          (str_cat.str-cat
-            "build: failed to run package doctest worker: "
-            (process.error-message error)))
-        1])))
-
 (define (build-package-worker-run-from
   [idx : i64]
   [count : i64]
@@ -10411,48 +10330,6 @@
           (events.report-error
             "build: package worker can only build staticlib packages")
           1))]))
-
-(define (build-package-doctest-worker-run-from [idx : i64] [count : i64])
-  (:cold) : i64
-  (match (build-package-worker-config-from idx count)
-    [(Err message)
-      (events.report-error message)
-      1]
-    [(Ok config)
-      (set! config.graph-options.paths.debug-info config.resolved.values.debug)
-      (let
-        [session : load.CompilerCommandSession
-          (load.compiler-command-session-enter-with-manifests
-            (& config.graph-options.paths)
-            (load.compiler-package-manifest-input-array
-              (& config.inputs)
-              (& config.manifest-path)
-              (& config.manifest)))]
-        [manifest-dir : String
-          (load.compiler-load-dirname config.manifest-path)]
-        [entry-path : String
-          (load.compiler-load-join-root-path
-            (string.copy (& manifest-dir))
-            config.manifest.entry)]
-        (load.compiler-command-session-finish
-          session
-          (build-package-closure-doctest-status
-            config.manifest.name
-            entry-path
-            (build_run_core.source-tool-backend-target
-              config.resolved.values.target)
-            config.resolved.values.profile
-            config.resolved.stdlib-bindings
-            (& config.resolved.values.cfgs)
-            (&
-              (cfg_core.compiler-cfg-snapshot-from-env
-                (target_cfg.compiler-target-user-cfgs
-                  (& config.graph-options.cfgs))))
-            (& config.graph-options.stdlib-roots)
-            manifest-dir
-            config.manifest.deps
-            (build-package-kind-entry? config.manifest.kind)
-            config.resolved.values.debug)))]))
 
 (define (build-package-deps-built?
   [manifest-dir : String]
@@ -11918,10 +11795,6 @@
         (> count start)
         (string.eq (cli_option.cli-argv start) "--package-worker"))
       (build-package-worker-run-from (+ start 1) count producer-identity)]
-    [(and
-        (> count start)
-        (string.eq (cli_option.cli-argv start) "--package-doctest-worker"))
-      (build-package-doctest-worker-run-from (+ start 1) count)]
     [(and
         (> count start)
         (string.eq (cli_option.cli-argv start) "--package-deps-worker"))

@@ -135,14 +135,7 @@
   (:cold) : unit
   (match state
     [(Idle) unit]
-    [(Active observing) (compiler-check-observe-end! observing true)]))
-
-;: End an observation whose check did not run, delivering nothing.
-(define (compiler-check-observer-abandon! [state : CompilerCheckObserverState])
-  (:cold) : unit
-  (match state
-    [(Idle) unit]
-    [(Active observing) (compiler-check-observe-end! observing false)]))
+    [(Active observing) (compiler-check-observe-finish! observing)]))
 
 (define (compiler-check-observe-begin!
   [job : tc.TcJobState]
@@ -173,14 +166,8 @@
 
 (define (compiler-check-observe-finish! [observing : CompilerCheckObserving])
   (:cold) : unit
-  (compiler-check-observe-end! observing true))
-
-(define (compiler-check-observe-end!
-  [observing : CompilerCheckObserving]
-  [deliver : bool])
-  (:cold) : unit
   (tc.tc-job-state-set-semantic-observer! observing.job observing.previous)
-  (when deliver (observing.consumer observing.consumer-context))
+  (observing.consumer observing.consumer-context)
   (parser.compiler-parse-origin-reset!
     (parser.compiler-parse-array-data-addr
       observing.parse-state.semantic-origins))

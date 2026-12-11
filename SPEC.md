@@ -4459,7 +4459,8 @@ state still requires `--include-slow`.
 Production commands (`check`, `compile`, `build`, and `run`) type-check inline
 tests owned by the explicitly named source. Package `check` and `build` check
 inline tests and doctests in package-owned modules reachable from the package
-entry. `typelisp test` and `typelisp test --check` check inline tests in all
+entry, after the production check: a production error is reported first and
+skips them, and `build` publishes no artifact when one fails. `typelisp test` and `typelisp test --check` check inline tests in all
 discovered package sources, including modules outside the entry's import
 closure. Inline-test preflight enables the `test` cfg predicate, so source-local fixture
 declarations can be written as `(cfg test ...)`; ordinary production loading

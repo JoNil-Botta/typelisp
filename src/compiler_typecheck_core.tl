@@ -103850,20 +103850,17 @@
   [ctx : TcContext]
   [ty : (& ty ast.AstType)]) : bool
   (match (tc-type-strip-region (tc-resolve-type-ref ctx ty))
-    [(Func params-box _)
+    [(Func params _)
       (let
-        [params (& (deref params-box))]
         [found : bool false]
-        (for [i (iterator.range 0 (ast.ast-type-list-len params))]
+        (for [i (iterator.range 0 (ast.ty-node-list-len params))]
           (when
             (not found)
             (let
               [resolved : ast.AstType
                 (tc-resolve-type
                   ctx
-                  (tc-context-type-get
-                    ctx
-                    (ast.ast-type-list-get params i (ast.ast-type-id-fallback))))]
+                  (tc-context-type-get ctx (ast.ty-node-list-get params i)))]
               (when
                 (tc-global-effect-type-contains-callback? ctx (& resolved) 0)
                 (set! found true)))))
@@ -107100,25 +107097,22 @@
     (if (> depth 512)
       (tc-arena-store-foreign-add! collector indirect)
       (match ty
-        [(ast.AstType.Func params-box ret-id)
+        [(ast.AstType.Func params ret-id)
           (let
             [bucket : i64 (tc-arena-store-func-node! ctx indirect ty true true)]
             (unless
               (tc_i64_i64_map.contains? (& collector.foreign-joined) bucket)
               (tc-arena-store-foreign-add! collector bucket)
               (let
-                [params (& (deref params-box))]
-                (for [i (iterator.range 0 (ast.ast-type-list-len params))]
+                [arity : i64 (ast.ty-node-list-len params)]
+                (for [i (iterator.range 0 arity)]
                   (let
                     [resolved : ast.AstType
                       (tc-resolve-type
                         ctx
                         (tc-context-type-get
                           ctx
-                          (ast.ast-type-list-get
-                            params
-                            i
-                            (ast.ast-type-id-fallback))))]
+                          (ast.ty-node-list-get params i)))]
                     (tc-arena-store-foreign-type!
                       ctx
                       collector
@@ -107142,14 +107136,12 @@
               (& resolved)
               (+ depth 1)))]
         [(ast.AstType.Tuple items)
-          (for [i (iterator.range 0 items.len)]
+          (for [i (iterator.range 0 (ast.ty-node-list-len items))]
             (let
               [resolved : ast.AstType
                 (tc-resolve-type
                   ctx
-                  (tc-context-type-get
-                    ctx
-                    (ast.ast-type-list-get items i (ast.ast-type-id-fallback))))]
+                  (tc-context-type-get ctx (ast.ty-node-list-get items i)))]
               (tc-arena-store-foreign-type!
                 ctx
                 collector
@@ -107392,20 +107384,13 @@
       (match (tc-arena-store-value-type ctx collector base limit)
         [(Some ty)
           (match (tc-arena-store-deref-type ctx (& ty))
-            [(ast.AstType.Tuple items-box)
-              (let
-                [items (& (deref items-box))]
-                (if (and (>= index 0) (< index (ast.ast-type-list-len items)))
-                  (Some
-                    (tc-resolve-type
-                      ctx
-                      (tc-context-type-get
-                        ctx
-                        (ast.ast-type-list-get
-                          items
-                          index
-                          (ast.ast-type-id-fallback)))))
-                  (No)))]
+            [(ast.AstType.Tuple items)
+              (if (and (>= index 0) (< index (ast.ty-node-list-len items)))
+                (Some
+                  (tc-resolve-type
+                    ctx
+                    (tc-context-type-get ctx (ast.ty-node-list-get items index))))
+                (No))]
             [_ (No)])]
         [(No) (No)])]
     [_ (tc-global-effect-known-type ctx collector id limit)]))
@@ -107643,18 +107628,15 @@
   [ty : (& ty ast.AstType)]
   [args : (& args ast.AstExprList)]) : unit
   (match (tc-type-strip-region (tc-resolve-type-ref owner ty))
-    [(Func params-box _)
+    [(Func params _)
       (let
-        [params (& (deref params-box))]
-        [arity : i64 (ast.ast-type-list-len params)]
+        [arity : i64 (ast.ty-node-list-len params)]
         (for [i (iterator.range 0 arity)]
           (let
             [resolved : ast.AstType
               (tc-resolve-type
                 owner
-                (tc-context-type-get
-                  owner
-                  (ast.ast-type-list-get params i (ast.ast-type-id-fallback))))]
+                (tc-context-type-get owner (ast.ty-node-list-get params i)))]
             (tc-arena-store-foreign-known! owner collector (& resolved))))
         (for [i (iterator.range arity args.len)]
           (tc-arena-store-foreign-value!

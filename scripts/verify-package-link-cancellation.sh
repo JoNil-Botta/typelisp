@@ -189,17 +189,20 @@ if grep -F '"kind":"artifact"' "$WORK/linux-cancelled.ndjson"; then
 fi
 
 # A direct build interrupted from its terminal: SIGINT reaches its process
-# group, never the probe's own contained group.
+# group, never the probe's own contained group. The gate has no job control
+# (CI has no tty), so the build leads a session of its own: a background
+# command is no group leader, so setsid makes it one in place, keeping `$!`.
+# The external `kill` takes a negative process group id portably.
 rm -f "$WORK/probe.pid"
 printf '%s\n' '(define (main) : i64 7)' > "$WORK/direct.tl"
-set -m
-env --default-signal=INT,TERM TYPELISP_LINUX_CC="$WORK/driver/cc" "$COMPILER" build \
+setsid env --default-signal=INT,TERM TYPELISP_LINUX_CC="$WORK/driver/cc" "$COMPILER" build \
     "$WORK/direct.tl" -o "$WORK/direct" --link-lib c \
     > "$WORK/direct.out" 2> "$WORK/direct.err" &
 build=$!
-set +m
 probe=$(await_probe "$build")
-kill -INT -- "-$build"
+group=$(ps -o pgid= -p "$build" | tr -d ' ')
+[ "$group" = "$build" ] || { kill -KILL "$build"; fail "direct build $build is not its process group's leader ($group)"; }
+env kill -s INT -- "-$build"
 status=0
 wait "$build" || status=$?
 [ "$status" = 130 ] || fail "interrupted direct build exited $status, expected 130"

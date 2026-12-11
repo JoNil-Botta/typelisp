@@ -3263,6 +3263,19 @@
         [stop : i64 0]
         [idx : i64 0]
         [scc-len : i64 (array-length scc.order)]
+        ;; The materializing pass projects each point once: `stride` words plus
+        ;; at most one step per pair bit.
+        (unless
+          (or
+            (= demands.pairs 0)
+            (ownership-product-charge!
+              (&mut work)
+              limits.max-work
+              points
+              (+ stride demands.pairs)))
+          (return
+            (OwnershipLoanLivenessResult.Err
+              (ownership-liveness-exhausted body 0 0))))
         ;; Bottom-up SCC order: acyclic blocks run once; cyclic SCCs converge `block-in` first.
         (while (< idx blocks)
           (let

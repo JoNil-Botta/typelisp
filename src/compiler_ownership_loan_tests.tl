@@ -1393,3 +1393,77 @@
           (loan-test-result (loan-test-kill-body 3)))))
     42111
     "a killed loan stays held, outside the conflict set of direct loans"))
+
+;; Projecting liveness rows visits every set pair bit of each reprojected
+;; point (#11450). Place 0 is lent to the holders p1..p200, one loan each, all
+;; read at the end; p202 is overwritten whole 200 times in between, so each
+;; overwrite reprojects 201 live pairs while its instruction step charges only
+;; a few words. The projection alone costs points * (stride + pairs) =
+;; 1001 * (4 + 201) units, so that limit must be exhausted.
+(define (loan-test-projection-body) : own.OwnershipBody
+  (let
+    [holders : i64 200]
+    [overwrites : i64 200]
+    [loans : (__tl_dyn-array own.OwnershipLoan)
+      (__tl_make-array own.OwnershipLoan holders)]
+    [instructions : (__tl_dyn-array own.OwnershipInstruction)
+      (__tl_make-array
+        own.OwnershipInstruction
+        (+ (* 3 holders) (* 2 overwrites)))]
+    [locals : (__tl_dyn-array own.OwnershipLocal)
+      (__tl_make-array own.OwnershipLocal (+ holders 3))]
+    [places : (__tl_dyn-array own.OwnershipPlace)
+      (__tl_make-array own.OwnershipPlace (+ holders 3))]
+    [source : i64 (+ holders 1)]
+    [overwritten : i64 (+ holders 2)]
+    [i : i64 0]
+    [at : i64 0]
+    (while (< i (+ holders 3))
+      (set! (array-ref locals i) (fixture.ownership-test-local 0 true))
+      (set! (array-ref places i) (fixture.ownership-test-place i 0 -1 0))
+      (set! i (+ i 1)))
+    (set! i 0)
+    (while (< i holders)
+      (set! (array-ref loans i) (loan-test-loan 0 false -1))
+      (set! (array-ref instructions at) (loan-test-op 0 i 0))
+      (set! (array-ref instructions (+ at 1)) (loan-test-move source (+ i 1)))
+      (set! at (+ at 2))
+      (set! i (+ i 1)))
+    (set! i 0)
+    (while (< i overwrites)
+      (set! (array-ref instructions at) (loan-test-move source overwritten))
+      (set! (array-ref instructions (+ at 1)) (loan-test-may-use 0 overwritten))
+      (set! at (+ at 2))
+      (set! i (+ i 1)))
+    (set! i 0)
+    (while (< i holders)
+      (set! (array-ref instructions at) (loan-test-may-use i (+ i 1)))
+      (set! at (+ at 1))
+      (set! i (+ i 1)))
+    (let
+      [body : own.OwnershipBody (loan-test-body loans instructions)]
+      (set! body.locals locals)
+      (set! body.places places)
+      body)))
+
+;; 0 when liveness succeeds, 1 when it exhausts its work, 2 for another error.
+(define (loan-test-projection-liveness [max-work : i64]) : i64
+  (let
+    [body : own.OwnershipBody (loan-test-projection-body)]
+    (match (own.ownership-loan-liveness
+      (& body)
+      (own.OwnershipLimits 1048576 16777216 max-work))
+      [(own.OwnershipLoanLivenessResult.Ok _) 0]
+      [(own.OwnershipLoanLivenessResult.Err failure)
+        (if (string.eq failure.message "ownership loan liveness work exhausted")
+          1
+          2)])))
+
+(test
+  ownership-loan-liveness-projection-budget
+  (test.assert-i64-eq
+    (+
+      (* 10 (loan-test-projection-liveness 67108864))
+      (loan-test-projection-liveness (* 1001 205)))
+    1
+    "projecting set pair bits is charged against the liveness work budget"))

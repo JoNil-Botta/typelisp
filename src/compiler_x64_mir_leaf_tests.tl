@@ -244,7 +244,18 @@
   [regs : (& (__tl_dyn-array i64))]) : bool
   (let
     [no-slots : (__tl_dyn-array i64) (__tl_make-array i64 0)]
-    (mir_leaf.emit-entry-moves! b fn-abi params refs regs (& no-slots) 0 0)))
+    (mir_leaf.emit-entry-moves!
+      b
+      fn-abi
+      params
+      refs
+      regs
+      (& no-slots)
+      (& no-slots)
+      (& no-slots)
+      (& no-slots)
+      0
+      0)))
 
 ;; One parallel move `dst <- src`, kind 0 = GP reg, 1 = rsp slot offset.
 (define (par-mv [dk : i64] [dv : i64] [sk : i64] [sv : i64]) : i64
@@ -2478,3 +2489,339 @@
       (test.assert-true
         (string.eq (& mir-out) "42|")
         "high-bit unsigned divmod results must be exact"))))
+
+;; Lower + optimize `src`, then emit it through the MIR object unit (`mir?`) or
+;; the legacy asm pipeline. Returns the object bytes; `fn-cnt` gets the number
+;; of MIR-emitted functions.
+(define (mir-group-emit-object
+  [src : (& str)]
+  [target : be_state.CompilerBackendTarget]
+  [opt-lvl : i64]
+  [mir? : bool]
+  [fn-cnt : (&mut i64)]) : String
+  (match (backend.compiler-backend-lower-source-for-target
+    (string.copy src)
+    target)
+    [(Ok prog spans owner)
+      (match (opt.optimize-program-with-spans-and-level (& prog) spans opt-lvl)
+        [(Program opt-prog opt-spans)
+          (let
+            [pools (ast.ast-node-pool-reader-context-current)]
+            [ps (profile_state.compiler-profile-state-new)]
+            [bst
+              (be_state.compiler-backend-state-new
+                (ci.intern-compat-state-capture-active))]
+            (be_state.compiler-backend-state-set-opt-level! bst opt-lvl)
+            (be_state.compiler-backend-state-set-optimize-for-size!
+              bst
+              (= opt-lvl 3))
+            (let
+              [bytes : String
+                (if mir?
+                  (let
+                    [u
+                      (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+                        bst
+                        pools
+                        opt-prog
+                        target
+                        (be_state.CompilerBackendMode.Scalar)
+                        opt-spans
+                        true
+                        false
+                        ps)
+                        [(Ok u) u]
+                        [(Err _) (io.panic "mir group emit failed")])]
+                    (set!
+                      (deref fn-cnt)
+                      (mir_obj.mir-object-unit-function-count (& u)))
+                    (unwrap-object
+                      (mir_obj.mir-object-unit-assemble (& u) false)).bytes)
+                  (let
+                    [txt
+                      (match (backend.compiler-backend-emit-program-target-with-mode-with-pools-and-crt-and-profile-state-backend-state
+                        bst
+                        pools
+                        opt-prog
+                        target
+                        (be_state.CompilerBackendMode.Scalar)
+                        opt-spans
+                        true
+                        false
+                        ps)
+                        [(Ok b) b]
+                        [(Err _) (io.panic "legacy group emit failed")])]
+                    (unwrap-object
+                      (linux_asm.assemble-linux-x64-object (& txt) false)).bytes))]
+              (lower.compiler-lower-arena-state-release!
+                (lower.compiler-lower-state-arenas owner))
+              bytes))])]
+    [(Err diag) (io.panic (deref diag).message)]))
+
+(define (mir-group-link-run [obj : (& str)] [o : (& str)] [bin : (& str)]) : i64
+  (match (io.try-write-file o (buf.str-as-bytes obj))
+    [(OkIoUnit) unit]
+    [(ErrIoUnit e) (io.panic (io.error-message e))])
+  (match (elf_link.link o "" bin (elf_link.compiler-link-origins) true)
+    [(Linked) unit]
+    [(Failed f) (io.panic f.message)])
+  (let
+    [rc : i64 (run-and-exit-code bin)]
+    [_r1 (fs.remove-file-status bin)]
+    [_r2 (fs.remove-file-status o)]
+    rc))
+
+(test
+  mir-two-word-groups-pairs-phi-sret-parity
+  (let
+    [src
+      "(defstruct Pair (x i64) (y i64))
+(defstruct Big (a i64) (b i64) (c i64))
+(define (mk-pair [n : i64]) (:cold) : Pair
+  (Pair n (* n 3)))
+(define (swap [p : Pair]) (:cold) : Pair
+  (Pair p.y p.x))
+(define (pick-pair [c : bool] [a : Pair] [b : Pair]) (:cold) : Pair
+  (if c a b))
+(define (many [a : i64] [p : Pair] [b : i64] [q : Pair] [c : i64]) (:cold) : i64
+  (+ a (+ (* 3 p.x) (+ (* 5 p.y) (+ (* 7 b) (+ (* 11 q.x) (+ (* 13 q.y) c)))))))
+(define (mk-big [n : i64]) (:cold) : Big
+  (Big n (+ n 1) (+ n 2)))
+(define (use-big [n : i64]) (:cold) : i64
+  (let [b : Big (mk-big n)] (+ b.a b.c)))
+(define (fib-pair [n : i64]) (:cold) : Pair
+  (let [acc : Pair (Pair 0 1)] [i : i64 0]
+    (while (< i n)
+      (set! acc (Pair acc.y (+ acc.x acc.y)))
+      (set! i (+ i 1)))
+    acc))
+(define (store-pairs [a : (&mut Pair)] [b : (&mut Pair)] [n : i64]) (:cold) : i64
+  (set! (deref a) (mk-pair n))
+  (set! (deref b) (swap (deref a)))
+  (+ (deref b).x (deref a).x))
+(define (main) : i64
+  (let [p : Pair (mk-pair 5)]
+    [q : Pair (swap p)]
+    [r : Pair (pick-pair (> p.y 3) q p)]
+    [f : Pair (fib-pair 9)]
+    [s1 : Pair (Pair 0 0)]
+    [s2 : Pair (Pair 0 0)]
+    (bit-and
+      (+ r.x (+ (many 1 p 2 q 3) (+ (use-big 7) (+ f.y (store-pairs (&mut s1) (&mut s2) 9)))))
+      255)))
+"]
+    (for [opt-lvl (iterator.range 1 3)]
+      (let
+        [cnt : i64 0]
+        [wcnt : i64 0]
+        [mir-obj : String
+          (mir-group-emit-object
+            (& src)
+            (be_state.CompilerBackendTarget.Linux)
+            opt-lvl
+            true
+            (&mut cnt))]
+        [_win : String
+          (mir-group-emit-object
+            (& src)
+            (be_state.CompilerBackendTarget.Windows)
+            opt-lvl
+            true
+            (&mut wcnt))]
+        (test.assert-true
+          (or (> opt-lvl 1) (>= cnt 7))
+          "-O1 pair params/returns, group phis, sret calls must route through MIR")
+        (test.assert-true
+          (or (> opt-lvl 1) (>= wcnt 7))
+          "Win64 group functions must route through MIR")
+        (when
+          (cfg linux true false)
+          (let
+            [_mk (fs.mkdir-status "target")]
+            [_mk2 (fs.mkdir-status "target/exp")]
+            [_mk3 (fs.mkdir-status "target/exp/c288")]
+            [txt-obj : String
+              (mir-group-emit-object
+                (& src)
+                (be_state.CompilerBackendTarget.Linux)
+                opt-lvl
+                false
+                (&mut wcnt))]
+            (test.assert-i64-eq
+              (mir-group-link-run
+                (& mir-obj)
+                "target/exp/c288/group_mir.o"
+                "target/exp/c288/group_mir.bin")
+              (mir-group-link-run
+                (& txt-obj)
+                "target/exp/c288/group_txt.o"
+                "target/exp/c288/group_txt.bin")
+              "two-word group MIR binary exit code must match legacy")))))))
+
+;; A constant Pack whose group is address-taken must keep its slot: the
+;; storage is read through the pointer, so it never rematerializes.
+(test
+  mir-const-pack-remat-skips-address-taken-groups
+  (let
+    [ins (__tl_make-array ir.CompilerIrInstr 2)]
+    [blocks (__tl_make-array ir.CompilerIrBlock 1)]
+    [params
+      (ir.compiler-ir-param-builder-to-seq
+        (ir.compiler-ir-param-builder-with-capacity 0))]
+    [tys (__tl_make-array i64 2)]
+    (set!
+      (array-ref ins 0)
+      (ir.CompilerIrInstr.Pack
+        0
+        (ir.compiler-ir-value-seq2
+          (ir.CompilerIrValue.I64 3)
+          (ir.CompilerIrValue.I64 4))
+        (ast.AstType.U64)))
+    (set! (array-ref ins 1) (ir.CompilerIrInstr.AddrOf 1 0 1))
+    (set!
+      (array-ref blocks 0)
+      (ir.CompilerIrBlock.Block 0 (ir.CompilerIrInstrSeq ins 2)))
+    (set! (array-ref tys 0) mir_leaf.grp-t)
+    (set! (array-ref tys 1) 8)
+    (let
+      [seq (ir.CompilerIrBlockSeq blocks 1)]
+      (for [taken (iterator.range 0 2)]
+        (let
+          [fstack (__tl_make-array bool 2)]
+          [regs (__tl_make-array i64 2)]
+          [remats (__tl_make-array ir.CompilerIrValue 2)]
+          [remats1 (__tl_make-array ir.CompilerIrValue 2)]
+          (set! (array-ref fstack 0) (= taken 1))
+          (set! (array-ref regs 0) mir_leaf.reg-spill)
+          (set! (array-ref regs 1) mir_leaf.reg-spill)
+          (mir_leaf.const-packs!
+            (& seq)
+            (& params)
+            (& tys)
+            (& fstack)
+            (&mut regs)
+            (&mut remats)
+            (&mut remats1))
+          (test.assert-i64-eq
+            (array-ref regs 0)
+            (if (= taken 1)
+              mir_leaf.reg-spill
+              mir_leaf.reg-remat)
+            "only a non-address-taken constant Pack rematerializes"))))))
+
+;; Review cases: a SysV group param past the register boundary (legacy caller,
+;; stack words, later scalar backfills r9), a tail call whose words exceed the
+;; registers while its arg count does not, an address-taken Pair written by a
+;; callee, and string literal descriptors (Phi inputs, call args).
+(define (mir-group-review-source) : String
+  "(import stdlib.string as string)
+(defstruct Pair (x i64) (y i64))
+(define (straddle [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [p : Pair] [g : i64]) (:cold) : i64
+  (+ (- a b) (+ (* c d) (+ e (+ (* 3 p.x) (+ (* 5 p.y) (* 7 g)))))))
+(define (four [p : Pair] [q : Pair] [r : Pair] [k : i64]) (:cold) : i64
+  (if (< k 0)
+    (four q r p (+ k 1))
+    (+ (* p.x q.y) (+ (* r.x k) (+ p.y (+ q.x r.y))))))
+(define (tail-words [p : Pair] [q : Pair] [r : Pair]) (:cold) : i64
+  (four p q r 7))
+(define (keep-across [n : i64]) (:cold) : i64
+  (let [k : i64 (* n 3)]
+    [w : i64 (tail-words (Pair n 1) (Pair 2 3) (Pair 4 5))]
+    (+ (* k 11) w)))
+(define (bump-pair [p : (&mut Pair)] [n : i64]) (:cold) : unit
+  (if (> n 0)
+    (bump-pair p (- n 1))
+    (set! (deref p) (Pair (+ (deref p).x 10) (+ (deref p).y 20)))))
+(define (peek [p : (& Pair)] [n : i64]) (:cold) : i64
+  (if (> n 0)
+    (peek p (- n 1))
+    (+ (deref p).x (* 2 (deref p).y))))
+(define (addr-const [n : i64]) (:cold) : i64
+  (let [p : Pair (Pair 3 4)]
+    [before : i64 (peek (& p) n)]
+    (bump-pair (&mut p) n)
+    (+ before (+ (* 100 p.x) (+ p.y n)))))
+(define (lit-pick [c : bool]) (:cold) : i64
+  (let [s (if c \"yes\" \"nope!\")]
+    (+ (string.string-length s) (string.string-length \"abcdefg\"))))
+(define (main) : i64
+  (let [w : i64 (+ (tail-words (Pair 1 2) (Pair 3 4) (Pair 5 6)) (keep-across 9))]
+    [s : i64 (straddle 1 2 3 4 5 (Pair 6 7) 8)]
+    [c : i64 (addr-const 1)]
+    [l : i64 (+ (lit-pick true) (* 10 (lit-pick false)))]
+    (bit-and (+ w (+ (* 3 s) (+ (* 5 c) (* 7 l)))) 255)))")
+
+(test
+  mir-two-word-review-cases-parity
+  (for [opt-lvl (iterator.range 1 3)]
+    (let
+      [src : String (mir-group-review-source)]
+      [cnt : i64 0]
+      [wcnt : i64 0]
+      [mir-obj : String
+        (mir-group-emit-object
+          (& src)
+          (be_state.CompilerBackendTarget.Linux)
+          opt-lvl
+          true
+          (&mut cnt))]
+      [_win : String
+        (mir-group-emit-object
+          (& src)
+          (be_state.CompilerBackendTarget.Windows)
+          opt-lvl
+          true
+          (&mut wcnt))]
+      (test.assert-true
+        (or (> opt-lvl 1) (>= cnt 4))
+        "review-case functions must route through MIR")
+      (when
+        (cfg linux true false)
+        (let
+          [_mk (fs.mkdir-status "target")]
+          [_mk2 (fs.mkdir-status "target/exp")]
+          [_mk3 (fs.mkdir-status "target/exp/c288")]
+          [txt-obj : String
+            (mir-group-emit-object
+              (& src)
+              (be_state.CompilerBackendTarget.Linux)
+              opt-lvl
+              false
+              (&mut wcnt))]
+          (test.assert-i64-eq
+            (mir-group-link-run
+              (& mir-obj)
+              "target/exp/c288/review_mir.o"
+              "target/exp/c288/review_mir.bin")
+            (mir-group-link-run
+              (& txt-obj)
+              "target/exp/c288/review_txt.o"
+              "target/exp/c288/review_txt.bin")
+            "review-case MIR binary exit code must match legacy"))))))
+
+;; -Os never routes framed or calling functions (groups included) through MIR,
+;; so typed MIR cannot widen size-optimized code (#11479 is the leaf case).
+(test
+  mir-os-routes-no-framed-functions
+  (let
+    [src
+      "(defstruct Pair (x i64) (y i64))
+(define (spin [n : i64] [p : Pair]) : Pair
+  (if (> n 0)
+    (spin (- n 1) (Pair p.y (+ p.x n)))
+    p))
+(define (outer [n : i64]) : i64
+  (let [p : Pair (spin n (Pair n 1))]
+    (+ p.x (* 3 p.y))))
+(define (main) : i64
+  (bit-and (outer 7) 255))
+"]
+    [cnt : i64 -1]
+    [_obj : String
+      (mir-group-emit-object
+        (& src)
+        (be_state.CompilerBackendTarget.Linux)
+        3
+        true
+        (&mut cnt))]
+    (test.assert-i64-eq cnt 0 "-Os must not emit framed MIR functions")))

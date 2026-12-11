@@ -12816,3 +12816,124 @@
   (if (and (>= index 0) (< index 5))
     (str_cat.str-cat "%k" (string.int->string (+ 2 index)))
     ""))
+
+;; True when `alloc` allocates a buffer and the very next instruction, `zero`,
+;; zero-fills exactly that buffer for the same byte count:
+;; `%b = call tl_alloc(n)` then `call tl_array_zero(%b, n)`, with `n` the same
+;; variable or the same constant in both.
+(define (compiler-backend-alloc-zero-pair?
+  [alloc : (& alloc compiler_ir_types.CompilerIrInstr)]
+  [zero : (& zero compiler_ir_types.CompilerIrInstr)]) : bool
+  (match alloc
+    [(Call dst name (One size) _)
+      (and
+        (= name cbi.compiler-builtin-id-tl-alloc)
+        (match zero
+          [(Call _ zero-name (Two pair) (Unit))
+            (and
+              (= zero-name cbi.compiler-builtin-id-tl-array-zero)
+              (match (& pair.first)
+                [(Var buf) (= buf dst)]
+                [_ false])
+              (match size
+                [(Var a)
+                  (match (& pair.second)
+                    [(Var b) (= a b)]
+                    [_ false])]
+                [(I64 a)
+                  (match (& pair.second)
+                    [(I64 b) (= a b)]
+                    [_ false])]
+                [_ false]))]
+          [_ false]))]
+    [_ false]))
+
+;; Replace each adjacent allocate/zero-fill pair with one call to
+;; `tl_alloc_zeroed`, which performs both. The pair runs after the optimizer,
+;; so its knowledge of either helper is untouched, and before the register
+;; plan, so the size no longer has to survive the allocation call.
+(define (compiler-backend-fuse-alloc-zero-blocks
+  [blocks : compiler_ir_types.CompilerIrBlockList]) : compiler_ir_types.CompilerIrBlockList
+  (match (& blocks)
+    [(Array seq)
+      (let
+        [block-count : i64 (compiler_ir_types.compiler-ir-block-seq-count seq)]
+        [rebuilt : (__tl_dyn-array compiler_ir_types.CompilerIrBlock)
+          (__tl_make-array compiler_ir_types.CompilerIrBlock 0)]
+        (for [b (iterator.range 0 block-count)]
+          (match (compiler_ir_types.compiler-ir-block-seq-borrow seq b)
+            [(Block label instrs)
+              (let
+                [n : i64 instrs.len]
+                [fused : i64 0]
+                [_count : unit
+                  (for [j (iterator.range 1 n)]
+                    (when
+                      (compiler-backend-alloc-zero-pair?
+                        (compiler_ir_types.compiler-ir-instr-seq-borrow
+                          instrs
+                          (- j 1))
+                        (compiler_ir_types.compiler-ir-instr-seq-borrow
+                          instrs
+                          j))
+                      (+= fused 1)))]
+                (when
+                  (> fused 0)
+                  (let
+                    [out : (__tl_dyn-array compiler_ir_types.CompilerIrInstr)
+                      (__tl_make-array
+                        compiler_ir_types.CompilerIrInstr
+                        (- n fused))]
+                    [at : i64 0]
+                    [j : i64 0]
+                    (while (< j n)
+                      (begin
+                        (if (and
+                          (< (+ j 1) n)
+                          (compiler-backend-alloc-zero-pair?
+                            (compiler_ir_types.compiler-ir-instr-seq-borrow
+                              instrs
+                              j)
+                            (compiler_ir_types.compiler-ir-instr-seq-borrow
+                              instrs
+                              (+ j 1))))
+                          (match (compiler_ir_types.compiler-ir-instr-seq-borrow
+                            instrs
+                            j)
+                            [(Call dst _ (One size) _)
+                              (set!
+                                (array-ref out at)
+                                (Call
+                                  dst
+                                  cbi.compiler-builtin-id-tl-alloc-zeroed
+                                  (One size)
+                                  (U64)))
+                              (set! j (+ j 2))]
+                            [_ (set! j (+ j 1))])
+                          (begin
+                            (set!
+                              (array-ref out at)
+                              (compiler_ir_types.compiler-ir-instr-seq-ref
+                                instrs
+                                j))
+                            (set! j (+ j 1))))
+                        (set! at (+ at 1))))
+                    (when
+                      (= (array-length rebuilt) 0)
+                      (set!
+                        rebuilt
+                        (__tl_make-array
+                          compiler_ir_types.CompilerIrBlock
+                          block-count))
+                      (for [k (iterator.range 0 block-count)]
+                        (set!
+                          (array-ref rebuilt k)
+                          (compiler_ir_types.compiler-ir-block-seq-ref seq k))))
+                    (set!
+                      (array-ref rebuilt b)
+                      (Block
+                        label
+                        (compiler_ir_types.CompilerIrInstrSeq out at))))))]))
+        (if (= (array-length rebuilt) 0)
+          blocks
+          (Array (compiler_ir_types.CompilerIrBlockSeq rebuilt block-count))))]))

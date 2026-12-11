@@ -33812,22 +33812,33 @@
       (ci.intern-str name)
       (tc-binder-lifetime-name-prefix))))
 
+(define (tc-global-storage-lifetime-id? [name : i64]) : bool
+  (and
+    (ci.intern-renderable-id? name)
+    (tc-diag-string-prefix?
+      (ci.intern-str name)
+      "\n__typelisp_global_lifetime_")))
+
 (define (tc-binder-lifetime-display-name [text : String]) : String
   (if (and
     (> (string.string-length text) 0)
-    (= (cast (string.string-ref text 0) : i64) 10)
-    (tc-diag-string-prefix?
-      (string.copy (& text))
-      (tc-binder-lifetime-name-prefix)))
-    (let
-      [prefix-len : i64 (string.string-length (tc-binder-lifetime-name-prefix))]
-      [len : i64 (string.string-length text)]
-      [pos : i64 prefix-len]
-      (while (and (< pos len) (!= (cast (string.string-ref text pos) : i64) 95))
-        (set! pos (+ pos 1)))
-      (if (< (+ pos 1) len)
-        (string.substring text (+ pos 1) (- len (+ pos 1)))
-        text))
+    (= (cast (string.string-ref text 0) : i64) 10))
+    (cond
+      [(tc-diag-string-prefix? (& text) (tc-elided-lifetime-name-prefix)) "_"]
+      [(or
+          (tc-diag-string-prefix? (& text) (tc-binder-lifetime-name-prefix))
+          (tc-diag-string-prefix? (& text) "\n__typelisp_global_lifetime_"))
+        (let
+          [len : i64 (string.string-length text)]
+          [pos : i64 (string.string-length (tc-binder-lifetime-name-prefix))]
+          (while (and
+            (< pos len)
+            (!= (cast (string.string-ref text pos) : i64) 95))
+            (set! pos (+ pos 1)))
+          (if (< (+ pos 1) len)
+            (string.substring text (+ pos 1) (- len (+ pos 1)))
+            text))]
+      [else text])
     text))
 
 ;; Ordinary lifetime names stay on the direct intern lookup. Diagnostics without
@@ -34918,19 +34929,27 @@
 ;; lexical scope (e.g. Query then Capture) produces the exact same ID.
 (define (tc-binder-lifetime-id-at-depth [name-id : i64] [depth : i64]) : i64
   (tc-generated-name-id
-    (if (>= name-id (ci.intern-structural-key-base))
+    (str_cat.str-cat
+      (tc-binder-lifetime-name-prefix)
+      (string.int->string depth)
+      (if (>= name-id (ci.intern-structural-key-base))
+        (str_cat.str-cat "#" (string.int->string name-id) "_")
+        "_")
+      (tc-lifetime-name-render name-id))))
+
+;; Deterministic global-storage lifetime ID (#8750): visible inside lexical
+;; scopes without aliasing `program` or any same-named local or arena.
+(define (tc-var-storage-lifetime [env : TcTypeEnv] [name : i64]) : i64
+  (if (or (< name 0) (tc-name-lexically-bound-id? env name))
+    (tc-lookup-binder-storage-lifetime-alias env name)
+    (tc-generated-name-id
       (str_cat.str-cat
-        (tc-binder-lifetime-name-prefix)
-        (string.int->string depth)
-        "#"
-        (string.int->string name-id)
+        "\n__typelisp_global_lifetime_"
+        (if (>= name (ci.intern-structural-key-base))
+          (string.int->string name)
+          "")
         "_"
-        (tc-lifetime-name-render name-id))
-      (str_cat.str-cat
-        (tc-binder-lifetime-name-prefix)
-        (string.int->string depth)
-        "_"
-        (tc-lifetime-name-render name-id)))))
+        (tc-lifetime-name-render name)))))
 
 ;; Nonnegative interned marker for fast O(1) dense scoped-stack check (#8890).
 (define tc-shadowed-binder-seen? : bool
@@ -45840,6 +45859,7 @@
   (if (or
     (tc-generated-arena-brand-id? lifetime-id)
     (tc-program-lifetime-id? lifetime-id)
+    (tc-global-storage-lifetime-id? lifetime-id)
     (= lifetime-id (tc-unconstrained-lifetime-id)))
     true
     (if (tc-type-env-scoped-runtime-active? env)
@@ -45985,9 +46005,11 @@
   [env : TcTypeEnv]
   [lifetime-id : i64]
   [target-id : i64]) : bool
-  (if (and
-    (tc-program-lifetime-id? lifetime-id)
-    (not (tc-lifetime-bound-in-local-env? env lifetime-id)))
+  (if (or
+    (tc-global-storage-lifetime-id? lifetime-id)
+    (and
+      (tc-program-lifetime-id? lifetime-id)
+      (not (tc-lifetime-bound-in-local-env? env lifetime-id))))
     true
     (if (tc-type-env-scoped-runtime-active? env)
       (tc-type-env-scoped-carrier-lifetime-outlives-binding-id?
@@ -47175,6 +47197,7 @@
   (and
     (not (tc-generated-arena-brand-id? lifetime))
     (not (= lifetime (tc-unconstrained-lifetime-id)))
+    (not (tc-elaborated-lifetime-hidden? lifetime))
     (tc-lifetime-visible-id? env lifetime)))
 
 ;; The lifetimes of ITEMS a call through a function value chooses (#9098):
@@ -56898,22 +56921,22 @@
               ""
               (str_cat.str-cat
                 (cdiag.compiler-diagnostic-typecheck-tag (LifetimeMismatch))
-                "; required lifetime `"
-                (tc-lifetime-name-render required)
-                "` does not outlive source lifetime `"
-                (tc-lifetime-name-render source)
-                "` for contravariant lifetime parameter "
+                "; "
+                (tc-lifetime-diagnostic-name "required" required)
+                " does not outlive "
+                (tc-lifetime-diagnostic-name "source" source)
+                " for contravariant lifetime parameter "
                 (string.int->string (+ index 1))
                 " of `"
                 (tc-nominal-name-id-display name-id)
                 "`"))]
           [(TcVarianceInvariant)
             (str_cat.str-cat
-              "; source lifetime `"
-              (tc-lifetime-name-render source)
-              "` cannot satisfy required lifetime `"
-              (tc-lifetime-name-render required)
-              "` because lifetime parameter "
+              "; "
+              (tc-lifetime-diagnostic-name "source" source)
+              " cannot satisfy "
+              (tc-lifetime-diagnostic-name "required" required)
+              " because lifetime parameter "
               (string.int->string (+ index 1))
               " of `"
               (tc-nominal-name-id-display name-id)
@@ -59069,7 +59092,7 @@
         (when
           (and
             (>= lifetime 0)
-            (not (tc-elaborated-lifetime-hidden? lifetime))
+            (not (tc-elided-lifetime? lifetime))
             (if (or
               (tc-name-id-list-contains carriers lifetime)
               (tc-param-list-contains-name? params lifetime))
@@ -75591,10 +75614,19 @@
                   (& (tc-selected-strip-regions (& ty)))
                   (& ty))
                   (cond
-                    [(not
-                        (tc-reference-lifetimes-visible?
-                          env
-                          (tc-type-collect-regions (& ty))))
+                    ;; An elided signature lifetime is visible to the
+                    ;; references a `let` binds (#8853), but a move-only value
+                    ;; read through it binds the owned value: the move out of
+                    ;; the reference (E0208), not a view.
+                    [(or
+                        (match (tc-type-outer-region (& ty))
+                          [(Some region)
+                            (tc-elaborated-lifetime-hidden? region)]
+                          [(No) false])
+                        (not
+                          (tc-reference-lifetimes-visible?
+                            env
+                            (tc-type-collect-regions (& ty)))))
                       (ast.AstMaybeType.Some (tc-selected-strip-regions (& ty)))]
                     [(match (& maybe-want)
                         [(ast.AstMaybeType.Some _) true]
@@ -87720,7 +87752,7 @@
               (Ok
                 (TcBorrowPlace
                   (if local-box-slot?
-                    (tc-lookup-binder-storage-lifetime-alias env name)
+                    (tc-var-storage-lifetime env name)
                     region)
                   referent
                   false
@@ -87728,7 +87760,7 @@
           [(No)
             (Ok
               (TcBorrowPlace
-                (tc-lookup-binder-storage-lifetime-alias env name)
+                (tc-var-storage-lifetime env name)
                 (tc-borrow-referent-type ty)
                 false
                 false))]))]))
@@ -88397,7 +88429,7 @@
             [lifetime : i64
               (match (tc-type-outer-region (& ty))
                 [(Some region) region]
-                [(No) (tc-lookup-binder-storage-lifetime-alias env name)])]
+                [(No) (tc-var-storage-lifetime env name)])]
             (Ok lifetime Nil))))]
     [(or (StructGet receiver-box _) (TupleRef receiver-box _))
       (let

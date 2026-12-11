@@ -65344,21 +65344,39 @@
   (let
     [last : i64 (- count 1)]
     [phi-count : i64 (opt-unroll-phi-prefix-count instrs 0)]
-    ;; Asked only once the size clauses have passed, exactly where the old
-    ;; short-circuiting `or` asked it.
+    [size : i64 (- last phi-count)]
+    [limit : i64 16]
+    ;; Charge raw slots against the clone budget before scanning. Only
+    ;; extend the limit for genuinely larger merges: let DCE strip copies
+    ;; from small versioned bodies before the normal unroller sees them.
+    [scan? : bool
+      (and
+        (>= phi-count 1)
+        (>= size 2)
+        (or
+          (<= size limit)
+          (and
+            (<=
+              (* size (opt-unroll-word-merge-group-copies))
+              (opt-unroll-const-max-instrs))
+            (opt-unroll-body-word-merge-scan
+              (& instrs.slots)
+              phi-count
+              last
+              0
+              0)
+            (>
+              (opt-unroll-body-effective-instrs (& instrs.slots) phi-count last)
+              limit))))]
     [copies : i64
-      (if (or
-        (< phi-count 1)
-        (< (- last phi-count) 2)
-        (> (- last phi-count) 16))
-        0
-        (opt-unroll-body-copies (& instrs.slots) phi-count last))]
+      (if scan?
+        (opt-unroll-body-copies (& instrs.slots) phi-count last)
+        0)]
     [_k : unit (opt-unroll-trace-k! copies)]
     [reason : i64
       (cond
         [(< phi-count 1) (opt-unroll-reason-phi-prefix)]
-        [(< (- last phi-count) 2) (opt-unroll-reason-body-size)]
-        [(> (- last phi-count) 16) (opt-unroll-reason-body-size)]
+        [(not scan?) (opt-unroll-reason-body-size)]
         [(not (opt-unroll-no-phi-from? instrs phi-count))
           (opt-unroll-reason-phi-prefix)]
         [(< copies 2) (opt-unroll-reason-body-class)]

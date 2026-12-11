@@ -1,0 +1,2 @@
+path	required	advisory	reason
+src/compiler_x64_mir_encode_tests.tl	stage2-inline-typelisp-tests	@compiler	Direct MIR encoder vs AT&T text encoder byte parity for every non-branch MIR opcode form.

@@ -2092,10 +2092,10 @@ See also:
 E0804: host linker failed
 
 Description:
-    A host linker ran and exited with a failure status. Native libraries,
-    search directories and raw linker arguments select the host linker. Its
-    own output precedes this diagnostic, and the note names the tool and its
-    status.
+    A host linker ran and exited with a failure status. For a Windows
+    target, native libraries, search directories and raw linker arguments
+    select the host linker. Its own output precedes this diagnostic, and the
+    note names the tool and its status.
 
 Setup in an empty directory (shell):
     cat > main.tl <<'EOF'
@@ -2107,20 +2107,21 @@ Setup in an empty directory (shell):
     typelisp build linker.tl -o failing-linker.exe
 
 Minimal failing example:
-    TYPELISP_LINUX_CC=./failing-linker.exe
-    export TYPELISP_LINUX_CC
-    typelisp build main.tl --target linux-x86_64 -o main --link-arg -s
+    TYPELISP_WINDOWS_LINK=./failing-linker.exe
+    export TYPELISP_WINDOWS_LINK
+    typelisp build main.tl --target windows-x86_64 -o main.exe --link-arg /DEBUG
 
 Fix:
     Correct the host linker's input, or drop the native options so the
     in-process linker links the program.
 
 Corrected example:
-    typelisp build main.tl --target linux-x86_64 -o main
+    typelisp build main.tl --target windows-x86_64 -o main.exe
 
 See also:
-    E0805. TYPELISP_LINUX_CC, CC and TYPELISP_WINDOWS_LINK select the host
-    linker. Its exact output is never part of the classification.
+    E0805. TYPELISP_WINDOWS_LINK selects the Windows host linker; a Linux
+    native link is internal. Its exact output is never part of the
+    classification.
 E0805: host linker could not be started
 
 Description:
@@ -2133,20 +2134,20 @@ Setup in an empty directory (shell):
     EOF
 
 Minimal failing example:
-    TYPELISP_LINUX_CC=./missing-linker.exe
-    export TYPELISP_LINUX_CC
-    typelisp build main.tl --target linux-x86_64 -o main --link-arg -s
+    TYPELISP_WINDOWS_LINK=./missing-linker.exe
+    export TYPELISP_WINDOWS_LINK
+    typelisp build main.tl --target windows-x86_64 -o main.exe --link-arg /DEBUG
 
 Fix:
     Install the host linker or point the selecting variable at it, or drop
     the native options so the in-process linker links the program.
 
 Corrected example:
-    typelisp build main.tl --target linux-x86_64 -o main
+    typelisp build main.tl --target windows-x86_64 -o main.exe
 
 See also:
-    E0804. TYPELISP_LINUX_CC, CC and TYPELISP_WINDOWS_LINK select the host
-    linker.
+    E0804. TYPELISP_WINDOWS_LINK selects the Windows host linker; a Linux
+    native link is internal.
 E0900: error limit reached
 
 Description:

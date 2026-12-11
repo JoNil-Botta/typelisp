@@ -1,6 +1,7 @@
 ;; compiler_float.tl - Compiler-facing wrappers for deterministic float helpers.
 (import stdlib.format)
 (import stdlib.io)
+(import stdlib.math)
 (import stdlib.option)
 (import (option.option i64) as option_i64)
 (import compiler_ast_types as ast)
@@ -60,6 +61,41 @@
 
 (define (compiler-float-round-f32-as-f64 [value : f64]) : f64
   (io.float-round-f32-as-f64 value))
+
+(define (compiler-float-f64-mul-add-bits
+  [a-bits : u64]
+  [b-bits : u64]
+  [c-bits : u64]) : u64
+  (math.math-fma-bits a-bits b-bits c-bits 53 11))
+
+(define (compiler-float-f32-mul-add-bits
+  [a-bits : u32]
+  [b-bits : u32]
+  [c-bits : u32]) : u32
+  (cast
+    (math.math-fma-bits
+      (cast a-bits : u64)
+      (cast b-bits : u64)
+      (cast c-bits : u64)
+      24
+      8)
+    : u32))
+
+(define (compiler-float-f64-mul-add [a : f64] [b : f64] [c : f64]) : f64
+  (compiler-float-f64-from-bits
+    (compiler-float-f64-mul-add-bits
+      (compiler-float-f64-bits a)
+      (compiler-float-f64-bits b)
+      (compiler-float-f64-bits c))))
+
+(define (compiler-float-f32-mul-add-as-f64 [a : f64] [b : f64] [c : f64]) : f64
+  (compiler-float-f32-bits-to-f64
+    (cast
+      (compiler-float-f32-mul-add-bits
+        (compiler-float-f32-bits-from-f64 a)
+        (compiler-float-f32-bits-from-f64 b)
+        (compiler-float-f32-bits-from-f64 c))
+      : u64)))
 
 (define (compiler-finite-cast-integer-type? [ty : (& ast.AstType)]) : bool
   (match ty

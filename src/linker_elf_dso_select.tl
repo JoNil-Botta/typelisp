@@ -814,6 +814,20 @@
       (return (array-ref request.inventory.slots i).file)))
   -1)
 
+;: A script's bare file name (no `/`) that names no declared path, as GNU ld
+;: then looks it up: that name in each search root, in order.
+(define (script-name
+  [s : (& Selector)]
+  [request : (& r SelectRequest)]
+  [name : (& str)]) : i64
+  (when (string.contains name "/") (return -1))
+  (for [r (iterator.range 0 s.roots.len)]
+    (let
+      [found : i64
+        (find-inventory request (& (array-ref s.roots.slots r)) name)]
+      (when (>= found 0) (return found))))
+  -1)
+
 (define (script-inputs!
   [s : (&mut Selector)]
   [request : (& r SelectRequest)]
@@ -833,7 +847,12 @@
             [target : i64
               (match input.kind
                 [(Library) (lookup-file! s request (& input.name))]
-                [(Path) (script-path request (& input.name))])]
+                [(Path)
+                  (let
+                    [exact : i64 (script-path request (& input.name))]
+                    (if (>= exact 0)
+                      exact
+                      (script-name s request (& input.name))))])]
             (if (>= target 0)
               (use-file! s request target (or as-needed input.as-needed) depth)
               (match input.kind

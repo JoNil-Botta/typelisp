@@ -137,7 +137,7 @@
   (match (regalloc.compiler-reg-plan-function-scalar-for-abi
     Windows
     (& (win-param-preassign-safe-div-function)))
-    [(Plan assignments ineligible _ _ _)
+    [(Plan assignments ineligible _ _ _ _)
       (and
         (not (liveness.compiler-live-set-contains? ineligible 1))
         (match (regalloc.compiler-reg-assignment-lookup assignments 1)

@@ -33,13 +33,17 @@ esac
 case "$HOST" in
     Linux*)
         # The kernel only advertises a flag when the CPU+OS can use it.
-        if grep -qw avx2 /proc/cpuinfo 2>/dev/null; then echo avx2; fi
+        if grep -qw avx2 /proc/cpuinfo 2>/dev/null \
+            && grep -qw fma /proc/cpuinfo 2>/dev/null; then
+            echo avx2
+        fi
         if grep -qw avx512f /proc/cpuinfo 2>/dev/null; then echo avx512f; fi
         if grep -qw avx512dq /proc/cpuinfo 2>/dev/null; then echo avx512dq; fi
         if grep -qw avx512bw /proc/cpuinfo 2>/dev/null; then echo avx512bw; fi
         if grep -qw avx512f /proc/cpuinfo 2>/dev/null \
             && grep -qw avx512bw /proc/cpuinfo 2>/dev/null \
-            && grep -qw avx512dq /proc/cpuinfo 2>/dev/null; then
+            && grep -qw avx512dq /proc/cpuinfo 2>/dev/null \
+            && grep -qw fma /proc/cpuinfo 2>/dev/null; then
             echo avx512
         fi
         ;;

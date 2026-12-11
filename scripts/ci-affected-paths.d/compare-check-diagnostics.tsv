@@ -1,0 +1,2 @@
+path	required	advisory	reason
+scripts/compare-check-diagnostics.sh	@docs	-	Manual base/head `check` diagnostics comparison documented in scripts/README.md; no gate runs it.

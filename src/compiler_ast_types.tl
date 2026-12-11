@@ -5286,24 +5286,101 @@
           (unsafe
             (deref cell).canonical-span-records)]
         [slot : i64 (ast-expr-span-slot-get-from-bases span-slots id)]
-        (if (= slot 0)
-          (ast-expr-canonical-span-from-store
-            seg-bases
-            span-slots
-            pool-len
-            canonical-records
-            (ast-expr-span-table-count canonical-records)
-            id)
-          (let
-            [respan-records : i64
-              (unsafe
-                (deref cell).respan-records)]
-            (ast-expr-span-from-slot
-              slot
+        (cond
+          ;; The common canonical slot: decode its packed coordinates in place.
+          [(> slot 0)
+            (let
+              [index : i64 (- slot 1)]
+              (if (>= index (ast-expr-span-table-count canonical-records))
+                (No)
+                (let
+                  [coordinates : i64
+                    (unsafe
+                      (ptr-read
+                        (ptr-offset
+                          (int->ptr
+                            (ast-expr-packed-span-record-address
+                              canonical-records
+                              index)
+                            : (Ptr i64))
+                          1)))]
+                  (if (=
+                    (bit-and coordinates 255)
+                    ast-expr-span-packed-escape-tag)
+                    (Some
+                      (__tl-project-field
+                        (ast-expr-canonical-record-get canonical-records index)
+                        span))
+                    (Some (ast-source-span-unpack coordinates))))))]
+          [(= slot 0)
+            (ast-expr-canonical-span-from-store
+              seg-bases
+              span-slots
+              pool-len
               canonical-records
               (ast-expr-span-table-count canonical-records)
-              respan-records
-              (ast-expr-span-table-count respan-records))))))))
+              id)]
+          [else
+            (let
+              [respan-records : i64
+                (unsafe
+                  (deref cell).respan-records)]
+              (ast-expr-span-from-slot
+                slot
+                canonical-records
+                (ast-expr-span-table-count canonical-records)
+                respan-records
+                (ast-expr-span-table-count respan-records)))])))))
+
+;; The recorded span start of expression ID packed as `(line << 32) | column`,
+;; or 0 when it has none: the view-span read for callers that only locate a
+;; source position, decoding the common packed canonical slot in place.
+(define (ast-node-pool-context-expr-span-start
+  [pools : (& pools AstNodePoolContext)]
+  [id : i64]) : i64
+  (let
+    [cell : (MutPtr AstExprNodePoolState)
+      (ast-expr-pool-cell-ptr pools.expr-pool)]
+    [span-slots : i64
+      (unsafe
+        (deref cell).span-slot-segment-bases)]
+    [canonical-records : i64
+      (unsafe
+        (deref cell).canonical-span-records)]
+    [slot : i64
+      (if (or
+        (< id 0)
+        (>=
+          id
+          (ast-expr-pool-cursor-count
+            (unsafe
+              (deref cell).segment-bases))))
+        0
+        (ast-expr-span-slot-get-from-bases span-slots id))]
+    [index : i64 (- slot 1)]
+    [coordinates : i64
+      (if (and
+        (> slot 0)
+        (< index (ast-expr-span-table-count canonical-records)))
+        (unsafe
+          (ptr-read
+            (ptr-offset
+              (int->ptr
+                (ast-expr-packed-span-record-address canonical-records index)
+                : (Ptr i64))
+              1)))
+        ast-expr-span-packed-escape-tag)]
+    (if (!= (bit-and coordinates 255) ast-expr-span-packed-escape-tag)
+      (bit-or (shl (shr coordinates 32) 32) (bit-and (shr coordinates 20) 4095))
+      (match (ast-node-pool-context-expr-view-span pools id)
+        [(Some span) (ast-source-span-start-packed span)]
+        [(No) 0]))))
+
+;; SPAN's start packed as `(line << 32) | column`.
+(define (ast-source-span-start-packed [span : AstSourceSpan]) : i64
+  (bit-or
+    (shl (cast span.start-line : i64) 32)
+    (bit-and (cast span.start-col : i64) 4294967295)))
 
 ;; Recover the parser view that owns an expression's recorded source span.
 ;; Exceptional ReSpan views keep their own identity; missing or stale sidecar
@@ -12896,6 +12973,68 @@
   (match (ast-node-get id)
     [(Spanned inner _) inner]
     [_ -1]))
+
+;; The same for a node the caller already holds.
+(define (ast-expr-ref-span-wrapper-inner [expr : (& AstExpr)]) : i64
+  (match expr
+    [(Spanned inner _) inner]
+    [_ -1]))
+
+;; The inner id of the source-span wrapper at ID, or -1 when ID is not one,
+;; read through the row's tag and inner-id words without copying the row.
+(defmacro (ast-expr-segment-bases-span-wrapper-inner
+  [segment-bases : Expr]
+  [id : Expr]) : Expr
+  `(let
+    [wrapper-bases : i64 ,segment-bases]
+    [wrapper-id : i64 ,id]
+    (if (< wrapper-id 0)
+      -1
+      (let
+        [row : (Ptr i64)
+          (unsafe
+            (int->ptr
+              (+
+                (ptr-read
+                  (ptr-offset
+                    (int->ptr wrapper-bases : (Ptr i64))
+                    (shr wrapper-id ast-expr-node-pool-segment-shift)))
+                (* wrapper-id (ast-expr-node-bytes)))
+              : (Ptr i64)))]
+        (if (=
+          (unsafe
+            (ptr-read row))
+          ast-expr-spanned-storage-tag)
+          (unsafe
+            (ptr-read (ptr-offset row 1)))
+          -1)))))
+
+;; The id under the source-span wrappers at ID, and under macro-expansion
+;; wrappers too when EXPANSIONS?, read in place without copying wrapper rows.
+(define (ast-expr-segment-bases-peel-id
+  [segment-bases : i64]
+  [id : i64]
+  [expansions? : bool]) : i64
+  (let
+    [cur : i64 id]
+    (while (>= cur 0)
+      (match (unsafe
+        (ptr-read
+          (int->ptr
+            (+
+              (ptr-read
+                (ptr-offset
+                  (int->ptr segment-bases : (Ptr i64))
+                  (shr cur ast-expr-node-pool-segment-shift)))
+              (* cur (ast-expr-node-bytes)))
+            : (Ptr AstExpr))))
+        [(Spanned next _) (set! cur next)]
+        [(MacroExpansion next _ _)
+          (if expansions?
+            (set! cur next)
+            (return cur))]
+        [_ (return cur)]))
+    cur))
 
 (define (ast-expr-unspan [expr : (& AstExpr)]) : AstExpr
   (match expr

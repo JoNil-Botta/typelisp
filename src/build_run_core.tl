@@ -6,6 +6,7 @@
 (import user_config_core as user_config)
 (import native_tool_config_core as native_tools)
 (import external_link_plan_exec as external_exec)
+(import build_native_dynamic_link as native_dynamic)
 (import (vector.vector load.ResolvedCompilerOrigin core) as worker_origins)
 (import package_profile_core as pkg_profile)
 
@@ -1721,6 +1722,8 @@
         (owned_view.compiler-owned-shared-view suffix))
       (source-tool-decorated-args items prefix suffix (+ index 1)))))
 
+;; The GNU driver arguments of the native inputs, as `typelisp metadata`
+;; reports them for an external link.
 (define (source-tool-link-inputs-linux-args [inputs : (& SourceToolLinkInputs)])
   (:cold) : process.ProcessStringList
   (let
@@ -1749,12 +1752,11 @@
             (process.args-single "-Wl,--end-group")))
         inputs-in-order))))
 
-;; `-z start-stop-gc` stops the `__start_`/`__stop_` references of the abort
-;; lookup from keeping every `tl_abort_sites` section: each row then stays only
-;; with the function it is linked to. The freestanding link is a validated
-;; external_link_plan (#7422) with exact environment. With `verify?` its tool
-;; is sealed and its inputs rechecked immediately before the spawn; without,
-;; the command is rendered for a transcript only and nothing is read.
+;; The freestanding host link is a validated external_link_plan (#7422) with
+;; exact environment. With `verify?` its tool is sealed and its inputs
+;; rechecked immediately before the spawn; without, the command is rendered
+;; for a transcript only and nothing is read. A C-runtime link never reaches
+;; here: it is the internal dynamic link (`build_native_dynamic_link`).
 (define (source-tool-linux-link-command
   [tools : (& native_tools.SourceToolBindings)]
   [obj-path : String]
@@ -1762,37 +1764,22 @@
   [link-inputs : (& SourceToolLinkInputs)]
   [verify? : bool])
   (:cold) : ResultSourceToolCommand
-  (if (source-tool-linux-crt-entry? (Linux) link-inputs)
-    (Ok
-      (source-tool-bind-command
-        (& tools.crt-linker)
-        (process.args-cons
-          "-no-pie"
-          (process.args-cons
-            "-Wl,--gc-sections"
-            (process.args-cons
-              "-Wl,-z,start-stop-gc"
-              (process.args-append
-                (process.args-cons
-                  obj-path
-                  (process.args-cons "-o" (process.args-single bin-path)))
-                (source-tool-link-inputs-linux-args link-inputs)))))))
-    (match (if verify?
-      (external_exec.freestanding-command
-        (& (process.command-executable (& tools.linker)))
-        (& (process.command-env (& tools.linker)))
-        (& obj-path)
-        (& (source-tool-link-inputs-archives link-inputs))
-        (& bin-path))
-      (external_exec.freestanding-transcript-command
-        (& (process.command-executable (& tools.linker)))
-        (& (process.command-env (& tools.linker)))
-        (& obj-path)
-        (& (source-tool-link-inputs-archives link-inputs))
-        (& bin-path)))
-      [(external_exec.ExternalHostReady command) (Ok command)]
-      [(external_exec.ExternalHostRejected why)
-        (Err (str_cat.str-cat "Error: external link plan rejected: " why))])))
+  (match (if verify?
+    (external_exec.freestanding-command
+      (& (process.command-executable (& tools.linker)))
+      (& (process.command-env (& tools.linker)))
+      (& obj-path)
+      (& (source-tool-link-inputs-archives link-inputs))
+      (& bin-path))
+    (external_exec.freestanding-transcript-command
+      (& (process.command-executable (& tools.linker)))
+      (& (process.command-env (& tools.linker)))
+      (& obj-path)
+      (& (source-tool-link-inputs-archives link-inputs))
+      (& bin-path)))
+    [(external_exec.ExternalHostReady command) (Ok command)]
+    [(external_exec.ExternalHostRejected why)
+      (Err (str_cat.str-cat "Error: external link plan rejected: " why))]))
 
 (define (source-tool-linker-command
   [tools : (& native_tools.SourceToolBindings)]
@@ -2367,6 +2354,58 @@
     [(Ok) (Ok)]
     [(Err why) (Err (source-tool-output-write-error why))]))
 
+;; A C-runtime link (`--link-lib`, `--link-search` or `--link-arg`) is the
+;; internal dynamic ET_EXEC link under the sealed dyn-nonpie profile of the
+;; configured C driver, which probes run in a private directory beside the
+;; object (absolute: a package build names it relative to the invocation),
+;; inside `cancel`. `-l` also searches the dispatch-time LIBRARY_PATH, as the
+;; driver's link did.
+(define (source-tool-dynamic-link!
+  [tools : (& native_tools.SourceToolBindings)]
+  [target : be_state.CompilerBackendTarget]
+  [obj-path : String]
+  [bin-path : String]
+  [inputs : (& SourceToolLinkInputs)]
+  [debug? : bool]
+  [cancel : (& SourceToolCancel)])
+  (:cold) : SourceToolCommandStatus
+  (match (native_dynamic.link!
+    (& (process.command-executable (& tools.crt-linker)))
+    (&
+      (native_tools.compiler-invocation-path
+        (& (fs.dirname (& obj-path)))
+        (& tools.cwd)))
+    (& obj-path)
+    (& bin-path)
+    (& inputs.libs)
+    (& inputs.search-dirs)
+    (&
+      (match (native_tools.inherited-value
+        (& tools.inherited-env)
+        "LIBRARY_PATH")
+        [(EnvSomeString value) value]
+        [EnvNoString (string.copy "")]))
+    (& inputs.raw-args)
+    (& inputs.archives)
+    debug?
+    (&
+      (match cancel
+        [(NoCancel) (native_dynamic.no-cancel-scope)]
+        [(Cancel mask cancelled?) (native_dynamic.CancelScope mask cancelled?)])))
+    [(Interrupted)
+      (source-tool-native-event! "linker" target "typelisp-dynamic-elf-v1" -1)
+      (Err (string.copy (& source-tool-interrupted-message)))]
+    [(Ok)
+      (source-tool-native-event! "linker" target "typelisp-dynamic-elf-v1" 0)
+      (source-tool-write-link-explanation!
+        inputs
+        "link explanation v1\ndynamic ELF link under the C driver's sealed dyn-nonpie profile\n")]
+    [(Err why)
+      (source-tool-native-event! "linker" target "typelisp-dynamic-elf-v1" 1)
+      (let
+        [notes : String (source-tool-link-failure-notes (& why) inputs)]
+        (Err (str_cat.str-cat "Error: dynamic ELF link: " why notes)))]))
+
 (define (source-tool-link
   [tools : (& native_tools.SourceToolBindings)]
   [target : be_state.CompilerBackendTarget]
@@ -2381,6 +2420,17 @@
   (match target
     [(Linux)
       (source-tool-link-plan! target (& link-inputs.origins) "")
+      (when
+        (source-tool-linux-crt-entry? target (& link-inputs))
+        (return
+          (source-tool-dynamic-link!
+            tools
+            target
+            obj-path
+            bin-path
+            (& link-inputs)
+            debug?
+            cancel)))
       (let
         [capacity : String ""]
         (when
@@ -2436,8 +2486,6 @@
             (&
               (cond
                 [(not (string.eq (& capacity) "")) (string.copy (& capacity))]
-                [(source-tool-linux-crt-entry? target (& link-inputs))
-                  "native link options need the host linker"]
                 [else "the link has archives the internal linker does not take"]))))
         (match (source-tool-run-command-for
           tools

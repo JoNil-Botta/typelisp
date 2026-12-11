@@ -51,31 +51,40 @@
 (define (lookup [table : (& Table)] [name : (& name str)]) : i64
   (name_map.lookup-value-or (name_map.get-borrowed (& table.names) name) -1))
 
+(define (push-symbol! [table : (&mut Table)] [name : String]) : i64
+  (let
+    [next table.entries.len]
+    [unset (Position -1 0 0)]
+    (symbols.push-ref!
+      (&mut table.entries)
+      (Symbol
+        name
+        unset
+        false
+        (constant 0)
+        (constant 0)
+        unset
+        -1
+        0
+        0
+        0
+        false
+        false))
+    next))
+
 (define (intern! [table : (&mut Table)] [name : (& name str)]) : i64
   (let
     [id (lookup table name)]
     (when (>= id 0) (return id))
     (let
-      [next table.entries.len]
-      [owned (string.copy name)]
-      [unset (Position -1 0 0)]
-      (symbols.push-ref!
-        (&mut table.entries)
-        (Symbol
-          (string.copy name)
-          unset
-          false
-          (constant 0)
-          (constant 0)
-          unset
-          -1
-          0
-          0
-          0
-          false
-          false))
-      (name_map.insert-ref! (&mut table.names) owned next)
+      [next (push-symbol! table (string.copy name))]
+      (name_map.insert-ref! (&mut table.names) (string.copy name) next)
       next)))
+
+;; A fresh assembler-temporary (`.L`) label that no name can reach; like every
+;; temporary it never reaches the object symbol table.
+(define (temporary! [table : (&mut Table)]) : i64
+  (push-symbol! table ".L"))
 
 (define (digits? [s : (& str)]) : bool
   (let

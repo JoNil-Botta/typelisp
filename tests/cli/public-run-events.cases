@@ -158,10 +158,17 @@ sh mkdir -p "{{dir}}/fake"
 run build "{{dir}}/fake-linker.tl" -o "{{dir}}/fake/ld{{exe}}"
 sh CCV_link=$(cc_native_path "{{dir}}/fake/ld{{exe}}")
 step spawn-failure
-# A native search directory selects the configured tool that writes the invalid image.
+# A native search directory selects the configured tool. On Windows it is the
+# linker, which writes an image the run cannot spawn. On Linux it is the C
+# driver whose sealed profile the internal dynamic link needs (C282): the fake
+# tool answers no discovery probe, so the link fails closed.
 exec env TYPELISP_LINUX_CC="{{link}}" TYPELISP_WINDOWS_LINK="{{link}}" "{{compiler}}" run main.tl --debug --link-search . --message-format json > events
 exit 1
+if-host windows
 sh cd "{{dir}}" && jq -e -s 'any(.[]; .kind == "native-tool" and .role == "linker" and .exit_code == 0) and ([.[] | select(.kind == "command-error")] | length == 1 and (.[0].message | contains("failed to run executable"))) and .[-1].kind == "command-status" and .[-1].command == "run" and .[-1].exit_code == 1' events >/dev/null
+else
+sh cd "{{dir}}" && jq -e -s 'any(.[]; .kind == "native-tool" and .role == "linker" and .tool == "typelisp-dynamic-elf-v1" and .exit_code == 1) and ([.[] | select(.kind == "command-error")] | length == 1 and (.[0].message | contains("toolchain discovery"))) and .[-1].kind == "command-status" and .[-1].command == "run" and .[-1].exit_code == 1' events >/dev/null
+end-if
 
 case run-inherit-closed-descriptors
 hosts linux

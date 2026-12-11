@@ -2535,6 +2535,17 @@
             ty
             ctx.backend-state)
           (compiler-backend-emission-instr-diagnostic ctx source-instr))]
+      [(FloatMulAdd (box (fields dst a b c ty)))
+        (compiler-backend-with-instr-diagnostic
+          (be_scalar.compiler-backend-emit-float-mul-add
+            ctx.assignments
+            dst
+            a
+            b
+            c
+            ty
+            ctx.backend-state)
+          (compiler-backend-emission-instr-diagnostic ctx source-instr))]
       [(LaneId dst lanes elem-ty)
         (be_simd.compiler-backend-emit-vector-lane-id
           ctx.type-segment-bases
@@ -5563,11 +5574,12 @@
         (let
           [sib-scale? : bool (be_scalar.compiler-backend-gep-sib-scale? scale)]
           [base-home : String
-            (be_scalar.compiler-backend-address-base-filter
+            (be_scalar.compiler-backend-address-base-filter-sib
               (be_operand.compiler-backend-value-scalar-register
                 backend-state
                 assignments
-                base))]
+                base)
+              scale)]
           [offset-home : String
             (be_operand.compiler-backend-value-scalar-register
               backend-state
@@ -17383,7 +17395,10 @@
           (__tl_make-array i64 0)
           assignment-index
           segments
-          plan-mask
+          (bit-or
+            plan-mask
+            (be_operand.compiler-backend-scavenge-mask-of-plan-mask
+              (be_operand.compiler-backend-scratch-csr-save-mask function-state)))
           0)
         (be_state.compiler-backend-function-scratch-set-bool!
           function-state
@@ -17405,7 +17420,11 @@
             starts
             ends
             assignment-index
-            plan-mask
+            (bit-or
+              plan-mask
+              (be_operand.compiler-backend-scavenge-mask-of-plan-mask
+                (be_operand.compiler-backend-scratch-csr-save-mask
+                  function-state)))
             (compiler-backend-scavenge-occupancy-build
               starts
               ends
@@ -17466,8 +17485,8 @@
 (define (compiler-backend-instr-staging-narrow-ok?
   [instr : (& instr compiler_ir_types.CompilerIrInstr)]) : bool
   (match instr
-    [(or (BinOp _ _ _ _ _) (UnOp _ _ _ _) (Cast _ _ _ _) (Bitcast _ _ _ _)
-         (Select _) (Mov _ _ _))
+    [(or (BinOp _ _ _ _ _) (UnOp _ _ _ _) (FloatMulAdd _) (Cast _ _ _ _)
+         (Bitcast _ _ _ _) (Select _) (Mov _ _ _))
       true]
     [_ false]))
 
@@ -25425,7 +25444,9 @@
             ;; word, so there is no size threshold to trade against.
             (be_scalar.compiler-backend-set-emit-plan-reg-mask!
               backend-state
-              assignments)
+              assignments
+              (compiler_regalloc.compiler-reg-plan-scratch-csr-mask
+                (& rewritten-reg-plan)))
             (be_state.compiler-backend-function-state-set-i64!
               function-state
               be_state.compiler-backend-function-i64-rax-override-var

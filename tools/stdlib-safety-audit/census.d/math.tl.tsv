@@ -1,2 +1,3 @@
+predicate	stdlib/math.tl	compiler-float-mul-add-intrinsic	compiler-implied
 predicate	stdlib/math.tl	test	evidence
 source	stdlib/math.tl

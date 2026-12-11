@@ -674,49 +674,20 @@ run_expect guard-try-after-exit 42 "$GUARD_BIN" try "$GUARD_SHARED"
 assert_mode "$GUARD_SHARED/shared-lock" 600
 
 # Exercise in-process object emission (MirObjectUnit) with an external assembler
-# blocked. Verify at the external linker boundary that no .s file is staged
-# beside the .o and that the .o has the in-process assembler section order; an
-# explicit C library selects the configured CRT driver instead of the in-process
-# static ELF linker.
+# blocked. An explicit C library selects the internal dynamic link under the C
+# driver's sealed profile (C282) instead of the in-process static ELF linker.
 DIRECT_SOURCE="$ROOT/tests/integration/fs_rooted_linux_direct.tl"
-DIRECT_MARKER="$WORKDIR/direct-handoff.marker"
 DIRECT_SHIM="$WORKDIR/no-assembler-bin"
 mkdir -p "$DIRECT_SHIM" "$WORKDIR/direct-run/root"
 printf '%s\n' \
     '#!/usr/bin/env sh' \
     'echo "unexpected external assembler for rooted fixture" >&2' \
     'exit 97' > "$DIRECT_SHIM/as"
-cat > "$DIRECT_SHIM/cc" <<'SHIM'
-#!/usr/bin/env sh
-for arg do
-    case "$arg" in
-        *.o)
-            if [ -e "${arg%.o}.s" ]; then
-                echo "unexpected staged assembly beside rooted fixture object $arg" >&2
-                exit 97
-            fi
-            if readelf -SW "$arg" | awk '/\.note\.GNU-stack / { note = NR } /\.symtab / { symtab = NR } END { exit !(note && symtab && note < symtab) }'; then
-                if [ -n "${TL_TEST_ASSEMBLY_MARKER:-}" ]; then
-                    printf '%s\n' "$arg" > "$TL_TEST_ASSEMBLY_MARKER"
-                fi
-                PATH=${PATH#*:}
-                exec cc "$@"
-            fi
-            break
-            ;;
-    esac
-done
-echo "expected in-process rooted fixture object at link time" >&2
-exit 97
-SHIM
-chmod +x "$DIRECT_SHIM/as" "$DIRECT_SHIM/cc"
+chmod +x "$DIRECT_SHIM/as"
 
-rm -f "$DIRECT_MARKER"
 set +e
 (cd "$WORKDIR/direct-run" && \
     PATH="$DIRECT_SHIM:$PATH" \
-    TYPELISP_LINUX_CC="$DIRECT_SHIM/cc" \
-    TL_TEST_ASSEMBLY_MARKER="$DIRECT_MARKER" \
     "$COMPILER" run "$DIRECT_SOURCE" \
         --target linux-x86_64 --backend-mode scalar \
         --cfg fs-rooted-linux-test-hooks \
@@ -732,8 +703,6 @@ set -e
     fail "in-process assembler rooted assembly run wrote stdout"
 [ ! -s "$WORKDIR/direct-build.stderr" ] ||
     fail "in-process assembler rooted assembly run wrote stderr"
-[ -s "$DIRECT_MARKER" ] ||
-    fail "external linker did not observe in-process rooted fixture object"
 printf 'direct object\n' > "$WORKDIR/direct.expected"
 cmp -s "$WORKDIR/direct.expected" "$WORKDIR/direct-run/root/direct.txt" ||
     fail "in-process assembler rooted payload mismatch"

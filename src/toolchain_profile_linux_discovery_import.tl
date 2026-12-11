@@ -6,10 +6,16 @@
 ;# typed input, a flag implied by its output mode, a recorded linker
 ;# convention, or an explicit per-mode unsupported reason; nothing is dropped
 ;# silently. Library operands resolve only through the plan's own `-L`
-;# directories, never `PATH` or the working directory. GNU ld scripts
-;# (`libc.so`, `libgcc_s.so`, `*_asneeded.so`) are read by a bounded,
-;# fail-closed reader that admits only `OUTPUT_FORMAT(elf64-x86-64)`,
-;# `GROUP`, `INPUT` and `AS_NEEDED`. Every selected path is resolved to its
+;# directories, never `PATH` or the working directory. Each `-L` must be an
+;# absolute path naming a real directory; it is canonicalized like a file,
+;# a later spelling of an earlier directory is dropped (it is never searched
+;# first), and the final-link modes must agree on the list. The list is
+;# sealed as the profile's ordered default search roots: beneath the deepest
+;# admitted root that holds it, or else as its own pinned `search-N` library
+;# search root bound to the directory itself (Ubuntu's `/usr/lib` beside its
+;# multiarch sysroot). GNU ld scripts (`libc.so`, `libgcc_s.so`,
+;# `*_asneeded.so`) are read by a bounded, fail-closed reader that admits
+;# only `OUTPUT_FORMAT(elf64-x86-64)`, `GROUP`, `INPUT` and `AS_NEEDED`. Every selected path is resolved to its
 ;# symlink-free spelling (`readlink` per component, `..` climbing real
 ;# directories), so the rooted no-follow open of `external_link_plan_exec`
 ;# reaches it, and is assigned to the sysroot, compiler-runtime or tools root.
@@ -22,7 +28,7 @@
 ;# discovery, a tool included, fails the import.
 (import toolchain_profile_linux_discovery_types as d)
 (import toolchain_profile_host as host)
-(import cli_option_core as cli_option)
+(import host_fs_link as link)
 (import toolchain_profile_linux_import_types as t)
 (import toolchain_profile_linux_import_core as import_core)
 (import toolchain_profile_linux_import as linux_import)
@@ -52,6 +58,12 @@
   4096)
 
 ;: Deepest admitted script nesting (`libgcc_s_asneeded.so` -> `libgcc_s.so`).
+;: Most canonical `-L` directories one plan may name, and most of them that
+;: may lie outside the sysroot, compiler-runtime and tools roots.
+(define max-search-dirs : i64
+  32)
+(define max-search-roots : i64
+  8)
 (define max-script-depth : i64
   4)
 
@@ -251,7 +263,7 @@
                   (set! done candidate)
                   (set! start (+ stop 1)))
                 (let
-                  [target : String (cli_option.read-link (& candidate))]
+                  [target : String (link.read-link (& candidate))]
                   (+= links 1)
                   (when
                     (or (empty? (& target)) (> links max-links))
@@ -279,6 +291,7 @@
 (defstruct Walk
   (musl bool)
   (static bool)
+  ;; The canonical `-L` directories, first spelling of each, in order.
   (search svec.Vec)
   (selected svec.Vec)
   (positions (Array i64 64))
@@ -598,6 +611,28 @@
 
 ;; ---- argv ------------------------------------------------------------------
 ;; Mode flags each output mode's own plan carries.
+;; Admit one `-L` operand: an absolute real directory, canonicalized; a
+;; later spelling of an admitted directory is never searched first, so it is
+;; dropped.
+(define (search-dir! [walk : (&mut Walk)] [path : (& str)]) : unit
+  (let
+    [dir : String (resolve path true)]
+    (cond
+      [(not (prefix? path "/"))
+        (fail!
+          walk
+          (str_cat.str-cat "relative -L directory: -L" (string.copy path)))]
+      [(empty? (& dir))
+        (fail!
+          walk
+          (str_cat.str-cat "-L is not a real directory: " (string.copy path)))]
+      [(any? [k (iterator.range 0 (svec.len (& walk.search)))]
+          (string.eq (& (svec.get (& walk.search) k "")) (& dir)))
+        unit]
+      [(>= (svec.len (& walk.search)) max-search-dirs)
+        (fail! walk "the plan names too many -L directories")]
+      [else (svec.push-ref! (&mut walk.search) dir)])))
+
 (define (mode-flag? [token : (& str)] [mode : i64]) : bool
   (cond
     [(string.eq token "-r") (= mode 0)]
@@ -721,8 +756,8 @@
                     (+= walk.count 1)))
                 (set! walk.group false)
                 (+= i 1)]
-              [(and (prefix? token "-L/") (< (svec.len (& walk.search)) 64))
-                (svec.push-ref! (&mut walk.search) (rest token 2))
+              [(prefix? token "-L")
+                (search-dir! walk (& (rest token 2)))
                 (+= i 1)]
               [(and (prefix? token "-l") (> (string.string-length token) 2))
                 (add-library! walk (& (rest token 2)) 0)
@@ -743,6 +778,7 @@
 ;: One mode's translation: rows, or the reason the mode is unsupported.
 (defstruct ModeTranslation
   (reason String)
+  (search svec.Vec)
   (rows (__tl_dyn-array t.LinuxModeRow))
   (interpreter String)
   (build-id bool)
@@ -752,6 +788,7 @@
 (define (unsupported [reason : String]) : ModeTranslation
   (ModeTranslation
     reason
+    (svec.new)
     (__tl_make-array t.LinuxModeRow 0)
     ""
     false
@@ -918,6 +955,7 @@
               (svec.push-ref! selected (svec.get (& walk.selected) i ""))))
           (ModeTranslation
             ""
+            (copy-vec (& walk.search))
             (slice-rows rows count)
             (string.copy (& walk.interpreter))
             walk.build-id
@@ -1149,6 +1187,43 @@
             [else unit]))))
     (= policy 1)))
 
+;; The default search directories follow the first supported final-link
+;; mode; a final link searching other directories is unsupported. The
+;; relocatable link searches nothing.
+(define (search-policy!
+  [translations : (&mut (__tl_dyn-array ModeTranslation))]) : svec.Vec
+  (let
+    [policy : i64 -1]
+    (for [mode (iterator.range 1 6)]
+      (when
+        (empty? (& (array-ref translations mode).reason))
+        (cond
+          [(< policy 0) (set! policy mode)]
+          [(not
+              (svec-eq?
+                (& (array-ref translations policy).search)
+                (& (array-ref translations mode).search)))
+            (set!
+              (array-ref translations mode).reason
+              "-L directories disagree with the other final links")]
+          [else unit])))
+    (if (< policy 0)
+      (svec.new)
+      (copy-vec (& (array-ref translations policy).search)))))
+
+(define (copy-vec [v : (& svec.Vec)]) : svec.Vec
+  (let
+    [out : svec.Vec (svec.new)]
+    (for [i (iterator.range 0 (svec.len v))]
+      (svec.push-ref! (&mut out) (svec.get v i "")))
+    out))
+
+(define (svec-eq? [a : (& svec.Vec)] [b : (& svec.Vec)]) : bool
+  (and
+    (= (svec.len a) (svec.len b))
+    (all? [i (iterator.range 0 (svec.len a))]
+      (string.eq (& (svec.get a i "")) (& (svec.get b i ""))))))
+
 ;; One row per hardening feature, all off except what the plan's `-z` rows
 ;; require: RELRO (full with `-z now`) and a non-executable stack, each
 ;; attested by its ELF linker contract.
@@ -1236,6 +1311,7 @@
   [digests : (& (Array String 4))]) : ResultImportPlan
   (let
     [build-id : bool (build-id-policy! (&mut translations))]
+    [search : svec.Vec (search-policy! (&mut translations))]
     [tool-hosts : svec.Vec (svec.new)]
     [system : svec.Vec (svec.new)]
     [compiler : String ""]
@@ -1300,6 +1376,7 @@
         count
         (array sysroot compiler tools-root)
         (& tool-hosts)
+        (& search)
         digests))))
 
 ;; The deepest directory that holds every path of `paths`.
@@ -1328,12 +1405,85 @@
   [count : i64]
   [hosts : (Array String 3)]
   [tool-hosts : (& svec.Vec)]
+  [search : (& svec.Vec)]
+  [digests : (& (Array String 4))]) : ResultImportPlan
+  (let
+    [extra : svec.Vec (svec.new)]
+    [search-roots : (__tl_dyn-array n.ProfileSearchRoot)
+      (__tl_make-array n.ProfileSearchRoot (svec.len search))]
+    [ids : (Array String 3) (array "sysroot" "compiler-runtime" "tools")]
+    (for [i (iterator.range 0 (svec.len search))]
+      (let
+        [dir : String (svec.get search i "")]
+        [best : i64 -1]
+        (for [k (iterator.range 0 3)]
+          (let
+            [root : (& hosts str) (& (array-ref hosts k))]
+            (when
+              (and
+                (or
+                  (string.eq (& dir) root)
+                  (not (empty? (& (beneath (& dir) root)))))
+                (or
+                  (< best 0)
+                  (>
+                    (string.string-length root)
+                    (string.string-length (& (array-ref hosts best))))))
+              (set! best k))))
+        (if (>= best 0)
+          (set!
+            (array-ref search-roots i)
+            (n.ProfileSearchRoot
+              (string.copy (& (array-ref ids best)))
+              (beneath (& dir) (& (array-ref hosts best)))))
+          (begin
+            (when
+              (>= (svec.len (& extra)) max-search-roots)
+              (return
+                (ErrImportPlan
+                  "too many -L directories lie outside the profile roots")))
+            (svec.push-ref! (&mut extra) dir)
+            (set!
+              (array-ref search-roots i)
+              (n.ProfileSearchRoot
+                (str_cat.str-cat
+                  "search-"
+                  (string.int->string (svec.len (& extra))))
+                ""))))))
+    (finish-files
+      floor
+      profile-id
+      musl
+      triple
+      selected
+      translations
+      build-id
+      count
+      hosts
+      tool-hosts
+      (& extra)
+      search-roots
+      digests)))
+
+(define (finish-files
+  [floor : n.RuntimeVersion]
+  [profile-id : (& str)]
+  [musl : bool]
+  [triple : String]
+  [selected : (& svec.Vec)]
+  [translations : (__tl_dyn-array ModeTranslation)]
+  [build-id : bool]
+  [count : i64]
+  [hosts : (Array String 3)]
+  [tool-hosts : (& svec.Vec)]
+  [extra : (& svec.Vec)]
+  [search-roots : (__tl_dyn-array n.ProfileSearchRoot)]
   [digests : (& (Array String 4))]) : ResultImportPlan
   (let
     [roots : (__tl_dyn-array t.LinuxImportRoot)
-      (__tl_make-array t.LinuxImportRoot 3)]
+      (__tl_make-array t.LinuxImportRoot (+ 3 (svec.len extra)))]
     [bindings : (__tl_dyn-array n.NativeRootBinding)
-      (__tl_make-array n.NativeRootBinding 3)]
+      (__tl_make-array n.NativeRootBinding (+ 3 (svec.len extra)))]
     [files : (__tl_dyn-array t.LinuxImportFile)
       (__tl_make-array t.LinuxImportFile (+ count 4))]
     [planned : (__tl_dyn-array PlannedFile)
@@ -1351,6 +1501,16 @@
         (n.NativeRootBinding
           (string.copy (& (array-ref ids k)))
           (string.copy (& (array-ref hosts k))))))
+    ;; A pinned library search root is bound to the directory itself.
+    (for [k (iterator.range 0 (svec.len extra))]
+      (let
+        [id : String (str_cat.str-cat "search-" (string.int->string (+ k 1)))]
+        (set!
+          (array-ref roots (+ 3 k))
+          (t.LinuxImportRoot (string.copy (& id)) (t.LibrarySearchRoot)))
+        (set!
+          (array-ref bindings (+ 3 k))
+          (n.NativeRootBinding id (svec.get extra k "")))))
     (for [i (iterator.range 0 (+ (svec.len selected) 4))]
       (let
         [slots : i64 (svec.len selected)]
@@ -1466,8 +1626,9 @@
             files
             (import-modes (&mut translations))
             evidence
-            ;; No default search root: every link input is a sealed file row.
-            (__tl_make-array n.ProfileSearchRoot 0)
+            ;; Every link input is a sealed file row; the plan's ordered -L
+            ;; directories are the default search roots.
+            search-roots
             (n.DebugPolicy
               (n.DwarfDebug)
               (if build-id
@@ -1643,6 +1804,15 @@
             " sha256 "
             (hex (& file.content.sha256))
             "\n"))))
+    (for [row (& planned.request.search-roots)]
+      (text_buf.append!
+        out
+        (str_cat.str-cat
+          "search "
+          (string.copy (& row.root-id))
+          " "
+          (host.quoted (& row.relative))
+          "\n")))
     (for [i (iterator.range 0 (array-length (& result.modes)))]
       (text_buf.append!
         out

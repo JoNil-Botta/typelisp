@@ -14,7 +14,7 @@ rm -rf "$W"
 mkdir -p "$W"
 case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) windows=1;; *) windows=0;; esac
 without_reference=
-reference_warns=
+reference_links=
 exports=
 LLD=$(command -v lld-link) || { echo 'COFF resolution policy oracle requires lld-link.' >&2; exit 127; }
 # Every link and image run is bounded, so a tool that loops fails its case
@@ -115,7 +115,7 @@ run_image() {
 # check NAME EXPECTED PRIMARY [MEMBER...]: EXPECTED is a value or
 # `fail:TEXT`, which the internal linker's diagnostic must contain. A linked
 # image's export table must be $exports (`;`-separated exports_of lines). With
-# $reference_warns set, lld-link links a failing case and warns that text.
+# $reference_links set, lld-link links a case the internal linker rejects.
 check() {
     name=$1 expected=$2 primary=$3
     shift 3
@@ -146,8 +146,8 @@ check() {
         timed_out "$name: lld-link" "$status"
         [ "$status" != 0 ] || reference=$(loaded "$W/$name.lld.exe")
         case "$expected" in
-            fail:*) if [ -n "$reference_warns" ]; then
-                    [ "$reference" != fail ] && grep -F -- "$reference_warns" "$W/$name.lld.log" >/dev/null
+            fail:*) if [ -n "$reference_links" ]; then
+                    [ "$reference" != fail ]
                 else
                     [ "$reference" = fail ]
                 fi ;;
@@ -507,8 +507,9 @@ printf '%s\n' .section\ .rdata,\"dr\" .globl\ second 'second: .long 3' | asm exp
 exports='1 first 2;2 second 3'
 check export-fixpoint 1 export-root export-first export-second
 exports=
-# lld-link keeps the first of two unequal /EXPORT declarations with a
-# warning; linker_pe_export_policy rejects them, quoting the name bounded.
+# lld-link keeps one of two unequal /EXPORT declarations (23 the first, with a
+# warning; 20 the later, silently); linker_pe_export_policy rejects them,
+# quoting the name bounded.
 long=$(printf 'x%.0s' $(seq 100))
 {
     printf '.section .drectve,"yni"\n.ascii " /export:%s,@1"\n' "$long"
@@ -518,10 +519,10 @@ long=$(printf 'x%.0s' $(seq 100))
     printf '.section .drectve,"yni"\n.ascii " /export:%s,@2"\n' "$long"
     printf '%s\n' .text .globl\ pull pull: ret
 } | asm export-conflict-member
-reference_warns=duplicate
+reference_links=1
 check export-conflict fail:"export \"$(printf 'x%.0s' $(seq 64))\"...(+36 bytes): conflicting ordinal: @2 (archive 0 member " \
     export-conflict export-conflict-member k
-reference_warns=
+reference_links=
 # A DLL takes the same directives; its table also names the DLL.
 "$WATCHDOG" -k 5 "$LIMIT" "$ORACLE" --dll "$W/export-root.obj" "$W/export.dll" "$W/export-fixpoint.lib" 2>"$W/export-dll.log" ||
     { echo 'export-dll: internal PE link failed' >&2; cat "$W/export-dll.log" >&2; exit 1; }

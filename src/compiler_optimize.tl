@@ -99667,7 +99667,8 @@
   (src-roots (__tl_dyn-array i64))
   (src-rc i64)
   ;; The source reaches only parameters bound once and global addresses: an
-  ;; address fixed before this activation began, so no frame slot of it.
+  ;; address fixed before this activation began, so no frame slot of it. Set
+  ;; only for a tier-1 source; every other classification leaves it false.
   (src-frame-free? bool)
   (src-ms OptMarkSet)
   (slot-ms OptMarkSet)
@@ -100936,7 +100937,7 @@
   [src : i64]
   [hint-b : i64]) : i64
   (set! sc.src-rc 0)
-  (set! sc.src-frame-free? true)
+  (set! sc.src-frame-free? false)
   (when (or (< src 0) (>= src sc.frame)) (return 0))
   (when
     (= (array-length sc.src-roots) 0)
@@ -100949,6 +100950,9 @@
     [al : bool true]
     [ap : bool true]
     [seen-t1? : bool false]
+    ;; Published only on the tier-1 return: every other exit leaves the
+    ;; source frame-free? false.
+    [ff : bool true]
     (while (and (< wp sc.marks.len) (or al ap))
       (let
         [v : i64 (array-ref sc.marks.list wp)]
@@ -100960,9 +100964,7 @@
           (return 0))
         (cond
           [(array-ref sc.is-param v)
-            (when
-              (!= (opt-ctor-fwd-use-count (& sc.defs) v) 1)
-              (set! sc.src-frame-free? false))
+            (when (!= (opt-ctor-fwd-use-count (& sc.defs) v) 1) (set! ff false))
             (set! al false)
             (set! seen-t1? true)]
           [(> (opt-fwd-local-root-words ctx (& sc) v) 0)
@@ -101001,7 +101003,7 @@
                               (return 0))))]
                       [(or (Load _ _ _) (Mov _ (GlobalAddr _) _))
                         (match instr
-                          [(Load _ _ _) (set! sc.src-frame-free? false)]
+                          [(Load _ _ _) (set! ff false)]
                           [_ unit])
                         (set! al false)
                         (set! seen-t1? true)]
@@ -101030,7 +101032,7 @@
                                     rv)
                                   (> (opt-fwd-local-root-words ctx (& sc) rv) 0))))
                             (return 0))
-                          (set! sc.src-frame-free? false)
+                          (set! ff false)
                           (set! al false)
                           (set! seen-t1? true))]
                       [(Cast _ b ft tt)
@@ -101090,6 +101092,7 @@
                         (opt-mark-push! (&mut sc.slot-ms) (- slot k)))]
                     [_ unit])])))
           (return 2))))
+    (set! sc.src-frame-free? (and ff ap seen-t1?))
     (opt-fwd-b2i (and ap seen-t1?))))
 
 (define (opt-copy-fwd-var-confined-local?

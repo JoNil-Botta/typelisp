@@ -789,6 +789,14 @@
 ;;  21: param src across a fresh slot and a write into a frame slot whose
 ;;      address escapes later (positive)
 ;;  22: the same shape with a load-rooted src, which may name that slot
+;;  23: an escaping local-rooted src (tier 0) across an address-taken Alloc:
+;;      only a tier-1 source is frame-free, so the Alloc clobbers it
+;; Call arguments into this frame's slots (24..26):
+;;  24: param src across a param-write-only callee given a frame slot
+;;      (positive: the callee writes only that slot)
+;;  25: the same call with a load-rooted src that may name the escaped slot
+;;  26: param src across a callee given a frame slot that holds the src
+;;      pointer; writing through the loaded pointer makes its summary unknown
 (define (opt-copy-fwd-patch-memcpy [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrBlockList
   (match blocks
     [(ir.CompilerIrBlockList.Array seq)
@@ -923,6 +931,19 @@
             "%10 = alloc i64\n%11 = alloc i64\n%12 = addr_of %11 storage 2\ncopy_bytes %12, %1, 16\n%7 = call ro_reader(%5) : i64\n%8 = call unknown_fn(%12) : i64\nreturn %7")]
         [(= mode 22)
           "entry:\n%13 = load %1 : u64\n%3 = alloc i64\n%4 = alloc i64\n%5 = addr_of %4 storage 2\ncopy_bytes %5, %13, 16\n%10 = alloc i64\n%11 = alloc i64\n%12 = addr_of %11 storage 2\ncopy_bytes %12, %0, 16\n%7 = call ro_reader(%5) : i64\n%8 = call unknown_fn(%12) : i64\nreturn %7"]
+        [(= mode 23)
+          "entry:\n%10 = alloc i64\n%11 = alloc i64\n%12 = addr_of %11 storage 2\nstore_ptr %12, 7 : i64\n%13 = call unknown_fn(%12) : i64\n%3 = alloc i64\n%4 = alloc i64\n%5 = addr_of %4 storage 2\ncopy_bytes %5, %12, 16\n%14 = alloc i64\n%15 = addr_of %14 storage 1\n%7 = load %5 : i64\nreturn %7"]
+        [(= mode 24)
+          (str_cat.str-cat
+            "entry:\n%10 = alloc i64\n%11 = alloc i64\n%12 = addr_of %11 storage 2\n"
+            (if fwd?
+              "%5 = mov %0 : u64\n"
+              "%3 = alloc i64\n%4 = alloc i64\n%5 = addr_of %4 storage 2\ncopy_bytes %5, %0, 16\n")
+            "%8 = call pw_slot(%12) : i64\n%7 = load %5 : i64\nreturn %7")]
+        [(= mode 25)
+          "entry:\n%10 = alloc i64\n%11 = alloc i64\n%12 = addr_of %11 storage 2\nstore_ptr %1, %12 : u64\n%13 = load %1 : u64\n%3 = alloc i64\n%4 = alloc i64\n%5 = addr_of %4 storage 2\ncopy_bytes %5, %13, 16\n%8 = call pw_slot(%12) : i64\n%7 = load %5 : i64\nreturn %7"]
+        [(= mode 26)
+          "entry:\n%10 = alloc i64\n%11 = alloc i64\n%12 = addr_of %11 storage 2\nstore_ptr %12, %0 : u64\n%3 = alloc i64\n%4 = alloc i64\n%5 = addr_of %4 storage 2\ncopy_bytes %5, %0, 16\n%8 = call pw_holder(%12) : i64\n%7 = load %5 : i64\nreturn %7"]
         [else
           "entry:\n%9 = mov 1 : i64\n%10 = addr_of %9 storage 1\n%4 = alloc i64\n%5 = addr_of %4 storage 1\ncopy_bytes %5, %10, 8\n%9 = call ro_reader(%0) : i64\n%7 = load %5 : i64\nreturn %7"]))))
 
@@ -948,9 +969,19 @@
       (&mut clean)
       (ir.compiler-ir-symbol-id (ir.compiler-ir-symbol "overlap_clean"))
       (opt.opt-direct-call-clean-memory-bit))
-    (while (<= mode 22)
+    ;; pw_slot writes only through its parameter 0; pw_holder writes through a
+    ;; pointer loaded from it, which no parameter bit names.
+    (opt_i64_i64_map.insert-ref!
+      (&mut mem)
+      (ir.compiler-ir-symbol-id (ir.compiler-ir-symbol "pw_slot"))
+      1)
+    (opt_i64_i64_map.insert-ref!
+      (&mut mem)
+      (ir.compiler-ir-symbol-id (ir.compiler-ir-symbol "pw_holder"))
+      (opt.opt-call-memory-unknown-bit))
+    (while (<= mode 26)
       (let
-        [fwd? : bool (or (<= mode 6) (= mode 21))]
+        [fwd? : bool (or (<= mode 6) (= mode 21) (= mode 24))]
         [in-blocks : ir.CompilerIrBlockList
           (opt-copy-fwd-test-blocks mode false)]
         [in-func : ir.CompilerIrFunction

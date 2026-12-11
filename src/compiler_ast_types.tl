@@ -862,18 +862,6 @@
   (slots (__tl_dyn-array AstPattern))
   (len i64))
 
-;; bridge: deleted by #9278 slice 2b (mechanical rewrite)
-(define (clone-ast-type [ty : (& ty AstType)]) : AstType
-  (deref ty))
-
-;; bridge: deleted by #9278 slice 2b (mechanical rewrite)
-(define (ty-node-persist [node : (& AstType)]) : AstType
-  (deref node))
-
-;; bridge: deleted by #9278 slice 2b (mechanical rewrite)
-(define (clone-ast-maybe-type [ty : (& AstMaybeType)]) : AstMaybeType
-  (deref ty))
-
 (define (clone-ast-literal [literal : (& AstLiteral)]) : AstLiteral
   (match literal
     [(AstLiteral.Int value text) (AstLiteral.Int value (string.copy text))]
@@ -885,7 +873,7 @@
 
 (define (clone-ast-pattern [pattern : (& AstPattern)]) : AstPattern
   (match pattern
-    [(Var name ty) (Var name (clone-ast-maybe-type ty))]
+    [(Var name ty) (Var name ty)]
     [(Tuple items) (Tuple (box (clone-ast-pattern-list items)))]
     [(Wildcard) Wildcard]
     [(Binding name) (Binding name)]
@@ -5803,7 +5791,7 @@
     item.has-type
     item.ty
     item.init
-    (clone-ast-type (& item.init-produced))
+    (deref (& item.init-produced))
     item.init-callee-module
     item.init-callee-name
     (AstSourceSpan
@@ -5825,8 +5813,7 @@
 
 (define (clone-ast-let-binding [item : (& AstLetBinding)]) : AstLetBinding
   (match item
-    [(AstLetBinding.Binding name ty init)
-      (AstLetBinding.Binding name (clone-ast-maybe-type ty) init)]))
+    [(AstLetBinding.Binding name ty init) (AstLetBinding.Binding name ty init)]))
 
 (define (clone-ast-let-binding-list [items : (& AstLetBindingList)]) : AstLetBindingList
   (let
@@ -6096,8 +6083,7 @@
 
 (define (clone-ast-param [item : (& AstParam)]) : AstParam
   (match item
-    [(AstParam.Param name ty mut?)
-      (AstParam.Param name (clone-ast-type ty) mut?)]))
+    [(AstParam.Param name ty mut?) (AstParam.Param name ty mut?)]))
 
 (define (clone-ast-param-list [items : (& AstParamList)]) : AstParamList
   (let
@@ -6122,7 +6108,7 @@
     [(AstMacroParam.Param name ty rest? type-kinds)
       (AstMacroParam.Param
         name
-        (clone-ast-type ty)
+        ty
         rest?
         (clone-ast-macro-type-kind-list type-kinds))]))
 
@@ -6140,7 +6126,7 @@
 (define (clone-ast-field-def [item : (& AstFieldDef)]) : AstFieldDef
   (match item
     [(AstFieldDef.Def name ty cleanup opaque?)
-      (AstFieldDef.Def name (clone-ast-type ty) cleanup opaque?)]))
+      (AstFieldDef.Def name ty cleanup opaque?)]))
 
 (define (clone-ast-field-def-list [items : (& AstFieldDefList)]) : AstFieldDefList
   (let
@@ -6198,8 +6184,7 @@
   (match abi
     [(AstExternAbi.C) AstExternAbi.C]
     [(AstExternAbi.CVarargsOpen) AstExternAbi.CVarargsOpen]
-    [(AstExternAbi.CVarargsTyped elem)
-      (AstExternAbi.CVarargsTyped (clone-ast-type elem))]
+    [(AstExternAbi.CVarargsTyped elem) (AstExternAbi.CVarargsTyped elem)]
     [(AstExternAbi.TypeLisp) AstExternAbi.TypeLisp]))
 
 (define (clone-ast-extern-link-input [item : (& AstExternLinkInput)]) : AstExternLinkInput
@@ -6303,17 +6288,13 @@
     [(AstDecl.ModuleBody name body)
       (AstDecl.ModuleBody name (box (clone-ast-decl-list body)))]
     [(AstDecl.Def decl-meta name maybe-ty value)
-      (AstDecl.Def
-        (clone-ast-decl-meta decl-meta)
-        name
-        (clone-ast-maybe-type maybe-ty)
-        value)]
+      (AstDecl.Def (clone-ast-decl-meta decl-meta) name maybe-ty value)]
     [(AstDecl.DefFn decl-meta name params ret body metadata)
       (AstDecl.DefFn
         (clone-ast-decl-meta decl-meta)
         name
         (clone-ast-param-list params)
-        (clone-ast-type ret)
+        ret
         body
         (ast-fn-metadata-clone metadata))]
     [(AstDecl.DefMacro decl-meta name params ret body)
@@ -6321,7 +6302,7 @@
         (clone-ast-decl-meta decl-meta)
         name
         (clone-ast-macro-param-list params)
-        (clone-ast-type ret)
+        ret
         body)]
     [(AstDecl.Extern decl-meta name kind metadata ty)
       (AstDecl.Extern
@@ -6329,7 +6310,7 @@
         name
         kind
         (box (clone-ast-extern-metadata metadata))
-        (clone-ast-type ty))]
+        ty)]
     [(AstDecl.DefEnum decl-meta name cleanup variants)
       (AstDecl.DefEnum
         (clone-ast-decl-meta decl-meta)
@@ -7303,7 +7284,7 @@
         name
         (box (ast-imported-spmd-callable-list-clone (& (deref callables)))))]
     [(Inline params ret body-id)
-      (Inline (clone-ast-param-list params) (clone-ast-type ret) body-id)]))
+      (Inline (clone-ast-param-list params) ret body-id)]))
 
 (define (ast-fn-metadata-clone [metadata : (& AstFnMetadata)]) : AstFnMetadata
   (match metadata
@@ -8922,9 +8903,6 @@
 ;; clones of every type, pattern, literal and byte string, over the same child
 ;; ids. A `Spanned` node's span is the one payload the walk does not visit, so
 ;; it is cloned here.
-(defmacro (ast-child-clone-type [ty : Expr]) : Expr
-  `(clone-ast-type (& ,ty)))
-
 (defmacro (ast-child-clone-pattern [pattern : Expr]) : Expr
   `(clone-ast-pattern (& ,pattern)))
 
@@ -8943,7 +8921,7 @@
         (owned_view.compiler-owned-reference-shared-view expr)
         ast-child-keep
         ast-child-keep
-        ast-child-clone-type
+        ast-child-keep
         ast-child-clone-pattern
         ast-child-clone-literal
         ast-child-clone-bytes)]))
@@ -12146,7 +12124,7 @@
     [(Inline params ret body-id)
       (Inline
         (ast-compaction-remap-param-list remap (clone-ast-param-list params))
-        (ast-compaction-remap-type remap (clone-ast-type ret))
+        (ast-compaction-remap-type remap ret)
         (ast-compaction-remap-expr-id remap body-id))]))
 
 (define (ast-compaction-remap-extern-metadata

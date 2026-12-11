@@ -2252,9 +2252,8 @@
       ctx
       names
       (tc.tc-context-expr-get ctx expr)
-      (tc.tc-type-without-regions (ast.ty-node-persist (& ty))))
-      [(Ok value)
-        (set! const (tli-extract-const (& value) (ast.ty-node-persist (& ty))))]
+      (tc.tc-type-without-regions (deref (& ty))))
+      [(Ok value) (set! const (tli-extract-const (& value) (deref (& ty))))]
       [(Err _) (set! runtime-init (= (bit-and flags 1) 0))])
     (when runtime-init (set! out.flags (bit-or out.flags 1)))
     (values.push-ref!
@@ -2736,8 +2735,7 @@
         [_ ""])]
     [tli-params : (__tl_dyn-array tli.TliParam)
       (tli-extract-params ctx roots (& signature.params))]
-    [tli-ret : tli.TliType
-      (tli-extract-type-in ctx roots (ast.clone-ast-type (& result)))]
+    [tli-ret : tli.TliType (tli-extract-type-in ctx roots (deref (& result)))]
     (when
       (and
         (not unsafe-decl)
@@ -2877,10 +2875,7 @@
                           roots
                           (& (tc.tc-context-type-list ctx params))
                           abi)
-                        (tli-extract-type-in
-                          ctx
-                          roots
-                          (ast.ty-node-persist (& result)))
+                        (tli-extract-type-in ctx roots (deref (& result)))
                         (tli-extract-summary
                           facts
                           index
@@ -4031,10 +4026,9 @@
             (&mut list)
             (ast.ast-node-pool-context-type-push
               pools
-              (ir.compiler-ir-clone-type pools (ast.ty-node-persist pty))))]))
+              (ir.compiler-ir-clone-type pools pty)))]))
     (let
-      [ret-copy : ast.AstType
-        (ir.compiler-ir-clone-type pools (ast.ty-node-persist ret))]
+      [ret-copy : ast.AstType (ir.compiler-ir-clone-type pools (deref ret))]
       (ast.ast-ty-func-with-pools pools list (& ret-copy)))))
 
 (define (tli-partition-intern-symbol!
@@ -4812,9 +4806,7 @@
                           gl-name
                           gl-name
                           gl-name-str
-                          (ir.compiler-ir-clone-type
-                            pools
-                            (ast.ty-node-persist gl-ty))
+                          (ir.compiler-ir-clone-type pools gl-ty)
                           (ast.AstExternAbi.TypeLisp)
                           link-sym-id
                           (ast.ast-extern-link-input-list-new)

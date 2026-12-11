@@ -126,7 +126,9 @@
   (env-policy i64)
   (stdin ProcessRuntimeMaybeString)
   (inherit-stdout-to-stderr bool)
-  (mask-shared-writes bool))
+  (mask-shared-writes bool)
+  ;; Sealed launch image descriptor (`-1` executes `executable` by path).
+  (exec-image i64))
 
 ;: Private captured output data.
 (defstruct ProcessRuntimeOutput
@@ -722,7 +724,8 @@
     process-runtime-env-inherit
     stdin
     false
-    false))
+    false
+    -1))
 
 ;: Construct a private runtime command with an explicit environment policy
 ;: code (`process-runtime-env-inherit` or `process-runtime-env-exact`).
@@ -733,7 +736,16 @@
   [env : ProcessRuntimeEnvList]
   [env-policy : i64]
   [stdin : ProcessRuntimeMaybeString]) : ProcessRuntimeCommand
-  (ProcessRuntimeCommand executable argv cwd env env-policy stdin false false))
+  (ProcessRuntimeCommand
+    executable
+    argv
+    cwd
+    env
+    env-policy
+    stdin
+    false
+    false
+    -1))
 
 ;: Return the number of runtime argv entries.
 (define (args-count [args : (& args ProcessRuntimeStringList)]) : i64
@@ -1531,6 +1543,10 @@
   (stderr-fd i64)
   (exec-r i64)
   (exec-w i64)
+  ;; Borrowed sealed image descriptor, or -1 to execute `exec-addr`.
+  (image-fd i64)
+  ;; Address of an empty C string for `execveat(AT_EMPTY_PATH)`.
+  (image-path-addr i64)
   (failed bool)
   (failure-result i64))
 
@@ -1974,6 +1990,18 @@
 ;: Cursor-neutral capture size sampling.
 (define process-linux-syscall-capture-size : i64
   21)
+
+;: Fault-hook ID for reading a sealed launch image's source or snapshot.
+(define process-linux-syscall-image-read : i64
+  22)
+
+;: Fault-hook ID for adding sealed launch image seals.
+(define process-linux-syscall-image-seal-add : i64
+  23)
+
+;: Fault-hook ID for verifying sealed launch image seals.
+(define process-linux-syscall-image-seal-verify : i64
+  24)
 
 ;: Sentinel distinct from every Linux syscall result.
 (define process-linux-no-injection : i64
@@ -2766,7 +2794,7 @@
     [stdin-file : bool]) : ProcessLinuxSpawn
     (cfg
       windows
-      (ProcessLinuxSpawn 0 0 0 0 0 false 0 0 -1 -1 -1 -1 -1 -1 true -38)
+      (ProcessLinuxSpawn 0 0 0 0 0 false 0 0 -1 -1 -1 -1 -1 -1 -1 0 true -38)
       (unsafe
         (let
           [exec-cstr : (__tl_dyn-array u8)
@@ -2895,6 +2923,8 @@
             stderr-fd
             exec-r
             exec-w
+            command.exec-image
+            (+ exec-addr (- (array-length exec-cstr) 1))
             failed
             failure-result))))))
 
@@ -3168,7 +3198,8 @@
           (linux-child-chdir-retry path false))
         result))))
 
-;: Issue execve once. A returned result is always a child failure.
+;: Issue execve once, or `execveat(image, "", AT_EMPTY_PATH)` for a sealed
+;: image descriptor. A returned result is always a child failure.
 (unsafe
   (define (linux-child-execve
     ;; lint-allow: unused-variable -- Linux-only syscall parameter
@@ -3176,7 +3207,11 @@
     ;; lint-allow: unused-variable -- Linux-only syscall parameter
     [argv-address : i64]
     ;; lint-allow: unused-variable -- Linux-only syscall parameter
-    [envp-address : i64]) : i64
+    [envp-address : i64]
+    ;; lint-allow: unused-variable -- Linux-only syscall parameter
+    [image-fd : i64]
+    ;; lint-allow: unused-variable -- Linux-only syscall parameter
+    [image-path-address : i64]) : i64
     (let
       [injected : i64
         (linux-child-injected-result process-linux-child-syscall-exec)]
@@ -3186,7 +3221,15 @@
           windows
           -38
           (unsafe
-            (syscall 59 exec-address argv-address envp-address)))))))
+            (if (< image-fd 0)
+              (syscall 59 exec-address argv-address envp-address)
+              (syscall
+                322
+                image-fd
+                image-path-address
+                argv-address
+                envp-address
+                4096))))))))
 
 ;: Write a small child failure record completely. The only retry is EINTR and
 ;: every positive partial result advances the record pointer.
@@ -3465,7 +3508,12 @@
                   writer
                   spawn.marker-addr
                   process-linux-child-stage-exec)))
-            (linux-child-execve spawn.exec-addr spawn.argv-addr spawn.envp-addr)
+            (linux-child-execve
+              spawn.exec-addr
+              spawn.argv-addr
+              spawn.envp-addr
+              spawn.image-fd
+              spawn.image-path-addr)
             (linux-child-fail
               writer
               spawn.marker-addr
@@ -3555,7 +3603,12 @@
               unit)
             unit)
           (unsafe
-            (linux-child-execve spawn.exec-addr spawn.argv-addr spawn.envp-addr))
+            (linux-child-execve
+              spawn.exec-addr
+              spawn.argv-addr
+              spawn.envp-addr
+              -1
+              0))
           (stdlib.process_runtime.linux-child-fail
             spawn.exec-w
             spawn.marker-addr
@@ -4494,7 +4547,7 @@
       [section : i64]) : i64
       (unsafe
         (let
-          [keep : (Array i64 9)
+          [keep : (Array i64 10)
             (array
               control
               owner-pidfd
@@ -4504,7 +4557,8 @@
               spawn.stdout-fd
               spawn.stderr-fd
               spawn.exec-r
-              spawn.exec-w)]
+              spawn.exec-w
+              spawn.image-fd)]
           [first : i64 3]
           (while true
             (let
@@ -8912,6 +8966,674 @@
             (settle-bounded-child (&mut claim) authority true true)]
           [force? (settle-bounded-child (&mut claim) authority true false)]
           [else (wait-for-bounded-child (&mut claim) authority milliseconds)])))))
+
+;; ---------------------------------------------------------------------------
+;; Sealed launch images.
+;; ---------------------------------------------------------------------------
+;: Sealed image outcome: success.
+(define process-image-ok : i64
+  0)
+
+;: The host cannot provide an executable sealed image.
+(define process-image-unsupported : i64
+  1)
+
+;: The selected path is not a regular file.
+(define process-image-not-regular : i64
+  2)
+
+;: The selected file exceeds the caller's image byte limit.
+(define process-image-too-large : i64
+  3)
+
+;: The copied length differs from the file length observed when opened.
+(define process-image-short-copy : i64
+  4)
+
+;: The seals could not be applied or did not verify.
+(define process-image-seal-failed : i64
+  5)
+
+;: The image is an interpreter script (`#!`), never launched from a descriptor.
+(define process-image-script : i64
+  6)
+
+;: A host open, read, write or size query failed.
+(define process-image-io : i64
+  7)
+
+;: The selected file has no execute permission bit.
+(define process-image-not-executable : i64
+  8)
+
+;: On Windows, the selected path is not the final path of the pinned file: it
+;: passes through a reparse point or is not in the normalized long form.
+(define process-image-indirect-path : i64
+  9)
+
+;: Bytes copied per image read.
+(define process-image-chunk-bytes : i64
+  65536)
+
+;: A sealed image handle (positive on success), or a failure kind and the
+;: negative native code that caused it.
+(defstruct ProcessRuntimeImage
+  (handle i64)
+  (failure i64)
+  (code i64))
+
+;: Bytes read back from a sealed image, or a negative native code.
+(defenum ProcessRuntimeImageRead
+  (:must-use)
+  (ProcessRuntimeImageReadOk byte_buf.ByteBuf)
+  (ProcessRuntimeImageReadErr i64))
+
+;: `fstat` mode and size of one Linux descriptor, or a negative status.
+(defstruct ProcessLinuxImageStat
+  (status i64)
+  (mode i64)
+  (size i64))
+
+;: A failed sealed image result of `kind` with its native `code`.
+(define (image-failure [kind : i64] [code : i64]) : ProcessRuntimeImage
+  (ProcessRuntimeImage -1 kind code))
+
+;: Return whether the first two bytes of `buffer` are `#!`.
+(define (image-script-prefix? [buffer : (& (__tl_dyn-array u8))] [count : i64]) : bool
+  (and
+    (>= count 2)
+    (= (array-ref buffer 0) (cast 35 : u8))
+    (= (array-ref buffer 1) (cast 33 : u8))))
+
+;: Raw positional image read (`pread64`), with the image-read fault hook.
+(unsafe
+  (define (linux-raw-image-read
+    ;; lint-allow: unused-variable -- Linux-only syscall parameter
+    [fd : i64]
+    ;; lint-allow: unused-variable -- Linux-only syscall parameter
+    [address : i64]
+    ;; lint-allow: unused-variable -- Linux-only syscall parameter
+    [count : i64]
+    ;; lint-allow: unused-variable -- Linux-only syscall parameter
+    [offset : i64]) : i64
+    (let
+      [injected : i64 (linux-injected-result process-linux-syscall-image-read)]
+      (if (!= injected process-linux-no-injection)
+        injected
+        (cfg
+          windows
+          -38
+          (unsafe
+            (syscall 17 fd address count offset)))))))
+
+;: Raw seal `fcntl`. `kind` names the add or verify fault hook.
+(unsafe
+  (define (linux-raw-image-seal
+    ;; lint-allow: unused-variable -- Linux-only syscall parameter
+    [fd : i64]
+    ;; lint-allow: unused-variable -- Linux-only syscall parameter
+    [command : i64]
+    ;; lint-allow: unused-variable -- Linux-only syscall parameter
+    [seals : i64]
+    [kind : i64]) : i64
+    (let
+      [injected : i64 (linux-injected-result kind)]
+      (if (!= injected process-linux-no-injection)
+        injected
+        (cfg
+          windows
+          -38
+          (unsafe
+            (syscall 72 fd command seals)))))))
+
+;: Close a descriptor owned by image construction, ignoring the result.
+(unsafe
+  ;; lint-allow: unused-variable -- Linux-only syscall parameter
+  (define (linux-image-close [fd : i64]) : unit
+    (when
+      (>= fd 0)
+      (cfg
+        windows
+        unit
+        (let
+          [_status : i64
+            (unsafe
+              (syscall 3 fd))]
+          unit)))))
+
+;: Return the `fstat` mode and size of `fd`.
+(unsafe
+  ;; lint-allow: unused-variable -- Linux-only syscall parameter
+  (define (linux-image-stat [fd : i64]) : ProcessLinuxImageStat
+    (cfg
+      windows
+      (ProcessLinuxImageStat -38 0 0)
+      (unsafe
+        (let
+          ;; Linux x86-64 `struct stat`: st_mode at byte 24, st_size at byte 48.
+          [stat : (Array i64 18) (make-array i64 18)]
+          [address : i64 (cast (ptr->int (ptr-addr-of stat)) : i64)]
+          [status : i64 (syscall 5 fd address)]
+          (if (< status 0)
+            (ProcessLinuxImageStat status 0 0)
+            (ProcessLinuxImageStat
+              0
+              (bit-and (array-ref stat 3) 4294967295)
+              (array-ref stat 6))))))))
+
+;: Release image construction descriptors and report `kind`.
+(unsafe
+  (define (linux-image-fail
+    [source : i64]
+    [memfd : i64]
+    [kind : i64]
+    [code : i64]) : ProcessRuntimeImage
+    (unsafe
+      (linux-image-close source)
+      (linux-image-close memfd))
+    (image-failure kind code)))
+
+;: Create the sealable executable memfd: `MFD_CLOEXEC | MFD_ALLOW_SEALING |
+;: MFD_EXEC`, or without `MFD_EXEC` on kernels that predate it (their memfds
+;: are executable unless a policy says otherwise, which the mode check
+;: catches). The descriptor is kept above the standard descriptors so the
+;: child's stdio wiring cannot replace it.
+(unsafe
+  ;; lint-allow: unused-variable -- Linux-only runtime helper
+  (define (linux-image-memfd) : i64
+    (cfg
+      windows
+      -38
+      (unsafe
+        (let
+          [name : (__tl_dyn-array u8) (io.c-string "typelisp-sealed-image")]
+          [address : i64 (array-u8-addr (& name))]
+          [fd : i64 (linux-raw-memfd address 19)]
+          (when (= fd -22) (set! fd (linux-raw-memfd address 3)))
+          (if (and (>= fd 0) (< fd 3))
+            (let
+              [moved : i64 (syscall 72 fd 1030 3)]
+              (linux-image-close fd)
+              moved)
+            fd))))))
+
+;: Write all `count` bytes at `address`. Return the bytes written, which is
+;: short only if the descriptor stops accepting bytes, or a negative errno.
+(unsafe
+  ;; lint-allow: unused-variable -- Linux-only syscall parameter
+  (define (linux-image-write-all [fd : i64] [address : i64] [count : i64]) : i64
+    (cfg
+      windows
+      -38
+      (unsafe
+        (let
+          [offset : i64 0]
+          (while (< offset count)
+            (let
+              [written : i64 (syscall 1 fd (+ address offset) (- count offset))]
+              (cond
+                [(= written -4) unit]
+                [(< written 0) (return written)]
+                [(= written 0) (return offset)]
+                [else (set! offset (+ offset written))])))
+          offset)))))
+
+;: Copy exactly `size` bytes from `source` into `memfd`, rejecting a script.
+;: Return the failure kind and native code, both zero on success.
+(unsafe
+  (define (linux-image-copy [source : i64] [memfd : i64] [size : i64]) : ProcessRuntimeImage
+    (unsafe
+      (let
+        [buffer : (__tl_dyn-array u8)
+          (__tl_make-array u8 process-image-chunk-bytes)]
+        [address : i64 (array-u8-addr (& buffer))]
+        [copied : i64 0]
+        [done : bool false]
+        (while (not done)
+          (let
+            [count : i64
+              (linux-raw-image-read
+                source
+                address
+                process-image-chunk-bytes
+                copied)]
+            (cond
+              [(= count -4) unit]
+              [(< count 0) (return (image-failure process-image-io count))]
+              [(= count 0) (set! done true)]
+              [(> (+ copied count) size)
+                (return (image-failure process-image-short-copy 0))]
+              [(and (= copied 0) (image-script-prefix? (& buffer) count))
+                (return (image-failure process-image-script 0))]
+              [else
+                (let
+                  [written : i64 (linux-image-write-all memfd address count)]
+                  (cond
+                    [(< written 0)
+                      (return (image-failure process-image-io written))]
+                    [(< written count)
+                      (return (image-failure process-image-short-copy 0))]
+                    [else (set! copied (+ copied count))]))])))
+        (if (= copied size)
+          (ProcessRuntimeImage 0 process-image-ok 0)
+          (image-failure process-image-short-copy 0))))))
+
+;: Apply and verify the seals: write, grow, shrink and exec, then seal. A
+;: kernel without `F_SEAL_EXEC` keeps the four-seal set.
+(unsafe
+  (define (linux-image-apply-seals [memfd : i64]) : ProcessRuntimeImage
+    (unsafe
+      (let
+        [required : i64 47]
+        [added : i64
+          (linux-raw-image-seal
+            memfd
+            1033
+            required
+            process-linux-syscall-image-seal-add)]
+        (when
+          (= added -22)
+          (set! required 15)
+          (set!
+            added
+            (linux-raw-image-seal
+              memfd
+              1033
+              required
+              process-linux-syscall-image-seal-add)))
+        (if (< added 0)
+          (image-failure process-image-seal-failed added)
+          (let
+            [seals : i64
+              (linux-raw-image-seal
+                memfd
+                1034
+                0
+                process-linux-syscall-image-seal-verify)]
+            (cond
+              [(< seals 0) (image-failure process-image-seal-failed seals)]
+              [(!= (bit-and seals required) required)
+                (image-failure process-image-seal-failed 0)]
+              [else (ProcessRuntimeImage 0 process-image-ok 0)])))))))
+
+;: Copy the regular file at `path` into a sealed executable memfd.
+(unsafe
+  ;; lint-allow: unused-variable -- Linux-only runtime parameter
+  (define (linux-image-seal [path : (& str)] [max-bytes : i64]) : ProcessRuntimeImage
+    (cfg
+      windows
+      (image-failure process-image-unsupported -38)
+      (unsafe
+        (let
+          [path-cstr : (__tl_dyn-array u8) (io.c-string path)]
+          [source : i64 -4]
+          (while (= source -4)
+            (set!
+              source
+              ;; O_CLOEXEC | O_NONBLOCK | O_NOCTTY: a FIFO or device swapped in
+              ;; cannot block the open; fstat then refuses it.
+              (syscall 257 -100 (array-u8-addr (& path-cstr)) 526592 0)))
+          (when (< source 0) (return (image-failure process-image-io source)))
+          (let
+            [facts : ProcessLinuxImageStat (linux-image-stat source)]
+            (cond
+              [(< facts.status 0)
+                (return
+                  (linux-image-fail source -1 process-image-io facts.status))]
+              [(!= (bit-and facts.mode 61440) 32768)
+                (return
+                  (linux-image-fail source -1 process-image-not-regular 0))]
+              [(= (bit-and facts.mode 73) 0)
+                (return
+                  (linux-image-fail source -1 process-image-not-executable 0))]
+              [(> facts.size max-bytes)
+                (return (linux-image-fail source -1 process-image-too-large 0))]
+              [else unit])
+            (let
+              [memfd : i64 (linux-image-memfd)]
+              (when
+                (< memfd 0)
+                (return
+                  (linux-image-fail
+                    source
+                    -1
+                    (if (or (= memfd -13) (= memfd -1))
+                      process-image-unsupported
+                      process-image-io)
+                    memfd)))
+              (let
+                [copy : ProcessRuntimeImage
+                  (linux-image-copy source memfd facts.size)]
+                (when
+                  (!= copy.failure process-image-ok)
+                  (return
+                    (linux-image-fail source memfd copy.failure copy.code)))
+                (let
+                  [sealed : ProcessRuntimeImage (linux-image-apply-seals memfd)]
+                  (when
+                    (!= sealed.failure process-image-ok)
+                    (return
+                      (linux-image-fail source memfd sealed.failure sealed.code)))
+                  (let
+                    [image : ProcessLinuxImageStat (linux-image-stat memfd)]
+                    (cond
+                      [(< image.status 0)
+                        (linux-image-fail
+                          source
+                          memfd
+                          process-image-io
+                          image.status)]
+                      [(!= image.size facts.size)
+                        (linux-image-fail
+                          source
+                          memfd
+                          process-image-short-copy
+                          0)]
+                      [(= (bit-and image.mode 73) 0)
+                        (linux-image-fail
+                          source
+                          memfd
+                          process-image-unsupported
+                          0)]
+                      [else
+                        (linux-image-close source)
+                        (ProcessRuntimeImage memfd process-image-ok 0)])))))))))))
+
+;: Positional Windows read of up to `count` bytes at `offset` into `dest`.
+(cfg
+  windows
+  (unsafe
+    (define (windows-image-read-at
+      [handle : i64]
+      [dest : (MutPtr u8)]
+      [count : i64]
+      [offset : i64]) : i64
+      (unsafe
+        (let
+          [position : i64 0]
+          [read : i32 0]
+          (cond
+            [(=
+                (win-set-file-pointer-ex handle offset (ptr-addr-of position) 0)
+                0)
+              (windows-capture-error)]
+            [(=
+                (win-read-file
+                  handle
+                  dest
+                  (cast count : i32)
+                  (ptr-addr-of read)
+                  0)
+                0)
+              (windows-capture-error)]
+            [else (cast (cast read : u32) : i64)]))))))
+
+;: Final DOS path of an open file, with every reparse point resolved.
+(cfg
+  windows
+  (unsafe
+    (extern (win-get-final-path-name
+      [handle : i64]
+      [buffer : (MutPtr u16)]
+      [capacity : u32]
+      [flags : u32]) : u32 (:symbol "GetFinalPathNameByHandleW"))))
+
+;: UTF-16 unit `i` of the first `count` units of `final`, or -1 past them.
+(cfg
+  windows
+  (define (windows-final-unit
+    [final : (& (__tl_dyn-array u16))]
+    [count : i64]
+    [i : i64]) : i64
+    (if (< i count)
+      (cast (array-ref final i) : i64)
+      -1)))
+
+;: Path byte `i`, ASCII case folded, with `/` read as `\`.
+(cfg
+  windows
+  (define (windows-path-unit [path : (& str)] [i : i64]) : i64
+    (let
+      [byte : i64 (cast (string.string-ref path i) : i64)]
+      (env-name-fold-byte
+        (if (= byte 47)
+          92
+          byte)))))
+
+;: Whether `count` UTF-16 units of `final`, a normalized final path from
+;: `GetFinalPathNameByHandleW`, name exactly `path`. The `\\?\` prefix is
+;: dropped and `\\?\UNC\` reads as `\\`; every remaining unit must be ASCII
+;: and equal the path byte after ASCII case folding, with `/` read as `\`.
+;: Any other spelling fails closed.
+(cfg
+  windows
+  (define (windows-final-path-names?
+    [final : (& (__tl_dyn-array u16))]
+    [count : i64]
+    [path : (& str)]) : bool
+    (let
+      [extended : bool
+        (and
+          (= (windows-final-unit final count 0) 92)
+          (= (windows-final-unit final count 1) 92)
+          (= (windows-final-unit final count 2) 63)
+          (= (windows-final-unit final count 3) 92))]
+      [unc : bool
+        (and
+          extended
+          (= (windows-final-unit final count 4) 85)
+          (= (windows-final-unit final count 5) 78)
+          (= (windows-final-unit final count 6) 67)
+          (= (windows-final-unit final count 7) 92))]
+      [from : i64 (cond [unc 8] [extended 4] [else 0])]
+      [lead : i64
+        (if unc
+          2
+          0)]
+      [same : bool
+        (and
+          (= (- count from) (- (string.string-length path) lead))
+          (or
+            (not unc)
+            (and
+              (= (windows-path-unit path 0) 92)
+              (= (windows-path-unit path 1) 92))))]
+      [i : i64 0]
+      (while (and same (< (+ from i) count))
+        (let
+          [u : i64 (windows-final-unit final count (+ from i))]
+          (if (and
+            (< u 128)
+            (= (env-name-fold-byte u) (windows-path-unit path (+ lead i))))
+            (set! i (+ i 1))
+            (set! same false))))
+      same)))
+
+;: Pin the file at `path` with a read handle that denies write and delete
+;: sharing, so the pinned file cannot be rewritten or renamed while the
+;: handle lives. Callers still check `image-path-current?`, which does not
+;: rely on that sharing, immediately before `CreateProcess`, which resolves
+;: `path` again, and after the child exits. The handle's final path must
+;: equal `path`, so no reparse point lies on it when sealed.
+(cfg
+  windows
+  (unsafe
+    (define (windows-image-seal [path : (& str)] [max-bytes : i64]) : ProcessRuntimeImage
+      (unsafe
+        (let
+          [path-bytes : (__tl_dyn-array u8) (io.c-string path)]
+          [handle : i64
+            (win-create-file
+              (io.array-const-ptr path-bytes)
+              0x80000000
+              1
+              0
+              3
+              0x80
+              0)]
+          (when
+            (= handle -1)
+            (return (image-failure process-image-io (windows-capture-error))))
+          (let
+            [size : i64 -1]
+            [prefix : (__tl_dyn-array u8) (__tl_make-array u8 2)]
+            [final : (__tl_dyn-array u16) (__tl_make-array u16 32768)]
+            [final-count : i64
+              (cast
+                (cast
+                  (win-get-final-path-name
+                    handle
+                    (__tl_array-data final)
+                    (cast 32768 : u32)
+                    (cast 0 : u32))
+                  : u32)
+                : i64)]
+            [failure : ProcessRuntimeImage
+              (cond
+                [(= final-count 0)
+                  (image-failure process-image-io (windows-capture-error))]
+                [(or
+                    (>= final-count 32768)
+                    (not (windows-final-path-names? (& final) final-count path)))
+                  (image-failure process-image-indirect-path 0)]
+                [(= (win-get-file-size-ex handle (ptr-addr-of size)) 0)
+                  (image-failure process-image-io (windows-capture-error))]
+                [(> size max-bytes) (image-failure process-image-too-large 0)]
+                [(image-script-prefix?
+                    (& prefix)
+                    (windows-image-read-at handle (__tl_array-data prefix) 2 0))
+                  (image-failure process-image-script 0)]
+                [else (ProcessRuntimeImage handle process-image-ok 0)])]
+            (when
+              (!= failure.failure process-image-ok)
+              (let
+                [_closed : i32 (win-close-handle handle)]
+                unit))
+            failure))))))
+
+;: Build a sealed launch image of the regular file at `path`, at most
+;: `max-bytes` long. Linux copies it into a sealed executable memfd; Windows
+;: pins it with a write/delete-denying handle.
+(unsafe
+  (define (image-seal [path : (& str)] [max-bytes : i64]) : ProcessRuntimeImage
+    (unsafe
+      (cfg
+        windows
+        (windows-image-seal path max-bytes)
+        (linux-image-seal path max-bytes)))))
+
+;: Read up to `count` bytes of a sealed image at `offset`. Fewer bytes are
+;: returned only at the end of the image.
+(unsafe
+  (define (image-read [handle : i64] [offset : i64] [count : i64]) : ProcessRuntimeImageRead
+    (unsafe
+      (let
+        [buffer : (__tl_dyn-array u8) (__tl_make-array u8 count)]
+        [filled : i64 0]
+        [done : bool (<= count 0)]
+        (while (not done)
+          (let
+            [result : i64
+              (cfg
+                windows
+                (windows-image-read-at
+                  handle
+                  (ptr-offset (__tl_array-data buffer) filled)
+                  (- count filled)
+                  (+ offset filled))
+                (linux-raw-image-read
+                  handle
+                  (+ (array-u8-addr (& buffer)) filled)
+                  (- count filled)
+                  (+ offset filled)))]
+            (cond
+              [(= result -4) unit]
+              [(< result 0) (return (ProcessRuntimeImageReadErr result))]
+              [(= result 0) (set! done true)]
+              [else
+                (set! filled (+ filled result))
+                (when (>= filled count) (set! done true))])))
+        (ProcessRuntimeImageReadOk (byte_buf.from-array-prefix buffer filled))))))
+
+;: Query `FILE_ID_INFO` (volume serial and 128-bit file ID) of an open file.
+(cfg
+  windows
+  (unsafe
+    (extern (win-get-file-id-info
+      [file : i64]
+      [class : i32]
+      [buffer : (MutPtr u64)]
+      [bytes : u32]) : i32 (:symbol "GetFileInformationByHandleEx"))))
+
+;: Read the `FILE_ID_INFO` of `handle` into three words at `info`.
+(cfg
+  windows
+  (unsafe
+    (define (windows-file-id? [handle : i64] [info : (MutPtr u64)]) : bool
+      (unsafe
+        ;; FileIdInfo is class 18; FILE_ID_INFO is 24 bytes.
+        (!=
+          (win-get-file-id-info handle (cast 18 : i32) info (cast 24 : u32))
+          0)))))
+
+;: Whether `path` still names the file pinned by the sealed image `handle`.
+;: Windows opens `path` afresh without following a final reparse point and
+;: compares its volume serial and 128-bit file ID with the pinned handle's;
+;: any failure is a mismatch. A Linux image is a sealed copy, so the launch
+;: never depends on the path and this is true.
+(unsafe
+  (define (image-path-current?
+    ;; lint-allow: unused-variable -- Windows-only image parameter
+    [handle : i64]
+    ;; lint-allow: unused-variable -- Windows-only image parameter
+    [path : (& str)]) : bool
+    (cfg
+      windows
+      (unsafe
+        (let
+          [path-bytes : (__tl_dyn-array u8) (io.c-string path)]
+          ;; FILE_READ_ATTRIBUTES, share read/write/delete, OPEN_EXISTING,
+          ;; FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT.
+          [fresh : i64
+            (win-create-file
+              (io.array-const-ptr path-bytes)
+              0x80
+              7
+              0
+              3
+              0x02200000
+              0)]
+          (if (= fresh -1)
+            false
+            (let
+              [pinned : (Array u64 3) (make-array u64 3)]
+              [current : (Array u64 3) (make-array u64 3)]
+              [read : bool
+                (and
+                  (windows-file-id? handle (ptr-addr-of (array-ref pinned 0)))
+                  (windows-file-id? fresh (ptr-addr-of (array-ref current 0))))]
+              [_closed : i32 (win-close-handle fresh)]
+              (and
+                read
+                (= (array-ref pinned 0) (array-ref current 0))
+                (= (array-ref pinned 1) (array-ref current 1))
+                (= (array-ref pinned 2) (array-ref current 2)))))))
+      true)))
+
+;: Release a sealed image handle once.
+(unsafe
+  (define (image-close [handle : i64]) : unit
+    (when
+      (> handle 0)
+      (cfg
+        windows
+        (let
+          [_closed : i32
+            (unsafe
+              (win-close-handle handle))]
+          unit)
+        (unsafe
+          (linux-image-close handle))))))
 
 ;: Cleanup adapter for a still-live runtime/public child authority. The registry
 ;: claim happens before any OS operation, so fabricated or duplicate values are

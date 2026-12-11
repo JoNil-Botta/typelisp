@@ -4590,7 +4590,7 @@
                             (& subs.types))
                           (spec-substitute-type-with-owner
                             (& state.pools)
-                            (ast.clone-ast-type ret)
+                            ret
                             (& subs.types))
                           rewritten-body
                           (& (ast.ast-fn-metadata No))))
@@ -5121,7 +5121,7 @@
   [orig : (& ast.AstType)]) : ast.AstType
   (match mapped
     [(Some next) next]
-    [(No) (ast.clone-ast-type orig)]))
+    [(No) (deref orig)]))
 
 (define (spec-substitute-walk-default-with-owner
   [owner : (& owner SpecOwnerContext)]
@@ -5342,7 +5342,7 @@
                       (ast.clone-ast-param-list params))
                     (if r-ch
                       mr
-                      (ast.clone-ast-maybe-type ret))
+                      ret)
                     mb))
                 (Ok (spec-substitute-keep-or-push owner expr-id expr))))])]
       [(Foreach fe-box)

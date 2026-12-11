@@ -1665,7 +1665,7 @@
     12
     (Var 1)
     offset
-    (ast.clone-ast-type (& slot-ty))
+    (deref (& slot-ty))
     (Var 0)
     (ir.compiler-ir-label "bounds_ok.0")
     (smoke-bounds-object-length-check-fragment

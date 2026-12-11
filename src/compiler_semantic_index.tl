@@ -2866,12 +2866,12 @@
          (StructArgs name-id _))
       (record-type-name-use! state name-id)]
     [(Var name-id)
-      (match (tc.tc-resolve-type (walk-context state) (ast.clone-ast-type ty))
+      (match (tc.tc-resolve-type (walk-context state) (deref ty))
         [(or (Enum resolved-name-id) (Struct resolved-name-id))
           (record-type-name-use! state resolved-name-id)]
         [_ (record-type-name-use! state name-id)])]
     [(VarArgs name-id _)
-      (match (tc.tc-resolve-type (walk-context state) (ast.clone-ast-type ty))
+      (match (tc.tc-resolve-type (walk-context state) (deref ty))
         [(or (EnumArgs resolved-name-id _) (StructArgs resolved-name-id _))
           (record-type-name-use! state resolved-name-id)]
         [_ (record-type-name-use! state name-id)])]
@@ -2914,7 +2914,7 @@
         name-id)]
     [type-text : String
       (match (& maybe-ty)
-        [(Some ty) (tc.tc-type-render (ast.clone-ast-type ty))]
+        [(Some ty) (tc.tc-type-render ty)]
         [(No) ""])]
     [binding-ty : ast.AstType
       (match maybe-ty
@@ -2998,7 +2998,7 @@
       [(Hit binding-ty transition)
         (let
           [recorded-maybe-ty : ast.AstMaybeType
-            (Some (tc.tc-resolve-type ctx (ast.clone-ast-type binding-ty)))]
+            (Some (tc.tc-resolve-type ctx binding-ty))]
           [bound : CompilerSemanticBindResult
             (bind-local!
               state
@@ -3120,10 +3120,7 @@
                 next-env
                 name
                 Parameter
-                (Some
-                  (tc.tc-resolve-type
-                    (walk-context state)
-                    (ast.clone-ast-type ty)))
+                (Some (tc.tc-resolve-type (walk-context state) ty))
                 cursor
                 search-limit)]
             (walk-type! state ty)
@@ -3160,10 +3157,7 @@
                 next-env
                 name
                 Parameter
-                (Some
-                  (tc.tc-resolve-type
-                    (walk-context state)
-                    (ast.clone-ast-type ty)))
+                (Some (tc.tc-resolve-type (walk-context state) ty))
                 cursor
                 search-limit)]
             (walk-type! state ty)
@@ -3357,10 +3351,7 @@
         env
         outer
         Local
-        (Some
-          (tc.tc-resolve-type
-            (walk-context state)
-            (ast.clone-ast-type outer-ty)))
+        (Some (tc.tc-resolve-type (walk-context state) outer-ty))
         (form-head-end state.source form-start)
         (expr-offset state outer-start-id source-end false))]
     [inner-bound : CompilerSemanticBindResult
@@ -3370,10 +3361,7 @@
         outer-bound.env
         inner
         Local
-        (Some
-          (tc.tc-resolve-type
-            (walk-context state)
-            (ast.clone-ast-type inner-ty)))
+        (Some (tc.tc-resolve-type (walk-context state) inner-ty))
         (expr-offset state outer-end-id outer-bound.next-search true)
         (expr-offset state inner-start-id source-end false))]
     (walk-type! state outer-ty)
@@ -3432,10 +3420,7 @@
         env
         index-name
         Local
-        (Some
-          (tc.tc-resolve-type
-            (walk-context state)
-            (ast.clone-ast-type index-ty)))
+        (Some (tc.tc-resolve-type (walk-context state) index-ty))
         (form-head-end state.source form-start)
         first-expr-start)]
     (walk-type! state index-ty)
@@ -3471,10 +3456,7 @@
         env
         index-name
         Local
-        (Some
-          (tc.tc-resolve-type
-            (walk-context state)
-            (ast.clone-ast-type index-ty)))
+        (Some (tc.tc-resolve-type (walk-context state) index-ty))
         (form-head-end state.source form-start)
         start-offset)]
     [init-offset : i64
@@ -3486,10 +3468,7 @@
         index-bound.env
         state-name
         Local
-        (Some
-          (tc.tc-resolve-type
-            (walk-context state)
-            (ast.clone-ast-type state-ty)))
+        (Some (tc.tc-resolve-type (walk-context state) state-ty))
         (expr-offset state end-id index-bound.next-search true)
         init-offset)]
     (walk-type! state index-ty)
@@ -3677,9 +3656,7 @@
         [(Some scrutinee-ty)
           (let
             [resolved : ast.AstType
-              (tc.tc-resolve-type
-                (walk-context state)
-                (ast.clone-ast-type scrutinee-ty))]
+              (tc.tc-resolve-type (walk-context state) scrutinee-ty)]
             [enum-name-id : i64
               (match resolved
                 [(or (Enum name) (EnumArgs name _)) name]
@@ -4091,12 +4068,12 @@
                   (match (tc.tc-bind-match-pattern
                     ctx
                     env
-                    (ast.clone-ast-type ty)
+                    ty
                     (ast.clone-ast-pattern (& pattern)))
                     [(Ok checked)
                       (set! facts-available true)
                       (set! fact-env checked)
-                      (pattern-bound-names ctx (ast.clone-ast-type ty) pattern)]
+                      (pattern-bound-names ctx ty pattern)]
                     [(Err _)
                       (tc.tc-pattern-add-bound-name-ids
                         (ast.clone-ast-pattern (& pattern))
@@ -4183,10 +4160,7 @@
                                 next-env
                                 name
                                 Local
-                                (Some
-                                  (tc.tc-resolve-type
-                                    ctx
-                                    (ast.clone-ast-type binding-ty)))
+                                (Some (tc.tc-resolve-type ctx binding-ty))
                                 cursor
                                 init-start)]
                             (CompilerSemanticBindResult
@@ -4251,7 +4225,7 @@
   [state : (& state CompilerSemanticWalkState)]
   [ty : (& ty ast.AstType)])
   (:cold) : i64
-  (match (tc.tc-resolve-type (walk-context state) (ast.clone-ast-type ty))
+  (match (tc.tc-resolve-type (walk-context state) (deref ty))
     [(or (Struct name-id) (StructArgs name-id _)) name-id]
     [(or (Ref _ inner) (MutRef _ inner))
       (struct-name-for-type
@@ -4737,9 +4711,7 @@
                 Field
                 (string.copy (& display-name))
                 (tc.tc-type-render
-                  (tc.tc-resolve-type
-                    (walk-context state)
-                    (ast.clone-ast-type ty)))
+                  (tc.tc-resolve-type (walk-context state) (deref ty)))
                 span)))])]))
 
 (define (walk-field-defs!

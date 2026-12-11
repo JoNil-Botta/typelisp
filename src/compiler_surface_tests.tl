@@ -1420,10 +1420,7 @@
           macro-type-kinds))
       (set!
         (array-ref view-param-slots 0)
-        (ast.AstParam.Param
-          view-param-id
-          (ast.clone-ast-type (& borrowed-slice))
-          false))
+        (ast.AstParam.Param view-param-id (deref (& borrowed-slice)) false))
       (set!
         (array-ref view-param-slots 1)
         (ast.AstParam.Param

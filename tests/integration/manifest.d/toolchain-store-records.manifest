@@ -1,5 +1,5 @@
 # Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
 # Persisted sealed toolchain profile records (#11469): key, version, digest,
 # truncation and canonical-frame staleness, a changed sealed file stale for
-# reuse, and atomic rewrite.
+# reuse, and atomic rewrite that removes a killed writer's stage.
 toolchain_store_records|linux|-|tests/integration/toolchain_store_records.tl|42|-|-|compiler_abort.tl compiler_runtime_bindings.tl native_link_manifest_binary.tl native_link_manifest_binary_reader.tl native_link_manifest_budget.tl native_link_manifest_codec.tl native_link_manifest_core.tl native_link_manifest_encoder.tl native_link_manifest_profile_codec.tl native_link_manifest_profiles.tl native_link_manifest_types.tl native_link_manifest_windows_imports.tl native_link_manifest_wire.tl toolchain_profile_revalidate.tl toolchain_profile_store.tl|-

@@ -272,9 +272,29 @@
               why)]
           [(OkIoUnit) why]))]))
 
-;: Publish a record at `path` (its directory must exist): a create-only
-;: stage, flushed and closed, atomically renamed over the entry. The empty
-;: string is success.
+;: Remove the stages a killed writer left beside the entry at `path`. A
+;: concurrent writer whose stage goes fails its rename and keeps no record.
+(define (remove-stale-stages! [path : (& str)]) : unit
+  (let
+    [prefix : String (cat.str-cat (fs.basename path) ".stage.")]
+    [dir : String (fs.dirname path)]
+    (match (fs.try-read-dir (& dir))
+      [(OkIoStringVector names)
+        (for [i (iterator.range 0 (fs.string-vector-len (& names)))]
+          (let
+            [name : String (fs.string-vector-get (& names) i "")]
+            (when
+              (string.is-string-prefix-at (& name) (& prefix) 0)
+              (let
+                [_
+                  (fs.try-remove-file-if-exists
+                    (& (fs.path-join (& dir) (& name))))]
+                unit))))]
+      [_ unit])))
+
+;: Publish a record at `path` (its directory must exist): stale stages of
+;: the entry removed, a create-only stage, flushed and closed, atomically
+;: renamed over the entry. The empty string is success.
 (define (save!
   [path : (& str)]
   [key : (& str)]
@@ -284,6 +304,7 @@
     [record : byte_buf.ByteBuf (encode-record key frame bindings)]
     [why : String "cannot stage the record"]
     (when (byte_buf.empty? (& record)) (return "cannot encode the record"))
+    (remove-stale-stages! path)
     (for [attempt (iterator.range 0 8)]
       (let
         [stage : String (stage-path path attempt)]

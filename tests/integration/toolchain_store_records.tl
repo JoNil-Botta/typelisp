@@ -2,7 +2,8 @@
 ;; canonical profile frame and root bindings under its key; another key, a
 ;; changed store version, a flipped or truncated byte and a noncanonical frame
 ;; are stale; a changed sealed file makes the record stale for reuse; a
-;; rewrite publishes the new record and leaves no stage. No toolchain runs.
+;; rewrite publishes the new record and leaves no stage, a killed writer's
+;; included. No toolchain runs.
 (import native_link_manifest_types as n)
 (import native_link_manifest_codec as codec)
 (import native_link_manifest_core as core)
@@ -260,14 +261,23 @@
             (& (stale-why (profile_store.load (& entry) "key one")))
             "profile frame is not canonical")
           "a noncanonical frame is stale")))
-    ;; A rewrite replaces the entry.
-    (+=
-      failures
-      (check
-        (string.eq
-          (& (profile_store.save! (& entry) "key two" (& canonical) (& roots)))
-          "")
-        "rewrite"))
+    ;; A rewrite replaces the entry and removes a killed writer's stage.
+    (let
+      [killed : String (str_cat.str-cat (string.copy (& entry)) ".stage.1.0")]
+      (+= failures (write! (& killed) "partial"))
+      (+=
+        failures
+        (check
+          (string.eq
+            (&
+              (profile_store.save! (& entry) "key two" (& canonical) (& roots)))
+            "")
+          "rewrite"))
+      (+=
+        failures
+        (check
+          (not (io.file-exists? (string.copy (& killed))))
+          "a killed writer's stage is removed")))
     (+=
       failures
       (check

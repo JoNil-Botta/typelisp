@@ -26537,6 +26537,15 @@
   (let
     [cur : i64 expr-id]
     (while (>= cur 0)
+      ;; Each source view the row carries is one step of the budget.
+      (for [_view
+        (iterator.range
+          0
+          (ast.ast-node-pool-context-expr-span-view-count
+            (tc_core.tc-context-pools-ref (& ctx))
+            cur))]
+        (when (<= scan.write-budget 0) (return false))
+        (-= scan.write-budget 1))
       (let
         [expr : ast.AstExpr (ast.ast-expr-segment-bases-get scan.bases cur)]
         (match (& expr)
@@ -26606,6 +26615,22 @@
   (let
     [cur : i64 expr-id]
     (while (>= cur 0)
+      ;; Each source view the row carries is one step of every budget.
+      (for [_view
+        (iterator.range
+          0
+          (ast.ast-node-pool-context-expr-span-view-count
+            (tc_core.tc-context-pools-ref (& ctx))
+            cur))]
+        (when (<= scan.walk-budget 0) (return false))
+        (-= scan.walk-budget 1)
+        (when
+          (and (>= exposure 0) (not scan.address-found))
+          (if (<= scan.address-budget 0)
+            (set! scan.address-found true)
+            (-= scan.address-budget 1)))
+        (when (<= scan.write-budget 0) (return false))
+        (-= scan.write-budget 1))
       (let
         [expr : ast.AstExpr (ast.ast-expr-segment-bases-get scan.bases cur)]
         (match (& expr)
@@ -45915,6 +45940,15 @@
   (let
     [cur : i64 expr-id]
     (while (>= cur 0)
+      ;; Each source view the row carries is one step of the budget.
+      (for [_view
+        (iterator.range
+          0
+          (ast.ast-node-pool-context-expr-span-view-count
+            (tc_core.tc-context-pools-ref (& proof.ctx))
+            cur))]
+        (when (<= (deref budget) 0) (return -1))
+        (set! (deref budget) (- (deref budget) 1)))
       (let
         [expr : ast.AstExpr (ast.ast-expr-segment-bases-get proof.bases cur)]
         (match (& expr)

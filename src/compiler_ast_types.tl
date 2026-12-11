@@ -5231,6 +5231,20 @@
             (ast-expr-canonical-record-get canonical-records (- slot 1))
             span))])))
 
+;; How many source views the row at ID carries of its own: none, its own span,
+;; or a copy's located and view spans. Budgeted walks charge each view as one
+;; step, as they charged the span wrapper rows that carried them before #6927,
+;; so their limits fall where they did.
+(define (ast-node-pool-context-expr-span-view-count
+  [pools : (& pools AstNodePoolContext)]
+  [id : i64]) : i64
+  (if (< id 0)
+    0
+    (match (ast-node-pool-context-expr-own-provenance pools id)
+      [(Derived) 0]
+      [(Own _) 1]
+      [(View _ _) 2])))
+
 ;; Give the row at ID, just pushed, the provenance PROVENANCE describes.
 (define (ast-node-pool-context-expr-attach-provenance!
   [pools : (& pools AstNodePoolContext)]

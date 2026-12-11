@@ -5755,15 +5755,24 @@
   [env : (& env CtfeEnv)]
   [fuel : i64]
   [expected : (& ast.AstMaybeType)]) : ResultCtfe
-  (if (<= fuel 0)
-    (ctfe-fuel-exhausted-id (& (ctfe-env-pools env)) expr-id)
-    (let
-      [pools : ast.AstNodePoolContext (ctfe-env-pools env)]
-      [node : ast.AstExpr (ast.ast-node-pool-context-expr-get pools expr-id)]
-      (match (ctfe-eval-node-expected (& node) (deref env) (- fuel 1) expected)
-        [(Ok value next-fuel) (Ok value next-fuel)]
-        [(Err diag)
-          (Err (ctfe-diagnostic-fill-expr-id-span diag (& pools) expr-id))]))))
+  (let
+    [pools : ast.AstNodePoolContext (ctfe-env-pools env)]
+    ;; Each source view the row carries costs one step, as its span wrapper
+    ;; row did.
+    [cost : i64
+      (+ 1 (ast.ast-node-pool-context-expr-span-view-count (& pools) expr-id))]
+    (if (< fuel cost)
+      (ctfe-fuel-exhausted-id (& pools) expr-id)
+      (let
+        [node : ast.AstExpr (ast.ast-node-pool-context-expr-get pools expr-id)]
+        (match (ctfe-eval-node-expected
+          (& node)
+          (deref env)
+          (- fuel cost)
+          expected)
+          [(Ok value next-fuel) (Ok value next-fuel)]
+          [(Err diag)
+            (Err (ctfe-diagnostic-fill-expr-id-span diag (& pools) expr-id))])))))
 
 (define (compiler-ctfe-eval-id-at-type
   [expr-id : i64]

@@ -73981,7 +73981,7 @@
                 (not (tc-source-value-bound-id? ctx env name-id)))
               22]
             [(and
-                (cbi.compiler-builtin-typecheck-float-mul-add-id? name-id)
+                (= name-id cbi.compiler-builtin-id-tl-private-float-mul-add)
                 (tc-private-intrinsic-unshadowed-id? ctx env name-id))
               23]
             [(>= (tc-cpu-query-spelling-kind name-id) 0)

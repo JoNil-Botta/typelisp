@@ -11485,7 +11485,7 @@
         (lower-name-cache-resolve-logical-id names mapped-source-id -1))]
     (lower-reach-add-logical! all-functions state logical-id)
     (when
-      (cbi.compiler-builtin-lower-float-mul-add-id? mapped-source-id)
+      (= mapped-source-id cbi.compiler-builtin-id-tl-private-float-mul-add)
       (lower-reach-add-float-mul-add-exact-fallbacks! all-functions names state))
     ;; Most names are no runtime prelude helper; classify the name once.
     (if (< (lower-runtime-prelude-string-helper-id session source-id) 0)
@@ -50193,7 +50193,9 @@
     [_ false]))
 
 (define (lower-mode-fma? [mode : CompilerLowerMode]) : bool
-  (or (lower-mode-avx2? mode) (lower-mode-avx512? mode)))
+  (match (lower-mode-simd mode)
+    [(or (Avx2) (Avx512)) true]
+    [_ false]))
 
 (define (lower-spmd-numeric-backend [mode : CompilerLowerMode]) : spmd_numeric.CompilerSpmdNumericBackend
   (match (lower-mode-simd mode)

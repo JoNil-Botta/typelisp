@@ -52415,7 +52415,7 @@
               (opt-blocks-visit-block blocks opt-switch-mark-eqs! (&mut marks))
               (opt-blocks-fold-block blocks none opt-switch-lones (& marks)))
             0)]
-        (if (not (or compare? (>= eq-lone 3)))
+        (if (not (or compare? (and ctx-valid? (>= eq-lone 3))))
           (Result (opt-function-blocks func) frame false)
           (let
             [uses (opt-use-cache-counts cache frame blocks)]

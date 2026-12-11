@@ -90838,6 +90838,69 @@ branch %8, z, c0
 "
             (string.copy (& chain)))))
       "a store through the index var's address between Eq and head refuses")
+    ;; A store through the COND var's address: the lone branch reads the
+    ;; stored bool, not `%0 == 0`. Differs from (a)'s control in that alone.
+    (test.assert-true
+      (not
+        (opt-switch-plan-forms-var-switch?
+          (str_cat.str-cat
+            "function @sw_cond_addr(tag=%0:i64) -> i64 vars 9 {
+entry:
+%5 = add %0, 0 : i64
+%1 = eq %5, 0 : i64
+%2 = eq %5, 1 : i64
+%3 = eq %5, 2 : i64
+%4 = eq %5, 3 : i64
+%6 = addr_of %1
+store_ptr %6, 0 : bool
+%8 = eq %5, 4 : i64
+branch %8, z, c0
+"
+            (string.copy (& chain)))))
+      "a store through the cond var's address refuses")
+    ;; The conds' `Eq`s sit in a sibling arm that does not dominate the chain:
+    ;; single-def holds, so only the dominance test refuses.
+    (test.assert-true
+      (opt-switch-plan-forms-var-switch?
+        (str_cat.str-cat
+          "function @sw_dom(tag=%0:i64, flag=%9:bool) -> i64 vars 10 {
+entry:
+%1 = eq %0, 0 : i64
+%2 = eq %0, 1 : i64
+%3 = eq %0, 2 : i64
+%4 = eq %0, 3 : i64
+branch %9, x, y
+x:
+jump h
+y:
+jump h
+h:
+%8 = eq %0, 4 : i64
+branch %8, z, c0
+"
+          (string.copy (& chain))))
+      "control: Eqs in a dominating block form a switch")
+    (test.assert-true
+      (not
+        (opt-switch-plan-forms-var-switch?
+          (str_cat.str-cat
+            "function @sw_dom(tag=%0:i64, flag=%9:bool) -> i64 vars 10 {
+entry:
+branch %9, x, y
+x:
+%1 = eq %0, 0 : i64
+%2 = eq %0, 1 : i64
+%3 = eq %0, 2 : i64
+%4 = eq %0, 3 : i64
+jump h
+y:
+jump h
+h:
+%8 = eq %0, 4 : i64
+branch %8, z, c0
+"
+            (string.copy (& chain)))))
+      "Eqs in a non-dominating sibling block refuse")
     ;; (b) A second def of a cond on a path into the chain: not SSA, so the
     ;; defs index refuses every cross-block lookup.
     (test.assert-true

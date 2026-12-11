@@ -37,14 +37,18 @@
 
 ;: Observe every request file beneath its bound root: no symlink or `..`
 ;: escape, the acquired file's size and full SHA-256, and its kind from its
-;: leading bytes. The first failing file rejects the whole binding.
+;: leading bytes. Every default search root must also still be a real
+;: directory beneath its root. The first failing row rejects the whole
+;: binding.
 (define (observe-linux-files
   [request : (& r t.LinuxImportRequest)]
   [roots : (& b (__tl_dyn-array n.NativeRootBinding))]) : LinuxObserveOutcome
   (let
     [count : i64 (array-length (& request.files))]
     [seals : (__tl_dyn-array rv.ToolchainFileSeal)
-      (__tl_make-array rv.ToolchainFileSeal count)]
+      (__tl_make-array
+        rv.ToolchainFileSeal
+        (+ count (array-length (& request.search-roots))))]
     (for [i (iterator.range 0 count)]
       (let
         [file : (& r t.LinuxImportFile) (& (array-ref request.files i))]
@@ -56,6 +60,10 @@
             (rv.AnyFile)
             -1
             (n.UnspecifiedContent)))))
+    (for [i (iterator.range 0 (array-length (& request.search-roots)))]
+      (set!
+        (array-ref seals (+ count i))
+        (rv.directory-seal (& (array-ref request.search-roots i)))))
     (match (rv.revalidate
       (& (rv.ToolchainRootBindings rv.bindings-version (rv.copy-roots roots)))
       (& seals)

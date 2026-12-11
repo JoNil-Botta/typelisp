@@ -1644,8 +1644,12 @@
           [dst-reg : String
             (if load-dst?
               (be_operand.compiler-backend-scavenge-reg-here
-                (owned_view.compiler-owned-reference-shared-view protect)
-                protect-n
+                (be_scalar.compiler-backend-scavenge-exclude-merge
+                  (be_operand.compiler-backend-one-exclude src-home)
+                  1
+                  protect
+                  protect-n)
+                (+ 1 protect-n)
                 "%r10"
                 backend-state)
               dst-home)]

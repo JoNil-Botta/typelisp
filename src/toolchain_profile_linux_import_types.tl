@@ -16,7 +16,10 @@
 (defenum LinuxRootRole
   (SysrootRoot)
   (CompilerRuntimeRoot)
-  (ToolsRoot))
+  (ToolsRoot)
+  ;; A default library search directory outside the other roots, bound
+  ;; machine-locally to the directory itself; it holds no file rows.
+  (LibrarySearchRoot))
 
 (defstruct LinuxImportRoot
   (id String)

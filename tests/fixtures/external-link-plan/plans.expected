@@ -378,6 +378,8 @@ check archive /private/work libping.a sha256:05060708090a0b0c0d0e0f1011121314151
 check archive /private/work libpong.a sha256:05060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021222324
 check elf /sysroot/gcc crtend.o sha256:05060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021222324
 check elf /sysroot/lib crtn.o sha256:05060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021222324
+check directory /sysroot/lib  unspecified
+check directory /sysroot/gcc plugin unspecified
 check elf /usr/bin gcc sha256:0405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20212223
 check elf /usr/bin ld.bfd sha256:0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20
 output /private/work/app

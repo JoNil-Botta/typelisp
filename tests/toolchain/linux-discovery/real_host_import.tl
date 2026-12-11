@@ -8,7 +8,9 @@
 ;; frame per sealed profile. Then, with discovery off, every written frame is
 ;; re-loaded (decoded and re-encoded to the same bytes) and its files and
 ;; tools are revalidated beneath the report's machine-local root bindings
-;; through `toolchain_profile_revalidate`. The driver versions are printed.
+;; through `toolchain_profile_revalidate`, default search directories
+;; included. The driver versions and each run's metrics line (probes, bytes,
+;; peak RSS, allocation) are printed.
 ;;
 ;; Usage: real_host_import.tl -- <typelisp compiler> <absolute work dir>
 (import native_link_manifest_types as n)
@@ -275,7 +277,30 @@
                     " profiles but wrote "
                     (string.int->string (entries (& out)))
                     " frames")]
-                [else output.stdout]))])])))
+                [(not
+                    (and
+                      (string.contains (& output.stderr) " peak-rss-kib ")
+                      (string.contains (& output.stderr) " child-peak-rss-kib ")
+                      (string.contains (& output.stderr) " alloc-bytes ")))
+                  (str_cat.str-cat
+                    "!printed no RSS/allocation metrics:\n"
+                    output.stderr)]
+                [else
+                  ;; Probe count, output and hashed bytes, peak RSS (self and
+                  ;; largest probe) and command-arena allocation of the run.
+                  (let
+                    [lines : svec.Vec
+                      (lines-with (& output.stderr) "toolchain: metrics ")]
+                    (for [i (iterator.range 0 (svec.len (& lines)))]
+                      (say
+                        (&
+                          (str_cat.str-cat
+                            (string.copy name)
+                            " run "
+                            (string.int->string run)
+                            " metrics "
+                            (svec.get (& lines) i ""))))))
+                  output.stdout]))])])))
 
 (define (check-driver [compiler : (& str)] [work : (& str)] [name : (& str)]) : i64
   (let

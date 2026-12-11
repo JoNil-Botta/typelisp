@@ -102084,3 +102084,742 @@ i0.cont:
           [(None) (test.assert-true false "pure_getter slot missing")])
         (opt.opt-inline-caller-walk-unpublish!)
         (opt.opt-inline-callee-summaries-reset!))]))
+
+;; --- c290 optimizer tests (Items 1-5 + soundness negatives + --verify-ir) ---
+(test
+  c290-extern-tl-alloc-resolution
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [alias-id : i64 (opt-test-symbol "c290_str_alloc")]
+    [tl-alloc-id : i64 cbi.compiler-builtin-id-tl-alloc]
+    [custom-id : i64 (opt-test-symbol "c290_custom_alloc")]
+    [b1 (ir.compiler-ir-extern-builder-with-capacity 1)]
+    [b2 (ir.compiler-ir-extern-builder-with-capacity 1)]
+    [_
+      (ir.compiler-ir-extern-builder-push!
+        (&mut b1)
+        (opt-mod-ref-test-extern alias-id tl-alloc-id false))]
+    [_
+      (ir.compiler-ir-extern-builder-push!
+        (&mut b2)
+        (opt-mod-ref-test-extern tl-alloc-id custom-id false))]
+    [exts : ir.CompilerIrExternSeq
+      (ir.compiler-ir-extern-builder-snapshot-seq (& b1))]
+    [redirected : ir.CompilerIrExternSeq
+      (ir.compiler-ir-extern-builder-snapshot-seq (& b2))]
+    [empty-exts : ir.CompilerIrExternSeq (ir.compiler-ir-extern-seq-empty)]
+    [mem : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 8)]
+    (opt.opt-effect-links-install! (& exts))
+    (opt.opt-call-memory-seed-builtins! (&mut mem))
+    (test.assert-true
+      (opt.opt-call-is-tl-alloc? alias-id)
+      "extern linked to :symbol tl_alloc resolves via opt-call-is-tl-alloc?")
+    ;; Fresh-root provenance only: an aliased allocation still advances
+    ;; allocator state (inline_alloc_alias), so it never inherits tl_alloc's
+    ;; pure call-memory summary or becomes a pure-call dedupe candidate.
+    (test.assert-true
+      (match (opt_i64_i64_map.get (& mem) (ir.compiler-ir-symbol-id alias-id))
+        [(LookupMissing) true]
+        [(LookupFound _) false])
+      "extern :symbol tl_alloc alias must not inherit tl_alloc's summary")
+    (test.assert-true
+      (not (opt.opt-pure-call-callee-pure? (& mem) alias-id))
+      "extern :symbol tl_alloc alias must not be a pure callee")
+    (opt.opt-effect-links-install! (& redirected))
+    (let
+      [mem2 : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 8)]
+      (opt.opt-call-memory-seed-builtins! (&mut mem2))
+      (test.assert-true
+        (not (opt.opt-call-is-tl-alloc? tl-alloc-id))
+        "redirected tl_alloc must not match opt-call-is-tl-alloc?")
+      (test.assert-true
+        (match (opt_i64_i64_map.get
+          (& mem2)
+          (ir.compiler-ir-symbol-id tl-alloc-id))
+          [(LookupMissing) true]
+          [(LookupFound _) false])
+        "redirected tl_alloc must not be seeded in call-memory"))
+    (opt.opt-effect-links-install! (& empty-exts))))
+
+(test
+  c290-copy-call-char-and-bce-pred
+  (let
+    [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    [ok-prog : ir.CompilerIrProgram
+      (irt.program
+        "function @cc_char_rot(dst=%0:u64, src=%1:u64, n=%2:i64) -> unit vars 12 {
+         entry:
+           %3 = lt 0, %2 : i64
+           branch %3, while_header.6__bce_fast__rotate_land, exit
+         while_header.6__bce_fast__rotate_land:
+           jump while_body.7__bce_fast
+         while_body.7__bce_fast:
+           %4 = phi [0, while_header.6__bce_fast__rotate_land], [%9, while_body.7__bce_fast] : i64
+           %10 = cast %4 : i64 to u64
+           %5 = gep %1, %4 : char
+           %6 = load %5 : char
+           %7 = gep %0, %4 : char
+           store_ptr %7, %6 : char
+           %9 = add %4, 1 : i64
+           %8 = lt %9, %2 : i64
+           branch %8, while_body.7__bce_fast, exit
+         exit:
+           return
+         }")]
+    [bad-prog : ir.CompilerIrProgram
+      (irt.program
+        "function @cc_char_bad(dst=%0:u64, src=%1:u64, n=%2:i64) -> unit vars 12 {
+         entry:
+           %3 = lt 0, %2 : i64
+           branch %3, while_body.5__somewhere_else, exit
+         while_body.5__somewhere_else:
+           jump while_body.5__bce_fast
+         while_body.5__bce_fast:
+           %4 = phi [0, while_body.5__somewhere_else], [%9, while_body.5__bce_fast] : i64
+           %5 = gep %1, %4 : char
+           %6 = load %5 : char
+           %7 = gep %0, %4 : char
+           store_ptr %7, %6 : char
+           %9 = add %4, 1 : i64
+           %8 = lt %9, %2 : i64
+           branch %8, while_body.5__bce_fast, exit
+         exit:
+           return
+         }")]
+    (match (& ok-prog)
+      [(Program _ fns _ _)
+        (let
+          [res : ir.CompilerIrFunction
+            (opt-copy-call-function (& (array-ref fns.slots 0)))]
+          [txt : String
+            (ir.compiler-ir-function-render
+              (cis.InternStructuralSessionHandle 0)
+              bases
+              (& res))]
+          (test.assert-true
+            (opt-gm-verified? (& res))
+            "char copy_call rewrite verifies")
+          (test.assert-true
+            (string.contains (& txt) "tl_mem_copy_fwd")
+            "char copy loop with __bce_ rotated pred and dead Cast rewrites to tl_mem_copy_fwd"))])
+    (match (& bad-prog)
+      [(Program _ fns _ _)
+        (let
+          [res : ir.CompilerIrFunction
+            (opt-copy-call-function (& (array-ref fns.slots 0)))]
+          [txt : String
+            (ir.compiler-ir-function-render
+              (cis.InternStructuralSessionHandle 0)
+              bases
+              (& res))]
+          (test.assert-true
+            (not (string.contains (& txt) "tl_mem_copy_fwd"))
+            "non-BCE pred must not trigger copy_call rewrite"))])))
+
+(define (c290-rewrite-fill8-builtin [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrBlockList
+  (let
+    [out : ir.CompilerIrBlockBuilder
+      (ir.compiler-ir-block-builder-with-capacity
+        (ir.compiler-ir-block-list-count (& blocks)))]
+    (match (& blocks)
+      [(Array seq)
+        (for [bi (iterator.range 0 (ir.compiler-ir-block-seq-count seq))]
+          (match (ir.compiler-ir-block-seq-borrow seq bi)
+            [(Block label instrs)
+              (let
+                [ib : ir.CompilerIrInstrBuilder
+                  (ir.compiler-ir-instr-builder-with-capacity instrs.len)]
+                (for [i (iterator.range 0 instrs.len)]
+                  (let
+                    [ins : ir.CompilerIrInstr
+                      (ir.compiler-ir-instr-seq-ref instrs i)]
+                    [is-fill8? : bool
+                      (match (& ins)
+                        [(ir.CompilerIrInstr.Call _ name _ _)
+                          (string.eq
+                            (ir.compiler-ir-symbol-text name)
+                            "tl_mem_fill8")]
+                        [_ false])]
+                    (ir.compiler-ir-instr-builder-push!
+                      (&mut ib)
+                      (if is-fill8?
+                        (match ins
+                          [(ir.CompilerIrInstr.Call dst _ args ret-ty)
+                            (ir.CompilerIrInstr.Call
+                              dst
+                              cbi.compiler-builtin-id-tl-mem-fill8
+                              args
+                              ret-ty)]
+                          [_ (ir.CompilerIrInstr.Jump label)])
+                        ins))))
+                (ir.compiler-ir-block-builder-push!
+                  (&mut out)
+                  (Block label (ir.compiler-ir-instr-builder-to-seq ib))))]))])
+    (ir.compiler-ir-block-builder-to-list out)))
+
+(test
+  c290-ctor-adopt-fill8-and-newtype
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    [ok-prog : ir.CompilerIrProgram
+      (irt.program
+        "function @adopt_fill8_newtype() -> u64 vars 16 {
+         entry:
+           %0 = alloc (Array u64 2)
+           %1 = alloc (Array u64 2)
+           %2 = addr_of %1 storage 2
+           %3 = call tl_mem_fill8(%2, 2, 0) : unit
+           %4 = alloc (Array i64 2)
+           %5 = alloc (Array i64 2)
+           %6 = addr_of %5 storage 2
+           copy_bytes %6, %2, 16
+           return %6
+         }")]
+    [used-res-prog : ir.CompilerIrProgram
+      (irt.program
+        "function @adopt_fill8_used() -> i64 vars 16 {
+         entry:
+           %0 = alloc (Array u64 2)
+           %1 = alloc (Array u64 2)
+           %2 = addr_of %1 storage 2
+           %3 = call tl_mem_fill8(%2, 2, 0) : i64
+           %4 = alloc (Array u64 2)
+           %5 = alloc (Array u64 2)
+           %6 = addr_of %5 storage 2
+           copy_bytes %6, %2, 16
+           return %3
+         }")]
+    [oversize-prog : ir.CompilerIrProgram
+      (irt.program
+        "function @adopt_fill8_oversize() -> u64 vars 16 {
+         entry:
+           %0 = alloc (Array u64 2)
+           %1 = alloc (Array u64 2)
+           %2 = addr_of %1 storage 2
+           %3 = call tl_mem_fill8(%2, 3, 0) : unit
+           %4 = alloc (Array u64 2)
+           %5 = alloc (Array u64 2)
+           %6 = addr_of %5 storage 2
+           copy_bytes %6, %2, 16
+           return %6
+         }")]
+    (match ok-prog
+      [(Program _ fns _ _)
+        (match (ir.compiler-ir-function-seq-ref (& fns) 0)
+          [(Function name params ret frame blocks abi inline?)
+            (let
+              [out : ir.CompilerIrBlockList
+                (opt.opt-ctor-adopt-function-blocks
+                  bases
+                  frame
+                  (ir.clone-compiler-ir-param-seq (& params))
+                  (&mut (opt.opt-use-cache-new))
+                  (& (opt.opt-cfg-context-empty))
+                  false
+                  (c290-rewrite-fill8-builtin blocks))]
+              [after : ir.CompilerIrFunction
+                (ir.CompilerIrFunction.Function
+                  name
+                  params
+                  ret
+                  frame
+                  out
+                  abi
+                  inline?)]
+              [txt : String
+                (ir.compiler-ir-function-render
+                  (cis.InternStructuralSessionHandle 0)
+                  bases
+                  (& after))]
+              (test.assert-true
+                (opt-gm-verified? (& after))
+                "retyped tl_mem_fill8 adoption passes --verify-ir")
+              (test.assert-true
+                (not (string.contains (& txt) "copy_bytes"))
+                "tl_mem_fill8 + same-size inline newtype adopts copy_bytes"))])])
+    (match used-res-prog
+      [(Program _ fns _ _)
+        (match (ir.compiler-ir-function-seq-ref (& fns) 0)
+          [(Function name params ret frame blocks abi inline?)
+            (let
+              [out : ir.CompilerIrBlockList
+                (opt.opt-ctor-adopt-function-blocks
+                  bases
+                  frame
+                  (ir.clone-compiler-ir-param-seq (& params))
+                  (&mut (opt.opt-use-cache-new))
+                  (& (opt.opt-cfg-context-empty))
+                  false
+                  (c290-rewrite-fill8-builtin blocks))]
+              [after : ir.CompilerIrFunction
+                (ir.CompilerIrFunction.Function
+                  name
+                  params
+                  ret
+                  frame
+                  out
+                  abi
+                  inline?)]
+              [txt : String
+                (ir.compiler-ir-function-render
+                  (cis.InternStructuralSessionHandle 0)
+                  bases
+                  (& after))]
+              (test.assert-true
+                (string.contains (& txt) "copy_bytes")
+                "tl_mem_fill8 with used call result must not adopt"))])])
+    (match oversize-prog
+      [(Program _ fns _ _)
+        (match (ir.compiler-ir-function-seq-ref (& fns) 0)
+          [(Function name params ret frame blocks abi inline?)
+            (let
+              [out : ir.CompilerIrBlockList
+                (opt.opt-ctor-adopt-function-blocks
+                  bases
+                  frame
+                  (ir.clone-compiler-ir-param-seq (& params))
+                  (&mut (opt.opt-use-cache-new))
+                  (& (opt.opt-cfg-context-empty))
+                  false
+                  (c290-rewrite-fill8-builtin blocks))]
+              [after : ir.CompilerIrFunction
+                (ir.CompilerIrFunction.Function
+                  name
+                  params
+                  ret
+                  frame
+                  out
+                  abi
+                  inline?)]
+              [txt : String
+                (ir.compiler-ir-function-render
+                  (cis.InternStructuralSessionHandle 0)
+                  bases
+                  (& after))]
+              (test.assert-true
+                (string.contains (& txt) "copy_bytes")
+                "tl_mem_fill8 with words*8 > size must not adopt"))])])))
+
+(test
+  c290-licm-addrof-and-range-mod
+  (let
+    [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    [addrof-prog : ir.CompilerIrProgram
+      (irt.program
+        "function @licm_addrof_ok(n=%0:i64) -> i64 vars 12 {
+         entry:
+           %1 = mov 7 : i64
+           %2 = lt 0, %0 : i64
+           branch %2, pre, exit
+         pre:
+           jump loop
+         loop:
+           %3 = phi [0, pre], [%7, loop] : i64
+           %4 = phi [0, pre], [%6, loop] : i64
+           %5 = addr_of %1
+           %8 = load %5 : i64
+           %6 = add %4, %8 : i64
+           %7 = add %3, 1 : i64
+           %9 = lt %7, %0 : i64
+           branch %9, loop, exit
+         exit:
+           %10 = phi [0, entry], [%6, loop] : i64
+           return %10
+         }")]
+    [addrof-ext-prog : ir.CompilerIrProgram
+      (irt.program
+        "function @licm_addrof_extent(n=%0:i64) -> i64 vars 12 {
+         entry:
+           %1 = alloc (Array i64 2)
+           %2 = alloc (Array i64 2)
+           %3 = lt 0, %0 : i64
+           branch %3, pre, exit
+         pre:
+           jump loop
+         loop:
+           %4 = phi [0, pre], [%7, loop] : i64
+           %5 = addr_of %2 storage 2
+           %6 = load %5 : i64
+           %7 = add %4, 1 : i64
+           %8 = lt %7, %0 : i64
+           branch %8, loop, exit
+         exit:
+           %9 = phi [0, entry], [%6, loop] : i64
+           return %9
+         }")]
+    [mod-pos-ir : String
+      (opt-cvp-range-test-render
+        "function @mod_bce_pos(a=%0:i64, len=%1:i64) -> i64 vars 6 {
+         entry:
+           %2 = ge %0, 0 : i64
+           branch %2, chk_len, done
+         chk_len:
+           %3 = gt %1, 0 : i64
+           branch %3, ok, done
+         ok:
+           %4 = safe_mod %0, %1 : i64
+           bounds_check %4, %1 message \"mod_ok\"
+           return %4
+         done:
+           return 0
+         }")]
+    [mod-neg-ir : String
+      (opt-cvp-range-test-render
+        "function @mod_bce_neg(a=%0:i64, len=%1:i64) -> i64 vars 6 {
+         entry:
+           %2 = gt %1, 0 : i64
+           branch %2, ok, done
+         ok:
+           %3 = safe_mod %0, %1 : i64
+           bounds_check %3, %1 message \"mod_neg\"
+           return %3
+         done:
+           return 0
+         }")]
+    (match (& addrof-prog)
+      [(Program _ fns _ _)
+        (let
+          [res : ir.CompilerIrFunction
+            (opt.opt-licm-function bases (& (array-ref fns.slots 0)))]
+          [txt : String
+            (ir.compiler-ir-function-render
+              (cis.InternStructuralSessionHandle 0)
+              bases
+              (& res))]
+          (test.assert-true
+            (opt-gm-verified? (& res))
+            "hoisted AddrOf function verifies")
+          (test.assert-true
+            (string.contains (& txt) "pre:\n  %5 = addr_of %1")
+            "AddrOf dst src 0 hoists to preheader"))])
+    (match (& addrof-ext-prog)
+      [(Program _ fns _ _)
+        (let
+          [res : ir.CompilerIrFunction
+            (opt.opt-licm-function bases (& (array-ref fns.slots 0)))]
+          [txt : String
+            (ir.compiler-ir-function-render
+              (cis.InternStructuralSessionHandle 0)
+              bases
+              (& res))]
+          (test.assert-true
+            (not (string.contains (& txt) "pre:\n  %5 = addr_of"))
+            "extent-declaring AddrOf (words > 0) must not hoist"))])
+    (test.assert-true
+      (not (string.contains (& mod-pos-ir) "bounds_check"))
+      "cvp_range discharges safe_mod a, len when a >= 0 and len >= 1")
+    (test.assert-true
+      (string.contains (& mod-neg-ir) "bounds_check")
+      "cvp_range keeps safe_mod bounds_check when signed dividend a may be negative")))
+
+(test
+  c290-bounds-narrow-step1-direct-drop
+  (let
+    [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    [bn-step1-prog : ir.CompilerIrProgram
+      (irt.program
+        "function @bn_step1(arr=%0:(__tl_dyn-array i64)) -> i64 vars 12 {
+         entry:
+           %1 = gep %0, 1 : i64
+           %2 = load %1 : i64
+           %3 = lt 0, %2 : i64
+           branch %3, pre, exit
+         pre:
+           jump hdr
+         hdr:
+           %4 = phi [0, pre], [%6, latch] : i64
+           bounds_check %4, %2 message \"bn1\"
+           jump latch
+         latch:
+           %6 = add %4, 1 : i64
+           %7 = lt %6, %2 : i64
+           branch %7, hdr, exit
+         exit:
+           return 0
+         }")]
+    [bn-step2-prog : ir.CompilerIrProgram
+      (irt.program
+        "function @bn_step2(arr=%0:(__tl_dyn-array i64)) -> i64 vars 12 {
+         entry:
+           %1 = gep %0, 1 : i64
+           %2 = load %1 : i64
+           %3 = lt 0, %2 : i64
+           branch %3, pre, exit
+         pre:
+           jump hdr
+         hdr:
+           %4 = phi [0, pre], [%6, latch] : i64
+           bounds_check %4, %2 message \"bn2\"
+           jump latch
+         latch:
+           %6 = add %4, 2 : i64
+           %7 = lt %6, %2 : i64
+           branch %7, hdr, exit
+         exit:
+           return 0
+         }")]
+    (match bn-step1-prog
+      [(Program _ fns _ _)
+        (match (opt.opt-bounds-narrow-function-pass
+          bases
+          (ir.compiler-ir-function-seq-ref (& fns) 0))
+          [(Result res changed?)
+            (let
+              [txt : String
+                (ir.compiler-ir-function-render
+                  (cis.InternStructuralSessionHandle 0)
+                  bases
+                  (& res))]
+              (test.assert-true
+                changed?
+                "bounds_narrow drops step-1 bound==len check")
+              (test.assert-true
+                (opt-gm-verified? (& res))
+                "step-1 direct drop verifies")
+              (test.assert-true
+                (and
+                  (not (string.contains (& txt) "bounds_check"))
+                  (not (string.contains (& txt) "__bn_trap")))
+                "step-1 bound==len drops check directly without trap block"))])])
+    (match bn-step2-prog
+      [(Program _ fns _ _)
+        (match (opt.opt-bounds-narrow-function-pass
+          bases
+          (ir.compiler-ir-function-seq-ref (& fns) 0))
+          [(Result res changed?)
+            (let
+              [txt : String
+                (ir.compiler-ir-function-render
+                  (cis.InternStructuralSessionHandle 0)
+                  bases
+                  (& res))]
+              (test.assert-true
+                changed?
+                "bounds_narrow still narrows step-2 loop")
+              (test.assert-true
+                (opt-gm-verified? (& res))
+                "step-2 narrow verifies")
+              (test.assert-true
+                (string.contains (& txt) "__bn_trap")
+                "step-2 loop must keep wrap-trap path rather than direct drop"))])])))
+
+(test
+  c290-bce-interval-half-diff-and-secondary-cursor
+  (let
+    [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    [mid-prog : ir.CompilerIrProgram
+      (irt.program
+        "function @bsearch_half_diff(arr=%0:(__tl_dyn-array i64), n=%1:i64, target=%2:i64) -> i64 vars 24 {
+         entry:
+           %3 = gep %0, 1 : i64
+           %4 = load %3 : i64
+           %5 = gep %0, 0 : i64
+           %6 = load %5 : u64
+           %7 = lt 0, %1 : i64
+           branch %7, pre, exit
+         pre:
+           jump loop
+         loop:
+           %8 = phi [0, pre], [%16, latch] : i64
+           %9 = phi [%1, pre], [%17, latch] : i64
+           %10 = sub %9, %8 : i64
+           %11 = shr %10, 1 : i64
+           %12 = add %8, %11 : i64
+           bounds_check %12, %4 message \"bs_hd\"
+           %13 = gep %6, %12 : i64
+           %14 = load %13 : i64
+           %15 = lt %14, %2 : i64
+           branch %15, go_hi, go_lo
+         go_hi:
+           %18 = add %12, 1 : i64
+           jump latch
+         go_lo:
+           jump latch
+         latch:
+           %16 = phi [%18, go_hi], [%8, go_lo] : i64
+           %17 = phi [%9, go_hi], [%12, go_lo] : i64
+           %19 = lt %16, %17 : i64
+           branch %19, loop, exit
+         exit:
+           %20 = phi [0, entry], [%16, latch] : i64
+           return %20
+         }")]
+    [sec-ok-prog : ir.CompilerIrProgram
+      (irt.program
+        "function @merge_sec_ok(arr=%0:(__tl_dyn-array i64), lo=%1:i64, mid=%2:i64, hi=%3:i64) -> i64 vars 24 {
+         entry:
+           %4 = gep %0, 1 : i64
+           %5 = load %4 : i64
+           %6 = gep %0, 0 : i64
+           %7 = load %6 : u64
+           %8 = lt %1, %3 : i64
+           branch %8, pre, exit
+         pre:
+           jump loop
+         loop:
+           %9 = phi [%1, pre], [%19, latch] : i64
+           %10 = phi [%2, pre], [%18, latch] : i64
+           %11 = phi [0, pre], [%17, latch] : i64
+           %12 = lt %10, %3 : i64
+           branch %12, take_j, skip_j
+         take_j:
+           bounds_check %10, %5 message \"sec_j\"
+           %13 = gep %7, %10 : i64
+           %14 = load %13 : i64
+           %15 = add %11, %14 : i64
+           %16 = add %10, 1 : i64
+           jump latch
+         skip_j:
+           jump latch
+         latch:
+           %17 = phi [%15, take_j], [%11, skip_j] : i64
+           %18 = phi [%16, take_j], [%10, skip_j] : i64
+           %19 = add %9, 1 : i64
+           %20 = lt %19, %3 : i64
+           branch %20, loop, exit
+         exit:
+           %21 = phi [0, entry], [%17, latch] : i64
+           return %21
+         }")]
+    [sec-bad-prog : ir.CompilerIrProgram
+      (irt.program
+        "function @merge_sec_bad(arr=%0:(__tl_dyn-array i64), lo=%1:i64, mid=%2:i64, hi=%3:i64) -> i64 vars 24 {
+         entry:
+           %4 = gep %0, 1 : i64
+           %5 = load %4 : i64
+           %6 = gep %0, 0 : i64
+           %7 = load %6 : u64
+           %8 = lt %1, %3 : i64
+           branch %8, pre, exit
+         pre:
+           jump loop
+         loop:
+           %9 = phi [%1, pre], [%19, latch] : i64
+           %10 = phi [%2, pre], [%18, latch] : i64
+           %11 = phi [0, pre], [%17, latch] : i64
+           %12 = lt %10, %3 : i64
+           branch %12, take_j, skip_j
+         take_j:
+           bounds_check %10, %5 message \"sec_j_bad\"
+           %13 = gep %7, %10 : i64
+           %14 = load %13 : i64
+           %15 = add %11, %14 : i64
+           %16 = sub %10, 1 : i64
+           jump latch
+         skip_j:
+           jump latch
+         latch:
+           %17 = phi [%15, take_j], [%11, skip_j] : i64
+           %18 = phi [%16, take_j], [%10, skip_j] : i64
+           %19 = add %9, 1 : i64
+           %20 = lt %19, %3 : i64
+           branch %20, loop, exit
+         exit:
+           %21 = phi [0, entry], [%17, latch] : i64
+           return %21
+         }")]
+    (match (& mid-prog)
+      [(Program _ fns _ _)
+        (let
+          [res : ir.CompilerIrFunction
+            (opt.opt-bce-version-function (& (array-ref fns.slots 0)))]
+          [txt : String
+            (ir.compiler-ir-function-render
+              (cis.InternStructuralSessionHandle 0)
+              bases
+              (& res))]
+          (test.assert-true
+            (opt-gm-verified? (& res))
+            "half-diff midpoint BCE verifies")
+          (test.assert-true
+            (string.contains (& txt) "__bce_fast")
+            "lo + ((hi - lo) >> 1) midpoint loop versions cleanly"))])
+    (match (& sec-ok-prog)
+      [(Program _ fns _ _)
+        (let
+          [res : ir.CompilerIrFunction
+            (opt.opt-bce-version-function (& (array-ref fns.slots 0)))]
+          [txt : String
+            (ir.compiler-ir-function-render
+              (cis.InternStructuralSessionHandle 0)
+              bases
+              (& res))]
+          (test.assert-true
+            (opt-gm-verified? (& res))
+            "secondary cursor BCE verifies")
+          (test.assert-true
+            (string.contains (& txt) "__bce_fast")
+            "exact counted loop derives guarded secondary monotone cursor j"))])
+    (match (& sec-bad-prog)
+      [(Program _ fns _ _)
+        (let
+          [res : ir.CompilerIrFunction
+            (opt.opt-bce-version-function (& (array-ref fns.slots 0)))]
+          [txt : String
+            (ir.compiler-ir-function-render
+              (cis.InternStructuralSessionHandle 0)
+              bases
+              (& res))]
+          (test.assert-true
+            (not (string.contains (& txt) "__bce_fast"))
+            "unguarded secondary cursor j must not version"))])))
+
+;; A call writing a fresh `tl_alloc` heap object is no frame store (aliases
+;; may read its headers): the frame-call reading refuses it.
+(define (c290-frame-call-summary [heap? : bool]) : opt.OptLicmStoreSummary
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [func
+      (opt-test-function
+        (opt-test-instrs
+          (ir.CompilerIrInstr.Alloc 0 (I64))
+          (ir.CompilerIrInstr.Call
+            1
+            cbi.compiler-builtin-id-tl-alloc
+            (One (I64 16))
+            (U64))
+          (ir.CompilerIrInstr.AddrOf 2 0 0)
+          (ir.CompilerIrInstr.Return (Some (I64 42)))))]
+    [params (opt.opt-function-params (& func))]
+    [blocks (opt.opt-function-blocks func)]
+    [types (opt.opt-licm-type-env-from-function (& params) (& blocks))]
+    [prov
+      (opt.opt-licm-provenance-state-from-function
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (opt.opt-exclusive-sret-index (& func))
+        (& params)
+        (& types)
+        (& (opt_i64_i64_map.with-capacity 1))
+        (& blocks))]
+    [mem : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 8)]
+    [args
+      (ir.CompilerIrCallArgs.Array
+        (__tl_make-array
+          (ir.CompilerIrValue.Var
+            (if heap?
+              1
+              2))
+          (ir.CompilerIrValue.I64 2)
+          (ir.CompilerIrValue.I64 0)))]
+    (opt.opt-call-memory-seed-builtins! (&mut mem))
+    (match (opt.opt-licm-call-frame-state
+      (opt.opt-licm-store-state-new 0 0)
+      (& prov)
+      (& mem)
+      cbi.compiler-builtin-id-tl-mem-fill8
+      (& args))
+      [(Some st) st.rooted-summary]
+      [(No) (opt.opt-licm-store-summary-call-or-unknown)])))
+
+(test
+  c290-frame-call-heap-root-not-frame-store
+  (let
+    [heap (c290-frame-call-summary true)]
+    [frame (c290-frame-call-summary false)]
+    (test.assert-true
+      (and heap.call-or-unknown? (not heap.frame-store?))
+      "tl_alloc root written by a call is refused by the frame-call reading")
+    (test.assert-true
+      (and frame.frame-store? (not frame.header-or-unknown-store?))
+      "frame object written by a call is a frame store")))

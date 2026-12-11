@@ -527,16 +527,24 @@ bounded_pool_require_complete "$POOL"
 # A lock that is never released is reported instead of waited on forever.
 : > "$POOL/lock"
 reject bounded_pool_require_complete "$POOL"
-# A taken lock always holds its owner record, so an ownerless one (#11242)
-# fails at once with its path and age instead of timing out on no owner.
+# A taken lock always holds its owner record, so one that stays ownerless
+# (#11242) fails within two seconds with its path and age instead of timing out.
 lock_started=$(date +%s)
 reject bounded_pool_claim "$POOL"
+test $(($(date +%s) - lock_started)) -le 3
 grep -q "pool lock has no owner record (modified [0-9T:Z-]*); lock: $POOL/lock" "$WORKDIR/stderr"
 reject bounded_pool_finish "$POOL" full-a 0
 test "$(grep -c unknown "$WORKDIR/stderr")" -eq 0
-test $(($(date +%s) - lock_started)) -le 5
 test "$(find "$POOL" -maxdepth 1 -name 'lock.*' | wc -l | tr -d ' ')" -eq 0
-rm -f -- "${POOL:?}/lock"
+# A lock seen empty for a moment, as when it is released and retaken between a
+# waiter's checks or MSYS2 briefly cannot stat it, is waited on instead.
+: > "$POOL/lock"
+(sleep 0.5; printf '%s worker 5 claiming a job\n' "$$" > "$POOL/lock"; sleep 0.5; rm -f -- "$POOL/lock") &
+lock_filler_pid=$!
+bounded_pool_lock "$POOL"
+wait "$lock_filler_pid"
+test "$(cat "$POOL/lock")" = "- script pid $$"
+bounded_pool_unlock "$POOL"
 # An acquired lock is complete from its first appearance and leaves no record.
 bounded_pool_lock "$POOL" "$$" "worker 6 (pid $$) claiming a job"
 test "$(cat "$POOL/lock")" = "$$ worker 6 (pid $$) claiming a job"

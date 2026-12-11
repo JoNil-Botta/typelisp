@@ -103,12 +103,14 @@ fi
 #
 # `bounded_pool_lock DIR [OWNER_PID OWNER_NAME]`. Only pool workers pass their
 # own process id; other callers record `-`. A waiter fails at once when the
-# recorded owner is itself, no longer runs, or is missing, since none can ever
-# release the lock, and otherwise after BOUNDED_POOL_LOCK_SECONDS of
+# recorded owner is itself or no longer runs, within two seconds when it stays
+# missing, since none can ever release the lock, and otherwise after
+# BOUNDED_POOL_LOCK_SECONDS of
 # wall-clock time: on MSYS2 every poll forks, so a count of polls can take
 # many times as long.
 bounded_pool_lock() {
     _bp_lock_deadline=
+    _bp_lock_empty_since=
     _bp_lock_error=
     # Each process writes its own record: `$$` names the parent in a subshell.
     _bp_lock_record=$1/lock.${2:-$(exec sh -c 'echo "$PPID"')}
@@ -118,13 +120,22 @@ bounded_pool_lock() {
         _bp_lock_pid=
         _bp_lock_owner=
         read -r _bp_lock_pid _bp_lock_owner 2>/dev/null < "$1/lock" || :
+        _bp_lock_now=$(date +%s)
+        _bp_lock_was_empty=$_bp_lock_empty_since
+        _bp_lock_empty_since=
         case $_bp_lock_pid in
             '')
-                # A released lock is gone and a taken one is complete, so an
-                # empty lock was not taken here and will never be released.
+                # A released lock is gone and a taken one is complete, but a
+                # lock released and retaken between these checks, or one that
+                # MSYS2 briefly cannot stat, looks empty for a moment. One that
+                # stays empty for a second was not taken here and will never
+                # be released.
                 if [ -e "$1/lock" ] && [ ! -s "$1/lock" ]; then
-                    _bp_lock_error="pool lock has no owner record (modified $(date -u -r "$1/lock" '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || echo '?')); lock: $1/lock"
-                    break
+                    _bp_lock_empty_since=${_bp_lock_was_empty:-$_bp_lock_now}
+                    if [ $((_bp_lock_now - _bp_lock_empty_since)) -ge 2 ]; then
+                        _bp_lock_error="pool lock has no owner record (modified $(date -u -r "$1/lock" '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || echo '?')); lock: $1/lock"
+                        break
+                    fi
                 fi
                 ;;
             *[!0-9]*) ;;
@@ -145,7 +156,6 @@ bounded_pool_lock() {
                 fi
                 ;;
         esac
-        _bp_lock_now=$(date +%s)
         [ -n "$_bp_lock_deadline" ] ||
             _bp_lock_deadline=$((_bp_lock_now + BOUNDED_POOL_LOCK_SECONDS))
         if [ "$_bp_lock_now" -ge "$_bp_lock_deadline" ]; then

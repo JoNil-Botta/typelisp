@@ -1,0 +1,4 @@
+# The pooled-connection secret sink requires unsafe, and safe code cannot read
+# an authorization frame's secret storage.
+http_secret_write_safe_reject|check-fail|tests/safety/http_secret_write_safe_reject.tl|-|write-secret-once! requires unsafe context
+http_auth_frame_opaque_reject|check-fail|tests/safety/http_auth_frame_opaque_reject.tl|-|cannot access a private field of stdlib.net.http_auth_wire/AuthFrame

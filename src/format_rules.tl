@@ -1598,93 +1598,6 @@
               (set! previous-family (format-rules-top-form-family node))])))
       out)))
 
-(define (format-rules-render-hard-line-into
-  [indent : i64]
-  [buf : (&mut buf fmt_buf.FmtRenderBuf)])
-  (:cold) : i64
-  (fmt_buf.render-newline-into! buf indent)
-  indent)
-
-(define (format-rules-render-gap-into
-  [indent : i64]
-  [buf : (&mut buf fmt_buf.FmtRenderBuf)])
-  (:cold) : i64
-  (format-rules-render-hard-line-into
-    (format-rules-render-hard-line-into indent buf)
-    buf))
-
-(define (format-rules-render-forms-separator-state-into
-  [previous-comment : bool]
-  [previous-family : (& previous-family str)]
-  [node : (& node cst.FormatCst)]
-  [indent : i64]
-  [buf : (&mut buf fmt_buf.FmtRenderBuf)])
-  (:cold) : i64
-  (if previous-comment
-    (format-rules-render-hard-line-into indent buf)
-    (let
-      [node-family : String (format-rules-top-form-family node)]
-      (if (and
-        (> (string.string-length previous-family) 0)
-        (string.eq previous-family node-family))
-        (format-rules-render-hard-line-into indent buf)
-        (format-rules-render-gap-into indent buf)))))
-
-(define (format-rules-render-node-fragment-into
-  [node : (& node cst.FormatCst)]
-  [width : i64]
-  [indent : i64]
-  [col : i64]
-  [buf : (&mut buf fmt_buf.FmtRenderBuf)])
-  (:cold) : i64
-  (format-rules-layout-cst
-    node
-    (FormatLayout true width false 0)
-    indent
-    col
-    buf))
-
-(define (format-rules-render-forms-into
-  [slots : (& slots (Slice cst.FormatCst))]
-  [width : i64]
-  [indent : i64]
-  [col : i64]
-  [buf : (&mut buf fmt_buf.FmtRenderBuf)])
-  (:cold) : i64
-  (if (= (length slots) 0)
-    col
-    (let
-      [first : (& slots cst.FormatCst) (& (array-ref slots 0))]
-      [end : i64 (length slots)]
-      [out : i64
-        (format-rules-render-node-fragment-into first width indent col buf)]
-      [previous-comment : bool (format-rules-node-comment? first)]
-      [previous-family : String (format-rules-top-form-family first)]
-      (for [index (iterator.range 1 end)]
-        (let
-          [node : (& slots cst.FormatCst) (& (array-ref slots index))]
-          [after-separator : i64
-            (format-rules-render-forms-separator-state-into
-              previous-comment
-              previous-family
-              node
-              indent
-              buf)]
-          (set!
-            out
-            (format-rules-render-node-fragment-into
-              node
-              width
-              indent
-              after-separator
-              buf))
-          (match node
-            [(Comment _ true) unit]
-            [_
-              (set! previous-comment (format-rules-node-comment? node))
-              (set! previous-family (format-rules-top-form-family node))])))
-      out)))
-
 (define (format-rules-render-cst-width
   [node : (& node cst.FormatCst)]
   [width : i64])
@@ -1692,15 +1605,12 @@
   (let
     [buf : fmt_buf.FmtRenderBuf
       (fmt_buf.FmtRenderBuf (__tl_make-array u8 1024) 0 false)]
-    (match node
-      [(Forms items)
-        (format-rules-render-forms-into
-          (cst.fmt-cst-list-view items)
-          width
-          0
-          0
-          (&mut buf))]
-      [_ (format-rules-render-node-fragment-into node width 0 0 (&mut buf))])
+    (format-rules-layout-cst
+      node
+      (FormatLayout true width false 0)
+      0
+      0
+      (&mut buf))
     (fmt_buf.fmt-render-buf-string buf)))
 
 (define (format-rules-render-source-width-result [src : String] [width : i64])

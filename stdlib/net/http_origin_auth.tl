@@ -46,6 +46,16 @@
   (open (-> (& r url.HttpOrigin) (& r bytes) wire.OpenResult))
   (control (-> exchange.HttpExchangeInterest exchange.HttpExchangeControl)))
 
+;: The application's credential callback, as a client configures it.
+(defstruct CredentialProvider
+  (provide (-> (& request (ProviderRequest r c)) ProviderResult)))
+
+;: The credential provider and cancellation or readiness callback that
+;: authorize one challenged response.
+(defstruct AuthProvider
+  (credentials CredentialProvider)
+  (control (-> exchange.HttpExchangeInterest exchange.HttpExchangeControl)))
+
 ;: Bound credential attempts, transport steps, field-value bytes, challenge
 ;: parsing, and each individual exchange.
 (defstruct DriverLimits
@@ -114,6 +124,17 @@
   (attempt i64 (:opaque))
   (fuel i64 (:opaque)))
 
+;: Whether the limits are finite and each component is valid.
+(define (driver-limits-valid? [limits : (& DriverLimits)]) : bool
+  (and
+    (>= limits.attempts 0)
+    (<= limits.attempts 16)
+    (> limits.operations 0)
+    (> limits.value-bytes 0)
+    (<= limits.value-bytes (secret.max-capacity))
+    (auth.auth-limits-valid? (& limits.parser))
+    (exchange.exchange-limits-valid? (& limits.exchange))))
+
 ;: Return a fresh authentication session or reject its configured limits before
 ;: allocating challenge history.
 (defenum SessionResult
@@ -124,14 +145,7 @@
 ;: Validate the limits and allocate bounded challenge history for one logical
 ;: request, including its redirects.
 (define (new-session [limits : DriverLimits]) : SessionResult
-  (if (and
-    (>= limits.attempts 0)
-    (<= limits.attempts 16)
-    (> limits.operations 0)
-    (> limits.value-bytes 0)
-    (<= limits.value-bytes (secret.max-capacity))
-    (auth.auth-limits-valid? (& limits.parser))
-    (exchange.exchange-limits-valid? (& limits.exchange)))
+  (if (driver-limits-valid? (& limits))
     (SessionReady
       (AuthSession
         limits
@@ -169,14 +183,20 @@
     callbacks.control
     (&mut state.fuel)))
 
+;: Call the application's credential callback.
+(define (ask
+  [credentials : (& CredentialProvider)]
+  [request : (& request (ProviderRequest r c))]) : ProviderResult
+  (credentials.provide request))
+
 ;: Invoke the provider using only metadata from the approved challenged attempt.
 (define (provider-call
-  [head : (& r wire.ApprovedHead)]
+  [head : (& h wire.ApprovedHead)]
   [state : (& AuthSession)]
-  [callbacks : (& AuthCallbacks)]) : ProviderResult
+  [provider : (& AuthProvider)]) : ProviderResult
   (let
     [metadata (wire.approved-metadata head)]
-    [request : (ProviderRequest r r)
+    [request : (ProviderRequest h h)
       (ProviderRequest
         (& metadata.origin)
         (byte_buf.as-bytes (& metadata.method))
@@ -186,8 +206,8 @@
         state.limits.attempts
         state.fuel
         (& metadata.action)
-        callbacks.control)]
-    (callbacks.provide (& request))))
+        provider.control)]
+    (ask (& provider.credentials) (& request))))
 
 ;: Ask the opener for a fresh transport for the canonical origin and target.
 (define (open-for-target
@@ -219,7 +239,7 @@
   [target : (AuthTarget r)]
   [mode : exchange.HttpExchangeRequestMode]
   [body : exchange.HttpExchangeBody]
-  [callbacks : (& AuthCallbacks)]) : AuthDecision
+  [provider : (& AuthProvider)]) : AuthDecision
   (let
     [limits : DriverLimits (clone.deep state.limits)]
     [request : (& r redirect.HttpRedirectRequest)
@@ -256,7 +276,7 @@
             limits.exchange
             mode))]
       (+= state.attempt 1)
-      (match (callbacks.control (exchange.HttpExchangeAdvance))
+      (match (provider.control (exchange.HttpExchangeAdvance))
         [(HttpExchangeCancel) (return (AuthReject (wire.Cancelled)))]
         [(HttpExchangeTimeout) (return (AuthReject (wire.Expired)))]
         [_ unit])
@@ -286,7 +306,7 @@
             (set! (array-ref state.targets index) target-key)
             (let
               [result
-                (match (provider-call (& prepared) state callbacks)
+                (match (provider-call (& prepared) state provider)
                   [(Decline) (AuthReject (wire.Declined))]
                   [(ProviderFailed) (AuthReject (wire.ProviderFailure))]
                   [(Supply value)
@@ -310,7 +330,23 @@
   [mode : exchange.HttpExchangeRequestMode]
   [body : exchange.HttpExchangeBody]
   [callbacks : (& AuthCallbacks)]) : AuthDecision
-  (authorize-target state (AuthDirect request action) mode body callbacks))
+  (authorize-with
+    state
+    request
+    action
+    mode
+    body
+    (& (AuthProvider (CredentialProvider callbacks.provide) callbacks.control))))
+
+;: Authorize a challenged request whose caller opens its own transports.
+(define (authorize-with
+  [state : (&mut AuthSession)]
+  [request : (& r redirect.HttpRedirectRequest)]
+  [action : (& r redirect.HttpRedirectBodyAction)]
+  [mode : exchange.HttpExchangeRequestMode]
+  [body : exchange.HttpExchangeBody]
+  [provider : (& AuthProvider)]) : AuthDecision
+  (authorize-target state (AuthDirect request action) mode body provider))
 
 ;: Send one checked source attempt using the session's shared fuel.
 (define (send-public-source
@@ -371,6 +407,30 @@
               callbacks.control
               (&mut state.fuel))]))]))
 
+;: Send one approved bodyless retry on a transport the caller opened and
+;: attested, under this session's shared step budget.
+(define (send-on-transport
+  [state : (&mut AuthSession)]
+  [frame : wire.AuthFrame]
+  [transport : wire.AuthTransport]
+  [control : (-> exchange.HttpExchangeInterest exchange.HttpExchangeControl)]) : wire.Round
+  (wire.send-frame frame transport control (&mut state.fuel)))
+
+;: Send one approved retry with a fresh body source on a transport the
+;: caller opened and attested, under this session's shared step budget.
+(define (send-source-on-transport
+  [state : (&mut AuthSession)]
+  [frame : wire.AuthFrame]
+  [transport : wire.AuthTransport]
+  [attempt : (source.HttpBodySource input)]
+  [control : (-> exchange.HttpExchangeInterest exchange.HttpExchangeControl)]) : wire.SourceRound
+  (wire.send-source-frame
+    frame
+    (wire.Opened transport)
+    attempt
+    control
+    (&mut state.fuel)))
+
 ;: Consume an unread 401/407 response and drive approved bodyless retries.
 (define (authenticate
   [state : (&mut AuthSession)]
@@ -384,7 +444,7 @@
       [(HttpRequestPlanFixed 0) (exchange.ExchangeEmptyFixed)]
       [_ (exchange.ExchangeBodyless)])
     body
-    callbacks)
+    (& (AuthProvider (CredentialProvider callbacks.provide) callbacks.control)))
     [(AuthReturn stream) (AuthenticatedResponse state.attempt stream)]
     [(AuthReject reason) (AuthStopped state.attempt reason)]
     [(AuthRetry frame)
@@ -395,28 +455,9 @@
 ;: A version-one machine-event payload. Every text field is module-owned.
 ;: No API accepts a peer string, URL, credential, or provider message here.
 (define (failure-event [attempt : i64] [failure : wire.AuthFailure]) : String
-  (let
-    [reason : String
-      (match failure
-        [(InvalidLimits) "invalid-limits"]
-        [(TargetMismatch) "target-mismatch"]
-        [(BodyReplayRequired) "body-replay-required"]
-        [(ProxyUnsupported) "proxy-unsupported"]
-        [(AttemptsExhausted) "attempts-exhausted"]
-        [(RepeatedChallenges) "repeated-challenges"]
-        [(MalformedChallenges) "malformed-challenges"]
-        [(Declined) "declined"]
-        [(ProviderFailure) "provider-failure"]
-        [(ScopeMismatch) "scope-mismatch"]
-        [(InvalidValue) "invalid-value"]
-        [(ValueTooLarge) "value-too-large"]
-        [(Cancelled) "cancelled"]
-        [(Expired) "expired"]
-        [(BudgetExhausted) "budget-exhausted"]
-        [(TransportFailure) "transport-failure"])]
-    (str_cat.str-cat
-      "{\"schema_version\":1,\"kind\":\"http-auth-failure\",\"phase\":\"origin-auth\",\"attempt\":"
-      (string.int->string attempt)
-      ",\"reason\":\""
-      reason
-      "\"}")))
+  (str_cat.str-cat
+    "{\"schema_version\":1,\"kind\":\"http-auth-failure\",\"phase\":\"origin-auth\",\"attempt\":"
+    (string.int->string attempt)
+    ",\"reason\":\""
+    (wire.failure-reason failure)
+    "\"}"))

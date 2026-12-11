@@ -393,10 +393,7 @@
             [(Ok _) false]
             [(Err err)
               (let
-                [span : token.SourceSpan
-                  (token.source-error-span
-                    (unsafe
-                      (ptr-read (ptr-addr-of err))))]
+                [span : token.SourceSpan err.span]
                 (and
                   (string.eq
                     (token.source-error-message err)
@@ -516,7 +513,7 @@
   (let
     [scratch : arena.Arena (arena.make)]
     [required : i64 (+ (array-length lexer.lex-spanned-token-buffer) 1)]
-    [witness : token.SpannedToken (token.spanned-token-new LBracket 7 11)]
+    [witness : token.SpannedToken (token.SpannedToken LBracket 7 11)]
     ;; Earlier checks may intentionally release the shared storage. Keep
     ;; this ownership check independent of test order before parking slot 0.
     (lexer.spanned-token-buffer-ensure! 1 0)
@@ -536,16 +533,12 @@
         [(Ok tokens)
           (and
             (=
-              (token.tag
-                (token.spanned-token-tok
-                  (unsafe
-                    (ptr-read (ptr-offset (__tl_array-data tokens) 0)))))
+              (token.tag-ref
+                (token.spanned-token-token-ref (& (array-ref tokens 0))))
               (token.tag-lparen))
             (=
-              (token.tag
-                (token.spanned-token-tok
-                  (unsafe
-                    (ptr-read (ptr-offset (__tl_array-data tokens) 3)))))
+              (token.tag-ref
+                (token.spanned-token-token-ref (& (array-ref tokens 3))))
               (token.tag-end)))]
         [(Err _) false]))))
 
@@ -554,10 +547,9 @@
 (define (spanned-token-buffer-grow-preserves-records?) : bool
   (and
     (=
-      (token.tag
-        (token.spanned-token-tok
-          (unsafe
-            (ptr-read (__tl_array-data lexer.lex-spanned-token-buffer)))))
+      (token.tag-ref
+        (token.spanned-token-token-ref
+          (& (array-ref lexer.lex-spanned-token-buffer 0))))
       (token.tag-lbracket))
     (=
       (token.spanned-token-line (array-ref lexer.lex-spanned-token-buffer 0))
@@ -618,6 +610,12 @@
     [tok : (& toks token.Token) (& (array-ref toks idx))]
     (and (= (token.tag-ref tok) (token.tag-int)) (= (token.int tok) value))))
 
+;; String text of a `Token.Str` (the empty string for any other kind).
+(define (token-str-text [t : (& t token.Token)]) : String
+  (if (= (token.tag-ref t) (token.tag-str))
+    (ci.intern-id-str (token.str-id t))
+    ""))
+
 (define (token-sym-eq?
   [toks : (& toks (__tl_dyn-array token.Token))]
   [idx : i64]
@@ -664,7 +662,7 @@
         (token-sym-eq? toks 5 "i64")
         (= (token.tag-ref (& (array-ref toks 6))) (token.tag-rbracket))
         (= (token.int (& (array-ref toks 7))) -42)
-        (string.eq (token.str (lexer.array-shared-view toks 8)) "ok")
+        (string.eq (token-str-text (& (array-ref toks 8))) "ok")
         (= (token.char (& (array-ref toks 9))) '\n')
         (= (token.tag-ref (& (array-ref toks 10))) (token.tag-rparen))
         (= (token.tag-ref (& (array-ref toks 11))) (token.tag-end)))]
@@ -797,12 +795,7 @@
         (string.eq
           (token.source-error-message (lexer.global-shared-view err))
           want-message)
-        (span-eq?
-          (token.source-error-span err)
-          want-line
-          want-col
-          want-line
-          want-col))]))
+        (span-eq? err.span want-line want-col want-line want-col))]))
 
 (define (error-spans-ok?) : bool
   (let
@@ -944,7 +937,7 @@
     [toks : (__tl_dyn-array token.Token) (lexer.lex src)]
     (and
       (= (token.tag-ref (& (array-ref toks 0))) (token.tag-str))
-      (string.eq (token.str (lexer.array-shared-view toks 0)) expected)
+      (string.eq (token-str-text (& (array-ref toks 0))) expected)
       (= (token.tag-ref (& (array-ref toks 1))) (token.tag-end)))))
 
 (define (string-token-retains-id?) : bool
@@ -1102,13 +1095,12 @@
       [(Err _) (return false)]
       [(Ok spanned)
         (let
-          [spanned-token : token.Token
-            (token.spanned-token-tok (lexer.array-shared-view spanned 0))]
-          [spanned-id : i64
-            (ci.intern-id-value (token.sym-id (& spanned-token)))]
+          [spanned-token : (& spanned token.Token)
+            (token.spanned-token-token-ref (& (array-ref spanned 0)))]
+          [spanned-id : i64 (ci.intern-id-value (token.sym-id spanned-token))]
           (unless
             (and
-              (= (token.tag spanned-token) (token.tag-sym))
+              (= (token.tag-ref spanned-token) (token.tag-sym))
               (string.eq
                 (ci.intern-compat-state-str state-b spanned-id)
                 "spanned")
@@ -1231,9 +1223,11 @@
     [_reset : unit (reader.sp-node-pool-reset!)]
     [_fill : unit
       (while (< (reader.sp-node-pool-len) (- rows 3))
-        (reader.sp-node-pool-fill!
-          (reader.sp-node-pool-reserve! 1)
-          (Int 7 (reader.sp-text-id "__tl_pool_placement") span)))]
+        (let
+          [_id : i64
+            (reader.sp-node-push
+              (Int 7 (reader.sp-text-id "__tl_pool_placement") span))]
+          unit))]
     [first-address : i64 (sp-node-pool-test-row-address 0)]
     [straddler : i64 (sp-node-pool-test-list 10 span)]
     [long : i64 (sp-node-pool-test-list (+ (* 2 rows) 5) span)]

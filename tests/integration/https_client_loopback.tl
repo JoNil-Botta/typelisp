@@ -2,20 +2,24 @@
 ;# loopback-only OpenSSL servers: pooled TLS reuse and origin isolation,
 ;# close_notify on client close, certificate rejection at the TLS-handshake
 ;# phase, a truncated body that is never pooled, a close-delimited body ended
-;# by close_notify, the handshake deadline, an https->http redirect, IPv6 when
+;# by close_notify, the handshake deadline, an https->http redirect, a 401
+;# answered with a credential written over a fresh TLS stream, IPv6 when
 ;# available, and the secret-free pool identity keys. Every wait polls a peer
 ;# log line or a socket under a bounded deadline. Only the keep-alive peer
 ;# reads its responses from stdin, which s_server does not handle when piped
 ;# on Windows, so that scenario runs on other hosts only.
 (import stdlib.atomic)
 (import stdlib.byte_buf as buf)
+(import stdlib.crypto_secret as secret)
 (import stdlib.fs)
 (import stdlib.io)
 (import stdlib.iterator)
 (cfg windows (import stdlib.msvc))
 (import stdlib.net)
+(import stdlib.net.http_auth_wire as wire)
 (import stdlib.net.http_client as client)
 (import stdlib.net.http_connector as connector)
+(import stdlib.net.http_origin_auth as oauth)
 (import stdlib.net.http_types as http)
 (import stdlib.net.ip)
 (cfg windows (import stdlib.net_windows as host))
@@ -1038,6 +1042,76 @@
       42
       (fail result "https->http redirect"))))
 
+;; The origin whose credential `provide-tls` supplies, and its call count.
+(define tls-auth-origin : String
+  "")
+(define tls-provider-calls : i64
+  0)
+
+(define (provide-tls [_request : (& request (oauth.ProviderRequest r c))]) : oauth.ProviderResult
+  (+= tls-provider-calls 1)
+  (let
+    [text : String "Basic dGxzOnB3"]
+    (match (secret.bytes-from-bytes
+      (buf.str-as-bytes (& text))
+      (string-length text))
+      [(SecretBytesOk owner)
+        (oauth.Supply
+          (wire.credential
+            (url.http-url-origin (& (parse-url (& tls-auth-origin))))
+            0
+            true
+            (buf.from-string "tls")
+            owner))]
+      [(SecretBytesErr _) (oauth.ProviderFailed)])))
+
+;: A 401 over TLS is answered on a fresh verified TLS stream. `-HTTP` serves
+;: the challenge file on both connections, so after one credential attempt
+;: the repeated challenge ends the request.
+(define (tls-auth
+  [port : i64]
+  [dir : String]
+  [_peer : (&mut process.ProcessChild)]) : i64
+  (let
+    [state (make-resolver)]
+    [cfg : client.HttpClientConfig (client.default-client-config)]
+    (set! cfg.tls (connector.HttpTlsVerified (profile (& root) 5000)))
+    (set! cfg.pool.connector.family (policy.OnlyV4))
+    (set!
+      cfg.auth
+      (client.ClientAuthProvider
+        (oauth.CredentialProvider provide-tls)
+        (oauth.default-driver-limits)))
+    (set! tls-auth-origin (string.append (origin "localhost" port) "/"))
+    (set! tls-provider-calls 0)
+    (let
+      [http-client
+        (match (client.client-new cfg)
+          [(HttpClientReady value) value]
+          [(HttpClientRejected _) (io.panic "client-new failed")])]
+      [result : i64
+        (match (send
+          (&mut http-client)
+          (&mut state)
+          (& (file-url port (& dir) "challenge.txt")))
+          [(HttpClientOk response)
+            (client.response-abandon! (&mut http-client) response)
+            161]
+          [(HttpClientFailed err)
+            (cond
+              [(not
+                  (string.eq
+                    (client.client-error-reason (& err))
+                    "auth-repeated-challenges"))
+                162]
+              [(!= err.progress.auth-attempts 2) 163]
+              [(!= tls-provider-calls 1) 164]
+              [else 42])])]
+      (client.client-close http-client)
+      (if (= result 42)
+        42
+        (fail result "401 over TLS")))))
+
 ;: Verified HTTPS over IPv6 loopback to `localhost`.
 (define (ipv6 [port : i64] [dir : String] [_peer : (&mut process.ProcessChild)]) : i64
   (let
@@ -1291,6 +1365,24 @@
         downgrade))
     (let
       [_ (fs.remove-file-status (& (string.append dir "/redirect.txt")))]
+      unit)
+    (unless (= r 42) (return r))
+    (write-served
+      (& (string.append dir "/challenge.txt"))
+      "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"tls\"\r\nContent-Length: 0\r\n\r\n")
+    (set!
+      r
+      (run-peer
+        (&
+          (str_cat.str-cat
+            "exec openssl s_server -naccept 2 -HTTP -accept 127.0.0.1:0 "
+            tls13))
+        dir
+        v4
+        22
+        tls-auth))
+    (let
+      [_ (fs.remove-file-status (& (string.append dir "/challenge.txt")))]
       unit)
     (unless (= r 42) (return r))
     (set! r (silent))

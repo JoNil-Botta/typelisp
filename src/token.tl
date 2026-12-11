@@ -105,35 +105,12 @@
 (define (source-error-message [err : SourceError]) : String
   err.message)
 
-(define (source-error-span [err : SourceError]) : SourceSpan
-  err.span)
-
 (define (merge-spans [start : SourceSpan] [end : SourceSpan]) : SourceSpan
   (SourceSpan
     (span-start-line start)
     (span-start-col start)
     (span-end-line end)
     (span-end-col end)))
-
-;; Numeric tag for a token kind: a parser's cursor classifies the token under it
-;; by tag. Exercises `match` over every Token variant, including the
-;; typed-id payload `Token.Sym` and the source-preserving `Token.Int`.
-(define (tag [t : Token]) : i64
-  (match t
-    [(LParen) 1]
-    [(RParen) 2]
-    [(Int _ _) 3]
-    [(Sym _) 4]
-    [(End) 5]
-    [(Str _) 6]
-    [(Char _) 7]
-    [(Float _) 8]
-    [(LBracket) 9]
-    [(RBracket) 10]
-    [(Quote) 11]
-    [(Backtick) 12]
-    [(Comma) 13]
-    [(CommaAt) 14]))
 
 ;; Integer payload of `Token.Int` (0 for any other kind): projects the literal
 ;; value back out of the enum, the way a parser reads a numeric literal.
@@ -159,17 +136,6 @@
     [_
       (abort.compiler-abort
         "tl: token.sym-id: unexpected token kind for symbol ID\n")]))
-
-;; String text of `Token.Str` (the empty string for any other kind): projects
-;; the sliced inner text of a `"..."` literal back out of the enum, the way a
-;; parser reads a string-literal datum. A `Token.Sym` with the same characters
-;; reads as the empty string, so the two stay distinguishable.
-(define (str [t : Token]) : String
-  (match t
-    [(Str id) (ci.intern-id-str id)]
-    [(or (LParen) (RParen) (Int _ _) (Sym _) (End) (Char _) (Float _) (LBracket)
-         (RBracket) (Quote) (Backtick) (Comma) (CommaAt))
-      ""]))
 
 ;; Parser-assigned renderable identity of a string literal. Callers classify by
 ;; tag before projecting, so missing remains outside the name-id type.
@@ -211,9 +177,8 @@
   (line i32)
   (col i32))
 
-(define (spanned-token-new [tok : Token] [line : i64] [col : i64]) : SpannedToken
-  (SpannedToken tok (cast line : i32) (cast col : i32)))
-
+;; Numeric tag for a token kind: a parser's cursor classifies the token under it
+;; by tag.
 (define (tag-ref [t : (& t Token)]) : i64
   (match t
     [(LParen) 1]
@@ -230,9 +195,6 @@
     [(Backtick) 12]
     [(Comma) 13]
     [(CommaAt) 14]))
-
-(define (spanned-token-tok [s : SpannedToken]) : Token
-  s.tok)
 
 (define (spanned-token-line [s : (& s SpannedToken)]) : i64
   (cast s.line : i64))

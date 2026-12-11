@@ -1,21 +1,25 @@
 /* The C half of the dynamic ET_EXEC oracle (C282), compiled -fno-pie: the
    non-PIC code reads libc's `stdout` directly (R_X86_64_COPY), takes
    `puts`'s address as a 32-bit immediate and keeps it in a data word (a
-   canonical PLT entry), calls libm's `cos` and runs a constructor. */
+   canonical PLT entry), calls libm's `cos` and runs a constructor. It takes
+   an unprovided weak function's address as an immediate too, as Ubuntu's
+   crtbegin.o does for `_ITM_*`: it binds to zero. */
 #include <math.h>
 #include <stdio.h>
 
 static int ctor_ran;
+extern void exec_weak_hook(void) __attribute__((weak));
 int (*stored_puts)(const char *) = puts;
 
 __attribute__((constructor)) static void exec_ctor(void) { ctor_ran = 1; }
 
 int main(int argc, char **argv) {
     int (*volatile taken)(const char *) = puts;
+    void (*volatile hook)(void) = exec_weak_hook;
     volatile double zero = 0.0;
     (void)argv;
     fputs("exec: stdout\n", stdout);
     taken(ctor_ran ? "exec: constructor" : "exec: no constructor");
-    if (stored_puts != taken) return 1;
+    if (stored_puts != taken || hook) return 1;
     return (int)cos(zero) * 40 + argc + 1;
 }

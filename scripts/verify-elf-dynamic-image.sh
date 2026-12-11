@@ -274,7 +274,11 @@ PROFILE=$(sed -n 's/^GROUP *(\(.*\))[[:space:]]*$/\1/p' "$SCRIPT" | tr '()' '  '
 # claims none) and PT_GNU_SFRAME (ld.lld 18 has no SFrame) are not compared. A copied DSO object is compared by the
 # names defined at its copy: GNU ld, which this linker follows, names the
 # first strong alias in R_X86_64_COPY and keeps each alias's DSO binding;
-# ld.lld names the reference and binds it globally.
+# ld.lld names the reference and binds it globally. In an ET_EXEC an undefined
+# weak symbol that no dynamic relocation names (crtbegin.o's `_ITM_*` when it
+# takes their addresses as immediates) is bound to zero: GNU ld, which this
+# linker follows, leaves it out of .dynsym and ld.lld lists it, so such a row
+# is not compared.
 loader_view() {
     readelf -W -d "$1" | awk '
 /^ 0x/ { tag=$2; v="" ; if (tag ~ /^\((NEEDED|RUNPATH|FLAGS|FLAGS_1|PLTREL)\)$/) { v=$0; sub(/^[^)]*\) +/, "", v) } print "D", tag, v }' | sort
@@ -282,9 +286,11 @@ loader_view() {
     readelf -W -r "$1" > "$1.relocs"
     awk '$3 == "R_X86_64_COPY" { print "R", $3; next }
         /R_X86_64_/ { print "R", $3, ($5 == "" ? "-" : $5) }' "$1.relocs" | sort
-    readelf -W --dyn-syms "$1" | awk -v copies="$(awk '$3 == "R_X86_64_COPY" { print $1 }' "$1.relocs")" '
-BEGIN { n = split(copies, c, "\n"); for (i = 1; i <= n; i++) copy[c[i]] = 1 }
-NR > 3 && $8 != "" {
+    readelf -W --dyn-syms "$1" | awk -v copies="$(awk '$3 == "R_X86_64_COPY" { print $1 }' "$1.relocs")" \
+        -v named="$(awk '/R_X86_64_/ && $5 != "" { print $5 }' "$1.relocs")" '
+BEGIN { n = split(copies, c, "\n"); for (i = 1; i <= n; i++) copy[c[i]] = 1
+        n = split(named, r, "\n"); for (i = 1; i <= n; i++) relocated[r[i]] = 1 }
+NR > 3 && $8 != "" && !($5 == "WEAK" && $7 == "UND" && !($8 in relocated)) {
     print "S", $4, (($2 in copy) ? "COPY" : $5), $6, ($7 == "UND" ? "UND" : "DEF"), $8 }' | sort
     readelf -W -V "$1" | awk '/File: |Name: / { print "V", $2, $3 }' | sort
 }

@@ -45241,10 +45241,7 @@
     [(Ok receiver-ty) (tc_core.ResultTcType.Ok receiver-ty)]
     ;; A raw-pointer `deref` has a type only as a field receiver.
     [(Err _)
-      (tc_core.tc-field-receiver-type
-        scope.ctx
-        scope.type-env
-        (lower-global-shared-view receiver))])
+      (tc_core.tc-field-receiver-type scope.ctx scope.type-env receiver-id)])
     [(Ok receiver-ty)
       (if (ast.ast-tuple-set-field-id? field-id)
         (lower-tuple-set

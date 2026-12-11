@@ -28207,7 +28207,7 @@
       [(ResultTcNameId.Ok _)
         (match (if (ast.ast-tuple-set-field-id? field)
           (tc-expr-node ctx env receiver-id)
-          (tc-field-receiver-type ctx env (tc-context-expr-get ctx receiver-id)))
+          (tc-field-receiver-type ctx env receiver-id))
           [(ResultTcType.Err message) (TcSelectedResult.Err message sink)]
           [(ResultTcType.Ok receiver-ty)
             (match (tc-struct-mutable-field-type-id
@@ -95868,10 +95868,15 @@
 (define (tc-field-receiver-type
   [ctx : TcContext]
   [env : TcTypeEnv]
-  [receiver : ast.AstExpr]) : ResultTcType
-  (match (tc-expr ctx env (tc-global-shared-view receiver))
+  [receiver-id : i64]) : ResultTcType
+  (match (tc-expr-node ctx env receiver-id)
     [(Ok receiver-ty) (Ok receiver-ty)]
-    [(Err message) (tc-raw-deref-field-receiver-type ctx env receiver message)]))
+    [(Err message)
+      (tc-raw-deref-field-receiver-type
+        ctx
+        env
+        (tc-context-expr-get ctx receiver-id)
+        message)]))
 
 (define (tc-raw-deref-field-receiver-type
   [ctx : TcContext]
@@ -135132,10 +135137,7 @@
             [receiver-ty-result : ResultTcType
               (if (ast.ast-tuple-set-field-id? field)
                 (tc-expr-id ctx env receiver-id)
-                (tc-field-receiver-type
-                  ctx
-                  env
-                  (tc-context-expr-get ctx receiver-id)))]
+                (tc-field-receiver-type ctx env receiver-id))]
             (match receiver-ty-result
               [(Ok receiver-ty)
                 (tc-struct-mutable-field-type-id ctx env receiver-ty field)]
@@ -135209,10 +135211,7 @@
                     (tc-context-expr-bases ctx)
                     (& (tc-context-expr-get ctx get-id)))
                     [(StructGet receiver-box field)
-                      (match (tc-field-receiver-type
-                        ctx
-                        env
-                        (tc-context-expr-get ctx receiver-box))
+                      (match (tc-field-receiver-type ctx env receiver-box)
                         [(Ok receiver-ty)
                           (tc-struct-mutable-field-type-id
                             ctx

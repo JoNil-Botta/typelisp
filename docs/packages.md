@@ -832,8 +832,11 @@ switches the package from the freestanding static link to the internal
 dynamic link: a dynamic executable linked against the C runtime of the
 toolchain profile sealed from the C driver (`TYPELISP_LINUX_CC`, `CC` or
 `cc`), which only answers the profile's probes. Libraries are found on the
-declared search paths, then on the driver's library directories; a raw link
-argument must name an object, archive or shared object file.
+declared search paths, then on `LIBRARY_PATH` as it was when the build
+started, then on the driver's library directories; a library that is a GNU
+linker script finds the files and `-l` libraries it names the same way. A
+raw link argument must name an object, archive or shared object file. An
+interrupted build stops the driver probe that is running.
 
 Test/dev-only and target-specific dependency contexts are future syntax. If
 added, library test dependencies must remain isolated from normal archives,

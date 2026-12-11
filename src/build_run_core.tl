@@ -2347,14 +2347,17 @@
 ;; A C-runtime link (`--link-lib`, `--link-search` or `--link-arg`) is the
 ;; internal dynamic ET_EXEC link under the sealed dyn-nonpie profile of the
 ;; configured C driver, which probes run in a private directory beside the
-;; object (absolute: a package build names it relative to the invocation).
+;; object (absolute: a package build names it relative to the invocation),
+;; inside `cancel`. `-l` also searches the dispatch-time LIBRARY_PATH, as the
+;; driver's link did.
 (define (source-tool-dynamic-link!
   [tools : (& native_tools.SourceToolBindings)]
   [target : be_state.CompilerBackendTarget]
   [obj-path : String]
   [bin-path : String]
   [inputs : (& SourceToolLinkInputs)]
-  [debug? : bool])
+  [debug? : bool]
+  [cancel : (& SourceToolCancel)])
   (:cold) : SourceToolCommandStatus
   (match (native_dynamic.link!
     (& (process.command-executable (& tools.crt-linker)))
@@ -2366,9 +2369,22 @@
     (& bin-path)
     (& inputs.libs)
     (& inputs.search-dirs)
+    (&
+      (match (native_tools.inherited-value
+        (& tools.inherited-env)
+        "LIBRARY_PATH")
+        [(EnvSomeString value) value]
+        [EnvNoString (string.copy "")]))
     (& inputs.raw-args)
     (& inputs.archives)
-    debug?)
+    debug?
+    (&
+      (match cancel
+        [(NoCancel) (native_dynamic.no-cancel-scope)]
+        [(Cancel mask cancelled?) (native_dynamic.CancelScope mask cancelled?)])))
+    [(Interrupted)
+      (source-tool-native-event! "linker" target "typelisp-dynamic-elf-v1" -1)
+      (Err (string.copy (& source-tool-interrupted-message)))]
     [(Ok)
       (source-tool-native-event! "linker" target "typelisp-dynamic-elf-v1" 0)
       (source-tool-write-link-explanation!
@@ -2403,7 +2419,8 @@
             obj-path
             bin-path
             (& link-inputs)
-            debug?)))
+            debug?
+            cancel)))
       (let
         [capacity : String ""]
         (when

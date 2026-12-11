@@ -4,9 +4,12 @@
 ;; dyn-nonpie mode of a sealed toolchain profile: its start and end files,
 ;; runtime libraries, loader and PT_INTERP spelling, and its library search
 ;; roots. `acquire-profile` derives that profile from the configured C driver
-;; by in-process discovery and import (about fifteen driver probes); a
-;; persisted profile cached by driver identity replaces only that function.
-;; Every sealed file is revalidated immediately before the link reads it.
+;; by in-process discovery and import (about fifteen driver probes), which
+;; run in the link's cancel scope; a persisted profile cached by driver
+;; identity (#11469) replaces only that function. Before the link, every
+;; sealed file's digest is checked against its profile row; the link then
+;; reads the files again, so a change between the two is not caught (#11469
+;; closes that window).
 (import native_link_manifest_types as n)
 (import toolchain_profile_probe as probe)
 (import toolchain_profile_linux_discovery as discovery)
@@ -37,19 +40,36 @@
 
 (defenum ProfileResult
   (Ok SealedProfile)
-  (Err String))
+  (Err String)
+  (Interrupted))
 
+;: `Interrupted`: the link's cancel scope was interrupted while discovery
+;: probed the C driver; the running probe tree was terminated.
 (defenum LinkResult
   (:must-use)
   (Ok)
-  (Err String))
+  (Err String)
+  (Interrupted))
+
+;: The link's cancel scope: `cancelled?` of `mask` reports a deferred
+;: interrupt when `mask` is zero or more; -1 is no scope.
+(defstruct CancelScope
+  (mask i64)
+  (cancelled? (-> i64 bool)))
+
+(define (no-cancel-scope) : CancelScope
+  (CancelScope -1 probe.never-cancelled))
+
+(define (interrupted? [cancel : (& CancelScope)]) : bool
+  (and (>= cancel.mask 0) (cancel.cancelled? cancel.mask)))
 
 (define (discover
   [driver-path : (& str)]
   [dialect : d.LinuxDriverDialect]
-  [scratch : (& str)]) : discovery.ResultLinuxDiscovery
+  [scratch : (& str)]
+  [cancel : (& CancelScope)]) : discovery.ResultLinuxDiscovery
   (discovery.discover
-    (probe.native-link-discovery-authority)
+    (probe.native-link-discovery-authority cancel.mask cancel.cancelled?)
     driver-path
     dialect
     scratch
@@ -60,7 +80,10 @@
 ;: Clang-compatible x86-64 Linux driver, probed in a private directory beneath
 ;: `scratch`. The build declares no C runtime floor; 1.0 is the least the
 ;: importer admits and records.
-(define (acquire-profile [driver-path : (& str)] [scratch : (& str)]) : ProfileResult
+(define (acquire-profile
+  [driver-path : (& str)]
+  [scratch : (& str)]
+  [cancel : (& CancelScope)]) : ProfileResult
   (unless
     (fs.path-absolute? driver-path)
     (return
@@ -71,19 +94,23 @@
           "` is not an absolute path; it was not found on PATH (set TYPELISP_LINUX_CC or CC)"))))
   (let
     [request : d.LinuxDiscoveredImportRequest
-      (match (discover driver-path (d.DialectGcc) scratch)
+      (match (discover driver-path (d.DialectGcc) scratch cancel)
         [(OkLinuxDiscovery found) found]
         [(ErrLinuxDiscovery gcc-why)
-          (match (discover driver-path (d.DialectClang) scratch)
+          (when (interrupted? cancel) (return (Interrupted)))
+          (match (discover driver-path (d.DialectClang) scratch cancel)
             [(OkLinuxDiscovery found) found]
-            [(ErrLinuxDiscovery _)
+            [(ErrLinuxDiscovery clang-why)
+              (when (interrupted? cancel) (return (Interrupted)))
               (return
                 (Err
                   (cat.str-cat
                     "toolchain discovery of "
                     (string.copy driver-path)
-                    " failed: "
-                    gcc-why)))])])]
+                    " failed as a GCC driver: "
+                    gcc-why
+                    "; as a Clang driver: "
+                    clang-why)))])])]
     (match (discovery_import.plan-import
       (& request)
       (n.RuntimeVersion (cast 1 : u32) (cast 0 : u32) (cast 0 : u32))
@@ -227,22 +254,87 @@
         (cast (array-ref bytes.slots (+ at k)) : i64)
         (cast (string.char-at text k) : i64)))))
 
-;; A library that is a GNU linker script (glibc's libm.so) names its files by
-;; absolute path; those become named files the driver resolves the script's
-;; inputs to. A nested `-l` has no search here and fails closed.
-(define (script-files! [inputs : (&mut Inputs)] [path : (& str)]) : LinkResult
+;; Whether the file at `path` is a linker script: neither an ELF file nor an
+;; `!<arch>` archive, judged by its first eight bytes alone.
+(defenum HeadKind
+  (Binary)
+  (Script)
+  (Unreadable String))
+
+(define (head-kind [path : (& str)]) : HeadKind
+  (match (io.file-open path (OpenRead))
+    [(ErrIoFile why)
+      (Unreadable (cat.str-cat (string.copy path) ": " (io.error-message why)))]
+    [(OkIoFile handle)
+      (let
+        [kind : HeadKind
+          (match (io.file-read-chunk (& handle) 8)
+            [(ErrIoRead why)
+              (Unreadable
+                (cat.str-cat (string.copy path) ": " (io.error-message why)))]
+            [(OkIoRead read)
+              (let
+                [head : byte_buf.ByteBuf (io.file-read-bytes read)]
+                (if (or
+                  (and
+                    (> head.len 0)
+                    (= (cast (array-ref head.slots 0) : i64) 127)
+                    (text-at? (& head) 1 "ELF"))
+                  (text-at? (& head) 0 "!<arch>\n"))
+                  (Binary)
+                  (Script)))])]
+        (io.file-close handle)
+        kind)]))
+
+;; GNU ld's nesting bound for linker scripts.
+(define max-script-depth : i64
+  16)
+
+(define (name-file! [inputs : (&mut Inputs)] [path : String]) : unit
+  (unless
+    (any? [k (iterator.range 0 (svec.len (& inputs.named)))]
+      (string.eq (& (svec.get (& inputs.named) k "")) (& path)))
+    (svec.push-ref! (&mut inputs.named) path)))
+
+;; A file a linker script names: an absolute path as written; a bare name
+;; (ncurses' `INPUT(libncursesw.so.6 -ltinfo)`) in each directory of `dirs`,
+;; as GNU ld looks it up on its library search path; `-lNAME` as
+;; `find-library` finds it.
+(define (script-input-path
+  [dirs : (& svec.Vec)]
+  [input : (& script.LinkerScriptInput)]) : String
+  (match input.kind
+    [(script.Library) (find-library dirs (& input.name))]
+    [(script.Path)
+      (when
+        (fs.path-absolute? (& input.name))
+        (return (string.copy (& input.name))))
+      (for [i (iterator.range 0 (svec.len dirs))]
+        (let
+          [path : String (fs.path-join (& (svec.get dirs i "")) (& input.name))]
+          (when (regular-file? (& path)) (return path))))
+      ""]))
+
+;; A library that is a GNU linker script (glibc's libm.so, ncurses'
+;; libncursesw.so) names further files: each becomes a named file the driver
+;; resolves the script's inputs to, and is itself read when it is a script.
+(define (script-files!
+  [inputs : (&mut Inputs)]
+  [dirs : (& svec.Vec)]
+  [path : (& str)]
+  [depth : i64]) : LinkResult
+  (match (head-kind path)
+    [(Unreadable why) (return (Err why))]
+    [(Binary) (return (Ok))]
+    [(Script) unit])
+  (when
+    (>= depth max-script-depth)
+    (return
+      (Err (cat.str-cat (string.copy path) ": linker scripts nest too deeply"))))
   (match (io.try-read-file path)
     [(ErrIoBytes why)
       (Err (cat.str-cat (string.copy path) ": " (io.error-message why)))]
     [(OkIoBytes bytes)
-      (when
-        (or
-          (and
-            (> bytes.len 0)
-            (= (cast (array-ref bytes.slots 0) : i64) 127)
-            (text-at? (& bytes) 1 "ELF"))
-          (text-at? (& bytes) 0 "!<arch>\n"))
-        (return (Ok)))
       (match (script.read-linker-script
         path
         (& bytes.slots)
@@ -253,19 +345,24 @@
             (let
               [input : (& parsed script.LinkerScriptInput)
                 (& (array-ref parsed.inputs.slots i))]
-              (match input.kind
-                [(script.Path)
-                  (svec.push-ref!
-                    (&mut inputs.named)
-                    (string.copy (& input.name)))]
-                [(script.Library)
-                  (return
-                    (Err
-                      (cat.str-cat
-                        (string.copy path)
-                        ": a linker script's -l"
-                        (string.copy (& input.name))
-                        " has no library search in the internal link")))])))
+              [found : String (script-input-path dirs input)]
+              (when
+                (string.eq (& found) "")
+                (return
+                  (Err
+                    (cat.str-cat
+                      (string.copy path)
+                      ": cannot find "
+                      (match input.kind
+                        [(script.Library) "-l"]
+                        [(script.Path) ""])
+                      (string.copy (& input.name))
+                      " in "
+                      (joined dirs)))))
+              (match (script-files! inputs dirs (& found) (+ depth 1))
+                [(Err why) (return (Err why))]
+                [_ unit])
+              (name-file! inputs found)))
           (Ok)])]))
 
 (define (suffix? [text : (& str)] [tail : (& str)]) : bool
@@ -297,20 +394,29 @@
       (suffix? arg ".so")
       (string.contains arg ".so."))))
 
+;; `-l` searches the declared search paths, then `library-path` (the
+;; dispatch-time LIBRARY_PATH, as the C driver appended it to its own
+;; library search path), then the profile's search roots.
 (define (link-inputs
   [s : (& s SealedProfile)]
   [obj : (& str)]
   [libs : (& process.ProcessStringList)]
   [search-dirs : (& process.ProcessStringList)]
+  [library-path : (& str)]
   [raw-args : (& process.ProcessStringList)]
   [archives : (& process.ProcessStringList)]) : (Tuple LinkResult Inputs)
   (let
     [inputs : Inputs (Inputs (svec.new) (bools.new) -1 -1 (svec.new) -1)]
     [dirs : svec.Vec (svec.new)]
+    [listed : svec.Vec (env.path-split-with-separator-vec library-path ":")]
     (for [i (iterator.range 0 (process.args-count search-dirs))]
       (svec.push-ref!
         (&mut dirs)
         (string.copy (process.args-ref search-dirs i))))
+    (for [i (iterator.range 0 (svec.len (& listed)))]
+      (let
+        [dir : String (svec.get (& listed) i "")]
+        (unless (string.eq (& dir) "") (svec.push-ref! (&mut dirs) dir))))
     (for [i (iterator.range 0 (array-length s.profile.search-roots))]
       (let
         [root : (& s n.ProfileSearchRoot)
@@ -327,7 +433,7 @@
                 (n.UnspecifiedContent)))))))
     (match (profile-rows! (&mut inputs) s 0)
       [(Err why) (return (tuple (Err why) inputs))]
-      [(Ok) unit])
+      [_ unit])
     (set! inputs.object (svec.len (& inputs.paths)))
     (push! (&mut inputs) (string.copy obj) false)
     ;; Libraries, raw arguments and archives form one group in the host
@@ -351,9 +457,9 @@
                     " (the toolchain profile declares no library search root)"
                     "")))
               inputs)))
-        (match (script-files! (&mut inputs) (& path))
+        (match (script-files! (&mut inputs) (& dirs) (& path) 0)
           [(Err why) (return (tuple (Err why) inputs))]
-          [(Ok) unit])
+          [_ unit])
         (push! (&mut inputs) path false)))
     ;; `--as-needed` holds for the program's later inputs; `--no-undefined`
     ;; is an executable's own rule.
@@ -384,10 +490,10 @@
     (set! inputs.group-end (svec.len (& inputs.paths)))
     (match (profile-rows! (&mut inputs) s 1)
       [(Err why) (return (tuple (Err why) inputs))]
-      [(Ok) unit])
+      [_ unit])
     (match (profile-rows! (&mut inputs) s 2)
       [(Err why) (return (tuple (Err why) inputs))]
-      [(Ok) unit])
+      [_ unit])
     ;; The profile's shared objects and loader, which DT_NEEDED may name.
     (for [i (iterator.range 0 (array-length s.profile.files))]
       (let
@@ -486,6 +592,9 @@
 ;: into the dynamic ET_EXEC `out`, under the dyn-nonpie profile of the C
 ;: driver at `driver-path`; `debug?` keeps the program object's DWARF (the
 ;: dependency archives' is stripped: one compilation unit is linked).
+;: `library-path` is the dispatch-time LIBRARY_PATH. Discovery's probes run
+;: in `cancel`: an interrupt terminates the running probe and returns
+;: `Interrupted`.
 (define (link!
   [driver-path : (& str)]
   [scratch : (& str)]
@@ -493,14 +602,19 @@
   [out : (& str)]
   [libs : (& process.ProcessStringList)]
   [search-dirs : (& process.ProcessStringList)]
+  [library-path : (& str)]
   [raw-args : (& process.ProcessStringList)]
   [archives : (& process.ProcessStringList)]
-  [debug? : bool]) : LinkResult
+  [debug? : bool]
+  [cancel : (& CancelScope)]) : LinkResult
   (let
     [sealed : SealedProfile
-      (match (acquire-profile driver-path scratch)
+      (match (acquire-profile driver-path scratch cancel)
         [(Ok value) value]
-        [(Err why) (return (Err why))])]
+        [(Err why) (return (Err why))]
+        [(Interrupted) (return (Interrupted))])]
+    ;; A digest check of every sealed file against its row; the link reads
+    ;; the files again afterwards (#11469 closes that window).
     (match (rv.revalidate
       (& sealed.bindings)
       (& (rv.profile-seals (& sealed.profile)))
@@ -515,11 +629,18 @@
       [_ unit])
     (let
       [planned : (Tuple LinkResult Inputs)
-        (link-inputs (& sealed) obj libs search-dirs raw-args archives)]
+        (link-inputs
+          (& sealed)
+          obj
+          libs
+          search-dirs
+          library-path
+          raw-args
+          archives)]
       [inputs : Inputs (tuple-ref planned 1)]
       (match (tuple-ref planned 0)
         [(Err why) (return (Err why))]
-        [(Ok) unit])
+        [_ unit])
       (let
         [request : driver.Request
           (driver.Request
@@ -564,7 +685,21 @@
                 [(Ok)
                   (let
                     [prefix : String (env.var-value link-inputs-variable)]
-                    (if (string.eq (& prefix) "")
-                      (Ok)
-                      (write-link-inputs! (& prefix) obj (& inputs))))]
+                    ;; The image is published: a sidecar failure only warns.
+                    (unless
+                      (string.eq (& prefix) "")
+                      (match (write-link-inputs! (& prefix) obj (& inputs))
+                        [(Err why)
+                          (let
+                            [warning : String
+                              (cat.str-cat
+                                "warning: "
+                                (string.copy (& link-inputs-variable))
+                                " sidecar not written: "
+                                why
+                                "\n")]
+                            (io.stderr-write
+                              (byte_buf.str-as-bytes (& warning))))]
+                        [_ unit]))
+                    (Ok))]
                 [(Err why) (Err why)]))])))))

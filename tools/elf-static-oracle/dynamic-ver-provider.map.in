@@ -1,0 +1,7 @@
+VER_1 {
+  global: ver_func; ver_old;
+  local: *;
+};
+VER_2 {
+  global: ver_func; ver_data;
+} VER_1;

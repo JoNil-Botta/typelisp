@@ -1,0 +1,8 @@
+# Native integration cases: declarations a module-scope generator produces are
+# visible to type-directed expansions elsewhere in the same import cycle,
+# whatever the flattened order (#11320).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+declmacro_import_cycle_flat|all|-|tests/integration/declmacro_import_cycle/flat_main.tl|42|-|-|flat_gen.tl flat_use.tl fam.tl|-
+declmacro_import_cycle_alias|all|-|tests/integration/declmacro_import_cycle/alias_main.tl|42|-|-|pkg/alias_gen.tl pkg/alias_use.tl fam.tl|-
+declmacro_import_cycle_mutual|all|-|tests/integration/declmacro_import_cycle/mutual_main.tl|42|-|-|mutual_a.tl mutual_b.tl fam.tl|-

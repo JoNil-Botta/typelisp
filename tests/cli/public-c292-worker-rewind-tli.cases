@@ -96,11 +96,11 @@ stderr empty
 step prebuilt-worker-rewind-reject
 run compile "{{dir}}/use/neg.tl" --extra-tli "{{dir}}/wr.tli" --target {{host-target}} -o "{{dir}}/neg.s"
 exit nonzero
-stderr contains error[E0212]: typecheck: cannot use atomic arena `owner` while spawned worker `w` may rewind it; join `w` first
+stderr contains error[E0212]: typecheck: cannot use an arena that may be `owner` while spawned worker `w` may rewind it; join `w` first
 step prebuilt-worker-holder-reject
 run compile "{{dir}}/use/holder.tl" --extra-tli "{{dir}}/wr.tli" --target {{host-target}} -o "{{dir}}/holder.s"
 exit nonzero
-stderr contains error[E0212]: typecheck: cannot use atomic arena `owner` while spawned worker `w` may rewind it; join `w` first
+stderr contains error[E0212]: typecheck: cannot use an arena that may be `owner` while spawned worker `w` may rewind it; join `w` first
 step prebuilt-worker-alloc-accept
 run compile "{{dir}}/use/ok.tl" --extra-tli "{{dir}}/wr.tli" --target {{host-target}} -o "{{dir}}/ok.s"
 exit 0
@@ -109,11 +109,11 @@ step source-worker-rewind-reject
 sh cp "{{dir}}/lib/wr.tl" "{{dir}}/use/"
 run compile "{{dir}}/use/neg.tl" --target {{host-target}} -o "{{dir}}/neg.s"
 exit nonzero
-stderr contains error[E0212]: typecheck: cannot use atomic arena `owner` while spawned worker `w` may rewind it; join `w` first
+stderr contains error[E0212]: typecheck: cannot use an arena that may be `owner` while spawned worker `w` may rewind it; join `w` first
 step source-worker-holder-reject
 run compile "{{dir}}/use/holder.tl" --target {{host-target}} -o "{{dir}}/holder.s"
 exit nonzero
-stderr contains error[E0212]: typecheck: cannot use atomic arena `owner` while spawned worker `w` may rewind it; join `w` first
+stderr contains error[E0212]: typecheck: cannot use an arena that may be `owner` while spawned worker `w` may rewind it; join `w` first
 step source-worker-alloc-accept
 run compile "{{dir}}/use/ok.tl" --target {{host-target}} -o "{{dir}}/ok.s"
 exit 0

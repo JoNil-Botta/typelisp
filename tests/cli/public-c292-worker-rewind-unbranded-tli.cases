@@ -1,0 +1,155 @@
+# Prebuilt (--extra-tli) and source parity for the #11467 follow-up: while a
+# spawned worker may rewind an atomic arena, a use of an unbranded arena
+# conflicts only when it may be that arena. A struct holding a borrow of
+# another arena and a reference parameter are accepted; a borrow of the
+# rewound arena returned unbranded by a helper, or read from a struct field,
+# is rejected. Run by scripts/verify-public-tools.sh.
+do none
+target -
+opt -
+
+case worker-rewind-unbranded-extra-tli
+file lib/wu.tl
+(import stdlib.arena)
+(import stdlib.string)
+
+(defstruct Holder
+  (:lifetimes l)
+  (a (& l arena.Arena)))
+
+(define (pick [a : (& arena.Arena)]) : (& arena.Arena)
+  a)
+
+(define (alloc-in [a : (& arena.Arena)]) : i64
+  (string.string-length (in-arena (deref a) (string.append "xx" "yy"))))
+
+(define (alloc-via [h : (& (Holder l))]) : i64
+  (string.string-length (in-arena (deref h.a) (string.append "xx" "yy"))))
+end-file
+file lib/root.tl
+(import wu)
+
+(define (main) : i64 0)
+end-file
+file use/other.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import stdlib.thread)
+(import (thread.handle i64) as ti)
+(import wu)
+
+(define (main) : i64
+  (let
+    [owner (arena.make-atomic)]
+    [other (arena.make)]
+    [h (wu.Holder (& other))]
+    (match (ti.spawn
+      (lambda () : i64
+        (with-escape owner (string.string-length (string.append "a" "b")))))
+      [(ti.I64SpawnErr _) 1]
+      [(ti.I64SpawnOk w)
+        (let
+          [n (wu.alloc-via (& h))]
+          (+ n (ti.join-value-or (ti.join w) -1)))])))
+end-file
+file use/param.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import stdlib.thread)
+(import (thread.handle i64) as ti)
+(import wu)
+
+(define (work [scratch : (& arena.Arena)]) : i64
+  (let
+    [owner (arena.make-atomic)]
+    (match (ti.spawn
+      (lambda () : i64
+        (with-escape owner (string.string-length (string.append "a" "b")))))
+      [(ti.I64SpawnErr _) 1]
+      [(ti.I64SpawnOk w)
+        (let
+          [n (wu.alloc-in scratch)]
+          (+ n (ti.join-value-or (ti.join w) -1)))])))
+
+(define (main) : i64
+  (let
+    [scratch (arena.make)]
+    (work (& scratch))))
+end-file
+file use/pick.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import stdlib.thread)
+(import (thread.handle i64) as ti)
+(import wu)
+
+(define (main) : i64
+  (let
+    [owner (arena.make-atomic)]
+    [r (wu.pick (& owner))]
+    (match (ti.spawn
+      (lambda () : i64
+        (with-escape owner (string.string-length (string.append "a" "b")))))
+      [(ti.I64SpawnErr _) 1]
+      [(ti.I64SpawnOk w)
+        (let
+          [n (wu.alloc-in r)]
+          (+ n (ti.join-value-or (ti.join w) -1)))])))
+end-file
+file use/field.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import stdlib.thread)
+(import (thread.handle i64) as ti)
+(import wu)
+
+(define (main) : i64
+  (let
+    [owner (arena.make-atomic)]
+    [h (wu.Holder (& owner))]
+    (match (ti.spawn
+      (lambda () : i64
+        (with-escape owner (string.string-length (string.append "a" "b")))))
+      [(ti.I64SpawnErr _) 1]
+      [(ti.I64SpawnOk w)
+        (let
+          [n (wu.alloc-in h.a)]
+          (+ n (ti.join-value-or (ti.join w) -1)))])))
+end-file
+step emit-wu-tli
+run compile "{{dir}}/lib/root.tl" --emit-tli --target {{host-target}} -o "{{dir}}/wu.tli"
+exit 0
+stderr empty
+step prebuilt-other-accept
+run compile "{{dir}}/use/other.tl" --extra-tli "{{dir}}/wu.tli" --target {{host-target}} -o "{{dir}}/other.s"
+exit 0
+stderr empty
+step prebuilt-param-accept
+run compile "{{dir}}/use/param.tl" --extra-tli "{{dir}}/wu.tli" --target {{host-target}} -o "{{dir}}/param.s"
+exit 0
+stderr empty
+step prebuilt-pick-reject
+run compile "{{dir}}/use/pick.tl" --extra-tli "{{dir}}/wu.tli" --target {{host-target}} -o "{{dir}}/pick.s"
+exit nonzero
+stderr contains error[E0212]: typecheck: cannot use an arena that may be `owner` while spawned worker `w` may rewind it; join `w` first
+step prebuilt-field-reject
+run compile "{{dir}}/use/field.tl" --extra-tli "{{dir}}/wu.tli" --target {{host-target}} -o "{{dir}}/field.s"
+exit nonzero
+stderr contains error[E0212]: typecheck: cannot use an arena that may be `owner` while spawned worker `w` may rewind it; join `w` first
+step source-other-accept
+sh cp "{{dir}}/lib/wu.tl" "{{dir}}/use/"
+run compile "{{dir}}/use/other.tl" --target {{host-target}} -o "{{dir}}/other.s"
+exit 0
+stderr empty
+step source-param-accept
+run compile "{{dir}}/use/param.tl" --target {{host-target}} -o "{{dir}}/param.s"
+exit 0
+stderr empty
+step source-pick-reject
+run compile "{{dir}}/use/pick.tl" --target {{host-target}} -o "{{dir}}/pick.s"
+exit nonzero
+stderr contains error[E0212]: typecheck: cannot use an arena that may be `owner` while spawned worker `w` may rewind it; join `w` first
+step source-field-reject
+run compile "{{dir}}/use/field.tl" --target {{host-target}} -o "{{dir}}/field.s"
+exit nonzero
+stderr contains error[E0212]: typecheck: cannot use an arena that may be `owner` while spawned worker `w` may rewind it; join `w` first

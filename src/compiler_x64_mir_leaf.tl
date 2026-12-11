@@ -4206,6 +4206,9 @@
             [else
               (when neg? (alu! b mo.mir-op-neg 8 0 2 0 0))
               2]))]
+      ;; An unsigned divisor with bit 63 set has no multiply-high magic (the
+      ;; legacy expansion excludes it too): use the hardware divide.
+      [(bsc.compiler-backend-u64-high-bit? (cast d : u64)) -2]
       [else
         (let
           [m : i64 0]

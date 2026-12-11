@@ -2155,7 +2155,11 @@
 
 ;; Build SRC at LVL through MIR (mir? true) or legacy text, link it, run it on
 ;; Linux, and return the exit code with stderr appended after a `|`.
-(define (checked-ops-build-run [src : (& str)] [lvl : i64] [mir? : bool]) : String
+(define (checked-ops-build-run
+  [src : (& str)]
+  [lvl : i64]
+  [mir? : bool]
+  [min-fns : i64]) : String
   (let
     [bytes : String ""]
     [fns : i64 0]
@@ -2217,7 +2221,7 @@
     (when
       (and mir? (= lvl 1))
       (test.assert-true
-        (>= fns 4)
+        (>= fns min-fns)
         "checked-op functions must route through -O1 MIR"))
     (let
       [_mk (fs.mkdir-status "target")]
@@ -2256,8 +2260,8 @@
       [src (checked-ops-program-source (= oob 1))]
       (for [opt-lvl (iterator.range 1 3)]
         (let
-          [mir-out (checked-ops-build-run (& src) opt-lvl true)]
-          [txt-out (checked-ops-build-run (& src) opt-lvl false)]
+          [mir-out (checked-ops-build-run (& src) opt-lvl true 4)]
+          [txt-out (checked-ops-build-run (& src) opt-lvl false 0)]
           (test.assert-true
             (string.eq (& mir-out) (& txt-out))
             "MIR checked ops must match legacy exit code and abort diagnostics")
@@ -2396,8 +2400,8 @@
   mir-local-labels-stay-unique-after-block-compaction
   (let
     [src (local-label-program-source)]
-    [mir-out (checked-ops-build-run (& src) 1 true)]
-    [txt-out (checked-ops-build-run (& src) 1 false)]
+    [mir-out (checked-ops-build-run (& src) 1 true 4)]
+    [txt-out (checked-ops-build-run (& src) 1 false 0)]
     (test.assert-true
       (string.eq (& mir-out) (& txt-out))
       "-O1 MIR with many guarded divides must assemble and match legacy")))
@@ -2432,3 +2436,45 @@
       (test.assert-true
         (mir_leaf.defer-cand 0 (& regs) (& da) (& wide)).ok
         "an i64 add folds into the address"))))
+
+;; Unsigned constant divisors with bit 63 set take the hardware divide at -O1
+;; (no multiply-high magic exists for them), matching legacy results.
+(test
+  mir-unsigned-high-bit-constant-divmod-parity
+  (let
+    [src
+      "(define (stub-exit [code : i64]) : never
+  (cfg windows unit (unsafe (syscall 231 code)))
+  (stub-exit code))
+(unsafe
+  (define (stub-div-at [site : (Ptr i64)] [a : i64] [d : i64])
+    (:export-symbol \"tl_div_abort_at\") : never
+    (stub-exit 77)))
+(define (hb [u : u64] [mode : i64]) (:cold) : u64
+  (if (= mode 1)
+    (/ u (shl (cast 1 : u64) 63))
+    (if (= mode 2)
+      (% u (cast (- 0 5) : u64))
+      (if (= mode 3)
+        (/ u (cast (- 0 5) : u64))
+        (if (= mode 4)
+          (% u (cast (- 0 1) : u64))
+          (/ u (cast (- 0 1) : u64)))))))
+(define (main) : i64
+  (let [u : u64 (cast (- 0 3) : u64)]
+    (+
+      (+ (if (= (hb u 2) (cast 2 : u64)) 1 0) (if (= (hb u 3) (cast 1 : u64)) 1 0))
+      (+
+        (+ (if (= (hb u 4) u) 1 0) (if (= (hb u 5) (cast 0 : u64)) 1 0))
+        (+ (if (= (hb u 1) (cast 1 : u64)) 1 0) 37)))))
+"]
+    [mir-out (checked-ops-build-run (& src) 1 true 1)]
+    [txt-out (checked-ops-build-run (& src) 1 false 0)]
+    (test.assert-true
+      (string.eq (& mir-out) (& txt-out))
+      "-O1 MIR high-bit unsigned divmod must match legacy")
+    (when
+      (cfg linux true false)
+      (test.assert-true
+        (string.eq (& mir-out) "42|")
+        "high-bit unsigned divmod results must be exact"))))

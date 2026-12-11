@@ -201,7 +201,7 @@
           (test.assert-i64-eq
             (lower.lower-simd-lanes-for-elem
               (lower.lower-mode-of (array-ref abis abi) (array-ref simds simd))
-              (ast.clone-ast-type (& (array-ref types index))))
+              (deref (& (array-ref types index))))
             (* simd (array-ref avx2 index))
             "shared geometry preserves all previous OS/backend lane choices"))))))
 
@@ -425,10 +425,7 @@
     [inner : i64 (ast.ast-node-pool-context-type-push pools (String))]
     [source : ast.AstType (Region 77 inner)]
     [env : tc_core.TcTypeEnv
-      (tc_core.tc-bind-id
-        (tc_core.tc-empty-env)
-        name
-        (ast.clone-ast-type (& source)))]
+      (tc_core.tc-bind-id (tc_core.tc-empty-env) name (deref (& source)))]
     [facts : tc_core.TcCheckedLetBindingFactState
       (tc_core.tc-job-state-checked-let-binding-facts job)]
     [transition : tc_core.TcCheckedLetBindingTransition
@@ -473,7 +470,7 @@
       0
       name
       init
-      (ast.clone-ast-type (& source))
+      (deref (& source))
       transition)
     (tc_core.tc-checked-let-binding-facts-freeze! facts)
     (tc_core.tc-checked-let-binding-facts-set-current-declaration! facts 7)
@@ -15692,8 +15689,7 @@
         (lower.compiler-lower-function-state-variant-generation function-state))
       (= (array-ref storage.variant-keys slot) key)
       (ast.ast-type-eq?
-        (ast.clone-ast-type
-          (& (array-ref storage.variant-scrutinee-types slot)))
+        (deref (& (array-ref storage.variant-scrutinee-types slot)))
         ty)
       (match (& (array-ref storage.variant-outcomes slot))
         [(Missing name) (string.eq name outcome-name)]
@@ -16325,7 +16321,7 @@
         (match (lower.lower-internal-aggregate-class
           ctx
           (lower.CompilerLowerMode.LinuxScalar)
-          (ast.clone-ast-type (& tuple-string)))
+          (deref (& tuple-string)))
           [(Register slots size)
             (and
               (= size 16)
@@ -16344,7 +16340,7 @@
         (match (lower.lower-internal-aggregate-class
           ctx
           (lower.CompilerLowerMode.LinuxScalar)
-          (ast.clone-ast-type (& array-nested)))
+          (deref (& array-nested)))
           [(Memory size) (= size 32)]
           [_ false])
         (match (lower.lower-internal-return-aggregate-class
@@ -16356,13 +16352,13 @@
         (match (lower.lower-internal-aggregate-class
           ctx
           (lower.CompilerLowerMode.WindowsScalar)
-          (ast.clone-ast-type (& array-u8)))
+          (deref (& array-u8)))
           [(ByRef size) (= size 3)]
           [_ false])
         (match (lower.lower-internal-return-aggregate-class
           ctx
           (lower.CompilerLowerMode.WindowsScalar)
-          (ast.clone-ast-type (& array-u8)))
+          (deref (& array-u8)))
           [(Sret size) (= size 3)]
           [_ false])
         (match (lower.lower-internal-aggregate-class
@@ -16387,13 +16383,13 @@
         (match (lower.lower-internal-aggregate-class
           ctx
           (lower.CompilerLowerMode.WindowsScalar)
-          (ast.clone-ast-type (& u8-u64)))
+          (deref (& u8-u64)))
           [(ByRef size) (= size 16)]
           [_ false])
         (match (lower.lower-internal-return-aggregate-class
           ctx
           (lower.CompilerLowerMode.WindowsScalar)
-          (ast.clone-ast-type (& u8-u64)))
+          (deref (& u8-u64)))
           [(Sret size) (= size 16)]
           [_ false])
         (match (lower.lower-internal-aggregate-class
@@ -21088,7 +21084,7 @@
   (match ty
     [(Struct name) (ir.compiler-ir-symbol-text name)]
     [(StructArgs name _) (ir.compiler-ir-symbol-text name)]
-    [_ (tc_core.tc-type-render (ast.clone-ast-type ty))]))
+    [_ (tc_core.tc-type-render (deref ty))]))
 
 (define (lower-test-fn-param-type-text
   [func : (& ir.CompilerIrFunction)]

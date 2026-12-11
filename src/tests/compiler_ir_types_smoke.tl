@@ -1938,7 +1938,7 @@
           pools.expr-pool
           pools.type-pool
           pools.owner-arena)
-        (ast.clone-ast-type (& group-ty)))]
+        (deref (& group-ty)))]
     [region-ty : ast.AstType (Region 77 group-id)]
     [words-gp-sse : compiler_ir_types.CompilerIrValueSeq
       (compiler_ir_types.compiler-ir-value-seq-prepend
@@ -1963,17 +1963,17 @@
             (& (compiler_ir_types.compiler-ir-value-seq-empty)))))]
     [instrs : compiler_ir_types.CompilerIrInstrSeq
       (compiler-ir-types-smoke-instr-seq-prepend
-        (Pack 1 words-gp-sse (ast.clone-ast-type (& group-ty)))
+        (Pack 1 words-gp-sse (deref (& group-ty)))
         (compiler-ir-types-smoke-instr-seq-prepend
-          (Mov 2 (I64 0) (ast.clone-ast-type (& one-ty)))
+          (Mov 2 (I64 0) (deref (& one-ty)))
           (compiler-ir-types-smoke-instr-seq-prepend
-            (Pack 3 words-gp-gp (ast.clone-ast-type (& conflict-ty)))
+            (Pack 3 words-gp-gp (deref (& conflict-ty)))
             (compiler-ir-types-smoke-instr-seq-prepend
-              (Pack 4 words-sse-gp (ast.clone-ast-type (& conflict-ty)))
+              (Pack 4 words-sse-gp (deref (& conflict-ty)))
               (compiler-ir-types-smoke-instr-seq-prepend
-                (Mov 5 (I64 0) (ast.clone-ast-type (& private-ty)))
+                (Mov 5 (I64 0) (deref (& private-ty)))
                 (compiler-ir-types-smoke-instr-seq-prepend
-                  (Mov 6 (I64 0) (ast.clone-ast-type (& malformed-ty)))
+                  (Mov 6 (I64 0) (deref (& malformed-ty)))
                   (compiler-ir-types-smoke-instr-seq-prepend
                     (compiler_ir_types.ir-instr-descriptor-pair-pack
                       7
@@ -1983,7 +1983,7 @@
                     (compiler_ir_types.compiler-ir-instr-seq-empty))))))))]
     [params : compiler_ir_types.CompilerIrParamSeq
       (compiler_ir_types.compiler-ir-param-seq-prepend
-        (Param "group" (ast.clone-ast-type (& signature-ty)) 0)
+        (Param "group" (deref (& signature-ty)) 0)
         (compiler_ir_types.compiler-ir-param-seq-empty))]
     [program : compiler_ir_types.CompilerIrProgram
       (Program
@@ -1993,7 +1993,7 @@
             (Function
               (ci.intern "representation_index")
               params
-              (ast.clone-ast-type (& one-ty))
+              (deref (& one-ty))
               8
               (compiler_ir_types.compiler-ir-blocks
                 (compiler_ir_types.CompilerIrBlock.Block
@@ -2432,7 +2432,7 @@
             (compiler_ir_types.compiler-ir-spmd-private-abi-signature-error
               (pabi-sym "helper")
               (pabi-signature-params 0)
-              (ast.clone-ast-type (& i64-ty))
+              (deref (& i64-ty))
               (pabi-base))
             ""))
         2]
@@ -2582,7 +2582,7 @@
           (pabi-signature-rejects?
             "other"
             0
-            (ast.clone-ast-type (& i64-ty))
+            (deref (& i64-ty))
             (pabi-base)
             "descriptor names callee @helper"))
         27]
@@ -2590,7 +2590,7 @@
           (pabi-signature-rejects?
             "helper"
             1
-            (ast.clone-ast-type (& i64-ty))
+            (deref (& i64-ty))
             (pabi-base)
             "descriptor has 4 physical parameters, the signature has 3"))
         28]
@@ -2598,7 +2598,7 @@
           (pabi-signature-rejects?
             "helper"
             2
-            (ast.clone-ast-type (& i64-ty))
+            (deref (& i64-ty))
             (pabi-base)
             "physical parameter 2 type differs from the signature"))
         29]
@@ -2614,7 +2614,7 @@
           (pabi-signature-rejects?
             "helper"
             0
-            (ast.clone-ast-type (& i64-ty))
+            (deref (& i64-ty))
             (pabi "helper" (Avx512) 8 0 (Appended 3) (Unit))
             "unit result but the signature returns a value"))
         31]

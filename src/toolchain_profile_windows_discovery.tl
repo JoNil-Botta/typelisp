@@ -701,8 +701,8 @@
       [(ErrProbeSession failure)
         (vswhere.ErrVsInstance (probe.failure-message (& failure)))]
       [(OkProbeSession opened)
-        (let
-          [session : probe.ProbeSession opened]
+        (with
+          ([session opened probe.cleanup-probe-session])
           (match (probe.run
             (&mut session)
             (&
@@ -869,38 +869,39 @@
             [(ErrProbeSession failure)
               (set! error (probe.failure-message (& failure)))]
             [(OkProbeSession opened)
-              (let
-                [session : probe.ProbeSession opened]
-                [count : i64 0]
-                (for [m (iterator.range 0 4)]
-                  (when (array-ref modes m) (set! count (+ count 1))))
-                (set! rows (__tl_make-array t.WindowsDirectiveEvidence count))
-                (set! count 0)
-                (for [m (iterator.range 0 4)]
-                  (when
-                    (and
-                      (array-ref modes m)
-                      (= (string.string-length (& error)) 0))
-                    (match (probe-mode (&mut session) (& private) m)
-                      [(ErrEvidence text) (set! error text)]
-                      [(OkEvidence row)
-                        (set! (array-ref rows count) row)
-                        (set! count (+ count 1))])))
-                (match (probe.finish (& session))
-                  [(ErrProbeProvenance failure)
+              (with
+                ([session opened probe.cleanup-probe-session])
+                (let
+                  [count : i64 0]
+                  (for [m (iterator.range 0 4)]
+                    (when (array-ref modes m) (set! count (+ count 1))))
+                  (set! rows (__tl_make-array t.WindowsDirectiveEvidence count))
+                  (set! count 0)
+                  (for [m (iterator.range 0 4)]
                     (when
-                      (= (string.string-length (& error)) 0)
-                      (set! error (probe.failure-message (& failure))))]
-                  [(OkProbeProvenance _)
-                    (set!
-                      compiler-facts
-                      (probe.ImageFacts
-                        true
-                        ""
-                        session.pinned.size
-                        (string.copy (& session.pinned.digest))
-                        session.pinned.device
-                        session.pinned.file))]))]))
+                      (and
+                        (array-ref modes m)
+                        (= (string.string-length (& error)) 0))
+                      (match (probe-mode (&mut session) (& private) m)
+                        [(ErrEvidence text) (set! error text)]
+                        [(OkEvidence row)
+                          (set! (array-ref rows count) row)
+                          (set! count (+ count 1))])))
+                  (match (probe.finish (& session))
+                    [(ErrProbeProvenance failure)
+                      (when
+                        (= (string.string-length (& error)) 0)
+                        (set! error (probe.failure-message (& failure))))]
+                    [(OkProbeProvenance _)
+                      (set!
+                        compiler-facts
+                        (probe.ImageFacts
+                          true
+                          ""
+                          session.pinned.size
+                          (string.copy (& session.pinned.digest))
+                          session.pinned.device
+                          session.pinned.file))])))]))
         (let
           [cleaned : bool
             (and

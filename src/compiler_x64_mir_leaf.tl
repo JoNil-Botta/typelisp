@@ -342,11 +342,7 @@
         [(RegisterGroup cnt mask) (pick (and (= cnt 2) (= mask 0)) grp-t 0)]
         [_
           (pick
-            (=
-              (bf.compiler-backend-abi-memory-size
-                bases
-                (ast.clone-ast-type ty))
-              0)
+            (= (bf.compiler-backend-abi-memory-size bases (deref ty)) 0)
             8
             0)])]
     [_ 0]))

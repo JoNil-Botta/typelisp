@@ -1575,7 +1575,7 @@
         13
         17
         (if (= (% index 2) 0)
-          (ast.clone-ast-type (& func-ty))
+          (deref (& func-ty))
           (I64))
         transition))
     (let
@@ -1600,7 +1600,7 @@
               (ast.ast-type-eq?
                 ty
                 (if (= (% index 2) 0)
-                  (ast.clone-ast-type (& func-ty))
+                  (deref (& func-ty))
                   (I64)))]
             [_ false])
           "every compacted fact keeps its checked type")))
@@ -3259,7 +3259,7 @@
           [(LookupFound index)
             ;; AstType reads must stay `array-ref` because inline-by-value
             ;; AstType values are multi-word.
-            (Found (ast.clone-ast-type (& (array-ref values index))))]
+            (Found (deref (& (array-ref values index))))]
           [(LookupMissing)
             (if partial
               (Miss below)
@@ -3293,7 +3293,7 @@
             ;; AstType read must stay `array-ref`; the unsafe flag is a
             ;; scalar i64 and keeps the previous raw read path.
             (Found
-              (ast.clone-ast-type (& (array-ref values index)))
+              (deref (& (array-ref values index)))
               (=
                 (unsafe
                   (ptr-read
@@ -3466,7 +3466,7 @@
           (tc_core.tc-type-env-scoped-marker-kind-tag marker-kind)))
         (Found
           slot.name-id
-          (ast.clone-ast-type (& slot.ty))
+          (deref (& slot.ty))
           slot.scope-depth
           slot.generation)
         (tc-type-env-scoped-stack-marker-lookup-from
@@ -3627,7 +3627,7 @@
       (tc_core.tc-type-env-scoped-stack-lookup-index (& sidecar.stack) name-id)]
     (if (>= index 0)
       (Ok
-        (ast.clone-ast-type
+        (deref
           (& (__tl-project-field (array-ref sidecar.stack.slots index) ty))))
       (tc_core.tc-lookup-persistent-id
         (tc_core.tc-type-env-scoped-sidecar-persistent sidecar)
@@ -3665,7 +3665,7 @@
       (tc_core.tc-type-env-scoped-stack-lookup-index (& sidecar.stack) name-id)]
     (if (>= index 0)
       (Ok
-        (ast.clone-ast-type
+        (deref
           (& (__tl-project-field (array-ref sidecar.stack.slots index) ty)))
         (tc_core.tc-type-env-scoped-flag?
           (__tl-project-field (array-ref sidecar.stack.slots index) flags)
@@ -4608,7 +4608,7 @@
       (tc_core.tc-context-job-state ctx)
       pools
       type-bases
-      (ast.clone-ast-type (& ty)))
+      (deref (& ty)))
       (match ty
         [(Func args ret)
           (ast.ast-ty-func-with-pools
@@ -5672,10 +5672,7 @@
     [callback-ty : ast.AstType
       (ast_tests.ast-ty-c-func (ast.ast-type-list-new) (I64) NonNull)]
     [marked : tc_core.TcTypeEnv
-      (tc_core.tc-bind-id
-        base
-        (ci.intern "callback")
-        (ast.clone-ast-type (& callback-ty)))]
+      (tc_core.tc-bind-id base (ci.intern "callback") (deref (& callback-ty)))]
     [both : tc_core.TcTypeEnv
       (tc_core.tc-bind-unsafe-id
         marked
@@ -5875,7 +5872,7 @@
           (tc_core.tc-bind-id
             (tc_core.tc-empty-env)
             structural-key
-            (ast.clone-ast-type (& callback-ty))))]
+            (deref (& callback-ty))))]
       [structural-layer : tc_core.TcTypeEnv
         (tc_core.tc-env-with-cache-layer-over-explicit
           (tc_core.tc-bind-id structural-base layer-id (Bool)))]
@@ -5884,13 +5881,13 @@
           (tc_core.tc-bind-id
             (tc_core.tc-empty-env)
             qualified-id
-            (ast.clone-ast-type (& callback-ty))))]
+            (deref (& callback-ty))))]
       [local-raw : tc_core.TcTypeEnv
         (tc_core.tc-env-with-cache
           (tc_core.tc-bind-id
             (tc_core.tc-empty-env)
             local-id
-            (ast.clone-ast-type (& callback-ty))))]
+            (deref (& callback-ty))))]
       [tail-carrier : tc_core.TcTypeEnvScopedCarrier
         (tc_core.tc-type-env-scoped-carrier-from-env structural-layer)]
       [scoped-carrier : tc_core.TcTypeEnvScopedCarrier
@@ -5979,7 +5976,7 @@
           (tc_core.tc-bind-id
             (tc_core.tc-empty-env)
             base-callback-id
-            (ast.clone-ast-type (& callback-ty))))]
+            (deref (& callback-ty))))]
       [layer-source : tc_core.TcTypeEnv
         (tc_core.tc-bind-unsafe-id base danger-callback-id callback-ty)]
       [layer : tc_core.TcTypeEnv
@@ -9454,7 +9451,7 @@
     (and
       (match (tc_core.tc-comptime-sequence-field-type
         (string.copy (& owner))
-        (ast.clone-ast-type (& elem-ty))
+        (deref (& elem-ty))
         cbi.compiler-builtin-id-fix-items)
         [(Ok (DynArray _)) true]
         [_ false])
@@ -14865,12 +14862,7 @@
     [read : i64
       (ast.ast-node-pool-context-expr-push pools (ast.AstExpr.Var name))]
     [right-id : i64
-      (tc-selected-test-let-id
-        pools
-        name
-        (ast.clone-ast-type (& want))
-        right-value
-        read)]
+      (tc-selected-test-let-id pools name (deref (& want)) right-value read)]
     [sum : i64
       (ast.ast-node-pool-context-expr-push
         pools
@@ -14933,19 +14925,17 @@
                         [_ (io.panic "literal probe: origin")])]
                     [types : bool
                       (and
-                        (tc_core.tc-type-eq
-                          actual
-                          (ast.clone-ast-type (& want)))
+                        (tc_core.tc-type-eq actual (deref (& want)))
                         (tc-selected-test-type?
                           output
                           owner
                           left
-                          (ast.clone-ast-type (& want)))
+                          (deref (& want)))
                         (tc-selected-test-type?
                           output
                           owner
                           right
-                          (ast.clone-ast-type (& want))))]
+                          (deref (& want))))]
                     [return-type : typed.TypedTypeId
                       (match (typed.typed-type-add! output owner want)
                         [(typed.TypedTypeIdResult.Ok id) id]
@@ -17708,19 +17698,19 @@
           (tc_core.tc-selected-signature-arena-erase
             ctx
             (& none)
-            (ast.clone-ast-type (& branded)))))
+            (deref (& branded)))))
       (tc_core.tc-selected-call-param-type-ok?
         ctx
         (tc_core.tc-selected-signature-arena-erase
           ctx
           (& regions)
-          (ast.clone-ast-type (& branded))))
+          (deref (& branded))))
       (tc_core.tc-selected-arena-brand-exact?
-        (ast.clone-ast-type (& branded))
-        (ast.clone-ast-type (& branded)))
+        (deref (& branded))
+        (deref (& branded)))
       (tc_core.tc-selected-arena-brand-exact?
         ast.AstType.String
-        (ast.clone-ast-type (& branded)))
+        (deref (& branded)))
       (not (tc_core.tc-selected-arena-brand-exact? foreign branded)))))
 
 (test
@@ -19103,7 +19093,7 @@
           (tc_core.tc-bind-id
             (tc_core.tc-empty-env)
             (ci.intern "s")
-            (ast.clone-ast-type (& tagged)))]
+            (deref (& tagged)))]
         [str-fn : ast.AstType
           (ast.ast-ty-func-with-pools
             pools

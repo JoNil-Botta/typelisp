@@ -59,7 +59,9 @@
 
 (define (session-failure-kind [result : probe.ResultProbeSession]) : String
   (match result
-    [(OkProbeSession _) "ok"]
+    [(OkProbeSession session)
+      (probe.cleanup-probe-session session)
+      "ok"]
     [(ErrProbeSession failure) (probe.failure-kind (& failure))]))
 
 (test

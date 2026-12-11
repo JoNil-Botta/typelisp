@@ -13937,7 +13937,7 @@
             (compiler-backend-emit-mov-step
               ctx
               fallthrough
-              (Mov dst lhs (compiler_ast_types.clone-ast-type (& ty)))
+              (Mov dst lhs (deref (& ty)))
               dst
               lhs
               ty
@@ -16151,7 +16151,7 @@
           [private-memory-size : i64
             (be_facts.compiler-backend-abi-memory-size
               type-segment-bases
-              (compiler_ast_types.clone-ast-type (& ty)))]
+              (deref (& ty)))]
           (cond
             [(and
               (be_state.compiler-backend-target-sysv-aggregates?
@@ -16203,7 +16203,7 @@
                     target
                     (Internal)
                     program-index
-                    (& (compiler_ast_types.clone-ast-type (& ty)))
+                    (& (deref (& ty)))
                     int-idx
                     float-idx
                     position)]
@@ -16274,7 +16274,7 @@
                           0
                           stack-idx
                           vars
-                          (compiler_ast_types.clone-ast-type (& ty))
+                          (deref (& ty))
                           program-index
                           (& param-exclude)
                           param-exclude-n
@@ -16334,7 +16334,7 @@
                           position
                           stack-idx
                           vars
-                          (compiler_ast_types.clone-ast-type (& ty))
+                          (deref (& ty))
                           program-index
                           (& param-exclude)
                           param-exclude-n
@@ -22352,7 +22352,7 @@
                       ps
                       op
                       np)]
-                  [ty2 (compiler_ast_types.clone-ast-type ty)]
+                  [ty2 ty]
                   (set! (array-ref io k) (Phi d p2 ty2))))]
             [_ unit]))
         (Block lbl (compiler_ir_types.CompilerIrInstrSeq io ins.len)))]))

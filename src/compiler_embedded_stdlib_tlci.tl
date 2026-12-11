@@ -3699,7 +3699,7 @@
                 (&mut params)
                 (ast.AstParam.Param
                   (host-payload-record-name-id (& payload) start end)
-                  (ast.clone-ast-type ty)
+                  ty
                   (= (host-payload-record-flag (& payload) start) 1)))]
             [_ (set! valid false)]))
         (set! start (+ end 1))
@@ -3708,7 +3708,7 @@
     (when
       (and valid has-ret?)
       (match (& (array-ref compiler-comptime-host-stack (+ base param-count)))
-        [(Type ty) (set! maybe-ret (Some (ast.clone-ast-type ty)))]
+        [(Type ty) (set! maybe-ret (Some ty))]
         [_ (set! valid false)]))
     (if (not valid)
       tlci.tlci-host-callback-status-bad-request
@@ -3976,7 +3976,7 @@
                       (ast.ast-expr-child-list-set!
                         (&mut children)
                         index
-                        (ast.AstExprChild.Type (ast.clone-ast-type ty)))]
+                        (ast.AstExprChild.Type ty))]
                     [_ (set! valid false)])]
                 [_ (set! valid false)])
               (+= index 1)))
@@ -4419,9 +4419,7 @@
                   [(Type ty)
                     (ast.ast-type-list-push
                       (&mut items)
-                      (ast.ast-node-pool-context-type-push
-                        pools
-                        (ast.clone-ast-type ty)))]
+                      (ast.ast-node-pool-context-type-push pools ty))]
                   [_ unit]))
               (set! compiler-comptime-host-stack-len start)
               (compiler-comptime-host-push!

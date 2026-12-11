@@ -177,7 +177,7 @@
     [want : ast.AstType (ast.ast-ty-array (& (I64)) 4)]
     [env : ctfe.CtfeEnv (ctfe.ctfe-env-empty)]
     (match (ctfe.compiler-ctfe-eval
-      (& (TypeLiteral (ast.ty-node-push (& (ast.clone-ast-type (& want))))))
+      (& (TypeLiteral (ast.ty-node-push (& (deref (& want))))))
       env
       (ctfe.ctfe-fuel-limit))
       [(Ok value _)
@@ -577,7 +577,7 @@
   (ast.ast-node-push
     (Binary
       op
-      (ctfe-int-test-typed a (ast.clone-ast-type (& ty)))
+      (ctfe-int-test-typed a (deref (& ty)))
       (ctfe-int-test-typed b ty))))
 
 (define (ctfe-int-test-shift
@@ -1511,7 +1511,7 @@
         24
         8)
       (compiler-ctfe-type-layout-is?
-        (compiler-ctfe-tuple2 (ast.clone-ast-type (& byte-pair)) (U8))
+        (compiler-ctfe-tuple2 (deref (& byte-pair)) (U8))
         env
         6
         2)
@@ -1540,9 +1540,7 @@
         env
         "size-of expects a known type argument")
       (compiler-ctfe-type-layout-error-is?
-        (compiler-ctfe-tuple2
-          (ast.clone-ast-type (& huge))
-          (ast.clone-ast-type (& huge)))
+        (compiler-ctfe-tuple2 (deref (& huge)) (deref (& huge)))
         env
         "fixed array byte size exceeds the supported layout range"))))
 
@@ -1586,10 +1584,10 @@
         32
         16)
       (compiler-ctfe-type-layout-error-is?
-        (ast.clone-ast-type (& point))
+        (deref (& point))
         env
         (string.copy unknown))
-      (compiler-ctfe-align-unknown? (ast.clone-ast-type (& point)) env)
+      (compiler-ctfe-align-unknown? (deref (& point)) env)
       (compiler-ctfe-type-layout-error-is?
         (Enum cbi.compiler-builtin-id-fix-Point)
         env
@@ -1605,7 +1603,7 @@
         env
         (string.copy unknown))
       (compiler-ctfe-type-layout-error-is?
-        (compiler-ctfe-tuple2 (U8) (ast.clone-ast-type (& point)))
+        (compiler-ctfe-tuple2 (U8) (deref (& point)))
         env
         (string.copy unknown))
       (compiler-ctfe-type-layout-error-is?
@@ -2061,16 +2059,13 @@
             (&
               (ast.ast-ty-ref
                 (ci.intern "outer_query_region")
-                (& (ast.clone-ast-type (& nested-referent))))))))]
+                (& (deref (& nested-referent))))))))]
     [non-ref : i64
       (ast.ast-node-push (TypeLiteral (ast.ty-node-push (& (Bool)))))]
     [env : ctfe.CtfeEnv (ctfe.ctfe-env-empty)]
     (ctfe-module-value-reflection-enable! true)
     (ctfe-module-value-reset!)
-    (ctfe-module-value-add-id!
-      module-id
-      make-id
-      (ast.clone-ast-type (& signature)))
+    (ctfe-module-value-add-id! module-id make-id (deref (& signature)))
     (let
       [ok : bool
         (and
@@ -2166,10 +2161,7 @@
     [pools : ast.AstNodePoolContext (ctfe.ctfe-env-pools env)]
     [infos : ctfe.CtfeReflectInfoList (ctfe.ctfe-env-reflections env)]
     [resolved : ast.AstType
-      (ctfe.ctfe-reflect-resolve-type-with-pools
-        pools
-        infos
-        (ast.clone-ast-type (& ty)))]
+      (ctfe.ctfe-reflect-resolve-type-with-pools pools infos (deref (& ty)))]
     [arg : i64 (ast.ast-expr-type-literal-with-pools pools (& ty))]
     [call : i64
       (compiler-ctfe-call1-in-env env (ctfe.ctfe-builtin "type-expr") arg)]
@@ -2185,7 +2177,7 @@
                   (ctfe.ctfe-type-eq-in-env
                     env
                     (& (ast.ast-node-pool-context-type-get (& pools) ty-id))
-                    (& (ast.clone-ast-type (& resolved))))]
+                    (& (deref (& resolved))))]
                 [_ false])
               (match (ctfe.ctfe-expr-list-type-nth
                 (&
@@ -2869,7 +2861,7 @@
                       (&
                         (ast.ast-pat-binding-id cbi.compiler-builtin-id-fix-len))
                       (& (ast.ast-pattern-list-new))))))
-              (& (ast.clone-ast-type (& ty)))
+              (& (deref (& ty)))
               env)
               [(Matched matched)
                 (if (and
@@ -3093,7 +3085,7 @@
                     (ast.ast-pattern-cons
                       (& (ast.ast-pat-binding-id fields-id))
                       (& (ast.ast-pattern-list-new))))))
-              (& (ast.clone-ast-type (& ty)))
+              (& (deref (& ty)))
               env)
               [(Matched matched)
                 (if (and
@@ -3134,7 +3126,7 @@
                     (ast.ast-pattern-cons
                       (& (ast.ast-pat-binding-id variants-id))
                       (& (ast.ast-pattern-list-new))))))
-              (& (ast.clone-ast-type (& ty)))
+              (& (deref (& ty)))
               env)
               [(Matched matched)
                 (if (and
@@ -3953,7 +3945,7 @@
       (ctfe.ctfe-env-extend-id
         base-env
         type-name
-        (& (Type (ast.clone-ast-type (& expected)))))]
+        (& (Type (deref (& expected)))))]
     [type-unquote : ast.AstType
       (VarArgs
         cbi.compiler-builtin-id-fix-unquote
@@ -3969,7 +3961,7 @@
       (ast.ast-expr-lambda-with-pools
         pools
         (ast.ast-param-cons
-          (& (Param param-name (ast.clone-ast-type (& type-unquote)) false))
+          (& (Param param-name (deref (& type-unquote)) false))
           (& (ast.ast-param-list-new)))
         (Some type-unquote)
         body)]
@@ -3995,7 +3987,7 @@
                           (ctfe.ctfe-type-eq-in-env
                             env
                             (& actual)
-                            (& (ast.clone-ast-type (& expected))))]
+                            (& (deref (& expected))))]
                         [_ false])
                       (match maybe-ret
                         [(Some actual)
@@ -4100,7 +4092,7 @@
           name-binding
           (& (Name "lambda1-values" parameter-name)))
         type-binding
-        (& (Type (ast.clone-ast-type (& parameter-type)))))]
+        (& (Type (deref (& parameter-type)))))]
     [name-value : i64 (ctfe.ctfe-ast-push env (Var name-binding))]
     [type-value : i64 (ctfe.ctfe-ast-push env (Var type-binding))]
     [target : i64

@@ -480,15 +480,16 @@
       [(ErrProbeSession failure)
         (ErrLinuxDiscovery (probe.failure-message (& failure)))]
       [(OkProbeSession opened)
-        (let
-          [session : probe.ProbeSession opened]
-          [context : Context
-            (Context dialect (string.copy private) env-names env-values)]
-          (if (host.write-new
-            (& (fs.path-join private (& probe-object-name)))
-            (& (probe-object-bytes)))
-            (discover-with (&mut session) (& context) driver)
-            (fail "the probe object could not be created")))])))
+        (with
+          ([session opened probe.cleanup-probe-session])
+          (let
+            [context : Context
+              (Context dialect (string.copy private) env-names env-values)]
+            (if (host.write-new
+              (& (fs.path-join private (& probe-object-name)))
+              (& (probe-object-bytes)))
+              (discover-with (&mut session) (& context) driver)
+              (fail "the probe object could not be created"))))])))
 
 (define (fail [message : (& str)]) : ResultLinuxDiscovery
   (ErrLinuxDiscovery (string.copy message)))

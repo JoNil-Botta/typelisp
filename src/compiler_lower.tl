@@ -67062,15 +67062,20 @@
     [resident : bool (lower-type-register-resident? scope.ctx enum-ty)]
     [place-lowered : LowerExpr (try (lower-expr-id scope state place-id))]
     (match place-lowered
-      [(Expr place-state place-value _)
+      [(Expr place-state place-value place-ty)
         ;; The borrowed payload bindings and literal compares below
         ;; address the scrutinee as MEMORY (gep off the pointer). A
         ;; register-resident enum place lowers to its packed word(s), so
         ;; spill it to a temp inline slot and run the whole match on the
         ;; slot address (force-memory). The Mov is typed U64 in that case:
-        ;; the var holds an address, not a register group.
+        ;; the var holds an address, not a register group. A reference
+        ;; place (a re-borrow `(& r)`) already holds the enum's address.
         (match (try
-          (if resident
+          (if (and
+            resident
+            (match (lower-type-strip-region-borrowed (& place-ty))
+              [(or (Ref _ _) (MutRef _ _)) false]
+              [_ true]))
             (lower-copy-inline-aggregate-to-inline
               scope.ctx
               place-state

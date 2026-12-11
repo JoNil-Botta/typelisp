@@ -108977,47 +108977,37 @@
   (items opt_dense_i64_vec.Vec)
   (len i64))
 
-(defenum OptReachWorklistPop
-  (Empty)
-  (Item i64 OptReachWorklist))
-
 (define (opt-reach-worklist-new) : OptReachWorklist
   (OptReachWorklist (opt_dense_i64_vec.with-capacity 16) 0))
 
-(define (opt-reach-worklist-push [worklist : OptReachWorklist] [slot : i64]) : OptReachWorklist
-  (let
-    [items : opt_dense_i64_vec.Vec worklist.items]
-    [len : i64 worklist.len]
-    (if (< len (opt_dense_i64_vec.len (& items)))
-      (opt_dense_i64_vec.set-ref! (&mut items) len slot)
-      (opt_dense_i64_vec.push-ref! (&mut items) slot))
-    (OptReachWorklist items (+ len 1))))
+;; Push `slot`, reusing a slot an earlier pop left behind.
+(define (opt-reach-worklist-push!
+  [worklist : (&mut OptReachWorklist)]
+  [slot : i64]) : unit
+  (if (< worklist.len (opt_dense_i64_vec.len (& worklist.items)))
+    (opt_dense_i64_vec.set-ref! (&mut worklist.items) worklist.len slot)
+    (opt_dense_i64_vec.push-ref! (&mut worklist.items) slot))
+  (+= worklist.len 1))
 
-(define (opt-reach-worklist-pop [worklist : (& OptReachWorklist)]) : OptReachWorklistPop
-  (let
-    [len : i64 worklist.len]
-    (if (<= len 0)
-      (Empty)
-      (let
-        [next-len : i64 (- len 1)]
-        (Item
-          (array-ref (opt_dense_i64_vec.slots (& worklist.items)) next-len)
-          (OptReachWorklist
-            (owned_view.compiler-owned-reference-shared-view (& worklist.items))
-            next-len))))))
+;; The most recently pushed slot, or -1 when the worklist is empty.
+(define (opt-reach-worklist-pop! [worklist : (&mut OptReachWorklist)]) : i64
+  (if (<= worklist.len 0)
+    -1
+    (begin
+      (-= worklist.len 1)
+      (array-ref (opt_dense_i64_vec.slots (& worklist.items)) worklist.len))))
 
 ;; `globals` is every global a body's `Store` target names plus every global a
 ;; `Global`/`GlobalAddr` operand (or a global's initializer) names; `reads` is
 ;; the second of those alone, so `globals` minus `reads` is exactly the set of
 ;; globals whose only use is a direct store -- the answer the store-only rule
 ;; needs, collected by the walk the prune already runs.
-(defenum OptReachState
-  (State
-    opt_i64_i64_map.Map
-    OptReachWorklist
-    opt_i64_i64_map.Map
-    i64
-    opt_i64_i64_map.Map))
+(defstruct OptReachState
+  (reachable opt_i64_i64_map.Map)
+  (worklist OptReachWorklist)
+  (globals opt_i64_i64_map.Map)
+  (runtime-helper-mask i64)
+  (reads opt_i64_i64_map.Map))
 
 (defenum OptRuntimeStringHelper
   (No)
@@ -109264,8 +109254,11 @@
 ;; provided externs, functions a global initializer names, and the runtime
 ;; prelude helpers calls resolve by leaf name; any symbol operand naming a
 ;; function pins it, so indirect-call targets stay hot. A FIFO worklist in slot
-;; order reaches the fixed point deterministically. Cold functions then take
-;; the size pipeline and the backend's cold-range outlining.
+;; order reaches the fixed point deterministically. The inliner infers once on
+;; its own index, so a cold caller's sites follow the size rules; the second run
+;; also sees the edges inlining removed. Cold functions then take the size
+;; pipeline and the backend's cold-range outlining. A program without `main` is
+;; left as it is: anything outside it may call its functions.
 (define (opt-cold-infer-pin!
   [index : (& index OptFunctionIndex)]
   [pinned : (&mut pinned (__tl_dyn-array bool))]
@@ -109282,13 +109275,16 @@
   [pinned : (&mut pinned (__tl_dyn-array bool))]
   [uses : (&mut uses ir.CompilerIrUseList)]
   [instr : ir.CompilerIrInstr]) : unit
-  (set! uses.len 0)
-  (ir.compiler-ir-instr-symbol-uses-into! (& instr) uses)
-  (for [position (iterator.range 0 uses.len)]
-    (opt-cold-infer-pin!
-      index
-      pinned
-      (& (ir.compiler-ir-use-value (& (array-ref uses.slots position))))))
+  (unless
+    (ir.compiler-ir-short-var-uses-symbol-free?
+      (& (ir.compiler-ir-instr-short-var-uses (& instr))))
+    (set! uses.len 0)
+    (ir.compiler-ir-instr-symbol-uses-into! (& instr) uses)
+    (for [position (iterator.range 0 uses.len)]
+      (opt-cold-infer-pin!
+        index
+        pinned
+        (& (ir.compiler-ir-use-value (& (array-ref uses.slots position)))))))
   ;; Cold size code generation has never run an SPMD kernel: keep them hot.
   (match instr
     [(SpmdCall payload-box)
@@ -109335,17 +109331,14 @@
                         (opt-cold-infer-mark! index looped stamp payload.callee)]
                       [_ unit]))])))))]))
 
-(define (opt-infer-cold-functions
+(define (opt-cold-infer-index!
+  [index : (&mut index OptFunctionIndex)]
+  [graph : (& graph OptCallGraph)]
   [globals : (& globals ir.CompilerIrGlobalSeq)]
-  [externs : (& externs ir.CompilerIrExternSeq)]
-  [functions : ir.CompilerIrFunctionSeq]) : ir.CompilerIrFunctionSeq
-  (when
-    (not (opt-function-seq-defines? (& functions) "main"))
-    (return functions))
+  [externs : (& externs ir.CompilerIrExternSeq)]) : unit
   (let
-    [index : OptFunctionIndex (opt-function-index-build (& functions))]
-    [graph : OptCallGraph (opt-callgraph-build (& index))]
-    [count : i64 (opt-function-index-count (& index))]
+    [count : i64 (opt-function-index-count index)]
+    [has-main? : bool false]
     [pinned : (__tl_dyn-array bool) (__tl_make-array bool count)]
     [cold : (__tl_dyn-array bool) (__tl_make-array bool count)]
     [hot-callers : (__tl_dyn-array i64) (__tl_make-array i64 count)]
@@ -109354,7 +109347,7 @@
     [work : opt_dense_i64_vec.Vec (opt_dense_i64_vec.new)]
     [next : i64 0]
     (for [slot (iterator.range 0 count)]
-      (match (opt-function-index-at-slot (& index) slot)
+      (match (opt-function-index-at-slot index slot)
         [(Function name _ _ _ blocks _ cold?)
           (let
             [text : String (ir.compiler-ir-symbol-text name)]
@@ -109362,6 +109355,7 @@
               cold?
               (set! (array-ref cold slot) true)
               (opt_dense_i64_vec.push-ref! (&mut work) slot))
+            (when (string.eq text "main") (set! has-main? true))
             (when
               (or
                 (opt-symbol-leaf-matches-from?
@@ -109375,23 +109369,23 @@
             (opt-blocks-visit
               blocks
               opt-cold-infer-pin-instr!
-              (& index)
+              index
               (&mut pinned)
               (&mut uses)))]))
+    (unless has-main? (return unit))
     (for [position (iterator.range 0 globals.len)]
       (match (ir.compiler-ir-global-seq-borrow globals position)
-        [(Global _ _ value _)
-          (opt-cold-infer-pin! (& index) (&mut pinned) value)]))
+        [(Global _ _ value _) (opt-cold-infer-pin! index (&mut pinned) value)]))
     (for [position (iterator.range 0 externs.len)]
       (match (ir.compiler-ir-extern-seq-borrow externs position)
         [(Extern name-id _ _ _ _ _ _ provided _ _ _ _)
           (when
             provided
-            (match (opt-function-index-slot-id (& index) name-id)
+            (match (opt-function-index-slot-id index name-id)
               [(Some slot) (set! (array-ref pinned slot) true)]
               [(None) unit]))]))
     (for [at (iterator.range 0 (opt_dense_i64_vec.len (& graph.targets)))]
-      (+= (array-ref hot-callers (opt-callgraph-target (& graph) at)) 1))
+      (+= (array-ref hot-callers (opt-callgraph-target graph at)) 1))
     (let
       [seeds : i64 (opt_dense_i64_vec.len (& work))]
       ;; Each cold caller releases the callees it calls outside its loops.
@@ -109399,20 +109393,16 @@
         (let
           [caller : i64 (array-ref work.slots next)]
           [stamp : i64 (+ caller 1)]
-          (match (opt-function-index-at-slot (& index) caller)
+          (match (opt-function-index-at-slot index caller)
             [(Function _ _ _ _ blocks _ _)
-              (opt-cold-infer-mark-looped!
-                (& index)
-                (& blocks)
-                (&mut looped)
-                stamp)])
+              (opt-cold-infer-mark-looped! index (& blocks) (&mut looped) stamp)])
           (+= next 1)
           (for [at
             (iterator.range
-              (opt-callgraph-row-start (& graph) caller)
-              (opt-callgraph-row-end (& graph) caller))]
+              (opt-callgraph-row-start graph caller)
+              (opt-callgraph-row-end graph caller))]
             (let
-              [callee : i64 (opt-callgraph-target (& graph) at)]
+              [callee : i64 (opt-callgraph-target graph at)]
               (when
                 (!= (array-ref looped callee) stamp)
                 (-= (array-ref hot-callers callee) 1)
@@ -109423,25 +109413,24 @@
                     (not (array-ref pinned callee)))
                   (set! (array-ref cold callee) true)
                   (opt_dense_i64_vec.push-ref! (&mut work) callee)))))))
-      (if (= (opt_dense_i64_vec.len (& work)) seeds)
-        functions
+      (for [at (iterator.range seeds (opt_dense_i64_vec.len (& work)))]
         (let
-          [builder : ir.CompilerIrFunctionBuilder
-            (ir.compiler-ir-function-builder-with-capacity functions.len)]
-          (for [slot (iterator.range 0 functions.len)]
-            (match (ir.compiler-ir-function-seq-ref (& functions) slot)
-              [(Function name params ret frame blocks abi _)
-                (ir.compiler-ir-function-builder-push!
-                  (&mut builder)
-                  (Function
-                    name
-                    params
-                    ret
-                    frame
-                    blocks
-                    abi
-                    (array-ref cold slot)))]))
-          (ir.compiler-ir-function-builder-to-seq builder))))))
+          [slot : i64 (array-ref work.slots at)]
+          (match (opt-function-index-at-slot index slot)
+            [(Function name params ret frame blocks abi _)
+              (set!
+                (array-ref index.values slot)
+                (Function name params ret frame blocks abi true))]))))))
+
+(define (opt-infer-cold-functions
+  [globals : (& globals ir.CompilerIrGlobalSeq)]
+  [externs : (& externs ir.CompilerIrExternSeq)]
+  [functions : ir.CompilerIrFunctionSeq]) : ir.CompilerIrFunctionSeq
+  (let
+    [index : OptFunctionIndex (opt-function-index-build (& functions))]
+    [graph : OptCallGraph (opt-callgraph-build (& index))]
+    (opt-cold-infer-index! (&mut index) (& graph) globals externs)
+    (opt-function-index-to-seq index)))
 
 ;; --- loop-depth-weighted reference counting ---------------------------------
 ;;
@@ -121507,6 +121496,10 @@
               (if has-extra-edges?
                 (opt-scc-compute (& graph))
                 direct-scc)]
+            [_infer-cold : unit
+              (when
+                (opt_level.opt-level-speed? level)
+                (opt-cold-infer-index! (&mut index) (& graph) globals externs))]
             [inline-functions : ir.CompilerIrFunctionSeq
               (opt-function-index-to-seq
                 (compiler-opt-global-shared-view index))]
@@ -121620,56 +121613,43 @@
 ;; strings, so interning them would dangle a table pointer after the rewind).
 (define (opt-reach-add-function
   [index : (& index OptFunctionIndex)]
-  [state : OptReachState]
-  [name : i64]) : OptReachState
+  [state : (&mut OptReachState)]
+  [name : i64]) : unit
   (match (opt-function-index-slot index name)
-    [(None) state]
+    [(None) unit]
     [(Some slot) (opt-reach-add-function-slot state slot)]))
 
-(define (opt-reach-add-function-slot [state : OptReachState] [slot : i64]) : OptReachState
-  (match (& state)
-    [(State reachable _ _ _ _)
-      (if (opt_i64_i64_map.contains? reachable slot)
-        state
-        (match state
-          [(State reachable worklist globals mask reads)
-            (opt_i64_i64_map.insert-ref! (&mut reachable) slot 1)
-            (State
-              reachable
-              (opt-reach-worklist-push worklist slot)
-              globals
-              mask
-              reads)]))]))
+(define (opt-reach-add-function-slot
+  [state : (&mut OptReachState)]
+  [slot : i64]) : unit
+  (unless
+    (opt_i64_i64_map.contains? (& state.reachable) slot)
+    (opt_i64_i64_map.insert-ref! (&mut state.reachable) slot 1)
+    (opt-reach-worklist-push! (&mut state.worklist) slot)))
 
-(define (opt-reach-add-global [state : OptReachState] [name : i64]) : OptReachState
-  (match state
-    [(State reachable worklist globals mask reads)
-      (let
-        [id : i64 (ir.compiler-ir-symbol-id name)]
-        (when
-          (and (>= id 0) (not (opt_i64_i64_map.contains? (& globals) id)))
-          (opt_i64_i64_map.insert-ref! (&mut globals) id 1))
-        (State reachable worklist globals mask reads))]))
+(define (opt-reach-add-global [state : (&mut OptReachState)] [name : i64]) : unit
+  (let
+    [id : i64 (ir.compiler-ir-symbol-id name)]
+    (when
+      (and (>= id 0) (not (opt_i64_i64_map.contains? (& state.globals) id)))
+      (opt_i64_i64_map.insert-ref! (&mut state.globals) id 1))))
 
 ;; A `Global`/`GlobalAddr` operand names a cell something can observe: a read of
 ;; it, an escape of its address, or (from a global's initializer) an address it
 ;; stores for later. Those globals are recorded in `reads`, which the store-only
 ;; rule subtracts from `globals`.
-(define (opt-reach-add-read-global [state : OptReachState] [name : i64]) : OptReachState
-  (match (opt-reach-add-global state name)
-    [(State reachable worklist globals runtime-helper-mask reads)
-      (let
-        [name-id : i64 (ir.compiler-ir-symbol-id name)]
-        (if (or (< name-id 0) (opt_i64_i64_map.contains? (& reads) name-id))
-          (State reachable worklist globals runtime-helper-mask reads)
-          (begin
-            (opt_i64_i64_map.insert-ref! (&mut reads) name-id 1)
-            (State reachable worklist globals runtime-helper-mask reads))))]))
+(define (opt-reach-add-read-global [state : (&mut OptReachState)] [name : i64]) : unit
+  (opt-reach-add-global state name)
+  (let
+    [name-id : i64 (ir.compiler-ir-symbol-id name)]
+    (unless
+      (or (< name-id 0) (opt_i64_i64_map.contains? (& state.reads) name-id))
+      (opt_i64_i64_map.insert-ref! (&mut state.reads) name-id 1))))
 
 (define (opt-reach-add-function-leaf
   [index : (& OptFunctionIndex)]
-  [state : OptReachState]
-  [leaf : (& str)]) : OptReachState
+  [state : (&mut OptReachState)]
+  [leaf : (& str)]) : unit
   (for [slot (iterator.range 0 (opt-function-index-count index))]
     (match (& (array-ref index.values slot))
       [(Function name _ _ _ _ _ _)
@@ -121678,8 +121658,7 @@
             (ir.compiler-ir-symbol-text name)
             (array-ref index.leaf-starts slot)
             leaf)
-          (set! state (opt-reach-add-function index state name)))]))
-  state)
+          (opt-reach-add-function index state name))])))
 
 (define (opt-runtime-prelude-string-helper [source-name : (& str)]) : OptRuntimeStringHelper
   (let
@@ -121713,94 +121692,83 @@
 
 (define (opt-reach-add-runtime-prelude-string-helper
   [index : (& index OptFunctionIndex)]
-  [state : OptReachState]
-  [source-name : (& str)]) : OptReachState
+  [state : (&mut OptReachState)]
+  [source-name : (& str)]) : unit
   (match (opt-runtime-prelude-string-helper source-name)
-    [(No) state]
+    [(No) unit]
     [(Some helper helper-bit)
-      (match (& state)
-        [(State _ _ _ runtime-helper-mask _)
-          (if (not (= (bit-and runtime-helper-mask helper-bit) 0))
-            state
-            ;; A self-compile contains hundreds of calls to these helpers. The
-            ;; leaf scan retains every source-path spelling, but only needs to run
-            ;; once per fixed runtime helper.
-            (match (opt-reach-add-function-leaf index state (& helper))
-              [(State reachable worklist globals mask reads)
-                (State
-                  reachable
-                  worklist
-                  globals
-                  (bit-or mask helper-bit)
-                  reads)]))])]))
+      ;; A self-compile contains hundreds of calls to these helpers. The leaf
+      ;; scan retains every source-path spelling, but only needs to run once
+      ;; per fixed runtime helper.
+      (when
+        (= (bit-and state.runtime-helper-mask helper-bit) 0)
+        (opt-reach-add-function-leaf index state (& helper))
+        (set!
+          state.runtime-helper-mask
+          (bit-or state.runtime-helper-mask helper-bit)))]))
 
 (define (opt-reach-add-call-target
   [index : (& index OptFunctionIndex)]
-  [state : OptReachState]
-  [name : i64]) : OptReachState
+  [state : (&mut OptReachState)]
+  [name : i64]) : unit
+  (opt-reach-add-function index state name)
   (opt-reach-add-runtime-prelude-string-helper
     index
-    (opt-reach-add-function index state name)
+    state
     (& (ir.compiler-ir-symbol-text name))))
 
 (define (opt-reach-value
   [index : (& index OptFunctionIndex)]
-  [state : OptReachState]
-  [value : (& ir.CompilerIrValue)]) : OptReachState
+  [state : (&mut OptReachState)]
+  [value : (& ir.CompilerIrValue)]) : unit
   (match value
     [(or (Global name) (GlobalAddr name))
-      (opt-reach-add-function index (opt-reach-add-read-global state name) name)]
+      (opt-reach-add-read-global state name)
+      (opt-reach-add-function index state name)]
     [(or (Function name) (RuntimeGlobal name))
       (opt-reach-add-function index state name)]
-    [_ state]))
+    [_ unit]))
 
 (define (opt-reach-uses
   [index : (& OptFunctionIndex)]
-  [state : OptReachState]
+  [state : (&mut OptReachState)]
   [uses : (&mut ir.CompilerIrUseList)]
-  [instr : (& ir.CompilerIrInstr)]) : OptReachState
-  ;; Pack words can carry globals forwarded by copy propagation.
-  (set! uses.len 0)
-  (ir.compiler-ir-instr-symbol-uses-into! instr uses)
-  (for [position (iterator.range 0 uses.len)]
-    (set!
-      state
+  [instr : (& ir.CompilerIrInstr)]) : unit
+  ;; Most instructions name only vars and constants; the short decode that
+  ;; `compiler-ir-instr-symbol-uses-into!` itself starts with says so first.
+  (unless
+    (ir.compiler-ir-short-var-uses-symbol-free?
+      (& (ir.compiler-ir-instr-short-var-uses instr)))
+    ;; Pack words can carry globals forwarded by copy propagation.
+    (set! uses.len 0)
+    (ir.compiler-ir-instr-symbol-uses-into! instr uses)
+    (for [position (iterator.range 0 uses.len)]
       (opt-reach-value
         index
         state
-        (& (ir.compiler-ir-use-value (& (array-ref uses.slots position)))))))
-  state)
+        (& (ir.compiler-ir-use-value (& (array-ref uses.slots position))))))))
 
 (define (opt-reach-instr
   [index : (& OptFunctionIndex)]
   [uses : (&mut ir.CompilerIrUseList)]
-  [state : OptReachState]
-  [instr : (& ir.CompilerIrInstr)]) : OptReachState
+  [state : (&mut OptReachState)]
+  [instr : (& ir.CompilerIrInstr)]) : unit
+  (opt-reach-uses index state uses instr)
   (match instr
     [(or (Call _ name _ _) (TailCall name _ _))
-      (opt-reach-add-call-target
-        index
-        (opt-reach-uses index state uses instr)
-        name)]
+      (opt-reach-add-call-target index state name)]
     [(CallCAbiStoreResult payload)
-      (opt-reach-add-call-target
-        index
-        (opt-reach-uses index state uses instr)
-        (deref payload).name)]
+      (opt-reach-add-call-target index state (deref payload).name)]
     [(SpmdCall payload)
-      (opt-reach-add-call-target
-        index
-        (opt-reach-uses index state uses instr)
-        (deref payload).callee)]
-    [(Store name _ _)
-      (opt-reach-uses index (opt-reach-add-global state name) uses instr)]
-    [_ (opt-reach-uses index state uses instr)]))
+      (opt-reach-add-call-target index state (deref payload).callee)]
+    [(Store name _ _) (opt-reach-add-global state name)]
+    [_ unit]))
 
 (define (opt-reach-function
   [index : (& OptFunctionIndex)]
   [uses : (&mut ir.CompilerIrUseList)]
-  [state : OptReachState]
-  [func : (& ir.CompilerIrFunction)]) : OptReachState
+  [state : (&mut OptReachState)]
+  [func : (& ir.CompilerIrFunction)]) : unit
   (match func
     [(Function _ _ _ _ blocks _ _)
       (match blocks
@@ -121809,45 +121777,31 @@
             (match (ir.compiler-ir-block-seq-borrow seq block-index)
               [(Block _ instrs)
                 (for [instr-index (iterator.range 0 instrs.len)]
-                  (set!
+                  (opt-reach-instr
+                    index
+                    uses
                     state
-                    (opt-reach-instr
-                      index
-                      uses
-                      state
-                      (ir.compiler-ir-instr-seq-borrow instrs instr-index))))]))
-          state])]))
+                    (ir.compiler-ir-instr-seq-borrow instrs instr-index)))]))])]))
 
 (define (opt-reach-process
   [index : (& OptFunctionIndex)]
   [uses : (&mut ir.CompilerIrUseList)]
-  [state : OptReachState]) : OptReachState
-  (match (& state)
-    [(State _ worklist _ _ _)
-      (match (opt-reach-worklist-pop worklist)
-        [(Empty) state]
-        [(Item slot rest)
-          (match state
-            [(State reachable _ globals mask reads)
-              (opt-reach-process
-                index
-                uses
-                (opt-reach-function
-                  index
-                  uses
-                  (State reachable rest globals mask reads)
-                  (& (array-ref index.values slot))))])])]))
+  [state : (&mut OptReachState)]) : unit
+  (let
+    [slot : i64 (opt-reach-worklist-pop! (&mut state.worklist))]
+    (while (>= slot 0)
+      (opt-reach-function index uses state (& (array-ref index.values slot)))
+      (set! slot (opt-reach-worklist-pop! (&mut state.worklist))))))
 
 (define (opt-reach-globals
   [index : (& OptFunctionIndex)]
-  [state : OptReachState]
-  [globals : (& ir.CompilerIrGlobalSeq)]) : OptReachState
+  [state : (&mut OptReachState)]
+  [globals : (& ir.CompilerIrGlobalSeq)]) : unit
   ;; A runtime initializer names the generated function the backend calls
   ;; before main. Visiting it here keeps that function in the pruned program.
   (for [position (iterator.range 0 globals.len)]
     (match (ir.compiler-ir-global-seq-borrow globals position)
-      [(Global _ _ value _) (set! state (opt-reach-value index state value))]))
-  state)
+      [(Global _ _ value _) (opt-reach-value index state value)])))
 
 ;; `reachable` is keyed by dense index slot; resolve each function's slot through
 ;; the index (the same name->slot map the reach walk used) and test membership.
@@ -121927,18 +121881,15 @@
 (define (opt-reach-add-provided-externs
   [index : (& OptFunctionIndex)]
   [externs : (& ir.CompilerIrExternSeq)]
-  [state : OptReachState]) : OptReachState
+  [state : (&mut OptReachState)]) : unit
   (for [position (iterator.range 0 externs.len)]
     (match (ir.compiler-ir-extern-seq-borrow externs position)
       [(Extern name-id _ _ _ _ _ _ provided _ _ _ _)
         (when
           provided
-          (set!
-            state
-            (match (opt-function-index-slot-id index name-id)
-              [(Some slot) (opt-reach-add-function-slot state slot)]
-              [(None) (opt-reach-add-function index state name-id)])))]))
-  state)
+          (match (opt-function-index-slot-id index name-id)
+            [(Some slot) (opt-reach-add-function-slot state slot)]
+            [(None) (opt-reach-add-function index state name-id)]))])))
 
 ;; Return the byte offset just past the last '/' or ':' separator in `name`
 ;; (0 when there is none). Scanning backward from the end stops at the final
@@ -122023,31 +121974,24 @@
   (let
     [global-capacity : i64
       (opt-function-index-capacity (ir.compiler-ir-global-seq-count globals))]
-    [initial : OptReachState
-      (State
+    [state : OptReachState
+      (OptReachState
         (opt_i64_i64_map.with-capacity
           (opt-function-index-capacity (opt-function-index-count index)))
         (opt-reach-worklist-new)
         (opt_i64_i64_map.with-capacity global-capacity)
         0
         (opt_i64_i64_map.with-capacity global-capacity))]
-    [roots : OptReachState
-      (if all-functions?
-        initial
-        (opt-reach-add-function-leaf index initial "main"))]
     ;; Opt0 emits every function and retains every non-static global. Scan
     ;; all those bodies and initializer values so none can name omitted data.
-    (when
-      all-functions?
+    (if all-functions?
       (for [slot (iterator.range 0 (opt-function-index-count index))]
-        (set! roots (opt-reach-add-function-slot roots slot))))
-    (opt-reach-process
-      index
-      (&mut (ir.compiler-ir-use-list-new))
-      (opt-reach-globals
-        index
-        (opt-reach-add-provided-externs index externs roots)
-        globals))))
+        (opt-reach-add-function-slot (&mut state) slot))
+      (opt-reach-add-function-leaf index (&mut state) "main"))
+    (opt-reach-add-provided-externs index externs (&mut state))
+    (opt-reach-globals index (&mut state) globals)
+    (opt-reach-process index (&mut (ir.compiler-ir-use-list-new)) (&mut state))
+    state))
 
 ;; `strip-store-only?` asks the same walk for the globals whose only use is a
 ;; direct `Store` (see OptReachState) and, when it finds any, drops those globals
@@ -122068,44 +122012,38 @@
   (if (opt-function-seq-defines? functions "main")
     (let
       [index : OptFunctionIndex (opt-function-index-build functions)]
-      (match (opt-reach-program
-        (& index)
-        (& globals)
-        externs
-        static-arrays-only?)
-        [(State reachable-out _ reachable-globals-out _ reachable-reads-out)
-          (let
-            [capacity : i64
-              (opt-function-index-capacity
-                (ir.compiler-ir-global-seq-count globals))]
-            [store-only : opt_i64_i64_map.Map
-              (if strip-store-only?
-                (opt-store-only-globals
-                  (& globals)
-                  externs
-                  (& reachable-globals-out)
-                  (& reachable-reads-out)
-                  capacity)
-                (opt_i64_i64_map.with-capacity 1))]
-            [kept-functions : ir.CompilerIrFunctionSeq
-              (if static-arrays-only?
-                functions
-                (opt-filter-reachable-functions
-                  index
-                  (& functions)
-                  reachable-out))]
-            (Program
-              (opt-filter-reachable-globals
-                (& globals)
-                (& reachable-globals-out)
-                (& store-only)
-                static-arrays-only?)
-              (if (= (opt_i64_i64_map.len (& store-only)) 0)
-                kept-functions
-                (opt-store-only-global-function-seq
-                  type-segment-bases
-                  (& store-only)
-                  kept-functions))))]))
+      [reach : OptReachState
+        (opt-reach-program (& index) (& globals) externs static-arrays-only?)]
+      [capacity : i64
+        (opt-function-index-capacity (ir.compiler-ir-global-seq-count globals))]
+      [store-only : opt_i64_i64_map.Map
+        (if strip-store-only?
+          (opt-store-only-globals
+            (& globals)
+            externs
+            (& reach.globals)
+            (& reach.reads)
+            capacity)
+          (opt_i64_i64_map.with-capacity 1))]
+      [kept-functions : ir.CompilerIrFunctionSeq
+        (if static-arrays-only?
+          functions
+          (opt-filter-reachable-functions
+            index
+            (& functions)
+            (& reach.reachable)))]
+      (Program
+        (opt-filter-reachable-globals
+          (& globals)
+          (& reach.globals)
+          (& store-only)
+          static-arrays-only?)
+        (if (= (opt_i64_i64_map.len (& store-only)) 0)
+          kept-functions
+          (opt-store-only-global-function-seq
+            type-segment-bases
+            (& store-only)
+            kept-functions))))
     (Program globals functions)))
 
 ;; Startup already consumes the optimized global sequence. Use that very
@@ -122122,12 +122060,12 @@
             (let
               [index : OptFunctionIndex
                 (opt-function-index-build (& functions))]
-              (match (opt-reach-program (& index) (& globals) (& externs) false)
-                [(State reachable _ _ _ _)
-                  (opt-filter-reachable-functions
-                    (& index)
-                    (& functions)
-                    (& reachable))]))
+              [reach : OptReachState
+                (opt-reach-program (& index) (& globals) (& externs) false)]
+              (opt-filter-reachable-functions
+                (& index)
+                (& functions)
+                (& reach.reachable)))
             functions)]
         (ir.CompilerIrProgram.Program globals kept externs authority))]))
 

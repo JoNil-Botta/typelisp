@@ -147969,9 +147969,6 @@
   ;; Where the representative scan may start for a type already looked up, or
   ;; -1 - its match once it has one (`tc-selected-representative-noting!`).
   (memo TcSelectedShallowIndex)
-  ;; The representative of each record type already classified
-  ;; (`tc-selected-classify!`).
-  (raw TcSelectedShallowIndex)
   ;; The representatives hashed by structural selected-type hash
   ;; (`tc-selected-hash-type`) in order: each power-of-2 bucket's first and
   ;; last representative (index + 1, 0 none), each representative's next in its
@@ -147993,23 +147990,17 @@
   (slots (__tl_dyn-array i64))
   (count i64))
 
-;; An empty index over a shared view of an empty `types` lane. Its lanes are
-;; replaced before their first write (`tc-selected-shallow-grow!`), so they
-;; share empty arrays.
-(define (tc-selected-shallow-index-new [types : (__tl_dyn-array ast.AstType)]) : TcSelectedShallowIndex
-  (TcSelectedShallowIndex
-    types
-    (tc-global-shared-view tc-chain-empty-i64-array)
-    (tc-global-shared-view tc-chain-empty-i64-array)
-    0))
-
 (define (tc-selected-type-table-new [regions : (__tl_dyn-array i64)]) : TcSelectedTypeTable
   (let
     [representatives : (__tl_dyn-array ast.AstType) (tc-selected-no-types)]
+    ;; Its lanes share empty arrays until the first write replaces them
+    ;; (`tc-selected-shallow-grow!`).
     [memo : TcSelectedShallowIndex
-      (tc-selected-shallow-index-new (tc-global-shared-view representatives))]
-    [raw : TcSelectedShallowIndex
-      (tc-selected-shallow-index-new (tc-global-shared-view representatives))]
+      (TcSelectedShallowIndex
+        (tc-global-shared-view representatives)
+        (tc-global-shared-view tc-chain-empty-i64-array)
+        (tc-global-shared-view tc-chain-empty-i64-array)
+        0)]
     (TcSelectedTypeTable
       regions
       (tc-selected-no-type-classes)
@@ -148020,7 +148011,6 @@
       (__tl_make-array ownership_normalize.OwnershipNormalizeProduct 0)
       (ownership_normalize.ownership-normalize-variances-empty)
       memo
-      raw
       (tc-selected-no-i64s)
       (tc-selected-no-i64s)
       (tc-selected-no-i64s)
@@ -149041,48 +149031,6 @@
   [mask : i64]) : i64
   (bit-and (* (ast.ty-node-hash-value ty) 2654435761) mask))
 
-(define (tc-ast-type-shallow-eq-ref?
-  [a : (& a ast.AstType)]
-  [b : (& b ast.AstType)]) : bool
-  (if (!= (ast.ast-type-tag a) (ast.ast-type-tag b))
-    false
-    (match a
-      [(or (DynArray ax) (Box ax) (Enum ax) (Struct ax) (Var ax) (Ptr ax)
-           (MutPtr ax) (Slice ax))
-        (match b
-          [(or (DynArray bx) (Box bx) (Enum bx) (Struct bx) (Var bx) (Ptr bx)
-               (MutPtr bx) (Slice bx))
-            (= ax bx)]
-          [_ false])]
-      [(or (Array ax ay) (Region ax ay) (Ref ax ay) (MutRef ax ay)
-           (Invalidate ax ay))
-        (match b
-          [(or (Array bx by) (Region bx by) (Ref bx by) (MutRef bx by)
-               (Invalidate bx by))
-            (and (= ax bx) (= ay by))]
-          [_ false])]
-      [(CFunc a-sig a-mode)
-        (match b
-          [(CFunc b-sig b-mode)
-            (and (= a-sig b-sig) (ast.ast-c-function-mode-eq? a-mode b-mode))]
-          [_ false])]
-      [(Func a-args a-ret)
-        (match b
-          [(Func b-args b-ret) (and (= a-ret b-ret) (= a-args b-args))]
-          [_ false])]
-      [(Tuple a-elems)
-        (match b
-          [(Tuple b-elems) (= a-elems b-elems)]
-          [_ false])]
-      [(or (EnumArgs a-name a-ls) (StructArgs a-name a-ls)
-           (VarArgs a-name a-ls))
-        (match b
-          [(or (EnumArgs b-name b-ls) (StructArgs b-name b-ls)
-               (VarArgs b-name b-ls))
-            (and (= a-name b-name) (= a-ls b-ls))]
-          [_ false])]
-      [_ true])))
-
 ;; The slot of `index` holding the entry of a type shallow-equal to `ty`, or
 ;; the empty slot where one goes (the index is never full).
 (define (tc-selected-shallow-slot
@@ -149097,7 +149045,7 @@
         [entry : i64 (array-ref index.slots slot)]
         (if (or
           (= entry 0)
-          (tc-ast-type-shallow-eq-ref?
+          (ast.ty-node-shallow-ref-eq?
             (& (array-ref index.types (- entry 1)))
             ty))
           (set! done true)
@@ -149261,12 +149209,11 @@
     [(typed.TypedCountResult.Err _) 0]))
 
 ;; Classifies every record the table has not seen, including records added
-;; for referents while classifying. A body has a type record per occurrence, so
-;; the classes are gathered in a buffer that doubles when full (a private
-;; dynamic array copies its backing on every push, which would make this
-;; quadratic in the body's size) and stored once at their exact length. The
-;; buffer starts at the store's record count, so unless indexing referents
-;; added records it already has that length.
+;; for referents while classifying. The classes are gathered in a buffer that
+;; doubles when full (a private dynamic array copies its backing on every push,
+;; which would make this quadratic in the body's size) and stored once at their
+;; exact length. The buffer starts at the store's record count, so unless
+;; indexing referents added records it already has that length.
 ;;
 ;; With `variances?`, it also records in `table.variances` the declared
 ;; variance of each lifetime parameter of every struct and enum the records'
@@ -149302,64 +149249,38 @@
     (while (< count total)
       (let
         [index : i64 count]
-        [_room : unit (tc-selected-shallow-reserve! (&mut table.raw))]
-        ;; Set for a record type not seen before.
         [resolved : ast.AstType ast.AstType.Never]
         [hash : i64 0]
         [primitive? : bool false]
         ;; The record's type is read in place through a view of the store,
         ;; which ends here, before a referent is indexed (that can add
-        ;; records). A record type seen before has that record's
-        ;; representative: it resolves and canonicalizes to an equal type,
-        ;; whose first match among the representatives is the same (or, had
-        ;; it none, is the representative it became: `tc-selected-same-type?`
-        ;; matches equal types). Its variances are recorded already: the
-        ;; first call on a table is the one with `variances?`, and an equal
-        ;; type names the same declarations, which
-        ;; `tc-selected-nominal-variance-add!` keeps once. A new one is noted
-        ;; under the representative it matches, or the one it becomes (-1
-        ;; then).
+        ;; records). The store keeps one record per type
+        ;; (`typed.typed-type-add!`), so each is new here: it is noted under
+        ;; the representative it matches, or the one it becomes (-1 then).
         [found : i64
           (let
             [ty : ast.AstType
               (match (typed.typed-type-view-at! store lease index)
                 [(typed.TypedTypeResult.Ok view) (deref view)]
                 [(typed.TypedTypeResult.Err _) ast.AstType.Never])]
-            [raw-slot : i64 (tc-selected-shallow-slot (& table.raw) (& ty))]
-            [raw-entry : i64 (array-ref table.raw.slots raw-slot)]
-            (if (> raw-entry 0)
-              (array-ref table.raw.values (- raw-entry 1))
-              (let
-                [_variances : unit
-                  (when
-                    variances?
-                    (tc-selected-nominal-variances-in!
-                      ctx
-                      ty
-                      (&mut table.variances)
-                      0))]
-                [_resolved : unit
-                  (set!
-                    resolved
-                    (tc-selected-canonical-type-in
-                      ctx
-                      (& table.arena-regions)
-                      (tc-resolve-type-ref ctx (& ty))))]
-                [_hash : unit
-                  (set!
-                    hash
-                    (tc-selected-hash-type (tc-type-walk-table) (& resolved)))]
-                [rep : i64
-                  (tc-selected-representative-noting! table resolved hash)]
-                (set! primitive? (tc-selected-primitive-type? (& ty)))
-                (tc-selected-shallow-put!
-                  (&mut table.raw)
-                  raw-slot
-                  ty
-                  (if (>= rep 0)
-                    rep
-                    table.representative-count))
-                rep)))]
+            (when
+              variances?
+              (tc-selected-nominal-variances-in!
+                ctx
+                ty
+                (&mut table.variances)
+                0))
+            (set!
+              resolved
+              (tc-selected-canonical-type-in
+                ctx
+                (& table.arena-regions)
+                (tc-resolve-type-ref ctx (& ty))))
+            (set!
+              hash
+              (tc-selected-hash-type (tc-type-walk-table) (& resolved)))
+            (set! primitive? (tc-selected-primitive-type? (& ty)))
+            (tc-selected-representative-noting! table resolved hash))]
         (when
           (< found 0)
           (let

@@ -2369,25 +2369,12 @@
   [debug? : bool]
   [cancel : (& SourceToolCancel)])
   (:cold) : SourceToolCommandStatus
-  (match (native_dynamic.link!
+  (match (native_dynamic.acquire-profile
     (& (process.command-executable (& tools.crt-linker)))
     (&
       (native_tools.compiler-invocation-path
         (& (fs.dirname (& obj-path)))
         (& tools.cwd)))
-    (& obj-path)
-    (& bin-path)
-    (& inputs.libs)
-    (& inputs.search-dirs)
-    (&
-      (match (native_tools.inherited-value
-        (& tools.inherited-env)
-        "LIBRARY_PATH")
-        [(EnvSomeString value) value]
-        [EnvNoString (string.copy "")]))
-    (& inputs.raw-args)
-    (& inputs.archives)
-    debug?
     (&
       (match cancel
         [(NoCancel) (native_dynamic.no-cancel-scope)]
@@ -2395,16 +2382,47 @@
     [(Interrupted)
       (source-tool-native-event! "linker" target "typelisp-dynamic-elf-v1" -1)
       (Err (string.copy (& source-tool-interrupted-message)))]
-    [(Ok)
-      (source-tool-native-event! "linker" target "typelisp-dynamic-elf-v1" 0)
-      (source-tool-write-link-explanation!
-        inputs
-        "link explanation v1\ndynamic ELF link under the C driver's sealed dyn-nonpie profile\n")]
-    [(Err why)
-      (source-tool-native-event! "linker" target "typelisp-dynamic-elf-v1" 1)
-      (let
-        [notes : String (source-tool-link-failure-notes (& why) inputs)]
-        (Err (str_cat.str-cat "Error: dynamic ELF link: " why notes)))]))
+    [(Err why) (source-tool-dynamic-link-failed target inputs why)]
+    [(Ok sealed provenance)
+      (match (native_dynamic.link!
+        (& sealed)
+        (& obj-path)
+        (& bin-path)
+        (& inputs.libs)
+        (& inputs.search-dirs)
+        (&
+          (match (native_tools.inherited-value
+            (& tools.inherited-env)
+            "LIBRARY_PATH")
+            [(EnvSomeString value) value]
+            [EnvNoString (string.copy "")]))
+        (& inputs.raw-args)
+        (& inputs.archives)
+        debug?)
+        [(Ok)
+          (source-tool-native-event!
+            "linker"
+            target
+            "typelisp-dynamic-elf-v1"
+            0)
+          (source-tool-write-link-explanation!
+            inputs
+            (&
+              (str_cat.str-cat
+                "link explanation v1\ndynamic ELF link under the C driver's sealed dyn-nonpie profile\n"
+                provenance
+                "\n")))]
+        [(Err why) (source-tool-dynamic-link-failed target inputs why)])]))
+
+(define (source-tool-dynamic-link-failed
+  [target : be_state.CompilerBackendTarget]
+  [inputs : (& SourceToolLinkInputs)]
+  [why : String])
+  (:cold) : SourceToolCommandStatus
+  (source-tool-native-event! "linker" target "typelisp-dynamic-elf-v1" 1)
+  (let
+    [notes : String (source-tool-link-failure-notes (& why) inputs)]
+    (Err (str_cat.str-cat "Error: dynamic ELF link: " why notes))))
 
 (define (source-tool-link
   [tools : (& native_tools.SourceToolBindings)]

@@ -1,5 +1,5 @@
 ;; Publishing changed files the way `typelisp fmt` does: root selection,
-;; one multi-file commit, stale input, rollback, crash then rerun recovery
+;; one multi-file commit, stale input of any size, rollback, crash then rerun recovery
 ;; with only the files that still differ, and no guard left behind.
 (import rewrite_tx_core as tx)
 (import rewrite_tx_publish as publish)
@@ -190,6 +190,39 @@
       action
       Continue)))
 
+;; A source above the 4 MiB record bound is compared whole: an edit of its last
+;; byte is stale, and the bytes that were read commit.
+(define (large-tests [root : (& str)]) : unit
+  (let
+    [old : String
+      "; a comment line of a large source file, 64 bytes with newline.\n"]
+    (while (<= (string.string-length (& old)) tx.max-record-bytes)
+      (set! old (str_cat.str-cat (& old) (& old))))
+    (let
+      [new : String (str_cat.str-cat (& old) "new\n")]
+      [v : candidate_vec.Vec (candidate_vec.new)]
+      [again : candidate_vec.Vec (candidate_vec.new)]
+      [edited : String
+        (str_cat.str-cat
+          (string.substring-view (& old) 0 (- (string.string-length (& old)) 1))
+          " ")]
+      (add! (&mut v) (& (path root "a/x.tl")) (& old) (& new))
+      (add! (&mut again) (& (path root "a/x.tl")) (& old) (& new))
+      (write! root "a/x.tl" (& edited))
+      (expect
+        (and
+          (string.eq (& (run (&mut v) tx.no-faults)) "Stale")
+          (string.eq (& (read root "a/x.tl")) (& edited))
+          (clean? root))
+        "large stale input refused")
+      (write! root "a/x.tl" (& old))
+      (expect
+        (and
+          (string.eq (& (run (&mut again) tx.no-faults)) "Committed")
+          (string.eq (& (read root "a/x.tl")) (& new))
+          (clean? root))
+        "large commit"))))
+
 (define (publish-tests [root : (& str)]) : unit
   (expect
     (and
@@ -234,6 +267,7 @@
     (expect
       (and (contents? root "old\n") (clean? root) (= errors 1))
       "rollback keeps every old file"))
+  (large-tests root)
   (crash-tests root)
   ;; A backslash separates components on Windows and is refused elsewhere.
   (let

@@ -1936,18 +1936,6 @@
         (selfhost-lint-must-use-batch-empty ""))]
     (selfhost-lint-filter-derived-origins (& batch.path) text batch.findings)))
 
-;: The collected findings, filtered as lint filters its own.
-(define (selfhost-lint-must-use-collector-finish!
-  [collector : SelfhostLintMustUseCollector]
-  [path : (& str)]
-  [source : (& str)]) : lint_core.LintFindings
-  (selfhost-lint-filter-derived-origins
-    path
-    source
-    (replace!
-      (array-ref collector.batch 0)
-      (selfhost-lint-must-use-batch-empty "")).findings))
-
 ;: The path and text of collected source `index`.
 (define (selfhost-lint-collector-path
   [collector : (& SelfhostLintMustUseCollector)]

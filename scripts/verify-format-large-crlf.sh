@@ -7,6 +7,9 @@ set -eu
 # growable render buffer stays comfortably below this gate's 1 GiB Linux
 # process-tree limit. Windows runs the same deterministic structural probe
 # without asserting a host-specific memory number.
+#
+# `fmt` must also rewrite a source above 4 MiB in place: the rewrite
+# transaction re-reads every file whole before and after replacing it.
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT"
@@ -29,12 +32,16 @@ gate_require_compiler
 WORKDIR=target/format-large-crlf-verify
 LF_FIXTURE="$WORKDIR/large-lf.tl"
 CRLF_FIXTURE="$WORKDIR/large-crlf.tl"
+WRITE_EXPECTED="$WORKDIR/write-expected.tl"
+WRITE_FIXTURE="$WORKDIR/write.tl"
 LF_STDOUT="$WORKDIR/lf.stdout"
 LF_STDERR="$WORKDIR/lf.stderr"
 CRLF_STDOUT="$WORKDIR/crlf.stdout"
 CRLF_STDERR="$WORKDIR/crlf.stderr"
 LINE_COUNT=20000
 DECL_COUNT=10000
+WRITE_DECL_COUNT=100000
+WRITE_MIN_BYTES=4194304
 LINUX_LIMIT_BYTES=1073741824
 
 rm -rf "$WORKDIR"
@@ -62,17 +69,19 @@ show_streams() {
 
 # Flat constant declarations are cheap to parse and stable under formatting.
 # Unique lines make the first/last diff markers useful completeness checks.
-awk -v count="$DECL_COUNT" 'BEGIN {
-    for (i = 1; i <= count; i++) {
-        if (i > 1) printf "\n"
-        printf "(define fmt-crlf-value-%05d : i64\n  %d)", i, i
-    }
-}' > "$LF_FIXTURE"
-
-awk '{
-    if (NR > 1) printf "\r\n"
-    printf "%s", $0
-}' "$LF_FIXTURE" > "$CRLF_FIXTURE"
+write_fixtures() {
+    awk -v count="$1" 'BEGIN {
+        for (i = 1; i <= count; i++) {
+            if (i > 1) printf "\n"
+            printf "(define fmt-crlf-value-%05d : i64\n  %d)", i, i
+        }
+    }' > "$2"
+    awk '{
+        if (NR > 1) printf "\r\n"
+        printf "%s", $0
+    }' "$2" > "$3"
+}
+write_fixtures "$DECL_COUNT" "$LF_FIXTURE" "$CRLF_FIXTURE"
 
 if cmp -s "$LF_FIXTURE" "$CRLF_FIXTURE"; then
     fail "derived CRLF fixture is byte-identical to LF input"
@@ -133,6 +142,16 @@ grep -qF -- "+(define fmt-crlf-value-10000 : i64" "$CRLF_STDERR" \
     || fail "missing last canonical LF line"
 grep -qF -- "   10000)" "$CRLF_STDERR" \
     || fail "missing final unchanged context line"
+
+write_fixtures "$WRITE_DECL_COUNT" "$WRITE_EXPECTED" "$WRITE_FIXTURE"
+[ "$(wc -c < "$WRITE_EXPECTED")" -gt "$WRITE_MIN_BYTES" ] \
+    || fail "generated write fixture is not above $WRITE_MIN_BYTES bytes"
+if ! "$COMPILER" fmt "$WRITE_FIXTURE" > "$LF_STDOUT" 2> "$LF_STDERR"; then
+    show_streams "$LF_STDOUT" "$LF_STDERR"
+    fail "fmt did not rewrite a source above $WRITE_MIN_BYTES bytes"
+fi
+cmp "$WRITE_EXPECTED" "$WRITE_FIXTURE" \
+    || fail "fmt wrote a large source that is not the canonical text"
 
 if [ "$HOST_OS" = linux ]; then
     echo "large CRLF formatter verification passed ($LINE_COUNT lines, $LINUX_MEMORY_LIMIT_BACKEND, 1 GiB limit)"

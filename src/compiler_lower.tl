@@ -25204,6 +25204,8 @@
     (lower-tls-current-arena-read-call state args result-ty)
     (lower-tls-current-arena-set-call scope state args result-ty)))
 
+;; The `f64-mul-add-exact`/`f32-mul-add-exact` symbol scalar lowering calls
+;; for `__tl_float_mul_add`; -1 when the name cache has neither spelling.
 (define (lower-float-mul-add-fallback-symbol
   [state : LowerState]
   [result-ty : (& ast.AstType)]) : i64
@@ -25238,12 +25240,7 @@
         [local-id : i64
           (ci.intern-compat-state-intern (&mut interns) (& local-key))]
         [local-sym : i64 (lower-name-cache-lookup-symbol-id names local-id -1)]
-        (if (>= local-sym 0)
-          local-sym
-          (ir.compiler-ir-symbol
-            (if f32?
-              "stdlib/math.tl::stdlib.math/f32-mul-add-exact"
-              "stdlib/math.tl::stdlib.math/f64-mul-add-exact")))))))
+        local-sym))))
 
 (define (lower-float-mul-add-call
   [scope : LowerExprScope]
@@ -25273,8 +25270,16 @@
                       (match (lower-state-alloc-var state2)
                         [(Alloc allocated var-id)
                           (let
+                            [fma? : bool
+                              (lower-mode-fma? (lower-state-mode allocated))]
+                            [fallback : i64
+                              (if fma?
+                                -1
+                                (lower-float-mul-add-fallback-symbol
+                                  allocated
+                                  result-ty))]
                             [instr : ir.CompilerIrInstr
-                              (if (lower-mode-fma? (lower-state-mode allocated))
+                              (if fma?
                                 (ir.ir-instr-float-mul-add
                                   var-id
                                   val0
@@ -25290,11 +25295,20 @@
                                   (set! (array-ref call-args 2) val2)
                                   (Call
                                     var-id
-                                    (lower-float-mul-add-fallback-symbol
-                                      allocated
-                                      result-ty)
+                                    fallback
                                     (ir.CompilerIrCallArgs.Array call-args)
                                     (ast.clone-ast-type result-ty))))]
+                            ;; The reach pass keeps the fallback alive through
+                            ;; the same name-cache lookups, so a miss has no
+                            ;; emitted symbol to call.
+                            (when
+                              (and (not fma?) (< fallback 0))
+                              (return
+                                (Err
+                                  (lower-err-at-id
+                                    scope.ctx
+                                    origin
+                                    "lower: __tl_float_mul_add fallback stdlib.math mul-add-exact is not loaded"))))
                             (Ok
                               (Expr
                                 (lower-state-emit-at-id

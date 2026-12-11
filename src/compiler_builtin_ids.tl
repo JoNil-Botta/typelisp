@@ -50,8 +50,9 @@
 ;; - `state-load-ctfe-ids!`, which interns the spellings into a state.
 ;;
 ;; Slots are append-only; a slot without a row is retired or reserved and stays
-;; -1. Loading makes one `compiler-builtin-load-id-rows!` call per 16 rows, each
-;; row `slot:spelling|`; chunks keep the comptime string building short.
+;; -1, and two rows sharing a slot fail to compile. Loading makes one
+;; `compiler-builtin-load-id-rows!` call per 16 rows, each row
+;; `slot:spelling|`; chunks keep the comptime string building short.
 (defmacro (compiler-builtin-id-table [which : comptime.Expr]) : Decls
   (let
     [fixed? : bool
@@ -66,8 +67,8 @@
         [_
           (comptime.comptime-error
             "compiler-builtin-id-table: the table is fixed or ctfe")])]
-    [rows : comptime.ExprList
-      (match (if fixed?
+    [table : comptime.Expr
+      (if fixed?
         `(rows
           (id compiler-builtin-id-tl-alloc 0 "tl_alloc")
           ;; Append-only slot for the compiler-private aligned allocator.
@@ -965,7 +966,9 @@
           (ctfe 329 "current-module")
           (ctfe 330 "borrowed-owner-hook")
           (ctfe 331 ":should-fail")
-          (ctfe 332 ":timeout-ms")))
+          (ctfe 332 ":timeout-ms")))]
+    [rows : comptime.ExprList
+      (match table
         [(comptime.Expr.Call _ items) items]
         [_
           (comptime.comptime-error
@@ -1105,6 +1108,7 @@
       unit)
     (if fixed?
       `(begin
+        (compiler-builtin-id-slots-distinct ,table)
         ,@decls
         (define compiler-builtin-id-slot-count : i64
           ,(comptime.expr-int limit))
@@ -1130,6 +1134,7 @@
           (begin
             ,@loads)))
       `(begin
+        (compiler-builtin-id-slots-distinct ,table)
         (define compiler-builtin-ctfe-ids : (__tl_dyn-array i64)
           (__tl_make-array i64 ,(comptime.expr-int limit)))
         (defmacro (compiler-builtin-ctfe-slot [spelling : comptime.Expr]) : i64
@@ -1144,6 +1149,67 @@
           [insert-missing : bool]) : unit
           (begin
             ,@loads))))))
+
+;; Fails to compile when two rows of a `compiler-builtin-id-table` table share
+;; a slot; declares nothing. Its own expansion keeps the walk off the table
+;; macro's CTFE budget, and the table macro has already checked each row.
+(defmacro (compiler-builtin-id-slots-distinct [table : comptime.Expr]) : Decls
+  (let
+    [rows : comptime.ExprList
+      (match table
+        [(comptime.Expr.Call _ items) items]
+        [_ (comptime.expr-list-empty)])]
+    ;; Byte `slot` of `claimed` is "+" once a row has taken that slot.
+    [claimed : String ""]
+    [claimed-len : i64 0]
+    [index : i64 (- (comptime.expr-list-length rows) 1)]
+    ;; Walk back to front, so a clash names the row first in source order: an
+    ;; `id` row by its global, a `ctfe` row by its spelling.
+    (while (>= index 0)
+      (match (comptime.expr-list-nth rows index)
+        [(comptime.Expr.Call _ fields)
+          (let
+            [id-row? : bool
+              (match (comptime.expr-list-nth fields 0)
+                [(comptime.Expr.Var _) true]
+                [_ false])]
+            [slot : i64
+              (match (comptime.expr-list-nth
+                fields
+                (if id-row?
+                  1
+                  0))
+                [(comptime.Expr.Int value) value]
+                [_ 0])]
+            (while (<= claimed-len slot)
+              (set! claimed (comptime.string-append claimed "."))
+              (set! claimed-len (+ claimed-len 1)))
+            (if (string-eq (comptime.string-slice claimed slot 1) "+")
+              (comptime.comptime-error
+                (comptime.string-append
+                  (comptime.string-append
+                    "compiler-builtin-id-table: builtin slot "
+                    (int->string slot))
+                  (comptime.string-append
+                    " already used by "
+                    (match (comptime.expr-list-nth fields 0)
+                      [(comptime.Expr.Var global) global]
+                      [_
+                        (comptime.expr-string-value
+                          (comptime.expr-list-nth fields 1))]))))
+              (set!
+                claimed
+                (comptime.string-append
+                  (comptime.string-append
+                    (comptime.string-slice claimed 0 slot)
+                    "+")
+                  (comptime.string-slice
+                    claimed
+                    (+ slot 1)
+                    (- claimed-len (+ slot 1)))))))]
+        [_ unit])
+      (set! index (- index 1)))
+    `(begin)))
 
 (compiler-builtin-id-table fixed)
 

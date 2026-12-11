@@ -527,7 +527,7 @@
                 1
                 vars))]
           [ev : reg.CompilerRegCallEvictSeq
-            (reg.compiler-reg-call-hole-split-occupancy!
+            (reg.compiler-reg-call-hole-split-occupancy-with-occ!
               tsb
               abi
               func
@@ -540,7 +540,7 @@
               false
               (reg.compiler-reg-assignment-table-empty)
               (&mut no-deff)
-              (&mut no-ev))]
+              (&mut no-ev)).evicts]
           (if (= ev.len 0)
             plan
             (match plan
@@ -2288,7 +2288,7 @@
           (if (< vars 1)
             1
             vars))]
-      (reg.compiler-reg-call-hole-split-occupancy!
+      (reg.compiler-reg-call-hole-split-occupancy-with-occ!
         tsb
         abi
         func
@@ -2301,7 +2301,7 @@
         false
         (reg.compiler-reg-assignment-table-empty)
         (&mut init.carry.eff-index)
-        (&mut no-ev)))))
+        (&mut no-ev)).evicts)))
 
 (cfg
   test
@@ -2720,7 +2720,7 @@
             (set! (array-ref parents v) v))
           (set! (array-ref parents 0) 4))]
       [ev : reg.CompilerRegCallEvictSeq
-        (reg.compiler-reg-call-hole-split-occupancy!
+        (reg.compiler-reg-call-hole-split-occupancy-with-occ!
           tsb
           Linux
           (& func)
@@ -2733,7 +2733,7 @@
           false
           (reg.compiler-reg-assignment-table-empty)
           (&mut init.carry.eff-index)
-          (&mut no-ev))]
+          (&mut no-ev)).evicts]
       (and
         (= ev.len 0)
         (not
@@ -2836,7 +2836,7 @@
           0)]
       [no-ev : (__tl_dyn-array bool) (__tl_make-array bool 7)]
       [ev-sh : reg.CompilerRegCallEvictSeq
-        (reg.compiler-reg-call-hole-split-occupancy!
+        (reg.compiler-reg-call-hole-split-occupancy-with-occ!
           tsb
           Linux
           (& func)
@@ -2849,7 +2849,7 @@
           false
           (reg.compiler-reg-assignment-table-empty)
           (&mut i-sh.carry.eff-index)
-          (&mut no-ev))]
+          (&mut no-ev)).evicts]
       [sh-ok? : bool
         (and
           (= ev-sh.len 0)
@@ -2967,7 +2967,7 @@
           0)]
       [no-ev-at : (__tl_dyn-array bool) (__tl_make-array bool 16)]
       [ev-at : reg.CompilerRegCallEvictSeq
-        (reg.compiler-reg-call-hole-split-occupancy!
+        (reg.compiler-reg-call-hole-split-occupancy-with-occ!
           tsb
           Linux
           (& func)
@@ -2980,7 +2980,7 @@
           false
           (reg.compiler-reg-assignment-table-empty)
           (&mut i-at.carry.eff-index)
-          (&mut no-ev-at))]
+          (&mut no-ev-at)).evicts]
       [at-ok? : bool
         (and
           (> p-end 0)
@@ -3041,7 +3041,7 @@
           0)]
       [no-ev-af : (__tl_dyn-array bool) (__tl_make-array bool 16)]
       [ev-af : reg.CompilerRegCallEvictSeq
-        (reg.compiler-reg-call-hole-split-occupancy!
+        (reg.compiler-reg-call-hole-split-occupancy-with-occ!
           tsb
           Linux
           (& func)
@@ -3054,7 +3054,7 @@
           false
           (reg.compiler-reg-assignment-table-empty)
           (&mut i-after.carry.eff-index)
-          (&mut no-ev-af))]
+          (&mut no-ev-af)).evicts]
       [af-ok? : bool
         (and
           (> ev-af.len 0)
@@ -3141,7 +3141,7 @@
             (reg.compiler-reg-interval-seq-empty)))]
       [no-ev : (__tl_dyn-array bool) (__tl_make-array bool 9)]
       [ev : reg.CompilerRegCallEvictSeq
-        (reg.compiler-reg-call-hole-split-occupancy!
+        (reg.compiler-reg-call-hole-split-occupancy-with-occ!
           tsb
           Linux
           (& func)
@@ -3154,7 +3154,7 @@
           true
           def-a
           (&mut deff)
-          (&mut no-ev))]
+          (&mut no-ev)).evicts]
       (and
         (> ev.len 0)
         (compiler-reg-call-hole-plan-register?
@@ -6677,13 +6677,14 @@
         (let
           [indirect-call-arg-function (compiler-reg-indirect-call-arg-function)]
           [test-identity-coalesce (compiler-reg-test-identity-coalesce 4)]
-          (reg.compiler-reg-function-arg-prefs
+          (reg.compiler-reg-function-arg-prefs-cached
             Linux
             (ast.ast-node-pool-reader-type-segment-bases)
             (reg.compiler-reg-function-var-types (& indirect-call-arg-function))
             (& indirect-call-arg-function)
             test-identity-coalesce
-            4))]
+            4
+            (&mut (reg.compiler-reg-plan-lazy-cache-empty))))]
       (and
         (= (array-ref prefs 0) -1)
         (=
@@ -7220,14 +7221,15 @@
           [win64-arg-result-pref-function
             (compiler-reg-win64-arg-result-pref-function)]
           [test-identity-coalesce (compiler-reg-test-identity-coalesce 6)]
-          (reg.compiler-reg-function-arg-prefs
+          (reg.compiler-reg-function-arg-prefs-cached
             Windows
             (ast.ast-node-pool-reader-type-segment-bases)
             (reg.compiler-reg-function-var-types
               (& win64-arg-result-pref-function))
             (& win64-arg-result-pref-function)
             test-identity-coalesce
-            6))]
+            6
+            (&mut (reg.compiler-reg-plan-lazy-cache-empty))))]
       (and
         (=
           (array-ref prefs 0)
@@ -8123,8 +8125,8 @@
         (let
           [coalesce-map (reg.CompilerRegCoalesceMap (__tl_make-array i64 0))]
           [combined : reg.CompilerRegSpillWeights
-            (reg.compiler-reg-function-spill-weights-combined
-              func
+            (reg.compiler-reg-spill-weights-from-raw
+              (& (reg.compiler-reg-function-spill-weights-raw func))
               coalesce-map
               vars)]
           combined.weights)])))
@@ -13603,9 +13605,10 @@
                       (ast.ast-node-pool-reader-type-segment-bases)
                       func
                       0)]
-                  (reg.compiler-reg-same-value-eligible-vars
+                  (reg.compiler-reg-same-value-eligible-vars-excluding
                     interval-index
-                    clobber-kind-points))))]
+                    (& clobber-kind-points)
+                    (& (live.compiler-live-set-empty))))))]
           (not (reg.compiler-reg-same-value-class? (&mut parents) 0 2)))])))
 
 ;; M-C (part 1): build the extended relation the way plan-from does (precise
@@ -13616,7 +13619,7 @@
     (& func)
     (& (live.compiler-live-analyze-function (& func))))
     [(Selection _ interval-index)
-      (reg.compiler-reg-function-same-value-parents-multi
+      (reg.compiler-reg-function-same-value-parents-multi-with-copy-vars
         (& func)
         (let
           [clobber-kind-points
@@ -13624,14 +13627,19 @@
               (ast.ast-node-pool-reader-type-segment-bases)
               func
               0)]
-          (reg.compiler-reg-same-value-eligible-vars
+          (reg.compiler-reg-same-value-eligible-vars-excluding
             interval-index
-            clobber-kind-points))
+            (& clobber-kind-points)
+            (& (live.compiler-live-set-empty))))
         (let
           [set-empty (live.compiler-live-set-empty)]
-          (reg.compiler-reg-same-value-eligible-vars interval-index set-empty))
+          (reg.compiler-reg-same-value-eligible-vars-excluding
+            interval-index
+            (& set-empty)
+            (& (live.compiler-live-set-empty))))
         (reg.compiler-reg-function-var-types func)
-        interval-index)]))
+        interval-index
+        false).parents]))
 
 (define (compiler-reg-test-clone-i64-array [src : (& (__tl_dyn-array i64))]) : (__tl_dyn-array
     i64)
@@ -15269,7 +15277,7 @@
         (reg.compiler-reg-assignment-table-empty)
         1
         (& (Register cabi.compiler-reg-id-r12)))]
-    (match (reg.compiler-reg-color-stack-slots-with-stack-only
+    (match (reg.compiler-reg-color-stack-slots-with-stack-only-with-ep-live
       (ast.ast-node-pool-reader-type-segment-bases)
       (&
         (Plan
@@ -15293,7 +15301,9 @@
       (& (__tl_make-array i64 0))
       false
       false
-      true)
+      true
+      false
+      (& (live.compiler-live-function-empty)))
       [(Remap remap slots group-off0 group-off1 _)
         (let
           [active : i64 (array-ref remap 0)]
@@ -15341,7 +15351,7 @@
 (define (compiler-reg-empty-body-coloring [text : String] [stack-only? : bool]) : reg.CompilerRegColoring
   (match (irt.func text)
     [(Function _ params _ vars blocks _ _)
-      (reg.compiler-reg-color-stack-slots-with-stack-only
+      (reg.compiler-reg-color-stack-slots-with-stack-only-with-ep-live
         (ast.ast-node-pool-reader-type-segment-bases)
         (&
           (Plan
@@ -15360,7 +15370,9 @@
         (& (__tl_make-array i64 0))
         false
         stack-only?
-        true)]))
+        true
+        false
+        (& (live.compiler-live-function-empty)))]))
 
 (define (compiler-reg-empty-private-param-homes-ok?) : bool
   (for [index (iterator.range 0 2)]
@@ -15685,7 +15697,7 @@
     i64)
   (match (compiler-reg-color-vector-stack-unshared-function)
     [(Function _ params _ vars blocks _ _)
-      (match (reg.compiler-reg-color-stack-slots-with-stack-only
+      (match (reg.compiler-reg-color-stack-slots-with-stack-only-with-ep-live
         (ast.ast-node-pool-reader-type-segment-bases)
         (&
           (Plan
@@ -15730,7 +15742,9 @@
         (& (__tl_make-array i64 0))
         false
         false
-        share-slots?)
+        share-slots?
+        false
+        (& (live.compiler-live-function-empty)))
         [(Remap remap _ _ _ _) remap]
         [(None) (__tl_make-array i64 0)])]))
 
@@ -16703,7 +16717,7 @@
           (live.compiler-live-set-contains? ineligible storage)])]
     (match func
       [(Function _ params _ vars blocks _ _)
-        (match (reg.compiler-reg-color-stack-slots-with-stack-only
+        (match (reg.compiler-reg-color-stack-slots-with-stack-only-with-ep-live
           (ast.ast-node-pool-reader-type-segment-bases)
           (& plan)
           (& (live.compiler-live-set-empty))
@@ -16715,7 +16729,9 @@
           (& (__tl_make-array i64 0))
           false
           true
-          true)
+          true
+          false
+          (& (live.compiler-live-function-empty)))
           [(Remap remap slots _ _ _)
             (let
               [private? : bool true]
@@ -18354,8 +18370,9 @@
       [metrics : profile_state.CompilerProfileMetrics
         (profile_state.compiler-profile-state-metrics state)]
       [types : reg.CompilerRegVarTypes
-        (reg.compiler-reg-function-var-types-with-metrics
+        (reg.compiler-reg-function-var-types-with-representations-and-metrics
           (& func)
+          (& (ir.compiler-ir-representation-index-empty))
           (profile_state.compiler-profile-state-metrics state))]
       [plan : reg.CompilerRegPlan
         (reg.compiler-reg-plan-function-scalar-forced-spill-with-types
@@ -19498,7 +19515,7 @@
   [vars : i64]
   [slot-candidate-vars : i64]
   [identity-pinned : live.CompilerLiveI64Set]) : reg.CompilerRegColoring
-  (reg.compiler-reg-color-stack-slots-with-stack-only
+  (reg.compiler-reg-color-stack-slots-with-stack-only-with-ep-live
     type-segment-bases
     (& plan)
     (& group-vars)
@@ -19510,7 +19527,9 @@
     (& (__tl_make-array i64 0))
     false
     false
-    true))
+    true
+    false
+    (& (live.compiler-live-function-empty))))
 
 (define (compiler-reg-move-list-contains?
   [moves : (& moves reg.CompilerRegMoveSeq)]
@@ -19998,7 +20017,7 @@
     (set! (array-ref direct 7) 24)
     (match func
       [(Function _ params _ vars blocks _ _)
-        (match (reg.compiler-reg-color-stack-slots-with-stack-only
+        (match (reg.compiler-reg-color-stack-slots-with-stack-only-with-ep-live
           (ast.ast-node-pool-reader-type-segment-bases)
           (& plan)
           (& (live.compiler-live-set-empty))
@@ -20010,7 +20029,9 @@
           (& direct)
           false
           false
-          true)
+          true
+          false
+          (& (live.compiler-live-function-empty)))
           [(Remap remap slots _ _ _)
             (let
               [r6 : i64 (array-ref remap 6)]
@@ -20073,7 +20094,7 @@
     (set! (array-ref direct 6) 16)
     (match func
       [(Function _ pseq _ vars blocks _ _)
-        (match (reg.compiler-reg-color-stack-slots-with-stack-only
+        (match (reg.compiler-reg-color-stack-slots-with-stack-only-with-ep-live
           (ast.ast-node-pool-reader-type-segment-bases)
           (& plan)
           (& (live.compiler-live-set-empty))
@@ -20085,7 +20106,9 @@
           (& direct)
           false
           false
-          true)
+          true
+          false
+          (& (live.compiler-live-function-empty)))
           [(Remap remap slots _ _ _)
             (let
               [r0 : i64 (array-ref remap 0)]
@@ -20132,7 +20155,7 @@
     [gset : live.CompilerLiveI64Set
       (live.compiler-live-set-insert (live.compiler-live-set1 0) 1)]
     [disjoint-coloring : reg.CompilerRegColoring
-      (reg.compiler-reg-color-stack-slots-with-stack-only
+      (reg.compiler-reg-color-stack-slots-with-stack-only-with-ep-live
         bases
         (&
           (reg.CompilerRegPlan.Plan
@@ -20157,9 +20180,11 @@
         (& (__tl_make-array i64 0))
         false
         false
-        true)]
+        true
+        false
+        (& (live.compiler-live-function-empty)))]
     [overlap-coloring : reg.CompilerRegColoring
-      (reg.compiler-reg-color-stack-slots-with-stack-only
+      (reg.compiler-reg-color-stack-slots-with-stack-only-with-ep-live
         bases
         (&
           (reg.CompilerRegPlan.Plan
@@ -20178,9 +20203,11 @@
         (& (__tl_make-array i64 0))
         false
         false
-        true)]
+        true
+        false
+        (& (live.compiler-live-function-empty)))]
     [regpair-coloring : reg.CompilerRegColoring
-      (reg.compiler-reg-color-stack-slots-with-stack-only
+      (reg.compiler-reg-color-stack-slots-with-stack-only-with-ep-live
         bases
         (&
           (reg.CompilerRegPlan.Plan
@@ -20211,7 +20238,9 @@
         (& (__tl_make-array i64 0))
         false
         false
-        true)]
+        true
+        false
+        (& (live.compiler-live-function-empty)))]
     [ib : ir.CompilerIrInstrBuilder
       (ir.compiler-ir-instr-builder-with-capacity 2)]
     [_ib : unit
@@ -20292,7 +20321,7 @@
       "const-pack String literal must not consume a GP RegisterPair")
     (match const-func
       [(Function _ pseq _ vars blocks _ _)
-        (match (reg.compiler-reg-color-stack-slots-with-stack-only
+        (match (reg.compiler-reg-color-stack-slots-with-stack-only-with-ep-live
           bases
           (& const-plan)
           (& (live.compiler-live-set1 0))
@@ -20304,7 +20333,9 @@
           (& (__tl_make-array i64 0))
           false
           false
-          true)
+          true
+          false
+          (& (live.compiler-live-function-empty)))
           [(Remap _ slots off0 off1 _)
             (test.assert-true
               (and
@@ -20399,7 +20430,7 @@
       (live.compiler-live-set-insert (live.compiler-live-set1 0) 1)]
     (match func
       [(Function _ pseq _ vars fblocks _ _)
-        (match (reg.compiler-reg-color-stack-slots-with-stack-only
+        (match (reg.compiler-reg-color-stack-slots-with-stack-only-with-ep-live
           bases
           (& plan)
           (& gvars)
@@ -20411,7 +20442,9 @@
           (& (__tl_make-array i64 0))
           false
           false
-          true)
+          true
+          false
+          (& (live.compiler-live-function-empty)))
           [(Remap _ _ off0 off1 _)
             (let
               [a0 : i64 (array-ref off0 0)]
@@ -20526,7 +20559,7 @@
               (& (reg.compiler-reg-interval-seq-empty)))))]
       [gset : live.CompilerLiveI64Set
         (live.compiler-live-set-insert (live.compiler-live-set1 1) 2)]
-      (match (reg.compiler-reg-color-stack-slots-with-stack-only
+      (match (reg.compiler-reg-color-stack-slots-with-stack-only-with-ep-live
         bases
         (&
           (reg.CompilerRegPlan.Plan
@@ -20545,7 +20578,9 @@
         (& (__tl_make-array i64 0))
         false
         false
-        true)
+        true
+        false
+        (& (live.compiler-live-function-empty)))
         [(Remap _ _ off0 off1 _)
           (test.assert-true
             (and
@@ -20916,7 +20951,7 @@
       (live.compiler-live-set-insert
         (live.compiler-live-set-insert (live.compiler-live-set1 4) 5)
         6)]
-    (match (reg.compiler-reg-color-stack-slots-with-stack-only
+    (match (reg.compiler-reg-color-stack-slots-with-stack-only-with-ep-live
       bases
       (&
         (reg.CompilerRegPlan.Plan
@@ -20935,7 +20970,9 @@
       (& (__tl_make-array i64 0))
       false
       false
-      true)
+      true
+      false
+      (& (live.compiler-live-function-empty)))
       [(Remap remap _ off0 off1 _)
         (let
           [slot1 : i64 (array-ref remap 1)]

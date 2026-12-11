@@ -1679,7 +1679,7 @@
                                 op
                                 lhs
                                 rhs
-                                ty
+                                (compiler_ir_types.ir-ty ty)
                                 on-true
                                 on-false
                                 (if flip?
@@ -7923,7 +7923,11 @@
     [(BinOp _ op _ rhs ty)
       (and
         (compiler-backend-const-hoist-wide-binop-op? op)
-        (= (be_operand.compiler-backend-type-size type-segment-bases ty) 8)
+        (=
+          (be_operand.compiler-backend-type-size
+            type-segment-bases
+            (compiler_ir_types.ty& ty))
+          8)
         (match rhs
           [(I64 n) (not (be_operand.compiler-backend-imm32? n))]
           [_ false]))]
@@ -7946,22 +7950,28 @@
             [(Some n)
               (if (and
                 (=
-                  (be_operand.compiler-backend-type-size type-segment-bases ty)
+                  (be_operand.compiler-backend-type-size
+                    type-segment-bases
+                    (compiler_ir_types.ty& ty))
                   8)
                 (compiler-backend-divmod-safe-literal-i64?
                   type-segment-bases
                   n
-                  ty))
+                  (compiler_ir_types.ty& ty)))
                 (if (be_facts.compiler-backend-type-signed?
                   type-segment-bases
-                  ty)
+                  (compiler_ir_types.ty& ty))
                   (compiler-backend-const-hoist-signed-magic n)
                   (compiler-backend-const-hoist-unsigned-magic (cast n : u64)))
                 0)]
             [(None) 0]))
         (if (and
           (compiler-backend-const-hoist-wide-binop-op? op)
-          (= (be_operand.compiler-backend-type-size type-segment-bases ty) 8))
+          (=
+            (be_operand.compiler-backend-type-size
+              type-segment-bases
+              (compiler_ir_types.ty& ty))
+            8))
           (match rhs
             [(I64 n)
               (if (be_operand.compiler-backend-imm32? n)
@@ -10264,10 +10274,15 @@
   (match instr
     [(Cast _ (Var src) from-ty to-ty)
       (let
-        [width : i64 (compiler-backend-shift-count-mask-width from-ty)]
+        [width : i64
+          (compiler-backend-shift-count-mask-width
+            (compiler_ir_types.ty& from-ty))]
         (if (and
           (> width 0)
-          (= width (compiler-backend-shift-count-mask-width to-ty)))
+          (=
+            width
+            (compiler-backend-shift-count-mask-width
+              (compiler_ir_types.ty& to-ty))))
           src
           -1))]
     [_ -1]))
@@ -10427,7 +10442,8 @@
                           (if (> (array-ref cast-src count) 0)
                             (array-ref masks (- (array-ref cast-src count) 1))
                             (array-ref masks count))
-                          (compiler-backend-shift-count-mask-width ty))
+                          (compiler-backend-shift-count-mask-width
+                            (compiler_ir_types.ty& ty)))
                           (set!
                             (array-ref reads count)
                             (+ (array-ref reads count) 1))

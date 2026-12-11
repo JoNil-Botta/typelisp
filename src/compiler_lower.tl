@@ -1128,7 +1128,7 @@
                                   (ir.compiler-ir-value-seq1
                                     (ir.CompilerIrValue.Var (- next-var 1))))
                                 0)
-                              (ast.AstType.U64)))]
+                              ir.ty-u64))]
                         [(Word)
                           (ir.compiler-ir-instr-builder-push!
                             (&mut init-instrs)
@@ -1136,7 +1136,7 @@
                               next-var
                               init-sym
                               (ir.CompilerIrCallArgs.Nil)
-                              (ast.ty-node-persist g-ty)))
+                              (ir.ty-id g-ty)))
                           (ir.compiler-ir-instr-builder-push!
                             (&mut init-instrs)
                             (ir.CompilerIrInstr.Store
@@ -15425,7 +15425,7 @@
     [(BoundsCheck _ _ _) true]
     [(BinOp _ op _ _ _) (ir.compiler-ir-binop-may-fault? (& op))]
     [(Call _ name _ ty)
-      (match (& ty)
+      (match (ir.ir-ty ty)
         [(ast.AstType.Never)
           (let
             [text : String (ir.compiler-ir-symbol-text name)]
@@ -15744,8 +15744,8 @@
                       default))
                   (let
                     [slot : i64 0]
-                    (while (< slot cases.len)
-                      (match (& (array-ref cases.slots slot))
+                    (while (< slot (deref cases).len)
+                      (match (& (array-ref (deref cases).slots slot))
                         [(Case _ label)
                           (set!
                             top
@@ -16737,7 +16737,7 @@
       (Expr
         (lower-state-emit
           allocated
-          (Call var-id allocator (One (I64 size)) (ast.clone-ast-type ty)))
+          (Call var-id allocator (One (I64 size)) (ir.ty-id ty)))
         (Var var-id)
         (ast.clone-ast-type ty))]))
 
@@ -16891,7 +16891,7 @@
                   cbi.compiler-builtin-id-tl-memcpy
                   (ir.compiler-ir-call-args-from-seq
                     (& (ir.compiler-ir-value-seq3 dst-addr src-addr (I64 size))))
-                  (Unit)))])])]))
+                  ir.ty-unit))])])]))
 
 (define (lower-copy-bytes
   [state : LowerState]
@@ -17474,10 +17474,11 @@
                                                 0)))
                                           l0
                                           r0
-                                          (lower-register-word-type
-                                            ctx
-                                            group-ty
-                                            0)))
+                                          (ir.ty-id
+                                            (lower-register-word-type
+                                              ctx
+                                              group-ty
+                                              0))))
                                       (BinOp
                                         word1-cmp
                                         (lower-binop
@@ -17489,10 +17490,11 @@
                                               1)))
                                         l1
                                         r1
-                                        (lower-register-word-type
-                                          ctx
-                                          group-ty
-                                          1)))
+                                        (ir.ty-id
+                                          (lower-register-word-type
+                                            ctx
+                                            group-ty
+                                            1))))
                                     (BinOp
                                       combined
                                       ;; eq: both words equal; ne: either differs.
@@ -17501,7 +17503,7 @@
                                         [_ BitAnd])
                                       (Var word0-cmp)
                                       (Var word1-cmp)
-                                      (ast.clone-ast-type expr-ty))
+                                      (ir.ty-id expr-ty))
                                     origin)
                                   (Var combined)
                                   (ast.clone-ast-type expr-ty)))])])])])])])]))
@@ -18284,7 +18286,11 @@
             (Expr
               (lower-state-emit
                 allocated
-                (Cast var-id (deref value) ir-from-ty ir-to-ty))
+                (Cast
+                  var-id
+                  (deref value)
+                  (ir.ty-id ir-from-ty)
+                  (ir.ty-id ir-to-ty)))
               (Var var-id)
               to-ty)])))))
 
@@ -18318,7 +18324,7 @@
       (Expr
         (lower-state-emit
           allocated
-          (Bitcast var-id value from-ty (ast.clone-ast-type to-ty)))
+          (Bitcast var-id value (ir.ty-id from-ty) (ir.ty-id to-ty)))
         (Var var-id)
         (ast.clone-ast-type to-ty))]))
 
@@ -18356,14 +18362,14 @@
     [(Alloc allocated var-id)
       (lower-state-emit
         allocated
-        (Call var-id (lower-tl-oob-abort-symbol) (Nil) (Never)))]))
+        (Call var-id (lower-tl-oob-abort-symbol) (Nil) (ir.ty-id (Never))))]))
 
 (define (lower-shift-abort [state : LowerState]) : LowerState
   (match (lower-state-alloc-var state)
     [(Alloc allocated var-id)
       (lower-state-emit
         allocated
-        (Call var-id (lower-tl-shift-abort-symbol) (Nil) (Never)))]))
+        (Call var-id (lower-tl-shift-abort-symbol) (Nil) (ir.ty-id (Never))))]))
 
 (define (lower-string-fields [state : LowerState] [value : ir.CompilerIrValue]) : LowerStringFields
   (match (lower-load-at-offset state value 0 (& (U64)))
@@ -18745,7 +18751,7 @@
               var-id
               (lower-string-concat-runtime-name count)
               (ir.compiler-ir-call-args-from-seq (& values))
-              (String)))
+              (ir.ty-id (String))))
           (Var var-id)
           (String))])))
 
@@ -20355,7 +20361,7 @@
                     (tc_core.tc-context-source-names ctx)
                     lit
                     (& resolved))
-                  resolved))
+                  (ir.ty-id resolved)))
               (Var eq-var)
               (Bool)))])]))
 
@@ -20620,7 +20626,7 @@
                     ptr-id
                     (deref base)
                     (ir.CompilerIrValue.I64 offset)
-                    (ast.AstType.U8)))
+                    (ir.ty-id (ast.AstType.U8))))
                 ptr-id
                 1)
               (ir.CompilerIrValue.Var ptr-id)
@@ -21236,7 +21242,7 @@
                                                   (I64
                                                     (csym.compiler-registry-handle-child-index
                                                       handle))
-                                                  (I64)))
+                                                  ir.ty-i64))
                                               "payload_ok")
                                               [(Label ok-state ok-label)
                                                 (lower-bind-variant-payloads
@@ -22579,7 +22585,7 @@
                           buf-var
                           (lower-tl-alloc-symbol)
                           (One byte-count)
-                          (U64)))
+                          ir.ty-u64))
                       old-buf
                       len
                       elem-ty
@@ -22992,7 +22998,7 @@
                                       Eq
                                       (deref tag)
                                       (I64 index)
-                                      (I64)))
+                                      ir.ty-i64))
                                   (Branch
                                     (Var cond-var)
                                     variant-label
@@ -24060,7 +24066,7 @@
                 (Ok
                   (lower-state-emit
                     allocated
-                    (Call var-id call-name (One (Var resource-id)) (Unit)))))])))
+                    (Call var-id call-name (One (Var resource-id)) ir.ty-unit))))])))
       (Err (lower-err "lower: missing resource cleanup binding")))))
 
 (define (lower-emit-cleanup-call-if-live
@@ -24120,7 +24126,7 @@
                 reset-var
                 (lower-tl-region-reset-symbol)
                 (One (Var mark-var))
-                (Unit))))])
+                ir.ty-unit)))])
       (Err (lower-err "lower: missing region reset binding")))))
 
 (define (lower-emit-arena-restore
@@ -24143,7 +24149,7 @@
                 restore-var
                 (lower-tl-arena-set-symbol)
                 (One (Var arena-var))
-                (Unit))))])
+                ir.ty-unit)))])
       (Err (lower-err "lower: missing arena restore binding")))))
 
 (define (lower-cleanup-stack-empty) : LowerCleanupStack
@@ -24865,7 +24871,7 @@
                               (I64
                                 (csym.compiler-registry-handle-child-index
                                   ok-handle))
-                              (I64))
+                              ir.ty-i64)
                             origin)]
                         (lower-try-finish
                           scope
@@ -25307,7 +25313,7 @@
                                     var-id
                                     fallback
                                     (ir.CompilerIrCallArgs.Array call-args)
-                                    (ast.clone-ast-type result-ty))))]
+                                    (ir.ty-id result-ty))))]
                             ;; The reach pass keeps the fallback alive through
                             ;; the same name-cache lookups, so a miss has no
                             ;; emitted symbol to call.
@@ -28065,7 +28071,7 @@
                   var-id
                   cleanup-symbol
                   (ir.CompilerIrCallArgs.One current)
-                  (ast.AstType.Unit))
+                  ir.ty-unit)
                 origin)])])]))
 
 (define (lower-apply-arg-writebacks
@@ -30461,7 +30467,7 @@
                                     Lt
                                     (Var index-var)
                                     (I64 length)
-                                    (I64)))
+                                    ir.ty-i64))
                                 (Branch (Var cond-var) body-label exit-label))
                               body-label)]
                           [item : LowerExpr
@@ -30487,7 +30493,7 @@
                                                 Add
                                                 (Var index-var)
                                                 (I64 1)
-                                                (I64)))
+                                                ir.ty-i64))
                                             (Mov index-var (Var next-var) (I64)))
                                           type-env
                                           source-name
@@ -30538,7 +30544,7 @@
               (Ok
                 (lower-state-emit
                   allocated
-                  (Call var-id cleanup-symbol (One item) (Unit))))])]
+                  (Call var-id cleanup-symbol (One item) ir.ty-unit)))])]
         [(Err message) (Err (lower-err message))])]
     [else
       (match (lower-state-alloc-var state)
@@ -30959,7 +30965,7 @@
                                       ignored
                                       cbi.compiler-builtin-id-tl-c-fn-null-abort
                                       (Nil)
-                                      (Never)))
+                                      (ir.ty-id (Never))))
                                   (Jump checked-label))
                                 checked-label)
                               value
@@ -31347,7 +31353,7 @@
                 (lower-state-emit-at-id
                   scope.ctx
                   ready
-                  (BinOp var (lower-binop op (& (U64))) lhs rhs (U64))
+                  (BinOp var (lower-binop op (& (U64))) lhs rhs ir.ty-u64)
                   origin)
                 (Var var)
                 (Bool))))])]))
@@ -31508,7 +31514,7 @@
                                                         eq-value
                                                         (ir.CompilerIrValue.Bool
                                                           false)
-                                                        (ast.AstType.Bool)))
+                                                        ir.ty-bool))
                                                     (ir.CompilerIrValue.Var
                                                       var-id)
                                                     result-ty))])])])))
@@ -31554,11 +31560,12 @@
                                               (lower-binop op (& right-ty))
                                               snapshot-value
                                               right-value
-                                              (if (ir.compiler-ir-binop-compare?
-                                                (& (lower-binop op right-ty)))
-                                                left-ty
-                                                (owned_view.compiler-owned-shared-view
-                                                  result-ty)))
+                                              (ir.ty-id
+                                                (if (ir.compiler-ir-binop-compare?
+                                                  (& (lower-binop op right-ty)))
+                                                  left-ty
+                                                  (owned_view.compiler-owned-shared-view
+                                                    result-ty))))
                                             origin)
                                           (ir.CompilerIrValue.Var var-id)
                                           result-ty))]))])]))]))])]
@@ -33707,7 +33714,7 @@
                       buf-var
                       (lower-tl-alloc-symbol)
                       (One byte-count)
-                      (U64)))]
+                      ir.ty-u64))]
                 [final-state : LowerState
                   (try
                     (lower-array-literal-store-elems
@@ -33802,7 +33809,9 @@
     [(Alloc gep-alloc gep-var)
       (let
         [gep-state : LowerState
-          (lower-state-emit gep-alloc (Gep gep-var data-ptr index-value (Char)))]
+          (lower-state-emit
+            gep-alloc
+            (Gep gep-var data-ptr index-value (ir.ty-id (Char))))]
         (match (lower-state-alloc-var gep-state)
           [(Alloc load-alloc load-var)
             (Ok
@@ -34080,7 +34089,7 @@
                     ctx
                     (lower-state-emit
                       len-ok-alloc
-                      (BinOp len-ok-var Le len-u remaining-u (U64)))
+                      (BinOp len-ok-var Le len-u remaining-u ir.ty-u64))
                     src-ptr
                     start-value
                     len-value
@@ -34112,7 +34121,7 @@
                 [start-ok-state : LowerState
                   (lower-state-emit
                     start-ok-alloc
-                    (BinOp start-ok-var Le start-u src-len-u (U64)))]
+                    (BinOp start-ok-var Le start-u src-len-u ir.ty-u64))]
                 (match (lower-state-fresh-label
                   start-ok-state
                   (str_cat.str-cat (string.copy (& prefix)) "_start_ok"))
@@ -34352,7 +34361,7 @@
                         ctx
                         (lower-state-emit
                           labels-state
-                          (BinOp mid-ok-var Le mid-u len-u (U64)))
+                          (BinOp mid-ok-var Le mid-u len-u ir.ty-u64))
                         (& src-ptr)
                         src-len
                         mid
@@ -34423,7 +34432,7 @@
               (lower-tl-substring-symbol)
               (ir.compiler-ir-call-args-from-seq
                 (& (ir.compiler-ir-value-seq3 src-ptr start-value len-value)))
-              (String)))
+              (ir.ty-id (String))))
           (Var var-id)
           (String)))]))
 
@@ -34458,7 +34467,7 @@
         [rem-state : LowerState
           (lower-state-emit
             rem-alloc
-            (BinOp rem-var Sub src-len (deref start-value) (I64)))]
+            (BinOp rem-var Sub src-len (deref start-value) ir.ty-i64))]
         (match (lower-cast-value rem-state (& (Var rem-var)) (& (I64)) (U64))
           [(Expr rem-u-state rem-u _)
             (match (lower-cast-value rem-u-state (& len-value) (& (I64)) (U64))
@@ -34469,7 +34478,7 @@
                       [len-ok-state : LowerState
                         (lower-state-emit
                           len-ok-alloc
-                          (BinOp len-ok-var Le len-u rem-u (U64)))]
+                          (BinOp len-ok-var Le len-u rem-u ir.ty-u64))]
                       (lower-substring-finish-after-len-check
                         len-ok-state
                         src-ptr
@@ -35779,7 +35788,7 @@
                       body-sym
                       (ir.compiler-ir-call-args-from-seq
                         (& (lower-value-seq-prepend-one (Var 0) values)))
-                      (U64)))
+                      ir.ty-u64))
                   (Var 0)
                   result-ty))])
           (match (try (lower-reserve-inline-storage state size (& result-ty)))
@@ -35801,7 +35810,7 @@
                                   sret-pointer
                                   values))
                               0)
-                            (U64)))
+                            ir.ty-u64))
                         slot-ptr
                         result-ty))]))]))]
       [(No)
@@ -35818,7 +35827,7 @@
                       call-var
                       body-sym
                       (ir.compiler-ir-call-args-from-seq (& values))
-                      result-ir-ty))
+                      (ir.ty-id result-ir-ty)))
                   (Var call-var)
                   result-ty)))])]
       [(Unsupported message)
@@ -35839,7 +35848,7 @@
                     call-var
                     body-sym
                     (ir.compiler-ir-call-args-from-seq (& values))
-                    physical-ret))]
+                    (ir.ty-id physical-ret)))]
               (Ok (Expr call-state (Var call-var) result-ty)))])])))
 
 (define (lower-c-export-wrapper-function
@@ -37199,7 +37208,7 @@
           lookup-id
           name)
         args
-        (ast.clone-ast-type ty))]
+        (ir.ty-id ty))]
     [(Indirect func-value)
       (if c-abi?
         (ir.ir-instr-call-indirect-c
@@ -38393,7 +38402,7 @@
               var-id
               name
               (ir.compiler-ir-call-args-from-seq (& values))
-              (ast.clone-ast-type result-ty)))
+              (ir.ty-id result-ty)))
           (Var var-id)
           (ast.clone-ast-type result-ty)))]))
 
@@ -40774,7 +40783,7 @@
     [(Alloc gep-alloc gep-var)
       (let
         [gep-state : LowerState
-          (lower-state-emit gep-alloc (Gep gep-var arr-value (I64 1) (I64)))]
+          (lower-state-emit gep-alloc (Gep gep-var arr-value (I64 1) ir.ty-i64))]
         (match (lower-state-alloc-var gep-state)
           [(Alloc load-alloc load-var)
             (Ok
@@ -41134,11 +41143,7 @@
       (Expr
         (lower-state-emit
           s
-          (Cast
-            v
-            (deref value)
-            (ast.clone-ast-type from-ty)
-            (ast.clone-ast-type (& to-ty))))
+          (Cast v (deref value) (ir.ty-id from-ty) (ir.ty-id to-ty)))
         (Var v)
         to-ty)]))
 
@@ -41152,9 +41157,7 @@
       ;; A bounds-checked projection stays inside its base's storage.
       (lower-state-storage-derive! s v (& (deref base)))
       (Expr
-        (lower-state-emit
-          s
-          (Gep v (deref base) index (ast.clone-ast-type gep-ty)))
+        (lower-state-emit s (Gep v (deref base) index (ir.ty-id gep-ty)))
         (Var v)
         (ast.clone-ast-type gep-ty))]))
 
@@ -41183,7 +41186,7 @@
             (Bool)
             (ast.clone-ast-type (& ty)))]
         (Expr
-          (lower-state-emit allocated (BinOp var op lhs rhs ty))
+          (lower-state-emit allocated (BinOp var op lhs rhs (ir.ty-id ty)))
           (Var var)
           result))]))
 
@@ -41470,7 +41473,7 @@
               var-id
               symbol
               args
-              (lower-one-word-register-storage-type ctx result-ty))
+              (ir.ty-id (lower-one-word-register-storage-type ctx result-ty)))
             origin)
           (Var var-id)
           result-ty))]))
@@ -41896,7 +41899,7 @@
     [alloc-state : LowerState
       (lower-state-emit
         state
-        (Call buf-var (lower-tl-alloc-symbol) (One byte-count) (U64)))]
+        (Call buf-var (lower-tl-alloc-symbol) (One byte-count) ir.ty-u64))]
     [lowered
       (try
         (lower-runtime-call-values
@@ -42740,7 +42743,7 @@
                   right
                   right-label
                   (& (ir.compiler-ir-phi-input-seq-empty)))))
-            (ast.clone-ast-type ty)))
+            (ir.ty-id ty)))
         (ir.CompilerIrValue.Var id)
         (ast.clone-ast-type ty))]))
 
@@ -45318,7 +45321,7 @@
                                     Lt
                                     (Var index-var)
                                     (deref old-len)
-                                    (I64)))
+                                    ir.ty-i64))
                                 (Branch (Var cond-var) body-label exit-label))
                               body-label)]
                           (match (lower-emit-elem-addr-gep
@@ -45360,7 +45363,7 @@
                                                     Add
                                                     (Var index-var)
                                                     (I64 1)
-                                                    (I64)))
+                                                    ir.ty-i64))
                                                 (Mov
                                                   index-var
                                                   (Var inc-var)
@@ -45480,7 +45483,7 @@
                                             (ir.compiler-ir-value-seq2
                                               old-end
                                               delta)))
-                                        (U64)))
+                                        ir.ty-u64))
                                     Ne
                                     (Var claim-var)
                                     (I64 0)
@@ -45543,7 +45546,7 @@
                                     fresh-var
                                     (lower-tl-alloc-symbol)
                                     (One new-bytes)
-                                    (U64)))
+                                    ir.ty-u64))
                                 old-buf
                                 (& (Var fresh-var))
                                 (& old-len)
@@ -47397,7 +47400,7 @@
                 mark-var
                 (lower-tl-region-mark-symbol)
                 (ir.CompilerIrCallArgs.Nil)
-                (ast.AstType.U64)))]
+                ir.ty-u64))]
           [region-env : sym_i64_env.SymI64Env
             (sym_i64_env.sym-i64-bind-id scope.env hidden-name-id mark-var)]
           [region-type-env : tc_core.TcTypeEnv
@@ -47428,7 +47431,7 @@
                             (lower-tl-region-reset-symbol)
                             (ir.CompilerIrCallArgs.One
                               (ir.CompilerIrValue.Var mark-var))
-                            (ast.AstType.Unit)))
+                            ir.ty-unit))
                         value
                         body-ty))]))]))])))
 
@@ -47512,7 +47515,7 @@
               saved-var
               (lower-tl-arena-current-symbol)
               ir.CompilerIrCallArgs.Nil
-              (ast.AstType.I64)))]
+              ir.ty-i64))]
         [source-arena-ty : ast.AstType
           (match (lower-query-with-visible-lifetimes
             scope.type-env
@@ -47852,7 +47855,7 @@
                     ir.CompilerIrBinOp.Eq
                     canonical-value
                     (ir.CompilerIrValue.Var enclosing-var)
-                    (ast.AstType.I64)))]
+                    ir.ty-i64))]
               (match (lower-state-fresh-label eq-state "escape_entry_alias")
                 [(Label alias-label-state alias-label)
                   (match (lower-state-fresh-label
@@ -48043,7 +48046,7 @@
                       else-value
                       else-end-label
                       (& (ir.compiler-ir-phi-input-seq-empty)))))
-                expr-ir-ty))
+                (ir.ty-id expr-ir-ty)))
             (Var var-id)
             expr-ty))])))
 
@@ -54437,7 +54440,7 @@
     (Expr
       (lower-state-emit
         state
-        (VectorLoad v data-ptr index lanes (ast.clone-ast-type elem-ty)))
+        (VectorLoad v data-ptr index lanes (ir.ty-id elem-ty)))
       (Var v)
       (ast.clone-ast-type elem-ty))))
 
@@ -54927,7 +54930,7 @@
   (let
     [v : i64 (lower-fresh-var-id state)]
     (Expr
-      (lower-state-emit state (BinOp v op (deref left) (deref right) (I64)))
+      (lower-state-emit state (BinOp v op (deref left) (deref right) ir.ty-i64))
       (Var v)
       (Bool))))
 
@@ -54977,7 +54980,12 @@
     (Expr
       (lower-state-emit
         state
-        (BinOp v (Le) (Var index-var) (I64 (- 9223372036854775807 lanes)) (U64)))
+        (BinOp
+          v
+          (Le)
+          (Var index-var)
+          (I64 (- 9223372036854775807 lanes))
+          ir.ty-u64))
       (Var v)
       (Bool))))
 
@@ -55060,9 +55068,7 @@
   (let
     [v : i64 (lower-fresh-var-id state)]
     (Expr
-      (lower-state-emit
-        state
-        (VectorReduce v op src lanes (ast.clone-ast-type elem-ty)))
+      (lower-state-emit state (VectorReduce v op src lanes (ir.ty-id elem-ty)))
       (Var v)
       (ast.clone-ast-type elem-ty))))
 
@@ -55212,7 +55218,7 @@
           kernel.vector-op
           (Var vector-acc-var)
           kernel.lanes
-          (ast.clone-ast-type elem-ty)))]
+          (ir.ty-id elem-ty)))]
     (match kernel.op
       [(Sum)
         (let
@@ -55225,7 +55231,7 @@
                 Add
                 (Var acc-var)
                 (Var reduced-var)
-                (ast.clone-ast-type elem-ty)))
+                (ir.ty-id elem-ty)))
             (Mov acc-var (Var updated-var) (ast.clone-ast-type elem-ty))))]
       ;; Every min/max lane was initialized with acc-var, so the horizontal
       ;; result already contains the scalar seed.
@@ -55243,12 +55249,7 @@
     (lower-state-emit
       (lower-state-emit
         state
-        (BinOp
-          inc-var
-          Add
-          (Var index-var)
-          (I64 1)
-          (ast.clone-ast-type (& index-ty))))
+        (BinOp inc-var Add (Var index-var) (I64 1) (ir.ty-id index-ty)))
       (Mov index-var (Var inc-var) index-ty))))
 
 (define (lower-spmd-ensure-ir-var
@@ -57411,7 +57412,7 @@
               s
               (lower-state-emit
                 s
-                (BinOp pv Add (Var map-site.index-var) (I64 offset) (I64))))
+                (BinOp pv Add (Var map-site.index-var) (I64 offset) ir.ty-i64)))
             (set! piece-index-var pv)))
         (let
           [piece-site : LowerVectorMapSite
@@ -57504,7 +57505,7 @@
               s
               (lower-state-emit
                 s
-                (BinOp cv Add (Var map-site.index-var) (I64 lane) (I64))))
+                (BinOp cv Add (Var map-site.index-var) (I64 lane) ir.ty-i64)))
             (set! cur-var cv)))
         (match (lower-emit-vector-map-value
           map-site
@@ -57898,7 +57899,7 @@
                       Sub
                       (Var cur-idx)
                       (Var map-site.gang-index-var)
-                      (I64)))
+                      ir.ty-i64))
                   offsets-var
                   (Var lane-var)
                   (& (I64)))
@@ -58183,7 +58184,7 @@
                               Add
                               (Var map-site.gang-index-var)
                               selector-value
-                              (I64)))
+                              ir.ty-i64))
                           elem-ty
                           source
                           (& (Scalar source-index-var active-lanes))
@@ -58435,9 +58436,9 @@
                 (lower-state-emit
                   (lower-state-emit
                     s
-                    (BinOp inc-var Add (Var tail-var) (I64 1) (I64)))
+                    (BinOp inc-var Add (Var tail-var) (I64 1) ir.ty-i64))
                   (Mov tail-var (Var inc-var) (I64)))
-                (BinOp lane-inc-var Add (Var tail-lane-var) (I64 1) (I64)))
+                (BinOp lane-inc-var Add (Var tail-lane-var) (I64 1) ir.ty-i64))
               (Mov tail-lane-var (Var lane-inc-var) (I64)))
             (Jump header-label)
             exit-label)
@@ -62707,7 +62708,7 @@
               s
               (lower-state-emit
                 s
-                (BinOp pv (Add) (Var m.site.index-var) (I64 offset) (I64))))
+                (BinOp pv (Add) (Var m.site.index-var) (I64 offset) ir.ty-i64)))
             (set! piece-index-var pv)))
         (when
           has-active
@@ -63238,12 +63239,7 @@
         (lower-spmd-branch-to-body
           (lower-state-emit
             s
-            (BinOp
-              cond-var
-              Lt
-              (Var index-var)
-              end-value
-              (ast.clone-ast-type (& index-ty))))
+            (BinOp cond-var Lt (Var index-var) end-value (ir.ty-id index-ty)))
           (Var cond-var)
           body-label
           exit-label))
@@ -64946,7 +64942,7 @@
   [ty : ast.AstType]) : i64
   (let
     [var : i64 (lower-fresh-var-id state)]
-    (lower-state-emit state (BinOp var op left right ty))
+    (lower-state-emit state (BinOp var op left right (ir.ty-id ty)))
     var))
 
 (define (lower-spmd-hold-value
@@ -65815,10 +65811,10 @@
       [length (lower-fresh-var-id s)]
       [minus-one
         (lower-built-value (lower-emit-binop s (Sub) (Var bits) (I64 1) (U64)))]
-      (lower-state-emit s (BinOp low (BitAnd) neg (Var bits) (U64)))
+      (lower-state-emit s (BinOp low (BitAnd) neg (Var bits) ir.ty-u64))
       (lower-state-emit s (UnOp length (BitLength) (Var low) (U64)))
-      (lower-state-emit s (BinOp lane-var (Sub) (Var length) (I64 1) (I64)))
-      (lower-state-emit s (BinOp bits (BitAnd) (Var bits) minus-one (U64))))
+      (lower-state-emit s (BinOp lane-var (Sub) (Var length) (I64 1) ir.ty-i64))
+      (lower-state-emit s (BinOp bits (BitAnd) (Var bits) minus-one ir.ty-u64)))
     (LowerActiveLoop lane-var low header exit)))
 
 (defstruct LowerLaneCapture
@@ -65899,7 +65895,7 @@
         [index-var (lower-fresh-var-id s)]
         (lower-state-emit
           s
-          (BinOp index-var (Add) (Var base) (Var lane-var) (I64)))
+          (BinOp index-var (Add) (Var base) (Var lane-var) ir.ty-i64))
         (set!
           scalar-env
           (sym_i64_env.sym-i64-bind-id scalar-env index-name index-var)))
@@ -65915,7 +65911,7 @@
                 (BitTestNe)
                 (lower-ir-copy-value (& capture.home))
                 (Var loop.low)
-                (U64)))
+                ir.ty-u64))
             (let
               [addr
                 (lower-built-value
@@ -66061,7 +66057,7 @@
       [end-bit
         (lower-built-value
           (lower-emit-binop s (ShlU64) (I64 1) remaining (U64)))]
-      (lower-state-emit s (BinOp bits (Sub) end-bit (I64 1) (U64))))
+      (lower-state-emit s (BinOp bits (Sub) end-bit (I64 1) ir.ty-u64)))
     (lower-spmd-jump-to s ready)
     (Var bits)))
 
@@ -66137,7 +66133,7 @@
               [logical (lower-fresh-var-id s)]
               (lower-state-emit
                 s
-                (BinOp logical (Add) (Var base) (Var loop.lane) (I64)))
+                (BinOp logical (Add) (Var base) (Var loop.lane) ir.ty-i64))
               (set! (deref data).serialized-lane loop.lane)
               (lower-expr-id
                 (LowerExprScope
@@ -66184,7 +66180,7 @@
               (set! (deref after-data).serialized-width 1)
               (lower-state-emit
                 after
-                (BinOp base (Add) (Var base) (I64 lanes) (I64)))
+                (BinOp base (Add) (Var base) (I64 lanes) ir.ty-i64))
               (Ok
                 (Expr
                   (lower-spmd-branch-to-exit after more run exit)
@@ -67635,7 +67631,7 @@
                 (Expr
                   (lower-state-emit
                     allocated
-                    (Phi var-id phi-inputs expr-ir-ty))
+                    (Phi var-id phi-inputs (ir.ty-id expr-ir-ty)))
                   (Var var-id)
                   expr-ty))])]))))
 
@@ -68654,7 +68650,7 @@
             ir.CompilerIrBinOp.Eq
             (ir.CompilerIrValue.Var tag-var)
             (ir.CompilerIrValue.I64 variant-index)
-            (ast.AstType.I64)))
+            ir.ty-i64))
         (if proof?
           (ir.CompilerIrInstr.TotalEnumBranch
             (ir.CompilerIrValue.Var eq-var)
@@ -69444,7 +69440,7 @@
               [emitted : LowerState
                 (lower-state-emit
                   allocated
-                  (ir.CompilerIrInstr.Phi var-id inputs phi-ty))]
+                  (ir.CompilerIrInstr.Phi var-id inputs (ir.ty-id phi-ty)))]
               (set!
                 current
                 (if view-place?
@@ -69904,7 +69900,7 @@
                     Eq
                     (Var layout.tag-var)
                     (I64 (csym.compiler-registry-handle-child-index handle))
-                    (I64)))]
+                    ir.ty-i64))]
               (match (lower-state-fresh-label eq-state "match_arm")
                 [(Label body-label-state body-label)
                   (match (lower-state-fresh-label
@@ -70415,10 +70411,11 @@
                           (TailCallIndirect
                             func-value
                             (ir.compiler-ir-call-args-from-seq (& tail-values))
-                            (lower-tail-call-physical-return-type
-                              scope.ctx
-                              ret-ty
-                              sret-var))
+                            (ir.ty-id
+                              (lower-tail-call-physical-return-type
+                                scope.ctx
+                                ret-ty
+                                sret-var)))
                           origin-id))]
                     [(Err message) (Err message)])]
                 [(Err message) (Err message)])]))
@@ -70617,7 +70614,7 @@
                                       call-name
                                       (ir.compiler-ir-call-args-from-seq
                                         sret-values)
-                                      (ast.AstType.U64))
+                                      ir.ty-u64)
                                     origin)]
                                 [writeback-state : LowerState
                                   (lower-apply-arg-writebacks
@@ -71549,10 +71546,11 @@
                           (ir.CompilerIrInstr.TailCall
                             target-id
                             (ir.compiler-ir-call-args-from-seq (& tail-values))
-                            (lower-tail-call-physical-return-type
-                              scope.ctx
-                              ret-ty
-                              sret-var))
+                            (ir.ty-id
+                              (lower-tail-call-physical-return-type
+                                scope.ctx
+                                ret-ty
+                                sret-var)))
                           origin-id)))]
                   [(ResultLowerArgs.Err message) (ResultLowerState.Err message)])]
               [(ResultLowerArgs.Err message) (ResultLowerState.Err message)])]
@@ -75468,7 +75466,7 @@
           ;; The atomic primitive returns a machine word. Retype it to the exact
           ;; checked dispatch signature before the indirect call so ABI lowering
           ;; never has to infer the signature from an untyped cache word.
-          (Cast base (Var cached-word-var) (I64) fn-ty)
+          (Cast base (Var cached-word-var) ir.ty-i64 (ir.ty-id fn-ty))
           (ir.ir-instr-call-indirect
             (+ base 1)
             (Var base)
@@ -75484,7 +75482,7 @@
             ;; The atomic primitive returns a machine word. Retype it to the exact
             ;; checked dispatch signature before the indirect call so ABI lowering
             ;; never has to infer the signature from an untyped cache word.
-            (Cast base (Var cached-word-var) (I64) fn-ty)
+            (Cast base (Var cached-word-var) ir.ty-i64 (ir.ty-id fn-ty))
             (ir.ir-instr-call-indirect
               (+ base 1)
               (Var base)
@@ -75524,10 +75522,10 @@
               (GlobalAddr cache-name)
               (I64 0)
               (Function fn-name))))
-        (I64)))
+        ir.ty-i64))
     (ir.compiler-ir-instr-builder-push!
       (&mut instrs)
-      (ir.CompilerIrInstr.BinOp (+ base 1) Ne (Var base) (I64 0) (I64)))
+      (ir.CompilerIrInstr.BinOp (+ base 1) Ne (Var base) (I64 0) ir.ty-i64))
     (ir.compiler-ir-instr-builder-push!
       (&mut instrs)
       (ir.ir-instr-select
@@ -75543,8 +75541,8 @@
       (ir.CompilerIrInstr.Cast
         (+ base 3)
         (Var (+ base 2))
-        (I64)
-        (ast.clone-ast-type fn-ty)))
+        ir.ty-i64
+        (ir.ty-id fn-ty)))
     (ir.compiler-ir-instr-builder-push!
       (&mut instrs)
       (ir.ir-instr-call-indirect
@@ -75567,8 +75565,8 @@
         cached-word-var
         cbi.compiler-builtin-id-tl-atomic-i64-load-ptr
         (One (GlobalAddr cache-name))
-        (I64))
-      (BinOp cached-nonzero-var Ne (Var cached-word-var) (I64 0) (I64))
+        ir.ty-i64)
+      (BinOp cached-nonzero-var Ne (Var cached-word-var) (I64 0) ir.ty-i64)
       (Branch
         (Var cached-nonzero-var)
         (ir.compiler-ir-label "cached")
@@ -75618,7 +75616,7 @@
         check-label
         (ir.compiler-ir-instr-seq3
           (CpuId max-leaf-var (I64 0) (I64 0) 0)
-          (BinOp max-ok-var Ge (Var max-leaf-var) (I64 7) (I64))
+          (BinOp max-ok-var Ge (Var max-leaf-var) (I64 7) ir.ty-i64)
           (Branch (Var max-ok-var) osxsave-label fallback-label))))
     (ir.compiler-ir-block-builder-push!
       (&mut blocks)
@@ -75631,13 +75629,13 @@
             BitAnd
             (Var leaf1-ecx-var)
             (I64 lower-dispatch-leaf1-ecx-required-feature-mask)
-            (I64))
+            ir.ty-i64)
           (BinOp
             osxsave-ok-var
             Eq
             (Var osxsave-mask-var)
             (I64 lower-dispatch-leaf1-ecx-required-feature-mask)
-            (I64))
+            ir.ty-i64)
           (Branch (Var osxsave-ok-var) xcr0-label fallback-label))))
     (ir.compiler-ir-block-builder-push!
       (&mut blocks)
@@ -75645,8 +75643,8 @@
         xcr0-label
         (ir.compiler-ir-instr-seq4
           (Xgetbv xcr0-var (I64 0))
-          (BinOp xcr0-mask-var BitAnd (Var xcr0-var) (I64 xcr0-mask) (I64))
-          (BinOp xcr0-ok-var Eq (Var xcr0-mask-var) (I64 xcr0-mask) (I64))
+          (BinOp xcr0-mask-var BitAnd (Var xcr0-var) (I64 xcr0-mask) ir.ty-i64)
+          (BinOp xcr0-ok-var Eq (Var xcr0-mask-var) (I64 xcr0-mask) ir.ty-i64)
           (Branch (Var xcr0-ok-var) leaf7-label fallback-label))))
     (ir.compiler-ir-block-builder-push!
       (&mut blocks)
@@ -75659,13 +75657,13 @@
             BitAnd
             (Var leaf7-ebx-var)
             (I64 feature-mask)
-            (I64))
+            ir.ty-i64)
           (BinOp
             feature-ok-var
             Eq
             (Var feature-mask-var)
             (I64 feature-mask)
-            (I64))
+            ir.ty-i64)
           (Branch (Var feature-ok-var) select-label fallback-label))))
     (ir.compiler-ir-block-builder-append-list! (&mut blocks) tail)
     (ir.compiler-ir-block-builder-to-list blocks)))

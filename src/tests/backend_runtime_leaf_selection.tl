@@ -60,7 +60,7 @@
                 alias
                 source))
             (Nil)
-            (Unit))]
+            ir.ty-unit)]
         (be_data.compiler-backend-runtime-index-instr (&mut index) (& instr))))
     (when
       (and (>= mode 4) (<= mode 6))
@@ -75,7 +75,7 @@
     (when
       (= mode 7)
       (let
-        [instr : ir.CompilerIrInstr (TailCall alias (Nil) (Unit))]
+        [instr : ir.CompilerIrInstr (TailCall alias (Nil) ir.ty-unit)]
         (be_data.compiler-backend-runtime-index-instr (&mut index) (& instr))))
     (test.assert-i64-eq
       (be_data.compiler-backend-runtime-used-leaf-mask

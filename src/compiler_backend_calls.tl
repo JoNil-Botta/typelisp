@@ -7461,7 +7461,7 @@
                 unit
                 (be_state.compiler-backend-phi-copy-push!
                   (&mut out)
-                  (Copy dst (Value value) ty)))
+                  (Copy dst (Value value) (compiler_ir_types.ir-ty ty))))
               (+= i 1)]
             [(Err text)
               (set! failed true)
@@ -11908,22 +11908,25 @@
                       (or
                         (= default-label label)
                         (compiler-backend-switch-cases-contain-label?
-                          cases
+                          (& (deref cases))
                           label))
                       (return false))]
                   [(TotalEnumSwitch _ base cases default-label trap-label)
                     (when
-                      (compiler-backend-switch-cases-contain-label? cases label)
+                      (compiler-backend-switch-cases-contain-label?
+                        (& (deref cases))
+                        label)
                       (return false))
                     (when
                       (= default-label label)
                       (if (and
                         (= base 0)
                         (>
-                          (be_facts.compiler-backend-switch-case-count cases)
+                          (be_facts.compiler-backend-switch-case-count
+                            (& (deref cases)))
                           0)
                         (be_facts.compiler-backend-switch-cases-contiguous-from?
-                          cases
+                          (& (deref cases))
                           0)
                         (= trap-label label))
                         (set! saw-total-switch true)
@@ -12829,8 +12832,9 @@
       (and
         (= name cbi.compiler-builtin-id-tl-alloc)
         (match zero
-          [(Call _ zero-name (Two pair) (Unit))
+          [(Call _ zero-name (Two pair) ty)
             (and
+              (= ty compiler_ir_types.ty-unit)
               (= zero-name cbi.compiler-builtin-id-tl-array-zero)
               (match (& pair.first)
                 [(Var buf) (= buf dst)]
@@ -12907,7 +12911,7 @@
                                   dst
                                   cbi.compiler-builtin-id-tl-alloc-zeroed
                                   (One size)
-                                  (U64)))
+                                  compiler_ir_types.ty-u64))
                               (set! j (+ j 2))]
                             [_ (set! j (+ j 1))])
                           (begin

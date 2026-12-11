@@ -7807,9 +7807,9 @@
                                     [(Cast _ _ from-ty to-ty)
                                       (if (and
                                         (be_operand.compiler-backend-intlike-scalar-type?
-                                          from-ty)
+                                          (compiler_ir_types.ty& from-ty))
                                         (be_operand.compiler-backend-float-type?
-                                          to-ty))
+                                          (compiler_ir_types.ty& to-ty)))
                                         1
                                         2)]
                                     [_ 2])]

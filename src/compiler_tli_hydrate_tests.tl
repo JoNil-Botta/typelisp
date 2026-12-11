@@ -1613,7 +1613,7 @@
             0
             callee
             (ir.CompilerIrCallArgs.Nil)
-            (ast.AstType.I64))
+            ir.ty-i64)
           (ir.CompilerIrInstr.Return
             (ir.CompilerIrMaybeValue.Some (ir.CompilerIrValue.Var 0))))))
     (ir.CompilerIrFunctionAbi.Ordinary)

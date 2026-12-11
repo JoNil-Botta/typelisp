@@ -364,7 +364,7 @@
         ptr-v
         (ir.CompilerIrValue.Var ctx-var)
         (ir.CompilerIrValue.I64 slot)
-        (ast.AstType.U64)))
+        ir.ty-u64))
     (ir.compiler-ir-instr-builder-push!
       out
       (ir.CompilerIrInstr.Load dst (ir.CompilerIrValue.Var ptr-v) ty))))
@@ -414,7 +414,7 @@
         ptr-v
         (ir.CompilerIrValue.Var ctx-addr)
         (ir.CompilerIrValue.I64 slot)
-        (ast.AstType.U64)))
+        ir.ty-u64))
     (ir.compiler-ir-instr-builder-push!
       out
       (ir.CompilerIrInstr.StorePtr (ir.CompilerIrValue.Var ptr-v) val ty))))
@@ -1198,7 +1198,7 @@
                   [(Call _ cname args call-ty)
                     (when
                       (and
-                        (not (ipa-never-type? call-ty))
+                        (not (ipa-never-type? (ir.ty& call-ty)))
                         (ipa-pack-call-args-non-sret? args))
                       (let
                         [g : i64
@@ -1547,7 +1547,9 @@
                                         [(Call _ cname args call-ty)
                                           (when
                                             (and
-                                              (not (ipa-never-type? call-ty))
+                                              (not
+                                                (ipa-never-type?
+                                                  (ir.ty& call-ty)))
                                               (ipa-pack-call-args-non-sret?
                                                 args))
                                             (let
@@ -1776,14 +1778,14 @@
                                         dst
                                         csym
                                         nargs
-                                        (ast.ty-node-persist ty)))]
+                                        ty))]
                                   [(TailCall _ _ ty)
                                     (ir.compiler-ir-instr-builder-push!
                                       (&mut out)
                                       (ir.CompilerIrInstr.TailCall
                                         csym
                                         nargs
-                                        (ast.ty-node-persist ty)))]
+                                        ty))]
                                   [_ unit])
                                 (set! rewrote? true)))))]
                       [_ unit])
@@ -2573,7 +2575,7 @@
                 call-dst
                 (array-ref plan.fn-clone-sym f)
                 (ipa-pack-call-args ctx-addr mask (& pargs))
-                (ast.ty-node-persist ret)))
+                (ir.ty-id ret)))
             (match ret
               [(ast.AstType.Never) unit]
               [(ast.AstType.Unit)
@@ -2713,7 +2715,7 @@
                           grp.ctx-addr-var
                           (array-ref plan.fn-mask f)
                           args)
-                        (ast.ty-node-persist call-ty)))]
+                        call-ty))]
                   [_
                     (ir.compiler-ir-instr-builder-push!
                       (&mut out)
@@ -2796,7 +2798,7 @@
                           [(Call _ cal-sym args call-ty)
                             (when
                               (and
-                                (not (ipa-never-type? call-ty))
+                                (not (ipa-never-type? (ir.ty& call-ty)))
                                 (ipa-pack-call-args-non-sret? args))
                               (let
                                 [f : i64

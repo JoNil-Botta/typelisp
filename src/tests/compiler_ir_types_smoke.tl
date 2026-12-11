@@ -1106,7 +1106,7 @@
             (I64 10)
             (compiler_ir_types.compiler-ir-label "ok"))
           (compiler-ir-types-smoke-instr-seq-prepend
-            (BinOp 8 (Add) (Var 7) (I64 1) (I64))
+            (BinOp 8 (Add) (Var 7) (I64 1) compiler_ir_types.ty-i64)
             (compiler-ir-types-smoke-instr-seq-prepend
               (Return (Some (Var 8)))
               (compiler_ir_types.compiler-ir-instr-seq-empty)))))]
@@ -3130,15 +3130,27 @@
     [(= index 1) (Mov 1 (operand-var 10) (I64))]
     [(= index 2) (Alloc 1 (I64))]
     [(= index 3) (AddrOf 1 50 0)]
-    [(= index 4) (Gep 1 (operand-var 10) (operand-var 11) (I64))]
+    [(= index 4)
+      (Gep 1 (operand-var 10) (operand-var 11) compiler_ir_types.ty-i64)]
     [(= index 5) (Load 1 (operand-var 10) (I64))]
     [(= index 6) (StoreOwned (operand-var 10) (operand-var 11) (I64))]
     [(= index 7) (StorePtr (operand-var 10) (operand-var 11) (I64))]
     [(= index 8) (CopyBytes (operand-var 10) (operand-var 11) 4)]
     [(= index 9) (BoundsCheck (operand-var 10) (operand-var 11) 70)]
-    [(= index 10) (Cast 1 (operand-var 10) (I64) (I64))]
-    [(= index 11) (Bitcast 1 (operand-var 10) (I64) (I64))]
-    [(= index 12) (BinOp 1 (Add) (operand-var 10) (operand-var 11) (I64))]
+    [(= index 10)
+      (Cast
+        1
+        (operand-var 10)
+        compiler_ir_types.ty-i64
+        compiler_ir_types.ty-i64)]
+    [(= index 11)
+      (Bitcast
+        1
+        (operand-var 10)
+        compiler_ir_types.ty-i64
+        compiler_ir_types.ty-i64)]
+    [(= index 12)
+      (BinOp 1 (Add) (operand-var 10) (operand-var 11) compiler_ir_types.ty-i64)]
     [(= index 13) (UnOp 1 (Neg) (operand-var 10) (I64))]
     [(= index 14) (LaneId 1 4 (I64))]
     [(= index 15) (Splat 1 (operand-var 10) 4 (I64))]
@@ -3158,7 +3170,8 @@
         (operand-var 11)
         4
         (I64))]
-    [(= index 18) (VectorReduce 1 (Sum) (operand-var 10) 4 (I64))]
+    [(= index 18)
+      (VectorReduce 1 (Sum) (operand-var 10) 4 compiler_ir_types.ty-i64)]
     [(= index 19)
       (compiler_ir_types.ir-instr-vector-compare
         1
@@ -3178,7 +3191,13 @@
         (operand-var 12)
         4
         (I64))]
-    [(= index 24) (VectorLoad 1 (operand-var 10) (operand-var 11) 4 (I64))]
+    [(= index 24)
+      (VectorLoad
+        1
+        (operand-var 10)
+        (operand-var 11)
+        4
+        compiler_ir_types.ty-i64)]
     [(= index 25)
       (compiler_ir_types.ir-instr-vector-store
         (operand-var 10)
@@ -3239,7 +3258,7 @@
         (compiler_ir_types.compiler-ir-call-args-two
           (operand-var 10)
           (operand-var 11))
-        (I64))]
+        compiler_ir_types.ty-i64)]
     [(= index 38)
       (compiler_ir_types.ir-instr-call-indirect
         1
@@ -3291,7 +3310,7 @@
         (compiler_ir_types.compiler-ir-call-args-two
           (operand-var 10)
           (operand-var 11))
-        (I64))]
+        compiler_ir_types.ty-i64)]
     [(= index 44) (Store 0 (operand-var 10) (I64))]
     [(= index 45) (Jump 70)]
     [(= index 46) (Branch (operand-var 10) 70 71)]
@@ -3308,7 +3327,7 @@
               (operand-var 11)
               71
               (& (compiler_ir_types.compiler-ir-phi-input-seq-empty)))))
-        (I64))]
+        compiler_ir_types.ty-i64)]
     [(= index 50)
       (Pack
         1
@@ -3323,18 +3342,24 @@
         (compiler_ir_types.compiler-ir-call-args-two
           (operand-var 11)
           (operand-var 12))
-        (I64))]
+        compiler_ir_types.ty-i64)]
     [(= index 53)
       (Switch
         (operand-var 10)
         4
-        (compiler_ir_types.compiler-ir-switch-case-seq2 (Case 0 70) (Case 1 71))
+        (box
+          (compiler_ir_types.compiler-ir-switch-case-seq2
+            (Case 0 70)
+            (Case 1 71)))
         72)]
     [(= index 54)
       (TotalEnumSwitch
         (operand-var 10)
         4
-        (compiler_ir_types.compiler-ir-switch-case-seq2 (Case 0 70) (Case 1 71))
+        (box
+          (compiler_ir_types.compiler-ir-switch-case-seq2
+            (Case 0 70)
+            (Case 1 71)))
         72
         73)]
     [else (Jump 0)]))
@@ -3481,9 +3506,15 @@
   (and
     (compiler-ir-effect-is? (Mov 0 (I64 1) (I64)) Pure)
     (compiler-ir-effect-is? (AddrOf 1 0 0) Pure)
-    (compiler-ir-effect-is? (Gep 2 (Var 1) (I64 0) (I64)) Pure)
-    (compiler-ir-effect-is? (Cast 3 (Var 2) (I64) (I32)) Pure)
-    (compiler-ir-effect-is? (BinOp 4 (Add) (Var 2) (I64 1) (I64)) Pure)
+    (compiler-ir-effect-is?
+      (Gep 2 (Var 1) (I64 0) compiler_ir_types.ty-i64)
+      Pure)
+    (compiler-ir-effect-is?
+      (Cast 3 (Var 2) compiler_ir_types.ty-i64 (compiler_ir_types.ty-id (I32)))
+      Pure)
+    (compiler-ir-effect-is?
+      (BinOp 4 (Add) (Var 2) (I64 1) compiler_ir_types.ty-i64)
+      Pure)
     (compiler-ir-effect-is? (UnOp 5 (Neg) (Var 4) (I64)) Pure)
     (compiler-ir-effect-is?
       (Phi
@@ -3492,7 +3523,7 @@
           (I64 1)
           (compiler_ir_types.compiler-ir-label "entry")
           (& (compiler_ir_types.compiler-ir-phi-input-seq-empty)))
-        (I64))
+        compiler_ir_types.ty-i64)
       Pure)
     (compiler-ir-effect-is? (Load 7 (Var 1) (I64)) MemoryRead)
     (compiler-ir-effect-is? (Alloc 8 (I64)) MemoryWrite)
@@ -3502,7 +3533,11 @@
       (Store (compiler_ir_types.compiler-ir-test-symbol "global") (I64 3) (I64))
       MemoryWrite)
     (compiler-ir-effect-is?
-      (Call 9 cbi.compiler-builtin-id-tl-region-mark (Nil) (I64))
+      (Call
+        9
+        cbi.compiler-builtin-id-tl-region-mark
+        (Nil)
+        compiler_ir_types.ty-i64)
       MemoryRead)
     (compiler-ir-effect-is? (CpuId 10 (I64 1) (I64 0) 0) CpuProbe)
     (compiler-ir-effect-is? (Xgetbv 11 (I64 0)) CpuProbe)
@@ -3516,7 +3551,7 @@
       (TailCall
         (compiler_ir_types.compiler-ir-test-symbol "fact_loop")
         (compiler_ir_types.compiler-ir-call-args-two (Var 3) (I64 1))
-        (I64))
+        compiler_ir_types.ty-i64)
       ControlFlow)
     (compiler-ir-effect-is?
       (Jump (compiler_ir_types.compiler-ir-label "done"))
@@ -3531,9 +3566,10 @@
       (Switch
         (Var 0)
         1
-        (compiler_ir_types.compiler-ir-switch-case-seq2
-          (Case 1 (compiler_ir_types.compiler-ir-label "one"))
-          (Case 2 (compiler_ir_types.compiler-ir-label "two")))
+        (box
+          (compiler_ir_types.compiler-ir-switch-case-seq2
+            (Case 1 (compiler_ir_types.compiler-ir-label "one"))
+            (Case 2 (compiler_ir_types.compiler-ir-label "two"))))
         (compiler_ir_types.compiler-ir-label "default"))
       ControlFlow)
     (compiler-ir-effect-is? (Return (Some (I64 0))) ControlFlow)))
@@ -3560,7 +3596,9 @@
         4
         (I64))
       Pure)
-    (compiler-ir-effect-is? (VectorReduce 23 (Sum) (Var 22) 4 (I64)) Pure)
+    (compiler-ir-effect-is?
+      (VectorReduce 23 (Sum) (Var 22) 4 compiler_ir_types.ty-i64)
+      Pure)
     (compiler-ir-effect-is?
       (compiler_ir_types.ir-instr-vector-compare
         24
@@ -3577,7 +3615,9 @@
       (compiler_ir_types.ir-instr-select 28 (Var 24) (Var 20) (Var 21) 4 (I64))
       Pure)
     (compiler-ir-effect-is? (TailMask 29 (Var 0) (Var 1) 4) Pure)
-    (compiler-ir-effect-is? (VectorLoad 30 (Var 2) (Var 0) 4 (I64)) MemoryRead)
+    (compiler-ir-effect-is?
+      (VectorLoad 30 (Var 2) (Var 0) 4 compiler_ir_types.ty-i64)
+      MemoryRead)
     (compiler-ir-effect-is?
       (compiler_ir_types.ir-instr-predicated-load
         31
@@ -3708,16 +3748,16 @@
 (define (compiler-ir-display-op-names-ok?) : bool
   (and
     (compiler-ir-renders-as?
-      (VectorReduce 8 Sum (Var 2) 4 (I64))
+      (VectorReduce 8 Sum (Var 2) 4 compiler_ir_types.ty-i64)
       "  %8 = vector_reduce_sum %2 lanes 4 : i64")
     (compiler-ir-renders-as?
-      (VectorReduce 8 Min (Var 2) 4 (I64))
+      (VectorReduce 8 Min (Var 2) 4 compiler_ir_types.ty-i64)
       "  %8 = vector_reduce_min %2 lanes 4 : i64")
     (compiler-ir-renders-as?
-      (VectorReduce 8 Max (Var 2) 4 (I64))
+      (VectorReduce 8 Max (Var 2) 4 compiler_ir_types.ty-i64)
       "  %8 = vector_reduce_max %2 lanes 4 : i64")
     (compiler-ir-renders-as?
-      (VectorReduce 8 LastLane (Var 2) 4 (I64))
+      (VectorReduce 8 LastLane (Var 2) 4 compiler_ir_types.ty-i64)
       "  %8 = vector_reduce_last_lane %2 lanes 4 : i64")
     (compiler-ir-renders-as?
       (compiler_ir_types.ir-instr-vector-prefix 42 Sum (Var 7) (Var 9) 4 (I64))
@@ -3757,7 +3797,7 @@
       (compiler_ir_types.ir-instr-vector-bin-op 2 (Add) (Var 0) (Var 1) 4 (I64))
       "  %2 = vector_add %0, %1 lanes 4 : i64")
     (compiler-ir-renders-as?
-      (VectorReduce 8 (Sum) (Var 2) 4 (I64))
+      (VectorReduce 8 (Sum) (Var 2) 4 compiler_ir_types.ty-i64)
       "  %8 = vector_reduce_sum %2 lanes 4 : i64")
     (compiler-ir-renders-as?
       (compiler_ir_types.ir-instr-vector-compare 3 (Lt) (Var 0) (Var 1) 4 (I64))
@@ -3773,7 +3813,7 @@
       (compiler_ir_types.ir-instr-select 6 (Var 5) (Var 2) (Var 1) 4 (I64))
       "  %6 = select %5, %2, %1 lanes 4 : i64")
     (compiler-ir-renders-as?
-      (VectorLoad 7 (Var 10) (Var 11) 4 (I64))
+      (VectorLoad 7 (Var 10) (Var 11) 4 compiler_ir_types.ty-i64)
       "  %7 = vector_load %10, %11 lanes 4 : i64")
     (compiler-ir-renders-as?
       (compiler_ir_types.ir-instr-vector-store
@@ -3882,7 +3922,7 @@
         (TailCall
           (compiler_ir_types.compiler-ir-test-symbol "fact_loop")
           (compiler_ir_types.compiler-ir-call-args-two (Var 3) (I64 1))
-          (I64))))
+          compiler_ir_types.ty-i64)))
     "  tailcall fact_loop(%3, 1) : i64"))
 
 (define (compiler-ir-switch-render-ok?) : bool
@@ -3892,7 +3932,11 @@
         (Case 4 (compiler_ir_types.compiler-ir-label "four"))
         (Case 5 (compiler_ir_types.compiler-ir-label "five")))]
     [instr : compiler_ir_types.CompilerIrInstr
-      (Switch (Var 9) 4 cases (compiler_ir_types.compiler-ir-label "other"))]
+      (Switch
+        (Var 9)
+        4
+        (box cases)
+        (compiler_ir_types.compiler-ir-label "other"))]
     (compiler-ir-renders-as?
       instr
       "  switch %9 base 4 [4:four, 5:five] default other")))
@@ -4625,7 +4669,7 @@
         (Phi
           1
           (compiler_ir_types.clone-compiler-ir-phi-input-seq (& inputs))
-          (I64)))
+          compiler_ir_types.ty-i64))
         [(Phi _ cloned-inputs _) cloned-inputs]
         [_ (compiler_ir_types.compiler-ir-phi-input-seq-empty)])]
     [tail : compiler_ir_types.CompilerIrPhiInputSeq
@@ -4687,9 +4731,10 @@
           (Switch
             (I64 0)
             0
-            (compiler_ir_types.clone-compiler-ir-switch-case-seq (& cases))
+            (box
+              (compiler_ir_types.clone-compiler-ir-switch-case-seq (& cases)))
             (compiler_ir_types.compiler-ir-label "default")))
-          [(Switch _ _ cloned-cases _) cloned-cases]
+          [(Switch _ _ cloned-cases _) (deref cloned-cases)]
           [_ (compiler-ir-switch-case-seq-empty)])]
       (and
         (= (compiler_ir_types.compiler-ir-switch-case-seq-count cases) 2)
@@ -4903,7 +4948,7 @@
           2
           (compiler_ir_types.CompilerIrValue.Var 1)
           (compiler_ir_types.CompilerIrValue.I64 8)
-          (ast.AstType.I64)))]
+          compiler_ir_types.ty-i64))]
     [address : compiler_ir_types.CompilerIrInstrSeq
       (compiler_ir_types.compiler-ir-instr-seq2
         (compiler_ir_types.CompilerIrInstr.Mov
@@ -5071,7 +5116,7 @@
             (compiler-ir-smoke-symbol-id "frame_test_callee")
             (compiler_ir_types.CompilerIrCallArgs.One
               (compiler_ir_types.CompilerIrValue.Var 0))
-            (ast.AstType.I64))
+            compiler_ir_types.ty-i64)
           (compiler_ir_types.CompilerIrInstr.Return
             (compiler_ir_types.CompilerIrMaybeValue.Some
               (compiler_ir_types.CompilerIrValue.Var 2)))))
@@ -5112,7 +5157,7 @@
         shl-u8
         (compiler_ir_types.CompilerIrValue.Var 11)
         (compiler_ir_types.CompilerIrValue.I64 3)
-        (ast.AstType.U64))]
+        compiler_ir_types.ty-u64)]
     [short : compiler_ir_types.CompilerIrShortVarUses
       (compiler_ir_types.compiler-ir-instr-short-var-uses (& binop))]
     (and
@@ -5180,7 +5225,7 @@
               (compiler_ir_types.CompilerIrValue.I64 7)
               (compiler_ir_types.compiler-ir-label "bb2")
               (& (compiler_ir_types.compiler-ir-phi-input-seq-empty)))))))
-    (ast.AstType.I64)))
+    compiler_ir_types.ty-i64))
 
 ;; Verify Phi operand roles from `compiler-ir-instr-uses-into!` and
 ;; `compiler-ir-instr-symbol-uses-into!` match `compiler-ir-instr-visit-uses`.

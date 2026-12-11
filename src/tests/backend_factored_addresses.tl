@@ -79,7 +79,7 @@
             assignments))))
     (set!
       (array-ref slots 0)
-      (ir.CompilerIrInstr.BinOp 2 (Mul) (Var 0) rhs (ast.clone-ast-type (& ty))))
+      (ir.CompilerIrInstr.BinOp 2 (Mul) (Var 0) rhs (ir.ty-id ty)))
     (set!
       (array-ref slots 1)
       (if (= mode 14)
@@ -91,7 +91,7 @@
             (if (= mode 4)
               0
               2))
-          elem)))
+          (ir.ty-id elem))))
     (set! (array-ref slots 2) (ir.CompilerIrInstr.Mov 4 (Var 3) (I64)))
     (set!
       (array-ref slots 3)

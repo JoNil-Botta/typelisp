@@ -681,7 +681,7 @@
         (and (var-ok? d vars) (var-ok? src vars) (>= (+ (- src w) 1) 0)))]
     [(Phi d inputs ty)
       (when
-        (or (not (var-ok? d vars)) (= (ty-of bases pi ty true) 0))
+        (or (not (var-ok? d vars)) (= (ty-of bases pi (ir.ty& ty) true) 0))
         (return false))
       (for [k (it.range 0 inputs.len)]
         (unless
@@ -691,9 +691,9 @@
     [(Call d name args ty)
       (and
         (var-ok? d vars)
-        (call-ok? bases tp st plan pi vars has-spans? name args ty))]
+        (call-ok? bases tp st plan pi vars has-spans? name args (ir.ty& ty)))]
     [(TailCall name args ty)
-      (call-ok? bases tp st plan pi vars has-spans? name args ty)]
+      (call-ok? bases tp st plan pi vars has-spans? name args (ir.ty& ty))]
     [(Store g v ty)
       (and
         (sval-ok? v vars)
@@ -701,7 +701,7 @@
         (not (bs.compiler-backend-inline-aggregate-global? st g)))]
     [(BinOp d op l r ty)
       (let
-        [t : i64 (ty-of bases pi ty false)]
+        [t : i64 (ty-of bases pi (ir.ty& ty) false)]
         (and
           (var-ok? d vars)
           (val-ok? l vars)
@@ -733,7 +733,7 @@
       (and (ptr-ok? p vars) (sval-ok? v vars) (gtok? bases pi ty))]
     [(Gep d base off ety)
       (let
-        [esz : i64 (bo.compiler-backend-type-size bases ety)]
+        [esz : i64 (bo.compiler-backend-type-size bases (ir.ty& ety))]
         (and
           (var-ok? d vars)
           (> esz 0)
@@ -745,13 +745,13 @@
     [(Cast d s fty tty)
       (and
         (var-ok? d vars)
-        (tok? bases pi fty)
-        (tok? bases pi tty)
+        (tok? bases pi (ir.ty& fty))
+        (tok? bases pi (ir.ty& tty))
         (val-ok? s vars))]
     [(Bitcast d s fty tty)
       (let
-        [ft : i64 (ty-of bases pi fty false)]
-        [tt : i64 (ty-of bases pi tty false)]
+        [ft : i64 (ty-of bases pi (ir.ty& fty) false)]
+        [tt : i64 (ty-of bases pi (ir.ty& tty) false)]
         [fw : i64 (ty-w ft)]
         (and
           (var-ok? d vars)
@@ -809,7 +809,8 @@
   [ins : (& ir.CompilerIrInstr)]) : bool
   (match ins
     [(Mov _ s ty) (and (leaf-ty? bases ty) (not (lit-val? s)))]
-    [(BinOp _ op _ _ ty) (and (leaf-ty? bases ty) (= (divmod-kind op) 0))]
+    [(BinOp _ op _ _ ty)
+      (and (leaf-ty? bases (ir.ty& ty)) (= (divmod-kind op) 0))]
     [(UnOp _ _ _ ty) (leaf-ty? bases ty)]
     [(Select sp) (leaf-ty? bases (& sp.ty))]
     [(Load _ _ ty) (leaf-ty? bases ty)]
@@ -817,12 +818,13 @@
       (and (leaf-ty? bases ty) (not (lit-val? v)))]
     [(Gep _ _ off ety)
       (and
-        (leaf-ty? bases ety)
-        (>= (scale-shift (ty-w (ty-of bases pi ety false))) 0)
+        (leaf-ty? bases (ir.ty& ety))
+        (>= (scale-shift (ty-w (ty-of bases pi (ir.ty& ety) false))) 0)
         (match off
           [(I64 n) (and (>= n (- 0 268435456)) (<= n 268435455))]
           [_ true]))]
-    [(Cast _ _ fty tty) (and (leaf-ty? bases fty) (leaf-ty? bases tty))]
+    [(Cast _ _ fty tty)
+      (and (leaf-ty? bases (ir.ty& fty)) (leaf-ty? bases (ir.ty& tty)))]
     [(Return (Some v)) (not (lit-val? v))]
     [(or (Bitcast _ _ _ _) (Jump _) (Branch _ _ _) (TotalEnumBranch _ _ _)
          (Return _))
@@ -1222,7 +1224,7 @@
                       (&mut uses)
                       (& (array-ref inputs.slots (+ inputs.start k)).value)))
                   (let
-                    [t : i64 (ty-of bases pi ty true)]
+                    [t : i64 (ty-of bases pi (ir.ty& ty) true)]
                     (if (= (bit-and t 128) 0)
                       (unless
                         (note-def! (&mut refs) (&mut written) (&mut tys) d t)
@@ -1261,7 +1263,7 @@
                         [av : ir.CompilerIrValue (call-arg-at args k)]
                         (mark-val! (&mut refs) (&mut uses) (& av)))))
                   (let
-                    [rt : i64 (ty-of bases pi ty true)]
+                    [rt : i64 (ty-of bases pi (ir.ty& ty) true)]
                     (if (= (bit-and rt 128) 0)
                       (unless
                         (note-def! (&mut refs) (&mut written) (&mut tys) d rt)
@@ -1302,17 +1304,19 @@
                       d
                       (ty-of bases pi ty false))
                     (set! ok false))]
-                [(or (Mov d s ty) (UnOp d _ s ty) (Load d s ty) (Cast d s _ ty)
-                     (Bitcast d s _ ty))
-                  (mark-val! (&mut refs) (&mut uses) s)
-                  (unless
-                    (note-def!
-                      (&mut refs)
-                      (&mut written)
-                      (&mut tys)
-                      d
-                      (ty-of bases pi ty false))
-                    (set! ok false))]
+                [(or (Mov d s _) (UnOp d _ s _) (Load d s _) (Cast d s _ _)
+                     (Bitcast d s _ _))
+                  (let
+                    [ty (ir.ir-instr-ty (& (array-ref instrs.slots ii)))]
+                    (mark-val! (&mut refs) (&mut uses) s)
+                    (unless
+                      (note-def!
+                        (&mut refs)
+                        (&mut written)
+                        (&mut tys)
+                        d
+                        (ty-of bases pi ty false))
+                      (set! ok false)))]
                 [(BinOp d op l r ty)
                   (mark-val! (&mut refs) (&mut uses) l)
                   (mark-val! (&mut refs) (&mut uses) r)
@@ -1332,7 +1336,7 @@
                       d
                       (if (ir.compiler-ir-binop-compare? op)
                         65
-                        (ty-of bases pi ty false)))
+                        (ty-of bases pi (ir.ty& ty) false)))
                     (set! ok false))]
                 [(Select sp)
                   (mark-val! (&mut refs) (&mut uses) (& sp.mask))
@@ -1459,12 +1463,12 @@
         (scan-addr regs da base)
         off
         (scan-addr regs da off)
-        (bo.compiler-backend-type-size bases ety))]
+        (bo.compiler-backend-type-size bases (ir.ty& ety)))]
     [(BinOp _ op (Var x) (I64 c) aty)
       (match op
         [(Add)
           ;; A 64-bit add only: a narrower one wraps, which an address does not.
-          (unless (wide-int-ty? aty) (return (no-addr)))
+          (unless (wide-int-ty? (ir.ty& aty)) (return (no-addr)))
           (if (and
             (>= (array-ref regs x) 0)
             (not (array-ref da x).ok)
@@ -2394,7 +2398,7 @@
               [(Phi dst inputs ty)
                 (let
                   [dr : i64 (array-ref ctx.regs dst)]
-                  [t : i64 (ty-of ctx.bases pi ty true)]
+                  [t : i64 (ty-of ctx.bases pi (ir.ty& ty) true)]
                   (when (or (reg-skip? dr) (!= (bit-and t 128) 0)) (continue))
                   (let
                     [found : i64 -1]
@@ -3510,8 +3514,8 @@
           (match (resolve-val ctx csrc)
             [(Var cid)
               (let
-                [ft : i64 (cty ctx pi fty)]
-                [tt : i64 (cty ctx pi tty)]
+                [ft : i64 (cty ctx pi (ir.ty& fty))]
+                [tt : i64 (cty ctx pi (ir.ty& tty))]
                 [cdr : i64 (array-ref ctx.regs cdst)]
                 (when
                   (and
@@ -3580,7 +3584,7 @@
                   [(or (BitTestEq) (BitTestNe)) false]
                   [_ true]))
               (let
-                [ot : i64 (cmp-op-ty ctx pi lhs rhs bty)]
+                [ot : i64 (cmp-op-ty ctx pi lhs rhs (ir.ty& bty))]
                 [w : i64 (ty-w ot)]
                 [cc0 : i64 (cmp-cc op (ty-u? ot))]
                 [rl (resolve-val ctx (& lhs))]
@@ -3688,7 +3692,7 @@
             [else
               (let
                 [ak : i64 (alu-kind op)]
-                [bt : i64 (cty ctx pi bty)]
+                [bt : i64 (cty ctx pi (ir.ty& bty))]
                 [bdr : i64 (array-ref ctx.regs bdst)]
                 (when
                   (and
@@ -3863,8 +3867,9 @@
           [(Var oid) (when (!= oid dst) (return -2))]
           [_ (return -2)])
         (let
-          [addr : MirAddr (try-gep-addr ctx base (& x) ety)]
-          [disp : i64 (* c (bo.compiler-backend-type-size ctx.bases ety))]
+          [addr : MirAddr (try-gep-addr ctx base (& x) (ir.ty& ety))]
+          [disp : i64
+            (* c (bo.compiler-backend-type-size ctx.bases (ir.ty& ety)))]
           (when
             (or (not addr.ok) (not (imm32? (+ addr.disp disp))))
             (return -2))
@@ -5117,7 +5122,7 @@
               (return -1))]
           [_ (return -1)])
         (ok-next (par-flush! b ctx pi (&mut pm) (ctx-free-mask ctx)) ii))]
-    [(or (Mov dst src ty) (Bitcast dst src _ ty))
+    [(Mov dst src ty)
       (let
         [dr : i64 (array-ref ctx.regs dst)]
         [t : i64 (cty ctx pi ty)]
@@ -5127,6 +5132,37 @@
             (match src
               [(Var sid) (ok-next (emit-gcopy! b ctx pi dst sid 0 0) ii)]
               [_ -1])))
+        (when (reg-skip? dr) (return (+ ii 1)))
+        (when (= t 0) (return -1))
+        (if (>= dr 0)
+          (ok-next (load! b ctx pi src t dr) ii)
+          (let
+            [rv (resolve-val ctx src)]
+            [doff : i64 (array-ref ctx.slots dst)]
+            (match rv
+              [(Var sid)
+                (let
+                  [sr : i64 (array-ref ctx.regs sid)]
+                  (when (>= sr 0) (rsp-store-r! b sr doff) (return (+ ii 1))))]
+              [_
+                (match (const-val rv)
+                  [(Some raw)
+                    (let
+                      [imm : i64 (norm-imm raw t)]
+                      (when
+                        (imm32? imm)
+                        (rsp-store-i! b imm doff)
+                        (return (+ ii 1))))]
+                  [(None) unit])])
+            (when
+              (or (< ctx.s1 0) (not (load! b ctx pi src t ctx.s1)))
+              (return -1))
+            (rsp-store-r! b ctx.s1 doff)
+            (+ ii 1))))]
+    [(Bitcast dst src _ ty)
+      (let
+        [dr : i64 (array-ref ctx.regs dst)]
+        [t : i64 (cty ctx pi (ir.ty& ty))]
         (when (reg-skip? dr) (return (+ ii 1)))
         (when (= t 0) (return -1))
         (if (>= dr 0)
@@ -5179,13 +5215,17 @@
           (mem! b mo.mir-op-store-sym (ty-w t) 0 0 vr 0 0 sid)
           (+ ii 1)))]
     [(Call dst name args ty)
-      (ok-next (lower-call! b ctx fa plan pi clob dst name args ty false) ii)]
+      (ok-next
+        (lower-call! b ctx fa plan pi clob dst name args (ir.ty& ty) false)
+        ii)]
     [(TailCall name args ty)
-      (ok-next (lower-call! b ctx fa plan pi clob -1 name args ty true) ii)]
+      (ok-next
+        (lower-call! b ctx fa plan pi clob -1 name args (ir.ty& ty) true)
+        ii)]
     [(BinOp dst op lhs rhs ty)
       (let
         [dr : i64 (array-ref ctx.regs dst)]
-        [t : i64 (cty ctx pi ty)]
+        [t : i64 (cty ctx pi (ir.ty& ty))]
         (when (or (reg-skip? dr) (deferred? ctx dst)) (return (+ ii 1)))
         (let
           [fused : i64
@@ -5208,7 +5248,7 @@
         (cond
           [(ir.compiler-ir-binop-compare? op)
             (let
-              [ot : i64 (cmp-op-ty ctx pi lhs rhs ty)]
+              [ot : i64 (cmp-op-ty ctx pi lhs rhs (ir.ty& ty))]
               [cc : i64
                 (if (!= ot 0)
                   (emit-cmp! b ctx pi op lhs rhs ot)
@@ -5277,7 +5317,9 @@
                     ctx.s1
                     ctx.s2))]
               (when (or (< treg 0) (= t 0)) (return -1))
-              (unless (emit-shift! b ctx pi op ty t treg lhs rhs) (return -1))
+              (unless
+                (emit-shift! b ctx pi op (ir.ty& ty) t treg lhs rhs)
+                (return -1))
               (ok-next (store-var! b ctx dst treg) ii))]
           [else
             (let
@@ -5381,7 +5423,7 @@
             ii
             cur
             dst
-            (try-gep-addr ctx base off ety))]
+            (try-gep-addr ctx base off (ir.ty& ety)))]
         (when (!= fused -2) (return fused)))
       (let
         [dr : i64 (array-ref ctx.regs dst)]
@@ -5390,7 +5432,9 @@
           [treg : i64 (pick (>= dr 0) dr ctx.s1)]
           [iscr : i64 (pick (>= dr 0) ctx.s1 ctx.s2)]
           (when (< treg 0) (return -1))
-          (unless (emit-gep! b ctx pi treg iscr base off ety) (return -1))
+          (unless
+            (emit-gep! b ctx pi treg iscr base off (ir.ty& ety))
+            (return -1))
           (ok-next (store-var! b ctx dst treg) ii)))]
     [(Cast dst src fty tty)
       (let
@@ -5399,7 +5443,9 @@
         (let
           [treg : i64 (pick (>= dr 0) dr ctx.s1)]
           (when (< treg 0) (return -1))
-          (unless (emit-cast! b ctx pi treg src fty tty) (return -1))
+          (unless
+            (emit-cast! b ctx pi treg src (ir.ty& fty) (ir.ty& tty))
+            (return -1))
           (ok-next (store-var! b ctx dst treg) ii)))]
     [(CopyBytes dv sv size)
       (ok-next (emit-copy-bytes! b ctx pi seq clob cur dv sv size) ii)]

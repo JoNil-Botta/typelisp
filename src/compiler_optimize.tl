@@ -1519,10 +1519,11 @@
     [(or (Mov _ val ty) (UnOp _ _ val ty) (Store _ val ty) (StorePtr _ val ty)
          (StoreOwned _ val ty))
       (opt-value-may-normalize-narrow? val ty)]
-    [(Cast _ src from-ty _) (opt-value-may-normalize-narrow? src from-ty)]
+    [(Cast _ src from-ty _)
+      (opt-value-may-normalize-narrow? src (ir.ty& from-ty))]
     [(BinOp _ op l r ty)
       (and
-        (opt-narrow-int-or-char-type? ty)
+        (opt-narrow-int-or-char-type? (ir.ty& ty))
         (or
           (match l
             [(or (I64 _) (Char _)) true]
@@ -1549,15 +1550,19 @@
   (match instr
     [(Mov dst src ty) (Mov dst (opt-normalize-value-for-type src (& ty)) ty)]
     [(Cast dst src from-ty to-ty)
-      (Cast dst (opt-normalize-value-for-type src (& from-ty)) from-ty to-ty)]
+      (Cast
+        dst
+        (opt-normalize-value-for-type src (ir.ty& from-ty))
+        from-ty
+        to-ty)]
     [(BinOp dst op l r ty)
-      (if (opt-narrow-int-or-char-type? (& ty))
+      (if (opt-narrow-int-or-char-type? (ir.ty& ty))
         (let
-          [nl : ir.CompilerIrValue (opt-normalize-value-for-type l (& ty))]
+          [nl : ir.CompilerIrValue (opt-normalize-value-for-type l (ir.ty& ty))]
           [nr : ir.CompilerIrValue
             (if (ir.compiler-ir-binop-shift? (& op))
               r
-              (opt-normalize-value-for-type r (& ty)))]
+              (opt-normalize-value-for-type r (ir.ty& ty)))]
           (BinOp dst op nl nr ty))
         (BinOp dst op l r ty))]
     [(UnOp dst op v ty)
@@ -2012,8 +2017,8 @@
       [(Cast _ (Var _) from-ty to-ty)
         (when
           (and
-            (> (opt-cast-hoist-narrow-width from-ty) 0)
-            (> (opt-cast-hoist-wide-target-kind to-ty) 0))
+            (> (opt-cast-hoist-narrow-width (ir.ty& from-ty)) 0)
+            (> (opt-cast-hoist-wide-target-kind (ir.ty& to-ty)) 0))
           (return true))]
       [_ unit]))
   false)
@@ -2146,7 +2151,7 @@
         (match (ir.compiler-ir-instr-seq-borrow instrs i)
           [(BinOp dst op lhs rhs ty)
             (let
-              [w : i64 (opt-cast-hoist-narrow-width ty)]
+              [w : i64 (opt-cast-hoist-narrow-width (ir.ty& ty))]
               (when
                 (and
                   (> w 0)
@@ -2233,8 +2238,8 @@
           (match (ir.compiler-ir-instr-seq-borrow instrs bi)
             [(Cast _ (Var src) from-ty to-ty)
               (let
-                [from-w : i64 (opt-cast-hoist-narrow-width from-ty)]
-                [to-k : i64 (opt-cast-hoist-wide-target-kind to-ty)]
+                [from-w : i64 (opt-cast-hoist-narrow-width (ir.ty& from-ty))]
+                [to-k : i64 (opt-cast-hoist-wide-target-kind (ir.ty& to-ty))]
                 (when
                   (and (> from-w 0) (> to-k 0) (>= src 0) (< src frame))
                   (let
@@ -2367,9 +2372,10 @@
                             (ir.CompilerIrInstr.Cast
                               fresh
                               (Var r)
-                              (opt-cast-hoist-narrow-type
-                                (array-ref work.root-width r))
-                              (U64)))))
+                              (ir.ty-id
+                                (opt-cast-hoist-narrow-type
+                                  (array-ref work.root-width r)))
+                              ir.ty-u64))))
                       (let
                         [src : i64 (array-ref ext-src i)]
                         [src-idx : i64 (array-ref work.var-pos src)]
@@ -2388,7 +2394,7 @@
                               (ShrU64)
                               (Var new-src)
                               (I64 (array-ref ext-const i))
-                              (U64)))
+                              ir.ty-u64))
                           (ir.compiler-ir-instr-builder-push!
                             (&mut builder)
                             (ir.CompilerIrInstr.BinOp
@@ -2396,7 +2402,7 @@
                               (BitAnd)
                               (Var new-src)
                               (I64 (array-ref ext-const i))
-                              (U64)))))]
+                              ir.ty-u64))))]
                     [(and
                         (> (array-ref cast-kind i) 0)
                         (>= (array-ref cast-src-idx i) 0)
@@ -2423,8 +2429,8 @@
                               (ir.CompilerIrInstr.Cast
                                 dst
                                 (Var src)
-                                (U64)
-                                (I64))))]
+                                ir.ty-u64
+                                ir.ty-i64)))]
                         [_
                           (ir.compiler-ir-instr-builder-push!
                             (&mut builder)
@@ -2845,7 +2851,7 @@
                               op
                               lhs
                               rhs
-                              op-ty
+                              (ir.ty& op-ty)
                               p0
                               ty
                               true-edge?)))]
@@ -2929,12 +2935,12 @@
                     (set! c dst)
                     (set! c0 outer.value)
                     (set! c-back back)
-                    (set! add-ty phi-ty))
+                    (set! add-ty (ir.ir-ty phi-ty)))
                   (begin
                     (set! p dst)
                     (set! p0 outer.value)
                     (set! p-back back)
-                    (set! ty phi-ty))))]
+                    (set! ty (ir.ir-ty phi-ty)))))]
             [(BinOp dst op lhs rhs op-ty)
               (match (& op)
                 [(or (ShrI8) (ShrI16) (ShrI32) (ShrI64) (ShrU8) (ShrU16)
@@ -2945,7 +2951,7 @@
                       (or (>= ps 0) (not (opt-i64-literal? rhs 1)) (< source 0))
                       (return (No)))
                     (set! ps dst)
-                    (set! shr-ty op-ty)
+                    (set! shr-ty (ir.ir-ty op-ty))
                     (when
                       (= source c)
                       (let
@@ -2962,7 +2968,7 @@
                   (when
                     (or
                       (>= ca 0)
-                      (not (opt-bitlen-same-type? (& op-ty) add-ty)))
+                      (not (opt-bitlen-same-type? (ir.ty& op-ty) add-ty)))
                     (return (No)))
                   (set! ca dst)
                   (set!
@@ -2975,7 +2981,7 @@
                   (when (>= k 0) (return (No)))
                   (set! k dst)
                   (set! k-op op)
-                  (set! k-ty op-ty)
+                  (set! k-ty (ir.ir-ty op-ty))
                   (set!
                     k-op-ok
                     (and
@@ -3082,7 +3088,7 @@
                       (match c0
                         [(I64 lit) (I64 lit)]
                         [_ (Var c)])
-                      (ast.clone-ast-type (& ty)))))
+                      (ir.ty-id ty))))
                 (when
                   (>= cn 0)
                   (set!
@@ -3493,14 +3499,14 @@
   (match instr
     [(Cast dst src from-ty to-ty)
       (match (opt-fold-cast
-        (& (opt-resolve-known env (& src) from-ty))
-        (& from-ty)
-        (& to-ty))
-        [(Some folded) (opt-fold-mov env dst folded to-ty)]
+        (& (opt-resolve-known env (& src) (ir.ty& from-ty)))
+        (ir.ty& from-ty)
+        (ir.ty& to-ty))
+        [(Some folded) (opt-fold-mov env dst folded (ir.ir-ty to-ty))]
         [(No)
           (opt-const-unbind! env dst)
-          (if (opt-int-cast-as-mov? (& from-ty) (& to-ty))
-            (Mov dst src to-ty)
+          (if (opt-int-cast-as-mov? (ir.ty& from-ty) (ir.ty& to-ty))
+            (Mov dst src (ir.ir-ty to-ty))
             (Cast dst src from-ty to-ty))])]
     [(BinOp dst op l r ty)
       (let
@@ -3510,32 +3516,34 @@
               [count-ty : ast.AstType
                 (ir.compiler-ir-binop-shift-count-type (& op))]
               (opt-resolve-known env (& r) (& count-ty)))
-            (opt-resolve-known env (& r) (& ty)))]
+            (opt-resolve-known env (& r) (ir.ty& ty)))]
         (match (opt-fold-binop
           type-segment-bases
           (& op)
-          (& (opt-resolve-known env (& l) ty))
+          (& (opt-resolve-known env (& l) (ir.ty& ty)))
           (& resolved-rhs)
-          ty)
+          (ir.ty& ty))
           [(Some folded)
             (opt-fold-mov
               env
               dst
               folded
-              (ir.compiler-ir-binop-result-type (& op) ty))]
+              (ir.compiler-ir-binop-result-type (& op) (ir.ir-ty ty)))]
           [(No)
             (opt-const-unbind! env dst)
             (match (match (& resolved-rhs)
-              [(SomeConst value _) (opt-float-div-reciprocal (& op) value ty)]
+              [(SomeConst value _)
+                (opt-float-div-reciprocal (& op) value (ir.ty& ty))]
               [(NoConst) (ir.CompilerIrMaybeValue.No)])
               [(Some reciprocal) (BinOp dst (Mul) l reciprocal ty)]
               [(No)
                 (cond
                   [(or
-                      (opt-binop-commute-constant-lhs? op l r ty)
-                      (opt-binop-commute-cell-lhs? op l r ty rmw?))
+                      (opt-binop-commute-constant-lhs? op l r (ir.ty& ty))
+                      (opt-binop-commute-cell-lhs? op l r (ir.ty& ty) rmw?))
                     (BinOp dst op r l ty)]
-                  [(opt-binop-negate-zero-lhs? op l r ty) (UnOp dst Neg r ty)]
+                  [(opt-binop-negate-zero-lhs? op l r (ir.ty& ty))
+                    (UnOp dst Neg r (ir.ir-ty ty))]
                   [else (BinOp dst op l r ty)])])]))]
     [(UnOp dst op v ty)
       (match (opt-fold-unop op (& (opt-resolve-known env (& v) ty)) ty)
@@ -3562,24 +3570,28 @@
     [(BinOp dst op l r ty)
       (let
         [resolved-l : ir.CompilerIrValue
-          (opt-normalize-value-for-type (opt-resolve-value env (& l)) (& ty))]
+          (opt-normalize-value-for-type
+            (opt-resolve-value env (& l))
+            (ir.ty& ty))]
         [resolved-r : ir.CompilerIrValue
           (if (ir.compiler-ir-binop-shift? (& op))
             (opt-resolve-value env (& r))
-            (opt-normalize-value-for-type (opt-resolve-value env (& r)) (& ty)))]
+            (opt-normalize-value-for-type
+              (opt-resolve-value env (& r))
+              (ir.ty& ty)))]
         (match (opt-strength-binop
           (& op)
           (& l)
           (& r)
           (& resolved-l)
           (& resolved-r)
-          ty)
+          (ir.ty& ty))
           [(Some replacement)
-            (if (opt-const-value? (& replacement) (& ty))
-              (opt-fold-mov env dst replacement ty)
+            (if (opt-const-value? (& replacement) (ir.ty& ty))
+              (opt-fold-mov env dst replacement (ir.ir-ty ty))
               (begin
                 (opt-const-unbind! env dst)
-                (Mov dst replacement ty)))]
+                (Mov dst replacement (ir.ir-ty ty))))]
           [(No)
             (opt-const-unbind! env dst)
             (BinOp dst op l r ty)]))]
@@ -4190,7 +4202,7 @@
               [(BinOp _ op (Var source) (I64 count) ty)
                 (when
                   (and
-                    (= (opt-rotate-width ty) width)
+                    (= (opt-rotate-width (ir.ty& ty)) width)
                     (> count 0)
                     (< count width)
                     (opt-rotate-source-stable? slots at index source))
@@ -4262,7 +4274,7 @@
                               (Rotr)
                               (Var source)
                               (I64 count)
-                              (ast.clone-ast-type ty))))]
+                              (ir.ty-id ty))))]
                       [(No) unit])]
                   [(No) unit]))]
             [_ unit])]
@@ -4370,7 +4382,7 @@
         (match op
           [(or (BitAnd) (BitOr) (BitXor)) true]
           [_ false])
-        (= (opt-bitfold-type-code ty) code))]
+        (= (opt-bitfold-type-code (ir.ty& ty)) code))]
     [(UnOp _ op _ ty)
       (and
         (match op
@@ -4521,7 +4533,7 @@
   (match (& (array-ref slots at))
     [(BinOp dst op lhs rhs ty)
       (let
-        [code : i64 (opt-bitfold-type-code ty)]
+        [code : i64 (opt-bitfold-type-code (ir.ty& ty))]
         (if (or
           (= code 0)
           (not (opt-bitfold-root-op? op))
@@ -4616,13 +4628,13 @@
       [pick : i64 (opt-bitfold-fresh! cursor)]
       (ir.compiler-ir-instr-builder-push!
         builder
-        (BinOp diff (BitXor) (Var l1) (Var l2) (ast.clone-ast-type ty)))
+        (BinOp diff (BitXor) (Var l1) (Var l2) (ir.ty-id ty)))
       (ir.compiler-ir-instr-builder-push!
         builder
-        (BinOp pick (BitAnd) (Var diff) (Var l0) (ast.clone-ast-type ty)))
+        (BinOp pick (BitAnd) (Var diff) (Var l0) (ir.ty-id ty)))
       (ir.compiler-ir-instr-builder-push!
         builder
-        (BinOp dst (BitXor) (Var pick) (Var l2) (ast.clone-ast-type ty))))
+        (BinOp dst (BitXor) (Var pick) (Var l2) (ir.ty-id ty))))
     ;; (x & y) | (z & (x | y))
     (let
       [any : i64 (opt-bitfold-fresh! cursor)]
@@ -4630,16 +4642,16 @@
       [both : i64 (opt-bitfold-fresh! cursor)]
       (ir.compiler-ir-instr-builder-push!
         builder
-        (BinOp any (BitOr) (Var l0) (Var l1) (ast.clone-ast-type ty)))
+        (BinOp any (BitOr) (Var l0) (Var l1) (ir.ty-id ty)))
       (ir.compiler-ir-instr-builder-push!
         builder
-        (BinOp some (BitAnd) (Var any) (Var l2) (ast.clone-ast-type ty)))
+        (BinOp some (BitAnd) (Var any) (Var l2) (ir.ty-id ty)))
       (ir.compiler-ir-instr-builder-push!
         builder
-        (BinOp both (BitAnd) (Var l0) (Var l1) (ast.clone-ast-type ty)))
+        (BinOp both (BitAnd) (Var l0) (Var l1) (ir.ty-id ty)))
       (ir.compiler-ir-instr-builder-push!
         builder
-        (BinOp dst (BitOr) (Var both) (Var some) (ast.clone-ast-type ty))))))
+        (BinOp dst (BitOr) (Var both) (Var some) (ir.ty-id ty))))))
 
 ;; One block's plan, made bottom-up so the outermost root claims a tree before
 ;; any root inside it.
@@ -4688,7 +4700,7 @@
                 (array-ref plan.leaf0 index)
                 (array-ref plan.leaf1 index)
                 (array-ref plan.leaf2 index)
-                ty)]
+                (ir.ty& ty))]
             [_ unit]))))
     (ir.compiler-ir-instr-builder-to-seq builder)))
 
@@ -4806,10 +4818,10 @@
       ;; The same walk fuses a shift pair into a rotate.
       (unless
         (opt-used-array-contains items dst)
-        (return (not (opt-dce-binop-traps? op rhs ty))))
+        (return (not (opt-dce-binop-traps? op rhs (ir.ty& ty)))))
       (match op
         [(BitOr)
-          (opt-rotate-fuse! items mirror slots index dst lhs rhs ty)
+          (opt-rotate-fuse! items mirror slots index dst lhs rhs (ir.ty& ty))
           (return (not (opt-used-array-contains items dst)))]
         [_ unit])
       (when
@@ -4863,7 +4875,7 @@
                                       (BitTestNe))
                                     value
                                     mask
-                                    (ast.clone-ast-type ty))]
+                                    ty)]
                                 (opt-dce-rewrite!
                                   items
                                   mirror
@@ -4874,7 +4886,8 @@
                                 (return
                                   (and
                                     (not (opt-used-array-contains items dst))
-                                    (not (opt-dce-binop-traps? op rhs ty)))))
+                                    (not
+                                      (opt-dce-binop-traps? op rhs (ir.ty& ty))))))
                               unit)]
                           [_ unit])
                         unit))
@@ -4907,7 +4920,7 @@
                         ;; NaN breaks the identity for ordered float
                         ;; compares (`not (a < b)` is not `a >= b`), so
                         ;; float operands never invert here.
-                        (not (opt-float-type? cmp-ty)))
+                        (not (opt-float-type? (ir.ty& cmp-ty))))
                         (let
                           [next : ir.CompilerIrInstr
                             (BinOp
@@ -5541,11 +5554,11 @@
     [(Call dst name args ty)
       (if (and
         (ir.compiler-ir-symbol-eq? name cbi.compiler-builtin-id-tl-alloc)
-        (opt-aggregate-fixed-type? ty))
+        (opt-aggregate-fixed-type? (ir.ty& ty)))
         (match (opt-aggregate-tl-alloc-size (& args))
           [(Some size)
             (if (> size 0)
-              (Some dst (ast.ty-node-persist ty) size)
+              (Some dst (ir.ir-ty ty) size)
               (No))]
           [(None) (No)])
         (No))]
@@ -6027,9 +6040,13 @@
     [(Some dst ty size) (Some dst ty size)]
     [(No)
       (match instr
-        [(Call dst name args (String))
-          (if (ir.compiler-ir-symbol-eq? name cbi.compiler-builtin-id-tl-alloc)
-            (match (opt-aggregate-tl-alloc-size (& args))
+        [(Call dst name args lit-ty)
+          (if (and
+            (match (ir.ir-ty lit-ty)
+              [(String) true]
+              [_ false])
+            (ir.compiler-ir-symbol-eq? name cbi.compiler-builtin-id-tl-alloc))
+            (match (opt-aggregate-tl-alloc-size args)
               [(Some size)
                 (if (= size 16)
                   (Some dst (ast.AstType.String) 16)
@@ -6410,7 +6427,7 @@
       [(Gep dst src offset gep-ty)
         (let
           [source : i64 (opt-aggregate-split-value-cand plan.ptr src)]
-          [stride : i64 (opt-aggregate-split-gep-stride (& gep-ty))]
+          [stride : i64 (opt-aggregate-split-gep-stride (ir.ty& gep-ty))]
           [literal : i64 (opt-aggregate-split-literal-or (& offset) (- 0 1))]
           (if (< source 0)
             unit
@@ -6958,7 +6975,11 @@
       [fresh : i64 (opt-aggregate-split-fresh-var! cursor)]
       (ir.compiler-ir-instr-builder-push!
         builder
-        (ir.CompilerIrInstr.Gep fresh (deref base) (I64 (* word 8)) (U8)))
+        (ir.CompilerIrInstr.Gep
+          fresh
+          (deref base)
+          (I64 (* word 8))
+          (ir.ty-id (U8))))
       (Var fresh))))
 
 ;; Store `count` words of the candidate back into `base`.
@@ -7018,7 +7039,11 @@
         builder
         (if (opt-type-eq type-segment-bases (& src-ty) (& dst-ty))
           (ir.CompilerIrInstr.Mov dst-var (Var src-var) dst-ty)
-          (ir.CompilerIrInstr.Cast dst-var (Var src-var) src-ty dst-ty))))))
+          (ir.CompilerIrInstr.Cast
+            dst-var
+            (Var src-var)
+            (ir.ty-id src-ty)
+            (ir.ty-id dst-ty)))))))
 
 (define (opt-aggregate-split-accepted?
   [plan : (& plan OptSplitPlan)]
@@ -7075,7 +7100,7 @@
         [extended : i64 (opt-aggregate-split-fresh-var! cursor)]
         (ir.compiler-ir-instr-builder-push!
           builder
-          (ir.CompilerIrInstr.Cast as-i64 (Var word-var) (U64) (I64)))
+          (ir.CompilerIrInstr.Cast as-i64 (Var word-var) ir.ty-u64 ir.ty-i64))
         (let
           [shifted-up : i64
             (if (> top-shift 0)
@@ -7088,7 +7113,7 @@
                     (ShlI64)
                     (Var as-i64)
                     (I64 top-shift)
-                    (I64)))
+                    ir.ty-i64))
                 tmp)
               as-i64)]
           (ir.compiler-ir-instr-builder-push!
@@ -7098,14 +7123,10 @@
               (ShrI64)
               (Var shifted-up)
               (I64 sar-shift)
-              (I64)))
+              ir.ty-i64))
           (ir.compiler-ir-instr-builder-push!
             builder
-            (ir.CompilerIrInstr.Cast
-              dst
-              (Var extended)
-              (I64)
-              (ast.clone-ast-type ty)))))
+            (ir.CompilerIrInstr.Cast dst (Var extended) ir.ty-i64 (ir.ty-id ty)))))
       (let
         [shift : i64 (* byte 8)]
         [shifted : i64
@@ -7119,7 +7140,7 @@
                   (ShrU64)
                   (Var word-var)
                   (I64 shift)
-                  (U64)))
+                  ir.ty-u64))
               tmp)
             word-var)]
         [masked : i64
@@ -7133,16 +7154,12 @@
                   (BitAnd)
                   (Var shifted)
                   (I64 (opt-aggregate-split-lane-mask size))
-                  (U64)))
+                  ir.ty-u64))
               tmp)
             shifted)]
         (ir.compiler-ir-instr-builder-push!
           builder
-          (ir.CompilerIrInstr.Cast
-            dst
-            (Var masked)
-            (U64)
-            (ast.clone-ast-type ty)))))))
+          (ir.CompilerIrInstr.Cast dst (Var masked) ir.ty-u64 (ir.ty-id ty)))))))
 
 (define (opt-aggregate-split-lane-unsigned-type [code : i64]) : ast.AstType
   (cond [(= code 3) (U8)] [(= code 5) (U16)] [else (U32)]))
@@ -7158,10 +7175,10 @@
     [out : i64 (opt-aggregate-split-fresh-var! cursor)]
     (ir.compiler-ir-instr-builder-push!
       builder
-      (ir.CompilerIrInstr.Cast low (Var src-var) (U64) (U32)))
+      (ir.CompilerIrInstr.Cast low (Var src-var) ir.ty-u64 (ir.ty-id (U32))))
     (ir.compiler-ir-instr-builder-push!
       builder
-      (ir.CompilerIrInstr.Cast out (Var low) (U32) (U64)))
+      (ir.CompilerIrInstr.Cast out (Var low) (ir.ty-id (U32)) ir.ty-u64))
     out))
 
 (define (opt-aggregate-split-emit-clear-lane!
@@ -7182,7 +7199,7 @@
           (BitAnd)
           (Var word-var)
           (I64 clear-mask)
-          (U64)))
+          ir.ty-u64))
       cleared)))
 
 ;; Mask-insert a narrow integer/bool `value` at `byte` of packed `u64`
@@ -7232,7 +7249,7 @@
                 (BitOr)
                 (Var cleared)
                 (I64 bits)
-                (U64)))))]
+                ir.ty-u64))))]
       [_
         (let
           [clean : i64
@@ -7249,11 +7266,15 @@
                   (ir.CompilerIrInstr.Cast
                     utmp
                     (deref value)
-                    (ast.clone-ast-type ty)
-                    (ast.clone-ast-type (& uty))))
+                    (ir.ty-id ty)
+                    (ir.ty-id uty)))
                 (ir.compiler-ir-instr-builder-push!
                   builder
-                  (ir.CompilerIrInstr.Cast wide (Var utmp) uty (U64)))
+                  (ir.CompilerIrInstr.Cast
+                    wide
+                    (Var utmp)
+                    (ir.ty-id uty)
+                    ir.ty-u64))
                 wide)
               (let
                 [wide : i64 (opt-aggregate-split-fresh-var! cursor)]
@@ -7262,8 +7283,8 @@
                   (ir.CompilerIrInstr.Cast
                     wide
                     (deref value)
-                    (ast.clone-ast-type ty)
-                    (U64)))
+                    (ir.ty-id ty)
+                    ir.ty-u64))
                 wide))]
           [shifted : i64
             (if (> shift 0)
@@ -7276,7 +7297,7 @@
                     (ShlU64)
                     (Var clean)
                     (I64 shift)
-                    (U64)))
+                    ir.ty-u64))
                 tmp)
               clean)]
           [cleared : i64
@@ -7294,7 +7315,7 @@
               (BitOr)
               (Var cleared)
               (Var shifted)
-              (U64))))])))
+              ir.ty-u64)))])))
 
 (define (opt-aggregate-split-rewrite-instr!
   [type-segment-bases : i64]
@@ -7365,8 +7386,8 @@
                   (ir.CompilerIrInstr.Cast
                     dst
                     (Var word-var)
-                    (opt-aggregate-split-word-type plan index word)
-                    (ast.clone-ast-type ty))
+                    (ir.ty-id (opt-aggregate-split-word-type plan index word))
+                    (ir.ty-id ty))
                   (ir.CompilerIrInstr.Mov
                     dst
                     (Var word-var)
@@ -7408,8 +7429,8 @@
                   (ir.CompilerIrInstr.Cast
                     word-var
                     value
-                    (ast.clone-ast-type ty)
-                    (opt-aggregate-split-word-type plan index word))
+                    (ir.ty-id ty)
+                    (ir.ty-id (opt-aggregate-split-word-type plan index word)))
                   (ir.CompilerIrInstr.Mov
                     word-var
                     value
@@ -7674,9 +7695,10 @@
       (when
         (and (>= dst 0) (< dst types.frame))
         (match instr
-          [(or (Mov _ _ ty) (Pack _ _ ty) (Call _ _ _ ty) (Load _ _ ty)
-               (Phi _ _ ty))
+          [(or (Mov _ _ ty) (Pack _ _ ty) (Load _ _ ty))
             (opt-group-addrof-note-def! types scan dst ty)]
+          [(or (Call _ _ _ ty) (Phi _ _ ty))
+            (opt-group-addrof-note-def! types scan dst (ir.ty& ty))]
           [_
             (set!
               (array-ref scan.def-count dst)
@@ -7814,7 +7836,7 @@
           (match offset
             [(I64 words)
               (let
-                [stride : i64 (opt-load-loc-type-size types.bases ty)]
+                [stride : i64 (opt-load-loc-type-size types.bases (ir.ty& ty))]
                 (if (or
                   (<= stride 0)
                   (< dst 0)
@@ -8624,6 +8646,9 @@
       (ast.ast-type-list-store-len type-segment-bases b))
     (opt-type-list-eq-at type-segment-bases a b)))
 
+(define (opt-type-id-eq [type-segment-bases : i64] [a : i64] [b : i64]) : bool
+  (or (= a b) (opt-type-eq type-segment-bases (ir.ty& a) (ir.ty& b))))
+
 (define (opt-type-eq
   [type-segment-bases : i64]
   [a : (& ast.AstType)]
@@ -9251,6 +9276,7 @@
 ;;   symbol         interned symbol id
 ;;   value          `opt-value-eq`
 ;;   type           `opt-type-eq`
+;;   type-id        `opt-type-id-eq` (an `ir.ir-ty-id` field)
 ;;   binop          `opt-binop-eq`
 ;;   unop           `ir.compiler-ir-un-op-eq?`
 ;;   call-args      `opt-call-args-eq`
@@ -9258,6 +9284,7 @@
 ;;   value-seq      `opt-value-seq-eq`
 ;;   phi-input      `opt-phi-input-seq-eq`
 ;;   switch-case    `opt-switch-case-seq-eq`
+;;   switch-case-box  `opt-switch-case-seq-eq` through a `(Box ...)` field
 ;;   c-abi-slots    `opt-c-abi-return-slot-seq-eq`
 ;;   vector-reduce  `opt-vector-reduce-eq`
 ;;   mask-binop     `opt-mask-binop-eq`
@@ -9355,7 +9382,10 @@
               (let
                 [payload-ty : comptime.Expr
                   (enum-variant-payload-type T variant payload)]
-                [boxed : bool (string.eq (type-kind payload-ty) "box")]
+                [boxed : bool
+                  (and
+                    (= payload-count 1)
+                    (string.eq (type-kind payload-ty) "box"))]
                 [payload-struct : comptime.Expr
                   (if boxed
                     (box-element-type payload-ty)
@@ -9405,6 +9435,12 @@
                                     ,bases
                                     (& ,a-place)
                                     (& ,b-place))]
+                                ["type-id"
+                                  `(opt-type-id-eq ,bases ,a-place ,b-place)]
+                                ["switch-case-box"
+                                  `(opt-switch-case-seq-eq
+                                    (& (deref ,a-place))
+                                    (& (deref ,b-place)))]
                                 ["binop"
                                   `(opt-binop-eq (& ,a-place) (& ,b-place))]
                                 ["unop"
@@ -9497,19 +9533,19 @@
       (Mov = value type)
       (Alloc = type)
       (AddrOf = = =)
-      (Gep = value value type)
+      (Gep = value value type-id)
       (Load = value type)
-      (Cast = value type type)
-      (Bitcast = value type type)
-      (BinOp = binop value value type)
+      (Cast = value type-id type-id)
+      (Bitcast = value type-id type-id)
+      (BinOp = binop value value type-id)
       (UnOp = unop value type)
       (LaneId = = type)
       (Splat = value = type)
-      (VectorReduce = vector-reduce value = type)
+      (VectorReduce = vector-reduce value = type-id)
       (MaskBinOp = mask-binop value value =)
       (MaskNot = value =)
       (MaskReduce = mask-reduce value =)
-      (VectorLoad = value value = type)
+      (VectorLoad = value value = type-id)
       (TailMask = value value =)
       (EntryArgc =)
       (EntryArgv =)
@@ -9517,8 +9553,8 @@
       (CpuId = value value =)
       (Xgetbv = value)
       (Syscall = call-args)
-      (Call = symbol call-args type)
-      (Phi = phi-input type)
+      (Call = symbol call-args type-id)
+      (Phi = phi-input type-id)
       (Pack = value-seq type)
       (Word = value = type)
       (StoreOwned value value type)
@@ -9529,15 +9565,15 @@
       (PredicatedStore value value value value = type)
       (CallCAbiStoreResult value symbol call-args c-abi-slots)
       (CallIndirectCAbiStoreResult value value call-args c-abi-slots)
-      (TailCall symbol call-args type)
+      (TailCall symbol call-args type-id)
       (Store symbol value type)
       (Jump =)
       (Branch value = =)
       (TotalEnumBranch value = =)
       (Return maybe-value)
-      (TailCallIndirect value call-args type)
-      (Switch value = switch-case =)
-      (TotalEnumSwitch value = switch-case = =)
+      (TailCallIndirect value call-args type-id)
+      (Switch value = switch-case-box =)
+      (TotalEnumSwitch value = switch-case-box = =)
       (VectorBinOp = binop value value = type)
       (VectorUnOp = unop value maybe-value = type)
       (VectorPrefix = vector-prefix value value = type)
@@ -9821,13 +9857,9 @@
   (match instr
     [(BinOp dst op lhs rhs ty)
       (Some
-        (BinKey
-          (ir.clone-compiler-ir-bin-op op)
-          lhs
-          rhs
-          (ast.clone-ast-type ty))
+        (BinKey (ir.clone-compiler-ir-bin-op op) lhs rhs (ir.ir-ty ty))
         dst
-        (ir.compiler-ir-binop-result-type op (ast.clone-ast-type ty)))]
+        (ir.compiler-ir-binop-result-type op (ir.ir-ty ty)))]
     [(UnOp dst op value ty)
       (Some
         (UnKey op value (ast.clone-ast-type ty))
@@ -11399,7 +11431,7 @@
                       (and (< i last) (< post-terminator-block 0))
                       (set! post-terminator-block block-label))]
                   [(Call _ _ _ ty)
-                    (match (& ty)
+                    (match (ir.ir-ty ty)
                       [(ast.AstType.Never)
                         (set! fallthrough? false)
                         (when
@@ -13417,7 +13449,9 @@
                     (- fuel 1))]
                 [(Cast _ source from-ty to-ty)
                   (and
-                    (ir.compiler-ir-storage-address-cast? (& from-ty) (& to-ty))
+                    (ir.compiler-ir-storage-address-cast?
+                      (ir.ty& from-ty)
+                      (ir.ty& to-ty))
                     (opt-verify-sret-storage-pointer?
                       defs
                       proof
@@ -13429,10 +13463,10 @@
                       (and
                         (> inputs.len 0)
                         (or
-                          (match (& ty)
+                          (match (ir.ir-ty ty)
                             [(U64) true]
                             [_ false])
-                          (opt-verify-inline-storage-type? (& ty))))]
+                          (opt-verify-inline-storage-type? (ir.ty& ty))))]
                     (for [i (iterator.range 0 inputs.len)]
                       (let
                         [input (ir.compiler-ir-phi-input-seq-borrow inputs i)]
@@ -13814,7 +13848,7 @@
           check-dominance?))]
     [(Call _ _ args ty)
       (opt-verify-two
-        (& (opt-verify-call-sret-result args ty))
+        (& (opt-verify-call-sret-result args (ir.ty& ty)))
         (opt-verify-call-args-uses
           defs
           doms
@@ -13944,7 +13978,7 @@
         defs
         doms
         inputs
-        ty
+        (ir.ty& ty)
         check-dominance?)]
     [(TailCallIndirect func args _)
       (opt-verify-two
@@ -13961,7 +13995,7 @@
             check-dominance?)))]
     [(Switch _ base cases _)
       (opt-verify-two
-        (& (opt-verify-switch-cases base cases))
+        (& (opt-verify-switch-cases base (& (deref cases))))
         (opt-verify-uses uses defs doms block-id pos instr check-dominance?))]
     [(TotalEnumSwitch _ base cases default-label trap-label)
       (opt-verify-two
@@ -13969,7 +14003,7 @@
           (opt-verify-total-switch
             (& doms.index)
             base
-            cases
+            (& (deref cases))
             default-label
             trap-label))
         (opt-verify-uses uses defs doms block-id pos instr check-dominance?))]
@@ -15215,8 +15249,9 @@
 ;; cannot split.
 (define (opt-group-split-def-type [instr : (& ir.CompilerIrInstr)]) : OptMaybeAstType
   (match instr
-    [(or (Mov _ _ ty) (Pack _ _ ty) (Call _ _ _ ty) (Load _ _ ty) (Phi _ _ ty))
+    [(or (Mov _ _ ty) (Pack _ _ ty) (Load _ _ ty))
       (Some (ast.clone-ast-type ty))]
+    [(or (Call _ _ _ ty) (Phi _ _ ty)) (Some (ir.ir-ty ty))]
     [_ (No)]))
 
 (define (opt-group-split-word-type [mask : i64] [index : i64]) : ast.AstType
@@ -15478,13 +15513,10 @@
                     (opt_dense_i64_vec.push-ref! (&mut phi-temps) temp)
                     (ir.compiler-ir-instr-builder-push!
                       (&mut builder)
-                      (ir.CompilerIrInstr.Phi
-                        temp
-                        mapped
-                        (ast.ty-node-persist ty))))
+                      (ir.CompilerIrInstr.Phi temp mapped ty)))
                   (ir.compiler-ir-instr-builder-push!
                     (&mut builder)
-                    (ir.CompilerIrInstr.Phi dst mapped (ast.ty-node-persist ty))))))]
+                    (ir.CompilerIrInstr.Phi dst mapped ty)))))]
           [_
             (unless
               phis-done
@@ -17661,7 +17693,7 @@
                   outs
                   (array-ref outs.site-starts index)
                   ty)
-                ty)))]
+                (ir.ty-id ty))))]
         [_
           (abort.compiler-abort
             "tl: compiler_optimize.opt-ssa-push-phis-for-label-from!: unexpected SSA phi site record kind\n")])
@@ -17746,7 +17778,7 @@
                   (ir.CompilerIrInstr.Phi
                     dst
                     (opt-rewrite-phi-inputs
-                      (RenameEdge facts outs (& ty) input-row)
+                      (RenameEdge facts outs ty input-row)
                       (& inputs))
                     ty)]
                 (+= input-row input-count)
@@ -18229,21 +18261,15 @@
         (No))]
     [(Gep _ base offset ty)
       (if (and (opt-copy-safe-source? base) (opt-copy-safe-source? offset))
-        (Some (GepKey base offset (ast.clone-ast-type ty)))
+        (Some (GepKey base offset (ir.ir-ty ty)))
         (No))]
     [(Cast _ src from-ty to-ty)
       (if (opt-copy-safe-source? src)
-        (Some
-          (CastKey src (ast.clone-ast-type from-ty) (ast.clone-ast-type to-ty)))
+        (Some (CastKey src (ir.ir-ty from-ty) (ir.ir-ty to-ty)))
         (No))]
     [(BinOp _ op lhs rhs ty)
       (if (and (opt-copy-safe-source? lhs) (opt-copy-safe-source? rhs))
-        (Some
-          (BinKey
-            (ir.clone-compiler-ir-bin-op op)
-            lhs
-            rhs
-            (ast.clone-ast-type ty)))
+        (Some (BinKey (ir.clone-compiler-ir-bin-op op) lhs rhs (ir.ir-ty ty)))
         (No))]
     [(UnOp _ op src ty)
       (if (opt-copy-safe-source? src)
@@ -19156,15 +19182,12 @@
     ;; an address, typed as the allocator types it.
     [(Gep _ _ _ _)
       (Some (Mov dst earlier (reg.compiler-reg-addr-of-result-type)))]
-    [(or (Mov _ _ ty) (Cast _ _ _ ty) (UnOp _ _ _ ty) (Splat _ _ _ ty)
-         (Word _ _ _ ty))
+    [(or (Mov _ _ ty) (UnOp _ _ _ ty) (Splat _ _ _ ty) (Word _ _ _ ty))
       (Some (Mov dst earlier (ast.clone-ast-type ty)))]
+    [(Cast _ _ _ ty) (Some (Mov dst earlier (ir.ir-ty ty)))]
     [(BinOp _ op _ _ ty)
       (Some
-        (Mov
-          dst
-          earlier
-          (ir.compiler-ir-binop-result-type op (ast.clone-ast-type ty))))]
+        (Mov dst earlier (ir.compiler-ir-binop-result-type op (ir.ir-ty ty))))]
     [(FloatMulAdd payload)
       (Some (Mov dst earlier (ast.clone-ast-type (& payload.ty))))]
     [_ (No)]))
@@ -19275,19 +19298,25 @@
     [(Gep _ a b ty)
       (hash.combine
         2
-        (hash.combine (opt-value-hash a) (opt-global-vt-hash bases b ty)))]
+        (hash.combine
+          (opt-value-hash a)
+          (opt-global-vt-hash bases b (ir.ty& ty))))]
     [(Cast _ v from to)
       (hash.combine
         3
         (hash.combine
           (opt-value-hash v)
-          (hash.combine (opt-type-hash bases from) (opt-type-hash bases to))))]
+          (hash.combine
+            (opt-type-hash bases (ir.ty& from))
+            (opt-type-hash bases (ir.ty& to)))))]
     [(BinOp _ op a b ty)
       (hash.combine
         4
         (hash.combine
           (hash.i64 (opt-binop-tag op))
-          (hash.combine (opt-value-hash a) (opt-global-vt-hash bases b ty))))]
+          (hash.combine
+            (opt-value-hash a)
+            (opt-global-vt-hash bases b (ir.ty& ty)))))]
     [(UnOp _ op v ty)
       (hash.combine
         5
@@ -19348,12 +19377,16 @@
     [(Gep _ aa ab at)
       (match b
         [(Gep _ ba bb bt)
-          (and (opt-value-eq aa ba) (opt-global-vt-eq bases ab bb at bt))]
+          (and
+            (opt-value-eq aa ba)
+            (opt-global-vt-eq bases ab bb (ir.ty& at) (ir.ty& bt)))]
         [_ false])]
     [(Cast _ av af at)
       (match b
         [(Cast _ bv bf bt)
-          (and (opt-type-eq bases af bf) (opt-global-vt-eq bases av bv at bt))]
+          (and
+            (opt-type-id-eq bases af bf)
+            (opt-global-vt-eq bases av bv (ir.ty& at) (ir.ty& bt)))]
         [_ false])]
     [(BinOp _ aop aa ab at)
       (match b
@@ -19361,7 +19394,7 @@
           (and
             (opt-binop-eq aop bop)
             (opt-value-eq aa ba)
-            (opt-global-vt-eq bases ab bb at bt))]
+            (opt-global-vt-eq bases ab bb (ir.ty& at) (ir.ty& bt)))]
         [_ false])]
     [(UnOp _ aop av at)
       (match b
@@ -19769,7 +19802,7 @@
          (TotalEnumSwitch _ _ cases default-label _))
       (opt-cfg-switch-case-successors
         (opt-label-add set default-label)
-        (& cases))]
+        (& (deref cases)))]
     [_ set]))
 
 ;; Above this many cases, dedup through a hash set instead of `opt-label-add`'s
@@ -21039,7 +21072,7 @@
                           [base-off : i64 (array-ref scan.offset from)]
                           [size : i64
                             (opt-loop-promote-type-size
-                              (opt-loop-promote-type-code ety))]
+                              (opt-loop-promote-type-code (ir.ty& ety)))]
                           (set!
                             (array-ref scan.root dst)
                             (array-ref scan.root from))
@@ -21485,7 +21518,7 @@
             address
             (Var root)
             (I64 (array-ref plan.lane-off (+ base k)))
-            (U8)))
+            (ir.ty-id (U8))))
         (ir.compiler-ir-instr-builder-push!
           builder
           (if load?
@@ -21592,9 +21625,7 @@
                       (& next)
                       (array-ref plan.edge-from e)
                       (array-ref plan.edge-new e)))))
-              (ir.compiler-ir-instr-builder-push!
-                builder
-                (Phi dst next (ast.clone-ast-type ty))))))]
+              (ir.compiler-ir-instr-builder-push! builder (Phi dst next ty)))))]
       [_
         (ir.compiler-ir-instr-builder-push!
           builder
@@ -22217,13 +22248,21 @@
       (Switch
         index
         base
-        (opt-loop-preheaders-retarget-switch-cases (& cases) header preheader)
+        (box
+          (opt-loop-preheaders-retarget-switch-cases
+            (& (deref cases))
+            header
+            preheader))
         (opt-loop-preheaders-retarget-label default-label header preheader))]
     [(TotalEnumSwitch index base cases default-label trap-label)
       (TotalEnumSwitch
         index
         base
-        (opt-loop-preheaders-retarget-switch-cases (& cases) header preheader)
+        (box
+          (opt-loop-preheaders-retarget-switch-cases
+            (& (deref cases))
+            header
+            preheader))
         (opt-loop-preheaders-retarget-label default-label header preheader)
         ;; This is provenance, not an executable edge. If the default edge
         ;; acquires a preheader, retain the actual abort block as the proof
@@ -22362,7 +22401,7 @@
                     inputs
                     outside
                     preheader)
-                  (ast.clone-ast-type ty))
+                  ty)
                 (let
                   [pre-var : i64 next-var]
                   [pre-inputs : ir.CompilerIrPhiInputBuilder
@@ -22399,11 +22438,11 @@
                     (ir.CompilerIrInstr.Phi
                       pre-var
                       (ir.compiler-ir-phi-input-builder-to-seq pre-inputs)
-                      (ast.clone-ast-type ty)))
+                      ty))
                   (ir.CompilerIrInstr.Phi
                     dst
                     (ir.compiler-ir-phi-input-builder-to-seq hdr-inputs)
-                    (ast.clone-ast-type ty))))]
+                    ty)))]
             [_ instr])]
         (set! (array-ref slots index) rewritten)))
     (ir.compiler-ir-instr-builder-push!
@@ -23383,7 +23422,7 @@
               (set!
                 recs
                 (opt-rotate-ssa-phi-recs-cons
-                  (Rec dst pre-value latch-value ty)
+                  (Rec dst pre-value latch-value (ir.ir-ty ty))
                   recs))]
             [(No) (return (No))])]
         [_ (return (No))])
@@ -23731,7 +23770,7 @@
             (ir.CompilerIrInstr.Phi
               dst
               (opt-phi-inputs2 init land-label back latch)
-              ty))]))
+              (ir.ty-id ty)))]))
     (ir.CompilerIrInstrSeq slots count)))
 
 ;; For each header phi whose destination is read from the exit block's
@@ -23762,7 +23801,7 @@
               (ir.CompilerIrInstr.Phi
                 out-var
                 (opt-phi-inputs2 init preheader back latch)
-                ty))
+                (ir.ty-id ty)))
             (set! (array-ref dsts write) dst)
             (set! (array-ref fresh write) out-var)
             (+= write 1)
@@ -23779,14 +23818,10 @@
     (Result (ir.CompilerIrInstrSeq slots write) env out-var)))
 
 (defenum OptPhiInputRewrite
-  (:lifetimes env plan doms ssa-facts outs ty copy-facts uses phi-uses)
+  (:lifetimes env plan doms ssa-facts outs copy-facts uses phi-uses)
   (Uniform (& env OptCopyEnv))
   (Classified (& plan OptRotateSsaPlan) (& doms OptDomInfo))
-  (RenameEdge
-    (& ssa-facts OptSsaFacts)
-    (& outs OptSsaEdgeUses)
-    (& ty ast.AstType)
-    i64)
+  (RenameEdge (& ssa-facts OptSsaFacts) (& outs OptSsaEdgeUses) i64 i64)
   (CopyEdge
     (& copy-facts OptGlobalFactTable)
     (& doms OptDomInfo)
@@ -23795,16 +23830,7 @@
 
 (define (opt-rewrite-phi-inputs
   [rewrite
-    : (OptPhiInputRewrite
-      env
-      plan
-      doms
-      ssa-facts
-      outs
-      ty
-      copy-facts
-      uses
-      phi-uses)]
+    : (OptPhiInputRewrite env plan doms ssa-facts outs copy-facts uses phi-uses)]
   [inputs : (& ir.CompilerIrPhiInputSeq)]) : ir.CompilerIrPhiInputSeq
   (let
     [count : i64 inputs.len]
@@ -23826,7 +23852,7 @@
                   (if (opt-ssa-candidate? facts var)
                     (match (opt-ssa-edge-uses-lookup outs (+ row i))
                       [(Some current) (Var current)]
-                      [(None) (opt-ssa-phi-undef-input ty)])
+                      [(None) (opt-ssa-phi-undef-input (ir.ty& ty))])
                     input.value)]
                 [_ input.value])]
             [(CopyEdge facts doms uses phi-uses)
@@ -26373,9 +26399,10 @@
   [types : OptSsaVarTypes]
   [instr : (& ir.CompilerIrInstr)]) : OptSsaVarTypes
   (match instr
-    [(or (Mov dst _ ty) (Load dst _ ty) (Call dst _ _ ty) (Phi dst _ ty)
-         (Alloc dst ty))
+    [(or (Mov dst _ ty) (Load dst _ ty) (Alloc dst ty))
       (opt-licm-type-env-bind types dst (& ty))]
+    [(or (Call dst _ _ ty) (Phi dst _ ty))
+      (opt-licm-type-env-bind types dst (ir.ty& ty))]
     [(CallIndirect payload)
       (opt-licm-type-env-bind types payload.dst (& payload.ty))]
     [(CallIndirectC payload)
@@ -26776,7 +26803,7 @@
             (match offset
               [(I64 k)
                 (let
-                  [scale : i64 (opt-licm-gep-scale (& ty))]
+                  [scale : i64 (opt-licm-gep-scale (ir.ty& ty))]
                   (if (and
                     (> scale 0)
                     (opt-licm-offset-small? k)
@@ -27913,7 +27940,7 @@
             (& state.ptrs)
             base
             offset
-            ty)]
+            (ir.ty& ty))]
         (opt-licm-ptr-bind! (&mut state.ptrs) dst kind))]
     [(Load dst src ty)
       (opt-licm-provenance-classify-load!
@@ -28016,7 +28043,7 @@
         (opt-licm-store-summary-frame-store))))
   (match instr
     [(or (Call _ name args ty) (TailCall name args ty))
-      (match ty
+      (match (ir.ir-ty ty)
         [(Never) state]
         [_
           (opt-licm-store-state-direct-call
@@ -28883,7 +28910,7 @@
           [(Some (BinOp _ op lhs rhs ty) _)
             (let
               [unsigned? : bool
-                (match ty
+                (match (ir.ir-ty ty)
                   [(U64) true]
                   [_ false])]
               (cond
@@ -29205,8 +29232,11 @@
           (match (opt-licm-deref-def facts.defs facts.sources var)
             [(Some (Gep _ base offset ty) _)
               (if (if data?
-                (opt-licm-data-slot? offset ty)
-                (opt-bounds-object-length-slot? type-segment-bases offset ty))
+                (opt-licm-data-slot? offset (ir.ty& ty))
+                (opt-bounds-object-length-slot?
+                  type-segment-bases
+                  offset
+                  (ir.ty& ty)))
                 (opt-licm-deref-handle-key
                   type-segment-bases
                   types
@@ -29325,7 +29355,7 @@
                     (& base)
                     true)]
                 (if (>= owner 0)
-                  (Element offset owner ty)
+                  (Element offset owner (ir.ir-ty ty))
                   (match (opt-licm-deref-address
                     type-segment-bases
                     types
@@ -29519,7 +29549,7 @@
                 phis
                 (& src))]
             [(Some (Call _ _ _ ty) _)
-              (opt-licm-deref-type-extent type-segment-bases (& ty))]
+              (opt-licm-deref-type-extent type-segment-bases (ir.ty& ty))]
             [(Some (Load _ _ ty) _)
               (opt-licm-deref-type-extent type-segment-bases (& ty))]
             [(Some (Phi _ _ _) _)
@@ -29837,7 +29867,7 @@
           [(Some (Load _ _ ty) _)
             (opt-licm-deref-pointee-mask type-segment-bases (& ty))]
           [(Some (Call _ _ _ ty) _)
-            (opt-licm-deref-pointee-mask type-segment-bases (& ty))]
+            (opt-licm-deref-pointee-mask type-segment-bases (ir.ty& ty))]
           [(No) recorded]
           [_ 0]))]
     [(Global name)
@@ -29952,7 +29982,8 @@
         (match index
           [(I64 k)
             (let
-              [size : i64 (opt-load-loc-type-size type-segment-bases (& scale))]
+              [size : i64
+                (opt-load-loc-type-size type-segment-bases (ir.ty& scale))]
               (and
                 (> fuel 0)
                 (>= k 0)
@@ -29968,14 +29999,16 @@
                   (+ offset (* k size))
                   (and
                     bytes?
-                    (or (= k 0) (opt-type-eq type-segment-bases scale (& (U8)))))
+                    (or
+                      (= k 0)
+                      (opt-type-eq type-segment-bases (ir.ty& scale) (& (U8)))))
                   width
                   stable?
                   (- fuel 1))))]
           [_
             (let
               [elem-size : i64
-                (opt-load-loc-type-size type-segment-bases (& scale))]
+                (opt-load-loc-type-size type-segment-bases (ir.ty& scale))]
               [base-count : i64
                 (match (& base)
                   [(Var base-var)
@@ -29984,7 +30017,7 @@
                         (opt-licm-deref-fixed-array-count-matching
                           type-segment-bases
                           (& base-ty)
-                          (& scale))]
+                          (ir.ty& scale))]
                       [(No) 0])]
                   [_ 0])]
               [base-extent : i64
@@ -30012,7 +30045,9 @@
                 (or
                   (not stable?)
                   (opt-licm-deref-stable-mask-read?
-                    (opt-licm-deref-value-mask type-segment-bases (& scale))
+                    (opt-licm-deref-value-mask
+                      type-segment-bases
+                      (ir.ty& scale))
                     offset
                     width))))])]
       [_
@@ -30463,7 +30498,7 @@
             (& cfg.analysis.provenance.ptrs)
             (& base)
             (& offset)
-            (& ty)))
+            (ir.ty& ty)))
         (opt-gvn-stable-var? (& cfg.analysis.sources) dst)
         ;; Keep an address calculation out of a call-spanning live range,
         ;; except for the fixed-word class whose in-place read is not one
@@ -30478,7 +30513,7 @@
           cfg.any-call?
           (& base)
           (& offset)
-          (& ty))
+          (ir.ty& ty))
         ;; Gep computes an address from SSA values; it does not read through
         ;; that address. A hidden mutable-global read among the operands is
         ;; admitted only when opt-licm-globals-clean? proves the body cannot
@@ -30531,7 +30566,7 @@
                 (& cfg.analysis.provenance.ptrs)
                 (& base)
                 (& offset)
-                (& ty)))
+                (ir.ty& ty)))
             false)))]
     [(Load dst src load-ty)
       (and
@@ -30858,7 +30893,7 @@
               (if (and
                 (opt-value-eq pbase base)
                 (opt-value-eq poffset offset)
-                (opt-type-eq type-segment-bases pty ty))
+                (opt-type-id-eq type-segment-bases pty ty))
                 (OptLicmDupVar pdst)
                 (opt-licm-dup-of type-segment-bases selected (- index 1) instr))]
             [_ (opt-licm-dup-of type-segment-bases selected (- index 1) instr)])]
@@ -30870,7 +30905,7 @@
                 (opt-binop-eq (& pop) (& op))
                 (opt-value-eq plhs lhs)
                 (opt-value-eq prhs rhs)
-                (opt-type-eq type-segment-bases pty ty))
+                (opt-type-id-eq type-segment-bases pty ty))
                 (OptLicmDupVar pdst)
                 (opt-licm-dup-of type-segment-bases selected (- index 1) instr))]
             [_ (opt-licm-dup-of type-segment-bases selected (- index 1) instr)])]
@@ -31071,10 +31106,10 @@
          (TotalEnumSwitch _ _ cases default-label _))
       (if (or
         (not (opt-label-contains body default-label))
-        (opt-licm-switch-case-outside? body cases))
+        (opt-licm-switch-case-outside? body (& (deref cases))))
         (if (and
           (opt-licm-branch-exit-return-shaped? blocks body default-label)
-          (opt-licm-switch-cases-return-shaped? blocks body (& cases)))
+          (opt-licm-switch-cases-return-shaped? blocks body (& (deref cases))))
           1
           2)
         0)]
@@ -32472,7 +32507,7 @@
   [instr : (& ir.CompilerIrInstr)]) : unit
   (match instr
     [(Gep dst base offset ty)
-      (opt-licm-refuse-gep! ctx dst (& base) (& offset) (& ty))]
+      (opt-licm-refuse-gep! ctx dst (& base) (& offset) (ir.ty& ty))]
     [(Load dst src load-ty)
       (match (& src)
         [(Var ptr-var)
@@ -33502,7 +33537,7 @@
         (set! (array-ref cell 0) (+ fresh 1))
         (ir.compiler-ir-instr-builder-push!
           (&mut builder)
-          (ir.CompilerIrInstr.BinOp fresh (And) result next (Bool)))
+          (ir.CompilerIrInstr.BinOp fresh (And) result next ir.ty-bool))
         (set! result (Var fresh))))
     (Fused (ir.compiler-ir-instr-builder-to-seq builder) result)))
 
@@ -33585,7 +33620,7 @@
       [(BinOp dst op lhs rhs ty)
         (when
           (and (= dst var) (opt-bool-branch-compare-op? (& op)))
-          (return (Some op lhs rhs ty)))]
+          (return (Some op lhs rhs (ir.ir-ty ty))))]
       [_ unit]))
   (No))
 
@@ -33649,7 +33684,7 @@
               (set! (array-ref cell 0) (+ fresh 1))
               (ir.compiler-ir-instr-builder-push!
                 builder
-                (ir.CompilerIrInstr.BinOp fresh op lhs rhs ty))
+                (ir.CompilerIrInstr.BinOp fresh op lhs rhs (ir.ty-id ty)))
               (Var fresh))]))]
     [_ cond]))
 
@@ -34805,7 +34840,7 @@
                     (match instr
                       [(BinOp _ op lhs rhs instr-ty)
                         (if (and
-                          (opt-type-eq type-segment-bases instr-ty ty)
+                          (opt-type-eq type-segment-bases (ir.ty& instr-ty) ty)
                           (opt-i64-type? ty))
                           (opt-induction-step-from-binop
                             (& op)
@@ -34866,7 +34901,9 @@
   [instr : (& instr ir.CompilerIrInstr)]) : OptMaybeInductionFact
   (match instr
     [(Phi phi-var inputs ty)
-      (if (and (= (opt-natural-loop-latch-count loop) 1) (opt-i64-type? ty))
+      (if (and
+        (= (opt-natural-loop-latch-count loop) 1)
+        (opt-i64-type? (ir.ty& ty)))
         (match (opt-induction-phi-inputs
           (& inputs)
           preheader
@@ -34879,7 +34916,7 @@
                   (ir.compiler-ir-block-list-view body-blocks)
                   phi-var
                   next-var
-                  (& ty))
+                  (ir.ty& ty))
                   [(Some s) (Some s)]
                   [(None)
                     (match (opt-induction-mov-chain-var body-blocks next-var)
@@ -34889,12 +34926,10 @@
                           (ir.compiler-ir-block-list-view body-blocks)
                           phi-var
                           resolved
-                          (& ty))]
+                          (ir.ty& ty))]
                       [(None) (None)])])]
               (match step
-                [(Some s)
-                  (Some
-                    (Fact phi-var start next-var s (ast.ty-node-persist ty)))]
+                [(Some s) (Some (Fact phi-var start next-var s (ir.ir-ty ty)))]
                 [(None) (No)]))]
           [(No) (No)])
         (No))]
@@ -34993,7 +35028,7 @@
             (match (ir.compiler-ir-instr-seq-borrow instrs ii)
               [(BinOp dst op lhs rhs ty)
                 (when
-                  (opt-i64-type? ty)
+                  (opt-i64-type? (ir.ty& ty))
                   (match (opt-induction-affine-offset-from-binop
                     (& op)
                     (& lhs)
@@ -35205,7 +35240,7 @@
                       (& op)
                       (& lhs)
                       (& rhs)
-                      (& ty))
+                      (ir.ty& ty))
                       [(Some _ var) (set! feeders (opt-used-add feeders var))]
                       [(No) unit]))]
                 [_ unit])))]))
@@ -35217,7 +35252,9 @@
             (match (ir.compiler-ir-instr-seq-borrow instrs ii)
               [(BinOp dst (Mul) lhs rhs ty)
                 (when
-                  (and (opt-i64-type? ty) (opt-used-contains (& feeders) dst))
+                  (and
+                    (opt-i64-type? (ir.ty& ty))
+                    (opt-used-contains (& feeders) dst))
                   (match (opt-induction-phi-const
                     (& lhs)
                     (& rhs)
@@ -35252,14 +35289,16 @@
     [(BinOp dst op lhs rhs ty)
       (match op
         [(Mul)
-          (if (and (opt-i64-type? ty) (not (opt-used-contains scaled dst)))
+          (if (and
+            (opt-i64-type? (ir.ty& ty))
+            (not (opt-used-contains scaled dst)))
             (opt-induction-mul-derived
               offsets
               (& lhs)
               (& rhs)
               cfg.phi-var
               cfg.step
-              (ast.ty-node-persist ty))
+              (ir.ir-ty ty))
             (No))]
         [(Add)
           (opt-induction-add-inv-derived
@@ -35269,7 +35308,7 @@
             (& op)
             (& lhs)
             (& rhs)
-            (ast.ty-node-persist ty))]
+            (ir.ir-ty ty))]
         [(Sub)
           (if block-rev?
             (opt-induction-add-inv-derived
@@ -35279,16 +35318,19 @@
               (& op)
               (& lhs)
               (& rhs)
-              (ast.ty-node-persist ty))
+              (ir.ir-ty ty))
             (No))]
         [_ (No)])]
     [(Gep _ base offset ty)
       (match (opt-induction-value-offset offsets offset cfg.phi-var)
         [(Some derived-offset)
           (if (and
-            (opt-induction-gep-stride-pays? cfg.type-segment-bases 1 (& ty))
+            (opt-induction-gep-stride-pays?
+              cfg.type-segment-bases
+              1
+              (ir.ty& ty))
             (opt-induction-value-base-invariant? loop-defs base))
-            (Some (Gep base derived-offset (ast.ty-node-persist ty)))
+            (Some (Gep base derived-offset (ir.ir-ty ty)))
             (No))]
         [(None)
           (match offset
@@ -35299,9 +35341,9 @@
                     (opt-induction-gep-stride-pays?
                       cfg.type-segment-bases
                       scale
-                      (& ty))
+                      (ir.ty& ty))
                     (opt-induction-value-base-invariant? loop-defs base))
-                    (Some (GepScaled base scale (ast.ty-node-persist ty)))
+                    (Some (GepScaled base scale (ir.ir-ty ty)))
                     (No))]
                 [(LookupMissing) (No)])]
             [_ (No)])])]
@@ -35631,7 +35673,7 @@
       (match instr
         [(BinOp _ (Mul) lhs rhs instr-ty)
           (and
-            (opt-type-eq cfg.type-segment-bases instr-ty ty)
+            (opt-type-eq cfg.type-segment-bases (ir.ty& instr-ty) ty)
             (match (opt-induction-mul-derived
               offsets
               (& lhs)
@@ -35650,7 +35692,7 @@
       (match instr
         [(Gep _ instr-base instr-offset instr-ty)
           (and
-            (opt-type-eq cfg.type-segment-bases instr-ty ty)
+            (opt-type-eq cfg.type-segment-bases (ir.ty& instr-ty) ty)
             (opt-value-eq (& instr-base) base)
             (match (opt-induction-value-offset offsets instr-offset cfg.phi-var)
               [(Some found-offset) (= found-offset derived-offset)]
@@ -35660,7 +35702,7 @@
       (match instr
         [(Gep _ instr-base instr-offset instr-ty)
           (and
-            (opt-type-eq cfg.type-segment-bases instr-ty ty)
+            (opt-type-eq cfg.type-segment-bases (ir.ty& instr-ty) ty)
             (opt-value-eq (& instr-base) base)
             (match instr-offset
               [(Var offset-var)
@@ -35673,7 +35715,7 @@
       (match instr
         [(BinOp _ op lhs rhs instr-ty)
           (and
-            (opt-type-eq cfg.type-segment-bases instr-ty ty)
+            (opt-type-eq cfg.type-segment-bases (ir.ty& instr-ty) ty)
             (opt-induction-add-inv-matches?
               scaled
               cfg.phi-var
@@ -35821,14 +35863,14 @@
         [t : ast.AstType (ast.clone-ast-type (& ty))]
         (match derived
           [(or (GepScaled _ scale _) (AddInv _ scale _))
-            (BinOp offset-var (Mul) s (I64 scale) t)]
+            (BinOp offset-var (Mul) s (I64 scale) (ir.ty-id t))]
           [_
             (BinOp
               offset-var
               (Add)
               s
               (I64 (opt-induction-derived-offset derived))
-              t)]))]))
+              (ir.ty-id t))]))]))
 
 (define (opt-induction-final-seed-instr
   [fact : (& fact OptInductionFact)]
@@ -35843,7 +35885,7 @@
           (opt-induction-fact-start fact)
           (Var (- seed-var 1)))
         (I64 scale)
-        (ast.clone-ast-type ty))]
+        (ir.ty-id ty))]
     [(Gep base offset ty)
       (Gep
         seed-var
@@ -35851,9 +35893,9 @@
         (if (= offset 0)
           (opt-induction-fact-start fact)
           (Var (- seed-var 1)))
-        (ast.clone-ast-type ty))]
+        (ir.ty-id ty))]
     [(GepScaled base _ ty)
-      (Gep seed-var base (Var (- seed-var 1)) (ast.clone-ast-type ty))]
+      (Gep seed-var base (Var (- seed-var 1)) (ir.ty-id ty))]
     [(AddInv c scale ty)
       (BinOp
         seed-var
@@ -35862,7 +35904,7 @@
         (if (= scale 1)
           (opt-induction-fact-start fact)
           (Var (- seed-var 1)))
-        (ast.clone-ast-type ty))]))
+        (ir.ty-id ty))]))
 
 (define (opt-induction-next-instr
   [fact : (& fact OptInductionFact)]
@@ -35875,20 +35917,20 @@
         next-var
         (Var derived-phi)
         (I64 (opt-induction-fact-step fact))
-        (ast.clone-ast-type ty))]
+        (ir.ty-id ty))]
     [(GepScaled _ scale ty)
       (Gep
         next-var
         (Var derived-phi)
         (I64 (* (opt-induction-fact-step fact) scale))
-        (ast.clone-ast-type ty))]
+        (ir.ty-id ty))]
     [(or (Mul scale _ ty) (AddInv _ scale ty))
       (BinOp
         next-var
         (Add)
         (Var derived-phi)
         (I64 (* (opt-induction-fact-step fact) scale))
-        (ast.clone-ast-type ty))]))
+        (ir.ty-id ty))]))
 
 ;; A Gep-derived induction value is an ADDRESS: its phi must be word-typed.
 (define (opt-induction-derived-phi-type
@@ -35907,7 +35949,7 @@
   (Phi
     derived-phi
     (opt-phi-inputs2 (Var seed-var) preheader (Var next-var) latch)
-    (opt-induction-derived-phi-type derived)))
+    (ir.ty-id (opt-induction-derived-phi-type derived))))
 
 (defstruct OptInductionSupportInstrs
   (seed-instrs ir.CompilerIrInstrSeq)
@@ -37416,7 +37458,7 @@
                   (& rhs)
                   seed
                   flag-ty
-                  cmp-ty
+                  (ir.ty& cmp-ty)
                   cleared
                   dst
                   gate-var)]
@@ -37433,7 +37475,7 @@
                   (& lhs)
                   seed
                   flag-ty
-                  cmp-ty
+                  (ir.ty& cmp-ty)
                   cleared
                   dst
                   gate-var)]
@@ -37590,7 +37632,8 @@
     [(or (Phi _ _ _) (Mov _ _ _) (UnOp _ _ _ _) (Cast _ _ _ _) (Bitcast _ _ _ _)
          (Gep _ _ _ _) (AddrOf _ _ _))
       true]
-    [(BinOp _ op _ rhs ty) (not (opt-dce-binop-traps? (& op) (& rhs) (& ty)))]
+    [(BinOp _ op _ rhs ty)
+      (not (opt-dce-binop-traps? (& op) (& rhs) (ir.ty& ty)))]
     [_ false]))
 
 (define (opt-flag-exit-block-pure?
@@ -39313,7 +39356,7 @@
           (opt-flag-exit-add-inputs
             (ir.compiler-ir-phi-input-seq-empty)
             (& mint.values))
-          mint.ty)))))
+          (ir.ty-id mint.ty))))))
 
 (cfg
   test
@@ -39626,7 +39669,7 @@
   (Block
     fresh
     (ir.compiler-ir-instr-seq2
-      (BinOp fresh-var (Ne) value plan.seed plan.flag-ty)
+      (BinOp fresh-var (Ne) value plan.seed (ir.ty-id plan.flag-ty))
       (Branch (Var fresh-var) plan.exit-label target))))
 
 (define (opt-flag-exit-gate-blocks!
@@ -40317,7 +40360,7 @@
                   loop
                   dst
                   (& outside-input.value)
-                  ty
+                  (ir.ty& ty)
                   seed)
                   [(No) unit]
                   [(Some plan) (return (Some plan))])
@@ -40779,7 +40822,7 @@
   (match instr
     [(BinOp _ op lhs rhs ty)
       (and
-        (opt-i64-type? ty)
+        (opt-i64-type? (ir.ty& ty))
         (match op
           [(Add) true]
           [_ false])
@@ -40838,7 +40881,7 @@
   [instr : (& ir.CompilerIrInstr)]) : OptLftrMaybeCounter
   (match instr
     [(Phi phi-var inputs ty)
-      (if (opt-i64-type? ty)
+      (if (opt-i64-type? (ir.ty& ty))
         (match (opt-induction-phi-inputs (& inputs) preheader latch)
           [(Some start back)
             (match (& start)
@@ -40879,7 +40922,7 @@
   [instr : (& ir.CompilerIrInstr)]) : OptLftrMaybePointer
   (match instr
     [(Phi phi-var inputs ty)
-      (if (and (not (= phi-var counter-phi)) (opt-i64-type? ty))
+      (if (and (not (= phi-var counter-phi)) (opt-i64-type? (ir.ty& ty)))
         (match (opt-induction-phi-inputs (& inputs) preheader latch)
           [(Some start next-var)
             (match start
@@ -40902,14 +40945,14 @@
                                 (>
                                   (opt-load-loc-type-size
                                     type-segment-bases
-                                    (& gep-ty))
+                                    (ir.ty& gep-ty))
                                   0))
                                 (Some
                                   (Pointer
                                     phi-var
                                     seed-var
                                     next-var
-                                    (ast.ty-node-persist gep-ty)
+                                    (ir.ir-ty gep-ty)
                                     step
                                     step-index))
                                 (No))]
@@ -40918,7 +40961,7 @@
                       ;; LFTR-SUM: an i64 `add phi, K` step
                       [(BinOp _ (Add) base offset bty)
                         (if (and
-                          (opt-i64-type? bty)
+                          (opt-i64-type? (ir.ty& bty))
                           (opt-value-is-var? base phi-var))
                           (match offset
                             [(I64 step)
@@ -40983,18 +41026,18 @@
   (match instr
     [(BinOp dst op lhs rhs ty)
       (if (and
-        (opt-i64-type? ty)
+        (opt-i64-type? (ir.ty& ty))
         (opt-lftr-order-op? op)
         (opt-lftr-bound-value? rhs)
         (opt-induction-value-base-invariant? loop-defs rhs))
         (if (opt-value-is-var? lhs phi-var)
-          (Some (Test dst ty op rhs false) 0 0)
+          (Some (Test dst (ir.ir-ty ty) op rhs false) 0 0)
           ;; form B reads the increment, or the copy hop SSA renaming left
           ;; between the increment and the phi (both retire with the counter)
           (if (or
             (opt-value-is-var? lhs next-var)
             (opt-value-is-var? lhs back-var))
-            (Some (Test dst ty op rhs true) 0 0)
+            (Some (Test dst (ir.ir-ty ty) op rhs true) 0 0)
             (No)))
         (No))]
     [_ (No)]))
@@ -41175,7 +41218,7 @@
           unit
           (ir.compiler-ir-instr-builder-push!
             builder
-            (ir.CompilerIrInstr.BinOp sub-var (Sub) bound seed (I64))))
+            (ir.CompilerIrInstr.BinOp sub-var (Sub) bound seed ir.ty-i64)))
         (if (= step 1)
           offset-value
           (begin
@@ -41186,7 +41229,7 @@
                 (Mul)
                 offset-value
                 (I64 step)
-                (I64)))
+                ir.ty-i64))
             (Var mul-var)))))))
 
 ;; `end = p0 + (bound - seed) * K` elements for a pointer, the same sum for a
@@ -41215,11 +41258,16 @@
             end-var
             (Var seed-var)
             scaled
-            (ast.ty-node-persist gep-ty)))]
+            (ir.ty-id gep-ty)))]
       [(Sum _ seed-var _ _ _)
         (ir.compiler-ir-instr-builder-push!
           (&mut builder)
-          (ir.CompilerIrInstr.BinOp end-var (Add) (Var seed-var) scaled (I64)))])
+          (ir.CompilerIrInstr.BinOp
+            end-var
+            (Add)
+            (Var seed-var)
+            scaled
+            ir.ty-i64))])
     (ir.compiler-ir-instr-builder-to-seq builder)))
 
 ;; A literal bound is materialised as one folded gep displacement, so keep the
@@ -41298,7 +41346,7 @@
                             pointer-next
                             pointer-phi))
                         (Var (+ frame 2))
-                        compare-ty)
+                        (ir.ty-id compare-ty))
                       preheader
                       (opt-lftr-end-instrs pointer (& seed) (& bound) frame)
                       (+ frame 3))))))]))]))
@@ -41690,7 +41738,7 @@
         [kept : ir.CompilerIrPhiInputSeq
           (opt-cfg-filter-phi-inputs index block-id (& inputs))]
         (match (opt-phi-uniform-value (& kept) dst)
-          [(Some value) (Mov dst value ty)]
+          [(Some value) (Mov dst value (ir.ir-ty ty))]
           [(No) (Phi dst kept ty)]))]
     [_ instr]))
 
@@ -42339,7 +42387,7 @@
   (match (& instr)
     [(Phi dst inputs ty)
       (match (opt-bool-branch-only-phi-input inputs)
-        [(Some value _) (Mov dst value (ast.ty-node-persist ty))]
+        [(Some value _) (Mov dst value (ir.ir-ty ty))]
         [(No) instr])]
     [_ instr]))
 
@@ -42870,7 +42918,10 @@
                       (match op
                         [(And)
                           (and
-                            (opt-type-eq type-segment-bases ty (& (Bool)))
+                            (opt-type-eq
+                              type-segment-bases
+                              (ir.ty& ty)
+                              (& (Bool)))
                             (opt-bool-branch-chain-collect-value!
                               type-segment-bases
                               defs
@@ -44084,7 +44135,7 @@
                   branch-label
                   dst
                   (& inputs)
-                  (& ty))])]
+                  (ir.ty& ty))])]
           [_ false]))]))
 
 (define (opt-bool-branch-fuse-first-list!
@@ -44163,7 +44214,7 @@
         (match (ir.compiler-ir-instr-seq-borrow instrs 0)
           [(Phi dst _ ty)
             (and
-              (opt-type-eq type-segment-bases ty (& (Bool)))
+              (opt-type-eq type-segment-bases (ir.ty& ty) (& (Bool)))
               (match (ir.compiler-ir-instr-seq-borrow instrs 1)
                 [(Branch (Var cond-var) _ _) (= dst cond-var)]
                 [_ false]))]
@@ -44180,7 +44231,7 @@
         (ir.compiler-ir-label-none)
         (match (ir.compiler-ir-instr-seq-borrow instrs 0)
           [(Phi _ _ ty)
-            (if (not (opt-type-eq type-segment-bases ty (& (Bool))))
+            (if (not (opt-type-eq type-segment-bases (ir.ty& ty) (& (Bool))))
               (ir.compiler-ir-label-none)
               (match (ir.compiler-ir-instr-seq-borrow instrs 1)
                 [(Jump target) target]
@@ -45269,7 +45320,7 @@
       (- 0 1)
       (match (ir.compiler-ir-instr-seq-borrow instrs slot)
         [(Phi _ _ ty)
-          (if (opt-type-eq type-segment-bases ty (& (Bool)))
+          (if (opt-type-eq type-segment-bases (ir.ty& ty) (& (Bool)))
             slot
             (- 0 1))]
         [_ (- 0 1)]))))
@@ -45446,7 +45497,7 @@
                 [(Phi dst inputs ty)
                   (if (and
                     (= dst var)
-                    (opt-type-eq type-segment-bases ty (& (Bool)))
+                    (opt-type-eq type-segment-bases (ir.ty& ty) (& (Bool)))
                     (= (opt-bool-branch-use-count uses var) 1))
                     (Some inputs)
                     (No))]
@@ -46027,7 +46078,7 @@
                     (& op)
                     left
                     right
-                    ty
+                    (ir.ty& ty)
                     pred-label)]
                 [_ (No)])))]
         (match decided
@@ -47007,9 +47058,9 @@
                       [(No) unit]
                       [(Some var literal)
                         (let
-                          [tag : i64 (opt-thread-type-tag (& ty))]
+                          [tag : i64 (opt-thread-type-tag (ir.ty& ty))]
                           [norm-lit : i64
-                            (opt-thread-normalize-literal literal (& ty))]
+                            (opt-thread-normalize-literal literal (ir.ty& ty))]
                           (match op
                             [(Eq)
                               (opt-thread-facts-add!
@@ -47228,7 +47279,7 @@
                   (not (= true-label false-label))
                   (opt-thread-compare-threadable-op? op)
                   (= (opt-bool-branch-use-count uses cmp-var) 1))
-                  (Some op cmp-ty lhs rhs true-label false-label)
+                  (Some op (ir.ir-ty cmp-ty) lhs rhs true-label false-label)
                   (No))]
               [_ (No)])]
           [_ (No)])))))
@@ -47937,7 +47988,7 @@
     [(Switch _ _ cases default-label)
       (or
         (= default-label label)
-        (opt-cfg-straighten-cases-contain? cases label))]
+        (opt-cfg-straighten-cases-contain? (& (deref cases)) label))]
     [_ false]))
 
 ;; A one-slot cell. The edge rewriter sits several calls inside a switch-case
@@ -48041,7 +48092,11 @@
             (set!
               (array-ref out pos)
               (ir.CompilerIrSwitchCase.Case tag next-label)))]))
-    (Switch value base (ir.CompilerIrSwitchCaseSeq out count) next-default)))
+    (Switch
+      value
+      base
+      (box (ir.CompilerIrSwitchCaseSeq out count))
+      next-default)))
 
 (define (opt-cfg-straighten-terminator
   [index : (& index OptCfgIndex)]
@@ -48088,7 +48143,7 @@
         flag
         value
         base
-        (& cases)
+        (& (deref cases))
         default-label)]
     [_ instr]))
 
@@ -48697,13 +48752,13 @@
       (Switch
         val
         base
-        (opt-bm-retarget-switch-cases index remap cases)
+        (box (opt-bm-retarget-switch-cases index remap (& (deref cases))))
         (opt-bm-remap-label index remap def-label))]
     [(TotalEnumSwitch val base cases def-label trap-label)
       (TotalEnumSwitch
         val
         base
-        (opt-bm-retarget-switch-cases index remap cases)
+        (box (opt-bm-retarget-switch-cases index remap (& (deref cases))))
         (opt-bm-remap-label index remap def-label)
         trap-label)]
     [_ (ir.clone-compiler-ir-instr instr)]))
@@ -49214,7 +49269,7 @@
         (and
           (= dst cond-var)
           (opt-invertible-compare-op? op)
-          (not (opt-float-type? ty)))]
+          (not (opt-float-type? (ir.ty& ty))))]
       [_ false])))
 
 (define (opt-join-select-push-flip!
@@ -49229,7 +49284,7 @@
           (opt-invert-compare-op (ir.clone-compiler-ir-bin-op op))
           lhs
           rhs
-          (ast.clone-ast-type ty)))]
+          ty))]
     [_ unit]))
 
 ;; Classify the instruction rebuilding the join's phi `dst` from the branch
@@ -49280,11 +49335,11 @@
     [(= kind 2)
       (ir.compiler-ir-instr-builder-push!
         builder
-        (BinOp dst (Eq) (Var cond-var) (Bool false) (Bool)))]
+        (BinOp dst (Eq) (Var cond-var) (Bool false) ir.ty-bool))]
     [(= kind 3)
       (ir.compiler-ir-instr-builder-push!
         builder
-        (Cast dst (Var cond-var) (Bool) (ast.clone-ast-type ty)))]
+        (Cast dst (Var cond-var) ir.ty-bool (ir.ty-id ty)))]
     [(= kind 4)
       (ir.compiler-ir-instr-builder-push!
         builder
@@ -49378,7 +49433,8 @@
         (unless
           (and
             (match (ir.compiler-ir-instr-seq-borrow instrs (- instrs.len 2))
-              [(BinOp _ _ _ _ cmp-ty) (opt-join-select-phi-fuses? ty cmp-ty)]
+              [(BinOp _ _ _ _ cmp-ty)
+                (opt-join-select-phi-fuses? (ir.ty& ty) (ir.ty& cmp-ty))]
               [_ false])
             (match (opt-phi-edge-values (& inputs) true-label false-label)
               [(Some (Var _) (Var _)) true]
@@ -49443,7 +49499,7 @@
                             on-true
                             on-false
                             0
-                            ty)))]
+                            (ir.ir-ty ty))))]
                     [(No) unit])]
                 [_ unit]))
             (ir.compiler-ir-instr-builder-push! (&mut builder) (Jump join))
@@ -49555,7 +49611,7 @@
                               flip?
                               (& on-true)
                               (& on-false)
-                              ty)]
+                              (ir.ty& ty))]
                           (if (= kind 0)
                             false
                             (let
@@ -49586,7 +49642,7 @@
                                 cond-var
                                 (& on-true)
                                 (& on-false)
-                                ty)
+                                (ir.ty& ty))
                               (ir.compiler-ir-instr-builder-push!
                                 (&mut builder)
                                 (Jump join))
@@ -50022,9 +50078,9 @@
         state
         dst
         (opt-sccp-fold-cast-value
-          (opt-sccp-value state (& src) from-ty)
-          (& from-ty)
-          (ast.ty-node-persist to-ty)))]
+          (opt-sccp-value state (& src) (ir.ty& from-ty))
+          (ir.ty& from-ty)
+          (ir.ir-ty to-ty)))]
     [(BinOp dst op lhs rhs ty)
       (opt-sccp-state-bind!
         state
@@ -50032,14 +50088,14 @@
         (opt-sccp-fold-binop-value
           state.type-segment-bases
           (& op)
-          (opt-sccp-value state (& lhs) ty)
+          (opt-sccp-value state (& lhs) (ir.ty& ty))
           (let
             [ty-2
               (ir.compiler-ir-binop-rhs-type
                 (ir.clone-compiler-ir-bin-op (& op))
-                (ast.ty-node-persist (& ty)))]
+                (ir.ir-ty ty))]
             (opt-sccp-value state (& rhs) ty-2))
-          (ast.ty-node-persist ty)))]
+          (ir.ir-ty ty)))]
     [(UnOp dst op value ty)
       (opt-sccp-state-bind!
         state
@@ -50064,8 +50120,8 @@
         state
         dst
         (opt-sccp-normalize-value
-          (opt-sccp-phi-value state.type-segment-bases state inputs (& ty))
-          (& ty)))]
+          (opt-sccp-phi-value state.type-segment-bases state inputs (ir.ty& ty))
+          (ir.ty& ty)))]
     [(Jump label) (opt-sccp-state-mark-executable! state label)]
     [(or (Branch cond true-label false-label)
          (TotalEnumBranch cond true-label false-label))
@@ -50080,8 +50136,8 @@
     [(or (Switch _ _ cases default-label)
          (TotalEnumSwitch _ _ cases default-label _))
       (opt-sccp-state-mark-executable! state default-label)
-      (for [slot (iterator.range 0 cases.len)]
-        (match (ir.compiler-ir-switch-case-seq-borrow cases slot)
+      (for [slot (iterator.range 0 (deref cases).len)]
+        (match (ir.compiler-ir-switch-case-seq-borrow (& (deref cases)) slot)
           [(Case _ label) (opt-sccp-state-mark-executable! state label)]))]
     ;; Every other def is Overdefined, register-group dsts included: left
     ;; Unknown, a branch on a Word-extracted enum tag marked NO successor
@@ -50295,7 +50351,7 @@
   (match (& instr)
     ;; Register-group ops carry no SCCP-constant operands to fold.
     [(or (Pack _ _ _) (Word _ _ _ _)) instr]
-    [(or (Mov dst _ ty) (Cast dst _ _ ty) (UnOp dst _ _ ty) (Phi dst _ ty))
+    [(or (Mov dst _ ty) (UnOp dst _ _ ty))
       (opt-sccp-rewrite-scalar-def
         env
         dst
@@ -50306,6 +50362,12 @@
         env
         payload.dst
         (ast.ty-node-persist (& payload.ty))
+        (opt-sccp-rewrite-operands rw env instr))]
+    [(or (Cast dst _ _ ty) (Phi dst _ ty))
+      (opt-sccp-rewrite-scalar-def
+        env
+        dst
+        (ir.ir-ty ty)
         (opt-sccp-rewrite-operands rw env instr))]
     [(BinOp dst op lhs rhs ty)
       ;; sccp substitutes Const lattice values into operands, but a wide
@@ -50329,10 +50391,9 @@
         (opt-sccp-rewrite-scalar-def
           env
           dst
-          (ir.compiler-ir-binop-result-type (& op) (ast.ty-node-persist (& ty)))
-          (match (opt-float-div-reciprocal (& op) (& resolved-rhs) ty)
-            [(Some reciprocal)
-              (BinOp dst (Mul) resolved-lhs reciprocal (ast.ty-node-persist ty))]
+          (ir.compiler-ir-binop-result-type (& op) (ir.ir-ty ty))
+          (match (opt-float-div-reciprocal (& op) (& resolved-rhs) (ir.ty& ty))
+            [(Some reciprocal) (BinOp dst (Mul) resolved-lhs reciprocal ty)]
             [(No)
               (let
                 [keep-rhs? : bool
@@ -50342,7 +50403,7 @@
                     rhs
                     (& resolved-rhs)
                     (& resolved-lhs)
-                    ty)]
+                    (ir.ty& ty))]
                 [keep-lhs? : bool
                   (opt-sccp-keep-float-literal?
                     in-loop?
@@ -50350,11 +50411,14 @@
                     lhs
                     (& resolved-lhs)
                     (& resolved-rhs)
-                    ty)]
+                    (ir.ty& ty))]
                 [commute? : bool
                   (and
                     keep-lhs?
-                    (opt-sccp-commute-float-literal-lhs? op (& resolved-lhs) ty))]
+                    (opt-sccp-commute-float-literal-lhs?
+                      op
+                      (& resolved-lhs)
+                      (ir.ty& ty)))]
                 [kept-rhs : ir.CompilerIrValue
                   (if keep-rhs?
                     rhs
@@ -50369,13 +50433,13 @@
                     (ir.clone-compiler-ir-bin-op op)
                     kept-rhs
                     kept-lhs
-                    (ast.ty-node-persist ty))
+                    ty)
                   (BinOp
                     dst
                     (ir.clone-compiler-ir-bin-op op)
                     (opt-global-copy-keep-wide-left lhs kept-lhs (& kept-rhs))
                     kept-rhs
-                    (ast.ty-node-persist ty))))])))]
+                    ty)))])))]
     [(Branch cond true-label false-label)
       (let
         [rewritten-cond : ir.CompilerIrValue (opt-sccp-rewrite-value env cond)]
@@ -50466,8 +50530,8 @@
           (match (& rewritten)
             [(BinOp dst (Mul) lhs rhs ty)
               (let
-                [left-unit? : bool (opt-sccp-float-unit-mul? lhs ty)]
-                [right-unit? : bool (opt-sccp-float-unit-mul? rhs ty)]
+                [left-unit? : bool (opt-sccp-float-unit-mul? lhs (ir.ty& ty))]
+                [right-unit? : bool (opt-sccp-float-unit-mul? rhs (ir.ty& ty))]
                 [input
                   (if left-unit?
                     rhs
@@ -50481,7 +50545,7 @@
                 (if move?
                   (ir.compiler-ir-instr-builder-push!
                     (&mut builder)
-                    (Mov dst (Var unit-mul-dst) (ast.ty-node-persist ty)))
+                    (Mov dst (Var unit-mul-dst) (ir.ir-ty ty)))
                   (ir.compiler-ir-instr-builder-push! (&mut builder) rewritten))
                 (set!
                   unit-mul-dst
@@ -50875,7 +50939,7 @@
                           [cur : i64 (array-ref bitand-max dst)]
                           (if (and
                             (!= cur -1)
-                            (opt-switch-32-or-64-int-type? (& bin-ty)))
+                            (opt-switch-32-or-64-int-type? (ir.ty& bin-ty)))
                             (let
                               [lm : i64
                                 (opt-narrow-resolve-nonneg-u32
@@ -50948,15 +51012,19 @@
                                         -1))]
                                   [(Cast _ src from-ty to-ty)
                                     (let
-                                      [t : i64 (opt-switch-type-tag (& to-ty))]
+                                      [t : i64
+                                        (opt-switch-type-tag (ir.ty& to-ty))]
                                       (if (or
                                         (not (opt-switch-tag-narrow? t))
                                         (not
-                                          (opt-int-or-char-type? (& from-ty))))
+                                          (opt-int-or-char-type?
+                                            (ir.ty& from-ty))))
                                         -1
                                         (let
-                                          [fw : i64 (opt-int-width (& from-ty))]
-                                          [tw : i64 (opt-int-width (& to-ty))]
+                                          [fw : i64
+                                            (opt-int-width (ir.ty& from-ty))]
+                                          [tw : i64
+                                            (opt-int-width (ir.ty& to-ty))]
                                           (if (< fw tw)
                                             ;; Widening: backend emits movsbq/movswq
                                             ;; for signed sources, which sign-extends
@@ -50965,21 +51033,25 @@
                                             ;; from-ty is unsigned/char or to-ty is signed.
                                             (if (or
                                               (=
-                                                (opt-int-sign-class (& from-ty))
+                                                (opt-int-sign-class
+                                                  (ir.ty& from-ty))
                                                 2)
                                               (opt-signed-integer-type?
-                                                (& to-ty)))
+                                                (ir.ty& to-ty)))
                                               t
                                               -1)
                                             (if (or
                                               (= fw 64)
                                               (=
-                                                (opt-int-sign-class (& from-ty))
-                                                (opt-int-sign-class (& to-ty)))
+                                                (opt-int-sign-class
+                                                  (ir.ty& from-ty))
+                                                (opt-int-sign-class
+                                                  (ir.ty& to-ty)))
                                               (and
                                                 (> fw tw)
                                                 (=
-                                                  (opt-int-sign-class (& to-ty))
+                                                  (opt-int-sign-class
+                                                    (ir.ty& to-ty))
                                                   2)))
                                               (opt-narrow-val-tag-for
                                                 frame
@@ -51001,7 +51073,8 @@
                                         -1))]
                                   [(Phi _ inputs phi-ty)
                                     (let
-                                      [t : i64 (opt-switch-type-tag (& phi-ty))]
+                                      [t : i64
+                                        (opt-switch-type-tag (ir.ty& phi-ty))]
                                       (if (or
                                         (not (opt-switch-tag-narrow? t))
                                         (= inputs.len 0))
@@ -51132,7 +51205,7 @@
         (match (ir.compiler-ir-instr-seq-borrow instrs 0)
           [(BinOp eq-var op lhs rhs ty)
             (let
-              [cmp-tag : i64 (opt-switch-type-tag (& ty))]
+              [cmp-tag : i64 (opt-switch-type-tag (ir.ty& ty))]
               (if (and (opt-binop-eq (& op) (& (Eq))) (> cmp-tag 0))
                 (match (opt-switch-index-tag-from-values (& lhs) (& rhs))
                   [(Some index-var tag)
@@ -51145,7 +51218,7 @@
                           (Some
                             index-var
                             cmp-tag
-                            (opt-thread-normalize-literal tag (& ty))
+                            (opt-thread-normalize-literal tag (ir.ty& ty))
                             eq-var
                             arm-label
                             next-label
@@ -51201,7 +51274,7 @@
                 (match (ir.compiler-ir-instr-seq-borrow instrs (- count 2))
                   [(BinOp eq-var op lhs rhs ty)
                     (let
-                      [cmp-tag : i64 (opt-switch-type-tag (& ty))]
+                      [cmp-tag : i64 (opt-switch-type-tag (ir.ty& ty))]
                       (if (and
                         (opt-binop-eq (& op) (& (Eq)))
                         (> cmp-tag 0)
@@ -51214,7 +51287,7 @@
                             (Some
                               index-var
                               cmp-tag
-                              (opt-thread-normalize-literal tag (& ty))
+                              (opt-thread-normalize-literal tag (ir.ty& ty))
                               eq-var
                               true-label
                               false-label
@@ -51491,7 +51564,7 @@
   (Block
     label
     (ir.compiler-ir-instr-seq2
-      (Call dst cbi.compiler-builtin-id-tl-oob-abort (Nil) (Unit))
+      (Call dst cbi.compiler-builtin-id-tl-oob-abort (Nil) ir.ty-unit)
       (Jump label))))
 
 ;; The final case and trap are intentionally materialized only after the
@@ -51569,7 +51642,7 @@
                 (= base 0)
                 (= existing-trap-label (ir.compiler-ir-label-none)))
                 (match (opt-late-total-switch-cases-from
-                  (& cases)
+                  (& (deref cases))
                   0
                   default-label)
                   [(No) (Unchanged (ir.clone-compiler-ir-block block))]
@@ -51606,7 +51679,7 @@
                                 (TotalEnumSwitch
                                   index
                                   base
-                                  total-cases
+                                  (box total-cases)
                                   trap-label
                                   trap-label))))
                           (opt-switch-total-enum-trap-block trap-label trap-var))))])
@@ -52174,13 +52247,13 @@
       (TotalEnumSwitch
         (Var scrutinee-var)
         min-tag
-        (opt-switch-build-cases items min-tag max-tag default-label)
+        (box (opt-switch-build-cases items min-tag max-tag default-label))
         default-label
         (ir.compiler-ir-label-none))
       (Switch
         (Var scrutinee-var)
         min-tag
-        (opt-switch-build-cases items min-tag max-tag default-label)
+        (box (opt-switch-build-cases items min-tag max-tag default-label))
         default-label))))
 
 (define (opt-switch-rewrite-block
@@ -52229,8 +52302,8 @@
                     (Cast
                       cast-var
                       (Var index-var)
-                      (opt-switch-tag-to-type cmp-tag)
-                      (opt-switch-tag-wide-type cmp-tag)))
+                      (ir.ty-id (opt-switch-tag-to-type cmp-tag))
+                      (ir.ty-id (opt-switch-tag-wide-type cmp-tag))))
                   (&
                     (opt-switch-build-terminator
                       cast-var
@@ -52304,7 +52377,7 @@
           [(BinOp eq-var op lhs rhs ty)
             (if (and
               (opt-binop-eq (& op) (& (Eq)))
-              (> (opt-switch-type-tag (& ty)) 0))
+              (> (opt-switch-type-tag (ir.ty& ty)) 0))
               (match (opt-switch-index-tag-from-values (& lhs) (& rhs))
                 [(Some _ _)
                   (match (opt-switch-branch
@@ -52424,7 +52497,8 @@
                                 (set! (array-ref addr-taken src) true))]
                             [(Cast dst (Var src) from-ty to-ty)
                               (let
-                                [ftag : i64 (opt-switch-type-tag (& from-ty))]
+                                [ftag : i64
+                                  (opt-switch-type-tag (ir.ty& from-ty))]
                                 (when
                                   (and
                                     (>= dst 0)
@@ -52432,10 +52506,12 @@
                                     (>= src 0)
                                     (< src frame)
                                     (opt-switch-tag-narrow? ftag)
-                                    (= (opt-int-width (& to-ty)) 64)
+                                    (= (opt-int-width (ir.ty& to-ty)) 64)
                                     (or
-                                      (= (opt-int-sign-class (& from-ty)) 2)
-                                      (opt-signed-integer-type? (& to-ty))))
+                                      (=
+                                        (opt-int-sign-class (ir.ty& from-ty))
+                                        2)
+                                      (opt-signed-integer-type? (ir.ty& to-ty))))
                                   (set! (array-ref cast-src dst) src)
                                   (set! (array-ref cast-tag dst) ftag)))]
                             [(or (Switch (Var sv) _ _ _)
@@ -52800,7 +52876,7 @@
         ;; signed 64-bit form is admitted: the emitted window guard reads
         ;; `v - base` as unsigned, which is the same membership test only when
         ;; the chain's compares and that subtraction see the same 64-bit width.
-        (if (and (> kind 0) (opt-i64-type? (& ty)))
+        (if (and (> kind 0) (opt-i64-type? (ir.ty& ty)))
           (match lhs
             [(Var value-var)
               (match rhs
@@ -53988,14 +54064,14 @@
               (Sub)
               (Var ctx.value-var)
               (I64 ctx.base)
-              (U64)))
+              ir.ty-u64))
           (ir.compiler-ir-instr-builder-push!
             (&mut builder)
             (ir.CompilerIrInstr.Cast
               ctx.offset-var
               (Var ctx.value-var)
-              (I64)
-              (U64))))
+              ir.ty-i64
+              ir.ty-u64)))
         (ir.compiler-ir-instr-builder-push!
           (&mut builder)
           (ir.CompilerIrInstr.BinOp
@@ -54003,7 +54079,7 @@
             (Le)
             (Var ctx.offset-var)
             (I64 ctx.width)
-            (U64)))
+            ir.ty-u64))
         (ir.compiler-ir-instr-builder-push!
           (&mut builder)
           (ir.CompilerIrInstr.Branch
@@ -54048,9 +54124,9 @@
         (BitAnd)
         (Var offset-var)
         (I64 (- (opt-bit-test-window-width) 1))
-        (U64))
-      (BinOp shift-var (ShrU64) (Var mask-var) (Var masked-var) (U64))
-      (BinOp test-var (BitTestNe) (Var shift-var) (I64 1) (U64))
+        ir.ty-u64)
+      (BinOp shift-var (ShrU64) (Var mask-var) (Var masked-var) ir.ty-u64)
+      (BinOp test-var (BitTestNe) (Var shift-var) (I64 1) ir.ty-u64)
       (Branch (Var test-var) true-label false-label))))
 
 (define (opt-bit-test-rewrite-blocks!
@@ -54151,7 +54227,7 @@
           [(BinOp dst op lhs rhs ty)
             (and
               (> (opt-bit-test-compare-kind (& op)) 0)
-              (opt-i64-type? (& ty))
+              (opt-i64-type? (ir.ty& ty))
               (opt-bit-test-values-var-and-literal? (& lhs) (& rhs))
               (match (ir.compiler-ir-instr-seq-borrow instrs 1)
                 [(Branch cond _ _)
@@ -54642,7 +54718,7 @@
                         instr)
                       (set! replayed? true)]
                     [(Call dst name args ty)
-                      (match ty
+                      (match (ir.ir-ty ty)
                         [(Never) unit]
                         [_
                           ;; Match `opt-dom-gvn-instr!`'s call-span barrier for
@@ -55580,7 +55656,7 @@
         unit)]
     [(Cast dst (Var src) from-ty to-ty)
       (if (and
-        (opt-bounds-dom-reinterpret-cast? from-ty to-ty)
+        (opt-bounds-dom-reinterpret-cast? (ir.ty& from-ty) (ir.ty& to-ty))
         (opt-gvn-stable-var? sources dst)
         (opt-gvn-stable-var? sources src))
         (opt-bounds-dom-row-put! copies dst src)
@@ -56299,12 +56375,18 @@
                 (when
                   (and
                     (opt-compare-op? op)
-                    (opt-integer-type? ty)
+                    (opt-integer-type? (ir.ty& ty))
                     (opt-gvn-value-stable? env.sources clhs)
                     (opt-gvn-value-stable? env.sources crhs))
                   (opt-dom-cmp-facts-push!
                     facts
-                    (Fact (opt-dom-cmp-canon-op op) clhs crhs ty taken? block))))]
+                    (Fact
+                      (opt-dom-cmp-canon-op op)
+                      clhs
+                      crhs
+                      (ir.ir-ty ty)
+                      taken?
+                      block))))]
             [_ unit])])]
     [_ unit]))
 
@@ -56354,7 +56436,7 @@
         [(Some instr _)
           (match instr
             [(Cast _ source from to)
-              (if (opt-bounds-dom-reinterpret-cast? (& from) (& to))
+              (if (opt-bounds-dom-reinterpret-cast? (ir.ty& from) (ir.ty& to))
                 (opt-bounds-dom-resolve copies source)
                 value)]
             [_ value])])]
@@ -56554,7 +56636,7 @@
       (match instr
         [(Phi _ inputs ty)
           (and
-            (opt-integer-type? ty)
+            (opt-integer-type? (ir.ty& ty))
             (> inputs.len 0)
             (let
               [mark : i64 phis.len]
@@ -56599,7 +56681,7 @@
           (match instr
             [(BinOp _ op lhs rhs ty)
               (and
-                (opt-type-eq env.type-segment-bases ty (& (I64)))
+                (opt-type-eq env.type-segment-bases (ir.ty& ty) (& (I64)))
                 (or
                   (opt-binop-eq (& op) (& (Add)))
                   (opt-binop-eq (& op) (& (Sub))))
@@ -57137,7 +57219,7 @@
         [(Phi dst inputs ty)
           (and
             (= dst var)
-            (opt-integer-type? ty)
+            (opt-integer-type? (ir.ty& ty))
             (let
               [mark : i64 phis.len]
               (opt-nonneg-phis-push! phis var)
@@ -57160,7 +57242,8 @@
         [(Some instr _)
           (match instr
             [(BinOp _ op lhs rhs ty)
-              (if (not (opt-type-eq env.type-segment-bases ty (& (I64))))
+              (if (not
+                (opt-type-eq env.type-segment-bases (ir.ty& ty) (& (I64))))
                 false
                 (match (opt-bounds-dom-affine-parts (& op) (& lhs) (& rhs))
                   [(No) false]
@@ -57381,7 +57464,7 @@
           (if (not
             (and
               (opt-binop-eq (& op) (& (Sub)))
-              (opt-type-eq env.type-segment-bases ty (& (I64)))))
+              (opt-type-eq env.type-segment-bases (ir.ty& ty) (& (I64)))))
             false
             (let
               [minuend : ir.CompilerIrValue
@@ -57393,7 +57476,10 @@
                   [(Var mv)
                     (match (opt-bool-branch-def env.defs mv)
                       [(Some (BinOp _ mop mlhs mrhs mty) _)
-                        (if (opt-type-eq env.type-segment-bases mty (& (I64)))
+                        (if (opt-type-eq
+                          env.type-segment-bases
+                          (ir.ty& mty)
+                          (& (I64)))
                           (match (opt-bounds-dom-affine-parts
                             (& mop)
                             (& mlhs)
@@ -57585,7 +57671,7 @@
         [(Some (BinOp _ op lhs rhs ty) _)
           (and
             (opt-binop-eq (& op) (& (BitAnd)))
-            (opt-integer-type? ty)
+            (opt-integer-type? (ir.ty& ty))
             (or
               (opt-bounds-dom-mask-below?
                 env
@@ -57752,7 +57838,7 @@
           [(Some instr _)
             (match instr
               [(BinOp _ op lhs rhs ty)
-                (if (not (opt-affine-64bit-type? ty))
+                (if (not (opt-affine-64bit-type? (ir.ty& ty)))
                   self
                   (match (opt-bounds-dom-affine-parts (& op) (& lhs) (& rhs))
                     [(No) self]
@@ -57839,7 +57925,7 @@
                 [(BinOp _ op lhs rhs ty)
                   (if (not
                     (and
-                      (opt-affine-64bit-type? ty)
+                      (opt-affine-64bit-type? (ir.ty& ty))
                       (opt-binop-eq (& op) (& (Mul)))))
                     0
                     (match (opt-affine-var-const lhs rhs)
@@ -58002,7 +58088,7 @@
   [depth : i64]) : OptBoundsDomChain
   (match instr
     [(BinOp _ op lhs rhs ty)
-      (if (not (opt-affine-64bit-type? ty))
+      (if (not (opt-affine-64bit-type? (ir.ty& ty)))
         (No)
         (match (opt-bounds-dom-affine-parts (& op) (& lhs) (& rhs))
           [(No) (No)]
@@ -58011,7 +58097,7 @@
               (opt-bounds-dom-move-chain instrs first (& base) (- depth 1))
               def-pos)]))]
     [(Cast _ src from-ty to-ty)
-      (if (opt-bounds-dom-reinterpret-cast? from-ty to-ty)
+      (if (opt-bounds-dom-reinterpret-cast? (ir.ty& from-ty) (ir.ty& to-ty))
         (opt-bounds-dom-chain-add
           (opt-bounds-dom-move-chain instrs first (& src) (- depth 1))
           def-pos)
@@ -58642,9 +58728,12 @@
                               (opt-bounds-object-length-slot?
                                 type-segment-bases
                                 offset
-                                ty)]
+                                (ir.ty& ty))]
                             [(= word 2)
-                              (opt-len-eq-word2? type-segment-bases offset ty)]
+                              (opt-len-eq-word2?
+                                type-segment-bases
+                                offset
+                                (ir.ty& ty))]
                             [else false])
                             (Some base)
                             (No))]
@@ -58932,7 +59021,7 @@
         (match op
           [(or (Div) (Mod) (SafeDiv) (SafeMod)) true]
           [_ false])
-        (opt-type-eq env.type-segment-bases ty (& (I64)))
+        (opt-type-eq env.type-segment-bases (ir.ty& ty) (& (I64)))
         (be_div.compiler-backend-unsigned-divmod-profitable? divisor)
         (opt-bounds-dom-nonneg?
           env
@@ -58940,7 +59029,12 @@
           block-id
           (& (opt-bounds-dom-resolve env.copies lhs))))
         (Some
-          (BinOp dst (ir.clone-compiler-ir-bin-op op) lhs (I64 divisor) (U64)))
+          (BinOp
+            dst
+            (ir.clone-compiler-ir-bin-op op)
+            lhs
+            (I64 divisor)
+            ir.ty-u64))
         (No))]
     [_ (No)]))
 
@@ -59397,7 +59491,7 @@
                       (opt-bounds-object-length-slot?
                         type-segment-bases
                         offset
-                        gep-ty)
+                        (ir.ty& gep-ty))
                       (match base
                         [(Var base-var) (opt-load-header-var? header base-var)]
                         [(GlobalAddr name)
@@ -59485,7 +59579,7 @@
               [(BinOp dst op lhs rhs ty)
                 (when
                   (and
-                    (opt-type-eq env.type-segment-bases ty (& (I64)))
+                    (opt-type-eq env.type-segment-bases (ir.ty& ty) (& (I64)))
                     (or
                       (opt-binop-eq (& op) (& (Add)))
                       (opt-binop-eq (& op) (& (Sub)))))
@@ -59592,7 +59686,7 @@
   [instr : (& ir.CompilerIrInstr)]) : OptMaybeInstr
   (match instr
     [(BinOp dst op lhs rhs ty)
-      (if (not (and (opt-compare-op? op) (opt-integer-type? ty)))
+      (if (not (and (opt-compare-op? op) (opt-integer-type? (ir.ty& ty))))
         (No)
         (let
           [canon-op : ir.CompilerIrBinOp
@@ -59612,7 +59706,7 @@
               (& canon-op)
               (& canon-lhs)
               (& canon-rhs)
-              ty)
+              (ir.ty& ty))
               [(Some value) (Some value)]
               [(No)
                 (match (opt-bounds-dom-phi-carried-verdict
@@ -59622,7 +59716,7 @@
                   (& canon-op)
                   (& canon-lhs)
                   (& canon-rhs)
-                  ty)
+                  (ir.ty& ty))
                   [(Some value) (Some value)]
                   [(No)
                     (match (opt-bounds-dom-nonneg-literal-verdict
@@ -59632,7 +59726,7 @@
                       (& canon-op)
                       (& canon-lhs)
                       (& canon-rhs)
-                      ty)
+                      (ir.ty& ty))
                       [(Some value) (Some value)]
                       [(No)
                         (opt-bounds-dom-induct-verdict
@@ -59642,7 +59736,7 @@
                           (& canon-op)
                           (& canon-lhs)
                           (& canon-rhs)
-                          ty)])])])]
+                          (ir.ty& ty))])])])]
           (match verdict
             [(No) (No)]
             [(Some value) (Some (Mov dst (Bool value) (Bool)))])))]
@@ -59829,7 +59923,10 @@
                 (if (or
                   (!= low-dst cond-var)
                   (not
-                    (opt-type-eq env.type-segment-bases (& low-ty) (& (I64))))
+                    (opt-type-eq
+                      env.type-segment-bases
+                      (ir.ty& low-ty)
+                      (& (I64))))
                   (!= (opt-bool-branch-use-count (& state.uses) low-dst) 1))
                   (No)
                   (match (opt-bounds-dom-range-low-index
@@ -59894,7 +59991,7 @@
                                                     (not
                                                       (opt-type-eq
                                                         env.type-segment-bases
-                                                        high-ty
+                                                        (ir.ty& high-ty)
                                                         (& (I64))))
                                                     (not
                                                       (or
@@ -59998,12 +60095,12 @@
         (ir.compiler-ir-instr-seq-ref instrs pos)))
     (ir.compiler-ir-instr-builder-push!
       (&mut builder)
-      (ir.CompilerIrInstr.Cast idx-var idx (I64) (U64)))
+      (ir.CompilerIrInstr.Cast idx-var idx ir.ty-i64 ir.ty-u64))
     (when
       (>= bound-var 0)
       (ir.compiler-ir-instr-builder-push!
         (&mut builder)
-        (ir.CompilerIrInstr.Cast bound-var (Var bound-src) (I64) (U64))))
+        (ir.CompilerIrInstr.Cast bound-var (Var bound-src) ir.ty-i64 ir.ty-u64)))
     (ir.compiler-ir-instr-builder-push!
       (&mut builder)
       (ir.CompilerIrInstr.BinOp
@@ -60013,7 +60110,7 @@
         (if (>= bound-var 0)
           (Var bound-var)
           (deref bound))
-        (U64)))
+        ir.ty-u64))
     (ir.compiler-ir-instr-builder-push!
       (&mut builder)
       (ir.compiler-ir-instr-seq-ref instrs (- count 1)))
@@ -60356,7 +60453,7 @@
                                 (ir.CompilerIrInstr.Phi
                                   dst
                                   (ir.compiler-ir-phi-input-builder-to-seq out)
-                                  (ast.clone-ast-type ty))))
+                                  ty)))
                             (ir.compiler-ir-instr-builder-push!
                               (&mut builder)
                               instr)))))]
@@ -61008,7 +61105,7 @@
   [instrs : (& instrs ir.CompilerIrInstrSeq)]
   [index : i64]) : ast.AstType
   (match (ir.compiler-ir-instr-seq-ref instrs index)
-    [(BinOp _ _ _ _ ty) ty]
+    [(BinOp _ _ _ _ ty) (ir.ir-ty ty)]
     [_ (I64)]))
 
 ;; `dst = src + k` (Add, or Sub with k already negated; a Sub this step does
@@ -61029,7 +61126,7 @@
       (ir.compiler-ir-instr-seq-set!
         instrs
         index
-        (BinOp dst (Add) (Var base) (I64 (+ k1 k)) ty))
+        (BinOp dst (Add) (Var base) (I64 (+ k1 k)) (ir.ty-id ty)))
       (opt-affine-use-retarget! uses src base)
       (opt-affine-env-bind-def! env binds dst (AddC base (+ k1 k)))]
     [(MulC mbase c vidx)
@@ -61052,12 +61149,12 @@
               (ir.compiler-ir-instr-seq-set!
                 instrs
                 vidx
-                (BinOp src (Mul) (Var ubase) (I64 uc) vty))
+                (BinOp src (Mul) (Var ubase) (I64 uc) (ir.ty-id vty)))
               (opt-affine-use-retarget! uses mbase ubase)
               (ir.compiler-ir-instr-seq-set!
                 instrs
                 index
-                (BinOp dst (Add) (Var src) (I64 (+ (* k1 c) k)) ty))
+                (BinOp dst (Add) (Var src) (I64 (+ (* k1 c) k)) (ir.ty-id ty)))
               (opt-affine-env-bind-def!
                 env
                 (opt-affine-env-bind-def! env binds src (MulC ubase uc vidx))
@@ -61084,7 +61181,7 @@
       (ir.compiler-ir-instr-seq-set!
         instrs
         index
-        (BinOp dst (Mul) (Var base) (I64 (* c1 c)) ty))
+        (BinOp dst (Mul) (Var base) (I64 (* c1 c)) (ir.ty-id ty)))
       (opt-affine-use-retarget! uses src base)
       (opt-affine-env-bind-def! env binds dst (MulC base (* c1 c) index))]
     [_ (opt-affine-env-bind-def! env binds dst (MulC src c index))]))
@@ -61099,7 +61196,7 @@
     [instr (ir.compiler-ir-instr-seq-ref instrs index)]
     (match (& instr)
       [(BinOp dst op lhs rhs ty)
-        (if (opt-affine-64bit-type? ty)
+        (if (opt-affine-64bit-type? (ir.ty& ty))
           (match op
             [(Add)
               (match (opt-affine-var-const lhs rhs)
@@ -61113,7 +61210,7 @@
                     dst
                     src
                     k
-                    (ast.ty-node-persist ty))]
+                    (ir.ir-ty ty))]
                 [(No) (opt-affine-env-bind-def! env binds dst (No))])]
             [(Sub)
               ;; Only `Var - I64` is additive; the negation wraps like the op.
@@ -61130,7 +61227,7 @@
                         dst
                         src
                         (- 0 k)
-                        (ast.ty-node-persist ty))]
+                        (ir.ir-ty ty))]
                     [_ (opt-affine-env-bind-def! env binds dst (No))])]
                 [_ (opt-affine-env-bind-def! env binds dst (No))])]
             [(Mul)
@@ -61145,7 +61242,7 @@
                     dst
                     src
                     c
-                    (ast.ty-node-persist ty))]
+                    (ir.ir-ty ty))]
                 [(No) (opt-affine-env-bind-def! env binds dst (No))])]
             [_ (opt-affine-env-bind-def! env binds dst (No))])
           (opt-affine-env-bind-def! env binds dst (No)))]
@@ -61185,7 +61282,7 @@
 (define (opt-affine-instr-candidate? [instr : (& ir.CompilerIrInstr)]) : bool
   (match instr
     [(BinOp _ op lhs rhs ty)
-      (if (opt-affine-64bit-type? ty)
+      (if (opt-affine-64bit-type? (ir.ty& ty))
         (match op
           [(or (Add) (Sub) (Mul))
             (match (opt-affine-var-const lhs rhs)
@@ -61550,10 +61647,10 @@
     [(BinOp _ op l r ty)
       (or
         (and (opt-scan-literal? l) (opt-scan-literal? r))
-        (opt-binop-commute-constant-lhs? op l r ty)
-        (opt-binop-commute-cell-lhs? op l r ty false)
-        (opt-binop-negate-zero-lhs? op l r ty)
-        (match (opt-float-div-reciprocal (& op) (& r) ty)
+        (opt-binop-commute-constant-lhs? op l r (ir.ty& ty))
+        (opt-binop-commute-cell-lhs? op l r (ir.ty& ty) false)
+        (opt-binop-negate-zero-lhs? op l r (ir.ty& ty))
+        (match (opt-float-div-reciprocal (& op) (& r) (ir.ty& ty))
           [(Some _) true]
           [(No) false])
         (opt-scan-strength-identity? op l r))]
@@ -61564,7 +61661,9 @@
         (opt-scan-literal? (& payload.b))
         (opt-scan-literal? (& payload.c)))]
     [(Cast _ src from-ty to-ty)
-      (or (opt-scan-literal? src) (opt-int-cast-as-mov? (& from-ty) (& to-ty)))]
+      (or
+        (opt-scan-literal? src)
+        (opt-int-cast-as-mov? (ir.ty& from-ty) (ir.ty& to-ty)))]
     [(MaskBinOp _ _ lhs rhs _) (opt-value-eq (& lhs) (& rhs))]
     [_ false]))
 
@@ -62532,9 +62631,10 @@
                   (& storage.output))
                 (return block))
               (match (ir.compiler-ir-instr-seq-ref instrs (- count 4))
-                [(Cast pointer (Var source) from (U64))
+                [(Cast pointer (Var source) from lit-ty)
                   (unless
                     (and
+                      (= lit-ty ir.ty-u64)
                       (= source address)
                       (=
                         words
@@ -62545,20 +62645,21 @@
                             1)))
                       (ast.ast-type-eq-with-seg-bases?
                         type-segment-bases
-                        from
+                        (ir.ir-ty from)
                         (ast.ty-node-persist (& storage.output)))
-                      (= (opt-ctor-fwd-use-count (& uses) temp) 1)
-                      (= (opt-ctor-fwd-use-count (& uses) address) 2)
-                      (= (opt-ctor-fwd-use-count (& uses) pointer) 1))
+                      (= (opt-ctor-fwd-use-count uses temp) 1)
+                      (= (opt-ctor-fwd-use-count uses address) 2)
+                      (= (opt-ctor-fwd-use-count uses pointer) 1))
                     (return block))
                   (match (ir.compiler-ir-instr-seq-ref instrs (- count 3))
                     [(Call
                       result
                       callee
                       (ir.CompilerIrCallArgs.Sret values 0)
-                      (U64))
+                      lit-ty)
                       (unless
                         (and
+                          (= lit-ty ir.ty-u64)
                           (ir.compiler-ir-symbol-eq? callee name)
                           (= (array-length values) params.len)
                           (=
@@ -62566,11 +62667,8 @@
                               [(Var var) var]
                               [_ -1])
                             pointer)
-                          (= (opt-ctor-fwd-use-count (& uses) result) 0)
-                          (opt-slot-fwd-args-underived?
-                            (& derived)
-                            (& values)
-                            0))
+                          (= (opt-ctor-fwd-use-count uses result) 0)
+                          (opt-slot-fwd-args-underived? derived (& values) 0))
                         (return block))
                       (match (ir.compiler-ir-instr-seq-ref instrs (- count 2))
                         [(CopyBytes (Var destination) (Var copied) bytes)
@@ -62622,7 +62720,7 @@
                                 (ir.compiler-ir-call-args-sret-from-seq
                                   (& args)
                                   0)
-                                (U64)))
+                                ir.ty-u64))
                             (return
                               (Block
                                 label
@@ -63480,7 +63578,7 @@
                   [(Some rest)
                     (Some
                       (opt-unroll-phi-list-cons
-                        (Phi dst init back (ast.ty-node-persist ty))
+                        (Phi dst init back (ir.ir-ty ty))
                         rest))]
                   [(No) (No)])
                 (No))]
@@ -63553,7 +63651,7 @@
                   (match op
                     [(Sub) true]
                     [_ false])
-                  (match ty
+                  (match (ir.ir-ty ty)
                     [(I64) true]
                     [_ false])
                   (opt-value-eq
@@ -63584,7 +63682,7 @@
               (if (not
                 (and
                   (opt-compare-op? fact-op)
-                  (match fact-ty
+                  (match (ir.ir-ty fact-ty)
                     [(I64) true]
                     [_ false])))
                 false
@@ -63826,7 +63924,7 @@
                         (OptSelfLoopStep
                           (= kind 2)
                           step
-                          (ast.ty-node-persist ity)
+                          (ir.ir-ty ity)
                           (opt-unroll-resolve-copy instrs phi-count last src 16)))]
                     [_ (Form (= kind 2))])]
                 [_ (Form (= kind 2))])))]
@@ -63862,7 +63960,7 @@
                   last
                   (& back)
                   inext))
-                (Some (ast.ty-node-persist iphi-ty) seed pred-label)
+                (Some (ir.ir-ty iphi-ty) seed pred-label)
                 (No))]
             [(No) (No)])]
         [_ (No)]))))
@@ -64006,7 +64104,7 @@
           (match instr
             [(BinOp _ op lhs rhs ty)
               (if (not
-                (match ty
+                (match (ir.ir-ty ty)
                   [(I64) true]
                   [_ false]))
                 (No)
@@ -64149,7 +64247,7 @@
           [(Some instr)
             (match instr
               [(Phi _ inputs ty)
-                (if (= (opt-int-width (& ty)) 64)
+                (if (= (opt-int-width (ir.ty& ty)) 64)
                   (opt-unroll-phi-max
                     blocks
                     (opt-unroll-def-block
@@ -64165,7 +64263,7 @@
                   (opt-unroll-value-max blocks (& src) (- fuel 1))
                   (No))]
               [(BinOp _ op lhs rhs ty)
-                (if (!= (opt-int-width (& ty)) 64)
+                (if (!= (opt-int-width (ir.ty& ty)) 64)
                   (No)
                   (match (& op)
                     [(BitAnd)
@@ -64332,7 +64430,7 @@
                   (match (& op)
                     [(Sub) true]
                     [_ false])
-                  (match (& ty)
+                  (match (ir.ir-ty ty)
                     [(I64) true]
                     [_ false])
                   (opt-value-eq
@@ -64362,7 +64460,7 @@
           (match instr
             [(BinOp _ fact-op fact-lhs fact-rhs fact-ty)
               (if (not
-                (match (& fact-ty)
+                (match (ir.ir-ty fact-ty)
                   [(I64) true]
                   [_ false]))
                 (No)
@@ -64836,7 +64934,8 @@
     (match (ir.compiler-ir-instr-seq-borrow instrs cond-index)
       [(BinOp _ cmp-op lhs rhs ty)
         (when
-          (not (or (= (opt-int-width (& ty)) 64) (opt-bool-type? (& ty))))
+          (not
+            (or (= (opt-int-width (ir.ty& ty)) 64) (opt-bool-type? (ir.ty& ty))))
           (return (opt-unroll-trace-refuse (opt-unroll-reason-latch-form))))
         (let
           [defs
@@ -65104,15 +65203,16 @@
 (define (opt-unroll-body-word-merge-instr-ok?
   [instr : (& instr ir.CompilerIrInstr)]) : bool
   (match instr
-    [(or (Gep _ _ _ elem-ty) (Load _ _ elem-ty) (StorePtr _ _ elem-ty)
-         (StoreOwned _ _ elem-ty) (BinOp _ _ _ _ elem-ty) (UnOp _ _ _ elem-ty)
-         (Mov _ _ elem-ty))
-      (or
-        (opt-affine-64bit-type? elem-ty)
-        (match elem-ty
-          [(F64) true]
-          [_ false])
-        (opt-unroll-word-merge-address-alias? instr))]
+    [(or (Load _ _ _) (StorePtr _ _ _) (StoreOwned _ _ _) (UnOp _ _ _ _)
+         (Mov _ _ _) (Gep _ _ _ _) (BinOp _ _ _ _ _))
+      (let
+        [elem-ty (ir.ir-instr-ty instr)]
+        (or
+          (opt-affine-64bit-type? elem-ty)
+          (match elem-ty
+            [(F64) true]
+            [_ false])
+          (opt-unroll-word-merge-address-alias? instr)))]
     [_ false]))
 
 ;; A merge, not a fill and not a reduction: the body must both read and write
@@ -65379,7 +65479,7 @@
                     (opt-bounds-object-length-slot?
                       type-segment-bases
                       offset
-                      gep-ty))]
+                      (ir.ty& gep-ty)))]
                 [_ false])]
             [_ false])])]
     [_ false]))
@@ -65405,7 +65505,7 @@
           (& src)))]
     [(BinOp _ op lhs rhs ty)
       (and
-        (= (opt-int-width ty) 64)
+        (= (opt-int-width (ir.ty& ty)) 64)
         (cond
           [(opt-unroll-divide-op? op)
             (match rhs
@@ -65488,9 +65588,9 @@
           (match instr
             [(Cast _ _ from-ty to-ty)
               (and
-                (> (opt-int-width (& from-ty)) 0)
-                (<= (opt-int-width (& from-ty)) 32)
-                (= (opt-int-width (& to-ty)) 64))]
+                (> (opt-int-width (ir.ty& from-ty)) 0)
+                (<= (opt-int-width (ir.ty& from-ty)) 32)
+                (= (opt-int-width (ir.ty& to-ty)) 64))]
             [_ false])])]
     [_ false]))
 
@@ -66116,7 +66216,7 @@
                 (owned_view.compiler-owned-element-view sums.partials i)
                 loop-label
                 (& (ir.compiler-ir-phi-input-seq-empty)))))
-          (ast.ty-node-persist (& sums.ty)))))))
+          (ir.ty-id sums.ty))))))
 
 (define (opt-unroll-sum-chains-finish!
   [sums : (& OptUnrollSumChains)]
@@ -66136,7 +66236,7 @@
           (Add)
           (owned_view.compiler-owned-element-view sums.partials 0)
           (owned_view.compiler-owned-element-view sums.partials 1)
-          (ast.ty-node-persist (& sums.ty))))
+          (ir.ty-id sums.ty)))
       (ir.compiler-ir-instr-builder-push!
         builder
         (ir.CompilerIrInstr.BinOp
@@ -66144,7 +66244,7 @@
           (Add)
           (owned_view.compiler-owned-element-view sums.partials 2)
           (owned_view.compiler-owned-element-view sums.partials 3)
-          (ast.ty-node-persist (& sums.ty))))
+          (ir.ty-id sums.ty)))
       (ir.compiler-ir-instr-builder-push!
         builder
         (ir.CompilerIrInstr.BinOp
@@ -66152,7 +66252,7 @@
           (Add)
           (Var left)
           (Var right)
-          (ast.ty-node-persist (& sums.ty))))
+          (ir.ty-id sums.ty)))
       (opt-unroll-remap-set remap sums.back (Var joined)))))
 
 (defenum OptUnrollCopyCounter
@@ -66296,7 +66396,7 @@
               edges.guard
               (deref (ir.compiler-ir-value-seq-borrow chains index))
               edges.unrolled)
-            ty))])))
+            (ir.ty-id ty)))])))
 
 ;; B stays in place as the remainder loop: each phi keeps its back-edge input,
 ;; its outside input is relabeled from P to the guard, and a third input from
@@ -66359,7 +66459,7 @@
                         tail.edges.back
                         next
                         tail.edges.unrolled)))
-                  (ast.ty-node-persist ty))))
+                  ty)))
             (unless is-counter? (+= chain 1)))]
         [_
           (ir.compiler-ir-instr-builder-push!
@@ -66472,7 +66572,7 @@
           (Sub))
         (deref bound)
         (I64 group.offset)
-        (ast.ty-node-persist ty)))
+        (ir.ty-id ty)))
     (unless
       group.bound-safe?
       (ir.compiler-ir-instr-builder-push!
@@ -66484,7 +66584,7 @@
             (Le))
           (Var ids.group)
           (deref bound)
-          (ast.ty-node-persist ty))))
+          (ir.ty-id ty))))
     (ir.compiler-ir-instr-builder-push!
       out
       (if group.zero-seed?
@@ -66493,13 +66593,13 @@
           (opt-unroll-guard-zero-op group.mode)
           (Var ids.group)
           (I64 0)
-          (ast.ty-node-persist ty))
+          (ir.ty-id ty))
         (ir.CompilerIrInstr.BinOp
           ids.first
           (opt-unroll-guard-op group.mode)
           (deref seed)
           (Var ids.group)
-          (ast.ty-node-persist ty))))
+          (ir.ty-id ty))))
     (unless
       group.bound-safe?
       (ir.compiler-ir-instr-builder-push!
@@ -66509,7 +66609,7 @@
           (And)
           (Var ids.wrap)
           (Var ids.first)
-          (Bool))))
+          ir.ty-bool)))
     ;; The optional upper bound proves nonnegative div/mod dividends in the
     ;; group. The tail retains the original wrapping behavior for larger bounds.
     (when
@@ -66521,7 +66621,7 @@
           (Le)
           (Var ids.group)
           (I64 group.nowrap-max)
-          (I64)))
+          ir.ty-i64))
       (ir.compiler-ir-instr-builder-push!
         out
         (ir.CompilerIrInstr.BinOp
@@ -66529,7 +66629,7 @@
           (And)
           (Var test)
           (Var ids.nowrap)
-          (Bool))))
+          ir.ty-bool)))
     (ir.compiler-ir-instr-builder-push!
       out
       (ir.CompilerIrInstr.Branch
@@ -66578,7 +66678,7 @@
           loop.edges.guard
           (deref ctx.next)
           loop.edges.unrolled)
-        iphi-ty))
+        (ir.ty-id iphi-ty)))
     (opt-unroll-push-unrolled-phis!
       ctx.others
       ctx.ku-ids
@@ -66603,7 +66703,7 @@
         (opt-unroll-guard-op loop.mode)
         (deref ctx.next)
         (Var loop.limit)
-        ity))
+        (ir.ty-id ity)))
     (ir.compiler-ir-instr-builder-push!
       (&mut builder)
       (Branch (Var loop.compare) loop.edges.unrolled loop.exit))
@@ -66697,7 +66797,7 @@
               ctx.edges.guard
               (deref ctx.inext3)
               ctx.edges.unrolled)
-            (ast.ty-node-persist ctx.iphi-ty)))
+            (ir.ty-id ctx.iphi-ty)))
         (opt-unroll-push-unrolled-phis!
           ctx.others
           (& kj-ids)
@@ -67098,7 +67198,7 @@
             (opt-unroll-guard-op done.mode)
             (deref last-next)
             (deref bound)
-            (ast.ty-node-persist ity)))
+            (ir.ty-id ity)))
         (ir.compiler-ir-instr-builder-push!
           (&mut builder)
           (ir.CompilerIrInstr.Branch (Var test) done.loop done.exit))))
@@ -67156,24 +67256,29 @@
           [(No) (None)]
           [(Some instr)
             (match (& instr)
-              [(BinOp _ op lhs rhs (I64))
-                (match (opt-unroll-const-nonneg-eval blocks (& lhs) (- fuel 1))
-                  [(Some a)
-                    (match (opt-unroll-const-nonneg-eval
-                      blocks
-                      (& rhs)
-                      (- fuel 1))
-                      [(Some b)
-                        (match (& op)
-                          [(Add) (opt_range.opt-range-safe-add a b)]
-                          [(Mul) (opt_range.opt-range-safe-mul a b)]
-                          [(Sub)
-                            (if (>= a b)
-                              (Some (- a b))
-                              (None))]
-                          [_ (None)])]
-                      [(None) (None)])]
-                  [(None) (None)])]
+              [(BinOp _ op lhs rhs lit-ty)
+                (if (= lit-ty ir.ty-i64)
+                  (match (opt-unroll-const-nonneg-eval
+                    blocks
+                    (& lhs)
+                    (- fuel 1))
+                    [(Some a)
+                      (match (opt-unroll-const-nonneg-eval
+                        blocks
+                        (& rhs)
+                        (- fuel 1))
+                        [(Some b)
+                          (match (& op)
+                            [(Add) (opt_range.opt-range-safe-add a b)]
+                            [(Mul) (opt_range.opt-range-safe-mul a b)]
+                            [(Sub)
+                              (if (>= a b)
+                                (Some (- a b))
+                                (None))]
+                            [_ (None)])]
+                        [(None) (None)])]
+                    [(None) (None)])
+                  (None))]
               [_ (None)])])]
       [_ (None)])))
 
@@ -67274,9 +67379,10 @@
         (>= seed-val 0)
         (for [pos (iterator.range ctx.phi-count ctx.last)]
           (match (ir.compiler-ir-instr-seq-borrow ctx.instrs pos)
-            [(BinOp _ op _ (I64 divisor) (I64))
+            [(BinOp _ op _ (I64 divisor) lit-ty)
               (when
                 (and
+                  (= lit-ty ir.ty-i64)
                   (> divisor 1)
                   (match (& op)
                     [(or (Div) (Mod) (SafeDiv) (SafeMod)) true]
@@ -67325,7 +67431,7 @@
                                 (match (ir.compiler-ir-instr-seq-borrow
                                   ctx.instrs
                                   bidx)
-                                  [(BinOp bdst (Add) al ar (I64))
+                                  [(BinOp bdst (Add) al ar lit-ty)
                                     (let
                                       [stride : i64
                                         (match (& al)
@@ -67344,7 +67450,7 @@
                                               [_ -1])]
                                           [_ -1])]
                                       (when
-                                        (>= stride 0)
+                                        (and (>= stride 0) (= lit-ty ir.ty-i64))
                                         (set!
                                           (array-ref vals pvar)
                                           (OptUnrollAffineVal
@@ -67354,9 +67460,10 @@
                                         (when
                                           (and (>= bdst 0) (< bdst ctx.frame))
                                           (set! (array-ref req-check bdst) true))))]
-                                  [(BinOp _ op (Var dv) (I64 m) (I64))
+                                  [(BinOp _ op (Var dv) (I64 m) lit-ty)
                                     (when
                                       (and
+                                        (= lit-ty ir.ty-i64)
                                         (> m 0)
                                         (>= dv 0)
                                         (< dv ctx.frame)
@@ -67389,9 +67496,9 @@
                     (set!
                       (array-ref vals dst)
                       (opt-unroll-affine-read (& vals) ctx.frame (& src))))]
-                [(BinOp dst op lhs rhs (I64))
+                [(BinOp dst op lhs rhs lit-ty)
                   (when
-                    (and (>= dst 0) (< dst ctx.frame))
+                    (and (= lit-ty ir.ty-i64) (>= dst 0) (< dst ctx.frame))
                     (let
                       [la : OptUnrollAffineVal
                         (opt-unroll-affine-read (& vals) ctx.frame (& lhs))]
@@ -68110,7 +68217,7 @@
                 ;; value rather than the value itself.
                 [(Var cmp-src)
                   (if (and
-                    (match cmp-ty
+                    (match (ir.ir-ty cmp-ty)
                       [(ast.AstType.I64) true]
                       [_ false])
                     (let
@@ -68293,7 +68400,7 @@
                     [zero : ir.CompilerIrValue (ir.CompilerIrValue.I64 0)]
                     (match (opt-dom-cmp-fact-verdict
                       (ast.ast-node-pool-reader-type-segment-bases)
-                      (& (OptDomCmpFact.Fact op lhs rhs ty taken? 0))
+                      (& (OptDomCmpFact.Fact op lhs rhs (ir.ir-ty ty) taken? 0))
                       1
                       zero
                       bound
@@ -68449,7 +68556,9 @@
               [_ (return (No))])])]
       [(or (Mov _ _ _) (Gep _ _ _ _) (Cast _ _ _ _)) unit]
       [(BinOp _ op _ rhs ty)
-        (unless (opt-loop-call-binop-ok? (& op) (& rhs) (& ty)) (return (No)))]
+        (unless
+          (opt-loop-call-binop-ok? (& op) (& rhs) (ir.ty& ty))
+          (return (No)))]
       [_ (return (No))]))
   found)
 
@@ -69040,7 +69149,9 @@
         (unless (= (opt-copy-call-elem-width (& ty)) width) (return (No)))]
       [(or (Mov _ _ _) (Gep _ _ _ _) (Cast _ _ _ _)) unit]
       [(BinOp _ op _ rhs ty)
-        (unless (opt-loop-call-binop-ok? (& op) (& rhs) (& ty)) (return (No)))]
+        (unless
+          (opt-loop-call-binop-ok? (& op) (& rhs) (ir.ty& ty))
+          (return (No)))]
       [_ (return (No))]))
   found)
 
@@ -69091,7 +69202,7 @@
                   (opt-unroll-resolve-copy instrs 0 last base-var 16)
                   base-var)]
               (and
-                (= (opt-copy-call-elem-width (& elem-ty)) width)
+                (= (opt-copy-call-elem-width (ir.ty& elem-ty)) width)
                 (not (opt-used-contains defs resolved-base))
                 (opt-copy-call-index-tracks?
                   instrs
@@ -69240,7 +69351,7 @@
     (match (& instr)
       [(Gep dst base (Var offset-var) elem-ty)
         (if (= offset-var inext)
-          (Gep dst base (Var seed-next) (ast.ty-node-persist elem-ty))
+          (Gep dst base (Var seed-next) elem-ty)
           instr)]
       [_ instr])))
 
@@ -69330,7 +69441,7 @@
                             ptr
                             (opt-loop-call-bound-value shape)
                             (I64 fill.value))))
-                      (Unit))))]
+                      ir.ty-unit)))]
               [(Copy copy)
                 (ir.compiler-ir-instr-builder-push!
                   (&mut builder)
@@ -69343,7 +69454,7 @@
                           copy.dst-ptr
                           copy.src-ptr
                           (opt-loop-call-bound-value shape))))
-                    (Unit)))]
+                    ir.ty-unit))]
               [(No) unit]))]
         [(opt-loop-call-defines-inext? instrs index shape.inext)
           ;; The counter's exit value is bound. Any retained GEP that used
@@ -69513,7 +69624,7 @@
                             (+= derived-count 1)
                             (ir.compiler-ir-instr-builder-push!
                               (&mut builder)
-                              (BinOp p (Add) seed (Var shape.iphi) (I64)))]
+                              (BinOp p (Add) seed (Var shape.iphi) ir.ty-i64))]
                           [(No) unit])]
                       [_ unit])))
                 (for [index (iterator.range shape.phi-count count)]
@@ -69528,7 +69639,7 @@
                         (Add)
                         (array-ref step-seed index)
                         (Var shape.inext)
-                        (I64))
+                        ir.ty-i64)
                       (ir.compiler-ir-instr-seq-ref instrs index))))
                 (OptCopyCallFolded.Some
                   (Block label (ir.compiler-ir-instr-builder-to-seq builder))
@@ -69547,27 +69658,29 @@
   [inext-index : i64]
   [defs : (& defs opt_i64_i64_map.Map)]) : i64
   (match (ir.compiler-ir-instr-seq-borrow instrs pi)
-    [(Phi p inputs (I64))
-      (if (= p iphi)
-        -1
-        (match (opt-unroll-split-phi-inputs (& inputs) label)
-          [(Split seed (Var pnext) _)
-            (let
-              [step : i64
-                (opt-unroll-resolve-copy instrs phi-count last pnext 16)]
-              [step-index : i64
-                (opt-unroll-def-index (& instrs.slots) phi-count last step)]
-              (if (and
-                (>= inext-index 0)
-                (> step-index inext-index)
-                (not
-                  (opt-used-contains defs (opt-loop-call-value-var (& seed))))
-                (= (opt-copy-call-def-count instrs last p) 1)
-                (= (opt-copy-call-def-count instrs last step) 1)
-                (opt-copy-call-unit-step? instrs step-index p))
-                step-index
-                -1))]
-          [_ -1]))]
+    [(Phi p inputs lit-ty)
+      (if (= lit-ty ir.ty-i64)
+        (if (= p iphi)
+          -1
+          (match (opt-unroll-split-phi-inputs inputs label)
+            [(Split seed (Var pnext) _)
+              (let
+                [step : i64
+                  (opt-unroll-resolve-copy instrs phi-count last pnext 16)]
+                [step-index : i64
+                  (opt-unroll-def-index (& instrs.slots) phi-count last step)]
+                (if (and
+                  (>= inext-index 0)
+                  (> step-index inext-index)
+                  (not
+                    (opt-used-contains defs (opt-loop-call-value-var (& seed))))
+                  (= (opt-copy-call-def-count instrs last p) 1)
+                  (= (opt-copy-call-def-count instrs last step) 1)
+                  (opt-copy-call-unit-step? instrs step-index p))
+                  step-index
+                  -1))]
+            [_ -1]))
+        -1)]
     [_ -1]))
 
 (define (opt-copy-call-def-count
@@ -69590,18 +69703,20 @@
   [index : i64]
   [p : i64]) : bool
   (match (ir.compiler-ir-instr-seq-borrow instrs index)
-    [(BinOp _ (Add) lhs rhs (I64))
-      (or
-        (and
-          (opt-value-is-var? (& lhs) p)
-          (match (& rhs)
-            [(I64 k) (= k 1)]
-            [_ false]))
-        (and
-          (opt-value-is-var? (& rhs) p)
-          (match (& lhs)
-            [(I64 k) (= k 1)]
-            [_ false])))]
+    [(BinOp _ (Add) lhs rhs lit-ty)
+      (if (= lit-ty ir.ty-i64)
+        (or
+          (and
+            (opt-value-is-var? (& lhs) p)
+            (match (& rhs)
+              [(I64 k) (= k 1)]
+              [_ false]))
+          (and
+            (opt-value-is-var? (& rhs) p)
+            (match (& lhs)
+              [(I64 k) (= k 1)]
+              [_ false])))
+        false)]
     [_ false]))
 
 ;; `dst = add <invariant>, inext` (either order) at i64: the exit value of a
@@ -69617,26 +69732,30 @@
   (match (if (< index 0)
     (ir.CompilerIrInstr.Jump -1)
     (ir.compiler-ir-instr-seq-ref instrs index))
-    [(BinOp dst (Add) lhs rhs (I64))
-      (let
-        [_listed : unit
-          (unless
-            (any? [d derived]
-              (= (deref d) dst))
-            (return false))]
-        [defs : opt_i64_i64_map.Map
-          (opt-unroll-block-defs
-            (& instrs.slots)
-            0
-            (+ last 1)
-            (opt_i64_i64_map.with-capacity 32))]
-        (or
-          (and
-            (opt-value-is-var? (& lhs) inext)
-            (not (opt-used-contains (& defs) (opt-loop-call-value-var (& rhs)))))
-          (and
-            (opt-value-is-var? (& rhs) inext)
-            (not (opt-used-contains (& defs) (opt-loop-call-value-var (& lhs)))))))]
+    [(BinOp dst (Add) lhs rhs lit-ty)
+      (if (= lit-ty ir.ty-i64)
+        (let
+          [_listed : unit
+            (unless
+              (any? [d derived]
+                (= (deref d) dst))
+              (return false))]
+          [defs : opt_i64_i64_map.Map
+            (opt-unroll-block-defs
+              (& instrs.slots)
+              0
+              (+ last 1)
+              (opt_i64_i64_map.with-capacity 32))]
+          (or
+            (and
+              (opt-value-is-var? (& lhs) inext)
+              (not
+                (opt-used-contains (& defs) (opt-loop-call-value-var (& rhs)))))
+            (and
+              (opt-value-is-var? (& rhs) inext)
+              (not
+                (opt-used-contains (& defs) (opt-loop-call-value-var (& lhs)))))))
+        false)]
     [_ false]))
 
 (define (opt-loop-call-try-rewrite-once
@@ -69894,7 +70013,7 @@
           (No)
           (match (ir.compiler-ir-instr-seq-borrow instrs inext-index)
             [(BinOp _ op lhs rhs sty)
-              (if (!= (opt-unroll-const-scalar-ty-tag sty) iphi-tag)
+              (if (!= (opt-unroll-const-scalar-ty-tag (ir.ty& sty)) iphi-tag)
                 (No)
                 (match op
                   [(Add)
@@ -69987,7 +70106,7 @@
       (No)
       (match (ir.compiler-ir-instr-seq-ref instrs cond-index)
         [(BinOp _ op lhs rhs cty)
-          (if (not (opt-integer-type? cty))
+          (if (not (opt-integer-type? (ir.ty& cty)))
             (No)
             (match (& op)
               [(or (Lt) (Le) (Gt) (Ge))
@@ -70002,7 +70121,7 @@
                   op
                   (& lhs)
                   (& rhs)
-                  cty)]
+                  (ir.ir-ty cty))]
               [_ (No)]))]
         [_ (No)]))))
 
@@ -70079,7 +70198,7 @@
     (match (ir.compiler-ir-instr-seq-borrow instrs index)
       [(Phi dst inputs ity)
         (let
-          [iphi-tag : i64 (opt-unroll-const-scalar-ty-tag ity)]
+          [iphi-tag : i64 (opt-unroll-const-scalar-ty-tag (ir.ty& ity))]
           (if (= iphi-tag 0)
             unit
             (match (opt-unroll-split-phi-inputs (& inputs) label)
@@ -70107,11 +70226,11 @@
                             (let
                               [trips : i64
                                 (opt-unroll-const-trips
-                                  (opt-normalize-int-to-i64 seed ity)
+                                  (opt-normalize-int-to-i64 seed (ir.ty& ity))
                                   step
                                   bound
                                   (& op)
-                                  ity
+                                  (ir.ty& ity)
                                   (& cty)
                                   on-next?
                                   1)]
@@ -70143,10 +70262,12 @@
                                             phi-count
                                             cond-index
                                             dst
-                                            (opt-normalize-int-to-i64 seed ity)
+                                            (opt-normalize-int-to-i64
+                                              seed
+                                              (ir.ty& ity))
                                             step
                                             trips
-                                            (ast.ty-node-persist ity)
+                                            (ir.ir-ty ity)
                                             others
                                             pred-label))))]
                                   [(No) unit])))])])]
@@ -70451,7 +70572,9 @@
                       [(I64 k) (Some (- 0 1) 0 k)]
                       [_ (No)])]
                   [(Cast _ src from-ty to-ty)
-                    (if (opt-unroll-const-guard-reinterpret-cast? from-ty to-ty)
+                    (if (opt-unroll-const-guard-reinterpret-cast?
+                      (ir.ty& from-ty)
+                      (ir.ty& to-ty))
                       (opt-unroll-const-guard-affine
                         instrs
                         phi-count
@@ -70461,7 +70584,7 @@
                         (- fuel 1))
                       (No))]
                   [(BinOp _ op lhs rhs ty)
-                    (match ty
+                    (match (ir.ir-ty ty)
                       [(I64)
                         (opt-unroll-const-guard-affine-binop
                           instrs
@@ -70501,7 +70624,9 @@
                   [(I64 _) (Some src)]
                   [_ (No)])]
               [(Cast _ src from-ty to-ty)
-                (if (opt-unroll-const-guard-reinterpret-cast? from-ty to-ty)
+                (if (opt-unroll-const-guard-reinterpret-cast?
+                  (ir.ty& from-ty)
+                  (ir.ty& to-ty))
                   (opt-unroll-const-guard-length-root
                     instrs
                     phi-count
@@ -70742,13 +70867,13 @@
 
 (define (opt-unroll-const-guard-def-ty [instr : ir.CompilerIrInstr]) : OptUceDefTy
   (match instr
-    [(or (Mov _ _ ty) (Cast _ _ _ ty) (Bitcast _ _ _ ty) (UnOp _ _ _ ty)
-         (Load _ _ ty))
-      (Some ty)]
+    [(or (Mov _ _ ty) (UnOp _ _ _ ty) (Load _ _ ty)) (Some ty)]
+    [(or (Cast _ _ _ ty) (Bitcast _ _ _ ty)) (Some (ir.ir-ty ty))]
     [(FloatMulAdd (box payload)) (Some payload.ty)]
     ;; A Gep's type is its element type; its result is an address.
     [(Gep _ _ _ _) (Some (reg.compiler-reg-addr-of-result-type))]
-    [(BinOp _ op _ _ ty) (Some (ir.compiler-ir-binop-result-type (& op) ty))]
+    [(BinOp _ op _ _ ty)
+      (Some (ir.compiler-ir-binop-result-type (& op) (ir.ir-ty ty)))]
     [_ (No)]))
 
 ;; Uses of a body def are permitted only in the exit block: every other
@@ -70963,7 +71088,12 @@
           unit
           (ir.compiler-ir-instr-builder-push!
             builder
-            (ir.CompilerIrInstr.BinOp gmin (Add) (Var base) (I64 kmin) (I64))))]
+            (ir.CompilerIrInstr.BinOp
+              gmin
+              (Add)
+              (Var base)
+              (I64 kmin)
+              ir.ty-i64)))]
       [c1 : i64 (opt-bce-version-alloc-var cell)]
       [t : i64
         (if (= span 0)
@@ -70985,18 +71115,18 @@
         (begin
           (ir.compiler-ir-instr-builder-push!
             builder
-            (ir.CompilerIrInstr.BinOp c1 (Lt) min-value length (U64)))
+            (ir.CompilerIrInstr.BinOp c1 (Lt) min-value length ir.ty-u64))
           (unless
             (= span 0)
             (ir.compiler-ir-instr-builder-push!
               builder
-              (ir.CompilerIrInstr.BinOp t (Sub) length min-value (I64)))
+              (ir.CompilerIrInstr.BinOp t (Sub) length min-value ir.ty-i64))
             (ir.compiler-ir-instr-builder-push!
               builder
-              (ir.CompilerIrInstr.BinOp c2 (Gt) (Var t) (I64 span) (U64)))
+              (ir.CompilerIrInstr.BinOp c2 (Gt) (Var t) (I64 span) ir.ty-u64))
             (ir.compiler-ir-instr-builder-push!
               builder
-              (ir.CompilerIrInstr.BinOp gand (And) (Var c1) (Var c2) (Bool)))))]
+              (ir.CompilerIrInstr.BinOp gand (And) (Var c1) (Var c2) ir.ty-bool))))]
       (if (< cond-var 0)
         (set! cond-var group-cond)
         (let
@@ -71008,7 +71138,7 @@
               (And)
               (Var cond-var)
               (Var group-cond)
-              (Bool)))
+              ir.ty-bool))
           (set! cond-var combined)))))
   cond-var)
 
@@ -71046,7 +71176,7 @@
                   (& inputs)
                   from-label
                   to-label)
-                (ast.ty-node-persist ty))]
+                ty)]
             [_ instr]))))
     (ir.CompilerIrInstrSeq slots count)))
 
@@ -71090,7 +71220,7 @@
                           (Var dst)
                           loop-label
                           (& (ir.compiler-ir-phi-input-seq-empty)))))
-                    ty))
+                    (ir.ty-id ty)))
                 (set!
                   env
                   (opt-copy-env-push env (OptCopyEntry.Copy dst (Var merged)))))]))
@@ -71383,7 +71513,7 @@
     (for [index (iterator.range 0 last)]
       (match (ir.compiler-ir-instr-seq-borrow instrs index)
         [(VectorLoad _ _ _ lanes ty)
-          (if (= (* lanes (opt-unroll-simd-elem-bytes ty)) 16)
+          (if (= (* lanes (opt-unroll-simd-elem-bytes (ir.ty& ty))) 16)
             (set! saw-mem true)
             (return false))]
         [(VectorStore p)
@@ -71566,7 +71696,7 @@
             base
             offset
             lanes
-            ty
+            (ir.ty& ty)
             true
             state)]
         [(VectorStore payload)
@@ -71633,7 +71763,7 @@
                     (= move-next next-var)
                     (> step 0)
                     (<= step 1024)
-                    (match ity
+                    (match (ir.ir-ty ity)
                       [(I64) true]
                       [_ false])
                     (match move-ty
@@ -71820,11 +71950,11 @@
                   type-segment-bases
                   memory-bases
                   base
-                  ty
+                  (ir.ty& ty)
                   0)))
             (I64 (* copy step))
             lanes
-            (ast.ty-node-persist ty))]
+            ty)]
         [(VectorStore payload)
           (ir.ir-instr-vector-store
             (Var
@@ -71982,7 +72112,7 @@
             (array-ref group-bases index)
             item.base
             (Var group-index)
-            item.ty))))
+            (ir.ty-id item.ty)))))
     (ir.CompilerIrInstrSeq slots count)))
 
 (defenum OptUnrollScanResult
@@ -72044,15 +72174,15 @@
           (Block
             guard-label
             (ir.compiler-ir-instr-seq5
-              (BinOp ngroup (Sub) bound (I64 group-step) (I64))
-              (BinOp gwrap (Le) (Var ngroup) bound (I64))
+              (BinOp ngroup (Sub) bound (I64 group-step) ir.ty-i64)
+              (BinOp gwrap (Le) (Var ngroup) bound ir.ty-i64)
               (BinOp
                 gfirst
                 (ir.clone-compiler-ir-bin-op (& cmp-op))
                 (Var index-var)
                 (Var ngroup)
-                (I64))
-              (BinOp gok (And) (Var gwrap) (Var gfirst) (Bool))
+                ir.ty-i64)
+              (BinOp gok (And) (Var gwrap) (Var gfirst) ir.ty-bool)
               (Branch (Var gok) unrolled-label label)))]
         [group-geps : ir.CompilerIrInstrSeq
           (opt-unroll-simd-group-geps memory-bases (& group-bases) iu)]
@@ -72074,7 +72204,7 @@
                   guard-label
                   (Var end-index)
                   unrolled-label)
-                (I64)))
+                ir.ty-i64))
             (ir.compiler-ir-instr-builder-append-seq-range!
               (&mut unrolled-builder)
               group-geps
@@ -72092,7 +72222,7 @@
                 (Add)
                 (Var iu)
                 (I64 group-step)
-                (I64)))
+                ir.ty-i64))
             (ir.compiler-ir-instr-builder-push!
               (&mut unrolled-builder)
               (ir.CompilerIrInstr.BinOp
@@ -72100,7 +72230,7 @@
                 (Add)
                 (Var end-index)
                 (I64 step)
-                (I64)))
+                ir.ty-i64))
             (ir.compiler-ir-instr-builder-push!
               (&mut unrolled-builder)
               (ir.CompilerIrInstr.BinOp
@@ -72108,7 +72238,7 @@
                 (ir.clone-compiler-ir-bin-op (& cmp-op))
                 (Var end-index)
                 (Var ngroup)
-                (I64)))
+                ir.ty-i64))
             (ir.compiler-ir-instr-builder-push!
               (&mut unrolled-builder)
               (ir.CompilerIrInstr.Branch (Var gu) unrolled-label exit-label)))]
@@ -72122,7 +72252,7 @@
             (ir.compiler-ir-instr-seq4
               (Mov index-var (Var end-index) (I64))
               (Mov shape.next-var (Var end-next) (I64))
-              (BinOp remainder-ok cmp-op (Var end-next) bound ity)
+              (BinOp remainder-ok cmp-op (Var end-next) bound (ir.ty-id ity))
               (Branch (Var remainder-ok) label tail-label)))]
         (Some
           (opt-blocks-build
@@ -72599,7 +72729,9 @@
       (match (ir.compiler-ir-instr-seq-borrow instrs index)
         [(BinOp _ op _ _ ty)
           (when
-            (and (opt-load-combine-root-op? op) (opt-load-combine-wide-ty? ty))
+            (and
+              (opt-load-combine-root-op? op)
+              (opt-load-combine-wide-ty? (ir.ty& ty)))
             (set! roots? true))]
         [(Load _ _ ty)
           (match ty
@@ -72781,7 +72913,7 @@
         false
         (match (ir.compiler-ir-instr-seq-borrow instrs gep-index)
           [(Gep _ base offset gep-ty)
-            (match gep-ty
+            (match (ir.ir-ty gep-ty)
               [(U8)
                 (match base
                   [(Var base-id)
@@ -72950,7 +73082,7 @@
               [(BinOp dst op lhs rhs ty)
                 (if (not
                   (and
-                    (opt-load-combine-chain-ty? state (& ty))
+                    (opt-load-combine-chain-ty? state (ir.ty& ty))
                     (opt-load-combine-single-use? uses dst)
                     (opt-load-combine-record-element state index)))
                   false
@@ -73069,10 +73201,10 @@
               [(Cast dst src from-ty to-ty)
                 (if (not
                   (and
-                    (match from-ty
+                    (match (ir.ir-ty from-ty)
                       [(U8) true]
                       [_ false])
-                    (opt-load-combine-chain-ty? state (& to-ty))
+                    (opt-load-combine-chain-ty? state (ir.ty& to-ty))
                     (opt-load-combine-single-use? uses dst)
                     (opt-load-combine-record-element state index)))
                   false
@@ -73124,10 +73256,10 @@
           (match (ir.compiler-ir-instr-seq-borrow instrs index)
             [(Cast _ src from-ty to-ty)
               (and
-                (match from-ty
+                (match (ir.ir-ty from-ty)
                   [(U8) true]
                   [_ false])
-                (opt-load-combine-wide-ty? (& to-ty))
+                (opt-load-combine-wide-ty? (ir.ty& to-ty))
                 (match src
                   [(Var load-var)
                     (let
@@ -73192,14 +73324,14 @@
       (if (not
         (and
           (opt-load-combine-root-op? (& op))
-          (opt-load-combine-wide-ty? (& ty))))
+          (opt-load-combine-wide-ty? (ir.ty& ty))))
         (- 0 1)
         (begin
           (opt-load-combine-state-reset state 0)
           (set! (array-ref state 0) 0)
           (set! (array-ref state 4) 0)
           (set! (array-ref state 5) 0)
-          (set! (array-ref state 6) (opt-load-combine-ty-width (& ty)))
+          (set! (array-ref state 6) (opt-load-combine-ty-width (ir.ty& ty)))
           (if (and
             (opt-load-combine-analyze instrs defs uses state (& lhs) 0 128)
             (opt-load-combine-analyze instrs defs uses state (& rhs) 0 128)
@@ -73370,13 +73502,13 @@
                   (- fuel 1)))]
             [(Cast dst src from-ty to-ty)
               (let
-                [w : i64 (opt-load-combine-ty-width (& from-ty))]
+                [w : i64 (opt-load-combine-ty-width (ir.ty& from-ty))]
                 (and
-                  (match to-ty
+                  (match (ir.ir-ty to-ty)
                     [(or (U8) (I8)) true]
                     [_ false])
                   (> w 0)
-                  (opt-store-combine-set-width! cands cand w (& from-ty))
+                  (opt-store-combine-set-width! cands cand w (ir.ty& from-ty))
                   (opt-store-combine-record-element! cands cand uses dst index)
                   (opt-store-combine-byte-source
                     instrs
@@ -73388,7 +73520,7 @@
                     (- fuel 1))))]
             [(BinOp dst op lhs rhs ty)
               (let
-                [w : i64 (opt-load-combine-ty-width (& ty))]
+                [w : i64 (opt-load-combine-ty-width (ir.ty& ty))]
                 (cond
                   [(= w 0) finish]
                   [(match op
@@ -73400,7 +73532,11 @@
                       (if (< inner-id 0)
                         finish
                         (and
-                          (opt-store-combine-set-width! cands cand w (& ty))
+                          (opt-store-combine-set-width!
+                            cands
+                            cand
+                            w
+                            (ir.ty& ty))
                           (opt-store-combine-record-element!
                             cands
                             cand
@@ -73422,7 +73558,11 @@
                           (> k 0)
                           (< k (* 8 w))
                           (= (% k 8) 0)
-                          (opt-store-combine-set-width! cands cand w (& ty)))
+                          (opt-store-combine-set-width!
+                            cands
+                            cand
+                            w
+                            (ir.ty& ty)))
                           (match lhs
                             [(Var src-id)
                               (let
@@ -73735,7 +73875,7 @@
                     (ir.CompilerIrInstr.Load
                       dst
                       (Var (array-ref rewrites cursor))
-                      (ast.ty-node-persist ty))]
+                      (ir.ir-ty ty))]
                   [_ instr])]
               [(>= (array-ref store-src cursor) 0)
                 (ir.CompilerIrInstr.StorePtr
@@ -74269,7 +74409,7 @@
   [op : ir.CompilerIrBinOp]
   [lhs : ir.CompilerIrValue]
   [rhs : ir.CompilerIrValue]) : unit
-  (ir.compiler-ir-instr-builder-push! instrs (BinOp dst op lhs rhs (I64))))
+  (ir.compiler-ir-instr-builder-push! instrs (BinOp dst op lhs rhs ir.ty-i64)))
 
 ;; A conjunct the guard builder can decide before emitting it, and which
 ;; therefore costs nothing at run time. Two shapes reach the builder often
@@ -74394,7 +74534,7 @@
           [dst : i64 (opt-bce-version-alloc-var cell)]
           (ir.compiler-ir-instr-builder-push!
             (&mut acc.instrs)
-            (BinOp dst op (deref lhs) (deref rhs) ty))
+            (BinOp dst op (deref lhs) (deref rhs) (ir.ty-id ty)))
           (ir.compiler-ir-value-builder-push! (&mut acc.values) (Var dst)))])))
 
 (define (opt-bce-version-cond
@@ -74464,7 +74604,7 @@
                     [_ (No)])
                   (No))]
               [(BinOp _ op lhs rhs ty)
-                (if (not (opt-affine-64bit-type? ty))
+                (if (not (opt-affine-64bit-type? (ir.ty& ty)))
                   (No)
                   (match (opt-bce-version-literal-i64 blocks (& lhs) (- fuel 1))
                     [(Some a)
@@ -74839,7 +74979,7 @@
         (= divisor 1)
         (ir.compiler-ir-instr-builder-push!
           (&mut acc.instrs)
-          (BinOp maximum (Div) (Var room) (I64 divisor) (U64))))
+          (BinOp maximum (Div) (Var room) (I64 divisor) ir.ty-u64)))
       (opt-bce-version-cond cell (Le) (& (Var last)) (& (Var maximum)) acc)
       acc.ok?)))
 
@@ -74922,7 +75062,7 @@
             [dst : i64 (opt-bce-version-alloc-var cell)]
             (ir.compiler-ir-instr-builder-push!
               instrs
-              (BinOp dst (Add) (deref lhs) (deref rhs) (I64)))
+              (BinOp dst (Add) (deref lhs) (deref rhs) ir.ty-i64))
             (Var dst))])]))
 
 (define (opt-bce-version-guard-seed-sum
@@ -75110,7 +75250,7 @@
                     (opt-bce-version-shift-of blocks (& src) k (- fuel 1))
                     (No))]
                 [(BinOp _ op lhs rhs ty)
-                  (if (not (opt-affine-64bit-type? ty))
+                  (if (not (opt-affine-64bit-type? (ir.ty& ty)))
                     (No)
                     (match rhs
                       [(I64 c)
@@ -75485,7 +75625,7 @@
           [product : i64 (opt-bce-version-alloc-var cell)]
           (ir.compiler-ir-instr-builder-push!
             instrs
-            (BinOp product (Mul) (deref seed) (I64 step) (I64)))
+            (BinOp product (Mul) (deref seed) (I64 step) ir.ty-i64))
           (opt-bce-version-guard-seed-sum
             cell
             instrs
@@ -75952,7 +76092,7 @@
         emit-quotient?
         (ir.compiler-ir-instr-builder-push!
           (&mut acc.instrs)
-          (BinOp maximum-trip (Div) (deref origin) (I64 magnitude) (U64))))
+          (BinOp maximum-trip (Div) (deref origin) (I64 magnitude) ir.ty-u64)))
       (opt-bce-version-cond cell (Le) (& (Var last-trip)) (& room) acc)
       (opt-bce-version-origin-in-range? cell length origin acc))))
 
@@ -76281,7 +76421,7 @@
                   (And)
                   cur
                   (array-ref acc.values.slots (- last-idx k))
-                  (Bool)))
+                  ir.ty-bool))
               (set! cur (Var dst))))
           (Some (ir.compiler-ir-instr-builder-to-seq acc.instrs) cur))))))
 
@@ -76914,7 +77054,9 @@
                 [_ var])
               var)]
           [(Cast _ src from-ty to-ty)
-            (if (opt-bounds-dom-reinterpret-cast? from-ty to-ty)
+            (if (opt-bounds-dom-reinterpret-cast?
+              (ir.ty& from-ty)
+              (ir.ty& to-ty))
               (match src
                 [(Var src-id) (opt-bce-mb-resolve blocks src-id (- fuel 1))]
                 [_ var])
@@ -76943,7 +77085,7 @@
               [(Some instr)
                 (match instr
                   [(BinOp _ op lhs rhs ty)
-                    (if (opt-affine-64bit-type? ty)
+                    (if (opt-affine-64bit-type? (ir.ty& ty))
                       (match op
                         [(Add)
                           (match (opt-affine-var-const lhs rhs)
@@ -77473,7 +77615,7 @@
             (match (opt-bce-mb-counter-literal-step
               (& add-op)
               (& add-rhs)
-              (& ity))
+              (ir.ty& ity))
               [(No) (No)]
               [(Some step)
                 (if (and
@@ -77544,7 +77686,7 @@
     [(Some instr)
       (match instr
         [(Phi _ inputs pty)
-          (match pty
+          (match (ir.ir-ty pty)
             [(I64)
               (match (opt-unroll-split-phi-inputs (& inputs) scan.latch)
                 [(Split seed back pred-label)
@@ -77715,7 +77857,9 @@
         (match instr
           [(BinOp _ op lhs rhs ty)
             (if (not
-              (and (opt-binop-eq (& op) (& (Add))) (opt-affine-64bit-type? ty)))
+              (and
+                (opt-binop-eq (& op) (& (Add)))
+                (opt-affine-64bit-type? (ir.ty& ty))))
               (No)
               (match (opt-bce-mb-counter-offset-side scan offset rhs lhs bound)
                 [(Some iphi seed inext cbound step delta wrap offset interval?)
@@ -77804,8 +77948,8 @@
       (match instr
         [(BinOp _ cmp-op cmp-lhs cmp-rhs ty)
           (if (if negated?
-            (not (opt-i64-type? (& ty)))
-            (not (or (opt-i64-type? (& ty)) (opt-bool-type? (& ty)))))
+            (not (opt-i64-type? (ir.ty& ty)))
+            (not (or (opt-i64-type? (ir.ty& ty)) (opt-bool-type? (ir.ty& ty)))))
             (No)
             (let
               [direction : OptBceMbCounterDirection
@@ -77933,22 +78077,30 @@
   (match (opt-bce-mb-find-def (ir.compiler-ir-block-list-view scan.blocks) phi)
     [(Some instr)
       (match instr
-        [(Phi _ inputs (I64))
-          (match (opt-unroll-split-phi-inputs (& inputs) scan.latch)
-            [(Split seed back pred)
-              (if (and
-                (= pred scan.preheader)
-                (opt-unroll-invariant-bound? scan.defs (& seed))
-                (opt-value-eq
-                  (& (opt-bce-mb-canon-value scan.blocks compared))
-                  (&
-                    (if scan.bottom?
-                      (opt-bce-mb-canon-value scan.blocks (& back))
-                      (Var phi))))
-                (opt-bce-mb-bounded-update? scan.blocks phi mid step (& back) 8))
-                (Some seed)
-                (No))]
-            [(No) (No)])]
+        [(Phi _ inputs lit-ty)
+          (if (= lit-ty ir.ty-i64)
+            (match (opt-unroll-split-phi-inputs (& inputs) scan.latch)
+              [(Split seed back pred)
+                (if (and
+                  (= pred scan.preheader)
+                  (opt-unroll-invariant-bound? scan.defs (& seed))
+                  (opt-value-eq
+                    (& (opt-bce-mb-canon-value scan.blocks compared))
+                    (&
+                      (if scan.bottom?
+                        (opt-bce-mb-canon-value scan.blocks (& back))
+                        (Var phi))))
+                  (opt-bce-mb-bounded-update?
+                    scan.blocks
+                    phi
+                    mid
+                    step
+                    (& back)
+                    8))
+                  (Some seed)
+                  (No))]
+              [(No) (No)])
+            (No))]
         [_ (No)])]
     [(No) (No)]))
 
@@ -78002,25 +78154,31 @@
   (let
     [v (ir.compiler-ir-block-list-view scan.blocks)]
     (match (opt-bce-mb-find-def v (opt-bce-mb-resolve scan.blocks half-raw 16))
-      [(Some (BinOp _ op (Var diff) (I64 d) (or (I64) (U64))))
+      [(Some (BinOp _ op (Var diff) (I64 d) lit-ty))
         (when
-          (opt-bce-mb-half-op? (& op) d)
+          (and
+            (match (ir.ir-ty lit-ty)
+              [(or (I64) (U64)) true]
+              [_ false])
+            (opt-bce-mb-half-op? (& op) d))
           (match (opt-bce-mb-find-def
             v
             (opt-bce-mb-resolve scan.blocks diff 16))
-            [(Some (BinOp _ (Sub) (Var hi) (Var lo2) (I64)))
-              (let
-                [lo (opt-bce-mb-resolve scan.blocks lo-raw 16)]
-                (when
-                  (= lo (opt-bce-mb-resolve scan.blocks lo2 16))
-                  (return
-                    (opt-bce-mb-interval-pair
-                      scan
-                      mid
-                      lo
-                      (opt-bce-mb-resolve scan.blocks hi 16)
-                      lhs
-                      rhs))))]
+            [(Some (BinOp _ (Sub) (Var hi) (Var lo2) lit-ty))
+              (if (= lit-ty ir.ty-i64)
+                (let
+                  [lo (opt-bce-mb-resolve scan.blocks lo-raw 16)]
+                  (when
+                    (= lo (opt-bce-mb-resolve scan.blocks lo2 16))
+                    (return
+                      (opt-bce-mb-interval-pair
+                        scan
+                        mid
+                        lo
+                        (opt-bce-mb-resolve scan.blocks hi 16)
+                        lhs
+                        rhs))))
+                unit)]
             [_ unit]))]
       [_ unit]))
   (No))
@@ -78031,27 +78189,33 @@
   [lhs : (& ir.CompilerIrValue)]
   [rhs : (& ir.CompilerIrValue)]) : OptBceMbMaybeCounter
   (match instr
-    [(BinOp mid (Add) (Var a) (Var b) (I64))
-      (let
-        [first (opt-bce-mb-interval-half-diff scan mid a b lhs rhs)]
-        (match (& first)
-          [(No) (opt-bce-mb-interval-half-diff scan mid b a lhs rhs)]
-          [_ first]))]
-    [(BinOp mid op (Var sum) (I64 divisor) (I64))
-      (if (not (opt-bce-mb-half-op? (& op) divisor))
-        (No)
-        (match (opt-bce-mb-find-def
-          (ir.compiler-ir-block-list-view scan.blocks)
-          (opt-bce-mb-resolve scan.blocks sum 16))
-          [(Some (BinOp _ (Add) (Var left) (Var right) (I64)))
-            (let
-              [lo (opt-bce-mb-resolve scan.blocks left 16)]
-              [hi (opt-bce-mb-resolve scan.blocks right 16)]
-              [first (opt-bce-mb-interval-pair scan mid lo hi lhs rhs)]
-              (match (& first)
-                [(No) (opt-bce-mb-interval-pair scan mid hi lo lhs rhs)]
-                [_ first]))]
-          [_ (No)]))]
+    [(BinOp mid (Add) (Var a) (Var b) lit-ty)
+      (if (= lit-ty ir.ty-i64)
+        (let
+          [first (opt-bce-mb-interval-half-diff scan mid a b lhs rhs)]
+          (match (& first)
+            [(No) (opt-bce-mb-interval-half-diff scan mid b a lhs rhs)]
+            [_ first]))
+        (No))]
+    [(BinOp mid op (Var sum) (I64 divisor) lit-ty)
+      (if (= lit-ty ir.ty-i64)
+        (if (not (opt-bce-mb-half-op? (& op) divisor))
+          (No)
+          (match (opt-bce-mb-find-def
+            (ir.compiler-ir-block-list-view scan.blocks)
+            (opt-bce-mb-resolve scan.blocks sum 16))
+            [(Some (BinOp _ (Add) (Var left) (Var right) lit-ty))
+              (if (= lit-ty ir.ty-i64)
+                (let
+                  [lo (opt-bce-mb-resolve scan.blocks left 16)]
+                  [hi (opt-bce-mb-resolve scan.blocks right 16)]
+                  [first (opt-bce-mb-interval-pair scan mid lo hi lhs rhs)]
+                  (match (& first)
+                    [(No) (opt-bce-mb-interval-pair scan mid hi lo lhs rhs)]
+                    [_ first]))
+                (No))]
+            [_ (No)]))
+        (No))]
     [_ (No)]))
 
 (define (opt-bce-mb-interval-counter
@@ -78066,24 +78230,26 @@
     (opt-bce-mb-resolve blocks cond-var 16))
     [(Some instr)
       (match instr
-        [(BinOp _ op lhs rhs (I64))
-          (match op
-            [(or (Le) (Lt))
-              (opt-bce-mb-interval-scan
-                (&
-                  (OptBceMbIntervalScan
-                    blocks
-                    defs
-                    latch
-                    preheader
-                    bottom?
-                    (match op
-                      [(Lt) true]
-                      [_ false])))
-                (ir.compiler-ir-block-list-view blocks)
-                (& lhs)
-                (& rhs))]
-            [_ (No)])]
+        [(BinOp _ op lhs rhs lit-ty)
+          (if (= lit-ty ir.ty-i64)
+            (match op
+              [(or (Le) (Lt))
+                (opt-bce-mb-interval-scan
+                  (&
+                    (OptBceMbIntervalScan
+                      blocks
+                      defs
+                      latch
+                      preheader
+                      bottom?
+                      (match op
+                        [(Lt) true]
+                        [_ false])))
+                  (ir.compiler-ir-block-list-view blocks)
+                  (& lhs)
+                  (& rhs))]
+              [_ (No)])
+            (No))]
         [_ (No)])]
     [(No) (No)]))
 
@@ -79315,12 +79481,13 @@
     ;; A direct call's result type is its own carried type, and the clone
     ;; duplicates the call (opt-bce-mb-body-instr-ok?), so a call result used
     ;; outside the loop is exit-wireable exactly like a load's.
-    [(or (Mov _ _ ty) (Cast _ _ _ ty) (Bitcast _ _ _ ty) (UnOp _ _ _ ty)
-         (Load _ _ ty) (Phi _ _ ty) (Call _ _ _ ty))
-      (Some ty)]
+    [(or (Mov _ _ ty) (UnOp _ _ _ ty) (Load _ _ ty)) (Some ty)]
+    [(or (Cast _ _ _ ty) (Bitcast _ _ _ ty) (Phi _ _ ty) (Call _ _ _ ty))
+      (Some (ir.ir-ty ty))]
     ;; A Gep's type is its element type; its result is an address.
     [(Gep _ _ _ _) (Some (reg.compiler-reg-addr-of-result-type))]
-    [(BinOp _ op _ _ ty) (Some (ir.compiler-ir-binop-result-type (& op) ty))]
+    [(BinOp _ op _ _ ty)
+      (Some (ir.compiler-ir-binop-result-type (& op) (ir.ir-ty ty)))]
     [_ (No)]))
 
 ;; One input per predecessor edge, all carrying the same loop def.
@@ -79409,7 +79576,7 @@
                       (Phi
                         pv
                         (opt-bce-mb-wire-phi-inputs preds (& (Var var)))
-                        ty)))])]))))
+                        (ir.ty-id ty))))])]))))
     (Some env (ir.compiler-ir-instr-builder-to-seq phis))))
 
 ;; The rewired block's instructions: the existing phi prefix, then the
@@ -80022,7 +80189,7 @@
               (ir.CompilerIrInstr.Phi
                 dst
                 (opt-bce-mb-far-rewrite-inputs (& inputs) wire far-labels env)
-                (ast.ty-node-persist ty))]
+                ty)]
             [_ (ir.compiler-ir-instr-seq-ref instrs index)])
           (ir.compiler-ir-instr-seq-ref instrs index))))
     (ir.compiler-ir-instr-builder-to-seq builder)))
@@ -80452,7 +80619,7 @@
                       (match (opt-bce-mb-counter-literal-step
                         (& op)
                         (& rhs)
-                        (& ty))
+                        (ir.ty& ty))
                         [(Some literal) (= literal step)]
                         [(No) false])
                       (match lhs
@@ -80528,7 +80695,7 @@
                     [(Some instr)
                       (match instr
                         [(BinOp _ op lhs rhs ty)
-                          (match ty
+                          (match (ir.ir-ty ty)
                             [(I64)
                               (match op
                                 [(Add)
@@ -80781,7 +80948,7 @@
         [(Some instr)
           (match instr
             [(Phi _ inputs pty)
-              (match pty
+              (match (ir.ir-ty pty)
                 [(I64)
                   (match (opt-bce-mb-derived-induction
                     body-blocks
@@ -80912,7 +81079,7 @@
             [(Some instr)
               (match instr
                 [(BinOp _ op lhs rhs ty)
-                  (if (not (opt-affine-64bit-type? ty))
+                  (if (not (opt-affine-64bit-type? (ir.ty& ty)))
                     (Some id k)
                     (match op
                       [(Add)
@@ -81189,7 +81356,7 @@
                                   cell-base
                                   cell-off
                                   off
-                                  cell-ty
+                                  (ir.ir-ty cell-ty)
                                   handle-ty
                                   hoists
                                   cell
@@ -81290,7 +81457,7 @@
             load-var)
           (ir.compiler-ir-instr-builder-push!
             (&mut acc.instrs)
-            (Gep gep-var cell-base cell-off cell-ty))
+            (Gep gep-var cell-base cell-off (ir.ty-id cell-ty)))
           (ir.compiler-ir-instr-builder-push!
             (&mut acc.instrs)
             (Load load-var (Var gep-var) handle-ty))
@@ -81363,7 +81530,7 @@
                                                       (opt-bounds-object-length-slot?
                                                         type-segment-bases
                                                         offset
-                                                        gep-ty)))
+                                                        (ir.ty& gep-ty))))
                                                     (No)
                                                     (let
                                                       [guard-base : i64
@@ -81428,7 +81595,7 @@
                                                   (opt-bounds-object-length-slot?
                                                     type-segment-bases
                                                     offset
-                                                    gep-ty))
+                                                    (ir.ty& gep-ty)))
                                                   (let
                                                     [load-var : i64
                                                       (opt-bce-mb-descriptor-root-hoist
@@ -81437,7 +81604,7 @@
                                                         base
                                                         offset
                                                         off
-                                                        gep-ty
+                                                        (ir.ir-ty gep-ty)
                                                         load-ty
                                                         hoists
                                                         cell
@@ -81557,7 +81724,7 @@
     [(Some instr)
       (match instr
         [(Phi _ inputs pty)
-          (if (not (opt-affine-64bit-type? pty))
+          (if (not (opt-affine-64bit-type? (ir.ty& pty)))
             (No)
             (let
               [ok : (__tl_dyn-array bool) (__tl_make-array bool 1)]
@@ -81716,7 +81883,7 @@
               [(Some instr)
                 (match instr
                   [(BinOp _ op op-lhs op-rhs ty)
-                    (if (not (opt-affine-64bit-type? ty))
+                    (if (not (opt-affine-64bit-type? (ir.ty& ty)))
                       (No)
                       (opt-bce-mb-preheader-equal
                         (ir.compiler-ir-block-list-view all-blocks)
@@ -81757,7 +81924,7 @@
               (if (not
                 (and
                   (opt-binop-eq (& op) (& (BitAnd)))
-                  (opt-affine-64bit-type? ty)))
+                  (opt-affine-64bit-type? (ir.ty& ty))))
                 value
                 (match (opt-bce-mask-operand
                   all-blocks
@@ -81837,7 +82004,7 @@
                 (if (not
                   (and
                     (opt-binop-eq (& op) (& (BitAnd)))
-                    (opt-affine-64bit-type? ty)))
+                    (opt-affine-64bit-type? (ir.ty& ty))))
                   (No)
                   (match (opt-bce-mask-operand
                     all-blocks
@@ -81852,7 +82019,9 @@
                         (opt-bce-mask-set-add set (& mask))
                         (No))]))]
               [(Phi _ inputs pty)
-                (if (or (<= depth 0) (not (opt-affine-64bit-type? pty)))
+                (if (or
+                  (<= depth 0)
+                  (not (opt-affine-64bit-type? (ir.ty& pty))))
                   (No)
                   (opt-bce-mask-collect-inputs
                     all-blocks
@@ -82129,7 +82298,8 @@
                                             core-rhs
                                             core-ty)
                                           (if (not
-                                            (opt-affine-64bit-type? core-ty))
+                                            (opt-affine-64bit-type?
+                                              (ir.ty& core-ty)))
                                             false
                                             (match core-op
                                               [(Add)
@@ -82241,7 +82411,7 @@
                                                             acc)]))])]
                                               [_ false]))]
                                         [(Phi _ phi-inputs pty)
-                                          (match pty
+                                          (match (ir.ir-ty pty)
                                             [(I64)
                                               (opt-bce-mb-derive-phi
                                                 inputs
@@ -82295,7 +82465,7 @@
                                     cell
                                     acc)])])])]
                     [(Phi _ phi-inputs pty)
-                      (match pty
+                      (match (ir.ir-ty pty)
                         [(I64)
                           (opt-bce-mb-derive-phi
                             inputs
@@ -82503,7 +82673,7 @@
                             (opt-bounds-object-length-slot?
                               type-segment-bases
                               offset
-                              ty))
+                              (ir.ty& ty)))
                             (Some base)
                             (No))]
                         [_ (No)])]
@@ -82961,31 +83131,33 @@
       (match (opt-bce-mb-find-def (ir.compiler-ir-block-list-view all) id)
         [(Some instr)
           (match instr
-            [(BinOp _ op raw-lhs raw-rhs (I64))
-              (let
-                [lhs : ir.CompilerIrValue
-                  (opt-bce-mb-canon-value all (& raw-lhs))]
-                [rhs : ir.CompilerIrValue
-                  (opt-bce-mb-canon-value all (& raw-rhs))]
-                ;; `a < b` taken, `b <= a` not; the other three by symmetry.
-                (match op
-                  [(Lt)
-                    (if taken?
-                      (opt-bce-dom-facts-push! facts at lhs rhs true)
-                      (opt-bce-dom-facts-push! facts at rhs lhs false))]
-                  [(Le)
-                    (if taken?
-                      (opt-bce-dom-facts-push! facts at lhs rhs false)
-                      (opt-bce-dom-facts-push! facts at rhs lhs true))]
-                  [(Gt)
-                    (if taken?
-                      (opt-bce-dom-facts-push! facts at rhs lhs true)
-                      (opt-bce-dom-facts-push! facts at lhs rhs false))]
-                  [(Ge)
-                    (if taken?
-                      (opt-bce-dom-facts-push! facts at rhs lhs false)
-                      (opt-bce-dom-facts-push! facts at lhs rhs true))]
-                  [_ unit]))]
+            [(BinOp _ op raw-lhs raw-rhs lit-ty)
+              (when
+                (= lit-ty ir.ty-i64)
+                (let
+                  [lhs : ir.CompilerIrValue
+                    (opt-bce-mb-canon-value all (& raw-lhs))]
+                  [rhs : ir.CompilerIrValue
+                    (opt-bce-mb-canon-value all (& raw-rhs))]
+                  ;; `a < b` taken, `b <= a` not; the other three by symmetry.
+                  (match op
+                    [(Lt)
+                      (if taken?
+                        (opt-bce-dom-facts-push! facts at lhs rhs true)
+                        (opt-bce-dom-facts-push! facts at rhs lhs false))]
+                    [(Le)
+                      (if taken?
+                        (opt-bce-dom-facts-push! facts at lhs rhs false)
+                        (opt-bce-dom-facts-push! facts at rhs lhs true))]
+                    [(Gt)
+                      (if taken?
+                        (opt-bce-dom-facts-push! facts at rhs lhs true)
+                        (opt-bce-dom-facts-push! facts at lhs rhs false))]
+                    [(Ge)
+                      (if taken?
+                        (opt-bce-dom-facts-push! facts at rhs lhs false)
+                        (opt-bce-dom-facts-push! facts at lhs rhs true))]
+                    [_ unit])))]
             [_ unit])]
         [(No) unit])]
     [_ unit]))
@@ -83242,9 +83414,10 @@
   [acc : (&mut OptBceGuardBuf)]) : unit
   (for [index (iterator.range 0 acc.instrs.len)]
     (match (& (array-ref acc.instrs.slots index))
-      [(BinOp _ have-op have-lhs have-rhs (I64))
+      [(BinOp _ have-op have-lhs have-rhs lit-ty)
         (when
           (and
+            (= lit-ty ir.ty-i64)
             (opt-binop-eq (& have-op) (& op))
             (opt-bce-dom-same? ctx (& have-lhs) lhs)
             (opt-bce-dom-same? ctx (& have-rhs) rhs))
@@ -83394,8 +83567,9 @@
           (match (opt-bce-dom-def ctx id)
             [(Some _ instr)
               (match instr
-                [(BinOp _ op _ (I64 shift) (I64))
+                [(BinOp _ op _ (I64 shift) lit-ty)
                   (and
+                    (= lit-ty ir.ty-i64)
                     (ir.compiler-ir-binop-shl? (& op))
                     (> shift 0)
                     (< shift 62)
@@ -83460,99 +83634,101 @@
                             (return false))))
                       (set! phis.len mark)
                       (> inputs.len 0))]
-                  [(BinOp _ op lhs rhs (I64))
-                    (if (ir.compiler-ir-binop-shl? (& op))
-                      (match rhs
-                        [(I64 shift)
-                          (and
-                            (> shift 0)
-                            (< shift 62)
-                            (opt-bce-dom-nonneg?
-                              ctx
-                              phis
-                              (& lhs)
-                              def-label
-                              (- fuel 1)
-                              cell
-                              acc)
-                            (opt-bce-dom-fence!
-                              ctx
-                              (& lhs)
-                              def-label
-                              (shr (opt-bce-dom-i64-max) shift)
-                              (- fuel 1)
-                              cell
-                              acc))]
-                        [_ false])
-                      (match op
-                        [(Add)
-                          (match rhs
-                            [(I64 c)
-                              (and
-                                (>= c 0)
-                                (opt-bce-dom-nonneg?
-                                  ctx
-                                  phis
-                                  (& lhs)
-                                  def-label
-                                  (- fuel 1)
-                                  cell
-                                  acc)
-                                (opt-bce-dom-add-no-wrap?
-                                  ctx
-                                  (& (opt-bce-dom-canon ctx (& lhs)))
-                                  c
-                                  def-label
-                                  (- fuel 1)
-                                  cell
-                                  acc))]
-                            [_ false])]
-                        [(or (Div) (SafeDiv))
-                          (match rhs
-                            [(I64 divisor)
-                              (and
-                                (> divisor 0)
-                                (opt-bce-dom-nonneg?
-                                  ctx
-                                  phis
-                                  (& lhs)
-                                  def-label
-                                  (- fuel 1)
-                                  cell
-                                  acc))]
-                            [_ false])]
-                        [(BitAnd)
-                          (or
-                            (opt-bce-dom-nonneg?
-                              ctx
-                              phis
-                              (& lhs)
-                              def-label
-                              (- fuel 1)
-                              cell
-                              acc)
-                            (opt-bce-dom-nonneg?
-                              ctx
-                              phis
-                              (& rhs)
-                              def-label
-                              (- fuel 1)
-                              cell
-                              acc))]
-                        [_
-                          (and
-                            (ir.compiler-ir-binop-shr? (& op))
+                  [(BinOp _ op lhs rhs lit-ty)
+                    (if (= lit-ty ir.ty-i64)
+                      (if (ir.compiler-ir-binop-shl? (& op))
+                        (match rhs
+                          [(I64 shift)
+                            (and
+                              (> shift 0)
+                              (< shift 62)
+                              (opt-bce-dom-nonneg?
+                                ctx
+                                phis
+                                (& lhs)
+                                def-label
+                                (- fuel 1)
+                                cell
+                                acc)
+                              (opt-bce-dom-fence!
+                                ctx
+                                (& lhs)
+                                def-label
+                                (shr (opt-bce-dom-i64-max) shift)
+                                (- fuel 1)
+                                cell
+                                acc))]
+                          [_ false])
+                        (match op
+                          [(Add)
                             (match rhs
-                              [(I64 count) (and (>= count 0) (< count 64))]
-                              [_ false])
-                            (opt-bce-dom-nonneg?
-                              ctx
-                              phis
-                              (& lhs)
-                              def-label
-                              (- fuel 1)
-                              cell
-                              acc))]))]
+                              [(I64 c)
+                                (and
+                                  (>= c 0)
+                                  (opt-bce-dom-nonneg?
+                                    ctx
+                                    phis
+                                    (& lhs)
+                                    def-label
+                                    (- fuel 1)
+                                    cell
+                                    acc)
+                                  (opt-bce-dom-add-no-wrap?
+                                    ctx
+                                    (& (opt-bce-dom-canon ctx (& lhs)))
+                                    c
+                                    def-label
+                                    (- fuel 1)
+                                    cell
+                                    acc))]
+                              [_ false])]
+                          [(or (Div) (SafeDiv))
+                            (match rhs
+                              [(I64 divisor)
+                                (and
+                                  (> divisor 0)
+                                  (opt-bce-dom-nonneg?
+                                    ctx
+                                    phis
+                                    (& lhs)
+                                    def-label
+                                    (- fuel 1)
+                                    cell
+                                    acc))]
+                              [_ false])]
+                          [(BitAnd)
+                            (or
+                              (opt-bce-dom-nonneg?
+                                ctx
+                                phis
+                                (& lhs)
+                                def-label
+                                (- fuel 1)
+                                cell
+                                acc)
+                              (opt-bce-dom-nonneg?
+                                ctx
+                                phis
+                                (& rhs)
+                                def-label
+                                (- fuel 1)
+                                cell
+                                acc))]
+                          [_
+                            (and
+                              (ir.compiler-ir-binop-shr? (& op))
+                              (match rhs
+                                [(I64 count) (and (>= count 0) (< count 64))]
+                                [_ false])
+                              (opt-bce-dom-nonneg?
+                                ctx
+                                phis
+                                (& lhs)
+                                def-label
+                                (- fuel 1)
+                                cell
+                                acc))]))
+                      false)]
                   [_ false])])])]
       [_ false])))
 
@@ -84061,7 +84237,7 @@
         [(Some instr)
           (match instr
             [(BinOp _ op lhs rhs ty)
-              (if (not (opt-i64-type? (& ty)))
+              (if (not (opt-i64-type? (ir.ty& ty)))
                 (No)
                 (cond
                   [(and
@@ -84453,7 +84629,7 @@
                     (let
                       [value (opt-dom-cmp-canon-rhs fact-op fact-lhs fact-rhs)]
                       (opt-bce-mb-canon-value blocks value))
-                    fact-ty
+                    (ir.ir-ty fact-ty)
                     taken?
                     (- 0 1))]
                 [query-first : ir.CompilerIrValue
@@ -84710,9 +84886,9 @@
                                     (iterator.range
                                       0
                                       (ir.compiler-ir-switch-case-seq-count
-                                        (& cases)))]
+                                        (& (deref cases))))]
                                     (match (ir.compiler-ir-switch-case-seq-borrow
-                                      cases
+                                      (& (deref cases))
                                       ci)
                                       [(Case _ ct)
                                         (when
@@ -84770,11 +84946,11 @@
                 [(Switch _ _ cases def)
                   (or
                     (not (opt-label-contains body-labels def))
-                    (opt-bce-mb-switch-exits? (& cases) body-labels))]
+                    (opt-bce-mb-switch-exits? (& (deref cases)) body-labels))]
                 [(TotalEnumSwitch _ _ cases def _)
                   (or
                     (not (opt-label-contains body-labels def))
-                    (opt-bce-mb-switch-exits? (& cases) body-labels))]
+                    (opt-bce-mb-switch-exits? (& (deref cases)) body-labels))]
                 [_ false])
               (return true))))]))
   false)
@@ -84903,7 +85079,7 @@
           (if (not
             (and
               (opt-binop-eq (& op) (& (Lt)))
-              (match (& ty)
+              (match (ir.ir-ty ty)
                 [(I64) true]
                 [_ false])
               (match (& lhs)
@@ -85661,7 +85837,7 @@
         (Lt)
         (opt-bce-copy-simple-value seed)
         (opt-bce-copy-simple-value bound)
-        (I64)))
+        ir.ty-i64))
     (ir.compiler-ir-instr-builder-push!
       (&mut builder)
       (ir.CompilerIrInstr.Branch (Var enter-var) guard-label false-label))
@@ -85870,7 +86046,9 @@
             (match instr
               [(Cast _ src from-ty to-ty)
                 (if (and
-                  (opt-bounds-dom-reinterpret-cast? from-ty to-ty)
+                  (opt-bounds-dom-reinterpret-cast?
+                    (ir.ty& from-ty)
+                    (ir.ty& to-ty))
                   (match (& src)
                     [(Var _) true]
                     [_ false]))
@@ -86651,7 +86829,7 @@
           (match instr
             [(BinOp _ op lhs rhs ty)
               (and
-                (opt-i64-type? ty)
+                (opt-i64-type? (ir.ty& ty))
                 (match op
                   [(Sub)
                     (and
@@ -86685,7 +86863,7 @@
       (match instr
         [(BinOp _ op lhs rhs ty)
           (and
-            (opt-i64-type? ty)
+            (opt-i64-type? (ir.ty& ty))
             (opt-value-eq (& lhs) inext)
             (match op
               [(Ge) (opt-bce-hoist-literal-at-least? (& rhs) 0)]
@@ -87012,7 +87190,7 @@
                 (match op
                   [(Add) true]
                   [_ false])
-                (opt-i64-type? ty)
+                (opt-i64-type? (ir.ty& ty))
                 (opt-bce-hoist-var? lhs iphi)
                 (match rhs
                   [(I64 k) (= k 1)]
@@ -87045,7 +87223,7 @@
                   (match op
                     [(Add) true]
                     [_ false])
-                  (opt-i64-type? (& ty)))
+                  (opt-i64-type? (ir.ty& ty)))
                   (match (& lhs)
                     [(Var l)
                       (if (= l iphi)
@@ -87121,9 +87299,9 @@
                   (match op
                     [(Lt) true]
                     [_ false])
-                  (opt-i64-type? ty)
+                  (opt-i64-type? (ir.ty& ty))
                   (opt-bce-tighten-unit-increment? body-blocks cmp-lhs iphi))
-                  (Some iphi seed cmp-lhs cmp-rhs ty)
+                  (Some iphi seed cmp-lhs cmp-rhs (ir.ir-ty ty))
                   (No))]
               [_ (No)])]
           [(No) (No)])
@@ -87177,7 +87355,7 @@
                   (Add)
                   (deref index)
                   (I64 k)
-                  (ast.ty-node-persist ty))))
+                  (ir.ty-id ty))))
             (ir.compiler-ir-instr-builder-push!
               (&mut builder)
               (ir.CompilerIrInstr.BoundsCheck
@@ -87302,11 +87480,11 @@
                   (Sub)
                   raw-length
                   (I64 k)
-                  (ast.ty-node-persist ty))
-                (BinOp cond-var (Lt) cur length (ast.ty-node-persist ty))
+                  (ir.ty-id ty))
+                (BinOp cond-var (Lt) cur length (ir.ty-id ty))
                 (Branch (Var cond-var) join-label hi-label))
               (ir.compiler-ir-instr-seq2
-                (BinOp cond-var (Lt) cur length (ast.ty-node-persist ty))
+                (BinOp cond-var (Lt) cur length (ir.ty-id ty))
                 (Branch (Var cond-var) join-label hi-label)))))
         (ir.compiler-ir-block-builder-push!
           out
@@ -87328,7 +87506,7 @@
                       length
                       hi-label
                       (& (ir.compiler-ir-phi-input-seq-empty)))))
-                (ast.ty-node-persist ty))
+                (ir.ty-id ty))
               (Jump next-label))))
         (set! cur (Var join-var))))))
 
@@ -87366,7 +87544,7 @@
           (ir.compiler-ir-instr-builder-push! (&mut builder) instr))))
     (ir.compiler-ir-instr-builder-push!
       (&mut builder)
-      (ir.CompilerIrInstr.BinOp cond-var (Lt) inext safe ty))
+      (ir.CompilerIrInstr.BinOp cond-var (Lt) inext safe (ir.ty-id ty)))
     (ir.compiler-ir-instr-builder-push!
       (&mut builder)
       (ir.CompilerIrInstr.Branch (Var cond-var) header exit-label))
@@ -87444,7 +87622,7 @@
                 latch
                 exit-pred
                 abort-pred)
-              (ast.ty-node-persist (& ty)))]
+              ty)]
           [_ (ir.compiler-ir-instr-seq-ref instrs next)])))
     (ir.compiler-ir-instr-builder-to-seq builder)))
 
@@ -87537,7 +87715,7 @@
                     (Lt)
                     (deref (& edit.inext))
                     (deref (& edit.limit))
-                    (ast.ty-node-persist (& edit.ty)))
+                    (ir.ty-id edit.ty))
                   (Branch
                     (Var (opt-bce-tighten-exit-var edit.base edit.count))
                     (opt-clone-suffixed edit.header "__pred_abort")
@@ -88123,7 +88301,7 @@
                   [(or (Lt) (Le) (Gt) (Ge))
                     (when
                       (and
-                        (opt-i64-type? (& ty))
+                        (opt-i64-type? (ir.ty& ty))
                         (< (deref count) (array-length out)))
                       (set! (array-ref out (deref count)) index)
                       (set! (deref count) (+ (deref count) 1)))]
@@ -88330,7 +88508,7 @@
                                                   (Gt))
                                                 cur
                                                 jrhs
-                                                (I64)))
+                                                ir.ty-i64))
                                             (ir.compiler-ir-instr-builder-push!
                                               (&mut moved)
                                               (ir.ir-instr-select
@@ -89188,7 +89366,7 @@
                       (Add)
                       (opt-unroll-subst-value remap0 (Var shape.iphi))
                       (I64 1)
-                      (I64)))
+                      ir.ty-i64))
                   (ir.compiler-ir-instr-builder-push!
                     (&mut builder)
                     (match (compiler-opt-global-shared-view cloned)
@@ -89375,9 +89553,9 @@
                 (Sub)
                 (__tl-project-field shape bound)
                 (__tl-project-field shape seed)
-                (I64))
-              (BinOp odd (BitAnd) (Var span) (I64 1) (I64))
-              (BinOp is-odd (Ne) (Var odd) (I64 0) (I64))
+                ir.ty-i64)
+              (BinOp odd (BitAnd) (Var span) (I64 1) ir.ty-i64)
+              (BinOp is-odd (Ne) (Var odd) (I64 0) ir.ty-i64)
               (Branch
                 (Var is-odd)
                 shape.header
@@ -89694,7 +89872,9 @@
               (when
                 (and (>= idx 0) (< idx (array-length gep-uses)))
                 (set! (array-ref gep-uses idx) (+ (array-ref gep-uses idx) 1))
-                (if (opt-gep-offset-sib-scale? type-segment-bases (& elem-ty))
+                (if (opt-gep-offset-sib-scale?
+                  type-segment-bases
+                  (ir.ty& elem-ty))
                   unit
                   (set! (array-ref poison idx) 1))
                 (match base
@@ -90345,7 +90525,7 @@
                             (opt-type-eq
                               type-segment-bases
                               (& (array-ref derived-ty b))
-                              (& elem-ty)))]
+                              (ir.ty& elem-ty)))]
                         [derived : i64
                           (if reuse?
                             cached
@@ -90358,9 +90538,7 @@
                             (set!
                               (array-ref derived-inv b)
                               (array-ref cand-inv idx))
-                            (set!
-                              (array-ref derived-ty b)
-                              (ast.clone-ast-type (& elem-ty))))
+                            (set! (array-ref derived-ty b) (ir.ir-ty elem-ty)))
                           (set!
                             out
                             (opt-gep-offset-derived-cons
@@ -90369,7 +90547,7 @@
                                 derived
                                 base
                                 (Var (array-ref cand-inv idx))
-                                elem-ty)
+                                (ir.ir-ty elem-ty))
                               out)))
                         (set! (array-ref plan.gep-mark dst) 1)
                         (set! (array-ref plan.gep-base dst) derived)
@@ -90517,7 +90695,7 @@
           dst
           (Var (array-ref gep-base dst))
           (Var (array-ref gep-index dst))
-          (ast.clone-ast-type (& elem-ty)))
+          elem-ty)
         instr)]
     [_ instr]))
 
@@ -90555,7 +90733,7 @@
                 (ir.clone-compiler-ir-bin-op op)
                 (opt-gep-offset-retarget-operand lhs (array-ref def-to dst))
                 (opt-gep-offset-retarget-operand rhs (array-ref def-to dst))
-                (ast.clone-ast-type ty))))]
+                ty)))]
         [_ unit]))
     (ir.compiler-ir-instr-builder-to-seq builder)))
 
@@ -90572,7 +90750,7 @@
           (if (= record-label label)
             (ir.compiler-ir-instr-builder-push!
               (&mut builder)
-              (ir.CompilerIrInstr.Gep dst base index elem-ty))
+              (ir.CompilerIrInstr.Gep dst base index (ir.ty-id elem-ty)))
             unit)
           (let
             [derived-2 (opt-gep-offset-derived-tail derived)]
@@ -90814,14 +90992,16 @@
       [mp : i64 (+ next-var 1)]
       (ir.compiler-ir-instr-builder-push!
         mb
-        (BinOp mm (Mul) (deref idx-val) (I64 stride) (I64)))
-      (ir.compiler-ir-instr-builder-push! mb (Gep mp (Var base) (Var mm) (U8)))
+        (BinOp mm (Mul) (deref idx-val) (I64 stride) ir.ty-i64))
+      (ir.compiler-ir-instr-builder-push!
+        mb
+        (Gep mp (Var base) (Var mm) (ir.ty-id (U8))))
       (OptPhiPreAddrEmit mp (+ next-var 2)))
     (let
       [mp : i64 next-var]
       (ir.compiler-ir-instr-builder-push!
         mb
-        (Gep mp (Var base) (deref idx-val) (ast.clone-ast-type elem-ty)))
+        (Gep mp (Var base) (deref idx-val) (ir.ty-id elem-ty)))
       (OptPhiPreAddrEmit mp (+ next-var 1)))))
 
 ;; Substitute `old-var -> new-var` across every instruction (including Phi
@@ -90965,14 +91145,17 @@
                     (+= addr-cap 1)
                     (when
                       (and
-                        (opt-phi-pre-i64-type? ty)
+                        (opt-phi-pre-i64-type? (ir.ty& ty))
                         (>= inputs.len 2)
                         (<= inputs.len 8))
                       (set! has-phi? true))]
                   [(or (BinOp _ (Mul) (Var _) (I64 s) ty)
                        (BinOp _ (Mul) (I64 s) (Var _) ty))
                     (when
-                      (and (opt-phi-pre-i64-type? ty) (> s 0) (<= s 4096))
+                      (and
+                        (opt-phi-pre-i64-type? (ir.ty& ty))
+                        (> s 0)
+                        (<= s 4096))
                       (set! has-mul? true))]
                   [(Load _ _ _) (+= load-cap 1)]
                   [(BoundsCheck _ _ _) (+= bc-cap 1)]
@@ -91089,7 +91272,7 @@
               (and
                 (!= idx-p p)
                 (opt-phi-pre-var-ok? recipes.frame idx-p)
-                (opt-phi-pre-i64-type? idx-ty)
+                (opt-phi-pre-i64-type? (ir.ty& idx-ty))
                 (= idx-inputs.len inputs.len)
                 (opt-phi-pre-match-companion-phi-inputs
                   recipes
@@ -91159,7 +91342,7 @@
                         (and
                           (opt-phi-pre-var-ok? frame d)
                           (opt-phi-pre-var-ok? frame x)
-                          (opt-phi-pre-i64-type? ty)
+                          (opt-phi-pre-i64-type? (ir.ty& ty))
                           (>= k -1048576)
                           (<= k 1048576))
                         (set! (array-ref kind d) 5)
@@ -91170,7 +91353,7 @@
                         (and
                           (opt-phi-pre-var-ok? frame d)
                           (opt-phi-pre-var-ok? frame x)
-                          (opt-phi-pre-i64-type? ty)
+                          (opt-phi-pre-i64-type? (ir.ty& ty))
                           (>= k -1048576)
                           (<= k 1048576))
                         (set! (array-ref kind d) 5)
@@ -91182,7 +91365,7 @@
                         (and
                           (opt-phi-pre-var-ok? frame d)
                           (opt-phi-pre-var-ok? frame x)
-                          (opt-phi-pre-i64-type? ty)
+                          (opt-phi-pre-i64-type? (ir.ty& ty))
                           (> s 0)
                           (<= s 4096))
                         (set! (array-ref kind d) 6)
@@ -91194,8 +91377,8 @@
                         (and
                           (opt-phi-pre-var-ok? frame d)
                           (opt-phi-pre-var-ok? frame x)
-                          (opt-phi-pre-i64-type? from-ty)
-                          (opt-phi-pre-i64-type? to-ty))
+                          (opt-phi-pre-i64-type? (ir.ty& from-ty))
+                          (opt-phi-pre-i64-type? (ir.ty& to-ty)))
                         (set! (array-ref kind d) 7)
                         (set! (array-ref arg1 d) x))]
                     [(Mov d (Var x) ty)
@@ -91222,7 +91405,7 @@
                         (opt-phi-pre-var-ok? frame base)
                         (opt-phi-pre-var-ok? frame off))
                       (if (and
-                        (opt-phi-pre-u8-type? elem-ty)
+                        (opt-phi-pre-u8-type? (ir.ty& elem-ty))
                         (= (array-ref kind off) 6))
                         (begin
                           (set! (array-ref kind d) 1)
@@ -91234,7 +91417,9 @@
                           (+= addr-count 1))
                         (let
                           [sz : i64
-                            (opt-load-loc-type-size type-segment-bases elem-ty)]
+                            (opt-load-loc-type-size
+                              type-segment-bases
+                              (ir.ty& elem-ty))]
                           (when
                             (> sz 0)
                             (set! (array-ref kind d) 2)
@@ -91250,7 +91435,9 @@
                         (opt-phi-pre-var-ok? frame base))
                       (let
                         [sz : i64
-                          (opt-load-loc-type-size type-segment-bases elem-ty)]
+                          (opt-load-loc-type-size
+                            type-segment-bases
+                            (ir.ty& elem-ty))]
                         (when
                           (and
                             (> sz 0)
@@ -91690,11 +91877,13 @@
                     (when
                       (and (>= dst 0) (< dst frame))
                       (match instr
-                        [(or (Mov _ _ ty) (Load _ _ ty) (BinOp _ _ _ _ ty)
-                             (UnOp _ _ _ ty) (Cast _ _ _ ty) (Bitcast _ _ _ ty)
-                             (Phi _ _ ty) (Call _ _ _ ty) (Word _ _ _ ty)
-                             (Pack _ _ ty))
-                          (set! (array-ref gp? dst) (opt-phi-pre-gp-type? ty))]
+                        [(or (Mov _ _ _) (Load _ _ _) (UnOp _ _ _ _)
+                             (Word _ _ _ _) (Pack _ _ _) (BinOp _ _ _ _ _)
+                             (Cast _ _ _ _) (Bitcast _ _ _ _) (Phi _ _ _)
+                             (Call _ _ _ _))
+                          (let
+                            [ty (ir.ir-instr-ty instr)]
+                            (set! (array-ref gp? dst) (opt-phi-pre-gp-type? ty)))]
                         [(Select payload)
                           (set!
                             (array-ref gp? dst)
@@ -91909,7 +92098,7 @@
                             (ir.compiler-ir-instr-builder-with-capacity 1)]
                           (ir.compiler-ir-instr-builder-push!
                             (&mut rb)
-                            (Gep py (Var px) (I64 disp) (U8)))
+                            (Gep py (Var px) (I64 disp) (ir.ty-id (U8))))
                           (return
                             (OptBlockRewriteResult.Result
                               (opt-phi-pre-replace-gep-at
@@ -91934,7 +92123,7 @@
                               (& (U8)))]
                           (ir.compiler-ir-instr-builder-push!
                             (&mut rb)
-                            (Gep py (Var em.ptr) (I64 disp) (U8)))
+                            (Gep py (Var em.ptr) (I64 disp) (ir.ty-id (U8))))
                           (let
                             [staged : ir.CompilerIrBlockList
                               (opt-phi-pre-replace-gep-at
@@ -92195,7 +92384,7 @@
                     (set! gep-kind (array-ref recipes.kind d))
                     (set! base b)
                     (set! stride (array-ref recipes.arg3 d))
-                    (set! elem-ty (ast.clone-ast-type ety))
+                    (set! elem-ty (ir.ir-ty ety))
                     (set!
                       mul-var
                       (if (= gep-kind 1)
@@ -92495,7 +92684,7 @@
               (+= next-var 1)
               (ir.compiler-ir-instr-builder-push!
                 (&mut mb)
-                (Gep a (Var em.ptr) (I64 tgt.load-off) (U8)))
+                (Gep a (Var em.ptr) (I64 tgt.load-off) (ir.ty-id (U8))))
               a))]
         [mld : i64 next-var]
         (+= next-var 1)
@@ -92553,7 +92742,7 @@
           (ir.CompilerIrPhiInput (Var extra-ld) extra-lbl))))
     (ir.compiler-ir-instr-builder-push!
       (&mut ib)
-      (Phi ptr-var (ir.compiler-ir-phi-input-builder-to-seq pb) (I64)))
+      (Phi ptr-var (ir.compiler-ir-phi-input-builder-to-seq pb) ir.ty-i64))
     (when
       want-load?
       (ir.compiler-ir-instr-builder-push!
@@ -92561,7 +92750,7 @@
         (Phi
           ld-var
           (ir.compiler-ir-phi-input-builder-to-seq lb)
-          (ast.clone-ast-type load-ty))))
+          (ir.ty-id load-ty))))
     (ir.compiler-ir-instr-builder-to-seq ib)))
 
 (defstruct OptPhiPreLoopCache
@@ -92864,7 +93053,7 @@
                     (when
                       (and
                         (opt-phi-pre-var-ok? frame phi-var)
-                        (opt-phi-pre-i64-type? phi-ty)
+                        (opt-phi-pre-i64-type? (ir.ty& phi-ty))
                         (>= inputs.len 2)
                         (<= inputs.len 8))
                       (let
@@ -93012,7 +93201,7 @@
             (ir.compiler-ir-block-list-count blocks))]
         (ir.compiler-ir-instr-builder-push!
           (&mut hb)
-          (Phi cur-ptr (ir.compiler-ir-phi-input-builder-to-seq pb) (I64)))
+          (Phi cur-ptr (ir.compiler-ir-phi-input-builder-to-seq pb) ir.ty-i64))
         (let
           [hprefix : ir.CompilerIrInstrSeq
             (ir.compiler-ir-instr-builder-to-seq hb)]
@@ -93108,7 +93297,7 @@
                       (when
                         (and
                           (opt-phi-pre-var-ok? frame idx-var)
-                          (opt-phi-pre-i64-type? phi-ty)
+                          (opt-phi-pre-i64-type? (ir.ty& phi-ty))
                           (>= inputs.len 2)
                           (<= inputs.len 8))
                         (for [ai (iterator.range 0 recipes.addr-count)]
@@ -93435,7 +93624,7 @@
                     type-segment-bases
                     v
                     n
-                    outer-ty
+                    (ir.ty& outer-ty)
                     marks
                     bases
                     offsets
@@ -93470,12 +93659,12 @@
             [(Gep dst base offset elem-ty)
               (let
                 [scale : i64
-                  (opt-alloc-type-size type-segment-bases (& elem-ty))]
+                  (opt-alloc-type-size type-segment-bases (ir.ty& elem-ty))]
                 (cond
                   [(or (= scale 1) (= scale 2) (= scale 4) (= scale 8))
                     (set! (array-ref bases dst) base)
                     (set! (array-ref offsets dst) offset)
-                    (set! (array-ref tys dst) elem-ty)
+                    (set! (array-ref tys dst) (ir.ir-ty elem-ty))
                     (set! (array-ref marks dst) 1)]
                   [(and
                     (> scale 0)
@@ -93484,7 +93673,7 @@
                       [_ false]))
                     (set! (array-ref bases dst) base)
                     (set! (array-ref offsets dst) offset)
-                    (set! (array-ref tys dst) elem-ty)
+                    (set! (array-ref tys dst) (ir.ir-ty elem-ty))
                     (set! (array-ref marks dst) 2)]
                   [else unit]))]
             [_ unit]))])))
@@ -93555,7 +93744,7 @@
     dst
     (array-ref bases v)
     (array-ref offsets v)
-    (ast.clone-ast-type (& (array-ref tys v)))))
+    (ir.ty-id (array-ref tys v))))
 
 ;; Collapse a chain of candidate constant-offset Geps into one overflow-safe
 ;; Gep off the chain root. When `add-n == 0` and `v`'s own offset is non-const,
@@ -93579,11 +93768,7 @@
     (opt-gep-split-make-gep dst v bases offsets tys)
     (match (opt-gep-const-bytes type-segment-bases add-n outer-ty)
       [(No)
-        (ir.CompilerIrInstr.Gep
-          dst
-          (Var v)
-          (I64 add-n)
-          (ast.clone-ast-type outer-ty))]
+        (ir.CompilerIrInstr.Gep dst (Var v) (I64 add-n) (ir.ty-id outer-ty))]
       [(Some init-bytes)
         (let
           [acc-bytes : i64 init-bytes]
@@ -93636,8 +93821,8 @@
                 dst
                 root
                 (I64 (/ acc-bytes outer-scale))
-                (ast.clone-ast-type outer-ty))
-              (ir.CompilerIrInstr.Gep dst root (I64 acc-bytes) (U8)))))])))
+                (ir.ty-id outer-ty))
+              (ir.CompilerIrInstr.Gep dst root (I64 acc-bytes) (ir.ty-id (U8))))))])))
 
 ;; One fresh single-use Gep immediately before its Load/StorePtr use.
 (define (opt-gep-split-push-instr!
@@ -93663,7 +93848,7 @@
               type-segment-bases
               v
               n
-              (& outer-ty)
+              (ir.ty& outer-ty)
               marks
               bases
               offsets
@@ -93674,7 +93859,7 @@
             dst
             v
             n
-            (& outer-ty)
+            (ir.ty& outer-ty)
             cands
             bases
             offsets
@@ -94378,7 +94563,7 @@
               (match (ir.compiler-ir-instr-seq-borrow instrs ii)
                 [(BinOp _ op (Var l) (Var r) ty)
                   (when
-                    (and (!= l r) (opt-commute-order-op? op ty))
+                    (and (!= l r) (opt-commute-order-op? op (ir.ty& ty)))
                     (return true))]
                 [_ unit]))]))])
   false)
@@ -94438,9 +94623,12 @@
                             (set! (array-ref non-nan-kind dst) fk)))]
                       [(Cast _ _ from-ty to-ty)
                         (let
-                          [fk : i64 (opt-commute-order-float-kind to-ty)]
+                          [fk : i64
+                            (opt-commute-order-float-kind (ir.ty& to-ty))]
                           (when
-                            (and (> fk 0) (opt-int-or-char-type? from-ty))
+                            (and
+                              (> fk 0)
+                              (opt-int-or-char-type? (ir.ty& from-ty)))
                             (set! (array-ref non-nan-kind dst) fk)))]
                       [_ unit]))]
                 [(None) unit]))]))]))
@@ -94468,7 +94656,7 @@
             (!= l r)
             (< (cast l : u64) (cast frame : u64))
             (< (cast r : u64) (cast frame : u64))
-            (opt-commute-order-op? op ty))
+            (opt-commute-order-op? op (ir.ty& ty)))
           (return true))]
       [_ unit]))
   false)
@@ -94532,7 +94720,8 @@
                               (match (ir.compiler-ir-instr-seq-borrow instrs ii)
                                 [(BinOp dst op (Var l) (Var r) ty)
                                   (let
-                                    [fk : i64 (opt-commute-order-float-kind ty)]
+                                    [fk : i64
+                                      (opt-commute-order-float-kind (ir.ty& ty))]
                                     (when
                                       (and
                                         (!= l r)
@@ -94540,7 +94729,7 @@
                                         (< l frame)
                                         (>= r 0)
                                         (< r frame)
-                                        (opt-commute-order-op? op ty)
+                                        (opt-commute-order-op? op (ir.ty& ty))
                                         ;; IEEE 754 `addsd`/`mulsd` propagate the
                                         ;; LHS NaN payload when both operands are
                                         ;; NaN; only commute floats when at least
@@ -94597,7 +94786,7 @@
                                           op
                                           (Var r)
                                           (Var l)
-                                          (ast.clone-ast-type ty)))
+                                          ty))
                                       (set! changed? true)))]
                                 [_ unit])]))
                         (for [ii (iterator.range 0 icount)]
@@ -95017,7 +95206,9 @@
 (define (opt-cmp-dup-recipe? [instr : (& instr ir.CompilerIrInstr)]) : bool
   (match instr
     [(BinOp _ op _ _ ty)
-      (and (opt-bool-branch-compare-op? (& op)) (not (opt-float-type? ty)))]
+      (and
+        (opt-bool-branch-compare-op? (& op))
+        (not (opt-float-type? (ir.ty& ty))))]
     [(UnOp _ (Not) _ (Bool)) true]
     [_ false]))
 
@@ -95946,7 +96137,7 @@
                 (return (None)))
               (let
                 [sz : i64
-                  (opt-load-loc-type-size type-segment-bases (& elem-ty))]
+                  (opt-load-loc-type-size type-segment-bases (ir.ty& elem-ty))]
                 (return
                   (if (and
                     (> sz 0)
@@ -96489,7 +96680,7 @@
                 (and
                   (not (opt-value-is-var? base phi-var))
                   (opt-successor-sink-value-zero? blocks (& offset)))
-                (return (Some mul base ty)))]
+                (return (Some mul base (ir.ir-ty ty))))]
             [_ unit])]
         [_ unit])))
   (No))
@@ -96918,7 +97109,7 @@
               (Add)
               (opt-successor-sink-subst-value plan.frame (& prep.remap) base)
               (Var fresh-mul)
-              (I64))
+              ir.ty-i64)
             (- 0 1))
           (set! (array-ref prep.remap var) (+ fresh-gep 1))
           (set! (array-ref prep.planned var) 1)
@@ -98016,7 +98207,7 @@
               (ir.CompilerIrInstr.Phi
                 dst
                 (opt-uniform-phi-subst-inputs env (& inputs))
-                (ast.ty-node-persist ty))))]
+                ty)))]
         [_
           (ir.compiler-ir-instr-builder-push!
             (&mut builder)
@@ -98453,7 +98644,7 @@
   [base : i64]) : i64
   (match instr
     [(Gep _ source offset elem-ty)
-      (match elem-ty
+      (match (ir.ir-ty elem-ty)
         [(U8)
           (match source
             [(Var source-var)
@@ -98592,7 +98783,7 @@
           -1
           (match (ir.compiler-ir-instr-seq-borrow instrs def-index)
             [(Gep _ source offset elem-ty)
-              (match elem-ty
+              (match (ir.ir-ty elem-ty)
                 [(U8)
                   (match source
                     [(Var _)
@@ -98873,7 +99064,7 @@
                 (opt-ctor-fwd-gep-dst (& instr))
                 (Var (array-ref bases index))
                 (I64 action)
-                (U8)))]
+                (ir.ty-id (U8))))]
           [else (ir.compiler-ir-instr-builder-push! (&mut builder) instr)])))
     (ir.compiler-ir-instr-builder-to-seq builder)))
 
@@ -99690,7 +99881,7 @@
           (set! offset -1)
           (match (ir.compiler-ir-instr-seq-ref instrs index)
             [(ir.CompilerIrInstr.Gep _ source step elem-ty)
-              (match elem-ty
+              (match (ir.ir-ty elem-ty)
                 [(ast.AstType.U8)
                   (match step
                     [(ir.CompilerIrValue.I64 k)
@@ -100146,7 +100337,7 @@
     [(or (Gep _ b _ _) (Mov _ b _) (Bitcast _ b _ _))
       (opt-aggregate-split-value-var-or b -1)]
     [(Cast _ b ft tt)
-      (if (ir.compiler-ir-storage-address-cast? ft tt)
+      (if (ir.compiler-ir-storage-address-cast? (ir.ty& ft) (ir.ty& tt))
         (opt-aggregate-split-value-var-or b -1)
         -1)]
     [(Call _ _ args _)
@@ -100207,8 +100398,14 @@
     (when
       (>= di 0)
       (match (ir.compiler-ir-instr-seq-borrow instrs di)
-        [(Gep _ (Var base) (I64 k) (U8))
-          (when (>= k 0) (return (OptFwdDest base k di)))]
+        [(Gep _ (Var base) (I64 k) lit-ty)
+          (when
+            (and
+              (match (ir.ir-ty lit-ty)
+                [(U8) true]
+                [_ false])
+              (>= k 0))
+            (return (OptFwdDest base k di)))]
         [_ unit]))
     (OptFwdDest dest 0 -1)))
 
@@ -101351,11 +101548,13 @@
                           (set! seen-t1? true))]
                       [(Cast _ b ft tt)
                         (unless
-                          (ir.compiler-ir-storage-address-cast? ft tt)
+                          (ir.compiler-ir-storage-address-cast?
+                            (ir.ty& ft)
+                            (ir.ty& tt))
                           (unless
                             (or
-                              (opt-deref-only-ptr-type? tt)
-                              (match tt
+                              (opt-deref-only-ptr-type? (ir.ty& tt))
+                              (match (ir.ir-ty tt)
                                 [(or (U64) (I64)) true]
                                 [_ false]))
                             (return 0))
@@ -101931,7 +102130,7 @@
             (match (ir.compiler-ir-instr-seq-borrow ins dp)
               [(Mov _ (Var b) _) (set! cur b)]
               [(Cast _ (Var b) _ tt)
-                (unless (opt-nrvo-ptr-ty? tt) (return cur))
+                (unless (opt-nrvo-ptr-ty? (ir.ty& tt)) (return cur))
                 (set! cur b)]
               [_ (return cur)])])))
     cur))
@@ -101980,7 +102179,7 @@
   (match instr
     [(Cast _ b _ tt)
       (when
-        (and (opt-mark-val? ms b) (opt-nrvo-ptr-ty? tt))
+        (and (opt-mark-val? ms b) (opt-nrvo-ptr-ty? (ir.ty& tt)))
         (set! (deref prop) true)
         (return 1))
       0]
@@ -102382,7 +102581,10 @@
             (ir.compiler-ir-block-list-view blocks)
             slot)
             [(Some (Gep _ _ offset ty))
-              (opt-bounds-object-length-slot? type-segment-bases offset ty)]
+              (opt-bounds-object-length-slot?
+                type-segment-bases
+                offset
+                (ir.ty& ty))]
             [_ false])]
         [_ false])]
     [_ false]))
@@ -102502,7 +102704,7 @@
               (= dst c)
               (= yes want)
               (!= no want)
-              (opt-type-eq type-segment-bases ty (& (I64))))
+              (opt-type-eq type-segment-bases (ir.ty& ty) (& (I64))))
               (Some c lhs rhs no)
               (No))]
           [_ (No)])]
@@ -102621,7 +102823,7 @@
                 (match (ir.compiler-ir-instr-seq-borrow header-instrs pos)
                   [(Phi dst inputs ty)
                     (when
-                      (and (= dst iphi) (opt-integer-type? ty))
+                      (and (= dst iphi) (opt-integer-type? (ir.ty& ty)))
                       (return
                         (match (opt-phi-edge-values (& inputs) pre latch)
                           [(Some (I64 seed) (Var back))
@@ -102744,7 +102946,10 @@
   [iphi : i64]
   [back : i64]) : bool
   (match (opt-bce-mb-find-def (ir.compiler-ir-block-list-view blocks) back)
-    [(Some (BinOp _ (Add) (Var x) (I64 1) (I64))) (= x iphi)]
+    [(Some (BinOp _ (Add) (Var x) (I64 1) lit-ty))
+      (if (= lit-ty ir.ty-i64)
+        (= x iphi)
+        false)]
     [_ false]))
 
 ;; New vars from `frame`: the bound compare, `m`, and the exit re-test. `m` is a
@@ -102790,7 +102995,7 @@
                           (Lt)
                           (Var site.back)
                           (Var (+ frame 1))
-                          (U64))
+                          ir.ty-u64)
                         (Branch (Var site.cmp) site.header chk))
                       (ir.compiler-ir-instr-seq-empty)))]
                 (ir.compiler-ir-block-builder-push!
@@ -102810,7 +103015,7 @@
                               (Lt)
                               (deref (& site.bound))
                               (deref (& site.len))
-                              (I64))
+                              ir.ty-i64)
                             (Branch (Var frame) lo join))))]
                     [(= label site.header)
                       (Block
@@ -102838,7 +103043,7 @@
                             lo
                             (deref (& site.len))
                             site.pre)
-                          (I64))
+                          ir.ty-i64)
                         (BoundsCheck
                           (I64 site.seed)
                           (deref (& site.len))
@@ -102856,7 +103061,7 @@
                           (Lt)
                           (Var site.back)
                           (deref (& site.bound))
-                          (I64))
+                          ir.ty-i64)
                         (Branch (Var (+ frame 2)) trap site.exit))))
                   (ir.compiler-ir-block-builder-push!
                     (&mut out)
@@ -103187,7 +103392,7 @@
                 (set! (array-ref add-k dst) 0))]
             [(BinOp dst op lhs rhs ty)
               (when
-                (opt-affine-64bit-type? (& ty))
+                (opt-affine-64bit-type? (ir.ty& ty))
                 (match (opt-bg-offset-operands (& op) (& lhs) (& rhs))
                   [(Some src k)
                     (when
@@ -103397,7 +103602,7 @@
   [acc : (& acc ir.CompilerIrValue)]) : ir.CompilerIrValue
   (ir.compiler-ir-instr-builder-push!
     builder
-    (ir.CompilerIrInstr.BinOp var (Lt) (deref cand) (deref acc) (U64)))
+    (ir.CompilerIrInstr.BinOp var (Lt) (deref cand) (deref acc) ir.ty-u64))
   (ir.compiler-ir-instr-builder-push!
     builder
     (ir.ir-instr-select (+ var 1) (Var var) (deref cand) (deref acc) 0 (I64)))
@@ -103438,7 +103643,7 @@
                       (Ge)
                       (deref term-len)
                       (I64 k)
-                      (U64)))
+                      ir.ty-u64))
                   (ir.compiler-ir-instr-builder-push!
                     (&mut builder)
                     (ir.CompilerIrInstr.BinOp
@@ -103446,7 +103651,7 @@
                       (Sub)
                       (deref term-len)
                       (I64 k)
-                      (I64)))
+                      ir.ty-i64))
                   (ir.compiler-ir-instr-builder-push!
                     (&mut builder)
                     (ir.ir-instr-select
@@ -103499,7 +103704,7 @@
           (begin
             (ir.compiler-ir-instr-builder-push!
               (&mut builder)
-              (ir.CompilerIrInstr.BinOp var (Add) (Var base) (I64 k) (I64)))
+              (ir.CompilerIrInstr.BinOp var (Add) (Var base) (I64 k) ir.ty-i64))
             (ir.compiler-ir-instr-builder-push!
               (&mut builder)
               (ir.CompilerIrInstr.BoundsCheck (Var var) len ok))
@@ -103597,7 +103802,7 @@
             [(Call _ name _ ty)
               (and
                 (ir.compiler-ir-runtime-control-flow-id? name)
-                (match (& ty)
+                (match (ir.ir-ty ty)
                   [(ast.AstType.Never) true]
                   [_ false]))]
             [_ false])))]))
@@ -104115,7 +104320,7 @@
           (Add)
           (Var plan.index)
           (I64 plan.shift)
-          (I64))))
+          ir.ty-i64)))
     (ir.compiler-ir-instr-builder-push!
       (&mut builder)
       (ir.CompilerIrInstr.BinOp
@@ -104123,7 +104328,7 @@
         (Lt)
         (Var plan.rebased)
         (deref (& plan.bound))
-        (U64)))
+        ir.ty-u64))
     (ir.compiler-ir-instr-builder-push!
       (&mut builder)
       (ir.CompilerIrInstr.Branch (Var plan.cmp) plan.ok plan.slow))
@@ -107370,7 +107575,7 @@
                       (return 3))
                     (when
                       (or
-                        (opt-type-eq type-segment-bases ty (& (Bool)))
+                        (opt-type-eq type-segment-bases (ir.ty& ty) (& (Bool)))
                         (opt-phi-cmp-fold-inputs-mixed? inputs true false))
                       (set! flags (bit-or flags 1)))]
                   [(or (Mov _ src _) (Cast _ src _ _) (UnOp _ _ src _))
@@ -110125,7 +110330,7 @@
   (match instr
     [(CallIndirect (box (fields dst callee args ty)))
       (match callee
-        [(Function name) (Call dst name args ty)]
+        [(Function name) (Call dst name args (ir.ty-id ty))]
         [_ (ir.ir-instr-call-indirect dst callee args ty)])]
     [(TailCallIndirect (Function name) args ty) (TailCall name args ty)]
     [_ instr]))
@@ -110246,7 +110451,7 @@
   (match instr
     [(CallIndirect (box (fields dst [target callee] args ty)))
       (match (opt-devirt-known-target states names (& target))
-        [(Some name) (Call dst name args ty)]
+        [(Some name) (Call dst name args (ir.ty-id ty))]
         [(None) (ir.ir-instr-call-indirect dst target args ty)])]
     [(TailCallIndirect target args ty)
       (match (opt-devirt-known-target states names (& target))
@@ -112272,8 +112477,8 @@
         (unless
           (opt-inline-forward-label? generation source default-label)
           (return false))
-        (for [ci (iterator.range 0 cases.len)]
-          (match (ir.compiler-ir-switch-case-seq-borrow cases ci)
+        (for [ci (iterator.range 0 (deref cases).len)]
+          (match (ir.compiler-ir-switch-case-seq-borrow (& (deref cases)) ci)
             [(Case _ label)
               (unless
                 (opt-inline-forward-label? generation source label)
@@ -112732,7 +112937,7 @@
         dst
         (ir.compiler-ir-symbol-clone cname)
         (opt-inline-remap-args cargs sa np base)
-        (ast.clone-ast-type ret))]
+        (ir.ty-id ret))]
     [_ (Mov dst (Unit) (ast.clone-ast-type ret))]))
 
 ;; A tail site forwards Return or TailCall directly. A forwarded tail call
@@ -112752,7 +112957,7 @@
       (TailCall
         (ir.compiler-ir-symbol-clone cname)
         (opt-inline-remap-args cargs sa np base)
-        (ast.clone-ast-type ret))]
+        (ir.ty-id ret))]
     [_ (Return (No))]))
 
 (define (opt-runtime-abort-instr? [instr : (& instr ir.CompilerIrInstr)]) : bool
@@ -113092,7 +113297,7 @@
       (let
         [input (ir.compiler-ir-phi-input-seq-ref (& inputs) 0)]
         (Mov dst input.value (ast.clone-ast-type ret)))]
-    [else (Phi dst inputs (ast.clone-ast-type ret))]))
+    [else (Phi dst inputs (ir.ty-id ret))]))
 
 (define (opt-function-is-cold? [func : (& ir.CompilerIrFunction)]) : bool
   (match func
@@ -114935,9 +115140,9 @@
                                   (bit-or
                                     reached
                                     (opt-inline-block-index-mask seq count def)))
-                                (for [ci (iterator.range 0 cases.len)]
+                                (for [ci (iterator.range 0 (deref cases).len)]
                                   (match (ir.compiler-ir-switch-case-seq-borrow
-                                    (& cases)
+                                    (& (deref cases))
                                     ci)
                                     [(Case _ dst)
                                       (set!
@@ -115170,7 +115375,9 @@
           (set!
             found
             (or
-              (opt-inline-checked-reach-switch-cases! (& cases) generation)
+              (opt-inline-checked-reach-switch-cases!
+                (& (deref cases))
+                generation)
               found))]
         [_ unit]))
     found))
@@ -115645,8 +115852,8 @@
               (if (= default-label label)
                 1
                 0)]
-            (for [i (iterator.range 0 cases.len)]
-              (match (ir.compiler-ir-switch-case-seq-borrow (& cases) i)
+            (for [i (iterator.range 0 (deref cases).len)]
+              (match (ir.compiler-ir-switch-case-seq-borrow (& (deref cases)) i)
                 [(Case _ target) (when (= target label) (+= edges 1))]))
             edges)]
         [_ 0]))))
@@ -118319,7 +118526,7 @@
             (opt-inline-try-call-site-with-spans!
               (OptInlineCallSite cname (OptInlineExit.Bind dst))
               args
-              ret
+              (ir.ty& ret)
               instr
               instrs
               (&mut run-start)
@@ -118333,7 +118540,7 @@
             (opt-inline-try-call-site-with-spans!
               (OptInlineCallSite cname (OptInlineExit.Forward))
               args
-              ret
+              (ir.ty& ret)
               instr
               instrs
               (&mut run-start)
@@ -119711,7 +119918,7 @@
                   ctx.tail-dst
                   (ir.compiler-ir-symbol-clone cname)
                   (opt-inline-remap-args cargs args np base)
-                  (ast.clone-ast-type cty))]
+                  cty)]
               (opt-inline-record-clone-span!
                 source-spans
                 spans
@@ -120061,7 +120268,7 @@
                 (& instr)
                 (OptInlineCallSite cname (OptInlineExit.Bind dst))
                 (& cargs)
-                (& cret)
+                (ir.ty& cret)
                 inputs
                 (& out-spans))
                 [(SomeSpanBlockRewrite blocks2 vars2 added2 spans2)
@@ -120077,7 +120284,7 @@
                   (& instr)
                   (OptInlineCallSite cname (OptInlineExit.Forward))
                   (& cargs)
-                  (& cret)
+                  (ir.ty& cret)
                   inputs
                   (& out-spans))
                   [(SomeSpanBlockRewrite blocks2 vars2 added2 spans2)
@@ -120694,12 +120901,13 @@
                     [prefix : String (opt-inline-site-prefix)]
                     (+= opt-inline-caller-site-count 1)
                     (let
+                      [ret-ty : ast.AstType (ir.ir-ty cret)]
                       [clone-base : i64
                         (opt-inline-expand-site!
                           (& (opt-inline-single-block-instrs cblocks))
                           (OptInlineExit.Bind dst)
                           (OptInlineExpansion
-                            cret
+                            (& ret-ty)
                             (OptInlineCloneCtx site.caller cname np site.vars)
                             (& prefix)
                             source-spans
@@ -122878,7 +123086,7 @@
             [(LookupFound mask)
               (if (opt-licm-mask-has-byte-offset?
                 mask
-                (opt-licm-gep-byte-offset type-segment-bases offset ty))
+                (opt-licm-gep-byte-offset type-segment-bases offset (ir.ty& ty)))
                 (opt-call-memory-element-kind-data-slot)
                 0)]
             [(LookupMissing) 0])]
@@ -122895,7 +123103,7 @@
                   sources
                   types
                   (& base)))
-              (opt-licm-data-slot? offset ty))
+              (opt-licm-data-slot? offset (ir.ty& ty)))
               (opt-call-memory-element-kind-data-slot)
               (match (& base)
                 [(Var base-var)
@@ -122906,7 +123114,7 @@
                       types
                       base-var
                       offset
-                      ty))
+                      (ir.ty& ty)))
                     (opt-call-memory-element-kind-data-slot)
                     0)]
                 [_ 0])))])]
@@ -123119,7 +123327,7 @@
       ;; such as `(extern (tl_oob_abort) : never)` whose lowered symbol differs
       ;; from the canonical builtin id), so it writes no memory observable on
       ;; any returning path.
-      (match (& ty)
+      (match (ir.ir-ty ty)
         [(Never) summary]
         [_
           (opt-call-memory-apply-direct-call
@@ -123166,7 +123374,7 @@
   (match instr
     [(or (StorePtr _ _ _) (StoreOwned _ _ _) (CopyBytes _ _ _)) true]
     [(or (Call _ name _ ty) (TailCall name _ ty))
-      (match (& ty)
+      (match (ir.ir-ty ty)
         [(Never) false]
         [_ (opt-call-memory-direct-needs-roots? summaries name)])]
     [_ false]))
@@ -123814,7 +124022,7 @@
         [(Call dst name args ty)
           (if (and
             (ir.compiler-ir-symbol-eq? name cbi.compiler-builtin-id-tl-alloc)
-            (opt-licm-array-header-type? type-segment-bases ty))
+            (opt-licm-array-header-type? type-segment-bases (ir.ty& ty)))
             (match args
               [(One arg)
                 (match arg
@@ -123829,7 +124037,7 @@
               [_ (set! (array-ref state 8) 1)])
             (if (and
               (ir.compiler-ir-symbol-eq? name cbi.compiler-builtin-id-tl-alloc)
-              (match ty
+              (match (ir.ir-ty ty)
                 [(U64) true]
                 [_ false]))
               (if (< (array-ref state 1) 0)
@@ -123844,7 +124052,7 @@
                   [(and
                     (= label (array-ref state 9))
                     (= (array-ref state 10) 1)
-                    (opt-licm-data-slot? offset ty))
+                    (opt-licm-data-slot? offset (ir.ty& ty)))
                     (set! (array-ref state 3) dst)
                     (set! (array-ref state 10) 2)]
                   [(and
@@ -123853,7 +124061,7 @@
                     (opt-bounds-object-length-slot?
                       type-segment-bases
                       offset
-                      ty))
+                      (ir.ty& ty)))
                     (set! (array-ref state 4) dst)
                     (set! (array-ref state 10) 4)]
                   [else (set! (array-ref state 8) 1)])
@@ -123977,11 +124185,14 @@
                 (= dst (array-ref state 3))
                 (let
                   [offset-2 offset]
-                  [ty-2 (ast.clone-ast-type (& ty))]
+                  [ty-2 (ir.ir-ty ty)]
                   (opt-licm-data-slot? offset-2 ty-2)))
               (and
                 (= dst (array-ref state 4))
-                (opt-bounds-object-length-slot? type-segment-bases offset ty))))]
+                (opt-bounds-object-length-slot?
+                  type-segment-bases
+                  offset
+                  (ir.ty& ty)))))]
         [_ false])]
     [(StorePtr ptr value _)
       (match ptr
@@ -124188,7 +124399,7 @@
                 (if (opt-bounds-object-length-slot?
                   type-segment-bases
                   offset
-                  ty)
+                  (ir.ty& ty))
                   (opt_i64_i64_map.insert-ref! (&mut next) dst n)
                   unit)]
               [(LookupMissing) unit])]
@@ -124353,7 +124564,7 @@
                 (No))]
             [(Gep _ base (I64 index) elem-ty)
               (let
-                [stride : i64 (/ (opt-int-width (& elem-ty)) 8)]
+                [stride : i64 (/ (opt-int-width (ir.ty& elem-ty)) 8)]
                 (cond
                   [(< index 0) (No)]
                   [(not data)
@@ -124406,8 +124617,8 @@
                 (No))]
             [(or (Cast _ source from to) (Bitcast _ source from to))
               (if (and
-                (opt-aggregate-split-word-type? (& from))
-                (opt-aggregate-split-word-type? (& to)))
+                (opt-aggregate-split-word-type? (ir.ty& from))
+                (opt-aggregate-split-word-type? (ir.ty& to)))
                 (opt-string-literal-load-value
                   facts
                   blocks
@@ -124456,7 +124667,7 @@
                   (match (opt-string-literal-definition facts source-blocks v)
                     [(Some (Gep _ base (I64 index) elem-ty))
                       (let
-                        [stride : i64 (/ (opt-int-width (& elem-ty)) 8)]
+                        [stride : i64 (/ (opt-int-width (ir.ty& elem-ty)) 8)]
                         (when
                           (= (* index stride) 8)
                           (let
@@ -124654,7 +124865,7 @@
   [instr : ir.CompilerIrInstr]) : bool
   (match instr
     [(Gep _ base offset ty)
-      (if (opt-bounds-object-length-slot? type-segment-bases offset ty)
+      (if (opt-bounds-object-length-slot? type-segment-bases offset (ir.ty& ty))
         (match base
           [(String _) false]
           [(Var v) (not (opt_i64_i64_map.contains? literals v))]
@@ -124681,7 +124892,10 @@
       [(Gep dst base offset ty)
         (when
           (and
-            (opt-bounds-object-length-slot? type-segment-bases offset ty)
+            (opt-bounds-object-length-slot?
+              type-segment-bases
+              offset
+              (ir.ty& ty))
             (opt-descriptor-length-stable-var? sources marks dst))
           (match base
             [(String text)
@@ -124890,8 +125104,8 @@
     [(Cast _ b ft tt)
       (if (and
         (or
-          (opt-deref-only-ptr-type? tt)
-          (ir.compiler-ir-storage-address-cast? ft tt))
+          (opt-deref-only-ptr-type? (ir.ty& tt))
+          (ir.compiler-ir-storage-address-cast? (ir.ty& ft) (ir.ty& tt)))
         (opt-mark-val? ms b))
         (begin
           (set! (deref prop) true)
@@ -125523,7 +125737,7 @@
     [(BinOp dst op lhs rhs ty)
       (if (and
         (opt-binop-eq (& op) (& (Mul)))
-        (match (& ty)
+        (match (ir.ir-ty ty)
           [(or (I64) (U64)) true]
           [_ false]))
         (let
@@ -125618,7 +125832,7 @@
 (define (opt-const-global-mul-shift-candidate-op? [instr : ir.CompilerIrInstr]) : bool
   (match instr
     [(BinOp _ (Mul) _ _ ty)
-      (match ty
+      (match (ir.ir-ty ty)
         [(or (I64) (U64)) true]
         [_ false])]
     [_ false]))
@@ -125812,13 +126026,13 @@
         [new-lhs : ir.CompilerIrValue
           (opt-normalize-value-for-type
             (opt-const-global-subst-value const-divisors (& lhs))
-            (& ty))]
+            (ir.ty& ty))]
         [raw-rhs : ir.CompilerIrValue
           (opt-const-global-subst-scalar const-divisors (& rhs) divisor?)]
         [new-rhs : ir.CompilerIrValue
           (if (ir.compiler-ir-binop-shift? (& op))
             raw-rhs
-            (opt-normalize-value-for-type raw-rhs (& ty)))]
+            (opt-normalize-value-for-type raw-rhs (ir.ty& ty)))]
         (BinOp dst op new-lhs new-rhs ty))]
     [(Mov dst src ty)
       (Mov
@@ -125840,7 +126054,7 @@
         dst
         (opt-normalize-value-for-type
           (opt-const-global-subst-value const-divisors src)
-          (& from-ty))
+          (ir.ty& from-ty))
         from-ty
         to-ty)]
     [(Bitcast dst src from-ty to-ty)
@@ -125967,7 +126181,7 @@
                 (opt-const-divisor-rewrite-phi-inputs
                   const-divisors
                   (& inputs)
-                  (& ty))
+                  (ir.ty& ty))
                 ty)
               (Phi dst inputs ty))]
           [_ instr])
@@ -126588,7 +126802,7 @@
     (match (& instr)
       [(Store name _ _) (opt-global-mod-ref-store-mask index name)]
       [(or (Call _ name _ ty) (TailCall name _ ty))
-        (match (& ty)
+        (match (ir.ir-ty ty)
           [(Never) 0]
           [_
             (if (opt-program-function? program name)
@@ -127945,9 +128159,9 @@
             [(opt-bounds-object-length-slot?
                 type-segment-bases
                 (& offset)
-                (& ty))
+                (ir.ty& ty))
               (set! (array-ref out 0) 1)]
-            [(opt-len-eq-word2? type-segment-bases (& offset) (& ty))
+            [(opt-len-eq-word2? type-segment-bases (& offset) (ir.ty& ty))
               (set! (array-ref out 0) 2)]
             [else unit])
           base-var]
@@ -128083,7 +128297,7 @@
         (= (opt-len-eq-def-count tables dst) 1)
         (= (array-ref tables.uses dst) 1)
         (if length?
-          (opt-bounds-object-length-slot? type-segment-bases offset ty)
+          (opt-bounds-object-length-slot? type-segment-bases offset (ir.ty& ty))
           (opt-len-eq-word0? offset))
         (match (ir.compiler-ir-instr-seq-borrow instrs (+ index 1))
           [(StorePtr (Var address) _ store-ty)
@@ -128111,9 +128325,12 @@
             (for [pos
               (iterator.range 0 (- (ir.compiler-ir-instr-seq-count instrs) 4))]
               (match (ir.compiler-ir-instr-seq-borrow instrs pos)
-                [(Call dst name (One (I64 16)) (DynArray _))
+                [(Call dst name (One (I64 16)) lit-ty)
                   (when
                     (and
+                      (match (ir.ir-ty lit-ty)
+                        [(DynArray _) true]
+                        [_ false])
                       (or
                         (ir.compiler-ir-symbol-eq?
                           name
@@ -128930,7 +129147,7 @@
         bad
         (ir.compiler-ir-symbol-id name)
         true
-        (match ty
+        (match (ir.ir-ty ty)
           [(Unit) true]
           [_ false])
         (& args))]
@@ -130679,7 +130896,7 @@
             (match instr
               [(Gep _ base offset gep-ty)
                 (and
-                  (opt-type-eq type-segment-bases gep-ty (& (I64)))
+                  (opt-type-eq type-segment-bases (ir.ty& gep-ty) (& (I64)))
                   (match offset
                     [(I64 slot) (= slot 1)]
                     [_ false])
@@ -130724,7 +130941,7 @@
                   (& src)
                   (- fuel 1))]
               [(Cast _ _ from to)
-                (if (opt-bounds-dom-zero-extend? (& from) (& to))
+                (if (opt-bounds-dom-zero-extend? (ir.ty& from) (ir.ty& to))
                   (Ok)
                   (Bad))]
               [(Load _ src ty)
@@ -130743,7 +130960,7 @@
                   (match op
                     [(BitAnd) true]
                     [_ false])
-                  (opt-integer-type? ty)
+                  (opt-integer-type? (ir.ty& ty))
                   (or
                     (opt-nonneg-literal-value? (& lhs))
                     (opt-nonneg-literal-value? (& rhs))))
@@ -131433,7 +131650,7 @@
               policy.complete?
               (match (& rewritten)
                 [(BinOp _ op lhs rhs ty)
-                  (opt-binop-commute-cell-lhs? op lhs rhs ty rmw?)]
+                  (opt-binop-commute-cell-lhs? op lhs rhs (ir.ty& ty) rmw?)]
                 [_ false]))]
           [canonical : ir.CompilerIrInstr
             (if commute?
@@ -133879,21 +134096,25 @@
                   [icount : i64 (ir.compiler-ir-instr-seq-count (& instrs))]
                   (for [ii (iterator.range 0 icount)]
                     (match (ir.compiler-ir-instr-seq-borrow instrs ii)
-                      [(or (Mov dst _ ty) (Load dst _ ty) (Call dst _ _ ty)
-                           (Phi dst _ ty))
-                        (when
-                          (opt-load-header-defs-single-stable? defs dst)
-                          (let
-                            [sm : i64
-                              (opt-load-struct-ref-stable-mask
-                                type-segment-bases
-                                (& ty))]
-                            (when
-                              (!= sm 0)
-                              (opt_i64_i64_map.insert-ref!
-                                (&mut struct-masks)
-                                dst
-                                sm))))]
+                      [(or (Mov dst _ _) (Load dst _ _) (Call dst _ _ _)
+                           (Phi dst _ _))
+                        (let
+                          [ty
+                            (ir.ir-instr-ty
+                              (ir.compiler-ir-instr-seq-borrow instrs ii))]
+                          (when
+                            (opt-load-header-defs-single-stable? defs dst)
+                            (let
+                              [sm : i64
+                                (opt-load-struct-ref-stable-mask
+                                  type-segment-bases
+                                  (& ty))]
+                              (when
+                                (!= sm 0)
+                                (opt_i64_i64_map.insert-ref!
+                                  (&mut struct-masks)
+                                  dst
+                                  sm)))))]
                       [(Alloc dst ty)
                         (when
                           (opt-load-header-defs-single-def? defs dst)
@@ -134056,57 +134277,63 @@
                   [icount : i64 (ir.compiler-ir-instr-seq-count (& instrs))]
                   (for [ii (iterator.range 0 icount)]
                     (match (ir.compiler-ir-instr-seq-borrow instrs ii)
-                      [(or (Mov dst _ ty) (Load dst _ ty) (Call dst _ _ ty)
-                           (Phi dst _ ty) (Cast dst _ _ ty) (Bitcast dst _ _ ty)
-                           (Pack dst _ ty))
-                        (opt-load-header-defs-add-def! (&mut defs) dst)
+                      [(or (Mov dst _ _) (Load dst _ _) (Pack dst _ _)
+                           (Call dst _ _ _) (Phi dst _ _) (Cast dst _ _ _)
+                           (Bitcast dst _ _ _))
                         (let
-                          [slice-code : i64
-                            (opt-load-slice-param-code
-                              type-segment-bases
-                              (& ty))]
-                          (if (> slice-code 0)
-                            (begin
-                              (when
-                                (= slice-code 9)
-                                (set! has-subword-buffer? true))
-                              (opt-load-header-set-mark-code!
-                                (&mut work)
-                                dst
-                                slice-code))
-                            (let
-                              [hcode : i64
-                                (opt-load-header-param-code
-                                  type-segment-bases
-                                  (& ty))]
-                              (when (= hcode 8) (set! has-subword-buffer? true))
-                              (opt-load-header-set-mark-code!
-                                (&mut work)
-                                dst
-                                (if (> hcode 0)
-                                  hcode
-                                  2)))))
-                        (when
-                          has-nominal-masks?
+                          [ty
+                            (ir.ir-instr-ty
+                              (ir.compiler-ir-instr-seq-borrow instrs ii))]
+                          (opt-load-header-defs-add-def! (&mut defs) dst)
                           (let
-                            [m : i64
-                              (opt-licm-nominal-header-mask
+                            [slice-code : i64
+                              (opt-load-slice-param-code
                                 type-segment-bases
                                 (& ty))]
-                            (when
-                              (> m 0)
-                              (opt_i64_i64_map.insert-ref! (&mut masks) dst m)
+                            (if (> slice-code 0)
+                              (begin
+                                (when
+                                  (= slice-code 9)
+                                  (set! has-subword-buffer? true))
+                                (opt-load-header-set-mark-code!
+                                  (&mut work)
+                                  dst
+                                  slice-code))
                               (let
-                                [fm : i64
-                                  (opt-licm-nominal-header-free-mask
+                                [hcode : i64
+                                  (opt-load-header-param-code
                                     type-segment-bases
                                     (& ty))]
                                 (when
-                                  (> fm 0)
-                                  (opt_i64_i64_map.insert-ref!
-                                    (&mut free-masks)
-                                    dst
-                                    fm))))))]
+                                  (= hcode 8)
+                                  (set! has-subword-buffer? true))
+                                (opt-load-header-set-mark-code!
+                                  (&mut work)
+                                  dst
+                                  (if (> hcode 0)
+                                    hcode
+                                    2)))))
+                          (when
+                            has-nominal-masks?
+                            (let
+                              [m : i64
+                                (opt-licm-nominal-header-mask
+                                  type-segment-bases
+                                  (& ty))]
+                              (when
+                                (> m 0)
+                                (opt_i64_i64_map.insert-ref! (&mut masks) dst m)
+                                (let
+                                  [fm : i64
+                                    (opt-licm-nominal-header-free-mask
+                                      type-segment-bases
+                                      (& ty))]
+                                  (when
+                                    (> fm 0)
+                                    (opt_i64_i64_map.insert-ref!
+                                      (&mut free-masks)
+                                      dst
+                                      fm)))))))]
                       [(CallIndirect payload)
                         (opt-load-header-defs-add-def! (&mut defs) payload.dst)
                         (let
@@ -134287,7 +134514,7 @@
                                 (opt-licm-gep-byte-offset
                                   type-segment-bases
                                   (& offset)
-                                  (& gep-ty))]
+                                  (ir.ty& gep-ty))]
                               [gm : i64 (opt-licm-global-header-mask gid)]
                               [gfm : i64 (opt-licm-global-header-free-mask gid)]
                               (if (and
@@ -134323,7 +134550,7 @@
                                 (opt-licm-gep-byte-offset
                                   type-segment-bases
                                   (& offset)
-                                  (& gep-ty))]
+                                  (ir.ty& gep-ty))]
                               (if (>= byte-off 0)
                                 (opt-load-header-deferred-push!
                                   (&mut deferred)
@@ -135370,7 +135597,7 @@
                       profile-state
                       (opt-load-canon-var canon bvar)
                       (opt-load-canon-var canon index-var)
-                      (opt-load-loc-type-size type-segment-bases ty)
+                      (opt-load-loc-type-size type-segment-bases (ir.ty& ty))
                       false))]
                 [_
                   (opt-load-kinds-bind!
@@ -135382,7 +135609,8 @@
               (match offset
                 [(I64 k)
                   (let
-                    [sz : i64 (opt-load-loc-type-size type-segment-bases ty)]
+                    [sz : i64
+                      (opt-load-loc-type-size type-segment-bases (ir.ty& ty))]
                     [next-off : i64 (+ o0 (* k sz))]
                     (when
                       (> sz 0)
@@ -135409,7 +135637,7 @@
                         profile-state
                         b0
                         (opt-load-canon-var canon index-var)
-                        (opt-load-loc-type-size type-segment-bases ty)
+                        (opt-load-loc-type-size type-segment-bases (ir.ty& ty))
                         h0)))]
                 [_ unit])]
             [(OptLoadLocUnknown)
@@ -135418,7 +135646,8 @@
               (match offset
                 [(I64 k)
                   (let
-                    [sz : i64 (opt-load-loc-type-size type-segment-bases ty)]
+                    [sz : i64
+                      (opt-load-loc-type-size type-segment-bases (ir.ty& ty))]
                     [canon-base : i64 (opt-load-canon-var canon bvar)]
                     [byte-off : i64 (* k sz)]
                     (when
@@ -135451,7 +135680,9 @@
                       [(I64 k)
                         (let
                           [sz : i64
-                            (opt-load-loc-type-size type-segment-bases ty)]
+                            (opt-load-loc-type-size
+                              type-segment-bases
+                              (ir.ty& ty))]
                           [off : i64 (* k sz)]
                           (cond
                             [(= off 0)
@@ -135489,7 +135720,8 @@
                 (match offset
                   [(I64 k)
                     (let
-                      [sz : i64 (opt-load-loc-type-size type-segment-bases ty)]
+                      [sz : i64
+                        (opt-load-loc-type-size type-segment-bases (ir.ty& ty))]
                       (if (and (> sz 0) (!= bvar dst))
                         (opt-load-loc-element-field-checked
                           profile-state
@@ -135906,7 +136138,8 @@
           (match offset
             [(I64 k)
               (let
-                [sz : i64 (opt-load-loc-type-size type-segment-bases ty)]
+                [sz : i64
+                  (opt-load-loc-type-size type-segment-bases (ir.ty& ty))]
                 (if (> sz 0)
                   (opt-load-global-bases-bind!
                     bases
@@ -137794,7 +138027,7 @@
           size
           (& (deref instr)))]
       [(Call dst name args ty)
-        (match ty
+        (match (ir.ir-ty ty)
           [(Never) unit]
           [_
             (opt-load-cse-state-direct-call!
@@ -138087,7 +138320,7 @@
         (when
           (and
             (opt-pure-call-callee-pure? call-memory name)
-            (opt-pure-call-scalar-type? ty))
+            (opt-pure-call-scalar-type? (ir.ty& ty)))
           (opt-pure-call-table-push!
             acc
             (OptPureCallEntry name (ir.clone-compiler-ir-call-args args) dst)))]
@@ -138297,7 +138530,7 @@
                     (when
                       (and
                         (opt-pure-call-callee-pure? call-memory name)
-                        (opt-pure-call-scalar-type? ty))
+                        (opt-pure-call-scalar-type? (ir.ty& ty)))
                       (+= total 1))]
                   [_ unit]))]))])
     total))
@@ -138454,7 +138687,7 @@
         [(Phi _ _ _) unit]
         [(Call dst name args ty)
           (unless
-            (match ty
+            (match (ir.ir-ty ty)
               [(Never) true]
               [_ false])
             (if (and
@@ -138462,7 +138695,7 @@
               (opt-pure-call-callee-pure? call-memory name))
               (when
                 (and
-                  (opt-pure-call-scalar-type? ty)
+                  (opt-pure-call-scalar-type? (ir.ty& ty))
                   (opt-var-count-one? defs dst)
                   (not (opt-value-tainted? (& (ir.CompilerIrValue.Var dst))))
                   (opt-pure-call-args-stable? defs env args))
@@ -138484,10 +138717,7 @@
                           index))
                       (ir.compiler-ir-instr-builder-push!
                         (&mut builder)
-                        (ir.CompilerIrInstr.Mov
-                          dst
-                          (Var found)
-                          (ast.clone-ast-type ty)))
+                        (ir.CompilerIrInstr.Mov dst (Var found) (ir.ir-ty ty)))
                       (set! run-start (+ index 1)))
                     (opt-pure-call-table-push!
                       (&mut cur)
@@ -138574,7 +138804,7 @@
           [_ false]))]
     [(BinOp _ op lhs rhs ty)
       (and
-        (match ty
+        (match (ir.ir-ty ty)
           [(or (I64) (U64)) true]
           [_ false])
         (opt-loop-call-replay-value? (& lhs))
@@ -138668,7 +138898,7 @@
                 (when
                   (not
                     (or
-                      (match ty
+                      (match (ir.ir-ty ty)
                         [(Never) true]
                         [_ false])
                       (opt-pure-call-callee-pure? memory name)
@@ -138728,7 +138958,7 @@
               [(Call _ name args ty)
                 (when
                   (and
-                    (opt-pure-call-scalar-type? ty)
+                    (opt-pure-call-scalar-type? (ir.ty& ty))
                     (not (opt-direct-call-noreturn? name))
                     (opt-pure-call-callee-pure? memory name)
                     (opt-loop-call-expensive? functions name)
@@ -138837,13 +139067,13 @@
       (return (No)))
     (match (ir.compiler-ir-instr-seq-ref instrs at)
       [(Call dst _ _ cty)
-        (unless (opt-affine-64bit-type? cty) (return (No)))
+        (unless (opt-affine-64bit-type? (ir.ty& cty)) (return (No)))
         (set! call dst)
-        (set! ty cty)]
+        (set! ty (ir.ir-ty cty))]
       [_ (return (No))])
     (match (ir.compiler-ir-instr-seq-ref guard 0)
       [(BinOp dst (Lt) (Var iv) end ity)
-        (unless (opt-type-eq 0 ty (& ity)) (return (No)))
+        (unless (opt-type-eq 0 ty (ir.ty& ity)) (return (No)))
         (set! compare dst)
         (set! counter iv)
         (set! bound end)]
@@ -138854,7 +139084,7 @@
     (match (ir.compiler-ir-instr-seq-borrow instrs (+ at 1))
       [(BinOp dst (Add) (Var lhs) (Var rhs) aty)
         (unless
-          (and (opt-type-eq 0 ty (& aty)) (or (= lhs call) (= rhs call)))
+          (and (opt-type-eq 0 ty (ir.ty& aty)) (or (= lhs call) (= rhs call)))
           (return (No)))
         (set! sum dst)
         (set!
@@ -138883,7 +139113,7 @@
         (unless
           (and
             (= iv counter)
-            (opt-type-eq 0 ty (& ity))
+            (opt-type-eq 0 ty (ir.ty& ity))
             (if (< step 0)
               (match increment
                 [(I64 1) true]
@@ -138970,7 +139200,7 @@
                       (Sub)
                       plan.bound
                       (Var plan.counter)
-                      (ast.clone-ast-type (& plan.ty))))
+                      (ir.ty-id plan.ty)))
                   (ir.compiler-ir-instr-builder-push!
                     (&mut b)
                     (ir.CompilerIrInstr.BinOp
@@ -138978,7 +139208,7 @@
                       (Mul)
                       (Var frame)
                       (Var plan.call)
-                      (ast.clone-ast-type (& plan.ty))))
+                      (ir.ty-id plan.ty)))
                   (ir.compiler-ir-instr-builder-push!
                     (&mut b)
                     (ir.CompilerIrInstr.BinOp
@@ -138986,7 +139216,7 @@
                       (Add)
                       (Var plan.acc)
                       (Var (+ frame 1))
-                      (ast.clone-ast-type (& plan.ty))))
+                      (ir.ty-id plan.ty)))
                   (ir.compiler-ir-instr-builder-push!
                     (&mut b)
                     (ir.CompilerIrInstr.Mov
@@ -139277,10 +139507,10 @@
                               (&mut b)
                               (ir.CompilerIrInstr.Mov
                                 (+ frame 1)
-                                (match (& ty)
+                                (match (ir.ir-ty ty)
                                   [(Bool) (Bool false)]
                                   [_ (I64 0)])
-                                (ast.clone-ast-type ty)))
+                                (ir.ir-ty ty)))
                             (ir.compiler-ir-instr-builder-append-seq-range!
                               (&mut b)
                               instrs
@@ -139325,7 +139555,7 @@
                               (ir.CompilerIrInstr.Mov
                                 (+ frame 1)
                                 (Var dst)
-                                (ast.clone-ast-type ty)))
+                                (ir.ir-ty ty)))
                             (ir.compiler-ir-instr-builder-push!
                               (&mut first)
                               (ir.CompilerIrInstr.Mov frame (Bool true) (Bool)))
@@ -139342,7 +139572,7 @@
                               (ir.CompilerIrInstr.Mov
                                 dst
                                 (Var (+ frame 1))
-                                (ast.clone-ast-type ty)))
+                                (ir.ir-ty ty)))
                             (ir.compiler-ir-instr-builder-append-seq-range!
                               (&mut after)
                               instrs

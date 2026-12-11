@@ -487,8 +487,8 @@
                         (range-with-globals facts globals source budget)]
                       [(ir.CompilerIrInstr.Cast _ source from to)
                         (if (ir.compiler-ir-storage-address-cast?
-                          (& from)
-                          (& to))
+                          (ir.ty& from)
+                          (ir.ty& to))
                           (range-with-globals facts globals source budget)
                           (StorageRange.Unknown))]
                       [(ir.CompilerIrInstr.Gep _ base offset _)
@@ -856,7 +856,7 @@
         (owned_view.compiler-owned-reference-shared-view instr)]
       (match instr
         [(ir.CompilerIrInstr.Call _ name args result)
-          (direct bases catalog name -1 args result)]
+          (direct bases catalog name -1 args (ir.ir-ty result))]
         [(ir.CompilerIrInstr.CallIndirect (box (fields callee args ty)))
           (indirect bases catalog facts callee false args ty)]
         [(ir.CompilerIrInstr.CallIndirectC (box (fields callee args ty)))

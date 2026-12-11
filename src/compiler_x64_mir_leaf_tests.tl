@@ -1073,8 +1073,8 @@
         (ir.CompilerIrInstr.Cast
           2
           (ir.CompilerIrValue.Var 1)
-          (ast.AstType.U8)
-          (ast.AstType.Bool)))
+          (ir.ty-id (ast.AstType.U8))
+          ir.ty-bool))
       (ir.compiler-ir-instr-builder-push!
         (&mut ib1a)
         (ir.CompilerIrInstr.Branch (ir.CompilerIrValue.Var 2) l1 l2))
@@ -1102,7 +1102,7 @@
           (ir.CompilerIrBinOp.Eq)
           (ir.CompilerIrValue.I64 256)
           (ir.CompilerIrValue.I64 0)
-          (ast.AstType.Bool)))
+          ir.ty-bool))
       (ir.compiler-ir-instr-builder-push!
         (&mut ib2)
         (ir.ir-instr-select
@@ -1132,7 +1132,7 @@
           (ir.CompilerIrBinOp.Sub)
           (ir.CompilerIrValue.Var 1)
           (ir.CompilerIrValue.Var 0)
-          (ast.AstType.I64)))
+          ir.ty-i64))
       (ir.compiler-ir-instr-builder-push!
         (&mut ib3)
         (ir.CompilerIrInstr.Mov 0 (ir.CompilerIrValue.Var 2) (ast.AstType.I64)))
@@ -1148,14 +1148,14 @@
           0
           f-cast-name
           (ir.CompilerIrCallArgs.One (ir.CompilerIrValue.I64 255))
-          (ast.AstType.I64)))
+          ir.ty-i64))
       (ir.compiler-ir-instr-builder-push!
         (&mut ib4)
         (ir.CompilerIrInstr.Call
           1
           f-cast-name
           (ir.CompilerIrCallArgs.One (ir.CompilerIrValue.I64 254))
-          (ast.AstType.I64)))
+          ir.ty-i64))
       (ir.compiler-ir-instr-builder-push!
         (&mut ib4)
         (ir.CompilerIrInstr.BinOp
@@ -1163,14 +1163,14 @@
           (ir.CompilerIrBinOp.Mul)
           (ir.CompilerIrValue.Var 1)
           (ir.CompilerIrValue.I64 10)
-          (ast.AstType.I64)))
+          ir.ty-i64))
       (ir.compiler-ir-instr-builder-push!
         (&mut ib4)
         (ir.CompilerIrInstr.Call
           3
           f-cmp-name
           (ir.CompilerIrCallArgs.Nil)
-          (ast.AstType.I64)))
+          ir.ty-i64))
       (ir.compiler-ir-instr-builder-push!
         (&mut ib4)
         (ir.CompilerIrInstr.BinOp
@@ -1178,7 +1178,7 @@
           (ir.CompilerIrBinOp.Add)
           (ir.CompilerIrValue.Var 0)
           (ir.CompilerIrValue.Var 2)
-          (ast.AstType.I64)))
+          ir.ty-i64))
       (ir.compiler-ir-instr-builder-push!
         (&mut ib4)
         (ir.CompilerIrInstr.BinOp
@@ -1186,7 +1186,7 @@
           (ir.CompilerIrBinOp.Add)
           (ir.CompilerIrValue.Var 4)
           (ir.CompilerIrValue.Var 3)
-          (ast.AstType.I64)))
+          ir.ty-i64))
       (ir.compiler-ir-instr-builder-push!
         (&mut ib4)
         (ir.CompilerIrInstr.Return
@@ -2025,7 +2025,7 @@
           (ir.CompilerIrBinOp.Lt)
           (ir.CompilerIrValue.Var 0)
           (ir.CompilerIrValue.Var 1)
-          (ast.AstType.I64)))
+          ir.ty-i64))
       (ir.compiler-ir-instr-builder-push!
         (&mut ib0)
         (ir.CompilerIrInstr.Branch (ir.CompilerIrValue.Var 2) l2 l1))
@@ -2043,7 +2043,7 @@
         (ir.CompilerIrInstr.Phi
           0
           (ir.compiler-ir-phi-input-seq-of phi-in 0 2)
-          (ast.AstType.I64)))
+          ir.ty-i64))
       (ir.compiler-ir-instr-builder-push!
         (&mut ib2)
         (ir.CompilerIrInstr.Return
@@ -2433,14 +2433,14 @@
           (ir.CompilerIrBinOp.Add)
           (ir.CompilerIrValue.Var 1)
           (ir.CompilerIrValue.I64 1)
-          (ast.AstType.U32))]
+          (ir.ty-id (ast.AstType.U32)))]
       [wide
         (ir.CompilerIrInstr.BinOp
           2
           (ir.CompilerIrBinOp.Add)
           (ir.CompilerIrValue.Var 1)
           (ir.CompilerIrValue.I64 1)
-          (ast.AstType.I64))]
+          ir.ty-i64)]
       (test.assert-true
         (not (mir_leaf.defer-cand 0 (& regs) (& da) (& narrow)).ok)
         "a u32 add must not fold into a 64-bit address")

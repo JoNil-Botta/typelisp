@@ -608,7 +608,7 @@
           (ir-text-vector-reduce-op cur (ir-text-after op "vector_reduce_"))]
         [value : ir.CompilerIrValue (ir-text-value! cur)]
         [lanes : i64 (ir-text-lanes! cur)]
-        (VectorReduce dst reduce-op value lanes (ir-text-typed! cur)))]
+        (VectorReduce dst reduce-op value lanes (ir.ty-id (ir-text-typed! cur))))]
     [(string.is-string-prefix-at op "vector_compare_" 0)
       (let
         [name : String (ir-text-after op "vector_compare_")]
@@ -707,7 +707,7 @@
             (ir-text-binop binop (ast.clone-ast-type (& ty)))
             lhs
             rhs
-            ty))]
+            (ir.ty-id ty)))]
       [(>= unop 0)
         (let
           [value : ir.CompilerIrValue (ir-text-value! cur)]
@@ -729,7 +729,7 @@
         (let
           [base : ir.CompilerIrValue (ir-text-value! cur)]
           [offset : ir.CompilerIrValue (ir-text-comma-value! cur)]
-          (Gep dst base offset (ir-text-typed! cur)))]
+          (Gep dst base offset (ir.ty-id (ir-text-typed! cur))))]
       [(string.eq op "load")
         (let
           [source : ir.CompilerIrValue (ir-text-value! cur)]
@@ -743,8 +743,8 @@
               (ir-text-expect! cur "to")
               (ir-text-type! cur))]
           (if (string.eq op "cast")
-            (Cast dst value from to)
-            (Bitcast dst value from to)))]
+            (Cast dst value (ir.ty-id from) (ir.ty-id to))
+            (Bitcast dst value (ir.ty-id from) (ir.ty-id to))))]
       [(string.eq op "lane_id")
         (let
           [lanes : i64 (ir-text-int! cur)]
@@ -780,7 +780,7 @@
           [base : ir.CompilerIrValue (ir-text-value! cur)]
           [index : ir.CompilerIrValue (ir-text-comma-value! cur)]
           [lanes : i64 (ir-text-lanes! cur)]
-          (VectorLoad dst base index lanes (ir-text-typed! cur)))]
+          (VectorLoad dst base index lanes (ir.ty-id (ir-text-typed! cur))))]
       [(string.eq op "predicated_load")
         (let
           [base : ir.CompilerIrValue (ir-text-value! cur)]
@@ -868,7 +868,7 @@
         (let
           [name : i64 (ir-text-callee-symbol! cur)]
           [args : ir.CompilerIrCallArgs (ir-text-call-args! cur)]
-          (Call dst name args (ir-text-typed! cur)))]
+          (Call dst name args (ir.ty-id (ir-text-typed! cur))))]
       [(or (string.eq op "call*") (string.eq op "call_c*"))
         (let
           [callee : ir.CompilerIrValue (ir-text-value! cur)]
@@ -880,7 +880,7 @@
       [(string.eq op "phi")
         (let
           [inputs : ir.CompilerIrPhiInputSeq (ir-text-phi-inputs! cur)]
-          (Phi dst inputs (ir-text-typed! cur)))]
+          (Phi dst inputs (ir.ty-id (ir-text-typed! cur))))]
       [(string.eq op "pack")
         (ir-text-expect! cur "[")
         (let
@@ -1027,12 +1027,12 @@
       (let
         [name : i64 (ir-text-callee-symbol! cur)]
         [args : ir.CompilerIrCallArgs (ir-text-call-args! cur)]
-        (TailCall name args (ir-text-typed! cur)))]
+        (TailCall name args (ir.ty-id (ir-text-typed! cur))))]
     [(string.eq op "tailcall*")
       (let
         [callee : ir.CompilerIrValue (ir-text-value! cur)]
         [args : ir.CompilerIrCallArgs (ir-text-call-args! cur)]
-        (TailCallIndirect callee args (ir-text-typed! cur)))]
+        (TailCallIndirect callee args (ir.ty-id (ir-text-typed! cur))))]
     [(string.eq op "switch")
       (let
         [index : ir.CompilerIrValue (ir-text-value! cur)]
@@ -1042,7 +1042,7 @@
             (ir-text-int! cur))]
         [cases : ir.CompilerIrSwitchCaseSeq (ir-text-switch-cases! cur)]
         (ir-text-expect! cur "default")
-        (Switch index base cases (ir-text-label! cur)))]
+        (Switch index base (box cases) (ir-text-label! cur)))]
     [else
       (ir-text-error
         cur

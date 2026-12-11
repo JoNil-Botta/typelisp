@@ -721,7 +721,7 @@
         dst
         (tli-ir-enc-value! tables interns st whole-externs base)
         (tli-ir-enc-value! tables interns st whole-externs idx)
-        (tli-compact-type-from-ast pools interns ty))]
+        (tli-compact-type-from-ast pools interns (ir.ty& ty)))]
     [(ir.CompilerIrInstr.Load dst ptr ty)
       (tli.TliCompactInstr.Load
         dst
@@ -751,21 +751,21 @@
       (tli.TliCompactInstr.Cast
         dst
         (tli-ir-enc-value! tables interns st whole-externs v)
-        (tli-compact-type-from-ast pools interns from-ty)
-        (tli-compact-type-from-ast pools interns to-ty))]
+        (tli-compact-type-from-ast pools interns (ir.ty& from-ty))
+        (tli-compact-type-from-ast pools interns (ir.ty& to-ty)))]
     [(ir.CompilerIrInstr.Bitcast dst v from-ty to-ty)
       (tli.TliCompactInstr.Bitcast
         dst
         (tli-ir-enc-value! tables interns st whole-externs v)
-        (tli-compact-type-from-ast pools interns from-ty)
-        (tli-compact-type-from-ast pools interns to-ty))]
+        (tli-compact-type-from-ast pools interns (ir.ty& from-ty))
+        (tli-compact-type-from-ast pools interns (ir.ty& to-ty)))]
     [(ir.CompilerIrInstr.BinOp dst op a b ty)
       (tli.TliCompactInstr.BinOp
         dst
         (tli-ir-enc-binop pools interns op)
         (tli-ir-enc-value! tables interns st whole-externs a)
         (tli-ir-enc-value! tables interns st whole-externs b)
-        (tli-compact-type-from-ast pools interns ty))]
+        (tli-compact-type-from-ast pools interns (ir.ty& ty)))]
     [(ir.CompilerIrInstr.UnOp dst op v ty)
       (tli.TliCompactInstr.UnOp
         dst
@@ -778,7 +778,7 @@
         dst
         (tli-ir-enc-fn-symbol! tables interns st whole-externs callee)
         (tli-ir-enc-call-args! tables interns st whole-externs args)
-        (tli-compact-type-from-ast pools interns ty))]
+        (tli-compact-type-from-ast pools interns (ir.ty& ty)))]
     [(ir.CompilerIrInstr.CallIndirect payload)
       (set! st.has-call? true)
       (tli.TliCompactInstr.CallIndirect
@@ -798,7 +798,7 @@
       (tli.TliCompactInstr.TailCall
         (tli-ir-enc-fn-symbol! tables interns st whole-externs callee)
         (tli-ir-enc-call-args! tables interns st whole-externs args)
-        (tli-compact-type-from-ast pools interns ty))]
+        (tli-compact-type-from-ast pools interns (ir.ty& ty)))]
     [(ir.CompilerIrInstr.Store g v ty)
       (tli.TliCompactInstr.Store
         (tli-ir-enc-global-symbol! tables interns st whole-externs g)
@@ -846,7 +846,7 @@
         (tli.TliCompactInstr.Phi
           dst
           out
-          (tli-compact-type-from-ast pools interns ty)))]
+          (tli-compact-type-from-ast pools interns (ir.ty& ty))))]
     [(ir.CompilerIrInstr.Pack dst vals ty)
       (let
         [n : i64 (ir.compiler-ir-value-seq-count vals)]
@@ -873,11 +873,11 @@
         (tli-compact-type-from-ast pools interns ty))]
     [(ir.CompilerIrInstr.Switch v def-lbl cases disc-bytes)
       (let
-        [n : i64 (ir.compiler-ir-switch-case-seq-count cases)]
+        [n : i64 (ir.compiler-ir-switch-case-seq-count (& (deref cases)))]
         [out : (__tl_dyn-array tli.TliCompactSwitchCase)
           (__tl_make-array tli.TliCompactSwitchCase n)]
         (for [i (iterator.range 0 n)]
-          (match (ir.compiler-ir-switch-case-seq-borrow cases i)
+          (match (ir.compiler-ir-switch-case-seq-borrow (& (deref cases)) i)
             [(ir.CompilerIrSwitchCase.Case cv cl)
               (set!
                 (array-ref out i)
@@ -889,11 +889,11 @@
           disc-bytes))]
     [(ir.CompilerIrInstr.TotalEnumSwitch v def-lbl cases disc-bytes trap-lbl)
       (let
-        [n : i64 (ir.compiler-ir-switch-case-seq-count cases)]
+        [n : i64 (ir.compiler-ir-switch-case-seq-count (& (deref cases)))]
         [out : (__tl_dyn-array tli.TliCompactSwitchCase)
           (__tl_make-array tli.TliCompactSwitchCase n)]
         (for [i (iterator.range 0 n)]
-          (match (ir.compiler-ir-switch-case-seq-borrow cases i)
+          (match (ir.compiler-ir-switch-case-seq-borrow (& (deref cases)) i)
             [(ir.CompilerIrSwitchCase.Case cv cl)
               (set!
                 (array-ref out i)
@@ -2065,7 +2065,7 @@
         d
         (tli-compact-dec-value b)
         (tli-compact-dec-value i)
-        (tli-compact-type-to-ast pools t))]
+        (ir.ty-id (tli-compact-type-to-ast pools t)))]
     [(tli.TliCompactInstr.Load d p t)
       (ir.CompilerIrInstr.Load
         d
@@ -2095,21 +2095,21 @@
       (ir.CompilerIrInstr.Cast
         d
         (tli-compact-dec-value v)
-        (tli-compact-type-to-ast pools f)
-        (tli-compact-type-to-ast pools t))]
+        (ir.ty-id (tli-compact-type-to-ast pools f))
+        (ir.ty-id (tli-compact-type-to-ast pools t)))]
     [(tli.TliCompactInstr.Bitcast d v f t)
       (ir.CompilerIrInstr.Bitcast
         d
         (tli-compact-dec-value v)
-        (tli-compact-type-to-ast pools f)
-        (tli-compact-type-to-ast pools t))]
+        (ir.ty-id (tli-compact-type-to-ast pools f))
+        (ir.ty-id (tli-compact-type-to-ast pools t)))]
     [(tli.TliCompactInstr.BinOp d op a b t)
       (ir.CompilerIrInstr.BinOp
         d
         (tli-compact-dec-binop op)
         (tli-compact-dec-value a)
         (tli-compact-dec-value b)
-        (tli-compact-type-to-ast pools t))]
+        (ir.ty-id (tli-compact-type-to-ast pools t)))]
     [(tli.TliCompactInstr.UnOp d op v t)
       (ir.CompilerIrInstr.UnOp
         d
@@ -2121,7 +2121,7 @@
         d
         (tli-compact-dec-symbol s)
         (tli-compact-dec-call-args a)
-        (tli-compact-type-to-ast pools t))]
+        (ir.ty-id (tli-compact-type-to-ast pools t)))]
     [(tli.TliCompactInstr.CallIndirect d c a t)
       (ir.ir-instr-call-indirect
         d
@@ -2138,7 +2138,7 @@
       (ir.CompilerIrInstr.TailCall
         (tli-compact-dec-symbol s)
         (tli-compact-dec-call-args a)
-        (tli-compact-type-to-ast pools t))]
+        (ir.ty-id (tli-compact-type-to-ast pools t)))]
     [(tli.TliCompactInstr.Store g v t)
       (ir.CompilerIrInstr.Store
         (tli-compact-dec-symbol g)
@@ -2175,7 +2175,7 @@
         (ir.CompilerIrInstr.Phi
           d
           (ir.CompilerIrPhiInputSeq slots 0 n)
-          (tli-compact-type-to-ast pools t)))]
+          (ir.ty-id (tli-compact-type-to-ast pools t))))]
     [(tli.TliCompactInstr.Pack d vals t)
       (let
         [n : i64 (array-length vals)]
@@ -2209,7 +2209,7 @@
         (ir.CompilerIrInstr.Switch
           (tli-compact-dec-value v)
           (tli-compact-dec-label def)
-          (ir.CompilerIrSwitchCaseSeq slots n)
+          (box (ir.CompilerIrSwitchCaseSeq slots n))
           b))]
     [(tli.TliCompactInstr.TotalEnumSwitch v def cases b trap)
       (let
@@ -2225,7 +2225,7 @@
         (ir.CompilerIrInstr.TotalEnumSwitch
           (tli-compact-dec-value v)
           (tli-compact-dec-label def)
-          (ir.CompilerIrSwitchCaseSeq slots n)
+          (box (ir.CompilerIrSwitchCaseSeq slots n))
           b
           (tli-compact-dec-label trap)))]))
 

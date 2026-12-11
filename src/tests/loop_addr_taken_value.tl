@@ -350,7 +350,8 @@
       [(Some (Block _ instrs))
         (for [index (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
           (match (ir.compiler-ir-instr-seq-borrow instrs index)
-            [(BinOp _ (Lt) _ _ (U64)) (return true)]
+            [(BinOp _ (Lt) _ _ lit-ty)
+              (when (= lit-ty ir.ty-u64) (return true))]
             [_ unit]))
         false]
       [(No) false])))

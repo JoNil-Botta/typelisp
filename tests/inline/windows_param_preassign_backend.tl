@@ -121,7 +121,7 @@
       (ir.compiler-ir-block
         (ir.compiler-ir-label "entry")
         (ir.compiler-ir-instr-seq2
-          (BinOp 2 SafeDiv (I64 8) (I64 2) (I64))
+          (BinOp 2 SafeDiv (I64 8) (I64 2) ir.ty-i64)
           (Return (Some (Var 1))))))
     Ordinary
     false))

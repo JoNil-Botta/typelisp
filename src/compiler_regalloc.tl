@@ -1937,7 +1937,7 @@
               (& op)
               (& lhs)
               (& rhs)
-              (& ty)
+              (ir.ty& ty)
               use-counts)
             (if (and (>= dst 0) (< dst (array-length flags)))
               (set! (array-ref flags dst) 1)
@@ -2060,7 +2060,7 @@
       (match src
         [(Var var)
           (when
-            (compiler-reg-cast-copy-64? (& from-ty) (& to-ty))
+            (compiler-reg-cast-copy-64? (ir.ty& from-ty) (ir.ty& to-ty))
             (compiler-reg-move-list-add! moves var dst false false))]
         [_ unit])]
     [_ unit]))
@@ -6113,8 +6113,8 @@
         (compiler-reg-block-intervals-push-succ! idmap fl succ-ids))]
     [(Switch _ _ cases default-label)
       (compiler-reg-block-intervals-push-succ! idmap default-label succ-ids)
-      (for [ci (iterator.range 0 cases.len)]
-        (match (array-ref cases.slots ci)
+      (for [ci (iterator.range 0 (deref cases).len)]
+        (match (array-ref (deref cases).slots ci)
           [(Case _ clabel)
             (compiler-reg-block-intervals-push-succ! idmap clabel succ-ids)]))]
     [(TotalEnumSwitch _ _ cases default-label trap-label)
@@ -6122,8 +6122,8 @@
       (when
         (!= trap-label (ir.compiler-ir-label-none))
         (compiler-reg-block-intervals-push-succ! idmap trap-label succ-ids))
-      (for [ci (iterator.range 0 cases.len)]
-        (match (array-ref cases.slots ci)
+      (for [ci (iterator.range 0 (deref cases).len)]
+        (match (array-ref (deref cases).slots ci)
           [(Case _ clabel)
             (compiler-reg-block-intervals-push-succ! idmap clabel succ-ids)]))]
     [_ unit]))
@@ -9838,7 +9838,7 @@
     [(Cast dst src from-ty to-ty)
       (match src
         [(Var svar)
-          (if (compiler-reg-cast-copy-64? (& from-ty) (& to-ty))
+          (if (compiler-reg-cast-copy-64? (ir.ty& from-ty) (ir.ty& to-ty))
             (begin
               (compiler-reg-sv-mark-copy! copy-vars svar)
               (compiler-reg-sv-mark-copy! copy-vars dst)
@@ -12113,7 +12113,7 @@
     [(BinOp _ op _ rhs ty)
       (or
         (compiler-reg-clobber-binop-div? op)
-        (compiler-reg-clobber-binop-shift? (& op) (& rhs) (& ty)))]
+        (compiler-reg-clobber-binop-shift? (& op) (& rhs) (ir.ty& ty)))]
     [_ (compiler-reg-backend-caller-clobber-instr? instr)]))
 
 ;; Per-register clobber model (15c). The merged caller-clobber set above is too
@@ -12201,7 +12201,8 @@
     [(BinOp _ op _ rhs ty)
       (cond
         [(= kind 1) (compiler-reg-clobber-binop-div? op)]
-        [(= kind 2) (compiler-reg-clobber-binop-shift? (& op) (& rhs) (& ty))]
+        [(= kind 2)
+          (compiler-reg-clobber-binop-shift? (& op) (& rhs) (ir.ty& ty))]
         [else false])]
     ;; AVX-512 dynamic tail-mask shifts the mask builder by `%cl`, clobbering `%rcx`.
     [(TailMask _ _ _ _) (= kind 2)]
@@ -12579,7 +12580,7 @@
     [(or (Branch _ _ _) (TotalEnumBranch _ _ _)) 2]
     [(or (Return _) (TailCall _ _ _) (TailCallIndirect _ _ _)) 0]
     [(Call _ _ _ ty)
-      (match ty
+      (match (ir.ir-ty ty)
         [(ast.AstType.Never) 0]
         [_ 1])]
     [(CallIndirect payload)
@@ -12590,9 +12591,10 @@
       (match (& payload.ty)
         [(ast.AstType.Never) 0]
         [_ 1])]
-    [(Switch _ _ cases _) (+ 1 (ir.compiler-ir-switch-case-seq-count cases))]
+    [(Switch _ _ cases _)
+      (+ 1 (ir.compiler-ir-switch-case-seq-count (& (deref cases))))]
     [(TotalEnumSwitch _ _ cases _ _)
-      (+ 2 (ir.compiler-ir-switch-case-seq-count cases))]
+      (+ 2 (ir.compiler-ir-switch-case-seq-count (& (deref cases))))]
     ;; Not a terminator: one unnamed fall-through edge.
     [_ 1]))
 
@@ -12700,7 +12702,7 @@
                   [(or (Return _) (TailCall _ _ _) (TailCallIndirect _ _ _))
                     unit]
                   [(Call _ _ _ ty)
-                    (match ty
+                    (match (ir.ir-ty ty)
                       [(ast.AstType.Never) unit]
                       [_
                         (when
@@ -15594,7 +15596,7 @@
               ;; The shrink-wrap prefix renderer currently uses the integer
               ;; compare emitter.  XMM-homed operands would reach its GP-only
               ;; register sizing path, so floating guards are not admissible.
-              (not (compiler-reg-float-type? ty))
+              (not (compiler-reg-float-type? (ir.ty& ty)))
               (compiler-reg-early-exit-value-safe? params (& lhs))
               (compiler-reg-early-exit-value-safe? params (& rhs))
               (match (ir.compiler-ir-instr-scalar-fact
@@ -20846,12 +20848,18 @@
         [(Switch _ _ cases default)
           (and
             (= default target-label)
-            (not (compiler-reg-loop-park-cases-name? (& cases) target-label)))]
+            (not
+              (compiler-reg-loop-park-cases-name?
+                (& (deref cases))
+                target-label)))]
         [(TotalEnumSwitch _ _ cases default trap)
           (and
             (not (= trap target-label))
             (= default target-label)
-            (not (compiler-reg-loop-park-cases-name? (& cases) target-label)))]
+            (not
+              (compiler-reg-loop-park-cases-name?
+                (& (deref cases))
+                target-label)))]
         [_ false]))))
 
 ;; Occupancy-direct Unified Loop-Region Pass (replaces multi-round P3c/S3 +
@@ -21479,7 +21487,8 @@
               n))]
         [(or (Switch _ _ cases _) (TotalEnumSwitch _ _ cases _ _))
           (let
-            [n : i64 (+ (ir.compiler-ir-switch-case-seq-count cases) 1)]
+            [n : i64
+              (+ (ir.compiler-ir-switch-case-seq-count (& (deref cases))) 1)]
             (if (< n 1)
               1
               n))]
@@ -26267,7 +26276,7 @@
         dst
         (compiler-reg-nocapture-value-origin (& origin) base))]
     [(Cast dst src from-ty to-ty)
-      (if (ir.compiler-ir-storage-address-cast? from-ty to-ty)
+      (if (ir.compiler-ir-storage-address-cast? (ir.ty& from-ty) (ir.ty& to-ty))
         (compiler-reg-nocapture-add-origin!
           origin
           dst
@@ -26457,7 +26466,7 @@
       0]
     [(Gep _ _ idx _) (compiler-reg-nocapture-value-origin origin idx)]
     [(Cast _ src from-ty to-ty)
-      (if (ir.compiler-ir-storage-address-cast? from-ty to-ty)
+      (if (ir.compiler-ir-storage-address-cast? (ir.ty& from-ty) (ir.ty& to-ty))
         0
         (compiler-reg-nocapture-value-origin origin src))]
     [(Select payload)
@@ -30515,7 +30524,7 @@
   [log : (&mut log reg_ids.Vec)]) : unit
   (match instr
     [(Call dst _ _ ty)
-      (if (compiler-reg-float-type? ty)
+      (if (compiler-reg-float-type? (ir.ty& ty))
         unit
         (compiler-reg-result-pref-var! dst rax-idx prefs parents record? log))]
     [(CallIndirect payload)
@@ -33753,7 +33762,7 @@
                                 (compiler-reg-clobber-binop-shift?
                                   (& op)
                                   (& rhs)
-                                  (& ty))
+                                  (ir.ty& ty))
                                 (compiler-reg-bit-builder-set!
                                   (&mut shift-buf)
                                   pt-words
@@ -33810,7 +33819,7 @@
                                         target-abi
                                         name
                                         (& args)
-                                        (& ty))]
+                                        (ir.ty& ty))]
                                     [gp : i64
                                       (if ignore-single-cold-call?
                                         0
@@ -36502,9 +36511,10 @@
   [instr : (& ir.CompilerIrInstr)]
   [words : (&mut words (__tl_dyn-array i64))]) : unit
   (match (owned_view.compiler-owned-reference-shared-view instr)
-    [(or (LaneId dst lanes elem-ty) (Splat dst _ lanes elem-ty)
-         (VectorLoad dst _ _ lanes elem-ty))
+    [(or (LaneId dst lanes elem-ty) (Splat dst _ lanes elem-ty))
       (compiler-reg-vector-stack-words-set! words dst lanes (& elem-ty))]
+    [(VectorLoad dst _ _ lanes elem-ty)
+      (compiler-reg-vector-stack-words-set! words dst lanes (ir.ty& elem-ty))]
     [(VectorBinOp payload-box)
       (let
         [dst (deref payload-box).dst]
@@ -37374,7 +37384,7 @@
           dst
           (compiler-reg-color-value-root roots (& base))))]
     [(Cast dst src from-ty to-ty)
-      (if (ir.compiler-ir-storage-address-cast? (& from-ty) (& to-ty))
+      (if (ir.compiler-ir-storage-address-cast? (ir.ty& from-ty) (ir.ty& to-ty))
         (compiler-reg-color-propagate-root-code
           (compiler-reg-color-set-root!
             roots
@@ -37774,7 +37784,7 @@
     [(or (StorePtr _ src _) (StoreOwned _ src _))
       (compiler-reg-color-invalidate-value! roots invalid src)]
     [(Cast _ src from-ty to-ty)
-      (if (ir.compiler-ir-storage-address-cast? (& from-ty) (& to-ty))
+      (if (ir.compiler-ir-storage-address-cast? (ir.ty& from-ty) (ir.ty& to-ty))
         unit
         (compiler-reg-color-invalidate-value! roots invalid src))]
     [(Select payload-box)
@@ -42236,7 +42246,7 @@
   (match instr
     [(BinOp _ op _ rhs ty)
       (and
-        (not (compiler-reg-float-type? ty))
+        (not (compiler-reg-float-type? (ir.ty& ty)))
         (match op
           [(or (SafeDiv) (SafeMod)) true]
           [_ false])
@@ -42247,7 +42257,7 @@
   (match instr
     [(BinOp _ op _ rhs ty)
       (if (and
-        (not (compiler-reg-float-type? ty))
+        (not (compiler-reg-float-type? (ir.ty& ty)))
         (match op
           [(or (SafeDiv) (SafeMod)) true]
           [_ false])
@@ -43167,13 +43177,15 @@
           (Switch
             value
             width
-            (compiler-reg-loop-edit-redirect-cases le seq b (& cases))
+            (box
+              (compiler-reg-loop-edit-redirect-cases le seq b (& (deref cases))))
             (compiler-reg-loop-edit-subst-label le seq b default))]
         [(TotalEnumSwitch value width cases default trap)
           (TotalEnumSwitch
             value
             width
-            (compiler-reg-loop-edit-redirect-cases le seq b (& cases))
+            (box
+              (compiler-reg-loop-edit-redirect-cases le seq b (& (deref cases))))
             (compiler-reg-loop-edit-subst-label le seq b default)
             trap)]
         [_ (io.panic "regalloc: unreachable redirect instr")]))))
@@ -43282,7 +43294,7 @@
         (Phi
           (compiler-reg-remap-id remap dst)
           (ir.compiler-ir-phi-input-seq-of out 0 count)
-          (ast.clone-ast-type ty)))]
+          ty))]
     [_ (compiler-reg-remap-instr remap instr rw)]))
 
 ;; Exit movs at a direct block head or inside a `.park` splice block:

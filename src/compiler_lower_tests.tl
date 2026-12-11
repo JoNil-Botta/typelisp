@@ -1060,8 +1060,11 @@
 
 (define (lower-test-product-instr? [instr : (& ir.CompilerIrInstr)]) : bool
   (match instr
-    [(BinOp _ (Mul) _ _ (I64)) true]
-    [(BinOp _ op _ _ (I64)) (ir.compiler-ir-binop-shl? (& op))]
+    [(BinOp _ (Mul) _ _ ty) (= ty ir.ty-i64)]
+    [(BinOp _ op _ _ lit-ty)
+      (if (= lit-ty ir.ty-i64)
+        (ir.compiler-ir-binop-shl? (& op))
+        false)]
     [_ false]))
 
 (define (lower-test-product-shape-blocks
@@ -3295,7 +3298,14 @@
             (for [index
               (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
               (match (ir.compiler-ir-instr-seq-ref instrs index)
-                [(BinOp _ (Mul) _ _ (I32)) (when (= kind 0) (set! found true))]
+                [(BinOp _ (Mul) _ _ ty)
+                  (when
+                    (and
+                      (= kind 0)
+                      (match (ir.ir-ty ty)
+                        [(I32) true]
+                        [_ false]))
+                    (set! found true))]
                 [(StorePtr _ _ _) (when (= kind 1) (set! found true))]
                 [_ unit]))
             (if found
@@ -4560,7 +4570,9 @@
                                 ok?
                                 (and
                                   ok?
-                                  (compiler-lower-never-call-args-ok? args ty)))]
+                                  (compiler-lower-never-call-args-ok?
+                                    args
+                                    (ir.ir-ty ty))))]
                             [(ir.CompilerIrInstr.CallIndirect (box payload))
                               (set! seen (+ seen 1))
                               (set!
@@ -5192,7 +5204,7 @@
 (define (lower-test-instr-indirect-unit-count [instr : (& ir.CompilerIrInstr)]) : i64
   (match instr
     [(TailCallIndirect _ _ ty)
-      (match ty
+      (match (ir.ir-ty ty)
         [(Unit) 1]
         [_ 0])]
     [(CallIndirect payload)
@@ -5412,12 +5424,13 @@
   [lanes : i64]
   [elem-ty : (& elem-ty ast.AstType)]) : i64
   (match instr
-    [(or (VectorLoad _ _ _ actual-lanes actual-ty)
-         (VectorReduce _ _ _ actual-lanes actual-ty)
-         (Splat _ _ actual-lanes actual-ty))
-      (if (lower-test-vector-shape? actual-lanes actual-ty lanes elem-ty)
-        1
-        0)]
+    [(or (Splat _ _ actual-lanes _) (VectorLoad _ _ _ actual-lanes _)
+         (VectorReduce _ _ _ actual-lanes _))
+      (let
+        [actual-ty (ir.ir-instr-ty instr)]
+        (if (lower-test-vector-shape? actual-lanes actual-ty lanes elem-ty)
+          1
+          0))]
     [(VectorBinOp payload)
       (if (lower-test-vector-shape? payload.lanes (& payload.ty) lanes elem-ty)
         1
@@ -5568,7 +5581,7 @@
     [(BinOp _ actual _ _ ty)
       (if (and
         (lower-test-binop-same? actual op)
-        (match ty
+        (match (ir.ir-ty ty)
           [(I64) true]
           [_ false]))
         1
@@ -8787,15 +8800,17 @@
 ;; False only for a definition that types its var as something other than Bool.
 (define (lower-test-instr-defines-bool? [instr : (& instr ir.CompilerIrInstr)]) : bool
   (match instr
-    [(or (Mov _ _ ty) (Load _ _ ty) (Cast _ _ _ ty) (Bitcast _ _ _ ty)
-         (Phi _ _ ty) (Word _ _ _ ty))
-      (match ty
-        [(Bool) true]
-        [_ false])]
+    [(or (Mov _ _ _) (Load _ _ _) (Word _ _ _ _) (Cast _ _ _ _)
+         (Bitcast _ _ _ _) (Phi _ _ _))
+      (let
+        [ty (ir.ir-instr-ty instr)]
+        (match ty
+          [(Bool) true]
+          [_ false]))]
     [(BinOp _ op _ _ ty)
       (or
         (ir.compiler-ir-binop-compare? (& op))
-        (match ty
+        (match (ir.ir-ty ty)
           [(Bool) true]
           [_ false]))]
     [_ true]))
@@ -8834,12 +8849,16 @@
         [(Block _ instrs)
           (for [index (iterator.range 0 instrs.len)]
             (match (ir.compiler-ir-instr-seq-borrow instrs index)
-              [(BinOp _ (or (Eq) (Ne)) lhs rhs (Bool))
+              [(BinOp _ (or (Eq) (Ne)) lhs rhs lit-ty)
                 (when
-                  (or
-                    (not wide-only)
-                    (not (lower-test-value-bool-typed? seq (& lhs)))
-                    (not (lower-test-value-bool-typed? seq (& rhs))))
+                  (and
+                    (match (ir.ir-ty lit-ty)
+                      [(Bool) true]
+                      [_ false])
+                    (or
+                      (not wide-only)
+                      (not (lower-test-value-bool-typed? seq (& lhs)))
+                      (not (lower-test-value-bool-typed? seq (& rhs)))))
                   (+= count 1))]
               [_ unit]))]))
     count))

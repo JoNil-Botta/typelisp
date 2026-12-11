@@ -125,9 +125,10 @@
         [(Block _ instrs)
           (if (= (ir.compiler-ir-instr-seq-count instrs) 1)
             (match (ir.compiler-ir-instr-seq-ref instrs 0)
-              [(Switch _ _ cases _) (opt-switch-case-seq-count cases)]
+              [(Switch _ _ cases _)
+                (opt-switch-case-seq-count (& (deref cases)))]
               [(TotalEnumSwitch _ _ cases _ _)
-                (opt-switch-case-seq-count cases)]
+                (opt-switch-case-seq-count (& (deref cases)))]
               [_ 0])
             0)])]))
 
@@ -167,7 +168,7 @@
   (Block
     label
     (ot.opt-test-instrs
-      (ir.CompilerIrInstr.BinOp eq-var Eq (Var 0) (I64 tag) (I64))
+      (ir.CompilerIrInstr.BinOp eq-var Eq (Var 0) (I64 tag) ir.ty-i64)
       (ir.CompilerIrInstr.Branch (Var eq-var) arm-label next-label))))
 
 (define (opt-switch-test-extra-compare-block
@@ -179,7 +180,7 @@
   (Block
     label
     (ot.opt-test-instrs
-      (ir.CompilerIrInstr.BinOp eq-var Eq (Var 0) (I64 tag) (I64))
+      (ir.CompilerIrInstr.BinOp eq-var Eq (Var 0) (I64 tag) ir.ty-i64)
       (ir.CompilerIrInstr.Mov 9 (I64 99) (I64))
       (ir.CompilerIrInstr.Branch (Var eq-var) arm-label next-label))))
 
@@ -192,7 +193,7 @@
   (Block
     label
     (ot.opt-test-instrs
-      (ir.CompilerIrInstr.BinOp eq-var Eq (Var 0) (I64 tag) (I64))
+      (ir.CompilerIrInstr.BinOp eq-var Eq (Var 0) (I64 tag) ir.ty-i64)
       (ir.CompilerIrInstr.TotalEnumBranch (Var eq-var) arm-label next-label))))
 
 (define (opt-switch-test-return-block [label : i64] [value : i64]) : ir.CompilerIrBlock
@@ -212,7 +213,7 @@
     label
     (ot.opt-test-instrs
       (ir.CompilerIrInstr.Mov 9 (Var 0) (I64))
-      (ir.CompilerIrInstr.BinOp eq-var Eq (Var 0) (I64 tag) (I64))
+      (ir.CompilerIrInstr.BinOp eq-var Eq (Var 0) (I64 tag) ir.ty-i64)
       (ir.CompilerIrInstr.Branch (Var eq-var) arm-label next-label))))
 
 (define (opt-switch-test-block-tail-base [block : (& block ir.CompilerIrBlock)]) : i64
@@ -232,8 +233,9 @@
       (match (ir.compiler-ir-instr-seq-ref
         instrs
         (- (ir.compiler-ir-instr-seq-count instrs) 1))
-        [(Switch _ _ cases _) (opt-switch-case-seq-count cases)]
-        [(TotalEnumSwitch _ _ cases _ _) (opt-switch-case-seq-count cases)]
+        [(Switch _ _ cases _) (opt-switch-case-seq-count (& (deref cases)))]
+        [(TotalEnumSwitch _ _ cases _ _)
+          (opt-switch-case-seq-count (& (deref cases)))]
         [_ 0])]))
 
 (define (opt-switch-test-block-tail-default
@@ -282,9 +284,10 @@
       (match (ir.compiler-ir-instr-seq-ref
         instrs
         (- (ir.compiler-ir-instr-seq-count instrs) 1))
-        [(Switch _ _ cases _) (opt-switch-test-cases-have? cases tag label)]
+        [(Switch _ _ cases _)
+          (opt-switch-test-cases-have? (& (deref cases)) tag label)]
         [(TotalEnumSwitch _ _ cases _ _)
-          (opt-switch-test-cases-have? cases tag label)]
+          (opt-switch-test-cases-have? (& (deref cases)) tag label)]
         [_ false])]))
 
 (define (opt-switch-test-total-trap-ok?
@@ -696,7 +699,7 @@
   (Block
     label
     (ot.opt-test-instrs
-      (ir.CompilerIrInstr.BinOp eq-var Eq (Var cmp-var) (I64 tag) (I64))
+      (ir.CompilerIrInstr.BinOp eq-var Eq (Var cmp-var) (I64 tag) ir.ty-i64)
       (ir.CompilerIrInstr.Branch (Var eq-var) arm-label next-label))))
 
 ;; The vm_run dispatch shape: the head compare reads the RAW tag var while the
@@ -865,8 +868,9 @@
           (ir.CompilerIrInstr.TotalEnumSwitch
             (Var 9)
             0
-            (ir.compiler-ir-switch-case-seq1
-              (Case 0 (ir.compiler-ir-label "arm")))
+            (box
+              (ir.compiler-ir-switch-case-seq1
+                (Case 0 (ir.compiler-ir-label "arm"))))
             (ir.compiler-ir-label "default")
             (ir.compiler-ir-label "trap"))]
         [prefix : String "cloned"]
@@ -883,8 +887,9 @@
           (ir.CompilerIrInstr.TotalEnumSwitch
             (Var 9)
             0
-            (ir.compiler-ir-switch-case-seq1
-              (Case 0 (ir.compiler-ir-label "arm")))
+            (box
+              (ir.compiler-ir-switch-case-seq1
+                (Case 0 (ir.compiler-ir-label "arm"))))
             (ir.compiler-ir-label "default")
             (ir.compiler-ir-label-none))]
         [prefix : String "pending"]
@@ -900,8 +905,9 @@
         (TotalEnumSwitch
           (Var 9)
           0
-          (ir.compiler-ir-switch-case-seq1
-            (Case 0 (ir.compiler-ir-label "arm")))
+          (box
+            (ir.compiler-ir-switch-case-seq1
+              (Case 0 (ir.compiler-ir-label "arm"))))
           (ir.compiler-ir-label "trap")
           (ir.compiler-ir-label "trap"))
         (ir.compiler-ir-label "trap")
@@ -1335,7 +1341,7 @@
                 (= value 19)
                 (= base 0)
                 (opt-switch-test-cases-have?
-                  cases
+                  (& (deref cases))
                   0
                   (ir.compiler-ir-label "cloned.arm"))
                 (= default-label (ir.compiler-ir-label "cloned.default"))
@@ -1598,11 +1604,11 @@
               (= s src)
               (opt.opt-type-eq
                 (ast.ast-node-pool-reader-type-segment-bases)
-                cast-from
+                (ir.ty& cast-from)
                 (& from-ty))
               (opt.opt-type-eq
                 (ast.ast-node-pool-reader-type-segment-bases)
-                cast-to
+                (ir.ty& cast-to)
                 (& to-ty)))))]
       [_ unit]))
   false)
@@ -1650,9 +1656,9 @@
   [tail : ir.CompilerIrInstrSeq]) : ir.CompilerIrInstrSeq
   (ot.opt-test-instrs-with-tail
     tail
-    (ir.CompilerIrInstr.Gep ptr-var object offset slot-ty)
+    (ir.CompilerIrInstr.Gep ptr-var object offset (ir.ty-id slot-ty))
     (ir.CompilerIrInstr.Load length-var (Var ptr-var) (I64))
-    (ir.CompilerIrInstr.Cast cast-var (Var length-var) (I64) (U64))
+    (ir.CompilerIrInstr.Cast cast-var (Var length-var) ir.ty-i64 ir.ty-u64)
     (ir.CompilerIrInstr.BoundsCheck index (Var cast-var) label)))
 
 (define (smoke-bounds-object-pair
@@ -1781,7 +1787,7 @@
   (Block
     (ir.compiler-ir-label "entry")
     (ot.opt-test-instrs
-      (ir.CompilerIrInstr.BinOp 1 op start bound (I64))
+      (ir.CompilerIrInstr.BinOp 1 op start bound ir.ty-i64)
       (irt.instr "branch %1, body, exit"))))
 
 (define (smoke-rotated-bce-body
@@ -1800,7 +1806,7 @@
               (Var 2)
               (ir.compiler-ir-label "latch")
               (& (ir.compiler-ir-phi-input-seq-empty)))))
-        (I64))
+        ir.ty-i64)
       (ir.CompilerIrInstr.BoundsCheck
         (Var 0)
         check-bound
@@ -1815,7 +1821,7 @@
     (ir.compiler-ir-label "latch")
     (ot.opt-test-instrs
       (irt.instr "%2 = add %0, 1 : i64")
-      (ir.CompilerIrInstr.BinOp 3 op (Var 2) bound (I64))
+      (ir.CompilerIrInstr.BinOp 3 op (Var 2) bound ir.ty-i64)
       (ir.CompilerIrInstr.Branch
         (Var 3)
         (ir.compiler-ir-label "body")
@@ -2027,7 +2033,7 @@
           (Var 0)
           latch-label
           (& (ir.compiler-ir-phi-input-seq-empty)))))
-    (I64)))
+    ir.ty-i64))
 
 (define (smoke-inline-phi-exit [latch-label : i64]) : ir.CompilerIrInstr
   (Phi
@@ -2040,7 +2046,7 @@
           (Var 0)
           latch-label
           (& (ir.compiler-ir-phi-input-seq-empty)))))
-    (I64)))
+    ir.ty-i64))
 
 (define (smoke-inline-phi-caller-with-call
   [symbols : ot.OptInlineMultiTestSymbols]
@@ -2098,7 +2104,7 @@
     (set! (array-ref values 1) (ir.CompilerIrValue.I64 2))
     (set! (array-ref values 2) (ir.CompilerIrValue.I64 3))
     (set! (array-ref values 3) (ir.CompilerIrValue.I64 4))
-    (Call 0 symbols.inline-branch (Array values) (I64))))
+    (Call 0 symbols.inline-branch (Array values) ir.ty-i64)))
 
 (define (smoke-inline-phi-caller [symbols : ot.OptInlineMultiTestSymbols]) : ir.CompilerIrFunction
   (smoke-inline-phi-caller-with-call symbols (smoke-inline-phi-call symbols)))
@@ -2280,7 +2286,7 @@
     [caller : ir.CompilerIrFunction
       (smoke-inline-phi-caller-with-call
         symbols
-        (Call 0 symbols.inline-nonleaf Nil (I64)))]
+        (Call 0 symbols.inline-nonleaf Nil ir.ty-i64))]
     [optimized : ir.CompilerIrFunctionSeq
       (ot.opt-test-inline-program-functions
         (ast.ast-node-pool-reader-type-segment-bases)
@@ -2365,7 +2371,7 @@
                   (Var 1)
                   (ir.compiler-ir-label "else")
                   (& (ir.compiler-ir-phi-input-seq-empty)))))
-            (I64))
+            ir.ty-i64)
           (irt.instr "%6 = add %2, 1 : i64")
           (irt.instr "%7 = lt %6, 2 : i64")
           (irt.instr "branch %7, header, exit"))))
@@ -2547,8 +2553,8 @@
       (ir.CompilerIrBlock.Block
         (ir.compiler-ir-label "entry")
         (ot.opt-test-instrs
-          (ir.CompilerIrInstr.BinOp 2 BitAnd (Var 0) and-mask (I64))
-          (ir.CompilerIrInstr.BinOp 3 cmp-op (Var 2) (I64 cmp-const) (I64))
+          (ir.CompilerIrInstr.BinOp 2 BitAnd (Var 0) and-mask ir.ty-i64)
+          (ir.CompilerIrInstr.BinOp 3 cmp-op (Var 2) (I64 cmp-const) ir.ty-i64)
           (irt.instr "return %3"))))
     Ordinary
     false))

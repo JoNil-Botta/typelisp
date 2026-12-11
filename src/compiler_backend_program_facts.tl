@@ -2508,12 +2508,18 @@
                     (match (compiler_ir_types.compiler-ir-instr-seq-borrow
                       instrs
                       j)
-                      [(or (Alloc _ ty) (Mov _ _ ty) (Load _ _ ty)
-                           (Cast _ _ _ ty) (Bitcast _ _ _ ty) (Call _ _ _ ty)
-                           (Phi _ _ ty) (Pack _ _ ty) (Word _ _ _ ty))
-                        (compiler-backend-abi-memory-size-ref
-                          type-segment-bases
-                          ty)]
+                      [(or (Alloc _ _) (Mov _ _ _) (Load _ _ _) (Pack _ _ _)
+                           (Word _ _ _ _) (Cast _ _ _ _) (Bitcast _ _ _ _)
+                           (Call _ _ _ _) (Phi _ _ _))
+                        (let
+                          [ty
+                            (compiler_ir_types.ir-instr-ty
+                              (compiler_ir_types.compiler-ir-instr-seq-borrow
+                                instrs
+                                j))]
+                          (compiler-backend-abi-memory-size-ref
+                            type-segment-bases
+                            ty))]
                       [(CallIndirect payload)
                         (compiler-backend-abi-memory-size-ref
                           type-segment-bases
@@ -2560,7 +2566,8 @@
     [(or (Switch _ _ cases _) (TotalEnumSwitch _ _ cases _ _))
       (let
         [case-count : i64
-          (compiler_ir_types.compiler-ir-switch-case-seq-count cases)]
+          (compiler_ir_types.compiler-ir-switch-case-seq-count
+            (& (deref cases)))]
         (if (or (> case-count 1000) (> max-phi-count 1000))
           (+ compiler-backend-compact-switch-max-bytes 1)
           (+ 128 (* (+ case-count 1) (+ (* max-phi-count 36) 64)))))]
@@ -2895,10 +2902,10 @@
                     (compiler-backend-emit-switch-table
                       function
                       label
-                      cases
+                      (& (deref cases))
                       (compiler-backend-switch-target-phi-borrowed?
                         targets
-                        cases
+                        (& (deref cases))
                         default-label)
                       targets
                       absolute
@@ -3330,16 +3337,18 @@
       (compiler-backend-collect-phi-collections! collections inputs)]
     [(Cast _ src from-ty to-ty)
       (compiler-backend-collect-value-collections! collections src)
-      (match to-ty
+      (match (compiler_ir_types.ir-ty to-ty)
         [(U64)
           (when
-            (be_operand.compiler-backend-float-type? from-ty)
+            (be_operand.compiler-backend-float-type?
+              (compiler_ir_types.ty& from-ty))
             (be_state.compiler-backend-program-collections-add-float!
               collections
-              (match from-ty
+              (match (compiler_ir_types.ir-ty from-ty)
                 [(F64) (F64)]
                 [_ (F32)])
-              (be_state.compiler-backend-float-to-u64-threshold-bits from-ty)))]
+              (be_state.compiler-backend-float-to-u64-threshold-bits
+                (compiler_ir_types.ty& from-ty))))]
         [_ unit])]
     [(VectorBinOp payload)
       (compiler-backend-collect-2-values!

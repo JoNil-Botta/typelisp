@@ -1456,7 +1456,7 @@
             [(Switch _ _ cases default-label)
               (compiler-live-switch-case-successors
                 (compiler-live-label-set-cons default-label Nil)
-                (& cases))]
+                (& (deref cases)))]
             [(TotalEnumSwitch _ _ cases default-label trap-label)
               (compiler-live-switch-case-successors
                 (if (= trap-label (ir.compiler-ir-label-none))
@@ -1464,7 +1464,7 @@
                   (compiler-live-label-set-insert
                     (compiler-live-label-set-cons default-label Nil)
                     trap-label))
-                (& cases))]
+                (& (deref cases)))]
             [_ Nil])))]))
 
 (define (compiler-live-build-block-from-use-def

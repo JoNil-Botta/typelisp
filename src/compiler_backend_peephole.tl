@@ -243,9 +243,9 @@
                     dl
                     (&mut st)
                     (&mut out))
-                  (for [ci (iterator.range 0 cases.len)]
+                  (for [ci (iterator.range 0 (deref cases).len)]
                     (match (compiler_ir_types.compiler-ir-switch-case-seq-borrow
-                      cases
+                      (& (deref cases))
                       ci)
                       [(Case _ cl)
                         (compiler-backend-peephole-predcount-note!
@@ -302,7 +302,7 @@
               (be_facts.compiler-backend-switch-target-phi?
                 (be_state.compiler-backend-function-state-phi-targets
                   function-state)
-                cases
+                (& (deref cases))
                 default-label)]
             [_ false])))]))
 
@@ -420,9 +420,9 @@
                           b
                           next-label
                           (&mut cs))
-                        (for [ci (iterator.range 0 cases.len)]
+                        (for [ci (iterator.range 0 (deref cases).len)]
                           (match (compiler_ir_types.compiler-ir-switch-case-seq-borrow
-                            cases
+                            (& (deref cases))
                             ci)
                             [(Case _ cl)
                               (compiler-backend-peephole-carry-note-edge!

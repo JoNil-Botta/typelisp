@@ -1745,7 +1745,7 @@
             (Mul)
             (Var (+ index 1))
             (Var counter)
-            (compiler-reg-i64-ty)))
+            (ir.ty-id (compiler-reg-i64-ty))))
         (ir.compiler-ir-instr-builder-push!
           (&mut builder)
           (ir.CompilerIrInstr.BinOp
@@ -1753,7 +1753,7 @@
             (Add)
             (Var acc)
             (Var (+ (+ count 4) index))
-            (compiler-reg-i64-ty))))
+            (ir.ty-id (compiler-reg-i64-ty)))))
       (ir.compiler-ir-instr-builder-push!
         (&mut builder)
         (irt.instr "%12 = add %12, 1 : i64"))
@@ -2027,7 +2027,12 @@
         (ir.CompilerIrBlock.Block
           (ir.compiler-ir-label "hot")
           (compiler-reg-test-instr-seq-prepend
-            (BinOp (+ arms 1) (Add) (Var 0) (I64 1) (compiler-reg-i64-ty))
+            (BinOp
+              (+ arms 1)
+              (Add)
+              (Var 0)
+              (I64 1)
+              (ir.ty-id (compiler-reg-i64-ty)))
             (compiler-reg-test-instr-seq-prepend
               (Return (Some (Var (+ arms 1))))
               (ir.compiler-ir-instr-seq-empty)))))
@@ -2047,7 +2052,7 @@
           (ir.compiler-ir-label
             (& (compiler-reg-call-hole-arm-label "cold" index)))
           (compiler-reg-test-instr-seq-prepend
-            (Call (+ index 1) callee (Nil) (compiler-reg-i64-ty))
+            (Call (+ index 1) callee (Nil) (ir.ty-id (compiler-reg-i64-ty)))
             (compiler-reg-test-instr-seq-prepend
               (Jump
                 (ir.compiler-ir-label
@@ -4713,7 +4718,7 @@
     [op : ir.CompilerIrBinOp]
     [lhs : ir.CompilerIrValue]
     [rhs : ir.CompilerIrValue]) : ir.CompilerIrInstr
-    (BinOp dst op lhs rhs (compiler-reg-i64-ty))))
+    (BinOp dst op lhs rhs (ir.ty-id (compiler-reg-i64-ty)))))
 
 ;; entry: mint the three through values, then descend into the nest.
 (cfg
@@ -4751,7 +4756,7 @@
                 (Var (compiler-reg-park-nest-next level))
                 (compiler-reg-park-nest-label "lat." level)
                 (& (ir.compiler-ir-phi-input-seq-empty)))))
-          (compiler-reg-i64-ty))
+          (ir.ty-id (compiler-reg-i64-ty)))
         (compiler-reg-test-instr-seq-prepend
           (compiler-reg-park-nest-binop
             (compiler-reg-park-nest-cond level)
@@ -11423,7 +11428,12 @@
                   (compiler-reg-test-instr-seq-prepend
                     (irt.instr "%5 = load %4 : i64")
                     (compiler-reg-test-instr-seq-prepend
-                      (BinOp 6 op (Var 5) (Var 3) (compiler-reg-i64-ty))
+                      (BinOp
+                        6
+                        op
+                        (Var 5)
+                        (Var 3)
+                        (ir.ty-id (compiler-reg-i64-ty)))
                       (compiler-reg-test-instr-seq-prepend
                         (irt.instr "%7 = add %6, 1 : i64")
                         (if double-use-load?
@@ -14126,7 +14136,7 @@
       (ir.compiler-ir-block
         (ir.compiler-ir-label "fail")
         (ir.compiler-ir-instr-seq2
-          (Call 3 cbi.compiler-builtin-id-tl-oob-abort (Nil) (Unit))
+          (Call 3 cbi.compiler-builtin-id-tl-oob-abort (Nil) ir.ty-unit)
           (Jump (ir.compiler-ir-label "ok"))))
       (ir.compiler-ir-block
         (ir.compiler-ir-label "ok")
@@ -15998,7 +16008,7 @@
                     12
                     2))))
             0))
-        (U64)))
+        ir.ty-u64))
     (ir.compiler-ir-instr-builder-push!
       (&mut builder)
       (ir.CompilerIrInstr.Load
@@ -16044,7 +16054,7 @@
                   13
                   7))))
           0)
-        (U64)))
+        ir.ty-u64))
     (ir.compiler-ir-instr-builder-push!
       (&mut builder)
       (ir.CompilerIrInstr.Load 9 (Var 8) (I64)))
@@ -19035,7 +19045,7 @@
         0)]
     [symbol : i64 (ir.compiler-ir-test-symbol "callee")]
     (cond
-      [(= k 0) (Call 1 symbol args (I64))]
+      [(= k 0) (Call 1 symbol args ir.ty-i64)]
       [(= k 1) (ir.ir-instr-call-indirect 1 callee args (I64))]
       [(= k 2) (ir.ir-instr-call-indirect-c 1 callee args (I64))]
       [(= k 3) (ir.ir-instr-call-cabi-store-result callee symbol args slots)]
@@ -19063,12 +19073,12 @@
                 ""
                 0
                 "helper"))))]
-      [(= k 6) (TailCall symbol args (I64))]
-      [(= k 7) (TailCallIndirect callee args (I64))]
+      [(= k 6) (TailCall symbol args ir.ty-i64)]
+      [(= k 7) (TailCallIndirect callee args ir.ty-i64)]
       [(= k 8) (Syscall 1 args)]
       [(= k 9) (BoundsCheck (Var 0) (I64 4) 0)]
       [(= k 10) (Mov 1 (Var 0) (I64))]
-      [else (BinOp 1 (Mod) (Var 0) (I64 3) (I64))])))
+      [else (BinOp 1 (Mod) (Var 0) (I64 3) ir.ty-i64)])))
 
 ;; Every call-like instruction, a scalar SPMD helper call included, is a
 ;; caller-saved clobber, makes its block not call-free for the constant
@@ -20313,7 +20323,7 @@
             sink-sym
             (ir.compiler-ir-call-args-from-seq
               (& (ir.compiler-ir-value-seq1 (ir.CompilerIrValue.Var 2))))
-            (ast.AstType.I64)))
+            ir.ty-i64))
         (ir.compiler-ir-instr-builder-push!
           (&mut ib)
           (ir.CompilerIrInstr.Pack
@@ -20332,7 +20342,7 @@
             sink-sym
             (ir.compiler-ir-call-args-from-seq
               (& (ir.compiler-ir-value-seq1 (ir.CompilerIrValue.Var 3))))
-            (ast.AstType.I64)))
+            ir.ty-i64))
         (ir.compiler-ir-instr-builder-push!
           (&mut ib)
           (ir.CompilerIrInstr.Return
@@ -20551,7 +20561,7 @@
             helper-sym
             (ir.compiler-ir-call-args-from-seq
               (& (ir.compiler-ir-value-seq1 (ir.CompilerIrValue.Var 0))))
-            (ast.AstType.I64)))
+            ir.ty-i64))
         (ir.compiler-ir-instr-builder-push!
           (&mut ib)
           (ir.CompilerIrInstr.Word
@@ -20566,7 +20576,7 @@
             (ir.CompilerIrBinOp.Add)
             (ir.CompilerIrValue.Var 3)
             (ir.CompilerIrValue.Var 4)
-            (ast.AstType.I64)))
+            ir.ty-i64))
         (ir.compiler-ir-instr-builder-push!
           (&mut ib)
           (ir.CompilerIrInstr.Return

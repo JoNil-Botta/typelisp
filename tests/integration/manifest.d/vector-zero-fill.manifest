@@ -3,3 +3,4 @@
 
 vector_zero_fill_loop|all|0,1,2|tests/integration/vector_zero_fill_loop.tl|42|-|-|vector_zero_fill_mine.tl|-
 vector_zero_fill_spoof|all|0,1,2|tests/integration/vector_zero_fill_spoof.tl|8|-|-|-|-
+vector_zero_fill_addr|all|0,1,2|tests/integration/vector_zero_fill_addr.tl|11|-|-|-|-

@@ -102555,7 +102555,8 @@ i0.cont:
 ;; ZERO-FILL: a zero-push loop into a fresh `with-capacity` vector becomes
 ;; `zeroed(s, n)` and its loop exits at once; a nonzero element, callees
 ;; lowering did not trust, another effect in the body, a reassigned parameter
-;; bound or element, or a live counter keeps what it needs.
+;; bound or element, or a copy of the counter compared or incremented keeps the
+;; push.
 (define (opt-zero-fill-test-text
   [value : String]
   [entry : String]
@@ -102595,9 +102596,11 @@ i0.cont:
     [(Program globals functions externs authority)
       (let
         [trusted : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+        ;; One (module, push-ref!, with-capacity, zeroed) row.
         (when
           trusted?
-          (for [index (iterator.range 0 3)]
+          (__tl_array-push! trusted 0)
+          (for [index (array (ann 2 : i64) 1 0)]
             (__tl_array-push!
               trusted
               (opt.opt-function-name
@@ -102631,6 +102634,19 @@ i0.cont:
         (string.contains (& live) "/zeroed([sret arg 0] %5, %1)")
         (string.contains (& live) "branch %10, body, exit"))
       "a counter read after the loop keeps the loop")
+    ;; The body writes %3, whose address escaped in E.
+    (test.assert-true
+      (string.contains
+        (&
+          (opt-zero-fill-test-run
+            (opt-zero-fill-test-text
+              "0"
+              "%0 = addr_of %3 storage 1\n"
+              "%3 = mov 7 : i64\n"
+              "return 0")
+            true))
+        "branch %10, body, exit")
+      "a body write to an address-taken var keeps the loop")
     (test.assert-true
       (string.contains
         (&
@@ -102645,9 +102661,19 @@ i0.cont:
         (opt-zero-fill-test-text "0" "" "store_ptr %5, 1 : i64\n" "return 0")
         (opt-zero-fill-test-text "0" "%1 = mov 3 : i64\n" "" "return 0")
         (opt-zero-fill-test-text "0" "" "%1 = mov 3 : i64\n" "return 0")
-        (opt-zero-fill-test-text "%2" "" "" "%2 = mov 0 : i64\nreturn 0"))]
+        (opt-zero-fill-test-text "%2" "" "" "%2 = mov 0 : i64\nreturn 0")
+        ;; An entry snapshot of the counter compared in H never advances.
+        (string.replace
+          (opt-zero-fill-test-text "0" "%3 = mov %9 : i64\n" "" "return 0")
+          "lt %9, %1"
+          "lt %3, %1")
+        ;; Incrementing a body copy of the counter.
+        (string.replace
+          (opt-zero-fill-test-text "0" "" "%3 = mov %9 : i64\n" "return 0")
+          "add %9, %13"
+          "add %3, %13"))]
       (test.assert-true
         (string.contains
           (& (opt-zero-fill-test-run text true))
           "/push-ref!(%7, %11)")
-        "nonzero element, body store or reassigned parameter keeps the push"))))
+        "nonzero element, body store, reassigned parameter or counter copy keeps the push"))))

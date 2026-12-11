@@ -116356,11 +116356,11 @@
 ;;   E: call M/with-capacity([sret] s, n), then moves; jump H
 ;;   H: c = lt i, n : i64; branch c, B, X                  (preds: E and B)
 ;;   B: moves, call M/push-ref!(v, 0), i = i + 1; jump H   (pred: H)
-;; (`v` from `s`; `i` set only to 0 in E and in B; `n` constant or defined at
-;; most once, a parameter's entry counting as a def; M a module lowering saw
-;; the stdlib `vector` macro generate, with all three callees) the build
-;; becomes `zeroed(s, n)`, the push a unit move, and H exits at once if nothing
-;; outside H and B reads their defs. Anything else there refuses.
+;; (`v` from `s`; the register `i` set only to 0 in E and in B; `n` constant or
+;; defined at most once, a parameter's entry counting as a def; M a module
+;; lowering saw the stdlib `vector` macro generate, with all three callees) the
+;; build becomes `zeroed(s, n)`, the push a unit move, and H exits at once if
+;; no other block reads their defs or takes their address. Else it refuses.
 (defstruct OptZeroFillDefs
   (count (__tl_dyn-array i64))
   ;; block * 2^32 + index of the var's last def; -1 for a parameter's entry
@@ -116417,26 +116417,6 @@
         -10)]
     [_ -1]))
 
-(define (opt-zero-fill-arg
-  [seq : (& ir.CompilerIrBlockSeq)]
-  [defs : (& OptZeroFillDefs)]
-  [args : (& ir.CompilerIrCallArgs)]
-  [index : i64]) : i64
-  (match args
-    [(Two pair)
-      (opt-zero-fill-value
-        seq
-        defs
-        (if (= index 0)
-          (& pair.first)
-          (& pair.second))
-        8)]
-    [(Sret values _)
-      (if (< index (array-length values))
-        (opt-zero-fill-value seq defs (& (array-ref values index)) 8)
-        -1)]
-    [_ -1]))
-
 ;; Whether `instrs` ends `jump H` and, from `from` on, holds only moves, casts, B's
 ;; push at `skip` and one `sum = counter + 1`, and one def of `counter`: as 0
 ;; in E (no `skip`), as a move of that sum in B.
@@ -116468,64 +116448,56 @@
             (set!
               ok
               (and ok (= (opt-zero-fill-value seq defs (& source) 8) sum))))]
-        [(BinOp dst (Add) left right (I64))
-          (let
-            [a : i64 (opt-zero-fill-value seq defs (& left) 8)]
-            [b : i64 (opt-zero-fill-value seq defs (& right) 8)]
-            (set!
+        ;; The counter itself, not a copy of it, is incremented.
+        [(BinOp dst (Add) (Var source) one (I64))
+          (set!
+            ok
+            (and
               ok
-              (and
-                ok
-                (= sum -2)
-                (= (opt-zero-fill-def-count defs dst) 1)
-                (or (and (= a counter) (= b -11)) (and (= b counter) (= a -11)))))
-            (set! sum dst))]
+              (= sum -2)
+              (= source counter)
+              (= (opt-zero-fill-def-count defs dst) 1)
+              (= (opt-zero-fill-value seq defs (& one) 8) -11)))
+          (set! sum dst)]
         [(Cast dst _ _ _) (set! ok (and ok (!= dst counter)))]
         [_ (set! ok (and ok (= index skip)))]))
     (and ok (= counter-defs 1) (!= sum -2))))
 
-;; Whether no block but H and B reads a var they define.
+;; Whether no block but H and B reads, or takes the address of, a var they
+;; define; a var defined more than once counts as theirs.
 (define (opt-zero-fill-loop-dead?
   [seq : (& ir.CompilerIrBlockSeq)]
   [defs : (& OptZeroFillDefs)]
   [header : i64]
   [body : i64]) : bool
   (let
-    [local : (__tl_dyn-array bool)
-      (__tl_make-array bool (array-length defs.count))]
     [ids : ir.CompilerIrIdList (ir.compiler-ir-id-list-new)]
     [dead : bool true]
-    (for [pass (array header body -1)]
-      (for [block (iterator.range 0 (ir.compiler-ir-block-seq-count seq))]
-        (let
-          [instrs : ir.CompilerIrInstrSeq (opt-zero-fill-instrs seq block)]
-          (for [index
-            (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
+    (for [block (iterator.range 0 (ir.compiler-ir-block-seq-count seq))]
+      (let
+        [instrs : ir.CompilerIrInstrSeq (opt-zero-fill-instrs seq block)]
+        (for [index
+          (iterator.range
+            0
+            (if (or (= block header) (= block body))
+              0
+              (ir.compiler-ir-instr-seq-count instrs)))]
+          (set! ids.len 0)
+          (ir.compiler-ir-instr-use-var-ids-into!
+            (ir.compiler-ir-instr-seq-borrow instrs index)
+            (&mut ids))
+          (match (ir.compiler-ir-instr-seq-borrow instrs index)
+            [(AddrOf _ source _) (ir.compiler-ir-id-push! (&mut ids) source)]
+            [_ unit])
+          (for [slot (iterator.range 0 ids.len)]
             (let
-              [instr : ir.CompilerIrInstr
-                (ir.compiler-ir-instr-seq-ref instrs index)]
-              [dst : i64 (ir.compiler-ir-instr-dst (& instr))]
-              (cond
-                [(= block pass)
-                  (when
-                    (and (>= dst 0) (< dst (array-length local)))
-                    (set! (array-ref local dst) true))]
-                [(and (< pass 0) (!= block header) (!= block body))
-                  (set! ids.len 0)
-                  (ir.compiler-ir-instr-use-var-ids-into! (& instr) (&mut ids))
-                  (for [slot (iterator.range 0 ids.len)]
-                    (let
-                      [var : i64 (array-ref ids.slots slot)]
-                      (when
-                        (and (< var (array-length local)) (array-ref local var))
-                        (set! dead false))))]
-                [else unit]))))))
+              [var : i64 (array-ref ids.slots slot)]
+              [at : i64
+                (if (= (opt-zero-fill-def-count defs var) 1)
+                  (shr (array-ref defs.at var) 32)
+                  header)]
+              (when (or (= at header) (= at body)) (set! dead false)))))))
     dead))
-
-(define (opt-zero-fill-id [cfg : (& OptCfgIndex)] [label : i64]) : i64
-  (match (opt-cfg-index-id cfg label)
-    [(Some id) id]
-    [(None) -1]))
 
 ;; Rewrite the loop whose B is block `body` with its push at `push-index`, for
 ;; the module's `build` (with-capacity) and `zeroed` callees.
@@ -116542,7 +116514,9 @@
     [body-preds : OptLabelSet (opt-cfg-index-predecessors cfg body-label)]
     [header : i64
       (if (= (opt-label-count body-preds) 1)
-        (opt-zero-fill-id cfg (opt-label-ref body-preds 0))
+        (option_i64.value-or
+          (opt-cfg-index-id cfg (opt-label-ref body-preds 0))
+          -1)
         -1)]
     [header-label : i64
       (opt-cfg-index-label
@@ -116556,13 +116530,15 @@
         (>= header 0)
         (= (opt-label-count preds) 2)
         (opt-label-contains preds body-label))
-        (opt-zero-fill-id
-          cfg
-          (opt-label-ref
-            preds
-            (if (= (opt-label-ref preds 0) body-label)
-              1
-              0)))
+        (option_i64.value-or
+          (opt-cfg-index-id
+            cfg
+            (opt-label-ref
+              preds
+              (if (= (opt-label-ref preds 0) body-label)
+                1
+                0)))
+          -1)
         -1)]
     (when
       (and (>= entry 0) (!= entry body) (!= entry header))
@@ -116584,8 +116560,7 @@
           [test : i64 (ir.compiler-ir-instr-dst (& test-instr))]
           [counter : i64
             (match (& test-instr)
-              [(BinOp _ (Lt) left _ (I64))
-                (opt-zero-fill-value seq defs left 8)]
+              [(BinOp _ (Lt) (Var counter) _ (I64)) counter]
               [_ -1])]
           [bound : i64
             (match (& test-instr)
@@ -116601,13 +116576,14 @@
               [_ -1])]
           [target : i64
             (match (ir.compiler-ir-instr-seq-borrow body-instrs push-index)
-              [(Call _ _ args _)
-                (if (= (opt-zero-fill-arg seq defs args 1) -10)
-                  (opt-zero-fill-arg seq defs args 0)
+              [(Call _ _ (Two pair) _)
+                (if (= (opt-zero-fill-value seq defs (& pair.second) 8) -10)
+                  (opt-zero-fill-value seq defs (& pair.first) 8)
                   -1)]
               [_ -1])]
           (when
             (and
+              (>= zeroed 0)
               (= (ir.compiler-ir-instr-seq-count header-instrs) 2)
               (>= exit-label 0)
               (>= target 0)
@@ -116618,11 +116594,16 @@
                 (< (opt-zero-fill-def-count defs bound) 2)
                 (< bound -1))
               (match (ir.compiler-ir-instr-seq-borrow entry-instrs build-index)
-                [(Call _ callee args _)
+                [(Call _ callee (Sret values _) _)
                   (and
                     (= callee build)
-                    (= (opt-zero-fill-arg seq defs args 0) target)
-                    (= (opt-zero-fill-arg seq defs args 1) bound))]
+                    (= (array-length values) 2)
+                    (=
+                      (opt-zero-fill-value seq defs (& (array-ref values 0)) 8)
+                      target)
+                    (=
+                      (opt-zero-fill-value seq defs (& (array-ref values 1)) 8)
+                      bound))]
                 [_ false])
               (opt-zero-fill-tail?
                 seq
@@ -116661,45 +116642,8 @@
                 1
                 (Jump exit-label)))))))))
 
-;; The (push-ref!, with-capacity, zeroed) callee triples among `trusted`, the
-;; functions lowering saw the stdlib `vector` macro generate, paired by module.
-(define (opt-zero-fill-callees [trusted : (& (__tl_dyn-array i64))]) : (__tl_dyn-array
-    i64)
-  (let
-    [out : (__tl_dyn-array i64) (__tl_make-array i64 0)]
-    (for [index (iterator.range 0 (array-length (deref trusted)))]
-      (let
-        [zeroed : i64 (array-ref (deref trusted) index)]
-        [name : String (ir.compiler-ir-symbol-text zeroed)]
-        [length : i64 (string.string-length (& name))]
-        (when
-          (and
-            (> length 7)
-            (string.eq
-              (string.substring-view (& name) (- length 7) 7)
-              "/zeroed"))
-          (let
-            [prefix : String (string.substring (& name) 0 (- length 6))]
-            [wanted : (Array String 2)
-              (array
-                (str_cat.str-cat (string.copy (& prefix)) "push-ref!")
-                (str_cat.str-cat (string.copy (& prefix)) "with-capacity"))]
-            [ids : (Array i64 3) (array -1 -1 zeroed)]
-            (for [other (iterator.range 0 (array-length (deref trusted)))]
-              (for [slot (array 0 1)]
-                (when
-                  (string.eq
-                    (&
-                      (ir.compiler-ir-symbol-text
-                        (array-ref (deref trusted) other)))
-                    (& (array-ref wanted slot)))
-                  (set! (array-ref ids slot) (array-ref (deref trusted) other)))))
-            (when
-              (and (>= (array-ref ids 0) 0) (>= (array-ref ids 1) 0))
-              (for [slot ids]
-                (__tl_array-push! out slot)))))))
-    out))
-
+;; The index in `callees`, lowering's (module, push-ref!, with-capacity,
+;; zeroed) rows, of the row whose push `instr` calls, or -1.
 (define (opt-zero-fill-push-slot
   [callees : (& (__tl_dyn-array i64))]
   [instr : (& ir.CompilerIrInstr)]) : i64
@@ -116707,8 +116651,10 @@
     [found : i64 -1]
     (match instr
       [(Call _ callee _ _)
-        (for [slot (iterator.range 0 (/ (array-length callees) 3))]
-          (when (= callee (array-ref callees (* slot 3))) (set! found slot)))]
+        (for [row (iterator.range 0 (/ (array-length callees) 4))]
+          (when
+            (= callee (array-ref callees (+ (* row 4) 1)))
+            (set! found (* row 4))))]
       [_ unit])
     found))
 
@@ -116738,57 +116684,51 @@
                       (>= slot 0)
                       (when
                         (= (array-length defs.count) 0)
-                        (set!
-                          defs
-                          (OptZeroFillDefs
-                            (__tl_make-array i64 frame)
-                            (__tl_make-array i64 frame)))
-                        (set! cfg (opt-cfg-index-build blocks))
-                        (for [index (iterator.range 0 params.len)]
-                          (match (array-ref params.slots index)
-                            [(Param _ _ var)
-                              (when
-                                (< var frame)
-                                (set! (array-ref defs.count var) 1)
-                                (set! (array-ref defs.at var) -1))]))
-                        (opt-zero-fill-defs! seq (&mut defs)))
+                        (set! defs (opt-zero-fill-defs seq params frame))
+                        (set! cfg (opt-cfg-index-build blocks)))
                       (opt-zero-fill-try!
                         seq
                         (& cfg)
                         (& defs)
                         body
                         index
-                        (array-ref callees (+ (* slot 3) 1))
-                        (array-ref callees (+ (* slot 3) 2)))))))))])]))
+                        (array-ref callees (+ slot 2))
+                        (array-ref callees (+ slot 3)))))))))])]))
 
-(define (opt-zero-fill-defs!
+(define (opt-zero-fill-defs
   [seq : (& ir.CompilerIrBlockSeq)]
-  [defs : (&mut OptZeroFillDefs)]) : unit
-  (for [block (iterator.range 0 (ir.compiler-ir-block-seq-count seq))]
-    (let
-      [instrs : ir.CompilerIrInstrSeq (opt-zero-fill-instrs seq block)]
-      (for [index (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
-        (let
-          [dst : i64
-            (ir.compiler-ir-instr-dst
-              (ir.compiler-ir-instr-seq-borrow instrs index))]
+  [params : (& ir.CompilerIrParamSeq)]
+  [frame : i64]) : OptZeroFillDefs
+  (let
+    [defs : OptZeroFillDefs
+      (OptZeroFillDefs (__tl_make-array i64 frame) (__tl_make-array i64 frame))]
+    (for [index (iterator.range 0 params.len)]
+      (match (array-ref params.slots index)
+        [(Param _ _ var)
           (when
-            (and (>= dst 0) (< dst (array-length defs.count)))
-            (set! (array-ref defs.count dst) (+ (array-ref defs.count dst) 1))
-            (set! (array-ref defs.at dst) (+ (shl block 32) index))))))))
+            (< var frame)
+            (set! (array-ref defs.count var) 1)
+            (set! (array-ref defs.at var) -1))]))
+    (for [block (iterator.range 0 (ir.compiler-ir-block-seq-count seq))]
+      (let
+        [instrs : ir.CompilerIrInstrSeq (opt-zero-fill-instrs seq block)]
+        (for [index (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
+          (let
+            [dst : i64
+              (ir.compiler-ir-instr-dst
+                (ir.compiler-ir-instr-seq-borrow instrs index))]
+            (when
+              (and (>= dst 0) (< dst frame))
+              (set! (array-ref defs.count dst) (+ (array-ref defs.count dst) 1))
+              (set! (array-ref defs.at dst) (+ (shl block 32) index)))))))
+    defs))
 
 (define (opt-zero-fill-function-seq
   [functions : ir.CompilerIrFunctionSeq]
-  [trusted : (& (__tl_dyn-array i64))]) : ir.CompilerIrFunctionSeq
-  (let
-    [callees : (__tl_dyn-array i64) (opt-zero-fill-callees trusted)]
-    (when
-      (> (array-length callees) 0)
-      (for [index (iterator.range 0 functions.len)]
-        (opt-zero-fill-function!
-          (& callees)
-          (& (array-ref functions.slots index)))))
-    functions))
+  [callees : (& (__tl_dyn-array i64))]) : ir.CompilerIrFunctionSeq
+  (for [index (iterator.range 0 functions.len)]
+    (opt-zero-fill-function! callees (& (array-ref functions.slots index))))
+  functions)
 
 (define (opt-devirt-known-function-seq [functions : ir.CompilerIrFunctionSeq]) : ir.CompilerIrFunctionSeq
   (for [index (iterator.range 0 functions.len)]
@@ -138509,7 +138449,7 @@
   [input-retirement : OptInputRetirement]
   [input-chunk-bounds : (__tl_dyn-array i64)]
   [external-summaries : OptExternalSummaries]
-  [zero-fill-callees : (__tl_dyn-array i64)]) : CompilerOptimizedProgram
+  [zero-fill-rows : (__tl_dyn-array i64)]) : CompilerOptimizedProgram
   (match (owned_view.compiler-owned-reference-shared-view program)
     [(Program globals functions externs authority)
       (if (= level 0)
@@ -138594,7 +138534,7 @@
                 type-segment-bases
                 (& globals)
                 (if (opt_level.opt-level-full? level)
-                  (opt-zero-fill-function-seq functions (& zero-fill-callees))
+                  (opt-zero-fill-function-seq functions (& zero-fill-rows))
                   functions)
                 (& externs)
                 level
@@ -139024,8 +138964,8 @@
   (input-chunk-bounds (__tl_dyn-array i64))
   (external-summaries OptExternalSummaries)
   (library-mode? bool)
-  ;; Functions lowering saw the stdlib `vector` macro generate (ZERO-FILL).
-  (zero-fill-callees (__tl_dyn-array i64)))
+  ;; Lowering's ZERO-FILL rows (`compiler-lower-state-zero-fill-rows`).
+  (zero-fill-rows (__tl_dyn-array i64)))
 
 ;; A run with a fresh profile state and the program's own representation index.
 (define (optimize-request [pools : ast.AstNodePoolContext] [level : i64]) : OptimizeRequest
@@ -139072,7 +139012,7 @@
         request.input-retirement
         request.input-chunk-bounds
         request.external-summaries
-        request.zero-fill-callees)]
+        request.zero-fill-rows)]
     [_restore-lib : unit (set! opt-inline-library-mode? prev-library-mode?)]
     result))
 

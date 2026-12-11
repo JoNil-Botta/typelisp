@@ -127,11 +127,15 @@
     (when (= (bytes-counter -2) 0) (set! score (+ score 1000)))
     (when (= (nonzero 3) 3) (set! score (+ score 10000)))
     (when (= (user-module 4) 8) (set! score (+ score 100000)))
-    ;; `zeroed` of a negative count is empty with capacity 1.
+    ;; `zeroed` of a negative count is empty with capacity 1; a positive count
+    ;; gives that many zeros, for core vectors too.
     (when
       (and
         (= (iv.len (& (iv.zeroed -3))) 0)
-        (= (iv.capacity (& (iv.zeroed -3))) 1))
+        (= (iv.capacity (& (iv.zeroed -3))) 1)
+        (= (bv.len (& (bv.zeroed 42))) 42)
+        (= (bv.get (& (bv.zeroed 42)) 41 9) 0)
+        (= (bv.len (& (bv.zeroed -1))) 0))
       (set! score (+ score 1000000)))
     (when (= (bound-set-before 10) 3) (set! score (+ score 10000000)))
     (when (= (bound-set-inside 10) 3) (set! score (+ score 100000000)))

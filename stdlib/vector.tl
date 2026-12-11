@@ -59,16 +59,6 @@
 ;# own their cleanup, and abandoning an iterator drains unvisited live slots.
 ;# Clone-dependent helpers are omitted from that specialization.
 ;#
-;# The optimizer compiles a zero-push loop into fresh capacity to `zeroed`:
-;#
-;# ```lisp test=run name=vector-zeroed exit=42 stdout=""
-;# (import stdlib.vector)
-;# (import (vector.vector i64 core) as zvec)
-;# (define (main) : i64
-;#   (let [v : zvec.Vec (zvec.zeroed 42)]
-;#     (+ (zvec.len (& v)) (+ (zvec.get (& v) 41 9) (zvec.len (& (zvec.zeroed -1)))))))
-;# ```
-;#
 ;# Compiler code should use generated vectors for append-heavy private sequences
 ;# that are not part of the user-facing AST shape, such as IR instructions,
 ;# tool discovery buffers, or temporary ordered worklists. Recursive enum lists
@@ -321,8 +311,7 @@
             [(Expr.Begin decls) decls]
             [_ (expr-list-empty)])
           (expr-list-empty))]
-      ;; Only scalars (zero bits = zero value) get `zeroed`. Lowering reaches
-      ;; it with `with-capacity`, for the optimizer's zero-push loop rewrite.
+      ;; Only scalars (zero bits = zero value) get `zeroed`, the ZERO-FILL target.
       [zero-fill? : bool
         (match (type-kind T)
           ["i64" true]

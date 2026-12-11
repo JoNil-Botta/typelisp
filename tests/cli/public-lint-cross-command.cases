@@ -137,15 +137,17 @@ file pe/src/helper.tl
 (define (value [x : i64]) : i64
   (let [old : i64 1] x))
 end-file
-# Declaration cfgs select the same findings for the host, a cross target with
-# remapped paths, and a profile.
-step cfg-host
-sh sh "{{dir}}/xc.sh" "{{compiler}}" "{{dir}}/cfg"
+# Declaration cfgs select the same findings for each target, one with remapped
+# paths, and for the host's release profile. Both targets are explicit, since
+# this runs on Linux and Windows hosts.
+step cfg-linux
+sh sh "{{dir}}/xc.sh" "{{compiler}}" "{{dir}}/cfg" --target linux-x86_64
 same "{{dir}}/cfg/lint.n" "{{dir}}/cfg/check.n"
 same "{{dir}}/cfg/lint.n" "{{dir}}/cfg/build.n"
 sh grep -q 'unused variable: hx' "{{dir}}/cfg/lint.n" && ! grep -q 'wx' "{{dir}}/cfg/lint.n"
 step cfg-windows-remapped
-sh TYPELISP_REMAP_PATH_PREFIX="{{dir}}/cfg=/logical" sh "{{dir}}/xc.sh" "{{compiler}}" "{{dir}}/cfg" --target windows-x86_64
+sh CCV_native=$(cc_native_path "{{dir}}/cfg")
+sh TYPELISP_REMAP_PATH_PREFIX="{{native}}/src={{native}}/logical" sh "{{dir}}/xc.sh" "{{compiler}}" "{{dir}}/cfg" --target windows-x86_64
 same "{{dir}}/cfg/lint.n" "{{dir}}/cfg/check.n"
 same "{{dir}}/cfg/lint.n" "{{dir}}/cfg/build.n"
 sh grep -q 'unused variable: wx' "{{dir}}/cfg/lint.n" && ! grep -q 'hx' "{{dir}}/cfg/lint.n"

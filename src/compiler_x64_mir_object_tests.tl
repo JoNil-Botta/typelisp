@@ -688,3 +688,183 @@ entry_fn:
       (& src)
       (be_state.CompilerBackendTarget.Windows)
       false)))
+
+(test
+  mir-object-call-jmp-and-win64-seh-pdata-xdata
+  (let
+    [build-fn
+      (lambda ([coff : bool] [big? : bool]) : mir_obj.MirObjectUnit
+        (let
+          [sink (mir_obj.mir-data-sink-new coff false)]
+          [b (mir_obj.mir-fn-builder-new)]
+          [cal-sid (mir_obj.mir-fn-builder-intern-sym! (&mut b) "ext_callee")]
+          [tail-sid (mir_obj.mir-fn-builder-intern-sym! (&mut b) "ext_tail")]
+          [frame : i64
+            (if big?
+              4104
+              40)]
+          (mir_obj.mir-fn-builder-begin-block! (&mut b))
+          (mir_obj.mir-fn-builder-push-instr!
+            (&mut b)
+            mir_obj.mir-op-push-r
+            8
+            0
+            0
+            3
+            0
+            0
+            0
+            0)
+          (if (and coff big?)
+            (let
+              [chk (mir_obj.mir-fn-builder-intern-sym! (&mut b) "__chkstk")]
+              (mir_obj.mir-fn-builder-push-instr!
+                (&mut b)
+                mir_obj.mir-op-mov-ri
+                8
+                0
+                0
+                0
+                0
+                0
+                0
+                frame)
+              (mir_obj.mir-fn-builder-push-instr!
+                (&mut b)
+                mir_obj.mir-op-call-sym
+                0
+                0
+                0
+                0
+                0
+                0
+                0
+                chk)
+              (mir_obj.mir-fn-builder-push-instr!
+                (&mut b)
+                mir_obj.mir-op-alu-rr
+                8
+                mir_obj.mir-alu-sub
+                4
+                0
+                0
+                0
+                0
+                0))
+            (mir_obj.mir-fn-builder-push-instr!
+              (&mut b)
+              mir_obj.mir-op-alu-ri
+              8
+              mir_obj.mir-alu-sub
+              4
+              0
+              0
+              0
+              0
+              frame))
+          (when
+            coff
+            (mir_obj.mir-fn-builder-set-seh! (&mut b) 1 frame b.instrs.len))
+          (mir_obj.mir-fn-builder-push-instr!
+            (&mut b)
+            mir_obj.mir-op-call-sym
+            0
+            0
+            0
+            0
+            0
+            0
+            0
+            cal-sid)
+          (mir_obj.mir-fn-builder-push-instr!
+            (&mut b)
+            mir_obj.mir-op-inc
+            8
+            0
+            0
+            0
+            0
+            0
+            0
+            0)
+          (mir_obj.mir-fn-builder-push-instr!
+            (&mut b)
+            mir_obj.mir-op-dec
+            8
+            0
+            0
+            0
+            0
+            0
+            0
+            0)
+          (mir_obj.mir-fn-builder-push-instr!
+            (&mut b)
+            mir_obj.mir-op-alu-ri
+            8
+            mir_obj.mir-alu-add
+            4
+            0
+            0
+            0
+            0
+            frame)
+          (mir_obj.mir-fn-builder-push-instr!
+            (&mut b)
+            mir_obj.mir-op-pop-r
+            8
+            0
+            3
+            0
+            0
+            0
+            0
+            0)
+          (mir_obj.mir-fn-builder-push-instr!
+            (&mut b)
+            mir_obj.mir-op-jmp-sym
+            0
+            0
+            0
+            0
+            0
+            0
+            0
+            tail-sid)
+          (mir_obj.mir-fn-builder-commit! sink "mir_caller" false 1 (& b))
+          (mir_obj.mir-data-sink-finish sink (text_buf.empty))))]
+    [lin-mir (build-fn false false)]
+    [lin-obj
+      (unwrap-object (mir_obj.mir-object-unit-assemble-linux (& lin-mir) false))]
+    [lin-ref-asm
+      ".text\n.globl mir_caller\n.type mir_caller,@function\nmir_caller:\n    pushq %rbx\n    subq $40, %rsp\n    call ext_callee\n    incq %rax\n    decq %rax\n    addq $40, %rsp\n    popq %rbx\n    jmp ext_tail\n.size mir_caller, .-mir_caller\n"]
+    [lin-ref
+      (unwrap-object
+        (linux_asm.assemble-linux-x64-object (& lin-ref-asm) false))]
+    [win-sm (build-fn true false)]
+    [win-sm-obj
+      (unwrap-object
+        (mir_obj.mir-object-unit-assemble-windows (& win-sm) false))]
+    [win-sm-ref-asm
+      ".text\n.globl mir_caller\n.seh_proc mir_caller\nmir_caller:\n    pushq %rbx\n    .seh_pushreg %rbx\n    subq $40, %rsp\n    .seh_stackalloc 40\n    .seh_endprologue\n    call ext_callee\n    incq %rax\n    decq %rax\n    addq $40, %rsp\n    popq %rbx\n    jmp ext_tail\n    .seh_endproc\n"]
+    [win-sm-ref
+      (unwrap-object
+        (windows_asm.assemble-windows-x64-object (& win-sm-ref-asm) false))]
+    [win-big (build-fn true true)]
+    [win-big-obj
+      (unwrap-object
+        (mir_obj.mir-object-unit-assemble-windows (& win-big) false))]
+    [win-big-ref-asm
+      ".text\n.globl mir_caller\n.seh_proc mir_caller\nmir_caller:\n    pushq %rbx\n    .seh_pushreg %rbx\n    movl $4104, %eax\n    call __chkstk\n    subq %rax, %rsp\n    .seh_stackalloc 4104\n    .seh_endprologue\n    call ext_callee\n    incq %rax\n    decq %rax\n    addq $4104, %rsp\n    popq %rbx\n    jmp ext_tail\n    .seh_endproc\n"]
+    [win-big-ref
+      (unwrap-object
+        (windows_asm.assemble-windows-x64-object (& win-big-ref-asm) false))]
+    (test.assert-true
+      (string.eq (& lin-obj.bytes) (& lin-ref.bytes))
+      "Linux ELF64 call/jmp/push/pop/inc/dec MIR must match reference assembly byte-for-byte")
+    (test.assert-true
+      (string.eq (& win-sm-obj.bytes) (& win-sm-ref.bytes))
+      "Windows COFF64 SEH (.pdata/.xdata) MIR must match reference assembly byte-for-byte")
+    (test.assert-true
+      (string.eq (& win-big-obj.bytes) (& win-big-ref.bytes))
+      "Windows COFF64 __chkstk SEH MIR must match reference assembly byte-for-byte")))

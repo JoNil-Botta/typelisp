@@ -80597,6 +80597,7 @@
 
 (define (lower-compiler-program-with-decl-paths-mode-cache-and-state
   [lower-state : CompilerLowerState]
+  [source-root : String]
   [entry-path : String]
   [program : ast.AstProgram]
   [paths : ast.AstDeclPathList]
@@ -80610,7 +80611,7 @@
       lower-state
       mode
       (ast.ast-node-pool-context-capture-active))
-    (load.compiler-load-dirname (& entry-path))
+    source-root
     entry-path
     program
     paths
@@ -80633,6 +80634,7 @@
       owner
       (lower-compiler-program-with-decl-paths-mode-cache-and-state
         owner
+        (load.compiler-load-dirname (& entry-path))
         entry-path
         program
         paths

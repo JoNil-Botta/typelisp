@@ -17936,6 +17936,7 @@
       state
       (lower.lower-compiler-program-with-decl-paths-mode-cache-and-state
         state
+        (load.compiler-load-dirname (& entry-path))
         entry-path
         program
         paths

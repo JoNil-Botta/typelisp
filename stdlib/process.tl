@@ -122,6 +122,11 @@
   (ProcessEnvInheritWithout ProcessStringList)
   (ProcessEnvExact))
 
+;: Linux `MAX_ARG_STRLEN`: bytes `execve` accepts for one argv string or one
+;: `NAME=VALUE` environment string, counting its terminating NUL.
+(define process-linux-exec-string-max-bytes : i64
+  131072)
+
 ;: Total `NAME=VALUE` bytes, each with its terminating NUL, accepted for an
 ;: exact child environment.
 (define process-exact-env-max-bytes : i64
@@ -1131,6 +1136,94 @@
           (env-unsets-validation-error names (env-count (& command.env)))]
         [_ (ProcessNoString)])]))
 
+;: Whether `path` names a file without consulting any working directory.
+;: Linux requires a leading `/`. Windows requires `X:\`, `X:/` or a UNC
+;: `\\` prefix; root-relative and drive-relative forms depend on the cwd.
+(define (executable-path-absolute? [path : (& path str)]) : bool
+  (let
+    [n : i64 (string-length path)]
+    (cfg
+      windows
+      (or
+        (and
+          (> n 2)
+          (= (string-ref path 1) ':')
+          (windows-path-separator? (string-ref path 2)))
+        (and
+          (> n 1)
+          (windows-path-separator? (string-ref path 0))
+          (windows-path-separator? (string-ref path 1))))
+      (and (> n 0) (= (string-ref path 0) '/')))))
+
+;: Return true for either Windows path separator.
+(define (windows-path-separator? [c : char]) : bool
+  (or (= c '\\') (= c '/')))
+
+;: Return the first argv string, counting argv[0], longer than Linux `execve`
+;: accepts.
+(define (linux-exec-args-error [command : (& command ProcessCommand)]) : ProcessMaybeString
+  (let
+    [args : (& command ProcessStringList) (& command.argv)]
+    [found : bool
+      (>=
+        (string-length (& command.executable))
+        process-linux-exec-string-max-bytes)]
+    [index : i64 0]
+    (while (and (not found) (< index (args-count args)))
+      (set!
+        found
+        (>=
+          (string-length (& (array-ref args.slots index)))
+          process-linux-exec-string-max-bytes))
+      (set! index (+ index 1)))
+    (if found
+      (ProcessSomeString "process: argument exceeds Linux exec string limit")
+      (ProcessNoString))))
+
+;: Return the first `NAME=VALUE` environment row longer than Linux `execve`
+;: accepts.
+(define (linux-exec-env-error [env : (& env ProcessEnvList)]) : ProcessMaybeString
+  (let
+    [found : bool false]
+    [index : i64 0]
+    (while (and (not found) (< index (env-count env)))
+      (set!
+        found
+        (>
+          (+
+            (string-length (& (array-ref env.names index)))
+            (string-length (& (array-ref env.values index)))
+            2)
+          process-linux-exec-string-max-bytes))
+      (set! index (+ index 1)))
+    (if found
+      (ProcessSomeString
+        "process: environment entry exceeds Linux exec string limit")
+      (ProcessNoString))))
+
+;: Validate the environment policy, then the launch rules that depend on the
+;: whole command: a cwd requires an absolute executable on every target, and
+;: Linux rejects strings `execve` would refuse with E2BIG.
+(define (command-launch-validation-error [command : (& command ProcessCommand)]) : ProcessMaybeString
+  (match (env-policy-validation-error command)
+    [(ProcessSomeString message) (ProcessSomeString message)]
+    [(ProcessNoString)
+      (cond
+        [(and
+            (match (& command.cwd)
+              [(ProcessSomeString _) true]
+              [(ProcessNoString) false])
+            (not (executable-path-absolute? (& command.executable))))
+          (ProcessSomeString
+            "process: executable path must be absolute when cwd is set")]
+        [else
+          (cfg
+            windows
+            (ProcessNoString)
+            (match (linux-exec-args-error command)
+              [(ProcessSomeString message) (ProcessSomeString message)]
+              [(ProcessNoString) (linux-exec-env-error (& command.env))]))])]))
+
 ;: Return the first command validation error, or `ProcessNoString`.
 (define (command-validation-error [command : (& command ProcessCommand)]) : ProcessMaybeString
   (let
@@ -1156,8 +1249,8 @@
                       "process: cwd path exceeds storage limit")]
                   [(string-contains-char? cwd '\0')
                     (ProcessSomeString "process: cwd path contains NUL")]
-                  [else (env-policy-validation-error command)])]
-              [(ProcessNoString) (env-policy-validation-error command)])])])))
+                  [else (command-launch-validation-error command)])]
+              [(ProcessNoString) (command-launch-validation-error command)])])])))
 
 ;: Return true when `command` passes stdlib validation.
 (define (command-valid? [command : (& command ProcessCommand)]) : bool
@@ -1341,6 +1434,8 @@
 ;: The runtime reserves bounded child-registry capacity before preparing or spawning.
 ;: If capacity is exhausted, return `ProcessSpawnFailed` without starting a
 ;: child or waiting for one; waiting/dropping existing children frees capacity.
+;: Linux copies supplied stdin into a seekable memfd before spawning, so the
+;: start never waits for the child to read it.
 ;: Linux requires a waitable SIGCHLD disposition. Code sharing the parent
 ;: process must leave its owned child wait status for this runtime.
 (define (start [command : ProcessCommand]) : ResultProcessChild

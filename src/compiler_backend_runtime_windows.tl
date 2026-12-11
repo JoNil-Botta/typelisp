@@ -1938,6 +1938,27 @@ tl_tlci_call_macro_entry:
 
 ")
 
+;; `tl_alloc_tail(end, delta)` (see runtime_common). An ordinary arena claim
+;; past the committed end but within the reserved one is exactly the bump
+;; `tl_alloc(delta)` makes from this cursor, so it tail-calls `tl_alloc`, which
+;; commits and returns `end`. A shared arena fails there instead, leaving the
+;; commit to its caller's fresh allocation.
+(define (compiler-backend-runtime-windows-alloc-tail-functions [profile : bool]) : String
+  (runtime_common.compiler-backend-runtime-alloc-tail-function
+    (& (compiler-backend-current-arena-load "%r8"))
+    (& (compiler-backend-runtime-usable-end-offset))
+    (& "%rcx")
+    (& "%rdx")
+    false
+    profile
+    (& ".L_tl_alloc_tail_commit")
+    ".L_tl_alloc_tail_commit:
+    cmpq 24(%r9), %r10
+    ja .L_tl_alloc_tail_fail
+    movq %rdx, %rcx
+    jmp tl_alloc
+"))
+
 ;; `tl_alloc_zeroed(bytes)`: the backend fuses an allocation and its zero fill
 ;; into this one entry. Off the shared fast path it keeps the byte count on its
 ;; own stack, which also keeps both nested entries at the ABI stack alignment,
@@ -2081,7 +2102,8 @@ tl_tlci_call_macro_entry:
           (compiler-backend-runtime-windows-aligned-alloc-functions-base
             profile
             debug-text)
-          (compiler-backend-runtime-windows-alloc-zeroed-functions profile)))
+          (compiler-backend-runtime-windows-alloc-zeroed-functions profile)
+          (compiler-backend-runtime-windows-alloc-tail-functions profile)))
       (compiler-backend-runtime-windows-render
         closed
         (and

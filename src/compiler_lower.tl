@@ -6813,6 +6813,10 @@
   (cbi.compiler-builtin-refresh!)
   cbi.compiler-builtin-id-tl-alloc)
 
+(define (lower-tl-alloc-tail-symbol) : i64
+  (cbi.compiler-builtin-refresh!)
+  cbi.compiler-builtin-id-tl-alloc-tail)
+
 (define (lower-tl-oob-abort-symbol) : i64
   (cbi.compiler-builtin-refresh!)
   cbi.compiler-builtin-id-tl-oob-abort)
@@ -8767,6 +8771,32 @@
 ;; MODULE-ID's view, built on first use into its epoch's arena. The
 ;; lowering-wide declaration index is filled first, in the enclosing arena; the
 ;; alias-overlay set and the interner already allocate in their own arenas.
+;; Build MODULE's local view with VIEW-ARENA current, so everything the view
+;; holds lives in that arena and is released with it.
+(define (lower-module-local-view-build-in-arena
+  [lower-state : CompilerLowerState]
+  [ctx : tc_core.TcContext]
+  [top-env : tc_core.TcTypeEnv]
+  [module : (& module str)]
+  [module-id : i64]
+  [view-arena : i64]) : ResultLowerModuleLocalView
+  (if (string.eq module "")
+    unit
+    (match (tc_core.tc-context-program ctx)
+      [(Program decls-box)
+        (lower-module-decl-index-ensure! lower-state (deref decls-box))]))
+  (let
+    [home : i64 (arena.tl_arena_current)]
+    [_enter : unit
+      (unsafe
+        (arena.tl_arena_set view-arena))]
+    [built : ResultLowerModuleLocalView
+      (lower-module-local-view-build lower-state ctx top-env module module-id)]
+    [_leave : unit
+      (unsafe
+        (arena.tl_arena_set home))]
+    built))
+
 (define (lower-module-local-view-cached
   [lower-state : CompilerLowerState]
   [ctx : tc_core.TcContext]
@@ -8777,11 +8807,6 @@
   (match (lower-active-module-local-view-lookup lower-state module-id)
     [(Some view) (Ok view)]
     [(No)
-      (if (string.eq module "")
-        unit
-        (match (tc_core.tc-context-program ctx)
-          [(Program decls-box)
-            (lower-module-decl-index-ensure! lower-state (deref decls-box))]))
       (let
         [epoch : i64 (lower-module-view-epoch epochs module-id)]
         [view-arena : i64
@@ -8792,21 +8817,15 @@
               (ast.compiler-arena-debug-protect-never-reset! created)
               (set! (array-ref epochs.arenas epoch) created)
               created))]
-        [home : i64 (arena.tl_arena_current)]
-        [_enter : unit
-          (unsafe
-            (arena.tl_arena_set view-arena))]
-        [built : ResultLowerModuleLocalView
-          (lower-module-local-view-build
-            lower-state
-            ctx
-            top-env
-            module
-            module-id)]
-        [_leave : unit
-          (unsafe
-            (arena.tl_arena_set home))]
-        [view (try built)]
+        [view
+          (try
+            (lower-module-local-view-build-in-arena
+              lower-state
+              ctx
+              top-env
+              module
+              module-id
+              view-arena))]
         (lower-active-module-local-view-insert!
           lower-state
           module-id
@@ -46305,22 +46324,18 @@
                                               (Jump header-label))
                                             exit-label)])])])]))]))])])])]))
 
+;; Store the pushed value at `buf[old-len]` and publish `{buf, new-len}` to the
+;; inline descriptor.
 (define (lower-array-push-finish
   [ctx : tc_core.TcContext]
   [state : LowerState]
   [arr-value : ir.CompilerIrValue]
-  [old-buf : ir.CompilerIrValue]
   [old-len : (& ir.CompilerIrValue)]
-  [new-buf : (& ir.CompilerIrValue)]
+  [buf : ir.CompilerIrValue]
   [new-len : ir.CompilerIrValue]
   [elem-ty : (& ast.AstType)]
   [value-ir : ir.CompilerIrValue]) : LowerExpr
-  (match (lower-emit-elem-addr-gep
-    ctx
-    (lower-array-push-copy-loop ctx state old-buf new-buf old-len elem-ty)
-    new-buf
-    old-len
-    elem-ty)
+  (match (lower-emit-elem-addr-gep ctx state (& buf) old-len elem-ty)
     [(Expr tail-gep-state tail-ptr _)
       (Expr
         (lower-store-at-offset
@@ -46333,7 +46348,7 @@
               (ast.clone-ast-type elem-ty))
             arr-value
             0
-            new-buf
+            buf
             (U64))
           arr-value
           8
@@ -46342,6 +46357,26 @@
         Unit
         (Unit))]))
 
+;; Round a byte count up to `tl_alloc`'s 8-byte allocation granule.
+(define (lower-array-push-granule-bytes
+  [state : LowerState]
+  [bytes : (& ir.CompilerIrValue)]) : LowerExpr
+  (match (lower-emit-binop-borrowed state Add bytes (& (I64 7)) (& (I64)))
+    [(Expr add-state padded _)
+      (lower-emit-binop add-state BitAnd padded (I64 -8) (I64))]))
+
+;; Grow the element buffer by one element. The arena bump-allocates, so when
+;; the old buffer ends exactly at the current arena segment's bump cursor,
+;; claiming the extra granule bytes extends it in place: a run of pushes with
+;; no interleaved allocation is amortized O(1) instead of copying the whole
+;; buffer each time. `tl_alloc_tail(old-end, new-span - old-span)` claims them
+;; only in that case (a delta of 0, a push that stays in the old granule, claims
+;; nothing) and returns `old-end`, else 0 having claimed nothing. A buffer in
+;; another arena or segment, or in static data, never ends at the cursor. Safe
+;; code never holds a second descriptor of a dynamic array (they are move-only),
+;; so no alias can observe the extension; a descriptor byte-copied with unsafe
+;; `ptr-read` is a move of it under the unsafe contract. When the claim fails,
+;; the elements are copied into a fresh `new-len` buffer.
 (define (lower-array-push-alloc-buffer
   [ctx : tc_core.TcContext]
   [state : LowerState]
@@ -46356,24 +46391,131 @@
       (match (lower-emit-binop-borrowed
         len-state
         Mul
-        (& new-len)
+        (& old-len)
         (& (I64 elem-size))
         (& (I64)))
-        [(Expr byte-state byte-count _)
-          (match (lower-state-alloc-var byte-state)
-            [(Alloc buf-alloc buf-var)
-              (lower-array-push-finish
-                ctx
-                (lower-state-emit
-                  buf-alloc
-                  (Call buf-var (lower-tl-alloc-symbol) (One byte-count) (U64)))
-                arr-value
-                old-buf
-                (& old-len)
-                (& (Var buf-var))
-                new-len
-                (& elem-ty)
-                value-ir)])])]))
+        [(Expr old-bytes-state old-bytes _)
+          (match (lower-emit-binop-borrowed
+            old-bytes-state
+            Mul
+            (& new-len)
+            (& (I64 elem-size))
+            (& (I64)))
+            [(Expr new-bytes-state new-bytes _)
+              (match (lower-array-push-granule-bytes
+                new-bytes-state
+                (& old-bytes))
+                [(Expr old-span-state old-span _)
+                  (match (lower-array-push-granule-bytes
+                    old-span-state
+                    (& new-bytes))
+                    [(Expr new-span-state new-span _)
+                      (match (lower-emit-binop
+                        new-span-state
+                        Sub
+                        new-span
+                        (ir.compiler-ir-clone-value (& old-span))
+                        (I64))
+                        [(Expr delta-state delta _)
+                          (match (lower-emit-gep
+                            delta-state
+                            (& old-buf)
+                            old-span
+                            (& (U8)))
+                            [(Expr end-state old-end _)
+                              (match (lower-state-alloc-var end-state)
+                                [(Alloc claim-alloc claim-var)
+                                  (match (lower-emit-binop
+                                    (lower-state-emit
+                                      claim-alloc
+                                      (Call
+                                        claim-var
+                                        (lower-tl-alloc-tail-symbol)
+                                        (ir.compiler-ir-call-args-from-seq
+                                          (&
+                                            (ir.compiler-ir-value-seq2
+                                              old-end
+                                              delta)))
+                                        (U64)))
+                                    Ne
+                                    (Var claim-var)
+                                    (I64 0)
+                                    (U64))
+                                    [(Expr same-state at-tail _)
+                                      (lower-array-push-extend-or-copy
+                                        ctx
+                                        same-state
+                                        at-tail
+                                        arr-value
+                                        old-buf
+                                        old-len
+                                        new-len
+                                        new-bytes
+                                        elem-ty
+                                        value-ir)])])])])])])])])]))
+
+(define (lower-array-push-extend-or-copy
+  [ctx : tc_core.TcContext]
+  [state : LowerState]
+  [at-tail : ir.CompilerIrValue]
+  [arr-value : ir.CompilerIrValue]
+  [old-buf : ir.CompilerIrValue]
+  [old-len : ir.CompilerIrValue]
+  [new-len : ir.CompilerIrValue]
+  [new-bytes : ir.CompilerIrValue]
+  [elem-ty : ast.AstType]
+  [value-ir : ir.CompilerIrValue]) : LowerExpr
+  (match (lower-state-fresh-label state "array_push_extend")
+    [(Label extend-label-state extend-label)
+      (match (lower-state-fresh-label extend-label-state "array_push_copy")
+        [(Label copy-label-state copy-label)
+          (match (lower-state-fresh-label copy-label-state "array_push_store")
+            [(Label store-label-state store-label)
+              (match (lower-state-alloc-var store-label-state)
+                [(Alloc buf-alloc buf-var)
+                  (match (lower-state-alloc-var
+                    (lower-state-finish-block
+                      (lower-state-emit
+                        (lower-state-emit
+                          (lower-state-finish-block
+                            (lower-state-emit
+                              buf-alloc
+                              (Branch at-tail extend-label copy-label))
+                            extend-label)
+                          (Mov
+                            buf-var
+                            (ir.compiler-ir-clone-value (& old-buf))
+                            (U64)))
+                        (Jump store-label))
+                      copy-label))
+                    [(Alloc fresh-alloc fresh-var)
+                      (lower-array-push-finish
+                        ctx
+                        (lower-state-finish-block
+                          (lower-state-emit
+                            (lower-state-emit
+                              (lower-array-push-copy-loop
+                                ctx
+                                (lower-state-emit
+                                  fresh-alloc
+                                  (Call
+                                    fresh-var
+                                    (lower-tl-alloc-symbol)
+                                    (One new-bytes)
+                                    (U64)))
+                                old-buf
+                                (& (Var fresh-var))
+                                (& old-len)
+                                (& elem-ty))
+                              (Mov buf-var (Var fresh-var) (U64)))
+                            (Jump store-label))
+                          store-label)
+                        arr-value
+                        (& old-len)
+                        (Var buf-var)
+                        new-len
+                        (& elem-ty)
+                        value-ir)])])])])]))
 
 (define (lower-array-push-after-max-check
   [ctx : tc_core.TcContext]
@@ -46412,10 +46554,11 @@
         [(Expr buf-state old-buf _)
           (let
             [elem-size : i64 (lower-type-size ctx elem-ty)]
+            ;; Bounded so the granule-rounded new byte count cannot overflow.
             [max-old-len : i64
               (if (= elem-size 0)
                 9223372036854775806
-                (- (/ 9223372036854775807 elem-size) 1))]
+                (- (/ 9223372036854775800 elem-size) 1))]
             (match (lower-state-fresh-label buf-state "array_push_alloc")
               [(Label alloc-label-state alloc-label)
                 (match (lower-state-fresh-label
@@ -46460,9 +46603,10 @@
         [(ResultLowerStorePlace.Err error) (ResultLowerStorePlace.Err error)])]
     [_ (ResultLowerStorePlace.Ok state place)]))
 
-;; `(__tl_array-push! arr value)` -> allocate a new element buffer in the active
-;; arena, copy old elements, append `value`, and update the inline 16B `{ptr, len}`
-;; descriptor at the captured mutable place.
+;; `(__tl_array-push! arr value)` -> extend the element buffer in place when it
+;; is the active arena's last allocation, else copy it into a new buffer there;
+;; append `value` and update the inline 16B `{ptr, len}` descriptor at the
+;; captured mutable place.
 (define (lower-array-push
   [scope : LowerExprScope]
   [state : LowerState]
@@ -48004,6 +48148,12 @@
     (lower-string-prefix-at? name "stdlib.net." 0)
     (lower-string-prefix-at? name "stdlib.net_" 0)))
 
+(define (lower-row-hydrated?
+  [p : (& p ast.AstDeclPathList)]
+  [i : i64]
+  [prov : i64]) : bool
+  (and (>= prov 0) (= (ast.ast-decl-path-list-provenance-id p i -1) prov)))
+
 ;; Whether `with-arena` in `decls` must use an isolated `tl_arena_make` /
 ;; `tl_arena_destroy` arena instead of the zero-allocation `tl_region_mark` /
 ;; `tl_region_reset` fast path (#10928). Isolation is required whenever:
@@ -48028,8 +48178,7 @@
         [decl-count : i64 (ast.ast-decl-list-len decls)]
         [cur-module-id : i64 cbi.compiler-builtin-id-fix-empty]
         [cur-module : String ""]
-        [cur-hydrated? : bool
-          (tc_core.tc-tli-hydrated-module? ctx cur-module-id)]
+        [cur-hydrated-prov-id : i64 -1]
         [cur-hydrated-stdlib-safe? : bool false]
         [has-entry-main : bool false]
         [has-export : bool false]
@@ -48043,23 +48192,17 @@
                 (set! cur-module-id next-module)
                 (set! cur-module (lower-name-id-text lower-state next-module))
                 (set!
-                  cur-hydrated?
-                  (tc_core.tc-tli-hydrated-module? ctx next-module))
+                  cur-hydrated-prov-id
+                  (tc_core.tc-tli-hydrated-module-provenance-id ctx next-module))
                 (set!
                   cur-hydrated-stdlib-safe?
-                  (if cur-hydrated?
-                    (let
-                      [prov-id : i64
-                        (ast.ast-decl-path-list-provenance-id paths index -1)]
-                      (and
-                        (ci.intern-renderable-id? prov-id)
-                        (load.compiler-load-tli-stdlib-provider-path?
-                          (& (ci.intern-str prov-id)))
-                        (not
-                          (lower-stdlib-in-arena-module-name? (& cur-module)))))
-                    false))]
+                  (and
+                    (ci.intern-renderable-id? cur-hydrated-prov-id)
+                    (load.compiler-load-tli-stdlib-provider-path?
+                      (& (ci.intern-str cur-hydrated-prov-id)))
+                    (not (lower-stdlib-in-arena-module-name? (& cur-module)))))]
               [_
-                (if cur-hydrated?
+                (if (lower-row-hydrated? paths index cur-hydrated-prov-id)
                   (when
                     (and
                       (not cur-hydrated-stdlib-safe?)
@@ -76636,24 +76779,76 @@
       original)
     result))
 
-;; Return the lowering module view for a foreign defdispatch variant's defining
-;; module, reusing the active cached view when present or building one on top
-;; of the global top-level environment.
-(define (lower-dispatch-variant-module-view
-  [lower-state : CompilerLowerState]
+;; A variant declared in another module lowers its body under that module's
+;; local view, so its free names resolve where they were written, not in the
+;; dispatch's module. The view is the module's active one, or one built for
+;; this body alone in an arena retired once the body is lowered: as for the
+;; declaration loop's views, lowered functions escape into the enclosing arena
+;; and nothing they hold points into a view.
+(define (lower-dispatch-lower-foreign-variant-decl
   [ctx : tc_core.TcContext]
   [global-top-env : tc_core.TcTypeEnv]
-  [owner-module : (& owner-module str)]
-  [owner-module-id : i64]) : ResultLowerModuleLocalView
-  (match (lower-active-module-local-view-lookup lower-state owner-module-id)
-    [(Some view) (Ok view)]
-    [(No)
-      (lower-module-local-view-build
-        lower-state
-        ctx
-        global-top-env
-        owner-module
-        owner-module-id)]))
+  [owner-module-id : i64]
+  [decl-index : i64]
+  [internal-name : i64]
+  [isa : ast.AstDispatchIsa]
+  [decl : ast.AstDecl]
+  [spans : ir.CompilerSourceSpans]
+  [names : LowerNameCache]
+  [mode : CompilerLowerMode]) : ResultLowerFunction
+  (let
+    [lower-state : CompilerLowerState
+      (compiler-lower-state-from-name-cache names)]
+    [owner-module : String (tc_core.tc-env-key-name-text owner-module-id)]
+    [owner-ctx : tc_core.TcContext
+      (tc_core.tc-context-with-module-id ctx (& owner-module) owner-module-id)]
+    ;; A prebuilt module carries no source view to re-lower a body under.
+    ;; Hydrated means the variant's row carries the owner's `.tli` provenance.
+    (if (tc_core.tc-tli-hydrated-symbol? ctx owner-module-id decl-index)
+      (Err
+        (lower-err
+          "lower: defdispatch variant from a prebuilt module cannot be specialized"))
+      (match (lower-active-module-local-view-lookup lower-state owner-module-id)
+        [(Some view)
+          (lower-dispatch-lower-variant-decl
+            owner-ctx
+            view.local-top-env
+            view.type-cache
+            internal-name
+            isa
+            decl
+            spans
+            view.name-cache
+            mode)]
+        [(No)
+          (let
+            [view-arena : i64 (arena.tl_arena_make_small)]
+            [_protect : unit
+              (ast.compiler-arena-debug-protect-never-reset! view-arena)]
+            [built : ResultLowerModuleLocalView
+              (lower-module-local-view-build-in-arena
+                lower-state
+                ctx
+                global-top-env
+                (& owner-module)
+                owner-module-id
+                view-arena)]
+            [result : ResultLowerFunction
+              (match built
+                [(Ok view)
+                  (lower-dispatch-lower-variant-decl
+                    owner-ctx
+                    view.local-top-env
+                    view.type-cache
+                    internal-name
+                    isa
+                    decl
+                    spans
+                    view.name-cache
+                    mode)]
+                [(Err message) (Err (lower-err message))])]
+            (ast.compiler-arena-retire-protected-owner! view-arena)
+            result)]))))
 
 (define (lower-dispatch-lower-variant
   [ctx : tc_core.TcContext]
@@ -76681,53 +76876,37 @@
         (if (csym.compiler-symbols-handle-found? handle)
           (let
             [decl-index : i64 (csym.compiler-symbol-handle-index handle)]
+            [owner-module-id : i64
+              (csym.compiler-symbols-owner-module-id-at-index-or
+                (tc_core.tc-context-symbols ctx)
+                decl-index
+                module-id)]
             (match (csym.compiler-symbols-decl-at-index
               (tc_core.tc-context-symbols ctx)
               decl-index)
               [(Ok decl)
-                (let
-                  [owner-module-id : i64
-                    (csym.compiler-symbols-owner-module-id-at-index-or
-                      (tc_core.tc-context-symbols ctx)
-                      decl-index
-                      module-id)]
-                  (if (= owner-module-id module-id)
-                    (lower-dispatch-lower-variant-decl
-                      ctx
-                      top-env
-                      type-cache
-                      internal-name
-                      isa
-                      decl
-                      spans
-                      names
-                      mode)
-                    (let
-                      [lower-state : CompilerLowerState
-                        (compiler-lower-state-from-name-cache (& names))]
-                      [owner-module : String
-                        (lower-name-id-text lower-state owner-module-id)]
-                      (match (lower-dispatch-variant-module-view
-                        lower-state
-                        ctx
-                        global-top-env
-                        (& owner-module)
-                        owner-module-id)
-                        [(Ok view)
-                          (lower-dispatch-lower-variant-decl
-                            (tc_core.tc-context-with-module-id
-                              ctx
-                              (& owner-module)
-                              owner-module-id)
-                            view.local-top-env
-                            view.type-cache
-                            internal-name
-                            isa
-                            decl
-                            spans
-                            view.name-cache
-                            mode)]
-                        [(Err message) (Err (lower-err message))]))))]
+                (if (= owner-module-id module-id)
+                  (lower-dispatch-lower-variant-decl
+                    ctx
+                    top-env
+                    type-cache
+                    internal-name
+                    isa
+                    decl
+                    spans
+                    names
+                    mode)
+                  (lower-dispatch-lower-foreign-variant-decl
+                    ctx
+                    global-top-env
+                    owner-module-id
+                    decl-index
+                    internal-name
+                    isa
+                    decl
+                    spans
+                    names
+                    mode))]
               [(Err message) (Err (lower-err message))]))
           (Err
             (lower-err
@@ -77779,8 +77958,8 @@
     [cursor : LowerDeclCursor (LowerDeclCursor 0 module-id)]
     [count : i64 (ast.ast-decl-list-len (& decls))]
     [skip-runtime : bool false]
-    [cur-hydrated-module? : bool
-      (tc_core.tc-tli-hydrated-module? pass.ctx module-id)]
+    [cur-hyd-prov : i64
+      (tc_core.tc-tli-hydrated-module-provenance-id pass.ctx module-id)]
     [cur-module-view-ready? : bool true]
     [view-epochs : LowerModuleViewEpochs
       (lower-module-view-epochs-new (& decls))]
@@ -77797,9 +77976,12 @@
               (lower-comptime-runtime-skip-module? next-module-str)]
             [marker : i64 marker-index]
             [_next-marker : unit (+= marker-index 1)]
-            [next-hydrated? : bool
-              (tc_core.tc-tli-hydrated-module? pass.ctx next-module)]
-            (if next-hydrated?
+            (set!
+              cur-hyd-prov
+              (tc_core.tc-tli-hydrated-module-provenance-id
+                pass.ctx
+                next-module))
+            (if (lower-row-hydrated? (& paths) cursor.index cur-hyd-prov)
               (begin
                 ;; Clear references into any previous module's epoch arena
                 ;; before releasing older view epochs.
@@ -77812,7 +77994,6 @@
                   (lower-type-cache-overlay lower-state (tc_core.tc-empty-env)))
                 (set! cur-module next-module-str)
                 (set! cursor.module-id next-module)
-                (set! cur-hydrated-module? true)
                 (set! cur-module-view-ready? false)
                 (lower-module-view-epochs-release-before!
                   lower-state
@@ -77832,7 +78013,6 @@
                   (set! cur-type-cache view.type-cache)
                   (set! cur-module next-module-str)
                   (set! cursor.module-id next-module)
-                  (set! cur-hydrated-module? false)
                   (set! cur-module-view-ready? true)
                   (lower-module-view-epochs-release-before!
                     lower-state
@@ -77842,8 +78022,10 @@
                 [(Err message) (return (Err (lower-err message)))])))]
         [_
           (let
+            [row-hydrated? : bool
+              (lower-row-hydrated? (& paths) cursor.index cur-hyd-prov)]
             [run-eager? : bool
-              (if (and cur-hydrated-module? (not skip-runtime))
+              (if (and row-hydrated? (not skip-runtime))
                 (match (lower-hydrated-decl-precheck
                   (ast.ast-decl-list-ref-borrowed (& decls) cursor.index))
                   [(Skip) false]
@@ -78398,7 +78580,7 @@
                               name)]
                           (if (or
                             (lower-comptime-runtime-skip-module? cur-module)
-                            cur-hydrated-module?)
+                            row-hydrated?)
                             unit
                             (let
                               [globals-before : i64 cur-globals.len]
@@ -78431,7 +78613,7 @@
                                 [(DefEnumLifetimes _ _ lifetimes _ _)
                                   (ast.ast-ty-enum-args enum-id lifetimes)]
                                 [_ (Enum enum-id)])]
-                            (if cur-hydrated-module?
+                            (if row-hydrated?
                               (let
                                 [before-len : i64 cur-externs.len]
                                 (lower-hydrated-cleanup-extern!
@@ -78490,7 +78672,7 @@
                                 [(DefStructLifetimes _ _ lifetimes _ _ _)
                                   (ast.ast-ty-struct-args id lifetimes)]
                                 [_ (Struct id)]))]
-                          (if cur-hydrated-module?
+                          (if row-hydrated?
                             (let
                               [before-len : i64 cur-externs.len]
                               (lower-hydrated-cleanup-extern!

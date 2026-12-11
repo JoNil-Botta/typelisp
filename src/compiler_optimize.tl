@@ -129216,7 +129216,7 @@
         (arena.tl_arena_set enclosing))
       verdict)))
 
-;; Three runtime builtins have a memory footprint precise enough to summarize,
+;; Four runtime builtins have a memory footprint precise enough to summarize,
 ;; which lets a caller's cached load table survive them instead of being wiped:
 ;;
 ;;   - tl_alloc      : writes nothing IR-visible. Allocator bookkeeping lives in
@@ -129225,6 +129225,8 @@
 ;;                     so no cached entry can describe it. (A recycling
 ;;                     tl_region_reset / tl_arena_set is deliberately NOT
 ;;                     summarized, so any reuse of freed storage still wipes.)
+;;   - tl_alloc_tail : likewise: it only moves the bump cursor over bytes no
+;;                     allocation owned before the call.
 ;;   - tl_array_zero : writes only through its first parameter.
 ;;   - tl_mem_fill8  : writes only through its first parameter (hand-asm
 ;;                     `rep stosq`; reads nothing but its own arguments).
@@ -129247,6 +129249,7 @@
 (define (opt-call-memory-seed-builtins! [out : (&mut opt_i64_i64_map.Map)]) : unit
   (cbi.compiler-builtin-refresh!)
   (opt-call-memory-seed-builtin! out cbi.compiler-builtin-id-tl-alloc 0)
+  (opt-call-memory-seed-builtin! out cbi.compiler-builtin-id-tl-alloc-tail 0)
   (opt-call-memory-seed-builtin! out cbi.compiler-builtin-id-tl-array-zero 1)
   (opt-call-memory-seed-builtin! out cbi.compiler-builtin-id-tl-mem-fill8 1))
 

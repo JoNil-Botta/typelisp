@@ -122,11 +122,13 @@
 
 ;: Unicode validation outcome and a scalar-relative error location.
 (defenum LabelValidation
+  (:must-use)
   (Checked rules.Bidi)
   (Invalid ErrorKind i64))
 
 ;: One complete label or an error located in the original input.
 (defenum LabelConversion
+  (:must-use)
   (Converted)
   (Failed DomainError))
 

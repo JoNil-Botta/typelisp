@@ -1930,7 +1930,14 @@
   (lint_result.lint-result-compose
     (& findings)
     (& (lint_result.lint-result-unsuppressed))
-    (& (lsp.lsp-lint-default-policy))))
+    (&
+      (lint_policy.lint-policy-legacy-resolution
+        false
+        false
+        false
+        false
+        false
+        false))))
 
 ;; Diagnostic tokens are version-checked and range-filtered. Repeated lint
 ;; findings for the same rule/form collapse to one suppression action, whose

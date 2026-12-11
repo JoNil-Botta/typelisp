@@ -581,8 +581,7 @@
         (try
           (resolve.admit!
             g
-            (&mut libs.keys)
-            (& libs.paths)
+            (&mut libs.policy)
             inspect
             (input.primary)
             (buf.to-array contents)))])

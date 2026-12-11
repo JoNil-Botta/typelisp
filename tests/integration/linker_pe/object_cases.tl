@@ -332,8 +332,7 @@
       [inspect (resolve.inspection false)]
       (match (resolve.admit!
         (&mut g)
-        (&mut libs.keys)
-        (& libs.paths)
+        (&mut libs.policy)
         (&mut inspect)
         (input.primary)
         data)

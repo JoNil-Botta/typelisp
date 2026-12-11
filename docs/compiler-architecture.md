@@ -169,7 +169,11 @@ The [COFF adapter](../src/linker_pe_input.tl) translates physical symbol slots
 and auxiliary section records into the shared static graph. Archive index
 entries identify physical members. Live edges trigger extraction, COMDAT
 associations retain the owner's metadata, and stable subsection order preserves
-the compiler's table boundaries. Selected SDK short imports and the freestanding
+the compiler's table boundaries. The [COFF symbol policy](../src/linker_coff_resolve_core.tl)
+makes the link-wide decisions lld-link makes: COMDAT winners for every
+selection (NEWEST fails closed), weak-external and `/ALTERNATENAME` aliases,
+`/INCLUDE` roots, `/FAILIFMISMATCH` pairs and `/DEFAULTLIB` suppression.
+`scripts/verify-coff-resolution-policy.sh` compares both linkers case by case. Selected SDK short imports and the freestanding
 provider list produce named or ordinal IAT slots. Direct calls use RIP-relative
 thunks. The built-in providers are available without an SDK.
 

@@ -21,12 +21,14 @@
 
 ;: Encoding succeeds or exhausts the byte or arithmetic budget.
 (defenum EncodeResult
+  (:must-use)
   (Encoded)
   (TooLong)
   (EncodeOverflow))
 
 ;: Decoding succeeds or identifies the offending payload byte.
 (defenum DecodeResult
+  (:must-use)
   (DecodedOk)
   (Malformed i64)
   (Overflow i64))

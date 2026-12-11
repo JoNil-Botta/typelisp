@@ -325,8 +325,7 @@ shared: ret
         (status-text
           (pe.admit!
             (&mut g)
-            (&mut libs.keys)
-            (& libs.paths)
+            (&mut libs.policy)
             (&mut inspect)
             (pe_input.primary)
             (object-bytes (assemble format (& pe-primary))))))
@@ -364,8 +363,7 @@ shared: ret
         (status-text
           (pe.admit!
             (&mut g)
-            (&mut libs.keys)
-            (& libs.paths)
+            (&mut libs.policy)
             (&mut inspect)
             (pe_input.primary)
             (object-bytes

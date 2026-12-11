@@ -1260,11 +1260,6 @@
   [nominal-id : i64]) : i64
   (tli_i64_map.get-value-or (& facts.cleanup-link-symbols) nominal-id -1))
 
-(define (tli-hydrated-facts-module-hydrated?
-  [facts : (& TliHydratedFacts)]
-  [module-id : i64]) : bool
-  (tli_i64_map.contains? (& facts.hydrated-modules) module-id))
-
 (define (tli-hydrated-facts-module-provenance-id
   [facts : (& TliHydratedFacts)]
   [module-id : i64]) : i64

@@ -9,6 +9,7 @@ blocked-call-closure	function:stdlib.process/child-from-runtime	unknown
 blocked-call-closure	function:stdlib.process/child-result-error-message-or	unknown
 blocked-call-closure	function:stdlib.process/child-result-invalid-command?	unknown
 blocked-call-closure	function:stdlib.process/command-from-argv-vec	unknown
+blocked-call-closure	function:stdlib.process/command-launch-validation-error	unknown
 blocked-call-closure	function:stdlib.process/command-valid?	unknown
 blocked-call-closure	function:stdlib.process/command-validation-error	unknown
 blocked-call-closure	function:stdlib.process/command-with-arg	unknown
@@ -32,7 +33,10 @@ blocked-call-closure	function:stdlib.process/env-vec-valid?	unknown
 blocked-call-closure	function:stdlib.process/env-vec-validation-error	unknown
 blocked-call-closure	function:stdlib.process/env-vec-validation-error-from	unknown
 blocked-call-closure	function:stdlib.process/env-vec-with-capacity	unknown
+blocked-call-closure	function:stdlib.process/executable-path-absolute?	unknown
 blocked-call-closure	function:stdlib.process/inherit	unknown
+blocked-call-closure	function:stdlib.process/linux-exec-args-error	unknown
+blocked-call-closure	function:stdlib.process/linux-exec-env-error	unknown
 blocked-call-closure	function:stdlib.process/output	unknown
 blocked-call-closure	function:stdlib.process/output-mask-shared-writes	unknown
 blocked-call-closure	function:stdlib.process/output-with-creation-mask	unknown
@@ -97,9 +101,13 @@ call	function:stdlib.process/command-env-policy	function:stdlib.process/clone-pr
 call	function:stdlib.process/command-executable	function:stdlib.string/copy
 call	function:stdlib.process/command-from-argv-vec	function:stdlib.process/args-from-string-vec
 call	function:stdlib.process/command-from-argv-vec	function:stdlib.process/command
+call	function:stdlib.process/command-launch-validation-error	function:stdlib.process/env-policy-validation-error
+call	function:stdlib.process/command-launch-validation-error	function:stdlib.process/executable-path-absolute?
+call	function:stdlib.process/command-launch-validation-error	function:stdlib.process/linux-exec-args-error
+call	function:stdlib.process/command-launch-validation-error	function:stdlib.process/linux-exec-env-error
 call	function:stdlib.process/command-valid?	function:stdlib.process/command-validation-error
 call	function:stdlib.process/command-validation-error	function:stdlib.process/args-validation-error
-call	function:stdlib.process/command-validation-error	function:stdlib.process/env-policy-validation-error
+call	function:stdlib.process/command-validation-error	function:stdlib.process/command-launch-validation-error
 call	function:stdlib.process/command-validation-error	function:stdlib.process/string-contains-char?
 call	function:stdlib.process/command-validation-error	function:stdlib.string/eq
 call	function:stdlib.process/command-with-arg	function:stdlib.process/args-append
@@ -198,6 +206,8 @@ call	function:stdlib.process/inherit	function:stdlib.process/output-error-public
 call	function:stdlib.process/inherit	function:stdlib.process/output-from-runtime
 call	function:stdlib.process/inherit	function:stdlib.process/runtime-command
 call	function:stdlib.process/inherit	function:stdlib.process_runtime/tl_process_inherit
+call	function:stdlib.process/linux-exec-args-error	function:stdlib.process/args-count
+call	function:stdlib.process/linux-exec-env-error	function:stdlib.process/env-count
 call	function:stdlib.process/output	function:stdlib.process/output-with-creation-mask
 call	function:stdlib.process/output-from-runtime	function:stdlib.process/error-from-runtime-kind
 call	function:stdlib.process/output-from-runtime	function:stdlib.process/output-error-public
@@ -320,179 +330,185 @@ call	function:stdlib.process/wait-for	function:stdlib.process/output-from-runtim
 call	function:stdlib.process/wait-for	function:stdlib.process_runtime/process-runtime-wait-for
 call	function:stdlib.process/wait-for-capture	function:stdlib.process/capture-wait-from-runtime
 call	function:stdlib.process/wait-for-capture	function:stdlib.process_runtime/process-runtime-wait-capture
-decl	enum:stdlib.process/ProcessCaptureExceedAction	enum	stdlib/process.tl	169	1	ordinary	-	-	-
-decl	enum:stdlib.process/ProcessCaptureFailure	enum	stdlib/process.tl	248	1	ordinary	-	-	-
-decl	enum:stdlib.process/ProcessCaptureSizeResult	enum	stdlib/process.tl	257	1	ordinary	-	-	-
-decl	enum:stdlib.process/ProcessCaptureWaitResult	enum	stdlib/process.tl	265	1	ordinary	-	-	-
+decl	enum:stdlib.process/ProcessCaptureExceedAction	enum	stdlib/process.tl	174	1	ordinary	-	-	-
+decl	enum:stdlib.process/ProcessCaptureFailure	enum	stdlib/process.tl	253	1	ordinary	-	-	-
+decl	enum:stdlib.process/ProcessCaptureSizeResult	enum	stdlib/process.tl	262	1	ordinary	-	-	-
+decl	enum:stdlib.process/ProcessCaptureWaitResult	enum	stdlib/process.tl	270	1	ordinary	-	-	-
 decl	enum:stdlib.process/ProcessEnvPolicy	enum	stdlib/process.tl	120	1	ordinary	-	-	-
-decl	enum:stdlib.process/ProcessError	enum	stdlib/process.tl	162	1	ordinary	-	-	-
+decl	enum:stdlib.process/ProcessError	enum	stdlib/process.tl	167	1	ordinary	-	-	-
 decl	enum:stdlib.process/ProcessMaybeString	enum	stdlib/process.tl	48	1	ordinary	-	-	-
-decl	enum:stdlib.process/ProcessWaitResult	enum	stdlib/process.tl	230	1	ordinary	-	-	-
-decl	enum:stdlib.process/ResultProcessCaptureLimits	enum	stdlib/process.tl	179	1	ordinary	-	-	-
-decl	enum:stdlib.process/ResultProcessChild	enum	stdlib/process.tl	222	1	ordinary	-	-	-
-decl	enum:stdlib.process/ResultProcessOutput	enum	stdlib/process.tl	216	1	ordinary	-	-	-
-decl	function:stdlib.process/apply-capture-limits	function	stdlib/process.tl	1457	1	ordinary	-	-	-
-decl	function:stdlib.process/args-append	function	stdlib/process.tl	436	1	ordinary	-	-	-
-decl	function:stdlib.process/args-cons	function	stdlib/process.tl	419	1	ordinary	-	-	-
-decl	function:stdlib.process/args-copy-into	function	stdlib/process.tl	405	1	ordinary	-	-	-
-decl	function:stdlib.process/args-count	function	stdlib/process.tl	395	1	ordinary	-	-	-
-decl	function:stdlib.process/args-empty	function	stdlib/process.tl	391	1	ordinary	-	-	-
-decl	function:stdlib.process/args-from-string-vec	function	stdlib/process.tl	448	1	ordinary	-	-	-
-decl	function:stdlib.process/args-ref	function	stdlib/process.tl	399	1	ordinary	-	-	-
-decl	function:stdlib.process/args-single	function	stdlib/process.tl	429	1	ordinary	-	-	-
-decl	function:stdlib.process/args-validation-error	function	stdlib/process.tl	1025	1	ordinary	-	-	-
-decl	function:stdlib.process/args-validation-error-from	function	stdlib/process.tl	1010	1	ordinary	-	-	-
-decl	function:stdlib.process/capture-failure-from-runtime	function	stdlib/process.tl	1419	1	ordinary	-	-	-
-decl	function:stdlib.process/capture-limits	function	stdlib/process.tl	186	1	ordinary	-	-	-
-decl	function:stdlib.process/capture-sizes	function	stdlib/process.tl	1440	1	ordinary	-	-	-
-decl	function:stdlib.process/capture-wait-from-runtime	function	stdlib/process.tl	1499	1	ordinary	-	-	-
-decl	function:stdlib.process/captured-output-from-runtime	function	stdlib/process.tl	1494	1	ordinary	-	-	-
-decl	function:stdlib.process/child-error-public	function	stdlib/process.tl	1181	1	ordinary	-	-	-
-decl	function:stdlib.process/child-from-runtime	function	stdlib/process.tl	1283	1	ordinary	-	-	-
-decl	function:stdlib.process/child-ok-public	function	stdlib/process.tl	1177	1	ordinary	-	-	-
-decl	function:stdlib.process/child-result-error-message-or	function	stdlib/process.tl	963	1	ordinary	-	-	-
-decl	function:stdlib.process/child-result-invalid-command?	function	stdlib/process.tl	955	1	ordinary	-	-	-
-decl	function:stdlib.process/child-started?	function	stdlib/process.tl	901	1	ordinary	-	-	-
-decl	function:stdlib.process/clone-process-command	function	stdlib/process.tl	211	1	ordinary	stdlib.clone/gen-clone-named	clone-process-command	generated:string_14_115_116_100_108_105_98_46_112_114_111_99_101_115_115:string_28_115_116_100_108_105_98_46_99_108_111_110_101_47_103_101_110_45_99_108_111_110_101_45_110_97_109_101_100:string_21_99_108_111_110_101_45_112_114_111_99_101_115_115_45_99_111_109_109_97_110_100:decls:stdlib.clone:stdlib.clone/gen-clone-named(type_struct_16_stdlibZ2eprocess14_ProcessCommand;string_21_99_108_111_110_101_45_112_114_111_99_101_115_115_45_99_111_109_109_97_110_100)
-decl	function:stdlib.process/clone-process-env-list	function	stdlib/process.tl	205	1	ordinary	stdlib.clone/gen-clone-named	clone-process-env-list	generated:string_14_115_116_100_108_105_98_46_112_114_111_99_101_115_115:string_28_115_116_100_108_105_98_46_99_108_111_110_101_47_103_101_110_45_99_108_111_110_101_45_110_97_109_101_100:string_22_99_108_111_110_101_45_112_114_111_99_101_115_115_45_101_110_118_45_108_105_115_116:decls:stdlib.clone:stdlib.clone/gen-clone-named(type_struct_16_stdlibZ2eprocess14_ProcessEnvList;string_22_99_108_111_110_101_45_112_114_111_99_101_115_115_45_101_110_118_45_108_105_115_116)
-decl	function:stdlib.process/clone-process-env-policy	function	stdlib/process.tl	209	1	ordinary	stdlib.clone/gen-clone-named	clone-process-env-policy	generated:string_14_115_116_100_108_105_98_46_112_114_111_99_101_115_115:string_28_115_116_100_108_105_98_46_99_108_111_110_101_47_103_101_110_45_99_108_111_110_101_45_110_97_109_101_100:string_24_99_108_111_110_101_45_112_114_111_99_101_115_115_45_101_110_118_45_112_111_108_105_99_121:decls:stdlib.clone:stdlib.clone/gen-clone-named(type_enum_16_stdlibZ2eprocess16_ProcessEnvPolicy;string_24_99_108_111_110_101_45_112_114_111_99_101_115_115_45_101_110_118_45_112_111_108_105_99_121)
-decl	function:stdlib.process/clone-process-error	function	stdlib/process.tl	213	1	ordinary	stdlib.clone/gen-clone-named	clone-process-error	generated:string_14_115_116_100_108_105_98_46_112_114_111_99_101_115_115:string_28_115_116_100_108_105_98_46_99_108_111_110_101_47_103_101_110_45_99_108_111_110_101_45_110_97_109_101_100:string_19_99_108_111_110_101_45_112_114_111_99_101_115_115_45_101_114_114_111_114:decls:stdlib.clone:stdlib.clone/gen-clone-named(type_enum_16_stdlibZ2eprocess12_ProcessError;string_19_99_108_111_110_101_45_112_114_111_99_101_115_115_45_101_114_114_111_114)
-decl	function:stdlib.process/clone-process-maybe-string	function	stdlib/process.tl	207	1	ordinary	stdlib.clone/gen-clone-named	clone-process-maybe-string	generated:string_14_115_116_100_108_105_98_46_112_114_111_99_101_115_115:string_28_115_116_100_108_105_98_46_99_108_111_110_101_47_103_101_110_45_99_108_111_110_101_45_110_97_109_101_100:string_26_99_108_111_110_101_45_112_114_111_99_101_115_115_45_109_97_121_98_101_45_115_116_114_105_110_103:decls:stdlib.clone:stdlib.clone/gen-clone-named(type_enum_16_stdlibZ2eprocess18_ProcessMaybeString;string_26_99_108_111_110_101_45_112_114_111_99_101_115_115_45_109_97_121_98_101_45_115_116_114_105_110_103)
-decl	function:stdlib.process/clone-process-string-list	function	stdlib/process.tl	203	1	ordinary	stdlib.clone/gen-clone-named	clone-process-string-list	generated:string_14_115_116_100_108_105_98_46_112_114_111_99_101_115_115:string_28_115_116_100_108_105_98_46_99_108_111_110_101_47_103_101_110_45_99_108_111_110_101_45_110_97_109_101_100:string_25_99_108_111_110_101_45_112_114_111_99_101_115_115_45_115_116_114_105_110_103_45_108_105_115_116:decls:stdlib.clone:stdlib.clone/gen-clone-named(type_struct_16_stdlibZ2eprocess17_ProcessStringList;string_25_99_108_111_110_101_45_112_114_111_99_101_115_115_45_115_116_114_105_110_103_45_108_105_115_116)
-decl	function:stdlib.process/command	function	stdlib/process.tl	646	1	ordinary	-	-	-
-decl	function:stdlib.process/command-argv	function	stdlib/process.tl	833	1	ordinary	-	-	-
-decl	function:stdlib.process/command-cwd	function	stdlib/process.tl	837	1	ordinary	-	-	-
-decl	function:stdlib.process/command-env	function	stdlib/process.tl	843	1	ordinary	-	-	-
-decl	function:stdlib.process/command-env-exact?	function	stdlib/process.tl	851	1	ordinary	-	-	-
-decl	function:stdlib.process/command-env-policy	function	stdlib/process.tl	847	1	ordinary	-	-	-
-decl	function:stdlib.process/command-executable	function	stdlib/process.tl	829	1	ordinary	-	-	-
-decl	function:stdlib.process/command-from-argv-vec	function	stdlib/process.tl	658	1	ordinary	-	-	-
-decl	function:stdlib.process/command-full	function	stdlib/process.tl	708	1	ordinary	-	-	-
-decl	function:stdlib.process/command-stdin	function	stdlib/process.tl	857	1	ordinary	-	-	-
-decl	function:stdlib.process/command-valid?	function	stdlib/process.tl	1163	1	ordinary	-	-	-
-decl	function:stdlib.process/command-validation-error	function	stdlib/process.tl	1135	1	ordinary	-	-	-
-decl	function:stdlib.process/command-with-arg	function	stdlib/process.tl	662	1	ordinary	-	-	-
-decl	function:stdlib.process/command-with-args	function	stdlib/process.tl	673	1	ordinary	-	-	-
-decl	function:stdlib.process/command-with-args-vec	function	stdlib/process.tl	701	1	ordinary	-	-	-
-decl	function:stdlib.process/command-with-argv-vec	function	stdlib/process.tl	687	1	ordinary	-	-	-
-decl	function:stdlib.process/command-with-cwd	function	stdlib/process.tl	717	1	ordinary	-	-	-
-decl	function:stdlib.process/command-with-env	function	stdlib/process.tl	729	1	ordinary	-	-	-
-decl	function:stdlib.process/command-with-env-list	function	stdlib/process.tl	744	1	ordinary	-	-	-
-decl	function:stdlib.process/command-with-env-unsets	function	stdlib/process.tl	758	1	ordinary	-	-	-
-decl	function:stdlib.process/command-with-env-vec	function	stdlib/process.tl	804	1	ordinary	-	-	-
-decl	function:stdlib.process/command-with-exact-env	function	stdlib/process.tl	782	1	ordinary	-	-	-
-decl	function:stdlib.process/command-with-exact-env-list	function	stdlib/process.tl	768	1	ordinary	-	-	-
-decl	function:stdlib.process/command-with-exact-env-vec	function	stdlib/process.tl	797	1	ordinary	-	-	-
-decl	function:stdlib.process/command-with-stdin	function	stdlib/process.tl	812	1	ordinary	-	-	-
-decl	function:stdlib.process/command-with-stdout-to-stderr	function	stdlib/process.tl	824	1	ordinary	-	-	-
-decl	function:stdlib.process/cwd	function	stdlib/process.tl	641	1	ordinary	-	-	-
-decl	function:stdlib.process/env-cons	function	stdlib/process.tl	478	1	ordinary	-	-	-
-decl	function:stdlib.process/env-copy-into	function	stdlib/process.tl	320	1	ordinary	-	-	-
-decl	function:stdlib.process/env-count	function	stdlib/process.tl	466	1	ordinary	-	-	-
-decl	function:stdlib.process/env-empty	function	stdlib/process.tl	462	1	ordinary	-	-	-
-decl	function:stdlib.process/env-exact-validation-error-from	function	stdlib/process.tl	1083	1	ordinary	-	-	-
-decl	function:stdlib.process/env-name-ref	function	stdlib/process.tl	307	1	ordinary	-	-	-
-decl	function:stdlib.process/env-name-repeated-after?	function	stdlib/process.tl	1069	1	ordinary	-	-	-
-decl	function:stdlib.process/env-name-same?	function	stdlib/process.tl	1062	1	ordinary	-	-	-
-decl	function:stdlib.process/env-policy-validation-error	function	stdlib/process.tl	1123	1	ordinary	-	-	-
-decl	function:stdlib.process/env-step	function	stdlib/process.tl	337	1	ordinary	-	-	-
-decl	function:stdlib.process/env-step-name	function	stdlib/process.tl	362	1	ordinary	-	-	-
-decl	function:stdlib.process/env-step-present?	function	stdlib/process.tl	358	1	ordinary	-	-	-
-decl	function:stdlib.process/env-step-rest	function	stdlib/process.tl	371	1	ordinary	-	-	-
-decl	function:stdlib.process/env-step-value	function	stdlib/process.tl	366	1	ordinary	-	-	-
-decl	function:stdlib.process/env-storage-valid?	function	stdlib/process.tl	471	1	ordinary	-	-	-
-decl	function:stdlib.process/env-unsets-validation-error	function	stdlib/process.tl	1105	1	ordinary	-	-	-
-decl	function:stdlib.process/env-validation-error	function	stdlib/process.tl	1055	1	ordinary	-	-	-
-decl	function:stdlib.process/env-validation-error-from	function	stdlib/process.tl	1031	1	ordinary	-	-	-
-decl	function:stdlib.process/env-value-ref	function	stdlib/process.tl	313	1	ordinary	-	-	-
-decl	function:stdlib.process/env-vec-append!	function	stdlib/process.tl	548	1	ordinary	-	-	-
-decl	function:stdlib.process/env-vec-count	function	stdlib/process.tl	529	1	ordinary	-	-	-
-decl	function:stdlib.process/env-vec-names	function	stdlib/process.tl	503	1	ordinary	-	-	-
-decl	function:stdlib.process/env-vec-new	function	stdlib/process.tl	523	1	ordinary	-	-	-
-decl	function:stdlib.process/env-vec-storage-valid?	function	stdlib/process.tl	534	1	ordinary	-	-	-
-decl	function:stdlib.process/env-vec-to-list	function	stdlib/process.tl	574	1	ordinary	-	-	-
-decl	function:stdlib.process/env-vec-to-list-fill	function	stdlib/process.tl	560	1	ordinary	-	-	-
-decl	function:stdlib.process/env-vec-valid?	function	stdlib/process.tl	623	1	ordinary	-	-	-
-decl	function:stdlib.process/env-vec-validation-error	function	stdlib/process.tl	614	1	ordinary	-	-	-
-decl	function:stdlib.process/env-vec-validation-error-from	function	stdlib/process.tl	585	1	ordinary	-	-	-
-decl	function:stdlib.process/env-vec-values	function	stdlib/process.tl	507	1	ordinary	-	-	-
-decl	function:stdlib.process/env-vec-with-capacity	function	stdlib/process.tl	512	1	ordinary	-	-	-
-decl	function:stdlib.process/error-from-runtime-kind	function	stdlib/process.tl	1185	1	ordinary	-	-	-
-decl	function:stdlib.process/error-invalid-command?	function	stdlib/process.tl	986	1	ordinary	-	-	-
-decl	function:stdlib.process/error-message	function	stdlib/process.tl	978	1	ordinary	-	-	-
-decl	function:stdlib.process/error-normalize	function	stdlib/process.tl	974	1	ordinary	-	-	-
-decl	function:stdlib.process/error-spawn-failed?	function	stdlib/process.tl	992	1	ordinary	-	-	-
-decl	function:stdlib.process/error-unsupported?	function	stdlib/process.tl	1004	1	ordinary	-	-	-
-decl	function:stdlib.process/error-wait-failed?	function	stdlib/process.tl	998	1	ordinary	-	-	-
-decl	function:stdlib.process/inherit	function	stdlib/process.tl	1325	1	ordinary	-	-	-
-decl	function:stdlib.process/maybe-string-info	function	stdlib/process.tl	375	1	ordinary	-	-	-
-decl	function:stdlib.process/maybe-string-info-present?	function	stdlib/process.tl	381	1	ordinary	-	-	-
-decl	function:stdlib.process/maybe-string-info-value	function	stdlib/process.tl	385	1	ordinary	-	-	-
-decl	function:stdlib.process/no-cwd	function	stdlib/process.tl	637	1	ordinary	-	-	-
-decl	function:stdlib.process/no-stdin	function	stdlib/process.tl	629	1	ordinary	-	-	-
-decl	function:stdlib.process/output	function	stdlib/process.tl	1310	1	ordinary	-	-	-
-decl	function:stdlib.process/output-error-public	function	stdlib/process.tl	1173	1	ordinary	-	-	-
-decl	function:stdlib.process/output-from-runtime	function	stdlib/process.tl	1273	1	ordinary	-	-	-
-decl	function:stdlib.process/output-mask-shared-writes	function	stdlib/process.tl	1317	3	ordinary	-	-	-
-decl	function:stdlib.process/output-ok-public	function	stdlib/process.tl	1169	1	ordinary	-	-	-
-decl	function:stdlib.process/output-status	function	stdlib/process.tl	869	1	ordinary	-	-	-
-decl	function:stdlib.process/output-stderr	function	stdlib/process.tl	877	1	ordinary	-	-	-
-decl	function:stdlib.process/output-stdout	function	stdlib/process.tl	873	1	ordinary	-	-	-
-decl	function:stdlib.process/output-with-creation-mask	function	stdlib/process.tl	1293	1	ordinary	-	-	-
+decl	enum:stdlib.process/ProcessWaitResult	enum	stdlib/process.tl	235	1	ordinary	-	-	-
+decl	enum:stdlib.process/ResultProcessCaptureLimits	enum	stdlib/process.tl	184	1	ordinary	-	-	-
+decl	enum:stdlib.process/ResultProcessChild	enum	stdlib/process.tl	227	1	ordinary	-	-	-
+decl	enum:stdlib.process/ResultProcessOutput	enum	stdlib/process.tl	221	1	ordinary	-	-	-
+decl	function:stdlib.process/apply-capture-limits	function	stdlib/process.tl	1552	1	ordinary	-	-	-
+decl	function:stdlib.process/args-append	function	stdlib/process.tl	441	1	ordinary	-	-	-
+decl	function:stdlib.process/args-cons	function	stdlib/process.tl	424	1	ordinary	-	-	-
+decl	function:stdlib.process/args-copy-into	function	stdlib/process.tl	410	1	ordinary	-	-	-
+decl	function:stdlib.process/args-count	function	stdlib/process.tl	400	1	ordinary	-	-	-
+decl	function:stdlib.process/args-empty	function	stdlib/process.tl	396	1	ordinary	-	-	-
+decl	function:stdlib.process/args-from-string-vec	function	stdlib/process.tl	453	1	ordinary	-	-	-
+decl	function:stdlib.process/args-ref	function	stdlib/process.tl	404	1	ordinary	-	-	-
+decl	function:stdlib.process/args-single	function	stdlib/process.tl	434	1	ordinary	-	-	-
+decl	function:stdlib.process/args-validation-error	function	stdlib/process.tl	1030	1	ordinary	-	-	-
+decl	function:stdlib.process/args-validation-error-from	function	stdlib/process.tl	1015	1	ordinary	-	-	-
+decl	function:stdlib.process/capture-failure-from-runtime	function	stdlib/process.tl	1514	1	ordinary	-	-	-
+decl	function:stdlib.process/capture-limits	function	stdlib/process.tl	191	1	ordinary	-	-	-
+decl	function:stdlib.process/capture-sizes	function	stdlib/process.tl	1535	1	ordinary	-	-	-
+decl	function:stdlib.process/capture-wait-from-runtime	function	stdlib/process.tl	1594	1	ordinary	-	-	-
+decl	function:stdlib.process/captured-output-from-runtime	function	stdlib/process.tl	1589	1	ordinary	-	-	-
+decl	function:stdlib.process/child-error-public	function	stdlib/process.tl	1274	1	ordinary	-	-	-
+decl	function:stdlib.process/child-from-runtime	function	stdlib/process.tl	1376	1	ordinary	-	-	-
+decl	function:stdlib.process/child-ok-public	function	stdlib/process.tl	1270	1	ordinary	-	-	-
+decl	function:stdlib.process/child-result-error-message-or	function	stdlib/process.tl	968	1	ordinary	-	-	-
+decl	function:stdlib.process/child-result-invalid-command?	function	stdlib/process.tl	960	1	ordinary	-	-	-
+decl	function:stdlib.process/child-started?	function	stdlib/process.tl	906	1	ordinary	-	-	-
+decl	function:stdlib.process/clone-process-command	function	stdlib/process.tl	216	1	ordinary	stdlib.clone/gen-clone-named	clone-process-command	generated:string_14_115_116_100_108_105_98_46_112_114_111_99_101_115_115:string_28_115_116_100_108_105_98_46_99_108_111_110_101_47_103_101_110_45_99_108_111_110_101_45_110_97_109_101_100:string_21_99_108_111_110_101_45_112_114_111_99_101_115_115_45_99_111_109_109_97_110_100:decls:stdlib.clone:stdlib.clone/gen-clone-named(type_struct_16_stdlibZ2eprocess14_ProcessCommand;string_21_99_108_111_110_101_45_112_114_111_99_101_115_115_45_99_111_109_109_97_110_100)
+decl	function:stdlib.process/clone-process-env-list	function	stdlib/process.tl	210	1	ordinary	stdlib.clone/gen-clone-named	clone-process-env-list	generated:string_14_115_116_100_108_105_98_46_112_114_111_99_101_115_115:string_28_115_116_100_108_105_98_46_99_108_111_110_101_47_103_101_110_45_99_108_111_110_101_45_110_97_109_101_100:string_22_99_108_111_110_101_45_112_114_111_99_101_115_115_45_101_110_118_45_108_105_115_116:decls:stdlib.clone:stdlib.clone/gen-clone-named(type_struct_16_stdlibZ2eprocess14_ProcessEnvList;string_22_99_108_111_110_101_45_112_114_111_99_101_115_115_45_101_110_118_45_108_105_115_116)
+decl	function:stdlib.process/clone-process-env-policy	function	stdlib/process.tl	214	1	ordinary	stdlib.clone/gen-clone-named	clone-process-env-policy	generated:string_14_115_116_100_108_105_98_46_112_114_111_99_101_115_115:string_28_115_116_100_108_105_98_46_99_108_111_110_101_47_103_101_110_45_99_108_111_110_101_45_110_97_109_101_100:string_24_99_108_111_110_101_45_112_114_111_99_101_115_115_45_101_110_118_45_112_111_108_105_99_121:decls:stdlib.clone:stdlib.clone/gen-clone-named(type_enum_16_stdlibZ2eprocess16_ProcessEnvPolicy;string_24_99_108_111_110_101_45_112_114_111_99_101_115_115_45_101_110_118_45_112_111_108_105_99_121)
+decl	function:stdlib.process/clone-process-error	function	stdlib/process.tl	218	1	ordinary	stdlib.clone/gen-clone-named	clone-process-error	generated:string_14_115_116_100_108_105_98_46_112_114_111_99_101_115_115:string_28_115_116_100_108_105_98_46_99_108_111_110_101_47_103_101_110_45_99_108_111_110_101_45_110_97_109_101_100:string_19_99_108_111_110_101_45_112_114_111_99_101_115_115_45_101_114_114_111_114:decls:stdlib.clone:stdlib.clone/gen-clone-named(type_enum_16_stdlibZ2eprocess12_ProcessError;string_19_99_108_111_110_101_45_112_114_111_99_101_115_115_45_101_114_114_111_114)
+decl	function:stdlib.process/clone-process-maybe-string	function	stdlib/process.tl	212	1	ordinary	stdlib.clone/gen-clone-named	clone-process-maybe-string	generated:string_14_115_116_100_108_105_98_46_112_114_111_99_101_115_115:string_28_115_116_100_108_105_98_46_99_108_111_110_101_47_103_101_110_45_99_108_111_110_101_45_110_97_109_101_100:string_26_99_108_111_110_101_45_112_114_111_99_101_115_115_45_109_97_121_98_101_45_115_116_114_105_110_103:decls:stdlib.clone:stdlib.clone/gen-clone-named(type_enum_16_stdlibZ2eprocess18_ProcessMaybeString;string_26_99_108_111_110_101_45_112_114_111_99_101_115_115_45_109_97_121_98_101_45_115_116_114_105_110_103)
+decl	function:stdlib.process/clone-process-string-list	function	stdlib/process.tl	208	1	ordinary	stdlib.clone/gen-clone-named	clone-process-string-list	generated:string_14_115_116_100_108_105_98_46_112_114_111_99_101_115_115:string_28_115_116_100_108_105_98_46_99_108_111_110_101_47_103_101_110_45_99_108_111_110_101_45_110_97_109_101_100:string_25_99_108_111_110_101_45_112_114_111_99_101_115_115_45_115_116_114_105_110_103_45_108_105_115_116:decls:stdlib.clone:stdlib.clone/gen-clone-named(type_struct_16_stdlibZ2eprocess17_ProcessStringList;string_25_99_108_111_110_101_45_112_114_111_99_101_115_115_45_115_116_114_105_110_103_45_108_105_115_116)
+decl	function:stdlib.process/command	function	stdlib/process.tl	651	1	ordinary	-	-	-
+decl	function:stdlib.process/command-argv	function	stdlib/process.tl	838	1	ordinary	-	-	-
+decl	function:stdlib.process/command-cwd	function	stdlib/process.tl	842	1	ordinary	-	-	-
+decl	function:stdlib.process/command-env	function	stdlib/process.tl	848	1	ordinary	-	-	-
+decl	function:stdlib.process/command-env-exact?	function	stdlib/process.tl	856	1	ordinary	-	-	-
+decl	function:stdlib.process/command-env-policy	function	stdlib/process.tl	852	1	ordinary	-	-	-
+decl	function:stdlib.process/command-executable	function	stdlib/process.tl	834	1	ordinary	-	-	-
+decl	function:stdlib.process/command-from-argv-vec	function	stdlib/process.tl	663	1	ordinary	-	-	-
+decl	function:stdlib.process/command-full	function	stdlib/process.tl	713	1	ordinary	-	-	-
+decl	function:stdlib.process/command-launch-validation-error	function	stdlib/process.tl	1207	1	ordinary	-	-	-
+decl	function:stdlib.process/command-stdin	function	stdlib/process.tl	862	1	ordinary	-	-	-
+decl	function:stdlib.process/command-valid?	function	stdlib/process.tl	1256	1	ordinary	-	-	-
+decl	function:stdlib.process/command-validation-error	function	stdlib/process.tl	1228	1	ordinary	-	-	-
+decl	function:stdlib.process/command-with-arg	function	stdlib/process.tl	667	1	ordinary	-	-	-
+decl	function:stdlib.process/command-with-args	function	stdlib/process.tl	678	1	ordinary	-	-	-
+decl	function:stdlib.process/command-with-args-vec	function	stdlib/process.tl	706	1	ordinary	-	-	-
+decl	function:stdlib.process/command-with-argv-vec	function	stdlib/process.tl	692	1	ordinary	-	-	-
+decl	function:stdlib.process/command-with-cwd	function	stdlib/process.tl	722	1	ordinary	-	-	-
+decl	function:stdlib.process/command-with-env	function	stdlib/process.tl	734	1	ordinary	-	-	-
+decl	function:stdlib.process/command-with-env-list	function	stdlib/process.tl	749	1	ordinary	-	-	-
+decl	function:stdlib.process/command-with-env-unsets	function	stdlib/process.tl	763	1	ordinary	-	-	-
+decl	function:stdlib.process/command-with-env-vec	function	stdlib/process.tl	809	1	ordinary	-	-	-
+decl	function:stdlib.process/command-with-exact-env	function	stdlib/process.tl	787	1	ordinary	-	-	-
+decl	function:stdlib.process/command-with-exact-env-list	function	stdlib/process.tl	773	1	ordinary	-	-	-
+decl	function:stdlib.process/command-with-exact-env-vec	function	stdlib/process.tl	802	1	ordinary	-	-	-
+decl	function:stdlib.process/command-with-stdin	function	stdlib/process.tl	817	1	ordinary	-	-	-
+decl	function:stdlib.process/command-with-stdout-to-stderr	function	stdlib/process.tl	829	1	ordinary	-	-	-
+decl	function:stdlib.process/cwd	function	stdlib/process.tl	646	1	ordinary	-	-	-
+decl	function:stdlib.process/env-cons	function	stdlib/process.tl	483	1	ordinary	-	-	-
+decl	function:stdlib.process/env-copy-into	function	stdlib/process.tl	325	1	ordinary	-	-	-
+decl	function:stdlib.process/env-count	function	stdlib/process.tl	471	1	ordinary	-	-	-
+decl	function:stdlib.process/env-empty	function	stdlib/process.tl	467	1	ordinary	-	-	-
+decl	function:stdlib.process/env-exact-validation-error-from	function	stdlib/process.tl	1088	1	ordinary	-	-	-
+decl	function:stdlib.process/env-name-ref	function	stdlib/process.tl	312	1	ordinary	-	-	-
+decl	function:stdlib.process/env-name-repeated-after?	function	stdlib/process.tl	1074	1	ordinary	-	-	-
+decl	function:stdlib.process/env-name-same?	function	stdlib/process.tl	1067	1	ordinary	-	-	-
+decl	function:stdlib.process/env-policy-validation-error	function	stdlib/process.tl	1128	1	ordinary	-	-	-
+decl	function:stdlib.process/env-step	function	stdlib/process.tl	342	1	ordinary	-	-	-
+decl	function:stdlib.process/env-step-name	function	stdlib/process.tl	367	1	ordinary	-	-	-
+decl	function:stdlib.process/env-step-present?	function	stdlib/process.tl	363	1	ordinary	-	-	-
+decl	function:stdlib.process/env-step-rest	function	stdlib/process.tl	376	1	ordinary	-	-	-
+decl	function:stdlib.process/env-step-value	function	stdlib/process.tl	371	1	ordinary	-	-	-
+decl	function:stdlib.process/env-storage-valid?	function	stdlib/process.tl	476	1	ordinary	-	-	-
+decl	function:stdlib.process/env-unsets-validation-error	function	stdlib/process.tl	1110	1	ordinary	-	-	-
+decl	function:stdlib.process/env-validation-error	function	stdlib/process.tl	1060	1	ordinary	-	-	-
+decl	function:stdlib.process/env-validation-error-from	function	stdlib/process.tl	1036	1	ordinary	-	-	-
+decl	function:stdlib.process/env-value-ref	function	stdlib/process.tl	318	1	ordinary	-	-	-
+decl	function:stdlib.process/env-vec-append!	function	stdlib/process.tl	553	1	ordinary	-	-	-
+decl	function:stdlib.process/env-vec-count	function	stdlib/process.tl	534	1	ordinary	-	-	-
+decl	function:stdlib.process/env-vec-names	function	stdlib/process.tl	508	1	ordinary	-	-	-
+decl	function:stdlib.process/env-vec-new	function	stdlib/process.tl	528	1	ordinary	-	-	-
+decl	function:stdlib.process/env-vec-storage-valid?	function	stdlib/process.tl	539	1	ordinary	-	-	-
+decl	function:stdlib.process/env-vec-to-list	function	stdlib/process.tl	579	1	ordinary	-	-	-
+decl	function:stdlib.process/env-vec-to-list-fill	function	stdlib/process.tl	565	1	ordinary	-	-	-
+decl	function:stdlib.process/env-vec-valid?	function	stdlib/process.tl	628	1	ordinary	-	-	-
+decl	function:stdlib.process/env-vec-validation-error	function	stdlib/process.tl	619	1	ordinary	-	-	-
+decl	function:stdlib.process/env-vec-validation-error-from	function	stdlib/process.tl	590	1	ordinary	-	-	-
+decl	function:stdlib.process/env-vec-values	function	stdlib/process.tl	512	1	ordinary	-	-	-
+decl	function:stdlib.process/env-vec-with-capacity	function	stdlib/process.tl	517	1	ordinary	-	-	-
+decl	function:stdlib.process/error-from-runtime-kind	function	stdlib/process.tl	1278	1	ordinary	-	-	-
+decl	function:stdlib.process/error-invalid-command?	function	stdlib/process.tl	991	1	ordinary	-	-	-
+decl	function:stdlib.process/error-message	function	stdlib/process.tl	983	1	ordinary	-	-	-
+decl	function:stdlib.process/error-normalize	function	stdlib/process.tl	979	1	ordinary	-	-	-
+decl	function:stdlib.process/error-spawn-failed?	function	stdlib/process.tl	997	1	ordinary	-	-	-
+decl	function:stdlib.process/error-unsupported?	function	stdlib/process.tl	1009	1	ordinary	-	-	-
+decl	function:stdlib.process/error-wait-failed?	function	stdlib/process.tl	1003	1	ordinary	-	-	-
+decl	function:stdlib.process/executable-path-absolute?	function	stdlib/process.tl	1142	1	ordinary	-	-	-
+decl	function:stdlib.process/inherit	function	stdlib/process.tl	1418	1	ordinary	-	-	-
+decl	function:stdlib.process/linux-exec-args-error	function	stdlib/process.tl	1164	1	ordinary	-	-	-
+decl	function:stdlib.process/linux-exec-env-error	function	stdlib/process.tl	1185	1	ordinary	-	-	-
+decl	function:stdlib.process/maybe-string-info	function	stdlib/process.tl	380	1	ordinary	-	-	-
+decl	function:stdlib.process/maybe-string-info-present?	function	stdlib/process.tl	386	1	ordinary	-	-	-
+decl	function:stdlib.process/maybe-string-info-value	function	stdlib/process.tl	390	1	ordinary	-	-	-
+decl	function:stdlib.process/no-cwd	function	stdlib/process.tl	642	1	ordinary	-	-	-
+decl	function:stdlib.process/no-stdin	function	stdlib/process.tl	634	1	ordinary	-	-	-
+decl	function:stdlib.process/output	function	stdlib/process.tl	1403	1	ordinary	-	-	-
+decl	function:stdlib.process/output-error-public	function	stdlib/process.tl	1266	1	ordinary	-	-	-
+decl	function:stdlib.process/output-from-runtime	function	stdlib/process.tl	1366	1	ordinary	-	-	-
+decl	function:stdlib.process/output-mask-shared-writes	function	stdlib/process.tl	1410	3	ordinary	-	-	-
+decl	function:stdlib.process/output-ok-public	function	stdlib/process.tl	1262	1	ordinary	-	-	-
+decl	function:stdlib.process/output-status	function	stdlib/process.tl	874	1	ordinary	-	-	-
+decl	function:stdlib.process/output-stderr	function	stdlib/process.tl	882	1	ordinary	-	-	-
+decl	function:stdlib.process/output-stdout	function	stdlib/process.tl	878	1	ordinary	-	-	-
+decl	function:stdlib.process/output-with-creation-mask	function	stdlib/process.tl	1386	1	ordinary	-	-	-
 decl	function:stdlib.process/process-checked-count-add	function	stdlib/process.tl	79	1	ordinary	-	-	-
-decl	function:stdlib.process/process-child-authority-cleanup	function	stdlib/process.tl	148	1	ordinary	-	-	-
+decl	function:stdlib.process/process-child-authority-cleanup	function	stdlib/process.tl	153	1	ordinary	-	-	-
 decl	function:stdlib.process/process-count-min	function	stdlib/process.tl	72	1	ordinary	-	-	-
-decl	function:stdlib.process/result-child-normalize	function	stdlib/process.tl	891	1	ordinary	-	-	-
-decl	function:stdlib.process/result-error-message-or	function	stdlib/process.tl	947	1	ordinary	-	-	-
-decl	function:stdlib.process/result-invalid-command?	function	stdlib/process.tl	941	1	ordinary	-	-	-
-decl	function:stdlib.process/result-output-eq?	function	stdlib/process.tl	913	1	ordinary	-	-	-
-decl	function:stdlib.process/result-output-normalize	function	stdlib/process.tl	886	1	ordinary	-	-	-
-decl	function:stdlib.process/result-status-or	function	stdlib/process.tl	907	1	ordinary	-	-	-
-decl	function:stdlib.process/result-stderr-nonempty?	function	stdlib/process.tl	928	1	ordinary	-	-	-
-decl	function:stdlib.process/result-success?	function	stdlib/process.tl	895	1	ordinary	-	-	-
-decl	function:stdlib.process/run	function	stdlib/process.tl	1336	1	ordinary	-	-	-
-decl	function:stdlib.process/runtime-args	function	stdlib/process.tl	1206	1	ordinary	-	-	-
-decl	function:stdlib.process/runtime-args-from	function	stdlib/process.tl	1194	1	ordinary	-	-	-
-decl	function:stdlib.process/runtime-command	function	stdlib/process.tl	1250	1	ordinary	-	-	-
-decl	function:stdlib.process/runtime-command-env	function	stdlib/process.tl	1235	1	ordinary	-	-	-
-decl	function:stdlib.process/runtime-env	function	stdlib/process.tl	1225	1	ordinary	-	-	-
-decl	function:stdlib.process/runtime-env-from	function	stdlib/process.tl	1210	1	ordinary	-	-	-
-decl	function:stdlib.process/runtime-maybe-string	function	stdlib/process.tl	1229	1	ordinary	-	-	-
-decl	function:stdlib.process/start	function	stdlib/process.tl	1346	1	ordinary	-	-	-
-decl	function:stdlib.process/start-bounded	function	stdlib/process.tl	1451	1	ordinary	-	-	-
-decl	function:stdlib.process/start-contained	function	stdlib/process.tl	1367	1	ordinary	-	-	-
-decl	function:stdlib.process/start-test-harness	function	stdlib/process.tl	1478	3	unsafe	-	-	-
-decl	function:stdlib.process/stdin-string	function	stdlib/process.tl	633	1	ordinary	-	-	-
-decl	function:stdlib.process/string-contains-char?	function	stdlib/process.tl	490	1	ordinary	-	-	-
-decl	function:stdlib.process/string-step	function	stdlib/process.tl	275	1	ordinary	-	-	-
-decl	function:stdlib.process/string-step-present?	function	stdlib/process.tl	294	1	ordinary	-	-	-
-decl	function:stdlib.process/string-step-rest	function	stdlib/process.tl	303	1	ordinary	-	-	-
-decl	function:stdlib.process/string-step-value	function	stdlib/process.tl	298	1	ordinary	-	-	-
-decl	function:stdlib.process/success?	function	stdlib/process.tl	881	1	ordinary	-	-	-
-decl	function:stdlib.process/terminate-and-wait	function	stdlib/process.tl	1412	1	ordinary	-	-	-
-decl	function:stdlib.process/terminate-and-wait-capture	function	stdlib/process.tl	1538	1	ordinary	-	-	-
-decl	function:stdlib.process/test-assert	function	stdlib/process.tl	1554	1	ordinary	-	-	-
-decl	function:stdlib.process/test-assert-env-head	function	stdlib/process.tl	1570	1	ordinary	-	-	-
-decl	function:stdlib.process/test-assert-env-list2	function	stdlib/process.tl	1579	1	ordinary	-	-	-
-decl	function:stdlib.process/test-assert-i64-eq	function	stdlib/process.tl	1560	1	ordinary	-	-	-
-decl	function:stdlib.process/test-assert-string-eq	function	stdlib/process.tl	1564	1	ordinary	-	-	-
-decl	function:stdlib.process/test-env-dense-api	function	stdlib/process.tl	1593	1	ordinary	-	-	-
-decl	function:stdlib.process/test-fail	function	stdlib/process.tl	1549	1	ordinary	-	-	-
-decl	function:stdlib.process/wait	function	stdlib/process.tl	1381	1	ordinary	-	-	-
-decl	function:stdlib.process/wait-for	function	stdlib/process.tl	1391	1	ordinary	-	-	-
-decl	function:stdlib.process/wait-for-capture	function	stdlib/process.tl	1521	1	ordinary	-	-	-
-decl	struct:stdlib.process/ProcessCaptureLimits	struct	stdlib/process.tl	173	1	ordinary	-	-	-
-decl	struct:stdlib.process/ProcessCapturedOutput	struct	stdlib/process.tl	240	1	ordinary	-	-	-
-decl	struct:stdlib.process/ProcessChild	struct	stdlib/process.tl	156	1	ordinary	-	-	-
-decl	struct:stdlib.process/ProcessCommand	struct	stdlib/process.tl	131	1	ordinary	-	-	-
+decl	function:stdlib.process/result-child-normalize	function	stdlib/process.tl	896	1	ordinary	-	-	-
+decl	function:stdlib.process/result-error-message-or	function	stdlib/process.tl	952	1	ordinary	-	-	-
+decl	function:stdlib.process/result-invalid-command?	function	stdlib/process.tl	946	1	ordinary	-	-	-
+decl	function:stdlib.process/result-output-eq?	function	stdlib/process.tl	918	1	ordinary	-	-	-
+decl	function:stdlib.process/result-output-normalize	function	stdlib/process.tl	891	1	ordinary	-	-	-
+decl	function:stdlib.process/result-status-or	function	stdlib/process.tl	912	1	ordinary	-	-	-
+decl	function:stdlib.process/result-stderr-nonempty?	function	stdlib/process.tl	933	1	ordinary	-	-	-
+decl	function:stdlib.process/result-success?	function	stdlib/process.tl	900	1	ordinary	-	-	-
+decl	function:stdlib.process/run	function	stdlib/process.tl	1429	1	ordinary	-	-	-
+decl	function:stdlib.process/runtime-args	function	stdlib/process.tl	1299	1	ordinary	-	-	-
+decl	function:stdlib.process/runtime-args-from	function	stdlib/process.tl	1287	1	ordinary	-	-	-
+decl	function:stdlib.process/runtime-command	function	stdlib/process.tl	1343	1	ordinary	-	-	-
+decl	function:stdlib.process/runtime-command-env	function	stdlib/process.tl	1328	1	ordinary	-	-	-
+decl	function:stdlib.process/runtime-env	function	stdlib/process.tl	1318	1	ordinary	-	-	-
+decl	function:stdlib.process/runtime-env-from	function	stdlib/process.tl	1303	1	ordinary	-	-	-
+decl	function:stdlib.process/runtime-maybe-string	function	stdlib/process.tl	1322	1	ordinary	-	-	-
+decl	function:stdlib.process/start	function	stdlib/process.tl	1441	1	ordinary	-	-	-
+decl	function:stdlib.process/start-bounded	function	stdlib/process.tl	1546	1	ordinary	-	-	-
+decl	function:stdlib.process/start-contained	function	stdlib/process.tl	1462	1	ordinary	-	-	-
+decl	function:stdlib.process/start-test-harness	function	stdlib/process.tl	1573	3	unsafe	-	-	-
+decl	function:stdlib.process/stdin-string	function	stdlib/process.tl	638	1	ordinary	-	-	-
+decl	function:stdlib.process/string-contains-char?	function	stdlib/process.tl	495	1	ordinary	-	-	-
+decl	function:stdlib.process/string-step	function	stdlib/process.tl	280	1	ordinary	-	-	-
+decl	function:stdlib.process/string-step-present?	function	stdlib/process.tl	299	1	ordinary	-	-	-
+decl	function:stdlib.process/string-step-rest	function	stdlib/process.tl	308	1	ordinary	-	-	-
+decl	function:stdlib.process/string-step-value	function	stdlib/process.tl	303	1	ordinary	-	-	-
+decl	function:stdlib.process/success?	function	stdlib/process.tl	886	1	ordinary	-	-	-
+decl	function:stdlib.process/terminate-and-wait	function	stdlib/process.tl	1507	1	ordinary	-	-	-
+decl	function:stdlib.process/terminate-and-wait-capture	function	stdlib/process.tl	1633	1	ordinary	-	-	-
+decl	function:stdlib.process/test-assert	function	stdlib/process.tl	1649	1	ordinary	-	-	-
+decl	function:stdlib.process/test-assert-env-head	function	stdlib/process.tl	1665	1	ordinary	-	-	-
+decl	function:stdlib.process/test-assert-env-list2	function	stdlib/process.tl	1674	1	ordinary	-	-	-
+decl	function:stdlib.process/test-assert-i64-eq	function	stdlib/process.tl	1655	1	ordinary	-	-	-
+decl	function:stdlib.process/test-assert-string-eq	function	stdlib/process.tl	1659	1	ordinary	-	-	-
+decl	function:stdlib.process/test-env-dense-api	function	stdlib/process.tl	1688	1	ordinary	-	-	-
+decl	function:stdlib.process/test-fail	function	stdlib/process.tl	1644	1	ordinary	-	-	-
+decl	function:stdlib.process/wait	function	stdlib/process.tl	1476	1	ordinary	-	-	-
+decl	function:stdlib.process/wait-for	function	stdlib/process.tl	1486	1	ordinary	-	-	-
+decl	function:stdlib.process/wait-for-capture	function	stdlib/process.tl	1616	1	ordinary	-	-	-
+decl	function:stdlib.process/windows-path-separator?	function	stdlib/process.tl	1159	1	ordinary	-	-	-
+decl	struct:stdlib.process/ProcessCaptureLimits	struct	stdlib/process.tl	178	1	ordinary	-	-	-
+decl	struct:stdlib.process/ProcessCapturedOutput	struct	stdlib/process.tl	245	1	ordinary	-	-	-
+decl	struct:stdlib.process/ProcessChild	struct	stdlib/process.tl	161	1	ordinary	-	-	-
+decl	struct:stdlib.process/ProcessCommand	struct	stdlib/process.tl	136	1	ordinary	-	-	-
 decl	struct:stdlib.process/ProcessEnvList	struct	stdlib/process.tl	57	1	ordinary	-	-	-
 decl	struct:stdlib.process/ProcessEnvStep	struct	stdlib/process.tl	105	1	ordinary	-	-	-
 decl	struct:stdlib.process/ProcessEnvVec	struct	stdlib/process.tl	92	1	ordinary	-	-	-
 decl	struct:stdlib.process/ProcessMaybeStringInfo	struct	stdlib/process.tl	113	1	ordinary	-	-	-
-decl	struct:stdlib.process/ProcessOutput	struct	stdlib/process.tl	141	1	ordinary	-	-	-
+decl	struct:stdlib.process/ProcessOutput	struct	stdlib/process.tl	146	1	ordinary	-	-	-
 decl	struct:stdlib.process/ProcessStringList	struct	stdlib/process.tl	44	1	ordinary	-	-	-
 decl	struct:stdlib.process/ProcessStringStep	struct	stdlib/process.tl	98	1	ordinary	-	-	-
-decl	value:stdlib.process/process-exact-env-max-bytes	value	stdlib/process.tl	127	1	ordinary	-	-	-
+decl	value:stdlib.process/process-exact-env-max-bytes	value	stdlib/process.tl	132	1	ordinary	-	-	-
+decl	value:stdlib.process/process-linux-exec-string-max-bytes	value	stdlib/process.tl	127	1	ordinary	-	-	-
 decl	value:stdlib.process/process-storage-max-count	value	stdlib/process.tl	63	1	ordinary	-	-	-
 decl	value:stdlib.process/process-storage-max-string-bytes	value	stdlib/process.tl	68	1	ordinary	-	-	-
 operation	function:stdlib.process/apply-capture-limits	surface:begin
@@ -562,6 +578,8 @@ operation	function:stdlib.process/clone-process-string-list	surface:array-length
 operation	function:stdlib.process/clone-process-string-list	surface:array-ref
 operation	function:stdlib.process/clone-process-string-list	surface:begin
 operation	function:stdlib.process/clone-process-string-list	surface:while
+operation	function:stdlib.process/command-launch-validation-error	surface:if
+operation	function:stdlib.process/command-launch-validation-error	surface:not
 operation	function:stdlib.process/command-validation-error	surface:>
 operation	function:stdlib.process/command-validation-error	surface:if
 operation	function:stdlib.process/command-validation-error	surface:string-length
@@ -654,8 +672,31 @@ operation	function:stdlib.process/env-vec-with-capacity	surface:>
 operation	function:stdlib.process/env-vec-with-capacity	surface:if
 operation	function:stdlib.process/error-from-runtime-kind	surface:=
 operation	function:stdlib.process/error-from-runtime-kind	surface:if
+operation	function:stdlib.process/executable-path-absolute?	surface:=
+operation	function:stdlib.process/executable-path-absolute?	surface:>
+operation	function:stdlib.process/executable-path-absolute?	surface:if
+operation	function:stdlib.process/executable-path-absolute?	surface:string-length
+operation	function:stdlib.process/executable-path-absolute?	surface:string-ref
 operation	function:stdlib.process/inherit	surface:if
 operation	function:stdlib.process/inherit	surface:unsafe
+operation	function:stdlib.process/linux-exec-args-error	surface:+
+operation	function:stdlib.process/linux-exec-args-error	surface:<
+operation	function:stdlib.process/linux-exec-args-error	surface:>=
+operation	function:stdlib.process/linux-exec-args-error	surface:array-ref
+operation	function:stdlib.process/linux-exec-args-error	surface:begin
+operation	function:stdlib.process/linux-exec-args-error	surface:if
+operation	function:stdlib.process/linux-exec-args-error	surface:not
+operation	function:stdlib.process/linux-exec-args-error	surface:string-length
+operation	function:stdlib.process/linux-exec-args-error	surface:while
+operation	function:stdlib.process/linux-exec-env-error	surface:+
+operation	function:stdlib.process/linux-exec-env-error	surface:<
+operation	function:stdlib.process/linux-exec-env-error	surface:>
+operation	function:stdlib.process/linux-exec-env-error	surface:array-ref
+operation	function:stdlib.process/linux-exec-env-error	surface:begin
+operation	function:stdlib.process/linux-exec-env-error	surface:if
+operation	function:stdlib.process/linux-exec-env-error	surface:not
+operation	function:stdlib.process/linux-exec-env-error	surface:string-length
+operation	function:stdlib.process/linux-exec-env-error	surface:while
 operation	function:stdlib.process/output-from-runtime	surface:if
 operation	function:stdlib.process/output-with-creation-mask	surface:begin
 operation	function:stdlib.process/output-with-creation-mask	surface:if
@@ -735,6 +776,8 @@ operation	function:stdlib.process/wait-for	surface:unsafe
 operation	function:stdlib.process/wait-for-capture	surface:<
 operation	function:stdlib.process/wait-for-capture	surface:if
 operation	function:stdlib.process/wait-for-capture	surface:unsafe
+operation	function:stdlib.process/windows-path-separator?	surface:=
+operation	function:stdlib.process/windows-path-separator?	surface:if
 reaches-operation	function:stdlib.process/apply-capture-limits	surface:!=
 reaches-operation	function:stdlib.process/apply-capture-limits	surface:%
 reaches-operation	function:stdlib.process/apply-capture-limits	surface:*
@@ -1116,6 +1159,30 @@ reaches-operation	function:stdlib.process/command-from-argv-vec	surface:string-l
 reaches-operation	function:stdlib.process/command-from-argv-vec	surface:syscall
 reaches-operation	function:stdlib.process/command-from-argv-vec	surface:unsafe
 reaches-operation	function:stdlib.process/command-from-argv-vec	surface:while
+reaches-operation	function:stdlib.process/command-launch-validation-error	surface:+
+reaches-operation	function:stdlib.process/command-launch-validation-error	surface:-
+reaches-operation	function:stdlib.process/command-launch-validation-error	surface:<
+reaches-operation	function:stdlib.process/command-launch-validation-error	surface:<=
+reaches-operation	function:stdlib.process/command-launch-validation-error	surface:=
+reaches-operation	function:stdlib.process/command-launch-validation-error	surface:>
+reaches-operation	function:stdlib.process/command-launch-validation-error	surface:>=
+reaches-operation	function:stdlib.process/command-launch-validation-error	surface:__tl_string_length
+reaches-operation	function:stdlib.process/command-launch-validation-error	surface:array-length
+reaches-operation	function:stdlib.process/command-launch-validation-error	surface:array-ref
+reaches-operation	function:stdlib.process/command-launch-validation-error	surface:begin
+reaches-operation	function:stdlib.process/command-launch-validation-error	surface:if
+reaches-operation	function:stdlib.process/command-launch-validation-error	surface:not
+reaches-operation	function:stdlib.process/command-launch-validation-error	surface:ptr->int
+reaches-operation	function:stdlib.process/command-launch-validation-error	surface:ptr-cast
+reaches-operation	function:stdlib.process/command-launch-validation-error	surface:ptr-offset
+reaches-operation	function:stdlib.process/command-launch-validation-error	surface:ptr-read
+reaches-operation	function:stdlib.process/command-launch-validation-error	surface:return
+reaches-operation	function:stdlib.process/command-launch-validation-error	surface:shr
+reaches-operation	function:stdlib.process/command-launch-validation-error	surface:string-data
+reaches-operation	function:stdlib.process/command-launch-validation-error	surface:string-length
+reaches-operation	function:stdlib.process/command-launch-validation-error	surface:string-ref
+reaches-operation	function:stdlib.process/command-launch-validation-error	surface:unsafe
+reaches-operation	function:stdlib.process/command-launch-validation-error	surface:while
 reaches-operation	function:stdlib.process/command-valid?	surface:+
 reaches-operation	function:stdlib.process/command-valid?	surface:-
 reaches-operation	function:stdlib.process/command-valid?	surface:<
@@ -1804,6 +1871,11 @@ reaches-operation	function:stdlib.process/env-vec-with-capacity	surface:unsafe
 reaches-operation	function:stdlib.process/env-vec-with-capacity	surface:while
 reaches-operation	function:stdlib.process/error-from-runtime-kind	surface:=
 reaches-operation	function:stdlib.process/error-from-runtime-kind	surface:if
+reaches-operation	function:stdlib.process/executable-path-absolute?	surface:=
+reaches-operation	function:stdlib.process/executable-path-absolute?	surface:>
+reaches-operation	function:stdlib.process/executable-path-absolute?	surface:if
+reaches-operation	function:stdlib.process/executable-path-absolute?	surface:string-length
+reaches-operation	function:stdlib.process/executable-path-absolute?	surface:string-ref
 reaches-operation	function:stdlib.process/inherit	surface:!=
 reaches-operation	function:stdlib.process/inherit	surface:*
 reaches-operation	function:stdlib.process/inherit	surface:+
@@ -1848,6 +1920,26 @@ reaches-operation	function:stdlib.process/inherit	surface:string-ref
 reaches-operation	function:stdlib.process/inherit	surface:syscall
 reaches-operation	function:stdlib.process/inherit	surface:unsafe
 reaches-operation	function:stdlib.process/inherit	surface:while
+reaches-operation	function:stdlib.process/linux-exec-args-error	surface:+
+reaches-operation	function:stdlib.process/linux-exec-args-error	surface:<
+reaches-operation	function:stdlib.process/linux-exec-args-error	surface:>=
+reaches-operation	function:stdlib.process/linux-exec-args-error	surface:array-length
+reaches-operation	function:stdlib.process/linux-exec-args-error	surface:array-ref
+reaches-operation	function:stdlib.process/linux-exec-args-error	surface:begin
+reaches-operation	function:stdlib.process/linux-exec-args-error	surface:if
+reaches-operation	function:stdlib.process/linux-exec-args-error	surface:not
+reaches-operation	function:stdlib.process/linux-exec-args-error	surface:string-length
+reaches-operation	function:stdlib.process/linux-exec-args-error	surface:while
+reaches-operation	function:stdlib.process/linux-exec-env-error	surface:+
+reaches-operation	function:stdlib.process/linux-exec-env-error	surface:<
+reaches-operation	function:stdlib.process/linux-exec-env-error	surface:>
+reaches-operation	function:stdlib.process/linux-exec-env-error	surface:array-length
+reaches-operation	function:stdlib.process/linux-exec-env-error	surface:array-ref
+reaches-operation	function:stdlib.process/linux-exec-env-error	surface:begin
+reaches-operation	function:stdlib.process/linux-exec-env-error	surface:if
+reaches-operation	function:stdlib.process/linux-exec-env-error	surface:not
+reaches-operation	function:stdlib.process/linux-exec-env-error	surface:string-length
+reaches-operation	function:stdlib.process/linux-exec-env-error	surface:while
 reaches-operation	function:stdlib.process/output	surface:!=
 reaches-operation	function:stdlib.process/output	surface:*
 reaches-operation	function:stdlib.process/output	surface:+
@@ -2870,6 +2962,8 @@ reaches-operation	function:stdlib.process/wait-for-capture	surface:string-from-b
 reaches-operation	function:stdlib.process/wait-for-capture	surface:syscall
 reaches-operation	function:stdlib.process/wait-for-capture	surface:unsafe
 reaches-operation	function:stdlib.process/wait-for-capture	surface:while
+reaches-operation	function:stdlib.process/windows-path-separator?	surface:=
+reaches-operation	function:stdlib.process/windows-path-separator?	surface:if
 scc	enum:stdlib.process/ProcessCaptureExceedAction	enum:stdlib.process/ProcessCaptureExceedAction
 scc	enum:stdlib.process/ProcessCaptureFailure	enum:stdlib.process/ProcessCaptureFailure
 scc	enum:stdlib.process/ProcessCaptureSizeResult	enum:stdlib.process/ProcessCaptureSizeResult
@@ -2918,6 +3012,7 @@ scc	function:stdlib.process/command-env-policy	function:stdlib.process/command-e
 scc	function:stdlib.process/command-executable	function:stdlib.process/command-executable
 scc	function:stdlib.process/command-from-argv-vec	function:stdlib.process/command-from-argv-vec
 scc	function:stdlib.process/command-full	function:stdlib.process/command-full
+scc	function:stdlib.process/command-launch-validation-error	function:stdlib.process/command-launch-validation-error
 scc	function:stdlib.process/command-stdin	function:stdlib.process/command-stdin
 scc	function:stdlib.process/command-valid?	function:stdlib.process/command-valid?
 scc	function:stdlib.process/command-validation-error	function:stdlib.process/command-validation-error
@@ -2974,7 +3069,10 @@ scc	function:stdlib.process/error-normalize	function:stdlib.process/error-normal
 scc	function:stdlib.process/error-spawn-failed?	function:stdlib.process/error-spawn-failed?
 scc	function:stdlib.process/error-unsupported?	function:stdlib.process/error-unsupported?
 scc	function:stdlib.process/error-wait-failed?	function:stdlib.process/error-wait-failed?
+scc	function:stdlib.process/executable-path-absolute?	function:stdlib.process/executable-path-absolute?
 scc	function:stdlib.process/inherit	function:stdlib.process/inherit
+scc	function:stdlib.process/linux-exec-args-error	function:stdlib.process/linux-exec-args-error
+scc	function:stdlib.process/linux-exec-env-error	function:stdlib.process/linux-exec-env-error
 scc	function:stdlib.process/maybe-string-info	function:stdlib.process/maybe-string-info
 scc	function:stdlib.process/maybe-string-info-present?	function:stdlib.process/maybe-string-info-present?
 scc	function:stdlib.process/maybe-string-info-value	function:stdlib.process/maybe-string-info-value
@@ -3031,6 +3129,7 @@ scc	function:stdlib.process/test-fail	function:stdlib.process/test-fail
 scc	function:stdlib.process/wait	function:stdlib.process/wait
 scc	function:stdlib.process/wait-for	function:stdlib.process/wait-for
 scc	function:stdlib.process/wait-for-capture	function:stdlib.process/wait-for-capture
+scc	function:stdlib.process/windows-path-separator?	function:stdlib.process/windows-path-separator?
 scc	struct:stdlib.process/ProcessCaptureLimits	struct:stdlib.process/ProcessCaptureLimits
 scc	struct:stdlib.process/ProcessCapturedOutput	struct:stdlib.process/ProcessCapturedOutput
 scc	struct:stdlib.process/ProcessChild	struct:stdlib.process/ProcessChild
@@ -3043,6 +3142,7 @@ scc	struct:stdlib.process/ProcessOutput	struct:stdlib.process/ProcessOutput
 scc	struct:stdlib.process/ProcessStringList	struct:stdlib.process/ProcessStringList
 scc	struct:stdlib.process/ProcessStringStep	struct:stdlib.process/ProcessStringStep
 scc	value:stdlib.process/process-exact-env-max-bytes	value:stdlib.process/process-exact-env-max-bytes
+scc	value:stdlib.process/process-linux-exec-string-max-bytes	value:stdlib.process/process-linux-exec-string-max-bytes
 scc	value:stdlib.process/process-storage-max-count	value:stdlib.process/process-storage-max-count
 scc	value:stdlib.process/process-storage-max-string-bytes	value:stdlib.process/process-storage-max-string-bytes
 unresolved-call	function:stdlib.process/apply-capture-limits	unknown#1
@@ -3053,6 +3153,10 @@ unresolved-call	function:stdlib.process/command-validation-error	function:stdlib
 unresolved-call	function:stdlib.process/env-exact-validation-error-from	function:stdlib.string/string-length
 unresolved-call	function:stdlib.process/env-validation-error-from	function:stdlib.string/string-length
 unresolved-call	function:stdlib.process/env-vec-validation-error-from	function:stdlib.string/string-length
+unresolved-call	function:stdlib.process/executable-path-absolute?	function:stdlib.string/string-length
+unresolved-call	function:stdlib.process/executable-path-absolute?	function:stdlib.string/string-ref
+unresolved-call	function:stdlib.process/linux-exec-args-error	function:stdlib.string/string-length
+unresolved-call	function:stdlib.process/linux-exec-env-error	function:stdlib.string/string-length
 unresolved-call	function:stdlib.process/result-stderr-nonempty?	function:stdlib.string/string-length
 unresolved-call	function:stdlib.process/string-contains-char?	function:stdlib.string/string-length
 unresolved-call	function:stdlib.process/string-contains-char?	function:stdlib.string/string-ref
@@ -3134,6 +3238,7 @@ blocked-call-closure	function:stdlib.process/child-from-runtime	unknown
 blocked-call-closure	function:stdlib.process/child-result-error-message-or	unknown
 blocked-call-closure	function:stdlib.process/child-result-invalid-command?	unknown
 blocked-call-closure	function:stdlib.process/command-from-argv-vec	unknown
+blocked-call-closure	function:stdlib.process/command-launch-validation-error	unknown
 blocked-call-closure	function:stdlib.process/command-valid?	unknown
 blocked-call-closure	function:stdlib.process/command-validation-error	unknown
 blocked-call-closure	function:stdlib.process/command-with-arg	unknown
@@ -3159,7 +3264,10 @@ blocked-call-closure	function:stdlib.process/env-vec-valid?	unknown
 blocked-call-closure	function:stdlib.process/env-vec-validation-error	unknown
 blocked-call-closure	function:stdlib.process/env-vec-validation-error-from	unknown
 blocked-call-closure	function:stdlib.process/env-vec-with-capacity	unknown
+blocked-call-closure	function:stdlib.process/executable-path-absolute?	unknown
 blocked-call-closure	function:stdlib.process/inherit	unknown
+blocked-call-closure	function:stdlib.process/linux-exec-args-error	unknown
+blocked-call-closure	function:stdlib.process/linux-exec-env-error	unknown
 blocked-call-closure	function:stdlib.process/output	unknown
 blocked-call-closure	function:stdlib.process/output-with-creation-mask	unknown
 blocked-call-closure	function:stdlib.process/process-checked-count-add	unknown
@@ -3227,9 +3335,11 @@ call	function:stdlib.process/command-env-policy	function:stdlib.process/clone-pr
 call	function:stdlib.process/command-executable	function:stdlib.string/copy
 call	function:stdlib.process/command-from-argv-vec	function:stdlib.process/args-from-string-vec
 call	function:stdlib.process/command-from-argv-vec	function:stdlib.process/command
+call	function:stdlib.process/command-launch-validation-error	function:stdlib.process/env-policy-validation-error
+call	function:stdlib.process/command-launch-validation-error	function:stdlib.process/executable-path-absolute?
 call	function:stdlib.process/command-valid?	function:stdlib.process/command-validation-error
 call	function:stdlib.process/command-validation-error	function:stdlib.process/args-validation-error
-call	function:stdlib.process/command-validation-error	function:stdlib.process/env-policy-validation-error
+call	function:stdlib.process/command-validation-error	function:stdlib.process/command-launch-validation-error
 call	function:stdlib.process/command-validation-error	function:stdlib.process/string-contains-char?
 call	function:stdlib.process/command-validation-error	function:stdlib.string/eq
 call	function:stdlib.process/command-with-arg	function:stdlib.process/args-append
@@ -3320,6 +3430,7 @@ call	function:stdlib.process/error-message	function:stdlib.process/error-normali
 call	function:stdlib.process/error-spawn-failed?	function:stdlib.process/error-normalize
 call	function:stdlib.process/error-unsupported?	function:stdlib.process/error-normalize
 call	function:stdlib.process/error-wait-failed?	function:stdlib.process/error-normalize
+call	function:stdlib.process/executable-path-absolute?	function:stdlib.process/windows-path-separator?
 call	function:stdlib.process/inherit	function:stdlib.process/command-validation-error
 call	function:stdlib.process/inherit	function:stdlib.process/error-from-runtime-kind
 call	function:stdlib.process/inherit	function:stdlib.process/maybe-string-info
@@ -3328,6 +3439,8 @@ call	function:stdlib.process/inherit	function:stdlib.process/output-error-public
 call	function:stdlib.process/inherit	function:stdlib.process/output-from-runtime
 call	function:stdlib.process/inherit	function:stdlib.process/runtime-command
 call	function:stdlib.process/inherit	function:stdlib.process_runtime/tl_process_inherit
+call	function:stdlib.process/linux-exec-args-error	function:stdlib.process/args-count
+call	function:stdlib.process/linux-exec-env-error	function:stdlib.process/env-count
 call	function:stdlib.process/output	function:stdlib.process/output-with-creation-mask
 call	function:stdlib.process/output-from-runtime	function:stdlib.process/error-from-runtime-kind
 call	function:stdlib.process/output-from-runtime	function:stdlib.process/output-error-public
@@ -3449,178 +3562,184 @@ call	function:stdlib.process/wait-for	function:stdlib.process/output-from-runtim
 call	function:stdlib.process/wait-for	function:stdlib.process_runtime/process-runtime-wait-for
 call	function:stdlib.process/wait-for-capture	function:stdlib.process/capture-wait-from-runtime
 call	function:stdlib.process/wait-for-capture	function:stdlib.process_runtime/process-runtime-wait-capture
-decl	enum:stdlib.process/ProcessCaptureExceedAction	enum	stdlib/process.tl	169	1	ordinary	-	-	-
-decl	enum:stdlib.process/ProcessCaptureFailure	enum	stdlib/process.tl	248	1	ordinary	-	-	-
-decl	enum:stdlib.process/ProcessCaptureSizeResult	enum	stdlib/process.tl	257	1	ordinary	-	-	-
-decl	enum:stdlib.process/ProcessCaptureWaitResult	enum	stdlib/process.tl	265	1	ordinary	-	-	-
+decl	enum:stdlib.process/ProcessCaptureExceedAction	enum	stdlib/process.tl	174	1	ordinary	-	-	-
+decl	enum:stdlib.process/ProcessCaptureFailure	enum	stdlib/process.tl	253	1	ordinary	-	-	-
+decl	enum:stdlib.process/ProcessCaptureSizeResult	enum	stdlib/process.tl	262	1	ordinary	-	-	-
+decl	enum:stdlib.process/ProcessCaptureWaitResult	enum	stdlib/process.tl	270	1	ordinary	-	-	-
 decl	enum:stdlib.process/ProcessEnvPolicy	enum	stdlib/process.tl	120	1	ordinary	-	-	-
-decl	enum:stdlib.process/ProcessError	enum	stdlib/process.tl	162	1	ordinary	-	-	-
+decl	enum:stdlib.process/ProcessError	enum	stdlib/process.tl	167	1	ordinary	-	-	-
 decl	enum:stdlib.process/ProcessMaybeString	enum	stdlib/process.tl	48	1	ordinary	-	-	-
-decl	enum:stdlib.process/ProcessWaitResult	enum	stdlib/process.tl	230	1	ordinary	-	-	-
-decl	enum:stdlib.process/ResultProcessCaptureLimits	enum	stdlib/process.tl	179	1	ordinary	-	-	-
-decl	enum:stdlib.process/ResultProcessChild	enum	stdlib/process.tl	222	1	ordinary	-	-	-
-decl	enum:stdlib.process/ResultProcessOutput	enum	stdlib/process.tl	216	1	ordinary	-	-	-
-decl	function:stdlib.process/apply-capture-limits	function	stdlib/process.tl	1457	1	ordinary	-	-	-
-decl	function:stdlib.process/args-append	function	stdlib/process.tl	436	1	ordinary	-	-	-
-decl	function:stdlib.process/args-cons	function	stdlib/process.tl	419	1	ordinary	-	-	-
-decl	function:stdlib.process/args-copy-into	function	stdlib/process.tl	405	1	ordinary	-	-	-
-decl	function:stdlib.process/args-count	function	stdlib/process.tl	395	1	ordinary	-	-	-
-decl	function:stdlib.process/args-empty	function	stdlib/process.tl	391	1	ordinary	-	-	-
-decl	function:stdlib.process/args-from-string-vec	function	stdlib/process.tl	448	1	ordinary	-	-	-
-decl	function:stdlib.process/args-ref	function	stdlib/process.tl	399	1	ordinary	-	-	-
-decl	function:stdlib.process/args-single	function	stdlib/process.tl	429	1	ordinary	-	-	-
-decl	function:stdlib.process/args-validation-error	function	stdlib/process.tl	1025	1	ordinary	-	-	-
-decl	function:stdlib.process/args-validation-error-from	function	stdlib/process.tl	1010	1	ordinary	-	-	-
-decl	function:stdlib.process/capture-failure-from-runtime	function	stdlib/process.tl	1419	1	ordinary	-	-	-
-decl	function:stdlib.process/capture-limits	function	stdlib/process.tl	186	1	ordinary	-	-	-
-decl	function:stdlib.process/capture-sizes	function	stdlib/process.tl	1440	1	ordinary	-	-	-
-decl	function:stdlib.process/capture-wait-from-runtime	function	stdlib/process.tl	1499	1	ordinary	-	-	-
-decl	function:stdlib.process/captured-output-from-runtime	function	stdlib/process.tl	1494	1	ordinary	-	-	-
-decl	function:stdlib.process/child-error-public	function	stdlib/process.tl	1181	1	ordinary	-	-	-
-decl	function:stdlib.process/child-from-runtime	function	stdlib/process.tl	1283	1	ordinary	-	-	-
-decl	function:stdlib.process/child-ok-public	function	stdlib/process.tl	1177	1	ordinary	-	-	-
-decl	function:stdlib.process/child-result-error-message-or	function	stdlib/process.tl	963	1	ordinary	-	-	-
-decl	function:stdlib.process/child-result-invalid-command?	function	stdlib/process.tl	955	1	ordinary	-	-	-
-decl	function:stdlib.process/child-started?	function	stdlib/process.tl	901	1	ordinary	-	-	-
-decl	function:stdlib.process/clone-process-command	function	stdlib/process.tl	211	1	ordinary	stdlib.clone/gen-clone-named	clone-process-command	generated:string_14_115_116_100_108_105_98_46_112_114_111_99_101_115_115:string_28_115_116_100_108_105_98_46_99_108_111_110_101_47_103_101_110_45_99_108_111_110_101_45_110_97_109_101_100:string_21_99_108_111_110_101_45_112_114_111_99_101_115_115_45_99_111_109_109_97_110_100:decls:stdlib.clone:stdlib.clone/gen-clone-named(type_struct_16_stdlibZ2eprocess14_ProcessCommand;string_21_99_108_111_110_101_45_112_114_111_99_101_115_115_45_99_111_109_109_97_110_100)
-decl	function:stdlib.process/clone-process-env-list	function	stdlib/process.tl	205	1	ordinary	stdlib.clone/gen-clone-named	clone-process-env-list	generated:string_14_115_116_100_108_105_98_46_112_114_111_99_101_115_115:string_28_115_116_100_108_105_98_46_99_108_111_110_101_47_103_101_110_45_99_108_111_110_101_45_110_97_109_101_100:string_22_99_108_111_110_101_45_112_114_111_99_101_115_115_45_101_110_118_45_108_105_115_116:decls:stdlib.clone:stdlib.clone/gen-clone-named(type_struct_16_stdlibZ2eprocess14_ProcessEnvList;string_22_99_108_111_110_101_45_112_114_111_99_101_115_115_45_101_110_118_45_108_105_115_116)
-decl	function:stdlib.process/clone-process-env-policy	function	stdlib/process.tl	209	1	ordinary	stdlib.clone/gen-clone-named	clone-process-env-policy	generated:string_14_115_116_100_108_105_98_46_112_114_111_99_101_115_115:string_28_115_116_100_108_105_98_46_99_108_111_110_101_47_103_101_110_45_99_108_111_110_101_45_110_97_109_101_100:string_24_99_108_111_110_101_45_112_114_111_99_101_115_115_45_101_110_118_45_112_111_108_105_99_121:decls:stdlib.clone:stdlib.clone/gen-clone-named(type_enum_16_stdlibZ2eprocess16_ProcessEnvPolicy;string_24_99_108_111_110_101_45_112_114_111_99_101_115_115_45_101_110_118_45_112_111_108_105_99_121)
-decl	function:stdlib.process/clone-process-error	function	stdlib/process.tl	213	1	ordinary	stdlib.clone/gen-clone-named	clone-process-error	generated:string_14_115_116_100_108_105_98_46_112_114_111_99_101_115_115:string_28_115_116_100_108_105_98_46_99_108_111_110_101_47_103_101_110_45_99_108_111_110_101_45_110_97_109_101_100:string_19_99_108_111_110_101_45_112_114_111_99_101_115_115_45_101_114_114_111_114:decls:stdlib.clone:stdlib.clone/gen-clone-named(type_enum_16_stdlibZ2eprocess12_ProcessError;string_19_99_108_111_110_101_45_112_114_111_99_101_115_115_45_101_114_114_111_114)
-decl	function:stdlib.process/clone-process-maybe-string	function	stdlib/process.tl	207	1	ordinary	stdlib.clone/gen-clone-named	clone-process-maybe-string	generated:string_14_115_116_100_108_105_98_46_112_114_111_99_101_115_115:string_28_115_116_100_108_105_98_46_99_108_111_110_101_47_103_101_110_45_99_108_111_110_101_45_110_97_109_101_100:string_26_99_108_111_110_101_45_112_114_111_99_101_115_115_45_109_97_121_98_101_45_115_116_114_105_110_103:decls:stdlib.clone:stdlib.clone/gen-clone-named(type_enum_16_stdlibZ2eprocess18_ProcessMaybeString;string_26_99_108_111_110_101_45_112_114_111_99_101_115_115_45_109_97_121_98_101_45_115_116_114_105_110_103)
-decl	function:stdlib.process/clone-process-string-list	function	stdlib/process.tl	203	1	ordinary	stdlib.clone/gen-clone-named	clone-process-string-list	generated:string_14_115_116_100_108_105_98_46_112_114_111_99_101_115_115:string_28_115_116_100_108_105_98_46_99_108_111_110_101_47_103_101_110_45_99_108_111_110_101_45_110_97_109_101_100:string_25_99_108_111_110_101_45_112_114_111_99_101_115_115_45_115_116_114_105_110_103_45_108_105_115_116:decls:stdlib.clone:stdlib.clone/gen-clone-named(type_struct_16_stdlibZ2eprocess17_ProcessStringList;string_25_99_108_111_110_101_45_112_114_111_99_101_115_115_45_115_116_114_105_110_103_45_108_105_115_116)
-decl	function:stdlib.process/command	function	stdlib/process.tl	646	1	ordinary	-	-	-
-decl	function:stdlib.process/command-argv	function	stdlib/process.tl	833	1	ordinary	-	-	-
-decl	function:stdlib.process/command-cwd	function	stdlib/process.tl	837	1	ordinary	-	-	-
-decl	function:stdlib.process/command-env	function	stdlib/process.tl	843	1	ordinary	-	-	-
-decl	function:stdlib.process/command-env-exact?	function	stdlib/process.tl	851	1	ordinary	-	-	-
-decl	function:stdlib.process/command-env-policy	function	stdlib/process.tl	847	1	ordinary	-	-	-
-decl	function:stdlib.process/command-executable	function	stdlib/process.tl	829	1	ordinary	-	-	-
-decl	function:stdlib.process/command-from-argv-vec	function	stdlib/process.tl	658	1	ordinary	-	-	-
-decl	function:stdlib.process/command-full	function	stdlib/process.tl	708	1	ordinary	-	-	-
-decl	function:stdlib.process/command-stdin	function	stdlib/process.tl	857	1	ordinary	-	-	-
-decl	function:stdlib.process/command-valid?	function	stdlib/process.tl	1163	1	ordinary	-	-	-
-decl	function:stdlib.process/command-validation-error	function	stdlib/process.tl	1135	1	ordinary	-	-	-
-decl	function:stdlib.process/command-with-arg	function	stdlib/process.tl	662	1	ordinary	-	-	-
-decl	function:stdlib.process/command-with-args	function	stdlib/process.tl	673	1	ordinary	-	-	-
-decl	function:stdlib.process/command-with-args-vec	function	stdlib/process.tl	701	1	ordinary	-	-	-
-decl	function:stdlib.process/command-with-argv-vec	function	stdlib/process.tl	687	1	ordinary	-	-	-
-decl	function:stdlib.process/command-with-cwd	function	stdlib/process.tl	717	1	ordinary	-	-	-
-decl	function:stdlib.process/command-with-env	function	stdlib/process.tl	729	1	ordinary	-	-	-
-decl	function:stdlib.process/command-with-env-list	function	stdlib/process.tl	744	1	ordinary	-	-	-
-decl	function:stdlib.process/command-with-env-unsets	function	stdlib/process.tl	758	1	ordinary	-	-	-
-decl	function:stdlib.process/command-with-env-vec	function	stdlib/process.tl	804	1	ordinary	-	-	-
-decl	function:stdlib.process/command-with-exact-env	function	stdlib/process.tl	782	1	ordinary	-	-	-
-decl	function:stdlib.process/command-with-exact-env-list	function	stdlib/process.tl	768	1	ordinary	-	-	-
-decl	function:stdlib.process/command-with-exact-env-vec	function	stdlib/process.tl	797	1	ordinary	-	-	-
-decl	function:stdlib.process/command-with-stdin	function	stdlib/process.tl	812	1	ordinary	-	-	-
-decl	function:stdlib.process/command-with-stdout-to-stderr	function	stdlib/process.tl	824	1	ordinary	-	-	-
-decl	function:stdlib.process/cwd	function	stdlib/process.tl	641	1	ordinary	-	-	-
-decl	function:stdlib.process/env-cons	function	stdlib/process.tl	478	1	ordinary	-	-	-
-decl	function:stdlib.process/env-copy-into	function	stdlib/process.tl	320	1	ordinary	-	-	-
-decl	function:stdlib.process/env-count	function	stdlib/process.tl	466	1	ordinary	-	-	-
-decl	function:stdlib.process/env-empty	function	stdlib/process.tl	462	1	ordinary	-	-	-
-decl	function:stdlib.process/env-exact-validation-error-from	function	stdlib/process.tl	1083	1	ordinary	-	-	-
-decl	function:stdlib.process/env-name-ref	function	stdlib/process.tl	307	1	ordinary	-	-	-
-decl	function:stdlib.process/env-name-repeated-after?	function	stdlib/process.tl	1069	1	ordinary	-	-	-
-decl	function:stdlib.process/env-name-same?	function	stdlib/process.tl	1062	1	ordinary	-	-	-
-decl	function:stdlib.process/env-policy-validation-error	function	stdlib/process.tl	1123	1	ordinary	-	-	-
-decl	function:stdlib.process/env-step	function	stdlib/process.tl	337	1	ordinary	-	-	-
-decl	function:stdlib.process/env-step-name	function	stdlib/process.tl	362	1	ordinary	-	-	-
-decl	function:stdlib.process/env-step-present?	function	stdlib/process.tl	358	1	ordinary	-	-	-
-decl	function:stdlib.process/env-step-rest	function	stdlib/process.tl	371	1	ordinary	-	-	-
-decl	function:stdlib.process/env-step-value	function	stdlib/process.tl	366	1	ordinary	-	-	-
-decl	function:stdlib.process/env-storage-valid?	function	stdlib/process.tl	471	1	ordinary	-	-	-
-decl	function:stdlib.process/env-unsets-validation-error	function	stdlib/process.tl	1105	1	ordinary	-	-	-
-decl	function:stdlib.process/env-validation-error	function	stdlib/process.tl	1055	1	ordinary	-	-	-
-decl	function:stdlib.process/env-validation-error-from	function	stdlib/process.tl	1031	1	ordinary	-	-	-
-decl	function:stdlib.process/env-value-ref	function	stdlib/process.tl	313	1	ordinary	-	-	-
-decl	function:stdlib.process/env-vec-append!	function	stdlib/process.tl	548	1	ordinary	-	-	-
-decl	function:stdlib.process/env-vec-count	function	stdlib/process.tl	529	1	ordinary	-	-	-
-decl	function:stdlib.process/env-vec-names	function	stdlib/process.tl	503	1	ordinary	-	-	-
-decl	function:stdlib.process/env-vec-new	function	stdlib/process.tl	523	1	ordinary	-	-	-
-decl	function:stdlib.process/env-vec-storage-valid?	function	stdlib/process.tl	534	1	ordinary	-	-	-
-decl	function:stdlib.process/env-vec-to-list	function	stdlib/process.tl	574	1	ordinary	-	-	-
-decl	function:stdlib.process/env-vec-to-list-fill	function	stdlib/process.tl	560	1	ordinary	-	-	-
-decl	function:stdlib.process/env-vec-valid?	function	stdlib/process.tl	623	1	ordinary	-	-	-
-decl	function:stdlib.process/env-vec-validation-error	function	stdlib/process.tl	614	1	ordinary	-	-	-
-decl	function:stdlib.process/env-vec-validation-error-from	function	stdlib/process.tl	585	1	ordinary	-	-	-
-decl	function:stdlib.process/env-vec-values	function	stdlib/process.tl	507	1	ordinary	-	-	-
-decl	function:stdlib.process/env-vec-with-capacity	function	stdlib/process.tl	512	1	ordinary	-	-	-
-decl	function:stdlib.process/error-from-runtime-kind	function	stdlib/process.tl	1185	1	ordinary	-	-	-
-decl	function:stdlib.process/error-invalid-command?	function	stdlib/process.tl	986	1	ordinary	-	-	-
-decl	function:stdlib.process/error-message	function	stdlib/process.tl	978	1	ordinary	-	-	-
-decl	function:stdlib.process/error-normalize	function	stdlib/process.tl	974	1	ordinary	-	-	-
-decl	function:stdlib.process/error-spawn-failed?	function	stdlib/process.tl	992	1	ordinary	-	-	-
-decl	function:stdlib.process/error-unsupported?	function	stdlib/process.tl	1004	1	ordinary	-	-	-
-decl	function:stdlib.process/error-wait-failed?	function	stdlib/process.tl	998	1	ordinary	-	-	-
-decl	function:stdlib.process/inherit	function	stdlib/process.tl	1325	1	ordinary	-	-	-
-decl	function:stdlib.process/maybe-string-info	function	stdlib/process.tl	375	1	ordinary	-	-	-
-decl	function:stdlib.process/maybe-string-info-present?	function	stdlib/process.tl	381	1	ordinary	-	-	-
-decl	function:stdlib.process/maybe-string-info-value	function	stdlib/process.tl	385	1	ordinary	-	-	-
-decl	function:stdlib.process/no-cwd	function	stdlib/process.tl	637	1	ordinary	-	-	-
-decl	function:stdlib.process/no-stdin	function	stdlib/process.tl	629	1	ordinary	-	-	-
-decl	function:stdlib.process/output	function	stdlib/process.tl	1310	1	ordinary	-	-	-
-decl	function:stdlib.process/output-error-public	function	stdlib/process.tl	1173	1	ordinary	-	-	-
-decl	function:stdlib.process/output-from-runtime	function	stdlib/process.tl	1273	1	ordinary	-	-	-
-decl	function:stdlib.process/output-ok-public	function	stdlib/process.tl	1169	1	ordinary	-	-	-
-decl	function:stdlib.process/output-status	function	stdlib/process.tl	869	1	ordinary	-	-	-
-decl	function:stdlib.process/output-stderr	function	stdlib/process.tl	877	1	ordinary	-	-	-
-decl	function:stdlib.process/output-stdout	function	stdlib/process.tl	873	1	ordinary	-	-	-
-decl	function:stdlib.process/output-with-creation-mask	function	stdlib/process.tl	1293	1	ordinary	-	-	-
+decl	enum:stdlib.process/ProcessWaitResult	enum	stdlib/process.tl	235	1	ordinary	-	-	-
+decl	enum:stdlib.process/ResultProcessCaptureLimits	enum	stdlib/process.tl	184	1	ordinary	-	-	-
+decl	enum:stdlib.process/ResultProcessChild	enum	stdlib/process.tl	227	1	ordinary	-	-	-
+decl	enum:stdlib.process/ResultProcessOutput	enum	stdlib/process.tl	221	1	ordinary	-	-	-
+decl	function:stdlib.process/apply-capture-limits	function	stdlib/process.tl	1552	1	ordinary	-	-	-
+decl	function:stdlib.process/args-append	function	stdlib/process.tl	441	1	ordinary	-	-	-
+decl	function:stdlib.process/args-cons	function	stdlib/process.tl	424	1	ordinary	-	-	-
+decl	function:stdlib.process/args-copy-into	function	stdlib/process.tl	410	1	ordinary	-	-	-
+decl	function:stdlib.process/args-count	function	stdlib/process.tl	400	1	ordinary	-	-	-
+decl	function:stdlib.process/args-empty	function	stdlib/process.tl	396	1	ordinary	-	-	-
+decl	function:stdlib.process/args-from-string-vec	function	stdlib/process.tl	453	1	ordinary	-	-	-
+decl	function:stdlib.process/args-ref	function	stdlib/process.tl	404	1	ordinary	-	-	-
+decl	function:stdlib.process/args-single	function	stdlib/process.tl	434	1	ordinary	-	-	-
+decl	function:stdlib.process/args-validation-error	function	stdlib/process.tl	1030	1	ordinary	-	-	-
+decl	function:stdlib.process/args-validation-error-from	function	stdlib/process.tl	1015	1	ordinary	-	-	-
+decl	function:stdlib.process/capture-failure-from-runtime	function	stdlib/process.tl	1514	1	ordinary	-	-	-
+decl	function:stdlib.process/capture-limits	function	stdlib/process.tl	191	1	ordinary	-	-	-
+decl	function:stdlib.process/capture-sizes	function	stdlib/process.tl	1535	1	ordinary	-	-	-
+decl	function:stdlib.process/capture-wait-from-runtime	function	stdlib/process.tl	1594	1	ordinary	-	-	-
+decl	function:stdlib.process/captured-output-from-runtime	function	stdlib/process.tl	1589	1	ordinary	-	-	-
+decl	function:stdlib.process/child-error-public	function	stdlib/process.tl	1274	1	ordinary	-	-	-
+decl	function:stdlib.process/child-from-runtime	function	stdlib/process.tl	1376	1	ordinary	-	-	-
+decl	function:stdlib.process/child-ok-public	function	stdlib/process.tl	1270	1	ordinary	-	-	-
+decl	function:stdlib.process/child-result-error-message-or	function	stdlib/process.tl	968	1	ordinary	-	-	-
+decl	function:stdlib.process/child-result-invalid-command?	function	stdlib/process.tl	960	1	ordinary	-	-	-
+decl	function:stdlib.process/child-started?	function	stdlib/process.tl	906	1	ordinary	-	-	-
+decl	function:stdlib.process/clone-process-command	function	stdlib/process.tl	216	1	ordinary	stdlib.clone/gen-clone-named	clone-process-command	generated:string_14_115_116_100_108_105_98_46_112_114_111_99_101_115_115:string_28_115_116_100_108_105_98_46_99_108_111_110_101_47_103_101_110_45_99_108_111_110_101_45_110_97_109_101_100:string_21_99_108_111_110_101_45_112_114_111_99_101_115_115_45_99_111_109_109_97_110_100:decls:stdlib.clone:stdlib.clone/gen-clone-named(type_struct_16_stdlibZ2eprocess14_ProcessCommand;string_21_99_108_111_110_101_45_112_114_111_99_101_115_115_45_99_111_109_109_97_110_100)
+decl	function:stdlib.process/clone-process-env-list	function	stdlib/process.tl	210	1	ordinary	stdlib.clone/gen-clone-named	clone-process-env-list	generated:string_14_115_116_100_108_105_98_46_112_114_111_99_101_115_115:string_28_115_116_100_108_105_98_46_99_108_111_110_101_47_103_101_110_45_99_108_111_110_101_45_110_97_109_101_100:string_22_99_108_111_110_101_45_112_114_111_99_101_115_115_45_101_110_118_45_108_105_115_116:decls:stdlib.clone:stdlib.clone/gen-clone-named(type_struct_16_stdlibZ2eprocess14_ProcessEnvList;string_22_99_108_111_110_101_45_112_114_111_99_101_115_115_45_101_110_118_45_108_105_115_116)
+decl	function:stdlib.process/clone-process-env-policy	function	stdlib/process.tl	214	1	ordinary	stdlib.clone/gen-clone-named	clone-process-env-policy	generated:string_14_115_116_100_108_105_98_46_112_114_111_99_101_115_115:string_28_115_116_100_108_105_98_46_99_108_111_110_101_47_103_101_110_45_99_108_111_110_101_45_110_97_109_101_100:string_24_99_108_111_110_101_45_112_114_111_99_101_115_115_45_101_110_118_45_112_111_108_105_99_121:decls:stdlib.clone:stdlib.clone/gen-clone-named(type_enum_16_stdlibZ2eprocess16_ProcessEnvPolicy;string_24_99_108_111_110_101_45_112_114_111_99_101_115_115_45_101_110_118_45_112_111_108_105_99_121)
+decl	function:stdlib.process/clone-process-error	function	stdlib/process.tl	218	1	ordinary	stdlib.clone/gen-clone-named	clone-process-error	generated:string_14_115_116_100_108_105_98_46_112_114_111_99_101_115_115:string_28_115_116_100_108_105_98_46_99_108_111_110_101_47_103_101_110_45_99_108_111_110_101_45_110_97_109_101_100:string_19_99_108_111_110_101_45_112_114_111_99_101_115_115_45_101_114_114_111_114:decls:stdlib.clone:stdlib.clone/gen-clone-named(type_enum_16_stdlibZ2eprocess12_ProcessError;string_19_99_108_111_110_101_45_112_114_111_99_101_115_115_45_101_114_114_111_114)
+decl	function:stdlib.process/clone-process-maybe-string	function	stdlib/process.tl	212	1	ordinary	stdlib.clone/gen-clone-named	clone-process-maybe-string	generated:string_14_115_116_100_108_105_98_46_112_114_111_99_101_115_115:string_28_115_116_100_108_105_98_46_99_108_111_110_101_47_103_101_110_45_99_108_111_110_101_45_110_97_109_101_100:string_26_99_108_111_110_101_45_112_114_111_99_101_115_115_45_109_97_121_98_101_45_115_116_114_105_110_103:decls:stdlib.clone:stdlib.clone/gen-clone-named(type_enum_16_stdlibZ2eprocess18_ProcessMaybeString;string_26_99_108_111_110_101_45_112_114_111_99_101_115_115_45_109_97_121_98_101_45_115_116_114_105_110_103)
+decl	function:stdlib.process/clone-process-string-list	function	stdlib/process.tl	208	1	ordinary	stdlib.clone/gen-clone-named	clone-process-string-list	generated:string_14_115_116_100_108_105_98_46_112_114_111_99_101_115_115:string_28_115_116_100_108_105_98_46_99_108_111_110_101_47_103_101_110_45_99_108_111_110_101_45_110_97_109_101_100:string_25_99_108_111_110_101_45_112_114_111_99_101_115_115_45_115_116_114_105_110_103_45_108_105_115_116:decls:stdlib.clone:stdlib.clone/gen-clone-named(type_struct_16_stdlibZ2eprocess17_ProcessStringList;string_25_99_108_111_110_101_45_112_114_111_99_101_115_115_45_115_116_114_105_110_103_45_108_105_115_116)
+decl	function:stdlib.process/command	function	stdlib/process.tl	651	1	ordinary	-	-	-
+decl	function:stdlib.process/command-argv	function	stdlib/process.tl	838	1	ordinary	-	-	-
+decl	function:stdlib.process/command-cwd	function	stdlib/process.tl	842	1	ordinary	-	-	-
+decl	function:stdlib.process/command-env	function	stdlib/process.tl	848	1	ordinary	-	-	-
+decl	function:stdlib.process/command-env-exact?	function	stdlib/process.tl	856	1	ordinary	-	-	-
+decl	function:stdlib.process/command-env-policy	function	stdlib/process.tl	852	1	ordinary	-	-	-
+decl	function:stdlib.process/command-executable	function	stdlib/process.tl	834	1	ordinary	-	-	-
+decl	function:stdlib.process/command-from-argv-vec	function	stdlib/process.tl	663	1	ordinary	-	-	-
+decl	function:stdlib.process/command-full	function	stdlib/process.tl	713	1	ordinary	-	-	-
+decl	function:stdlib.process/command-launch-validation-error	function	stdlib/process.tl	1207	1	ordinary	-	-	-
+decl	function:stdlib.process/command-stdin	function	stdlib/process.tl	862	1	ordinary	-	-	-
+decl	function:stdlib.process/command-valid?	function	stdlib/process.tl	1256	1	ordinary	-	-	-
+decl	function:stdlib.process/command-validation-error	function	stdlib/process.tl	1228	1	ordinary	-	-	-
+decl	function:stdlib.process/command-with-arg	function	stdlib/process.tl	667	1	ordinary	-	-	-
+decl	function:stdlib.process/command-with-args	function	stdlib/process.tl	678	1	ordinary	-	-	-
+decl	function:stdlib.process/command-with-args-vec	function	stdlib/process.tl	706	1	ordinary	-	-	-
+decl	function:stdlib.process/command-with-argv-vec	function	stdlib/process.tl	692	1	ordinary	-	-	-
+decl	function:stdlib.process/command-with-cwd	function	stdlib/process.tl	722	1	ordinary	-	-	-
+decl	function:stdlib.process/command-with-env	function	stdlib/process.tl	734	1	ordinary	-	-	-
+decl	function:stdlib.process/command-with-env-list	function	stdlib/process.tl	749	1	ordinary	-	-	-
+decl	function:stdlib.process/command-with-env-unsets	function	stdlib/process.tl	763	1	ordinary	-	-	-
+decl	function:stdlib.process/command-with-env-vec	function	stdlib/process.tl	809	1	ordinary	-	-	-
+decl	function:stdlib.process/command-with-exact-env	function	stdlib/process.tl	787	1	ordinary	-	-	-
+decl	function:stdlib.process/command-with-exact-env-list	function	stdlib/process.tl	773	1	ordinary	-	-	-
+decl	function:stdlib.process/command-with-exact-env-vec	function	stdlib/process.tl	802	1	ordinary	-	-	-
+decl	function:stdlib.process/command-with-stdin	function	stdlib/process.tl	817	1	ordinary	-	-	-
+decl	function:stdlib.process/command-with-stdout-to-stderr	function	stdlib/process.tl	829	1	ordinary	-	-	-
+decl	function:stdlib.process/cwd	function	stdlib/process.tl	646	1	ordinary	-	-	-
+decl	function:stdlib.process/env-cons	function	stdlib/process.tl	483	1	ordinary	-	-	-
+decl	function:stdlib.process/env-copy-into	function	stdlib/process.tl	325	1	ordinary	-	-	-
+decl	function:stdlib.process/env-count	function	stdlib/process.tl	471	1	ordinary	-	-	-
+decl	function:stdlib.process/env-empty	function	stdlib/process.tl	467	1	ordinary	-	-	-
+decl	function:stdlib.process/env-exact-validation-error-from	function	stdlib/process.tl	1088	1	ordinary	-	-	-
+decl	function:stdlib.process/env-name-ref	function	stdlib/process.tl	312	1	ordinary	-	-	-
+decl	function:stdlib.process/env-name-repeated-after?	function	stdlib/process.tl	1074	1	ordinary	-	-	-
+decl	function:stdlib.process/env-name-same?	function	stdlib/process.tl	1067	1	ordinary	-	-	-
+decl	function:stdlib.process/env-policy-validation-error	function	stdlib/process.tl	1128	1	ordinary	-	-	-
+decl	function:stdlib.process/env-step	function	stdlib/process.tl	342	1	ordinary	-	-	-
+decl	function:stdlib.process/env-step-name	function	stdlib/process.tl	367	1	ordinary	-	-	-
+decl	function:stdlib.process/env-step-present?	function	stdlib/process.tl	363	1	ordinary	-	-	-
+decl	function:stdlib.process/env-step-rest	function	stdlib/process.tl	376	1	ordinary	-	-	-
+decl	function:stdlib.process/env-step-value	function	stdlib/process.tl	371	1	ordinary	-	-	-
+decl	function:stdlib.process/env-storage-valid?	function	stdlib/process.tl	476	1	ordinary	-	-	-
+decl	function:stdlib.process/env-unsets-validation-error	function	stdlib/process.tl	1110	1	ordinary	-	-	-
+decl	function:stdlib.process/env-validation-error	function	stdlib/process.tl	1060	1	ordinary	-	-	-
+decl	function:stdlib.process/env-validation-error-from	function	stdlib/process.tl	1036	1	ordinary	-	-	-
+decl	function:stdlib.process/env-value-ref	function	stdlib/process.tl	318	1	ordinary	-	-	-
+decl	function:stdlib.process/env-vec-append!	function	stdlib/process.tl	553	1	ordinary	-	-	-
+decl	function:stdlib.process/env-vec-count	function	stdlib/process.tl	534	1	ordinary	-	-	-
+decl	function:stdlib.process/env-vec-names	function	stdlib/process.tl	508	1	ordinary	-	-	-
+decl	function:stdlib.process/env-vec-new	function	stdlib/process.tl	528	1	ordinary	-	-	-
+decl	function:stdlib.process/env-vec-storage-valid?	function	stdlib/process.tl	539	1	ordinary	-	-	-
+decl	function:stdlib.process/env-vec-to-list	function	stdlib/process.tl	579	1	ordinary	-	-	-
+decl	function:stdlib.process/env-vec-to-list-fill	function	stdlib/process.tl	565	1	ordinary	-	-	-
+decl	function:stdlib.process/env-vec-valid?	function	stdlib/process.tl	628	1	ordinary	-	-	-
+decl	function:stdlib.process/env-vec-validation-error	function	stdlib/process.tl	619	1	ordinary	-	-	-
+decl	function:stdlib.process/env-vec-validation-error-from	function	stdlib/process.tl	590	1	ordinary	-	-	-
+decl	function:stdlib.process/env-vec-values	function	stdlib/process.tl	512	1	ordinary	-	-	-
+decl	function:stdlib.process/env-vec-with-capacity	function	stdlib/process.tl	517	1	ordinary	-	-	-
+decl	function:stdlib.process/error-from-runtime-kind	function	stdlib/process.tl	1278	1	ordinary	-	-	-
+decl	function:stdlib.process/error-invalid-command?	function	stdlib/process.tl	991	1	ordinary	-	-	-
+decl	function:stdlib.process/error-message	function	stdlib/process.tl	983	1	ordinary	-	-	-
+decl	function:stdlib.process/error-normalize	function	stdlib/process.tl	979	1	ordinary	-	-	-
+decl	function:stdlib.process/error-spawn-failed?	function	stdlib/process.tl	997	1	ordinary	-	-	-
+decl	function:stdlib.process/error-unsupported?	function	stdlib/process.tl	1009	1	ordinary	-	-	-
+decl	function:stdlib.process/error-wait-failed?	function	stdlib/process.tl	1003	1	ordinary	-	-	-
+decl	function:stdlib.process/executable-path-absolute?	function	stdlib/process.tl	1142	1	ordinary	-	-	-
+decl	function:stdlib.process/inherit	function	stdlib/process.tl	1418	1	ordinary	-	-	-
+decl	function:stdlib.process/linux-exec-args-error	function	stdlib/process.tl	1164	1	ordinary	-	-	-
+decl	function:stdlib.process/linux-exec-env-error	function	stdlib/process.tl	1185	1	ordinary	-	-	-
+decl	function:stdlib.process/maybe-string-info	function	stdlib/process.tl	380	1	ordinary	-	-	-
+decl	function:stdlib.process/maybe-string-info-present?	function	stdlib/process.tl	386	1	ordinary	-	-	-
+decl	function:stdlib.process/maybe-string-info-value	function	stdlib/process.tl	390	1	ordinary	-	-	-
+decl	function:stdlib.process/no-cwd	function	stdlib/process.tl	642	1	ordinary	-	-	-
+decl	function:stdlib.process/no-stdin	function	stdlib/process.tl	634	1	ordinary	-	-	-
+decl	function:stdlib.process/output	function	stdlib/process.tl	1403	1	ordinary	-	-	-
+decl	function:stdlib.process/output-error-public	function	stdlib/process.tl	1266	1	ordinary	-	-	-
+decl	function:stdlib.process/output-from-runtime	function	stdlib/process.tl	1366	1	ordinary	-	-	-
+decl	function:stdlib.process/output-ok-public	function	stdlib/process.tl	1262	1	ordinary	-	-	-
+decl	function:stdlib.process/output-status	function	stdlib/process.tl	874	1	ordinary	-	-	-
+decl	function:stdlib.process/output-stderr	function	stdlib/process.tl	882	1	ordinary	-	-	-
+decl	function:stdlib.process/output-stdout	function	stdlib/process.tl	878	1	ordinary	-	-	-
+decl	function:stdlib.process/output-with-creation-mask	function	stdlib/process.tl	1386	1	ordinary	-	-	-
 decl	function:stdlib.process/process-checked-count-add	function	stdlib/process.tl	79	1	ordinary	-	-	-
-decl	function:stdlib.process/process-child-authority-cleanup	function	stdlib/process.tl	148	1	ordinary	-	-	-
+decl	function:stdlib.process/process-child-authority-cleanup	function	stdlib/process.tl	153	1	ordinary	-	-	-
 decl	function:stdlib.process/process-count-min	function	stdlib/process.tl	72	1	ordinary	-	-	-
-decl	function:stdlib.process/result-child-normalize	function	stdlib/process.tl	891	1	ordinary	-	-	-
-decl	function:stdlib.process/result-error-message-or	function	stdlib/process.tl	947	1	ordinary	-	-	-
-decl	function:stdlib.process/result-invalid-command?	function	stdlib/process.tl	941	1	ordinary	-	-	-
-decl	function:stdlib.process/result-output-eq?	function	stdlib/process.tl	913	1	ordinary	-	-	-
-decl	function:stdlib.process/result-output-normalize	function	stdlib/process.tl	886	1	ordinary	-	-	-
-decl	function:stdlib.process/result-status-or	function	stdlib/process.tl	907	1	ordinary	-	-	-
-decl	function:stdlib.process/result-stderr-nonempty?	function	stdlib/process.tl	928	1	ordinary	-	-	-
-decl	function:stdlib.process/result-success?	function	stdlib/process.tl	895	1	ordinary	-	-	-
-decl	function:stdlib.process/run	function	stdlib/process.tl	1336	1	ordinary	-	-	-
-decl	function:stdlib.process/runtime-args	function	stdlib/process.tl	1206	1	ordinary	-	-	-
-decl	function:stdlib.process/runtime-args-from	function	stdlib/process.tl	1194	1	ordinary	-	-	-
-decl	function:stdlib.process/runtime-command	function	stdlib/process.tl	1250	1	ordinary	-	-	-
-decl	function:stdlib.process/runtime-command-env	function	stdlib/process.tl	1235	1	ordinary	-	-	-
-decl	function:stdlib.process/runtime-env	function	stdlib/process.tl	1225	1	ordinary	-	-	-
-decl	function:stdlib.process/runtime-env-from	function	stdlib/process.tl	1210	1	ordinary	-	-	-
-decl	function:stdlib.process/runtime-maybe-string	function	stdlib/process.tl	1229	1	ordinary	-	-	-
-decl	function:stdlib.process/start	function	stdlib/process.tl	1346	1	ordinary	-	-	-
-decl	function:stdlib.process/start-bounded	function	stdlib/process.tl	1451	1	ordinary	-	-	-
-decl	function:stdlib.process/start-contained	function	stdlib/process.tl	1367	1	ordinary	-	-	-
-decl	function:stdlib.process/start-test-harness	function	stdlib/process.tl	1478	3	unsafe	-	-	-
-decl	function:stdlib.process/stdin-string	function	stdlib/process.tl	633	1	ordinary	-	-	-
-decl	function:stdlib.process/string-contains-char?	function	stdlib/process.tl	490	1	ordinary	-	-	-
-decl	function:stdlib.process/string-step	function	stdlib/process.tl	275	1	ordinary	-	-	-
-decl	function:stdlib.process/string-step-present?	function	stdlib/process.tl	294	1	ordinary	-	-	-
-decl	function:stdlib.process/string-step-rest	function	stdlib/process.tl	303	1	ordinary	-	-	-
-decl	function:stdlib.process/string-step-value	function	stdlib/process.tl	298	1	ordinary	-	-	-
-decl	function:stdlib.process/success?	function	stdlib/process.tl	881	1	ordinary	-	-	-
-decl	function:stdlib.process/terminate-and-wait	function	stdlib/process.tl	1412	1	ordinary	-	-	-
-decl	function:stdlib.process/terminate-and-wait-capture	function	stdlib/process.tl	1538	1	ordinary	-	-	-
-decl	function:stdlib.process/test-assert	function	stdlib/process.tl	1554	1	ordinary	-	-	-
-decl	function:stdlib.process/test-assert-env-head	function	stdlib/process.tl	1570	1	ordinary	-	-	-
-decl	function:stdlib.process/test-assert-env-list2	function	stdlib/process.tl	1579	1	ordinary	-	-	-
-decl	function:stdlib.process/test-assert-i64-eq	function	stdlib/process.tl	1560	1	ordinary	-	-	-
-decl	function:stdlib.process/test-assert-string-eq	function	stdlib/process.tl	1564	1	ordinary	-	-	-
-decl	function:stdlib.process/test-env-dense-api	function	stdlib/process.tl	1593	1	ordinary	-	-	-
-decl	function:stdlib.process/test-fail	function	stdlib/process.tl	1549	1	ordinary	-	-	-
-decl	function:stdlib.process/wait	function	stdlib/process.tl	1381	1	ordinary	-	-	-
-decl	function:stdlib.process/wait-for	function	stdlib/process.tl	1391	1	ordinary	-	-	-
-decl	function:stdlib.process/wait-for-capture	function	stdlib/process.tl	1521	1	ordinary	-	-	-
-decl	struct:stdlib.process/ProcessCaptureLimits	struct	stdlib/process.tl	173	1	ordinary	-	-	-
-decl	struct:stdlib.process/ProcessCapturedOutput	struct	stdlib/process.tl	240	1	ordinary	-	-	-
-decl	struct:stdlib.process/ProcessChild	struct	stdlib/process.tl	156	1	ordinary	-	-	-
-decl	struct:stdlib.process/ProcessCommand	struct	stdlib/process.tl	131	1	ordinary	-	-	-
+decl	function:stdlib.process/result-child-normalize	function	stdlib/process.tl	896	1	ordinary	-	-	-
+decl	function:stdlib.process/result-error-message-or	function	stdlib/process.tl	952	1	ordinary	-	-	-
+decl	function:stdlib.process/result-invalid-command?	function	stdlib/process.tl	946	1	ordinary	-	-	-
+decl	function:stdlib.process/result-output-eq?	function	stdlib/process.tl	918	1	ordinary	-	-	-
+decl	function:stdlib.process/result-output-normalize	function	stdlib/process.tl	891	1	ordinary	-	-	-
+decl	function:stdlib.process/result-status-or	function	stdlib/process.tl	912	1	ordinary	-	-	-
+decl	function:stdlib.process/result-stderr-nonempty?	function	stdlib/process.tl	933	1	ordinary	-	-	-
+decl	function:stdlib.process/result-success?	function	stdlib/process.tl	900	1	ordinary	-	-	-
+decl	function:stdlib.process/run	function	stdlib/process.tl	1429	1	ordinary	-	-	-
+decl	function:stdlib.process/runtime-args	function	stdlib/process.tl	1299	1	ordinary	-	-	-
+decl	function:stdlib.process/runtime-args-from	function	stdlib/process.tl	1287	1	ordinary	-	-	-
+decl	function:stdlib.process/runtime-command	function	stdlib/process.tl	1343	1	ordinary	-	-	-
+decl	function:stdlib.process/runtime-command-env	function	stdlib/process.tl	1328	1	ordinary	-	-	-
+decl	function:stdlib.process/runtime-env	function	stdlib/process.tl	1318	1	ordinary	-	-	-
+decl	function:stdlib.process/runtime-env-from	function	stdlib/process.tl	1303	1	ordinary	-	-	-
+decl	function:stdlib.process/runtime-maybe-string	function	stdlib/process.tl	1322	1	ordinary	-	-	-
+decl	function:stdlib.process/start	function	stdlib/process.tl	1441	1	ordinary	-	-	-
+decl	function:stdlib.process/start-bounded	function	stdlib/process.tl	1546	1	ordinary	-	-	-
+decl	function:stdlib.process/start-contained	function	stdlib/process.tl	1462	1	ordinary	-	-	-
+decl	function:stdlib.process/start-test-harness	function	stdlib/process.tl	1573	3	unsafe	-	-	-
+decl	function:stdlib.process/stdin-string	function	stdlib/process.tl	638	1	ordinary	-	-	-
+decl	function:stdlib.process/string-contains-char?	function	stdlib/process.tl	495	1	ordinary	-	-	-
+decl	function:stdlib.process/string-step	function	stdlib/process.tl	280	1	ordinary	-	-	-
+decl	function:stdlib.process/string-step-present?	function	stdlib/process.tl	299	1	ordinary	-	-	-
+decl	function:stdlib.process/string-step-rest	function	stdlib/process.tl	308	1	ordinary	-	-	-
+decl	function:stdlib.process/string-step-value	function	stdlib/process.tl	303	1	ordinary	-	-	-
+decl	function:stdlib.process/success?	function	stdlib/process.tl	886	1	ordinary	-	-	-
+decl	function:stdlib.process/terminate-and-wait	function	stdlib/process.tl	1507	1	ordinary	-	-	-
+decl	function:stdlib.process/terminate-and-wait-capture	function	stdlib/process.tl	1633	1	ordinary	-	-	-
+decl	function:stdlib.process/test-assert	function	stdlib/process.tl	1649	1	ordinary	-	-	-
+decl	function:stdlib.process/test-assert-env-head	function	stdlib/process.tl	1665	1	ordinary	-	-	-
+decl	function:stdlib.process/test-assert-env-list2	function	stdlib/process.tl	1674	1	ordinary	-	-	-
+decl	function:stdlib.process/test-assert-i64-eq	function	stdlib/process.tl	1655	1	ordinary	-	-	-
+decl	function:stdlib.process/test-assert-string-eq	function	stdlib/process.tl	1659	1	ordinary	-	-	-
+decl	function:stdlib.process/test-env-dense-api	function	stdlib/process.tl	1688	1	ordinary	-	-	-
+decl	function:stdlib.process/test-fail	function	stdlib/process.tl	1644	1	ordinary	-	-	-
+decl	function:stdlib.process/wait	function	stdlib/process.tl	1476	1	ordinary	-	-	-
+decl	function:stdlib.process/wait-for	function	stdlib/process.tl	1486	1	ordinary	-	-	-
+decl	function:stdlib.process/wait-for-capture	function	stdlib/process.tl	1616	1	ordinary	-	-	-
+decl	function:stdlib.process/windows-path-separator?	function	stdlib/process.tl	1159	1	ordinary	-	-	-
+decl	struct:stdlib.process/ProcessCaptureLimits	struct	stdlib/process.tl	178	1	ordinary	-	-	-
+decl	struct:stdlib.process/ProcessCapturedOutput	struct	stdlib/process.tl	245	1	ordinary	-	-	-
+decl	struct:stdlib.process/ProcessChild	struct	stdlib/process.tl	161	1	ordinary	-	-	-
+decl	struct:stdlib.process/ProcessCommand	struct	stdlib/process.tl	136	1	ordinary	-	-	-
 decl	struct:stdlib.process/ProcessEnvList	struct	stdlib/process.tl	57	1	ordinary	-	-	-
 decl	struct:stdlib.process/ProcessEnvStep	struct	stdlib/process.tl	105	1	ordinary	-	-	-
 decl	struct:stdlib.process/ProcessEnvVec	struct	stdlib/process.tl	92	1	ordinary	-	-	-
 decl	struct:stdlib.process/ProcessMaybeStringInfo	struct	stdlib/process.tl	113	1	ordinary	-	-	-
-decl	struct:stdlib.process/ProcessOutput	struct	stdlib/process.tl	141	1	ordinary	-	-	-
+decl	struct:stdlib.process/ProcessOutput	struct	stdlib/process.tl	146	1	ordinary	-	-	-
 decl	struct:stdlib.process/ProcessStringList	struct	stdlib/process.tl	44	1	ordinary	-	-	-
 decl	struct:stdlib.process/ProcessStringStep	struct	stdlib/process.tl	98	1	ordinary	-	-	-
-decl	value:stdlib.process/process-exact-env-max-bytes	value	stdlib/process.tl	127	1	ordinary	-	-	-
+decl	value:stdlib.process/process-exact-env-max-bytes	value	stdlib/process.tl	132	1	ordinary	-	-	-
+decl	value:stdlib.process/process-linux-exec-string-max-bytes	value	stdlib/process.tl	127	1	ordinary	-	-	-
 decl	value:stdlib.process/process-storage-max-count	value	stdlib/process.tl	63	1	ordinary	-	-	-
 decl	value:stdlib.process/process-storage-max-string-bytes	value	stdlib/process.tl	68	1	ordinary	-	-	-
 operation	function:stdlib.process/apply-capture-limits	surface:begin
@@ -3690,6 +3809,8 @@ operation	function:stdlib.process/clone-process-string-list	surface:array-length
 operation	function:stdlib.process/clone-process-string-list	surface:array-ref
 operation	function:stdlib.process/clone-process-string-list	surface:begin
 operation	function:stdlib.process/clone-process-string-list	surface:while
+operation	function:stdlib.process/command-launch-validation-error	surface:if
+operation	function:stdlib.process/command-launch-validation-error	surface:not
 operation	function:stdlib.process/command-validation-error	surface:>
 operation	function:stdlib.process/command-validation-error	surface:if
 operation	function:stdlib.process/command-validation-error	surface:string-length
@@ -3783,8 +3904,31 @@ operation	function:stdlib.process/env-vec-with-capacity	surface:>
 operation	function:stdlib.process/env-vec-with-capacity	surface:if
 operation	function:stdlib.process/error-from-runtime-kind	surface:=
 operation	function:stdlib.process/error-from-runtime-kind	surface:if
+operation	function:stdlib.process/executable-path-absolute?	surface:=
+operation	function:stdlib.process/executable-path-absolute?	surface:>
+operation	function:stdlib.process/executable-path-absolute?	surface:if
+operation	function:stdlib.process/executable-path-absolute?	surface:string-length
+operation	function:stdlib.process/executable-path-absolute?	surface:string-ref
 operation	function:stdlib.process/inherit	surface:if
 operation	function:stdlib.process/inherit	surface:unsafe
+operation	function:stdlib.process/linux-exec-args-error	surface:+
+operation	function:stdlib.process/linux-exec-args-error	surface:<
+operation	function:stdlib.process/linux-exec-args-error	surface:>=
+operation	function:stdlib.process/linux-exec-args-error	surface:array-ref
+operation	function:stdlib.process/linux-exec-args-error	surface:begin
+operation	function:stdlib.process/linux-exec-args-error	surface:if
+operation	function:stdlib.process/linux-exec-args-error	surface:not
+operation	function:stdlib.process/linux-exec-args-error	surface:string-length
+operation	function:stdlib.process/linux-exec-args-error	surface:while
+operation	function:stdlib.process/linux-exec-env-error	surface:+
+operation	function:stdlib.process/linux-exec-env-error	surface:<
+operation	function:stdlib.process/linux-exec-env-error	surface:>
+operation	function:stdlib.process/linux-exec-env-error	surface:array-ref
+operation	function:stdlib.process/linux-exec-env-error	surface:begin
+operation	function:stdlib.process/linux-exec-env-error	surface:if
+operation	function:stdlib.process/linux-exec-env-error	surface:not
+operation	function:stdlib.process/linux-exec-env-error	surface:string-length
+operation	function:stdlib.process/linux-exec-env-error	surface:while
 operation	function:stdlib.process/output-from-runtime	surface:if
 operation	function:stdlib.process/output-with-creation-mask	surface:begin
 operation	function:stdlib.process/output-with-creation-mask	surface:if
@@ -3864,6 +4008,8 @@ operation	function:stdlib.process/wait-for	surface:unsafe
 operation	function:stdlib.process/wait-for-capture	surface:<
 operation	function:stdlib.process/wait-for-capture	surface:if
 operation	function:stdlib.process/wait-for-capture	surface:unsafe
+operation	function:stdlib.process/windows-path-separator?	surface:=
+operation	function:stdlib.process/windows-path-separator?	surface:if
 reaches-operation	function:stdlib.process/apply-capture-limits	surface:!=
 reaches-operation	function:stdlib.process/apply-capture-limits	surface:%
 reaches-operation	function:stdlib.process/apply-capture-limits	surface:*
@@ -4256,6 +4402,31 @@ reaches-operation	function:stdlib.process/command-from-argv-vec	surface:string-f
 reaches-operation	function:stdlib.process/command-from-argv-vec	surface:string-length
 reaches-operation	function:stdlib.process/command-from-argv-vec	surface:unsafe
 reaches-operation	function:stdlib.process/command-from-argv-vec	surface:while
+reaches-operation	function:stdlib.process/command-launch-validation-error	surface:+
+reaches-operation	function:stdlib.process/command-launch-validation-error	surface:-
+reaches-operation	function:stdlib.process/command-launch-validation-error	surface:<
+reaches-operation	function:stdlib.process/command-launch-validation-error	surface:<=
+reaches-operation	function:stdlib.process/command-launch-validation-error	surface:=
+reaches-operation	function:stdlib.process/command-launch-validation-error	surface:>
+reaches-operation	function:stdlib.process/command-launch-validation-error	surface:>=
+reaches-operation	function:stdlib.process/command-launch-validation-error	surface:__tl_string_length
+reaches-operation	function:stdlib.process/command-launch-validation-error	surface:array-length
+reaches-operation	function:stdlib.process/command-launch-validation-error	surface:array-ref
+reaches-operation	function:stdlib.process/command-launch-validation-error	surface:begin
+reaches-operation	function:stdlib.process/command-launch-validation-error	surface:cast
+reaches-operation	function:stdlib.process/command-launch-validation-error	surface:if
+reaches-operation	function:stdlib.process/command-launch-validation-error	surface:not
+reaches-operation	function:stdlib.process/command-launch-validation-error	surface:ptr->int
+reaches-operation	function:stdlib.process/command-launch-validation-error	surface:ptr-cast
+reaches-operation	function:stdlib.process/command-launch-validation-error	surface:ptr-offset
+reaches-operation	function:stdlib.process/command-launch-validation-error	surface:ptr-read
+reaches-operation	function:stdlib.process/command-launch-validation-error	surface:return
+reaches-operation	function:stdlib.process/command-launch-validation-error	surface:shr
+reaches-operation	function:stdlib.process/command-launch-validation-error	surface:string-data
+reaches-operation	function:stdlib.process/command-launch-validation-error	surface:string-length
+reaches-operation	function:stdlib.process/command-launch-validation-error	surface:string-ref
+reaches-operation	function:stdlib.process/command-launch-validation-error	surface:unsafe
+reaches-operation	function:stdlib.process/command-launch-validation-error	surface:while
 reaches-operation	function:stdlib.process/command-valid?	surface:+
 reaches-operation	function:stdlib.process/command-valid?	surface:-
 reaches-operation	function:stdlib.process/command-valid?	surface:<
@@ -4978,6 +5149,11 @@ reaches-operation	function:stdlib.process/env-vec-with-capacity	surface:unsafe
 reaches-operation	function:stdlib.process/env-vec-with-capacity	surface:while
 reaches-operation	function:stdlib.process/error-from-runtime-kind	surface:=
 reaches-operation	function:stdlib.process/error-from-runtime-kind	surface:if
+reaches-operation	function:stdlib.process/executable-path-absolute?	surface:=
+reaches-operation	function:stdlib.process/executable-path-absolute?	surface:>
+reaches-operation	function:stdlib.process/executable-path-absolute?	surface:if
+reaches-operation	function:stdlib.process/executable-path-absolute?	surface:string-length
+reaches-operation	function:stdlib.process/executable-path-absolute?	surface:string-ref
 reaches-operation	function:stdlib.process/inherit	surface:!=
 reaches-operation	function:stdlib.process/inherit	surface:*
 reaches-operation	function:stdlib.process/inherit	surface:+
@@ -5025,6 +5201,26 @@ reaches-operation	function:stdlib.process/inherit	surface:string-length
 reaches-operation	function:stdlib.process/inherit	surface:string-ref
 reaches-operation	function:stdlib.process/inherit	surface:unsafe
 reaches-operation	function:stdlib.process/inherit	surface:while
+reaches-operation	function:stdlib.process/linux-exec-args-error	surface:+
+reaches-operation	function:stdlib.process/linux-exec-args-error	surface:<
+reaches-operation	function:stdlib.process/linux-exec-args-error	surface:>=
+reaches-operation	function:stdlib.process/linux-exec-args-error	surface:array-length
+reaches-operation	function:stdlib.process/linux-exec-args-error	surface:array-ref
+reaches-operation	function:stdlib.process/linux-exec-args-error	surface:begin
+reaches-operation	function:stdlib.process/linux-exec-args-error	surface:if
+reaches-operation	function:stdlib.process/linux-exec-args-error	surface:not
+reaches-operation	function:stdlib.process/linux-exec-args-error	surface:string-length
+reaches-operation	function:stdlib.process/linux-exec-args-error	surface:while
+reaches-operation	function:stdlib.process/linux-exec-env-error	surface:+
+reaches-operation	function:stdlib.process/linux-exec-env-error	surface:<
+reaches-operation	function:stdlib.process/linux-exec-env-error	surface:>
+reaches-operation	function:stdlib.process/linux-exec-env-error	surface:array-length
+reaches-operation	function:stdlib.process/linux-exec-env-error	surface:array-ref
+reaches-operation	function:stdlib.process/linux-exec-env-error	surface:begin
+reaches-operation	function:stdlib.process/linux-exec-env-error	surface:if
+reaches-operation	function:stdlib.process/linux-exec-env-error	surface:not
+reaches-operation	function:stdlib.process/linux-exec-env-error	surface:string-length
+reaches-operation	function:stdlib.process/linux-exec-env-error	surface:while
 reaches-operation	function:stdlib.process/output	surface:!=
 reaches-operation	function:stdlib.process/output	surface:*
 reaches-operation	function:stdlib.process/output	surface:+
@@ -6052,6 +6248,8 @@ reaches-operation	function:stdlib.process/wait-for-capture	surface:string-data
 reaches-operation	function:stdlib.process/wait-for-capture	surface:string-from-bytes
 reaches-operation	function:stdlib.process/wait-for-capture	surface:unsafe
 reaches-operation	function:stdlib.process/wait-for-capture	surface:while
+reaches-operation	function:stdlib.process/windows-path-separator?	surface:=
+reaches-operation	function:stdlib.process/windows-path-separator?	surface:if
 scc	enum:stdlib.process/ProcessCaptureExceedAction	enum:stdlib.process/ProcessCaptureExceedAction
 scc	enum:stdlib.process/ProcessCaptureFailure	enum:stdlib.process/ProcessCaptureFailure
 scc	enum:stdlib.process/ProcessCaptureSizeResult	enum:stdlib.process/ProcessCaptureSizeResult
@@ -6100,6 +6298,7 @@ scc	function:stdlib.process/command-env-policy	function:stdlib.process/command-e
 scc	function:stdlib.process/command-executable	function:stdlib.process/command-executable
 scc	function:stdlib.process/command-from-argv-vec	function:stdlib.process/command-from-argv-vec
 scc	function:stdlib.process/command-full	function:stdlib.process/command-full
+scc	function:stdlib.process/command-launch-validation-error	function:stdlib.process/command-launch-validation-error
 scc	function:stdlib.process/command-stdin	function:stdlib.process/command-stdin
 scc	function:stdlib.process/command-valid?	function:stdlib.process/command-valid?
 scc	function:stdlib.process/command-validation-error	function:stdlib.process/command-validation-error
@@ -6156,7 +6355,10 @@ scc	function:stdlib.process/error-normalize	function:stdlib.process/error-normal
 scc	function:stdlib.process/error-spawn-failed?	function:stdlib.process/error-spawn-failed?
 scc	function:stdlib.process/error-unsupported?	function:stdlib.process/error-unsupported?
 scc	function:stdlib.process/error-wait-failed?	function:stdlib.process/error-wait-failed?
+scc	function:stdlib.process/executable-path-absolute?	function:stdlib.process/executable-path-absolute?
 scc	function:stdlib.process/inherit	function:stdlib.process/inherit
+scc	function:stdlib.process/linux-exec-args-error	function:stdlib.process/linux-exec-args-error
+scc	function:stdlib.process/linux-exec-env-error	function:stdlib.process/linux-exec-env-error
 scc	function:stdlib.process/maybe-string-info	function:stdlib.process/maybe-string-info
 scc	function:stdlib.process/maybe-string-info-present?	function:stdlib.process/maybe-string-info-present?
 scc	function:stdlib.process/maybe-string-info-value	function:stdlib.process/maybe-string-info-value
@@ -6212,6 +6414,7 @@ scc	function:stdlib.process/test-fail	function:stdlib.process/test-fail
 scc	function:stdlib.process/wait	function:stdlib.process/wait
 scc	function:stdlib.process/wait-for	function:stdlib.process/wait-for
 scc	function:stdlib.process/wait-for-capture	function:stdlib.process/wait-for-capture
+scc	function:stdlib.process/windows-path-separator?	function:stdlib.process/windows-path-separator?
 scc	struct:stdlib.process/ProcessCaptureLimits	struct:stdlib.process/ProcessCaptureLimits
 scc	struct:stdlib.process/ProcessCapturedOutput	struct:stdlib.process/ProcessCapturedOutput
 scc	struct:stdlib.process/ProcessChild	struct:stdlib.process/ProcessChild
@@ -6224,6 +6427,7 @@ scc	struct:stdlib.process/ProcessOutput	struct:stdlib.process/ProcessOutput
 scc	struct:stdlib.process/ProcessStringList	struct:stdlib.process/ProcessStringList
 scc	struct:stdlib.process/ProcessStringStep	struct:stdlib.process/ProcessStringStep
 scc	value:stdlib.process/process-exact-env-max-bytes	value:stdlib.process/process-exact-env-max-bytes
+scc	value:stdlib.process/process-linux-exec-string-max-bytes	value:stdlib.process/process-linux-exec-string-max-bytes
 scc	value:stdlib.process/process-storage-max-count	value:stdlib.process/process-storage-max-count
 scc	value:stdlib.process/process-storage-max-string-bytes	value:stdlib.process/process-storage-max-string-bytes
 unresolved-call	function:stdlib.process/apply-capture-limits	unknown#1
@@ -6234,6 +6438,10 @@ unresolved-call	function:stdlib.process/command-validation-error	function:stdlib
 unresolved-call	function:stdlib.process/env-exact-validation-error-from	function:stdlib.string/string-length
 unresolved-call	function:stdlib.process/env-validation-error-from	function:stdlib.string/string-length
 unresolved-call	function:stdlib.process/env-vec-validation-error-from	function:stdlib.string/string-length
+unresolved-call	function:stdlib.process/executable-path-absolute?	function:stdlib.string/string-length
+unresolved-call	function:stdlib.process/executable-path-absolute?	function:stdlib.string/string-ref
+unresolved-call	function:stdlib.process/linux-exec-args-error	function:stdlib.string/string-length
+unresolved-call	function:stdlib.process/linux-exec-env-error	function:stdlib.string/string-length
 unresolved-call	function:stdlib.process/result-stderr-nonempty?	function:stdlib.string/string-length
 unresolved-call	function:stdlib.process/string-contains-char?	function:stdlib.string/string-length
 unresolved-call	function:stdlib.process/string-contains-char?	function:stdlib.string/string-ref

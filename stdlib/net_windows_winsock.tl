@@ -104,16 +104,19 @@
 
 ;: A complete validated table or the first candidate error.
 (defenum WinsockTableResult
+  (:must-use)
   (WinsockTableOk WinsockTable)
   (WinsockTableErr WinsockError))
 
 ;: Native socket construction returns the pointer-width descriptor or an error.
 (defenum WinsockSocketResult
+  (:must-use)
   (WinsockSocketOk u64)
   (WinsockSocketErr WinsockError))
 
 ;: Same-process socket duplication reports its native call result.
 (defenum WinsockDuplicateResult
+  (:must-use)
   (WinsockDuplicateOk)
   (WinsockDuplicateErr WinsockError))
 
@@ -447,6 +450,7 @@
 
 ;: Identity queries fail closed on errors, truncation and non-System32 paths.
 (defenum WinsockIdentityResult
+  (:must-use)
   (WinsockIdentityOk)
   (WinsockIdentityQueryFailed)
   (WinsockIdentityWrongModule))
@@ -1207,6 +1211,7 @@
 
 ;: Acquisition transfers one cleanup-owning lease only after successful startup.
 (defenum WinsockAcquireResult
+  (:must-use)
   (:cleanup cleanup-winsock-acquire-result)
   (WinsockAcquired WinsockLease (:owned))
   (WinsockAcquireErr WinsockError))

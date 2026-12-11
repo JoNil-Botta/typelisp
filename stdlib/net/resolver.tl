@@ -30,6 +30,7 @@
 
 ;: A detached, sorted address set or one terminal failure.
 (defenum ResolveResult
+  (:must-use)
   (Resolved policy.Addresses)
   (ResolveFailed ResolveError))
 
@@ -54,11 +55,13 @@
 
 ;: Construction from a prepared snapshot or a bounded preparation failure.
 (defenum OpenResult
+  (:must-use)
   (Opened Resolver)
   (OpenFailed ResolveError))
 
 ;: Publication outcome for a replacement snapshot.
 (defenum ReloadResult
+  (:must-use)
   (Reloaded)
   (ReloadFailed ResolveError))
 
@@ -135,6 +138,7 @@
 
 ;: Whether a question has an answer to combine or must stop the public call.
 (defenum QuestionResult
+  (:must-use)
   (HaveAnswer Answer bool)
   (QuestionMiss)
   (QuestionFailed ResolveError))

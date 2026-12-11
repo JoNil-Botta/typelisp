@@ -387,14 +387,8 @@ function:stdlib.fs/process-id	resource-state	-	-
 function:stdlib.fs/read-dir	lifetime-ownership	-	-
 function:stdlib.fs/read-dir	memory-validity	-	-
 function:stdlib.fs/read-dir	untrusted-input	inline|stdlib/tests/fs_api.tl|fs-api|linux-0	-
-function:stdlib.fs/read-dir-append-entry!	lifetime-ownership	-	-
-function:stdlib.fs/read-dir-append-entry!	memory-validity	-	-
-function:stdlib.fs/read-dir-append-entry!	untrusted-input	-	-
 function:stdlib.fs/read-dir-bytes-string	lifetime-ownership	-	-
 function:stdlib.fs/read-dir-bytes-string	memory-validity	-	-
-function:stdlib.fs/read-dir-dot-entry?	lifetime-ownership	-	-
-function:stdlib.fs/read-dir-dot-entry?	memory-validity	-	-
-function:stdlib.fs/read-dir-dot-entry?	untrusted-input	-	-
 function:stdlib.fs/read-dir-split	lifetime-ownership	-	-
 function:stdlib.fs/read-dir-split	memory-validity	-	-
 function:stdlib.fs/read-dir-split	untrusted-input	-	-

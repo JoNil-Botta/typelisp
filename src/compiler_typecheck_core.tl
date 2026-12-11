@@ -23857,11 +23857,7 @@
               (and
                 (not spawn?)
                 (tc-worker-rewind-owners? ctx)
-                (tc-type-arena-handle?
-                  ctx
-                  (ast.clone-ast-type (& got))
-                  Nil
-                  true))
+                (tc-type-arena-handle? ctx got Nil true))
               (set!
                 summary.arena-owners
                 (tc-name-id-list-add

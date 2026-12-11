@@ -504,10 +504,6 @@
 
 (defstruct CompilerLowerFunctionMemoStorage
   (arena i64)
-  (rtf-generations (__tl_dyn-array i64))
-  (rtf-ids (__tl_dyn-array i64))
-  (rtf-types (__tl_dyn-array ast.AstType))
-  (next-rtf-generation i64)
   (variant-stamps (__tl_dyn-array i64))
   (variant-keys (__tl_dyn-array i64))
   (variant-scrutinee-types (__tl_dyn-array ast.AstType))
@@ -607,7 +603,6 @@
   (inline-next-temp i64)
   (scalar-call-context LowerSpmdScalarCallContext)
   (serialized-row LowerSerializedRow)
-  (rtf-generation i64)
   (variant-generation i64)
   (facts LowerFunctionFacts)
   (debug-scope i64)
@@ -626,10 +621,6 @@
 (define (compiler-lower-function-memo-storage-empty) : CompilerLowerFunctionMemoStorage
   (CompilerLowerFunctionMemoStorage
     (arena.tl_arena_current)
-    (__tl_make-array i64 0)
-    (__tl_make-array i64 0)
-    (__tl_make-array ast.AstType 0)
-    0
     (__tl_make-array i64 0)
     (__tl_make-array i64 0)
     (__tl_make-array ast.AstType 0)
@@ -8923,8 +8914,6 @@
 (define (lower-spmd-inline-empty-helper-stack) : LowerIdSet
   (lower-id-set-empty))
 
-(define tc-rtf-cap : i64
-  65536)
 (define lower-variant-arm-memo-cap : i64
   256)
 
@@ -8997,7 +8986,7 @@
       (compiler-lower-state-function-memo-storage-box state)]
     (if (>
       (array-length
-        (__tl-project-field (__tl-box-place storage-box) rtf-generations))
+        (__tl-project-field (__tl-box-place storage-box) variant-stamps))
       0)
       unit
       (in-arena
@@ -9006,11 +8995,6 @@
             (__tl-project-field (__tl-box-place storage-box) arena)))
         (let
           [storage (&mut (__tl-box-place storage-box))]
-          [rtf-generations : (__tl_dyn-array i64)
-            (__tl_make-array i64 tc-rtf-cap)]
-          [rtf-ids : (__tl_dyn-array i64) (__tl_make-array i64 tc-rtf-cap)]
-          [rtf-types : (__tl_dyn-array ast.AstType)
-            (__tl_make-array ast.AstType tc-rtf-cap)]
           [variant-stamps : (__tl_dyn-array i64)
             (__tl_make-array i64 lower-variant-arm-memo-cap)]
           [variant-keys : (__tl_dyn-array i64)
@@ -9021,13 +9005,8 @@
             (__tl_make-array
               LowerVariantArmResolution
               lower-variant-arm-memo-cap)]
-          (for [index (iterator.range 0 tc-rtf-cap)]
-            (set! (array-ref rtf-generations index) 0))
           (for [index (iterator.range 0 lower-variant-arm-memo-cap)]
             (set! (array-ref variant-stamps index) 0))
-          (set! storage.rtf-generations rtf-generations)
-          (set! storage.rtf-ids rtf-ids)
-          (set! storage.rtf-types rtf-types)
           (set! storage.variant-stamps variant-stamps)
           (set! storage.variant-keys variant-keys)
           (set! storage.variant-scrutinee-types variant-scrutinee-types)
@@ -9052,10 +9031,6 @@
   (let
     [storage-box : (Box CompilerLowerFunctionMemoStorage)
       (compiler-lower-state-function-memo-storage-box owner)]
-    [rtf-generation : i64
-      (+
-        (__tl-project-field (__tl-box-place storage-box) next-rtf-generation)
-        1)]
     [variant-generation : i64
       (+
         (__tl-project-field
@@ -9074,10 +9049,6 @@
         : i64)]
     (__tl-project-set-field
       (__tl-box-place storage-box)
-      next-rtf-generation
-      rtf-generation)
-    (__tl-project-set-field
-      (__tl-box-place storage-box)
       next-variant-generation
       variant-generation)
     (set!
@@ -9089,7 +9060,6 @@
         0
         (No)
         (No)
-        rtf-generation
         variant-generation
         (lower-function-facts-empty)
         -1
@@ -9250,11 +9220,6 @@
     (set!
       (deref (compiler-lower-function-state-ptr state)).scalar-call-context
       context)))
-
-(define (compiler-lower-function-state-rtf-generation
-  [state : CompilerLowerFunctionState]) : i64
-  (unsafe
-    (deref (compiler-lower-function-state-view state)).rtf-generation))
 
 (define (compiler-lower-function-state-variant-generation
   [state : CompilerLowerFunctionState]) : i64
@@ -27539,11 +27504,10 @@
                   [_
                     (let
                       [data : (Box LowerStateData) (lower-state-box state)]
-                      (match (lower-expr-result-type-fast-id
+                      (match (lower-expr-type-id
                         scope
                         (&
                           (__tl-project-field (__tl-box-place data) type-cache))
-                        (lower-state-function-state state)
                         arg-id)
                         [(Ok got)
                           (match (lower-resolve-strip-region-borrowed
@@ -29109,75 +29073,6 @@
 (define (lower-bare-length-call? [name-id : i64] [arg-count : i64]) : bool
   (and (= name-id cbi.compiler-builtin-id-length) (= arg-count 1)))
 
-(define (lower-call-result-type-fast
-  [scope : LowerExprScope]
-  [type-cache : (& LowerTypeCache)]
-  [_function-state : CompilerLowerFunctionState]
-  [func : (& ast.AstExpr)]
-  [args : (& ast.AstExprList)]) : tc_core.ResultTcType
-  (match (ast.ast-expr-unspan func)
-    [(Var name)
-      (let
-        [source-id : i64
-          (tc_core.macro-hygiene-global-source-name-id-or
-            (tc_core.tc-context-structural-session scope.ctx)
-            name
-            name)]
-        (match (lower-lookup-type-id
-          scope.ctx
-          type-cache
-          scope.env
-          scope.type-env
-          name)
-          [(Ok fn-ty)
-            ;; The receiver, rather than the binding's signature, can select
-            ;; the array builtin. Reuse the typechecker's call result.
-            (if (lower-bare-length-call? name args.len)
-              (Err "lower: length result type depends on the receiver")
-              (match (lower-resolve-strip-region-borrowed scope.ctx (& fn-ty))
-                [(Func _ ret)
-                  (Ok
-                    (tc_core.tc-type-without-regions
-                      (tc_core.tc-resolve-type
-                        scope.ctx
-                        (tc_core.tc-context-type-get scope.ctx ret))))]
-                [(or (Enum _) (EnumArgs _ _))
-                  (Ok (tc_core.tc-type-without-regions fn-ty))]
-                [_ (Err "lower: call result type is not fast-pathable")]))]
-          [(Err message)
-            (if (lower-builtin-call-available-id? scope source-id)
-              (cond
-                [(cbi.compiler-builtin-lower-length-call-id? source-id)
-                  (Ok (I64))]
-                [(cbi.compiler-builtin-lower-string-ref-call-id? source-id)
-                  (Ok (Char))]
-                [else (Err message)])
-              (Err message))]))]
-    [(Lambda lambda-box)
-      (match (__tl-box-place lambda-box)
-        [(Lambda params maybe-ret body-box)
-          (let
-            [body : ast.AstExpr (lower-context-expr-get scope.ctx body-box)]
-            [fn-ty : ast.AstType
-              (try
-                (lower-query-with-visible-lifetimes
-                  scope.type-env
-                  (tc_core.tc-lambda-expr-allow-ref-captures
-                    scope.ctx
-                    scope.type-env
-                    (lower-global-shared-view params)
-                    (lower-global-shared-view maybe-ret)
-                    (lower-global-shared-view body))))]
-            (match fn-ty
-              [(Func _ ret)
-                (Ok
-                  (tc_core.tc-type-without-regions
-                    (tc_core.tc-resolve-type
-                      scope.ctx
-                      (tc_core.tc-context-type-get scope.ctx ret))))]
-              [_ (Err "lower: call result type is not fast-pathable")]))])]
-    [_ (Err "lower: call result type is not fast-pathable")]))
-
 ;; Source admission already checked these stores. Scoped expression inference
 ;; must see the lifetime markers in lowering's persistent environment too.
 ;; Replay only this error with the existing marker-visible carrier, restore the
@@ -29235,34 +29130,128 @@
       [(Hit fact-ty) (tc_core.ResultTcType.Ok fact-ty)]
       [(Miss) ,query])))
 
-(define (lower-binop-operand-type-fast
+;; A result type the expression's syntax states, without typechecking it.
+(define (lower-expr-syntactic-type
   [scope : LowerExprScope]
   [type-cache : (& LowerTypeCache)]
-  [function-state : CompilerLowerFunctionState]
+  [expr : (& ast.AstExpr)]) : tc_core.ResultTcType
+  (match expr
+    [(Literal lit) (Ok (tc_core.tc-literal-type (ast.clone-ast-literal lit)))]
+    [(BinaryData _) (Ok (ast.ast-ty-dyn-array (& (U8))))]
+    [(StringData _) (Ok (ast.ast-ty-ptr (& (U8))))]
+    [(or (SpmdProgramIndex) (SpmdProgramCount)) (Ok (I64))]
+    [(Var name)
+      (Ok
+        (tc_core.tc-type-without-regions
+          (try
+            (lower-lookup-type-id
+              scope.ctx
+              type-cache
+              scope.env
+              scope.type-env
+              name))))]
+    [(PtrNullCheck _) (Ok (Bool))]
+    [(PtrToInt _) (Ok (U64))]
+    [(or (Ann _ ty-id) (Cast _ ty-id) (PtrNull ty-id) (PtrCast _ ty-id)
+         (IntToPtr _ ty-id))
+      (Ok
+        (tc_core.tc-type-without-regions
+          (tc_core.tc-resolve-type
+            scope.ctx
+            (tc_core.tc-context-type-get scope.ctx ty-id))))]
+    [(or (Set _ _) (StructSet _ _ _) (BoxSet _ _) (While _ _) (ArraySet _ _ _)
+         (ArrayPush _ _) (PtrWrite _ _))
+      (Ok (Unit))]
+    [(Return _) (Ok (Never))]
+    [(or (Begin exprs) (Unsafe exprs))
+      (if (= exprs.len 0)
+        (Ok (Unit))
+        (lower-expr-type-id
+          scope
+          type-cache
+          (ast.ast-expr-list-get exprs (- exprs.len 1) 0)))]
+    ;; A named callee's signature states the result unless the receiver
+    ;; selects the array builtin.
+    [(Call func-box args)
+      (match (lower-context-expr-get
+        scope.ctx
+        (lower-context-semantic-id (& scope.ctx) func-box))
+        [(Var name)
+          (match (lower-lookup-type-id
+            scope.ctx
+            type-cache
+            scope.env
+            scope.type-env
+            name)
+            [(Ok fn-ty)
+              (if (lower-bare-length-call? name args.len)
+                (Err "lower: length result type depends on the receiver")
+                (match (lower-resolve-strip-region-borrowed scope.ctx (& fn-ty))
+                  [(Func _ ret)
+                    (Ok
+                      (tc_core.tc-type-without-regions
+                        (tc_core.tc-resolve-type
+                          scope.ctx
+                          (tc_core.tc-context-type-get scope.ctx ret))))]
+                  [(or (Enum _) (EnumArgs _ _))
+                    (Ok (tc_core.tc-type-without-regions fn-ty))]
+                  [_ (Err "lower: callee has no function type")]))]
+            [(Err message)
+              (let
+                [source-id : i64
+                  (tc_core.macro-hygiene-global-source-name-id-or
+                    (tc_core.tc-context-structural-session scope.ctx)
+                    name
+                    name)]
+                (cond
+                  [(not (lower-builtin-call-available-id? scope source-id))
+                    (Err message)]
+                  [(cbi.compiler-builtin-lower-length-call-id? source-id)
+                    (Ok (I64))]
+                  [(cbi.compiler-builtin-lower-string-ref-call-id? source-id)
+                    (Ok (Char))]
+                  [else (Err message)]))])]
+        [_ (Err "lower: callee is not named")])]
+    [_ (Err "lower: expression has no syntactic result type")]))
+
+;; The result type of source operand `expr-id` with regions erased: the
+;; syntactic type, else the type typecheck recorded for it.
+(define (lower-expr-type-id
+  [scope : LowerExprScope]
+  [type-cache : (& LowerTypeCache)]
+  [expr-id : i64]) : tc_core.ResultTcType
+  (let
+    [semantic : i64 (lower-context-semantic-id (& scope.ctx) expr-id)]
+    (if (< semantic 0)
+      (Err "lower: expression has no source id")
+      (match (lower-expr-syntactic-type
+        scope
+        type-cache
+        (& (lower-context-expr-get scope.ctx semantic)))
+        [(Ok ty) (Ok ty)]
+        [(Err message)
+          (let
+            [no-expected : ast.AstMaybeType ast.AstMaybeType.No]
+            (match (tc_core.tc-checked-expr-type-fact-erased
+              scope.ctx
+              semantic
+              (& no-expected)
+              false)
+              [(Hit ty) (Ok ty)]
+              [(Miss) (Err message)]))]))))
+
+(define (lower-binop-operand-type
+  [scope : LowerExprScope]
+  [type-cache : (& LowerTypeCache)]
   [expr-id : i64]
   [preserve-nominal-regions? : bool]) : tc_core.ResultTcType
-  (match (lower-expr-result-type-fast-id
-    scope
-    type-cache
-    function-state
-    expr-id)
-    [(Ok ty)
-      (if (and
-        preserve-nominal-regions?
-        (match (& ty)
-          [(or (Enum _) (EnumArgs _ _) (Struct _) (StructArgs _ _)) true]
-          [_ false]))
-        (let
-          [no-expected : ast.AstMaybeType ast.AstMaybeType.No]
-          (match (tc_core.tc-checked-expr-type-fact
-            scope.ctx
-            (lower-checked-type-key-id scope.ctx expr-id)
-            (& no-expected)
-            true)
-            [(Hit fact-ty) (Ok fact-ty)]
-            [(Miss) (Err "lower: nominal equality operand may carry region")]))
-        (Ok ty))]
-    [(Err message)
+  (let
+    [ty : ast.AstType (try (lower-expr-type-id scope type-cache expr-id))]
+    (if (and
+      preserve-nominal-regions?
+      (match (& ty)
+        [(or (Enum _) (EnumArgs _ _) (Struct _) (StructArgs _ _)) true]
+        [_ false]))
       (let
         [no-expected : ast.AstMaybeType ast.AstMaybeType.No]
         (match (tc_core.tc-checked-expr-type-fact
@@ -29270,28 +29259,26 @@
           (lower-checked-type-key-id scope.ctx expr-id)
           (& no-expected)
           true)
-          [(Hit ty) (Ok ty)]
-          [(Miss) (Err message)]))]))
+          [(Hit fact-ty) (Ok fact-ty)]
+          [(Miss) (Err "lower: nominal equality operand may carry region")]))
+      (Ok ty))))
 
-(define (lower-binop-types-from-fast
+(define (lower-binop-types-from-operands
   [scope : LowerExprScope]
   [type-cache : (& LowerTypeCache)]
-  [function-state : CompilerLowerFunctionState]
   [left-id : i64]
   [right-id : i64]
   [op : ast.AstBinOp]
   [preserve-nominal-regions? : bool]) : tc_core.ResultTcBinOpTypes
-  (match (lower-binop-operand-type-fast
+  (match (lower-binop-operand-type
     scope
     type-cache
-    function-state
     left-id
     preserve-nominal-regions?)
     [(Ok left-ty)
-      (match (lower-binop-operand-type-fast
+      (match (lower-binop-operand-type
         scope
         type-cache
-        function-state
         right-id
         preserve-nominal-regions?)
         [(Ok right-ty)
@@ -29343,10 +29330,9 @@
         [(Err message) (Err message)])]
     [(Err message) (Err message)]))
 
-(define (lower-binop-contextual-operand-fast
+(define (lower-binop-contextual-operand
   [scope : LowerExprScope]
   [type-cache : (& LowerTypeCache)]
-  [function-state : CompilerLowerFunctionState]
   [expr-id : i64]
   [expr : (& ast.AstExpr)]
   [operand-ty : (& ast.AstType)]) : tc_core.ResultTcType
@@ -29363,11 +29349,7 @@
           (match (ast.ast-expr-unspan expr)
             [(Literal _) false]
             [_ true])
-          (match (lower-expr-result-type-fast-id
-            scope
-            type-cache
-            function-state
-            expr-id)
+          (match (lower-expr-type-id scope type-cache expr-id)
             [(Ok fast-ty) (lower-type-eq-borrowed (& fast-ty) operand-ty)]
             [(Err _) false]))]
       (if fast-ok?
@@ -29384,50 +29366,6 @@
               scope.type-env
               (lower-clone-ast-expr expr)
               (ast.clone-ast-type operand-ty))))))))
-
-(define (lower-binary-result-type-fast
-  [scope : LowerExprScope]
-  [type-cache : (& LowerTypeCache)]
-  [function-state : CompilerLowerFunctionState]
-  [left-id : i64]
-  [right-id : i64]
-  [op : ast.AstBinOp]) : tc_core.ResultTcType
-  (let
-    [ctx : tc_core.TcContext scope.ctx]
-    [type-env : tc_core.TcTypeEnv scope.type-env]
-    (let
-      [fact
-        (tc_core.tc-checked-binary-fact-lookup ctx left-id right-id (& op) 0)]
-      (when
-        (> fact 0)
-        (return (Ok (tc_core.tc-checked-binary-fact-result fact)))))
-    (match (lower-binop-types-from-fast
-      scope
-      type-cache
-      function-state
-      left-id
-      right-id
-      op
-      false)
-      [(Ok (TcBinOpTypes _ _ result-ty))
-        (return
-          (Ok
-            (tc_core.tc-type-without-regions
-              (tc_core.tc-resolve-type ctx result-ty))))]
-      [(Err _) unit])
-    (match (try
-      (lower-query-with-visible-lifetimes
-        type-env
-        (tc_core.tc-binop-expr-types
-          ctx
-          type-env
-          op
-          (lower-context-expr-get ctx left-id)
-          (lower-context-expr-get ctx right-id))))
-      [(TcBinOpTypes _ _ result-ty)
-        (Ok
-          (tc_core.tc-type-without-regions
-            (tc_core.tc-resolve-type ctx result-ty)))])))
 
 (define (lower-binop-types-with-result
   [scope : LowerExprScope]
@@ -29468,10 +29406,9 @@
           (lower-resolve-type-borrowed ctx (& expr-ty)))]
       (match (tc_core.tc-binop-contextual-operand-type op operand-expected)
         [(No)
-          (match (lower-binop-types-from-fast
+          (match (lower-binop-types-from-operands
             scope
             type-cache
-            (lower-state-function-state state)
             left-id
             right-id
             op
@@ -29492,19 +29429,17 @@
           (let
             [left-ty
               (try
-                (lower-binop-contextual-operand-fast
+                (lower-binop-contextual-operand
                   scope
                   type-cache
-                  (lower-state-function-state state)
                   left-id
                   (& left)
                   (& operand-ty)))]
             [right-ty
               (try
-                (lower-binop-contextual-operand-fast
+                (lower-binop-contextual-operand
                   scope
                   type-cache
-                  (lower-state-function-state state)
                   right-id
                   (& right)
                   (& operand-ty)))]
@@ -29576,10 +29511,9 @@
               (match (ast.ast-expr-unspan (& inner))
                 [(Literal _) false]
                 [_ true])
-              (match (lower-expr-result-type-fast-id
+              (match (lower-expr-type-id
                 scope
                 (& (__tl-project-field (__tl-box-place data) type-cache))
-                (lower-state-function-state state)
                 inner-id)
                 [(Ok fast-ty)
                   (lower-type-eq-borrowed (& fast-ty) (& operand-ty))]
@@ -29622,87 +29556,6 @@
                           (lower-global-shared-view inner)))))]
                 (tc_core.tc-unop-type op actual-ty))]))])))
 
-(define (lower-if-result-type-fast
-  [scope : LowerExprScope]
-  [type-cache : (& LowerTypeCache)]
-  [function-state : CompilerLowerFunctionState]
-  [then-branch-id : i64]
-  [else-branch-id : i64]) : tc_core.ResultTcType
-  (let
-    [then-ty
-      (try
-        (lower-expr-result-type-fast-id
-          scope
-          type-cache
-          function-state
-          then-branch-id))]
-    [else-ty
-      (try
-        (lower-expr-result-type-fast-id
-          scope
-          type-cache
-          function-state
-          else-branch-id))]
-    (match (tc_core.tc-merge-branch-type
-      scope.ctx
-      scope.type-env
-      (lower-global-shared-view then-ty)
-      (lower-global-shared-view else-ty))
-      [(Ok merged) (Ok merged)]
-      [(Err message)
-        (let
-          [then-branch : ast.AstExpr
-            (lower-context-expr-get scope.ctx then-branch-id)]
-          (if (and
-            (lower-integer-literal-expr? scope.ctx (& then-branch))
-            (lower-integer-type? (& else-ty)))
-            (let
-              [contextual-then
-                (try
-                  (tc_core.tc-integer-literal-expr-with-expected
-                    scope.ctx
-                    then-branch
-                    (lower-global-shared-view else-ty)))]
-              (tc_core.tc-merge-branch-type
-                scope.ctx
-                scope.type-env
-                contextual-then
-                else-ty))
-            (let
-              [else-branch : ast.AstExpr
-                (lower-context-expr-get scope.ctx else-branch-id)]
-              (if (and
-                (lower-integer-literal-expr? scope.ctx (& else-branch))
-                (lower-integer-type? (& then-ty)))
-                (let
-                  [contextual-else
-                    (try
-                      (tc_core.tc-integer-literal-expr-with-expected
-                        scope.ctx
-                        else-branch
-                        (lower-global-shared-view then-ty)))]
-                  (tc_core.tc-merge-branch-type
-                    scope.ctx
-                    scope.type-env
-                    then-ty
-                    contextual-else))
-                (Err message)))))])))
-
-(define (lower-expr-list-result-type-fast
-  [scope : LowerExprScope]
-  [type-cache : (& LowerTypeCache)]
-  [function-state : CompilerLowerFunctionState]
-  [exprs : (& ast.AstExprList)]) : tc_core.ResultTcType
-  (let
-    [len : i64 exprs.len]
-    (if (= len 0)
-      (Ok (Unit))
-      (lower-expr-result-type-fast-id
-        scope
-        type-cache
-        function-state
-        (ast.ast-expr-list-get exprs (- len 1) 0)))))
-
 (define (lower-pattern-list-bind-local-names
   [env : sym_i64_env.SymI64Env]
   [patterns : ast.AstPatternList]) : sym_i64_env.SymI64Env
@@ -29736,139 +29589,6 @@
         [args : ast.AstPatternList (deref args-box)]
         (lower-pattern-list-bind-local-names env args))]
     [_ env]))
-
-(define (lower-match-pattern-bind-local-names
-  [ctx : tc_core.TcContext]
-  [env : sym_i64_env.SymI64Env]
-  [scrut-ty : (& ast.AstType)]
-  [pattern : ast.AstPattern]) : sym_i64_env.SymI64Env
-  (match (lower-resolve-strip-region-borrowed ctx scrut-ty)
-    [(Enum _)
-      (match pattern
-        [(Variant _ args-box)
-          (let
-            [args : ast.AstPatternList (deref args-box)]
-            (lower-pattern-list-bind-local-names env args))]
-        [(ast.AstPattern.Or alternatives-box)
-          (let
-            [alternatives : ast.AstPatternList (deref alternatives-box)]
-            [out : sym_i64_env.SymI64Env env]
-            (for [index (iterator.range 0 alternatives.len)]
-              (set!
-                out
-                (lower-match-pattern-bind-local-names
-                  ctx
-                  out
-                  scrut-ty
-                  (ast.ast-pattern-list-get
-                    (& alternatives)
-                    index
-                    (ast.ast-pattern-fallback)))))
-            out)]
-        [_ env])]
-    [_ (lower-pattern-bind-local-names env pattern)]))
-
-(define (lower-match-arm-result-type-fast
-  [scope : LowerExprScope]
-  [type-cache : (& LowerTypeCache)]
-  [function-state : CompilerLowerFunctionState]
-  [scrut-ty : (& ast.AstType)]
-  [arm : ast.AstMatchArm]) : tc_core.ResultTcType
-  (match arm
-    [(Arm pattern body-box)
-      (let
-        [arm-type-env
-          (try
-            (tc_core.tc-bind-match-pattern
-              scope.ctx
-              scope.type-env
-              (ast.clone-ast-type scrut-ty)
-              (lower-global-shared-view pattern)))]
-        (lower-expr-result-type-fast-id
-          (LowerExprScope
-            scope.ctx
-            (lower-match-pattern-bind-local-names
-              scope.ctx
-              scope.env
-              scrut-ty
-              pattern)
-            arm-type-env)
-          type-cache
-          function-state
-          body-box))]))
-
-(define (lower-match-rest-result-types-fast-at
-  [ctx : tc_core.TcContext]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
-  [type-cache : (& LowerTypeCache)]
-  [function-state : CompilerLowerFunctionState]
-  [scrut-ty : ast.AstType]
-  [arms : (& arms ast.AstMatchArmList)]
-  [index : i64]
-  [want : ast.AstType]) : tc_core.ResultTcType
-  (if (>= index arms.len)
-    (Ok want)
-    (let
-      [got
-        (try
-          (lower-match-arm-result-type-fast
-            (LowerExprScope ctx env type-env)
-            type-cache
-            function-state
-            (& scrut-ty)
-            (ast.ast-match-arm-list-get arms index (ast.ast-match-arm-fallback))))]
-      [merged : ast.AstType
-        (try (tc_core.tc-merge-branch-type ctx type-env want got))]
-      (lower-match-rest-result-types-fast-at
-        ctx
-        env
-        type-env
-        type-cache
-        function-state
-        scrut-ty
-        arms
-        (+ index 1)
-        merged))))
-
-(define (lower-match-result-type-fast
-  [scope : LowerExprScope]
-  [type-cache : (& LowerTypeCache)]
-  [function-state : CompilerLowerFunctionState]
-  [scrutinee-id : i64]
-  [arms : (& arms ast.AstMatchArmList)]) : tc_core.ResultTcType
-  (let
-    [scrut-ty
-      (try
-        (lower-expr-result-type-fast-id
-          scope
-          type-cache
-          function-state
-          scrutinee-id))]
-    (if (ast.ast-match-arm-list-empty? (& arms))
-      (Err "lower: match result type is not fast-pathable")
-      (let
-        [first-ty
-          (try
-            (lower-match-arm-result-type-fast
-              scope
-              type-cache
-              function-state
-              (& scrut-ty)
-              (ast.ast-match-arm-list-get
-                (& arms)
-                0
-                (ast.ast-match-arm-fallback))))]
-        (lower-match-rest-result-types-fast-at
-          scope.ctx
-          scope.env
-          scope.type-env
-          type-cache
-          function-state
-          scrut-ty
-          (& arms)
-          1
-          first-ty)))))
 
 ;; Runtime representation erases regions, while semantic fallback queries
 ;; still instantiate calls from the source binding's brands and lifetimes.
@@ -30056,752 +29776,19 @@
     (string.int->string lower-frame-inline-storage-limit)
     " bytes of stack frame; the value is too big for the target frame, whose slots are addressed through a signed 32-bit displacement"))
 
-(define (lower-let-bindings-source-env
-  [ctx : tc_core.TcContext]
-  [type-env : tc_core.TcTypeEnv]
-  [bindings : (& bindings ast.AstLetBindingList)]
-  [body-id : i64]) : tc_core.ResultTcEnv
-  (lower-let-bindings-source-env-at ctx type-env (& bindings) body-id 0))
-
-(define (lower-let-bindings-source-env-at
-  [ctx : tc_core.TcContext]
-  [type-env : tc_core.TcTypeEnv]
-  [bindings : (& bindings ast.AstLetBindingList)]
-  [body-id : i64]
-  [index : i64]) : tc_core.ResultTcEnv
-  (if (>= index (ast.ast-let-binding-list-len bindings))
-    (Ok type-env)
-    (match (ast.ast-let-binding-list-get
-      bindings
-      index
-      (ast.ast-let-binding-fallback))
-      [(Binding name maybe-ty init-box)
-        (let
-          [name-id : i64 name]
-          [init : ast.AstExpr (lower-context-expr-get ctx init-box)]
-          [source-ty
-            (try
-              (lower-let-binding-source-type
-                ctx
-                type-env
-                body-id
-                index
-                name-id
-                maybe-ty
-                init-box))]
-          (lower-let-bindings-source-env-at
-            ctx
-            (tc_core.tc-bind-initialized-value-id
-              ctx
-              type-env
-              name-id
-              source-ty
-              init)
-            bindings
-            body-id
-            (+ index 1)))])))
-
-(define (lower-let-bindings-local-env
-  [env : sym_i64_env.SymI64Env]
-  [bindings : (& ast.AstLetBindingList)]) : sym_i64_env.SymI64Env
-  (lower-let-bindings-local-env-at env bindings 0))
-
-(define (lower-let-bindings-local-env-at
-  [env : sym_i64_env.SymI64Env]
-  [bindings : (& bindings ast.AstLetBindingList)]
-  [index : i64]) : sym_i64_env.SymI64Env
-  (if (>= index (ast.ast-let-binding-list-len bindings))
-    env
-    (match (ast.ast-let-binding-list-get
-      bindings
-      index
-      (ast.ast-let-binding-fallback))
-      [(Binding name _ _)
-        (lower-let-bindings-local-env-at
-          (sym_i64_env.sym-i64-bind-id env name 0)
-          bindings
-          (+ index 1))])))
-
-(define (lower-projected-result-type-fast
-  [ctx : tc_core.TcContext]
-  [container-ty : ast.AstType]
-  [projected-ty : ast.AstType]) : ast.AstType
-  (tc_core.tc-type-without-regions
-    (tc_core.tc-resolve-type
-      ctx
-      (tc_core.tc-project-from-region-container container-ty projected-ty))))
-
-(define (lower-index-result-type-fast-id
-  [scope : LowerExprScope]
-  [type-cache : (& LowerTypeCache)]
-  [function-state : CompilerLowerFunctionState]
-  [index-id : i64]) : tc_core.ResultTcType
-  (let
-    [semantic : i64 (lower-context-semantic-id (& scope.ctx) index-id)]
-    (if (match (lower-context-expr-get scope.ctx semantic)
-      [(Literal (Int _ _)) true]
-      [_ false])
-      (Ok (I64))
-      (let
-        [index-ty : ast.AstType
-          (try
-            (lower-expr-result-type-fast-id
-              scope
-              type-cache
-              function-state
-              semantic))]
-        (if (lower-integer-type? (& index-ty))
-          (Ok index-ty)
-          (Err "lower: index result type is not fast-pathable"))))))
-
-(define (lower-unary-result-type-fast
-  [scope : LowerExprScope]
-  [type-cache : (& LowerTypeCache)]
-  [function-state : CompilerLowerFunctionState]
-  [op : ast.AstUnOp]
-  [inner-id : i64]) : tc_core.ResultTcType
-  (let
-    [inner-ty : ast.AstType
-      (try
-        (lower-expr-result-type-fast-id
-          scope
-          type-cache
-          function-state
-          inner-id))]
-    [result-ty : ast.AstType (try (tc_core.tc-unop-type op inner-ty))]
-    (Ok
-      (tc_core.tc-type-without-regions
-        (tc_core.tc-resolve-type scope.ctx result-ty)))))
-
-(define (lower-tuple-ref-result-type-fast
-  [scope : LowerExprScope]
-  [type-cache : (& LowerTypeCache)]
-  [function-state : CompilerLowerFunctionState]
-  [tuple-expr-id : i64]
-  [index : i64]) : tc_core.ResultTcType
-  (let
-    [tuple-ty : ast.AstType
-      (try
-        (lower-expr-result-type-fast-id
-          scope
-          type-cache
-          function-state
-          tuple-expr-id))]
-    (match (lower-resolve-strip-region-borrowed scope.ctx (& tuple-ty))
-      [(Tuple elem-tys)
-        (let
-          [elem-ty : ast.AstType
-            (try (tc_core.tc-type-list-ref (deref elem-tys) index))]
-          (Ok (lower-projected-result-type-fast scope.ctx tuple-ty elem-ty)))]
-      [_ (Err "lower: tuple-ref result type is not fast-pathable")])))
-
-(define (lower-array-ref-result-type-fast
-  [scope : LowerExprScope]
-  [type-cache : (& LowerTypeCache)]
-  [function-state : CompilerLowerFunctionState]
-  [array-expr-id : i64]
-  [index-id : i64]) : tc_core.ResultTcType
-  (let
-    [_
-      (try
-        (lower-index-result-type-fast-id
-          scope
-          type-cache
-          function-state
-          index-id))]
-    [array-ty : ast.AstType
-      (try
-        (lower-expr-result-type-fast-id
-          scope
-          type-cache
-          function-state
-          array-expr-id))]
-    (match (lower-resolve-strip-region-borrowed scope.ctx (& array-ty))
-      [(or (Array elem-ty _) (DynArray elem-ty) (Slice elem-ty))
-        (Ok
-          (lower-projected-result-type-fast
-            scope.ctx
-            array-ty
-            (tc_core.tc-context-type-get scope.ctx elem-ty)))]
-      [(or (Ref _ container-id) (MutRef _ container-id))
-        (match (lower-resolve-strip-region-borrowed
-          scope.ctx
-          (& (tc_core.tc-context-type-get scope.ctx container-id)))
-          [(or (Array elem-ty _) (DynArray elem-ty) (Slice elem-ty))
-            (Ok
-              (lower-projected-result-type-fast
-                scope.ctx
-                array-ty
-                (tc_core.tc-context-type-get scope.ctx elem-ty)))]
-          [_ (Err "lower: array-ref result type is not fast-pathable")])]
-      [_ (Err "lower: array-ref result type is not fast-pathable")])))
-
-(define (lower-string-ref-result-type-fast
-  [scope : LowerExprScope]
-  [type-cache : (& LowerTypeCache)]
-  [function-state : CompilerLowerFunctionState]
-  [str-id : i64]
-  [index-id : i64]) : tc_core.ResultTcType
-  (let
-    [_
-      (try
-        (lower-index-result-type-fast-id
-          scope
-          type-cache
-          function-state
-          index-id))]
-    [str-ty : ast.AstType
-      (try
-        (lower-expr-result-type-fast-id scope type-cache function-state str-id))]
-    (if (lower-string-handle-type? scope.ctx str-ty)
-      (Ok (Char))
-      (Err "lower: string-ref result type is not fast-pathable"))))
-
-(define (lower-field-receiver-type-fast-id
-  [scope : LowerExprScope]
-  [type-cache : (& LowerTypeCache)]
-  [function-state : CompilerLowerFunctionState]
-  [receiver-id : i64]) : tc_core.ResultTcType
-  (let
-    [semantic : i64 (lower-context-semantic-id (& scope.ctx) receiver-id)]
-    (match (lower-context-expr-get scope.ctx semantic)
-      [(BoxGet ptr-box)
-        (let
-          [ptr-ty : ast.AstType
-            (try
-              (lower-expr-result-type-fast-id
-                scope
-                type-cache
-                function-state
-                ptr-box))]
-          (match (lower-resolve-strip-region-borrowed scope.ctx (& ptr-ty))
-            [(or (Ptr inner-ty) (MutPtr inner-ty) (Box inner-ty))
-              (Ok
-                (lower-projected-result-type-fast
-                  scope.ctx
-                  ptr-ty
-                  (tc_core.tc-context-type-get scope.ctx inner-ty)))]
-            [_ (Err "lower: field receiver deref is not fast-pathable")]))]
-      [_
-        (lower-expr-result-type-fast-id
-          scope
-          type-cache
-          function-state
-          semantic)])))
-
-(define (lower-struct-get-result-type-fast
-  [scope : LowerExprScope]
-  [type-cache : (& LowerTypeCache)]
-  [function-state : CompilerLowerFunctionState]
-  [receiver-id : i64]
-  [field : i64]) : tc_core.ResultTcType
-  (lower-struct-field-result-type-fast
-    scope.ctx
-    (try
-      (lower-field-receiver-type-fast-id
-        scope
-        type-cache
-        function-state
-        receiver-id))
-    field))
-
-;; A field read through a reference is the referent's field tagged with the
-;; reference's lifetime, which lowering strips. Function-typed fields join
-;; regions instead, so they keep the checked path.
-(define (lower-struct-field-result-type-fast
-  [ctx : tc_core.TcContext]
-  [receiver-ty : ast.AstType]
-  [field : i64]) : tc_core.ResultTcType
-  (match (lower-resolve-strip-region-borrowed ctx (& receiver-ty))
-    [(Struct struct-name)
-      (let
-        [field-ty : ast.AstType
-          (try (tc_core.tc-struct-field-type-id ctx struct-name field))]
-        (Ok (lower-projected-result-type-fast ctx receiver-ty field-ty)))]
-    [(StructArgs struct-name lifetimes)
-      (let
-        [field-ty : ast.AstType
-          (try
-            (tc_core.tc-struct-field-type-with-args-id
-              ctx
-              struct-name
-              (ast.ty-node-lifetimes lifetimes)
-              field))]
-        (Ok (lower-projected-result-type-fast ctx receiver-ty field-ty)))]
-    [(or (Ref _ referent) (MutRef _ referent))
-      (let
-        [field-ty : ast.AstType
-          (try
-            (lower-struct-field-result-type-fast
-              ctx
-              (tc_core.tc-context-type-get ctx referent)
-              field))]
-        (match (& field-ty)
-          [(Func _ _) (Err "lower: function field read is not fast-pathable")]
-          [_ (Ok field-ty)]))]
-    [_ (Err "lower: field projection result type is not fast-pathable")]))
-
-(define (lower-box-get-result-type-fast
-  [scope : LowerExprScope]
-  [type-cache : (& LowerTypeCache)]
-  [function-state : CompilerLowerFunctionState]
-  [box-expr-id : i64]) : tc_core.ResultTcType
-  (let
-    [box-ty : ast.AstType
-      (try
-        (lower-expr-result-type-fast-id
-          scope
-          type-cache
-          function-state
-          box-expr-id))]
-    (match (lower-resolve-strip-region-borrowed scope.ctx (& box-ty))
-      [(Box inner-ty)
-        (Ok
-          (lower-projected-result-type-fast
-            scope.ctx
-            box-ty
-            (tc_core.tc-context-type-get scope.ctx inner-ty)))]
-      [_ (Err "lower: deref result type is not fast-pathable")])))
-
-(define (lower-borrow-reborrow-type-fast
-  [ctx : tc_core.TcContext]
-  [pools : ast.AstNodePoolContext]
-  [mutable : bool]
-  [lt : i64]
-  [inner : i64]) : ast.AstType
-  (let
-    [inner-ty : ast.AstType (tc_core.tc-context-type-get ctx inner)]
-    (if (match (& inner-ty)
-      [(ast.AstType.String) false]
-      [_ (not (tc_core.tc-type-contains-region-tag-ref? (& inner-ty)))])
-      (if mutable
-        (ast.AstType.MutRef lt inner)
-        (ast.AstType.Ref lt inner))
-      (let
-        [referent-ty : ast.AstType (tc_core.tc-borrow-referent-type inner-ty)]
-        (if mutable
-          (ast.ast-ty-mut-ref-with-pools pools lt (& referent-ty))
-          (ast.ast-ty-ref-with-pools pools lt (& referent-ty)))))))
-
-;; Compile-time: memoize lower-expr-result-type-fast by AST node id.
-;; lower-expr-origin computes each expr's result type (walking the result-
-;; determining spine) BEFORE lowering, and lowering the children re-walks their
-;; spines -- so for deeply-nested functions a node's spine is recomputed once per
-;; ancestor: O(N^2), the dominant lower-phase cost without this memo. The
-;; owner lazily retains fixed
-;; direct-mapped backing while each explicitly passed function state carries a
-;; distinct generation. Nested lambdas/helpers may interleave safely: a nested
-;; function can evict slots, but the enclosing generation then misses instead
-;; of reading the nested function's scratch-owned type.
-(define (lower-expr-result-type-fast-id
-  [scope : LowerExprScope]
-  [type-cache : (& LowerTypeCache)]
-  [function-state : CompilerLowerFunctionState]
-  [expr-id : i64]) : tc_core.ResultTcType
-  (let
-    [semantic : i64 (lower-context-semantic-id (& scope.ctx) expr-id)]
-    (if (< semantic 0)
-      (Err "lower: expression result type is not fast-pathable")
-      (let
-        [storage-box : (Box CompilerLowerFunctionMemoStorage)
-          (compiler-lower-state-function-memo-storage-box
-            (compiler-lower-function-state-owner function-state))]
-        [generation : i64
-          (compiler-lower-function-state-rtf-generation function-state)]
-        [slot : i64 (% semantic tc-rtf-cap)]
-        [hit? : bool
-          (let
-            [storage (& (__tl-box-place storage-box))]
-            (if (= (array-ref storage.rtf-generations slot) generation)
-              (= (array-ref storage.rtf-ids slot) semantic)
-              false))]
-        (if hit?
-          (Ok
-            (lower-global-array-element-shared-view
-              (__tl-project-field (__tl-box-place storage-box) rtf-types)
-              slot))
-          (let
-            [ty
-              (match (lower-expr-result-type-fast-unwrapped
-                scope
-                type-cache
-                function-state
-                (& (lower-context-expr-get scope.ctx semantic)))
-                [(Ok fast-ty) fast-ty]
-                [(Err message)
-                  (let
-                    [no-expected : ast.AstMaybeType ast.AstMaybeType.No]
-                    (match (tc_core.tc-checked-expr-type-fact-erased
-                      scope.ctx
-                      semantic
-                      (& no-expected)
-                      false)
-                      [(Hit fact-ty) fact-ty]
-                      [(Miss) (return (Err message))]))])]
-            [storage (&mut (__tl-box-place storage-box))]
-            (set! (array-ref storage.rtf-generations slot) generation)
-            (set! (array-ref storage.rtf-ids slot) semantic)
-            (set!
-              (array-ref storage.rtf-types slot)
-              (owned_view.compiler-owned-shared-view ty))
-            (Ok ty)))))))
-
-(define (lower-expr-result-type-fast
-  [scope : LowerExprScope]
-  [type-cache : (& LowerTypeCache)]
-  [function-state : CompilerLowerFunctionState]
-  [expr : (& ast.AstExpr)]) : tc_core.ResultTcType
-  (let
-    [unwrapped : ast.AstExpr (lower-context-unspan (& scope.ctx) expr)]
-    (lower-expr-result-type-fast-unwrapped
-      scope
-      type-cache
-      function-state
-      (& unwrapped))))
-
-(define (lower-expr-result-type-fast-unwrapped
-  [scope : LowerExprScope]
-  [type-cache : (& LowerTypeCache)]
-  [function-state : CompilerLowerFunctionState]
-  [expr : (& ast.AstExpr)]) : tc_core.ResultTcType
-  (match expr
-    [(Literal lit) (Ok (tc_core.tc-literal-type (ast.clone-ast-literal lit)))]
-    [(BinaryData _) (Ok (ast.ast-ty-dyn-array (& (U8))))]
-    [(StringData _) (Ok (ast.ast-ty-ptr (& (U8))))]
-    [(MakeArray elem-id _)
-      (Ok
-        (tc_core.tc-type-without-regions
-          (tc_core.tc-resolve-type
-            scope.ctx
-            (ast.ast-ty-dyn-array
-              (& (tc_core.tc-context-type-get scope.ctx elem-id))))))]
-    [(or (SpmdProgramIndex) (SpmdProgramCount)) (Ok (I64))]
-    [(Var name)
-      (let
-        [expr-ty
-          (try
-            (lower-lookup-type-id
-              scope.ctx
-              type-cache
-              scope.env
-              scope.type-env
-              name))]
-        (Ok (tc_core.tc-type-without-regions expr-ty)))]
-    ;; These raw-pointer operations have explicit result types. The checker
-    ;; has already verified the operand and the enclosing unsafe context.
-    [(PtrNullCheck _) (Ok (Bool))]
-    [(or (PtrRead operand-box) (PtrOffset operand-box _) (ArrayData operand-box)
-         (PtrAddrOf operand-box))
-      (let
-        [operand-ty : ast.AstType
-          (lower-resolve-strip-region-borrowed
-            scope.ctx
-            (&
-              (try
-                (lower-expr-result-type-fast-id
-                  scope
-                  type-cache
-                  function-state
-                  operand-box))))]
-        (match expr
-          [(PtrRead _)
-            (match (& operand-ty)
-              [(or (Ptr elem) (MutPtr elem))
-                (Ok
-                  (tc_core.tc-type-without-regions
-                    (tc_core.tc-resolve-type
-                      scope.ctx
-                      (tc_core.tc-context-type-get scope.ctx elem))))]
-              [_ (Err "lower: ptr-read result type is not fast-pathable")])]
-          [(PtrOffset _ _)
-            (match (& operand-ty)
-              [(or (Ptr _) (MutPtr _)) (Ok operand-ty)]
-              [_ (Err "lower: ptr-offset result type is not fast-pathable")])]
-          [(PtrAddrOf _)
-            (Ok
-              (ast.ast-ty-mut-ptr
-                (&
-                  (tc_core.tc-type-without-regions
-                    (tc_core.tc-resolve-type scope.ctx operand-ty)))))]
-          [_
-            (match (& operand-ty)
-              [(or (Array elem _) (DynArray elem))
-                (Ok
-                  (tc_core.tc-type-without-regions
-                    (ast.ast-ty-mut-ptr
-                      (& (tc_core.tc-context-type-get scope.ctx elem)))))]
-              [_ (Err "lower: array-data result type is not fast-pathable")])]))]
-    [(PtrToInt _) (Ok (U64))]
-    [(PtrWrite _ _) (Ok (Unit))]
-    [(or (Ann _ ty-id) (Cast _ ty-id) (PtrNull ty-id) (PtrCast _ ty-id)
-         (IntToPtr _ ty-id))
-      (Ok
-        (tc_core.tc-type-without-regions
-          (tc_core.tc-resolve-type
-            scope.ctx
-            (tc_core.tc-context-type-get scope.ctx ty-id))))]
-    [(Unary op inner-box)
-      (lower-unary-result-type-fast
-        scope
-        type-cache
-        function-state
-        op
-        inner-box)]
-    [(Call func-box args)
-      (let
-        [func : ast.AstExpr (lower-context-expr-get scope.ctx func-box)]
-        (lower-call-result-type-fast scope type-cache function-state func args))]
-    [(Binary op left-box right-box)
-      (lower-binary-result-type-fast
-        scope
-        type-cache
-        function-state
-        left-box
-        right-box
-        op)]
-    [(If _ then-branch-box else-branch-box)
-      (lower-if-result-type-fast
-        scope
-        type-cache
-        function-state
-        then-branch-box
-        else-branch-box)]
-    [(Begin exprs)
-      (lower-expr-list-result-type-fast scope type-cache function-state exprs)]
-    [(Unsafe exprs)
-      (lower-expr-list-result-type-fast
-        (LowerExprScope
-          scope.ctx
-          scope.env
-          (tc_core.tc-enter-unsafe scope.type-env))
-        type-cache
-        function-state
-        exprs)]
-    [(Match match-box)
-      (match (& (deref match-box))
-        [(Match scrutinee-box arms)
-          (lower-match-result-type-fast
-            scope
-            type-cache
-            function-state
-            scrutinee-box
-            arms)])]
-    [(Let let-box)
-      (match (& (deref let-box))
-        [(Let bindings body-box)
-          (let
-            [body-type-env
-              (try
-                (lower-let-bindings-source-env
-                  scope.ctx
-                  scope.type-env
-                  bindings
-                  body-box))]
-            (lower-expr-result-type-fast-id
-              (LowerExprScope
-                scope.ctx
-                (lower-let-bindings-local-env scope.env bindings)
-                body-type-env)
-              type-cache
-              function-state
-              body-box))])]
-    [(TupleRef tuple-expr-box index)
-      (lower-tuple-ref-result-type-fast
-        scope
-        type-cache
-        function-state
-        tuple-expr-box
-        index)]
-    [(ArrayRef array-expr-box index-box)
-      (lower-array-ref-result-type-fast
-        scope
-        type-cache
-        function-state
-        array-expr-box
-        index-box)]
-    [(StringRef str-box index-box)
-      (lower-string-ref-result-type-fast
-        scope
-        type-cache
-        function-state
-        str-box
-        index-box)]
-    [(StructGet receiver-box field)
-      (lower-struct-get-result-type-fast
-        scope
-        type-cache
-        function-state
-        receiver-box
-        field)]
-    [(or (BoxGet box-expr-box) (BoxTake box-expr-box))
-      (lower-box-get-result-type-fast
-        scope
-        type-cache
-        function-state
-        box-expr-box)]
-    [(Replace place-box _)
-      (tc_core.tc-replace-place-value-type
-        scope.ctx
-        scope.type-env
-        (lower-context-expr-get scope.ctx place-box))]
-    [(or (Set _ _) (StructSet _ _ _) (BoxSet _ _) (While _ _) (ArraySet _ _ _)
-         (ArrayPush _ _))
-      (Ok (Unit))]
-    [(Borrow mutable borrow-lt place-box)
-      (let
-        [place-semantic : i64
-          (lower-context-semantic-id (& scope.ctx) place-box)]
-        [unwrapped-place : ast.AstExpr
-          (lower-context-expr-get scope.ctx place-semantic)]
-        (if (not (lower-borrowable-place-expr? (& unwrapped-place)))
-          (Err "lower: non-place borrow is not fast-pathable")
-          (let
-            [place-ty : ast.AstType
-              (try
-                (lower-expr-result-type-fast-id
-                  scope
-                  type-cache
-                  function-state
-                  place-semantic))]
-            [resolved-place-ty : ast.AstType
-              (lower-resolve-strip-region-borrowed scope.ctx (& place-ty))]
-            [pools : ast.AstNodePoolContext
-              (tc_core.tc-context-pools scope.ctx)]
-            (match (& resolved-place-ty)
-              [(Ref lt inner)
-                (if mutable
-                  (Err "lower: mutable borrow of immutable ref")
-                  (if (>= borrow-lt 0)
-                    (Err "lower: explicit borrow lifetime is not fast-pathable")
-                    (match (& unwrapped-place)
-                      [(or (Var _) (StructGet _ _) (TupleRef _ _))
-                        (Ok
-                          (lower-borrow-reborrow-type-fast
-                            scope.ctx
-                            pools
-                            false
-                            lt
-                            inner))]
-                      [_ (Err "lower: projected reborrow is not fast-pathable")])))]
-              [(MutRef lt inner)
-                (if (>= borrow-lt 0)
-                  (Err "lower: explicit borrow lifetime is not fast-pathable")
-                  (match (& unwrapped-place)
-                    [(Var name)
-                      (if (tc_core.tc-dotted-local-field-name-id?
-                        scope.ctx
-                        scope.type-env
-                        name)
-                        (Err
-                          "lower: dotted field reborrow is not fast-pathable")
-                        (Ok
-                          (lower-borrow-reborrow-type-fast
-                            scope.ctx
-                            pools
-                            mutable
-                            lt
-                            inner)))]
-                    [_ (Err "lower: projected reborrow is not fast-pathable")]))]
-              [_
-                (let
-                  [box? : bool
-                    (match (& resolved-place-ty)
-                      [(ast.AstType.Box _) true]
-                      [_ false])]
-                  [resolved-lt : i64
-                    (if (>= borrow-lt 0)
-                      borrow-lt
-                      (match (& unwrapped-place)
-                        [(Var name)
-                          (if (tc_core.tc-dotted-local-field-name-id?
-                            scope.ctx
-                            scope.type-env
-                            name)
-                            -1
-                            (match (tc_core.tc-lookup-id scope.type-env name)
-                              [(Ok raw-ty)
-                                (match (tc_core.tc-type-outer-region (& raw-ty))
-                                  [(Some region)
-                                    (if (and
-                                      (tc_core.tc-selected-arena-region?
-                                        scope.type-env
-                                        region)
-                                      box?)
-                                      name
-                                      region)]
-                                  [(No) name])]
-                              [(Err _) -1]))]
-                        [_ -1]))]
-                  (if (< resolved-lt 0)
-                    (Err "lower: borrow lifetime is not fast-pathable")
-                    (match (& resolved-place-ty)
-                      [(ast.AstType.String)
-                        (if mutable
-                          (Ok
-                            (ast.ast-ty-mut-ref-with-pools
-                              pools
-                              resolved-lt
-                              (& (ast.AstType.Str))))
-                          (Ok
-                            (ast.ast-ty-ref-with-pools
-                              pools
-                              resolved-lt
-                              (& (ast.AstType.Str)))))]
-                      [_
-                        (if (tc_core.tc-type-contains-region-tag-ref?
-                          (& resolved-place-ty))
-                          (let
-                            [referent-ty : ast.AstType
-                              (tc_core.tc-type-without-regions-ref
-                                (& resolved-place-ty))]
-                            (if mutable
-                              (Ok
-                                (ast.ast-ty-mut-ref-with-pools
-                                  pools
-                                  resolved-lt
-                                  (& referent-ty)))
-                              (Ok
-                                (ast.ast-ty-ref-with-pools
-                                  pools
-                                  resolved-lt
-                                  (& referent-ty)))))
-                          (if mutable
-                            (Ok
-                              (ast.ast-ty-mut-ref-with-pools
-                                pools
-                                resolved-lt
-                                (& resolved-place-ty)))
-                            (Ok
-                              (ast.ast-ty-ref-with-pools
-                                pools
-                                resolved-lt
-                                (& resolved-place-ty)))))])))]))))]
-    [(Return _) (Ok (Never))]
-    [_ (Err "lower: expression result type is not fast-pathable")]))
-
 (define (lower-expr-result-type-or-check-id-raw
   [scope : LowerExprScope]
   [type-cache : (& LowerTypeCache)]
-  [function-state : CompilerLowerFunctionState]
   [expr-id : i64]) : tc_core.ResultTcType
-  (match (lower-expr-result-type-fast-id
-    scope
-    type-cache
-    function-state
-    expr-id)
+  (match (lower-expr-type-id scope type-cache expr-id)
     [(Ok expr-ty) (Ok expr-ty)]
     [(Err _)
-      (lower-checked-type-or-query
-        scope.ctx
-        (lower-checked-type-key-id scope.ctx expr-id)
-        ast.AstMaybeType.No
-        true
-        (lower-query-with-visible-lifetimes
+      (lower-query-with-visible-lifetimes
+        scope.type-env
+        (tc_core.tc-expr
+          scope.ctx
           scope.type-env
-          (tc_core.tc-expr
-            scope.ctx
-            scope.type-env
-            (lower-context-expr-get scope.ctx expr-id))))]))
+          (lower-context-expr-get scope.ctx expr-id)))]))
 
 (define (lower-expr-result-type-or-check-id
   [scope : LowerExprScope]
@@ -30812,15 +29799,18 @@
     (lower-expr-result-type-or-check-id-raw
       scope
       (& (__tl-project-field (__tl-box-place data) type-cache))
-      (lower-state-function-state state)
       expr-id)))
 
+;; A wrapped expression keeps its source id, so it reuses the checked type;
+;; a bare synthetic expression is typechecked unless its syntax states it.
 (define (lower-expr-result-type-or-check-raw
   [scope : LowerExprScope]
   [type-cache : (& LowerTypeCache)]
-  [function-state : CompilerLowerFunctionState]
   [expr : (& ast.AstExpr)]) : tc_core.ResultTcType
-  (match (lower-expr-result-type-fast scope type-cache function-state expr)
+  (match (match expr
+    [(or (Spanned inner-id _) (MacroExpansion inner-id _ _))
+      (lower-expr-type-id scope type-cache inner-id)]
+    [_ (lower-expr-syntactic-type scope type-cache expr)])
     [(Ok expr-ty) (Ok expr-ty)]
     [(Err _)
       (lower-query-with-visible-lifetimes
@@ -30836,7 +29826,6 @@
     (lower-expr-result-type-or-check-raw
       scope
       (& (__tl-project-field (__tl-box-place data) type-cache))
-      (lower-state-function-state state)
       expr)))
 
 (define (lower-index-result-type-or-check-id
@@ -30845,33 +29834,40 @@
   [index-id : i64]) : tc_core.ResultTcType
   (let
     [data : (Box LowerStateData) (lower-state-box state)]
-    (match (lower-index-result-type-fast-id
-      scope
-      (& (__tl-project-field (__tl-box-place data) type-cache))
-      (lower-state-function-state state)
-      index-id)
-      [(Ok index-ty) (Ok index-ty)]
-      [(Err _)
-        (let
-          [index-ty : ast.AstType
-            (try
-              (lower-checked-type-or-query
-                scope.ctx
-                (lower-checked-type-key-id scope.ctx index-id)
-                (ast.AstMaybeType.Some (I64))
-                true
-                (lower-query-with-visible-lifetimes
+    [known : ast.AstType
+      (match (lower-context-expr-get
+        scope.ctx
+        (lower-context-semantic-id (& scope.ctx) index-id))
+        [(Literal (Int _ _)) (I64)]
+        [_
+          (match (lower-expr-type-id
+            scope
+            (& (__tl-project-field (__tl-box-place data) type-cache))
+            index-id)
+            [(Ok index-ty) index-ty]
+            [(Err _) (Unit)])])]
+    (if (lower-integer-type? (& known))
+      (Ok known)
+      (let
+        [index-ty : ast.AstType
+          (try
+            (lower-checked-type-or-query
+              scope.ctx
+              (lower-checked-type-key-id scope.ctx index-id)
+              (ast.AstMaybeType.Some (I64))
+              true
+              (lower-query-with-visible-lifetimes
+                scope.type-env
+                (tc_core.tc-expr-with-expected-or-actual
+                  scope.ctx
                   scope.type-env
-                  (tc_core.tc-expr-with-expected-or-actual
-                    scope.ctx
-                    scope.type-env
-                    (lower-context-expr-get scope.ctx index-id)
-                    (I64)))))]
-          (if (lower-integer-type? (& index-ty))
-            (Ok
-              (tc_core.tc-type-without-regions
-                (tc_core.tc-resolve-type scope.ctx index-ty)))
-            (Err "lower: index result type is not fast-pathable")))])))
+                  (lower-context-expr-get scope.ctx index-id)
+                  (I64)))))]
+        (if (lower-integer-type? (& index-ty))
+          (Ok
+            (tc_core.tc-type-without-regions
+              (tc_core.tc-resolve-type scope.ctx index-ty)))
+          (Err "lower: index result type is not an integer"))))))
 
 (define (lower-ptr-addr-of-local-address
   [scope : LowerExprScope]
@@ -30943,10 +29939,9 @@
           (ast.clone-ast-type (& resolved-expected)))
         (let
           [data : (Box LowerStateData) (lower-state-box state)]
-          (match (lower-expr-result-type-fast-id
+          (match (lower-expr-type-id
             scope
             (& (__tl-project-field (__tl-box-place data) type-cache))
-            (lower-state-function-state state)
             expr-id)
             [(Ok fast-ty)
               (if (and
@@ -31006,10 +30001,9 @@
           scope.ctx
           (lower-clone-ast-expr (& expr))
           (ast.clone-ast-type (& resolved-expected)))
-        (match (lower-expr-result-type-fast-id
+        (match (lower-expr-type-id
           scope
           (& (__tl-project-field (__tl-box-place data) type-cache))
-          (lower-state-function-state state)
           expr-id)
           [(Ok fast-ty)
             (if (and
@@ -31594,12 +30588,7 @@
   (match (let
     [data : (Box LowerStateData) (lower-state-box state)]
     [type-cache (& (__tl-project-field (__tl-box-place data) type-cache))]
-    [function-state (lower-state-function-state state)]
-    (lower-expr-result-type-or-check-id-raw
-      scope
-      type-cache
-      function-state
-      source-id))
+    (lower-expr-result-type-or-check-id-raw scope type-cache source-id))
     [(Ok source-ty)
       (match (tc_core.tc-type-strip-region
         (tc_core.tc-resolve-type scope.ctx source-ty))
@@ -31625,16 +30614,10 @@
   [scope : LowerExprScope]
   [state : LowerState]
   [expr : ast.AstExpr]
-  [expr-id : i64]
   [origin : i64]) : ResultLowerExpr
-  (match (lower-checked-type-or-query
-    scope.ctx
-    expr-id
-    ast.AstMaybeType.No
-    false
-    (lower-query-with-visible-lifetimes
-      scope.type-env
-      (tc_core.tc-expr scope.ctx scope.type-env (lower-global-shared-view expr))))
+  (match (lower-query-with-visible-lifetimes
+    scope.type-env
+    (tc_core.tc-expr scope.ctx scope.type-env (lower-global-shared-view expr)))
     [(Ok expr-ty)
       (lower-expr-with-type
         scope
@@ -31721,19 +30704,6 @@
           (tc_core.tc-resolve-type
             scope.ctx
             (tc_core.tc-context-type-get scope.ctx ty-id))))]
-    [(Call func-box args)
-      (let
-        [data : (Box LowerStateData) (lower-state-box state)]
-        [func : ast.AstExpr (lower-context-expr-get scope.ctx func-box)]
-        (match (lower-call-result-type-fast
-          scope
-          (& (__tl-project-field (__tl-box-place data) type-cache))
-          (lower-state-function-state state)
-          func
-          args)
-          [(Ok expr-ty)
-            (lower-expr-with-type-unwrapped scope state expr origin expr-ty)]
-          [(Err _) (lower-expr-typechecked scope state expr expr-id origin)]))]
     [(Let let-box)
       (match (__tl-box-place let-box)
         [(Let bindings body-box)
@@ -31770,19 +30740,17 @@
       (let
         [data : (Box LowerStateData) (lower-state-box state)]
         (match (if (>= expr-id 0)
-          (lower-expr-result-type-fast-id
+          (lower-expr-type-id
             scope
             (& (__tl-project-field (__tl-box-place data) type-cache))
-            (lower-state-function-state state)
             expr-id)
-          (lower-expr-result-type-fast-unwrapped
+          (lower-expr-syntactic-type
             scope
             (& (__tl-project-field (__tl-box-place data) type-cache))
-            (lower-state-function-state state)
             (& expr)))
           [(Ok expr-ty)
             (lower-expr-with-type-unwrapped scope state expr origin expr-ty)]
-          [(Err _) (lower-expr-typechecked scope state expr expr-id origin)]))]))
+          [(Err _) (lower-expr-typechecked scope state expr origin)]))]))
 
 ;; Raw-pointer expressions stay grouped outside the main expression dispatcher.
 ;; Keeping their lowering helpers adjacent makes the shared representation rule
@@ -33519,15 +32487,13 @@
     [data : (Box LowerStateData) (lower-state-box state)]
     [fast-checked : tc_core.ResultTcType
       (match (if (>= expr-id 0)
-        (lower-expr-result-type-fast-id
+        (lower-expr-type-id
           scope
           (& (__tl-project-field (__tl-box-place data) type-cache))
-          (lower-state-function-state state)
           expr-id)
-        (lower-expr-result-type-fast-unwrapped
+        (lower-expr-syntactic-type
           scope
           (& (__tl-project-field (__tl-box-place data) type-cache))
-          (lower-state-function-state state)
           (& expr)))
         [(Ok fast-ty)
           (if (or
@@ -41429,10 +40395,9 @@
       [data : (Box LowerStateData) (lower-state-box state)]
       [arr-id : i64 (ast.ast-expr-list-get (& args) 0 0)]
       [arr : ast.AstExpr (tc_core.tc-context-expr-get scope.ctx arr-id)]
-      (match (lower-expr-result-type-fast-id
+      (match (lower-expr-type-id
         scope
         (& (__tl-project-field (__tl-box-place data) type-cache))
-        (lower-state-function-state state)
         arr-id)
         [(Ok arr-ty)
           (lower-array-length-with-type
@@ -45996,23 +44961,14 @@
   [value : ast.AstExpr]
   [value-box : i64]
   [origin : i64]) : ResultLowerExpr
-  (match (let
-    [data : (Box LowerStateData) (lower-state-box state)]
-    (match (lower-field-receiver-type-fast-id
-      scope
-      (& (__tl-project-field (__tl-box-place data) type-cache))
-      (lower-state-function-state state)
-      receiver-id)
-      [(Ok receiver-ty) (tc_core.ResultTcType.Ok receiver-ty)]
-      [(Err _)
-        (match (lower-expr-result-type-or-check-id scope state receiver-id)
-          [(Ok receiver-ty) (tc_core.ResultTcType.Ok receiver-ty)]
-          ;; A raw-pointer `deref` has a type only as a field receiver.
-          [(Err _)
-            (tc_core.tc-field-receiver-type
-              scope.ctx
-              scope.type-env
-              (lower-global-shared-view receiver))])]))
+  (match (match (lower-expr-result-type-or-check-id scope state receiver-id)
+    [(Ok receiver-ty) (tc_core.ResultTcType.Ok receiver-ty)]
+    ;; A raw-pointer `deref` has a type only as a field receiver.
+    [(Err _)
+      (tc_core.tc-field-receiver-type
+        scope.ctx
+        scope.type-env
+        (lower-global-shared-view receiver))])
     [(Ok receiver-ty)
       (if (ast.ast-tuple-set-field-id? field-id)
         (lower-tuple-set

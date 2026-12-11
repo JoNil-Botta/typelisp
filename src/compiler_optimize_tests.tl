@@ -31872,6 +31872,102 @@
     1
     "with no write in either arm the join's read reuses the entry's"))
 
+;; An array's length read in `entry`, a counted loop, and the length read again
+;; past the loop. The exit inherits the entry's state across the loop when the
+;; loop's replayed writes leave the slot alone and the loop reads the value (or
+;; the array's header), so no live range grows; a block in the loop never does.
+(define (opt-gvn-loop-exit-loads
+  [label : String]
+  [bound : String]
+  [body : String]) : i64
+  (let
+    [out : ir.CompilerIrBlockList
+      (opt-gvn-blocks
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (irt.params "cond=%0:bool, array=%1:(__tl_dyn-array i64), n=%2:i64")
+        (irt.blocks
+          (str_cat.str-cat
+            "entry:
+               %3 = gep %1, 1 : i64
+               %4 = load %3 : i64
+               jump header
+             header:
+               %5 = phi [0, entry], [%9, body] : i64
+               %6 = lt %5, "
+            bound
+            " : i64
+               branch %6, body, exit
+             body:
+               "
+            body
+            "
+               %9 = add %5, 1 : i64
+               jump header
+             exit:
+               %10 = gep %1, 1 : i64
+               %11 = load %10 : i64
+               %12 = add %11, %5 : i64
+               return %12")))]
+    (opt-count-load-label-blocks
+      (ir.compiler-ir-block-list-view out)
+      (ir.compiler-ir-label label))))
+
+(test
+  gvn-loop-exit-reuses-entry-load
+  (test.assert-i64-eq
+    (opt-gvn-loop-exit-loads "exit" "%4" "%7 = add %5, 2 : i64")
+    0
+    "a loop that reads the length and writes nothing hands it to the exit")
+  (test.assert-i64-eq
+    (opt-gvn-loop-exit-loads
+      "exit"
+      "%2"
+      "%7 = gep %1, 0 : i64
+       %8 = load %7 : u64")
+    0
+    "a loop that reads the array's header hands the length slot to the exit")
+  (test.assert-i64-eq
+    (opt-gvn-loop-exit-loads "exit" "%2" "%7 = add %5, 2 : i64")
+    1
+    "a loop that reads neither the length nor the array keeps the exit's read"))
+
+(test
+  gvn-loop-exit-writes-keep-exit-load
+  (test.assert-i64-eq
+    (opt-gvn-loop-exit-loads
+      "exit"
+      "%4"
+      "%7 = gep %1, 1 : i64
+       store_ptr %7, %5 : i64")
+    1
+    "a store to the length slot in the loop keeps the exit's read")
+  (test.assert-i64-eq
+    (opt-gvn-loop-exit-loads
+      "exit"
+      "%4"
+      "%7 = call grow(%1) : u64
+       %8 = gep %1, 0 : i64
+       store_ptr %8, %7 : u64
+       %13 = gep %1, 1 : i64
+       store_ptr %13, %5 : i64")
+    1
+    "a push that grows the array in the loop keeps the exit's read")
+  (test.assert-i64-eq
+    (opt-gvn-loop-exit-loads "exit" "%4" "%7 = call grow(%1) : i64")
+    1
+    "a call in the loop that may reallocate the array keeps the exit's read"))
+
+(test
+  gvn-loop-body-does-not-inherit-across-back-edge
+  (test.assert-i64-eq
+    (opt-gvn-loop-exit-loads
+      "body"
+      "%4"
+      "%7 = gep %1, 1 : i64
+       %8 = load %7 : i64")
+    1
+    "a block inside the loop keeps its own read of the entry's slot"))
+
 ;; `%4` is defined twice (SSA construction leaves such vars, and the verifier
 ;; refuses the function): the entry's `%4` addresses the field after `%0`'s
 ;; first word, the left arm's addresses that first word. The join's store may

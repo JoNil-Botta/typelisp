@@ -1,0 +1,53 @@
+# A reference returned by a module-qualified call is typed from the lowered
+# expected type, not from the callee's signature-elided lifetime, so the call's
+# IR type is `(&  bytes)` and no dead spill of the slice's second word is
+# emitted (#9264). Typecheck keeps no contextual or call result naming a
+# lifetime for lowering to reuse. A `begin`-wrapped index literal keeps its
+# syntactic `i32` type.
+
+args --stdlib-root {{root}}/stdlib
+
+file call_result_lifetime.tl
+(import stdlib.byte_buf as buf)
+
+(defstruct Holder
+  (blob buf.ByteBuf))
+
+(define (blob-a [h : (& Holder)]) : (& bytes)
+  (buf.as-bytes (& h.blob)))
+
+(define (first-of [items : (& (__tl_dyn-array i64))]) : i64
+  (array-ref
+    items
+    (begin
+      (length items)
+      0)))
+
+(define (main) : i64
+  (let
+    [h : Holder (Holder (buf.new))]
+    [items : (__tl_dyn-array i64) (__tl_make-array 7 8)]
+    (+ (length (blob-a (& h))) (first-of (& items)))))
+end-file
+
+case call-result-lifetime-no-dead-spill
+source {{work}}/call_result_lifetime.tl
+target linux-x86_64
+opt 0 1
+in fn _tl_call_result_lifetime_blob_a
+match ^[[:space:]]+call _tl_stdlib_byte_buf_stdlib_byte_buf_as_bytes$
+not-match ^[[:space:]]+movq %rdx,
+
+case call-result-lifetime-ir
+do none
+target linux-x86_64
+opt -
+cwd .
+step lower
+exec "{{compiler}}" compile "{{work}}/call_result_lifetime.tl" --dump-ir --opt-level 0 --target {{target}} --stdlib-root "{{root}}/stdlib" -o lowered.ir
+stderr empty
+sh sed -n '/^function @call_result_lifetime.tl::blob-a(/,/^}/p' "{{dir}}/lowered.ir" > "{{dir}}/blob-a.ir"
+sh grep -q 'as-bytes(%[0-9]*) : (&  bytes)$' "{{dir}}/blob-a.ir"
+sh ! grep -q 'signature_elided_lifetime' "{{dir}}/blob-a.ir"
+sh sed -n '/^function @call_result_lifetime.tl::first-of(/,/^}/p' "{{dir}}/lowered.ir" > "{{dir}}/first-of.ir"
+sh grep -q '= mov 0 : i32$' "{{dir}}/first-of.ir"

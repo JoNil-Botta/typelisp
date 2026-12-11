@@ -637,6 +637,110 @@
           "RELATIVE field holds the address"))]
     [(Err why) (test.assert-owned-string-eq why "" "link PIE")]))
 
+;; A dynamic ET_EXEC of non-PIC code at GNU ld's fixed base: `_start` calls
+;; `puts` through the PLT, holds its own address as R_X86_64_32S and `puts`'s
+;; as R_X86_64_32 (a canonical PLT entry); .data holds `_start` and `puts`
+;; (R_X86_64_64).
+(define (link-exec) : image.ImageResult
+  (let
+    [g : graph.Graph (graph.new)]
+    [text : i64 (section! (&mut g) ".text" input.code 32)]
+    [data : i64 (section! (&mut g) ".data" input.data 16)]
+    [start : i64 (symbol! (&mut g) "_start" text 0 2)]
+    [puts : i64 (symbol! (&mut g) "puts" graph.undefined 0 0)]
+    [names : (__tl_dyn-array String) (__tl_make-array String 1)]
+    [rows : (__tl_dyn-array bind.Provider) (providers)]
+    (set! (array-ref names 0) "puts")
+    (edge! (&mut g) text 4 puts r-plt32 -4)
+    (edge! (&mut g) text 12 start 11 0)
+    (edge! (&mut g) text 20 puts 10 0)
+    (edge! (&mut g) data 0 start r-64 0)
+    (edge! (&mut g) data 8 puts r-64 0)
+    (graph.resolve-winners! (&mut g))
+    (image.link!
+      (&mut g)
+      (&
+        (bind.Policy
+          (bind.DynamicExec)
+          false
+          true
+          (bind.ExportReferenced)
+          (__tl_make-array String 0)))
+      (slice-view rows 0 1)
+      (& (selection (& names)))
+      (&
+        (loader.LoaderPlan
+          true
+          (bind.DynamicExec)
+          "/lib64/ld-linux-x86-64.so.2"
+          ""
+          ""
+          dynamic.df-bind-now
+          dynamic.df-1-now
+          true
+          true
+          (loader.executable-segments true)))
+      "_start")))
+
+(test
+  dynamic-image-exec-fixed-base
+  (match (link-exec)
+    [(Ok i)
+      (let
+        [base : i64 layout.image-base]
+        [text : image.ImageSection (section-of (& i) ".text")]
+        [data : image.ImageSection (section-of (& i) ".data")]
+        [plt : image.ImageSection (section-of (& i) ".plt")]
+        [puts : i64 (array-ref i.plt-relocations 0).symbol]
+        [symbolic : i64 (find-relocation (& i.relocations) image.r-64)]
+        (test.assert-i64-eq (le.read-u16 (& i.bytes) 16) 2 "ET_EXEC")
+        (test.assert-i64-eq
+          text.address
+          (+ base text.offset)
+          "address = base + offset")
+        (test.assert-i64-eq i.entry text.address "entry")
+        (test.assert-i64-eq (le.read-u64 (& i.bytes) 24) text.address "e_entry")
+        (test.assert-i64-eq
+          (array-ref i.segments 0).address
+          (+ base (array-ref i.segments 0).offset)
+          "PT_PHDR address = base + offset")
+        (test.assert-i64-eq
+          (le.read-u32 (& i.bytes) (+ text.offset 12))
+          text.address
+          "R_X86_64_32S resolves at link time")
+        (test.assert-i64-eq
+          (le.read-u32 (& i.bytes) (+ text.offset 20))
+          (+ plt.address 16)
+          "R_X86_64_32 reaches the canonical PLT entry")
+        (test.assert-i64-eq
+          (cast (array-ref i.symbols puts).symbol.value : i64)
+          (+ plt.address 16)
+          "puts's .dynsym value is its PLT entry")
+        (test.assert-i64-eq
+          (le.read-u64 (& i.bytes) data.offset)
+          text.address
+          "a local word holds the address")
+        (test.assert-i64-eq
+          (find-relocation (& i.relocations) image.r-relative)
+          -1
+          "no RELATIVE row")
+        (test.assert-i64-eq
+          (array-ref i.relocations symbolic).offset
+          (+ data.address 8)
+          "R_X86_64_64 place is an address")
+        (test.assert-i64-eq
+          (bit-and
+            (dynamic-value (& i) dynamic.dt-flags-1)
+            (cast dynamic.df-1-pie : i64))
+          0
+          "no DF_1_PIE")
+        (test.assert-i64-eq
+          (dynamic-value (& i) dynamic.dt-symtab)
+          (section-of (& i) ".dynsym").address
+          "DT_SYMTAB is an address"))]
+    ;; `link!` returns only an image the validator accepts as ET_EXEC.
+    [(Err why) (test.assert-owned-string-eq why "" "link ET_EXEC")]))
+
 (test
   dynamic-image-identical-links-identical-bytes
   (match (link-pie)

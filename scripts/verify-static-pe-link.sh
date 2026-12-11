@@ -11,6 +11,7 @@ mkdir -p "$WORK"
 RUN=$(mktemp -d "$WORK/run.XXXXXX")
 . "$ROOT/scripts/lib-bounded-pool.sh"
 . "$ROOT/scripts/lib-coff-archive.sh"
+. "$ROOT/scripts/lib-pe-resources.sh"
 BOUNDED_POOL_LABEL=static-pe
 trap '
     if [ -n "${BOUNDED_POOL_PIDS:-}" ]; then
@@ -517,6 +518,48 @@ grep -F 'Chained {' "$RUN/unwind.records" >/dev/null
 grep -F 'ExceptionHandler (0x1)' "$RUN/unwind.records" >/dev/null
 execute "$RUN/unwind.exe"
 cmp "$RUN/main.exe" "$RUN/again.exe"
+
+# Windows resources merge with no resource compiler or converter in the link.
+# llvm-rc compiles the `.res` inputs; the fixture object carries its own
+# `.rsrc$01`/`.rsrc$02` tree. The merged directory decodes like lld-link's for
+# the same resources (lld-link takes those two from `tree.res`, as it merges
+# no object tree with `.res` files). Moving them from the object to the
+# `.res` file, or reordering the inputs, leaves the image byte-identical. A
+# duplicate Type/Name/Language names both sources. On Windows every resource
+# is found through FindResourceExW with its exact bytes and the merged
+# manifest's UTF-8 code page is active.
+RES="$RUN/resources"
+mkdir "$RES"
+pe_resource_inputs "$RES"
+(cd "$RES" &&
+    clang --target=x86_64-pc-windows-msvc -c "$ROOT/tools/pe-static-oracle/resources.s" -o tree.obj &&
+    clang --target=x86_64-pc-windows-msvc -Wa,-defsym,no_tree=1 -c "$ROOT/tools/pe-static-oracle/resources.s" -o notree.obj)
+printf 'LIBRARY kernel32.dll\nEXPORTS\nExitProcess\nFindResourceExW\nGetACP\nLoadResource\nLockResource\nSizeofResource\n' \
+    > "$RES/kernel32.def"
+llvm-lib -nologo -machine:x64 "-def:$RES/kernel32.def" "-out:$RES/kernel32.lib"
+"$RUN/oracle.exe" "$RES/tree.obj" "$RES/tree.exe" "$RES/app.res" "$RES/kernel32.lib"
+"$RUN/oracle.exe" "$RES/notree.obj" "$RES/split.exe" "$RES/app.res" "$RES/tree.res" "$RES/kernel32.lib"
+"$RUN/oracle.exe" "$RES/notree.obj" "$RES/reversed.exe" "$RES/tree.res" "$RES/app.res" "$RES/kernel32.lib"
+cmp "$RES/tree.exe" "$RES/split.exe"
+cmp "$RES/tree.exe" "$RES/reversed.exe"
+lld-link -nologo -entry:_tl_start -subsystem:console -nodefaultlib -dynamicbase:no "$RES/notree.obj" \
+    "$RES/app.res" "$RES/tree.res" "$RES/kernel32.lib" "-out:$RES/lld.exe" > "$RES/lld.log" 2>&1 ||
+    { cat "$RES/lld.log" >&2; exit 1; }
+resource_tree() {
+    llvm-readobj --coff-resources "$1" | tr -d '\r' | grep -vE '^File:|Base Table Address:|DataRVA:'
+}
+resource_tree "$RES/tree.exe" > "$RES/tree.txt"
+resource_tree "$RES/lld.exe" > "$RES/lld.txt"
+diff -u "$RES/lld.txt" "$RES/tree.txt"
+grep -F 'Total Number of Resources: 10' "$RES/tree.txt" >/dev/null
+if "$RUN/oracle.exe" "$RES/tree.obj" "$RES/twice.exe" "$RES/tree.res" "$RES/kernel32.lib" 2> "$RES/twice.log"; then
+    echo 'a duplicate resource linked' >&2
+    exit 1
+fi
+for source in 'duplicate resource "ASM"/5/1033 in tree.res: ".res" at +0x20' 'primary object: ".rsrc$01" at +0x80'; do
+    grep -F "$source" "$RES/twice.log" >/dev/null || { cat "$RES/twice.log" >&2; exit 1; }
+done
+execute "$RES/tree.exe"
 
 # Discarded CodeView relocations cannot pull in another definition. A live
 # reference into that metadata or a corrupt debug section extent must fail.

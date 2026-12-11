@@ -580,7 +580,10 @@
                 (reader.range-present? n symtab (+ (* nsym width) 4)))
               (return (failed (TableExtent) "symbol table" symtab 0)))
             (set! strings (+ symtab (* nsym width)))
+            ;; llvm-cvtres writes an empty string table's size as 0; LLVM's
+            ;; reader, like lld-link, takes it as the 4-byte size field alone.
             (set! string-size (le.read-u32 data strings))
+            (when (= string-size 0) (set! string-size 4))
             (unless
               (and
                 (>= string-size 4)

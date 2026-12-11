@@ -129,11 +129,10 @@
   (Static)
   (Err String))
 
-;; The manifest has no dynamic ET_EXEC kind; that output reaches `plan` only
-;; through a binding policy.
 (define (output-kind [manifest : (& s native.NativeLinkManifest)]) : OutputResult
   (match manifest.output
     [(native.PieExecutable) (Dynamic (bind.Pie))]
+    [(native.DynamicExecutable) (Dynamic (bind.DynamicExec))]
     [(native.ElfSharedObject) (Dynamic (bind.Dso))]
     [(or (native.FreestandingStaticExecutable) (native.StaticExecutable))
       (Static)]

@@ -14,3 +14,4 @@ c292_11467_second_worker_reject|check-fail|tests/safety/c292_11467_second_worker
 c292_11467_after_join_ok|run-exit|tests/safety/c292_11467_after_join_ok.tl|42|-
 c292_11467_no_rewind_ok|run-exit|tests/safety/c292_11467_no_rewind_ok.tl|42|-
 c292_11467_local_arena_ok|run-exit|tests/safety/c292_11467_local_arena_ok.tl|42|-
+c292_11467_holder_alloc_reject|check-fail|tests/safety/c292_11467_holder_alloc_reject.tl|-|cannot use atomic arena `owner` while spawned worker `w` may rewind it; join `w` first

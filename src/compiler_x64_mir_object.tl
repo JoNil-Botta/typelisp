@@ -149,6 +149,51 @@
   40)
 (define mir-op-test-mi : i64
   41)
+(define mir-op-load-xmm : i64
+  42)
+
+;; `jmp *src1`.
+(define mir-op-jmp-r : i64
+  43)
+
+;; Define symbol `imm` at this point of the instruction stream.
+(define mir-op-label : i64
+  44)
+
+;; Name block `imm & 0xfffff` with symbol `imm >> 20` (no code).
+(define mir-op-blk-label : i64
+  45)
+
+;; Table load `sym(,src2,1<<scale)`: `movl` (width 4) or `movswq` (width 2).
+(define mir-op-load-sym-idx : i64
+  46)
+
+;; One-operand `src1` multiply/divide of %rax (cc: 0 mul, 1 imul, 2 div,
+;; 3 idiv); writes %rax and %rdx.
+(define mir-op-muldiv : i64
+  47)
+
+;; Sign-extend %rax into %rdx at `width` (cwd/cdq/cqto); dst is %rdx.
+(define mir-op-cxt : i64
+  48)
+
+;; `jcc` (cc) to / definition of function-local label `imm`.
+(define mir-op-jcc-local : i64
+  49)
+(define mir-op-local : i64
+  50)
+
+;; `imul sym(%rip), dst` (width 2, 4 or 8).
+(define mir-op-imul-rm-sym : i64
+  51)
+
+;; Memory-destination ALU `cc` at `width` on `disp(src1,src2,scale)`: an
+;; immediate packed as `mir-pack-disp-imm` (alu-mi), or register `dst` with
+;; `imm` the displacement (alu-mr).
+(define mir-op-alu-mi : i64
+  52)
+(define mir-op-alu-mr : i64
+  53)
 (define mir-alu-add : i64
   0)
 (define mir-alu-sub : i64
@@ -159,6 +204,8 @@
   3)
 (define mir-alu-xor : i64
   4)
+(define mir-alu-adc : i64
+  5)
 (define mir-shift-shl : i64
   0)
 (define mir-shift-shr : i64
@@ -185,6 +232,17 @@
 (import (vector.vector i64 core) as mir_i64s)
 (import (vector.vector String core) as mir_strings)
 
+;; One located runtime abort site, in the order of the function's `call-sym`
+;; instructions flagged 1, whose return address is the row's pc. `kind` is the
+;; handler bit (1 bounds, 2 div); `path` names the source-path string `text`.
+(defstruct MirAbortRow
+  (kind i64)
+  (loc i64)
+  (path String)
+  (text String))
+
+(import (vector.vector MirAbortRow core) as mir_rows)
+
 (defstruct MirFunctionUnit
   (symbol String)
   (function-section bool)
@@ -195,7 +253,9 @@
   (block-count i64)
   (seh-push-count i64)
   (seh-stack-alloc i64)
-  (seh-prolog-end i64))
+  (seh-prolog-end i64)
+  (row-start i64)
+  (row-count i64))
 
 (import (vector.vector MirFunctionUnit core) as mir_fn_units)
 
@@ -211,6 +271,9 @@
   (fn-block-starts mir_i64s.Vec)
   (fn-syms mir_strings.Vec)
   (fn-units mir_fn_units.Vec)
+  (fn-rows mir_rows.Vec)
+  (abort-kinds i64)
+  (label-base i64)
   (debug mir_dbg.MirDebugSinkHandle))
 
 (defstruct MirDataSinkHandle
@@ -227,6 +290,7 @@
   (fn-block-starts mir_i64s.Vec)
   (fn-syms mir_strings.Vec)
   (fn-units mir_fn_units.Vec)
+  (fn-rows mir_rows.Vec)
   (debug mir_dbg.MirDebugUnit))
 
 (defenum ResultMirObjectUnit
@@ -276,6 +340,9 @@
         (mir_i64s.new)
         (mir_strings.new)
         (mir_fn_units.new)
+        (mir_rows.new)
+        0
+        0
         (mir_dbg.mir-debug-sink-new home)))
     (MirDataSinkHandle
       (cast
@@ -534,12 +601,54 @@
   (instrs mir_instrs.Vec)
   (block-starts mir_i64s.Vec)
   (syms mir_strings.Vec)
+  (rows mir_rows.Vec)
   (seh-push-count i64)
   (seh-stack-alloc i64)
-  (seh-prolog-end i64))
+  (seh-prolog-end i64)
+  (labels i64)
+  (thunk-keys mir_strings.Vec)
+  (thunk-bodies mir_strings.Vec))
 
 (define (mir-fn-builder-new) : MirFnBuilder
-  (MirFnBuilder (mir_instrs.new) (mir_i64s.new) (mir_strings.new) -1 0 0))
+  (MirFnBuilder
+    (mir_instrs.new)
+    (mir_i64s.new)
+    (mir_strings.new)
+    (mir_rows.new)
+    -1
+    0
+    0
+    0
+    (mir_strings.new)
+    (mir_strings.new)))
+
+;; Queue a copy thunk for registration when the function commits.
+(define (mir-fn-builder-add-thunk!
+  [b : (&mut MirFnBuilder)]
+  [key : (& str)]
+  [body : (& str)]) : unit
+  (mir_strings.push-ref! (&mut b.thunk-keys) (string.copy key))
+  (mir_strings.push-ref! (&mut b.thunk-bodies) (string.copy body)))
+
+;; A fresh function-local label id: a counter, never an instruction index,
+;; since block compaction moves instructions after a label is taken.
+(define (mir-fn-builder-new-label! [b : (&mut MirFnBuilder)]) : i64
+  (let
+    [k : i64 b.labels]
+    (set! b.labels (+ k 1))
+    k))
+
+;; Attach an abort row to the `call` just pushed.
+(define (mir-fn-builder-add-abort-row!
+  [b : (&mut MirFnBuilder)]
+  [kind : i64]
+  [loc : i64]
+  [path : (& str)]
+  [text : (& str)]) : unit
+  (set! (array-ref b.instrs.slots (- b.instrs.len 1)).flags (cast 1 : u8))
+  (mir_rows.push-ref!
+    (&mut b.rows)
+    (MirAbortRow kind loc (string.copy path) (string.copy text))))
 
 (define (mir-fn-builder-set-seh!
   [b : (&mut MirFnBuilder)]
@@ -612,7 +721,15 @@
           (= opcode mir-op-test-ri)
           (= opcode mir-op-test-mi)
           (= opcode mir-op-xorps-zero)
+          (= opcode mir-op-load-xmm)
           (= opcode mir-op-store-xmm)
+          (= opcode mir-op-jmp-r)
+          (= opcode mir-op-label)
+          (= opcode mir-op-blk-label)
+          (= opcode mir-op-jcc-local)
+          (= opcode mir-op-local)
+          (= opcode mir-op-alu-mi)
+          (= opcode mir-op-alu-mr)
           (= opcode mir-op-push-r)
           (= opcode mir-op-call-sym)
           (= opcode mir-op-jmp-sym)
@@ -624,12 +741,22 @@
       [else (cast ins.dst : i64)])))
 
 (define (mir-fn-builder-clobber-gp [b : (& MirFnBuilder)]) : i64
+  (mir-fn-builder-clobber-gp-in b 0 b.instrs.len))
+
+;; GP registers written by instructions [lo, hi).
+(define (mir-fn-builder-clobber-gp-in
+  [b : (& MirFnBuilder)]
+  [lo : i64]
+  [hi : i64]) : i64
   (let
     [mask : i64 0]
-    (for [i (iterator.range 0 b.instrs.len)]
+    (for [i (iterator.range lo hi)]
       (let
         [r : i64 (mir-instr-written-reg (array-ref b.instrs.slots i))]
-        (when (and (>= r 0) (< r 16)) (set! mask (bit-or mask (shl 1 r))))))
+        (when (and (>= r 0) (< r 16)) (set! mask (bit-or mask (shl 1 r))))
+        (when
+          (= (cast (array-ref b.instrs.slots i).op : i64) mir-op-muldiv)
+          (set! mask (bit-or mask 5)))))
     mask))
 
 (define (mir-fn-builder-clobber-xmm [b : (& MirFnBuilder)]) : i64
@@ -639,7 +766,9 @@
       (let
         [ins : MirInstr (array-ref b.instrs.slots i)]
         (when
-          (= (cast ins.op : i64) mir-op-xorps-zero)
+          (or
+            (= (cast ins.op : i64) mir-op-xorps-zero)
+            (= (cast ins.op : i64) mir-op-load-xmm))
           (let
             [r : i64 (cast ins.dst : i64)]
             (when (and (>= r 0) (< r 16)) (set! mask (bit-or mask (shl 1 r))))))))
@@ -662,6 +791,10 @@
           [dst-blocks : mir_i64s.Vec (deref ptr).fn-block-starts]
           [dst-syms : mir_strings.Vec (deref ptr).fn-syms]
           [dst-units : mir_fn_units.Vec (deref ptr).fn-units]
+          [dst-rows : mir_rows.Vec (deref ptr).fn-rows]
+          [row-base : i64 dst-rows.len]
+          [kinds : i64 (deref ptr).abort-kinds]
+          [label-base : i64 (deref ptr).label-base]
           [instr-base : i64 dst-instrs.len]
           [block-base : i64 dst-blocks.len]
           [sym-base : i64 dst-syms.len]
@@ -684,9 +817,29 @@
                   (= (cast ins.op : i64) mir-op-alu-rm-sym)
                   (= (cast ins.op : i64) mir-op-call-sym)
                   (= (cast ins.op : i64) mir-op-jmp-sym)
-                  (= (cast ins.op : i64) mir-op-store-sym))
+                  (= (cast ins.op : i64) mir-op-store-sym)
+                  (= (cast ins.op : i64) mir-op-label)
+                  (= (cast ins.op : i64) mir-op-load-sym-idx)
+                  (= (cast ins.op : i64) mir-op-imul-rm-sym))
                 (set! ins.imm (+ sym-base ins.imm)))
+              (when
+                (= (cast ins.op : i64) mir-op-blk-label)
+                (set! ins.imm (+ (shl sym-base 20) ins.imm)))
+              (when
+                (or
+                  (= (cast ins.op : i64) mir-op-jcc-local)
+                  (= (cast ins.op : i64) mir-op-local))
+                (set! ins.imm (+ label-base ins.imm)))
               (mir_instrs.push-ref! (&mut dst-instrs) ins)))
+          (for [i (iterator.range 0 b.rows.len)]
+            (set! kinds (bit-or kinds (array-ref b.rows.slots i).kind))
+            (mir_rows.push-ref!
+              (&mut dst-rows)
+              (MirAbortRow
+                (array-ref b.rows.slots i).kind
+                (array-ref b.rows.slots i).loc
+                (string.copy (& (array-ref b.rows.slots i).path))
+                (string.copy (& (array-ref b.rows.slots i).text)))))
           (mir_fn_units.push-ref!
             (&mut dst-units)
             (MirFunctionUnit
@@ -699,11 +852,24 @@
               b.block-starts.len
               b.seh-push-count
               b.seh-stack-alloc
-              b.seh-prolog-end))
+              b.seh-prolog-end
+              row-base
+              b.rows.len))
+          (set! (deref ptr).fn-rows dst-rows)
+          (set! (deref ptr).abort-kinds kinds)
+          (set! (deref ptr).label-base (+ label-base b.labels))
           (set! (deref ptr).fn-instrs dst-instrs)
           (set! (deref ptr).fn-block-starts dst-blocks)
           (set! (deref ptr).fn-syms dst-syms)
           (set! (deref ptr).fn-units dst-units))))))
+
+;; Abort handler kinds (bit 1 bounds, 2 div) whose rows MIR functions record;
+;; the legacy abort trailer defines their entry stubs.
+(define (mir-data-sink-abort-kinds [address : i64]) : i64
+  (if (= address 0)
+    0
+    (unsafe
+      (deref (mir-data-sink-ptr (MirDataSinkHandle address))).abort-kinds)))
 
 ;; Every symbol the committed MIR functions of the sink at `address` (0: no
 ;; sink) reference: explicit roots for closed-executable runtime pruning.
@@ -728,6 +894,7 @@
         [fn-block-starts : mir_i64s.Vec (deref ptr).fn-block-starts]
         [fn-syms : mir_strings.Vec (deref ptr).fn-syms]
         [fn-units : mir_fn_units.Vec (deref ptr).fn-units]
+        [fn-rows : mir_rows.Vec (deref ptr).fn-rows]
         [debug : mir_dbg.MirDebugUnit
           (mir_dbg.mir-debug-sink-finish (deref ptr).debug)]
         (set! (deref ptr).raw-bytes (buf.byte-buf-builder-new))
@@ -737,6 +904,9 @@
         (set! (deref ptr).fn-block-starts (mir_i64s.new))
         (set! (deref ptr).fn-syms (mir_strings.new))
         (set! (deref ptr).fn-units (mir_fn_units.new))
+        (set! (deref ptr).fn-rows (mir_rows.new))
+        (set! (deref ptr).abort-kinds 0)
+        (set! (deref ptr).label-base 0)
         (MirObjectUnit
           (deref ptr).coff
           (deref ptr).prune-optional-literals
@@ -748,6 +918,7 @@
           fn-block-starts
           fn-syms
           fn-units
+          fn-rows
           debug)))))
 
 (define (mir-object-unit-from-legacy-text [coff : bool] [legacy-asm : String]) : MirObjectUnit
@@ -762,6 +933,7 @@
     (mir_i64s.new)
     (mir_strings.new)
     (mir_fn_units.new)
+    (mir_rows.new)
     (mir_dbg.mir-debug-unit-empty)))
 
 (define (mir-object-unit-function-count [object-unit : (& MirObjectUnit)]) : i64
@@ -1012,6 +1184,7 @@
         [(= width 2) "orw"]
         [(= width 4) "orl"]
         [else "orq"])]
+    [(= alu mir-alu-adc) "adcq"]
     [else
       (cond
         [(= width 1) "xorb"]
@@ -1099,6 +1272,15 @@
       (if (!= signed-flag 0)
         (mir-emit-op2! image "movsbq" mem (op.reg-operand dst 8))
         (mir-emit-op2! image "movzbl" mem (op.reg-operand dst 4)))]))
+
+(define (pick-name [c : bool] [a : (& str)] [b : (& str)]) : String
+  (if c
+    (string.copy a)
+    (string.copy b)))
+
+;; Local label `k` (rebased to a unit-wide label count at commit).
+(define (mir-local-name [k : i64]) : String
+  (str_cat.str-cat ".Lmir_l" (string.int->string k)))
 
 (define (mir-emit-instr!
   [image : (&mut asm.Image)]
@@ -1331,12 +1513,74 @@
           "xorps"
           (op.reg-operand dst 16)
           (op.reg-operand dst 16))]
+      [(= opcode mir-op-load-xmm)
+        (mir-emit-op2!
+          image
+          "movups"
+          (mir-mem-operand src1 src2 scale imm)
+          (op.reg-operand dst 16))]
+      [(= opcode mir-op-jmp-r)
+        (let
+          [target : op.Operand (op.reg-operand src1 8)]
+          (set! target.indirect true)
+          (mir-emit-op1! image "jmp" target))]
+      [(= opcode mir-op-label)
+        (asm.define-label-id!
+          image
+          (sym.named! (&mut image.table) (& (array-ref fn-syms.slots imm))))]
+      [(= opcode mir-op-blk-label) (Ok unit)]
+      [(= opcode mir-op-alu-mi)
+        (mir-emit-op2!
+          image
+          (mir-alu-name cc width)
+          (op.imm-operand (mir-unpack-imm imm width))
+          (mir-mem-operand src1 src2 scale (mir-unpack-disp imm)))]
+      [(= opcode mir-op-alu-mr)
+        (mir-emit-op2!
+          image
+          (mir-alu-name cc width)
+          (op.reg-operand dst width)
+          (mir-mem-operand src1 src2 scale imm))]
+      [(= opcode mir-op-imul-rm-sym)
+        (mir-emit-op2!
+          image
+          (cond [(= width 2) "imulw"] [(= width 4) "imull"] [else "imulq"])
+          (op.mem-rip-sym (string.copy (& (array-ref fn-syms.slots imm))))
+          (op.reg-operand dst width))]
+      [(= opcode mir-op-muldiv)
+        (mir-emit-op1!
+          image
+          (cond
+            [(= cc 0) (pick-name (= width 8) "mulq" "mull")]
+            [(= cc 1) (pick-name (= width 8) "imulq" "imull")]
+            [(= cc 2) (pick-name (= width 8) "divq" "divl")]
+            [else (pick-name (= width 8) "idivq" "idivl")])
+          (op.reg-operand src1 width))]
+      [(= opcode mir-op-cxt)
+        (mir-emit-op0! image (pick-name (= width 8) "cqto" "cltd"))]
+      [(= opcode mir-op-jcc-local)
+        (asm.emit-branch-direct!
+          image
+          (+ 0x70 cc)
+          (sym.intern! (&mut image.table) (& (mir-local-name imm))))]
+      [(= opcode mir-op-local)
+        (asm.define-label-id!
+          image
+          (sym.intern! (&mut image.table) (& (mir-local-name imm))))]
+      [(= opcode mir-op-load-sym-idx)
+        (let
+          [mem : op.Operand (op.mem-sib-disp 0 src2 scale 0)]
+          (set! mem.base -1)
+          (set! mem.expression (string.copy (& (array-ref fn-syms.slots imm))))
+          (if (= width 4)
+            (mir-emit-op2! image "movl" mem (op.reg-operand dst 4))
+            (mir-emit-op2! image "movswq" mem (op.reg-operand dst 8))))]
       [(= opcode mir-op-store-xmm)
         (mir-emit-op2!
           image
           "movups"
           (op.reg-operand src2 16)
-          (op.mem-base-disp src1 imm))]
+          (mir-mem-operand src1 dst scale imm))]
       [(= opcode mir-op-test-rr)
         (mir-emit-op2!
           image
@@ -1451,6 +1695,83 @@
           (str_cat.str-cat ".text." (mir-unquote-symbol (& fn-unit.symbol)))]
         (asm.select-elf-section! image (& name) 1 6)))))
 
+(define (mir-defined? [image : (& asm.Image)] [name : (& str)]) : bool
+  (let
+    [id : i64 (sym.lookup-named (& image.table) name)]
+    (and
+      (>= id 0)
+      (>= (array-ref image.table.entries.slots id).position.section 0))))
+
+;; Define `name` at the current position unless it is already defined.
+(define (mir-define-once! [image : (&mut asm.Image)] [name : (& str)]) : i64
+  (let
+    [id : i64 (sym.named! (&mut image.table) name)]
+    (when
+      (and
+        (>= id 0)
+        (< (array-ref image.table.entries.slots id).position.section 0))
+      (match (asm.define-label-id! image id)
+        [(Ok _) unit]
+        [(Err _) (return -1)]))
+    id))
+
+;; The `.tl_abort_row` record of an executable object (no function sections):
+;; the shared path string, its head and the `pc - ., location` row in the
+;; path's row section (ELF: linked to a `.text` key; COFF: `.rdata$TLAS<path>`).
+(define (mir-emit-abort-row!
+  [image : (&mut asm.Image)]
+  [row : (& MirAbortRow)]
+  [pc : i64]) : asm.Status
+  (let
+    [pid : i64 (sym.named! (&mut image.table) (& row.path))]
+    [key : String
+      (str_cat.str-cat ".L_tl_abort_key" (string.copy (& row.path)))]
+    [head : String
+      (str_cat.str-cat ".L_tl_abort_head" (string.copy (& row.path)))]
+    (when (< pid 0) (return (Err "invalid abort path")))
+    (when
+      (< (array-ref image.table.entries.slots pid).position.section 0)
+      (try
+        (if image.coff
+          (asm.select-coff-section! image ".rdata" 1 0 0 -1)
+          (asm.select-section! image ".rodata.str1.1" 1 50 1 -1 "")))
+      (try (asm.define-label-id! image pid))
+      (for [i (iterator.range 0 (string.string-length (& row.text)))]
+        (try
+          (asm.emit-data-le!
+            image
+            (cast (string.string-ref (& row.text) i) : i64)
+            1)))
+      (try (asm.emit-data-le! image 0 1)))
+    (if image.coff
+      (try
+        (asm.select-coff-section!
+          image
+          (& (str_cat.str-cat ".rdata$TLAS" (string.copy (& row.path))))
+          1
+          0
+          0
+          -1))
+      (begin
+        (when
+          (not (mir-defined? image (& key)))
+          (try (asm.select-section! image ".text" 0 0 0 -1 ""))
+          (when
+            (< (mir-define-once! image (& key)) 0)
+            (return (Err "abort key"))))
+        (try (asm.select-section! image "tl_abort_sites" 1 130 0 -1 (& key)))))
+    (try (asm.emit-align! image 4))
+    (when
+      (< (mir-define-once! image ".L_tl_abort_table") 0)
+      (return (Err "abort table")))
+    (when
+      (not (mir-defined? image (& head)))
+      (when (< (mir-define-once! image (& head)) 0) (return (Err "abort head")))
+      (try (asm.emit-data-le! image 1 4))
+      (try (asm.emit-data-expr! image (sym.Expression pid -2 0 "") 4)))
+    (try (asm.emit-data-expr! image (sym.Expression pc -2 0 "") 4))
+    (asm.emit-data-le! image row.loc 4)))
+
 (define (mir-emit-function!
   [image : (&mut asm.Image)]
   [unwind-state : (&mut unwind.Unwind)]
@@ -1462,6 +1783,9 @@
   (let
     [fn-id : i64 (sym.named! (&mut image.table) (& fn-unit.symbol))]
     [seh? : bool (and image.coff (>= fn-unit.seh-push-count 0))]
+    [ri : i64 fn-unit.row-start]
+    [row-end : i64 (+ fn-unit.row-start fn-unit.row-count)]
+    [row-labels : (__tl_dyn-array i64) (__tl_make-array i64 fn-unit.row-count)]
     (when (< fn-id 0) (return (Err "invalid function symbol")))
     (sym.set-symbol-global! (&mut image.table) fn-id)
     (unless image.coff (sym.set-symbol-type! (&mut image.table) fn-id 2))
@@ -1497,6 +1821,26 @@
         (> bcount 0)
         (for [b (iterator.range 0 bcount)]
           (set! (array-ref block-labels b) -1))
+        (for [k (iterator.range fn-unit.instr-start i-end)]
+          (let
+            [ins : MirInstr (array-ref object-unit.fn-instrs.slots k)]
+            (when
+              (= (cast ins.op : i64) mir-op-blk-label)
+              (let
+                [target : i64 (bit-and ins.imm 0xfffff)]
+                [lid : i64
+                  (sym.named!
+                    (&mut image.table)
+                    (& (array-ref object-unit.fn-syms.slots (shr ins.imm 20))))]
+                (when
+                  (or (< target 0) (>= target bcount) (< lid 0))
+                  (return (Err "mir: invalid named block")))
+                (when
+                  (and
+                    (>= (array-ref block-labels target) 0)
+                    (!= (array-ref block-labels target) lid))
+                  (return (Err "mir: block named twice")))
+                (set! (array-ref block-labels target) lid)))))
         (for [k (iterator.range fn-unit.instr-start i-end)]
           (let
             [ins : MirInstr (array-ref object-unit.fn-instrs.slots k)]
@@ -1557,6 +1901,26 @@
                   (& block-labels)
                   (& object-unit.fn-syms)))
               (when
+                (and
+                  (= (cast ins.op : i64) mir-op-call-sym)
+                  (!= (cast ins.flags : i64) 0))
+                (when
+                  (>= ri row-end)
+                  (return (Err "mir: abort call without row")))
+                (let
+                  [lid : i64
+                    (sym.intern!
+                      (&mut image.table)
+                      (&
+                        (string.concat4-borrowed
+                          ".Lmir_f"
+                          (& (string.int->string fn-idx))
+                          "_r"
+                          (& (string.int->string ri)))))]
+                  (try (asm.define-label-id! image lid))
+                  (set! (array-ref row-labels (- ri fn-unit.row-start)) lid)
+                  (+= ri 1)))
+              (when
                 (and seh? (= b 0))
                 (let
                   [rel : i64 (- k fn-unit.instr-start)]
@@ -1603,6 +1967,13 @@
         (&mut image.table)
         fn-id
         (asm.current-position image)))
+    (when (!= ri row-end) (return (Err "mir: abort row without call")))
+    (for [r (iterator.range 0 fn-unit.row-count)]
+      (try
+        (mir-emit-abort-row!
+          image
+          (& (array-ref object-unit.fn-rows.slots (+ fn-unit.row-start r)))
+          (array-ref row-labels r))))
     (Ok unit)))
 
 (define (mir-emit-all-functions!

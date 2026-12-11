@@ -3,6 +3,7 @@
 (import compiler_backend_operands as be_operand)
 (import compiler_backend_program_facts as be_facts)
 (import compiler_backend_state as be_state)
+(import stdlib.arena)
 (import stdlib.iterator)
 (import stdlib.io)
 (import stdlib.fs)
@@ -4023,12 +4024,15 @@
 ;; abort-only leaf can call from its red zone), and Win64 gets its own outgoing
 ;; shadow space. A linker may pad between COFF contributions with zeros; a
 ;; real row's return-address field is never zero, so the scan steps over them.
+;; MIR-KINDS marks the handlers (bit 1 bounds, bit 2 div) whose rows MIR
+;; functions emit after this text is read, so their stubs exist here.
 (define (compiler-backend-abort-table-trailer
   [target : be_state.CompilerBackendTarget]
   [local-table? : bool]
   [site-count : i64]
+  [mir-kinds : i64]
   [debug? : bool]) : String
-  (when (= site-count 0) (return ""))
+  (when (and (= site-count 0) (= mir-kinds 0)) (return ""))
   (let
     [windows? : bool (be_state.compiler-backend-target-coff? target)]
     [site-reg : String
@@ -4050,6 +4054,16 @@
         [local-table? ".L_tl_abort_table_end"]
         [else "__stop_tl_abort_sites"])]
     (str_cat.str-cat
+      (if (= mir-kinds 0)
+        ""
+        (str_cat.str-cat
+          "    .ifndef .L_tl_abort_table\n    .set .L_tl_abort_table, 0\n    .endif\n"
+          (if (!= (bit-and mir-kinds 1) 0)
+            "    .set .L_tl_abort_used_tl_oob_abort_at, 1\n"
+            "")
+          (if (!= (bit-and mir-kinds 2) 0)
+            "    .set .L_tl_abort_used_tl_div_abort_at, 1\n"
+            "")))
       "    .section .text\n    .ifdef .L_tl_abort_table\n"
       (if (and local-table? (not windows?))
         "    .pushsection tl_abort_sites,\"ao\",@progbits,.text\n.L_tl_abort_table_end:\n    .popsection\n"
@@ -18082,6 +18096,36 @@
         (if (and (>= bucket 0) (< bucket len))
           (array-ref counts bucket)
           0)))))
+
+;; Arena for the registry's map and the keys and bodies it holds. It is
+;; created on first use and rewound by `compiler-backend-copy-thunks-reset!`,
+;; so nothing registered for one program survives that program's emission.
+;; The emit-time arenas cannot host the registry (they are rewound around
+;; program composition, underneath it) and the state's long-lived lazy arena
+;; must not either: its pages are never reclaimed, so every thunk table and
+;; body would still be live after the compile.
+(define (compiler-backend-copy-thunk-arena-ensure!
+  [state : be_state.CompilerBackendState]) : arena.Arena
+  (let
+    [data : (MutPtr be_state.CompilerBackendStateData)
+      (be_state.compiler-backend-state-ptr state)]
+    (unsafe
+      (if (= (deref data).copy-thunk-arena 0)
+        (let
+          [home : arena.Arena (arena.current)]
+          [owner : arena.Arena
+            (unsafe
+              (arena.from-raw-handle (arena.tl_arena_make_small)))]
+          ;; lint-allow: raw-arena-op -- moved from the audited compiler_backend module.
+          [_set-owner : unit (arena.set! owner)]
+          [mark : arena.ArenaMark (arena.mark)]
+          ;; lint-allow: raw-arena-op -- moved from the audited compiler_backend module.
+          (arena.set! home)
+          (set! (deref data).copy-thunk-arena (arena.raw-handle owner))
+          (set! (deref data).copy-thunk-mark (arena.mark-raw-handle mark))
+          owner)
+        (unsafe
+          (arena.from-raw-handle (deref data).copy-thunk-arena))))))
 
 (define (compiler-backend-copy-thunk-registered?
   [key : (& str)]

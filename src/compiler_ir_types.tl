@@ -11399,13 +11399,11 @@
 ;; fresh ok-label. Every clone family in the optimizer that copies a KEPT
 ;; check must uniquify that label -- two blocks may not define the same
 ;; assembly symbol -- by APPENDING a suffix to the original spelling:
-;;   `__bce_fast`    opt-bce-mb-fast-label / opt-bce-mb-clone-instr (the
-;;                   multi-block bounds-check versioner's fast clone)
+;;   `__bce_fast`    opt-bce-mb-suffix / opt-bce-mb-clone-group (the
+;;                   bounds-check versioner's fast clone)
 ;;   `__licm_false`  opt-licm-unswitch-clone-label (the unswitched false clone)
-;;   `__u<digits>`   opt-unroll-copy-suffix (unroll trip copies; the
-;;                   single-block versioner clones its kept checks through the
-;;                   same helper with copy 0, spelling `__u0`; unsigned-bound
-;;                   narrowing shares that spelling for its entry check)
+;;   `__u<digits>`   opt-unroll-copy-suffix (unroll trip copies; unsigned-bound
+;;                   narrowing shares the `__u0` spelling for its entry check)
 ;; The copy then misses the span table and the backend silently degrades
 ;; `tl_oob_abort_at` (file:line:col plus index/length) to the bare
 ;; `tl_oob_abort`. A clone's kept check traps at exactly the source check its

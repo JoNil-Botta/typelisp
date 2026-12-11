@@ -3428,14 +3428,7 @@
   (test.assert-i64-eq
     (ot.compiler-optimize-bce-version-fold-self-test)
     42
-    "versioning guard facts fold dominated compares in the fast clone"))
-
-(test
-  bce-version-guard-dominated-fold-refusals
-  (test.assert-i64-eq
-    (ot.compiler-optimize-bce-version-fold-refusal-self-test)
-    42
-    "guard-dominated compare folding refuses everything past its three rules"))
+    "the fast clone keeps every guard-dominated branch, with both arms, for the range passes to decide"))
 
 (test
   bce-version-multiblock-loop-nest

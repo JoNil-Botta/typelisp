@@ -5913,10 +5913,7 @@
     [body : i64 (ir.compiler-ir-label "bce_span_probe_body")]
     [body-labels : opt.OptLabelSet (opt.opt-label-add (Nil) body)]
     (and
-      (string.eq
-        (ir.compiler-ir-label-text
-          (opt.opt-bce-mb-fast-label body-labels false body))
-        "bce_span_probe_body__bce_fast")
+      (string.eq (opt.opt-bce-mb-suffix false) "__bce_fast")
       (string.eq
         (ir.compiler-ir-label-text
           (opt.opt-licm-unswitch-clone-label body-labels body))
@@ -44011,7 +44008,7 @@ exit:
 ;;
 ;; Five shapes over the shared `(n, len, base)` params, where `base` plays the
 ;; MASK. Two drive the single-block pass, three the multi-block one; all go
-;; through `opt-bce-version-function`, so what they state is the pass verdict
+;; through `opt.opt-bce-version-function`, so what they state is the pass verdict
 ;; (guard block present, fast clone check-free) rather than an internal.
 ;;
 ;;   0 single-block self-loop indexing `(i * 7) & mask` -- the m3 micro shape.
@@ -47666,31 +47663,161 @@ exit:
       [(not (= (ir.compiler-ir-block-list-count too-big) 11)) 2]
       [else 42])))
 
-;; --- guard-dominated compare folding fixture ----------------------------------
+;; --- bce_version test entries -----------------------------------------------
+;; The clause the last examined loop recorded. Read by the optimizer unit tests,
+;; which assert WHICH clause decided a loop and not merely that it was refused.
+(define (opt-bce-trace-reason-code) : i64
+  opt.opt-bce-trace-reason)
+
+;; BCE-4's guard price for that same loop: the conjuncts its guard states, and
+;; whether the entry that pays them is inside another loop. -1 / false when the
+;; loop was refused before a guard was built.
+(define (opt-bce-trace-guard-count) : i64
+  opt.opt-bce-trace-guard)
+
+(define (opt-bce-trace-nested-entry-flag) : bool
+  opt.opt-bce-trace-nested-entry?)
+
+;; Test entry: the merge alone over `func`, with a freshly built context.
+(define (opt-bce-guard-min-function [func : ir.CompilerIrFunction]) : ir.CompilerIrFunction
+  (match (opt.opt-bce-guard-min-function-result
+    (opt.opt-cfg-context-build (opt.opt-function-blocks (& func)))
+    func)
+    [(Result next _) next]))
+
+;; Test-only driver: `opt.opt-bce-version-function` with ONE loop's application
+;; forced to fail verification (see `opt-bce-version-apply-verdict`). `probe`
+;; names the loop to refuse; `ir.compiler-ir-label-none` refuses nothing and
+;; reproduces `opt.opt-bce-version-function` exactly.
+(define (opt-bce-version-function-reject-probe
+  [func : ir.CompilerIrFunction]
+  [probe : i64]) : ir.CompilerIrFunction
+  (let
+    [context : opt.OptCfgContext
+      (match (& func)
+        [(Function _ _ _ frame blocks _ _)
+          (opt.opt-function-addr-taken-install! frame blocks)
+          (opt.opt-loop-taint-install! frame blocks)
+          (opt.opt-cfg-context-build (opt.opt-function-blocks (& func)))])]
+    (match (opt.opt-verify-function-with-context (& func) (& context))
+      [(Ok)
+        (match (opt.opt-bce-function-budget-result
+          (- 0 1)
+          (& (opt_i64_i64_map.with-capacity 1))
+          (& (opt_i64_i64_map.with-capacity 1))
+          context
+          func
+          (opt.opt-loop-apply-budget)
+          (opt.opt-loop-apply-budget)
+          (Nil)
+          probe)
+          [(Result next _) next])]
+      [(Err _) func])))
+
+(define (opt-bce-version-reason-probe-loops
+  [descriptor : (& opt.OptBceMbDescriptor)]
+  [context : (& opt.OptCfgContext)]
+  [blocks : (& ir.CompilerIrBlockList)]
+  [all-loops : (& opt_natural_loop_vec.Vec)]
+  [remaining : (& remaining (Slice opt.OptNaturalLoop))]
+  [frame : i64]) : i64
+  (let
+    [entry-label : i64 (opt.opt-cfg-entry-label blocks)]
+    (for [i (iterator.range 0 (array-length remaining))]
+      (let
+        [_ : opt.OptBceMbScanHit
+          (opt.opt-bce-mb-loops-scan-with
+            (&
+              (opt.OptBceMbLoopScan
+                descriptor
+                (& context.pred-map)
+                (& context.doms)
+                all-loops
+                entry-label
+                true
+                true))
+            blocks
+            (slice-view remaining i 1)
+            false
+            false
+            false
+            (Nil)
+            frame)]
+        (when
+          (!= opt.opt-bce-trace-reason (opt.opt-bce-reason-none))
+          (return opt.opt-bce-trace-reason))))
+    (opt.opt-bce-reason-none)))
+
+(define (opt-bce-version-reason-probe
+  [type-segment-bases : i64]
+  [func : (& ir.CompilerIrFunction)]) : i64
+  (match func
+    [(Function _ params _ frame blocks _ _)
+      (let
+        [_addr-taken : unit (opt.opt-function-addr-taken-install! frame blocks)]
+        [_taint : unit (opt.opt-loop-taint-install! frame blocks)]
+        [context : opt.OptCfgContext
+          (opt.opt-cfg-context-build (opt.opt-function-blocks func))]
+        [loops : opt_natural_loop_vec.Vec
+          (opt.opt-cfg-natural-loops-with-context
+            (& (opt.opt-function-blocks func))
+            (& context))]
+        [descriptor : opt.OptBceMbDescriptor
+          (if (< type-segment-bases 0)
+            (No)
+            (Some
+              type-segment-bases
+              (opt.opt-load-header-set-from-function
+                type-segment-bases
+                params
+                blocks)
+              (opt_i64_i64_map.with-capacity 1)
+              (opt_i64_i64_map.with-capacity 1)))]
+        (opt-bce-version-reason-probe-loops
+          (& descriptor)
+          (& context)
+          blocks
+          (& loops)
+          (opt_natural_loop_vec.view (& loops))
+          frame))]))
+
+;; Test-only driver: the clone-free hoist and tightening alone, without the
+;; versioner ahead of it, so a fixture small enough for the versioner to clone
+;; still reaches the predication it is written for. Each
+;; application is verified exactly as in the production pipeline.
+(define (opt-bce-hoist-only-function [func : ir.CompilerIrFunction]) : ir.CompilerIrFunction
+  (match (& func)
+    [(Function _ _ _ frame blocks _ _)
+      (opt.opt-function-addr-taken-install! frame blocks)
+      (opt.opt-loop-taint-install! frame blocks)])
+  (match (opt.opt-bce-hoist-function-budget-result
+    (opt.opt-cfg-context-build (opt.opt-function-blocks (& func)))
+    func
+    (opt.opt-loop-apply-budget)
+    (Nil))
+    [(Result next _) next]))
+
+;; --- guard-dominated compares in the fast clone -------------------------------
 ;;
 ;; The pl-line-end shape reduced to its essentials: a counted do-while loop
 ;; (counter %3 seeded from the invariant param %2, step +1, latch `%8 < %0`)
 ;; whose ONE derivable check `bounds_check %3, %1` makes the guard prove
 ;; `%2 >= 0 && %2 < %0 && %0 <= %1`, and whose header then branches on a
-;; comparison the guard already decides. `variant` picks that comparison:
-;;   0  `%3 >= 0`      folds TRUE  (monotone induction: counter >= seed >= 0)
-;;   1  `%3 < 0`       folds FALSE (same fact, other side)
-;;   2  `%12 >= 0`     REFUSED: %12 is a second induction phi whose step is
-;;                     the non-literal %1, so it is not the counter the guard
-;;                     bounded -- the pass never proved it monotone
-;;   3  `%6 >= 0` with `%6 = sub %3, 5` REFUSED: a value the loop itself
-;;                     writes is neither the counter phi nor invariant
-;;   4  `%3 >= 1`      REFUSED: true of every executed trip only via range
-;;                     reasoning the rules deliberately do not do; the guard
-;;                     proves the seed `>= 0`, not `>= 1`
-;;   5  `%0 <= %1`     folds TRUE  (invariant recomputation: the guard's own
-;;                     `bound <= length` conjunct, same operator and operands)
-;;   6  `%0 < %1`      REFUSED: `<` is not the recorded `<=`, and deriving it
-;;                     would need reasoning past exact conjunct identity
-;;   7  `%3 >= 0` with a phi in the "else" arm fed from the header REFUSED:
-;;                     folding would delete an edge a phi still selects on
-;;   8  `%6 >= 0` with `%6 = add %3, 1` and `bounds_check %6, %1` folds TRUE:
-;;                     the removed check's exact index has a proven floor
+;; comparison. The versioner clones that branch as it is: the guard's
+;; conjuncts dominate the whole fast clone, and deciding a compare from them is
+;; the range passes' work once bool_branch has split the guard's And chain
+;; into the branches they read. `variant` picks the comparison:
+;;   0  `%3 >= 0`      decided by the counter's range
+;;   1  `%3 < 0`       the same fact, other side
+;;   2  `%12 >= 0`     %12 is a second induction phi whose step is the
+;;                     non-literal %1
+;;   3  `%6 >= 0` with `%6 = sub %3, 5`: a value the loop itself writes
+;;   4  `%3 >= 1`      needs a seed bound the guard never proved
+;;   5  `%0 <= %1`     the guard's own `bound <= length` conjunct, recomputed
+;;   6  `%0 < %1`      not the recorded `<=`
+;;   7  `%3 >= 0` with a phi in the "else" arm fed from the header
+;;   8  `%6 >= 0` with `%6 = add %3, 1` and `bounds_check %6, %1`: a removed
+;;                     check's exact index
 ;; Vars: 0-2 params, 3 counter phi, 5 header condition, 6 the variant-3
 ;; in-loop value, 8 the step, 9 the latch compare, 10 the exit phi, 11 the
 ;; variant-7 else phi, 12-13 the variant-2 non-literal-step phi.
@@ -47816,24 +47943,6 @@ exit:
     [func (opt-bce-fold-test-versioned-function variant)]
     (opt.opt-function-blocks func)))
 
-;; -1 when the block is missing or does not end in a Jump; otherwise the
-;; jump's target label.
-(define (opt-bce-fold-test-jump-target
-  [blocks : (& blocks ir.CompilerIrBlockList)]
-  [label : i64]) : i64
-  (match (opt.opt-cfg-find-block blocks label)
-    [(No) -1]
-    [(Some block)
-      (match block
-        [(Block _ instrs)
-          (let
-            [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
-            (if (< count 1)
-              -1
-              (match (ir.compiler-ir-instr-seq-borrow instrs (- count 1))
-                [(Jump target) target]
-                [_ -1])))])]))
-
 (define (opt-bce-fold-test-branch-terminated?
   [blocks : ir.CompilerIrBlockList]
   [label : i64]) : bool
@@ -47862,74 +47971,41 @@ exit:
 
 (define (compiler-optimize-bce-version-fold-self-test) : i64
   (let
-    [monotone : ir.CompilerIrBlockList (opt-bce-fold-test-versioned 0)]
-    [monotone-false : ir.CompilerIrBlockList (opt-bce-fold-test-versioned 1)]
-    [invariant : ir.CompilerIrBlockList (opt-bce-fold-test-versioned 5)]
-    [derived-floor : ir.CompilerIrBlockList (opt-bce-fold-test-versioned 8)]
-    [retired : ir.CompilerIrBlockList
-      (opt.opt-cfg-simplify-blocks (& (opt-bce-fold-test-versioned 0)))]
     [fast-body : i64 (opt-bce-fold-test-fast-label "body")]
     [fast-then : i64 (opt-bce-fold-test-fast-label "then")]
     [fast-else : i64 (opt-bce-fold-test-fast-label "else")]
-    (cond
-      ;; the fixture versions at all, and the fold keeps it verifiable.
-      [(not
-          (opt.opt-verify-ok?
-            (&
-              (opt.opt-verify-function
-                (& (opt-bce-fold-test-versioned-function 0))))))
-        1]
-      [(not (opt-bce-fold-test-has-block? monotone fast-body)) 2]
-      ;; R1: `counter >= 0` becomes the jump it always took ...
-      [(not (= (opt-bce-fold-test-jump-target monotone fast-body) fast-then)) 3]
-      ;; ... while the slow loop keeps its branch.
-      [(not
-          (opt-bce-fold-test-branch-terminated?
-            monotone
-            (ir.compiler-ir-label "body")))
-        4]
-      ;; R1 the other way: `counter < 0` is decided FALSE.
-      [(not
-          (= (opt-bce-fold-test-jump-target monotone-false fast-body) fast-else))
-        5]
-      ;; R2: the guard's own `bound <= length` conjunct, recomputed in the loop.
-      [(not (= (opt-bce-fold-test-jump-target invariant fast-body) fast-then))
-        6]
-      ;; R3: the exact index of a removed check carries its signed floor.
-      [(not
-          (= (opt-bce-fold-test-jump-target derived-floor fast-body) fast-then))
-        7]
-      ;; the arm that lost its last predecessor retires.
-      [(opt-bce-fold-test-has-block? retired fast-else) 8]
-      [(not (opt-bce-fold-test-has-block? retired fast-then)) 9]
-      [(not
-          (opt-bce-fold-test-has-block? retired (ir.compiler-ir-label "else")))
-        10]
-      [else 42])))
-
-;; Every refusal keeps the versioned fast clone's conditional branch.
-(define (compiler-optimize-bce-version-fold-refusal-self-test) : i64
-  (let
-    [fast-body : i64 (opt-bce-fold-test-fast-label "body")]
-    [nonliteral : ir.CompilerIrBlockList (opt-bce-fold-test-versioned 2)]
-    [in-loop : ir.CompilerIrBlockList (opt-bce-fold-test-versioned 3)]
-    [range-needed : ir.CompilerIrBlockList (opt-bce-fold-test-versioned 4)]
-    [wrong-op : ir.CompilerIrBlockList (opt-bce-fold-test-versioned 6)]
-    [else-phi : ir.CompilerIrBlockList (opt-bce-fold-test-versioned 7)]
-    (cond
-      ;; a second induction phi whose step is not a literal is not the
-      ;; counter the guard bounded.
-      [(not (opt-bce-fold-test-has-block? nonliteral fast-body)) 1]
-      [(not (opt-bce-fold-test-branch-terminated? nonliteral fast-body)) 2]
-      ;; a value the loop itself writes is neither counter nor invariant.
-      [(not (opt-bce-fold-test-branch-terminated? in-loop fast-body)) 3]
-      ;; `counter >= 1` needs a seed bound the guard never proved.
-      [(not (opt-bce-fold-test-branch-terminated? range-needed fast-body)) 4]
-      ;; `bound < length` is not the recorded `bound <= length`.
-      [(not (opt-bce-fold-test-branch-terminated? wrong-op fast-body)) 5]
-      ;; the dropped arm still selects a value on the edge.
-      [(not (opt-bce-fold-test-branch-terminated? else-phi fast-body)) 6]
-      [else 42])))
+    (for [variant (iterator.range 0 9)]
+      (let
+        [blocks : ir.CompilerIrBlockList (opt-bce-fold-test-versioned variant)]
+        (cond
+          ;; every variant versions and stays verifiable ...
+          [(not
+              (opt.opt-verify-ok?
+                (&
+                  (opt.opt-verify-function
+                    (& (opt-bce-fold-test-versioned-function variant))))))
+            (return (+ 1 (* 10 variant)))]
+          [(not (opt-bce-fold-test-has-block? (& blocks) fast-body))
+            (return (+ 2 (* 10 variant)))]
+          ;; ... the fast clone keeps the header's branch and both of its arms,
+          ;; for the range passes to decide ...
+          [(not
+              (opt-bce-fold-test-branch-terminated?
+                (ir.clone-compiler-ir-block-list (& blocks))
+                fast-body))
+            (return (+ 3 (* 10 variant)))]
+          [(not (opt-bce-fold-test-has-block? (& blocks) fast-then))
+            (return (+ 4 (* 10 variant)))]
+          [(not (opt-bce-fold-test-has-block? (& blocks) fast-else))
+            (return (+ 5 (* 10 variant)))]
+          ;; ... and the slow loop keeps its own.
+          [(not
+              (opt-bce-fold-test-branch-terminated?
+                blocks
+                (ir.compiler-ir-label "body")))
+            (return (+ 6 (* 10 variant)))]
+          [else unit])))
+    42))
 
 ;; --- loop-nest fixture --------------------------------------------------------
 ;;
@@ -48255,7 +48331,7 @@ exit:
     [fast-b : i64 (ir.compiler-ir-label "reject_loop_b__bce_fast")]
     ;; No probe: the driver behaves exactly as the production entry does.
     [both : ir.CompilerIrFunction
-      (opt.opt-bce-version-function-reject-probe
+      (opt-bce-version-function-reject-probe
         (opt-bce-version-reject-test-function)
         none)]
     [both-out : ir.CompilerIrBlockList (opt.opt-function-blocks both)]
@@ -48267,13 +48343,13 @@ exit:
         (opt.opt-function-blocks func))]
     ;; The FIRST loop's application is refused: the second must still version.
     [skip-a : ir.CompilerIrFunction
-      (opt.opt-bce-version-function-reject-probe
+      (opt-bce-version-function-reject-probe
         (opt-bce-version-reject-test-function)
         loop-a)]
     [skip-a-out : ir.CompilerIrBlockList (opt.opt-function-blocks skip-a)]
     ;; ... and symmetrically for the second loop.
     [skip-b : ir.CompilerIrFunction
-      (opt.opt-bce-version-function-reject-probe
+      (opt-bce-version-function-reject-probe
         (opt-bce-version-reject-test-function)
         loop-b)]
     [skip-b-out : ir.CompilerIrBlockList (opt.opt-function-blocks skip-b)]
@@ -48283,12 +48359,12 @@ exit:
     [nest-inner : ir.CompilerIrBlockList
       (let
         [func
-          (opt.opt-bce-version-function-reject-probe
+          (opt-bce-version-function-reject-probe
             (opt-bce-mb-test-nest-function 1 0)
             none)]
         (opt.opt-function-blocks func))]
     [nest-skip : ir.CompilerIrFunction
-      (opt.opt-bce-version-function-reject-probe
+      (opt-bce-version-function-reject-probe
         (opt-bce-mb-test-nest-function 1 0)
         (ir.compiler-ir-label "inner_header"))]
     [nest-skip-out : ir.CompilerIrBlockList (opt.opt-function-blocks nest-skip)]
@@ -57013,7 +57089,7 @@ exit:
               false
               false
               (& loop))]
-          (opt.opt-bce-trace-reason-code))])))
+          (opt-bce-trace-reason-code))])))
 
 (define (compiler-optimize-bce-shape-clause-order-self-test) : i64
   (let
@@ -57128,8 +57204,8 @@ exit:
 (define (compiler-optimize-bce-guard-price-self-test) : i64
   (let
     [reason : i64 (opt-vt-reason 0)]
-    [conjuncts : i64 (opt.opt-bce-trace-guard-count)]
-    [nested? : bool (opt.opt-bce-trace-nested-entry-flag)]
+    [conjuncts : i64 (opt-bce-trace-guard-count)]
+    [nested? : bool (opt-bce-trace-nested-entry-flag)]
     (cond
       [(not (= reason (opt.opt-bce-reason-ok))) 1]
       ;; a guard was built and priced
@@ -74797,9 +74873,10 @@ return 0" true)
 ;; derivation in the pass is already stated over, so the two affine accesses
 ;; take the same variable-base fan an ascending loop's would.
 ;;
-;; `down-refused` is the same loop stepping by TWO. Its executed values are
-;; {n, n-2, ...}, which the ascending reading of [0, n+1) does not contain, so
-;; the shape scan must refuse it rather than guard the wrong set.
+;; `down-two` is the same loop stepping by TWO. Its executed values
+;; {n, n-2, ...} are a subset of the closed interval [0, n], so the guard over
+;; that dense superset (opt-bce-mb-counter-range) proves them too, and it
+;; versions the same way.
 (define (opt-al-down-loop-instrs [step : i64] [latch : ir.CompilerIrBinOp]) : ir.CompilerIrInstrSeq
   (opt-test-instrs
     (irt.instr "%3 = phi [%0, entry], [%6, loop] : i64")
@@ -74839,51 +74916,42 @@ return 0" true)
     [down-two : ir.CompilerIrBlockList (opt-al-down-versioned 2 (Ge))]
     (cond
       ;; the fast clone exists and carries neither check
-      [(not
-          (=
-            (opt-bce-version-test-block-checks
-              down
-              (ir.compiler-ir-label "loop__bce_fast"))
-            0))
+      [(!=
+          (opt-bce-version-test-block-checks
+            down
+            (ir.compiler-ir-label "loop__bce_fast"))
+          0)
         1]
       ;; the original loop keeps both, behind the guard
-      [(not
-          (=
-            (opt-bce-version-test-block-checks
-              down
-              (ir.compiler-ir-label "loop"))
-            2))
+      [(!=
+          (opt-bce-version-test-block-checks down (ir.compiler-ir-label "loop"))
+          2)
         2]
-      [(not
-          (=
-            (opt-bce-version-test-block-checks
-              down
-              (ir.compiler-ir-label "loop__bce_guard"))
-            0))
+      [(!=
+          (opt-bce-version-test-block-checks
+            down
+            (ir.compiler-ir-label "loop__bce_guard"))
+          0)
         3]
       ;; `> floor` states the same range and versions the same way
-      [(not
-          (=
-            (opt-bce-version-test-block-checks
-              down-gt
-              (ir.compiler-ir-label "loop__bce_fast"))
-            0))
+      [(!=
+          (opt-bce-version-test-block-checks
+            down-gt
+            (ir.compiler-ir-label "loop__bce_fast"))
+          0)
         4]
-      ;; a magnitude of two visits a set the ascending interval does not
-      ;; enumerate, so no clone is minted at all
-      [(not
-          (=
-            (opt-bce-version-test-block-checks
-              down-two
-              (ir.compiler-ir-label "loop__bce_fast"))
-            (- 0 1)))
+      ;; a magnitude of two visits a subset of the same interval
+      [(!=
+          (opt-bce-version-test-block-checks
+            down-two
+            (ir.compiler-ir-label "loop__bce_fast"))
+          0)
         5]
-      [(not
-          (=
-            (opt-bce-version-test-block-checks
-              down-two
-              (ir.compiler-ir-label "loop"))
-            2))
+      [(!=
+          (opt-bce-version-test-block-checks
+            down-two
+            (ir.compiler-ir-label "loop"))
+          2)
         6]
       [else 42])))
 
@@ -75063,7 +75131,7 @@ return 0" true)
             (& (opt-bce-mb-test-function (opt-vt-blocks variant)))))))))
 
 (define (opt-vt-reason [variant : i64]) : i64
-  (opt.opt-bce-version-reason-probe
+  (opt-bce-version-reason-probe
     (- 0 1)
     (& (opt-bce-mb-test-function (opt-vt-blocks variant)))))
 
@@ -75122,25 +75190,16 @@ return 0" true)
 ;; is a class the trace line reports.
 (define (compiler-optimize-vt-trace-reason-self-test) : i64
   (cond
-    [(not (= (opt-vt-reason 0) (opt.opt-bce-reason-ok))) 1]
-    [(not (= (opt-vt-reason 1) (opt.opt-bce-reason-derived-zero))) 2]
-    [(not (= (opt-vt-reason 4) (opt.opt-bce-reason-not-a-counter))) 3]
-    [(not (= (opt-vt-reason 7) (opt.opt-bce-reason-no-check))) 4]
-    ;; a single-block descending counter of magnitude two
-    [(not
-        (=
-          (opt.opt-bce-version-reason-probe
-            (- 0 1)
-            (& (opt-bce-version-test-function (opt-al-down-blocks 2 (Ge)))))
-          (opt.opt-bce-reason-step-not-unit)))
-      5]
+    [(!= (opt-vt-reason 0) (opt.opt-bce-reason-ok)) 1]
+    [(!= (opt-vt-reason 1) (opt.opt-bce-reason-derived-zero)) 2]
+    [(!= (opt-vt-reason 4) (opt.opt-bce-reason-not-a-counter)) 3]
+    [(!= (opt-vt-reason 7) (opt.opt-bce-reason-no-check)) 4]
     ;; the call-carrying quicksort variant, which owes more removals than it has
-    [(not
-        (=
-          (opt.opt-bce-version-reason-probe
-            (- 0 1)
-            (& (opt-bce-mb-test-function (opt-bce-mb-test-blocks 2))))
-          (opt.opt-bce-reason-floor)))
+    [(!=
+        (opt-bce-version-reason-probe
+          (- 0 1)
+          (& (opt-bce-mb-test-function (opt-bce-mb-test-blocks 2))))
+        (opt.opt-bce-reason-floor))
       6]
     ;; and the fast clone the versioning left behind is offered again. Its
     ;; header's only outside predecessor is the guard block, which branches two
@@ -75149,12 +75208,11 @@ return 0" true)
     ;; the two idempotence questions FIRST and the clone is refused as what it
     ;; is. `shape:no-preheader` now names only a loop that really lacks one
     ;; (`compiler-optimize-bce-shape-clause-order-self-test` keeps the control).
-    [(not
-        (=
-          (opt.opt-bce-version-reason-probe
-            (- 0 1)
-            (& (opt-bce-mb-test-function (opt-vt-versioned 3))))
-          (opt.opt-bce-reason-already-versioned)))
+    [(!=
+        (opt-bce-version-reason-probe
+          (- 0 1)
+          (& (opt-bce-mb-test-function (opt-vt-versioned 3))))
+        (opt.opt-bce-reason-already-versioned))
       7]
     [else 42]))
 
@@ -77424,7 +77482,7 @@ return 0" true)
   (test.assert-i64-eq
     (compiler-optimize-bce-version-descending-self-test)
     42
-    "a descending unit-step counter latched by `i - 1 >= floor` executes over the same closed interval an ascending counter's [seed, bound) states, so a shift loop reading `base + i` and writing `base + i + 3` against an invariant length versions through the ordinary variable-base fan and its fast clone carries neither check; `> floor` states the same interval, and a magnitude of two -- whose executed values the ascending reading of that interval does not enumerate -- is refused"))
+    "a descending unit-step counter latched by `i - 1 >= floor` executes over the same closed interval an ascending counter's [seed, bound) states, so a shift loop reading `base + i` and writing `base + i + 3` against an invariant length versions through the ordinary variable-base fan and its fast clone carries neither check; `> floor` states the same interval, and a magnitude of two, whose executed values are a subset of that interval, versions the same way"))
 
 (test
   bce-version-mb-derived-var-base
@@ -77637,7 +77695,7 @@ return 0" true)
       (irt.block (opt-mc-latch-text variant)))))
 
 (define (opt-mc-reason [variant : i64]) : i64
-  (opt.opt-bce-version-reason-probe
+  (opt-bce-version-reason-probe
     (- 0 1)
     (& (opt-bce-mb-test-function (opt-mc-blocks variant)))))
 
@@ -77708,7 +77766,7 @@ return 0" true)
   (test.assert-i64-eq
     (compiler-optimize-vt-trace-reason-self-test)
     42
-    "the clause the versioner records for `--trace-passes` names the decision: `ok` for a versioned loop, `guard:derived-zero` for a body whose derivation proves nothing, `shape:not-a-counter` for a loop test the recovery cannot read, `shape:no-check` for a body with nothing to remove, `shape:step-not-unit` for a descending counter of magnitude two, `guard:floor` for a call-carrying clone that owes more removals than it has, and `shape:already-versioned` for the fast clone a versioning leaves behind"))
+    "the clause the versioner records for `--trace-passes` names the decision: `ok` for a versioned loop, `guard:derived-zero` for a body whose derivation proves nothing, `shape:not-a-counter` for a loop test the recovery cannot read, `shape:no-check` for a body with nothing to remove, `guard:floor` for a call-carrying clone that owes more removals than it has, and `shape:already-versioned` for the fast clone a versioning leaves behind"))
 
 ;; --- latch polarity ------------------------------------------------------------
 ;;
@@ -77813,7 +77871,7 @@ done:
 "))
 
 (define (opt-bce-lp-reason [func : (& ir.CompilerIrFunction)]) : i64
-  (opt.opt-bce-version-reason-probe (- 0 1) func))
+  (opt-bce-version-reason-probe (- 0 1) func))
 
 (define (opt-bce-lp-versioned [func : (& ir.CompilerIrFunction)]) : ir.CompilerIrBlockList
   (let
@@ -77868,18 +77926,16 @@ done:
     (cond
       ;; A flipped latch whose negation is ASCENDING (ge -> lt) walks the way
       ;; the increment does, so it versions.
-      [(not
-          (=
-            (opt-bce-lp-reason
-              (& (opt-bce-lp-sb-function "ge" "i64" "%0" "" true)))
-            (opt.opt-bce-reason-ok)))
+      [(!=
+          (opt-bce-lp-reason
+            (& (opt-bce-lp-sb-function "ge" "i64" "%0" "" true)))
+          (opt.opt-bce-reason-ok))
         1]
-      [(not
-          (=
-            (opt-bce-lp-fast-checks
-              (& (opt-bce-lp-sb-function "ge" "i64" "%0" "" true))
-              "loop__bce_fast")
-            0))
+      [(!=
+          (opt-bce-lp-fast-checks
+            (& (opt-bce-lp-sb-function "ge" "i64" "%0" "" true))
+            "loop__bce_fast")
+          0)
         2]
       ;; ...and its clone continues on the arm the ORIGINAL continued on: `done`
       ;; is the TRUE arm here, so the clone's own branch is `c, done, fast`. The
@@ -77892,11 +77948,10 @@ done:
             "loop__bce_fast"))
         3]
       ;; The TRUE-arm control is read as written and keeps its own arms.
-      [(not
-          (=
-            (opt-bce-lp-reason
-              (& (opt-bce-lp-sb-function "lt" "i64" "%0" "" false)))
-            (opt.opt-bce-reason-ok)))
+      [(!=
+          (opt-bce-lp-reason
+            (& (opt-bce-lp-sb-function "lt" "i64" "%0" "" false)))
+          (opt.opt-bce-reason-ok))
         4]
       [(not
           (opt-bce-lp-branch-is?
@@ -77906,47 +77961,42 @@ done:
             "done"))
         5]
       ;; A flipped `lt` negates to `ge`: a DESCENDING direction the increment
-      ;; cannot walk, so no clone is built at all.
-      [(not
-          (=
-            (opt-bce-lp-reason
-              (& (opt-bce-lp-sb-function "lt" "i64" "%0" "" true)))
-            (opt.opt-bce-reason-step)))
+      ;; cannot walk, so no counter is recovered and no clone is built at all.
+      [(!=
+          (opt-bce-lp-reason
+            (& (opt-bce-lp-sb-function "lt" "i64" "%0" "" true)))
+          (opt.opt-bce-reason-not-a-counter))
         6]
-      [(not
-          (=
-            (opt-bce-lp-fast-checks
-              (& (opt-bce-lp-sb-function "lt" "i64" "%0" "" true))
-              "loop__bce_fast")
-            (- 0 1)))
+      [(!=
+          (opt-bce-lp-fast-checks
+            (& (opt-bce-lp-sb-function "lt" "i64" "%0" "" true))
+            "loop__bce_fast")
+          (- 0 1))
         7]
       ;; ...as `le` (negation `gt`), the other descending direction
-      [(not
-          (=
-            (opt-bce-lp-reason
-              (& (opt-bce-lp-sb-function "le" "i64" "%0" "" true)))
-            (opt.opt-bce-reason-step)))
+      [(!=
+          (opt-bce-lp-reason
+            (& (opt-bce-lp-sb-function "le" "i64" "%0" "" true)))
+          (opt.opt-bce-reason-not-a-counter))
         8]
-      ;; a flipped `gt` would need `le`, which has no direction here
-      [(not
-          (=
-            (opt-bce-lp-reason
-              (& (opt-bce-lp-sb-function "gt" "i64" "%0" "" true)))
-            (opt.opt-bce-reason-latch-form)))
+      ;; a flipped `gt` negates to `le`, the INCLUSIVE ascending top the
+      ;; increment walks to, so it versions
+      [(!=
+          (opt-bce-lp-reason
+            (& (opt-bce-lp-sb-function "gt" "i64" "%0" "" true)))
+          (opt.opt-bce-reason-ok))
         9]
       ;; an unsigned compare's negation is not the signed predicate
-      [(not
-          (=
-            (opt-bce-lp-reason
-              (& (opt-bce-lp-sb-function "ge" "u64" "%0" "" true)))
-            (opt.opt-bce-reason-latch-form)))
+      [(!=
+          (opt-bce-lp-reason
+            (& (opt-bce-lp-sb-function "ge" "u64" "%0" "" true)))
+          (opt.opt-bce-reason-not-a-counter))
         10]
       ;; the DESCENDING self-loop: a `ge` latch over a decrement, which is the
       ;; direction that step walks
-      [(not
-          (=
-            (opt-bce-lp-reason (& (opt-bce-lp-sb-down-function)))
-            (opt.opt-bce-reason-ok)))
+      [(!=
+          (opt-bce-lp-reason (& (opt-bce-lp-sb-down-function)))
+          (opt.opt-bce-reason-ok))
         11]
       [(not
           (opt-bce-lp-branch-is?
@@ -77956,100 +78006,89 @@ done:
             "done"))
         12]
       ;; a bound COPIED in the loop from a value the loop does not define
-      [(not
-          (=
-            (opt-bce-lp-reason
-              (&
-                (opt-bce-lp-sb-function
-                  "ge"
-                  "i64"
-                  "%9"
-                  "  %9 = mov %0 : i64\n"
-                  true)))
-            (opt.opt-bce-reason-ok)))
+      [(!=
+          (opt-bce-lp-reason
+            (&
+              (opt-bce-lp-sb-function
+                "ge"
+                "i64"
+                "%9"
+                "  %9 = mov %0 : i64\n"
+                true)))
+          (opt.opt-bce-reason-ok))
         13]
       ;; ...but not one copied from a value the loop DOES define
-      [(not
-          (=
-            (opt-bce-lp-reason
-              (&
-                (opt-bce-lp-sb-function
-                  "ge"
-                  "i64"
-                  "%9"
-                  "  %9 = mov %5 : i64\n"
-                  true)))
-            (opt.opt-bce-reason-bound-not-invariant)))
+      [(!=
+          (opt-bce-lp-reason
+            (&
+              (opt-bce-lp-sb-function
+                "ge"
+                "i64"
+                "%9"
+                "  %9 = mov %5 : i64\n"
+                true)))
+          (opt.opt-bce-reason-not-a-counter))
         14]
       ;; the multi-block scan reads the same negations
-      [(not
-          (=
-            (opt-bce-lp-reason
-              (& (opt-bce-lp-mb-function "ge" "i64" "%0" "" true)))
-            (opt.opt-bce-reason-ok)))
+      [(!=
+          (opt-bce-lp-reason
+            (& (opt-bce-lp-mb-function "ge" "i64" "%0" "" true)))
+          (opt.opt-bce-reason-ok))
         15]
-      [(not
-          (=
-            (opt-bce-lp-fast-checks
-              (& (opt-bce-lp-mb-function "ge" "i64" "%0" "" true))
-              "body__bce_fast")
-            0))
+      [(!=
+          (opt-bce-lp-fast-checks
+            (& (opt-bce-lp-mb-function "ge" "i64" "%0" "" true))
+            "body__bce_fast")
+          0)
         16]
-      [(not
-          (=
-            (opt-bce-lp-reason
-              (& (opt-bce-lp-mb-function "lt" "i64" "%0" "" false)))
-            (opt.opt-bce-reason-ok)))
+      [(!=
+          (opt-bce-lp-reason
+            (& (opt-bce-lp-mb-function "lt" "i64" "%0" "" false)))
+          (opt.opt-bce-reason-ok))
         17]
       ;; a flipped `lt` asks the multi-block recovery for `ge`, a DESCENDING
       ;; direction the increment cannot walk
-      [(not
-          (=
-            (opt-bce-lp-reason
-              (& (opt-bce-lp-mb-function "lt" "i64" "%0" "" true)))
-            (opt.opt-bce-reason-not-a-counter)))
+      [(!=
+          (opt-bce-lp-reason
+            (& (opt-bce-lp-mb-function "lt" "i64" "%0" "" true)))
+          (opt.opt-bce-reason-not-a-counter))
         18]
-      [(not
-          (=
-            (opt-bce-lp-reason
-              (& (opt-bce-lp-mb-function "le" "i64" "%0" "" true)))
-            (opt.opt-bce-reason-not-a-counter)))
+      [(!=
+          (opt-bce-lp-reason
+            (& (opt-bce-lp-mb-function "le" "i64" "%0" "" true)))
+          (opt.opt-bce-reason-not-a-counter))
         19]
-      [(not
-          (=
-            (opt-bce-lp-reason
-              (& (opt-bce-lp-mb-function "ge" "u64" "%0" "" true)))
-            (opt.opt-bce-reason-not-a-counter)))
+      [(!=
+          (opt-bce-lp-reason
+            (& (opt-bce-lp-mb-function "ge" "u64" "%0" "" true)))
+          (opt.opt-bce-reason-not-a-counter))
         20]
-      [(not
-          (=
-            (opt-bce-lp-reason
-              (&
-                (opt-bce-lp-mb-function
-                  "ge"
-                  "i64"
-                  "%9"
-                  "  %9 = mov %0 : i64\n"
-                  true)))
-            (opt.opt-bce-reason-ok)))
+      [(!=
+          (opt-bce-lp-reason
+            (&
+              (opt-bce-lp-mb-function
+                "ge"
+                "i64"
+                "%9"
+                "  %9 = mov %0 : i64\n"
+                true)))
+          (opt.opt-bce-reason-ok))
         21]
-      [(not
-          (=
-            (opt-bce-lp-reason
-              (&
-                (opt-bce-lp-mb-function
-                  "ge"
-                  "i64"
-                  "%9"
-                  "  %9 = mov %5 : i64\n"
-                  true)))
-            (opt.opt-bce-reason-not-a-counter)))
+      [(!=
+          (opt-bce-lp-reason
+            (&
+              (opt-bce-lp-mb-function
+                "ge"
+                "i64"
+                "%9"
+                "  %9 = mov %5 : i64\n"
+                true)))
+          (opt.opt-bce-reason-not-a-counter))
         22]
       ;; the DESCENDING multi-block mirror: a flipped `lt` over a decrement
-      [(not
-          (=
-            (opt-bce-lp-reason (& (opt-bce-lp-mb-down-function)))
-            (opt.opt-bce-reason-ok)))
+      [(!=
+          (opt-bce-lp-reason (& (opt-bce-lp-mb-down-function)))
+          (opt.opt-bce-reason-ok))
         23]
       [else 42])))
 
@@ -78058,7 +78097,7 @@ done:
   (test.assert-i64-eq
     (compiler-optimize-bce-latch-polarity-self-test)
     42
-    "a latch that closes the back edge from its FALSE arm versions off the compare's exact negation -- `ge` as `lt`, `le` as `gt`, `lt` as `ge` -- in the self-loop and multi-block scans alike, and the TRUE-arm spelling is unchanged; `gt`, whose negation `le` neither scan admits, and every unsigned compare, whose negation is not the signed predicate the trip range is stated in, are refused; and a bound COPIED in the loop counts as invariant only when the copy reads a value the loop does not define"))
+    "a latch that closes the back edge from its FALSE arm versions off the compare's exact negation -- `ge` as `lt`, `gt` as `le`, `lt` as `ge` -- in self-loops and multi-block loops alike, and the TRUE-arm spelling is unchanged; a negation whose direction the step does not walk, and every unsigned compare, whose negation is not the signed predicate the trip range is stated in, are refused; and a bound COPIED in the loop counts as invariant only when the copy reads a value the loop does not define"))
 
 (test
   len-eq-static-length-equality-families
@@ -87116,7 +87155,7 @@ exit:
   (irt.func (opt-bce-tighten-offset-source variant)))
 
 (define (opt-bce-tighten-offset-rewrite [variant : i64]) : ir.CompilerIrFunction
-  (opt.opt-bce-hoist-only-function (opt-bce-tighten-offset-function variant)))
+  (opt-bce-hoist-only-function (opt-bce-tighten-offset-function variant)))
 
 ;; The `nth` check of `label` as "<ok-label> <index>", the index spelled `lit`
 ;; for a literal, `%v` for a var, or `<base>+k` when the block defines it ahead
@@ -91876,10 +91915,6 @@ exit:
     (compiler-optimize-bce-version-fold-self-test)
     42
     "compiler-optimize-bce-version-fold-self-test")
-  (test.assert-i64-eq
-    (compiler-optimize-bce-version-fold-refusal-self-test)
-    42
-    "compiler-optimize-bce-version-fold-refusal-self-test")
   (test.assert-i64-eq
     (compiler-optimize-bce-version-mb-nest-self-test)
     42
@@ -97808,7 +97843,7 @@ i0.cont:
   (let
     [before : ir.CompilerIrFunction
       (opt-gm-function "gm_nest" (opt-gm-nest-text "%1" "" "le" "i64"))]
-    [after : ir.CompilerIrFunction (opt.opt-bce-guard-min-function before)]
+    [after : ir.CompilerIrFunction (opt-bce-guard-min-function before)]
     [blocks : ir.CompilerIrBlockList (opt.opt-function-blocks after)]
     (test.assert-true (opt-gm-verified? (& after)) "the merged nest verifies")
     (test.assert-i64-eq
@@ -97831,7 +97866,7 @@ i0.cont:
   bce-guard-min-refuses-without-an-invariant-pair
   (let
     [loopless : ir.CompilerIrFunction
-      (opt.opt-bce-guard-min-function
+      (opt-bce-guard-min-function
         (opt-gm-function
           "gm_loopless"
           "entry:
@@ -97845,15 +97880,15 @@ i0.cont:
            slow:
              return 0"))]
     [variant : ir.CompilerIrFunction
-      (opt.opt-bce-guard-min-function
+      (opt-bce-guard-min-function
         (opt-gm-function
           "gm_variant"
           (opt-gm-nest-text "%14" "       %14 = add %1, %4 : i64\n" "le" "i64")))]
     [mixed : ir.CompilerIrFunction
-      (opt.opt-bce-guard-min-function
+      (opt-bce-guard-min-function
         (opt-gm-function "gm_mixed" (opt-gm-nest-text "%1" "" "lt" "i64")))]
     [unsigned : ir.CompilerIrFunction
-      (opt.opt-bce-guard-min-function
+      (opt-bce-guard-min-function
         (opt-gm-function "gm_unsigned" (opt-gm-nest-text "%1" "" "le" "u64")))]
     (test.assert-i64-eq
       (opt-gm-select-count (& (opt.opt-function-blocks loopless)) "entry")
@@ -97951,7 +97986,7 @@ i0.cont:
   [bound1 : String]
   [op2 : String]
   [bound2 : String]) : ir.CompilerIrFunction
-  (opt.opt-bce-guard-min-function
+  (opt-bce-guard-min-function
     (opt-gm-function name (opt-gm-nest-text-ops op1 bound1 op2 bound2 "" "i64"))))
 
 (test

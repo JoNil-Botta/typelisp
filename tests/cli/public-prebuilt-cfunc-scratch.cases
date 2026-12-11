@@ -2,7 +2,8 @@
 # inside `with-scratch` reaches the foreign node at the call site, as on the
 # source route (#11481): a leaker whose address reached foreign code, or a
 # leaking callback handed to the pointer, is E0205 on both routes; callback-free
-# pointers called there while the leaker never reaches foreign code stay
+# pointers called there while the leaker never reaches foreign code, and a
+# pure callback handed to the pointer in a program with no leaker, stay
 # accepted. Run by scripts/verify-public-tools.sh.
 do none
 target -
@@ -72,6 +73,35 @@ file use/ok.tl
     (with-scratch (f (cast 2 : i32))))
   0)
 end-file
+file use/neg_local_callback.tl
+(import stdlib.string)
+(import cfn)
+
+(define leaked : String "")
+
+(define (leak [x : i64]) : i64
+  (set! leaked (string.append "leak-" "x"))
+  x)
+
+(define (pure [x : i64]) : i64
+  (+ x 1))
+
+(define (main) : i64
+  (with-scratch (cfn.cbx pure))
+  (let [f : (-> i64 i64) leak]
+    (with-scratch (cfn.cbx f)))
+  0)
+end-file
+file use/pure_callback.tl
+(import cfn)
+
+(define (pure [x : i64]) : i64
+  (+ x 1))
+
+(define (main) : i64
+  (with-scratch (cfn.cbx pure))
+  0)
+end-file
 step emit-cfunc-tli
 run compile "{{dir}}/lib/root.tl" --emit-tli --target {{host-target}} -o "{{dir}}/cfn.tli"
 exit 0
@@ -88,6 +118,14 @@ step prebuilt-no-leaker
 run compile "{{dir}}/use/ok.tl" --extra-tli "{{dir}}/cfn.tli" --target {{host-target}} -o "{{dir}}/ok.s"
 exit 0
 stderr empty
+step prebuilt-local-callback-leaks
+run compile "{{dir}}/use/neg_local_callback.tl" --extra-tli "{{dir}}/cfn.tli" --target {{host-target}} -o "{{dir}}/neg_local_callback.s"
+exit nonzero
+stderr contains cannot call `<indirect call/lambda>` here: it allocates in the active arena and may store an allocation into a global
+step prebuilt-pure-callback
+run compile "{{dir}}/use/pure_callback.tl" --extra-tli "{{dir}}/cfn.tli" --target {{host-target}} -o "{{dir}}/pure_callback.s"
+exit 0
+stderr empty
 step source-callback-leaks
 sh cp "{{dir}}/lib/cfn.tl" "{{dir}}/use/"
 run compile "{{dir}}/use/neg_callback.tl" --target {{host-target}} -o "{{dir}}/neg_callback.s"
@@ -99,5 +137,13 @@ exit nonzero
 stderr contains cannot call `<indirect call/lambda>` here: it allocates in the active arena and may store an allocation into a global
 step source-no-leaker
 run compile "{{dir}}/use/ok.tl" --target {{host-target}} -o "{{dir}}/ok.s"
+exit 0
+stderr empty
+step source-local-callback-leaks
+run compile "{{dir}}/use/neg_local_callback.tl" --target {{host-target}} -o "{{dir}}/neg_local_callback.s"
+exit nonzero
+stderr contains cannot call `<indirect call/lambda>` here: it allocates in the active arena and may store an allocation into a global
+step source-pure-callback
+run compile "{{dir}}/use/pure_callback.tl" --target {{host-target}} -o "{{dir}}/pure_callback.s"
 exit 0
 stderr empty

@@ -773,7 +773,10 @@
   ;; The first unpublished `alias.Name` the layout in progress laid out as a
   ;; word, and the nominal whose layout reached it; -1 when none (#11055).
   (ctfe-pending-alias-name i64)
-  (ctfe-pending-alias-owner i64))
+  (ctfe-pending-alias-owner i64)
+  ;; Nonzero when `--verify-ir` is active: normalizer-produced ownership bodies
+  ;; run full structural `ownership-validate` instead of the O(1) header guard.
+  (verify-ir i64))
 
 (defstruct TcJobState
   ;; Small immutable capability; the pointed-to cell and its tables are
@@ -1099,7 +1102,8 @@
           0
           0
           -1
-          -1))
+          -1
+          0))
       (TcJobState
         (cast
           (unsafe
@@ -1261,6 +1265,17 @@
 
 (define (tc-job-state-set-parser-control! [state : TcJobState] [value : i64]) : unit
   (tc-job-state-set-field! state parser-control value))
+
+(define (tc-job-state-verify-ir? [state : TcJobState]) : bool
+  (!= (tc-job-state-field state verify-ir i64) 0))
+
+(define (tc-job-state-set-verify-ir! [state : TcJobState] [value : bool]) : unit
+  (tc-job-state-set-field!
+    state
+    verify-ir
+    (if value
+      1
+      0)))
 
 (defstruct TcTliReplayScope
   (decls (Ptr ast.AstDeclList))
@@ -146581,6 +146596,9 @@
   [root : typed.TypedOccurrenceId]
   [return-type : typed.TypedTypeId]
   [limits : ownership_normalize.OwnershipNormalizeLimits]) : ownership_normalize.OwnershipNormalizeResult
+  (when
+    (tc-job-state-verify-ir? (tc-context-job-state ctx))
+    (set! limits.verify-ir? true))
   (let
     [result : ownership_normalize.OwnershipNormalizeResult
       (let

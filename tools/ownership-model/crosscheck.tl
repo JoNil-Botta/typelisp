@@ -177,18 +177,21 @@
                     (core.ownership-state-readable? (array-ref state place))
                     (array-ref expected-readable place)))
                 (+= place 1))))]
-        [(core.OwnershipResult.Err failure)
-          (set!
-            ok
-            (and
-              (not expected-valid)
-              (= failure.block 0)
-              (= failure.instruction 0)
-              (= failure.place (% code 6))
-              (= failure.source.line (+ code 1))
-              (match failure.kind
-                [(core.OwnershipFailureKind.Uninitialized) true]
-                [_ false])))])
+        [(core.OwnershipResult.Err failure-box)
+          (let
+            [failure : (& failure-box core.OwnershipFailure)
+              (& (deref failure-box))]
+            (set!
+              ok
+              (and
+                (not expected-valid)
+                (= failure.block 0)
+                (= failure.instruction 0)
+                (= failure.place (% code 6))
+                (= failure.source.line (+ code 1))
+                (match failure.kind
+                  [(core.OwnershipFailureKind.Uninitialized) true]
+                  [_ false]))))])
       (unless
         ok
         (if (< destination 0)
@@ -213,13 +216,16 @@
     (begin
       (match (core.ownership-validate (& body) (core.ownership-default-limits))
         [(core.OwnershipResult.Ok) unit]
-        [(core.OwnershipResult.Err failure)
-          (begin
-            (io.println
-              "ownership-crosscheck malformed fixture: place={} {}"
-              failure.place
-              failure.message)
-            (set! ok false))])
+        [(core.OwnershipResult.Err failure-box)
+          (let
+            [failure : (& failure-box core.OwnershipFailure)
+              (& (deref failure-box))]
+            (begin
+              (io.println
+                "ownership-crosscheck malformed fixture: place={} {}"
+                failure.place
+                failure.message)
+              (set! ok false)))])
       ;; Bottom has no reachable transfer. All 81 reachable cubes include all
       ;; sixteen singleton stores and every representable join of them.
       (while (and ok (< abstract-index 81))
@@ -433,21 +439,19 @@
         (+= state 1))
       (match (core.ownership-check (& body) (core.ownership-default-limits))
         [(core.OwnershipResult.Ok) (set! matches expected)]
-        [(core.OwnershipResult.Err failure)
-          (set!
-            matches
-            (and
-              exact.complete
-              (not expected)
-              (crosscheck-expected-failure?
-                exact
-                left
-                right
-                cleanup
-                (& failure))
-              (match failure.kind
-                [(core.OwnershipFailureKind.Uninitialized) true]
-                [_ false])))])
+        [(core.OwnershipResult.Err failure-box)
+          (let
+            [failure : (& failure-box core.OwnershipFailure)
+              (& (deref failure-box))]
+            (set!
+              matches
+              (and
+                exact.complete
+                (not expected)
+                (crosscheck-expected-failure? exact left right cleanup failure)
+                (match failure.kind
+                  [(core.OwnershipFailureKind.Uninitialized) true]
+                  [_ false]))))])
       (unless
         matches
         (io.println

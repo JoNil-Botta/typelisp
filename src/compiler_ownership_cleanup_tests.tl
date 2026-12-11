@@ -142,7 +142,7 @@
   [result : own.OwnershipResult]
   [kind : i64]
   [instruction : i64]) : bool
-  (match result
+  (match (& result)
     [(own.OwnershipResult.Ok) false]
     [(own.OwnershipResult.Err error)
       (and
@@ -433,16 +433,18 @@
   (let
     [body : own.OwnershipBody (cleanup-test-product-body false false)]
     (match (own.ownership-check (& body) (own.ownership-default-limits))
-      [(own.OwnershipResult.Err error)
-        (unless
-          (and
-            (match error.kind
-              [(own.OwnershipFailureKind.Structural) true]
-              [_ false])
-            (string.eq
-              error.message
-              "ordinary aggregate cannot contain a type-owned field"))
-          (return 731))]
+      [(own.OwnershipResult.Err error-box)
+        (let
+          [error : (& error-box own.OwnershipFailure) (& (deref error-box))]
+          (unless
+            (and
+              (match error.kind
+                [(own.OwnershipFailureKind.Structural) true]
+                [_ false])
+              (string.eq
+                error.message
+                "ordinary aggregate cannot contain a type-owned field"))
+            (return 731)))]
       [_ (return 732)]))
   (let
     [body : own.OwnershipBody (cleanup-test-product-body true false)]
@@ -484,12 +486,14 @@
         (own.OwnershipCleanupFields
           (__tl_make-array own.OwnershipCleanupField 0))))
     (match (own.ownership-check (& body) (own.ownership-default-limits))
-      [(own.OwnershipResult.Err error)
-        (unless
-          (string.eq
-            error.message
-            "product omits or substitutes an owned field cleanup")
-          (return 735))]
+      [(own.OwnershipResult.Err error-box)
+        (let
+          [error : (& error-box own.OwnershipFailure) (& (deref error-box))]
+          (unless
+            (string.eq
+              error.message
+              "product omits or substitutes an owned field cleanup")
+            (return 735)))]
       [_ (return 736)]))
   42)
 

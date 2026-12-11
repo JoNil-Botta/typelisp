@@ -1,0 +1,202 @@
+do none
+target -
+opt -
+
+case ownership-validate-box-source-tli-verify-ir-parity
+file helper.tl
+(import stdlib.arena)
+
+(define cleaned : i64
+  0)
+
+(define (close-handle [tag : i64]) : unit
+  (set! cleaned (+ cleaned tag)))
+
+(defstruct Guard
+  (:cleanup close-guard)
+  (tag i64 (:cleanup close-handle)))
+
+(defstruct Packet
+  (id i64)
+  (payload String))
+
+(define (consume-packet [p : Packet]) : i64
+  p.id)
+
+(define (write-both [m : (&mut m i64)] [r : (& r i64)]) : i64
+  (set! (deref m) (+ (deref r) 1))
+  (deref r))
+
+(define (end-arena [a : (arena.Arena r) (:invalidate r)]) : unit
+  (arena.destroy-safe! a))
+
+(defenum Cell
+  (Text String)
+  (Empty))
+
+(define cell : Cell
+  (Cell.Text "hello"))
+
+(define (clear-cell!) : unit
+  (set! cell Cell.Empty))
+end-file
+file producer.tl
+(import helper)
+
+(define (main) : i64
+  0)
+end-file
+file ok_prog.tl
+(import helper)
+
+(define (main) : i64
+  (let
+    [g (helper.Guard 1)]
+    (helper.close-guard g)
+    0))
+end-file
+file borrow_reject.tl
+(import helper)
+
+(define (main) : i64
+  (let
+    [x : i64 10]
+    [r (& x)]
+    (helper.write-both (&mut x) r)))
+end-file
+file move_reject.tl
+(import helper)
+
+(define (main) : i64
+  (let
+    [pkt : helper.Packet (helper.Packet 7 "abc")]
+    [first : i64 (helper.consume-packet pkt)]
+    (+ first pkt.id)))
+end-file
+file cleanup_reject.tl
+(import helper)
+
+(define (main) : i64
+  (let
+    [guard (helper.Guard 1)]
+    0))
+end-file
+file arena_reject.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import helper)
+
+(define (main) : i64
+  (let
+    [a (arena.make)]
+    [s : String (in-arena a (string.append "hello-" "world"))]
+    (helper.end-arena a)
+    (string.string-length (& s))))
+end-file
+file global_borrow_reject.tl
+(import stdlib.string)
+(import helper)
+
+(define (main) : i64
+  (match (& helper.cell)
+    [(helper.Cell.Text s)
+      (begin
+        (helper.clear-cell!)
+        (string.string-length s))]
+    [(helper.Cell.Empty) 0]))
+end-file
+cwd {{dir}}
+step emit-helper-tli
+run compile producer.tl --emit-tli --target {{host-target}} --stdlib-root "{{root}}/stdlib" -o helper.tli
+exit 0
+stderr empty
+step source-ok-verify-ir
+run compile ok_prog.tl --verify-ir --target {{host-target}} --stdlib-root "{{root}}/stdlib" -o ok_src.s
+exit 0
+stderr empty
+step source-borrow-reject
+run compile borrow_reject.tl --target {{host-target}} --stdlib-root "{{root}}/stdlib" -o borrow_src.s
+exit nonzero
+stderr contains error[E0207]: typecheck: cannot mutably borrow borrowed place `x`
+step source-borrow-reject-verify-ir
+run compile borrow_reject.tl --verify-ir --target {{host-target}} --stdlib-root "{{root}}/stdlib" -o borrow_src_v.s
+exit nonzero
+stderr contains error[E0207]: typecheck: cannot mutably borrow borrowed place `x`
+step source-move-reject
+run compile move_reject.tl --target {{host-target}} --stdlib-root "{{root}}/stdlib" -o move_src.s
+exit nonzero
+stderr contains error[E0208]: typecheck: use of moved value `pkt`
+step source-move-reject-verify-ir
+run compile move_reject.tl --verify-ir --target {{host-target}} --stdlib-root "{{root}}/stdlib" -o move_src_v.s
+exit nonzero
+stderr contains error[E0208]: typecheck: use of moved value `pkt`
+step source-cleanup-reject
+run compile cleanup_reject.tl --target {{host-target}} --stdlib-root "{{root}}/stdlib" -o cleanup_src.s
+exit nonzero
+stderr contains error[E0211]: typecheck: cleanup obligation of `guard` is not discharged at the end of its let scope
+step source-cleanup-reject-verify-ir
+run compile cleanup_reject.tl --verify-ir --target {{host-target}} --stdlib-root "{{root}}/stdlib" -o cleanup_src_v.s
+exit nonzero
+stderr contains error[E0211]: typecheck: cleanup obligation of `guard` is not discharged at the end of its let scope
+step source-arena-reject
+run compile arena_reject.tl --target {{host-target}} --stdlib-root "{{root}}/stdlib" -o arena_src.s
+exit nonzero
+stderr contains error[E0208]: typecheck: use of moved value `s`
+step source-arena-reject-verify-ir
+run compile arena_reject.tl --verify-ir --target {{host-target}} --stdlib-root "{{root}}/stdlib" -o arena_src_v.s
+exit nonzero
+stderr contains error[E0208]: typecheck: use of moved value `s`
+step source-global-borrow-reject
+run compile global_borrow_reject.tl --target {{host-target}} --stdlib-root "{{root}}/stdlib" -o global_src.s
+exit nonzero
+stderr contains error[E0222]: typecheck: cannot call `clear-cell!` while global `helper.cell` is borrowed
+step source-global-borrow-reject-verify-ir
+run compile global_borrow_reject.tl --verify-ir --target {{host-target}} --stdlib-root "{{root}}/stdlib" -o global_src_v.s
+exit nonzero
+stderr contains error[E0222]: typecheck: cannot call `clear-cell!` while global `helper.cell` is borrowed
+step hide-helper-source
+sh mv "{{dir}}/helper.tl" "{{dir}}/helper.saved.tl"
+step tli-ok-verify-ir
+run compile ok_prog.tl --verify-ir --target {{host-target}} --stdlib-root "{{root}}/stdlib" --extra-tli helper.tli -o ok_tli.s
+exit 0
+stderr empty
+step tli-borrow-reject
+run compile borrow_reject.tl --target {{host-target}} --stdlib-root "{{root}}/stdlib" --extra-tli helper.tli -o borrow_tli.s
+exit nonzero
+stderr contains error[E0207]: typecheck: cannot mutably borrow borrowed place `x`
+step tli-borrow-reject-verify-ir
+run compile borrow_reject.tl --verify-ir --target {{host-target}} --stdlib-root "{{root}}/stdlib" --extra-tli helper.tli -o borrow_tli_v.s
+exit nonzero
+stderr contains error[E0207]: typecheck: cannot mutably borrow borrowed place `x`
+step tli-move-reject
+run compile move_reject.tl --target {{host-target}} --stdlib-root "{{root}}/stdlib" --extra-tli helper.tli -o move_tli.s
+exit nonzero
+stderr contains error[E0208]: typecheck: use of moved value `pkt`
+step tli-move-reject-verify-ir
+run compile move_reject.tl --verify-ir --target {{host-target}} --stdlib-root "{{root}}/stdlib" --extra-tli helper.tli -o move_tli_v.s
+exit nonzero
+stderr contains error[E0208]: typecheck: use of moved value `pkt`
+step tli-cleanup-reject
+run compile cleanup_reject.tl --target {{host-target}} --stdlib-root "{{root}}/stdlib" --extra-tli helper.tli -o cleanup_tli.s
+exit nonzero
+stderr contains error[E0211]: typecheck: cleanup obligation of `guard` is not discharged at the end of its let scope
+step tli-cleanup-reject-verify-ir
+run compile cleanup_reject.tl --verify-ir --target {{host-target}} --stdlib-root "{{root}}/stdlib" --extra-tli helper.tli -o cleanup_tli_v.s
+exit nonzero
+stderr contains error[E0211]: typecheck: cleanup obligation of `guard` is not discharged at the end of its let scope
+step tli-arena-reject
+run compile arena_reject.tl --target {{host-target}} --stdlib-root "{{root}}/stdlib" --extra-tli helper.tli -o arena_tli.s
+exit nonzero
+stderr contains error[E0208]: typecheck: use of moved value `s`
+step tli-arena-reject-verify-ir
+run compile arena_reject.tl --verify-ir --target {{host-target}} --stdlib-root "{{root}}/stdlib" --extra-tli helper.tli -o arena_tli_v.s
+exit nonzero
+stderr contains error[E0208]: typecheck: use of moved value `s`
+step tli-global-borrow-reject
+run compile global_borrow_reject.tl --target {{host-target}} --stdlib-root "{{root}}/stdlib" --extra-tli helper.tli -o global_tli.s
+exit nonzero
+stderr contains error[E0222]: typecheck: cannot call `clear-cell!` while global `helper.cell` is borrowed
+step tli-global-borrow-reject-verify-ir
+run compile global_borrow_reject.tl --verify-ir --target {{host-target}} --stdlib-root "{{root}}/stdlib" --extra-tli helper.tli -o global_tli_v.s
+exit nonzero
+stderr contains error[E0222]: typecheck: cannot call `clear-cell!` while global `helper.cell` is borrowed

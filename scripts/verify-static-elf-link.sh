@@ -241,11 +241,13 @@ verify_note "$RUN/pkg/target/dev/closed" "$RUN/debug.manifest" "$RUN/debug.profi
 llvm-dwarfdump --verify "$RUN/pkg/target/dev/closed"
 test ! -e "$ELF_DENIED"
 
-# A native linker input still selects the configured CRT driver.
-ELF_DENIED="$RUN/crt-invocations" capture "$RUN/crt" denied "$TL" build --debug \
-    "$RUN/argv.tl" --link-lib c -o "$RUN/source-a/argv"
+# A native linker input links internally under the configured C driver's
+# sealed profile (C282): with that driver denied, its discovery probes fail,
+# the link fails closed and the earlier image stays.
+capture "$RUN/crt" denied "$TL" build --debug "$RUN/argv.tl" --link-lib c \
+    -o "$RUN/source-a/argv"
 test "$(cat "$RUN/crt.status")" != 0
-grep -Fxq "$RUN/deny/configured-cc" "$RUN/crt-invocations"
+grep -Fq "toolchain discovery of $RUN/deny/configured-cc failed" "$RUN/crt.err"
 cmp "$RUN/source-a/argv" "$RUN/source-b/argv"
 
 # Cross the standalone reader's 64 MiB default using a real compiler object.

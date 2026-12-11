@@ -751,6 +751,7 @@ coverage	function:stdlib.math/f32-from-bits	unreviewed
 coverage	function:stdlib.math/f32-infinite?	unreviewed
 coverage	function:stdlib.math/f32-log	unreviewed
 coverage	function:stdlib.math/f32-mul-add	unreviewed
+coverage	function:stdlib.math/f32-mul-add-exact	unreviewed
 coverage	function:stdlib.math/f32-nan?	unreviewed
 coverage	function:stdlib.math/f32-negative-infinity	unreviewed
 coverage	function:stdlib.math/f32-negative-zero?	unreviewed
@@ -783,6 +784,7 @@ coverage	function:stdlib.math/f64-log	unreviewed
 coverage	function:stdlib.math/f64-max	unreviewed
 coverage	function:stdlib.math/f64-min	unreviewed
 coverage	function:stdlib.math/f64-mul-add	unreviewed
+coverage	function:stdlib.math/f64-mul-add-exact	unreviewed
 coverage	function:stdlib.math/f64-nan?	unreviewed
 coverage	function:stdlib.math/f64-negative-infinity	unreviewed
 coverage	function:stdlib.math/f64-negative-zero?	unreviewed

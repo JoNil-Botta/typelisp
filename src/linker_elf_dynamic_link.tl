@@ -29,17 +29,27 @@
 (import stdlib.string)
 (import stdlib.str_cat_runtime as cat)
 
-;: One link. `inputs` are used in order, as on a GNU ld command line.
-;: `profile-files` are declared with `inputs` under the search root "profile",
-;: so a linker script's paths and a DSO's DT_NEEDED names resolve to them, but
-;: are used only when named. `entry` is the executable's entry symbol, "" for a
-;: DSO. `semantic` is the manifest and profile the loader plan comes from.
+;: One link. `inputs` are used in order, as on a GNU ld command line; an
+;: input whose `as-needed` entry is set (an empty array sets none) records
+;: DT_NEEDED only when it resolves a reference (`--as-needed`), and the inputs
+;: from `group-start` up to `group-end` form one `--start-group` group (none
+;: when they are equal). `profile-files` are declared with `inputs` under the
+;: search root "profile", so a linker script's paths and a DSO's DT_NEEDED
+;: names resolve to them, but are used only when named. `entry` is the
+;: executable's entry symbol, "" for a DSO. `semantic` is the manifest and
+;: profile the loader plan comes from. The input at `debug-input` (-1 for
+;: none) keeps its DWARF, every other input's is stripped: the input reader
+;: takes one TypeLisp DWARF compilation unit.
 (defstruct Request
   (policy bind.Policy)
   (semantic native.NativeLinkSemanticInput)
   (inputs (__tl_dyn-array String))
+  (as-needed (__tl_dyn-array bool))
+  (group-start i64)
+  (group-end i64)
   (profile-files (__tl_dyn-array String))
-  (entry String))
+  (entry String)
+  (debug-input i64))
 
 ;: A read input: its bytes, and for an archive each ordinary member's start,
 ;: size and name, in member order.
@@ -258,7 +268,26 @@
                 index)
               (when
                 (< i count)
-                (select.add-event! request (select.UseFile index))))])))
+                (let
+                  [as-needed : bool
+                    (and
+                      (< i (array-length link.as-needed))
+                      (array-ref link.as-needed i))]
+                  (when
+                    (and (= i link.group-start) (< i link.group-end))
+                    (select.add-event! request (select.BeginGroup)))
+                  (when
+                    as-needed
+                    (select.add-event! request (select.AsNeeded true)))
+                  (select.add-event! request (select.UseFile index))
+                  (when
+                    as-needed
+                    (select.add-event! request (select.AsNeeded false)))
+                  (when
+                    (and
+                      (= (+ i 1) link.group-end)
+                      (< link.group-start link.group-end))
+                    (select.add-event! request (select.EndGroup))))))])))
     (Ok files)))
 
 ;; Add the object or archive member `origin` names (`file * member-scale`, or
@@ -267,13 +296,18 @@
   [g : (&mut graph.Graph)]
   [groups : (&mut names.Map)]
   [files : (& f (__tl_dyn-array InputFile))]
-  [origin : i64]) : graph.Status
+  [origin : i64]
+  [debug-input : i64]) : graph.Status
   (let
     [file : (& f InputFile)
       (& (array-ref files (/ origin select.member-scale)))]
     [member : i64 (- (% origin select.member-scale) 1)]
     (if (< member 0)
-      (input.add-object! g groups (& file.contents.slots) true)
+      (input.add-object!
+        g
+        groups
+        (& file.contents.slots)
+        (!= origin (* debug-input select.member-scale)))
       (let
         ;; `text` aliases `file.contents`, which outlives it.
         [text : String
@@ -374,7 +408,8 @@
             (&mut g)
             (&mut groups)
             (& files)
-            (* i select.member-scale))
+            (* i select.member-scale)
+            link.debug-input)
             [(Ok) unit]
             [(Err why)
               (return
@@ -388,9 +423,17 @@
         [_ unit]))
     (select.define-output! (&mut request) "_GLOBAL_OFFSET_TABLE_")
     (select.define-output! (&mut request) "_DYNAMIC")
-    ;; The image provides the abort row table's boundaries when it has rows.
-    (select.define-output! (&mut request) "__start_tl_abort_sites")
-    (select.define-output! (&mut request) "__stop_tl_abort_sites")
+    ;; The image provides the abort row and backtrace tables' boundaries when
+    ;; it has the tables.
+    (for [name
+      (array
+        "__start_tl_abort_sites"
+        "__stop_tl_abort_sites"
+        "__start_tl_backtrace_map_data"
+        "__stop_tl_backtrace_map_data"
+        "__start_tl_backtrace_string_data"
+        "__stop_tl_backtrace_string_data")]
+      (select.define-output! (&mut request) name))
     (let
       [boundaries : (__tl_dyn-array String) (layout.boundary-names (& g))]
       (for [i (iterator.range 0 (array-length boundaries))]
@@ -415,7 +458,12 @@
               (< (/ origin select.member-scale) (array-length link.inputs)))
             (let
               [start : i64 g.sections.len]
-              (match (add-origin! (&mut g) (&mut groups) (& files) origin)
+              (match (add-origin!
+                (&mut g)
+                (&mut groups)
+                (& files)
+                origin
+                link.debug-input)
                 [(Ok) unit]
                 [(Err why)
                   (return

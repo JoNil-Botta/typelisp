@@ -1,0 +1,55 @@
+# Scalar float mul-add lowering and assembly shape (#7890).
+# Vector modes with FMA3 emit exactly one vfmadd and zero calls per scalar
+# mul-add, never contract (+ (* a b) c), and Scalar/SSE2 modes emit zero vfmadd.
+target -
+
+case c278-7890-fma-avx2-shape
+source tests/spmd/c278_7890_float_mul_add.tl
+mode avx2
+opt 0 1 2
+do link-run
+exit 42
+in fn _tl_c278_7890_float_mul_add_fma64
+count = 1 vfmadd
+not-match ^[[:space:]]+call[q]?[[:space:]]
+in fn _tl_c278_7890_float_mul_add_fma32
+count = 1 vfmadd
+not-match ^[[:space:]]+call[q]?[[:space:]]
+in fn _tl_c278_7890_float_mul_add_fma64_macro
+count = 1 vfmadd
+not-match ^[[:space:]]+call[q]?[[:space:]]
+in fn _tl_c278_7890_float_mul_add_fma32_macro
+count = 1 vfmadd
+not-match ^[[:space:]]+call[q]?[[:space:]]
+in fn _tl_c278_7890_float_mul_add_no_contract64
+not-contains vfmadd
+
+case c278-7890-fma-avx512-shape
+source tests/spmd/c278_7890_float_mul_add.tl
+mode avx512
+opt 0 1 2
+do link-run
+exit 42
+in fn _tl_c278_7890_float_mul_add_fma64
+count = 1 vfmadd
+not-match ^[[:space:]]+call[q]?[[:space:]]
+in fn _tl_c278_7890_float_mul_add_fma32
+count = 1 vfmadd
+not-match ^[[:space:]]+call[q]?[[:space:]]
+in fn _tl_c278_7890_float_mul_add_fma64_macro
+count = 1 vfmadd
+not-match ^[[:space:]]+call[q]?[[:space:]]
+in fn _tl_c278_7890_float_mul_add_fma32_macro
+count = 1 vfmadd
+not-match ^[[:space:]]+call[q]?[[:space:]]
+in fn _tl_c278_7890_float_mul_add_no_contract64
+not-contains vfmadd
+
+case c278-7890-fma-scalar-no-vfmadd
+source tests/spmd/c278_7890_float_mul_add.tl
+mode scalar sse2
+opt 0 1 2
+do link-run
+exit 42
+in asm
+not-contains vfmadd

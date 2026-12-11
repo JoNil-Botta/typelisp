@@ -89,10 +89,16 @@
   (total-ms i64)
   (total-output-bytes i64))
 
-;: Setup-only discovery authority. Ordinary build, run, test and link code
-;: holds `no-discovery-authority`, which makes every probe launch fail.
+;: Discovery authority. The setup actions and `typelisp build`'s native
+;: dynamic link (`native-link-discovery-authority`, which probes the C driver
+;: that link replaces) hold it; every other build, run, test and link path
+;: holds `no-discovery-authority`, which makes every probe launch fail. A
+;: cancel mask of zero or more is the link's cancel scope: `cancelled?` of
+;: it stops further launches and terminates a running probe tree.
 (defstruct ProbeAuthority
-  (granted bool (:opaque)))
+  (granted bool (:opaque))
+  (cancel-mask i64 (:opaque))
+  (cancelled? (-> i64 bool) (:opaque)))
 
 ;: The acquired executable. `launch` is the only consumer, with `argv[0]`
 ;: equal to `path`.
@@ -133,7 +139,8 @@
   (ProbeExitStatus ProbeTranscript)
   (ProbeReadbackFailed String)
   (ProbeTerminationFailed String)
-  (ProbeSessionPoisoned))
+  (ProbeSessionPoisoned)
+  (ProbeCancelled))
 
 ;: A successful probe exited with status 0 within every limit.
 (defenum ProbeResult
@@ -197,13 +204,31 @@
   (OkProbeProvenance ProbeProvenance)
   (ErrProbeProvenance ProbeFailure))
 
+(define (never-cancelled [_mask : i64]) : bool
+  false)
+
 ;: Grant probe launches to an explicit setup or import action.
 (define (setup-discovery-authority) : ProbeAuthority
-  (ProbeAuthority true))
+  (ProbeAuthority true -1 never-cancelled))
+
+;: Grant probe launches to `typelisp build`'s native dynamic link, which
+;: derives its sealed toolchain profile from the configured C driver, inside
+;: the link's cancel scope: `cancelled?` of `cancel-mask` (when it is zero or
+;: more) reports a deferred interrupt.
+(define (native-link-discovery-authority
+  [cancel-mask : i64]
+  [cancelled? : (-> i64 bool)]) : ProbeAuthority
+  (ProbeAuthority true cancel-mask cancelled?))
 
 ;: The authority held by ordinary operations: every launch fails.
 (define (no-discovery-authority) : ProbeAuthority
-  (ProbeAuthority false))
+  (ProbeAuthority false -1 never-cancelled))
+
+;: Return whether the cancel scope of `authority` has been interrupted.
+(define (cancel-requested? [authority : (& ProbeAuthority)]) : bool
+  (and
+    (>= authority.cancel-mask 0)
+    (authority.cancelled? authority.cancel-mask)))
 
 ;: Return whether `authority` admits probe launches.
 (define (authority-granted? [authority : (& ProbeAuthority)]) : bool
@@ -848,13 +873,40 @@
     [(ProcessCaptureObservationFailed _ _) "probe: capture observation failed"]
     [(ProcessCaptureReadbackFailed _ _) "probe: capture readback failed"]))
 
+;: Polling interval of a cancellable probe's wait.
+(define probe-cancel-poll-ms : i64
+  20)
+
 ;: Drive one started tree to completion, its deadline or an output limit.
 ;: A timeout terminates the whole contained tree and keeps bounded prefixes.
+;: Under a cancel scope the wait polls `cancel-requested?`, and an interrupt
+;: terminates the whole contained tree.
 (define (await
+  [authority : (& ProbeAuthority)]
   [child : (&mut process.ProcessChild)]
   [deadline-ms : i64]
   [started : i64]) : ProbeResult
-  (match (process.wait-for-capture child deadline-ms)
+  (let
+    [left : i64
+      (let
+        [rest : i64 (- deadline-ms (- (now-ms) started))]
+        (if (< rest 0)
+          0
+          rest))]
+    [slice : i64
+      (if (and (>= authority.cancel-mask 0) (> left probe-cancel-poll-ms))
+        probe-cancel-poll-ms
+        left)]
+    (await-slice authority child deadline-ms started left slice)))
+
+(define (await-slice
+  [authority : (& ProbeAuthority)]
+  [child : (&mut process.ProcessChild)]
+  [deadline-ms : i64]
+  [started : i64]
+  [left : i64]
+  [slice : i64]) : ProbeResult
+  (match (process.wait-for-capture child slice)
     [(ProcessCaptureReady output)
       (let
         [result : ProbeTranscript (transcript output (- (now-ms) started))]
@@ -866,6 +918,14 @@
     [(ProcessCaptureTimeout running)
       (with
         ([pending running process.cleanup-process-child])
+        (when
+          (cancel-requested? authority)
+          (process.cleanup-process-capture-wait-result
+            (process.terminate-and-wait-capture (&mut pending)))
+          (return (ProbeErr (ProbeCancelled))))
+        (when
+          (< slice left)
+          (return (await authority (&mut pending) deadline-ms started)))
         (match (process.terminate-and-wait-capture (&mut pending))
           [(ProcessCaptureReady output)
             (ProbeErr (ProbeTimedOut (transcript output (- (now-ms) started))))]
@@ -947,6 +1007,10 @@
     (not session.authority.granted)
     (return (ProbeErr (ProbeNotAuthorized))))
   (when session.poisoned (return (ProbeErr (ProbeSessionPoisoned))))
+  (when
+    (cancel-requested? (& session.authority))
+    (set! session.poisoned true)
+    (return (ProbeErr (ProbeCancelled))))
   (let
     [policy : String
       (request-error request (& session.limits) (& session.extra-env-names))]
@@ -1007,7 +1071,7 @@
             [(OkProcessChild started-child)
               (with
                 ([child started-child process.cleanup-process-child])
-                (await (&mut child) deadline launched))])])]
+                (await (& session.authority) (&mut child) deadline launched))])])]
     (+= session.output-bytes (result-output-bytes (& result)))
     (let
       [after : String (path-error session)]
@@ -1052,7 +1116,8 @@
     [(ProbeExitStatus _) "exit-status"]
     [(ProbeReadbackFailed _) "readback-failed"]
     [(ProbeTerminationFailed _) "termination-failed"]
-    [(ProbeSessionPoisoned) "session-poisoned"]))
+    [(ProbeSessionPoisoned) "session-poisoned"]
+    [(ProbeCancelled) "cancelled"]))
 
 ;: Redacted one-line diagnostic: a fixed text and counts, never child bytes,
 ;: paths or environment values.
@@ -1084,7 +1149,8 @@
     [(ProbeReadbackFailed message) (string.copy message)]
     [(ProbeTerminationFailed message) (string.copy message)]
     [(ProbeSessionPoisoned)
-      "probe: session identity changed earlier; no further probes"]))
+      "probe: session identity changed earlier; no further probes"]
+    [(ProbeCancelled) "probe: interrupted"]))
 
 ;: Build a request from argv rows, exact environment rows and stdin.
 (define (request

@@ -206,25 +206,6 @@ tool_dir=$(command -p dirname "$0")
 command -p ld "$@"
 end-file
 
-file inherited-cc.sh
-#!/bin/sh
-set -e
-# The C-runtime link runs through `cc` with the environment frozen at
-# dispatch, not the worker's: LIBRARY_PATH as dispatched and no COMPILER_PATH.
-if [ "$LIBRARY_PATH" != original-native-input ]; then
-  echo 'native linker observed worker environment after dispatch' >&2
-  exit 77
-fi
-if command -p printenv COMPILER_PATH >/dev/null; then
-  echo 'native linker inherited a variable absent at dispatch' >&2
-  exit 78
-fi
-tool_dir=$(command -p dirname "$0")
-: > "$tool_dir/cc-ran"
-# An absolute argv[0] lets the driver find its own plugins and helpers.
-host_cc=$(command -p -v cc)
-exec "$host_cc" "$@"
-end-file
 
 file worker-c-parent.pkg
 (package
@@ -233,7 +214,7 @@ file worker-c-parent.pkg
   (kind "bin")
   (entry "src/main.tl")
   (dependencies (dep "dep"))
-  (link (linux-libraries "c")))
+  (link (linux-libraries "c" "dispatchmarker")))
 end-file
 
 file wrong-ld.sh
@@ -363,20 +344,28 @@ sh cmp "{{dir}}/dep/target/dev/libworker_dep.a.runtime-inputs" "{{dir}}/serial/l
 sh ! grep -Fq original-native-input "{{dir}}/dep/target/dev/libworker_dep.a.runtime-inputs" "{{dir}}/target/dev/worker_parent.runtime-inputs"
 end-if
 
-# A native link input switches the bin to the C-runtime link through `cc`,
-# which still runs with the dispatch-time environment inside the worker.
+# A native link input switches the bin to the C-runtime link, which still
+# uses the dispatch-time environment inside the worker: the C driver frozen at
+# dispatch, and LIBRARY_PATH as dispatched, the only place `-ldispatchmarker`
+# is found. The worker changes LIBRARY_PATH, so a link that took the worker's
+# would fail.
 case resolved-config-frozen-c-runtime-worker
 if-host linux
-sh mkdir -p "{{dir}}/src" "{{dir}}/dep/src" "{{dir}}/wrong-tool" "{{dir}}/original-tools"
+sh mkdir -p "{{dir}}/src" "{{dir}}/dep/src" "{{dir}}/wrong-tool" "{{dir}}/original-tools" "{{dir}}/original-lib"
+sh printf '%s\n' '!<arch>' > "{{dir}}/original-lib/libdispatchmarker.a"
 sh cp "{{work}}/worker-c-parent.pkg" "{{dir}}/typelisp.pkg" && cp "{{work}}/worker-dep.pkg" "{{dir}}/dep/typelisp.pkg"
 sh cp "{{work}}/worker-parent.tl" "{{dir}}/src/main.tl" && cp "{{work}}/worker-dep.tl" "{{dir}}/dep/src/lib.tl"
 sh cp "{{work}}/frozen-worker.sh" "{{dir}}/worker.sh" && cp "{{work}}/wrong-ld.sh" "{{dir}}/wrong-tool/cc"
-sh cp "{{work}}/inherited-cc.sh" "{{dir}}/original-tools/cc"
-sh chmod +x "{{dir}}/worker.sh" "{{dir}}/wrong-tool/cc" "{{dir}}/original-tools/cc"
+# The C driver frozen at dispatch links to the host one, with the tools
+# discovery resolves beside it: the internal dynamic link (C282) probes it for
+# its sealed profile, and discovery admits only a native driver image. The
+# worker's PATH puts a failing `cc` first, so a link that took the worker's
+# tools would fail.
+sh for tool in cc as ld ar; do ln -s "$(command -v $tool)" "{{dir}}/original-tools/$tool" || exit 1; done
+sh chmod +x "{{dir}}/worker.sh" "{{dir}}/wrong-tool/cc"
 step parallel-c-runtime-package-with-changed-worker-inputs
-exec env -u COMPILER_PATH LIBRARY_PATH=original-native-input PATH="{{dir}}/original-tools:$PATH" TEST_ROOT="{{dir}}" TEST_COMPILER="{{compiler}}" bash -c 'exec -a "$0" "$1" build --manifest-path "$2" --stdlib-root "$3" --no-prebuilt-stdlib' "{{dir}}/worker.sh" "{{compiler}}" "{{dir}}/typelisp.pkg" "{{root}}/stdlib"
+exec env -u COMPILER_PATH LIBRARY_PATH="{{dir}}/original-lib" PATH="{{dir}}/original-tools:$PATH" TEST_ROOT="{{dir}}" TEST_COMPILER="{{compiler}}" bash -c 'exec -a "$0" "$1" build --manifest-path "$2" --stdlib-root "$3" --no-prebuilt-stdlib' "{{dir}}/worker.sh" "{{compiler}}" "{{dir}}/typelisp.pkg" "{{root}}/stdlib"
 stderr empty
-test -f "{{dir}}/original-tools/cc-ran"
 in file {{dir}}/worker.log
 contains worker intercepted
 end-if

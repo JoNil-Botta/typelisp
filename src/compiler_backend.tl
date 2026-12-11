@@ -2535,6 +2535,17 @@
             ty
             ctx.backend-state)
           (compiler-backend-emission-instr-diagnostic ctx source-instr))]
+      [(FloatMulAdd (box (fields dst a b c ty)))
+        (compiler-backend-with-instr-diagnostic
+          (be_scalar.compiler-backend-emit-float-mul-add
+            ctx.assignments
+            dst
+            a
+            b
+            c
+            ty
+            ctx.backend-state)
+          (compiler-backend-emission-instr-diagnostic ctx source-instr))]
       [(LaneId dst lanes elem-ty)
         (be_simd.compiler-backend-emit-vector-lane-id
           ctx.type-segment-bases
@@ -17466,8 +17477,8 @@
 (define (compiler-backend-instr-staging-narrow-ok?
   [instr : (& instr compiler_ir_types.CompilerIrInstr)]) : bool
   (match instr
-    [(or (BinOp _ _ _ _ _) (UnOp _ _ _ _) (Cast _ _ _ _) (Bitcast _ _ _ _)
-         (Select _) (Mov _ _ _))
+    [(or (BinOp _ _ _ _ _) (UnOp _ _ _ _) (FloatMulAdd _) (Cast _ _ _ _)
+         (Bitcast _ _ _ _) (Select _) (Mov _ _ _))
       true]
     [_ false]))
 

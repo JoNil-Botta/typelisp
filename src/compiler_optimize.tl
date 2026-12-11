@@ -43,12 +43,10 @@
 (import compiler_ast_types as ast)
 (import compiler_owned_view as owned_view)
 
-;; The inliner's measured-plan check (opt-inline-checked-*) reads one register
-;; allocation plan per candidate to price the caller's prologue and spill
-;; traffic. The allocator is standalone-callable on a single IR function, and
-;; nothing downstream of the check reads the plan -- it feeds accept-or-revert
-;; only -- so this is a read-only dependency on the allocator's own facts, not a
-;; layering inversion in the pipeline.
+;; Read-only allocator facts: its register-eligibility and float-type
+;; predicates and address-of result type (so a rewrite's types are the ones the
+;; allocator will see), its per-block loop depths, and the debug toggle that
+;; makes `--trace-passes` also trace homes. Nothing here runs an allocation.
 (import compiler_regalloc as reg)
 
 ;; LICM's loop pressure estimate (opt-licm-loop-int-pressure) reads the
@@ -1861,6 +1859,41 @@
         [(No) (No)])]
     [(No) (No)]))
 
+(define (opt-fold-float-mul-add
+  [a : (& OptKnownConst)]
+  [b : (& OptKnownConst)]
+  [c : (& OptKnownConst)]
+  [ty : (& ast.AstType)]) : ir.CompilerIrMaybeValue
+  ;; Always evaluate through the exact integer reference routine
+  ;; (`stdlib.math.math-fma-bits`), never host `a * b + c`.
+  (match a
+    [(SomeConst (F64 a-bits) _)
+      (match b
+        [(SomeConst (F64 b-bits) _)
+          (match c
+            [(SomeConst (F64 c-bits) _)
+              (match ty
+                [(F64)
+                  (Some
+                    (F64
+                      (cfloat.compiler-float-f64-mul-add-bits
+                        a-bits
+                        b-bits
+                        c-bits)))]
+                [(F32)
+                  (Some
+                    (F64
+                      (cast
+                        (cfloat.compiler-float-f32-mul-add-bits
+                          (cast a-bits : u32)
+                          (cast b-bits : u32)
+                          (cast c-bits : u32))
+                        : u64)))]
+                [_ (No)])]
+            [_ (No)])]
+        [_ (No)])]
+    [_ (No)]))
+
 (define (opt-fold-float-binop
   [op : (& ir.CompilerIrBinOp)]
   [lhs : (& ir.CompilerIrValue)]
@@ -3510,6 +3543,16 @@
         [(No)
           (opt-const-unbind! env dst)
           (UnOp dst op v ty)])]
+    [(FloatMulAdd (box (fields dst a b c ty)))
+      (match (opt-fold-float-mul-add
+        (& (opt-resolve-known env (& a) ty))
+        (& (opt-resolve-known env (& b) ty))
+        (& (opt-resolve-known env (& c) ty))
+        (& ty))
+        [(Some folded) (opt-fold-mov env dst folded ty)]
+        [(No)
+          (opt-const-unbind! env dst)
+          (ir.ir-instr-float-mul-add dst a b c ty)])]
     [_ (opt-fold-shared-instr env instr)]))
 
 (define (opt-strength-instr!
@@ -3763,6 +3806,10 @@
       (opt-update-value-use! (& payload.mask) ,update ,@contexts)
       (opt-update-value-use! (& payload.on-true) ,update ,@contexts)
       (opt-update-value-use! (& payload.on-false) ,update ,@contexts)]
+    [(ir.CompilerIrInstr.FloatMulAdd payload)
+      (opt-update-value-use! (& payload.a) ,update ,@contexts)
+      (opt-update-value-use! (& payload.b) ,update ,@contexts)
+      (opt-update-value-use! (& payload.c) ,update ,@contexts)]
     [(ir.CompilerIrInstr.VectorStore payload)
       (opt-update-value-use! (& payload.base) ,update ,@contexts)
       (opt-update-value-use! (& payload.index) ,update ,@contexts)
@@ -4888,6 +4935,7 @@
     [(VectorPrefix payload) (not (opt-used-array-contains items payload.dst))]
     [(VectorCompare payload) (not (opt-used-array-contains items payload.dst))]
     [(Select payload) (not (opt-used-array-contains items payload.dst))]
+    [(FloatMulAdd payload) (not (opt-used-array-contains items payload.dst))]
     [_ false]))
 
 (define (opt-instr-dead-array?
@@ -7977,7 +8025,32 @@
     ir.CompilerIrValue
     ir.CompilerIrValue
     i64
+    ast.AstType)
+  (FloatMulAddKey
+    ir.CompilerIrValue
+    ir.CompilerIrValue
+    ir.CompilerIrValue
     ast.AstType))
+
+;; Canonical ordering for the two multiplicands `(a, b)` of `FloatMulAdd`.
+;; Only `a` and `b` commute; the addend `c` never commutes with `a` or `b`.
+(define (opt-float-mul-add-ab-swap?
+  [a : (& ir.CompilerIrValue)]
+  [b : (& ir.CompilerIrValue)]) : bool
+  (match a
+    [(Var va)
+      (match b
+        [(Var vb) (> va vb)]
+        [_ false])]
+    [(F64 ba)
+      (match b
+        [(Var _) true]
+        [(F64 bb) (> ba bb)]
+        [_ false])]
+    [_
+      (match b
+        [(or (Var _) (F64 _)) true]
+        [_ false])]))
 
 ;; The table is one mutable store per block walk (#5731). No older table is
 ;; retained: every step hands back the handle it was given. Keys are stored once,
@@ -7993,7 +8066,7 @@
 ;; missed -- so entry order never decides a lookup.
 (import (vector.vector OptExprKey core) as opt_expr_key_vec)
 
-;; Each row owns three reverse links. Splicing out a row unlinks its other
+;; Each row owns four reverse links. Splicing out a row unlinks its other
 ;; variables too, so a later definition never walks dead dependents.
 (define opt-no-reverse-var : i64
   -9223372036854775808)
@@ -8029,7 +8102,7 @@
     [link : i64 (opt-stamped-slot-get (& index.heads) var)]
     (if (< link 0)
       -1
-      (/ link 3))))
+      (/ link 4))))
 
 (define (opt-reverse-link!
   [index : (&mut OptReverseRows)]
@@ -8061,13 +8134,28 @@
   [second : i64]
   [third : i64]) : unit
   (let
-    [at : i64 (* row 3)]
+    [at : i64 (* row 4)]
     (opt-reverse-link! index at first)
     (opt-reverse-link! index (+ at 1) second)
-    (opt-reverse-link! index (+ at 2) third)))
+    (opt-reverse-link! index (+ at 2) third)
+    (opt-reverse-link! index (+ at 3) opt-no-reverse-var)))
+
+(define (opt-reverse-row-link4!
+  [index : (&mut OptReverseRows)]
+  [row : i64]
+  [first : i64]
+  [second : i64]
+  [third : i64]
+  [fourth : i64]) : unit
+  (let
+    [at : i64 (* row 4)]
+    (opt-reverse-link! index at first)
+    (opt-reverse-link! index (+ at 1) second)
+    (opt-reverse-link! index (+ at 2) third)
+    (opt-reverse-link! index (+ at 3) fourth)))
 
 (define (opt-reverse-row-unlink! [index : (&mut OptReverseRows)] [row : i64]) : unit
-  (for [at (iterator.range (* row 3) (+ (* row 3) 3))]
+  (for [at (iterator.range (* row 4) (+ (* row 4) 4))]
     (let
       [var : i64 (array-ref index.links.slots at).var]
       [previous : i64 (array-ref index.links.slots at).previous]
@@ -8273,7 +8361,15 @@
         row
         dst
         (opt-reverse-value-var lhs)
-        (opt-reverse-value-var rhs))]))
+        (opt-reverse-value-var rhs))]
+    [(FloatMulAddKey a b c _)
+      (opt-reverse-row-link4!
+        index
+        row
+        dst
+        (opt-reverse-value-var a)
+        (opt-reverse-value-var b)
+        (opt-reverse-value-var c))]))
 
 ;; Most expression tables have only a few live entries. Keep their
 ;; invalidation work bounded and build the reverse links on first promotion.
@@ -8803,7 +8899,15 @@
             (hash.i64 lanes)
             (hash.combine
               (hash.i64 (opt-binop-tag op))
-              (hash.combine (opt-value-hash (& lhs)) (opt-value-hash (& rhs)))))))]))
+              (hash.combine (opt-value-hash (& lhs)) (opt-value-hash (& rhs)))))))]
+    [(FloatMulAddKey a b c ty)
+      (hash.combine
+        9
+        (hash.combine
+          (opt-type-hash type-segment-bases ty)
+          (hash.combine
+            (opt-value-hash a)
+            (hash.combine (opt-value-hash b) (opt-value-hash c)))))]))
 
 (define (opt-type-list-hash-at
   [type-segment-bases : i64]
@@ -9439,6 +9543,7 @@
       (VectorPrefix = vector-prefix value value = type)
       (VectorCompare = binop value value = type)
       (Select = value value value = type)
+      (FloatMulAdd = value value value type)
       (PredicatedLoad = value value value = type)
       (GatherLoad = value value value flag = type)
       (VectorShuffle = value value maybe-value value = type)
@@ -9566,7 +9671,8 @@
       (WordKey value = type)
       (SplatKey value = type)
       (VectorBinKey binop value value = type)
-      (VectorCompareKey binop value value = type))))
+      (VectorCompareKey binop value value = type)
+      (FloatMulAddKey value value value type))))
 
 (define (opt-expr-lookup
   [type-segment-bases : i64]
@@ -9622,7 +9728,12 @@
       (opt-value-is-var? v var)]
     [(or (BinKey _ lhs rhs _) (CpuIdKey lhs rhs _) (VectorBinKey _ lhs rhs _ _)
          (VectorCompareKey _ lhs rhs _ _))
-      (or (opt-value-is-var? lhs var) (opt-value-is-var? rhs var))]))
+      (or (opt-value-is-var? lhs var) (opt-value-is-var? rhs var))]
+    [(FloatMulAddKey a b c _)
+      (or
+        (opt-value-is-var? a var)
+        (opt-value-is-var? b var)
+        (opt-value-is-var? c var))]))
 
 (define (opt-expr-remove-row! [content : (&mut OptExprState)] [row : i64]) : unit
   (let
@@ -9750,6 +9861,25 @@
           (ast.clone-ast-type (& payload.ty)))
         payload.dst
         (Bool))]
+    [(FloatMulAdd payload)
+      (let
+        [swap? : bool (opt-float-mul-add-ab-swap? (& payload.a) (& payload.b))]
+        [first : ir.CompilerIrValue
+          (if swap?
+            (deref (& payload.b))
+            (deref (& payload.a)))]
+        [second : ir.CompilerIrValue
+          (if swap?
+            (deref (& payload.a))
+            (deref (& payload.b)))]
+        (Some
+          (FloatMulAddKey
+            first
+            second
+            (deref (& payload.c))
+            (ast.clone-ast-type (& payload.ty)))
+          payload.dst
+          (ast.clone-ast-type (& payload.ty))))]
     [_ (No)]))
 
 ;; --- block-local copy propagation -------------------------------------------
@@ -10005,8 +10135,8 @@
                 (& (array-ref s.slots index.top))))
             (set! index.previous.len n)
             (when
-              (> index.reverse.links.len (* n 3))
-              (set! index.reverse.links.len (* n 3)))
+              (> index.reverse.links.len (* n 4))
+              (set! index.reverse.links.len (* n 4)))
             (when (> index.packs.links.len n) (set! index.packs.links.len n)))
           (set! index.top n))
         (set! s.index (Indexed state))]
@@ -10088,7 +10218,7 @@
   [var : i64]) : bool
   (let
     [link : i64 (opt-stamped-slot-get (& index.heads) var)]
-    (while (and (>= link 0) (>= (/ link 3) count))
+    (while (and (>= link 0) (>= (/ link 4) count))
       (set! link (array-ref index.links.slots link).next))
     (>= link 0)))
 
@@ -12812,12 +12942,13 @@
          (UnOp _ _ _ _) (LaneId _ _ _) (Splat _ _ _ _) (VectorBinOp _)
          (VectorUnOp _) (VectorPrefix _) (VectorReduce _ _ _ _ _)
          (VectorCompare _) (MaskBinOp _ _ _ _ _) (MaskNot _ _ _)
-         (MaskReduce _ _ _ _) (Select _) (VectorLoad _ _ _ _ _) (VectorStore _)
-         (PredicatedStore _) (PredicatedLoad _) (GatherLoad _) (VectorShuffle _)
-         (TailMask _ _ _ _) (EntryArgc _) (EntryArgv _) (EntryEnvp _)
-         (CpuId _ _ _ _) (Xgetbv _ _) (Syscall _ _) (Jump _) (Branch _ _ _)
-         (TotalEnumBranch _ _ _) (Return _) (Phi _ _ _) (Pack _ _ _)
-         (Word _ _ _ _) (Switch _ _ _ _) (TotalEnumSwitch _ _ _ _ _))
+         (MaskReduce _ _ _ _) (Select _) (FloatMulAdd _) (VectorLoad _ _ _ _ _)
+         (VectorStore _) (PredicatedStore _) (PredicatedLoad _) (GatherLoad _)
+         (VectorShuffle _) (TailMask _ _ _ _) (EntryArgc _) (EntryArgv _)
+         (EntryEnvp _) (CpuId _ _ _ _) (Xgetbv _ _) (Syscall _ _) (Jump _)
+         (Branch _ _ _) (TotalEnumBranch _ _ _) (Return _) (Phi _ _ _)
+         (Pack _ _ _) (Word _ _ _ _) (Switch _ _ _ _)
+         (TotalEnumSwitch _ _ _ _ _))
       (Plain)]))
 
 (define (opt-verify-param-def-set-from
@@ -13842,6 +13973,11 @@
             default-label
             trap-label))
         (opt-verify-uses uses defs doms block-id pos instr check-dominance?))]
+    [(FloatMulAdd payload)
+      (match (& payload.ty)
+        [(or (F64) (F32))
+          (opt-verify-uses uses defs doms block-id pos instr check-dominance?)]
+        [_ (Err "optimizer verify: float_mul_add requires f64 or f32")])]
     [_ (opt-verify-uses uses defs doms block-id pos instr check-dominance?)]))
 
 ;; Every use in one block's instruction sequence. `contextual?` names the
@@ -17880,7 +18016,12 @@
   (SplatKey ir.CompilerIrValue i64 ast.AstType)
   ;; Word `index` of a group var, in the call-free span its last two fields
   ;; name (opt-global-key-in-span): a block id and the calls before it there.
-  (WordKey ir.CompilerIrValue i64 ast.AstType i64 i64))
+  (WordKey ir.CompilerIrValue i64 ast.AstType i64 i64)
+  (FloatMulAddKey
+    ir.CompilerIrValue
+    ir.CompilerIrValue
+    ir.CompilerIrValue
+    ast.AstType))
 
 (defenum OptMaybeGlobalExprKey
   (No)
@@ -17985,6 +18126,15 @@
             (= acalls bcalls)
             (opt-value-eq (& av) (& bv))
             (opt-type-eq type-segment-bases aty (& bty)))]
+        [_ false])]
+    [(FloatMulAddKey aa ab ac aty)
+      (match b
+        [(FloatMulAddKey ba bb bc bty)
+          (and
+            (opt-value-eq aa ba)
+            (opt-value-eq ab bb)
+            (opt-value-eq ac bc)
+            (opt-type-eq type-segment-bases aty bty))]
         [_ false])]))
 
 (define (opt-global-expr-key-hash
@@ -18048,7 +18198,15 @@
             (hash.i64 index)
             (hash.combine
               (opt-value-hash (& value))
-              (opt-type-hash type-segment-bases (& ty))))))]))
+              (opt-type-hash type-segment-bases (& ty))))))]
+    [(FloatMulAddKey a b c ty)
+      (hash.combine
+        8
+        (hash.combine
+          (opt-type-hash type-segment-bases ty)
+          (hash.combine
+            (opt-value-hash a)
+            (hash.combine (opt-value-hash b) (opt-value-hash c)))))]))
 
 ;; Key operands must hold a single unchanging value for the fact's lifetime.
 ;; An `CompilerIrValue.Global` operand is a hidden LOAD of a mutable global (the backend
@@ -18102,6 +18260,35 @@
     [(Word _ src index ty)
       (if (opt-copy-safe-source? src)
         (Some (WordKey src index (ast.clone-ast-type ty) (- 0 1) 0))
+        (No))]
+    [(FloatMulAdd payload)
+      (if (and
+        (or
+          (opt-copy-safe-source? (& payload.a))
+          (opt-value-f64? (& payload.a)))
+        (or
+          (opt-copy-safe-source? (& payload.b))
+          (opt-value-f64? (& payload.b)))
+        (or
+          (opt-copy-safe-source? (& payload.c))
+          (opt-value-f64? (& payload.c))))
+        (let
+          [swap? : bool
+            (opt-float-mul-add-ab-swap? (& payload.a) (& payload.b))]
+          [first : ir.CompilerIrValue
+            (if swap?
+              (deref (& payload.b))
+              (deref (& payload.a)))]
+          [second : ir.CompilerIrValue
+            (if swap?
+              (deref (& payload.a))
+              (deref (& payload.b)))]
+          (Some
+            (FloatMulAddKey
+              first
+              second
+              (deref (& payload.c))
+              (ast.clone-ast-type (& payload.ty)))))
         (No))]
     [_ (No)]))
 
@@ -18941,7 +19128,12 @@
         (opt-addr-taken-value? addr-taken offset))]
     [(or (MovKey value _) (CastKey value _ _) (UnKey _ value _)
          (SplatKey value _ _) (WordKey value _ _ _ _))
-      (opt-addr-taken-value? addr-taken value)]))
+      (opt-addr-taken-value? addr-taken value)]
+    [(FloatMulAddKey a b c _)
+      (or
+        (opt-addr-taken-value? addr-taken a)
+        (opt-addr-taken-value? addr-taken b)
+        (opt-addr-taken-value? addr-taken c))]))
 
 (define (opt-global-fact-bucket-capacity [count : i64]) : i64
   (let
@@ -18973,6 +19165,8 @@
           dst
           earlier
           (ir.compiler-ir-binop-result-type op (ast.clone-ast-type ty))))]
+    [(FloatMulAdd payload)
+      (Some (Mov dst earlier (ast.clone-ast-type (& payload.ty))))]
     [_ (No)]))
 
 ;; The late And-branch rewrite clones shared pure compares into its source and
@@ -19022,8 +19216,9 @@
   [v : (& ir.CompilerIrValue)]) : bool
   (and (opt-copy-safe-source? v) (not (opt-addr-taken-value? addr-taken v))))
 
-;; Returns `dst` if `instr` is one of the 7 CSE-eligible pure forms with
-;; copy-safe (or f64 for Mov/Splat) non-address-taken operands; else MIN_I64.
+;; Returns `dst` if `instr` is one of the 8 CSE-eligible pure forms with
+;; copy-safe (or f64 for Mov/Splat/FloatMulAdd) non-address-taken operands;
+;; else MIN_I64.
 (define (opt-global-instr-probe-dst
   [addr-taken : (& addr-taken (__tl_dyn-array bool))]
   [instr : (& ir.CompilerIrInstr)]) : i64
@@ -19045,6 +19240,22 @@
       [(or (Cast dst src _ _) (UnOp dst _ src _) (Word dst src _ _))
         (if (opt-global-val-ok? addr-taken src)
           dst
+          none)]
+      [(FloatMulAdd payload)
+        (if (and
+          (or
+            (opt-copy-safe-source? (& payload.a))
+            (opt-value-f64? (& payload.a)))
+          (not (opt-addr-taken-value? addr-taken (& payload.a)))
+          (or
+            (opt-copy-safe-source? (& payload.b))
+            (opt-value-f64? (& payload.b)))
+          (not (opt-addr-taken-value? addr-taken (& payload.b)))
+          (or
+            (opt-copy-safe-source? (& payload.c))
+            (opt-value-f64? (& payload.c)))
+          (not (opt-addr-taken-value? addr-taken (& payload.c))))
+          payload.dst
           none)]
       [_ none])))
 
@@ -19093,6 +19304,24 @@
         (hash.combine
           (hash.combine (hash.i64 block) (hash.i64 calls))
           (hash.combine (hash.i64 index) (opt-global-vt-hash bases v ty))))]
+    [(FloatMulAdd payload)
+      (let
+        [swap? : bool (opt-float-mul-add-ab-swap? (& payload.a) (& payload.b))]
+        [ha : i64
+          (opt-value-hash
+            (if swap?
+              (& payload.b)
+              (& payload.a)))]
+        [hb : i64
+          (opt-value-hash
+            (if swap?
+              (& payload.a)
+              (& payload.b)))]
+        (hash.combine
+          8
+          (hash.combine
+            (hash.combine ha hb)
+            (opt-global-vt-hash bases (& payload.c) (& payload.ty)))))]
     [_ 0]))
 
 (define (opt-global-vt-eq
@@ -19154,6 +19383,19 @@
             (= ablock bblock)
             (= acalls bcalls)
             (opt-global-vt-eq bases av bv at bt))]
+        [_ false])]
+    [(FloatMulAdd ap)
+      (match b
+        [(FloatMulAdd bp)
+          (and
+            (or
+              (and
+                (opt-value-eq (& ap.a) (& bp.a))
+                (opt-value-eq (& ap.b) (& bp.b)))
+              (and
+                (opt-value-eq (& ap.a) (& bp.b))
+                (opt-value-eq (& ap.b) (& bp.a))))
+            (opt-global-vt-eq bases (& ap.c) (& bp.c) (& ap.ty) (& bp.ty)))]
         [_ false])]
     [_ false]))
 
@@ -30153,6 +30395,24 @@
           (& cfg.loop.loop-defs)
           hoisted
           (& src)))]
+    [(FloatMulAdd payload)
+      (and
+        (opt-used-array-contains (& cfg.loop.hot-uses) payload.dst)
+        (opt-licm-global-value-invariant?
+          (& cfg.loop.globals)
+          (& cfg.loop.loop-defs)
+          hoisted
+          (& payload.a))
+        (opt-licm-global-value-invariant?
+          (& cfg.loop.globals)
+          (& cfg.loop.loop-defs)
+          hoisted
+          (& payload.b))
+        (opt-licm-global-value-invariant?
+          (& cfg.loop.globals)
+          (& cfg.loop.loop-defs)
+          hoisted
+          (& payload.c)))]
     [(VectorBinOp payload)
       (and
         (opt-used-array-contains (& cfg.loop.hot-uses) payload.dst)
@@ -30375,7 +30635,7 @@
 (define (opt-licm-header-check-prefix-safe? [instr : (& ir.CompilerIrInstr)]) : bool
   (match instr
     [(or (Phi _ _ _) (Mov _ _ _) (Cast _ _ _ _) (Bitcast _ _ _ _) (Word _ _ _ _)
-         (Gep _ _ _ _) (UnOp _ _ _ _) (Splat _ _ _ _))
+         (Gep _ _ _ _) (UnOp _ _ _ _) (FloatMulAdd _) (Splat _ _ _ _))
       true]
     [(BinOp _ op _ rhs _) (ir.compiler-ir-binop-speculatable? (& op) (& rhs))]
     [_ false]))
@@ -49669,6 +49929,31 @@
     [(Unknown) (Unknown)]
     [(Overdefined) (Overdefined)]))
 
+(define (opt-sccp-fold-float-mul-add-value
+  [a : OptSccpValue]
+  [b : OptSccpValue]
+  [c : OptSccpValue]
+  [ty : ast.AstType]) : OptSccpValue
+  (match a
+    [(Const av aty)
+      (match b
+        [(Const bv bty)
+          (match c
+            [(Const cv cty)
+              (match (opt-fold-float-mul-add
+                (& (SomeConst av aty))
+                (& (SomeConst bv bty))
+                (& (SomeConst cv cty))
+                (& ty))
+                [(Some folded) (Const folded ty)]
+                [(No) (Overdefined)])]
+            [(Unknown) (Unknown)]
+            [(Overdefined) (Overdefined)])]
+        [(Unknown) (Unknown)]
+        [(Overdefined) (Overdefined)])]
+    [(Unknown) (Unknown)]
+    [(Overdefined) (Overdefined)]))
+
 (define (opt-sccp-phi-input-value
   [state : (& (OptSccpAnalysis index))]
   [value : (& ir.CompilerIrValue)]
@@ -49763,6 +50048,17 @@
           op
           (opt-sccp-value state (& value) ty)
           (ast.ty-node-persist ty)))]
+    [(FloatMulAdd payload)
+      (let
+        [ty : ast.AstType (ast.ty-node-persist (& payload.ty))]
+        (opt-sccp-state-bind!
+          state
+          payload.dst
+          (opt-sccp-fold-float-mul-add-value
+            (opt-sccp-value state (& payload.a) (& ty))
+            (opt-sccp-value state (& payload.b) (& ty))
+            (opt-sccp-value state (& payload.c) (& ty))
+            ty)))]
     [(Phi dst inputs ty)
       (opt-sccp-state-bind!
         state
@@ -50004,6 +50300,12 @@
         env
         dst
         (ast.ty-node-persist ty)
+        (opt-sccp-rewrite-operands rw env instr))]
+    [(FloatMulAdd payload)
+      (opt-sccp-rewrite-scalar-def
+        env
+        payload.dst
+        (ast.ty-node-persist (& payload.ty))
         (opt-sccp-rewrite-operands rw env instr))]
     [(BinOp dst op lhs rhs ty)
       ;; sccp substitutes Const lattice values into operands, but a wide
@@ -54399,7 +54701,7 @@
 (define (opt-dom-load-instr-candidate? [instr : (& ir.CompilerIrInstr)]) : bool
   (match instr
     [(or (Load _ _ _) (Gep _ _ _ _) (Cast _ _ _ _) (BinOp _ _ _ _ _)
-         (UnOp _ _ _ _) (Splat _ _ _ _) (Word _ _ _ _))
+         (UnOp _ _ _ _) (FloatMulAdd _) (Splat _ _ _ _) (Word _ _ _ _))
       true]
     [_ false]))
 
@@ -54415,6 +54717,11 @@
       (opt-gvn-value-stable? sources value)]
     [(SplatKey value _ _)
       (or (opt-value-f64? value) (opt-gvn-value-stable? sources value))]
+    [(FloatMulAddKey a b c _)
+      (and
+        (or (opt-value-f64? a) (opt-gvn-value-stable? sources a))
+        (or (opt-value-f64? b) (opt-gvn-value-stable? sources b))
+        (or (opt-value-f64? c) (opt-gvn-value-stable? sources c)))]
     [(MovKey _ _) false]))
 
 ;; Whether block `id` is `def` or sees its expressions: `inherit` holds the
@@ -61251,6 +61558,11 @@
           [(No) false])
         (opt-scan-strength-identity? op l r))]
     [(UnOp _ _ v _) (opt-scan-literal? v)]
+    [(FloatMulAdd payload)
+      (and
+        (opt-scan-literal? (& payload.a))
+        (opt-scan-literal? (& payload.b))
+        (opt-scan-literal? (& payload.c)))]
     [(Cast _ src from-ty to-ty)
       (or (opt-scan-literal? src) (opt-int-cast-as-mov? (& from-ty) (& to-ty)))]
     [(MaskBinOp _ _ lhs rhs _) (opt-value-eq (& lhs) (& rhs))]
@@ -61307,6 +61619,19 @@
             (opt-value-eq (& apayload.lhs) (& bpayload.lhs))
             (opt-value-eq (& apayload.rhs) (& bpayload.rhs)))]
         [_ false])]
+    [(FloatMulAdd apayload)
+      (match b
+        [(FloatMulAdd bpayload)
+          (and
+            (opt-value-eq (& apayload.c) (& bpayload.c))
+            (or
+              (and
+                (opt-value-eq (& apayload.a) (& bpayload.a))
+                (opt-value-eq (& apayload.b) (& bpayload.b)))
+              (and
+                (opt-value-eq (& apayload.a) (& bpayload.b))
+                (opt-value-eq (& apayload.b) (& bpayload.a)))))]
+        [_ false])]
     [_ false]))
 
 ;; Nested-loop duplicate scan over the first `limit` instructions; block sizes
@@ -61318,8 +61643,8 @@
     (let
       [instr (& (array-ref slots outer))]
       (match instr
-        [(or (BinOp _ _ _ _ _) (UnOp _ _ _ _) (CpuId _ _ _ _) (Xgetbv _ _)
-             (Splat _ _ _ _) (VectorBinOp _) (VectorCompare _))
+        [(or (BinOp _ _ _ _ _) (UnOp _ _ _ _) (FloatMulAdd _) (CpuId _ _ _ _)
+             (Xgetbv _ _) (Splat _ _ _ _) (VectorBinOp _) (VectorCompare _))
           (for [inner (iterator.range (+ outer 1) limit)]
             (when
               (opt-scan-cse-key-eq instr (& (array-ref slots inner)))
@@ -62600,8 +62925,8 @@
 ;;   B: phis...; body...; inext = iphi - 1; c = inext >= floor; Branch c B EXIT
 ;;
 ;; (`inext > floor` and the reversed operand orders `floor <= inext` /
-;; `floor < inext` too), which is exactly what ALIAS-1's versioner admits in
-;; `opt-bce-version-shape-counter`. The guard mirrors term for term:
+;; `floor < inext` too), which is the descending latch ALIAS-1's versioner
+;; reads in `opt-bce-mb-counter-direction`. The guard mirrors term for term:
 ;;
 ;;   ngroup = floor + K;  gok = (ngroup >= floor) and (seed >= ngroup)
 ;;
@@ -62958,7 +63283,7 @@
   (set! opt-unroll-trace-k copies))
 
 ;; Record the clause and hand back the `No` the clause was going to return
-;; anyway -- the versioner's `opt-bce-trace-refuse-shape`, for this pass.
+;; anyway -- the versioner's `opt-bce-trace-refuse-mb-shape`, for this pass.
 (define (opt-unroll-trace-refuse [reason : i64]) : OptUnrollMaybeShape
   (opt-unroll-trace-note! reason)
   (No))
@@ -63021,10 +63346,10 @@
     ;; Pure compute/load loops (arithmetic recurrences, sums, reductions,
     ;; scans) are the long-trip shapes where unrolling pays.
     [(or (Mov _ _ _) (Cast _ _ _ _) (Bitcast _ _ _ _) (BinOp _ _ _ _ _)
-         (UnOp _ _ _ _) (Gep _ _ _ _) (Load _ _ _) (LaneId _ _ _)
-         (Splat _ _ _ _) (VectorBinOp _) (VectorUnOp _) (VectorReduce _ _ _ _ _)
-         (VectorCompare _) (MaskBinOp _ _ _ _ _) (Select _)
-         (VectorLoad _ _ _ _ _) (BoundsCheck _ _ _))
+         (UnOp _ _ _ _) (FloatMulAdd _) (Gep _ _ _ _) (Load _ _ _)
+         (LaneId _ _ _) (Splat _ _ _ _) (VectorBinOp _) (VectorUnOp _)
+         (VectorReduce _ _ _ _ _) (VectorCompare _) (MaskBinOp _ _ _ _ _)
+         (Select _) (VectorLoad _ _ _ _ _) (BoundsCheck _ _ _))
       true]
     [_ false]))
 
@@ -64379,9 +64704,9 @@
 ;; rewrite is about to emit:
 ;;
 ;;  * UNIT MAGNITUDE. Every guard here states that the K-th counter value from
-;;    `seed` is exactly `seed +- K`, and only a unit step makes that true. The
-;;    versioner's descending arm refuses a non-unit magnitude for the same
-;;    reason under a different name (opt-bce-version-shape-step).
+;;    `seed` is exactly `seed +- K`, and only a unit step makes that true. (The
+;;    versioner admits any literal step, opt-bce-mb-counter-literal-step, but
+;;    its guard reasons about the SET of trip values, not the K-th one.)
 ;;  * DIRECTION AGREEMENT with the latch. An incrementing counter latched by
 ;;    `>= floor` is not a counted loop at all, and neither is a decrementing
 ;;    one latched by `< bound`; the latch fixed `mode`, so the step must agree
@@ -69889,6 +70214,7 @@
     [(VectorUnOp payload-box) (deref payload-box).dst]
     [(VectorCompare payload-box) (deref payload-box).dst]
     [(Select payload-box) (deref payload-box).dst]
+    [(FloatMulAdd payload-box) (deref payload-box).dst]
     [_ fallback]))
 
 (define (opt-unroll-const-reseed-body-defs
@@ -70419,6 +70745,7 @@
     [(or (Mov _ _ ty) (Cast _ _ _ ty) (Bitcast _ _ _ ty) (UnOp _ _ _ ty)
          (Load _ _ ty))
       (Some ty)]
+    [(FloatMulAdd (box payload)) (Some payload.ty)]
     ;; A Gep's type is its element type; its result is an address.
     [(Gep _ _ _ _) (Some (reg.compiler-reg-addr-of-result-type))]
     [(BinOp _ op _ _ ty) (Some (ir.compiler-ir-binop-result-type (& op) ty))]
@@ -74524,10 +74851,10 @@
 ;;
 ;;   * T = scale*counter + k2 with a literal scale > 1 -- induction lowering
 ;;     has not (or not yet) strength-reduced the multiply. Scale 1 is admitted
-;;     under the guard-economics gate at opt-bce-version-guard-conds: one guard
-;;     per loop entry cannot pay for one removed check per trip on pico-trip
-;;     loops, so the form is gated on the loop having an eliminable check at
-;;     all;
+;;     under the guard-economics gate at opt-bce-mb-guard-conds-ranged: one
+;;     guard per loop entry cannot pay for one removed check per trip on
+;;     pico-trip loops, so the form is gated on the loop having an eliminable
+;;     check at all;
 ;;   * T = dphi + k2 with dphi a derived induction phi (invariant init d0,
 ;;     literal step > 1) -- the shape induction lowering leaves behind for
 ;;     `B + scale*counter + k` once the multiply becomes the phi's step.
@@ -76525,7 +76852,7 @@
 ;; see that call's dst. Without it the clone would re-define the ORIGINAL var:
 ;; the fresh-id pass would skip the dst (an SSA violation), the loop-def set
 ;; would report the result loop-INVARIANT to opt-bce-mb-invariant-operand and to
-;; opt-bce-fold-invariant-operand (unsound -- a per-iteration value would be
+;; opt-bce-guard-invariant-operand (unsound -- a per-iteration value would be
 ;; treated as a guard-provable constant), and the escape / exit-wiring scans
 ;; would miss an outside use of it (the fast clone's remapped def would never
 ;; reach that use). The shared accessor keeps its meaning for the unroller;
@@ -83741,13 +84068,13 @@
                       (or
                         (opt-binop-eq (& op) (& (Lt)))
                         (opt-binop-eq (& op) (& (Le))))
-                      (opt-bce-fold-counter-operand? body-blocks iphi lhs))
+                      (opt-bce-guard-counter-operand? body-blocks iphi lhs))
                     (opt-bce-mb-upper-candidate body-blocks bound (& rhs))]
                   [(and
                       (or
                         (opt-binop-eq (& op) (& (Gt)))
                         (opt-binop-eq (& op) (& (Ge))))
-                      (opt-bce-fold-counter-operand? body-blocks iphi rhs))
+                      (opt-bce-guard-counter-operand? body-blocks iphi rhs))
                     (opt-bce-mb-upper-candidate body-blocks bound (& lhs))]
                   [else (No)]))]
             [_ (No)])])]
@@ -83757,7 +84084,7 @@
   [body-blocks : (& ir.CompilerIrBlockList)]
   [bound : (& ir.CompilerIrValue)]
   [value : (& ir.CompilerIrValue)]) : ir.CompilerIrMaybeValue
-  (match (opt-bce-fold-invariant-operand body-blocks value)
+  (match (opt-bce-guard-invariant-operand body-blocks value)
     [(No) (No)]
     [(Some canon)
       (match (& canon)
@@ -85118,10 +85445,10 @@
 ;; --- guard-conjunct helpers ---------------------------------------------------
 ;; Conjunct-walk depth. The And chain is one node per emitted condition and a
 ;; loop derives a handful; this only bounds a malformed chain.
-(define (opt-bce-fold-conjunct-fuel) : i64
+(define (opt-bce-guard-conjunct-fuel) : i64
   64)
 
-(define (opt-bce-fold-counter-operand?
+(define (opt-bce-guard-counter-operand?
   [body-blocks : (& body-blocks ir.CompilerIrBlockList)]
   [iphi : i64]
   [value : (& value ir.CompilerIrValue)]) : bool
@@ -85132,7 +85459,7 @@
 ;; A compare operand's canonical invariant spelling: a literal, or a var that no
 ;; loop block defines once in-loop copies are resolved away. Anything the loop
 ;; itself computes is not invariant and never matches a guard conjunct.
-(define (opt-bce-fold-invariant-operand
+(define (opt-bce-guard-invariant-operand
   [body-blocks : (& body-blocks ir.CompilerIrBlockList)]
   [value : (& ir.CompilerIrValue)]) : ir.CompilerIrMaybeValue
   (match value
@@ -87913,7 +88240,7 @@
               (& instrs)
               uses
               (& cond)
-              (opt-bce-fold-conjunct-fuel)
+              (opt-bce-guard-conjunct-fuel)
               (&mut leaves)
               (&mut count))]
           [_ (return false)])
@@ -91372,6 +91699,7 @@
                           (set!
                             (array-ref gp? dst)
                             (opt-phi-pre-gp-type? (& payload.ty)))]
+                        [(FloatMulAdd _) (set! (array-ref gp? dst) false)]
                         [(or (VectorLoad _ _ _ _ _) (GatherLoad _)
                              (VectorShuffle _) (VectorBinOp _) (VectorUnOp _)
                              (Splat _ _ _ _) (PredicatedLoad _)
@@ -99666,6 +99994,10 @@
   (dst-flags i64)
   (src-roots (__tl_dyn-array i64))
   (src-rc i64)
+  ;; The source reaches only parameters bound once and global addresses: an
+  ;; address fixed before this activation began, so no frame slot of it. Set
+  ;; only for a tier-1 source; every other classification leaves it false.
+  (src-frame-free? bool)
   (src-ms OptMarkSet)
   (slot-ms OptMarkSet)
   (cache (__tl_dyn-array i64))
@@ -99698,6 +100030,7 @@
     0
     (__tl_make-array i64 0)
     0
+    false
     (opt-mark-empty)
     (opt-mark-empty)
     (__tl_make-array i64 0)
@@ -100932,6 +101265,7 @@
   [src : i64]
   [hint-b : i64]) : i64
   (set! sc.src-rc 0)
+  (set! sc.src-frame-free? false)
   (when (or (< src 0) (>= src sc.frame)) (return 0))
   (when
     (= (array-length sc.src-roots) 0)
@@ -100944,6 +101278,9 @@
     [al : bool true]
     [ap : bool true]
     [seen-t1? : bool false]
+    ;; Published only on the tier-1 return: every other exit leaves the
+    ;; source frame-free? false.
+    [ff : bool true]
     (while (and (< wp sc.marks.len) (or al ap))
       (let
         [v : i64 (array-ref sc.marks.list wp)]
@@ -100955,6 +101292,7 @@
           (return 0))
         (cond
           [(array-ref sc.is-param v)
+            (when (!= (opt-ctor-fwd-use-count (& sc.defs) v) 1) (set! ff false))
             (set! al false)
             (set! seen-t1? true)]
           [(> (opt-fwd-local-root-words ctx (& sc) v) 0)
@@ -100992,6 +101330,9 @@
                                   -1))
                               (return 0))))]
                       [(or (Load _ _ _) (Mov _ (GlobalAddr _) _))
+                        (match instr
+                          [(Load _ _ _) (set! ff false)]
+                          [_ unit])
                         (set! al false)
                         (set! seen-t1? true)]
                       [(BinOp _ (Add) lhs rhs _)
@@ -101019,6 +101360,7 @@
                                     rv)
                                   (> (opt-fwd-local-root-words ctx (& sc) rv) 0))))
                             (return 0))
+                          (set! ff false)
                           (set! al false)
                           (set! seen-t1? true))]
                       [(Cast _ b ft tt)
@@ -101078,6 +101420,7 @@
                         (opt-mark-push! (&mut sc.slot-ms) (- slot k)))]
                     [_ unit])])))
           (return 2))))
+    (set! sc.src-frame-free? (and ff ap seen-t1?))
     (opt-fwd-b2i (and ap seen-t1?))))
 
 (define (opt-copy-fwd-var-confined-local?
@@ -101173,8 +101516,47 @@
   [pvar : i64]) : bool
   (cond
     [(= tier 2) (opt-mark-has? (& sc.src-ms) pvar)]
-    [(= tier 1) (not (opt-copy-fwd-var-confined-local? ctx sc pvar))]
+    [(= tier 1)
+      (not
+        (or
+          (opt-copy-fwd-frame-slot-write? ctx sc pvar)
+          (opt-copy-fwd-var-confined-local? ctx sc pvar)))]
     [else true]))
+
+;; A write through `pvar` into a slot of this frame cannot reach a frame-free
+;; source (`src-frame-free?`), whatever else the slot's address reaches.
+(define (opt-copy-fwd-frame-slot-write?
+  [ctx : (OptFwdCtx blocks uses clean mem)]
+  [sc : (& OptFwdScratch)]
+  [pvar : i64]) : bool
+  (and sc.src-frame-free? (opt-fwd-frame-slot-var? ctx sc pvar)))
+
+;; Whether `var` is an address into a slot of this frame: an `AddrOf` root, or
+;; reached from one through single-definition `Gep`/`Mov`/`Bitcast` steps.
+(define (opt-fwd-frame-slot-var?
+  [ctx : (OptFwdCtx blocks uses clean mem)]
+  [sc : (& OptFwdScratch)]
+  [var : i64]) : bool
+  (let
+    [view (ir.compiler-ir-block-list-view ctx.blocks)]
+    [cur : i64 var]
+    [steps : i64 0]
+    (while (and (>= cur 0) (< cur sc.frame) (< steps 8))
+      (+= steps 1)
+      (when (> (opt-fwd-local-root-words ctx sc cur) 0) (return true))
+      (when (!= (opt-ctor-fwd-use-count (& sc.defs) cur) 1) (return false))
+      (let
+        [db : i64 (array-ref sc.def-b cur)]
+        [dp : i64 (array-ref sc.def-p cur)]
+        (when (or (< db 0) (< dp 0)) (return false))
+        (match (& (array-ref view db))
+          [(Block _ ins)
+            (set!
+              cur
+              (opt-fwd-ptr-parent
+                (ir.compiler-ir-instr-seq-borrow ins dp)
+                false))])))
+    false))
 
 (define (opt-copy-fwd-range-clobbers?
   [ctx : (OptFwdCtx blocks uses clean mem)]
@@ -101194,7 +101576,14 @@
           (and (= tier 2) (opt-mark-has? (& sc.slot-ms) dv))
           (and
             (!= tier 2)
-            (opt-addr-taken-var? (& opt-function-addr-taken.marks) dv)))
+            (opt-addr-taken-var? (& opt-function-addr-taken.marks) dv)
+            ;; A fresh slot of this frame never holds a frame-free source.
+            (not
+              (and
+                sc.src-frame-free?
+                (match instr
+                  [(or (Alloc _ _) (AddrOf _ _ _)) true]
+                  [_ false])))))
         (return true))
       (match instr
         [(or (Alloc _ _) (AddrOf _ _ _)) unit]
@@ -101251,10 +101640,15 @@
                         (or
                           (>= i argc)
                           (not
-                            (opt-copy-fwd-var-confined-local?
-                              ctx
-                              sc
-                              (opt-fwd-arg args i)))))
+                            (or
+                              (opt-copy-fwd-frame-slot-write?
+                                ctx
+                                sc
+                                (opt-fwd-arg args i))
+                              (opt-copy-fwd-var-confined-local?
+                                ctx
+                                sc
+                                (opt-fwd-arg args i))))))
                       (return true)))))]
             [else (return true)])]
         [_
@@ -102954,8 +103348,8 @@
 (define (opt-bg-filler? [instr : (& instr ir.CompilerIrInstr)]) : bool
   (match instr
     [(or (Mov _ _ _) (AddrOf _ _ _) (Gep _ _ _ _) (Load _ _ _) (Cast _ _ _ _)
-         (Bitcast _ _ _ _) (UnOp _ _ _ _) (Select _) (Pack _ _ _)
-         (Word _ _ _ _))
+         (Bitcast _ _ _ _) (UnOp _ _ _ _) (FloatMulAdd _) (Select _)
+         (Pack _ _ _) (Word _ _ _ _))
       true]
     [(BinOp _ op _ _ _) (opt-successor-sink-binop? (& op))]
     [_ false]))
@@ -110241,9 +110635,10 @@
     ;; loop-free tier does not read a self-recursive caller as loop-free
     ;; (opt-inline-caller-loop-free?).
     [(or (Mov _ _ _) (Gep _ _ _ _) (Load _ _ _) (Cast _ _ _ _) (Bitcast _ _ _ _)
-         (BinOp _ _ _ _ _) (UnOp _ _ _ _) (Pack _ _ _) (Word _ _ _ _)
-         (Call _ _ _ _) (CallIndirect _) (CallIndirectC _) (BoundsCheck _ _ _)
-         (StorePtr _ _ _) (StoreOwned _ _ _) (CopyBytes _ _ _) (Store _ _ _))
+         (BinOp _ _ _ _ _) (UnOp _ _ _ _) (FloatMulAdd _) (Pack _ _ _)
+         (Word _ _ _ _) (Call _ _ _ _) (CallIndirect _) (CallIndirectC _)
+         (BoundsCheck _ _ _) (StorePtr _ _ _) (StoreOwned _ _ _)
+         (CopyBytes _ _ _) (Store _ _ _))
       true]
     [_ false]))
 
@@ -110257,6 +110652,7 @@
       (>= dst np)]
     [(CallIndirect payload) (>= payload.dst np)]
     [(CallIndirectC payload) (>= payload.dst np)]
+    [(FloatMulAdd payload) (>= payload.dst np)]
     ;; INL-5: the write to a module global CELL -- the lowering of
     ;; `(set! <global> v)`, and the SINGLE-BLOCK tier's admission of it. (The
     ;; multiblock whitelist above carries the same admission.)
@@ -110266,7 +110662,7 @@
     ;; turns into a rip-relative address (compiler_backend.tl, the Store arm
     ;; of the instruction emitter), so the clone has exactly one operand to
     ;; remap -- the stored value -- and keeps the symbol as it stands
-    ;; (opt-inline-clone-instr's Store arm). It defines no var
+    ;; (opt-inline-clone-instr-with-prefix's Store arm). It defines no var
     ;; (opt-instr-def-var answers None), so it cannot be the "writes a
     ;; parameter slot" shape the dst-carrying arms above guard with `>= np`,
     ;; and it is admitted unconditionally for that reason.
@@ -110369,7 +110765,8 @@
 (define (opt-inline-pure-instr? [instr : (& instr ir.CompilerIrInstr)]) : bool
   (match instr
     [(or (Mov _ _ _) (Cast _ _ _ _) (Bitcast _ _ _ _) (BinOp _ _ _ _ _)
-         (UnOp _ _ _ _) (Pack _ _ _) (Word _ _ _ _) (Select _) (Return _))
+         (UnOp _ _ _ _) (FloatMulAdd _) (Pack _ _ _) (Word _ _ _ _) (Select _)
+         (Return _))
       true]
     [_ false]))
 
@@ -110777,8 +111174,8 @@
     ;; class -- silently, before any band or the measured tier priced a single
     ;; one of its sites.
     ;;
-    ;; The clone rebases both like any other def (opt-inline-clone-instr, where
-    ;; the lifetime argument and the storage-run invariant are recorded), so
+    ;; The clone rebases both like any other def
+    ;; (opt-inline-clone-instr-with-prefix, where the lifetime argument and the storage-run invariant are recorded), so
     ;; the only thing the gate has to decide is whether the instruction can
     ;; touch a PARAMETER, which the clone substitutes rather than rebases:
     ;;
@@ -110877,6 +111274,11 @@
       (and
         (opt-inline-compact-ir-value-ok? (& payload.callee))
         (opt-inline-compact-ir-call-args-ok? (& payload.args)))]
+    [(FloatMulAdd payload)
+      (and
+        (opt-inline-compact-ir-value-ok? (& payload.a))
+        (opt-inline-compact-ir-value-ok? (& payload.b))
+        (opt-inline-compact-ir-value-ok? (& payload.c)))]
     [(Phi _ inputs _)
       (let
         [ok : bool true]
@@ -111848,8 +112250,8 @@
 (define (opt-inline-tiny-predicate-instr-ok? [instr : (& ir.CompilerIrInstr)]) : bool
   (match instr
     [(or (Mov _ _ _) (Gep _ _ _ _) (Load _ _ _) (Cast _ _ _ _) (Bitcast _ _ _ _)
-         (BinOp _ _ _ _ _) (UnOp _ _ _ _) (Word _ _ _ _) (Branch _ _ _)
-         (TotalEnumBranch _ _ _) (Return _) (Jump _))
+         (BinOp _ _ _ _ _) (UnOp _ _ _ _) (FloatMulAdd _) (Word _ _ _ _)
+         (Branch _ _ _) (TotalEnumBranch _ _ _) (Return _) (Jump _))
       true]
     [(Phi dst _ _) (>= dst 0)]
     [_ false]))
@@ -112373,15 +112775,6 @@
           rw
           (ir.clone-compiler-ir-instr instr)))]))
 
-(define (opt-inline-clone-instr
-  [rw : (&mut rw ir.CompilerIrInstrRewrite)]
-  [instr : (& instr ir.CompilerIrInstr)]
-  [sa : (& ir.CompilerIrCallArgs)]
-  [np : i64]
-  [base : i64]
-  [label-prefix : String]) : ir.CompilerIrInstr
-  (opt-inline-clone-instr-with-prefix rw instr sa np base (& label-prefix)))
-
 ;; A call site binds the rebased return value or turns a callee tail call
 ;; into an ordinary call. The binding keeps the site's result type.
 (define (opt-inline-exit->result-instr
@@ -112583,47 +112976,6 @@
         (ir.compiler-ir-instr-builder-push! builder cloned))
       (+= index 1))))
 
-(define (opt-inline-expand-staged-site!
-  [instrs : (& instrs ir.CompilerIrInstrSeq)]
-  [exit : OptInlineExit]
-  [expansion : (OptInlineExpansion ret prefix source-spans site)]
-  [args : (& ir.CompilerIrCallArgs)]
-  [params : (& ir.CompilerIrParamSeq)]
-  [staging : (& OptInlineArgStaging)]
-  [spans : (&mut OptInlineSpanEdits)]
-  [builder : (&mut ir.CompilerIrInstrBuilder)]) : i64
-  (if (> staging.count 0)
-    (let
-      [staged : ir.CompilerIrCallArgs
-        (opt-inline-staged-args
-          args
-          expansion.ctx.np
-          expansion.ctx.base
-          staging)]
-      (opt-inline-stage-param-instrs-into!
-        params
-        args
-        expansion.ctx.base
-        staging
-        0
-        builder)
-      (+= expansion.ctx.base expansion.ctx.np)
-      (opt-inline-expand-instrs-with-spans-into!
-        instrs
-        exit
-        expansion
-        (& staged)
-        spans
-        builder))
-    (opt-inline-expand-instrs-with-spans-into!
-      instrs
-      exit
-      expansion
-      args
-      spans
-      builder))
-  expansion.ctx.base)
-
 (define (opt-inline-expand-site!
   [instrs : (& instrs ir.CompilerIrInstrSeq)]
   [exit : OptInlineExit]
@@ -112635,64 +112987,40 @@
   [builder : (&mut ir.CompilerIrInstrBuilder)]) : i64
   (match staging
     [(Staging plan)
-      (opt-inline-expand-staged-site!
-        instrs
-        exit
-        expansion
-        args
-        params
-        plan
-        spans
-        builder)]
-    [(Unstaged)
-      (opt-inline-expand-instrs-with-spans-into!
-        instrs
-        exit
-        expansion
-        args
-        spans
-        builder)
-      expansion.ctx.base]))
-
-(define (opt-inline-expand-instrs-with-spans
-  [instrs : (& instrs ir.CompilerIrInstrSeq)]
-  [dst : i64]
-  [ret : (& ast.AstType)]
-  [sa : (& ir.CompilerIrCallArgs)]
-  [params : (& ir.CompilerIrParamSeq)]
-  [staging : (& staging OptInlineArgStaging)]
-  [np : i64]
-  [base : i64]
-  [label-prefix : String]
-  [source-spans : (& source-spans ir.CompilerSourceSpans)]
-  [out-spans : ir.CompilerSourceSpans]
-  [caller : i64]
-  [call-instr : (& ir.CompilerIrInstr)]
-  [callee : i64]) : OptInlineSpanState
-  (let
-    [edits : OptInlineSpanEdits (Editing out-spans)]
-    [builder : ir.CompilerIrInstrBuilder
-      (ir.compiler-ir-instr-builder-with-capacity (+ instrs.len staging.count))]
-    [clone-base : i64
-      (opt-inline-expand-staged-site!
-        instrs
-        (OptInlineExit.Bind dst)
-        (OptInlineExpansion
-          ret
-          (OptInlineCloneCtx caller callee np base)
-          (& label-prefix)
-          source-spans
-          call-instr)
-        sa
-        params
-        staging
-        (&mut edits)
-        (&mut builder))]
-    (State
-      (ir.compiler-ir-instr-builder-to-seq builder)
-      clone-base
-      0
-      (opt-inline-span-edits-finish edits))))
+      (when
+        (> plan.count 0)
+        (let
+          [staged : ir.CompilerIrCallArgs
+            (opt-inline-staged-args
+              args
+              expansion.ctx.np
+              expansion.ctx.base
+              plan)]
+          (opt-inline-stage-param-instrs-into!
+            params
+            args
+            expansion.ctx.base
+            plan
+            0
+            builder)
+          (+= expansion.ctx.base expansion.ctx.np)
+          (opt-inline-expand-instrs-with-spans-into!
+            instrs
+            exit
+            expansion
+            (& staged)
+            spans
+            builder)
+          (return expansion.ctx.base)))]
+    [(Unstaged) unit])
+  (opt-inline-expand-instrs-with-spans-into!
+    instrs
+    exit
+    expansion
+    args
+    spans
+    builder)
+  expansion.ctx.base)
 
 (define (opt-inline-single-block-instrs
   [blocks : (& blocks ir.CompilerIrBlockList)]) : ir.CompilerIrInstrSeq
@@ -114780,8 +115108,8 @@
 ;;          per invocation, which is the two-arm reading's guarantee stated
 ;;          for n arms rather than for two
 ;;          (opt-inline-checked-dispatch-arm-site?). Its own clause is on the
-;;          CALLEE rather than on the caller; see
-;;          opt-inline-checked-dispatch-callee-ok?.
+;;          CALLEE rather than on the caller; see THE DISPATCH ARM'S OWN
+;;          CLAUSE below.
 ;;
 ;; The three widened readings walk the caller, so they are asked only of a
 ;; depth-0 site whose composite frequency has already cleared the floor's own
@@ -115126,7 +115454,7 @@
 ;; What it does NOT carry is the two-arm reading's other half -- "the sibling
 ;; does no work". No caller clause can replace it, because a dispatch's every
 ;; arm holds a call by construction; what replaces it is a clause on the
-;; CALLEE, at opt-inline-checked-dispatch-callee-ok?.
+;; CALLEE; see THE DISPATCH ARM'S OWN CLAUSE below.
 (define (opt-inline-checked-dispatch-max-rounds) : i64
   128)
 
@@ -115262,10 +115590,12 @@
 ;; statement, but with the acyclic clause in place it decides nothing, because
 ;; every two-arm loser is loop-bearing anyway. The arm count is published for
 ;; the census (`arms=` on the trace line) and read by nothing.
-(define (opt-inline-checked-dispatch-callee-ok?
-  [blocks : (& blocks ir.CompilerIrBlockList)]) : bool
-  (opt-inline-tiny-predicate-acyclic-reclaiming? blocks))
-
+;;
+;; The clause is the callee summary's `acyclic?`
+;; (opt-inline-tiny-predicate-acyclic-reclaiming?, taken once per callee by the
+;; census), read where opt-inline-static-plan-call! settles the site's position
+;; class: a dispatch position over a cyclic callee falls back to none.
+;;
 ;; THE CALLER CLAUSE, asked ONLY of the two new readings. A true entry site
 ;; keeps the admission it has today, caller shape and all.
 ;;
@@ -115658,6 +115988,10 @@
     [(CallIndirectC payload)
       (opt-inline-live-note-value! tr (& payload.callee) pos)
       (opt-inline-live-note-args! tr (& payload.args) pos)]
+    [(FloatMulAdd payload)
+      (opt-inline-live-note-value! tr (& payload.a) pos)
+      (opt-inline-live-note-value! tr (& payload.b) pos)
+      (opt-inline-live-note-value! tr (& payload.c) pos)]
     [(TailCallIndirect callee args _)
       (opt-inline-live-note-value! tr callee pos)
       (opt-inline-live-note-args! tr args pos)]
@@ -115986,6 +116320,16 @@
       (set!
         acc.arith-mask
         (bit-or acc.arith-mask (opt-inline-param-bit v acc.np)))]
+    [(FloatMulAdd payload)
+      (set!
+        acc.arith-mask
+        (bit-or
+          acc.arith-mask
+          (bit-or
+            (opt-inline-param-bit (& payload.a) acc.np)
+            (bit-or
+              (opt-inline-param-bit (& payload.b) acc.np)
+              (opt-inline-param-bit (& payload.c) acc.np)))))]
     [(Gep _ a b _)
       (let
         [am : i64 (opt-inline-param-bit a acc.np)]
@@ -116453,14 +116797,8 @@
     (set! (array-ref opt-inline-static-selected (+ base 2)) site-pos)
     (+= opt-inline-static-selected-count 1)))
 
-(define (opt-inline-checked-generation-current) : i64
-  opt-inline-checked-generation)
-
 (define (opt-inline-checked-set-active! [on : bool]) : unit
   (set! opt-inline-checked-active? on))
-
-(define (opt-inline-checked-armed?) : bool
-  opt-inline-checked-active?)
 
 ;; --- INL-18: literal-argument specialization --------------------------------
 ;;
@@ -116950,12 +117288,6 @@
 (define (opt-inline-checked-literal-count-now) : i64
   opt-inline-checked-current-literal-count)
 
-(define (opt-inline-checked-tail-only-body?
-  [blocks : (& blocks ir.CompilerIrBlockList)]) : bool
-  (and
-    (<= (opt-inline-return-count-blocks blocks) 0)
-    (opt-inline-blocks-have-tail-call? blocks)))
-
 (define (opt-inline-trace-enabled?) : bool
   (and compiler-opt-debug-trace-passes (not compiler-opt-debug-suppressed?)))
 
@@ -117039,7 +117371,7 @@
 ;; A cold arm's cost shows on the position clause rather than on this one: a
 ;; grow helper admitted at such an arm prices as a free inline and is still a
 ;; loss. So the over-credit is real and the instrument for it is
-;; opt-inline-checked-dispatch-callee-ok?, not a divisor here. A `cold-arm`
+;; the dispatch arm's acyclic-callee clause, not a divisor here. A `cold-arm`
 ;; mark read off a preceding compare against a length is refused for the same
 ;; reason plus one more: it
 ;; would name the ONE guard shape it was drawn from, where the clause that
@@ -119376,8 +119708,8 @@
 
 ;; `tail-dst` is THIS block's reserved result slot for a converted tail call.
 ;; A tail call is a terminator, so a block holds at most one and one slot per
-;; cloned block is exactly enough; opt-inline-clone-multiblock-blocks-with-spans
-;; hands each block the next slot, and the caller reserves the range above the
+;; cloned block is exactly enough; opt-inline-clone-span-blocks hands each
+;; block the next slot, and the caller reserves the range above the
 ;; clone's rebased frame (opt-inline-multiblock-build-span-site-rewrite-seq). It
 ;; is read only on the TailCall arm, so a tail-call-free body never touches it.
 ;;
@@ -119524,35 +119856,6 @@
       (ir.compiler-ir-block-builder-to-list out)
       (ir.compiler-ir-phi-input-builder-to-seq inputs)
       (opt-inline-span-edits-finish edits))))
-
-(define (opt-inline-clone-multiblock-blocks-with-spans
-  [blocks : (& blocks (Slice ir.CompilerIrBlock))]
-  [prefix : String]
-  [cont-label : i64]
-  [tail-dst : i64]
-  [tail-site? : bool]
-  [site-ret : (& ast.AstType)]
-  [sa : (& ir.CompilerIrCallArgs)]
-  [np : i64]
-  [base : i64]
-  [source-spans : (& source-spans ir.CompilerSourceSpans)]
-  [out-spans : ir.CompilerSourceSpans]
-  [caller : i64]
-  [call-instr : (& call-instr ir.CompilerIrInstr)]
-  [callee : i64]) : OptInlineMultiSpanClone
-  (opt-inline-clone-span-blocks
-    blocks
-    (OptInlineMultiCloneCtx
-      (OptInlineCloneCtx caller callee np base)
-      cont-label
-      tail-dst
-      tail-site?)
-    (& prefix)
-    site-ret
-    sa
-    call-instr
-    source-spans
-    out-spans))
 
 ;; After admission, walk the caller's prefix, then clone the callee. Binding
 ;; a result needs a continuation with the remaining caller instructions and
@@ -128722,6 +129025,10 @@
       (opt-len-eq-refuse-value! ctx taint bad (& (deref payload-box).mask))
       (opt-len-eq-refuse-value! ctx taint bad (& (deref payload-box).on-true))
       (opt-len-eq-refuse-value! ctx taint bad (& (deref payload-box).on-false))]
+    [(FloatMulAdd payload-box)
+      (opt-len-eq-refuse-value! ctx taint bad (& (deref payload-box).a))
+      (opt-len-eq-refuse-value! ctx taint bad (& (deref payload-box).b))
+      (opt-len-eq-refuse-value! ctx taint bad (& (deref payload-box).c))]
     [(Pack _ values _)
       (for [index (iterator.range 0 values.len)]
         (opt-len-eq-refuse-value!

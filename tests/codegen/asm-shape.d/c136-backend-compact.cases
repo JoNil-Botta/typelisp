@@ -218,7 +218,8 @@ end-file
 
 # Warm -O2 keeps magic-multiplier lowering (no idivq/divq), while (:cold) at -O2
 # uses compact idivq/divq without movabsq magic materialization and thunks 32 B
-# copies starting at multiplicity >= 2.
+# copies starting at multiplicity >= 2. Warm non-loop 32 B copies stay inline
+# (two movups pairs each) however many sites share the size; 48 B ones thunk.
 case c136-cold-divmod-and-copy-at-o2
 source {{work}}/c136_backend_compact.tl
 target linux-x86_64 windows-x86_64
@@ -235,7 +236,8 @@ count = 0 ^[[:space:]]+movabsq
 in fn _tl_c136_backend_compact_cold_copy_pair
 count >= 2 ^[[:space:]]+call tl_copy_chunks_
 in fn _tl_c136_backend_compact_warm_copy_quads
-count = 16 ^[[:space:]]+call tl_copy_chunks_
+count = 0 ^[[:space:]]+call tl_copy_chunks_
+count = 64 ^[[:space:]]+movups 
 in fn _tl_c136_backend_compact_warm_copy_sextets
 count = 8 ^[[:space:]]+call tl_copy_chunks_
 in fn _tl_c136_backend_compact_leaf_copy_sextet

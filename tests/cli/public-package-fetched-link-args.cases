@@ -145,5 +145,6 @@ step local-and-root-args-run
 exec "{{dir}}/local/target/dev/local_app"
 exit 42
 in file {{dir}}/local/target/dev/local_app.runtime-inputs
-count-fixed = 1 arg 15:-Wl,--as-needed
-count-fixed = 1 arg 18:-Wl,--no-undefined
+count-fixed = 1 runtime artifact tool 23:typelisp-dynamic-elf-v1
+count-fixed = 1 native-link-value 15:-Wl,--as-needed
+count-fixed = 1 native-link-value 18:-Wl,--no-undefined

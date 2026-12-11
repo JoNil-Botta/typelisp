@@ -171,6 +171,128 @@
               [_ false])]
           [_ false])])))
 
+;; A left-nested sum of `terms` literals normalized under `limits`: its
+;; charged records, work, and bytes (in `out`), or -1 for a resource failure
+;; and -2 for any other outcome.
+(define (normalize-test-budget-sum
+  [terms : i64]
+  [limits : norm.OwnershipNormalizeLimits]
+  [out : (&mut out (__tl_dyn-array i64))]) : i64
+  (let
+    [intern-state : ci.InternCompatState
+      (ci.intern-compat-state-capture-active)]
+    [lease : (typed.TypedBodyLease intern-state)
+      (fixture.typed-test-lease (& intern-state) (cast 140 : u64))]
+    [store : typed.TypedStore (fixture.typed-test-store (& lease))]
+    [origin : typed.TypedOriginId
+      (fixture.typed-test-origin! (&mut store) (& lease))]
+    [i64-type : typed.TypedTypeId
+      (fixture.typed-test-type! (&mut store) (& lease) ast.AstType.I64)]
+    [sum : typed.TypedOccurrenceId
+      (fixture.typed-test-literal!
+        (&mut store)
+        (& lease)
+        i64-type
+        origin
+        typed.TypedSyntax.Generated
+        1)]
+    [term : i64 1]
+    (while (< term terms)
+      (let
+        [literal : typed.TypedOccurrenceId
+          (fixture.typed-test-literal!
+            (&mut store)
+            (& lease)
+            i64-type
+            origin
+            typed.TypedSyntax.Generated
+            term)]
+        (set!
+          sum
+          (normalize-test-node!
+            (&mut store)
+            (& lease)
+            i64-type
+            origin
+            (typed.TypedOperation.Binary ast.AstBinOp.Add)
+            (fixture.typed-test-children2 sum literal))))
+      (set! term (+ term 1)))
+    (match (norm.ownership-normalize!
+      (&mut store)
+      (& lease)
+      sum
+      i64-type
+      (__tl_make-array norm.OwnershipNormalizeTypeClass 0)
+      limits)
+      [(norm.OwnershipNormalizeResult.Ok output)
+        (set! (array-ref (deref out) 0) output.charged-records)
+        (set! (array-ref (deref out) 1) output.charged-work)
+        (set! (array-ref (deref out) 2) output.charged-bytes)
+        0]
+      [(norm.OwnershipNormalizeResult.Err
+          (norm.OwnershipNormalizeFailure.Resource))
+        -1]
+      [_ -2])))
+
+;; A body exhausts its budget exactly where its charges pass a limit: each
+;; limit set to the amount charged admits the body, one less exhausts it, and
+;; the amounts are pinned (charging in line kept them).
+(define (normalize-test-budget-exact?) : bool
+  (let
+    [charged : (__tl_dyn-array i64) (__tl_make-array i64 3)]
+    [probe : (__tl_dyn-array i64) (__tl_make-array i64 3)]
+    [ok : bool
+      (=
+        0
+        (normalize-test-budget-sum
+          16
+          (norm.ownership-normalize-default-limits)
+          (&mut charged)))]
+    [records : i64 (array-ref charged 0)]
+    [work : i64 (array-ref charged 1)]
+    [bytes : i64 (array-ref charged 2)]
+    [limits : norm.OwnershipNormalizeLimits
+      (norm.ownership-normalize-default-limits)]
+    [dimension : i64 0]
+    (unless
+      (and ok (= records 600) (= work 4251) (= bytes 3768))
+      (return false))
+    (while (< dimension 3)
+      (let
+        [exact : norm.OwnershipNormalizeLimits
+          (norm.ownership-normalize-default-limits)]
+        [short : norm.OwnershipNormalizeLimits
+          (norm.ownership-normalize-default-limits)]
+        (cond
+          [(= dimension 0)
+            (set! exact.records records)
+            (set! short.records (- records 1))]
+          [(= dimension 1)
+            (set! exact.work work)
+            (set! short.work (- work 1))]
+          [else
+            (set! exact.source-bytes bytes)
+            (set! short.source-bytes (- bytes 1))])
+        (unless
+          (and
+            (= 0 (normalize-test-budget-sum 16 exact (&mut probe)))
+            (= (array-ref probe 0) records)
+            (= (array-ref probe 1) work)
+            (= (array-ref probe 2) bytes)
+            (= -1 (normalize-test-budget-sum 16 short (&mut probe))))
+          (return false)))
+      (set! dimension (+ dimension 1)))
+    (set! limits.work work)
+    (set! limits.records records)
+    (set! limits.source-bytes bytes)
+    (= 0 (normalize-test-budget-sum 16 limits (&mut probe)))))
+
+(test
+  ownership-normalize-budget-exact
+  (test.assert-true
+    (normalize-test-budget-exact?)
+    "normalizer exhausts each budget exactly at its pinned charges"))
+
 ;; The return consumes the scope result after its marker has been written.
 ;; Feed the production normalizer a tagged allocation, varying only which
 ;; authority it belongs to. No source program or storage access is involved.

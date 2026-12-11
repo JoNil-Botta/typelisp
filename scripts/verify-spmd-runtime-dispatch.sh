@@ -112,6 +112,8 @@ assert_asm_contains "__tl_dispatch_variant_avx512_"
 assert_asm_contains "dispatch_avx512"
 assert_asm_contains "cpuid"
 assert_asm_contains "xgetbv"
+# CPUID.1:ECX OSXSAVE (bit 27) and FMA3 (bit 12).
+assert_asm_contains "134221824"
 # CPUID.7.0:EBX AVX512F (bit 16), DQ (17), and BW (30).
 assert_asm_contains "1073938432"
 assert_asm_contains "call *"

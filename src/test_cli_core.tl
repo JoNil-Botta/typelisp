@@ -1715,6 +1715,19 @@
       names
       (tltest-reach-mark-name-id names helper-id))))
 
+(define (tltest-reach-mark-float-mul-add-exact-runtime
+  [names : tltest_name_map.Map])
+  (:cold) : tltest_name_map.Map
+  ;; Harness pruning runs before macro expansion (`mul-add`) and scalar
+  ;; lowering (`__tl_float_mul_add`), so preserve the exact fallback routines.
+  (tltest-reach-mark-name-id
+    (tltest-reach-mark-name-id
+      (tltest-reach-mark-name-id
+        (tltest-reach-mark-name-id names (ci.intern "f64-mul-add"))
+        (ci.intern "f32-mul-add"))
+      (ci.intern "f64-mul-add-exact"))
+    (ci.intern "f32-mul-add-exact")))
+
 (define (tltest-reach-mark-lowered-runtime-for-call
   [session : cis.InternStructuralSessionHandle]
   [name-id : i64]
@@ -1722,12 +1735,12 @@
   (:cold) : tltest_name_map.Map
   (let
     [base-id : i64 (tc_core.tc-qualified-name-base-id name-id)]
+    [leaf : String
+      (ci.intern-str (tltest-reach-name-dot-leaf-id session name-id))]
     [runtime-names : tltest_name_map.Map
       (tltest-reach-mark-atomic-runtime-for-call session name-id names)]
     [clone-names : tltest_name_map.Map
-      (if (string.eq
-        (ci.intern-str (tltest-reach-name-dot-leaf-id session name-id))
-        "deep")
+      (if (string.eq (& leaf) "deep")
         (tltest-reach-mark-clone-out-hooks runtime-names)
         runtime-names)]
     (cond
@@ -1735,6 +1748,12 @@
           (= base-id cbi.compiler-builtin-id-runtime-substring)
           (= base-id (cbi.compiler-builtin-ctfe-ref 93)))
         (tltest-reach-mark-string-snapshot-runtime clone-names)]
+      [(or
+          (cbi.compiler-builtin-lower-float-mul-add-id? base-id)
+          (string.eq (& leaf) "mul-add")
+          (string.eq (& leaf) "f64-mul-add")
+          (string.eq (& leaf) "f32-mul-add"))
+        (tltest-reach-mark-float-mul-add-exact-runtime clone-names)]
       [else clone-names])))
 
 (define (tltest-reach-mark-expr-list

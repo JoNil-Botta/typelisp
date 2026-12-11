@@ -59,8 +59,12 @@
       policy
       semantic
       (arg-paths first true)
+      (__tl_make-array bool 0)
+      0
+      0
       (arg-paths first false)
-      entry)))
+      entry
+      -1)))
 
 (define (path-ref
   [root : (& str)]

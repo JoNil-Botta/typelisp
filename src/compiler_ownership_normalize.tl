@@ -2188,58 +2188,85 @@
   (store (&mut store typed.TypedStore))
   (lease (& lease (typed.TypedBodyLease intern))))
 
-(define (normalize-charge!
-  [state : (&mut state NormalizeState)]
-  [records : i64]
-  [work : i64]
-  [bytes : i64]) : NormalizeUnit
-  (if (and
-    (>= records 0)
-    (>= work 0)
-    (>= bytes 0)
-    (<= records (- state.limits.records state.records))
-    (<= work (- state.limits.work state.work))
-    (<= bytes (- state.limits.source-bytes state.bytes)))
-    (begin
-      (set! state.records (+ state.records records))
-      (set! state.work (+ state.work work))
-      (set! state.bytes (+ state.bytes bytes))
-      (Ok unit))
-    (normalize-unit-resource)))
+;; Charge `records`, `work` and `bytes` to the state (a `&mut NormalizeState`
+;; place), or fail as exhausted. In line at each of its many sites, where a
+;; call cost more than the check; the amounts are evaluated once, in order.
+(defmacro (normalize-charge!
+  [state : Expr]
+  [records : Expr]
+  [work : Expr]
+  [bytes : Expr]) : Expr
+  `(let
+    [normalize-charge-records : i64 ,records]
+    [normalize-charge-work : i64 ,work]
+    [normalize-charge-bytes : i64 ,bytes]
+    (if (and
+      (>= normalize-charge-records 0)
+      (>= normalize-charge-work 0)
+      (>= normalize-charge-bytes 0)
+      (<=
+        normalize-charge-records
+        (- (deref ,state).limits.records (deref ,state).records))
+      (<=
+        normalize-charge-work
+        (- (deref ,state).limits.work (deref ,state).work))
+      (<=
+        normalize-charge-bytes
+        (- (deref ,state).limits.source-bytes (deref ,state).bytes)))
+      (begin
+        (set!
+          (deref ,state).records
+          (+ (deref ,state).records normalize-charge-records))
+        (set! (deref ,state).work (+ (deref ,state).work normalize-charge-work))
+        (set!
+          (deref ,state).bytes
+          (+ (deref ,state).bytes normalize-charge-bytes))
+        (NormalizeUnit.Ok unit))
+      (normalize-unit-resource))))
 
-(define (normalize-source-copy!
-  [state : (&mut state NormalizeState)]
-  [source : (& source own.OwnershipSource)]) : NormalizeSource
-  ;; `normalize-source-charge!`
-  (let
-    [bytes : i64
-      (+ source.path.bytes (own.ownership-expansion-bytes source.expansion))]
-    (try (normalize-charge! state 1 bytes bytes))
-    (normalize-source-clone source)))
+;; The source's copy, charged as `normalize-source-charge!`; in line, like
+;; `normalize-charge!`, so a failed charge fails out of the caller.
+(defmacro (normalize-source-copy! [state : Expr] [source : Expr]) : Expr
+  `(let
+    [normalize-copy-bytes : i64
+      (+
+        (deref ,source).path.bytes
+        (own.ownership-expansion-bytes (deref ,source).expansion))]
+    (try (normalize-charge! ,state 1 normalize-copy-bytes normalize-copy-bytes))
+    (normalize-source-clone ,source)))
 
 ;; Validate the source once before copying. For valid provenance, account for
 ;; each copy and the following records in one charge. For invalid provenance,
 ;; the first copy's charge can still report exhaustion before the error.
-(define (normalize-source-copies-charge!
-  [state : (&mut state NormalizeState)]
-  [source : (& source own.OwnershipSource)]
-  [copies : i64]
-  [records : i64]
-  [work : i64]) : NormalizeUnit
-  (let
-    [bytes : i64
-      (+ source.path.bytes (own.ownership-expansion-bytes source.expansion))]
-    (if (own.ownership-source-valid? source)
+(defmacro (normalize-source-copies-charge!
+  [state : Expr]
+  [source : Expr]
+  [copies : Expr]
+  [records : Expr]
+  [work : Expr]) : Expr
+  `(let
+    [normalize-copies : i64 ,copies]
+    [normalize-copies-records : i64 ,records]
+    [normalize-copies-work : i64 ,work]
+    [normalize-copies-bytes : i64
+      (+
+        (deref ,source).path.bytes
+        (own.ownership-expansion-bytes (deref ,source).expansion))]
+    (if (own.ownership-source-valid? ,source)
       (normalize-charge!
-        state
-        (+ copies records)
-        (+ (* copies bytes) work)
-        (* copies bytes))
-      (begin
-        (try (normalize-charge! state 1 bytes bytes))
-        (Err
-          (normalize-err-structural
-            "ownership normalization: invalid provenance"))))))
+        ,state
+        (+ normalize-copies normalize-copies-records)
+        (+ (* normalize-copies normalize-copies-bytes) normalize-copies-work)
+        (* normalize-copies normalize-copies-bytes))
+      (normalize-source-invalid-charge! ,state normalize-copies-bytes))))
+
+;; `normalize-source-copies-charge!` of invalid provenance.
+(define (normalize-source-invalid-charge!
+  [state : (&mut state NormalizeState)]
+  [bytes : i64])
+  (:cold) : NormalizeUnit
+  (try (normalize-charge! state 1 bytes bytes))
+  (Err (normalize-err-structural "ownership normalization: invalid provenance")))
 
 ;; One record and the path's and expansion's bytes, as one charge: work only
 ;; grows, so the sum runs out exactly when either part would.
@@ -21154,14 +21181,13 @@
         [(own.OwnershipResult.Ok)
           (let
             [_charged : unit
-              (try
-                (normalize-charge!
-                  (&mut state)
-                  0
+              (let
+                [work : i64
                   (+
                     (normalize-deferred-work (& state))
-                    (* state.binder-count (array-length state.body.loans)))
-                  0))]
+                    (* state.binder-count (array-length state.body.loans)))]
+                [charged : (&mut state NormalizeState) (&mut state)]
+                (try (normalize-charge! charged 0 work 0)))]
             [deferred : OwnershipNormalizeDeferred
               (try (normalize-deferred-effects (& state) state.limits.core))]
             [borrowed-globals : (__tl_dyn-array i64)

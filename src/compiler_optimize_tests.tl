@@ -45,7 +45,7 @@
 ;; caller's mode so later band-only and explicitly armed probes stay distinct.
 (defmacro (with-test-inline-mode [body : comptime.Expr]) : comptime.Expr
   `(let
-    [armed : bool (opt.opt-inline-checked-armed?)]
+    [armed : bool opt.opt-inline-checked-active?]
     [result ,body]
     (opt.opt-inline-checked-set-active! armed)
     result))
@@ -785,6 +785,18 @@
 ;;  14: partial copy (8B into 16B storage 2 alloc)
 ;;  15: dst pointer identity observed in BinOp
 ;;  16: dst used as CopyBytes destination overwrite
+;; Frame-free sources (21..22):
+;;  21: param src across a fresh slot and a write into a frame slot whose
+;;      address escapes later (positive)
+;;  22: the same shape with a load-rooted src, which may name that slot
+;;  23: an escaping local-rooted src (tier 0) across an address-taken Alloc:
+;;      only a tier-1 source is frame-free, so the Alloc clobbers it
+;; Call arguments into this frame's slots (24..26):
+;;  24: param src across a param-write-only callee given a frame slot
+;;      (positive: the callee writes only that slot)
+;;  25: the same call with a load-rooted src that may name the escaped slot
+;;  26: param src across a callee given a frame slot that holds the src
+;;      pointer; writing through the loaded pointer makes its summary unknown
 (define (opt-copy-fwd-patch-memcpy [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrBlockList
   (match blocks
     [(ir.CompilerIrBlockList.Array seq)
@@ -910,6 +922,28 @@
           "entry:\n%3 = alloc i64\n%4 = alloc i64\n%5 = addr_of %4 storage 2\ncopy_bytes %5, %0, 16\n%7 = call ptr_to_i64(%5) : i64\n%8 = cast %7 : i64 to u64\nstore_ptr %8, 99 : i64\nreturn %7"]
         [(= mode 19)
           "entry:\n%3 = alloc i64\n%4 = alloc i64\n%5 = addr_of %4 storage 2\ncopy_bytes %5, %0, 16\n%7 = call overlap_clean(%5, %0) : bool\nbranch %7, yes, no\nyes:\nreturn 1\nno:\nreturn 0"]
+        [(= mode 21)
+          (str_cat.str-cat
+            "entry:\n"
+            (if fwd?
+              "%5 = mov %0 : u64\n"
+              "%3 = alloc i64\n%4 = alloc i64\n%5 = addr_of %4 storage 2\ncopy_bytes %5, %0, 16\n")
+            "%10 = alloc i64\n%11 = alloc i64\n%12 = addr_of %11 storage 2\ncopy_bytes %12, %1, 16\n%7 = call ro_reader(%5) : i64\n%8 = call unknown_fn(%12) : i64\nreturn %7")]
+        [(= mode 22)
+          "entry:\n%13 = load %1 : u64\n%3 = alloc i64\n%4 = alloc i64\n%5 = addr_of %4 storage 2\ncopy_bytes %5, %13, 16\n%10 = alloc i64\n%11 = alloc i64\n%12 = addr_of %11 storage 2\ncopy_bytes %12, %0, 16\n%7 = call ro_reader(%5) : i64\n%8 = call unknown_fn(%12) : i64\nreturn %7"]
+        [(= mode 23)
+          "entry:\n%10 = alloc i64\n%11 = alloc i64\n%12 = addr_of %11 storage 2\nstore_ptr %12, 7 : i64\n%13 = call unknown_fn(%12) : i64\n%3 = alloc i64\n%4 = alloc i64\n%5 = addr_of %4 storage 2\ncopy_bytes %5, %12, 16\n%14 = alloc i64\n%15 = addr_of %14 storage 1\n%7 = load %5 : i64\nreturn %7"]
+        [(= mode 24)
+          (str_cat.str-cat
+            "entry:\n%10 = alloc i64\n%11 = alloc i64\n%12 = addr_of %11 storage 2\n"
+            (if fwd?
+              "%5 = mov %0 : u64\n"
+              "%3 = alloc i64\n%4 = alloc i64\n%5 = addr_of %4 storage 2\ncopy_bytes %5, %0, 16\n")
+            "%8 = call pw_slot(%12) : i64\n%7 = load %5 : i64\nreturn %7")]
+        [(= mode 25)
+          "entry:\n%10 = alloc i64\n%11 = alloc i64\n%12 = addr_of %11 storage 2\nstore_ptr %1, %12 : u64\n%13 = load %1 : u64\n%3 = alloc i64\n%4 = alloc i64\n%5 = addr_of %4 storage 2\ncopy_bytes %5, %13, 16\n%8 = call pw_slot(%12) : i64\n%7 = load %5 : i64\nreturn %7"]
+        [(= mode 26)
+          "entry:\n%10 = alloc i64\n%11 = alloc i64\n%12 = addr_of %11 storage 2\nstore_ptr %12, %0 : u64\n%3 = alloc i64\n%4 = alloc i64\n%5 = addr_of %4 storage 2\ncopy_bytes %5, %0, 16\n%8 = call pw_holder(%12) : i64\n%7 = load %5 : i64\nreturn %7"]
         [else
           "entry:\n%9 = mov 1 : i64\n%10 = addr_of %9 storage 1\n%4 = alloc i64\n%5 = addr_of %4 storage 1\ncopy_bytes %5, %10, 8\n%9 = call ro_reader(%0) : i64\n%7 = load %5 : i64\nreturn %7"]))))
 
@@ -935,9 +969,19 @@
       (&mut clean)
       (ir.compiler-ir-symbol-id (ir.compiler-ir-symbol "overlap_clean"))
       (opt.opt-direct-call-clean-memory-bit))
-    (while (<= mode 20)
+    ;; pw_slot writes only through its parameter 0; pw_holder writes through a
+    ;; pointer loaded from it, which no parameter bit names.
+    (opt_i64_i64_map.insert-ref!
+      (&mut mem)
+      (ir.compiler-ir-symbol-id (ir.compiler-ir-symbol "pw_slot"))
+      1)
+    (opt_i64_i64_map.insert-ref!
+      (&mut mem)
+      (ir.compiler-ir-symbol-id (ir.compiler-ir-symbol "pw_holder"))
+      (opt.opt-call-memory-unknown-bit))
+    (while (<= mode 26)
       (let
-        [fwd? : bool (<= mode 6)]
+        [fwd? : bool (or (<= mode 6) (= mode 21) (= mode 24))]
         [in-blocks : ir.CompilerIrBlockList
           (opt-copy-fwd-test-blocks mode false)]
         [in-func : ir.CompilerIrFunction
@@ -2041,7 +2085,7 @@
 (test
   whole-program-fixture-restores-inline-mode
   (let
-    [previous : bool (opt.opt-inline-checked-armed?)]
+    [previous : bool opt.opt-inline-checked-active?]
     (for [mode (iterator.range 0 2)]
       (let
         [armed : bool (= mode 1)]
@@ -2052,7 +2096,7 @@
               (opt-spans-program (irt.instrs "return 0"))
               2)]
           (test.assert-bool-eq
-            (opt.opt-inline-checked-armed?)
+            opt.opt-inline-checked-active?
             armed
             "whole-program fixtures restore the caller's inliner mode"))))
     (opt.opt-inline-checked-set-active! false)
@@ -2208,24 +2252,29 @@
   [np : i64]
   [base : i64]
   [label-prefix : String]) : ir.CompilerIrInstrSeq
-  (match (let
+  (let
     [source-spans (ir.compiler-source-spans-empty)]
-    (opt.opt-inline-expand-instrs-with-spans
+    [call-instr (opt-test-inline-no-span-call)]
+    [edits : opt.OptInlineSpanEdits
+      (opt.OptInlineSpanEdits.Editing (ir.compiler-source-spans-empty))]
+    [builder : ir.CompilerIrInstrBuilder
+      (ir.compiler-ir-instr-builder-with-capacity
+        (ir.compiler-ir-instr-seq-count instrs))]
+    (opt.opt-inline-expand-site!
       instrs
-      dst
-      (& ret)
+      (opt.OptInlineExit.Bind dst)
+      (opt.OptInlineExpansion
+        (& ret)
+        (opt.OptInlineCloneCtx 0 0 np base)
+        (& label-prefix)
+        (& source-spans)
+        (& call-instr))
       (& sa)
       (& (ir.compiler-ir-param-seq-empty))
-      (& (opt.OptInlineArgStaging false -1 (__tl_make-array bool 0) 0))
-      np
-      base
-      label-prefix
-      source-spans
-      (ir.compiler-source-spans-empty)
-      0
-      (& (opt-test-inline-no-span-call))
-      0))
-    [(State expanded _ _ _) expanded]))
+      (& (opt.OptInlineMaybeArgStaging.Unstaged))
+      (&mut edits)
+      (&mut builder))
+    (ir.compiler-ir-instr-builder-to-seq builder)))
 
 ;; Keep an inliner rewrite only when its caller still has a valid structure.
 (define (opt-test-inline-revert-or-keep
@@ -19584,6 +19633,14 @@
     (ir.CompilerIrValue.Bool true)
     (ir.CompilerIrValue.I64 7)))
 
+;; A body that leaves only through tail calls: no `Return`, at least one
+;; direct `TailCall`.
+(define (opt-test-inline-tail-only-body?
+  [blocks : (& blocks ir.CompilerIrBlockList)]) : bool
+  (and
+    (<= (opt.opt-inline-return-count-blocks blocks) 0)
+    (opt.opt-inline-blocks-have-tail-call? blocks)))
+
 (define (compiler-optimize-inline-checked-specialization-self-test) : i64
   (let
     [symbols : OptInlineMultiTestSymbols (opt-inline-multi-test-symbols)]
@@ -19609,14 +19666,14 @@
       [(not
           (let
             [blocks (opt.opt-function-blocks forwarder)]
-            (opt.opt-inline-checked-tail-only-body? blocks)))
+            (opt-test-inline-tail-only-body? blocks)))
         7]
       [(let
           [blocks
             (let
               [func (opt-inline-switch-callee-named symbols.inline-switch)]
               (opt.opt-function-blocks func))]
-          (opt.opt-inline-checked-tail-only-body? blocks))
+          (opt-test-inline-tail-only-body? blocks))
         8]
       ;; two `I64` arguments of three are literals; branching on %0 gives
       ;; positive bounded local literal-fold credit, and clearing yields zero
@@ -20018,7 +20075,7 @@
     (and
       ;; generation one: the tier has reshaped nothing, so the clause is inert
       ;; for either body and answers without asking the caller anything.
-      (= (opt.opt-inline-checked-generation-current) 1)
+      (= opt.opt-inline-checked-generation 1)
       (not (opt.opt-inline-checked-rescan-loop-import? cyclic))
       (not (opt.opt-inline-checked-rescan-loop-import? acyclic))
       ;; ...and the shape it separates: a loop behind the bounds check, against
@@ -22471,7 +22528,7 @@
     ;; one-block spine that selects one of its two successors, and the site runs
     ;; at most once per invocation whatever the sibling then does. The clause
     ;; that gates it is the callee's, not the caller's, and the corpus is
-    ;; byte-identical either way (see opt-inline-checked-dispatch-callee-ok?).
+    ;; byte-identical either way (see THE DISPATCH ARM'S OWN CLAUSE).
     (=
       (opt-inline-pos-site 5 1 "arm_work")
       (opt.opt-inline-checked-pos-dispatch))
@@ -22595,11 +22652,11 @@
     ;; them.
     (let
       [blocks (opt-inline-pos-blocks 10)]
-      (opt.opt-inline-checked-dispatch-callee-ok? blocks))
+      (opt.opt-inline-tiny-predicate-acyclic-reclaiming? blocks))
     (not
       (let
         [blocks (opt-inline-pos-blocks 5)]
-        (opt.opt-inline-checked-dispatch-callee-ok? blocks)))
+        (opt.opt-inline-tiny-predicate-acyclic-reclaiming? blocks)))
     ;; THE TRUE ENTRY SITE is untouched by the caller clause: the caller of
     ;; shape 1 carries three calls and its entry block is still entry-equivalent
     (= (opt-inline-pos-site 1 0 "entry") (opt.opt-inline-checked-pos-entry))
@@ -27116,10 +27173,8 @@
 
 ;; The SPANS variant of the multiblock clone, carrying a call.
 ;;
-;; opt-inline-clone-multiblock-blocks-with-spans is a second copy of the clone
-;; walk, so the fact that the plain walk clones a call correctly says nothing
-;; about this one. The callee's call is rebased into the caller's frame -- the
-;; callee's `Call 0` becomes the caller's `Call 1`, because the caller already
+;; The multiblock clone (opt-inline-clone-span-blocks) rebases the callee's
+;; call into the caller's frame -- the callee's `Call 0` becomes the caller's `Call 1`, because the caller already
 ;; owns var 0 -- and the span the cloned call carries has to follow it to that
 ;; new key, or the merged caller reports the CALL SITE's line for an
 ;; instruction that came from the callee.
@@ -43886,7 +43941,7 @@ exit:
 ;; --- masked index with a loop-invariant mask ---------------------------------
 ;;
 ;; Five shapes over the shared `(n, len, base)` params, where `base` plays the
-;; MASK. Two drive the single-block pass, three the multi-block one; all go
+;; MASK. Two are single-block self-loops, three span several blocks; all go
 ;; through `opt.opt-bce-version-function`, so what they state is the pass verdict
 ;; (guard block present, fast clone check-free) rather than an internal.
 ;;
@@ -44809,8 +44864,8 @@ exit:
       ;; A zero scale does not involve the counter at all and still rejects.
       [(not (= (ir.compiler-ir-block-list-count zero-out) 3)) 26]
       ;; a LONE scale-1 variable-base check clears the RE-COSTED
-      ;; guard-economics gate (one eliminable check; see the re-cost note at
-      ;; opt-bce-version-guard-conds, where the guard this buys came down to
+      ;; guard-economics gate (one eliminable check; see
+      ;; opt-bce-mb-guard-conds-ranged, where the guard this buys is priced at
       ;; ~7 instructions): entry, guard, fast, slow loop, exit, with a
       ;; check-free clone, the check kept in the slow loop, and no division.
       [(not (= (ir.compiler-ir-block-list-count base-counter-out) 5)) 27]
@@ -53549,26 +53604,24 @@ exit:
       [source-spans (ir.compiler-source-spans-empty)]
       [out-spans (ir.compiler-source-spans-empty)]
       [call-instr (opt-test-inline-no-span-call)]
-      (opt.opt-inline-clone-multiblock-blocks-with-spans
+      (opt.opt-inline-clone-span-blocks
         (ir.compiler-ir-block-list-view blocks)
-        prefix
-        cont
-        ;; The tail-call result slot base production would hand this clone:
-        ;; base 5 + (callee frame 9 - 3 params). This callee carries no tail
-        ;; call, so no block reads it.
-        11
-        ;; A call SITE, so the clone's exits converge on `cont` as before; the
-        ;; site return type is unread on that path.
-        false
+        (opt.OptInlineMultiCloneCtx
+          (opt.OptInlineCloneCtx 0 0 3 5)
+          cont
+          ;; The tail-call result slot base production would hand this clone:
+          ;; base 5 + (callee frame 9 - 3 params). This callee carries no tail
+          ;; call, so no block reads it.
+          11
+          ;; A call SITE, so the clone's exits converge on `cont` as before;
+          ;; the site return type is unread on that path.
+          false)
+        (& prefix)
         (& site-ret)
         (& sa)
-        3
-        5
-        source-spans
-        out-spans
-        0
-        call-instr
-        0))
+        (& call-instr)
+        (& source-spans)
+        out-spans))
       [(Clone cloned return-inputs _)
         (let
           [entry-blocks : ir.CompilerIrBlockList
@@ -74212,10 +74265,9 @@ return 0" true)
 ;; loop there is: `entry` preheads `header` (the counter phi and the loop test),
 ;; `header` branches to `body` (the checks and the increments, closing the back
 ;; edge with a plain `Jump`) or to `exit` (a one-input phi carrying the counter
-;; out). The natural loop is two blocks, so the single-block pass leaves it to
-;; the multi-block one, and its preheader is outside every loop, so no phase or
-;; region clause is in the way -- what each variant exercises is exactly the
-;; clause it is built for.
+;; out). The natural loop is two blocks, and its preheader is outside every
+;; loop, so no phase or region clause is in the way -- what each variant
+;; exercises is exactly the clause it is built for.
 ;;
 ;;   0  DERIVED, positive. `cursor = phi(0, cursor + 3)` and the two checks
 ;;      `base + cursor` and `base + cursor + 1`, which is the strength-reduced
@@ -75860,7 +75912,7 @@ return 0" true)
             [(Result next _) next])]
         (opt.opt-function-blocks func))]
     ;; (d) the versioning unlock: the promoted bound is an invariant Var, which
-    ;; is what `opt-bce-version-invariant-operand` accepts
+    ;; is what `opt-bce-mb-invariant-operand` accepts
     [version-fixture : ir.CompilerIrFunction
       (opt-lp-test-version-function symbols)]
     [version-functions : ir.CompilerIrFunctionSeq
@@ -85211,8 +85263,8 @@ done:
               (Div))
             1))
         31]
-      ;; The call is the only difference: the call-free twin versions too (in
-      ;; the single-block pass), so this pair isolates the admission rather
+      ;; The call is the only difference: the call-free twin versions too, so
+      ;; this pair isolates the admission rather
       ;; than the derivation.
       [(not (opt-bce-mask-has-block? callfree-loop "loop__bce_guard")) 32]
       [(not (= (opt-bce-mask-block-checks callfree-loop "loop__bce_fast") 0))
@@ -102434,7 +102486,8 @@ i0.cont:
     [(UnKey op value ty) (UnKey op value (ast.clone-ast-type ty))]
     [(SplatKey value lanes ty) (SplatKey value lanes (ast.clone-ast-type ty))]
     [(WordKey value index ty block calls)
-      (WordKey value index (ast.clone-ast-type ty) block calls)]))
+      (WordKey value index (ast.clone-ast-type ty) block calls)]
+    [(FloatMulAddKey a b c ty) (FloatMulAddKey a b c (ast.clone-ast-type ty))]))
 
 (define (opt-global-value-number-function-with-context
   [type-segment-bases : i64]
@@ -103026,3 +103079,327 @@ i0.cont:
   (match (opt.opt-loop-call-cache-rewrite functions memory (& func))
     [(No) func]
     [(Some rewritten) rewritten]))
+
+(define (opt-test-count-float-mul-add-in-func
+  [func : (& ir.CompilerIrFunction)]) : i64
+  (let
+    [count : i64 0]
+    (match func
+      [(Function _ _ _ _ blocks _ _)
+        (match blocks
+          [(Array seq)
+            (for [bi (iterator.range 0 (ir.compiler-ir-block-seq-count seq))]
+              (match (ir.compiler-ir-block-seq-borrow seq bi)
+                [(Block _ instrs)
+                  (for [ii
+                    (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
+                    (match (ir.compiler-ir-instr-seq-borrow instrs ii)
+                      [(FloatMulAdd _) (+= count 1)]
+                      [_ unit]))]))])])
+    count))
+
+(define (opt-test-count-binop-in-func [func : (& ir.CompilerIrFunction)]) : i64
+  (let
+    [count : i64 0]
+    (match func
+      [(Function _ _ _ _ blocks _ _)
+        (match blocks
+          [(Array seq)
+            (for [bi (iterator.range 0 (ir.compiler-ir-block-seq-count seq))]
+              (match (ir.compiler-ir-block-seq-borrow seq bi)
+                [(Block _ instrs)
+                  (for [ii
+                    (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
+                    (match (ir.compiler-ir-instr-seq-borrow instrs ii)
+                      [(BinOp _ _ _ _ _) (+= count 1)]
+                      [_ unit]))]))])])
+    count))
+
+(define (opt-test-first-return-f64-bits [func : (& ir.CompilerIrFunction)]) : u64
+  (match func
+    [(Function _ _ _ _ blocks _ _)
+      (match blocks
+        [(Array seq)
+          (if (> (ir.compiler-ir-block-seq-count seq) 0)
+            (match (ir.compiler-ir-block-seq-borrow seq 0)
+              [(Block _ instrs)
+                (for [ii
+                  (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
+                  (match (ir.compiler-ir-instr-seq-borrow instrs ii)
+                    [(Return (Some (F64 bits))) (return bits)]
+                    [(Mov _ (F64 bits) _) (return bits)]
+                    [_ unit]))
+                0])
+            0)])]))
+
+(define (opt-test-f64-bits-nan? [bits : u64]) : bool
+  (and
+    (= (bit-and bits 0x7ff0000000000000) 0x7ff0000000000000)
+    (!= (bit-and bits 0x000fffffffffffff) 0)))
+
+(define (opt-test-f32-bits-nan? [bits : u64]) : bool
+  (and
+    (= (bit-and bits 0x7f800000) 0x7f800000)
+    (!= (bit-and bits 0x007fffff) 0)))
+
+(define (opt-test-single-block [blk : ir.CompilerIrBlock]) : ir.CompilerIrBlockList
+  (let
+    [b : ir.CompilerIrBlockBuilder
+      (ir.compiler-ir-block-builder-with-capacity 1)]
+    (ir.compiler-ir-block-builder-push! (&mut b) blk)
+    (ir.compiler-ir-block-builder-to-list b)))
+
+(define (opt-test-optimize-fn [func : ir.CompilerIrFunction]) : ir.CompilerIrFunction
+  (opt-test-optimize-function
+    (ast.ast-node-pool-reader-context-current)
+    (ast.ast-node-pool-reader-type-segment-bases)
+    func))
+
+(define (opt-test-fold-fma64-bits [a : u64] [b : u64] [c : u64]) : u64
+  (let
+    [func : ir.CompilerIrFunction
+      (ir.CompilerIrFunction.Function
+        (opt-test-symbol "fold_fma64")
+        (ir.compiler-ir-param-seq-empty)
+        (F64)
+        1
+        (opt-test-single-block
+          (Block
+            (ir.compiler-ir-label "entry")
+            (ir.compiler-ir-instr-seq2
+              (ir.ir-instr-float-mul-add 0 (F64 a) (F64 b) (F64 c) (F64))
+              (Return (Some (Var 0))))))
+        (ir.CompilerIrFunctionAbi.Ordinary)
+        false)]
+    [optimized : ir.CompilerIrFunction (opt-test-optimize-fn func)]
+    (opt-test-first-return-f64-bits (& optimized))))
+
+(define (opt-test-fold-fma32-bits [a : u64] [b : u64] [c : u64]) : u64
+  (let
+    [func : ir.CompilerIrFunction
+      (ir.CompilerIrFunction.Function
+        (opt-test-symbol "fold_fma32")
+        (ir.compiler-ir-param-seq-empty)
+        (F32)
+        1
+        (opt-test-single-block
+          (Block
+            (ir.compiler-ir-label "entry")
+            (ir.compiler-ir-instr-seq2
+              (ir.ir-instr-float-mul-add 0 (F64 a) (F64 b) (F64 c) (F32))
+              (Return (Some (Var 0))))))
+        (ir.CompilerIrFunctionAbi.Ordinary)
+        false)]
+    [optimized : ir.CompilerIrFunction (opt-test-optimize-fn func)]
+    (opt-test-first-return-f64-bits (& optimized))))
+
+(test
+  float-mul-add-ir-roundtrip-verifier-fold-gvn-inline-and-negative
+  ;; 1. IR text render/parse round-trip for f64 and f32.
+  (let
+    [i64-ir : ir.CompilerIrInstr
+      (irt.instr "%3 = float_mul_add %0, %1, %2 : f64")]
+    [i32-ir : ir.CompilerIrInstr
+      (irt.instr "%4 = float_mul_add %0, %1, %2 : f32")]
+    [session (cis.InternStructuralSessionHandle 0)]
+    [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    [r64 : String (ir.compiler-ir-instr-render session bases (& i64-ir))]
+    [r32 : String (ir.compiler-ir-instr-render session bases (& i32-ir))]
+    [p64 : ir.CompilerIrInstr (irt.instr (string.copy (& r64)))]
+    [p32 : ir.CompilerIrInstr (irt.instr (string.copy (& r32)))]
+    (test.assert-true
+      (string.eq r64 "  %3 = float_mul_add %0, %1, %2 : f64")
+      "f64 float_mul_add renders cleanly")
+    (test.assert-true
+      (string.eq r32 "  %4 = float_mul_add %0, %1, %2 : f32")
+      "f32 float_mul_add renders cleanly")
+    (test.assert-true
+      (opt.opt-instr-eq
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (& i64-ir)
+        (& p64))
+      "f64 float_mul_add round-trips")
+    (test.assert-true
+      (opt.opt-instr-eq
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (& i32-ir)
+        (& p32))
+      "f32 float_mul_add round-trips"))
+  ;; 2. Verifier accepts f64/f32 and rejects non-float or undefined operand.
+  (let
+    [ok-fn : ir.CompilerIrFunction
+      (irt.func
+        "function @fma_ok(a=%0:f64, b=%1:f64, c=%2:f64) -> f64 vars 4 {
+       entry:
+         %3 = float_mul_add %0, %1, %2 : f64
+         return %3
+       }")]
+    [bad-ty-fn : ir.CompilerIrFunction
+      (irt.func
+        "function @fma_bad_ty(a=%0:i64, b=%1:i64, c=%2:i64) -> i64 vars 4 {
+       entry:
+         %3 = float_mul_add %0, %1, %2 : i64
+         return %3
+       }")]
+    [bad-use-fn : ir.CompilerIrFunction
+      (irt.func
+        "function @fma_bad_use(a=%0:f64, b=%1:f64) -> f64 vars 4 {
+       entry:
+         %3 = float_mul_add %0, %1, %2 : f64
+         return %3
+       }")]
+    (test.assert-true
+      (opt.opt-verify-ok? (& (opt.opt-verify-function (& ok-fn))))
+      "verifier accepts f64 float_mul_add")
+    (test.assert-false
+      (opt.opt-verify-ok? (& (opt.opt-verify-function (& bad-ty-fn))))
+      "verifier rejects non-float float_mul_add")
+    (test.assert-false
+      (opt.opt-verify-ok? (& (opt.opt-verify-function (& bad-use-fn))))
+      "verifier rejects undefined operand in float_mul_add"))
+  ;; 3. Exact constant folding on curated f64/f32 corpus (NaN-ness only for NaN).
+  (test.assert-true
+    (=
+      (opt-test-fold-fma64-bits
+        0x3ff0000000400000
+        0x3ff0000000400000
+        0xbff0000000000000)
+      0x3e20000000200000)
+    "f64 double-rounding cancellation folds to exact bits")
+  (test.assert-true
+    (=
+      (opt-test-fold-fma64-bits
+        0x3fb999999999999a
+        0x4024000000000000
+        0xbff0000000000000)
+      0x3c90000000000000)
+    "f64 0.1*10-1 residual folds to exact bits")
+  (test.assert-true
+    (=
+      (opt-test-fold-fma64-bits
+        0x7fefffffffffffff
+        0x4000000000000000
+        0xffefffffffffffff)
+      0x7fefffffffffffff)
+    "f64 intermediate overflow cancelled by -max folds to exact max")
+  (test.assert-true
+    (=
+      (opt-test-fold-fma64-bits
+        0x8000000000000000
+        0x4014000000000000
+        0x8000000000000000)
+      0x8000000000000000)
+    "f64 -0.0*5 + -0.0 preserves -0.0")
+  (test.assert-true
+    (opt-test-f64-bits-nan?
+      (opt-test-fold-fma64-bits 0x7ff0000000000000 0 0x3ff0000000000000))
+    "f64 inf*0+1 folds to NaN")
+  (test.assert-true
+    (opt-test-f64-bits-nan?
+      (opt-test-fold-fma64-bits
+        0x7ff0000000000000
+        0x3ff0000000000000
+        0xfff0000000000000))
+    "f64 inf*1+(-inf) folds to NaN")
+  (test.assert-true
+    (= (opt-test-fold-fma32-bits 0x3f800200 0x3f800200 0xbf800000) 0x39000100)
+    "f32 double-rounding cancellation folds to exact bits")
+  (test.assert-true
+    (opt-test-f32-bits-nan? (opt-test-fold-fma32-bits 0x7f800000 0 0x3f800000))
+    "f32 inf*0+1 folds to NaN")
+  ;; 4. GVN/CSE commutes a/b only, never c.
+  (let
+    [comm-ab : ir.CompilerIrFunction
+      (opt-test-optimize-fn
+        (irt.func
+          "function @fma_gvn_ab(a=%0:f64, b=%1:f64, c=%2:f64) -> f64 vars 6 {
+         entry:
+           %3 = float_mul_add %0, %1, %2 : f64
+           %4 = float_mul_add %1, %0, %2 : f64
+           %5 = add %3, %4 : f64
+           return %5
+         }"))]
+    [non-comm-c : ir.CompilerIrFunction
+      (opt-test-optimize-fn
+        (irt.func
+          "function @fma_gvn_c(a=%0:f64, b=%1:f64, c=%2:f64) -> f64 vars 6 {
+         entry:
+           %3 = float_mul_add %0, %1, %2 : f64
+           %4 = float_mul_add %0, %2, %1 : f64
+           %5 = add %3, %4 : f64
+           return %5
+         }"))]
+    (test.assert-i64-eq
+      (opt-test-count-float-mul-add-in-func (& comm-ab))
+      1
+      "GVN/CSE eliminates commuted (b, a, c) duplicate")
+    (test.assert-i64-eq
+      (opt-test-count-float-mul-add-in-func (& non-comm-c))
+      2
+      "GVN/CSE never commutes c with a or b"))
+  ;; 5. Negative optimizer tests: never synthesize from mul+add, never split FloatMulAdd.
+  (let
+    [mul-add : ir.CompilerIrFunction
+      (opt-test-optimize-fn
+        (irt.func
+          "function @no_synth(a=%0:f64, b=%1:f64, c=%2:f64) -> f64 vars 5 {
+         entry:
+           %3 = mul %0, %1 : f64
+           %4 = add %3, %2 : f64
+           return %4
+         }"))]
+    [explicit-fma : ir.CompilerIrFunction
+      (opt-test-optimize-fn
+        (irt.func
+          "function @no_split(a=%0:f64, b=%1:f64, c=%2:f64) -> f64 vars 4 {
+         entry:
+           %3 = float_mul_add %0, %1, %2 : f64
+           return %3
+         }"))]
+    (test.assert-i64-eq
+      (opt-test-count-float-mul-add-in-func (& mul-add))
+      0
+      "optimizer never synthesizes FloatMulAdd from mul+add")
+    (test.assert-i64-eq
+      (opt-test-count-binop-in-func (& mul-add))
+      2
+      "mul+add retains both BinOps")
+    (test.assert-i64-eq
+      (opt-test-count-float-mul-add-in-func (& explicit-fma))
+      1
+      "optimizer never splits FloatMulAdd")
+    (test.assert-i64-eq
+      (opt-test-count-binop-in-func (& explicit-fma))
+      0
+      "explicit FloatMulAdd creates no BinOps"))
+  ;; 6. Inliner whitelists and inlines a helper containing FloatMulAdd.
+  (let
+    [prog : ir.CompilerIrProgram
+      (irt.program
+        "function @helper(a=%0:f64, b=%1:f64, c=%2:f64) -> f64 vars 4 {
+       entry:
+         %3 = float_mul_add %0, %1, %2 : f64
+         return %3
+       }
+       function @caller(a=%0:f64, b=%1:f64, c=%2:f64) -> f64 vars 4 {
+       entry:
+         %3 = call helper(%0, %1, %2) : f64
+         return %3
+       }")]
+    [optimized : ir.CompilerIrProgram
+      (opt-test-optimize-program-with-level prog 2)]
+    [caller-fmas : i64 0]
+    (match (& optimized)
+      [(Program _ funcs _ _)
+        (for [fi (iterator.range 0 (ir.compiler-ir-function-seq-count funcs))]
+          (let
+            [f (ir.compiler-ir-function-seq-borrow funcs fi)]
+            (match f
+              [(Function name _ _ _ _ _ _)
+                (when
+                  (string.eq (ir.compiler-ir-symbol-text name) "caller")
+                  (set! caller-fmas (opt-test-count-float-mul-add-in-func f)))])))])
+    (test.assert-i64-eq
+      caller-fmas
+      1
+      "inliner inlines FloatMulAdd helper into caller")))

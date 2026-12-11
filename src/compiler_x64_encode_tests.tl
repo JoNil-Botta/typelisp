@@ -259,3 +259,15 @@
   (reject! "vpxor %ymm8, %ymm9, %ymm10{%k7}")
   (reject! "vmovdqu8 %zmm7, (%r12){%k2}{z}")
   (reject! "vgatherqps (%r13,%zmm22,4), %ymm11"))
+
+(test
+  x64-final-text-scalar-vfmadd
+  (golden! "vfmadd132sd %xmm3, %xmm2, %xmm1" "c4e2e999cb")
+  (golden! "vfmadd213sd %xmm3, %xmm2, %xmm1" "c4e2e9a9cb")
+  (golden! "vfmadd231sd %xmm3, %xmm2, %xmm1" "c4e2e9b9cb")
+  (golden! "vfmadd132ss %xmm3, %xmm2, %xmm1" "c4e26999cb")
+  (golden! "vfmadd213ss %xmm3, %xmm2, %xmm1" "c4e269a9cb")
+  (golden! "vfmadd231ss %xmm3, %xmm2, %xmm1" "c4e269b9cb")
+  (golden! "vfmadd213sd -16(%rbp), %xmm2, %xmm1" "c4e2e9a94df0")
+  (golden! "vfmadd213sd %xmm15, %xmm14, %xmm13" "c44289a9ef")
+  (golden! "vfmadd213ss %xmm15, %xmm14, %xmm13" "c44209a9ef"))

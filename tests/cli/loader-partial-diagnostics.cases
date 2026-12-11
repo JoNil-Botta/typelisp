@@ -129,15 +129,18 @@ stderr count-fixed = 2 error[
 # One load parses each source once and reuses it for every later import of the
 # same file (#10495), without changing which file an import selects: a nested
 # package importer keeps its sibling `helper.tl` over the package root's copy,
-# while a load rooted at the entry's directory selects the root copy.
+# while a load rooted at the entry's directory selects the root copy. When the
+# entry imports the root copy too, both moduleless helpers load under their
+# path identities and each importer binds its own (#11301).
 
 case loader-shared-sources-nested-importer-keeps-sibling-helper
 file typelisp.pkg
 (package (name "shadow") (version "0.1.0") (kind "bin") (entry "src/main.tl"))
 end-file
 file src/main.tl
+(import helper as top)
 (import nested.user as u)
-(define (main) : i64 (u.use))
+(define (main) : i64 (+ (top.root-only) (u.use)))
 end-file
 file src/root_main.tl
 (import nested.root_user as r)
@@ -163,5 +166,157 @@ exit 0
 stderr not-contains error[
 step entry-root-selects-root-copy
 run check "{{dir}}/src/root_main.tl" --target {{target}}
+exit 0
+stderr not-contains error[
+
+# A moduleless source's loader identity is its path below the load's source
+# root (#11301), whatever module its importer declares: a nested importer that
+# declares a module named unlike its directory still binds its sibling, in a
+# package load and in a single-file load whose root has no copy. A source
+# below a dependency root takes its path there qualified by the dependency's
+# alias, so two dependencies' nested `helper`s stay distinct, and a vendored
+# dependency under a dotted directory (`vendor/lib-1.2`) is named by its alias
+# rather than by that directory. Dots in the root itself (`v1.2/main.tl`)
+# never enter a name. A package import that falls back to the manifest
+# directory names its sibling below that directory (`other.helper`).
+
+case loader-moduleless-identity-follows-path
+file typelisp.pkg
+(package (name "declared") (version "0.1.0") (kind "bin") (entry "src/main.tl"))
+end-file
+file src/main.tl
+(import helper as top)
+(import nested.user as u)
+(define (main) : i64 (+ (top.root-only) (u.use)))
+end-file
+file src/helper.tl
+(define (root-only) : i64 1)
+end-file
+file src/nested/helper.tl
+(define (nested-only) : i64 2)
+end-file
+file src/nested/user.tl
+(module app.user)
+(import helper as h)
+(define (use) : i64 (h.nested-only))
+end-file
+file lib/main.tl
+(import a.user as x)
+(import b.user as y)
+(define (main) : i64 (+ (x.use) (y.use)))
+end-file
+file lib/a/helper.tl
+(define (a-only) : i64 1)
+end-file
+file lib/a/user.tl
+(module app.a)
+(import helper as h)
+(define (use) : i64 (h.a-only))
+end-file
+file lib/b/helper.tl
+(define (b-only) : i64 2)
+end-file
+file lib/b/user.tl
+(import helper as h)
+(define (use) : i64 (h.b-only))
+end-file
+file dep/app/typelisp.pkg
+(package
+  (name "depapp")
+  (version "0.1.0")
+  (kind "bin")
+  (entry "main.tl")
+  (dependencies (a "../a") (b "../b") (c "vendor/lib-1.2")))
+end-file
+file dep/app/main.tl
+(import a.nested.user as x)
+(import b.nested.user as y)
+(define (main) : i64 (+ (x.use) (y.use)))
+end-file
+file dep/app/dotted.tl
+(import a.nested.user as x)
+(import c.nested.user as z)
+(define (main) : i64 (+ (x.use) (z.use)))
+end-file
+file dep/app/vendor/lib-1.2/nested/helper.tl
+(define (c-only) : i64 3)
+end-file
+file dep/app/vendor/lib-1.2/nested/user.tl
+(import helper as h)
+(define (use) : i64 (h.c-only))
+end-file
+file dep/a/nested/helper.tl
+(define (a-only) : i64 1)
+end-file
+file dep/a/nested/user.tl
+(import helper as h)
+(define (use) : i64 (h.a-only))
+end-file
+file dep/b/nested/helper.tl
+(define (b-only) : i64 2)
+end-file
+file dep/b/nested/user.tl
+(import helper as h)
+(define (use) : i64 (h.b-only))
+end-file
+file fallback/typelisp.pkg
+(package (name "fallback") (version "0.1.0") (kind "bin") (entry "src/main.tl"))
+end-file
+file fallback/src/main.tl
+(import helper as top)
+(import other.user as u)
+(define (main) : i64 (+ (top.root-only) (u.use)))
+end-file
+file fallback/src/helper.tl
+(define (root-only) : i64 1)
+end-file
+file fallback/other/helper.tl
+(define (other-only) : i64 2)
+end-file
+file fallback/other/user.tl
+(import helper as h)
+(define (use) : i64 (h.other-only))
+end-file
+file v1.2/main.tl
+(import a.user as x)
+(import b.user as y)
+(define (main) : i64 (+ (x.use) (y.use)))
+end-file
+file v1.2/a/helper.tl
+(define (a-only) : i64 1)
+end-file
+file v1.2/a/user.tl
+(import helper as h)
+(define (use) : i64 (h.a-only))
+end-file
+file v1.2/b/helper.tl
+(define (b-only) : i64 2)
+end-file
+file v1.2/b/user.tl
+(import helper as h)
+(define (use) : i64 (h.b-only))
+end-file
+step package-declared-importer-selects-sibling
+run check --manifest-path "{{dir}}/typelisp.pkg" --target {{target}}
+exit 0
+stderr not-contains error[
+step single-file-siblings-keep-distinct-identities
+run check "{{dir}}/lib/main.tl" --target {{target}}
+exit 0
+stderr not-contains error[
+step package-fallback-sibling-named-below-manifest-dir
+run check --manifest-path "{{dir}}/fallback/typelisp.pkg" --target {{target}}
+exit 0
+stderr not-contains error[
+step dependency-siblings-keep-distinct-identities
+run check "{{dir}}/dep/app/main.tl" --target {{target}}
+exit 0
+stderr not-contains error[
+step dotted-dependency-directory-named-by-alias
+run check "{{dir}}/dep/app/dotted.tl" --target {{target}}
+exit 0
+stderr not-contains error[
+step dotted-root-directory-keeps-names
+run check "{{dir}}/v1.2/main.tl" --target {{target}}
 exit 0
 stderr not-contains error[

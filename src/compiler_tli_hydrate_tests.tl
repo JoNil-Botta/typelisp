@@ -1044,6 +1044,7 @@
                   (& prelude-paths)
                   (& paths))
                 roots
+                "stdlib/"
                 cfgs
                 (tc.tc-prefix-default-cache-scope))
               (& sources)

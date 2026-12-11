@@ -63,7 +63,8 @@
                             (deref decls-box)
                             (ast.ast-decl-path-list-new)
                             (cfg_core.compiler-cfg-empty)
-                            level))]
+                            level
+                            ""))]
                       (match (unsafe
                         ;; unsafe: the optimizer's global pass state is reset before this arena ends
                         (driver.compiler-driver-emit-lowered-result-with-level-mode-entry-and-crt

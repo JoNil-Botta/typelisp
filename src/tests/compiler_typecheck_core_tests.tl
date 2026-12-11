@@ -13158,6 +13158,7 @@
       module-id
       seen
       (svec.clone-vec stdlib-roots)
+      ""
       cfgs
       pools)))
 
@@ -14006,6 +14007,52 @@
           (effect_words.len (& (global_effects.witness! (&mut kept) 0 8)))
           2
           "appended graph rebuilds query caches in its destination arena")))))
+
+;; The plain graph holds global writes, reads past `indirect`, and the
+;; `with-escape` rewind key together. No source program can read declaration
+;; 1 (the implicit prelude's `stdlib.comptime/ExprList`), so check here that
+;; neither a read of it nor of any other global answers as a rewind (#11304).
+(cfg
+  test
+  (test
+    escape-rewind-key-is-disjoint-from-global-reads
+    (let
+      [indirect : i64 8]
+      [graph : global_effects.Graph (global_effects.new indirect)]
+      (for [global (iterator.range 0 indirect)]
+        (global_effects.add-write!
+          (&mut graph)
+          0
+          (tc_core.tc-global-effect-read-key indirect global)))
+      (global_effects.add-write! (&mut graph) 1 (tc_core.tc-escape-rewind-key))
+      (test.assert-i64-eq
+        (effect_words.len
+          (&
+            (global_effects.witness!
+              (&mut graph)
+              0
+              (tc_core.tc-escape-rewind-key))))
+        0
+        "a global read is no with-escape rewind")
+      (test.assert-i64-eq
+        (effect_words.len
+          (&
+            (global_effects.witness!
+              (&mut graph)
+              1
+              (tc_core.tc-escape-rewind-key))))
+        1
+        "a with-escape body reaches the rewind key")
+      (for [global (iterator.range 0 indirect)]
+        (test.assert-i64-eq
+          (effect_words.len
+            (&
+              (global_effects.witness!
+                (&mut graph)
+                1
+                (tc_core.tc-global-effect-read-key indirect global))))
+          0
+          "a with-escape body reads no global")))))
 
 ;; Selected results are produced by the same contextual inference used by source
 ;; checking. No second expression walk or expression-ID type cache supplies them.

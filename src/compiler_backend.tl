@@ -662,34 +662,6 @@
     (not (= (% size 16) 0))
     (> size 0)))
 
-;; Arena for the registry's map and the keys and bodies it holds. It is
-;; created on first use and rewound by `compiler-backend-copy-thunks-reset!`,
-;; so nothing registered for one program survives that program's emission.
-;; The emit-time arenas cannot host the registry (they are rewound around
-;; program composition, underneath it) and the state's long-lived lazy arena
-;; must not either: its pages are never reclaimed, so every thunk table and
-;; body would still be live after the compile.
-(define (compiler-backend-copy-thunk-arena-ensure!
-  [state : be_state.CompilerBackendState]) : arena.Arena
-  (let
-    [data : (MutPtr be_state.CompilerBackendStateData)
-      (be_state.compiler-backend-state-ptr state)]
-    (unsafe
-      (if (= (deref data).copy-thunk-arena 0)
-        (let
-          [home : arena.Arena (arena.current)]
-          [owner : arena.Arena
-            (unsafe
-              (arena.from-raw-handle (arena.tl_arena_make_small)))]
-          [_set-owner : unit (arena.set! owner)]
-          [mark : arena.ArenaMark (arena.mark)]
-          (arena.set! home)
-          (set! (deref data).copy-thunk-arena (arena.raw-handle owner))
-          (set! (deref data).copy-thunk-mark (arena.mark-raw-handle mark))
-          owner)
-        (unsafe
-          (arena.from-raw-handle (deref data).copy-thunk-arena))))))
-
 ;; A fresh emission starts with no thunks: reclaim the previous emission's
 ;; map, keys and bodies with the program's emission, then drop every handle
 ;; into them so no later read can touch the rewound pages, and recreate both
@@ -713,7 +685,7 @@
             (arena.set! home)))
         unit)
       (in-arena
-        (compiler-backend-copy-thunk-arena-ensure! state)
+        (be_scalar.compiler-backend-copy-thunk-arena-ensure! state)
         (let
           [fresh : backend_string_i64_map.Map
             (backend_string_i64_map.with-capacity 1)]
@@ -1504,7 +1476,8 @@
                     (be_state.ResultCompilerBackend.Ok "")))]
               [call-asm : String
                 (in-arena
-                  (compiler-backend-copy-thunk-arena-ensure! backend-state)
+                  (be_scalar.compiler-backend-copy-thunk-arena-ensure!
+                    backend-state)
                   (let
                     [key : String
                       (compiler-backend-copy-thunk-key
@@ -28997,10 +28970,7 @@
                     (if ipra-enabled?
                       si
                       -1)
-                    (>
-                      (compiler_ir_types.compiler-source-spans-instr-count
-                        (& spans))
-                      0))
+                    (& spans))
                     [(Some clobber)
                       (when
                         scc-needs-scan?
@@ -29959,6 +29929,9 @@ tl_shared_object_init:
                         target-policy.shared-object
                         (be_state.compiler-backend-state-abort-site-counter
                           program-index.backend-state)
+                        (mir_obj.mir-data-sink-abort-kinds
+                          (be_state.compiler-backend-state-mir-data-sink-address
+                            program-index.backend-state))
                         debug?)
                       (be_scalar.compiler-backend-backtrace-map-trailer
                         target

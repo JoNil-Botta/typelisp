@@ -207,6 +207,7 @@
                     (ast.ast-program decls)
                     (ast.clone-ast-decl-path-list paths)
                     (header_svec.clone-vec (& stdlib-roots))
+                    (& (cload.compiler-load-dirname (& path)))
                     cfgs
                     "typecheck-prefix-header")
                     [(Ok _ ctx _ _)

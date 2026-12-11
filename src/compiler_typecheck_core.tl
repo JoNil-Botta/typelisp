@@ -16218,7 +16218,8 @@
     [cursor : TcNameIdList owners]
     ;; `-2`: every active atomic owner, for a callee that may rewind one
     ;; unnamed (#11304). In a lambda the outer users are checked where the
-    ;; lambda is called instead, since that call may rewind too.
+    ;; lambda is called instead, since that call may rewind too; a spawn
+    ;; task's body checks them itself, as spawning checks no such call.
     [implied : TcNameIdList
       (if (tc-name-id-list-contains owners -2)
         (tc-selected-active-atomic-owners ctx env bindings)
@@ -16312,7 +16313,11 @@
           (and pending? (tc-name-id-list-empty? cursor))
           (set! pending? false)
           (set! cursor implied)
-          (set! strict? (= (tc-env-lambda-level env) 0)))))
+          (set!
+            strict?
+            (=
+              (tc-env-lambda-level env)
+              (tc-env-marker-level env (tc-spawn-task-level-marker-id)))))))
     (TcSelectedReleaseChecks.Ok checks)))
 
 ;; The atomic owners that may have thread users here: each with a thread
@@ -22503,13 +22508,27 @@
               [_ ast.AstType.Never])]
           (match (& task)
             [(ast.AstType.Func _ _)
-              (match (tc-infer-selected-direct-closure
-                ctx
-                env
-                arg-id
-                (ResultTcType.Ok task)
-                (tc-ownership-source-copy (& source))
-                sink)
+              (match (let
+                [saved : TcTypeEnvScopedRuntimeSave
+                  (tc-type-env-scoped-runtime-save env)]
+                [checked : (TcSelectedResult store lease intern bind)
+                  (tc-infer-selected-direct-closure
+                    ctx
+                    ;; The task body is a release-check root: no may-rewind
+                    ;; call checks it (#11304).
+                    (tc-bind-runtime-marker-id
+                      env
+                      (tc-spawn-task-level-marker-id)
+                      (ast.ast-ty-array
+                        (& (Unit))
+                        (+ (tc-env-lambda-level env) 1))
+                      Other)
+                    arg-id
+                    (ResultTcType.Ok task)
+                    (tc-ownership-source-copy (& source))
+                    sink)]
+                (tc-type-env-scoped-runtime-restore! saved)
+                checked)
                 [(TcSelectedResult.Err message next)
                   (TcSelectedResult.Err message next)]
                 [(TcSelectedResult.Ok _ closure next)
@@ -36668,6 +36687,7 @@
     [(= name-id (tc-region-marker-id)) Region]
     [(= name-id (tc-signature-lifetime-marker-id)) SignatureLifetime]
     [(= name-id (tc-lambda-level-marker-id)) Other]
+    [(= name-id (tc-spawn-task-level-marker-id)) Other]
     [(= name-id (tc-binder-lifetime-active-marker-id)) Other]
     [(and tc-shadowed-binder-seen? (tc-binder-lifetime-id? name-id)) Other]
     [(tc-cleanup-owner-marker-entry? name-id ty) CleanupOwner]
@@ -37214,10 +37234,10 @@
 
 ;; This private marker is stable only within an intern generation.  Remember its
 ;; canonical ID without carrying it through every recursive environment walk.
-(define tc-intern-marker-generations : (Array i64 5)
-  (array -1 -1 -1 -1 -1))
-(define tc-intern-marker-caches : (Array i64 5)
-  (array -1 -1 -1 -1 -1))
+(define tc-intern-marker-generations : (Array i64 6)
+  (array -1 -1 -1 -1 -1 -1))
+(define tc-intern-marker-caches : (Array i64 6)
+  (array -1 -1 -1 -1 -1 -1))
 
 (define (tc-intern-cached-marker-id-fill
   [slot : i64]
@@ -39966,10 +39986,17 @@
 (define (tc-lambda-level-marker-id) : i64
   (tc-intern-cached-marker-id 3 "\n__typelisp_lambda_level_marker"))
 
+;; The lambda level of the innermost spawn task body enclosing ENV, or 0.
+(define (tc-spawn-task-level-marker-id) : i64
+  (tc-intern-cached-marker-id 5 "\n__typelisp_spawn_task_level_marker"))
+
 ;; How many lambda bodies enclose the scope ENV (#9098): a lambda body binds
 ;; its level as the length of a marker array type.
 (define (tc-env-lambda-level [env : TcTypeEnv]) : i64
-  (match (tc-env-marker-type env (tc-lambda-level-marker-id))
+  (tc-env-marker-level env (tc-lambda-level-marker-id)))
+
+(define (tc-env-marker-level [env : TcTypeEnv] [marker : i64]) : i64
+  (match (tc-env-marker-type env marker)
     [(Some ty)
       (match ty
         [(Array _ level) level]

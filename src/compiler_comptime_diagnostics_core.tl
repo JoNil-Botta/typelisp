@@ -152,26 +152,34 @@
     path-id
     span))
 
-;; The span a transformer sees for its call `call`: the call's own, or for a
+;; The span a transformer sees for its call `call-id`: the call's own, or for a
 ;; bare call its callee's; start line 0 when it has none.
-(define (compiler-comptime-call-span [bases : i64] [call : (& ast.AstExpr)])
+(define (compiler-comptime-call-span
+  [pools : (& pools ast.AstNodePoolContext)]
+  [call-id : i64])
   (:cold) : ast.AstSourceSpan
-  (match call
-    [(Spanned _ span) span]
-    [(or (MacroExpansion inner _ _) (Call inner _))
-      (compiler-comptime-call-span
-        bases
-        (& (ast.ast-expr-segment-bases-get bases inner)))]
-    [_ (ast.AstSourceSpan 0 0 0 0)]))
+  (if (< call-id 0)
+    (ast.AstSourceSpan 0 0 0 0)
+    (let
+      [node : ast.AstExpr (ast.ast-node-pool-context-expr-get pools call-id)]
+      (match (& node)
+        [(or (MacroExpansion inner _ _) (Call inner _))
+          (compiler-comptime-call-span pools inner)]
+        [_
+          (match (if (< (ast.ast-expr-ref-span-wrapper-inner (& node)) 0)
+            (ast.AstMaybeSourceSpan.No)
+            (ast.ast-node-pool-context-expr-view-span pools call-id))
+            [(Some span) span]
+            [(No) (ast.AstSourceSpan 0 0 0 0)])]))))
 
 ;; When the invocation of macro `name-id` whose native row is at the span
-;; `call` has in `path-id` ran native, note it at `span` in `framed-path-id`
+;; `call-id` has in `path-id` ran native, note it at `span` in `framed-path-id`
 ;; too, where its expansion frame reports it.
 (define (compiler-comptime-route-renote!
   [name-id : i64]
   [path-id : i64]
-  [bases : i64]
-  [call : (& ast.AstExpr)]
+  [pools : (& pools ast.AstNodePoolContext)]
+  [call-id : i64]
   [framed-path-id : i64]
   [span : ast.AstSourceSpan])
   (:cold) : unit
@@ -179,7 +187,7 @@
     (compiler-comptime-route-native?
       name-id
       path-id
-      (compiler-comptime-call-span bases call))
+      (compiler-comptime-call-span pools call-id))
     (compiler-comptime-journal-note!
       compiler-comptime-journal-native-kind
       name-id
@@ -190,20 +198,20 @@
 ;; at the callee; renote it once its expansion `expanded` of call `call-id` is
 ;; framed at `span`.
 (define (compiler-comptime-route-note-framed!
-  [bases : i64]
+  [pools : (& pools ast.AstNodePoolContext)]
   [call-id : i64]
   [expanded : i64]
   [span : ast.AstSourceSpan])
   (:cold) : unit
-  (match (ast.ast-expr-segment-bases-get bases expanded)
+  (match (ast.ast-node-pool-context-expr-get pools expanded)
     [(MacroExpansion _ provenance name-id)
       (let
         [path-id : i64 (ci.intern-composite-left-id-unchecked provenance)]
         (compiler-comptime-route-renote!
           name-id
           path-id
-          bases
-          (& (ast.ast-expr-segment-bases-get bases call-id))
+          pools
+          call-id
           path-id
           span))]
     [_ unit]))
@@ -215,9 +223,21 @@
   [macro-name-id : i64]
   [span : ast.AstSourceSpan])
   (:cold) : i64
-  (ast.ast-expr-spanned
-    (ast.ast-expr-macro-expansion expr-id provenance macro-name-id)
-    span))
+  (let
+    [framed : i64
+      (ast.ast-expr-macro-expansion expr-id provenance macro-name-id)]
+    (if (ast.ast-node-pool-compat-context-active?)
+      (ast.ast-expr-source-view-with-pools
+        (ast.ast-node-pool-compat-context-current)
+        framed
+        span)
+      (let
+        [pools : ast.AstNodePoolContext
+          (ast.ast-node-pool-context-capture-active)]
+        [view : i64 (ast.ast-expr-source-view-with-pools pools framed span)]
+        (unsafe
+          (ast.ast-node-pool-context-install! pools))
+        view))))
 
 ;: The name id of struct or enum `decl`, or -1.
 (define (compiler-comptime-aggregate-name [decl : (& ast.AstDecl)])

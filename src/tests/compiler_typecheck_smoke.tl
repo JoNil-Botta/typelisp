@@ -3764,59 +3764,63 @@
 (define (compiler-typecheck-smoke-expr-parsed-id
   [expr-id : i64]
   [name : (& name str)]) : i64
-  (match (ast.ast-node-get expr-id)
-    [(Spanned inner _) (compiler-typecheck-smoke-expr-parsed-id inner name)]
-    [(Var name-id)
-      (let
-        [leading-id : i64 (ci.intern-leading-dot-id name-id)]
-        (cond
-          [(string.eq (tc_core.tc-env-key-name-text name-id) name) name-id]
-          [(and
-              (>= leading-id 0)
-              (string.eq (tc_core.tc-env-key-name-text leading-id) name))
-            leading-id]
-          [else -1]))]
-    [(Binary _ left right)
-      (let
-        [found : i64 (compiler-typecheck-smoke-expr-parsed-id left name)]
-        (if (>= found 0)
-          found
-          (compiler-typecheck-smoke-expr-parsed-id right name)))]
-    [(Unary _ value) (compiler-typecheck-smoke-expr-parsed-id value name)]
-    [(Call func args)
-      (let
-        [found : i64 (compiler-typecheck-smoke-expr-parsed-id func name)]
-        (if (>= found 0)
-          found
-          (compiler-typecheck-smoke-expr-list-parsed-id (& args) name)))]
-    [(If cond then else-expr)
-      (let
-        [found : i64 (compiler-typecheck-smoke-expr-parsed-id cond name)]
-        (if (>= found 0)
-          found
+  (let
+    [spanned-inner : i64 (ast.ast-expr-span-wrapper-inner expr-id)]
+    (if (>= spanned-inner 0)
+      (compiler-typecheck-smoke-expr-parsed-id spanned-inner name)
+      (match (ast.ast-node-get expr-id)
+        [(Var name-id)
           (let
-            [found : i64 (compiler-typecheck-smoke-expr-parsed-id then name)]
+            [leading-id : i64 (ci.intern-leading-dot-id name-id)]
+            (cond
+              [(string.eq (tc_core.tc-env-key-name-text name-id) name) name-id]
+              [(and
+                  (>= leading-id 0)
+                  (string.eq (tc_core.tc-env-key-name-text leading-id) name))
+                leading-id]
+              [else -1]))]
+        [(Binary _ left right)
+          (let
+            [found : i64 (compiler-typecheck-smoke-expr-parsed-id left name)]
             (if (>= found 0)
               found
-              (compiler-typecheck-smoke-expr-parsed-id else-expr name)))))]
-    [(Tuple items)
-      (compiler-typecheck-smoke-expr-list-parsed-id (& items) name)]
-    [(Array items)
-      (compiler-typecheck-smoke-expr-list-parsed-id (& items) name)]
-    [(DynArray items)
-      (compiler-typecheck-smoke-expr-list-parsed-id (& items) name)]
-    [(Begin items)
-      (compiler-typecheck-smoke-expr-list-parsed-id (& items) name)]
-    [(Unsafe items)
-      (compiler-typecheck-smoke-expr-list-parsed-id (& items) name)]
-    [(Match match-box)
-      (match (__tl-box-place match-box)
-        [(Match scrutinee _)
-          (compiler-typecheck-smoke-expr-parsed-id scrutinee name)])]
-    [(StructGet base _) (compiler-typecheck-smoke-expr-parsed-id base name)]
-    [(Ann value _) (compiler-typecheck-smoke-expr-parsed-id value name)]
-    [(Cast value _) (compiler-typecheck-smoke-expr-parsed-id value name)]
-    [_ -1]))
+              (compiler-typecheck-smoke-expr-parsed-id right name)))]
+        [(Unary _ value) (compiler-typecheck-smoke-expr-parsed-id value name)]
+        [(Call func args)
+          (let
+            [found : i64 (compiler-typecheck-smoke-expr-parsed-id func name)]
+            (if (>= found 0)
+              found
+              (compiler-typecheck-smoke-expr-list-parsed-id (& args) name)))]
+        [(If cond then else-expr)
+          (let
+            [found : i64 (compiler-typecheck-smoke-expr-parsed-id cond name)]
+            (if (>= found 0)
+              found
+              (let
+                [found : i64
+                  (compiler-typecheck-smoke-expr-parsed-id then name)]
+                (if (>= found 0)
+                  found
+                  (compiler-typecheck-smoke-expr-parsed-id else-expr name)))))]
+        [(Tuple items)
+          (compiler-typecheck-smoke-expr-list-parsed-id (& items) name)]
+        [(Array items)
+          (compiler-typecheck-smoke-expr-list-parsed-id (& items) name)]
+        [(DynArray items)
+          (compiler-typecheck-smoke-expr-list-parsed-id (& items) name)]
+        [(Begin items)
+          (compiler-typecheck-smoke-expr-list-parsed-id (& items) name)]
+        [(Unsafe items)
+          (compiler-typecheck-smoke-expr-list-parsed-id (& items) name)]
+        [(Match match-box)
+          (match (__tl-box-place match-box)
+            [(Match scrutinee _)
+              (compiler-typecheck-smoke-expr-parsed-id scrutinee name)])]
+        [(StructGet base _) (compiler-typecheck-smoke-expr-parsed-id base name)]
+        [(Ann value _) (compiler-typecheck-smoke-expr-parsed-id value name)]
+        [(Cast value _) (compiler-typecheck-smoke-expr-parsed-id value name)]
+        [_ -1]))))
 
 (define (compiler-typecheck-smoke-program-parsed-id
   [program : ast.AstProgram]

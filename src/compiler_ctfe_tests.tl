@@ -5630,13 +5630,18 @@
     compiler-ctfe-fuel-follows-operand-order
     (let
       [env : ctfe.CtfeEnv (ctfe.ctfe-env-empty)]
-      [left (ast.ast-node-push (Literal (Int 19 "")))]
-      [right (ast.ast-node-push (Literal (Int 23 "")))]
+      [pools : ast.AstNodePoolContext (ctfe.ctfe-env-pools (& env))]
       [expr : ast.AstExpr
         (Binary
           (Add)
-          (ast.ast-expr-spanned left (ast.ast-source-span 2 3 2 5))
-          (ast.ast-expr-spanned right (ast.ast-source-span 2 6 2 8)))]
+          (ast.ast-expr-push-with-source-span
+            pools
+            (Literal (Int 19 ""))
+            (ast.ast-source-span 2 3 2 5))
+          (ast.ast-expr-push-with-source-span
+            pools
+            (Literal (Int 23 ""))
+            (ast.ast-source-span 2 6 2 8)))]
       (match (ctfe.compiler-ctfe-eval (& expr) (& env) 6)
         [(Ok (I64 value) fuel)
           (unless

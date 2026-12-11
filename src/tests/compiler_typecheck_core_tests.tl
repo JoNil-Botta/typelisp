@@ -13852,6 +13852,9 @@
               false
               (effect_words.new)
               (effect_words.new)
+              0
+              -1
+              (tc_i64_i64_map.with-capacity 0)
               0)]
           [outer : tc_core.TcNameIdList
             (tc_core.tc-global-effect-bind!

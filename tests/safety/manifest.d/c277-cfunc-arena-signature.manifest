@@ -1,0 +1,9 @@
+# Safety corpus cases: C277 arena-store bucketing of C function pointer calls
+# by their signature instead of the whole indirect union.
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+arena_store_cfunc_signature_ok|run-exit|tests/safety/arena_store_cfunc_signature_ok.tl|42|-
+arena_store_cfunc_callback_reject|check-fail|tests/safety/arena_store_cfunc_callback_reject.tl|-|error[E0205]: typecheck: cannot call `call-c` here: it allocates in the active arena and may store an allocation into a global
+arena_store_cfunc_callback_param_reject|check-fail|tests/safety/arena_store_cfunc_callback_param_reject.tl|-|error[E0205]: typecheck: cannot call `go` here: it allocates in the active arena and may store an allocation into a global
+arena_store_cfunc_struct_callback_reject|check-fail|tests/safety/arena_store_cfunc_struct_callback_reject.tl|-|error[E0205]: typecheck: cannot call `go` here: it allocates in the active arena and may store an allocation into a global
+arena_store_cfunc_export_pun_reject|check-fail|tests/safety/arena_store_cfunc_export_pun_reject.tl|-|error[E0205]: typecheck: cannot call `go` here: it allocates in the active arena and may store an allocation into a global

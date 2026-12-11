@@ -276,6 +276,7 @@ call	function:stdlib.process/seal-image	function:stdlib.process/image-failure-pu
 call	function:stdlib.process/seal-image	function:stdlib.process_runtime/image-seal
 call	function:stdlib.process/seal-image	function:stdlib.string/contains-char
 call	function:stdlib.process/seal-image	function:stdlib.string/copy
+call	function:stdlib.process/sealed-image-names-path?	function:stdlib.process_runtime/image-path-current?
 call	function:stdlib.process/sealed-image-read	function:stdlib.process/image-code-text
 call	function:stdlib.process/sealed-image-read	function:stdlib.process_runtime/image-read
 call	function:stdlib.process/start	function:stdlib.process/child-error-public
@@ -296,6 +297,7 @@ call	function:stdlib.process/start-bounded-image	function:stdlib.process/error-f
 call	function:stdlib.process/start-bounded-image	function:stdlib.process/maybe-string-info
 call	function:stdlib.process/start-bounded-image	function:stdlib.process/maybe-string-info-present?
 call	function:stdlib.process/start-bounded-image	function:stdlib.process/runtime-command
+call	function:stdlib.process/start-bounded-image	function:stdlib.process/sealed-image-names-path?
 call	function:stdlib.process/start-bounded-image	function:stdlib.process_runtime/start-contained-command
 call	function:stdlib.process/start-contained	function:stdlib.process/child-error-public
 call	function:stdlib.process/start-contained	function:stdlib.process/child-from-runtime
@@ -358,14 +360,14 @@ decl	enum:stdlib.process/ProcessCaptureWaitResult	enum	stdlib/process.tl	271	1	o
 decl	enum:stdlib.process/ProcessEnvPolicy	enum	stdlib/process.tl	121	1	ordinary	-	-	-
 decl	enum:stdlib.process/ProcessError	enum	stdlib/process.tl	168	1	ordinary	-	-	-
 decl	enum:stdlib.process/ProcessImageFailure	enum	stdlib/process.tl	1554	1	ordinary	-	-	-
-decl	enum:stdlib.process/ProcessImageReadResult	enum	stdlib/process.tl	1592	1	ordinary	-	-	-
+decl	enum:stdlib.process/ProcessImageReadResult	enum	stdlib/process.tl	1593	1	ordinary	-	-	-
 decl	enum:stdlib.process/ProcessMaybeString	enum	stdlib/process.tl	49	1	ordinary	-	-	-
 decl	enum:stdlib.process/ProcessWaitResult	enum	stdlib/process.tl	236	1	ordinary	-	-	-
 decl	enum:stdlib.process/ResultProcessCaptureLimits	enum	stdlib/process.tl	185	1	ordinary	-	-	-
 decl	enum:stdlib.process/ResultProcessChild	enum	stdlib/process.tl	228	1	ordinary	-	-	-
 decl	enum:stdlib.process/ResultProcessOutput	enum	stdlib/process.tl	222	1	ordinary	-	-	-
-decl	enum:stdlib.process/ResultProcessSealedImage	enum	stdlib/process.tl	1585	1	ordinary	-	-	-
-decl	function:stdlib.process/apply-capture-limits	function	stdlib/process.tl	1705	1	ordinary	-	-	-
+decl	enum:stdlib.process/ResultProcessSealedImage	enum	stdlib/process.tl	1586	1	ordinary	-	-	-
+decl	function:stdlib.process/apply-capture-limits	function	stdlib/process.tl	1720	1	ordinary	-	-	-
 decl	function:stdlib.process/args-append	function	stdlib/process.tl	442	1	ordinary	-	-	-
 decl	function:stdlib.process/args-cons	function	stdlib/process.tl	425	1	ordinary	-	-	-
 decl	function:stdlib.process/args-copy-into	function	stdlib/process.tl	411	1	ordinary	-	-	-
@@ -379,8 +381,8 @@ decl	function:stdlib.process/args-validation-error-from	function	stdlib/process.
 decl	function:stdlib.process/capture-failure-from-runtime	function	stdlib/process.tl	1515	1	ordinary	-	-	-
 decl	function:stdlib.process/capture-limits	function	stdlib/process.tl	192	1	ordinary	-	-	-
 decl	function:stdlib.process/capture-sizes	function	stdlib/process.tl	1536	1	ordinary	-	-	-
-decl	function:stdlib.process/capture-wait-from-runtime	function	stdlib/process.tl	1747	1	ordinary	-	-	-
-decl	function:stdlib.process/captured-output-from-runtime	function	stdlib/process.tl	1742	1	ordinary	-	-	-
+decl	function:stdlib.process/capture-wait-from-runtime	function	stdlib/process.tl	1762	1	ordinary	-	-	-
+decl	function:stdlib.process/captured-output-from-runtime	function	stdlib/process.tl	1757	1	ordinary	-	-	-
 decl	function:stdlib.process/child-error-public	function	stdlib/process.tl	1275	1	ordinary	-	-	-
 decl	function:stdlib.process/child-from-runtime	function	stdlib/process.tl	1377	1	ordinary	-	-	-
 decl	function:stdlib.process/child-ok-public	function	stdlib/process.tl	1271	1	ordinary	-	-	-
@@ -460,8 +462,8 @@ decl	function:stdlib.process/error-spawn-failed?	function	stdlib/process.tl	998	
 decl	function:stdlib.process/error-unsupported?	function	stdlib/process.tl	1010	1	ordinary	-	-	-
 decl	function:stdlib.process/error-wait-failed?	function	stdlib/process.tl	1004	1	ordinary	-	-	-
 decl	function:stdlib.process/executable-path-absolute?	function	stdlib/process.tl	1143	1	ordinary	-	-	-
-decl	function:stdlib.process/image-code-text	function	stdlib/process.tl	1602	1	ordinary	-	-	-
-decl	function:stdlib.process/image-failure-public	function	stdlib/process.tl	1610	1	ordinary	-	-	-
+decl	function:stdlib.process/image-code-text	function	stdlib/process.tl	1603	1	ordinary	-	-	-
+decl	function:stdlib.process/image-failure-public	function	stdlib/process.tl	1611	1	ordinary	-	-	-
 decl	function:stdlib.process/inherit	function	stdlib/process.tl	1419	1	ordinary	-	-	-
 decl	function:stdlib.process/linux-exec-args-error	function	stdlib/process.tl	1165	1	ordinary	-	-	-
 decl	function:stdlib.process/linux-exec-env-error	function	stdlib/process.tl	1186	1	ordinary	-	-	-
@@ -482,7 +484,7 @@ decl	function:stdlib.process/output-with-creation-mask	function	stdlib/process.t
 decl	function:stdlib.process/process-checked-count-add	function	stdlib/process.tl	80	1	ordinary	-	-	-
 decl	function:stdlib.process/process-child-authority-cleanup	function	stdlib/process.tl	154	1	ordinary	-	-	-
 decl	function:stdlib.process/process-count-min	function	stdlib/process.tl	73	1	ordinary	-	-	-
-decl	function:stdlib.process/process-sealed-image-handle-cleanup	function	stdlib/process.tl	1580	1	ordinary	-	-	-
+decl	function:stdlib.process/process-sealed-image-handle-cleanup	function	stdlib/process.tl	1581	1	ordinary	-	-	-
 decl	function:stdlib.process/result-child-normalize	function	stdlib/process.tl	897	1	ordinary	-	-	-
 decl	function:stdlib.process/result-error-message-or	function	stdlib/process.tl	953	1	ordinary	-	-	-
 decl	function:stdlib.process/result-invalid-command?	function	stdlib/process.tl	947	1	ordinary	-	-	-
@@ -499,13 +501,14 @@ decl	function:stdlib.process/runtime-command-env	function	stdlib/process.tl	1329
 decl	function:stdlib.process/runtime-env	function	stdlib/process.tl	1319	1	ordinary	-	-	-
 decl	function:stdlib.process/runtime-env-from	function	stdlib/process.tl	1304	1	ordinary	-	-	-
 decl	function:stdlib.process/runtime-maybe-string	function	stdlib/process.tl	1323	1	ordinary	-	-	-
-decl	function:stdlib.process/seal-image	function	stdlib/process.tl	1635	1	ordinary	-	-	-
-decl	function:stdlib.process/sealed-image-read	function	stdlib/process.tl	1654	1	ordinary	-	-	-
+decl	function:stdlib.process/seal-image	function	stdlib/process.tl	1636	1	ordinary	-	-	-
+decl	function:stdlib.process/sealed-image-names-path?	function	stdlib/process.tl	1674	1	ordinary	-	-	-
+decl	function:stdlib.process/sealed-image-read	function	stdlib/process.tl	1655	1	ordinary	-	-	-
 decl	function:stdlib.process/start	function	stdlib/process.tl	1442	1	ordinary	-	-	-
 decl	function:stdlib.process/start-bounded	function	stdlib/process.tl	1547	1	ordinary	-	-	-
-decl	function:stdlib.process/start-bounded-image	function	stdlib/process.tl	1676	1	ordinary	-	-	-
+decl	function:stdlib.process/start-bounded-image	function	stdlib/process.tl	1687	1	ordinary	-	-	-
 decl	function:stdlib.process/start-contained	function	stdlib/process.tl	1463	1	ordinary	-	-	-
-decl	function:stdlib.process/start-test-harness	function	stdlib/process.tl	1726	3	unsafe	-	-	-
+decl	function:stdlib.process/start-test-harness	function	stdlib/process.tl	1741	3	unsafe	-	-	-
 decl	function:stdlib.process/stdin-string	function	stdlib/process.tl	639	1	ordinary	-	-	-
 decl	function:stdlib.process/string-contains-char?	function	stdlib/process.tl	496	1	ordinary	-	-	-
 decl	function:stdlib.process/string-step	function	stdlib/process.tl	281	1	ordinary	-	-	-
@@ -514,17 +517,17 @@ decl	function:stdlib.process/string-step-rest	function	stdlib/process.tl	309	1	o
 decl	function:stdlib.process/string-step-value	function	stdlib/process.tl	304	1	ordinary	-	-	-
 decl	function:stdlib.process/success?	function	stdlib/process.tl	887	1	ordinary	-	-	-
 decl	function:stdlib.process/terminate-and-wait	function	stdlib/process.tl	1508	1	ordinary	-	-	-
-decl	function:stdlib.process/terminate-and-wait-capture	function	stdlib/process.tl	1786	1	ordinary	-	-	-
-decl	function:stdlib.process/test-assert	function	stdlib/process.tl	1802	1	ordinary	-	-	-
-decl	function:stdlib.process/test-assert-env-head	function	stdlib/process.tl	1818	1	ordinary	-	-	-
-decl	function:stdlib.process/test-assert-env-list2	function	stdlib/process.tl	1827	1	ordinary	-	-	-
-decl	function:stdlib.process/test-assert-i64-eq	function	stdlib/process.tl	1808	1	ordinary	-	-	-
-decl	function:stdlib.process/test-assert-string-eq	function	stdlib/process.tl	1812	1	ordinary	-	-	-
-decl	function:stdlib.process/test-env-dense-api	function	stdlib/process.tl	1841	1	ordinary	-	-	-
-decl	function:stdlib.process/test-fail	function	stdlib/process.tl	1797	1	ordinary	-	-	-
+decl	function:stdlib.process/terminate-and-wait-capture	function	stdlib/process.tl	1801	1	ordinary	-	-	-
+decl	function:stdlib.process/test-assert	function	stdlib/process.tl	1817	1	ordinary	-	-	-
+decl	function:stdlib.process/test-assert-env-head	function	stdlib/process.tl	1833	1	ordinary	-	-	-
+decl	function:stdlib.process/test-assert-env-list2	function	stdlib/process.tl	1842	1	ordinary	-	-	-
+decl	function:stdlib.process/test-assert-i64-eq	function	stdlib/process.tl	1823	1	ordinary	-	-	-
+decl	function:stdlib.process/test-assert-string-eq	function	stdlib/process.tl	1827	1	ordinary	-	-	-
+decl	function:stdlib.process/test-env-dense-api	function	stdlib/process.tl	1856	1	ordinary	-	-	-
+decl	function:stdlib.process/test-fail	function	stdlib/process.tl	1812	1	ordinary	-	-	-
 decl	function:stdlib.process/wait	function	stdlib/process.tl	1477	1	ordinary	-	-	-
 decl	function:stdlib.process/wait-for	function	stdlib/process.tl	1487	1	ordinary	-	-	-
-decl	function:stdlib.process/wait-for-capture	function	stdlib/process.tl	1769	1	ordinary	-	-	-
+decl	function:stdlib.process/wait-for-capture	function	stdlib/process.tl	1784	1	ordinary	-	-	-
 decl	function:stdlib.process/windows-path-separator?	function	stdlib/process.tl	1160	1	ordinary	-	-	-
 decl	struct:stdlib.process/ProcessCaptureLimits	struct	stdlib/process.tl	179	1	ordinary	-	-	-
 decl	struct:stdlib.process/ProcessCapturedOutput	struct	stdlib/process.tl	246	1	ordinary	-	-	-
@@ -535,11 +538,11 @@ decl	struct:stdlib.process/ProcessEnvStep	struct	stdlib/process.tl	106	1	ordinar
 decl	struct:stdlib.process/ProcessEnvVec	struct	stdlib/process.tl	93	1	ordinary	-	-	-
 decl	struct:stdlib.process/ProcessMaybeStringInfo	struct	stdlib/process.tl	114	1	ordinary	-	-	-
 decl	struct:stdlib.process/ProcessOutput	struct	stdlib/process.tl	147	1	ordinary	-	-	-
-decl	struct:stdlib.process/ProcessSealedImage	struct	stdlib/process.tl	1573	1	ordinary	-	-	-
+decl	struct:stdlib.process/ProcessSealedImage	struct	stdlib/process.tl	1574	1	ordinary	-	-	-
 decl	struct:stdlib.process/ProcessStringList	struct	stdlib/process.tl	45	1	ordinary	-	-	-
 decl	struct:stdlib.process/ProcessStringStep	struct	stdlib/process.tl	99	1	ordinary	-	-	-
 decl	value:stdlib.process/process-exact-env-max-bytes	value	stdlib/process.tl	133	1	ordinary	-	-	-
-decl	value:stdlib.process/process-image-max-read-bytes	value	stdlib/process.tl	1598	1	ordinary	-	-	-
+decl	value:stdlib.process/process-image-max-read-bytes	value	stdlib/process.tl	1599	1	ordinary	-	-	-
 decl	value:stdlib.process/process-linux-exec-string-max-bytes	value	stdlib/process.tl	128	1	ordinary	-	-	-
 decl	value:stdlib.process/process-storage-max-count	value	stdlib/process.tl	64	1	ordinary	-	-	-
 decl	value:stdlib.process/process-storage-max-string-bytes	value	stdlib/process.tl	69	1	ordinary	-	-	-
@@ -768,6 +771,7 @@ operation	function:stdlib.process/seal-image	surface:=
 operation	function:stdlib.process/seal-image	surface:cast
 operation	function:stdlib.process/seal-image	surface:if
 operation	function:stdlib.process/seal-image	surface:unsafe
+operation	function:stdlib.process/sealed-image-names-path?	surface:unsafe
 operation	function:stdlib.process/sealed-image-read	surface:<
 operation	function:stdlib.process/sealed-image-read	surface:>
 operation	function:stdlib.process/sealed-image-read	surface:if
@@ -776,6 +780,7 @@ operation	function:stdlib.process/start	surface:if
 operation	function:stdlib.process/start	surface:unsafe
 operation	function:stdlib.process/start-bounded-image	surface:begin
 operation	function:stdlib.process/start-bounded-image	surface:if
+operation	function:stdlib.process/start-bounded-image	surface:not
 operation	function:stdlib.process/start-bounded-image	surface:unsafe
 operation	function:stdlib.process/start-contained	surface:if
 operation	function:stdlib.process/start-contained	surface:unsafe
@@ -2523,6 +2528,7 @@ reaches-operation	function:stdlib.process/seal-image	surface:string-length
 reaches-operation	function:stdlib.process/seal-image	surface:syscall
 reaches-operation	function:stdlib.process/seal-image	surface:unsafe
 reaches-operation	function:stdlib.process/seal-image	surface:while
+reaches-operation	function:stdlib.process/sealed-image-names-path?	surface:unsafe
 reaches-operation	function:stdlib.process/sealed-image-read	surface:!=
 reaches-operation	function:stdlib.process/sealed-image-read	surface:*
 reaches-operation	function:stdlib.process/sealed-image-read	surface:+
@@ -3335,6 +3341,7 @@ scc	function:stdlib.process/runtime-env	function:stdlib.process/runtime-env
 scc	function:stdlib.process/runtime-env-from	function:stdlib.process/runtime-env-from
 scc	function:stdlib.process/runtime-maybe-string	function:stdlib.process/runtime-maybe-string
 scc	function:stdlib.process/seal-image	function:stdlib.process/seal-image
+scc	function:stdlib.process/sealed-image-names-path?	function:stdlib.process/sealed-image-names-path?
 scc	function:stdlib.process/sealed-image-read	function:stdlib.process/sealed-image-read
 scc	function:stdlib.process/start	function:stdlib.process/start
 scc	function:stdlib.process/start-bounded	function:stdlib.process/start-bounded
@@ -3453,6 +3460,7 @@ unsafe-declaration-path	function:stdlib.process/runtime-command-env	present
 unsafe-declaration-path	function:stdlib.process/runtime-env	present
 unsafe-declaration-path	function:stdlib.process/runtime-env-from	present
 unsafe-declaration-path	function:stdlib.process/seal-image	present
+unsafe-declaration-path	function:stdlib.process/sealed-image-names-path?	present
 unsafe-declaration-path	function:stdlib.process/sealed-image-read	present
 unsafe-declaration-path	function:stdlib.process/start	present
 unsafe-declaration-path	function:stdlib.process/start-bounded	present
@@ -3520,6 +3528,7 @@ blocked-call-closure	function:stdlib.process/runtime-command-env	unknown
 blocked-call-closure	function:stdlib.process/runtime-env	unknown
 blocked-call-closure	function:stdlib.process/runtime-env-from	unknown
 blocked-call-closure	function:stdlib.process/seal-image	unknown
+blocked-call-closure	function:stdlib.process/sealed-image-names-path?	unknown
 blocked-call-closure	function:stdlib.process/start	unknown
 blocked-call-closure	function:stdlib.process/start-bounded	unknown
 blocked-call-closure	function:stdlib.process/start-bounded-image	unknown
@@ -3747,6 +3756,7 @@ call	function:stdlib.process/seal-image	function:stdlib.process/image-failure-pu
 call	function:stdlib.process/seal-image	function:stdlib.process_runtime/image-seal
 call	function:stdlib.process/seal-image	function:stdlib.string/contains-char
 call	function:stdlib.process/seal-image	function:stdlib.string/copy
+call	function:stdlib.process/sealed-image-names-path?	function:stdlib.process_runtime/image-path-current?
 call	function:stdlib.process/sealed-image-read	function:stdlib.process/image-code-text
 call	function:stdlib.process/sealed-image-read	function:stdlib.process_runtime/image-read
 call	function:stdlib.process/start	function:stdlib.process/child-error-public
@@ -3767,6 +3777,7 @@ call	function:stdlib.process/start-bounded-image	function:stdlib.process/error-f
 call	function:stdlib.process/start-bounded-image	function:stdlib.process/maybe-string-info
 call	function:stdlib.process/start-bounded-image	function:stdlib.process/maybe-string-info-present?
 call	function:stdlib.process/start-bounded-image	function:stdlib.process/runtime-command
+call	function:stdlib.process/start-bounded-image	function:stdlib.process/sealed-image-names-path?
 call	function:stdlib.process/start-bounded-image	function:stdlib.process_runtime/start-contained-command
 call	function:stdlib.process/start-bounded-image	function:stdlib.string/eq
 call	function:stdlib.process/start-contained	function:stdlib.process/child-error-public
@@ -3830,14 +3841,14 @@ decl	enum:stdlib.process/ProcessCaptureWaitResult	enum	stdlib/process.tl	271	1	o
 decl	enum:stdlib.process/ProcessEnvPolicy	enum	stdlib/process.tl	121	1	ordinary	-	-	-
 decl	enum:stdlib.process/ProcessError	enum	stdlib/process.tl	168	1	ordinary	-	-	-
 decl	enum:stdlib.process/ProcessImageFailure	enum	stdlib/process.tl	1554	1	ordinary	-	-	-
-decl	enum:stdlib.process/ProcessImageReadResult	enum	stdlib/process.tl	1592	1	ordinary	-	-	-
+decl	enum:stdlib.process/ProcessImageReadResult	enum	stdlib/process.tl	1593	1	ordinary	-	-	-
 decl	enum:stdlib.process/ProcessMaybeString	enum	stdlib/process.tl	49	1	ordinary	-	-	-
 decl	enum:stdlib.process/ProcessWaitResult	enum	stdlib/process.tl	236	1	ordinary	-	-	-
 decl	enum:stdlib.process/ResultProcessCaptureLimits	enum	stdlib/process.tl	185	1	ordinary	-	-	-
 decl	enum:stdlib.process/ResultProcessChild	enum	stdlib/process.tl	228	1	ordinary	-	-	-
 decl	enum:stdlib.process/ResultProcessOutput	enum	stdlib/process.tl	222	1	ordinary	-	-	-
-decl	enum:stdlib.process/ResultProcessSealedImage	enum	stdlib/process.tl	1585	1	ordinary	-	-	-
-decl	function:stdlib.process/apply-capture-limits	function	stdlib/process.tl	1705	1	ordinary	-	-	-
+decl	enum:stdlib.process/ResultProcessSealedImage	enum	stdlib/process.tl	1586	1	ordinary	-	-	-
+decl	function:stdlib.process/apply-capture-limits	function	stdlib/process.tl	1720	1	ordinary	-	-	-
 decl	function:stdlib.process/args-append	function	stdlib/process.tl	442	1	ordinary	-	-	-
 decl	function:stdlib.process/args-cons	function	stdlib/process.tl	425	1	ordinary	-	-	-
 decl	function:stdlib.process/args-copy-into	function	stdlib/process.tl	411	1	ordinary	-	-	-
@@ -3851,8 +3862,8 @@ decl	function:stdlib.process/args-validation-error-from	function	stdlib/process.
 decl	function:stdlib.process/capture-failure-from-runtime	function	stdlib/process.tl	1515	1	ordinary	-	-	-
 decl	function:stdlib.process/capture-limits	function	stdlib/process.tl	192	1	ordinary	-	-	-
 decl	function:stdlib.process/capture-sizes	function	stdlib/process.tl	1536	1	ordinary	-	-	-
-decl	function:stdlib.process/capture-wait-from-runtime	function	stdlib/process.tl	1747	1	ordinary	-	-	-
-decl	function:stdlib.process/captured-output-from-runtime	function	stdlib/process.tl	1742	1	ordinary	-	-	-
+decl	function:stdlib.process/capture-wait-from-runtime	function	stdlib/process.tl	1762	1	ordinary	-	-	-
+decl	function:stdlib.process/captured-output-from-runtime	function	stdlib/process.tl	1757	1	ordinary	-	-	-
 decl	function:stdlib.process/child-error-public	function	stdlib/process.tl	1275	1	ordinary	-	-	-
 decl	function:stdlib.process/child-from-runtime	function	stdlib/process.tl	1377	1	ordinary	-	-	-
 decl	function:stdlib.process/child-ok-public	function	stdlib/process.tl	1271	1	ordinary	-	-	-
@@ -3932,8 +3943,8 @@ decl	function:stdlib.process/error-spawn-failed?	function	stdlib/process.tl	998	
 decl	function:stdlib.process/error-unsupported?	function	stdlib/process.tl	1010	1	ordinary	-	-	-
 decl	function:stdlib.process/error-wait-failed?	function	stdlib/process.tl	1004	1	ordinary	-	-	-
 decl	function:stdlib.process/executable-path-absolute?	function	stdlib/process.tl	1143	1	ordinary	-	-	-
-decl	function:stdlib.process/image-code-text	function	stdlib/process.tl	1602	1	ordinary	-	-	-
-decl	function:stdlib.process/image-failure-public	function	stdlib/process.tl	1610	1	ordinary	-	-	-
+decl	function:stdlib.process/image-code-text	function	stdlib/process.tl	1603	1	ordinary	-	-	-
+decl	function:stdlib.process/image-failure-public	function	stdlib/process.tl	1611	1	ordinary	-	-	-
 decl	function:stdlib.process/inherit	function	stdlib/process.tl	1419	1	ordinary	-	-	-
 decl	function:stdlib.process/linux-exec-args-error	function	stdlib/process.tl	1165	1	ordinary	-	-	-
 decl	function:stdlib.process/linux-exec-env-error	function	stdlib/process.tl	1186	1	ordinary	-	-	-
@@ -3953,7 +3964,7 @@ decl	function:stdlib.process/output-with-creation-mask	function	stdlib/process.t
 decl	function:stdlib.process/process-checked-count-add	function	stdlib/process.tl	80	1	ordinary	-	-	-
 decl	function:stdlib.process/process-child-authority-cleanup	function	stdlib/process.tl	154	1	ordinary	-	-	-
 decl	function:stdlib.process/process-count-min	function	stdlib/process.tl	73	1	ordinary	-	-	-
-decl	function:stdlib.process/process-sealed-image-handle-cleanup	function	stdlib/process.tl	1580	1	ordinary	-	-	-
+decl	function:stdlib.process/process-sealed-image-handle-cleanup	function	stdlib/process.tl	1581	1	ordinary	-	-	-
 decl	function:stdlib.process/result-child-normalize	function	stdlib/process.tl	897	1	ordinary	-	-	-
 decl	function:stdlib.process/result-error-message-or	function	stdlib/process.tl	953	1	ordinary	-	-	-
 decl	function:stdlib.process/result-invalid-command?	function	stdlib/process.tl	947	1	ordinary	-	-	-
@@ -3970,13 +3981,14 @@ decl	function:stdlib.process/runtime-command-env	function	stdlib/process.tl	1329
 decl	function:stdlib.process/runtime-env	function	stdlib/process.tl	1319	1	ordinary	-	-	-
 decl	function:stdlib.process/runtime-env-from	function	stdlib/process.tl	1304	1	ordinary	-	-	-
 decl	function:stdlib.process/runtime-maybe-string	function	stdlib/process.tl	1323	1	ordinary	-	-	-
-decl	function:stdlib.process/seal-image	function	stdlib/process.tl	1635	1	ordinary	-	-	-
-decl	function:stdlib.process/sealed-image-read	function	stdlib/process.tl	1654	1	ordinary	-	-	-
+decl	function:stdlib.process/seal-image	function	stdlib/process.tl	1636	1	ordinary	-	-	-
+decl	function:stdlib.process/sealed-image-names-path?	function	stdlib/process.tl	1674	1	ordinary	-	-	-
+decl	function:stdlib.process/sealed-image-read	function	stdlib/process.tl	1655	1	ordinary	-	-	-
 decl	function:stdlib.process/start	function	stdlib/process.tl	1442	1	ordinary	-	-	-
 decl	function:stdlib.process/start-bounded	function	stdlib/process.tl	1547	1	ordinary	-	-	-
-decl	function:stdlib.process/start-bounded-image	function	stdlib/process.tl	1676	1	ordinary	-	-	-
+decl	function:stdlib.process/start-bounded-image	function	stdlib/process.tl	1687	1	ordinary	-	-	-
 decl	function:stdlib.process/start-contained	function	stdlib/process.tl	1463	1	ordinary	-	-	-
-decl	function:stdlib.process/start-test-harness	function	stdlib/process.tl	1726	3	unsafe	-	-	-
+decl	function:stdlib.process/start-test-harness	function	stdlib/process.tl	1741	3	unsafe	-	-	-
 decl	function:stdlib.process/stdin-string	function	stdlib/process.tl	639	1	ordinary	-	-	-
 decl	function:stdlib.process/string-contains-char?	function	stdlib/process.tl	496	1	ordinary	-	-	-
 decl	function:stdlib.process/string-step	function	stdlib/process.tl	281	1	ordinary	-	-	-
@@ -3985,17 +3997,17 @@ decl	function:stdlib.process/string-step-rest	function	stdlib/process.tl	309	1	o
 decl	function:stdlib.process/string-step-value	function	stdlib/process.tl	304	1	ordinary	-	-	-
 decl	function:stdlib.process/success?	function	stdlib/process.tl	887	1	ordinary	-	-	-
 decl	function:stdlib.process/terminate-and-wait	function	stdlib/process.tl	1508	1	ordinary	-	-	-
-decl	function:stdlib.process/terminate-and-wait-capture	function	stdlib/process.tl	1786	1	ordinary	-	-	-
-decl	function:stdlib.process/test-assert	function	stdlib/process.tl	1802	1	ordinary	-	-	-
-decl	function:stdlib.process/test-assert-env-head	function	stdlib/process.tl	1818	1	ordinary	-	-	-
-decl	function:stdlib.process/test-assert-env-list2	function	stdlib/process.tl	1827	1	ordinary	-	-	-
-decl	function:stdlib.process/test-assert-i64-eq	function	stdlib/process.tl	1808	1	ordinary	-	-	-
-decl	function:stdlib.process/test-assert-string-eq	function	stdlib/process.tl	1812	1	ordinary	-	-	-
-decl	function:stdlib.process/test-env-dense-api	function	stdlib/process.tl	1841	1	ordinary	-	-	-
-decl	function:stdlib.process/test-fail	function	stdlib/process.tl	1797	1	ordinary	-	-	-
+decl	function:stdlib.process/terminate-and-wait-capture	function	stdlib/process.tl	1801	1	ordinary	-	-	-
+decl	function:stdlib.process/test-assert	function	stdlib/process.tl	1817	1	ordinary	-	-	-
+decl	function:stdlib.process/test-assert-env-head	function	stdlib/process.tl	1833	1	ordinary	-	-	-
+decl	function:stdlib.process/test-assert-env-list2	function	stdlib/process.tl	1842	1	ordinary	-	-	-
+decl	function:stdlib.process/test-assert-i64-eq	function	stdlib/process.tl	1823	1	ordinary	-	-	-
+decl	function:stdlib.process/test-assert-string-eq	function	stdlib/process.tl	1827	1	ordinary	-	-	-
+decl	function:stdlib.process/test-env-dense-api	function	stdlib/process.tl	1856	1	ordinary	-	-	-
+decl	function:stdlib.process/test-fail	function	stdlib/process.tl	1812	1	ordinary	-	-	-
 decl	function:stdlib.process/wait	function	stdlib/process.tl	1477	1	ordinary	-	-	-
 decl	function:stdlib.process/wait-for	function	stdlib/process.tl	1487	1	ordinary	-	-	-
-decl	function:stdlib.process/wait-for-capture	function	stdlib/process.tl	1769	1	ordinary	-	-	-
+decl	function:stdlib.process/wait-for-capture	function	stdlib/process.tl	1784	1	ordinary	-	-	-
 decl	function:stdlib.process/windows-path-separator?	function	stdlib/process.tl	1160	1	ordinary	-	-	-
 decl	struct:stdlib.process/ProcessCaptureLimits	struct	stdlib/process.tl	179	1	ordinary	-	-	-
 decl	struct:stdlib.process/ProcessCapturedOutput	struct	stdlib/process.tl	246	1	ordinary	-	-	-
@@ -4006,11 +4018,11 @@ decl	struct:stdlib.process/ProcessEnvStep	struct	stdlib/process.tl	106	1	ordinar
 decl	struct:stdlib.process/ProcessEnvVec	struct	stdlib/process.tl	93	1	ordinary	-	-	-
 decl	struct:stdlib.process/ProcessMaybeStringInfo	struct	stdlib/process.tl	114	1	ordinary	-	-	-
 decl	struct:stdlib.process/ProcessOutput	struct	stdlib/process.tl	147	1	ordinary	-	-	-
-decl	struct:stdlib.process/ProcessSealedImage	struct	stdlib/process.tl	1573	1	ordinary	-	-	-
+decl	struct:stdlib.process/ProcessSealedImage	struct	stdlib/process.tl	1574	1	ordinary	-	-	-
 decl	struct:stdlib.process/ProcessStringList	struct	stdlib/process.tl	45	1	ordinary	-	-	-
 decl	struct:stdlib.process/ProcessStringStep	struct	stdlib/process.tl	99	1	ordinary	-	-	-
 decl	value:stdlib.process/process-exact-env-max-bytes	value	stdlib/process.tl	133	1	ordinary	-	-	-
-decl	value:stdlib.process/process-image-max-read-bytes	value	stdlib/process.tl	1598	1	ordinary	-	-	-
+decl	value:stdlib.process/process-image-max-read-bytes	value	stdlib/process.tl	1599	1	ordinary	-	-	-
 decl	value:stdlib.process/process-linux-exec-string-max-bytes	value	stdlib/process.tl	128	1	ordinary	-	-	-
 decl	value:stdlib.process/process-storage-max-count	value	stdlib/process.tl	64	1	ordinary	-	-	-
 decl	value:stdlib.process/process-storage-max-string-bytes	value	stdlib/process.tl	69	1	ordinary	-	-	-
@@ -4240,6 +4252,7 @@ operation	function:stdlib.process/seal-image	surface:=
 operation	function:stdlib.process/seal-image	surface:cast
 operation	function:stdlib.process/seal-image	surface:if
 operation	function:stdlib.process/seal-image	surface:unsafe
+operation	function:stdlib.process/sealed-image-names-path?	surface:unsafe
 operation	function:stdlib.process/sealed-image-read	surface:<
 operation	function:stdlib.process/sealed-image-read	surface:>
 operation	function:stdlib.process/sealed-image-read	surface:if
@@ -6039,6 +6052,23 @@ reaches-operation	function:stdlib.process/seal-image	surface:string-from-bytes
 reaches-operation	function:stdlib.process/seal-image	surface:string-length
 reaches-operation	function:stdlib.process/seal-image	surface:unsafe
 reaches-operation	function:stdlib.process/seal-image	surface:while
+reaches-operation	function:stdlib.process/sealed-image-names-path?	surface:!=
+reaches-operation	function:stdlib.process/sealed-image-names-path?	surface:+
+reaches-operation	function:stdlib.process/sealed-image-names-path?	surface:=
+reaches-operation	function:stdlib.process/sealed-image-names-path?	surface:__tl_array-data
+reaches-operation	function:stdlib.process/sealed-image-names-path?	surface:__tl_array-set!
+reaches-operation	function:stdlib.process/sealed-image-names-path?	surface:__tl_make-array
+reaches-operation	function:stdlib.process/sealed-image-names-path?	surface:array-ref
+reaches-operation	function:stdlib.process/sealed-image-names-path?	surface:begin
+reaches-operation	function:stdlib.process/sealed-image-names-path?	surface:cast
+reaches-operation	function:stdlib.process/sealed-image-names-path?	surface:if
+reaches-operation	function:stdlib.process/sealed-image-names-path?	surface:make-array
+reaches-operation	function:stdlib.process/sealed-image-names-path?	surface:ptr-addr-of
+reaches-operation	function:stdlib.process/sealed-image-names-path?	surface:ptr-cast
+reaches-operation	function:stdlib.process/sealed-image-names-path?	surface:ptr-offset
+reaches-operation	function:stdlib.process/sealed-image-names-path?	surface:string-data
+reaches-operation	function:stdlib.process/sealed-image-names-path?	surface:string-length
+reaches-operation	function:stdlib.process/sealed-image-names-path?	surface:unsafe
 reaches-operation	function:stdlib.process/sealed-image-read	surface:*
 reaches-operation	function:stdlib.process/sealed-image-read	surface:+
 reaches-operation	function:stdlib.process/sealed-image-read	surface:-
@@ -6852,6 +6882,7 @@ scc	function:stdlib.process/runtime-env	function:stdlib.process/runtime-env
 scc	function:stdlib.process/runtime-env-from	function:stdlib.process/runtime-env-from
 scc	function:stdlib.process/runtime-maybe-string	function:stdlib.process/runtime-maybe-string
 scc	function:stdlib.process/seal-image	function:stdlib.process/seal-image
+scc	function:stdlib.process/sealed-image-names-path?	function:stdlib.process/sealed-image-names-path?
 scc	function:stdlib.process/sealed-image-read	function:stdlib.process/sealed-image-read
 scc	function:stdlib.process/start	function:stdlib.process/start
 scc	function:stdlib.process/start-bounded	function:stdlib.process/start-bounded
@@ -6969,6 +7000,7 @@ unsafe-declaration-path	function:stdlib.process/runtime-command-env	present
 unsafe-declaration-path	function:stdlib.process/runtime-env	present
 unsafe-declaration-path	function:stdlib.process/runtime-env-from	present
 unsafe-declaration-path	function:stdlib.process/seal-image	present
+unsafe-declaration-path	function:stdlib.process/sealed-image-names-path?	present
 unsafe-declaration-path	function:stdlib.process/sealed-image-read	present
 unsafe-declaration-path	function:stdlib.process/start	present
 unsafe-declaration-path	function:stdlib.process/start-bounded	present

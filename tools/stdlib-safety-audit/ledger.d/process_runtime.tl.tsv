@@ -672,11 +672,12 @@ decl	function:stdlib.process_runtime/env-policy-error	function	stdlib/process_ru
 decl	function:stdlib.process_runtime/env-unset-cons	function	stdlib/process_runtime.tl	700	1	ordinary	-	-	-
 decl	function:stdlib.process_runtime/env-windows-order	function	stdlib/process_runtime.tl	1474	1	ordinary	-	-	-
 decl	function:stdlib.process_runtime/finish-bounded-child-output	function	stdlib/process_runtime.tl	8788	3	unsafe	-	-	-
-decl	function:stdlib.process_runtime/image-close	function	stdlib/process_runtime.tl	9559	3	unsafe	-	-	-
+decl	function:stdlib.process_runtime/image-close	function	stdlib/process_runtime.tl	9626	3	unsafe	-	-	-
 decl	function:stdlib.process_runtime/image-failure	function	stdlib/process_runtime.tl	9038	1	ordinary	-	-	-
-decl	function:stdlib.process_runtime/image-read	function	stdlib/process_runtime.tl	9527	3	unsafe	-	-	-
+decl	function:stdlib.process_runtime/image-path-current?	function	stdlib/process_runtime.tl	9586	3	unsafe	-	-	-
+decl	function:stdlib.process_runtime/image-read	function	stdlib/process_runtime.tl	9529	3	unsafe	-	-	-
 decl	function:stdlib.process_runtime/image-script-prefix?	function	stdlib/process_runtime.tl	9042	1	ordinary	-	-	-
-decl	function:stdlib.process_runtime/image-seal	function	stdlib/process_runtime.tl	9517	3	unsafe	-	-	-
+decl	function:stdlib.process_runtime/image-seal	function	stdlib/process_runtime.tl	9519	3	unsafe	-	-	-
 decl	function:stdlib.process_runtime/inherited-overridden?	function	stdlib/process_runtime.tl	1302	3	unsafe	-	-	-
 decl	function:stdlib.process_runtime/linux-build-argv	function	stdlib/process_runtime.tl	2448	3	unsafe	-	-	-
 decl	function:stdlib.process_runtime/linux-build-envp	function	stdlib/process_runtime.tl	2530	3	unsafe	-	-	-
@@ -809,7 +810,7 @@ decl	function:stdlib.process_runtime/process-runtime-checked-byte-add	function	s
 decl	function:stdlib.process_runtime/process-runtime-checked-count-add	function	stdlib/process_runtime.tl	74	1	ordinary	-	-	-
 decl	function:stdlib.process_runtime/process-runtime-checked-layout-add	function	stdlib/process_runtime.tl	84	1	ordinary	-	-	-
 decl	function:stdlib.process_runtime/process-runtime-child-acquire	function	stdlib/process_runtime.tl	521	3	unsafe	-	-	-
-decl	function:stdlib.process_runtime/process-runtime-child-authority-cleanup	function	stdlib/process_runtime.tl	9575	1	ordinary	-	-	-
+decl	function:stdlib.process_runtime/process-runtime-child-authority-cleanup	function	stdlib/process_runtime.tl	9642	1	ordinary	-	-	-
 decl	function:stdlib.process_runtime/process-runtime-child-authority-identity	function	stdlib/process_runtime.tl	361	1	ordinary	-	-	-
 decl	function:stdlib.process_runtime/process-runtime-child-claim	function	stdlib/process_runtime.tl	602	3	unsafe	-	-	-
 decl	function:stdlib.process_runtime/process-runtime-child-lease	function	stdlib/process_runtime.tl	611	3	unsafe	-	-	-
@@ -5781,6 +5782,7 @@ scc	function:stdlib.process_runtime/env-windows-order	function:stdlib.process_ru
 scc	function:stdlib.process_runtime/finish-bounded-child-output	function:stdlib.process_runtime/finish-bounded-child-output
 scc	function:stdlib.process_runtime/image-close	function:stdlib.process_runtime/image-close
 scc	function:stdlib.process_runtime/image-failure	function:stdlib.process_runtime/image-failure
+scc	function:stdlib.process_runtime/image-path-current?	function:stdlib.process_runtime/image-path-current?
 scc	function:stdlib.process_runtime/image-read	function:stdlib.process_runtime/image-read
 scc	function:stdlib.process_runtime/image-script-prefix?	function:stdlib.process_runtime/image-script-prefix?
 scc	function:stdlib.process_runtime/image-seal	function:stdlib.process_runtime/image-seal
@@ -6121,6 +6123,7 @@ unsafe-declaration-path	function:stdlib.process_runtime/env-entry-cons	present
 unsafe-declaration-path	function:stdlib.process_runtime/env-unset-cons	present
 unsafe-declaration-path	function:stdlib.process_runtime/finish-bounded-child-output	present
 unsafe-declaration-path	function:stdlib.process_runtime/image-close	present
+unsafe-declaration-path	function:stdlib.process_runtime/image-path-current?	present
 unsafe-declaration-path	function:stdlib.process_runtime/image-read	present
 unsafe-declaration-path	function:stdlib.process_runtime/image-seal	present
 unsafe-declaration-path	function:stdlib.process_runtime/inherited-overridden?	present
@@ -6279,6 +6282,7 @@ blocked-call-closure	function:stdlib.process_runtime/env-entry-cons	unknown
 blocked-call-closure	function:stdlib.process_runtime/env-name-fold-compare	unknown
 blocked-call-closure	function:stdlib.process_runtime/env-unset-cons	unknown
 blocked-call-closure	function:stdlib.process_runtime/env-windows-order	unknown
+blocked-call-closure	function:stdlib.process_runtime/image-path-current?	unknown
 blocked-call-closure	function:stdlib.process_runtime/image-seal	unknown
 blocked-call-closure	function:stdlib.process_runtime/linux-build-argv	unknown
 blocked-call-closure	function:stdlib.process_runtime/linux-build-envp	unknown
@@ -6368,6 +6372,10 @@ call	function:stdlib.process_runtime/finish-bounded-child-output	function:stdlib
 call	function:stdlib.process_runtime/finish-bounded-child-output	function:stdlib.process_runtime/windows-close-captures
 call	function:stdlib.process_runtime/finish-bounded-child-output	function:stdlib.process_runtime/windows-failure-error
 call	function:stdlib.process_runtime/image-close	extern:stdlib.process_runtime/win-close-handle
+call	function:stdlib.process_runtime/image-path-current?	extern:stdlib.process_runtime/win-close-handle
+call	function:stdlib.process_runtime/image-path-current?	extern:stdlib.process_runtime/win-create-file
+call	function:stdlib.process_runtime/image-path-current?	function:stdlib.io/c-string
+call	function:stdlib.process_runtime/image-path-current?	function:stdlib.process_runtime/windows-file-id?
 call	function:stdlib.process_runtime/image-read	function:stdlib.byte_buf/from-array-prefix
 call	function:stdlib.process_runtime/image-read	function:stdlib.process_runtime/windows-image-read-at
 call	function:stdlib.process_runtime/image-seal	function:stdlib.process_runtime/windows-image-seal
@@ -6702,6 +6710,7 @@ call	function:stdlib.process_runtime/windows-failure-error	function:stdlib.strin
 call	function:stdlib.process_runtime/windows-failure-error	function:stdlib.string/concat5
 call	function:stdlib.process_runtime/windows-failure-error	function:stdlib.string/copy
 call	function:stdlib.process_runtime/windows-failure-error	function:stdlib.string/int->string
+call	function:stdlib.process_runtime/windows-file-id?	extern:stdlib.process_runtime/win-get-file-id-info
 call	function:stdlib.process_runtime/windows-final-path-names?	function:stdlib.process_runtime/env-name-fold-byte
 call	function:stdlib.process_runtime/windows-final-path-names?	function:stdlib.process_runtime/windows-final-unit
 call	function:stdlib.process_runtime/windows-final-path-names?	function:stdlib.process_runtime/windows-path-unit
@@ -6950,6 +6959,7 @@ decl	extern:stdlib.process_runtime/win-free-environment-strings	extern	stdlib/pr
 decl	extern:stdlib.process_runtime/win-get-current-process	extern	stdlib/process_runtime.tl	1200	5	unsafe	-	-	-
 decl	extern:stdlib.process_runtime/win-get-environment-strings	extern	stdlib/process_runtime.tl	1050	5	unsafe	-	-	-
 decl	extern:stdlib.process_runtime/win-get-exit-code	extern	stdlib/process_runtime.tl	1147	5	unsafe	-	-	-
+decl	extern:stdlib.process_runtime/win-get-file-id-info	extern	stdlib/process_runtime.tl	9563	5	unsafe	-	-	-
 decl	extern:stdlib.process_runtime/win-get-file-size-ex	extern	stdlib/process_runtime.tl	3743	5	unsafe	-	-	-
 decl	extern:stdlib.process_runtime/win-get-final-path-name	extern	stdlib/process_runtime.tl	9375	5	unsafe	-	-	-
 decl	extern:stdlib.process_runtime/win-get-last-error	extern	stdlib/process_runtime.tl	1060	5	unsafe	-	-	-
@@ -7026,11 +7036,12 @@ decl	function:stdlib.process_runtime/env-policy-error	function	stdlib/process_ru
 decl	function:stdlib.process_runtime/env-unset-cons	function	stdlib/process_runtime.tl	700	1	ordinary	-	-	-
 decl	function:stdlib.process_runtime/env-windows-order	function	stdlib/process_runtime.tl	1474	1	ordinary	-	-	-
 decl	function:stdlib.process_runtime/finish-bounded-child-output	function	stdlib/process_runtime.tl	8788	3	unsafe	-	-	-
-decl	function:stdlib.process_runtime/image-close	function	stdlib/process_runtime.tl	9559	3	unsafe	-	-	-
+decl	function:stdlib.process_runtime/image-close	function	stdlib/process_runtime.tl	9626	3	unsafe	-	-	-
 decl	function:stdlib.process_runtime/image-failure	function	stdlib/process_runtime.tl	9038	1	ordinary	-	-	-
-decl	function:stdlib.process_runtime/image-read	function	stdlib/process_runtime.tl	9527	3	unsafe	-	-	-
+decl	function:stdlib.process_runtime/image-path-current?	function	stdlib/process_runtime.tl	9586	3	unsafe	-	-	-
+decl	function:stdlib.process_runtime/image-read	function	stdlib/process_runtime.tl	9529	3	unsafe	-	-	-
 decl	function:stdlib.process_runtime/image-script-prefix?	function	stdlib/process_runtime.tl	9042	1	ordinary	-	-	-
-decl	function:stdlib.process_runtime/image-seal	function	stdlib/process_runtime.tl	9517	3	unsafe	-	-	-
+decl	function:stdlib.process_runtime/image-seal	function	stdlib/process_runtime.tl	9519	3	unsafe	-	-	-
 decl	function:stdlib.process_runtime/inherited-overridden?	function	stdlib/process_runtime.tl	1302	3	unsafe	-	-	-
 decl	function:stdlib.process_runtime/linux-build-argv	function	stdlib/process_runtime.tl	2448	3	unsafe	-	-	-
 decl	function:stdlib.process_runtime/linux-build-envp	function	stdlib/process_runtime.tl	2530	3	unsafe	-	-	-
@@ -7128,7 +7139,7 @@ decl	function:stdlib.process_runtime/process-runtime-checked-byte-add	function	s
 decl	function:stdlib.process_runtime/process-runtime-checked-count-add	function	stdlib/process_runtime.tl	74	1	ordinary	-	-	-
 decl	function:stdlib.process_runtime/process-runtime-checked-layout-add	function	stdlib/process_runtime.tl	84	1	ordinary	-	-	-
 decl	function:stdlib.process_runtime/process-runtime-child-acquire	function	stdlib/process_runtime.tl	521	3	unsafe	-	-	-
-decl	function:stdlib.process_runtime/process-runtime-child-authority-cleanup	function	stdlib/process_runtime.tl	9575	1	ordinary	-	-	-
+decl	function:stdlib.process_runtime/process-runtime-child-authority-cleanup	function	stdlib/process_runtime.tl	9642	1	ordinary	-	-	-
 decl	function:stdlib.process_runtime/process-runtime-child-authority-identity	function	stdlib/process_runtime.tl	361	1	ordinary	-	-	-
 decl	function:stdlib.process_runtime/process-runtime-child-claim	function	stdlib/process_runtime.tl	602	3	unsafe	-	-	-
 decl	function:stdlib.process_runtime/process-runtime-child-lease	function	stdlib/process_runtime.tl	611	3	unsafe	-	-	-
@@ -7200,6 +7211,7 @@ decl	function:stdlib.process_runtime/windows-duplicate-standard-handle	function	
 decl	function:stdlib.process_runtime/windows-exit-dword->status	function	stdlib/process_runtime.tl	1151	3	ordinary	-	-	-
 decl	function:stdlib.process_runtime/windows-fail	function	stdlib/process_runtime.tl	6069	3	ordinary	-	-	-
 decl	function:stdlib.process_runtime/windows-failure-error	function	stdlib/process_runtime.tl	6103	3	ordinary	-	-	-
+decl	function:stdlib.process_runtime/windows-file-id?	function	stdlib/process_runtime.tl	9573	5	unsafe	-	-	-
 decl	function:stdlib.process_runtime/windows-final-path-names?	function	stdlib/process_runtime.tl	9410	3	ordinary	-	-	-
 decl	function:stdlib.process_runtime/windows-final-unit	function	stdlib/process_runtime.tl	9384	3	ordinary	-	-	-
 decl	function:stdlib.process_runtime/windows-finalize-contained	function	stdlib/process_runtime.tl	8237	5	unsafe	-	-	-
@@ -7209,7 +7221,7 @@ decl	function:stdlib.process_runtime/windows-finish-job-drain	function	stdlib/pr
 decl	function:stdlib.process_runtime/windows-free-job-members	function	stdlib/process_runtime.tl	7343	5	unsafe	-	-	-
 decl	function:stdlib.process_runtime/windows-free-stdin	function	stdlib/process_runtime.tl	7873	5	unsafe	-	-	-
 decl	function:stdlib.process_runtime/windows-image-read-at	function	stdlib/process_runtime.tl	9346	5	unsafe	-	-	-
-decl	function:stdlib.process_runtime/windows-image-seal	function	stdlib/process_runtime.tl	9460	5	unsafe	-	-	-
+decl	function:stdlib.process_runtime/windows-image-seal	function	stdlib/process_runtime.tl	9462	5	unsafe	-	-	-
 decl	function:stdlib.process_runtime/windows-inheritable-security	function	stdlib/process_runtime.tl	6412	3	ordinary	-	-	-
 decl	function:stdlib.process_runtime/windows-job-member-list	function	stdlib/process_runtime.tl	7230	5	unsafe	-	-	-
 decl	function:stdlib.process_runtime/windows-job-time-left	function	stdlib/process_runtime.tl	7218	5	unsafe	-	-	-
@@ -7377,6 +7389,7 @@ extern-link	extern:stdlib.process_runtime/win-free-environment-strings	FreeEnvir
 extern-link	extern:stdlib.process_runtime/win-get-current-process	GetCurrentProcess
 extern-link	extern:stdlib.process_runtime/win-get-environment-strings	GetEnvironmentStringsA
 extern-link	extern:stdlib.process_runtime/win-get-exit-code	GetExitCodeProcess
+extern-link	extern:stdlib.process_runtime/win-get-file-id-info	GetFileInformationByHandleEx
 extern-link	extern:stdlib.process_runtime/win-get-file-size-ex	GetFileSizeEx
 extern-link	extern:stdlib.process_runtime/win-get-final-path-name	GetFinalPathNameByHandleW
 extern-link	extern:stdlib.process_runtime/win-get-last-error	GetLastError
@@ -7577,6 +7590,14 @@ operation	function:stdlib.process_runtime/image-close	surface:>
 operation	function:stdlib.process_runtime/image-close	surface:begin
 operation	function:stdlib.process_runtime/image-close	surface:if
 operation	function:stdlib.process_runtime/image-close	surface:unsafe
+operation	function:stdlib.process_runtime/image-path-current?	surface:=
+operation	function:stdlib.process_runtime/image-path-current?	surface:__tl_array-data
+operation	function:stdlib.process_runtime/image-path-current?	surface:array-ref
+operation	function:stdlib.process_runtime/image-path-current?	surface:if
+operation	function:stdlib.process_runtime/image-path-current?	surface:make-array
+operation	function:stdlib.process_runtime/image-path-current?	surface:ptr-addr-of
+operation	function:stdlib.process_runtime/image-path-current?	surface:ptr-cast
+operation	function:stdlib.process_runtime/image-path-current?	surface:unsafe
 operation	function:stdlib.process_runtime/image-read	surface:+
 operation	function:stdlib.process_runtime/image-read	surface:-
 operation	function:stdlib.process_runtime/image-read	surface:<
@@ -8192,6 +8213,9 @@ operation	function:stdlib.process_runtime/windows-failure-error	surface:=
 operation	function:stdlib.process_runtime/windows-failure-error	surface:__tl_string_length
 operation	function:stdlib.process_runtime/windows-failure-error	surface:array
 operation	function:stdlib.process_runtime/windows-failure-error	surface:if
+operation	function:stdlib.process_runtime/windows-file-id?	surface:!=
+operation	function:stdlib.process_runtime/windows-file-id?	surface:cast
+operation	function:stdlib.process_runtime/windows-file-id?	surface:unsafe
 operation	function:stdlib.process_runtime/windows-final-path-names?	surface:+
 operation	function:stdlib.process_runtime/windows-final-path-names?	surface:-
 operation	function:stdlib.process_runtime/windows-final-path-names?	surface:<
@@ -8921,6 +8945,23 @@ reaches-operation	function:stdlib.process_runtime/image-close	surface:>
 reaches-operation	function:stdlib.process_runtime/image-close	surface:begin
 reaches-operation	function:stdlib.process_runtime/image-close	surface:if
 reaches-operation	function:stdlib.process_runtime/image-close	surface:unsafe
+reaches-operation	function:stdlib.process_runtime/image-path-current?	surface:!=
+reaches-operation	function:stdlib.process_runtime/image-path-current?	surface:+
+reaches-operation	function:stdlib.process_runtime/image-path-current?	surface:=
+reaches-operation	function:stdlib.process_runtime/image-path-current?	surface:__tl_array-data
+reaches-operation	function:stdlib.process_runtime/image-path-current?	surface:__tl_array-set!
+reaches-operation	function:stdlib.process_runtime/image-path-current?	surface:__tl_make-array
+reaches-operation	function:stdlib.process_runtime/image-path-current?	surface:array-ref
+reaches-operation	function:stdlib.process_runtime/image-path-current?	surface:begin
+reaches-operation	function:stdlib.process_runtime/image-path-current?	surface:cast
+reaches-operation	function:stdlib.process_runtime/image-path-current?	surface:if
+reaches-operation	function:stdlib.process_runtime/image-path-current?	surface:make-array
+reaches-operation	function:stdlib.process_runtime/image-path-current?	surface:ptr-addr-of
+reaches-operation	function:stdlib.process_runtime/image-path-current?	surface:ptr-cast
+reaches-operation	function:stdlib.process_runtime/image-path-current?	surface:ptr-offset
+reaches-operation	function:stdlib.process_runtime/image-path-current?	surface:string-data
+reaches-operation	function:stdlib.process_runtime/image-path-current?	surface:string-length
+reaches-operation	function:stdlib.process_runtime/image-path-current?	surface:unsafe
 reaches-operation	function:stdlib.process_runtime/image-read	surface:+
 reaches-operation	function:stdlib.process_runtime/image-read	surface:-
 reaches-operation	function:stdlib.process_runtime/image-read	surface:<
@@ -10947,6 +10988,9 @@ reaches-operation	function:stdlib.process_runtime/windows-failure-error	surface:
 reaches-operation	function:stdlib.process_runtime/windows-failure-error	surface:string-from-bytes
 reaches-operation	function:stdlib.process_runtime/windows-failure-error	surface:unsafe
 reaches-operation	function:stdlib.process_runtime/windows-failure-error	surface:while
+reaches-operation	function:stdlib.process_runtime/windows-file-id?	surface:!=
+reaches-operation	function:stdlib.process_runtime/windows-file-id?	surface:cast
+reaches-operation	function:stdlib.process_runtime/windows-file-id?	surface:unsafe
 reaches-operation	function:stdlib.process_runtime/windows-final-path-names?	surface:+
 reaches-operation	function:stdlib.process_runtime/windows-final-path-names?	surface:-
 reaches-operation	function:stdlib.process_runtime/windows-final-path-names?	surface:<
@@ -12013,6 +12057,7 @@ scc	extern:stdlib.process_runtime/win-free-environment-strings	extern:stdlib.pro
 scc	extern:stdlib.process_runtime/win-get-current-process	extern:stdlib.process_runtime/win-get-current-process
 scc	extern:stdlib.process_runtime/win-get-environment-strings	extern:stdlib.process_runtime/win-get-environment-strings
 scc	extern:stdlib.process_runtime/win-get-exit-code	extern:stdlib.process_runtime/win-get-exit-code
+scc	extern:stdlib.process_runtime/win-get-file-id-info	extern:stdlib.process_runtime/win-get-file-id-info
 scc	extern:stdlib.process_runtime/win-get-file-size-ex	extern:stdlib.process_runtime/win-get-file-size-ex
 scc	extern:stdlib.process_runtime/win-get-final-path-name	extern:stdlib.process_runtime/win-get-final-path-name
 scc	extern:stdlib.process_runtime/win-get-last-error	extern:stdlib.process_runtime/win-get-last-error
@@ -12091,6 +12136,7 @@ scc	function:stdlib.process_runtime/env-windows-order	function:stdlib.process_ru
 scc	function:stdlib.process_runtime/finish-bounded-child-output	function:stdlib.process_runtime/finish-bounded-child-output
 scc	function:stdlib.process_runtime/image-close	function:stdlib.process_runtime/image-close
 scc	function:stdlib.process_runtime/image-failure	function:stdlib.process_runtime/image-failure
+scc	function:stdlib.process_runtime/image-path-current?	function:stdlib.process_runtime/image-path-current?
 scc	function:stdlib.process_runtime/image-read	function:stdlib.process_runtime/image-read
 scc	function:stdlib.process_runtime/image-script-prefix?	function:stdlib.process_runtime/image-script-prefix?
 scc	function:stdlib.process_runtime/image-seal	function:stdlib.process_runtime/image-seal
@@ -12263,6 +12309,7 @@ scc	function:stdlib.process_runtime/windows-duplicate-standard-handle	function:s
 scc	function:stdlib.process_runtime/windows-exit-dword->status	function:stdlib.process_runtime/windows-exit-dword->status
 scc	function:stdlib.process_runtime/windows-fail	function:stdlib.process_runtime/windows-fail
 scc	function:stdlib.process_runtime/windows-failure-error	function:stdlib.process_runtime/windows-failure-error
+scc	function:stdlib.process_runtime/windows-file-id?	function:stdlib.process_runtime/windows-file-id?
 scc	function:stdlib.process_runtime/windows-final-path-names?	function:stdlib.process_runtime/windows-final-path-names?
 scc	function:stdlib.process_runtime/windows-final-unit	function:stdlib.process_runtime/windows-final-unit
 scc	function:stdlib.process_runtime/windows-finalize-contained	function:stdlib.process_runtime/windows-finalize-contained
@@ -12453,6 +12500,7 @@ unsafe-declaration-path	extern:stdlib.process_runtime/win-free-environment-strin
 unsafe-declaration-path	extern:stdlib.process_runtime/win-get-current-process	present
 unsafe-declaration-path	extern:stdlib.process_runtime/win-get-environment-strings	present
 unsafe-declaration-path	extern:stdlib.process_runtime/win-get-exit-code	present
+unsafe-declaration-path	extern:stdlib.process_runtime/win-get-file-id-info	present
 unsafe-declaration-path	extern:stdlib.process_runtime/win-get-file-size-ex	present
 unsafe-declaration-path	extern:stdlib.process_runtime/win-get-final-path-name	present
 unsafe-declaration-path	extern:stdlib.process_runtime/win-get-last-error	present
@@ -12497,6 +12545,7 @@ unsafe-declaration-path	function:stdlib.process_runtime/env-entry-cons	present
 unsafe-declaration-path	function:stdlib.process_runtime/env-unset-cons	present
 unsafe-declaration-path	function:stdlib.process_runtime/finish-bounded-child-output	present
 unsafe-declaration-path	function:stdlib.process_runtime/image-close	present
+unsafe-declaration-path	function:stdlib.process_runtime/image-path-current?	present
 unsafe-declaration-path	function:stdlib.process_runtime/image-read	present
 unsafe-declaration-path	function:stdlib.process_runtime/image-seal	present
 unsafe-declaration-path	function:stdlib.process_runtime/inherited-overridden?	present
@@ -12615,6 +12664,7 @@ unsafe-declaration-path	function:stdlib.process_runtime/windows-create	present
 unsafe-declaration-path	function:stdlib.process_runtime/windows-drain-job	present
 unsafe-declaration-path	function:stdlib.process_runtime/windows-duplicate-standard-handle	present
 unsafe-declaration-path	function:stdlib.process_runtime/windows-failure-error	present
+unsafe-declaration-path	function:stdlib.process_runtime/windows-file-id?	present
 unsafe-declaration-path	function:stdlib.process_runtime/windows-finalize-contained	present
 unsafe-declaration-path	function:stdlib.process_runtime/windows-finish	present
 unsafe-declaration-path	function:stdlib.process_runtime/windows-finish-child	present

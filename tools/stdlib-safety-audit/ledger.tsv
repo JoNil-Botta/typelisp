@@ -323,6 +323,7 @@ coverage	extern:stdlib.process_runtime/win-free-environment-strings	unreviewed
 coverage	extern:stdlib.process_runtime/win-get-current-process	unreviewed
 coverage	extern:stdlib.process_runtime/win-get-environment-strings	unreviewed
 coverage	extern:stdlib.process_runtime/win-get-exit-code	unreviewed
+coverage	extern:stdlib.process_runtime/win-get-file-id-info	unreviewed
 coverage	extern:stdlib.process_runtime/win-get-file-size-ex	unreviewed
 coverage	extern:stdlib.process_runtime/win-get-final-path-name	unreviewed
 coverage	extern:stdlib.process_runtime/win-get-last-error	unreviewed
@@ -1020,6 +1021,7 @@ coverage	function:stdlib.process/result-status-or	unreviewed
 coverage	function:stdlib.process/result-success?	unreviewed
 coverage	function:stdlib.process/runtime-maybe-string	unreviewed
 coverage	function:stdlib.process/seal-image	unreviewed
+coverage	function:stdlib.process/sealed-image-names-path?	unreviewed
 coverage	function:stdlib.process/sealed-image-read	unreviewed
 coverage	function:stdlib.process/start-bounded-image	unreviewed
 coverage	function:stdlib.process/stdin-string	unreviewed
@@ -1110,6 +1112,7 @@ coverage	function:stdlib.process_runtime/env-windows-order	unreviewed
 coverage	function:stdlib.process_runtime/finish-bounded-child-output	unreviewed
 coverage	function:stdlib.process_runtime/image-close	unreviewed
 coverage	function:stdlib.process_runtime/image-failure	unreviewed
+coverage	function:stdlib.process_runtime/image-path-current?	unreviewed
 coverage	function:stdlib.process_runtime/image-read	unreviewed
 coverage	function:stdlib.process_runtime/image-script-prefix?	unreviewed
 coverage	function:stdlib.process_runtime/image-seal	unreviewed
@@ -1317,6 +1320,7 @@ coverage	function:stdlib.process_runtime/windows-duplicate-standard-handle	unrev
 coverage	function:stdlib.process_runtime/windows-exit-dword->status	unreviewed
 coverage	function:stdlib.process_runtime/windows-fail	unreviewed
 coverage	function:stdlib.process_runtime/windows-failure-error	unreviewed
+coverage	function:stdlib.process_runtime/windows-file-id?	unreviewed
 coverage	function:stdlib.process_runtime/windows-final-path-names?	unreviewed
 coverage	function:stdlib.process_runtime/windows-final-unit	unreviewed
 coverage	function:stdlib.process_runtime/windows-finalize-contained	unreviewed

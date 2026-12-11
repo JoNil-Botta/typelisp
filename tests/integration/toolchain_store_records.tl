@@ -1,12 +1,16 @@
 ;; The sealed toolchain profile store (#11469): a record round-trips its
 ;; canonical profile frame and root bindings under its key; another key, a
 ;; changed store version, a flipped or truncated byte and a noncanonical frame
-;; are stale; a changed sealed file makes the record stale for reuse; a
+;; are stale; a frame holding another tree fails to decode; a changed sealed file makes the record stale for reuse; a
 ;; rewrite publishes the new record and leaves no stage, a killed writer's
 ;; included. No toolchain runs.
 (import native_link_manifest_types as n)
 (import native_link_manifest_codec as codec)
 (import native_link_manifest_core as core)
+(import native_link_manifest_binary as binary)
+(import native_link_manifest_binary_reader as reader)
+(import native_link_manifest_profile_codec as profile_codec)
+(import native_link_manifest_wire as wire)
 (import native_link_manifest_profiles as profiles)
 (import toolchain_profile_revalidate as rv)
 (import toolchain_profile_store as profile_store)
@@ -99,6 +103,108 @@
           out)]
       [_ out])))
 
+;; The enum value `name` carrying `payload`.
+(define (enum-value [name : String] [payload : wire.ValueList]) : wire.Value
+  (wire.finish-fields
+    (wire.prepend-field
+      (wire.Field "payload" (wire.finish-values payload))
+      (wire.prepend-field
+        (wire.Field "tag" (wire.ByteString name))
+        (wire.object-empty)))))
+
+;; The record `tree` with field `key` set to `value`.
+(define (with-field
+  [tree : (& wire.Value)]
+  [key : (& str)]
+  [value : (& wire.Value)]) : wire.Value
+  (match tree
+    [(wire.Record items)
+      (let
+        [fields : wire.FieldList (wire.object-empty)]
+        (for [i (iterator.range 0 items.len)]
+          (let
+            [field : wire.Field
+              (wire.clone-field (& (array-ref items.slots i)))]
+            (when
+              (string.eq (& field.key) key)
+              (set! field.value (wire.clone-value value)))
+            (set! fields (wire.prepend-field field fields))))
+        (wire.finish-fields fields))]
+    [_ (wire.Null)]))
+
+;; Why the profile record holding `tree` does not decode.
+(define (schema-error [tree : (& wire.Value)]) : String
+  (let
+    [limits : core.NativeLinkLimits (core.default-limits)]
+    (match (binary.encode tree (binary.ProfileDocument) (& limits.wire))
+      [(binary.Encoded data)
+        (match (profile_codec.decode-profile-record (& data) (& limits.wire))
+          [(profile_codec.NativeProfile _) "decoded"]
+          [(profile_codec.NativeProfileFailed (codec.SchemaError why)) why]
+          [_ "another failure"])]
+      [_ "not encodable"])))
+
+(define (rejects
+  [canonical : (& wire.Value)]
+  [key : (& str)]
+  [value : wire.Value]
+  [expected : (& str)]) : i64
+  (let
+    [why : String (schema-error (& (with-field canonical key (& value))))]
+    (check
+      (string.eq (& why) expected)
+      (str_cat.str-cat (string.copy key) ": " why))))
+
+;; A well-formed frame whose tree is not a profile fails with its first
+;; mismatch.
+(define (schema-cases [canonical : (& (__tl_dyn-array u8))]) : i64
+  (let
+    [limits : core.NativeLinkLimits (core.default-limits)]
+    (match (reader.decode canonical (binary.ProfileDocument) (& limits.wire))
+      [(reader.DecodeFailed _) (check false "the canonical frame reads")]
+      [(reader.Decoded tree)
+        (let
+          [empty : wire.Value (wire.finish-fields (wire.object-empty))]
+          (+
+            (check
+              (string.eq
+                (& (schema-error (& empty)))
+                "native link wire: missing field")
+              "an empty record misses its fields")
+            (rejects
+              (& tree)
+              "schema-version"
+              (wire.ByteString "x")
+              "native link wire: integer out of range")
+            (rejects
+              (& tree)
+              "id"
+              (wire.Null)
+              "native link wire: expected byte string")
+            (rejects
+              (& tree)
+              "files"
+              (wire.Null)
+              "native link wire: expected sequence")
+            (rejects
+              (& tree)
+              "files"
+              (wire.finish-values
+                (wire.prepend-value (wire.Null) (wire.sequence-empty)))
+              "native link wire: expected record")
+            (rejects
+              (& tree)
+              "target"
+              (enum-value "LinuxX86" (wire.sequence-empty))
+              "serialize: unknown enum tag")
+            (rejects
+              (& tree)
+              "target"
+              (enum-value
+                "LinuxX86_64"
+                (wire.prepend-value (wire.Null) (wire.sequence-empty)))
+              "serialize: enum payload length mismatch")))])))
+
 (define (cases [dir : (& str)]) : i64
   (let
     [failures : i64 0]
@@ -109,6 +215,7 @@
     [canonical : (__tl_dyn-array u8) (frame (& value))]
     [roots : rv.ToolchainRootBindings (bindings (& sys))]
     (+= failures (check (> (array-length canonical) 0) "profile frame encodes"))
+    (+= failures (schema-cases (& canonical)))
     (+=
       failures
       (check

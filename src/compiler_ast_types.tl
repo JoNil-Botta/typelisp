@@ -11859,6 +11859,46 @@
               (shr index ast-expr-node-pool-segment-shift)))]
         (int->ptr (+ base (* index ast-expr-span-slot-bytes)) : (MutPtr i32))))))
 
+;; Compile-profile-only reachability census for the per-declaration macro
+;; generation copy-out.  The copy walk is the ownership authority: ids below
+;; the declaration's entry bases are source/shared references, while the first
+;; visit to an id at or above a base is a macro-pool survivor.  Keeping the
+;; census here avoids a second graph traversal and, importantly, counts the
+;; same exhaustive set of AstExpr/AstDecl variants as the copy itself.
+;;
+;; Type nodes are committed at push time, so the copy's operational
+;; `shared-type-base` is taken after expansion.  `source-type-base` preserves
+;; the entry boundary for attribution, and `survivor-type-map` deduplicates the
+;; newly committed type ids that the returned declaration actually reaches.
+(cfg
+  compile-profile
+  (define ast-compaction-profile-active : bool
+    false))
+(cfg
+  compile-profile
+  (define ast-compaction-profile-source-type-base : i64
+    0))
+(cfg
+  compile-profile
+  (define ast-compaction-profile-survivor-type-map : (__tl_dyn-array i32)
+    (__tl_make-array i32 1)))
+(cfg
+  compile-profile
+  (define ast-compaction-profile-source-shared-expr-refs : i64
+    0))
+(cfg
+  compile-profile
+  (define ast-compaction-profile-source-shared-type-refs : i64
+    0))
+(cfg
+  compile-profile
+  (define ast-compaction-profile-survivor-expr-nodes : i64
+    0))
+(cfg
+  compile-profile
+  (define ast-compaction-profile-survivor-type-nodes : i64
+    0))
+
 (cfg
   compile-profile
   (define (ast-compaction-profile-start!

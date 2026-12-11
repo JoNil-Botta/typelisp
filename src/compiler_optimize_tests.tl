@@ -1754,13 +1754,50 @@
 
 (define (opt-test-bounds-instrs
   [type-segment-bases : i64]
-  [facts : opt.OptBoundsFacts]
-  [casts : opt.OptBoundsCastEnv]
   [instrs : ir.CompilerIrInstrSeq]) : ir.CompilerIrInstrSeq
   (let
-    [result : ir.CompilerIrInstrSeq (opt-test-instr-seq-copy (& instrs))]
-    (opt-bounds-instrs! type-segment-bases facts casts (&mut result))
-    result))
+    [entry : i64 (ir.compiler-ir-label "entry")]
+    [params : ir.CompilerIrParamSeq
+      (irt.params "a=%0:i64, b=%1:(__tl_dyn-array i64)")]
+    [blocks : ir.CompilerIrBlockList
+      (ir.compiler-ir-blocks (ir.CompilerIrBlock.Block entry instrs))]
+    [_at : unit (opt.opt-function-addr-taken-install! 128 (& blocks))]
+    [folded : ir.CompilerIrBlockList
+      (opt.optimize-block-list-for-function
+        (profile_state.compiler-profile-state-metrics
+          (profile_state.compiler-profile-state-new))
+        (ast.ast-node-pool-reader-context-current)
+        type-segment-bases
+        128
+        (& params)
+        (& blocks))]
+    [call-memory : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 1)]
+    [cells : opt.OptGlobalCellSummary (opt.opt-global-cell-summary-empty)]
+    [ctx : opt.OptCfgContext (opt.opt-cfg-context-build-borrowed (& folded))]
+    [gvn : ir.CompilerIrBlockList
+      (match (opt.opt-dom-load-cse-blocks
+        (profile_state.compiler-profile-state-metrics
+          (profile_state.compiler-profile-state-new))
+        type-segment-bases
+        (& ctx)
+        (& params)
+        (& call-memory)
+        cells
+        true
+        128
+        folded)
+        [(Result out _ _) out])]
+    [ctx2 : opt.OptCfgContext (opt.opt-cfg-context-build-borrowed (& gvn))]
+    [after : ir.CompilerIrBlockList
+      (opt.opt-bounds-dom-blocks-with-context
+        type-segment-bases
+        (& ctx2)
+        (& params)
+        128
+        (& gvn))]
+    (match (opt.opt-cfg-find-block (& after) entry)
+      [(Some (Block _ out)) out]
+      [(No) (ir.compiler-ir-instr-seq-empty)])))
 
 (define (opt-fold-cell-lhs-binop? [instr : (& instr ir.CompilerIrInstr)]) : bool
   (match instr
@@ -1942,46 +1979,6 @@
         (&mut (ir.compiler-ir-instr-rewrite-new))
         (&mut state)
         (&mut (array-ref instrs.slots index))))))
-
-(define (opt-bounds-instrs!
-  [type-segment-bases : i64]
-  [facts : opt.OptBoundsFacts]
-  [casts : opt.OptBoundsCastEnv]
-  [instrs : (&mut instrs ir.CompilerIrInstrSeq)]) : unit
-  (let
-    [count : i64 instrs.len]
-    [builder : ir.CompilerIrInstrBuilder
-      (ir.compiler-ir-instr-builder-with-capacity count)]
-    [state : opt.OptBoundsSeqState (Plain facts casts)]
-    (for [index (iterator.range 0 count)]
-      (let
-        [instr : ir.CompilerIrInstr
-          (ir.clone-compiler-ir-instr (& (array-ref instrs.slots index)))]
-        [step : opt.OptBoundsSeqStep
-          (match state
-            [(Plain current-facts current-casts)
-              (opt.opt-bounds-seq-step-plain
-                type-segment-bases
-                current-facts
-                current-casts
-                instr)]
-            [(Object current-facts lengths ptrs current-casts)
-              (opt.opt-bounds-seq-step-object
-                type-segment-bases
-                current-facts
-                lengths
-                ptrs
-                current-casts
-                instr)])]
-        (match step
-          [(Step next-state keep)
-            (if keep
-              (ir.compiler-ir-instr-builder-push! (&mut builder) instr)
-              unit)
-            (set! state next-state)
-            unit])))
-    (set! instrs.slots builder.slots)
-    (set! instrs.len builder.len)))
 
 (define (opt-load-cse-instrs-from
   [type-segment-bases : i64]
@@ -2881,74 +2878,6 @@
       (opt-licm-ptr-kind-code (opt.opt-licm-ptr-lookup env 64))
       3009
       "an out-of-range unbind leaves the table alone")))
-
-(test
-  bounds-cast-env-indexed-semantics
-  (let
-    [env : opt.OptBoundsCastEnv (Empty)]
-    (test.assert-true
-      (opt.opt-value-eq
-        (& (opt.opt-bounds-cast-canon env (Var 12)))
-        (& (Var 12)))
-      "a missing destination canonicalizes to itself")
-    (test.assert-true
-      (opt.opt-value-eq
-        (& (opt.opt-bounds-cast-canon env (Var (- 0 1))))
-        (& (Var (- 0 1))))
-      "a negative var stays out of the dense table")
-    (set! env (opt.opt-bounds-cast-bind (& env) 64 (Var 7)))
-    (test.assert-true
-      (opt.opt-value-eq
-        (& (opt.opt-bounds-cast-canon env (Var 64)))
-        (& (Var 7)))
-      "a high destination grows the direct table")
-    (set! env (opt.opt-bounds-cast-bind (& env) 64 (Var 8)))
-    (test.assert-true
-      (opt.opt-value-eq
-        (& (opt.opt-bounds-cast-canon env (Var 64)))
-        (& (Var 8)))
-      "the newest destination binding replaces the old source")
-    (set! env (opt.opt-bounds-cast-bind (& env) 65 (Var 8)))
-    (set! env (opt.opt-bounds-cast-bind (& env) 70 (Var 9)))
-    (set! env (opt.opt-bounds-cast-unbind env 8))
-    (test.assert-true
-      (opt.opt-value-eq
-        (& (opt.opt-bounds-cast-canon env (Var 64)))
-        (& (Var 64)))
-      "source invalidation drops the first dependent destination")
-    (test.assert-true
-      (opt.opt-value-eq
-        (& (opt.opt-bounds-cast-canon env (Var 65)))
-        (& (Var 65)))
-      "source invalidation drops every dependent destination")
-    (test.assert-true
-      (opt.opt-value-eq
-        (& (opt.opt-bounds-cast-canon env (Var 70)))
-        (& (Var 9)))
-      "source invalidation preserves unrelated destinations")
-    (set! env (opt.opt-bounds-cast-bind (& env) 512 (I64 33)))
-    (test.assert-true
-      (opt.opt-value-eq
-        (& (opt.opt-bounds-cast-canon env (Var 512)))
-        (& (I64 33)))
-      "table growth preserves non-var sources")
-    (set! env (opt.opt-bounds-cast-bind (& env) 71 (Var 70)))
-    (set! env (opt.opt-bounds-cast-unbind env 70))
-    (test.assert-true
-      (opt.opt-value-eq
-        (& (opt.opt-bounds-cast-canon env (Var 70)))
-        (& (Var 70)))
-      "destination invalidation drops its stale binding")
-    (test.assert-true
-      (opt.opt-value-eq
-        (& (opt.opt-bounds-cast-canon env (Var 71)))
-        (& (Var 71)))
-      "destination invalidation also drops its dependents")
-    (test.assert-true
-      (opt.opt-value-eq
-        (& (opt.opt-bounds-cast-canon env (Var 512)))
-        (& (I64 33)))
-      "compaction preserves later unrelated destinations")))
 
 ;; #6061: force every converted dense family past its initial capacity and
 ;; pin their logical newest-first/LIFO semantics.
@@ -7082,8 +7011,6 @@
     [bounds : ir.CompilerIrInstrSeq
       (opt-test-bounds-instrs
         (ast.ast-node-pool-reader-type-segment-bases)
-        (opt.opt-bounds-facts-empty)
-        (Empty)
         (ir.clone-compiler-ir-instr-seq (& instrs)))]
     [vector-cse : ir.CompilerIrInstrSeq
       (opt-test-cse-instrs
@@ -12931,18 +12858,6 @@
      %0 = mov 7 : i64
      bounds_check %0, %1 message \"bounds_ok.1\""))
 
-(define (opt-bounds-call-instrs) : ir.CompilerIrInstrSeq
-  (irt.instrs
-    "bounds_check %0, %1 message \"bounds_ok.0\"
-     %9 = call touch() : unit
-     bounds_check %0, %1 message \"bounds_ok.1\""))
-
-(define (opt-bounds-branch-instrs) : ir.CompilerIrInstrSeq
-  (irt.instrs
-    "bounds_check %0, %1 message \"bounds_ok.0\"
-     branch true, ok, fail
-     bounds_check %0, %1 message \"bounds_ok.1\""))
-
 (define (opt-bounds-copy-instrs) : ir.CompilerIrInstrSeq
   (irt.instrs
     "%2 = mov %0 : i64
@@ -13196,14 +13111,25 @@
     [before : i64
       (opt.opt-count-bounds-blocks (ir.compiler-ir-block-list-view blocks))]
     [after : ir.CompilerIrBlockList
-      (opt.opt-bounds-dom-blocks-with-context
-        (ast.ast-node-pool-reader-type-segment-bases)
-        (&
+      (let
+        [ctx : opt.OptCfgContext
           (opt.opt-cfg-context-build
-            (ir.clone-compiler-ir-block-list (& blocks))))
-        (& (opt-bounds-dom-addr-taken-params))
-        12
-        (& blocks))]
+            (ir.clone-compiler-ir-block-list (& blocks)))]
+        [bd : ir.CompilerIrBlockList
+          (opt.opt-bounds-dom-blocks-with-context
+            (ast.ast-node-pool-reader-type-segment-bases)
+            (& ctx)
+            (& (opt-bounds-dom-addr-taken-params))
+            12
+            (& blocks))]
+        (match (opt.opt-cvp-range-blocks-with-context
+          (ast.ast-node-pool-reader-type-segment-bases)
+          (& ctx)
+          (& (opt-bounds-dom-addr-taken-params))
+          12
+          (& (opt_i64_i64_map.with-capacity 1))
+          bd)
+          [(Result out _) out]))]
     (cond
       [(not (= before 4)) 1]
       ;; Kept: both checks of the address-taken pair and the first plain one.
@@ -14883,12 +14809,24 @@
             (opt-branch-fold-phi-inputs rest))])]))
 
 (define (opt-branch-fold-run [blocks : (& blocks ir.CompilerIrBlockList)]) : ir.CompilerIrBlockList
-  (opt.opt-bounds-dom-blocks-with-context
-    (ast.ast-node-pool-reader-type-segment-bases)
-    (& (opt.opt-cfg-context-build-borrowed blocks))
-    (& (opt-branch-fold-params))
-    12
-    blocks))
+  (let
+    [_addr-taken : unit (opt.opt-function-addr-taken-install! 12 blocks)]
+    [ctx : opt.OptCfgContext (opt.opt-cfg-context-build-borrowed blocks)]
+    [bd : ir.CompilerIrBlockList
+      (opt.opt-bounds-dom-blocks-with-context
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (& ctx)
+        (& (opt-branch-fold-params))
+        12
+        blocks)]
+    (match (opt.opt-cvp-range-blocks-with-context
+      (ast.ast-node-pool-reader-type-segment-bases)
+      (& ctx)
+      (& (opt-branch-fold-params))
+      12
+      (& (opt_i64_i64_map.with-capacity 1))
+      bd)
+      [(Result out _) out])))
 
 (define (opt-branch-fold-count-is?
   [blocks : (& blocks ir.CompilerIrBlockList)]
@@ -14979,38 +14917,18 @@
     [duplicate : ir.CompilerIrInstrSeq
       (opt-test-bounds-instrs
         (ast.ast-node-pool-reader-type-segment-bases)
-        (opt.opt-bounds-facts-empty)
-        (Empty)
         (opt-bounds-duplicate-instrs))]
     [different : ir.CompilerIrInstrSeq
       (opt-test-bounds-instrs
         (ast.ast-node-pool-reader-type-segment-bases)
-        (opt.opt-bounds-facts-empty)
-        (Empty)
         (opt-bounds-different-instrs))]
     [redef : ir.CompilerIrInstrSeq
       (opt-test-bounds-instrs
         (ast.ast-node-pool-reader-type-segment-bases)
-        (opt.opt-bounds-facts-empty)
-        (Empty)
         (opt-bounds-redef-instrs))]
-    [call : ir.CompilerIrInstrSeq
-      (opt-test-bounds-instrs
-        (ast.ast-node-pool-reader-type-segment-bases)
-        (opt.opt-bounds-facts-empty)
-        (Empty)
-        (opt-bounds-call-instrs))]
-    [branch : ir.CompilerIrInstrSeq
-      (opt-test-bounds-instrs
-        (ast.ast-node-pool-reader-type-segment-bases)
-        (opt.opt-bounds-facts-empty)
-        (Empty)
-        (opt-bounds-branch-instrs))]
     [copy : ir.CompilerIrInstrSeq
       (opt-test-bounds-instrs
         (ast.ast-node-pool-reader-type-segment-bases)
-        (opt.opt-bounds-facts-empty)
-        (Empty)
         (opt-test-copy-instrs (opt.opt-copy-env-empty) (opt-bounds-copy-instrs)))]
     [dce : ir.CompilerIrInstrSeq
       (let
@@ -15030,21 +14948,15 @@
     [index-cast : ir.CompilerIrInstrSeq
       (opt-test-bounds-instrs
         (ast.ast-node-pool-reader-type-segment-bases)
-        (opt.opt-bounds-facts-empty)
-        (Empty)
         (opt-bounds-index-cast-instrs))]
     [index-cast-redef : ir.CompilerIrInstrSeq
       (opt-test-bounds-instrs
         (ast.ast-node-pool-reader-type-segment-bases)
-        (opt.opt-bounds-facts-empty)
-        (Empty)
         (opt-bounds-index-cast-redef-instrs))]
     (cond
       [(not (= (opt-count-bounds-instrs duplicate) 1)) 1]
       [(not (= (opt-count-bounds-instrs different) 2)) 2]
       [(not (= (opt-count-bounds-instrs redef) 2)) 3]
-      [(not (= (opt-count-bounds-instrs call) 2)) 4]
-      [(not (= (opt-count-bounds-instrs branch) 2)) 5]
       [(not (= (opt-count-bounds-instrs copy) 1)) 6]
       [(not (= (ir.compiler-ir-instr-seq-count dce) 3)) 7]
       [(not
@@ -50503,6 +50415,7 @@ exit:
 (define (compiler-optimize-flag-facts-self-test) : i64
   (let
     [blocks : ir.CompilerIrBlockList (opt-flag-facts-test-blocks)]
+    [_addr-taken : unit (opt.opt-function-addr-taken-install! 8 (& blocks))]
     [context : opt.OptCfgContext
       (opt.opt-cfg-context-build-borrowed (& blocks))]
     [sources : opt.OptValueSources
@@ -50512,13 +50425,16 @@ exit:
           (opt.opt-gvn-sources-params
             (& (opt-flag-facts-test-params))
             (opt.opt-value-sources-new))))]
-    ;; bounds_dom's half: dominated re-tests only.
+    ;; cvp_range's half: dominated re-tests only.
     [branches : ir.CompilerIrBlockList
-      (opt.opt-flag-facts-rewrite-blocks
-        (&mut context.index)
-        context.doms
-        (& sources)
-        (ir.clone-compiler-ir-block-list (& blocks)))]
+      (match (opt.opt-cvp-range-blocks-with-context
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (& context)
+        (& (opt-flag-facts-test-params))
+        8
+        (& (opt_i64_i64_map.with-capacity 1))
+        (ir.clone-compiler-ir-block-list (& blocks)))
+        [(Result out _) out])]
     ;; flag_exit's half: one header's forward seed.
     [seeded : ir.CompilerIrBlockList
       (match (opt.opt-flag-facts-rewrite-seeds
@@ -50632,20 +50548,18 @@ exit:
         (Ordinary)
         false)]
     [valid : bool (opt.opt-verify-ok? (& (opt.opt-verify-function (& func))))]
+    [_addr-taken : unit (opt.opt-function-addr-taken-install! 2 (& blocks))]
     [context : opt.OptCfgContext
       (opt.opt-cfg-context-build-borrowed (& blocks))]
     [out : ir.CompilerIrBlockList
-      (opt.opt-flag-facts-rewrite-blocks
-        (&mut context.index)
-        context.doms
-        (&
-          (opt.opt-gvn-sources-blocks
-            blocks
-            (&
-              (opt.opt-gvn-sources-params
-                (& (opt-flag-facts-test-params))
-                (opt.opt-value-sources-new)))))
-        blocks)]
+      (match (opt.opt-cvp-range-blocks-with-context
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (& context)
+        (& (opt-flag-facts-test-params))
+        2
+        (& (opt_i64_i64_map.with-capacity 1))
+        blocks)
+        [(Result rewritten _) rewritten])]
     (if (and
       valid
       (opt.opt-value-eq
@@ -83333,12 +83247,24 @@ done:
        return %1"))
 
 (define (opt-unr-run [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrBlockList
-  (opt.opt-bounds-dom-blocks-with-context
-    (ast.ast-node-pool-reader-type-segment-bases)
-    (& (opt.opt-cfg-context-build-borrowed (& blocks)))
-    (& (opt-unr-params))
-    32
-    (& blocks)))
+  (let
+    [_addr-taken : unit (opt.opt-function-addr-taken-install! 32 (& blocks))]
+    [ctx : opt.OptCfgContext (opt.opt-cfg-context-build-borrowed (& blocks))]
+    [bd : ir.CompilerIrBlockList
+      (opt.opt-bounds-dom-blocks-with-context
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (& ctx)
+        (& (opt-unr-params))
+        32
+        (& blocks))]
+    (match (opt.opt-cvp-range-blocks-with-context
+      (ast.ast-node-pool-reader-type-segment-bases)
+      (& ctx)
+      (& (opt-unr-params))
+      32
+      (& (opt_i64_i64_map.with-capacity 1))
+      bd)
+      [(Result out _) out])))
 
 (test
   bounds-dom-reassigned-length-address

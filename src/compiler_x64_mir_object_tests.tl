@@ -9,7 +9,11 @@
 (import compiler_lower as lower)
 (import compiler_object_archive as archive)
 (import compiler_profile_state as profile_state)
+(import compiler_linux_asm_layout as asm_layout)
+(import compiler_linux_asm_reader as reader)
+(import compiler_linux_asm_symbols as sym)
 (import compiler_x64_mir_object as mir_obj)
+(import compiler_x64_mir_shrink as mir_shrink)
 (import linker_elf_object_reader as elf_reader)
 (import stdlib.byte_buf as buf)
 (import stdlib.byte_buf_core as buf_core)
@@ -868,3 +872,105 @@ entry_fn:
     (test.assert-true
       (string.eq (& win-big-obj.bytes) (& win-big-ref.bytes))
       "Windows COFF64 __chkstk SEH MIR must match reference assembly byte-for-byte")))
+
+;; `head`, then a 10-byte tail: addq $9, %rax; call ext; ret.
+(define (shrink-test-commit!
+  [sink : mir_obj.MirDataSinkHandle]
+  [name : (& str)]
+  [head : i64]) : unit
+  (let
+    [b (mir_obj.mir-fn-builder-new)]
+    [ext (mir_obj.mir-fn-builder-intern-sym! (&mut b) "ext")]
+    (mir_obj.mir-fn-builder-begin-block! (&mut b))
+    (mir_obj.mir-fn-builder-push-instr!
+      (&mut b)
+      mir_obj.mir-op-mov-ri
+      8
+      0
+      0
+      0
+      0
+      0
+      0
+      head)
+    (mir_obj.mir-fn-builder-push-instr!
+      (&mut b)
+      mir_obj.mir-op-alu-ri
+      8
+      mir_obj.mir-alu-add
+      0
+      0
+      0
+      0
+      0
+      9)
+    (mir_obj.mir-fn-builder-push-instr!
+      (&mut b)
+      mir_obj.mir-op-call-sym
+      0
+      0
+      0
+      0
+      0
+      0
+      0
+      ext)
+    (mir_obj.mir-fn-builder-push-instr!
+      (&mut b)
+      mir_obj.mir-op-ret
+      0
+      0
+      0
+      0
+      0
+      0
+      0
+      0)
+    (mir_obj.mir-fn-builder-commit! sink name false 16 (& b))))
+
+(define (shrink-test-position [image : (& asm_layout.Image)] [name : (& str)]) : i64
+  (let
+    [id : i64 (sym.lookup-named (& image.table) name)]
+    [pos (array-ref image.table.entries.slots id).position]
+    (+ (* pos.section 1000000) (+ (* pos.fragment 1000) pos.delta))))
+
+(test
+  mir-shrink-folds-identical-functions-and-shares-tails
+  (let
+    [sink (mir_obj.mir-data-sink-new false false)]
+    [exports : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+    (shrink-test-commit! sink "fa" 7)
+    (shrink-test-commit! sink "fb" 7)
+    (shrink-test-commit! sink "fc" 5)
+    (mir_shrink.fold-identical-functions! sink.address (& exports))
+    (mir_shrink.merge-tails! sink.address)
+    (let
+      [ou (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
+      [parser (reader.new-reader)]
+      (test.assert-true
+        (and
+          (= ou.fn-fold.len 3)
+          (= (array-ref ou.fn-fold.slots 0) -1)
+          (= (array-ref ou.fn-fold.slots 1) 0)
+          (= (array-ref ou.fn-fold.slots 2) -1))
+        "fb folds into its identical twin fa; fc keeps its body")
+      (test.assert-true
+        (and
+          (= ou.fn-tail.len 12)
+          (= (array-ref ou.fn-tail.slots 1) 1)
+          (= (array-ref ou.fn-tail.slots 9) -3))
+        "fc's 10-byte addq/call/ret tail jumps into fa's copy")
+      (match (mir_obj.mir-emit-all-functions!
+        (&mut parser.image)
+        (&mut parser.unwind)
+        (& ou))
+        [(Ok _) unit]
+        [(Err reason) (io.panic reason)])
+      (test.assert-true
+        (=
+          (shrink-test-position (& parser.image) "fa")
+          (shrink-test-position (& parser.image) "fb"))
+        "the folded symbol is defined at its twin's body")
+      (unwrap-object (mir_obj.mir-object-unit-assemble-linux (& ou) false))
+      (unwrap-object (mir_obj.mir-object-unit-assemble-windows (& ou) false))
+      unit)))

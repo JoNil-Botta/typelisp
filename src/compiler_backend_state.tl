@@ -1249,6 +1249,9 @@
   ;; The caller owns the complete native link and has supplied no foreign
   ;; objects or link options. Assembly and library requests leave this false.
   (closed-executable bool)
+  ;; The same complete native link at any optimization level, without debug
+  ;; info: typed MIR functions fold identical bodies (compiler_x64_mir_shrink).
+  (closed-link bool)
   (debug-info bool)
   (archive-runtime bool)
   (library-object bool)
@@ -1497,6 +1500,7 @@
         false
         false
         false
+        false
         (__tl_make-array String 0)
         (compiler_ir_types.compiler-debug-path-remap-parse debug-path-remap)
         compiler_ir_types.CompilerDebugFormals.None
@@ -1546,6 +1550,16 @@
   [enabled : bool]) : unit
   (unsafe
     (set! (deref (compiler-backend-state-ptr state)).closed-executable enabled)))
+
+(define (compiler-backend-state-closed-link? [state : CompilerBackendState]) : bool
+  (unsafe
+    (deref (compiler-backend-state-view state)).closed-link))
+
+(define (compiler-backend-state-set-closed-link!
+  [state : CompilerBackendState]
+  [enabled : bool]) : unit
+  (unsafe
+    (set! (deref (compiler-backend-state-ptr state)).closed-link enabled)))
 
 (define (compiler-backend-state-archive-runtime? [state : CompilerBackendState]) : bool
   (unsafe

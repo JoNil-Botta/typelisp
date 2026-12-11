@@ -3546,7 +3546,10 @@
       opt-level
       emit-entry
       crt-entry
-      debug?)))
+      debug?))
+  (be_state.compiler-backend-state-set-closed-link!
+    backend-state
+    (and closed-executable emit-entry (not crt-entry) (not debug?))))
 
 ;; One lowered result's emit: keep the program shells retirement needs,
 ;; retire the lowered source arena around the route's emit body, then drop

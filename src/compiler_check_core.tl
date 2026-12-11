@@ -101,6 +101,19 @@
   (Idle)
   (Active CompilerCheckObserving))
 
+;: A copy of `observer`; an observation is its addresses and flags.
+(define (compiler-check-observer-copy [observer : (& CompilerCheckObserver)])
+  (:cold) : CompilerCheckObserver
+  (match observer
+    [(Unobserved) Unobserved]
+    [(Observed observation)
+      (Observed
+        (CompilerCheckObservation
+          observation.observer
+          observation.binding-origins
+          observation.consumer-context
+          observation.consumer))]))
+
 (define (compiler-check-observer-begin!
   [job : tc.TcJobState]
   [observer : CompilerCheckObserver])

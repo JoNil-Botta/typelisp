@@ -5463,21 +5463,81 @@
     [(events.machine?) "\nevents\n"]
     [else (str_cat.str-cat "\nwarnings\n" (string.copy (& report.rendered)))]))
 
-;: Whether a fresh library archive's stamp holds `header`, the lint its
-;: build publishes under, with findings this output mode can replay; its
-;: stored warnings then print as the check would. An empty header is a
-;: build that publishes no lint and reads no stamp.
-(define (build-package-lint-stamp-replayed!
-  [artifact-path : (& str)]
-  [header : (& str)])
+;: Whether every `resolved-source-sha256:` field of `transcript` after
+;: `start` names a file whose bytes still have that digest.
+(define (build-package-transcript-sources-unchanged?
+  [transcript : (& str)]
+  [start : i64])
   (:cold) : bool
+  (let
+    [prefix : String "resolved-source-sha256:"]
+    [prefix-size : i64 (string.string-length (& prefix))]
+    [total : i64 (string.string-length transcript)]
+    [at : i64 start]
+    ;; Each field is `name length:value` and a newline; a malformed one is
+    ;; not fresh.
+    (while (< at total)
+      (let
+        [space : i64 (string.index-of-byte transcript at (cast 32 : u8))]
+        [colon : i64
+          (string.index-of-byte transcript (+ space 1) (cast 58 : u8))]
+        (when (or (< space 0) (< colon 0)) (return false))
+        (let
+          [name : String (string.substring transcript at (- space at))]
+          [size : i64
+            (match (string.parse-i64
+              (string.substring-view
+                transcript
+                (+ space 1)
+                (- (- colon space) 1)))
+              [(OkParseI64 value) value]
+              [(ErrParseI64 _) -1])]
+          [value-start : i64 (+ colon 1)]
+          (when (or (< size 0) (> (+ value-start size 1) total)) (return false))
+          (when
+            (and
+              (> (string.string-length (& name)) prefix-size)
+              (string.eq
+                (string.substring-view (& name) 0 prefix-size)
+                (& prefix)))
+            (match (load.compiler-load-try-read-file-text
+              (&
+                (string.substring
+                  (& name)
+                  prefix-size
+                  (- (string.string-length (& name)) prefix-size))))
+              [(ErrIoString _) (return false)]
+              [(OkIoString text)
+                (match (source_overlay.compiler-source-content-identity
+                  (& name)
+                  (& text))
+                  [(Ok content)
+                    (unless
+                      (string.eq
+                        (& content.sha256)
+                        (string.substring-view transcript value-start size))
+                      (return false))]
+                  [(Err _) (return false)])]))
+          (set! at (+ value-start size 1)))))
+    true))
+
+;; What the lint stamp beside a library archive holds for the lint header
+;; a build publishes: nothing it can replay, no findings, or warnings to
+;; replay (never as machine events).
+(defenum BuildPackageLintStamp
+  (Unreplayable)
+  (Clean)
+  (Warnings String))
+
+(define (build-package-lint-stamp [artifact-path : (& str)] [header : (& str)])
+  (:cold) : BuildPackageLintStamp
   (let
     [size : i64 (string.string-length header)]
     [marker : i64 (string.string-length "\nwarnings\n")]
-    (when (= size 0) (return true))
+    (when (= size 0) (return Clean))
     (match (load.compiler-load-try-read-file-text
       (& (build-package-lint-stamp-path artifact-path)))
-      [(ErrIoString _) false]
+      [(ErrIoString _) Unreplayable]
       [(OkIoString text)
         (let
           [total : i64 (string.string-length (& text))]
@@ -5486,21 +5546,35 @@
                 (and
                   (>= total size)
                   (string.eq (string.substring-view (& text) 0 size) header)))
-              false]
-            [(= total size) true]
+              Unreplayable]
+            [(= total size) Clean]
             [(and
-              (not (events.machine?))
-              (>= total (+ size marker))
-              (string.eq
-                (string.substring-view (& text) size marker)
-                "\nwarnings\n"))
-              (check_cli_core.selfhost-check-print-lint
+                (not (events.machine?))
+                (>= total (+ size marker))
+                (string.eq
+                  (string.substring-view (& text) size marker)
+                  "\nwarnings\n"))
+              (Warnings
                 (string.substring
                   (& text)
                   (+ size marker)
-                  (- total (+ size marker))))
-              true]
-            [else false]))])))
+                  (- total (+ size marker))))]
+            [else Unreplayable]))])))
+
+;: Whether a fresh library archive's stamp holds `header`, the lint its
+;: build publishes under, with findings this output mode can replay; its
+;: stored warnings then print as the check would. An empty header is a
+;: build that publishes no lint and reads no stamp.
+(define (build-package-lint-stamp-replayed!
+  [artifact-path : (& str)]
+  [header : (& str)])
+  (:cold) : bool
+  (match (build-package-lint-stamp artifact-path header)
+    [(Unreplayable) false]
+    [(Clean) true]
+    [(Warnings rendered)
+      (check_cli_core.selfhost-check-print-lint rendered)
+      true]))
 
 (define (build-package-file-regular? [path : (& str)])
   (:cold) : bool
@@ -9030,7 +9104,9 @@
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (defenum ResultBuildPackageEmit
     (Finished i64)
-    (Preflight cli_svec.Vec bool)))
+    (Preflight cli_svec.Vec bool)
+    ;; The archive predicted fresh was stale: retry with the lint scanned.
+    (Rescan)))
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
@@ -9040,13 +9116,15 @@
     (match value
       [(Finished status) (Finished status)]
       [(Preflight inline-sources doctests)
-        (Preflight (cli_svec.clone-vec inline-sources) doctests)])))
+        (Preflight (cli_svec.clone-vec inline-sources) doctests)]
+      [(Rescan) (Rescan)])))
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (define (build-package-emit-attempt-unlocked
     [request : (& BuildPackageEmitRequest)]
-    [check-closure : bool])
+    [check-closure : bool]
+    [predict : bool])
     (:cold) : ResultBuildPackageEmit
     (let
       [home : arena.Arena (arena.current)]
@@ -9066,7 +9144,8 @@
                 (build-package-emit-one-in-runtime-scope
                   (owned_view.compiler-owned-shared-view scope)
                   request
-                  check-closure)))]
+                  check-closure
+                  predict)))]
           (unsafe
             ;; unsafe: restores the enclosing load session before the scratch arena ends
             (match (& result)
@@ -9104,7 +9183,15 @@
             (return (Finished 1))])]
       [result : ResultBuildPackageEmit
         (if (build-mkdir-ok? (& output-dir))
-          (build-package-emit-attempt-unlocked request check-closure)
+          (match (build-package-emit-attempt-unlocked
+            request
+            check-closure
+            true)
+            [(Rescan)
+              (build-package-emit-attempt-unlocked request check-closure false)]
+            [(Finished status) (Finished status)]
+            [(Preflight inline-sources doctests)
+              (Preflight inline-sources doctests)])
           (begin
             (events.report-error
               (str_cat.str-cat
@@ -9158,7 +9245,8 @@
               (cfg_core.compiler-cfg-snapshot-to-env (& request.compile-cfgs))
               (cfg_core.compiler-cfg-snapshot-to-env (& request.graph-cfgs))
               (& request.graph-roots)
-              "typecheck-prefix-inline-build-package")]
+              "typecheck-prefix-inline-build-package"
+              test_cli_core.TlTestInlineObserve.Unobserved)]
           (when (not (= inline-status 0)) (return inline-status))
           (compiler_driver_core.compiler-driver-reset-file-state!)
           (ci.intern-persistent-arena-reset!)
@@ -9182,9 +9270,12 @@
               (ci.intern-persistent-arena-reset!)))
           (match (build-package-emit-attempt request false)
             [(Finished status) status]
-            [(Preflight _ _)
+            [(or (Preflight _ _) (Rescan))
               (events.report-error "build: package preflight did not complete")
-              1]))])))
+              1]))]
+      [(Rescan)
+        (events.report-error "build: package lint rescan did not complete")
+        1])))
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
@@ -9195,7 +9286,10 @@
     (collector lint_driver_core.SelfhostLintMustUseCollector)
     ;; The published findings as the lint stamp stores them, once the gate
     ;; passed.
-    (rendered String)))
+    (rendered String)
+    ;; Whether a configured lint skipped its scan for an archive predicted
+    ;; fresh.
+    (pending bool)))
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
@@ -9231,25 +9325,24 @@
   (define (build-package-emit-one-in-runtime-scope
     [scope : compiler_driver_core.CompilerDriverPackageRuntimeScope]
     [request : (& BuildPackageEmitRequest)]
-    [check-closure : bool])
+    [check-closure : bool]
+    [predict : bool])
     (:cold) : ResultBuildPackageEmit
     (let
       ;; As `check` lints its package: a configured lint collects every
-      ;; package source the one check reaches.
+      ;; package source the one check reaches. When the library archive
+      ;; already answers the build, its scan is skipped; a load that proves
+      ;; it stale after all asks for a rescan.
+      [pending : bool
+        (and
+          predict
+          (check_cli_core.selfhost-check-lint-configured? (& request.lint))
+          (build-package-lib-predicted-fresh? request))]
       [collector : lint_driver_core.SelfhostLintMustUseCollector
-        (check_cli_core.selfhost-check-package-lint-collector
-          (& request.lint)
-          (& request.entry-path)
-          (& request.manifest-path)
-          (& request.manifest-dir)
-          (& request.manifest)
-          (& request.resolved.values)
-          (&
-            (lint_driver_core.selfhost-lint-package-import-roots
-              (& request.entry-path)
-              (& request.manifest-dir)
-              (& request.resolved.stdlib-bindings)))
-          (cfg_core.compiler-cfg-snapshot-to-env (& request.compile-cfgs)))]
+        (if pending
+          (lint_driver_core.selfhost-lint-must-use-collector
+            (& request.entry-path))
+          (build-package-lint-collector request))]
       [_track : unit
         (lint_driver_core.selfhost-lint-collector-track-unsafe!
           (&mut collector)
@@ -9258,12 +9351,14 @@
       [state : compiler_check_core.CompilerCheckObserverState
         (compiler_check_core.compiler-check-observer-begin!
           scope.state.typecheck-state
-          (check_cli_core.selfhost-check-must-use-observer
-            (& request.lint)
-            (& collector)
-            (arena.raw-handle facts-arena)))]
+          (if pending
+            compiler_check_core.CompilerCheckObserver.Unobserved
+            (check_cli_core.selfhost-check-must-use-observer
+              (& request.lint)
+              (& collector)
+              (arena.raw-handle facts-arena))))]
       [session : BuildPackageLintSession
-        (BuildPackageLintSession state collector "")]
+        (BuildPackageLintSession state collector "" pending)]
       [released : i64
         (unsafe
           (cast (ptr->int (__tl_array-data scope.released)) : i64))]
@@ -9286,6 +9381,64 @@
             false)))
       (arena.destroy-safe! facts-arena)
       result)))
+
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  ;: Whether the library archive `request` publishes is fresh before its load:
+  ;: its outputs exist, its stored fingerprint opens with `request`'s inputs,
+  ;: every source its build read has the bytes it read, and its lint stamp
+  ;: holds `request`'s lint. The load's own freshness check stays the
+  ;: authority; this only lets a configured lint skip its scan.
+  (define (build-package-lib-predicted-fresh?
+    [request : (& BuildPackageEmitRequest)])
+    (:cold) : bool
+    (let
+      [fingerprint-path : String
+        (build-package-runtime-fingerprint-path (& request.artifact-path))]
+      (unless
+        (and
+          (build-package-kind-lib?
+            (load.clone-compiler-pkg-kind (& request.kind)))
+          (not request.interface-only)
+          (build-package-file-regular? (& request.tli-path))
+          (build-package-file-regular? (& request.asm-path))
+          (build-package-file-regular? (& request.artifact-path))
+          (match (build-package-lint-stamp
+            (& request.artifact-path)
+            (& request.lint-stamp))
+            [(Unreplayable) false]
+            [(or (Clean) (Warnings _)) true]))
+        (return false))
+      (match (load.compiler-load-try-read-file-text (& fingerprint-path))
+        [(ErrIoString _) false]
+        [(OkIoString text)
+          (let
+            [base : i64 (string.string-length (& request.lib-input-transcript))]
+            (and
+              (>= (string.string-length (& text)) base)
+              (string.eq
+                (string.substring-view (& text) 0 base)
+                (& request.lib-input-transcript))
+              (build-package-transcript-sources-unchanged? (& text) base)))]))))
+
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  ;: The artifact's lint collector, as `check` collects its package's.
+  (define (build-package-lint-collector [request : (& BuildPackageEmitRequest)])
+    (:cold) : lint_driver_core.SelfhostLintMustUseCollector
+    (check_cli_core.selfhost-check-package-lint-collector
+      (& request.lint)
+      (& request.entry-path)
+      (& request.manifest-path)
+      (& request.manifest-dir)
+      (& request.manifest)
+      (& request.resolved.values)
+      (&
+        (lint_driver_core.selfhost-lint-package-import-roots
+          (& request.entry-path)
+          (& request.manifest-dir)
+          (& request.resolved.stdlib-bindings)))
+      (cfg_core.compiler-cfg-snapshot-to-env (& request.compile-cfgs)))))
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
@@ -9435,6 +9588,9 @@
                         false
                         request.announce)))]
                 [(Stale) unit]))
+            ;; A stale archive needs the lint the skipped scan would have
+            ;; collected.
+            (when session.pending (return (Rescan)))
             (when
               check-closure
               (let

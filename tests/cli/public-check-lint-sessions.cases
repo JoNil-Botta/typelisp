@@ -1,0 +1,173 @@
+# Configured lint shares the sessions `check` and `build` already run
+# (#11444): `check` reports lint's findings inside inline-test code from its
+# own test-phase checks, a package's production source is loaded and
+# typechecked once, an up-to-date library build scans no lint source, and a
+# batch check retains nothing from one job to the next. Counts come from
+# `--message-format json-telemetry` phase records.
+do none
+target -
+opt -
+
+case check-lint-test-phase
+file pkg/typelisp.pkg
+(package (name "root") (version "1") (kind "lib") (entry "src/main.tl")
+  (lint (rule unused-must-use-value deny) (rule unused-variable warn)))
+end-file
+file pkg/src/main.tl
+(import helper)
+
+(define (main-value) : i64 (helper.value 1))
+end-file
+file pkg/src/helper.tl
+(defenum Outcome (:must-use) (Done) (Failed))
+
+(define (attempt) : Outcome (Outcome.Done))
+
+(define (value [x : i64]) : i64 x)
+
+(test discards-in-test
+  (attempt)
+  unit)
+end-file
+file single.tl
+(defenum Outcome (:must-use) (Done) (Failed))
+
+(define (attempt) : Outcome (Outcome.Done))
+
+(define (main) : i64 0)
+
+(test discards-in-test
+  (attempt)
+  unit)
+end-file
+cwd pkg
+# A discarded must-use value in a non-entry source's test: `check` prints
+# exactly what `lint` prints and fails as it does.
+step package-lint
+exec "{{compiler}}" lint > "{{dir}}/lint.out"
+exit 1
+step package-check-matches-lint
+exec "{{compiler}}" check 2> "{{dir}}/check.err"
+exit 1
+stdout empty
+sh grep -v -e '^--- ' -e '^lint: ' "{{dir}}/lint.out" > "{{dir}}/lint.diag"
+same "{{dir}}/lint.diag" "{{dir}}/check.err"
+sh grep -q 'error\[unused-must-use-value\]' "{{dir}}/check.err"
+sh grep -q 'src/helper.tl:8:3' "{{dir}}/check.err"
+cwd .
+# File mode reports the same test-body finding, as a warning.
+step file-lint
+exec "{{compiler}}" lint single.tl > "{{dir}}/single-lint.out"
+exit 0
+step file-check-matches-lint
+exec "{{compiler}}" check single.tl 2> "{{dir}}/single-check.err"
+exit 0
+stdout contains Type checking passed!
+sh grep -v -e '^--- ' -e '^lint: ' "{{dir}}/single-lint.out" > "{{dir}}/single-lint.diag"
+same "{{dir}}/single-lint.diag" "{{dir}}/single-check.err"
+sh grep -q 'warning\[unused-must-use-value\]' "{{dir}}/single-check.err"
+
+case check-lint-session-counters
+file pkg/typelisp.pkg
+(package (name "root") (version "1") (kind "lib") (entry "src/main.tl")
+  (lint (rule unused-variable warn)))
+end-file
+file pkg/src/main.tl
+(import helper)
+
+(define (main-value) : i64 (helper.value 1))
+end-file
+file pkg/src/helper.tl
+(define (value [x : i64]) : i64 x)
+
+(test value-is-identity
+  (value 1)
+  unit)
+end-file
+cwd pkg
+# One production load and one typecheck of the entry, though a reachable
+# source has inline tests; one lint scan of the closure and of each source.
+step check-once
+exec "{{compiler}}" check --message-format json-telemetry > "{{dir}}/check.json"
+exit 0
+sh jq -e -s '[.[] | select(.kind == "compiler-phase" and .path == "src/main.tl") | .phase] == ["lint-scan","load","typecheck"]' "{{dir}}/check.json" >/dev/null
+sh jq -e -s '[.[] | select(.kind == "compiler-phase" and .phase == "lint-scan") | .path] == ["typelisp.pkg","src/helper.tl","src/main.tl"]' "{{dir}}/check.json" >/dev/null
+# A stale library build scans its lint sources and typechecks the entry once
+# per build attempt.
+step build-stale
+exec "{{compiler}}" build --message-format json-telemetry > "{{dir}}/stale.json"
+exit 0
+sh jq -e -s '[.[] | select(.kind == "compiler-phase" and .phase == "typecheck")] | length == 1' "{{dir}}/stale.json" >/dev/null
+sh jq -e -s 'any(.[]; .kind == "compiler-phase" and .phase == "lint-scan")' "{{dir}}/stale.json" >/dev/null
+# An up-to-date build scans nothing for lint and checks nothing.
+step build-fresh
+exec "{{compiler}}" build --message-format json-telemetry > "{{dir}}/fresh.json"
+exit 0
+sh jq -e -s '[.[] | select(.kind == "compiler-phase") | .phase] == ["load"]' "{{dir}}/fresh.json" >/dev/null
+sh jq -e -s 'any(.[]; .kind == "compiler-cache" and .cache == "package-library" and .result == "hit")' "{{dir}}/fresh.json" >/dev/null
+step build-fresh-human
+exec "{{compiler}}" build > "{{dir}}/fresh.out"
+exit 0
+sh grep -q '^Fresh ' "{{dir}}/fresh.out"
+# An archive predicted fresh that its load proves stale is rebuilt with the
+# lint scanned, exactly as a stale build is.
+step build-mispredicted
+sh printf x >> "{{dir}}/pkg/$(sed -n 's/^Fresh //p' "{{dir}}/fresh.out")"
+exec "{{compiler}}" build --message-format json-telemetry > "{{dir}}/rescan.json"
+exit 0
+sh jq -e -s '[.[] | select(.kind == "compiler-phase" and .phase == "typecheck")] | length == 1' "{{dir}}/rescan.json" >/dev/null
+sh jq -e -s 'any(.[]; .kind == "compiler-phase" and .phase == "lint-scan")' "{{dir}}/rescan.json" >/dev/null
+step build-mispredicted-fresh-again
+exec "{{compiler}}" build
+exit 0
+stdout contains Fresh
+
+# The production check runs first: a type error in the entry is the status
+# authority over a failing inline test, which is not run.
+case check-package-production-first
+file pkg/typelisp.pkg
+(package (name "root") (version "1") (kind "bin"))
+end-file
+file pkg/src/main.tl
+(import helper)
+
+(define (main) : i64 (helper.value "text"))
+end-file
+file pkg/src/helper.tl
+(define (value [x : i64]) : i64 x)
+
+(test bad-inline
+  (+ true 1))
+end-file
+cwd pkg
+step type-error-wins
+exec "{{compiler}}" check
+exit 1
+stdout empty
+stderr contains type mismatch
+stderr not-contains inline preflight failed
+
+# Each job of a batch check is one read, parse, load and typecheck, and the
+# process's peak memory stays flat from the second job to the last: no job
+# retains another's session. Peak RSS is -1 where unavailable.
+case check-batch-no-retention
+file work.tl
+(defstruct Point (x i64) (y i64))
+(defenum Shape (Dot Point) (Line Point Point))
+
+(define (span [shape : Shape]) : i64
+  (match shape
+    [(Dot _) 0]
+    [(Line a b) (+ (- b.x a.x) (- b.y a.y))]))
+
+(define (main) : i64
+  (+ (span (Dot (Point 1 2))) (span (Line (Point 0 0) (Point 3 4)))))
+end-file
+cwd .
+step batch
+sh for i in 1 2 3 4 5 6 7 8 9 10 11 12; do echo work.tl; done > "{{dir}}/batch.txt"
+exec "{{compiler}}" check --batch batch.txt --message-format json-telemetry > "{{dir}}/batch.json"
+exit 0
+sh jq -e -s '[.[] | select(.kind == "check-result") | .exit_code] == [0,0,0,0,0,0,0,0,0,0,0,0]' "{{dir}}/batch.json" >/dev/null
+sh jq -e -s '[.[] | select(.kind == "compiler-phase") | .phase] | group_by(.) | map([.[0], length]) == [["load",12],["parse",12],["read",12],["typecheck",12]]' "{{dir}}/batch.json" >/dev/null
+sh jq -e -s '[.[] | select(.kind == "check-result") | .peak_rss_kib] as $rss | ($rss[1] == -1) or ($rss[-1] <= ($rss[1] * 1.05 + 1024))' "{{dir}}/batch.json" >/dev/null

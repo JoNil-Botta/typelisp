@@ -482,9 +482,6 @@ macro:stdlib.format/format-expand-arguments-finish	untrusted-input	-	-
 macro:stdlib.format/format-expand-call	abi-callback	-	-
 macro:stdlib.format/format-expand-call	lifetime-ownership	-	-
 macro:stdlib.format/format-expand-call	untrusted-input	-	-
-macro:stdlib.format/format-select-plain-template	abi-callback	-	-
-macro:stdlib.format/format-select-plain-template	lifetime-ownership	-	-
-macro:stdlib.format/format-select-plain-template	untrusted-input	-	-
 macro:stdlib.format/format-stream-direct-owner-at-resolved!	abi-callback	-	-
 macro:stdlib.format/format-stream-direct-owner-at-resolved!	lifetime-ownership	-	-
 macro:stdlib.format/format-stream-direct-owner-at-resolved!	untrusted-input	-	-

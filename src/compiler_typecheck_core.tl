@@ -88122,28 +88122,65 @@
     [(ast.AstType.MutRef _ _) true]
     [_ false]))
 
+;; Selected occurrences share type records. Walk each type, including
+;; referents, at most once in this body. Zero means it hasn't been queried.
+(define (tc-selected-carries-arena?
+  [ctx : TcContext]
+  [store : (& store typed.TypedStore)]
+  [cache : (&mut cache (__tl_dyn-array i64))]
+  [type : i64]) : bool
+  (when
+    (= (array-ref cache type) 0)
+    (set!
+      (array-ref cache type)
+      (if (tc-type-arena-handle?
+        ctx
+        (array-ref store.types type).value
+        Nil
+        true)
+        1
+        -1)))
+  (> (array-ref cache type) 0))
+
 ;; One body-local reachability graph, with occurrence indices followed by
 ;; binder indices. Use the same fixed point for copies through local bindings
 ;; and for stores into local aggregates, including loop-carried copies.
 (define (tc-selected-arena-store-failure
   [ctx : TcContext]
   [store : (& store typed.TypedStore)]) : TcMaybeString
+  (unless
+    (any? [i (iterator.range 0 store.type-count)]
+      (tc-selected-bare-handle? (& (array-ref store.types i).value)))
+    (return TcMaybeString.No))
   (let
     [base : i64 store.occurrence-count]
     [loan : i64 1]
     [outside : i64 2]
-    [first : i64 0]
-    (while (and
-      (< first store.type-count)
-      (not (tc-selected-bare-handle? (& (array-ref store.types first).value))))
-      (+= first 1))
-    (when (= first store.type-count) (return TcMaybeString.No))
+    [stores : (__tl_dyn-array i64) (tc-selected-no-i64s)]
+    [copies : (__tl_dyn-array i64) (tc-selected-no-i64s)]
+    ;; Borrowing and forwarding without a store need no graph. Record the
+    ;; store edges here so the graph pass need not classify stores again.
+    (for [i (iterator.range 0 base)]
+      (let
+        [node : (& store typed.TypedOccurrence)
+          (& (array-ref store.occurrences i))]
+        (when
+          (tc-selected-arena-store? (& node.operation))
+          (tc-selected-i64s-push! (&mut stores) i)
+          (tc-selected-i64s-push!
+            (&mut copies)
+            (array-ref store.children node.child-start).handle.index)
+          (tc-selected-i64s-push!
+            (&mut copies)
+            (array-ref
+              store.children
+              (- (+ node.child-start node.child-count) 1)).handle.index))))
+    (when (= (array-length stores) 0) (return TcMaybeString.No))
     (let
       [graph : global_effects.Graph
         (global_effects.new (+ base store.binder-count))]
       [roots : (__tl_dyn-array i64) (__tl_make-array i64 store.place-count)]
-      [copies : (__tl_dyn-array i64) (tc-selected-no-i64s)]
-      [stores : (__tl_dyn-array i64) (tc-selected-no-i64s)]
+      [cache : (__tl_dyn-array i64) (__tl_make-array i64 store.type-count)]
       (for [i (iterator.range 0 store.binder-count)]
         (let
           [binder : (& store typed.TypedBinder) (& (array-ref store.binders i))]
@@ -88194,15 +88231,6 @@
           [type : i64 node.type.handle.index]
           [start : i64 node.child-start]
           [end : i64 (+ start node.child-count)]
-          (when
-            (tc-selected-arena-store? (& node.operation))
-            (tc-selected-i64s-push! (&mut stores) i)
-            (tc-selected-arena-transfer!
-              (&mut graph)
-              (&mut copies)
-              (array-ref store.children start).handle.index
-              (array-ref store.children (- end 1)).handle.index
-              false))
           (match (& node.operation)
             [(typed.TypedOperation.FormPlace place)
               (tc-selected-arena-transfer!
@@ -88235,12 +88263,7 @@
               (when
                 (or
                   (= start end)
-                  (not
-                    (tc-type-arena-handle?
-                      ctx
-                      (array-ref store.types type).value
-                      Nil
-                      true)))
+                  (not (tc-selected-carries-arena? ctx store (&mut cache) type)))
                 (continue))
               ;; Only the result children can carry the loan. The target of
               ;; in-arena is an allocation choice, not part of its result.
@@ -88261,11 +88284,11 @@
                   i
                   (array-ref store.children at).handle.index
                   (tc-selected-mut-ref-type? store type)))])))
-      (when (= (array-length stores) 0) (return TcMaybeString.No))
       (let
         [external : (__tl_dyn-array i64)
-          (global_effects.summary! (&mut graph) outside)]
+          (__tl_make-array i64 (+ base store.binder-count))]
         [at : i64 0]
+        (global_effects.reach! (& graph) outside (&mut external))
         (while (< at (array-length copies))
           (global_effects.add-call!
             (&mut graph)
@@ -88274,7 +88297,8 @@
           (+= at 2))
         (let
           [loans : (__tl_dyn-array i64)
-            (global_effects.summary! (&mut graph) loan)]
+            (__tl_make-array i64 (+ base store.binder-count))]
+          (global_effects.reach! (& graph) loan (&mut loans))
           (for [i (& stores)]
             (let
               [node : (& store typed.TypedOccurrence)
@@ -88289,13 +88313,11 @@
                 (and
                   (!= (array-ref external dest) 0)
                   (!= (array-ref loans value) 0)
-                  (tc-type-arena-handle?
+                  (tc-selected-carries-arena?
                     ctx
-                    (array-ref
-                      store.types
-                      (array-ref store.occurrences value).type.handle.index).value
-                    Nil
-                    true))
+                    store
+                    (&mut cache)
+                    (array-ref store.occurrences value).type.handle.index))
                 (return
                   (TcMaybeString.Some
                     (tc-located-error

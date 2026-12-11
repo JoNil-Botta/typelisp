@@ -7762,6 +7762,13 @@ passed by value inside the call, but returning it or storing it where it would
 outlive the call is rejected (E0205). A helper that returns a value allocated
 in a caller's arena takes `(arena.Arena r)` and returns `(in r T)`.
 
+The handle itself is borrowed. The callee may use it locally, copy it into a
+local variable, or return it to the caller. A forwarded handle retains the
+caller's owner lifetime, so the caller may use it only while that owner is
+live. Storing the borrowed handle or a copy in a global or through a mutable
+parameter is rejected in the callee (E0205). This rule applies to cleanup
+functions as well.
+
 **First-class arena target:** `(in-arena arena-expr body ...)` is the safe
 dynamic allocation-target form for first-class arena handles. `arena-expr` must
 typecheck as bare `arena.Arena` or branded `(arena.Arena r)` from

@@ -103,6 +103,7 @@ cli_transcripts_files() {
                 tests/cli/public-lint-cross-command.cases \
                 tests/cli/public-prebuilt-stdlib.cases \
                 tests/cli/public-prebuilt-module-id-policy.cases \
+                tests/cli/public-c292-bare-arena-stores.cases \
                 tests/cli/public-prebuilt-spmd-10962.cases \
                 tests/cli/public-prebuilt-lambda-callback.cases \
                 tests/cli/public-prebuilt-cfunc-scratch.cases \

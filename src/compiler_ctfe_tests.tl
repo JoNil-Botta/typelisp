@@ -5658,7 +5658,7 @@
               (io.panic "CTFE fuel exhaustion should report the right operand")))]
         [(Ok _ _) (io.panic "CTFE binary evaluation should exhaust its fuel")]))))
 
-;; See tests/tlci/must-use-inventory.md for the decisions.
+;; See tests/tlci/must-use-inventory.d/ctfe.md for the decisions.
 (defstruct CtfeMustUseDecision
   (name String)
   (marked bool))

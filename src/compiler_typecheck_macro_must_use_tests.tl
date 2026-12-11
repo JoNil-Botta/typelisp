@@ -2,7 +2,7 @@
 ;; the macro-expansion, hygiene, splice, materialized-import and TLCI dispatch
 ;; carriers of compiler_typecheck_core (#7590).
 ;;
-;; See tests/tlci/must-use-inventory.md for the decisions.
+;; See tests/tlci/must-use-inventory.d/macro-expansion.md for the decisions.
 (import stdlib.iterator)
 (import compiler_ast_types as ast)
 (import compiler_intern as ci)

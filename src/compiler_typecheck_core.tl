@@ -105303,6 +105303,14 @@
         false)]
     [_ false]))
 
+;; Whether pattern variable `name` binds a local: a qualified top-level name
+;; can only denote a nullary variant.
+(define (tc-global-effect-pattern-local? [ctx : TcContext] [name : i64]) : bool
+  (not
+    (or
+      (tc-name-qualified-id? (tc-context-structural-session ctx) name)
+      (>= (tc-name-first-dot-id (tc-context-structural-session ctx) name) 0))))
+
 (define (tc-global-effect-bind-pattern
   [ctx : TcContext]
   [collector : (&mut collector TcGlobalEffectCollector)]
@@ -105318,16 +105326,113 @@
     (while (not (tc-name-id-list-empty? names))
       (let
         [name : i64 (tc-name-id-list-head names)]
-        ;; A qualified top-level name can only denote a nullary variant.
-        (unless
-          (or
-            (tc-name-qualified-id? (tc-context-structural-session ctx) name)
-            (>=
-              (tc-name-first-dot-id (tc-context-structural-session ctx) name)
-              0))
+        (when
+          (tc-global-effect-pattern-local? ctx name)
           (set! scope (tc-global-effect-bind! collector scope name (No) -1)))
         (set! names (tc-name-id-list-rest names))))
     scope))
+
+;; The declared payload types of `variant-name` in the enum scrutinee type
+;; `scrut`, resolved as the checker binds a variant pattern's payloads, or an
+;; empty list when they are not known (C277).
+(define (tc-global-effect-variant-payloads
+  [ctx : TcContext]
+  [scrut : (& scrut ast.AstType)]
+  [variant-name : i64]) : ast.AstTypeList
+  (let
+    [empty : ast.AstTypeList (ast.ast-type-list-new)]
+    [enum-name : i64 -1]
+    [lifetimes : ast.AstLifetimeList (ast.ast-lifetime-list-new)]
+    (match (tc-type-strip-region
+      (tc-match-coverage-type ctx (ast.clone-ast-type scrut)))
+      [(ast.AstType.Enum name) (set! enum-name name)]
+      [(ast.AstType.EnumArgs name list)
+        (set! enum-name name)
+        (set! lifetimes (ast.ty-node-lifetimes list))]
+      [_ (return empty)])
+    (let
+      [handle : i64
+        (tc-source-variant-handle-for-enum-id-or
+          ctx
+          enum-name
+          variant-name
+          (csym.compiler-symbols-missing-handle))]
+      (unless (csym.compiler-symbols-handle-found? handle) (return empty))
+      (let
+        [owner-id : i64 (tc-variant-owner-id-or ctx handle -1)]
+        (unless
+          (and
+            (>= owner-id 0)
+            (or
+              (tc-nominal-name-id-eq? owner-id enum-name)
+              (tc-nominal-name-id-canonical-eq? ctx owner-id enum-name)))
+          (return empty))
+        (match (csym.compiler-registries-variant-fields-indexed
+          (tc-context-symbols ctx)
+          handle)
+          [(parser.ResultAstTypeList.Ok fields)
+            (match (tc-variant-pattern-payload-types
+              ctx
+              owner-id
+              (csym.compiler-registry-handle-owner-index handle)
+              (& lifetimes)
+              fields)
+              [(ResultTcVariantPayloadTypes.Ok types) types]
+              [(ResultTcVariantPayloadTypes.Err _) empty])]
+          [(parser.ResultAstTypeList.Err _) empty])))))
+
+;; In arena-store mode, a plain local variable of a variant pattern on a known
+;; enum scrutinee has that payload's declared type, so the arena-store DAG
+;; buckets calls through it by signature instead of the whole union (C277).
+;; Nested, annotated, or-pattern and nullary-variant names keep the untyped
+;; bindings `tc-global-effect-bind-pattern` made, which reach the whole union.
+(define (tc-global-effect-bind-variant-types
+  [ctx : TcContext]
+  [collector : (&mut collector TcGlobalEffectCollector)]
+  [pattern : (& pattern ast.AstPattern)]
+  [scrut : (& scrut ast.AstMaybeType)]
+  [bound : TcNameIdList]) : TcNameIdList
+  (match pattern
+    [(ast.AstPattern.Variant variant-name args-box)
+      (match scrut
+        [(Some scrut-ty)
+          (unless collector.arena (return bound))
+          (let
+            [args : (& pattern ast.AstPatternList) args-box]
+            [payloads : ast.AstTypeList
+              (tc-global-effect-variant-payloads ctx scrut-ty variant-name)]
+            [scope : TcNameIdList bound]
+            (when
+              (= args.len (ast.ast-type-list-len (& payloads)))
+              (for [index (iterator.range 0 args.len)]
+                (let
+                  [payload : ast.AstType
+                    (tc-context-type-get
+                      ctx
+                      (ast.ast-type-list-get
+                        (& payloads)
+                        index
+                        (ast.ast-type-id-fallback)))]
+                  (match (ast.ast-pattern-list-get
+                    args
+                    index
+                    (ast.ast-pattern-fallback))
+                    [(or (ast.AstPattern.Var name (No))
+                         (ast.AstPattern.Binding name))
+                      (when
+                        (tc-global-effect-pattern-local? ctx name)
+                        (set!
+                          scope
+                          (tc-global-effect-bind!
+                            collector
+                            scope
+                            name
+                            (Some payload)
+                            -1)))]
+                    [_ unit]))))
+            scope)]
+        [(No) bound])]
+    [_ bound]))
 
 (define (tc-global-effect-scan-list!
   [ctx : TcContext]
@@ -105871,32 +105976,31 @@
                       (tc-global-effect-nullary-pattern? pattern)
                       (set! needs-type true))]))
               (let
+                ;; Arena-store bucketing also types plain variant payload
+                ;; bindings from the scrutinee type.
                 [known : ast.AstMaybeType
-                  (if needs-type
+                  (if (or needs-type collector.arena)
                     (tc-global-effect-known-type
                       ctx
                       collector
                       (tc-global-effect-unwrap-borrow ctx scrut)
                       collector.bindings.len)
                     (No))]
-                [enum-arm : bool
-                  (match (tc-global-shared-view known)
-                    [(Some ty)
-                      (match (tc-type-strip-region
-                        (tc-match-coverage-type ctx ty))
-                        [(or (ast.AstType.Enum _) (ast.AstType.EnumArgs _ _))
-                          true]
-                        [_ false])]
-                    [(No) false])]
-                [uncertain : bool
-                  (match known
-                    [(Some ty)
-                      (match (tc-type-strip-region
-                        (tc-match-coverage-type ctx ty))
-                        [(or (ast.AstType.Var _) (ast.AstType.VarArgs _ _))
-                          true]
-                        [_ false])]
-                    [(No) true])]
+                ;; 1: a known enum scrutinee; 2: possibly an enum.
+                [coverage : i64
+                  (if needs-type
+                    (match (tc-global-shared-view known)
+                      [(Some ty)
+                        (match (tc-type-strip-region
+                          (tc-match-coverage-type ctx ty))
+                          [(or (ast.AstType.Enum _) (ast.AstType.EnumArgs _ _))
+                            1]
+                          [(or (ast.AstType.Var _) (ast.AstType.VarArgs _ _)) 2]
+                          [_ 0])]
+                      [(No) 2])
+                    0)]
+                [enum-arm : bool (= coverage 1)]
+                [uncertain : bool (= coverage 2)]
                 [entry : i64 collector.bindings.len]
                 (for [index (iterator.range 0 arms.len)]
                   (match (ast.ast-match-arm-list-get
@@ -105908,12 +106012,17 @@
                         ctx
                         collector
                         node
-                        (tc-global-effect-bind-pattern
+                        (tc-global-effect-bind-variant-types
                           ctx
                           collector
-                          (tc-global-shared-view pattern)
-                          bound
-                          enum-arm)
+                          (& pattern)
+                          (& known)
+                          (tc-global-effect-bind-pattern
+                            ctx
+                            collector
+                            (tc-global-shared-view pattern)
+                            bound
+                            enum-arm))
                         body
                         false)
                       (set! collector.bindings.len entry)

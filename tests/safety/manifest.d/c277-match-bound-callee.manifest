@@ -1,0 +1,13 @@
+# Safety corpus cases: C277 arena-store typing of match-bound variant payload
+# bindings, so calls through them bucket by signature, and C281 reject probes
+# for the shapes that keep the conservative untyped binding.
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+arena_store_match_bound_callee_ok|run-exit|tests/safety/arena_store_match_bound_callee_ok.tl|42|-
+arena_store_match_bound_callee_reject|check-fail|tests/safety/arena_store_match_bound_callee_reject.tl|-|error[E0205]: typecheck: cannot call `use-table` here: it allocates in the active arena and may store an allocation into a global
+arena_store_match_bound_callee_fn_payload_ok|run-exit|tests/safety/arena_store_match_bound_callee_fn_payload_ok.tl|42|-
+arena_store_match_bound_callee_nested_reject|check-fail|tests/safety/arena_store_match_bound_callee_nested_reject.tl|-|error[E0205]: typecheck: cannot call `use-table` here: it allocates in the active arena and may store an allocation into a global
+arena_store_match_bound_callee_or_reject|check-fail|tests/safety/arena_store_match_bound_callee_or_reject.tl|-|error[E0205]: typecheck: cannot call `use-table` here: it allocates in the active arena and may store an allocation into a global
+arena_store_match_bound_callee_ptr_reject|check-fail|tests/safety/arena_store_match_bound_callee_ptr_reject.tl|-|error[E0205]: typecheck: cannot call `use-table` here: it allocates in the active arena and may store an allocation into a global
+arena_store_match_bound_callee_rebind_reject|check-fail|tests/safety/arena_store_match_bound_callee_rebind_reject.tl|-|error[E0205]: typecheck: cannot call `use-table` here: it allocates in the active arena and may store an allocation into a global
+arena_store_match_bound_callee_lambda_reject|check-fail|tests/safety/arena_store_match_bound_callee_lambda_reject.tl|-|error[E0205]: typecheck: cannot call `use-callback` here: it allocates in the active arena and may store an allocation into a global

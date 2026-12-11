@@ -1,0 +1,1 @@
+self_compile/compile_cli_opt1	+1128.426	Arena-store effect pass types match-bound variant payload variables from the scrutinee enum (one known-type lookup per match in arena-store mode plus a variant payload resolution per variant arm); local back-to-back M(head) 121,021,917,111 vs M(base 6c34867150) 120,885,506,818 (+136,410,293 Ir); refresh with the CI own cost; no work skipped

@@ -6930,7 +6930,7 @@
   [instrs : (& instrs compiler_ir_types.CompilerIrInstrSeq)]
   [index : i64]) : CompilerBackendGepLoadCmpBranchFold
   (match ctx
-    [(fields types)
+    [(fields types backend-state)
       (let
         [maybe-cast
           (compiler_ir_types.compiler-ir-instr-seq-borrow instrs index)]
@@ -7000,9 +7000,11 @@
                       (be_operand.compiler-backend-branch-uses-var? lhs cmp-var)))]
                 (if (and
                   (be_facts.compiler-backend-compare-op? op)
-                  (be_simd.compiler-backend-var-single-use?
-                    ctx.use-counts
-                    cmp-dst)
+                  (or
+                    (be_simd.compiler-backend-var-single-use?
+                      ctx.use-counts
+                      cmp-dst)
+                    (compiler-backend-var-fuse-safe? backend-state cmp-dst))
                   (or mem-is-lhs? mem-is-rhs?)
                   ;; The wide arm renders `cmpq`, so the comparison itself must be
                   ;; at full word width; the narrow arms carry their own width tables.
@@ -25282,17 +25284,8 @@
         [split-reg-plan : compiler_regalloc.CompilerRegPlan
           (compiler_regalloc.compiler-reg-call-hole-split-plan loop-split)]
         [split-call-save-empty? : bool
-          (and
-            (=
-              (compiler_regalloc.compiler-reg-call-region-list-count
-                (&
-                  (compiler_regalloc.compiler-reg-plan-caller-save-regions
-                    (& split-reg-plan))))
-              0)
-            (=
-              (compiler_regalloc.compiler-reg-plan-caller-save-evictions
-                (& split-reg-plan)).len
-              0))]
+          (compiler_regalloc.compiler-reg-plan-caller-save-empty?
+            (& split-reg-plan))]
         ;; The caller-save rewrite runs whenever scalar register allocation is
         ;; enabled.
         [call-save-enabled : bool

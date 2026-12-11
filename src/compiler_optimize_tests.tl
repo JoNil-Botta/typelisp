@@ -56533,9 +56533,14 @@ exit:
            %3 = add %2, %0 : i64
            %4 = add %1, %0 : i64
            %5 = cast %4 : i64 to u64
-           %6 = add %3, 5 : i64
-           %7 = add %6, %5 : i64
-           return %7")
+           %6 = add %2, 5 : i64
+           %7 = add %6, %0 : i64
+           %8 = add %7, %5 : i64
+           %9 = add %0, %8 : i64
+           %10 = cast %9 : i64 to u64
+           %11 = add %3, -9 : i64
+           %12 = add %10, %11 : i64
+           return %12")
       (irt.blocks-text
         (irt.blocks
           "entry:
@@ -56543,9 +56548,14 @@ exit:
              %4 = add %0, %3 : i64
              %5 = cast %4 : i64 to u64
              %6 = add %4, 5 : i64
-             %7 = add %1, %6 : i64
-             return %7")))
-    "group the repeated term through a bit-preserving cast"))
+             %7 = add %4, -9 : i64
+             %8 = add %1, %6 : i64
+             %9 = add %0, %8 : i64
+             %10 = cast %9 : i64 to u64
+             %11 = add %3, -9 : i64
+             %12 = add %8, %7 : i64
+             return %12")))
+    "two consumers share the sum through bit-preserving casts and both offsets precede the first use"))
 
 (define (opt-affine-sums-unchanged [input : (& str)]) : unit
   (test.assert-true
@@ -56559,12 +56569,20 @@ exit:
   (let
     [tails
       (array
-        "%8 = add %7, %4 : i64"
-        "%8 = add %7, %5 : i64"
-        "%8 = add %7, %6 : i64"
-        "%8 = addr_of %4"
-        "%8 = addr_of %5"
-        "%8 = addr_of %6")]
+        "%13 = add %12, %4 : i64"
+        "%13 = add %12, %5 : i64"
+        "%13 = add %12, %6 : i64"
+        "%13 = add %12, %7 : i64"
+        "%13 = add %12, %9 : i64"
+        "%13 = add %12, %10 : i64"
+        "%13 = add %12, %11 : i64"
+        "%13 = addr_of %4"
+        "%13 = addr_of %5"
+        "%13 = addr_of %6"
+        "%13 = addr_of %7"
+        "%13 = addr_of %9"
+        "%13 = addr_of %10"
+        "%13 = addr_of %11")]
     (for [i (iterator.range 0 (array-length tails))]
       (let
         [input
@@ -56573,10 +56591,43 @@ exit:
                %3 = add %2, %0 : i64
                %4 = add %1, %0 : i64
                %5 = cast %4 : i64 to u64
-               %6 = add %3, 5 : i64
-               %7 = add %6, %5 : i64\n"
+               %6 = add %2, 5 : i64
+               %7 = add %3, 5 : i64
+               %8 = add %7, %5 : i64
+               %9 = add %0, %8 : i64
+               %10 = cast %9 : i64 to u64
+               %11 = add %3, -9 : i64
+               %12 = add %10, %11 : i64\n"
             (string.copy (& (array-ref tails i)))
-            "\nreturn %8")]
+            "\nreturn %13")]
+        (opt-affine-sums-unchanged input))))
+  (let
+    [between
+      (array
+        "%13 = call observe(%8) : unit"
+        "%0 = mov 37 : i64"
+        "%3 = mov 37 : i64"
+        "%4 = mov 37 : i64"
+        "%5 = mov 37 : u64"
+        "%7 = mov 37 : i64"
+        "%8 = mov 37 : i64")]
+    (for [i (iterator.range 0 (array-length between))]
+      (let
+        [input
+          (str_cat.str-cat
+            "entry:
+               %3 = add %2, %0 : i64
+               %4 = add %1, %0 : i64
+               %5 = cast %4 : i64 to u64
+               %6 = add %2, 5 : i64
+               %7 = add %3, 5 : i64
+               %8 = add %7, %5 : i64\n"
+            (string.copy (& (array-ref between i)))
+            "\n%9 = add %0, %8 : i64
+               %10 = cast %9 : i64 to u64
+               %11 = add %3, -9 : i64
+               %12 = add %10, %11 : i64
+               return %12")]
         (opt-affine-sums-unchanged input)))))
 
 (test
@@ -56584,21 +56635,61 @@ exit:
   (let
     [cases
       (array
+        ;; Independent x+y and z+k stay parallel without a second consumer.
+        "entry:
+           %3 = add %2, %0 : i64
+           %4 = add %1, %0 : i64
+           %6 = add %3, 5 : i64
+           %7 = add %4, %6 : i64
+           return %7"
+        "entry:
+           %3 = add %2, %0 : i64
+           %4 = add %1, %0 : i64
+           %5 = cast %4 : i64 to u64
+           %6 = add %3, 5 : i64
+           %7 = add %6, %5 : i64
+           return %7"
+        "entry:
+           %3 = add %2, %0 : i64
+           %4 = add %1, %0 : i64
+           %6 = add %2, 5 : i64
+           %7 = add %3, 5 : i64
+           %8 = add %7, %4 : i64
+           return %8"
+        ;; A spare slot alone is insufficient if the two sums don't share x.
+        "entry:
+           %3 = add %2, %0 : i64
+           %4 = add %1, %0 : i64
+           %6 = add %2, 5 : i64
+           %7 = add %3, 5 : i64
+           %8 = add %7, %4 : i64
+           %9 = add %2, %8 : i64
+           %11 = add %3, -9 : i64
+           %12 = add %9, %11 : i64
+           return %12"
         "entry:
            %3 = add %2, %0 : i64
            %4 = add %1, %0 : i64
            %5 = cast %4 : i64 to u64
            %4 = add %2, %0 : i64
-           %6 = add %3, 5 : i64
-           %7 = add %6, %5 : i64
-           return %7"
+           %6 = add %2, 5 : i64
+           %7 = add %3, 5 : i64
+           %8 = add %7, %5 : i64
+           %9 = add %0, %8 : i64
+           %11 = add %3, -9 : i64
+           %12 = add %9, %11 : i64
+           return %12"
         "entry:
            %3 = add %2, %0 : i64
            %4 = add %1, %0 : i64
            %5 = cast %4 : i64 to u32
-           %6 = add %3, 5 : i64
-           %7 = add %6, %5 : i64
-           return %7"
+           %6 = add %2, 5 : i64
+           %7 = add %3, 5 : i64
+           %8 = add %7, %5 : i64
+           %9 = add %0, %8 : i64
+           %11 = add %3, -9 : i64
+           %12 = add %9, %11 : i64
+           return %12"
         "entry:
            %2 = add %0, %1 : i64
            %5 = call observe(%2) : unit
@@ -56608,16 +56699,24 @@ exit:
         "entry:
            %4 = add %1, %0 : i64
            %3 = add %2, %0 : i64
-           %6 = add %3, 5 : i64
-           %7 = add %6, %4 : i64
-           return %7"
+           %6 = add %2, 5 : i64
+           %7 = add %3, 5 : i64
+           %8 = add %7, %4 : i64
+           %9 = add %0, %8 : i64
+           %11 = add %3, -9 : i64
+           %12 = add %9, %11 : i64
+           return %12"
         "entry:
            %3 = add %2, %0 : i64
            %4 = add %1, %0 : i64
            %1 = mov 33 : i64
-           %6 = add %3, 5 : i64
-           %7 = add %6, %4 : i64
-           return %7"
+           %6 = add %2, 5 : i64
+           %7 = add %3, 5 : i64
+           %8 = add %7, %4 : i64
+           %9 = add %0, %8 : i64
+           %11 = add %3, -9 : i64
+           %12 = add %9, %11 : i64
+           return %12"
         "entry:
              %2 = add %0, %1 : i64
              %3 = add %0, 9 : i64

@@ -3900,6 +3900,9 @@
     [r1 : Rec3 (Rec3 4 5 6)] [r2 : Rec3 (Rec3 0 0 0)]
     [ws : (Array i64 4) (array 1 2 3 4)]
     [ps : (Array (MutPtr Rec3) 2) (array (unsafe (ptr-addr-of r2)) (unsafe (ptr-addr-of r1)))]
+    [ov : (Array i32 7) (array 10 11 12 13 14 15 16)]
+    [ovp : (Ptr i32) (unsafe (ptr-cast (ptr-addr-of ov) : (Ptr i32)))]
+    [ops : (Array (Ptr i32) 2) (array ovp (unsafe (ptr-offset ovp 1)))]
     [s : i64 0]
     (set_globals 0)
     (set! s (+ s (flag_branch 10)))
@@ -3912,6 +3915,11 @@
     (set! s (+ s (unsafe (copy_no_gp (ptr-cast (ptr-addr-of ps) : (Ptr (MutPtr Rec3)))
                                      (ptr-cast (ptr-addr-of ws) : (Ptr i64))))))
     (set! s (+ s (+ r2.a (+ (* r2.b 2) (* r2.c 3)))))
+    ;; An overlapping copy to a lower address must not reload stored bytes.
+    (set! s (+ s (unsafe (copy_no_gp (ptr-cast (ptr-addr-of ops) : (Ptr (MutPtr Rec3)))
+                                     (ptr-cast (ptr-addr-of ws) : (Ptr i64))))))
+    (let [k : i64 0]
+      (while (< k 7) (set! s (+ s (* k (cast (unsafe (ptr-read (ptr-offset ovp k))) : i64)))) (set! k (+ k 1))))
     (when (= mode 1) (set! s (shift_i64 s (- 0 mode))))
     (when (= mode 2) (set! s (shift_i64 s (* mode 33))))
     (when (= mode 3) (set! s (cast (shift_i32 (cast s : i32) (cast (+ mode 30) : i32)) : i64)))

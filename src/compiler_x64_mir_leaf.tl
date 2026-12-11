@@ -4758,22 +4758,48 @@
         (not (imm32? (+ da.disp size)))
         (not (imm32? (+ sa.disp size))))
       (return false))
-    (while (or (>= (- size off) 16) (and (< gp 0) (< off size)))
-      ;; With no GP register free, a last chunk that overlaps the previous one
-      ;; copies the tail.
-      (when (< (- size off) 16) (set! off (- size 16)))
+    (while (>= (- size off) 16)
       (mem! b mo.mir-op-load-xmm 16 2 sa.base sa.idx sa.scale 0 (+ sa.disp off))
-      (mem!
-        b
-        mo.mir-op-store-xmm
-        16
-        da.idx
-        da.base
-        2
-        da.scale
-        0
-        (+ da.disp off))
-      (+= off 16))
+      (let
+        ;; With no GP register free, the tail is a chunk that overlaps this last
+        ;; one. Load it first: this store may overwrite its source bytes.
+        [tail? : bool (and (< gp 0) (> (- size off) 16) (< (- size off) 32))]
+        (when
+          tail?
+          (mem!
+            b
+            mo.mir-op-load-xmm
+            16
+            3
+            sa.base
+            sa.idx
+            sa.scale
+            0
+            (+ sa.disp (- size 16))))
+        (mem!
+          b
+          mo.mir-op-store-xmm
+          16
+          da.idx
+          da.base
+          2
+          da.scale
+          0
+          (+ da.disp off))
+        (+= off 16)
+        (when
+          tail?
+          (mem!
+            b
+            mo.mir-op-store-xmm
+            16
+            da.idx
+            da.base
+            3
+            da.scale
+            0
+            (+ da.disp (- size 16)))
+          (set! off size))))
     (while (< off size)
       (let
         [c : i64 (bsc.compiler-backend-copy-chunk-size (- size off))]

@@ -10,8 +10,8 @@
 ;#      weights via explicit foreach SPMD.
 ;#   3. sobel-gx, sobel-gy, sobel-energy: 3x3 Sobel gradients and squared energy
 ;#      gx*gx + gy*gy via explicit foreach SPMD.
-;#   4. sobel-sqrt: elementwise math.f32-sqrt via foreach (currently scalar
-;#      sqrtss until #7009 adds vectorized float sqrt lowering).
+;#   4. sobel-sqrt: elementwise math.f32-sqrt via foreach (packed sqrtps/vsqrtps
+;#      in SIMD modes).
 ;#   5. feedback-step: bounded contractive re-seed via explicit foreach SPMD so
 ;#      pixels remain finite/non-negative and passes cannot be hoisted.
 ;#

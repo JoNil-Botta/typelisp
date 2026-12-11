@@ -10,6 +10,7 @@
 (import compiler_intern as ci)
 (import compiler_ir_types as ir)
 (import compiler_lower as lower)
+(import compiler_object_layout as layout)
 (import compiler_object_archive as archive)
 (import compiler_optimize as opt)
 (import compiler_profile_state as profile_state)
@@ -28,6 +29,8 @@
 (import stdlib.string)
 (import stdlib.test)
 (import stdlib.text_buf)
+(import stdlib.vector)
+(import (vector.vector i64 core) as i64_vec)
 
 (define (unwrap-object [res : archive.ResultObject]) : archive.Object
   (match res
@@ -232,6 +235,231 @@
     [(OkProcessOutput out) out.status]
     [(ErrProcessOutput err) (io.panic (process.error-message err))]))
 
+(define (entry-arg-moves!
+  [b : (&mut mir_obj.MirFnBuilder)]
+  [fn-abi : abi.CompilerRegTargetAbi]
+  [params : (& ir.CompilerIrParamSeq)]
+  [refs : (& (__tl_dyn-array bool))]
+  [regs : (& (__tl_dyn-array i64))]) : bool
+  (let
+    [no-slots : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+    (mir_leaf.emit-entry-moves! b fn-abi params refs regs (& no-slots) 0 0)))
+
+;; One parallel move `dst <- src`, kind 0 = GP reg, 1 = rsp slot offset.
+(define (par-mv [dk : i64] [dv : i64] [sk : i64] [sv : i64]) : i64
+  (bit-or (bit-or (shl dk 30) (shl dv 20)) (bit-or (shl sk 10) sv)))
+
+;; Runs a parallel move set through `emit-par-loc-moves!` and replays the
+;; emitted MIR on a model machine: every register `r` starts as `1000 + r`
+;; and every stack slot at byte offset `o` as `2000 + o`. Succeeds only when
+;; every destination ends with its source's initial value.
+(define (par-moves-correct?
+  [moves : (& (__tl_dyn-array i64))]
+  [cnt : i64]
+  [free-mask : i64]) : bool
+  (let
+    [dk (__tl_make-array i64 cnt)]
+    [dv (__tl_make-array i64 cnt)]
+    [sk (__tl_make-array i64 cnt)]
+    [sk0 (__tl_make-array i64 cnt)]
+    [sv (__tl_make-array i64 cnt)]
+    [regs (__tl_make-array i64 16)]
+    [slots (__tl_make-array i64 64)]
+    [b (mir_obj.mir-fn-builder-new)]
+    (for [i (iterator.range 0 cnt)]
+      (let
+        [m : i64 (array-ref moves i)]
+        (set! (array-ref dk i) (shr m 30))
+        (set! (array-ref dv i) (bit-and (shr m 20) 1023))
+        (set! (array-ref sk i) (bit-and (shr m 10) 1023))
+        (set! (array-ref sk0 i) (array-ref sk i))
+        (set! (array-ref sv i) (bit-and m 1023))))
+    (for [r (iterator.range 0 16)]
+      (set! (array-ref regs r) (+ 1000 r)))
+    (for [o (iterator.range 0 64)]
+      (set! (array-ref slots o) (+ 2000 (* o 8))))
+    (unless
+      (mir_leaf.emit-par-loc-moves!
+        (&mut b)
+        cnt
+        (& dk)
+        (& dv)
+        (&mut sk)
+        (& sv)
+        free-mask)
+      (return false))
+    (for [k (iterator.range 0 b.instrs.len)]
+      (let
+        [ins : mir_obj.MirInstr (array-ref b.instrs.slots k)]
+        [op : i64 (cast ins.op : i64)]
+        [d : i64 (cast ins.dst : i64)]
+        [s1 : i64 (cast ins.src1 : i64)]
+        [s2 : i64 (cast ins.src2 : i64)]
+        (cond
+          [(= op mir_obj.mir-op-mov-rr)
+            (set! (array-ref regs d) (array-ref regs s1))]
+          [(and (= op mir_obj.mir-op-load) (= s1 abi.compiler-reg-id-rsp))
+            (set! (array-ref regs d) (array-ref slots (/ ins.imm 8)))]
+          [(and (= op mir_obj.mir-op-store-r) (= s1 abi.compiler-reg-id-rsp))
+            (set! (array-ref slots (/ ins.imm 8)) (array-ref regs s2))]
+          [else (return false)])))
+    (for [i (iterator.range 0 cnt)]
+      (let
+        [want : i64
+          (if (= (array-ref sk0 i) 0)
+            (+ 1000 (array-ref sv i))
+            (+ 2000 (array-ref sv i)))]
+        [got : i64
+          (if (= (array-ref dk i) 0)
+            (array-ref regs (array-ref dv i))
+            (array-ref slots (/ (array-ref dv i) 8)))]
+        (when (!= want got) (return false))))
+    true))
+
+(test
+  mir-leaf-par-moves-scratch-never-clobbers-a-placed-destination
+  ;; Call sites free every call-clobbered register, arg registers included.
+  ;; rax=0 rcx=1 rdx=2 rbx=3 rsi=6 rdi=7 r8..r15=8..15.
+  (let
+    [linux-free : i64 0x0fc7]
+    [win-free : i64 0x0f07]
+    ;; (a) SysV 8-arg call: args 0-5 placed from callee-saved homes, arg 6
+    ;; (rsp+0) from a spill slot needs a scratch while arg 7's source is rax;
+    ;; the first scratch past busy rax is the already-placed rcx (arg 3).
+    [linux-call : (__tl_dyn-array i64)
+      (__tl_make-array
+        (par-mv 0 7 0 3)
+        (par-mv 0 6 0 12)
+        (par-mv 0 2 0 13)
+        (par-mv 0 1 0 14)
+        (par-mv 0 8 0 15)
+        (par-mv 0 9 0 10)
+        (par-mv 1 0 1 48)
+        (par-mv 1 8 0 0))]
+    ;; (b) Direct tail call swapping two incoming stack params (a
+    ;; stack<->stack cycle needs two scratches) while param 3 stays in rcx.
+    [tail-swap : (__tl_dyn-array i64)
+      (__tl_make-array (par-mv 0 1 0 1) (par-mv 1 40 1 48) (par-mv 1 48 1 40))]
+    ;; (c) Win64 Platform call: arg 0 placed in rcx, arg 4 (rsp+32) from a
+    ;; spill slot needs a scratch while arg 5's (rsp+40) source is rax.
+    [win-call : (__tl_dyn-array i64)
+      (__tl_make-array (par-mv 0 1 0 3) (par-mv 1 32 1 64) (par-mv 1 40 0 0))]
+    (test.assert-true
+      (par-moves-correct? (& linux-call) 8 linux-free)
+      "SysV call stack-arg scratch must not clobber placed arg register rcx")
+    (test.assert-true
+      (par-moves-correct? (& tail-swap) 3 linux-free)
+      "tail-call stack swap scratches must not clobber self-placed rcx")
+    (test.assert-true
+      (par-moves-correct? (& win-call) 3 win-free)
+      "Win64 stack-arg scratch must not clobber placed arg register rcx")))
+
+;; Assembles one Win64 MIR function whose prologue comes from the live
+;; `emit-prologue!` and returns its decoded UNWIND_INFO: version/flags,
+;; prologue size, code-slot count, frame byte, then each 16-bit code slot.
+(define (win64-prologue-unwind
+  [saved : (& (Array i64 8))]
+  [saved-cnt : i64]
+  [sub-bytes : i64]) : i64_vec.Vec
+  (let
+    [sink (mir_obj.mir-data-sink-new true false)]
+    [b (mir_obj.mir-fn-builder-new)]
+    [out : i64_vec.Vec (i64_vec.new)]
+    (mir_obj.mir-fn-builder-begin-block! (&mut b))
+    (mir_leaf.emit-prologue! (&mut b) true saved saved-cnt sub-bytes true)
+    (mir_obj.mir-fn-builder-push-instr!
+      (&mut b)
+      mir_obj.mir-op-ret
+      0
+      0
+      0
+      0
+      0
+      0
+      0
+      0)
+    (mir_obj.mir-fn-builder-commit! sink "seh_fn" false 1 (& b))
+    (let
+      [ou (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
+      [obj
+        (unwrap-object (mir_obj.mir-object-unit-assemble-windows (& ou) false))]
+      [bytes (& obj.bytes)]
+      [x : i64 -1]
+      (for [i (iterator.range 0 (layout.compiler-object-layout-u16-at bytes 2))]
+        (when
+          (string.is-string-prefix-at bytes ".xdata" (+ 20 (* i 40)))
+          (set!
+            x
+            (layout.compiler-object-layout-u32-at bytes (+ 20 (+ (* i 40) 20))))))
+      (test.assert-true (>= x 0) "Win64 MIR object must carry .xdata")
+      (for [k (iterator.range 0 4)]
+        (i64_vec.push-ref!
+          (&mut out)
+          (layout.compiler-object-layout-u8-at bytes (+ x k))))
+      (for [k
+        (iterator.range 0 (layout.compiler-object-layout-u8-at bytes (+ x 2)))]
+        (i64_vec.push-ref!
+          (&mut out)
+          (layout.compiler-object-layout-u16-at bytes (+ x (+ 4 (* k 2))))))
+      out)))
+
+(define (assert-unwind
+  [got : (& i64_vec.Vec)]
+  [want : (& (__tl_dyn-array i64))]
+  [cnt : i64]
+  [what : (& str)]) : unit
+  (test.assert-i64-eq (i64_vec.len got) cnt (string.copy what))
+  (for [k (iterator.range 0 cnt)]
+    (test.assert-i64-eq
+      (i64_vec.get got k -1)
+      (array-ref want k)
+      (string.copy what))))
+
+(test
+  mir-leaf-win64-prologue-xdata-unwind-codes
+  ;; Code slot = offset | (op | info << 4) << 8, in reverse prologue order.
+  ;; UWOP_PUSH_NONVOL=0 (info=reg), UWOP_ALLOC_LARGE=1, UWOP_ALLOC_SMALL=2.
+  (let
+    [saved : (Array i64 8) (make-array i64 8)]
+    (set! (array-ref saved 0) abi.compiler-reg-id-rbx)
+    (set! (array-ref saved 1) abi.compiler-reg-id-r12)
+    (set! (array-ref saved 2) abi.compiler-reg-id-rsi)
+    ;; push rbx (1 byte) / push r12 (2) / push rsi (1) / sub $40,%rsp (4).
+    (let
+      [got (win64-prologue-unwind (& saved) 3 40)]
+      [want : (__tl_dyn-array i64)
+        (__tl_make-array
+          1
+          8
+          4
+          0
+          (bit-or 8 (shl (bit-or 2 (shl 4 4)) 8))
+          (bit-or 4 (shl (shl 6 4) 8))
+          (bit-or 3 (shl (shl 12 4) 8))
+          (bit-or 1 (shl (shl 3 4) 8)))]
+      (assert-unwind
+        (& got)
+        (& want)
+        8
+        "Win64 pushes + small alloc unwind codes"))
+    (set! (array-ref saved 1) abi.compiler-reg-id-r15)
+    ;; push rbx (1) / push r15 (2) / movl $8192,%eax (5) / call __chkstk (5)
+    ;; / sub %rax,%rsp (3): one ALLOC_LARGE (8192 / 8 in the next slot) at
+    ;; the end of the 16-byte prologue.
+    (let
+      [got (win64-prologue-unwind (& saved) 2 8192)]
+      [want : (__tl_dyn-array i64)
+        (__tl_make-array
+          1
+          16
+          4
+          0
+          (bit-or 16 (shl 1 8))
+          1024
+          (bit-or 3 (shl (shl 15 4) 8))
+          (bit-or 1 (shl (shl 3 4) 8)))]
+      (assert-unwind (& got) (& want) 8 "Win64 __chkstk unwind codes"))))
+
 (test
   mir-leaf-entry-arg-move-cycles
   ;; 2-cycle: rdi(7) -> rsi(6), rsi(6) -> rdi(7)
@@ -253,7 +481,7 @@
     (let
       [params (ir.CompilerIrParamSeq params-arr 2)]
       (test.assert-true
-        (mir_leaf.mir-leaf-emit-entry-arg-moves!
+        (entry-arg-moves!
           (&mut b)
           (abi.CompilerRegTargetAbi.Linux)
           (& params)
@@ -299,7 +527,7 @@
     (let
       [params (ir.CompilerIrParamSeq params-arr 3)]
       (test.assert-true
-        (mir_leaf.mir-leaf-emit-entry-arg-moves!
+        (entry-arg-moves!
           (&mut b)
           (abi.CompilerRegTargetAbi.Linux)
           (& params)
@@ -1394,3 +1622,479 @@
         [_rm3 (fs.remove-file-status mir-obj-path)]
         [_rm4 (fs.remove-file-status txt-obj-path)]
         unit))))
+
+(test
+  mir-framed-calls-phi-alloc-tailcall-and-win64-seh-parity
+  (let
+    [src
+      "(define g_counter : i64 5)
+(define (cold-helper [x : i64]) (:cold) : i64
+  (set! g_counter (+ g_counter x))
+  (+ g_counter 1))
+(define (sum8 [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [f : i64] [g : i64] [h : i64]) (:cold) : i64
+  (+ (+ (+ a b) (+ c d)) (+ (+ e f) (+ g h))))
+(define (tail-swap8 [n : i64] [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [f : i64] [g : i64]) : i64
+  (if (<= n 0)
+    (sum8 a b c d e f g 3)
+    (tail-swap8 (- n 1) b c d e f g a)))
+(define (phi-loop [n : i64]) (:cold) : i64
+  (let [a : i64 1] [b : i64 2] [i : i64 0]
+    (while (< i n)
+      (let [na : i64 b] [nb : i64 (+ a b)]
+        (set! a na)
+        (set! b nb)
+        (set! i (+ i 1))))
+    (if (= (bit-and a 1) 0) (+ a 3) (+ b 1))))
+(define (mutate-ptr [p : (&mut i64)] [delta : i64]) (:cold) : i64
+  (let [cur : i64 (deref p)]
+    (set! (deref p) (+ cur delta))
+    (deref p)))
+(define (alloc-and-call [x : i64]) (:cold) : i64
+  (let [local : i64 x]
+    (let [r : i64 (mutate-ptr (&mut local) 7)]
+      (+ r local))))
+(define (seven) (:cold) : i64 7)
+(define (call-thunk [f : (-> i64)] [x : i64]) (:cold) : i64 (+ (f) x))
+(define (pass-fn [x : i64]) (:cold) : i64 (call-thunk seven x))
+(define (live-across-calls [x : i64]) : i64
+  (let [a : i64 (+ x 1)]
+    [b : i64 (+ x 2)]
+    [c : i64 (+ x 3)]
+    [d : i64 (+ x 4)]
+    [e : i64 (+ x 5)]
+    [f : i64 (+ x 6)]
+    [r1 : i64 (cold-helper a)]
+    [r2 : i64 (tail-swap8 3 a b c d e f r1)]
+    [r3 : i64 (phi-loop 6)]
+    [r4 : i64 (alloc-and-call b)]
+    [r5 : i64 (pass-fn c)]
+    (bit-and (+ r1 (+ r2 (+ r3 (+ r4 (+ r5 (+ c (+ d (+ e f)))))))) 127)))
+(define (main) : i64
+  (live-across-calls 4))
+"]
+    (for [opt-lvl (iterator.range 1 3)]
+      (let
+        [mir-elf-bytes : String ""]
+        [txt-elf-bytes : String ""]
+        (match (backend.compiler-backend-lower-source-for-target
+          (string.copy (& src))
+          (be_state.CompilerBackendTarget.Linux))
+          [(Ok prog spans owner)
+            (match (opt.optimize-program-with-spans-and-level
+              (& prog)
+              spans
+              opt-lvl)
+              [(Program opt-prog opt-spans)
+                (let
+                  [pools (ast.ast-node-pool-reader-context-current)]
+                  [ps (profile_state.compiler-profile-state-new)]
+                  [bs-mir
+                    (be_state.compiler-backend-state-new
+                      (ci.intern-compat-state-capture-active))]
+                  (be_state.compiler-backend-state-set-opt-level!
+                    bs-mir
+                    opt-lvl)
+                  (let
+                    [mir-lin
+                      (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+                        bs-mir
+                        pools
+                        opt-prog
+                        (be_state.CompilerBackendTarget.Linux)
+                        (be_state.CompilerBackendMode.Scalar)
+                        opt-spans
+                        true
+                        false
+                        ps)
+                        [(Ok u) u]
+                        [(Err _) (io.panic "linux mir framed emit failed")])]
+                    [fn-cnt
+                      (mir_obj.mir-object-unit-function-count (& mir-lin))]
+                    [obj-mir
+                      (unwrap-object
+                        (mir_obj.mir-object-unit-assemble (& mir-lin) false))]
+                    (if (= opt-lvl 1)
+                      (test.assert-true
+                        (>= fn-cnt 6)
+                        "framed/calling/phi/alloc/tailcall functions must route through -O1 MIR")
+                      (test.assert-i64-eq
+                        fn-cnt
+                        0
+                        "-O2 keeps framed/calling functions on the legacy path"))
+                    (set! mir-elf-bytes obj-mir.bytes)
+                    (lower.compiler-lower-arena-state-release!
+                      (lower.compiler-lower-state-arenas owner))))])]
+          [(Err diag) (io.panic (deref diag).message)])
+        (match (backend.compiler-backend-lower-source-for-target
+          (string.copy (& src))
+          (be_state.CompilerBackendTarget.Linux))
+          [(Ok prog spans owner)
+            (match (opt.optimize-program-with-spans-and-level
+              (& prog)
+              spans
+              opt-lvl)
+              [(Program opt-prog opt-spans)
+                (let
+                  [pools (ast.ast-node-pool-reader-context-current)]
+                  [ps (profile_state.compiler-profile-state-new)]
+                  [bs-txt
+                    (be_state.compiler-backend-state-new
+                      (ci.intern-compat-state-capture-active))]
+                  (be_state.compiler-backend-state-set-opt-level!
+                    bs-txt
+                    opt-lvl)
+                  (let
+                    [txt-out
+                      (match (backend.compiler-backend-emit-program-target-with-mode-with-pools-and-crt-and-profile-state-backend-state
+                        bs-txt
+                        pools
+                        opt-prog
+                        (be_state.CompilerBackendTarget.Linux)
+                        (be_state.CompilerBackendMode.Scalar)
+                        opt-spans
+                        true
+                        false
+                        ps)
+                        [(Ok b) b]
+                        [(Err _) (io.panic "linux legacy framed emit failed")])]
+                    [obj-txt
+                      (unwrap-object
+                        (linux_asm.assemble-linux-x64-object (& txt-out) false))]
+                    (set! txt-elf-bytes obj-txt.bytes)
+                    (lower.compiler-lower-arena-state-release!
+                      (lower.compiler-lower-state-arenas owner))))])]
+          [(Err diag) (io.panic (deref diag).message)])
+        (match (backend.compiler-backend-lower-source-for-target
+          (string.copy (& src))
+          (be_state.CompilerBackendTarget.Windows))
+          [(Ok prog spans owner)
+            (match (opt.optimize-program-with-spans-and-level
+              (& prog)
+              spans
+              opt-lvl)
+              [(Program opt-prog opt-spans)
+                (let
+                  [pools (ast.ast-node-pool-reader-context-current)]
+                  [ps (profile_state.compiler-profile-state-new)]
+                  [bs-win
+                    (be_state.compiler-backend-state-new
+                      (ci.intern-compat-state-capture-active))]
+                  (be_state.compiler-backend-state-set-opt-level!
+                    bs-win
+                    opt-lvl)
+                  (let
+                    [mir-win
+                      (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+                        bs-win
+                        pools
+                        opt-prog
+                        (be_state.CompilerBackendTarget.Windows)
+                        (be_state.CompilerBackendMode.Scalar)
+                        opt-spans
+                        true
+                        false
+                        ps)
+                        [(Ok u) u]
+                        [(Err _) (io.panic "windows mir framed emit failed")])]
+                    [win-cnt
+                      (mir_obj.mir-object-unit-function-count (& mir-win))]
+                    [obj-win
+                      (unwrap-object
+                        (mir_obj.mir-object-unit-assemble (& mir-win) false))]
+                    (test.assert-true
+                      (if (= opt-lvl 1)
+                        (>= win-cnt 6)
+                        (= win-cnt 0))
+                      "Win64 framed/calling fns route through MIR at -O1 only")
+                    (test.assert-true
+                      (string.contains (& obj-win.bytes) ".pdata")
+                      "Win64 framed COFF64 must emit .pdata")
+                    (test.assert-true
+                      (string.contains (& obj-win.bytes) ".xdata")
+                      "Win64 framed COFF64 must emit .xdata")
+                    (lower.compiler-lower-arena-state-release!
+                      (lower.compiler-lower-state-arenas owner))))])]
+          [(Err diag) (io.panic (deref diag).message)])
+        (when
+          (cfg linux true false)
+          (let
+            [_mk (fs.mkdir-status "target")]
+            [_mk2 (fs.mkdir-status "target/exp")]
+            [_mk3 (fs.mkdir-status "target/exp/c288")]
+            [mir-o "target/exp/c288/framed_mir.o"]
+            [txt-o "target/exp/c288/framed_txt.o"]
+            [mir-bin "target/exp/c288/framed_mir.bin"]
+            [txt-bin "target/exp/c288/framed_txt.bin"]
+            (match (io.try-write-file
+              mir-o
+              (buf.str-as-bytes (& mir-elf-bytes)))
+              [(OkIoUnit) unit]
+              [(ErrIoUnit e) (io.panic (io.error-message e))])
+            (match (io.try-write-file
+              txt-o
+              (buf.str-as-bytes (& txt-elf-bytes)))
+              [(OkIoUnit) unit]
+              [(ErrIoUnit e) (io.panic (io.error-message e))])
+            (match (elf_link.link
+              mir-o
+              ""
+              mir-bin
+              (elf_link.compiler-link-origins)
+              true)
+              [(Linked) unit]
+              [(Failed f) (io.panic f.message)])
+            (match (elf_link.link
+              txt-o
+              ""
+              txt-bin
+              (elf_link.compiler-link-origins)
+              true)
+              [(Linked) unit]
+              [(Failed f) (io.panic f.message)])
+            (let
+              [mir-rc (run-and-exit-code mir-bin)]
+              [txt-rc (run-and-exit-code txt-bin)]
+              (test.assert-i64-eq
+                mir-rc
+                txt-rc
+                "framed/calling MIR binary exit code must match legacy"))
+            (let
+              [_r1 (fs.remove-file-status mir-bin)]
+              [_r2 (fs.remove-file-status txt-bin)]
+              [_r3 (fs.remove-file-status mir-o)]
+              [_r4 (fs.remove-file-status txt-o)]
+              unit)))))))
+
+(defstruct MirFnShape
+  (found bool)
+  (jmp-only-blocks i64)
+  (addr-arith i64))
+
+;; Describe the MIR function of `u` whose symbol contains `needle`: its blocks
+;; that only `jmp`, and its add/lea instructions.
+(define (unit-fn-shape [u : (& mir_obj.MirObjectUnit)] [needle : (& str)]) : MirFnShape
+  (let
+    [shape : MirFnShape (MirFnShape false 0 0)]
+    (for [fi (iterator.range 0 u.fn-units.len)]
+      (let
+        [bstart : i64 (array-ref u.fn-units.slots fi).block-start]
+        [bcount : i64 (array-ref u.fn-units.slots fi).block-count]
+        [istart : i64 (array-ref u.fn-units.slots fi).instr-start]
+        [ilen : i64 (array-ref u.fn-units.slots fi).instr-len]
+        (when
+          (string.contains (& (array-ref u.fn-units.slots fi).symbol) needle)
+          (set! shape.found true)
+          (for [bi (iterator.range 0 bcount)]
+            (let
+              [k : i64 (+ bstart bi)]
+              [lo : i64 (array-ref u.fn-block-starts.slots k)]
+              [hi : i64
+                (if (< (+ bi 1) bcount)
+                  (array-ref u.fn-block-starts.slots (+ k 1))
+                  (+ istart ilen))]
+              (when
+                (and
+                  (= (- hi lo) 1)
+                  (=
+                    (cast (array-ref u.fn-instrs.slots lo).op : i64)
+                    mir_obj.mir-op-jmp))
+                (+= shape.jmp-only-blocks 1))))
+          (for [ii (iterator.range istart (+ istart ilen))]
+            (let
+              [op : i64 (cast (array-ref u.fn-instrs.slots ii).op : i64)]
+              (when
+                (or
+                  (= op mir_obj.mir-op-alu-ri)
+                  (= op mir_obj.mir-op-alu-rr)
+                  (= op mir_obj.mir-op-lea-idx))
+                (+= shape.addr-arith 1)))))))
+    shape))
+
+(test
+  mir-add-index-folds-into-gep-displacement
+  ;; `(+ i 3)` used only as the Gep index becomes the load displacement
+  ;; (`movzbl 3(%rdi,%rsi)`): no add or lea is left in the function.
+  (let
+    [src
+      "(define g_buf : (Array u8 16) (make-array u8 16))
+(define g_seed : i64 3)
+(define (gep_add_disp [p : (Ptr u8)] [i : i64]) : u8
+  (unsafe (ptr-read (ptr-offset p (+ i 3)))))
+(define (apply_gep [f : (-> (Ptr u8) i64 u8)] [p : (Ptr u8)] [i : i64]) (:cold) : u8
+  (f p i))
+(define (main) : i64
+  (let [s (unsafe (ptr-read (ptr-cast (ptr-addr-of g_seed) : (Ptr i64))))]
+       [p : (Ptr u8) (unsafe (ptr-cast (ptr-addr-of g_buf) : (Ptr u8)))]
+    (cast (apply_gep gep_add_disp p s) : i64)))
+"]
+    (for [opt-lvl (iterator.range 1 3)]
+      (match (backend.compiler-backend-lower-source-for-target
+        (string.copy src)
+        (be_state.CompilerBackendTarget.Linux))
+        [(Ok prog spans owner)
+          (match (opt.optimize-program-with-spans-and-level
+            (& prog)
+            spans
+            opt-lvl)
+            [(Program opt-prog opt-spans)
+              (let
+                [pools (ast.ast-node-pool-reader-context-current)]
+                [ps (profile_state.compiler-profile-state-new)]
+                [bs-mir
+                  (be_state.compiler-backend-state-new
+                    (ci.intern-compat-state-capture-active))]
+                (be_state.compiler-backend-state-set-opt-level! bs-mir opt-lvl)
+                (let
+                  [u
+                    (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+                      bs-mir
+                      pools
+                      opt-prog
+                      (be_state.CompilerBackendTarget.Linux)
+                      (be_state.CompilerBackendMode.Scalar)
+                      opt-spans
+                      true
+                      false
+                      ps)
+                      [(Ok u) u]
+                      [(Err _) (io.panic "add+gep mir emit failed")])]
+                  [shape : MirFnShape (unit-fn-shape (& u) "gep_add_disp")]
+                  (test.assert-true
+                    shape.found
+                    "gep_add_disp must emit via MIR")
+                  (test.assert-i64-eq
+                    shape.addr-arith
+                    0
+                    "add+gep must fold into the access displacement")
+                  (lower.compiler-lower-arena-state-release!
+                    (lower.compiler-lower-state-arenas owner))))])]
+        [(Err diag) (io.panic (deref diag).message)]))))
+
+(test
+  mir-coalesced-phi-edge-branches-without-trampoline
+  ;; fn ir_coalesced_edge(a, b): entry: branch a < b, merge, other
+  ;;   other: jump merge;  merge: a = phi [entry: a] [other: b]; return a
+  ;; `main` stays legacy, so the only MIR function is `ir_coalesced_edge`.
+  ;; The entry -> merge edge moves nothing, so its branch targets `merge`
+  ;; directly instead of a trampoline block that only jumps there.
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [pools (ast.ast-node-pool-reader-context-current)]
+    [ps (profile_state.compiler-profile-state-new)]
+    [bs-mir
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    (be_state.compiler-backend-state-set-opt-level! bs-mir 1)
+    (let
+      [f-name (ci.intern "ir_coalesced_edge")]
+      [f-main-name (ci.intern "main")]
+      [l0 (ir.compiler-ir-label "entry")]
+      [l1 (ir.compiler-ir-label "other")]
+      [l2 (ir.compiler-ir-label "merge")]
+      [pb (ir.compiler-ir-param-builder-with-capacity 2)]
+      [ib0 (ir.compiler-ir-instr-builder-with-capacity 2)]
+      [ib1 (ir.compiler-ir-instr-builder-with-capacity 1)]
+      [ib2 (ir.compiler-ir-instr-builder-with-capacity 2)]
+      [ibm (ir.compiler-ir-instr-builder-with-capacity 1)]
+      [bb (ir.compiler-ir-block-builder-with-capacity 3)]
+      [bbm (ir.compiler-ir-block-builder-with-capacity 1)]
+      [phi-in (ir.compiler-ir-phi-input-storage 2)]
+      [fn-arr (__tl_make-array ir.CompilerIrFunction 2)]
+      (ir.compiler-ir-param-builder-push!
+        (&mut pb)
+        (ir.CompilerIrParam.Param "a" (ast.AstType.I64) 0))
+      (ir.compiler-ir-param-builder-push!
+        (&mut pb)
+        (ir.CompilerIrParam.Param "b" (ast.AstType.I64) 1))
+      (ir.compiler-ir-instr-builder-push!
+        (&mut ib0)
+        (ir.CompilerIrInstr.BinOp
+          2
+          (ir.CompilerIrBinOp.Lt)
+          (ir.CompilerIrValue.Var 0)
+          (ir.CompilerIrValue.Var 1)
+          (ast.AstType.I64)))
+      (ir.compiler-ir-instr-builder-push!
+        (&mut ib0)
+        (ir.CompilerIrInstr.Branch (ir.CompilerIrValue.Var 2) l2 l1))
+      (ir.compiler-ir-instr-builder-push!
+        (&mut ib1)
+        (ir.CompilerIrInstr.Jump l2))
+      (set!
+        (array-ref phi-in 0)
+        (ir.compiler-ir-phi-input-of (ir.CompilerIrValue.Var 0) l0))
+      (set!
+        (array-ref phi-in 1)
+        (ir.compiler-ir-phi-input-of (ir.CompilerIrValue.Var 1) l1))
+      (ir.compiler-ir-instr-builder-push!
+        (&mut ib2)
+        (ir.CompilerIrInstr.Phi
+          0
+          (ir.compiler-ir-phi-input-seq-of phi-in 0 2)
+          (ast.AstType.I64)))
+      (ir.compiler-ir-instr-builder-push!
+        (&mut ib2)
+        (ir.CompilerIrInstr.Return
+          (ir.CompilerIrMaybeValue.Some (ir.CompilerIrValue.Var 0))))
+      (ir.compiler-ir-block-builder-push!
+        (&mut bb)
+        (ir.CompilerIrBlock.Block l0 (ir.compiler-ir-instr-builder-to-seq ib0)))
+      (ir.compiler-ir-block-builder-push!
+        (&mut bb)
+        (ir.CompilerIrBlock.Block l1 (ir.compiler-ir-instr-builder-to-seq ib1)))
+      (ir.compiler-ir-block-builder-push!
+        (&mut bb)
+        (ir.CompilerIrBlock.Block l2 (ir.compiler-ir-instr-builder-to-seq ib2)))
+      (ir.compiler-ir-instr-builder-push!
+        (&mut ibm)
+        (ir.CompilerIrInstr.Return
+          (ir.CompilerIrMaybeValue.Some (ir.CompilerIrValue.I64 0))))
+      (ir.compiler-ir-block-builder-push!
+        (&mut bbm)
+        (ir.CompilerIrBlock.Block l0 (ir.compiler-ir-instr-builder-to-seq ibm)))
+      (set!
+        (array-ref fn-arr 0)
+        (ir.CompilerIrFunction.Function
+          f-name
+          (ir.compiler-ir-param-builder-to-seq pb)
+          (ast.AstType.I64)
+          3
+          (ir.compiler-ir-block-builder-to-list bb)
+          (ir.CompilerIrFunctionAbi.Ordinary)
+          false))
+      (set!
+        (array-ref fn-arr 1)
+        (ir.CompilerIrFunction.Function
+          f-main-name
+          (ir.compiler-ir-param-seq-empty)
+          (ast.AstType.I64)
+          1
+          (ir.compiler-ir-block-builder-to-list bbm)
+          (ir.CompilerIrFunctionAbi.Ordinary)
+          false))
+      (let
+        [prog
+          (ir.CompilerIrProgram.Program
+            (ir.compiler-ir-global-seq-empty)
+            (ir.CompilerIrFunctionSeq fn-arr 2)
+            (ir.compiler-ir-extern-seq-empty)
+            (ir.CompilerIrReturnStorageAuthority.None))]
+        [u
+          (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+            bs-mir
+            pools
+            prog
+            (be_state.CompilerBackendTarget.Linux)
+            (be_state.CompilerBackendMode.Scalar)
+            (ir.compiler-source-spans-empty)
+            true
+            false
+            ps)
+            [(Ok u) u]
+            [(Err _) (io.panic "coalesced phi edge mir emit failed")])]
+        [shape : MirFnShape (unit-fn-shape (& u) "")]
+        (test.assert-true shape.found "ir_coalesced_edge must emit via -O1 MIR")
+        (test.assert-i64-eq
+          shape.jmp-only-blocks
+          0
+          "a coalesced phi edge must not get a jmp-only trampoline")))))

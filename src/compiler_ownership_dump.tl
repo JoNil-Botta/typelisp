@@ -173,7 +173,7 @@
   [limits : own.OwnershipLimits]
   [body-path : (& body-path str)]) : OwnershipDumpResult
   (match (own.ownership-validate body limits)
-    [(own.OwnershipResult.Err error) (OwnershipDumpResult.Err error)]
+    [(own.OwnershipResult.Err error) (OwnershipDumpResult.Err (deref error))]
     [(own.OwnershipResult.Ok)
       (let
         [out : text_buf.TextBuf (text_buf.empty)]

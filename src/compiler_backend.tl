@@ -2593,7 +2593,7 @@
           elem-ty
           (compiler-backend-emission-instr-diagnostic ctx source-instr)
           ctx.backend-state)]
-      [(VectorUnOp (box (fields dst op src lanes ty)))
+      [(VectorUnOp (box (fields dst op src mask lanes ty)))
         (be_simd.compiler-backend-emit-vector-unop
           (be_operand.compiler-backend-vector-mode (& ty) lanes)
           ctx.type-segment-bases
@@ -2601,6 +2601,7 @@
           dst
           op
           src
+          mask
           lanes
           ty
           (compiler-backend-emission-instr-diagnostic ctx source-instr)
@@ -6930,7 +6931,7 @@
   [instrs : (& instrs compiler_ir_types.CompilerIrInstrSeq)]
   [index : i64]) : CompilerBackendGepLoadCmpBranchFold
   (match ctx
-    [(fields types)
+    [(fields types backend-state)
       (let
         [maybe-cast
           (compiler_ir_types.compiler-ir-instr-seq-borrow instrs index)]
@@ -7000,9 +7001,11 @@
                       (be_operand.compiler-backend-branch-uses-var? lhs cmp-var)))]
                 (if (and
                   (be_facts.compiler-backend-compare-op? op)
-                  (be_simd.compiler-backend-var-single-use?
-                    ctx.use-counts
-                    cmp-dst)
+                  (or
+                    (be_simd.compiler-backend-var-single-use?
+                      ctx.use-counts
+                      cmp-dst)
+                    (compiler-backend-var-fuse-safe? backend-state cmp-dst))
                   (or mem-is-lhs? mem-is-rhs?)
                   ;; The wide arm renders `cmpq`, so the comparison itself must be
                   ;; at full word width; the narrow arms carry their own width tables.
@@ -25315,17 +25318,8 @@
         [split-reg-plan : compiler_regalloc.CompilerRegPlan
           (compiler_regalloc.compiler-reg-call-hole-split-plan loop-split)]
         [split-call-save-empty? : bool
-          (and
-            (=
-              (compiler_regalloc.compiler-reg-call-region-list-count
-                (&
-                  (compiler_regalloc.compiler-reg-plan-caller-save-regions
-                    (& split-reg-plan))))
-              0)
-            (=
-              (compiler_regalloc.compiler-reg-plan-caller-save-evictions
-                (& split-reg-plan)).len
-              0))]
+          (compiler_regalloc.compiler-reg-plan-caller-save-empty?
+            (& split-reg-plan))]
         ;; The caller-save rewrite runs whenever scalar register allocation is
         ;; enabled.
         [call-save-enabled : bool
@@ -29000,15 +28994,25 @@
                   (match (mir_leaf.mir-try-emit-leaf-function!
                     type-segment-bases
                     target
+                    plan
                     program-index
                     (& func)
-                    scratch)
+                    scratch
+                    ipra-ctx-addr
+                    (if ipra-enabled?
+                      si
+                      -1)
+                    (>
+                      (compiler_ir_types.compiler-source-spans-instr-count
+                        (& spans))
+                      0))
                     [(Some clobber)
                       (when
                         scc-needs-scan?
                         (let
                           [gp : i64 (bit-and clobber 0xffff)]
                           [xmm : i64 (bit-and (shr clobber 16) 0xffff)]
+                          [fc? : bool (!= (bit-and (shr clobber 32) 1) 0)]
                           (if streaming?
                             (x64_ipra.mir-ipra-record-function-summary!
                               ipra-ctx-addr
@@ -29016,10 +29020,11 @@
                               si
                               gp
                               xmm
-                              false)
+                              fc?)
                             (begin
                               (set! scc-acc.gp (bit-or scc-acc.gp gp))
-                              (set! scc-acc.xmm (bit-or scc-acc.xmm xmm))))))
+                              (set! scc-acc.xmm (bit-or scc-acc.xmm xmm))
+                              (when fc? (set! scc-acc.fail-closed? true))))))
                       (continue)]
                     [(None) unit]))
                 (cond
@@ -31291,13 +31296,20 @@ tl_shared_object_init:
         coff?
         (be_state.compiler-backend-state-archive-runtime? backend-state))
         asm
-        (runtime_prune.prune-with-ranges!
-          asm
-          (if cold-outline?
-            compiler-backend-cold-outline-count
-            0)
-          (&mut compiler-backend-cold-outline-starts)
-          (&mut compiler-backend-cold-outline-ends)))]
+        (let
+          [sink-addr : i64
+            (be_state.compiler-backend-state-mir-data-sink-address
+              backend-state)]
+          ;; MIR functions reach helpers through object relocations, not text.
+          [mir-roots (mir_obj.mir-data-sink-fn-syms-at sink-addr)]
+          (runtime_prune.prune-with-ranges!
+            asm
+            (if cold-outline?
+              compiler-backend-cold-outline-count
+              0)
+            (&mut compiler-backend-cold-outline-starts)
+            (&mut compiler-backend-cold-outline-ends)
+            (& mir-roots))))]
     (cond
       [cold-outline?
         (let

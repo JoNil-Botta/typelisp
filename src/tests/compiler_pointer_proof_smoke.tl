@@ -608,7 +608,8 @@
       Scalar
       (cfg_core.compiler-cfg-empty)
       true
-      1)
+      1
+      driver.CompilerDriverAfterLoadObserver.None)
       [(Err error _)
         (let
           [message : diagnostic.CompilerDiagnostic (deref error)]

@@ -3,6 +3,17 @@
 (import compiler_str_cat as str_cat)
 (import stdlib.string)
 (import stdlib.test)
+(import stdlib.vector)
+(import (vector.vector String core) as root_vec)
+
+(define (prune-roots [asm : String] [roots : (& root_vec.Vec)]) : String
+  (let
+    [empty-starts : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+    [empty-ends : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+    (prune.prune-with-ranges! asm 0 (&mut empty-starts) (&mut empty-ends) roots)))
+
+(define (prune-text [asm : String]) : String
+  (prune-roots asm (& (root_vec.new))))
 
 (test
   compiler-backend-runtime-prune-dependencies
@@ -43,7 +54,7 @@ tl_oob_abort_at:
 .L_tl_alloc16_slow:
     ret
 "))]
-    [output : String (prune.prune program)]
+    [output : String (prune-text program)]
     (test.assert-true
       (string.contains (& output) ".globl user_export\n")
       "user C ABI export remains a root")
@@ -88,7 +99,7 @@ tl_oob_abort_at:
     .endif
     .endr
 ")]
-    [output : String (prune.prune program)]
+    [output : String (prune-text program)]
     (test.assert-true
       (string.contains (& output) "tl_oob_abort_at:\n")
       "the abort row keeps its handler")
@@ -149,7 +160,7 @@ tl_oob_abort_at:
     leaq .L_tl_str_lc(%rip), %rdi
     ret
 "))]
-    [output : String (prune.prune program)]
+    [output : String (prune-text program)]
     (test.assert-true
       (string.contains (& output) ".L_tl_str_la:\n")
       "a header named by live code remains")
@@ -252,7 +263,13 @@ m:
     [b-end : i64 (+ b-start b-len)]
     [starts : (__tl_dyn-array i64) (__tl_make-array a-start m-start b-start)]
     [ends : (__tl_dyn-array i64) (__tl_make-array a-end m-end b-end)]
-    [pruned : String (prune.prune-with-ranges! asm 3 (&mut starts) (&mut ends))]
+    [pruned : String
+      (prune.prune-with-ranges!
+        asm
+        3
+        (&mut starts)
+        (&mut ends)
+        (& (root_vec.new)))]
     (test.assert-true
       (not (string.contains (& pruned) "dead_pre:"))
       "unreachable prefix fragment is pruned")
@@ -381,3 +398,28 @@ _tl_stdlib_crypto_aes_encrypt:
     (test.assert-true
       (string.contains (& out) "cold_2:\n    jmp .L_tl_epi_1\n")
       "second cold function jumps to the cold epilogue anchor")))
+
+(test
+  compiler-backend-runtime-prune-explicit-roots
+  ;; Names an object-emitted (MIR) function references keep their fragments
+  ;; without appearing anywhere in the text.
+  (let
+    [program : String
+      (str_cat.str-cat
+        "main:\n    ret\n"
+        (prune.optional-fragment "mir_helper:\n    jmp mir_helper_dep\n")
+        (prune.optional-fragment "mir_helper_dep:\n    ret\n")
+        (prune.optional-fragment "dead_helper:\n    ret\n"))]
+    [roots : root_vec.Vec (root_vec.new)]
+    (root_vec.push-ref! (&mut roots) "mir_helper")
+    (let
+      [output : String (prune-roots program (& roots))]
+      (test.assert-true
+        (string.contains (& output) "mir_helper:\n")
+        "an explicit root keeps its fragment")
+      (test.assert-true
+        (string.contains (& output) "mir_helper_dep:\n")
+        "an explicit root keeps the fragments it references")
+      (test.assert-true
+        (not (string.contains (& output) "dead_helper:\n"))
+        "an unrooted, unreferenced fragment is still pruned"))))

@@ -15,7 +15,8 @@
   (depth i64)
   (work i64)
   (source-bytes i64)
-  (core own.OwnershipLimits))
+  (core own.OwnershipLimits)
+  (verify-ir? bool))
 
 (define (ownership-normalize-default-limits) : OwnershipNormalizeLimits
   (OwnershipNormalizeLimits
@@ -31,7 +32,8 @@
     ;; bodies also share one 64 MiB retained-bytes budget
     ;; (`tc-selected-prepare-named-in-scratch`).
     67108864
-    (own.ownership-default-limits)))
+    (own.ownership-default-limits)
+    false))
 
 ;; A core rejection explained in source terms: the binder whose value was
 ;; read after a move, and the move that left it empty. The explanation never
@@ -4313,12 +4315,15 @@
     (unless
       (own.ownership-result-ok?
         (&
-          (own.ownership-validate
-            (& state.body)
-            (own.OwnershipLimits
-              state.limits.core.max-nodes
-              state.limits.core.max-state-cells
-              state.limits.core.max-work))))
+          (let
+            [limits : own.OwnershipLimits
+              (own.OwnershipLimits
+                state.limits.core.max-nodes
+                state.limits.core.max-state-cells
+                state.limits.core.max-work)]
+            (if state.limits.verify-ir?
+              (own.ownership-validate (& state.body) limits)
+              (own.ownership-validate-limits (& state.body) limits)))))
       (return (Ok unit)))
     (let
       [blocks : i64 (array-length state.body.blocks)]
@@ -21171,7 +21176,10 @@
         (try
           (ownership-normalize-walk! (&mut state) store lease root return-type))]
       [result-type : i64 state.return-type]
-      (match (own.ownership-check (& state.body) state.limits.core)
+      (match (own.ownership-check-validated
+        (& state.body)
+        state.limits.core
+        state.limits.verify-ir?)
         [(own.OwnershipResult.Ok)
           (let
             [_charged : unit
@@ -21228,44 +21236,50 @@
                 channel-thread-binders)))]
         ;; The core's own bounds and unsupported shapes are this route's
         ;; limits, not the program's: such a body is unsupported here.
-        [(own.OwnershipResult.Err failure)
-          (Err
-            (box
-              (match (& failure.kind)
-                [(own.OwnershipFailureKind.Resource)
-                  (return (Err (normalize-err-resource)))]
-                [(own.OwnershipFailureKind.Unsupported)
-                  (return
-                    (Err
-                      (normalize-err-unsupported
-                        "ownership normalization: core unsupported shape")))]
-                [_
-                  (match (normalize-escape-diagnostic (& state) (& failure))
-                    [(NormalizeEscapeResult.Some diagnostic)
-                      (return
-                        (Err
-                          (box (OwnershipNormalizeFailure.Escaped diagnostic))))]
-                    [(NormalizeEscapeResult.No) unit])
-                  (match (normalize-obligation-diagnostic (& state) (& failure))
-                    [(NormalizeObligationDiagnosticResult.Some diagnostic)
-                      (return
-                        (Err
-                          (box
-                            (OwnershipNormalizeFailure.Obligation diagnostic))))]
-                    [(NormalizeObligationDiagnosticResult.No) unit])
-                  (match (normalize-move-diagnostic (& state) (& failure))
-                    [(NormalizeMoveDiagnosticResult.Some diagnostic)
-                      (OwnershipNormalizeFailure.Moved failure diagnostic)]
-                    [(NormalizeMoveDiagnosticResult.No)
-                      (match (normalize-borrow-diagnostic (& state) (& failure))
-                        [(NormalizeBorrowDiagnosticResult.Some
-                            diagnostic
-                            source)
-                          (let
-                            [located : own.OwnershipFailure failure]
-                            (set! located.source source)
-                            (OwnershipNormalizeFailure.Borrowed
-                              located
-                              diagnostic))]
-                        [(NormalizeBorrowDiagnosticResult.No)
-                          (OwnershipNormalizeFailure.Core failure)])])])))]))))
+        [(own.OwnershipResult.Err failure-box)
+          (let
+            [failure : own.OwnershipFailure (deref failure-box)]
+            (Err
+              (box
+                (match (& failure.kind)
+                  [(own.OwnershipFailureKind.Resource)
+                    (return (Err (normalize-err-resource)))]
+                  [(own.OwnershipFailureKind.Unsupported)
+                    (return
+                      (Err
+                        (normalize-err-unsupported
+                          "ownership normalization: core unsupported shape")))]
+                  [_
+                    (match (normalize-escape-diagnostic (& state) (& failure))
+                      [(NormalizeEscapeResult.Some diagnostic)
+                        (return
+                          (Err
+                            (box (OwnershipNormalizeFailure.Escaped diagnostic))))]
+                      [(NormalizeEscapeResult.No) unit])
+                    (match (normalize-obligation-diagnostic
+                      (& state)
+                      (& failure))
+                      [(NormalizeObligationDiagnosticResult.Some diagnostic)
+                        (return
+                          (Err
+                            (box
+                              (OwnershipNormalizeFailure.Obligation diagnostic))))]
+                      [(NormalizeObligationDiagnosticResult.No) unit])
+                    (match (normalize-move-diagnostic (& state) (& failure))
+                      [(NormalizeMoveDiagnosticResult.Some diagnostic)
+                        (OwnershipNormalizeFailure.Moved failure diagnostic)]
+                      [(NormalizeMoveDiagnosticResult.No)
+                        (match (normalize-borrow-diagnostic
+                          (& state)
+                          (& failure))
+                          [(NormalizeBorrowDiagnosticResult.Some
+                              diagnostic
+                              source)
+                            (let
+                              [located : own.OwnershipFailure failure]
+                              (set! located.source source)
+                              (OwnershipNormalizeFailure.Borrowed
+                                located
+                                diagnostic))]
+                          [(NormalizeBorrowDiagnosticResult.No)
+                            (OwnershipNormalizeFailure.Core failure)])])]))))]))))

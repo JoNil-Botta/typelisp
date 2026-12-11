@@ -1,0 +1,276 @@
+# #8348: packed float-bit classification, unmasked/masked abs & copy-sign,
+# and masked/tail sqrt (SSE2/AVX2 active-mask sanitization, AVX-512 {%k}{z}).
+target -
+
+case c278-8348-spmd-math-runtime
+source tests/spmd/c278_8348_spmd_math.tl
+opt 0 1 2
+mode scalar sse2 avx2 avx512
+do link-run
+exit 42
+
+case c278-8348-spmd-math-sse2-shape
+source tests/spmd/c278_8348_spmd_math.tl
+mode sse2
+opt 2
+in fn _tl_c278_8348_spmd_math_classify_f64_nan_map
+contains cmppd
+not-match call[q]?[[:space:]].*f64_
+in fn _tl_c278_8348_spmd_math_classify_f64_normal_map
+contains pand
+not-match call[q]?[[:space:]].*f64_
+in fn _tl_c278_8348_spmd_math_classify_f64_subnormal_map
+contains pand
+not-match call[q]?[[:space:]].*f64_
+in fn _tl_c278_8348_spmd_math_classify_f64_negzero_map
+not-match call[q]?[[:space:]].*f64_
+in fn _tl_c278_8348_spmd_math_classify_f32_finite_map
+contains pand
+not-match call[q]?[[:space:]].*f32_
+in fn _tl_c278_8348_spmd_math_classify_f32_nan_map
+contains pand
+not-match call[q]?[[:space:]].*f32_
+in fn _tl_c278_8348_spmd_math_masked_abs_copysign_f64_map
+contains pand
+contains por
+not-match call[q]?[[:space:]].*f64_
+in fn _tl_c278_8348_spmd_math_masked_abs_copysign_f32_map
+contains pand
+contains por
+not-match call[q]?[[:space:]].*f32_
+in fn _tl_c278_8348_spmd_math_masked_sqrt_f64_map
+contains pand
+contains sqrtpd
+not-match call[q]?[[:space:]].*f64_
+in fn _tl_c278_8348_spmd_math_masked_sqrt_f32_map
+contains pand
+contains sqrtps
+not-match call[q]?[[:space:]].*f32_
+# The partial tail runs one masked vector iteration: its only `pand` is the
+# active-mask sanitize and must feed the packed sqrt directly.
+in fn _tl_c278_8348_spmd_math_tail_sqrt_minus_one_f64_map
+after ^[[:space:]]+pand %xmm[0-9]+, %xmm[0-9]+$
+next-line ^[[:space:]]+sqrtpd %xmm[0-9]+, %xmm[0-9]+$
+not-match call[q]?[[:space:]].*f64_
+in fn _tl_c278_8348_spmd_math_tail_sqrt_minus_one_f32_map
+after ^[[:space:]]+pand %xmm[0-9]+, %xmm[0-9]+$
+next-line ^[[:space:]]+sqrtps %xmm[0-9]+, %xmm[0-9]+$
+not-match call[q]?[[:space:]].*f32_
+# Lane-compare masks emit no `pand` of their own. The masked-load blend
+# `pand`s into the %xmm0 scratch, so the first `pand` into an allocated
+# register is the sanitize, which must feed the packed sqrt directly.
+in fn _tl_c278_8348_spmd_math_lane_masked_sqrt_minus_one_f64_map
+after ^[[:space:]]+pand %xmm[0-9]+, %xmm([1-9]|1[0-5])$
+next-line ^[[:space:]]+sqrtpd %xmm[0-9]+, %xmm[0-9]+$
+not-match call[q]?[[:space:]].*f64_
+in fn _tl_c278_8348_spmd_math_lane_masked_sqrt_minus_one_f32_map
+after ^[[:space:]]+pand %xmm[0-9]+, %xmm([1-9]|1[0-5])$
+next-line ^[[:space:]]+sqrtps %xmm[0-9]+, %xmm[0-9]+$
+not-match call[q]?[[:space:]].*f32_
+
+case c278-8348-spmd-math-avx2-shape
+source tests/spmd/c278_8348_spmd_math.tl
+mode avx2
+opt 2
+in fn _tl_c278_8348_spmd_math_classify_f64_nan_map
+contains vcmppd
+contains %ymm
+not-match call[q]?[[:space:]].*f64_
+in fn _tl_c278_8348_spmd_math_classify_f64_finite_map
+contains vcmppd
+contains %ymm
+not-match call[q]?[[:space:]].*f64_
+in fn _tl_c278_8348_spmd_math_classify_f64_infinite_map
+contains vcmppd
+contains %ymm
+not-match call[q]?[[:space:]].*f64_
+in fn _tl_c278_8348_spmd_math_classify_f64_normal_map
+contains vpand
+contains %ymm
+not-match call[q]?[[:space:]].*f64_
+in fn _tl_c278_8348_spmd_math_classify_f64_subnormal_map
+contains vpand
+contains %ymm
+not-match call[q]?[[:space:]].*f64_
+in fn _tl_c278_8348_spmd_math_classify_f64_negzero_map
+contains vpcmpeqq
+contains %ymm
+not-match call[q]?[[:space:]].*f64_
+in fn _tl_c278_8348_spmd_math_classify_f64_direct_bitexpr_map
+contains vpand
+contains vpcmpeqq
+contains %ymm
+not-match call[q]?[[:space:]].*f64_
+in fn _tl_c278_8348_spmd_math_classify_f32_nan_map
+contains vpand
+contains %ymm
+not-match call[q]?[[:space:]].*f32_
+in fn _tl_c278_8348_spmd_math_classify_f32_finite_map
+contains vpand
+contains %ymm
+not-match call[q]?[[:space:]].*f32_
+in fn _tl_c278_8348_spmd_math_classify_f32_infinite_map
+contains vpand
+contains %ymm
+not-match call[q]?[[:space:]].*f32_
+in fn _tl_c278_8348_spmd_math_classify_f32_normal_map
+contains vpand
+contains %ymm
+not-match call[q]?[[:space:]].*f32_
+in fn _tl_c278_8348_spmd_math_classify_f32_subnormal_map
+contains vpand
+contains %ymm
+not-match call[q]?[[:space:]].*f32_
+in fn _tl_c278_8348_spmd_math_classify_f32_negzero_map
+contains vpcmpeqd
+contains %ymm
+not-match call[q]?[[:space:]].*f32_
+in fn _tl_c278_8348_spmd_math_unmasked_abs_copysign_f64_map
+contains vpand
+contains vpor
+contains %ymm
+not-match call[q]?[[:space:]].*f64_
+in fn _tl_c278_8348_spmd_math_masked_abs_copysign_f64_map
+contains vpand
+contains vpor
+contains %ymm
+not-match call[q]?[[:space:]].*f64_
+in fn _tl_c278_8348_spmd_math_masked_abs_copysign_f32_map
+contains vpand
+contains vpor
+contains %ymm
+not-match call[q]?[[:space:]].*f32_
+in fn _tl_c278_8348_spmd_math_tail_sqrt_minus_one_f64_map
+after ^[[:space:]]+vpand %ymm[0-9]+, %ymm[0-9]+, %ymm[0-9]+$
+next-line ^[[:space:]]+vsqrtpd %ymm[0-9]+, %ymm[0-9]+$
+contains %ymm
+not-match call[q]?[[:space:]].*f64_
+in fn _tl_c278_8348_spmd_math_tail_sqrt_minus_one_f32_map
+after ^[[:space:]]+vpand %ymm[0-9]+, %ymm[0-9]+, %ymm[0-9]+$
+next-line ^[[:space:]]+vsqrtps %ymm[0-9]+, %ymm[0-9]+$
+contains %ymm
+not-match call[q]?[[:space:]].*f32_
+in fn _tl_c278_8348_spmd_math_masked_sqrt_f64_map
+contains vpand
+contains vsqrtpd
+contains %ymm
+not-match call[q]?[[:space:]].*f64_
+in fn _tl_c278_8348_spmd_math_masked_sqrt_f32_map
+contains vpand
+contains vsqrtps
+contains %ymm
+not-match call[q]?[[:space:]].*f32_
+in fn _tl_c278_8348_spmd_math_masked_sqrt_minus_one_f64_map
+contains vpand
+contains vsqrtpd
+contains %ymm
+not-match call[q]?[[:space:]].*f64_
+# Lane-compare masks emit no `vpand` of their own: the first `vpand` is the
+# active-mask sanitize and must feed the packed sqrt directly.
+in fn _tl_c278_8348_spmd_math_lane_masked_sqrt_minus_one_f64_map
+after ^[[:space:]]+vpand %ymm[0-9]+, %ymm[0-9]+, %ymm[0-9]+$
+next-line ^[[:space:]]+vsqrtpd %ymm[0-9]+, %ymm[0-9]+$
+not-match call[q]?[[:space:]].*f64_
+in fn _tl_c278_8348_spmd_math_lane_masked_sqrt_minus_one_f32_map
+after ^[[:space:]]+vpand %ymm[0-9]+, %ymm[0-9]+, %ymm[0-9]+$
+next-line ^[[:space:]]+vsqrtps %ymm[0-9]+, %ymm[0-9]+$
+not-match call[q]?[[:space:]].*f32_
+
+case c278-8348-spmd-math-avx512-shape
+source tests/spmd/c278_8348_spmd_math.tl
+mode avx512
+opt 2
+in fn _tl_c278_8348_spmd_math_classify_f64_nan_map
+contains vcmppd
+contains %zmm
+not-match call[q]?[[:space:]].*f64_
+in fn _tl_c278_8348_spmd_math_classify_f64_finite_map
+contains vcmppd
+contains %zmm
+not-match call[q]?[[:space:]].*f64_
+in fn _tl_c278_8348_spmd_math_classify_f64_infinite_map
+contains vcmppd
+contains %zmm
+not-match call[q]?[[:space:]].*f64_
+in fn _tl_c278_8348_spmd_math_classify_f64_normal_map
+contains vpandq
+contains %zmm
+not-match call[q]?[[:space:]].*f64_
+in fn _tl_c278_8348_spmd_math_classify_f64_subnormal_map
+contains vpandq
+contains %zmm
+not-match call[q]?[[:space:]].*f64_
+in fn _tl_c278_8348_spmd_math_classify_f64_negzero_map
+contains vpcmpuq
+contains %zmm
+not-match call[q]?[[:space:]].*f64_
+in fn _tl_c278_8348_spmd_math_classify_f64_direct_bitexpr_map
+contains vpandq
+contains vpcmpuq
+contains %zmm
+not-match call[q]?[[:space:]].*f64_
+in fn _tl_c278_8348_spmd_math_classify_f32_nan_map
+contains vpandd
+contains %zmm
+not-match call[q]?[[:space:]].*f32_
+in fn _tl_c278_8348_spmd_math_classify_f32_finite_map
+contains vpandd
+contains %zmm
+not-match call[q]?[[:space:]].*f32_
+in fn _tl_c278_8348_spmd_math_classify_f32_infinite_map
+contains vpandd
+contains %zmm
+not-match call[q]?[[:space:]].*f32_
+in fn _tl_c278_8348_spmd_math_classify_f32_normal_map
+contains vpandd
+contains %zmm
+not-match call[q]?[[:space:]].*f32_
+in fn _tl_c278_8348_spmd_math_classify_f32_subnormal_map
+contains vpandd
+contains %zmm
+not-match call[q]?[[:space:]].*f32_
+in fn _tl_c278_8348_spmd_math_classify_f32_negzero_map
+contains vpcmpud
+contains %zmm
+not-match call[q]?[[:space:]].*f32_
+in fn _tl_c278_8348_spmd_math_unmasked_abs_copysign_f64_map
+contains vpandq
+contains vporq
+contains %zmm
+not-match call[q]?[[:space:]].*f64_
+in fn _tl_c278_8348_spmd_math_masked_abs_copysign_f64_map
+contains vpandq
+contains vporq
+contains %zmm
+not-match call[q]?[[:space:]].*f64_
+in fn _tl_c278_8348_spmd_math_masked_abs_copysign_f32_map
+contains vpandd
+contains vpord
+contains %zmm
+not-match call[q]?[[:space:]].*f32_
+in fn _tl_c278_8348_spmd_math_tail_sqrt_minus_one_f64_map
+match vsqrtpd.*\{%k
+contains %zmm
+not-match call[q]?[[:space:]].*f64_
+in fn _tl_c278_8348_spmd_math_tail_sqrt_minus_one_f32_map
+match vsqrtps.*\{%k
+contains %zmm
+not-match call[q]?[[:space:]].*f32_
+in fn _tl_c278_8348_spmd_math_masked_sqrt_f64_map
+match vsqrtpd.*\{%k
+contains %zmm
+not-match call[q]?[[:space:]].*f64_
+in fn _tl_c278_8348_spmd_math_masked_sqrt_f32_map
+match vsqrtps.*\{%k
+contains %zmm
+not-match call[q]?[[:space:]].*f32_
+in fn _tl_c278_8348_spmd_math_masked_sqrt_minus_one_f64_map
+match vsqrtpd.*\{%k
+contains %zmm
+not-match call[q]?[[:space:]].*f64_
+in fn _tl_c278_8348_spmd_math_lane_masked_sqrt_minus_one_f64_map
+match vsqrtpd.*\{%k[1-7]\}\{z\}
+not-match call[q]?[[:space:]].*f64_
+in fn _tl_c278_8348_spmd_math_lane_masked_sqrt_minus_one_f32_map
+match vsqrtps.*\{%k[1-7]\}\{z\}
+not-match call[q]?[[:space:]].*f32_

@@ -3033,7 +3033,12 @@ The relation is structural:
 - `(& source T)` is covariant in both `source` and `T`.
 - `(&mut source T)` is covariant in its outer lifetime `source` and invariant
   in referent type `T`; shortening the exclusive borrow does not permit changing
-  what may be written through it.
+  what may be written through it. An arena region is also where a growing write
+  through the borrow allocates, so a `&mut` coerces into an arena region only
+  from that same region, at any depth (inside a `Tuple`, `Array`, or a named
+  type's lifetime argument that its declaration uses as a `&mut` region), and
+  an `if`/`match` or array literal join never gives a `&mut` another arm's
+  arena region.
 - `Box`, fixed `Array`, owned dynamic arrays, `Tuple`, struct and enum
   fields/payloads, immutable raw `Ptr`, and native `Slice` are covariant through
   their contents. A dynamic array is a move-only handle whose elements change

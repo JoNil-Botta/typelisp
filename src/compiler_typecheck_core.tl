@@ -10306,7 +10306,7 @@
         (tc-global-shared-view got)
         (owned_view.compiler-owned-reference-shared-view want))
         [(TcInferredTypeMatch.Compatible _)
-          (if (tc-mut-ref-join-referent-disagrees? env want (& got))
+          (if (tc-mut-ref-join-referent-disagrees? ctx env want (& got))
             (ResultTcType.Err "typecheck: match arm result type mismatch")
             (ResultTcType.Ok
               (tc-type-join-regions
@@ -57200,6 +57200,11 @@
                 env
                 actual-lifetime
                 expected-lifetime)
+              (not
+                (tc-mut-region-into-arena?
+                  env
+                  expected-lifetime
+                  actual-lifetime))
               (tc-type-eq
                 (ast.ty-node-get expected-inner)
                 (ast.ty-node-get actual-inner)))]
@@ -57227,7 +57232,15 @@
                   env
                   expected-name
                   (& (ast.ty-node-lifetimes expected-lifetimes))
-                  (& (ast.ty-node-lifetimes actual-lifetimes))))]
+                  (& (ast.ty-node-lifetimes actual-lifetimes)))
+                (not
+                  (tc-nominal-mut-region-into-arena?
+                    ctx
+                    env
+                    expected-name
+                    (& (ast.ty-node-lifetimes expected-lifetimes))
+                    (& (ast.ty-node-lifetimes actual-lifetimes))
+                    0)))]
             [_ false])
           false)]
       [_ false])))
@@ -57707,47 +57720,345 @@
 ;; region -- a borrow of that arena's storage -- joins only with another arm of
 ;; the same region. A store or a growing push through the joined reference
 ;; would otherwise put arena storage into the place the other arm borrowed.
+;; The rule holds for a `&mut` anywhere in a joined value: through tuple,
+;; array, slice, and box elements, and through a nominal's lifetime argument
+;; that its declaration uses as a `&mut` region.
 (define (tc-mut-ref-join-referent-disagrees?
+  [ctx : TcContext]
   [env : TcTypeEnv]
   [a : (& a ast.AstType)]
   [b : (& b ast.AstType)]) : bool
-  (match (tc-type-strip-region (ast.clone-ast-type a))
-    [(MutRef a-region a-inner)
-      (match (tc-type-strip-region (ast.clone-ast-type b))
-        [(MutRef b-region b-inner)
-          (let
-            [a-tags : TcNameIdList
-              (tc-type-collect-names-into
-                0
-                (& (ast.ty-node-get a-inner))
-                2
-                Nil
-                Nil)]
-            [b-tags : TcNameIdList
-              (tc-type-collect-names-into
-                0
-                (& (ast.ty-node-get b-inner))
-                2
-                Nil
-                Nil)]
-            (or
-              (not
-                (tc-type-eq (ast.ty-node-get a-inner) (ast.ty-node-get b-inner)))
-              (not
-                (tc-name-id-list-empty?
-                  (tc-name-id-list-difference a-tags b-tags)))
-              (not
-                (tc-name-id-list-empty?
-                  (tc-name-id-list-difference b-tags a-tags)))
-              (if (or
-                (tc-selected-arena-region? env a-region)
-                (tc-selected-arena-region? env b-region))
+  (let
+    [a-ty : ast.AstType (tc-type-strip-region (ast.clone-ast-type a))]
+    [b-ty : ast.AstType (tc-type-strip-region (ast.clone-ast-type b))]
+    (match (& a-ty)
+      [(MutRef a-region a-inner)
+        (match (& b-ty)
+          [(MutRef b-region b-inner)
+            (let
+              [a-tags : TcNameIdList
+                (tc-type-collect-names-into
+                  0
+                  (& (ast.ty-node-get a-inner))
+                  2
+                  Nil
+                  Nil)]
+              [b-tags : TcNameIdList
+                (tc-type-collect-names-into
+                  0
+                  (& (ast.ty-node-get b-inner))
+                  2
+                  Nil
+                  Nil)]
+              (or
                 (not
-                  (and
-                    (= a-region b-region)
-                    (tc-selected-arena-region? env a-region)))
-                false)))]
-        [_ false])]
+                  (tc-type-eq
+                    (ast.ty-node-get a-inner)
+                    (ast.ty-node-get b-inner)))
+                (not
+                  (tc-name-id-list-empty?
+                    (tc-name-id-list-difference a-tags b-tags)))
+                (not
+                  (tc-name-id-list-empty?
+                    (tc-name-id-list-difference b-tags a-tags)))
+                (tc-mut-region-join-disagrees? env a-region b-region)))]
+          [_ false])]
+      [(Tuple a-elems)
+        (match (& b-ty)
+          [(Tuple b-elems)
+            (tc-mut-ref-join-type-list-disagrees? ctx env a-elems b-elems 0)]
+          [_ false])]
+      [(or (Array a-elem _) (DynArray a-elem) (Slice a-elem) (Box a-elem))
+        (match (& b-ty)
+          [(or (Array b-elem _) (DynArray b-elem) (Slice b-elem) (Box b-elem))
+            (tc-mut-ref-join-referent-disagrees?
+              ctx
+              env
+              (& (ast.ty-node-get a-elem))
+              (& (ast.ty-node-get b-elem)))]
+          [_ false])]
+      [(or (StructArgs a-name a-lifetimes) (EnumArgs a-name a-lifetimes)
+           (VarArgs a-name a-lifetimes))
+        (match (& b-ty)
+          [(or (StructArgs b-name b-lifetimes) (EnumArgs b-name b-lifetimes)
+               (VarArgs b-name b-lifetimes))
+            (tc-mut-ref-join-lifetime-args-disagree?
+              ctx
+              env
+              (match (& b-ty)
+                [(VarArgs _ _) true]
+                [_ false])
+              a-name
+              (& (ast.ty-node-lifetimes a-lifetimes))
+              (& (ast.ty-node-lifetimes b-lifetimes))
+              0)]
+          [_ false])]
+      [_ false])))
+
+;; The region rule for a `&mut` arm: an arena region joins only itself.
+(define (tc-mut-region-join-disagrees?
+  [env : TcTypeEnv]
+  [a-region : i64]
+  [b-region : i64]) : bool
+  (if (or
+    (tc-selected-arena-region? env a-region)
+    (tc-selected-arena-region? env b-region))
+    (not (and (= a-region b-region) (tc-selected-arena-region? env a-region)))
+    false))
+
+;; A `&mut` coerced into an arena region gives that arena's storage to the
+;; place it borrows: a growing push through it allocates there. Only a `&mut`
+;; of the same region coerces into one.
+(define (tc-mut-region-into-arena?
+  [env : TcTypeEnv]
+  [expected-region : i64]
+  [actual-region : i64]) : bool
+  (and
+    (!= expected-region actual-region)
+    (tc-selected-arena-region? env expected-region)))
+
+;; `tc-mut-region-into-arena?` for a nominal's lifetime arguments that its
+;; declaration uses as a `&mut` region.
+(define (tc-nominal-mut-region-into-arena?
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [name-id : i64]
+  [expected : (& expected ast.AstLifetimeList)]
+  [actual : (& actual ast.AstLifetimeList)]
+  [index : i64]) : bool
+  (cond
+    [(or
+        (>= index (ast.ast-lifetime-list-len expected))
+        (>= index (ast.ast-lifetime-list-len actual)))
+      false]
+    [(and
+        (tc-mut-region-into-arena?
+          env
+          (ast.ast-lifetime-list-get expected index (ast.ast-lifetime-fallback))
+          (ast.ast-lifetime-list-get actual index (ast.ast-lifetime-fallback)))
+        (tc-nominal-lifetime-mut-region-at? ctx name-id index Nil))
+      true]
+    [else
+      (tc-nominal-mut-region-into-arena?
+        ctx
+        env
+        name-id
+        expected
+        actual
+        (+ index 1))]))
+
+(define (tc-mut-ref-join-type-list-disagrees?
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [a-types : i64]
+  [b-types : i64]
+  [index : i64]) : bool
+  (cond
+    [(or
+        (>= index (ast.ty-node-list-len a-types))
+        (>= index (ast.ty-node-list-len b-types)))
+      false]
+    [(tc-mut-ref-join-referent-disagrees?
+        ctx
+        env
+        (& (ast.ty-node-get (ast.ty-node-list-get a-types index)))
+        (& (ast.ty-node-get (ast.ty-node-list-get b-types index))))
+      true]
+    [else
+      (tc-mut-ref-join-type-list-disagrees? ctx env a-types b-types (+ index 1))]))
+
+;; A nominal's lifetime argument that its declaration uses as a `&mut` region
+;; (a type variable's, conservatively, every one) takes the `&mut` region rule.
+(define (tc-mut-ref-join-lifetime-args-disagree?
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [type-var? : bool]
+  [name-id : i64]
+  [a : (& a ast.AstLifetimeList)]
+  [b : (& b ast.AstLifetimeList)]
+  [index : i64]) : bool
+  (cond
+    [(or
+        (>= index (ast.ast-lifetime-list-len a))
+        (>= index (ast.ast-lifetime-list-len b)))
+      false]
+    [(and
+        (tc-mut-region-join-disagrees?
+          env
+          (ast.ast-lifetime-list-get a index (ast.ast-lifetime-fallback))
+          (ast.ast-lifetime-list-get b index (ast.ast-lifetime-fallback)))
+        (or
+          type-var?
+          (tc-nominal-lifetime-mut-region-at? ctx name-id index Nil)))
+      true]
+    [else
+      (tc-mut-ref-join-lifetime-args-disagree?
+        ctx
+        env
+        type-var?
+        name-id
+        a
+        b
+        (+ index 1))]))
+
+;; Whether nominal NAME-ID's lifetime parameter INDEX is, in its declaration,
+;; the region of a `&mut` or reaches one through a nested nominal. An unknown
+;; declaration answers yes; STACK cuts a recursive declaration's cycle.
+(define (tc-nominal-lifetime-mut-region-at?
+  [ctx : TcContext]
+  [name-id : i64]
+  [index : i64]
+  [stack : TcNameIdList]) : bool
+  (let
+    [handle : i64
+      (csym.compiler-symbols-lookup-type-id-or
+        (tc-context-symbols-ref (& ctx))
+        name-id
+        (csym.compiler-symbols-missing-handle))]
+    (cond
+      [(not (csym.compiler-symbols-handle-found? handle)) true]
+      [(tc-name-id-list-contains stack name-id) false]
+      [else
+        (let
+          [owner-ctx : TcContext
+            (tc-context-with-nominal-owner-index-module
+              ctx
+              (csym.compiler-symbol-handle-index handle))]
+          [inner-stack : TcNameIdList (tc-name-id-list-add stack name-id)]
+          (match (csym.compiler-symbols-decl-at-index
+            (tc-context-symbols owner-ctx)
+            (csym.compiler-symbol-handle-index handle))
+            [(Ok decl)
+              (match decl
+                [(DefStructLifetimes _ _ lifetimes _ _ fields)
+                  (if (>= index (tc-lifetime-list-count lifetimes))
+                    true
+                    (let
+                      [lifetime-id : i64
+                        (ast.ast-lifetime-list-get
+                          (& lifetimes)
+                          index
+                          (ast.ast-lifetime-fallback))]
+                      [found : bool false]
+                      (for [at (iterator.range 0 fields.len)]
+                        (match (ast.ast-field-def-list-get
+                          (& fields)
+                          at
+                          (ast.ast-field-def-fallback))
+                          [(Def _ ty _ _)
+                            (when
+                              (tc-type-lifetime-mut-region?
+                                owner-ctx
+                                (& ty)
+                                lifetime-id
+                                inner-stack)
+                              (set! found true))]))
+                      found))]
+                [(DefEnumLifetimes _ _ lifetimes _ variants)
+                  (if (>= index (tc-lifetime-list-count lifetimes))
+                    true
+                    (let
+                      [lifetime-id : i64
+                        (ast.ast-lifetime-list-get
+                          (& lifetimes)
+                          index
+                          (ast.ast-lifetime-fallback))]
+                      [found : bool false]
+                      (for [at (iterator.range 0 variants.len)]
+                        (match (ast.ast-variant-def-list-get
+                          (& variants)
+                          at
+                          (ast.ast-variant-def-fallback))
+                          [(Def _ payloads _)
+                            (when
+                              (tc-type-list-lifetime-mut-region?
+                                owner-ctx
+                                (ast.ty-node-list-intern
+                                  (& payloads.slots)
+                                  payloads.len)
+                                lifetime-id
+                                inner-stack)
+                              (set! found true))]))
+                      found))]
+                [_ true])]
+            [(Err _) true]))])))
+
+(define (tc-type-list-lifetime-mut-region?
+  [ctx : TcContext]
+  [types : i64]
+  [lifetime-id : i64]
+  [stack : TcNameIdList]) : bool
+  (let
+    [found : bool false]
+    (for [index (iterator.range 0 (ast.ty-node-list-len types))]
+      (when
+        (tc-type-lifetime-mut-region?
+          ctx
+          (& (ast.ty-node-get (ast.ty-node-list-get types index)))
+          lifetime-id
+          stack)
+        (set! found true)))
+    found))
+
+;; Whether LIFETIME-ID is the region of a `&mut` somewhere in TY. A declared
+;; field names a nominal as a type variable until it is resolved; one that stays
+;; a type variable answers yes.
+(define (tc-type-lifetime-mut-region?
+  [ctx : TcContext]
+  [ty : (& ty ast.AstType)]
+  [lifetime-id : i64]
+  [stack : TcNameIdList]) : bool
+  (match ty
+    [(or (Var _) (VarArgs _ _))
+      (let
+        [resolved : ast.AstType (tc-resolve-type ctx (ast.clone-ast-type ty))]
+        (match (& resolved)
+          [(VarArgs _ lifetimes)
+            (>= (tc-lifetime-list-index-of lifetimes lifetime-id 0) 0)]
+          [(Var _) false]
+          [_ (tc-type-lifetime-mut-region? ctx (& resolved) lifetime-id stack)]))]
+    [(MutRef lifetime inner)
+      (or
+        (= lifetime lifetime-id)
+        (tc-type-lifetime-mut-region?
+          ctx
+          (& (ast.ty-node-get inner))
+          lifetime-id
+          stack))]
+    [(Func params ret)
+      (or
+        (tc-type-list-lifetime-mut-region? ctx params lifetime-id stack)
+        (tc-type-lifetime-mut-region?
+          ctx
+          (& (ast.ty-node-get ret))
+          lifetime-id
+          stack))]
+    [(Tuple elems)
+      (tc-type-list-lifetime-mut-region? ctx elems lifetime-id stack)]
+    [(or (Ref _ inner) (Region _ inner) (Invalidate _ inner) (Array inner _)
+         (DynArray inner) (Slice inner) (Box inner) (Ptr inner) (MutPtr inner)
+         (CFunc inner _))
+      (tc-type-lifetime-mut-region?
+        ctx
+        (& (ast.ty-node-get inner))
+        lifetime-id
+        stack)]
+    [(or (EnumArgs name lifetimes) (StructArgs name lifetimes))
+      (let
+        [list : ast.AstLifetimeList (ast.ty-node-lifetimes lifetimes)]
+        [found : bool false]
+        (for [at (iterator.range 0 (ast.ast-lifetime-list-len (& list)))]
+          (when
+            (and
+              (=
+                (ast.ast-lifetime-list-get
+                  (& list)
+                  at
+                  (ast.ast-lifetime-fallback))
+                lifetime-id)
+              (tc-nominal-lifetime-mut-region-at? ctx name at stack))
+            (set! found true)))
+        found)]
     [_ false]))
 
 (define (tc-merge-branch-type-raw
@@ -57760,7 +58071,7 @@
     [(tc-never-type-ref? (& b)) (Ok a)]
     ;; A mutable reference keeps its referent and its arena region: the arms
     ;; must agree on both.
-    [(tc-mut-ref-join-referent-disagrees? env (& a) (& b))
+    [(tc-mut-ref-join-referent-disagrees? ctx env (& a) (& b))
       (tc-err-type (TypeMismatch) "typecheck: if branches must match")]
     ;; The arms' region tags join; distinct lifetimes (such as two arenas'
     ;; brands) do not.
@@ -57809,6 +58120,7 @@
   [previous : ast.AstType]
   [current : ast.AstType]) : String
   (str_cat.str-cat
+    (cdiag.compiler-diagnostic-typecheck-tag (TypeMismatch))
     "typecheck: match arms must agree: previous arm type "
     (tc-type-render previous)
     ", current arm type "
@@ -64392,7 +64704,11 @@
               (ast.ast-type-list-get (& types) index (ast.ast-type-id-fallback)))]
           (when
             (or
-              (tc-mut-ref-join-referent-disagrees? env (& candidate) (& got))
+              (tc-mut-ref-join-referent-disagrees?
+                ctx
+                env
+                (& candidate)
+                (& got))
               (not
                 (or
                   (tc-type-eq-ref (& candidate) (& got))
@@ -64693,11 +65009,13 @@
                             ;; rejects a disagreeing one.
                             (not
                               (tc-mut-ref-join-referent-disagrees?
+                                ctx
                                 env
                                 (& want)
                                 (& then-ty)))
                             (not
                               (tc-mut-ref-join-referent-disagrees?
+                                ctx
                                 env
                                 (& want)
                                 (& else-ty))))

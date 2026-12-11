@@ -2477,8 +2477,8 @@
         symbols
         target-module-id
         item-id)]
-    ;; A selected binding takes precedence over tentative bare aliases from
-    ;; other modules, including the target module's own name for the alias.
+    ;; A selected binding takes precedence over a flat generated import's alias
+    ;; and over other modules' tentative bare macro aliases.
     ;; The loader diagnoses actual name collisions.
     (match (compiler-symbols-shared-view symbols)
       [(CompilerSymbols values types macros decls owner-names decl-count)

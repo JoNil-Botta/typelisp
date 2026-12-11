@@ -24219,8 +24219,8 @@
     ResultTcUnit.Ok))
 
 ;; An unshadowed bare `stdlib.string` helper call (such as `string-length`,
-;; which `stdlib.runtime` also defines under the same bare alias key when the
-;; runtime prelude is loaded) must resolve to `stdlib.string`'s declaration.
+;; which `stdlib.runtime` also defines) must resolve to `stdlib.string`'s
+;; declaration.
 ;; Importing the module permits a bare helper call, but the function value
 ;; lives under its module key. Rewriting the head to that plain Var hygiene
 ;; global keeps direct-call resolution, global-effect tracking, and repeat
@@ -124392,8 +124392,8 @@
             [(No) false])])]
     [_ false]))
 
-;; The root's own import rows bind `name` bare. Its symbol keys also hold every
-;; module's bare aliases, so they cannot answer this.
+;; The root's own import rows bind `name` bare. Its macro keys also hold every
+;; module's bare macro aliases, so the symbol table cannot answer this.
 (define (macro-hygiene-root-import-binds? [ctx : TcContext] [name : i64]) : bool
   (let
     [symbols : (& ctx csym.CompilerSymbols) (tc-context-symbols ctx)]

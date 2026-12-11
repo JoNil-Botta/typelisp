@@ -12858,18 +12858,6 @@
      %0 = mov 7 : i64
      bounds_check %0, %1 message \"bounds_ok.1\""))
 
-(define (opt-bounds-call-instrs) : ir.CompilerIrInstrSeq
-  (irt.instrs
-    "bounds_check %0, %1 message \"bounds_ok.0\"
-     %9 = call touch() : unit
-     bounds_check %0, %1 message \"bounds_ok.1\""))
-
-(define (opt-bounds-branch-instrs) : ir.CompilerIrInstrSeq
-  (irt.instrs
-    "bounds_check %0, %1 message \"bounds_ok.0\"
-     branch true, ok, fail
-     bounds_check %0, %1 message \"bounds_ok.1\""))
-
 (define (opt-bounds-copy-instrs) : ir.CompilerIrInstrSeq
   (irt.instrs
     "%2 = mov %0 : i64

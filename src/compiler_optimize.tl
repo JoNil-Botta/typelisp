@@ -56124,6 +56124,13 @@
               query-var-lit
               ty)]))]))
 
+;; A fact answers a query asked at `at-id` only if the block it became valid
+;; at dominates `at-id`: its operands are single-source vars whose definitions
+;; dominate the fact, so the last execution of the fact's block before `at-id`
+;; saw the value `at-id` sees. `at-id` is the check's own block, or the EDGE
+;; SOURCE when discharging a phi input. `at-id = -1` (only from
+;; `opt-dom-cmp-lookup-mask`) disables the filter: every fact in `facts` was
+;; collected on the dominator path to the querying block, so all of them hold.
 (define (opt-dom-cmp-lookup-mask-at
   [type-segment-bases : i64]
   [tin : (& (__tl_dyn-array i64))]
@@ -56510,6 +56517,25 @@
 (define (opt-bounds-dom-nonneg-fuel) : i64
   8)
 
+;; NON-NEGATIVITY LATTICE. Structural rules (literals, phis, zero extensions,
+;; lengths, use-site `>= 0` guards) are asked on demand at a block, with the
+;; dominance filter of `opt-dom-cmp-lookup-mask-at`; derived forms are decided
+;; once at their own definition by the pre-pass and read off `var-facts`.
+;;
+;; OPTIMISM OVER PHIS. A loop-carried phi cannot be proven bottom-up, so a
+;; reference back to a phi the current proof already entered counts as
+;; non-negative (greatest fixed point). Soundness is by induction on EXECUTION
+;; ORDER, not the SSA graph: the earliest value any group member takes cannot
+;; come from the group, so it comes from an input proven outright, and each
+;; later value inherits from an earlier non-negative one. A phi is refused if
+;; ANY input is undischarged, and nothing is recorded on the way down, so an
+;; unproven input never leaves an assumption behind.
+;;
+;; NO RETYPING. Proving both operands of a signed compare non-negative would
+;; make an `i64 -> u64` retype value-preserving, but the passes below match
+;; SIGNED loop shapes (`opt-bounds-narrow-lt`, `lftr` exit compares), so this
+;; lattice only answers queries and never rewrites the compare type.
+;;
 ;; Flat rollback stack of phis entered during an optimistic proof.
 (defstruct OptNonnegPhis
   (slots (__tl_dyn-array i64))
@@ -59442,6 +59468,10 @@
             ty))])))
 
 ;; --- per-var facts: bit 0=container len, 1=prepass nonneg, 2=fenced, 3=len slot, 4=nonneg global mov
+;; A typed container length load is `< 2^63`, hence non-negative wherever it is
+;; live. A `bounds_check` proves its operands only AFTER it executes: its use of
+;; a value as a length decides nothing about that value on earlier paths (GVN
+;; may forward a conditionally-allocated size into an unrelated check).
 (define (opt-bounds-dom-var-fact-length) : i64
   1)
 
@@ -59556,6 +59586,28 @@
 ;; --- definition-site nonneg/fence pre-pass -----------------------------------
 ;; Marks `x - k` (k > 0) under dominating `x >= k` as nonneg (bit 1) and
 ;; `x + k` (k > 0) with wrap fence as fenced (bit 2).
+;;
+;; The facts that discharge a derived value dominate the instruction deriving
+;; it, which is often off the dominator path of the check asking (an inner
+;; loop's latch feeding an outer counter phi). So each derivation is decided
+;; once at its own block; SSA gives the value one meaning, so the answer holds
+;; wherever it is read.
+;;
+;; WRAP FENCES. TypeLisp integer arithmetic wraps (SPEC 5.4), so every derived
+;; form needs an explicit no-overflow argument:
+;;   * `x - k`, k > 0: only under a dominating `x >= k`, giving [0, x]. `x >= 0`
+;;     alone is not enough (`3 - 48 < 0`).
+;;   * `x + k`, k > 0: `x >= 0` proves nothing (`MAX + 1 < 0`). Needs a fence
+;;     `x + k <= MAX`: a dominating strict `x < Y` for k = 1, or a fact deciding
+;;     `x <= MAX - k`. Non-negativity of `x` is still asked structurally.
+;;   * `x * c`, c > 0: under `x >= 0` and `x <= MAX / c`.
+;;
+;; `Mov dst, <literal >= 0>` deliberately does NOT set bit 1. It would be sound,
+;; but a counted loop seeded by such a Mov (`i = 0` before an inlined `while`)
+;; would lose its `bounds_check` here, leaving `bce_version` (which runs later)
+;; nothing to version; `copy_call` matches the `__bce_guard`/`__bce_fast` pair,
+;; so a `dst[i] = src[i]` loop would stay scalar instead of becoming one
+;; `tl_mem_copy8_fwd`. Lift this only once copy/fill recognizes check-free loops.
 (define (opt-bounds-dom-nonneg-prepass-id!
   [env : (&mut env (OptBoundsDomEnv cfg))]
   [children : (& children OptCfgCsr)]

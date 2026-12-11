@@ -10,6 +10,7 @@
 (import compiler_intern as ci)
 (import compiler_ir_types as ir)
 (import compiler_lower as lower)
+(import compiler_object_layout as layout)
 (import compiler_object_archive as archive)
 (import compiler_optimize as opt)
 (import compiler_profile_state as profile_state)
@@ -28,6 +29,8 @@
 (import stdlib.string)
 (import stdlib.test)
 (import stdlib.text_buf)
+(import stdlib.vector)
+(import (vector.vector i64 core) as i64_vec)
 
 (define (unwrap-object [res : archive.ResultObject]) : archive.Object
   (match res
@@ -232,6 +235,231 @@
     [(OkProcessOutput out) out.status]
     [(ErrProcessOutput err) (io.panic (process.error-message err))]))
 
+(define (entry-arg-moves!
+  [b : (&mut mir_obj.MirFnBuilder)]
+  [fn-abi : abi.CompilerRegTargetAbi]
+  [params : (& ir.CompilerIrParamSeq)]
+  [refs : (& (__tl_dyn-array bool))]
+  [regs : (& (__tl_dyn-array i64))]) : bool
+  (let
+    [no-slots : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+    (mir_leaf.emit-entry-moves! b fn-abi params refs regs (& no-slots) 0 0)))
+
+;; One parallel move `dst <- src`, kind 0 = GP reg, 1 = rsp slot offset.
+(define (par-mv [dk : i64] [dv : i64] [sk : i64] [sv : i64]) : i64
+  (bit-or (bit-or (shl dk 30) (shl dv 20)) (bit-or (shl sk 10) sv)))
+
+;; Runs a parallel move set through `emit-par-loc-moves!` and replays the
+;; emitted MIR on a model machine: every register `r` starts as `1000 + r`
+;; and every stack slot at byte offset `o` as `2000 + o`. Succeeds only when
+;; every destination ends with its source's initial value.
+(define (par-moves-correct?
+  [moves : (& (__tl_dyn-array i64))]
+  [cnt : i64]
+  [free-mask : i64]) : bool
+  (let
+    [dk (__tl_make-array i64 cnt)]
+    [dv (__tl_make-array i64 cnt)]
+    [sk (__tl_make-array i64 cnt)]
+    [sk0 (__tl_make-array i64 cnt)]
+    [sv (__tl_make-array i64 cnt)]
+    [regs (__tl_make-array i64 16)]
+    [slots (__tl_make-array i64 64)]
+    [b (mir_obj.mir-fn-builder-new)]
+    (for [i (iterator.range 0 cnt)]
+      (let
+        [m : i64 (array-ref moves i)]
+        (set! (array-ref dk i) (shr m 30))
+        (set! (array-ref dv i) (bit-and (shr m 20) 1023))
+        (set! (array-ref sk i) (bit-and (shr m 10) 1023))
+        (set! (array-ref sk0 i) (array-ref sk i))
+        (set! (array-ref sv i) (bit-and m 1023))))
+    (for [r (iterator.range 0 16)]
+      (set! (array-ref regs r) (+ 1000 r)))
+    (for [o (iterator.range 0 64)]
+      (set! (array-ref slots o) (+ 2000 (* o 8))))
+    (unless
+      (mir_leaf.emit-par-loc-moves!
+        (&mut b)
+        cnt
+        (& dk)
+        (& dv)
+        (&mut sk)
+        (& sv)
+        free-mask)
+      (return false))
+    (for [k (iterator.range 0 b.instrs.len)]
+      (let
+        [ins : mir_obj.MirInstr (array-ref b.instrs.slots k)]
+        [op : i64 (cast ins.op : i64)]
+        [d : i64 (cast ins.dst : i64)]
+        [s1 : i64 (cast ins.src1 : i64)]
+        [s2 : i64 (cast ins.src2 : i64)]
+        (cond
+          [(= op mir_obj.mir-op-mov-rr)
+            (set! (array-ref regs d) (array-ref regs s1))]
+          [(and (= op mir_obj.mir-op-load) (= s1 abi.compiler-reg-id-rsp))
+            (set! (array-ref regs d) (array-ref slots (/ ins.imm 8)))]
+          [(and (= op mir_obj.mir-op-store-r) (= s1 abi.compiler-reg-id-rsp))
+            (set! (array-ref slots (/ ins.imm 8)) (array-ref regs s2))]
+          [else (return false)])))
+    (for [i (iterator.range 0 cnt)]
+      (let
+        [want : i64
+          (if (= (array-ref sk0 i) 0)
+            (+ 1000 (array-ref sv i))
+            (+ 2000 (array-ref sv i)))]
+        [got : i64
+          (if (= (array-ref dk i) 0)
+            (array-ref regs (array-ref dv i))
+            (array-ref slots (/ (array-ref dv i) 8)))]
+        (when (!= want got) (return false))))
+    true))
+
+(test
+  mir-leaf-par-moves-scratch-never-clobbers-a-placed-destination
+  ;; Call sites free every call-clobbered register, arg registers included.
+  ;; rax=0 rcx=1 rdx=2 rbx=3 rsi=6 rdi=7 r8..r15=8..15.
+  (let
+    [linux-free : i64 0x0fc7]
+    [win-free : i64 0x0f07]
+    ;; (a) SysV 8-arg call: args 0-5 placed from callee-saved homes, arg 6
+    ;; (rsp+0) from a spill slot needs a scratch while arg 7's source is rax;
+    ;; the first scratch past busy rax is the already-placed rcx (arg 3).
+    [linux-call : (__tl_dyn-array i64)
+      (__tl_make-array
+        (par-mv 0 7 0 3)
+        (par-mv 0 6 0 12)
+        (par-mv 0 2 0 13)
+        (par-mv 0 1 0 14)
+        (par-mv 0 8 0 15)
+        (par-mv 0 9 0 10)
+        (par-mv 1 0 1 48)
+        (par-mv 1 8 0 0))]
+    ;; (b) Direct tail call swapping two incoming stack params (a
+    ;; stack<->stack cycle needs two scratches) while param 3 stays in rcx.
+    [tail-swap : (__tl_dyn-array i64)
+      (__tl_make-array (par-mv 0 1 0 1) (par-mv 1 40 1 48) (par-mv 1 48 1 40))]
+    ;; (c) Win64 Platform call: arg 0 placed in rcx, arg 4 (rsp+32) from a
+    ;; spill slot needs a scratch while arg 5's (rsp+40) source is rax.
+    [win-call : (__tl_dyn-array i64)
+      (__tl_make-array (par-mv 0 1 0 3) (par-mv 1 32 1 64) (par-mv 1 40 0 0))]
+    (test.assert-true
+      (par-moves-correct? (& linux-call) 8 linux-free)
+      "SysV call stack-arg scratch must not clobber placed arg register rcx")
+    (test.assert-true
+      (par-moves-correct? (& tail-swap) 3 linux-free)
+      "tail-call stack swap scratches must not clobber self-placed rcx")
+    (test.assert-true
+      (par-moves-correct? (& win-call) 3 win-free)
+      "Win64 stack-arg scratch must not clobber placed arg register rcx")))
+
+;; Assembles one Win64 MIR function whose prologue comes from the live
+;; `emit-prologue!` and returns its decoded UNWIND_INFO: version/flags,
+;; prologue size, code-slot count, frame byte, then each 16-bit code slot.
+(define (win64-prologue-unwind
+  [saved : (& (Array i64 8))]
+  [saved-cnt : i64]
+  [sub-bytes : i64]) : i64_vec.Vec
+  (let
+    [sink (mir_obj.mir-data-sink-new true false)]
+    [b (mir_obj.mir-fn-builder-new)]
+    [out : i64_vec.Vec (i64_vec.new)]
+    (mir_obj.mir-fn-builder-begin-block! (&mut b))
+    (mir_leaf.emit-prologue! (&mut b) true saved saved-cnt sub-bytes true)
+    (mir_obj.mir-fn-builder-push-instr!
+      (&mut b)
+      mir_obj.mir-op-ret
+      0
+      0
+      0
+      0
+      0
+      0
+      0
+      0)
+    (mir_obj.mir-fn-builder-commit! sink "seh_fn" false 1 (& b))
+    (let
+      [ou (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
+      [obj
+        (unwrap-object (mir_obj.mir-object-unit-assemble-windows (& ou) false))]
+      [bytes (& obj.bytes)]
+      [x : i64 -1]
+      (for [i (iterator.range 0 (layout.compiler-object-layout-u16-at bytes 2))]
+        (when
+          (string.is-string-prefix-at bytes ".xdata" (+ 20 (* i 40)))
+          (set!
+            x
+            (layout.compiler-object-layout-u32-at bytes (+ 20 (+ (* i 40) 20))))))
+      (test.assert-true (>= x 0) "Win64 MIR object must carry .xdata")
+      (for [k (iterator.range 0 4)]
+        (i64_vec.push-ref!
+          (&mut out)
+          (layout.compiler-object-layout-u8-at bytes (+ x k))))
+      (for [k
+        (iterator.range 0 (layout.compiler-object-layout-u8-at bytes (+ x 2)))]
+        (i64_vec.push-ref!
+          (&mut out)
+          (layout.compiler-object-layout-u16-at bytes (+ x (+ 4 (* k 2))))))
+      out)))
+
+(define (assert-unwind
+  [got : (& i64_vec.Vec)]
+  [want : (& (__tl_dyn-array i64))]
+  [cnt : i64]
+  [what : (& str)]) : unit
+  (test.assert-i64-eq (i64_vec.len got) cnt (string.copy what))
+  (for [k (iterator.range 0 cnt)]
+    (test.assert-i64-eq
+      (i64_vec.get got k -1)
+      (array-ref want k)
+      (string.copy what))))
+
+(test
+  mir-leaf-win64-prologue-xdata-unwind-codes
+  ;; Code slot = offset | (op | info << 4) << 8, in reverse prologue order.
+  ;; UWOP_PUSH_NONVOL=0 (info=reg), UWOP_ALLOC_LARGE=1, UWOP_ALLOC_SMALL=2.
+  (let
+    [saved : (Array i64 8) (make-array i64 8)]
+    (set! (array-ref saved 0) abi.compiler-reg-id-rbx)
+    (set! (array-ref saved 1) abi.compiler-reg-id-r12)
+    (set! (array-ref saved 2) abi.compiler-reg-id-rsi)
+    ;; push rbx (1 byte) / push r12 (2) / push rsi (1) / sub $40,%rsp (4).
+    (let
+      [got (win64-prologue-unwind (& saved) 3 40)]
+      [want : (__tl_dyn-array i64)
+        (__tl_make-array
+          1
+          8
+          4
+          0
+          (bit-or 8 (shl (bit-or 2 (shl 4 4)) 8))
+          (bit-or 4 (shl (shl 6 4) 8))
+          (bit-or 3 (shl (shl 12 4) 8))
+          (bit-or 1 (shl (shl 3 4) 8)))]
+      (assert-unwind
+        (& got)
+        (& want)
+        8
+        "Win64 pushes + small alloc unwind codes"))
+    (set! (array-ref saved 1) abi.compiler-reg-id-r15)
+    ;; push rbx (1) / push r15 (2) / movl $8192,%eax (5) / call __chkstk (5)
+    ;; / sub %rax,%rsp (3): one ALLOC_LARGE (8192 / 8 in the next slot) at
+    ;; the end of the 16-byte prologue.
+    (let
+      [got (win64-prologue-unwind (& saved) 2 8192)]
+      [want : (__tl_dyn-array i64)
+        (__tl_make-array
+          1
+          16
+          4
+          0
+          (bit-or 16 (shl 1 8))
+          1024
+          (bit-or 3 (shl (shl 15 4) 8))
+          (bit-or 1 (shl (shl 3 4) 8)))]
+      (assert-unwind (& got) (& want) 8 "Win64 __chkstk unwind codes"))))
+
 (test
   mir-leaf-entry-arg-move-cycles
   ;; 2-cycle: rdi(7) -> rsi(6), rsi(6) -> rdi(7)
@@ -253,7 +481,7 @@
     (let
       [params (ir.CompilerIrParamSeq params-arr 2)]
       (test.assert-true
-        (mir_leaf.mir-leaf-emit-entry-arg-moves!
+        (entry-arg-moves!
           (&mut b)
           (abi.CompilerRegTargetAbi.Linux)
           (& params)
@@ -299,7 +527,7 @@
     (let
       [params (ir.CompilerIrParamSeq params-arr 3)]
       (test.assert-true
-        (mir_leaf.mir-leaf-emit-entry-arg-moves!
+        (entry-arg-moves!
           (&mut b)
           (abi.CompilerRegTargetAbi.Linux)
           (& params)
@@ -1425,6 +1653,9 @@
   (let [local : i64 x]
     (let [r : i64 (mutate-ptr (&mut local) 7)]
       (+ r local))))
+(define (seven) (:cold) : i64 7)
+(define (call-thunk [f : (-> i64)] [x : i64]) (:cold) : i64 (+ (f) x))
+(define (pass-fn [x : i64]) (:cold) : i64 (call-thunk seven x))
 (define (live-across-calls [x : i64]) : i64
   (let [a : i64 (+ x 1)]
     [b : i64 (+ x 2)]
@@ -1436,7 +1667,8 @@
     [r2 : i64 (tail-swap8 3 a b c d e f r1)]
     [r3 : i64 (phi-loop 6)]
     [r4 : i64 (alloc-and-call b)]
-    (bit-and (+ r1 (+ r2 (+ r3 (+ r4 (+ c (+ d (+ e f))))))) 127)))
+    [r5 : i64 (pass-fn c)]
+    (bit-and (+ r1 (+ r2 (+ r3 (+ r4 (+ r5 (+ c (+ d (+ e f)))))))) 127)))
 (define (main) : i64
   (live-across-calls 4))
 "]

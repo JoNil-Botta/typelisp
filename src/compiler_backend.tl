@@ -31304,28 +31304,16 @@ tl_shared_object_init:
           [sink-addr : i64
             (be_state.compiler-backend-state-mir-data-sink-address
               backend-state)]
-          [mir-refs : String
-            (if (!= sink-addr 0)
-              (mir_obj.mir-data-sink-fn-syms-ref-line
-                (mir_obj.mir-data-sink-from-address sink-addr))
-              "")]
-          [mir-refs-len : i64 (string.string-length (& mir-refs))]
-          [pruned : String
-            (runtime_prune.prune-with-ranges!
-              (if (> mir-refs-len 0)
-                (str_cat.str-cat asm mir-refs)
-                asm)
-              (if cold-outline?
-                compiler-backend-cold-outline-count
-                0)
-              (&mut compiler-backend-cold-outline-starts)
-              (&mut compiler-backend-cold-outline-ends))]
-          (if (> mir-refs-len 0)
-            (string.substring
-              (& pruned)
-              0
-              (- (string.string-length (& pruned)) mir-refs-len))
-            pruned)))]
+          ;; MIR functions reach helpers through object relocations, not text.
+          [mir-roots (mir_obj.mir-data-sink-fn-syms-at sink-addr)]
+          (runtime_prune.prune-with-ranges!
+            asm
+            (if cold-outline?
+              compiler-backend-cold-outline-count
+              0)
+            (&mut compiler-backend-cold-outline-starts)
+            (&mut compiler-backend-cold-outline-ends)
+            (& mir-roots))))]
     (cond
       [cold-outline?
         (let

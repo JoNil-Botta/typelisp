@@ -705,34 +705,13 @@
           (set! (deref ptr).fn-syms dst-syms)
           (set! (deref ptr).fn-units dst-units))))))
 
-(define (mir-data-sink-fn-syms-ref-line [handle : MirDataSinkHandle]) : String
-  (let
-    [ptr : (MutPtr MirDataSinkData) (mir-data-sink-ptr handle)]
+;; Every symbol the committed MIR functions of the sink at `address` (0: no
+;; sink) reference: explicit roots for closed-executable runtime pruning.
+(define (mir-data-sink-fn-syms-at [address : i64]) : mir_strings.Vec
+  (if (= address 0)
+    (mir_strings.new)
     (unsafe
-      (let
-        [syms : mir_strings.Vec (deref ptr).fn-syms]
-        [n : i64 syms.len]
-        (if (<= n 0)
-          ""
-          (let
-            [out : buf.ByteBufBuilder
-              (buf.byte-buf-builder-with-capacity (* n 16))]
-            (for [i (iterator.range 0 n)]
-              (let
-                [s (& (array-ref syms.slots i))]
-                [sl : i64 (string.string-length s)]
-                (when
-                  (> sl 0)
-                  (buf.byte-buf-builder-reserve (&mut out) (+ sl 1))
-                  (string.str-copy-bytes-into
-                    (string-data s)
-                    (ptr-cast (__tl_array-data out.slots) : (MutPtr u8))
-                    out.len
-                    sl)
-                  (set! out.len (+ out.len sl))
-                  (buf.byte-buf-builder-push (&mut out) (cast 32 : u8)))))
-            (buf.byte-buf-builder-push (&mut out) (cast 10 : u8))
-            (buf.byte-buf-builder-finish-string (& out))))))))
+      (deref (mir-data-sink-ptr (MirDataSinkHandle address))).fn-syms)))
 
 (define (mir-data-sink-finish
   [handle : MirDataSinkHandle]

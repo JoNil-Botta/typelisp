@@ -420,6 +420,8 @@
     [t : i64 (array-ref ctx.tys id)]
     (pick (!= t 0) (ty-w t) 1)))
 
+;; A faithful copy: an unsupported value (a function reference, a string, an
+;; f64) must stay unsupported so `val-ok?` rejects it rather than read as 0.
 (define (copy-val [v : (& ir.CompilerIrValue)]) : ir.CompilerIrValue
   (match v
     [(Var id) (ir.CompilerIrValue.Var id)]
@@ -428,7 +430,8 @@
     [(Char c) (ir.CompilerIrValue.Char c)]
     [(GlobalAddr g) (ir.CompilerIrValue.GlobalAddr g)]
     [(Global g) (ir.CompilerIrValue.Global g)]
-    [_ (ir.CompilerIrValue.Unit)]))
+    [(Unit) (ir.CompilerIrValue.Unit)]
+    [_ (ir.compiler-ir-clone-value v)]))
 
 (define (call-arg-at [args : (& ir.CompilerIrCallArgs)] [i : i64]) : ir.CompilerIrValue
   (match args
@@ -1135,7 +1138,9 @@
       [else (mov! b (pick s? mo.mir-op-mov-sx mo.mir-op-mov-zx) w dr sr 0 0)])))
 
 ;; General parallel move emitter for GP registers (`kind=0`) and rsp-relative
-;; stack slots (`kind=1`), breaking cycles with free GP scratches.
+;; stack slots (`kind=1`), breaking cycles with free GP scratches. No scratch
+;; aliases a destination register of the move set: a completed move or a
+;; dropped self-move already holds its final value there.
 (define (emit-one-loc-move!
   [b : (&mut mo.MirFnBuilder)]
   [dk : i64]
@@ -1171,7 +1176,11 @@
   [free-mask : i64]) : bool
   (let
     [rem : i64 0]
+    [fm : i64 free-mask]
     (for [i (it.range 0 cnt)]
+      (when
+        (= (array-ref dk i) 0)
+        (set! fm (bit-and fm (bit-not (shl 1 (array-ref dv i))))))
       (when
         (and
           (= (array-ref dk i) (array-ref sk i))
@@ -1208,7 +1217,7 @@
                   (break)))
               (unless blk (set! idx i) (break)))))
         (let
-          [avail : i64 (bit-and free-mask (bit-not busy))]
+          [avail : i64 (bit-and fm (bit-not busy))]
           (if (>= idx 0)
             (begin
               (unless
@@ -1402,22 +1411,6 @@
           cscr)
         (return false))))
   true)
-
-(define (mir-leaf-emit-entry-arg-moves!
-  [b : (&mut mo.MirFnBuilder)]
-  [fn-abi : abi.CompilerRegTargetAbi]
-  [params : (& ir.CompilerIrParamSeq)]
-  [var-refs : (& (__tl_dyn-array bool))]
-  [var-regs : (& (__tl_dyn-array i64))]) : bool
-  (let
-    [empty : (__tl_dyn-array i64) (__tl_make-array i64 0)]
-    (for [p (it.range 0 params.len)]
-      (match (& (array-ref params.slots p))
-        [(Param _ _ pid)
-          (when
-            (and (array-ref var-refs pid) (< (array-ref var-regs pid) 0))
-            (return false))]))
-    (emit-entry-moves! b fn-abi params var-refs var-regs (& empty) 0 0)))
 
 (define (emit-entry-moves!
   [b : (&mut mo.MirFnBuilder)]

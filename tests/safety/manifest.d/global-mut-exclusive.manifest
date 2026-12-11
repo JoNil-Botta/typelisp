@@ -1,0 +1,8 @@
+# Safety corpus cases: #11464 (a live &mut of a global excludes reads of it through other paths).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+global_mut_exclusive_ok|run-exit|tests/safety/global_mut_exclusive_ok.tl|37|-
+global_mut_param_callee_reads_reject|check-fail|tests/safety/global_mut_param_callee_reads_reject.tl|-|error[E0222]: typecheck: cannot call `bump` while global `counts` is borrowed: it may read `counts`
+global_mut_let_callee_reads_reject|check-fail|tests/safety/global_mut_let_callee_reads_reject.tl|-|error[E0222]: typecheck: cannot call `rd` while global `counts` is borrowed: it may read `counts`
+global_mut_vec_callee_shared_reject|check-fail|tests/safety/global_mut_vec_callee_shared_reject.tl|-|error[E0222]: typecheck: cannot call `push-len!` while global `gv` is borrowed: it may read `gv`
+global_mut_unsafe_read_exempt_ok|run-exit|tests/safety/global_mut_unsafe_read_exempt_ok.tl|6|-

@@ -13852,6 +13852,7 @@
               false
               (effect_words.new)
               (effect_words.new)
+              0
               0)]
           [outer : tc_core.TcNameIdList
             (tc_core.tc-global-effect-bind!

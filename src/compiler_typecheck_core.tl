@@ -103028,7 +103028,9 @@
   (scan-words effect_words.Vec)
   (scan-inputs effect_words.Vec)
   ;; Nonzero address of a `TcSpawnScanState` during the safe-path spawn check.
-  (spawn-state i64))
+  (spawn-state i64)
+  ;; How many `unsafe` forms enclose the scan: its reads are not safe reads.
+  (in-unsafe i64))
 
 ;; A runtime global initializer checked once every body has supplied its
 ;; inferred temporary cleanup edges (#7994).
@@ -103245,6 +103247,25 @@
 ;; disjoint key range past the indirect node (`0..indirect-1` are writes).
 (define (tc-global-effect-read-key [indirect : i64] [global : i64]) : i64
   (+ indirect (+ 1 global)))
+
+;; Reads outside `unsafe` code also take a safe-read key past every read key:
+;; a live `&mut` excludes only those (#11464), as the spawn check does.
+(define (tc-global-effect-safe-read-key [indirect : i64] [global : i64]) : i64
+  (tc-global-effect-read-key indirect (+ indirect global)))
+
+;; A read of global `(shr code 1)`: its read key, then its safe-read key unless
+;; the low bit of `code` marks it inside `unsafe`.
+(define (tc-global-effect-add-read!
+  [graph : (&mut graph global_effects.Graph)]
+  [node : i64]
+  [code : i64]) : unit
+  (for [safe (iterator.range 0 (- 2 (bit-and code 1)))]
+    (tc-global-effect-graph-add-write!
+      graph
+      node
+      (tc-global-effect-read-key
+        graph.indirect
+        (+ (shr code 1) (* safe graph.indirect))))))
 
 (define (tc-global-effect-graph-add-write!
   [graph : (&mut graph global_effects.Graph)]
@@ -105319,6 +105340,7 @@
           false
           (effect_words.new)
           (effect_words.new)
+          0
           0)]
       (for [index (iterator.range 0 indexed)]
         (tc-global-effect-scan-declaration! ctx (&mut collector) index)
@@ -105484,7 +105506,10 @@
             bound
             (& items)
             (tc-expr-id-maybe-span (tc-context-expr-bases ctx) id))
-          (tc-global-effect-scan-list! ctx collector node bound (& items)))]
+          (begin
+            (+= collector.in-unsafe 1)
+            (tc-global-effect-scan-list! ctx collector node bound (& items))
+            (-= collector.in-unsafe 1)))]
       [(PtrRead ptr)
         ;; Immediate `(ptr-read (ptr-addr-of g))` reads `g` without writing or
         ;; letting its address escape (#11159). Unwrap only span/expansion
@@ -105539,17 +105564,19 @@
                     (when
                       need-read
                       (let
-                        [global : i64
-                          (csym.compiler-symbol-handle-index handle)]
-                        (tc-global-effect-record! collector node 3 global)
+                        [code : i64
+                          (+
+                            (* 2 (csym.compiler-symbol-handle-index handle))
+                            (if (> collector.in-unsafe 0)
+                              1
+                              0))]
+                        (tc-global-effect-record! collector node 3 code)
                         (unless
                           collector.address-only
-                          (tc-global-effect-graph-add-write!
+                          (tc-global-effect-add-read!
                             (&mut collector.graph)
                             node
-                            (tc-global-effect-read-key
-                              collector.graph.indirect
-                              global)))))
+                            code))))
                     (unless
                       call-head
                       (let
@@ -106752,6 +106779,11 @@
     (tc-context-set-provenance-id! owner provenance-id)
     (match (csym.compiler-symbols-decl-at-index (tc-context-symbols ctx) index)
       [(Ok decl)
+        (set!
+          collector.in-unsafe
+          (if (tc-spawn-global-decl-unsafe? (& decl))
+            1
+            0))
         (unless
           ;; Generated runtime declarations carry comptime provenance;
           ;; only uninstantiated templates have no runtime effects.
@@ -107160,10 +107192,10 @@
                     target)]
                 [2 (tc-global-effect-temporary! collector node target)]
                 [_
-                  (tc-global-effect-graph-add-write!
+                  (tc-global-effect-add-read!
                     (&mut collector.graph)
                     node
-                    (tc-global-effect-read-key collector.graph.indirect target))]))
+                    target)]))
             (+=
               cursor
               (if shared
@@ -107269,6 +107301,7 @@
             false
             (effect_words.new)
             (effect_words.new)
+            0
             0)]
         [cursor : i64 0]
         [union : effect_words.Vec
@@ -107731,6 +107764,8 @@
 (define (tc-global-effect-message
   [ctx : TcContext]
   [root : i64]
+  ;; The witnessed key: a global's write key, or its safe-read key.
+  [global : i64]
   [path : (& path effect_words.Vec)])
   (:cold) : String
   (let
@@ -107760,7 +107795,11 @@
       (tc-global-effect-node-name ctx (effect_words.get path 0 0))
       "` while global `"
       (string.copy (& global-name))
-      "` is borrowed: it may assign `"
+      "` is borrowed: it may "
+      (if (> global decl-count)
+        "read"
+        "assign")
+      " `"
       global-name
       "` (via "
       chain
@@ -108524,6 +108563,7 @@
           false
           (effect_words.new)
           (effect_words.new)
+          0
           0)]
       [mask : i64 0]
       (tc-global-effect-scan-declaration! ctx (&mut collector) node)
@@ -109942,7 +109982,8 @@
         false
         (effect_words.new)
         (effect_words.new)
-        scan-addr)]
+        scan-addr
+        0)]
     (for [i (iterator.range 0 (+ count 1))]
       (set! (array-ref collector.collected i) 1))
     (global_effects.add-call! (&mut collector.graph) count (+ count 1))
@@ -110163,7 +110204,11 @@
                           (> (effect_words.len (& path)) 0)
                           (let
                             [message : String
-                              (tc-global-effect-message ctx query.root (& path))]
+                              (tc-global-effect-message
+                                ctx
+                                query.root
+                                query.global
+                                (& path))]
                             [rich : String
                               (match query.primary
                                 [(Some primary)
@@ -146206,8 +146251,9 @@
 
 ;; The entries keyed `key` (a call, class or owner) with effect-graph node
 ;; `callee` (none when negative): each global the callee may assign, or may
-;; still be found to while the graph grows (a probe). Each lane takes one
-;; column: the key, global binder, callee, global node and pending flag.
+;; still be found to while the graph grows (a probe), then each it may read
+;; outside `unsafe` (a safe-read key, #11464). Each lane takes one column: the
+;; key, global binder, callee, global node and pending flag.
 (define (tc-selected-global-writes-add!
   [ctx : TcContext]
   [state : (MutPtr TcGlobalCallEffects)]
@@ -146224,27 +146270,32 @@
     (>= callee 0)
     (tc-global-call-effects-collect! ctx state callee false)
     (let
-      [global : i64 0]
+      [count : i64 (array-length globals)]
+      [index : i64 0]
       [growing? : bool (tc-global-effects-growing? state)]
-      (while (< global (array-length globals))
+      (while (< index (* 2 count))
         (let
+          [global : i64 (% index count)]
+          [node : i64
+            (if (< index count)
+              (array-ref globals global)
+              (tc-global-effect-safe-read-key
+                (unsafe
+                  (deref state).graph.indirect)
+                (array-ref globals global)))]
           [known? : bool
             (>
               (effect_words.len
-                (&
-                  (tc-global-effect-witness!
-                    state
-                    callee
-                    (array-ref globals global))))
+                (& (tc-global-effect-witness! state callee node)))
               0)]
           (when
-            (or known? growing?)
+            (or known? (and growing? (< index count)))
             (__tl_array-push! keys key)
             (__tl_array-push! entry-binders (array-ref binders global))
             (__tl_array-push! callees callee)
-            (__tl_array-push! entry-globals (array-ref globals global))
+            (__tl_array-push! entry-globals node)
             (__tl_array-push! pending (not known?))))
-        (set! global (+ global 1))))))
+        (set! index (+ index 1))))))
 
 ;; The effect-graph node of the safe spawn at occurrence `index` (-1 when the
 ;; occurrence is not one): its call's callee, as main's collector resolves it.
@@ -146319,6 +146370,7 @@
       [indirect : i64
         (unsafe
           (deref state).graph.indirect)]
+      (set! out.read-base (tc-global-effect-read-key indirect 0))
       ;; A safe spawn (form 136) is the call of the thread module's spawn
       ;; that main's collector sees, resolved the same way. Its entries are
       ;; keyed -2 - occurrence, ascending ahead of the call records'.
@@ -147420,7 +147472,11 @@
                   core.source.expansion
                   (tc-rich-error-one-secondary
                     (tc-selected-source-span (& core.source))
-                    (tc-global-effect-message ctx diagnostic.name (& path))
+                    (tc-global-effect-message
+                      ctx
+                      diagnostic.name
+                      diagnostic.global
+                      (& path))
                     (tc-borrow-check-help)
                     (tc-selected-source-span (& diagnostic.borrow))
                     (str_cat.str-cat

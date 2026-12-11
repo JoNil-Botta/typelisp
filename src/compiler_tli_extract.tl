@@ -1212,6 +1212,7 @@
         false
         (effect_words.new)
         (effect_words.new)
+        0
         0)]
     (tc.tc-global-effect-scan-declaration! ctx (&mut collector) index)
     (let

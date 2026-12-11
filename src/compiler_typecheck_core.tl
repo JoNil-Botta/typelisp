@@ -139450,7 +139450,44 @@
                 (& call-expr)
                 "typecheck: Module macro output must include a module declaration"))])))))
 
+;; A diagnostic the expansion leaves unlocated is located at the call.
 (define (macro-expand-decl-or-module-call
+  [ctx : TcContext]
+  [top-env : TcTypeEnv]
+  [orig-decls : ast.AstDeclList]
+  [module : String]
+  [module-id : i64]
+  [call-id : i64]
+  [context : ast.AstMaybeModuleName]
+  [is-module : bool]
+  [alias : ast.AstMaybeImportAlias]
+  [span : ast.AstSourceSpan]
+  [cfgs : sym_i64_env.SymI64Env]
+  [decl-path : String]
+  [replaying : bool]) : ResultMacroDeclExpansion
+  (match (macro-expand-decl-or-module-call-at
+    ctx
+    top-env
+    orig-decls
+    module
+    module-id
+    call-id
+    context
+    is-module
+    alias
+    span
+    cfgs
+    decl-path
+    replaying)
+    [(Err diag)
+      (Err
+        (ctfe_support.ctfe-diagnostic-fill-expr-id-span
+          diag
+          (tc-context-pools-ref (& ctx))
+          call-id))]
+    [(Ok decls paths) (Ok decls paths)]))
+
+(define (macro-expand-decl-or-module-call-at
   [ctx : TcContext]
   [top-env : TcTypeEnv]
   [orig-decls : ast.AstDeclList]

@@ -136,8 +136,9 @@
         ;; The in-loop site: refused.
         (set! acc (sc-fold-step acc v (% v 8) salt i))
         (set! i (+ i 1))))
-    ;; The loop-carrying callee: refused.
-    (+ classified (+ acc (sc-scan-run (& sc-data) 0 count)))))
+    ;; The loop-carrying callee: refused. It reads through `data-vec`: reading
+    ;; `sc-data` itself would alias the live `&mut` (#11464).
+    (+ classified (+ acc (sc-scan-run (& (deref data-vec)) 0 count)))))
 
 (define (main) : i64
   (let

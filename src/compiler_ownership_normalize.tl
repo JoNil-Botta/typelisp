@@ -362,6 +362,7 @@
 ;; later may still add inferred cleanup edges) is probed instead of assigned:
 ;; the body reports whether a loan of that global is live there
 ;; (`OwnershipNormalizeDeferred`), and typing asks the graph again at the end.
+;; An entry whose global node is at least `read-base` is a read instead (#11464).
 (defstruct OwnershipNormalizeGlobalWrites
   (calls (__tl_dyn-array i64))
   (binders (__tl_dyn-array i64))
@@ -379,7 +380,8 @@
   (owner-binders (__tl_dyn-array i64))
   (owner-callees (__tl_dyn-array i64))
   (owner-globals (__tl_dyn-array i64))
-  (owner-pending? (__tl_dyn-array bool)))
+  (owner-pending? (__tl_dyn-array bool))
+  (read-base i64))
 
 (define (ownership-normalize-global-writes-empty) : OwnershipNormalizeGlobalWrites
   (OwnershipNormalizeGlobalWrites
@@ -397,7 +399,8 @@
     (normalize-no-i64s)
     (normalize-no-i64s)
     (normalize-no-i64s)
-    (normalize-no-bools)))
+    (normalize-no-bools)
+    0))
 
 ;; The probed calls (`OwnershipNormalizeGlobalWrites`) at which a loan of the
 ;; global is live: callee and global nodes, the global binder's name, the
@@ -10378,7 +10381,9 @@
         (normalize-push! state.probe-globals global)
         (normalize-push-source! (&mut state.probe-sources) copy))
       (begin
-        (normalize-emit-op! Assign state block place source)
+        (if (>= global state.global-writes.read-base)
+          (normalize-emit-op! Read state block place source)
+          (normalize-emit-op! Assign state block place source))
         (normalize-push! state.effect-places place)
         (normalize-push-source! (&mut state.effect-sources) copy)
         (normalize-push! state.effect-callees callee)
@@ -10698,8 +10703,8 @@
               (set! tail (+ tail 1))))
           (set! at (+ at 1)))))))
 
-;; The global assignment a call made with exactly `source` to the root of
-;; `place` (`normalize-global-write!`), or -1.
+;; The global assignment or read a call made with exactly `source` to the
+;; root of `place` (`normalize-global-write!`), or -1.
 (define (normalize-global-effect-at
   [state : (& state NormalizeState)]
   [place : i64]
@@ -17960,10 +17965,11 @@
                 failure.place))
             0]
           [else read])]
-      ;; An assignment a call made for a global it may assign (#7904).
+      ;; A call's assignment (#7904) or read (#11464) of a global.
       [effect : i64
         (match op
-          [(own.OwnershipOperation.Assign _)
+          [(or (own.OwnershipOperation.Assign _)
+               (own.OwnershipOperation.Read _))
             (normalize-global-effect-at state failure.place source)]
           [_ -1])]
       (if (or (< name 0) (< access 0))

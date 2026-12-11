@@ -4127,8 +4127,6 @@ The ledger's `proof` and `evidence` records carry the contracts, risk classes an
 
 - `macro:stdlib.format/format-parse` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7467.
 
-- `macro:stdlib.format/format-select-plain-template` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7467.
-
 - `macro:stdlib.format/format-stream-direct-owner-at-resolved!` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7467.
 
 - `macro:stdlib.format/format-stream-plan!` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7467.
@@ -4206,6 +4204,8 @@ The ledger's `proof` and `evidence` records carry the contracts, risk classes an
 - `macro:stdlib.io/print` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7468.
 
 - `macro:stdlib.io/print-default-to-fd` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7468.
+
+- `macro:stdlib.io/print-dispatch` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7468.
 
 - `macro:stdlib.io/print-format` (safe-wrapper, blocked). Applicability: G1. Issue: JoNil-Botta/typelisp#7468.
 

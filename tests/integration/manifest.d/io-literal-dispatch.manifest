@@ -1,0 +1,2 @@
+io_literal_dispatch|all|0,1,2|tests/integration/io_literal_dispatch.tl|42|π café\n{}\ncaller\n|-|stdlib/io.tl|stage-stdlib+expected-stderr:λ déjà\n{ok}\n
+io_literal_dispatch_embedded|all|0,1,2|tests/integration/io_literal_dispatch.tl|42|π café\n{}\ncaller\n|-|-|expected-stderr:λ déjà\n{ok}\n

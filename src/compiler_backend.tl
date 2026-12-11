@@ -4291,7 +4291,7 @@
                     op
                     lhs
                     rhs
-                    (be_state.compiler-backend-global-shared-view ty)
+                    ty
                     (not keep-live)
                     ctx.backend-state))]
               (be_state.compiler-backend-asm-append
@@ -6906,7 +6906,7 @@
         ctx
         addr
         load-dst
-        (owned_view.compiler-owned-reference-shared-view load-ty)
+        (deref load-ty)
         value-var
         instrs
         stop)]))
@@ -10095,7 +10095,7 @@
                   gep-dst
                   base
                   offset
-                  (be_state.compiler-backend-global-shared-view elem-ty)))))]
+                  elem-ty))))]
         [gep-disp : i64
           (compiler-backend-gep-fold-next!
             function-state
@@ -12615,9 +12615,7 @@
               (be_scalar.compiler-backend-shift-guard-asm
                 ctx.type-segment-bases
                 ty
-                (compiler_ir_types.compiler-ir-binop-rhs-type
-                  op
-                  (be_state.compiler-backend-global-shared-view ty))
+                (compiler_ir_types.compiler-ir-binop-rhs-type op ty)
                 count-reg
                 backend-state)
               "")
@@ -13592,7 +13590,7 @@
             op
             lhs
             rhs
-            (be_state.compiler-backend-global-shared-view ty)
+            ty
             false
             ctx.backend-state))]
       (be_state.compiler-backend-asm-append
@@ -24950,7 +24948,7 @@
               (Function
                 name
                 (be_state.compiler-backend-global-shared-view params)
-                (be_state.compiler-backend-global-shared-view ret-ty)
+                ret-ty
                 factored-vars
                 factored-blocks
                 (be_state.compiler-backend-global-shared-view function-abi)
@@ -25025,7 +25023,7 @@
           (Function
             name
             (be_state.compiler-backend-global-shared-view params)
-            (be_state.compiler-backend-global-shared-view ret-ty)
+            ret-ty
             walk-vars
             blocks
             (be_state.compiler-backend-global-shared-view function-abi)
@@ -25270,7 +25268,7 @@
               (Function
                 name
                 (be_state.compiler-backend-global-shared-view params)
-                (be_state.compiler-backend-global-shared-view ret-ty)
+                ret-ty
                 scratch-vars
                 (be_state.compiler-backend-global-shared-view rewritten-blocks)
                 (be_state.compiler-backend-global-shared-view function-abi)
@@ -25646,7 +25644,7 @@
                         name
                         (be_state.compiler-backend-global-shared-view
                           emit-params)
-                        (be_state.compiler-backend-global-shared-view ret-ty)
+                        ret-ty
                         emit-vars
                         (be_state.compiler-backend-global-shared-view
                           emit-blocks-list)

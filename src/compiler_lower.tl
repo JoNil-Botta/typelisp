@@ -75068,6 +75068,17 @@
     [(Avx2) 2]
     [(Avx512) 3]))
 
+;; The IR symbol of a variant's own function, as an ordinary call names it.
+(define (lower-dispatch-variant-symbol
+  [names : (& LowerNameCache)]
+  [module-id : i64]
+  [variant-name : i64]) : i64
+  (lower-name-cache-ir-symbol
+    names
+    (lower-dispatch-variant-logical-id module-id names variant-name)
+    variant-name
+    (lower-dispatch-variant-logical-name module-id names variant-name)))
+
 (define (lower-dispatch-variant-role-symbol
   [names : (& LowerNameCache)]
   [dispatch-symbol : i64]
@@ -75079,16 +75090,8 @@
       (compiler-lower-state-from-name-cache names)]
     [intern-state : ci.InternCompatState
       (compiler-lower-state-interns lower-state)]
-    [variant-logical-name : String
-      (lower-dispatch-variant-logical-name module-id names variant-name)]
-    [variant-logical-id : i64
-      (lower-dispatch-variant-logical-id module-id names variant-name)]
     [variant-symbol : i64
-      (lower-name-cache-ir-symbol
-        names
-        variant-logical-id
-        variant-name
-        variant-logical-name)]
+      (lower-dispatch-variant-symbol names module-id variant-name)]
     [components : i64
       (ci.intern-compat-state-composite-triple-id
         (&mut intern-state)
@@ -75194,7 +75197,39 @@
       (set! (array-ref slots cursor) (ir.CompilerIrValue.Var (+ idx cursor))))
     (ir.CompilerIrValueSeq slots len)))
 
-(define (lower-dispatch-find-internal-name-from
+;; Whether `variant-name` names a function of a prebuilt (`.tli`) module.
+(define (lower-dispatch-prebuilt-variant?
+  [ctx : tc_core.TcContext]
+  [module-id : i64]
+  [variant-name : i64]) : bool
+  (let
+    [handle : i64
+      (tc_core.tc-dispatch-variant-handle ctx module-id variant-name)]
+    [decl-index : i64 (csym.compiler-symbol-handle-index handle)]
+    (and
+      (csym.compiler-symbols-handle-found? handle)
+      (tc_core.tc-tli-hydrated-symbol?
+        ctx
+        (csym.compiler-symbols-owner-module-id-at-index-or
+          (tc_core.tc-context-symbols ctx)
+          decl-index
+          module-id)
+        decl-index))))
+
+;; A scalar variant from a prebuilt module needs no specialization: its body
+;; is already lowered for the baseline ISA, so the dispatcher calls it as an
+;; ordinary call would. Only an AVX variant must be re-lowered from source.
+(define (lower-dispatch-variant-reuses-prebuilt?
+  [ctx : tc_core.TcContext]
+  [module-id : i64]
+  [isa : ast.AstDispatchIsa]
+  [variant-name : i64]) : bool
+  (and
+    (tc_core.tc-dispatch-isa-eq? isa (Scalar))
+    (lower-dispatch-prebuilt-variant? ctx module-id variant-name)))
+
+(define (lower-dispatch-find-internal-name
+  [ctx : tc_core.TcContext]
   [variants : (& variants ast.AstDispatchVariantList)]
   [module-id : i64]
   [names : (& LowerNameCache)]
@@ -75210,26 +75245,19 @@
           (tc_core.tc-dispatch-isa-eq? isa wanted)
           (return
             (Some
-              (lower-dispatch-variant-role-symbol
-                names
-                dispatch-symbol
+              (if (lower-dispatch-variant-reuses-prebuilt?
+                ctx
                 module-id
                 isa
-                variant-name))))]))
+                variant-name)
+                (lower-dispatch-variant-symbol names module-id variant-name)
+                (lower-dispatch-variant-role-symbol
+                  names
+                  dispatch-symbol
+                  module-id
+                  isa
+                  variant-name)))))]))
   (No))
-
-(define (lower-dispatch-find-internal-name
-  [variants : (& variants ast.AstDispatchVariantList)]
-  [module-id : i64]
-  [names : (& LowerNameCache)]
-  [dispatch-symbol : i64]
-  [wanted : ast.AstDispatchIsa]) : LowerMaybeIrSymbol
-  (lower-dispatch-find-internal-name-from
-    (& variants)
-    module-id
-    names
-    dispatch-symbol
-    wanted))
 
 (define (lower-dispatch-call-return-instr
   [call-var : i64]
@@ -75585,20 +75613,23 @@
             (& (lower-dispatch-physical-param-values param-count 0)))]
         [maybe-avx2 : LowerMaybeIrSymbol
           (lower-dispatch-find-internal-name
-            variants
+            ctx
+            (& variants)
             module-id
             names
             logical-name
             (Avx2))]
         [maybe-avx512 : LowerMaybeIrSymbol
           (lower-dispatch-find-internal-name
-            variants
+            ctx
+            (& variants)
             module-id
             names
             logical-name
             (Avx512))]
         (match (lower-dispatch-find-internal-name
-          variants
+          ctx
+          (& variants)
           module-id
           names
           logical-name
@@ -75832,48 +75863,56 @@
             variant-name)]
         [handle : i64
           (tc_core.tc-dispatch-variant-handle ctx module-id variant-name)]
-        (if (csym.compiler-symbols-handle-found? handle)
-          (let
-            [decl-index : i64 (csym.compiler-symbol-handle-index handle)]
-            [owner-module-id : i64
-              (csym.compiler-symbols-owner-module-id-at-index-or
+        (cond
+          [(lower-dispatch-variant-reuses-prebuilt?
+              ctx
+              module-id
+              isa
+              variant-name)
+            (Ok (ir.compiler-ir-function-seq-empty) spans)]
+          [(csym.compiler-symbols-handle-found? handle)
+            (let
+              [decl-index : i64 (csym.compiler-symbol-handle-index handle)]
+              [owner-module-id : i64
+                (csym.compiler-symbols-owner-module-id-at-index-or
+                  (tc_core.tc-context-symbols ctx)
+                  decl-index
+                  module-id)]
+              (match (csym.compiler-symbols-decl-at-index
                 (tc_core.tc-context-symbols ctx)
-                decl-index
-                module-id)]
-            (match (csym.compiler-symbols-decl-at-index
-              (tc_core.tc-context-symbols ctx)
-              decl-index)
-              [(Ok decl)
-                (if (= owner-module-id module-id)
-                  (lower-dispatch-lower-variant-decl
-                    ctx
-                    top-env
-                    type-cache
-                    internal-name
-                    isa
-                    decl
-                    spans
-                    names
-                    mode)
-                  (lower-dispatch-lower-foreign-variant-decl
-                    ctx
-                    global-top-env
-                    owner-module-id
-                    decl-index
-                    internal-name
-                    isa
-                    decl
-                    spans
-                    names
-                    mode))]
-              [(Err message) (Err (lower-err message))]))
-          (Err
-            (lower-err
-              (str_cat.str-cat
-                "lower: unknown defdispatch variant "
-                (tc_core.tc-env-key-name-text-for-session
-                  (tc_core.tc-context-structural-session ctx)
-                  variant-name))))))]))
+                decl-index)
+                [(Ok decl)
+                  (if (= owner-module-id module-id)
+                    (lower-dispatch-lower-variant-decl
+                      ctx
+                      top-env
+                      type-cache
+                      internal-name
+                      isa
+                      decl
+                      spans
+                      names
+                      mode)
+                    (lower-dispatch-lower-foreign-variant-decl
+                      ctx
+                      global-top-env
+                      owner-module-id
+                      decl-index
+                      internal-name
+                      isa
+                      decl
+                      spans
+                      names
+                      mode))]
+                [(Err message) (Err (lower-err message))]))]
+          [else
+            (Err
+              (lower-err
+                (str_cat.str-cat
+                  "lower: unknown defdispatch variant "
+                  (tc_core.tc-env-key-name-text-for-session
+                    (tc_core.tc-context-structural-session ctx)
+                    variant-name))))]))]))
 
 (define (lower-dispatch-lower-variants-from
   [pass : LowerDeclPassContext]

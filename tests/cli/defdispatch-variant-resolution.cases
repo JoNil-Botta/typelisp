@@ -1,0 +1,209 @@
+# A defdispatch variant resolves wherever an ordinary call to it does (#11381).
+# A function a top-level macro generates in the dispatch's own module is a
+# variant: the dispatch is typed once the generated declaration exists. A
+# function of a prebuilt module (the stdlib, or an --extra-tli interface) is a
+# scalar variant as is, since its body is already lowered for the baseline ISA;
+# an AVX variant must be re-lowered from source, which a prebuilt module lacks,
+# so it stays a clean lowering error. A qualified variant demands its lazily
+# loaded module as a value reference does, so the source stdlib resolves it
+# too. A name nothing declares stays an unknown variant on every route.
+do none
+target -
+opt -
+
+case macro-generated-variant-builds-and-runs
+file main.tl
+(defmacro (gen-fn) : Decls
+  `(define (dbl [x : i64]) : i64
+    (* x 2)))
+
+(gen-fn)
+
+(defdispatch twice (scalar dbl) (avx2 dbl))
+
+(define (main) : i64
+  (twice 3))
+end-file
+run build "{{dir}}/main.tl" -o "{{dir}}/main{{exe}}"
+stderr empty
+exec "{{dir}}/main{{exe}}"
+exit 6
+
+case macro-generated-variant-in-module
+file gen.tl
+(defmacro (gen-fn) : Decls
+  `(define (dbl [x : i64]) : i64
+    (* x 2)))
+
+(gen-fn)
+
+(defdispatch twice (scalar dbl))
+end-file
+file main.tl
+(import gen)
+
+(define (main) : i64
+  (gen.twice 4))
+end-file
+run build "{{dir}}/main.tl" -o "{{dir}}/main{{exe}}"
+stderr empty
+exec "{{dir}}/main{{exe}}"
+exit 8
+
+case unknown-variant-beside-generated-declarations
+file main.tl
+(defmacro (gen-fn) : Decls
+  `(define (dbl [x : i64]) : i64
+    (* x 2)))
+
+(gen-fn)
+
+(defdispatch twice (scalar nope))
+
+(define (main) : i64
+  (twice 3))
+end-file
+run check "{{dir}}/main.tl"
+exit 1
+stderr contains error[E0200]: typecheck: unknown defdispatch variant nope
+
+case prebuilt-stdlib-scalar-variant
+file main.tl
+(import stdlib.math)
+
+(defdispatch pick (scalar stdlib.math.i64-abs-or))
+
+(define (main) : i64
+  (pick -5 0))
+end-file
+step prebuilt-stdlib
+run build "{{dir}}/main.tl" -o "{{dir}}/prebuilt{{exe}}"
+stderr empty
+exec "{{dir}}/prebuilt{{exe}}"
+exit 5
+step source-stdlib
+run build "{{dir}}/main.tl" --no-prebuilt-stdlib -o "{{dir}}/source{{exe}}"
+stderr empty
+exec "{{dir}}/source{{exe}}"
+exit 5
+
+case prebuilt-stdlib-avx2-variant
+file main.tl
+(import stdlib.math)
+
+(define (local-abs-or [value : i64] [fallback : i64]) : i64
+  (if (< value 0)
+    (- 0 value)
+    fallback))
+
+(defdispatch pick (scalar local-abs-or) (avx2 stdlib.math.i64-abs-or))
+
+(define (main) : i64
+  (pick -5 0))
+end-file
+step prebuilt-stdlib
+run build "{{dir}}/main.tl" -o "{{dir}}/prebuilt{{exe}}"
+exit nonzero
+stderr contains lower: defdispatch variant from a prebuilt module cannot be specialized
+step source-stdlib
+run build "{{dir}}/main.tl" --no-prebuilt-stdlib -o "{{dir}}/source{{exe}}"
+stderr empty
+exec "{{dir}}/source{{exe}}"
+exit 5
+
+case extra-tli-variants
+file lib/absm.tl
+(defmacro (gen-fn) : Decls
+  `(define (dbl [x : i64]) : i64
+    (* x 2)))
+
+(gen-fn)
+
+(defdispatch twice (scalar dbl))
+
+(define (abs-or [value : i64] [fallback : i64]) : i64
+  (if (< value 0)
+    (- 0 value)
+    fallback))
+end-file
+file lib/root.tl
+(import absm)
+
+(define (main) : i64
+  0)
+end-file
+file use/generated.tl
+(import absm)
+
+(define (main) : i64
+  (absm.twice 4))
+end-file
+file use/scalar.tl
+(import absm)
+
+(defdispatch pick (scalar absm.abs-or))
+
+(define (main) : i64
+  (pick -5 0))
+end-file
+file use/avx2.tl
+(import absm)
+
+(define (local-abs-or [value : i64] [fallback : i64]) : i64
+  (if (< value 0)
+    (- 0 value)
+    fallback))
+
+(defdispatch pick (scalar local-abs-or) (avx2 absm.abs-or))
+
+(define (main) : i64
+  (pick -5 0))
+end-file
+file use/unknown.tl
+(import absm)
+
+(defdispatch pick (scalar absm.no-such-fn))
+
+(define (main) : i64
+  (pick -5 0))
+end-file
+step emit-tli
+run compile "{{dir}}/lib/root.tl" --emit-tli --target {{host-target}} -o "{{dir}}/absm.tli"
+exit 0
+stderr empty
+step prebuilt-generated
+run compile "{{dir}}/use/generated.tl" --extra-tli "{{dir}}/absm.tli" --target {{host-target}} -o "{{dir}}/generated.s"
+exit 0
+stderr empty
+step prebuilt-scalar
+run compile "{{dir}}/use/scalar.tl" --extra-tli "{{dir}}/absm.tli" --target {{host-target}} -o "{{dir}}/scalar.s"
+exit 0
+stderr empty
+step prebuilt-avx2
+run compile "{{dir}}/use/avx2.tl" --extra-tli "{{dir}}/absm.tli" --target {{host-target}} -o "{{dir}}/avx2.s"
+exit nonzero
+stderr contains lower: defdispatch variant from a prebuilt module cannot be specialized
+step prebuilt-unknown
+run compile "{{dir}}/use/unknown.tl" --extra-tli "{{dir}}/absm.tli" --target {{host-target}} -o "{{dir}}/unknown.s"
+exit nonzero
+stderr contains error[E0200]: typecheck: unknown defdispatch variant absm.no-such-fn
+step source-generated
+sh cp "{{dir}}/lib/absm.tl" "{{dir}}/use/"
+run build "{{dir}}/use/generated.tl" -o "{{dir}}/generated{{exe}}"
+stderr empty
+exec "{{dir}}/generated{{exe}}"
+exit 8
+step source-scalar
+run build "{{dir}}/use/scalar.tl" -o "{{dir}}/scalar{{exe}}"
+stderr empty
+exec "{{dir}}/scalar{{exe}}"
+exit 5
+step source-avx2
+run build "{{dir}}/use/avx2.tl" -o "{{dir}}/avx2{{exe}}"
+stderr empty
+exec "{{dir}}/avx2{{exe}}"
+exit 5
+step source-unknown
+run check "{{dir}}/use/unknown.tl"
+exit 1
+stderr contains error[E0200]: typecheck: unknown defdispatch variant absm.no-such-fn

@@ -1,0 +1,5 @@
+owner	risk	positive	adversarial
+macro:stdlib.io/print-dispatch	abi-callback	-	-
+macro:stdlib.io/print-dispatch	lifetime-ownership	-	-
+macro:stdlib.io/print-dispatch	resource-state	-	-
+macro:stdlib.io/print-to-fd-resolved	untrusted-input	-	-

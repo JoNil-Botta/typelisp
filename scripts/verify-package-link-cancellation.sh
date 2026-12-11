@@ -9,6 +9,8 @@
 # runs the host `cc` for each probe and holds in the cancelled build, which
 # must reap the probe tree the same way. A direct build interrupted from its
 # terminal (SIGINT to its process group) also leaves no probe behind.
+# The user cache holds the stored toolchain profile; each held build starts
+# from an empty one so discovery runs its probes.
 # Run with TYPELISP_BIN set to a bootstrapped compiler.
 set -eu
 export LC_ALL=C
@@ -26,6 +28,7 @@ mkdir -p "$WORK_ROOT"
 WORK=$(mktemp -d "$WORK_ROOT/run.XXXXXX")
 mkdir -p "$WORK/config/typelisp" "$WORK/tmp" "$WORK/pkg/src"
 export XDG_CONFIG_HOME="$WORK/config"
+export XDG_CACHE_HOME="$WORK/cache"
 export TMPDIR="$WORK/tmp"
 printf '{"version":1,"jobs":1}\n' > "$XDG_CONFIG_HOME/typelisp/config.json"
 
@@ -170,6 +173,7 @@ status=0
 cp "$out/link_cancel" "$WORK/linux-reference"
 rm -rf "$WORK/pkg/target"
 
+rm -rf "$XDG_CACHE_HOME"
 : > "$WORK/hold"
 (exec env --default-signal=INT,TERM TYPELISP_LINUX_CC="$WORK/driver/cc" "$@" \
     > "$WORK/linux-cancelled.ndjson" 2> "$WORK/linux-cancelled.err") &
@@ -194,6 +198,7 @@ fi
 # command is no group leader, so setsid makes it one in place, keeping `$!`.
 # The external `kill` takes a negative process group id portably.
 rm -f "$WORK/probe.pid"
+rm -rf "$XDG_CACHE_HOME"
 printf '%s\n' '(define (main) : i64 7)' > "$WORK/direct.tl"
 setsid env --default-signal=INT,TERM TYPELISP_LINUX_CC="$WORK/driver/cc" "$COMPILER" build \
     "$WORK/direct.tl" -o "$WORK/direct" --link-lib c \

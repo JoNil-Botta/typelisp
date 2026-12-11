@@ -33811,6 +33811,9 @@
 (define (tc-binder-lifetime-name-prefix) : String
   "\n__typelisp_binder_lifetime_")
 
+(define (tc-global-storage-lifetime-name-prefix) : String
+  "\n__typelisp_global_lifetime_")
+
 (define (tc-binder-lifetime-id? [name : i64]) : bool
   (and
     (ci.intern-renderable-id? name)
@@ -33823,7 +33826,7 @@
     (ci.intern-renderable-id? name)
     (tc-diag-string-prefix?
       (ci.intern-str name)
-      "\n__typelisp_global_lifetime_")))
+      (tc-global-storage-lifetime-name-prefix))))
 
 (define (tc-binder-lifetime-display-name [text : String]) : String
   (if (and
@@ -33833,10 +33836,18 @@
       [(tc-diag-string-prefix? (& text) (tc-elided-lifetime-name-prefix)) "_"]
       [(or
           (tc-diag-string-prefix? (& text) (tc-binder-lifetime-name-prefix))
-          (tc-diag-string-prefix? (& text) "\n__typelisp_global_lifetime_"))
+          (tc-diag-string-prefix?
+            (& text)
+            (tc-global-storage-lifetime-name-prefix)))
         (let
           [len : i64 (string.string-length text)]
-          [pos : i64 (string.string-length (tc-binder-lifetime-name-prefix))]
+          [pos : i64
+            (string.string-length
+              (if (tc-diag-string-prefix?
+                (& text)
+                (tc-binder-lifetime-name-prefix))
+                (tc-binder-lifetime-name-prefix)
+                (tc-global-storage-lifetime-name-prefix)))]
           (while (and
             (< pos len)
             (!= (cast (string.string-ref text pos) : i64) 95))
@@ -34950,7 +34961,7 @@
     (tc-lookup-binder-storage-lifetime-alias env name)
     (tc-generated-name-id
       (str_cat.str-cat
-        "\n__typelisp_global_lifetime_"
+        (tc-global-storage-lifetime-name-prefix)
         (if (>= name (ci.intern-structural-key-base))
           (string.int->string name)
           "")

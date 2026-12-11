@@ -134363,10 +134363,7 @@
 (define (macro-produced-root-copy [expr-id : i64] [expr : ast.AstExpr]) : i64
   (let
     [copy : i64 (ast.ast-node-push expr)]
-    (ast.ast-expr-copy-source-views-with-pools
-      (& (ast.ast-node-pool-context-capture-active))
-      expr-id
-      copy)))
+    (ast.ast-expr-copy-source-views expr-id copy)))
 
 (define (macro-expand-produced-node
   [ctx : TcContext]

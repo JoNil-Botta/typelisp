@@ -10371,6 +10371,27 @@
           inner
           (ast-expr-source-view-with-pools pools inner view)))]))
 
+;; `ast-expr-copy-source-views-with-pools` over the installed pool, without
+;; building a pool context.
+(define (ast-expr-copy-source-views [from : i64] [node : i64]) : i64
+  (if ast-node-pool-compat-context-explicit?
+    (ast-expr-copy-source-views-with-pools
+      (& (array-ref ast-node-pool-compat-context-cell 0))
+      from
+      node)
+    (match (ast-expr-own-span from)
+      [(No) node]
+      [(Some located)
+        (let
+          [view : AstSourceSpan
+            (match (ast-expr-view-span from)
+              [(Some span) span]
+              [(No) located])]
+          [inner : i64 (ast-expr-source-view node located)]
+          (if (ast-source-span-eq? located view)
+            inner
+            (ast-expr-source-view inner view)))])))
+
 (define (ast-expr-binary-with-pools
   [pools : AstNodePoolContext]
   [op : AstBinOp]

@@ -158,30 +158,33 @@
   [algorithm : (& credentials.SignatureAlgorithm)]
   [preimage : (& bytes)]
   [signature : (& bytes)]) : bool
-  (with-arena
-    scratch
-    (match algorithm
-      [(Ed25519)
-        (match public
-          [(EdKey pk)
-            (match (ed.verify (deref pk) preimage signature)
-              [(Ed25519Valid) true]
-              [_ false])]
-          [_ false])]
-      [(RsaSha256)
+  (match algorithm
+    ;; Ed25519 verifies outside the scratch arena: #11241.
+    [(Ed25519)
+      (match public
+        [(EdKey pk)
+          (match (ed.verify (deref pk) preimage signature)
+            [(Ed25519Valid) true]
+            [_ false])]
+        [_ false])]
+    [(RsaSha256)
+      (with-arena
+        scratch
         (match public
           [(RsaKey pk)
             (match (rsav.verify-pkcs1-sha256 (& (deref pk)) preimage signature)
               [(RsaVerifyOk) true]
               [_ false])]
-          [_ false])]
-      [(RsaSha512)
+          [_ false]))]
+    [(RsaSha512)
+      (with-arena
+        scratch
         (match public
           [(RsaKey pk)
             (match (rsav.verify-pkcs1-sha512 (& (deref pk)) preimage signature)
               [(RsaVerifyOk) true]
               [_ false])]
-          [_ false])])))
+          [_ false]))]))
 
 ;: The exact canonical key and signature width for a backend identity slot.
 (defstruct AgentKey
@@ -194,10 +197,9 @@
 ;: Exclusive connection borrow and bounded public-key snapshot for dispatch.
 (defstruct Context
   (:lifetimes r)
-  (:opaque)
-  (connection (&mut r ipc.LocalIpcConnection))
-  (limits credentials.Limits)
-  (keys keys.Vec))
+  (connection (&mut r ipc.LocalIpcConnection) (:opaque))
+  (limits credentials.Limits (:opaque))
+  (keys keys.Vec (:opaque)))
 
 ;: Translate only stable IPC classifications. Partial frames are corrupt even
 ;: when the reason a read stopped was orderly peer shutdown.
@@ -609,12 +611,18 @@
           [_closed (ipc.close! connection)]
           unit)
         (return (OpenFailed ResourceLimit)))
-      (provider.open
-        (Context
-          connection
-          (credentials.copy-limits (& limits))
-          (keys.with-capacity limits.identities))
-        limits)]))
+      (provider.open (context connection (& limits)) limits)]))
+
+;: The registration context over a checked client connection, for a backend
+;: registered outside this module, such as an `ssh_key_login.login` module.
+;: Check `local_ipc.connection-result` first; `open` registers it directly.
+(define (context
+  [connection : (&mut r ipc.LocalIpcConnection)]
+  [limits : (& credentials.Limits)]) : (Context r)
+  (Context
+    connection
+    (credentials.copy-limits limits)
+    (keys.with-capacity limits.identities)))
 
 ;: Enumerate the agent's public identities and freeze the common snapshot.
 (define (enumerate!

@@ -65,8 +65,8 @@ jobs:
     # and only the newest waits, so a burst cancels the pending runs it
     # supersedes before they start (a job that started is never cancelled).
     # PR gates walk past or measure such a commit in place; the next run's
-    # main-check measures and checks it exactly and its ledger rebuilds its
-    # entry (sc_ledger_walk_line in scripts/self-compile.sh). A re-run
+    # main-check measures and checks it exactly and its ledger entry steps over
+    # it (sc_ledger_skip_coalesced in scripts/self-compile.sh). A re-run
     # (attempt > 1) of an older commit takes its own group, so it never
     # cancels HEAD's pending measurement.
     concurrency:

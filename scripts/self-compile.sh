@@ -38,12 +38,6 @@ SC_JOB_SETTLE_SECONDS=120
 SC_API_ATTEMPTS=3
 SC_RETRY_DELAY=${TYPELISP_SELF_COMPILE_RETRY_DELAY:-10}
 SC_WALK_LIMIT=${TYPELISP_SELF_COMPILE_WALK_LIMIT:-200}
-# A ledger run measures at most this many merges of the reviewed gap list, and
-# starts none after this many seconds, so the 240-minute job always finishes;
-# later runs measure the rest.
-SC_LISTED_MEASURE_LIMIT=6
-SC_LISTED_DEADLINE_SECONDS=8400
-SC_LEDGER_STARTED=$(date +%s)
 SC_OUT=target/self-compile
 SC_GATE_RECORD=$SC_OUT/measurement/record.tsv
 
@@ -1330,201 +1324,90 @@ sc_ledger_walk_line() {
             fi
             ;;
     esac
-    # A merge without its own entry is reconstructed by this ledger
-    # (sc_ledger_listed_entries) when the reviewed gap list names it or its
-    # push run was coalesced (sc_run_coalesced): a merge burst cancelled it
-    # before its measurement started.
-    if [ "$_slwl_entry" != present ] && [ "$SC_RUN_STATUS" != api-error ] &&
-        { [ "$SC_RUN_COALESCED" = yes ] || sc_listed_gap "$_slwl_x"; }; then
-        _slwl_entry=listed
-    fi
     printf '%s\tyes\t%s\t%s\t%s\n' "$_slwl_x" "$_slwl_account" "$_slwl_entry" "$_slwl_checkpoint"
 }
 
-# sc_listed_gap COMMIT  ->  succeeds when the reviewed checkpoint lists COMMIT
-# (`gap<TAB>commit<TAB>reference`): a merge whose push runs can no longer
-# produce its ledger entry.
-sc_listed_gap() {
-    [ -f "$SC_CHECKPOINT_FILE" ] &&
-        awk -F '\t' -v c="$1" '{ sub(/\r$/, "") } $1 == "gap" && $2 == c && NF >= 3 { f = 1 } END { exit !f }' \
-            "$SC_CHECKPOINT_FILE"
+# sc_ledger_skip_coalesced P WORK  ->  prints P, or the nearest first-parent
+#   ancestor of P whose push run was not coalesced (sc_run_coalesced: a merge
+#   burst cancelled it before `measure` started, so no run measured it), and
+#   lists the merges skipped, newest first, in WORK/coalesced. A run that
+#   cannot be listed is not skipped: resolving its reference reports that.
+sc_ledger_skip_coalesced() {
+    mkdir -p "$2" && : > "$2/coalesced" || return 1
+    _slsc_x=$1
+    _slsc_n=0
+    while [ "$_slsc_n" -lt "$SC_WALK_LIMIT" ]; do
+        sc_fetch_run_artifact reference "$_slsc_x" "$SC_REFERENCE_JOB_NAME" "$SC_REFERENCE_ARTIFACT" "$2/run-$_slsc_n"
+        [ "$SC_RUN_COALESCED" = yes ] || break
+        echo "$_slsc_x" >> "$2/coalesced"
+        _slsc_x=$(sc_first_parent "$_slsc_x") || return 1
+        _slsc_n=$((_slsc_n + 1))
+    done
+    printf '%s\n' "$_slsc_x"
 }
 
-# sc_ledger_listed_record KIND COMMIT CANDIDATE RUNNER DEST  ->  copies
-#   CANDIDATE to DEST when it is a valid record of COMMIT comparable with this
-#   runner's identity RUNNER.
-sc_ledger_listed_record() {
-    [ -f "$3" ] &&
-        sc_record_validate "$3" gate parent-fallback >/dev/null &&
-        [ "$(sc_record_get "$3" commit)" = "$2" ] &&
-        [ "$(sc_record_get "$3" tree)" = "$(sc_commit_tree "$2")" ] &&
-        sc_records_comparable "$3" "$4" >/dev/null &&
-        cp "$3" "$5" &&
-        echo "$1" > "$5.source"
+# sc_ledger_coalesced_attribution IN WORK  ->  IN/coalesced.tsv holds, for each
+#   merge of IN/coalesced, `commit<TAB>pr<TAB>own`: its PR's reported own cost,
+#   measured comparably with IN/landed.tsv. Otherwise IN/coalesced-problem
+#   names the first merge without one (`attribution|comparability<TAB>detail`).
+#   Returns 1 on an API error (SC_LEDGER_INFRA).
+sc_ledger_coalesced_attribution() {
+    rm -f "$1/coalesced.tsv" "$1/coalesced-problem"
+    [ -s "$1/coalesced" ] || return 0
+    : > "$1/coalesced.tsv"
+    for _slca_m in $(cat "$1/coalesced"); do
+        _slca_d=$2/pr-$_slca_m
+        SC_LEDGER_INFRA=
+        if ! sc_fetch_pr_record "$_slca_m" "$_slca_d"; then
+            [ -z "$SC_LEDGER_INFRA" ] || return 1
+            printf 'attribution\tcoalesced merge %s: %s\n' "$_slca_m" \
+                "$(cat "$_slca_d/attribution-problem" 2>/dev/null)" > "$1/coalesced-problem"
+            return 0
+        fi
+        if ! sc_records_comparable "$_slca_d/pr-head.tsv" "$1/landed.tsv" >/dev/null ||
+            ! sc_records_comparable "$_slca_d/pr-base.tsv" "$1/landed.tsv" >/dev/null; then
+            printf 'comparability\tcoalesced merge %s: its PR was measured in another identity\n' \
+                "$_slca_m" > "$1/coalesced-problem"
+            return 0
+        fi
+        printf '%s\t%s\t%s\n' "$_slca_m" "$(sc_record_get "$_slca_d/pr.tsv" pr)" \
+            "$(sc_bn sub "$(sc_record_get "$_slca_d/pr-head.tsv" ir_count)" \
+                "$(sc_record_get "$_slca_d/pr-base.tsv" ir_count)")" >> "$1/coalesced.tsv"
+    done
 }
 
-# sc_ledger_listed_measure COMMIT HEAD DEST WORK  ->  measures COMMIT on this
-#   runner when the run's budget allows; returns 3 when it does not. Prints
-#   nothing on stdout: the caller's stdout is the ledger's problem text, so
-#   the fallback's stage0 and build log goes to stderr.
-sc_ledger_listed_measure() {
-    _sllm_n=$(cat "$4/measured" 2>/dev/null || echo 0)
-    if [ "$_sllm_n" -ge "$SC_LISTED_MEASURE_LIMIT" ] ||
-        [ $(($(date +%s) - SC_LEDGER_STARTED)) -ge "$SC_LISTED_DEADLINE_SECONDS" ]; then
-        return 3
-    fi
-    echo $((_sllm_n + 1)) > "$4/measured"
-    sc_run_fallback "$1" "$2" "$3" parent-fallback >&2 || return 2
-    echo "measured on the ledger runner" > "$3.source"
-}
-
-# sc_ledger_listed_entries PLAN HEAD WORK OUT
-#   Each `listed` merge of the plan, oldest first, gets its entry: carried from
-#   the newest accepted ledger artifact of the walk that uploaded it, with its
-#   M(p) record, or rebuilt here. M(m) is m's own verified reference, else the
-#   boundary its child's entry measured, else measured on this runner; M(m^1)
-#   is the previous merge's record, else m^1's reference, else measured.
-#   Attribution, comparability and the step follow the ordinary entry. Every listed entry is uploaded to OUT/listed so
-#   the next run carries it. Prints a problem; returns 1 on API errors, 2 on
-#   invalid evidence and 3 when the measurement budget ran out.
-sc_ledger_listed_entries() (
-    _slle_plan=$1
-    _slle_head=$2
-    _slle_work=$3/listed
-    _slle_out=$4
-    mkdir -p "$_slle_work" "$_slle_out/listed" || return 2
-    [ "${TYPELISP_SELF_COMPILE_TOOLS_READY:-}" = true ] &&
-        sc_this_runner_record "$_slle_work/runner.tsv" "$_slle_out/entry-inputs/landed.tsv" || {
-            echo "the listed gap needs this runner's measurement identity"
-            return 2
-        }
-    _slle_runner=$_slle_work/runner.tsv
-    awk -F '\t' '$1 == "gap" || $1 == "listed" { print $1 " " $2 }' "$_slle_plan" > "$_slle_work/order"
-    # Only artifacts the walk accepted (their producer is this commit's run
-    # attempt) can carry a listed entry.
-    _slle_walked=$(awk -F '\t' '$4 == "present" { print $1 }' "$_slle_out/walk.tsv")
-    _slle_prev=
-    _slle_prev_landed=
-    while read -r _slle_kind _slle_m; do
-        if [ "$_slle_kind" = gap ]; then
-            _slle_prev=$_slle_m
-            if [ "$_slle_m" = "$_slle_head" ]; then
-                _slle_prev_landed=$_slle_out/entry-inputs/landed.tsv
-            else
-                _slle_prev_landed=$3/walk/$_slle_m/artifact/entry-inputs/landed.tsv
-            fi
-            continue
-        fi
-        _slle_d=$_slle_work/$_slle_m
-        _slle_in=$_slle_d/inputs
-        mkdir -p "$_slle_in" || return 2
-        _slle_p=$(sc_first_parent "$_slle_m") || return 2
-        _slle_carried=
-        for _slle_x in $_slle_walked; do
-            _slle_c=$3/walk/$_slle_x/artifact/listed/$_slle_m
-            if [ -f "$_slle_c/entry.tsv" ] &&
-                [ "$(sc_record_get "$_slle_c/entry.tsv" commit)" = "$_slle_m" ] &&
-                [ "$(sc_record_get "$_slle_c/entry.tsv" parent)" = "$_slle_p" ] &&
-                [ "$(sc_record_get "$_slle_c/landed.tsv" commit)" = "$_slle_m" ] &&
-                [ "$(sc_record_get "$_slle_c/landed.tsv" ir_count)" = "$(sc_record_get "$_slle_c/entry.tsv" m_commit)" ]; then
-                cp "$_slle_c/entry.tsv" "$_slle_d/entry.tsv" &&
-                    cp "$_slle_c/landed.tsv" "$_slle_in/landed.tsv" || return 2
-                if [ -f "$_slle_c/parent.tsv" ]; then
-                    cp "$_slle_c/parent.tsv" "$_slle_in/parent.tsv" || return 2
-                fi
-                _slle_carried=$_slle_x
-                break
-            fi
-        done
-        if [ -z "$_slle_carried" ]; then
-            sc_ledger_repair_parent "$_slle_m" /dev/null "$_slle_in" || return 2
-            # M(m): its own reference first; a listed merge never measures what
-            # its own run already published.
-            sc_resolve_reference "$_slle_m" "$_slle_runner" "$_slle_d/reference"
-            [ "$SC_REF_STATUS" != api-error ] || { echo "resolving the reference of $_slle_m failed"; return 1; }
-            if [ "$SC_REF_STATUS" = ok ]; then
-                cp "$_slle_d/reference/record.tsv" "$_slle_in/landed.tsv" &&
-                    echo "reference (run $SC_REF_RUN)" > "$_slle_in/landed.tsv.source" || return 2
-            else
-                _slle_child=$(awk -v m="$_slle_m" 'found { print $2; exit } $2 == m { found = 1 }' "$_slle_work/order")
-                _slle_cdir=$3/walk/$_slle_child/artifact
-                [ "$_slle_child" != "$_slle_head" ] || _slle_cdir=$_slle_out
-                if [ -n "$_slle_child" ] &&
-                    [ "$(sc_record_get "$_slle_cdir/entry.tsv" parent 2>/dev/null || true)" = "$_slle_m" ] &&
-                    [ "$(sc_record_get "$_slle_cdir/entry-inputs/parent.tsv" ir_count 2>/dev/null || true)" = "$(sc_record_get "$_slle_cdir/entry.tsv" m_parent 2>/dev/null || true)" ] &&
-                    sc_ledger_listed_record "parent record of $_slle_child" "$_slle_m" \
-                        "$_slle_cdir/entry-inputs/parent.tsv" "$_slle_runner" "$_slle_in/landed.tsv"; then
-                    :
-                else
-                    _slle_rc=0
-                    sc_ledger_listed_measure "$_slle_m" "$_slle_head" "$_slle_in/landed.tsv" "$_slle_work" || _slle_rc=$?
-                    case "$_slle_rc" in
-                        0) ;;
-                        3)
-                            echo "$(awk '$1 == "listed"' "$_slle_work/order" | wc -l | tr -d ' ') listed merges; the measurement budget of this run stopped at $_slle_m"
-                            return 3
-                            ;;
-                        *) echo "could not measure the listed merge $_slle_m"; return 2 ;;
-                    esac
-                fi
-            fi
-            # M(m^1)
-            if [ "$_slle_prev" = "$_slle_p" ] &&
-                sc_ledger_listed_record "record of the previous merge" "$_slle_p" "$_slle_prev_landed" \
-                    "$_slle_runner" "$_slle_in/parent.tsv"; then
-                :
-            else
-                sc_resolve_reference "$_slle_p" "$_slle_runner" "$_slle_d/parent-reference"
-                [ "$SC_REF_STATUS" != api-error ] || { echo "resolving the reference of $_slle_p failed"; return 1; }
-                if [ "$SC_REF_STATUS" = ok ]; then
-                    cp "$_slle_d/parent-reference/record.tsv" "$_slle_in/parent.tsv" &&
-                        echo "reference (run $SC_REF_RUN)" > "$_slle_in/parent.tsv.source" || return 2
-                else
-                    _slle_rc=0
-                    sc_ledger_listed_measure "$_slle_p" "$_slle_head" "$_slle_in/parent.tsv" "$_slle_work" || _slle_rc=$?
-                    case "$_slle_rc" in
-                        0) ;;
-                        3) echo "the measurement budget of this run stopped at $_slle_p, the parent of $_slle_m"; return 3 ;;
-                        *) echo "could not measure $_slle_p, the parent of $_slle_m"; return 2 ;;
-                    esac
-                fi
-            fi
-            # Attribution, reproduction and the entry, as for an ordinary merge.
-            SC_LEDGER_INFRA=
-            if sc_fetch_pr_record "$_slle_m" "$_slle_d/pr"; then
-                sc_ledger_attach_pr "$_slle_d/pr" "$_slle_in" "$_slle_p" || return 2
-            elif [ -n "$SC_LEDGER_INFRA" ]; then
-                echo "$SC_LEDGER_INFRA"
-                return 1
-            else
-                cp "$_slle_d/pr/attribution-problem" "$_slle_in/attribution-problem" 2>/dev/null || true
-            fi
-            if [ -f "$_slle_in/pr.tsv" ] && ! sc_ledger_pr_comparable "$_slle_in"; then
-                sc_ledger_reproduce "$_slle_m" "$_slle_in" "$_slle_d/reproduce" >&2 ||
-                    sc_log "could not reproduce the PR comparison of $_slle_m: $(cat "$_slle_in/reproduction-problem" 2>/dev/null)"
-            fi
-            sc_ledger_binary_checks "$_slle_in"
-            {
-                sc_ledger_entry "$_slle_in" || return 2
-                sc_record_line pair_source "listed gap: M(m) $(cat "$_slle_in/landed.tsv.source"); M(p) $(cat "$_slle_in/parent.tsv.source")"
-                if [ -f "$_slle_in/attribution-problem" ]; then
-                    sc_record_line attribution_problem "$(cat "$_slle_in/attribution-problem")"
-                fi
-                if [ -f "$_slle_in/reproduction-problem" ]; then
-                    sc_record_line reproduction_problem "$(cat "$_slle_in/reproduction-problem")"
-                fi
-                sc_record_line listed_run "${GITHUB_RUN_ID:-} attempt ${GITHUB_RUN_ATTEMPT:-}"
-            } > "$_slle_d/entry.tsv"
-        fi
-        mkdir -p "$_slle_out/listed/$_slle_m" &&
-            cp "$_slle_d/entry.tsv" "$_slle_out/listed/$_slle_m/entry.tsv" &&
-            cp "$_slle_in/landed.tsv" "$_slle_out/listed/$_slle_m/landed.tsv" || return 2
-        if [ -f "$_slle_in/parent.tsv" ]; then
-            cp "$_slle_in/parent.tsv" "$_slle_out/listed/$_slle_m/parent.tsv" || return 2
-        fi
-        _slle_prev=$_slle_m
-        _slle_prev_landed=$_slle_in/landed.tsv
-    done < "$_slle_work/order"
+# sc_ledger_rebuild_entry COMMIT LANDED LABEL DIR [telescoped]
+#   DIR/entry.tsv: COMMIT's entry rebuilt from LANDED (a verified record of
+#   COMMIT, described by LABEL), the reference of its parent or, past coalesced
+#   merges, of the nearest measured first-parent ancestor (named in DIR/parent),
+#   and its PR records fetched now. It never measures, so it fails when a
+#   record or the PR's comparison is not comparable with LANDED; with
+#   `telescoped`, also when the parent's push run was not coalesced.
+sc_ledger_rebuild_entry() (
+    _slrb_in=$4/inputs
+    mkdir -p "$_slrb_in" &&
+        _slrb_gp=$(sc_first_parent "$1") &&
+        _slrb_p=$(sc_ledger_skip_coalesced "$_slrb_gp" "$4") || return 1
+    [ "${5:-}" != telescoped ] || [ "$_slrb_p" != "$_slrb_gp" ] || return 1
+    [ -f "$2" ] && cp "$2" "$_slrb_in/landed.tsv" && cp "$4/coalesced" "$_slrb_in/coalesced" || return 1
+    sc_resolve_reference "$_slrb_p" "$_slrb_in/landed.tsv" "$4/parent-reference"
+    [ "$SC_REF_STATUS" = ok ] && cp "$4/parent-reference/record.tsv" "$_slrb_in/parent.tsv" || return 1
+    printf '%s\n' "$1" > "$_slrb_in/commit"
+    printf '%s\n' "$_slrb_p" > "$_slrb_in/parent"
+    [ "$_slrb_p" = "$_slrb_gp" ] || printf '%s\n' "$_slrb_gp" > "$_slrb_in/git-parent"
+    git rev-parse "$1^{tree}" > "$_slrb_in/tree.commit" &&
+        git rev-parse "$_slrb_p^{tree}" > "$_slrb_in/tree.parent" &&
+        sc_fetch_pr_record "$1" "$4/pr" &&
+        sc_ledger_attach_pr "$4/pr" "$_slrb_in" "$_slrb_p" &&
+        sc_ledger_pr_comparable "$_slrb_in" &&
+        sc_ledger_coalesced_attribution "$_slrb_in" "$4" || return 1
+    sc_ledger_binary_checks "$_slrb_in"
+    {
+        sc_ledger_entry "$_slrb_in"
+        sc_record_line pair_source "rebuilt: M(c) $3; M(p) reference (run $SC_REF_RUN)"
+        sc_record_line rebuilt "ledger run ${GITHUB_RUN_ID:-} attempt ${GITHUB_RUN_ATTEMPT:-}"
+    } > "$4/entry.tsv" &&
+        printf '%s\n' "$_slrb_p" > "$4/parent"
 )
 
 # sc_ledger_backfill_child HEAD BASE M WORK
@@ -1747,6 +1630,20 @@ sc_ledger_repair_entries() {
         mv "$3.next" "$3"
         sc_log "repaired the ledger entry of $_slre_c $_slre_how"
     done
+    # An infrastructure failure measured nothing and blocks the account until it
+    # is retried: rebuild its entry from the references its push runs published.
+    for _slre_c in $(awk -F '\t' '$1 == "entry" && $5 == "infrastructure-failure" && $6 == "-" { print $2 }' "$3"); do
+        _slre_dir=$2/retry-$_slre_c
+        sc_fetch_run_artifact reference "$_slre_c" "$SC_REFERENCE_JOB_NAME" "$SC_REFERENCE_ARTIFACT" "$_slre_dir/own"
+        [ "$SC_RUN_STATUS" = ok ] || continue
+        sc_resolve_reference "$_slre_c" "$_slre_dir/own/artifact/record.tsv" "$_slre_dir/reference"
+        [ "$SC_REF_STATUS" = ok ] &&
+            sc_ledger_rebuild_entry "$_slre_c" "$_slre_dir/reference/record.tsv" "reference (run $SC_REF_RUN)" "$_slre_dir" ||
+            continue
+        sc_account_apply "$3" "$_slre_dir/entry.tsv" > "$3.next"
+        mv "$3.next" "$3"
+        sc_log "repaired the ledger entry of $_slre_c by retrying it from references"
+    done
 }
 
 # sc_ledger_repair_parent COMMIT OLD_ENTRY INPUT_DIR
@@ -1763,7 +1660,7 @@ sc_ledger_repair_parent() {
     _slrp_ep=$(sc_record_get "$_slrp_old" effective_parent 2>/dev/null || true)
     rm -f "$_slrp_in/git-parent"
     if [ -n "$_slrp_ep" ]; then
-        sc_verify_first_parent_ancestor "$_slrp_git_p" "$_slrp_ep" "$SC_UNBUILDABLE_BASE_WALK_LIMIT" || return 1
+        sc_verify_first_parent_ancestor "$_slrp_git_p" "$_slrp_ep" "$SC_WALK_LIMIT" || return 1
         _slrp_old_gp=$(sc_record_get "$_slrp_old" git_parent 2>/dev/null || true)
         [ -z "$_slrp_old_gp" ] || [ "$_slrp_old_gp" = "$_slrp_git_p" ] || return 1
         _slrp_p=$_slrp_ep
@@ -1802,7 +1699,7 @@ sc_ledger_reproduce_repair() {
         [ -f "$_slrr_art_in/$_slrr_f" ] || return 1
     done
     mkdir -p "$_slrr_in" "$_slrr_work"
-    for _slrr_f in landed-reference.tsv landed.tsv parent-reference.tsv parent.tsv pr.tsv pr-head.tsv pr-base.tsv; do
+    for _slrr_f in landed-reference.tsv landed.tsv parent-reference.tsv parent.tsv pr.tsv pr-head.tsv pr-base.tsv coalesced; do
         if [ -f "$_slrr_art_in/$_slrr_f" ]; then
             cp "$_slrr_art_in/$_slrr_f" "$_slrr_in/"
         fi
@@ -1847,6 +1744,7 @@ sc_ledger_reproduce_repair() {
         sc_log "cannot repair $_slrr_c: $(cat "$_slrr_in/reproduction-problem" 2>/dev/null)"
         return 1
     fi
+    sc_ledger_coalesced_attribution "$_slrr_in" "$_slrr_work" || return 1
     sc_ledger_binary_checks "$_slrr_in"
     {
         sc_ledger_entry "$_slrr_in"
@@ -1873,9 +1771,9 @@ sc_ledger_reattribute() {
     _slra_in=$2/reattributed/inputs
     [ "$(sc_record_get "$_slra_old" attribution 2>/dev/null || true)" = missing ] || return 1
     mkdir -p "$_slra_in"
-    for _slra_kind in landed-reference landed parent-reference parent; do
-        if [ -f "$2/artifact/entry-inputs/$_slra_kind.tsv" ]; then
-            cp "$2/artifact/entry-inputs/$_slra_kind.tsv" "$_slra_in/"
+    for _slra_kind in landed-reference.tsv landed.tsv parent-reference.tsv parent.tsv coalesced; do
+        if [ -f "$2/artifact/entry-inputs/$_slra_kind" ]; then
+            cp "$2/artifact/entry-inputs/$_slra_kind" "$_slra_in/"
         fi
     done
     # The commit, its verified parent and their trees come from git, not the artifact.
@@ -1891,6 +1789,7 @@ sc_ledger_reattribute() {
         sc_log "cannot re-attribute $1: its PR's measurement identity differs from the landed pair"
         return 1
     fi
+    sc_ledger_coalesced_attribution "$_slra_in" "$2/reattributed" || return 1
     sc_ledger_binary_checks "$_slra_in"
     {
         sc_ledger_entry "$_slra_in"
@@ -1944,7 +1843,22 @@ sc_cmd_ledger_prepare() {
     _scl_outcome=
     _scl_detail=
     _scl_pair_rc=0
-    sc_ledger_pair_references "$_scl_c" "$_scl_p" "$_scl_in" "$_scl_work/pair" || _scl_pair_rc=$?
+    # A merge burst cancels the push runs it supersedes before `measure`
+    # starts: no run measured those merges, so this entry steps from the
+    # nearest measured first-parent ancestor and accounts for them as well.
+    if _scl_eff_p=$(sc_ledger_skip_coalesced "$_scl_p" "$_scl_work/coalesced"); then
+        if [ "$_scl_eff_p" != "$_scl_p" ]; then
+            printf '%s\n' "$_scl_p" > "$_scl_in/git-parent"
+            printf '%s\n' "$_scl_eff_p" > "$_scl_in/parent"
+            git rev-parse "$_scl_eff_p^{tree}" > "$_scl_in/tree.parent"
+            cp "$_scl_work/coalesced/coalesced" "$_scl_in/coalesced"
+        fi
+        sc_ledger_pair_references "$_scl_c" "$_scl_eff_p" "$_scl_in" "$_scl_work/pair" || _scl_pair_rc=$?
+    else
+        _scl_eff_p=$_scl_p
+        _scl_pair_rc=1
+        SC_LEDGER_INFRA="reading the first-parent history of $_scl_p failed"
+    fi
     case "$_scl_pair_rc" in
         0 | 4) ;;
         1) _scl_outcome=infrastructure-failure; _scl_detail=$SC_LEDGER_INFRA ;;
@@ -1953,7 +1867,7 @@ sc_cmd_ledger_prepare() {
     esac
     if [ -z "$_scl_outcome" ]; then
         if sc_fetch_pr_record "$_scl_c" "$_scl_work/pr"; then
-            sc_ledger_attach_pr "$_scl_work/pr" "$_scl_in" "$_scl_p"
+            sc_ledger_attach_pr "$_scl_work/pr" "$_scl_in" "$_scl_eff_p"
         elif [ -n "$SC_LEDGER_INFRA" ]; then
             _scl_outcome=infrastructure-failure
             _scl_detail=$SC_LEDGER_INFRA
@@ -1968,14 +1882,14 @@ sc_cmd_ledger_prepare() {
         _scl_tools=yes
     fi
     if [ "$_scl_tools" = no ] && [ -z "$_scl_outcome" ] &&
-        git cat-file -e "$_scl_p:$SC_REFERENCE_WORKFLOW" 2>/dev/null; then
-        sc_fetch_run_artifact ledger "$_scl_p" "$SC_LEDGER_JOB_NAME" "$SC_LEDGER_ARTIFACT" "$_scl_work/parent-ledger"
+        git cat-file -e "$_scl_eff_p:$SC_REFERENCE_WORKFLOW" 2>/dev/null; then
+        sc_fetch_run_artifact ledger "$_scl_eff_p" "$SC_LEDGER_JOB_NAME" "$SC_LEDGER_ARTIFACT" "$_scl_work/parent-ledger"
         if [ "$SC_RUN_STATUS" = ok ] &&
-            [ "$(sc_record_get "$_scl_work/parent-ledger/artifact/producer.tsv" commit 2>/dev/null || true)" = "$_scl_p" ] &&
+            [ "$(sc_record_get "$_scl_work/parent-ledger/artifact/producer.tsv" commit 2>/dev/null || true)" = "$_scl_eff_p" ] &&
             [ "$(sc_record_get "$_scl_work/parent-ledger/artifact/producer.tsv" run.id 2>/dev/null || true)" = "$SC_RUN_ID" ] &&
             [ "$(sc_record_get "$_scl_work/parent-ledger/artifact/producer.tsv" run.attempt 2>/dev/null || true)" = "$SC_RUN_ATTEMPT" ] &&
             [ -f "$_scl_work/parent-ledger/artifact/account.tsv" ] &&
-            sc_account_valid "$_scl_work/parent-ledger/artifact/account.tsv" "$_scl_p"; then
+            sc_account_valid "$_scl_work/parent-ledger/artifact/account.tsv" "$_scl_eff_p"; then
             if sc_account_has_repairable_comparability "$_scl_work/parent-ledger/artifact/account.tsv"; then
                 _scl_tools=yes
             fi
@@ -2031,7 +1945,7 @@ sc_cmd_ledger() {
         [ "${TYPELISP_SELF_COMPILE_TOOLS_READY:-}" = true ] ||
             sc_fail "ledger measurement requires the successful shared Linux instruction-count tools action"
     fi
-    _scl_eff_p=$_scl_p
+    _scl_eff_p=$(cat "$_scl_in/parent")
     if [ "$_scl_pair_rc" -eq 4 ]; then
         _scl_pm_rc=0
         sc_ledger_pair_measure "$_scl_c" "$_scl_p" "$_scl_in" "$_scl_work/pair" || _scl_pm_rc=$?
@@ -2058,6 +1972,10 @@ sc_cmd_ledger() {
             sc_ledger_reproduce "$_scl_c" "$_scl_in" "$_scl_work/reproduce" ||
                 sc_log "could not reproduce the PR comparison: $(cat "$_scl_in/reproduction-problem" 2>/dev/null)"
         fi
+    fi
+    if [ -z "$_scl_outcome" ] && ! sc_ledger_coalesced_attribution "$_scl_in" "$_scl_work/coalesced"; then
+        _scl_outcome=infrastructure-failure
+        _scl_detail=$SC_LEDGER_INFRA
     fi
     if [ -z "$_scl_outcome" ]; then
         # After every re-measurement: one commit measured twice with the same
@@ -2134,9 +2052,19 @@ sc_cmd_ledger() {
         _scl_next=
         if [ -f "$_scl_work/walk/$_scl_x/artifact/entry.tsv" ]; then
             _scl_ep=$(sc_record_get "$_scl_work/walk/$_scl_x/artifact/entry.tsv" effective_parent 2>/dev/null || true)
-            if [ -n "$_scl_ep" ] && sc_verify_first_parent_ancestor "$_scl_x" "$_scl_ep" "$((SC_UNBUILDABLE_BASE_WALK_LIMIT + 1))"; then
+            if [ -n "$_scl_ep" ] && sc_verify_first_parent_ancestor "$_scl_x" "$_scl_ep" "$SC_WALK_LIMIT"; then
                 _scl_next=$_scl_ep
             fi
+        fi
+        # An entry uploaded before ledgers telescoped over coalesced parents.
+        _scl_tw=$_scl_work/walk/$_scl_x
+        if [ -z "$_scl_next" ] && [ "$(printf '%s' "$_scl_line" | cut -f4)" = present ] &&
+            sc_ledger_rebuild_entry "$_scl_x" "$_scl_tw/artifact/entry-inputs/landed.tsv" "its uploaded landed record" \
+                "$_scl_tw/telescoped" telescoped; then
+            mv "$_scl_tw/artifact/entry.tsv" "$_scl_tw/artifact/entry-untelescoped.tsv"
+            cp "$_scl_tw/telescoped/entry.tsv" "$_scl_tw/artifact/entry.tsv"
+            _scl_next=$(cat "$_scl_tw/telescoped/parent")
+            sc_log "telescoped the uploaded entry of $_scl_x over its coalesced parents"
         fi
         if [ -n "$_scl_next" ]; then
             _scl_x=$_scl_next
@@ -2198,32 +2126,19 @@ sc_cmd_ledger() {
             esac
         fi
     fi
-    _scl_listed=
-    if [ -z "$_scl_plan_outcome" ] && awk -F '\t' '$1 == "listed" { f = 1 } END { exit !f }' "$_scl_out/plan.tsv"; then
-        _scl_listed=yes
-        _scl_listed_rc=0
-        _scl_problem=$(sc_ledger_listed_entries "$_scl_out/plan.tsv" "$_scl_c" "$_scl_work" "$_scl_out") || _scl_listed_rc=$?
-        case "$_scl_listed_rc" in
-            0) ;;
-            1) _scl_plan_outcome="infrastructure-failure: listed gap: $_scl_problem" ;;
-            3) _scl_plan_outcome="pending: listed gap: $_scl_problem" ;;
-            *) _scl_plan_outcome="continuity-failure: listed gap: $_scl_problem" ;;
-        esac
-    fi
     if [ -z "$_scl_plan_outcome" ]; then
         mkdir -p "$_scl_work/account-steps" "$_scl_work/repair"
         sc_ledger_repair_entries "$_scl_work/account-base.tsv" "$_scl_work/repair" "$_scl_work/account-steps/0.tsv" "$_scl_c"
         _scl_n=0
-        for _scl_g in $(awk -F '\t' '$1 == "gap" || $1 == "listed" { print $2 }' "$_scl_out/plan.tsv"); do
+        for _scl_g in $(awk -F '\t' '$1 == "gap" { print $2 }' "$_scl_out/plan.tsv"); do
             case "$_scl_g" in
                 "$_scl_c") _scl_e=$_scl_out/entry.tsv ;;
                 "$_scl_backfill") _scl_e=$_scl_work/backfill/entry.tsv ;;
                 *)
                     _scl_e=$_scl_work/walk/$_scl_g/artifact/entry.tsv
-                    [ ! -f "$_scl_work/listed/$_scl_g/entry.tsv" ] || _scl_e=$_scl_work/listed/$_scl_g/entry.tsv
                     ;;
             esac
-            if [ -n "$_scl_backfill$_scl_listed" ] &&
+            if [ -n "$_scl_backfill" ] &&
                 [ "$(sc_record_get "$_scl_e" parent 2>/dev/null || true)" != "$(sc_record_get "$_scl_work/account-steps/$_scl_n.tsv" last.commit)" ]; then
                 _scl_plan_outcome="continuity-failure: entry $_scl_g does not follow the staged account"
                 break

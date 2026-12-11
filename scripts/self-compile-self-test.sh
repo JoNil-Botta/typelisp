@@ -1087,13 +1087,6 @@ st_chain() {
         "outcome continuity-failure $ST_SHA_A has no recorded account to extend|"
     st_eq "no base within the walk" "$(_st_plan "$_c$ST_SHA_A\tyes\tnone\tpresent\tno\n")" \
         "outcome continuity-failure no account, checkpoint or anchor within 2 commits|"
-    _listed="$ST_SHA_A\tyes\tnone\tlisted\tno\n$ST_SHA_B\tyes\tnone\tlisted\tno\n"
-    st_eq "listed merges are reconstructed in order" \
-        "$(_st_plan "$_c$ST_SHA_D\tyes\tnone\tpresent\tno\n$_listed$ST_SHA_E\tyes\tcomplete\tpresent\tno\n")" \
-        "base account $ST_SHA_E|listed $ST_SHA_B|listed $ST_SHA_A|gap $ST_SHA_D|gap $ST_SHA_C|"
-    st_eq "a pending merge after listed ones stays pending" \
-        "$(_st_plan "$_c$ST_SHA_D\tyes\tnone\tpending\tno\n$_listed$ST_SHA_E\tyes\tcomplete\tpresent\tno\n")" \
-        "outcome pending $ST_SHA_D ledger entry is pending|"
 }
 
 # --- end-to-end orchestration ---------------------------------------------------
@@ -2422,162 +2415,106 @@ st_e2e_dropped_push() {
     st_eq "an older gap reuses its child's run-bound input" "$(st_e2e_ledger older "$_sdp_next" 903 dropped)" "0 ok yes clean 4"
 }
 
-# The push runs of c1..c4 can no longer produce ledger entries: c1 and c4
-# published references, c2 and c3 were never measured. The reviewed gap list
-# lets later ledger runs rebuild their entries, measuring only c2 and c3, at
-# most SC_LISTED_MEASURE_LIMIT per run.
-st_e2e_listed_gap() {
-    st_e2e_ledger_set listed - 116000050100
-    _selg_here=$PWD
-    cd "$ST_E2E/listed-repo"
-    mkdir -p "$ST_E2E/listed-ir"
-    for _selg_n in 2 3 4 5 6; do
-        printf 'c%s\n' "$_selg_n" > README
-        st_git commit -qam "c$_selg_n"
-        _selg_c=$(git rev-parse HEAD)
-        _selg_p=$(git rev-parse HEAD^1)
-        _selg_run=$((900 + _selg_n))
-        _selg_ir=$((116000050000 + 10000 * _selg_n))
-        eval "_selg_c$_selg_n=\$_selg_c"
-        st_e2e_pr_api "$_selg_c" "$((50 + _selg_n))" "$(printf '%040d' "$_selg_n")" "$((7050 + _selg_n))" \
-            "$((_selg_ir + 100))" "$((_selg_ir - 10000))" "$_selg_p"
-        case "$_selg_n" in
-            2 | 3)
-                printf '{"total_count":0,"workflow_runs":[]}\n' |
-                    st_api_put "repos/$ST_REPO/actions/workflows/self-compile-reference.yml/runs?event=push&branch=main&head_sha=$_selg_c&per_page=50"
-                echo "$_selg_ir" > "$ST_E2E/listed-ir/$_selg_c"
-                ;;
-            *)
-                st_record "$ST_E2E/listed-c$_selg_n.tsv" commit="$_selg_c" tree="$(st_tree "$_selg_c")" ir_count="$_selg_ir" run.id="$_selg_run"
-                st_reference_api "$_selg_c" "$_selg_run" "$ST_E2E/listed-c$_selg_n.tsv"
-                printf '{"artifacts":[{"id":%s2,"name":"%s","expired":false,"workflow_run":{"id":%s}}]}\n' \
-                    "$_selg_run" "$SC_LEDGER_ARTIFACT" "$_selg_run" |
-                    st_api_put "repos/$ST_REPO/actions/runs/$_selg_run/artifacts?name=$SC_LEDGER_ARTIFACT&per_page=100"
-                ;;
-        esac
+# A merge burst cancelled c2's pending push run before `measure` started
+# (`measure` coalesces to the newest main commit), so no run measured c2: c3's
+# entry steps from c1 and subtracts c2's PR-reported own cost with its own,
+# measuring nothing. SET's c3 measures C3_IR; c4 measures 10000 more.
+st_e2e_coalesced_set() {
+    st_e2e_ledger_set "$1" - 116000050100
+    _secs_here=$PWD
+    cd "$ST_E2E/$1-repo"
+    for _secs_n in 2 3 4; do
+        printf 'c%s\n' "$_secs_n" > README
+        st_git commit -qam "c$_secs_n"
+        eval "_sec_c$_secs_n=\$(git rev-parse HEAD)"
     done
-    cd "$_selg_here"
-    st_eq "listed: the account before the gap" "$(st_e2e_ledger base "$ST_SET_C0" 900 listed)" "0 ok yes clean 1"
-    for _selg_run in 901 904; do
-        printf '{"artifacts":[]}\n' |
-            st_api_put "repos/$ST_REPO/actions/runs/$_selg_run/artifacts?name=$SC_LEDGER_ARTIFACT&per_page=100"
+    st_e2e_pr_api "$_sec_c2" 52 "$(printf '%040d' 2)" 7052 116000070100 116000060000 "$ST_SET_C1"
+    st_e2e_pr_api "$_sec_c3" 53 "$(printf '%040d' 3)" 7053 "$(($2 + 100))" "$(($2 - 10000))" "$_sec_c2"
+    st_e2e_pr_api "$_sec_c4" 54 "$(printf '%040d' 4)" 7054 "$(($2 + 10100))" "$2" "$_sec_c3"
+    st_record "$ST_E2E/$1-c3.tsv" commit="$_sec_c3" tree="$(st_tree "$_sec_c3")" ir_count="$2" run.id=903
+    st_record "$ST_E2E/$1-c4.tsv" commit="$_sec_c4" tree="$(st_tree "$_sec_c4")" ir_count="$(($2 + 10000))" run.id=904
+    st_reference_api "$_sec_c3" 903 "$ST_E2E/$1-c3.tsv"
+    st_reference_api "$_sec_c4" 904 "$ST_E2E/$1-c4.tsv"
+    cd "$_secs_here"
+    printf '{"jobs": []}\n' | st_api_put "repos/$ST_REPO/actions/runs/902/jobs?filter=all&per_page=100"
+    printf '{"artifacts": []}\n' | st_api_put "repos/$ST_REPO/actions/runs/902/artifacts?name=$SC_REFERENCE_ARTIFACT&per_page=100"
+    for _secs_run in 902 903 904; do
+        printf '{"artifacts": [{"id": %s2, "name": "%s", "expired": false, "workflow_run": {"id": %s}}]}\n' "$_secs_run" "$SC_LEDGER_ARTIFACT" "$_secs_run" |
+            st_api_put "repos/$ST_REPO/actions/runs/$_secs_run/artifacts?name=$SC_LEDGER_ARTIFACT&per_page=100"
     done
-    _selg_list() {
-        for _selg_x in "$@"; do
-            printf 'gap\t%s\thttps://example.invalid/gap\n' "$_selg_x"
-        done > "$ST_E2E/listed-checkpoint.tsv"
-    }
-    _selg_run() {
-        SC_CHECKPOINT_FILE=$ST_E2E/listed-checkpoint.tsv ST_FALLBACK_IR_DIR=$ST_E2E/listed-ir st_e2e_ledger "$@" listed
-    }
-    _selg_out() {
-        printf '%s/listed-%s/repo/target/self-compile/ledger' "$ST_E2E" "$1"
-    }
-    _selg_measured() {
-        cut -d ' ' -f1 "$ST_E2E/listed-$1/fallback-args" 2>/dev/null | paste -sd ' ' -
-    }
-
-    _selg_list "$_selg_c2" "$_selg_c3" "$_selg_c4"
-    st_eq "listed: an unlisted merge without an entry is refused" \
-        "$(_selg_run unlisted "$_selg_c5" 905)" "1 continuity-failure no pending none"
-    st_eq "listed: the refusal names the unlisted merge" \
-        "$(sc_record_get "$(_selg_out unlisted)/outcome.tsv" chain)" \
-        "continuity-failure: $ST_SET_C1 has no ledger entry"
-    st_eq "listed: nothing unlisted is measured" "$(_selg_measured unlisted)" ""
-
-    _selg_list "$ST_SET_C1" "$_selg_c2" "$_selg_c3" "$_selg_c4"
-    st_eq "listed: a run stops at its measurement budget and stays pending" \
-        "$(SC_LISTED_MEASURE_LIMIT=1 _selg_run first "$_selg_c5" 905)" "0 pending no pending none"
-    st_eq "listed: the budget measured one merge" "$(_selg_measured first)" "$_selg_c2"
-    st_eq "listed: the pending reason carries no measurement log" \
-        "$(sc_record_get "$(_selg_out first)/outcome.tsv" chain)" \
-        "pending: listed gap: 4 listed merges; the measurement budget of this run stopped at $_selg_c3"
-    st_eq "listed: a listed merge with its own reference is not measured" \
-        "$(sc_record_get "$(_selg_out first)/listed/$ST_SET_C1/entry.tsv" pair_source)" \
-        "listed gap: M(m) reference (run 901); M(p) reference (run 900)"
-    st_eq "listed: the rebuilt entries are uploaded for the next run" \
-        "$(ls "$(_selg_out first)/listed" | paste -sd ' ' -)" \
-        "$(printf '%s\n' "$ST_SET_C1" "$_selg_c2" | sort | paste -sd ' ' -)"
-
-    # An artifact the walk rejects (another run attempt produced it) carries
-    # none of its listed entries.
-    _selg_art=$ST_E2E/listed-art/id-9052
-    cp "$_selg_art/producer.tsv" "$ST_E2E/listed-producer.tsv"
-    awk -F '\t' 'BEGIN { OFS = "\t" } $1 == "run.attempt" { $2 = 2 } { print }' \
-        "$ST_E2E/listed-producer.tsv" > "$_selg_art/producer.tsv"
-    _selg_list "$ST_SET_C1" "$_selg_c2" "$_selg_c3" "$_selg_c4" "$_selg_c5"
-    st_eq "listed: a rejected artifact's listed entries are not carried" \
-        "$(_selg_run rejected "$_selg_c6" 906 | cut -d ' ' -f1-2) $(_selg_measured rejected)" \
-        "0 ok $_selg_c2 $_selg_c3"
-    cp "$ST_E2E/listed-producer.tsv" "$_selg_art/producer.tsv"
-
-    _selg_list "$ST_SET_C1" "$_selg_c2" "$_selg_c3" "$_selg_c4"
-    st_eq "listed: the next run resumes and completes the account" \
-        "$(_selg_run second "$_selg_c6" 906)" "0 ok yes clean 7"
-    st_eq "listed: the next run measures only what remains" "$(_selg_measured second)" "$_selg_c3"
-    st_succeeds "listed: a carried entry keeps its M(p) record" \
-        cmp "$(_selg_out first)/listed/$_selg_c2/parent.tsv" "$(_selg_out second)/listed/$_selg_c2/parent.tsv"
-    st_eq "listed: every merge is accounted in order" \
-        "$(awk -F '\t' '$1 == "entry" { print $2 }' "$(_selg_out second)/account.tsv" | paste -sd ' ' -)" \
-        "$ST_SET_C0 $ST_SET_C1 $_selg_c2 $_selg_c3 $_selg_c4 $_selg_c5 $_selg_c6"
-    st_eq "listed: measured merges chain their records" \
-        "$(sc_record_get "$(_selg_out second)/listed/$_selg_c4/entry.tsv" pair_source)" \
-        "listed gap: M(m) reference (run 904); M(p) record of the previous merge"
-    st_eq "listed: steps telescope and every merge is attributed" \
-        "$(sc_record_get "$(_selg_out second)/summary.tsv" sum.step)|$(sc_record_get "$(_selg_out second)/summary.tsv" count.unattributed)" \
-        "110000|0"
+    st_eq "$1: the account before the burst" \
+        "$(st_e2e_ledger c0 "$ST_SET_C0" 900 "$1") $(st_e2e_ledger c1 "$ST_SET_C1" 901 "$1")" "0 ok yes clean 1 0 ok yes clean 2"
 }
 
-# A merge burst cancelled c2's pending push run (`measure` coalesces to the
-# newest main commit): c3's ledger rebuilds c2's entry, measuring c2 once,
-# while a failed run still breaks continuity.
+# st_e2e_coalesced_drop CONCLUSION  ->  c2's only push run, 902, concluded so.
+st_e2e_coalesced_drop() {
+    printf '{"total_count": 1, "workflow_runs": [{"id": 902, "run_number": 902, "run_attempt": 1, "event": "push", "head_branch": "main", "head_sha": "%s", "path": ".github/workflows/self-compile-reference.yml", "status": "completed", "conclusion": "%s", "repository": {"full_name": "%s"}, "head_repository": {"full_name": "%s"}}]}\n' \
+        "$_sec_c2" "$1" "$ST_REPO" "$ST_REPO" |
+        st_api_put "repos/$ST_REPO/actions/workflows/self-compile-reference.yml/runs?event=push&branch=main&head_sha=$_sec_c2&per_page=50"
+}
+
 st_e2e_coalesced() {
-    st_e2e_ledger_set coal - 116000050100
-    _sec_here=$PWD
-    cd "$ST_E2E/coal-repo"
-    for _sec_n in 2 3; do
-        printf 'c%s\n' "$_sec_n" > README
-        st_git commit -qam "c$_sec_n"
-        _sec_c=$(git rev-parse HEAD)
-        _sec_ir=$((116000050000 + 10000 * _sec_n))
-        eval "_sec_c$_sec_n=\$_sec_c"
-        st_e2e_pr_api "$_sec_c" "$((50 + _sec_n))" "$(printf '%040d' "$_sec_n")" "$((7050 + _sec_n))" \
-            "$((_sec_ir + 100))" "$((_sec_ir - 10000))" "$(git rev-parse HEAD^1)"
-        st_record "$ST_E2E/coal-c$_sec_n.tsv" commit="$_sec_c" tree="$(st_tree "$_sec_c")" ir_count="$_sec_ir" run.id="90$_sec_n"
-        st_reference_api "$_sec_c" "90$_sec_n" "$ST_E2E/coal-c$_sec_n.tsv"
-    done
-    cd "$_sec_here"
+    st_e2e_coalesced_set coal 116000080000
     mkdir -p "$ST_E2E/coal-ir"
     echo 116000070000 > "$ST_E2E/coal-ir/$_sec_c2"
-    # c2's run never started its jobs: no reference, no ledger.
-    _sec_drop() {
-        printf '{"total_count": 1, "workflow_runs": [{"id": 902, "run_number": 902, "run_attempt": 1, "event": "push", "head_branch": "main", "head_sha": "%s", "path": ".github/workflows/self-compile-reference.yml", "status": "completed", "conclusion": "%s", "repository": {"full_name": "%s"}, "head_repository": {"full_name": "%s"}}]}\n' \
-            "$_sec_c2" "$1" "$ST_REPO" "$ST_REPO" |
-            st_api_put "repos/$ST_REPO/actions/workflows/self-compile-reference.yml/runs?event=push&branch=main&head_sha=$_sec_c2&per_page=50"
-    }
-    printf '{"jobs": []}\n' | st_api_put "repos/$ST_REPO/actions/runs/902/jobs?filter=all&per_page=100"
-    for _sec_run in 902 903; do
-        printf '{"artifacts": [{"id": %s2, "name": "%s", "expired": false, "workflow_run": {"id": %s}}]}\n' "$_sec_run" "$SC_LEDGER_ARTIFACT" "$_sec_run" |
-            st_api_put "repos/$ST_REPO/actions/runs/$_sec_run/artifacts?name=$SC_LEDGER_ARTIFACT&per_page=100"
-    done
-    st_eq "coalesced: the account before the burst" \
-        "$(st_e2e_ledger c0 "$ST_SET_C0" 900 coal) $(st_e2e_ledger c1 "$ST_SET_C1" 901 coal)" "0 ok yes clean 1 0 ok yes clean 2"
-    _sec_drop failure
-    st_eq "coalesced: a failed run's merge is not rebuilt" \
+    st_e2e_coalesced_drop failure
+    st_eq "coalesced: a failed run's merge is not skipped" \
         "$(ST_FALLBACK_IR_DIR=$ST_E2E/coal-ir st_e2e_ledger failed "$_sec_c3" 903 coal | cut -d ' ' -f1-2)" "1 continuity-failure"
-    _sec_drop cancelled
+    # Ledgers before telescoping measured a coalesced parent in place, as the
+    # failed run did here: the next ledger telescopes that uploaded entry.
+    st_e2e_coalesced_drop cancelled
+    st_eq "coalesced: an uploaded entry over a coalesced parent is telescoped" \
+        "$(st_e2e_ledger migrate "$_sec_c4" 904 coal)" "0 ok yes clean 4"
+    st_eq "coalesced: the telescoped entry steps from the measured ancestor" \
+        "$(grep -c "telescoped the uploaded entry of $_sec_c3" "$ST_E2E/coal-migrate/ledger.log" | tr -d ' ') $(awk -F '\t' -v c="$_sec_c3" '$1 == "entry" && $2 == c { print $6, $7, $8 }' "$ST_E2E/coal-migrate/repo/target/self-compile/ledger/account.tsv")" \
+        "1 20000 20200 -200"
     printf '{"jobs": [{"run_attempt": 1, "name": "%s", "status": "completed", "conclusion": "cancelled", "started_at": "t", "steps": [{"name": "Set up job"}]}]}\n' \
         "$SC_REFERENCE_JOB_NAME" | st_api_put "repos/$ST_REPO/actions/runs/902/jobs?filter=all&per_page=100"
-    st_eq "coalesced: a started-then-cancelled measurement is not rebuilt" \
+    st_eq "coalesced: a started-then-cancelled measurement is not skipped" \
         "$(ST_FALLBACK_IR_DIR=$ST_E2E/coal-ir st_e2e_ledger started "$_sec_c3" 903 coal | cut -d ' ' -f1-2)" "1 continuity-failure"
     printf '{"jobs": []}\n' | st_api_put "repos/$ST_REPO/actions/runs/902/jobs?filter=all&per_page=100"
-    st_eq "coalesced: the next ledger rebuilds a cancelled run's merge" \
-        "$(ST_FALLBACK_IR_DIR=$ST_E2E/coal-ir st_e2e_ledger burst "$_sec_c3" 903 coal)" "0 ok yes clean 4"
-    st_eq "coalesced: the skipped merge is measured once" \
-        "$(cut -d ' ' -f1 "$ST_E2E/coal-burst/fallback-args" | paste -sd ' ' -)" "$_sec_c2"
-    st_eq "coalesced: the rebuilt entry is attributed from exact records" \
-        "$(sc_record_get "$ST_E2E/coal-burst/repo/target/self-compile/ledger/listed/$_sec_c2/entry.tsv" pr) $(sc_record_get "$ST_E2E/coal-burst/repo/target/self-compile/ledger/listed/$_sec_c2/entry.tsv" pair_source)" \
-        "52 listed gap: M(m) parent record of $_sec_c3; M(p) reference (run 901)"
+    st_eq "coalesced: the next merge's entry steps over a coalesced merge" \
+        "$(st_e2e_ledger burst "$_sec_c3" 903 coal)" "0 ok yes clean 3"
+    _sec_e=$ST_E2E/coal-burst/repo/target/self-compile/ledger/entry.tsv
+    st_eq "coalesced: nothing is measured or installed" "$(cat "$ST_E2E/coal-burst/events")" ""
+    st_eq "coalesced: the entry names the merges it spans and their own costs" \
+        "$(for _sec_k in parent git_parent coalesced step coalesced_own own a; do sc_record_get "$_sec_e" "$_sec_k"; done | paste -sd ' ' -)" \
+        "$ST_SET_C1 $_sec_c2 $_sec_c2 20000 10100 20200 -200"
+    st_eq "coalesced: the next ledger walks past the spanned merge" \
+        "$(st_e2e_ledger next "$_sec_c4" 904 coal)" "0 ok yes clean 4"
+
+    # c2 landed 700000000 Ir (0.6%) that its PR never measured: c3's own
+    # comparison is exact, but the span's residual fails the same bounds.
+    st_e2e_coalesced_set coal-reg 116700080000
+    st_e2e_coalesced_drop cancelled
+    st_eq "coalesced: an unreported regression inside the span fails" \
+        "$(st_e2e_ledger burst "$_sec_c3" 903 coal-reg)" "1 numerical-failure yes unresolved 3"
+    st_eq "coalesced: the span fails the landed window and the class M bound" \
+        "$(sc_record_get "$ST_E2E/coal-reg-burst/repo/target/self-compile/ledger/entry.tsv" failures)" \
+        "landed-gate-window class-m"
+}
+
+# An API error left c1's entry an infrastructure failure: the next ledger
+# retries it from the references c1's and c0's push runs published.
+st_e2e_infrastructure_retry() {
+    st_e2e_ledger_set retry - 116000050100
+    printf '[]\n' | st_api_put "repos/$ST_REPO/commits/$ST_SET_C1/pulls"
+    st_eq "retry: an API error is an unresolved infrastructure failure" \
+        "$(st_e2e_ledger c0 "$ST_SET_C0" 900 retry) $(st_e2e_ledger c1 "$ST_SET_C1" 901 retry)" \
+        "0 ok yes clean 1 1 infrastructure-failure no unresolved 2"
+    (cd "$ST_E2E/retry-repo" &&
+        printf 'c2\n' > README && st_git commit -qam c2 &&
+        st_record "$ST_E2E/retry-c2.tsv" commit="$(git rev-parse HEAD)" tree="$(st_tree HEAD)" ir_count=116000070000 run.id=902 &&
+        st_reference_api "$(git rev-parse HEAD)" 902 "$ST_E2E/retry-c2.tsv" &&
+        st_e2e_pr_api "$(git rev-parse HEAD)" 52 "$ST_SHA_B" 7052 116000070100 116000060000 "$ST_SET_C1" &&
+        st_e2e_pr_api "$ST_SET_C1" 51 "$ST_SHA_F" 7051 116000060300 116000050000 "$ST_SET_C0")
+    printf '{"artifacts": [{"id": 9022, "name": "%s", "expired": false, "workflow_run": {"id": 902}}]}\n' "$SC_LEDGER_ARTIFACT" |
+        st_api_put "repos/$ST_REPO/actions/runs/902/artifacts?name=$SC_LEDGER_ARTIFACT&per_page=100"
+    st_eq "retry: the next ledger rebuilds the entry from references" \
+        "$(st_e2e_ledger c2 "$(git -C "$ST_E2E/retry-repo" rev-parse HEAD)" 902 retry)" "0 ok yes clean 3"
+    st_eq "retry: the rebuilt entry is the exact one" \
+        "$(awk -F '\t' -v c="$ST_SET_C1" '$1 == "entry" && $2 == c { print $5, $6, $7 }' "$ST_E2E/retry-c2/repo/target/self-compile/ledger/account.tsv")" \
+        "ok 10000 10300"
 }
 
 st_e2e() {
@@ -2771,8 +2708,8 @@ st_e2e() {
     st_e2e_repro_repair
     st_e2e_unbuildable_base
     st_e2e_dropped_push
-    st_e2e_listed_gap
     st_e2e_coalesced
+    st_e2e_infrastructure_retry
     st_e2e_ledger_set e6 - 116000050100 "key.valgrind=valgrind-old key.as=GNU-assembler-2.41"
     st_eq "e2e ledger accepts agreeing same-commit measurements" "$(st_e2e_ledger c0 "$ST_SET_C0" 900 e6)" "0 ok yes clean 1"
 

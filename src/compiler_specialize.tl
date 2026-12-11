@@ -4689,7 +4689,23 @@
 
 ;; Rewrites template calls inside `expr-id`, preserving physical identity
 ;; (zero node-pool pushes and zero list/box allocations) on unchanged subtrees.
+;; A rewritten node shows the source views of the node it replaces.
 (define (spec-rewrite-expr
+  [templates : (& templates SpecTemplateEnv)]
+  [state : (&mut state SpecState)]
+  [expr-id : i64]) : ResultSpecSubExpr
+  (match (spec-rewrite-expr-node templates state expr-id)
+    [(Ok rewritten)
+      (Ok
+        (if (= rewritten expr-id)
+          rewritten
+          (ast.ast-expr-copy-source-views-with-pools
+            (& (spec-state-pools state))
+            expr-id
+            rewritten)))]
+    [(Err diag) (Err diag)]))
+
+(define (spec-rewrite-expr-node
   [templates : (& templates SpecTemplateEnv)]
   [state : (&mut state SpecState)]
   [expr-id : i64]) : ResultSpecSubExpr

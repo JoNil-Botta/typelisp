@@ -1,0 +1,2 @@
+path	required	advisory	reason
+src/compiler_x64_mir_shrink.tl	stage2-selfhost-compile-manifest,stage2-inline-typelisp-tests,stage2-static-elf-link,stage2-windows-coff-batch-plan	@compiler	Closed-image identical-function folding and shared tails over typed MIR functions.

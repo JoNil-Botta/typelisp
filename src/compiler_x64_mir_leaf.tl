@@ -7,6 +7,7 @@
 (import compiler_backend_div_magic as be_div)
 (import compiler_backend_operands as bo)
 (import compiler_backend_program_facts as bf)
+(import compiler_backend_runtime_common as brc)
 (import compiler_backend_scalar as bsc)
 (import compiler_backend_state as bs)
 (import compiler_builtin_ids as cbi)
@@ -569,6 +570,36 @@
         (when (< i (array-length pos)) (set! (array-ref pos i) c))))
     (step-words rcnt (& cur))))
 
+;; The byte size legacy's fast-alloc path serves for this call (the bump
+;; stub, or its inline form in a loop block), or 0 for an ordinary call.
+(define (fast-alloc-size
+  [plan : bs.CompilerBackendRuntimePlan]
+  [pi : bs.CompilerBackendProgramIndex]
+  [name : i64]
+  [args : (& ir.CompilerIrCallArgs)]
+  [ty : (& ast.AstType)]) : i64
+  (let
+    [fast-sz : i64 (bc.compiler-backend-fast-alloc-size args)]
+    (if (and
+      (> fast-sz 0)
+      (or
+        (cbi.compiler-builtin-backend-tl-alloc-id? name)
+        (match ty
+          [(MutPtr _) true]
+          [_ false]))
+      (bo.compiler-backend-plan-provides-id?
+        plan
+        cbi.compiler-builtin-id-tl-alloc)
+      (let
+        [csym : String (bo.compiler-backend-call-symbol-index name plan pi)]
+        (or
+          (str.eq (& csym) "tl_alloc")
+          (and
+            (= name cbi.compiler-builtin-id-tl-alloc-global)
+            (str.eq (& csym) "tl_alloc_global")))))
+      fast-sz
+      0)))
+
 (define (call-ok?
   [bases : i64]
   [tp : bs.CompilerBackendTargetPolicy]
@@ -579,7 +610,8 @@
   [has-spans? : bool]
   [name : i64]
   [args : (& ir.CompilerIrCallArgs)]
-  [ty : (& ast.AstType)]) : bool
+  [ty : (& ast.AstType)]
+  [tail? : bool]) : bool
   (let
     [rt : i64 (ty-of bases pi ty true)]
     [ac : i64 (ir.compiler-ir-call-args-count args)]
@@ -611,29 +643,17 @@
           (not (bo.compiler-backend-index-function-defines? pi name)))
         (and has-spans? (bsc.compiler-backend-stdlib-io-panic-name? st name)))
       (return false))
+    ;; A fixed-size `tl_alloc` calls its bump stub (`lower-fast-alloc!`); the
+    ;; global-arena CAS and tail forms stay legacy.
+    (when
+      (> (fast-alloc-size plan pi name args ty) 0)
+      (return
+        (and (not tail?) (!= name cbi.compiler-builtin-id-tl-alloc-global))))
     (let
       [csym : String (bo.compiler-backend-call-symbol-index name plan pi)]
       [raw : String (bs.compiler-backend-symbol-text-index pi name)]
-      [fast-sz : i64 (bc.compiler-backend-fast-alloc-size args)]
       [conv : abi.CompilerCallConvention
         (regalloc.compiler-reg-direct-call-convention name)]
-      (when
-        (and
-          (> fast-sz 0)
-          (or
-            (cbi.compiler-builtin-backend-tl-alloc-id? name)
-            (match ty
-              [(MutPtr _) true]
-              [_ false]))
-          (bo.compiler-backend-plan-provides-id?
-            plan
-            cbi.compiler-builtin-id-tl-alloc)
-          (or
-            (str.eq (& csym) "tl_alloc")
-            (and
-              (= name cbi.compiler-builtin-id-tl-alloc-global)
-              (str.eq (& csym) "tl_alloc_global"))))
-        (return false))
       (let
         [imem : String
           (if (and tp.windows (bo.compiler-backend-index-c-export? pi name))
@@ -726,9 +746,9 @@
     [(Call d name args ty)
       (and
         (var-ok? d vars)
-        (call-ok? bases tp st plan pi vars has-spans? name args ty))]
+        (call-ok? bases tp st plan pi vars has-spans? name args ty false))]
     [(TailCall name args ty)
-      (call-ok? bases tp st plan pi vars has-spans? name args ty)]
+      (call-ok? bases tp st plan pi vars has-spans? name args ty true)]
     [(Store g v ty)
       (and
         (sval-ok? v vars)
@@ -774,7 +794,8 @@
           (> esz 0)
           (ptr-ok? base vars)
           (match off
-            [(Var oid) (and (var-ok? oid vars) (>= (scale-shift esz) 0))]
+            [(Var oid) (and (var-ok? oid vars) (gep-stride-ok? esz))]
+            [(Global _) (gep-stride-ok? esz)]
             [(I64 n) (imm32? (* n esz))]
             [_ false])))]
     [(Cast d s fty tty)
@@ -805,6 +826,15 @@
         [(No) true]
         [(Some v) (sval-ok? v vars)])]
     [_ false]))
+
+;; A variable Gep index scales by SIB (1, 2, 4, 8) or, for a wider power of
+;; two (16-byte String elements), by a `shlq` of a staged index copy.
+(define (gep-stride-ok? [esz : i64]) : bool
+  (or
+    (>= (scale-shift esz) 0)
+    (match (bsc.compiler-backend-power-of-two-shift esz)
+      [(Some k) (< k 32)]
+      [(None) false])))
 
 ;; Framed and calling functions route through MIR at -O1 only. At -O2 the MIR
 ;; lowering still lacks legacy patterns (rip-relative global operands, push vs
@@ -881,8 +911,15 @@
         (match mv
           [(No) ret-unit]
           [(Some _) true]))]
+    ;; A `never` call may end its block: nothing follows a noreturn callee.
+    [(Call _ _ _ ty)
+      (or
+        (not last?)
+        (match ty
+          [(Never) true]
+          [_ false]))]
     [(or (Mov _ _ _) (Pack _ _ _) (Word _ _ _ _) (Alloc _ _) (AddrOf _ _ _)
-         (Phi _ _ _) (Call _ _ _ _) (Store _ _ _) (Load _ _ _) (StorePtr _ _ _)
+         (Phi _ _ _) (Store _ _ _) (Load _ _ _) (StorePtr _ _ _)
          (StoreOwned _ _ _) (Gep _ _ _ _) (Cast _ _ _ _) (Bitcast _ _ _ _)
          (BoundsCheck _ _ _) (CopyBytes _ _ _))
       (not last?)]
@@ -3196,14 +3233,31 @@
             (when (!= brg dr) (rr! b dr brg))
             (mem! b mo.mir-op-lea-idx 8 dr brg mo.mir-no-reg 0 0 disp))
           true)]
-      [(Var oid)
+      [(or (Var _) (Global _))
         (let
           [sh : i64 (scale-shift esz)]
           [oreg : i64
-            (if (deferred? ctx oid)
-              -1
-              (array-ref ctx.regs oid))]
-          (when (< sh 0) (return false))
+            (match off
+              [(Var oid)
+                (if (deferred? ctx oid)
+                  -1
+                  (array-ref ctx.regs oid))]
+              [_ -1])]
+          ;; A wider power-of-two stride shifts a staged index copy in place, then
+          ;; adds it, as legacy does.
+          (when
+            (< sh 0)
+            (when
+              (or (< scr 0) (= scr dr) (not (load! b ctx pi off 24 scr)))
+              (return false))
+            (match (bsc.compiler-backend-power-of-two-shift esz)
+              [(Some k) (alu! b mo.mir-op-shift-imm 8 mo.mir-shift-shl scr 0 k)]
+              [(None) (return false)])
+            (let
+              [brg : i64 (load-ptr! b ctx pi rb dr)]
+              (when (< brg 0) (return false))
+              (mem! b mo.mir-op-lea-idx 8 dr brg scr 0 0 0)
+              (return true)))
           (if (>= oreg 0)
             (let
               [brg : i64 (load-ptr! b ctx pi rb (pick (= dr oreg) scr dr))]
@@ -4152,6 +4206,26 @@
               true
               (store-var! b ctx dst r-rax))]
           [else true])))))
+
+;; `call .L_tl_alloc<size>` (public `tl_alloc<size>` in a library object):
+;; the argument-free bump stub legacy calls outside loop blocks.
+(define (lower-fast-alloc!
+  [b : (&mut mo.MirFnBuilder)]
+  [ctx : (& c LeafCtx)]
+  [pi : bs.CompilerBackendProgramIndex]
+  [clob : (&mut ClobberAcc)]
+  [dst : i64]
+  [size : i64]) : bool
+  (let
+    [sym : String
+      (brc.compiler-backend-runtime-fast-alloc-label
+        size
+        (bs.compiler-backend-state-library-object? pi.backend-state))]
+    (note-callee-ipra! ctx clob (& sym))
+    (br! b mo.mir-op-call-sym 0 (mo.mir-fn-builder-intern-sym! b (& sym)))
+    (if (reg-skip? (array-ref ctx.regs dst))
+      true
+      (store-var! b ctx dst r-rax))))
 
 (define (alloc-zero-count [seq : (& ir.CompilerIrBlockSeq)]) : i64
   (let
@@ -5232,7 +5306,16 @@
           (mem! b mo.mir-op-store-sym (ty-w t) 0 0 vr 0 0 sid)
           (+ ii 1)))]
     [(Call dst name args ty)
-      (ok-next (lower-call! b ctx fa plan pi clob dst name args ty false) ii)]
+      (let
+        [fsz : i64 (fast-alloc-size plan pi name args ty)]
+        (if (> fsz 0)
+          ;; Legacy bumps inline in a loop block: leave those to it.
+          (if (blk-in-loop? ctx seq (- cur ctx.boff))
+            -1
+            (ok-next (lower-fast-alloc! b ctx pi clob dst fsz) ii))
+          (ok-next
+            (lower-call! b ctx fa plan pi clob dst name args ty false)
+            ii)))]
     [(TailCall name args ty)
       (ok-next (lower-call! b ctx fa plan pi clob -1 name args ty true) ii)]
     [(BinOp dst op lhs rhs ty)
@@ -6250,18 +6333,19 @@
 ;; `compiler-backend-placement-rotate!`). Phi
 ;; edges, trampolines and branch inversion all follow from MIR block ids, so
 ;; they need nothing here. A block without a terminator falls into its IR
-;; successor: such a function keeps IR order.
+;; successor: such a function keeps IR order. A block ending in a `never`
+;; call leaves the function too, so it sinks as cold.
 ;; -1 falls through (no terminator), 1 leaves the function, else 0.
 (define (layout-class [instrs : (& ir.CompilerIrInstrSeq)]) : i64
   (when (= instrs.len 0) (return -1))
   (let
     [last (& (array-ref instrs.slots (- instrs.len 1)))]
     (cond
-      [(not (ir.compiler-ir-instr-terminator? last)) -1]
       [(match last
-          [(or (Return _) (TailCall _ _ _)) true]
+          [(or (Return _) (TailCall _ _ _) (Call _ _ _ (Never))) true]
           [_ false])
         1]
+      [(not (ir.compiler-ir-instr-terminator? last)) -1]
       [else 0])))
 
 ;; Whether the terminator of block `bi` (`instrs`) has a backward edge; mark
@@ -6477,7 +6561,8 @@
   [fa : abi.CompilerRegTargetAbi]
   [seq : (& c ir.CompilerIrBlockSeq)]
   [cold? : bool]
-  [sym : (& str)]) : opt64.Option
+  [sym : (& str)]
+  [dse : (& DseSlots)]) : opt64.Option
   (let
     [tramps : phi_tramps.Vec (phi_tramps.new)]
     [clob : ClobberAcc (ClobberAcc 0 0 false)]
@@ -6566,7 +6651,18 @@
           (str.copy (& (array-ref b.thunk-keys.slots i)))
           (str.copy (& (array-ref b.thunk-bodies.slots i)))
           st)))
+    (drop-dead-spill-stores! b dse)
     (when ctx.framed? (drop-idle-saves! b ctx))
+    ;; Legacy Win64 lowering closes a body that ends in a (noreturn) call with
+    ;; `ud2`, keeping the return address inside the function's unwind range.
+    (when
+      (and
+        ctx.win?
+        (> b.instrs.len 0)
+        (=
+          (cast (array-ref b.instrs.slots (- b.instrs.len 1)).op : i64)
+          mo.mir-op-call-sym))
+      (br! b mo.mir-op-ud2 0 0))
     (mo.mir-fn-builder-commit!
       (mo.mir-data-sink-from-address
         (bs.compiler-backend-state-mir-data-sink-address st))
@@ -6807,6 +6903,15 @@
                       (& regs)
                       (& (word1-regs (& scan.var-tys) (& regs) (& regs1)))
                       (& scan.use-counts))]
+                  [dse : DseSlots
+                    (dse-slots
+                      use-vars
+                      (& regs)
+                      (& slots)
+                      (& dparam)
+                      (& scan)
+                      loc-bias
+                      local-bytes)]
                   [ctx : LeafCtx
                     (LeafCtx
                       bases
@@ -6853,7 +6958,164 @@
                     tp.abi
                     seq
                     cold?
-                    sym)))))))]))
+                    sym
+                    (& dse))))))))]))
+
+;; Spill words relative to `bias` (the rsp displacement of local byte 0):
+;; `cand` marks each 8-byte spill slot no address is taken of, so only rsp-based
+;; loads and stores in the function's own stream reach it.
+(defstruct DseSlots
+  (bias i64)
+  (cand (__tl_dyn-array bool)))
+
+(define (dse-slots
+  [vars : i64]
+  [regs : (& (__tl_dyn-array i64))]
+  [slots : (& (__tl_dyn-array i64))]
+  [dparam : (& (__tl_dyn-array i64))]
+  [scan : (& ScanInfo)]
+  [bias : i64]
+  [local-bytes : i64]) : DseSlots
+  (let
+    [cand : (__tl_dyn-array bool) (__tl_make-array bool (shr local-bytes 3))]
+    (for [v (it.range 0 vars)]
+      (when
+        (and
+          (= (array-ref regs v) reg-spill)
+          (< (array-ref dparam v) 0)
+          (not (array-ref scan.force-stack v))
+          (not (grp? (array-ref scan.var-tys v))))
+        (set! (array-ref cand (shr (- (array-ref slots v) bias) 3)) true)))
+    (DseSlots bias cand)))
+
+;; A memory operand's displacement, as the encoder reads it: `alu-mi` always
+;; packs `disp:imm`, store-i / cmp-mi / test-mi only with flags set (else 0),
+;; and every other memory form holds it in `imm`.
+(define (rsp-mem-disp [ins : mo.MirInstr]) : i64
+  (let
+    [op : i64 (cast ins.op : i64)]
+    (cond
+      [(= op mo.mir-op-alu-mi) (mo.mir-unpack-disp ins.imm)]
+      [(or
+          (= op mo.mir-op-store-i)
+          (= op mo.mir-op-cmp-mi)
+          (= op mo.mir-op-test-mi))
+        (if (!= (cast ins.flags : i64) 0)
+          (mo.mir-unpack-disp ins.imm)
+          0)]
+      [else ins.imm])))
+
+;; The candidate spill word holding all of [d, d + w), or -1.
+(define (dse-word [ds : (& DseSlots)] [d : i64] [w : i64]) : i64
+  (let
+    [off : i64 (- d ds.bias)]
+    [k : i64 (shr off 3)]
+    (if (and
+      (>= off 0)
+      (< k (array-length ds.cand))
+      (array-ref ds.cand k)
+      (<= (+ off w) (+ (* k 8) 8)))
+      k
+      -1)))
+
+;; The rsp store `ins` to a candidate spill word, as that word, or -1.
+(define (dse-store-word [ds : (& DseSlots)] [ins : mo.MirInstr]) : i64
+  (let
+    [op : i64 (cast ins.op : i64)]
+    (if (and
+      (or (= op mo.mir-op-store-r) (= op mo.mir-op-store-i))
+      (= (cast ins.src1 : i64) r-rsp)
+      (= (cast ins.dst : i64) no-reg))
+      (dse-word ds (rsp-mem-disp ins) (cast ins.width : i64))
+      -1)))
+
+;; Drop spill stores to a candidate word nothing reads back: their reload became
+;; a register copy in `compact-block!`, or the value was used only in place.
+;; Any rsp/rbp use this does not model as a plain access keeps every store.
+(define (drop-dead-spill-stores!
+  [b : (&mut mo.MirFnBuilder)]
+  [ds : (& DseSlots)]) : unit
+  (let
+    [words : i64 (array-length ds.cand)]
+    (when (= words 0) (return unit))
+    (let
+      [read : (__tl_dyn-array bool) (__tl_make-array bool words)]
+      [n : i64 b.instrs.len]
+      [dead : i64 0]
+      (for [i (it.range 0 n)]
+        (let
+          [ins : mo.MirInstr (array-ref b.instrs.slots i)]
+          [op : i64 (cast ins.op : i64)]
+          [d : i64 (cast ins.dst : i64)]
+          [s1 : i64 (cast ins.src1 : i64)]
+          [s2 : i64 (cast ins.src2 : i64)]
+          (when
+            (or
+              (= op mo.mir-op-leave)
+              (= d r-rbp)
+              (= s1 r-rbp)
+              (= s2 r-rsp)
+              (= s2 r-rbp)
+              (and (= d r-rsp) (!= op mo.mir-op-alu-ri)))
+            (return unit))
+          (when
+            (= s1 r-rsp)
+            (cond
+              [(or (= op mo.mir-op-store-r) (= op mo.mir-op-store-i))
+                (when
+                  (and (= d no-reg) (>= (dse-store-word ds ins) 0))
+                  (+= dead 1))]
+              [(or
+                  (= op mo.mir-op-load)
+                  (= op mo.mir-op-lea-idx)
+                  (= op mo.mir-op-alu-rm)
+                  (= op mo.mir-op-cmp-mr)
+                  (= op mo.mir-op-cmp-mi)
+                  (= op mo.mir-op-test-mi)
+                  (= op mo.mir-op-alu-mi)
+                  (= op mo.mir-op-alu-mr)
+                  (= op mo.mir-op-load-xmm)
+                  (= op mo.mir-op-store-xmm))
+                ;; A read (or a partial or wide write: kept, and its word too).
+                (let
+                  [d0 : i64 (- (rsp-mem-disp ins) ds.bias)]
+                  [d1 : i64
+                    (+
+                      d0
+                      (pick
+                        (or
+                          (= op mo.mir-op-load-xmm)
+                          (= op mo.mir-op-store-xmm))
+                        16
+                        8))]
+                  [lo : i64 (pick (< d0 0) 0 d0)]
+                  [hi : i64 (pick (> d1 (* words 8)) (* words 8) d1)]
+                  (when
+                    (< lo hi)
+                    (for [k (it.range (shr lo 3) (+ (shr (- hi 1) 3) 1))]
+                      (set! (array-ref read k) true))))]
+              [else (return unit)]))))
+      (when (= dead 0) (return unit))
+      (let
+        [wp : i64 0]
+        [bi : i64 0]
+        (for [i (it.range 0 n)]
+          (while (and
+            (< bi b.block-starts.len)
+            (= (array-ref b.block-starts.slots bi) i))
+            (set! (array-ref b.block-starts.slots bi) wp)
+            (+= bi 1))
+          (let
+            [ins : mo.MirInstr (array-ref b.instrs.slots i)]
+            [k : i64 (dse-store-word ds ins)]
+            (unless
+              (and (>= k 0) (not (array-ref read k)))
+              (set! (array-ref b.instrs.slots wp) ins)
+              (+= wp 1))))
+        (while (< bi b.block-starts.len)
+          (set! (array-ref b.block-starts.slots bi) wp)
+          (+= bi 1))
+        (set! b.instrs.len wp)))))
 
 ;; The function needs no frame: no call, phi, stack slot, saved register,
 ;; remat load or referenced stack parameter.

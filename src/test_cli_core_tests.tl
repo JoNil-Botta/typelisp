@@ -1234,7 +1234,8 @@
                     (cli_svec.clone-vec (& roots))
                     (tltest.tltest-cfgs (Linux) (& (tltest.tltest-invocation)))
                     (string.copy (& source))
-                    (& (tltest.tltest-invocation)))
+                    (& (tltest.tltest-invocation))
+                    (tc_core.TcSemanticObserver 0))
                     [(tltest.ResultTlTestInlineCheck.Ok) true]
                     [(tltest.ResultTlTestInlineCheck.Err _) false])
                   (match (tltest.tltest-prune-runtime-decls

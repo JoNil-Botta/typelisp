@@ -340,6 +340,7 @@
       [(= opcode mir_obj.mir-op-pop-r) (line1 "popq" (reg-name dst 8))]
       [(= opcode mir_obj.mir-op-ret) "ret"]
       [(= opcode mir_obj.mir-op-leave) "leave"]
+      [(= opcode mir_obj.mir-op-ud2) "ud2"]
       [else ""])))
 
 ;; Labels, direct branches and calls go through the layout, not the encoder.

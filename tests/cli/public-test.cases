@@ -148,6 +148,8 @@ stderr contains 1 | (define (h) : Nope 0)
 # #9697: retain the package display path, but read snippets from the physical
 # source for both preflight and harness diagnostics. An imported diagnostic
 # must still quote the imported file, even when its line number matches.
+# `check` runs its production check first (#11444): an error in production code
+# the entry reaches is reported there, before any inline preflight runs.
 case package-inline-diagnostic-source
 file pkg/typelisp.pkg
 (package (name "snippet_pkg") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
@@ -166,9 +168,9 @@ step package-expression-check
 run check --cfg check-inline-diagnostics --manifest-path pkg/typelisp.pkg --target {{host-target}} --stdlib-root "{{root}}/stdlib"
 exit 1
 stderr contains error[E0206]
-stderr contains --> snippet_pkg/src/inline.tl:2:24
+stderr contains --> pkg/src/inline.tl:2:24
 stderr contains 2 | (define (f) : i64 (+ 1 true))
-stderr contains test: package inline preflight failed:
+stderr not-contains inline preflight failed
 sh test "$(tail -c 1 "{{stderr}}" | od -An -tu1 | tr -d '[:space:]')" = 10
 step package-expression-test
 run test --manifest-path pkg/typelisp.pkg --target {{host-target}} --stdlib-root "{{root}}/stdlib"
@@ -190,7 +192,7 @@ step package-start-check
 run check --cfg check-inline-diagnostics --manifest-path pkg/typelisp.pkg --target {{host-target}} --stdlib-root "{{root}}/stdlib"
 exit 1
 stderr contains error[E0201]
-stderr contains --> snippet_pkg/src/inline.tl:1:15
+stderr contains --> pkg/src/inline.tl:1:15
 stderr contains 1 | (define (f) : Nope 0)
 step package-start-test
 run test --manifest-path pkg/typelisp.pkg --target {{host-target}} --stdlib-root "{{root}}/stdlib"
@@ -237,7 +239,7 @@ step package-imported-check
 run check --cfg check-inline-diagnostics --manifest-path pkg/typelisp.pkg --target {{host-target}} --stdlib-root "{{root}}/stdlib"
 exit 1
 stderr contains error[E0206]
-stderr contains --> snippet_pkg/src/imported.tl:1:26
+stderr contains --> pkg/src/imported.tl:1:26
 stderr contains 1 | (define (bad) : i64 (+ 2 false))
 stderr not-contains 1 | (import imported)
 step package-imported-test

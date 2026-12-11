@@ -4875,7 +4875,7 @@
             env
             want
             false
-            (ResultTcType.Ok (tc-global-shared-view actual)))
+            (ResultTcType.Ok actual))
             [(ResultTcType.Err message) (TcSelectedResult.Err message sink)]
             [(ResultTcType.Ok ty)
               (when
@@ -5268,7 +5268,7 @@
                           lease
                           (if never?
                             ast.AstType.Never
-                            (tc-global-shared-view ty)))])])
+                            ty))])])
                   [(typed.TypedTypeIdResult.Err error)
                     (tc-selected-failed error store lease bindings)]
                   [(typed.TypedTypeIdResult.Ok type-id)
@@ -7600,7 +7600,7 @@
     (& syntax)
     inner-id
     (tc-cast-integer-literal-expected ctx inner-id)
-    (tc-global-shared-view source)
+    source
     sink)
     [(TcSelectedResult.Err message next) (TcSelectedResult.Err message next)]
     [(TcSelectedResult.Ok inner-ty child next)
@@ -7622,7 +7622,7 @@
           ;; unsafe read of the callable, which it does not move).
           [(let
               [from-ty : ast.AstType inner-ty]
-              [to-ty : ast.AstType (tc-global-shared-view target-ty)]
+              [to-ty : ast.AstType target-ty]
               (match (tc-type-strip-region from-ty)
                 [(Func _ _) (tc-integer-type? (tc-type-strip-region to-ty))]
                 [_ false]))
@@ -7784,7 +7784,7 @@
           (let
             [resolved-ptr : ast.AstType (tc-resolve-type ctx ptr-ty)]
             (match (tc-raw-pointer-elem
-              (tc-global-shared-view resolved-ptr)
+              resolved-ptr
               "typecheck: ptr-offset requires a raw pointer operand")
               [(ResultTcType.Err message) (TcSelectedResult.Err message next)]
               [(ResultTcType.Ok elem)
@@ -8055,7 +8055,7 @@
               children
               next)])])
     (match (tc-selected-publish
-      (ResultTcType.Ok (tc-global-shared-view ty))
+      (ResultTcType.Ok ty)
       typed.TypedSyntax.Generated
       (& source)
       (typed.TypedOperation.Primitive typed.TypedPrimitive.PtrAddrOf)
@@ -8070,7 +8070,7 @@
           [(TcSelectedOccurrence.Selected address-id)
             (tc-selected-occurrences-push! (&mut children) address-id)
             (match (tc-selected-publish
-              (ResultTcType.Ok (tc-global-shared-view ty))
+              (ResultTcType.Ok ty)
               syntax
               (& source)
               typed.TypedOperation.Sequence
@@ -8184,9 +8184,8 @@
                             env
                             (tc-context-expr-get ctx place-id)))]
                       (if (let
-                        [place-type : ast.AstType
-                          (tc-global-shared-view place-type)]
-                        [ty : ast.AstType (tc-global-shared-view ty)]
+                        [place-type : ast.AstType place-type]
+                        [ty : ast.AstType ty]
                         [place : ast.AstType
                           (tc-type-strip-region
                             (tc-resolve-type ctx place-type))]
@@ -8297,8 +8296,7 @@
     [target : ast.AstType
       (tc-resolve-type ctx (tc-selected-referent-ref ctx (& result)))]
     (and
-      (not
-        (tc-selected-same-type? (tc-global-shared-view target) (deref place)))
+      (not (tc-selected-same-type? target (deref place)))
       (tc-selected-same-type?
         (tc-type-strip-region target)
         (tc-type-strip-region referent)))))
@@ -8435,7 +8433,7 @@
           lease
           (& id)
           (& indices)
-          (tc-global-shared-view syntax)
+          syntax
           source)
           [(TcSelectedFormPlace.Err error)
             (tc-selected-failed error store lease bindings)]
@@ -8843,7 +8841,7 @@
         [(ast.AstType.EnumArgs name _) name]
         [_ -1])]
     [lifetimes : ast.AstLifetimeList
-      (match (tc-global-shared-view stripped)
+      (match stripped
         [(ast.AstType.EnumArgs _ list) (ast.ty-node-lifetimes list)]
         [_ (ast.ast-lifetime-list-new)])]
     [children : (__tl_dyn-array typed.TypedOccurrenceId)
@@ -8934,8 +8932,7 @@
         (let
           [items : ast.AstPatternList
             (ast.ast-pattern-list-box-shared-view items-box)]
-          [elem-ty : ast.AstType
-            (tc-selected-slice-pattern-element ctx (tc-global-shared-view ty))]
+          [elem-ty : ast.AstType (tc-selected-slice-pattern-element ctx ty)]
           [count : i64 (tc-slice-pattern-element-count (& items) has-rest)]
           [elements : (__tl_dyn-array typed.TypedOccurrenceId) children]
           [index : i64 0]
@@ -8943,8 +8940,8 @@
             (match (tc-selected-pattern!
               ctx
               (if (< index count)
-                (tc-global-shared-view elem-ty)
-                (tc-global-shared-view ty))
+                elem-ty
+                ty)
               (ast.ast-pattern-list-get
                 (& items)
                 index
@@ -8976,11 +8973,11 @@
       [(ast.AstPattern.Fields entries-box)
         (match (tc-fields-pattern-resolve
           ctx
-          (tc-global-shared-view stripped)
+          stripped
           (ast.ast-pattern-list-box-shared-view entries-box))
           [(ResultTcFieldsPattern.Err _) TcSelectedPatternResult.Unsupported]
           [(ResultTcFieldsPattern.Ok positional _)
-            (match (tc-global-shared-view stripped)
+            (match stripped
               [(ast.AstType.Struct struct-name)
                 (tc-selected-struct-pattern!
                   ctx
@@ -9097,7 +9094,7 @@
                         (TcSelectedPatternResult.Err message)])))]
               [_ unit])]
           [_struct : unit
-            (match (tc-global-shared-view stripped)
+            (match stripped
               [(ast.AstType.Struct struct-name)
                 (return
                   (tc-selected-struct-pattern!
@@ -9208,11 +9205,11 @@
                     [_ ast.AstMaybeType.No])
                   ast.AstMaybeType.No)]
               [sub-ty : ast.AstType
-                (match (tc-global-shared-view unboxed)
+                (match unboxed
                   [(ast.AstMaybeType.Some inner) inner]
-                  [(ast.AstMaybeType.No) (tc-global-shared-view field-ty)])]
+                  [(ast.AstMaybeType.No) field-ty])]
               [sub-position : TcSelectedMaybePlace
-                (match (tc-global-shared-view unboxed)
+                (match unboxed
                   [(ast.AstMaybeType.Some inner)
                     (match (tc-selected-position-project!
                       store
@@ -9257,7 +9254,7 @@
             children
             source))]
       [(ast.AstPattern.Tuple args-box)
-        (match (tc-global-shared-view stripped)
+        (match stripped
           [(ast.AstType.Tuple elements)
             (let
               [declared : ast.AstTypeList (ast.ty-node-type-list elements)]
@@ -9303,7 +9300,7 @@
                     (let
                       [element-ty : ast.AstType
                         (tc-project-from-region-container
-                          (tc-global-shared-view ty)
+                          ty
                           (ast.ty-node-get element))]
                       (tc-selected-types-push! (&mut element-types) element-ty)
                       (set! index (+ index 1))))
@@ -9481,7 +9478,7 @@
             [(TcFieldIdentity.Intrinsic) -1])]
         (match (tc-selected-project-subpattern!
           ctx
-          (tc-global-shared-view selected.type)
+          selected.type
           (ast.ast-pattern-list-get args index (ast.ast-pattern-fallback))
           position
           (typed.TypedProjectionKind.StructField
@@ -9519,7 +9516,7 @@
 ;; The element type a slice pattern matches at `ty`: the scrutinee's view's
 ;; (a reference to a Slice or fixed array), or the referent's itself.
 (define (tc-selected-slice-pattern-element [ctx : TcContext] [ty : ast.AstType]) : ast.AstType
-  (match (tc-slice-pattern-scrutinee ctx (tc-global-shared-view ty))
+  (match (tc-slice-pattern-scrutinee ctx ty)
     [(TcSlicePatternScrutinee.View _ _ elem _) elem]
     [(TcSlicePatternScrutinee.Invalid)
       (match (tc-type-strip-region (tc-resolve-type ctx ty))
@@ -9769,7 +9766,7 @@
             (TcSelectedPatternCursor end start end false))]
         (match (tc-selected-pattern!
           ctx
-          (tc-global-shared-view ty)
+          ty
           (ast.ast-pattern-list-get
             alternatives
             index
@@ -10298,10 +10295,10 @@
       (match (tc-match-inferred-type-for-expected
         ctx
         env
-        (tc-global-shared-view got)
+        got
         (owned_view.compiler-owned-reference-shared-view want))
         [(TcInferredTypeMatch.Compatible _)
-          (if (tc-mut-ref-join-referent-disagrees? env want (& got))
+          (if (tc-mut-ref-join-referent-disagrees? ctx env want (& got))
             (ResultTcType.Err "typecheck: match arm result type mismatch")
             (ResultTcType.Ok
               (tc-type-join-regions
@@ -10346,10 +10343,8 @@
     (ast.ast-match-arm-fallback))
     [(ast.AstMatchArm.Arm pattern body-id)
       (let
-        [ctx : TcContext
-          (owned_view.compiler-owned-reference-shared-view (& walk.ctx))]
-        [env : TcTypeEnv
-          (owned_view.compiler-owned-reference-shared-view (& walk.env))]
+        [ctx : TcContext (deref (& walk.ctx))]
+        [env : TcTypeEnv (deref (& walk.env))]
         [observed? : bool (tc-semantic-expression-observer-active? ctx)]
         [saved : TcTypeEnvScopedRuntimeSave
           (tc-type-env-scoped-runtime-save env)]
@@ -10373,7 +10368,7 @@
           (match (tc-bind-match-pattern
             ctx
             env
-            (owned_view.compiler-owned-reference-shared-view (& walk.scrut-ty))
+            (deref (& walk.scrut-ty))
             (tc-global-shared-view pattern))
             [(ResultTcEnv.Err message)
               (TcMatchArmResult.Err
@@ -10620,39 +10615,31 @@
     intern
     bind)
   (match (tc-merge-branch-type
-    (owned_view.compiler-owned-reference-shared-view (& walk.ctx))
-    (owned_view.compiler-owned-reference-shared-view (& walk.env))
-    (tc-global-shared-view first.ty)
-    (tc-global-shared-view second.ty))
+    (deref (& walk.ctx))
+    (deref (& walk.env))
+    first.ty
+    second.ty)
     [(ResultTcType.Ok joined) (TcMatchJoin.Ok joined first second sink)]
     [(ResultTcType.Err _)
       (match (tc-infer-selected-match-arm
         walk
         0
         rows
-        (ast.AstMaybeType.Some (tc-global-shared-view second.ty))
+        (ast.AstMaybeType.Some second.ty)
         true
         sink)
         [(TcMatchArmResult.Ok adapted next)
-          (TcMatchJoin.Ok
-            (tc-global-shared-view adapted.joined)
-            adapted
-            second
-            next)]
+          (TcMatchJoin.Ok adapted.joined adapted second next)]
         [(TcMatchArmResult.Err _ true next)
           (match (tc-infer-selected-match-arm
             walk
             1
             rows
-            (ast.AstMaybeType.Some (tc-global-shared-view first.ty))
+            (ast.AstMaybeType.Some first.ty)
             true
             next)
             [(TcMatchArmResult.Ok adapted after)
-              (TcMatchJoin.Ok
-                (tc-global-shared-view adapted.joined)
-                first
-                adapted
-                after)]
+              (TcMatchJoin.Ok adapted.joined first adapted after)]
             [(TcMatchArmResult.Err _ true after)
               (TcMatchJoin.Err
                 (tc-match-arm-merge-message first.ty second.ty)
@@ -10694,8 +10681,8 @@
           index
           (& rows)
           (if retry?
-            (ast.AstMaybeType.Some (tc-global-shared-view merged))
-            (owned_view.compiler-owned-reference-shared-view (& walk.expected)))
+            (ast.AstMaybeType.Some merged)
+            (deref (& walk.expected)))
           retry?
           sink)]
       [join : (TcMatchJoin store lease intern bind)
@@ -10713,12 +10700,10 @@
                   (TcMatchJoin.Err message after)]
                 [(TcMatchArmResult.Ok current after)
                   (match (tc-merge-branch-type
-                    (owned_view.compiler-owned-reference-shared-view
-                      (& walk.ctx))
-                    (owned_view.compiler-owned-reference-shared-view
-                      (& walk.env))
-                    (tc-global-shared-view merged)
-                    (tc-global-shared-view current.ty))
+                    (deref (& walk.ctx))
+                    (deref (& walk.env))
+                    merged
+                    current.ty)
                     [(ResultTcType.Ok joined)
                       (TcMatchJoin.Ok joined previous current after)]
                     [(ResultTcType.Err _)
@@ -10731,17 +10716,11 @@
             (cond
               [(and inferred? (= index 1))
                 (tc-match-join-first-pair walk (& rows) previous current next)]
-              [inferred?
-                (TcMatchJoin.Ok
-                  (tc-global-shared-view current.joined)
-                  previous
-                  current
-                  next)]
+              [inferred? (TcMatchJoin.Ok current.joined previous current next)]
               [else
                 (TcMatchJoin.Ok
                   (tc-type-join-regions
-                    (owned_view.compiler-owned-reference-shared-view
-                      (& walk.env))
+                    (deref (& walk.env))
                     merged
                     (& current.joined))
                   previous
@@ -10916,7 +10895,7 @@
       (TcSelectedScrutinee.Ok ty TcSelectedMatchScrutinee.No sink)]
     [(TcMaybeNameId.Some _)
       (match (tc-selected-publish-borrow
-        (tc-global-shared-view view-ty)
+        view-ty
         false
         id
         indices
@@ -11160,7 +11139,7 @@
                           source
                           after)
                         (tc-selected-referent-scrutinee
-                          (tc-global-shared-view ty)
+                          ty
                           ty
                           id
                           indices
@@ -11179,7 +11158,7 @@
                         (tc-semantic-unobserved
                           ctx
                           (let
-                            [scrut-ty : ast.AstType (tc-global-shared-view ty)]
+                            [scrut-ty : ast.AstType ty]
                             [index : i64 0]
                             [ok : bool true]
                             (while (and ok (< index arms.len))
@@ -11196,7 +11175,7 @@
                                         (match (tc-bind-match-pattern
                                           ctx
                                           env
-                                          (tc-global-shared-view scrut-ty)
+                                          scrut-ty
                                           (tc-global-shared-view pattern))
                                           [(ResultTcEnv.Ok arm-env)
                                             (let
@@ -11236,7 +11215,7 @@
                         ;; out (Rust's place semantics): it is matched as a view
                         ;; through a shared borrow of the element.
                         (tc-selected-referent-scrutinee
-                          (tc-global-shared-view ty)
+                          ty
                           (ast.ast-ty-region
                             (tc-selected-element-view-lifetime
                               ctx
@@ -11258,7 +11237,7 @@
                               [(ast.AstType.Region _ _) false]
                               [_ true])))
                           (match (tc-selected-position-form
-                            (tc-global-shared-view ty)
+                            ty
                             id
                             (& source)
                             after)
@@ -11267,7 +11246,7 @@
                                 (TcSelectedOccurrence.Selected form)
                                 settled)
                               (TcSelectedScrutinee.Ok
-                                (tc-global-shared-view ty)
+                                ty
                                 (TcSelectedMatchScrutinee.MatchGraph
                                   ty
                                   0
@@ -11331,10 +11310,7 @@
         ctx
         env
         (& source)
-        (TcSelectedPlaceResult.Ok
-          (tc-global-shared-view ty)
-          (TcSelectedPlace.Selected id indices)
-          sink))
+        (TcSelectedPlaceResult.Ok ty (TcSelectedPlace.Selected id indices) sink))
         [(TcSelectedPlaceResult.Ok
             _
             (TcSelectedPlace.Selected derefed parts)
@@ -11349,7 +11325,7 @@
               source
               next)
             (tc-selected-referent-scrutinee
-              (tc-global-shared-view ty)
+              ty
               ty
               derefed
               parts
@@ -11482,7 +11458,7 @@
           (cond
             [(tc-never-type-ref? (& ty))
               (TcSelectedScrutinee.Ok
-                (tc-global-shared-view ty)
+                ty
                 (TcSelectedMatchScrutinee.MatchGraph
                   ty
                   0
@@ -11495,7 +11471,7 @@
                   ctx
                   (tc-selected-strip-arena-tags-ref ctx env (& ty))))
               (TcSelectedScrutinee.Ok
-                (tc-global-shared-view ty)
+                ty
                 (TcSelectedMatchScrutinee.MatchGraph
                   ty
                   2
@@ -11504,7 +11480,7 @@
                 next)]
             [(or
                 (let
-                  [ty : ast.AstType (tc-global-shared-view ty)]
+                  [ty : ast.AstType ty]
                   (match (tc-selected-canonical-type
                     ctx
                     (tc-resolve-type ctx ty))
@@ -11630,7 +11606,7 @@
     (match (tc-selected-init-binder-place! (& ty) value source kind store lease)
       [(TcSelectedInitBinderResult.Ok id place)
         (TcSelectedScrutinee.Ok
-          (tc-global-shared-view ty)
+          ty
           (TcSelectedMatchScrutinee.MatchGraph
             ty
             1
@@ -11652,8 +11628,8 @@
     intern
     bind)
   (match (tc-match-exhaustiveness-ok
-    (owned_view.compiler-owned-reference-shared-view (& walk.ctx))
-    (owned_view.compiler-owned-reference-shared-view (& walk.coverage))
+    (deref (& walk.ctx))
+    (deref (& walk.coverage))
     (owned_view.compiler-owned-reference-shared-view (& walk.arms)))
     [(ResultTcUnit.Err message) (return (TcSelectedResult.Err message sink))]
     [(ResultTcUnit.Ok) unit])
@@ -11664,8 +11640,7 @@
       (TcSelectedResult.Ok merged (TcSelectedOccurrence.Selected exit) sink)]
     [(TcSelectedMatchRows.Rows _ borrowed? _ _ types children)
       (let
-        [ctx : TcContext
-          (owned_view.compiler-owned-reference-shared-view (& walk.ctx))]
+        [ctx : TcContext (deref (& walk.ctx))]
         [canonical : ast.AstType
           (tc-selected-canonical-type ctx (tc-resolve-type-ref ctx (& merged)))]
         [index : i64 0]
@@ -11677,7 +11652,7 @@
                 (tc-never-type-ref? (& ty))
                 (tc-selected-same-type?
                   (tc-selected-canonical-type ctx (tc-resolve-type ctx ty))
-                  (tc-global-shared-view canonical)))
+                  canonical))
               (return
                 (TcSelectedResult.Ok
                   merged
@@ -11686,7 +11661,7 @@
             (set! index (+ index 1))))
         (tc-selected-publish-flow
           (ResultTcType.Ok merged)
-          (owned_view.compiler-owned-reference-shared-view (& walk.syntax))
+          (deref (& walk.syntax))
           (& walk.source)
           (typed.TypedOperation.Match borrowed?)
           children
@@ -11704,7 +11679,7 @@
     walk
     0
     (& rows)
-    (owned_view.compiler-owned-reference-shared-view (& walk.expected))
+    (deref (& walk.expected))
     false
     sink)
     [(TcMatchArmResult.Err message _ next) (TcSelectedResult.Err message next)]
@@ -11715,10 +11690,10 @@
         (match (& walk.expected)
           [(ast.AstMaybeType.Some want)
             (tc-type-join-regions
-              (owned_view.compiler-owned-reference-shared-view (& walk.env))
+              (deref (& walk.env))
               (owned_view.compiler-owned-reference-shared-view want)
               (& first.joined))]
-          [(ast.AstMaybeType.No) (tc-global-shared-view first.joined)])
+          [(ast.AstMaybeType.No) first.joined])
         first
         rows
         next)]))
@@ -11748,11 +11723,10 @@
           (TcSelectedResult.Err message next)]
         [(TcSelectedScrutinee.Ok scrut-ty graph next)
           (let
-            [coverage : ast.AstType
-              (tc-match-coverage-type ctx (tc-global-shared-view scrut-ty))]
+            [coverage : ast.AstType (tc-match-coverage-type ctx scrut-ty)]
             (match (tc-match-arm-reachability-ok
               ctx
-              (tc-global-shared-view coverage)
+              coverage
               (tc-global-shared-view arms))
               [(ResultTcUnit.Err message)
                 (return (TcSelectedResult.Err message next))]
@@ -11834,7 +11808,7 @@
     [(TcSelectedResult.Err message next) (TcSelectedResult.Err message next)]
     [(TcSelectedResult.Ok arena-ty arena-occurrence noted)
       (when
-        (not (tc-arena-allocation-target? ctx (tc-global-shared-view arena-ty)))
+        (not (tc-arena-allocation-target? ctx arena-ty))
         (return
           (TcSelectedResult.Err
             (tc-kind-message
@@ -11889,7 +11863,7 @@
             (let
               [result-ty : ast.AstType
                 (let
-                  [body-ty : ast.AstType (tc-global-shared-view body-ty)]
+                  [body-ty : ast.AstType body-ty]
                   (if (tc-name-id-list-empty? regions)
                     body-ty
                     (let
@@ -11905,9 +11879,7 @@
                 (tc-selected-represented? (& arena-occurrence))
                 (tc-selected-represented? (& body-occurrence))
                 (or
-                  (tc-selected-same-type?
-                    (tc-global-shared-view result-ty)
-                    (tc-global-shared-view body-ty))
+                  (tc-selected-same-type? result-ty body-ty)
                   (and
                     (or
                       ;; A Copy value read from arena storage leaves
@@ -11979,7 +11951,7 @@
       env
       (& syntax)
       inner-id
-      (ast.AstMaybeType.Some (tc-global-shared-view want-ty))
+      (ast.AstMaybeType.Some want-ty)
       source
       sink)
       [(TcSelectedResult.Err message next) (TcSelectedResult.Err message next)]
@@ -12034,14 +12006,14 @@
           region
           Nil
           (& body)
-          (tc-global-shared-view syntax)
+          syntax
           (& expected)
           (& source)
           noted)
           [(TcSelectedResult.Err message after)
             (TcSelectedResult.Err message after)]
           [(TcSelectedResult.Ok body-ty occurrence after)
-            (if (tc-type-contains-region (tc-global-shared-view body-ty) region)
+            (if (tc-type-contains-region body-ty region)
               (TcSelectedResult.Err (tc-region-escape-error region) after)
               (tc-selected-wrap-arena-scope
                 region
@@ -12820,7 +12792,7 @@
       (let
         [live : i64
           (tc-move-live-cleanup-owner-in-region
-            (tc-global-shared-view env)
+            env
             (tc-name-id-list-head cursor)
             -1)]
         (when
@@ -12839,10 +12811,7 @@
       [live : i64
         (if (< region 0)
           -1
-          (tc-move-live-cleanup-owner-in-region
-            (tc-global-shared-view env)
-            region
-            -1))]
+          (tc-move-live-cleanup-owner-in-region env region -1))]
       (if (< live 0)
         ResultTcUnit.Ok
         (ResultTcUnit.Err
@@ -13121,8 +13090,7 @@
                         (or
                           (tc-selected-type-ends-region?
                             env
-                            (owned_view.compiler-owned-reference-shared-view
-                              (& slot.ty))
+                            (deref (& slot.ty))
                             owners
                             region)
                           (tc-selected-closure-ends-region?
@@ -13143,9 +13111,7 @@
                         ;; released instead (`tc-selected-release-checks!`).
                         (not
                           (let
-                            [ty : ast.AstType
-                              (owned_view.compiler-owned-reference-shared-view
-                                (& slot.ty))]
+                            [ty : ast.AstType (deref (& slot.ty))]
                             [cursor : TcNameIdList owners]
                             [found : bool false]
                             (when
@@ -16424,9 +16390,7 @@
         (let
           [slot : (& carrier TcTypeEnvScopedSlot)
             (& (array-ref carrier.sidecar.stack.slots index))]
-          (if (match (tc-arena-branded-region
-            ctx
-            (owned_view.compiler-owned-reference-shared-view (& slot.ty)))
+          (if (match (tc-arena-branded-region ctx (deref (& slot.ty)))
             [(TcMaybeNameId.Some region) (= region brand)]
             [(TcMaybeNameId.No) false])
             (return (tc-selected-slot-binder bindings index slot.generation))
@@ -16643,7 +16607,7 @@
           [(TcSelectedOccurrence.Selected last)
             (tc-selected-occurrences-push! (&mut checks) last)
             (match (tc-selected-publish
-              (ResultTcType.Ok (tc-global-shared-view ty))
+              (ResultTcType.Ok ty)
               syntax
               (& source)
               typed.TypedOperation.Sequence
@@ -16790,7 +16754,7 @@
       [else
         (match (let
           [owner : i64 atomic-owner]
-          [ty : ast.AstType (tc-global-shared-view ty)]
+          [ty : ast.AstType ty]
           [source : ownership.OwnershipSource (tc-ownership-source-copy source)]
           (match sink
             [(TcSelectedSink.Query)
@@ -16826,7 +16790,7 @@
           [(TcSelectedGated.Ok checks sink)
             (tc-selected-after-checks
               checks
-              (tc-global-shared-view syntax)
+              syntax
               (tc-ownership-source-copy source)
               ;; The owner place or token is consumed (moved) by the call.
               (let
@@ -16836,7 +16800,7 @@
                     (tc-selected-unrepresented (ResultTcType.Ok ty) next)]
                   [(TcSelectedOccurrence.Selected child)
                     (match (tc-selected-publish-call
-                      (ResultTcType.Ok (tc-global-shared-view ty))
+                      (ResultTcType.Ok ty)
                       (typed.TypedCallKind.Declared key)
                       fn-ty
                       typed.TypedSyntax.Generated
@@ -16914,11 +16878,7 @@
             "typecheck: try requires enclosing Result-like function"
             next)]
         [(ResultTcType.Ok return-ty)
-          (match (tc-try-query
-            ctx
-            (tc-global-shared-view operand-ty)
-            (tc-global-shared-view return-ty)
-            TcTryEarlyExitAllowed)
+          (match (tc-try-query ctx operand-ty return-ty TcTryEarlyExitAllowed)
             [(TcTryQueryIncompatible _ _ reason)
               (TcSelectedResult.Err
                 (tc-try-incompatibility-message reason)
@@ -16930,8 +16890,7 @@
                     [carrier-regions : TcNameIdList
                       (tc-type-outer-regions (& operand-ty))]
                     [error-ty : ast.AstType
-                      (tc-result-info-err-type
-                        (tc-global-shared-view operand-info))]
+                      (tc-result-info-err-type operand-info)]
                     (if (tc-early-exit-allocated-payload? (& error-ty))
                       (tc-type-collect-regions-into error-ty carrier-regions)
                       (tc-type-collect-regions (& error-ty))))]
@@ -16999,20 +16958,18 @@
     [ok-ty : ast.AstType
       (tc-tag-regions
         (tc-type-outer-regions (& operand-ty))
-        (tc-result-info-ok-type (tc-global-shared-view operand-info)))]
+        (tc-result-info-ok-type operand-info))]
     (match operand
       [(TcSelectedOccurrence.Unrepresented)
         (TcSelectedResult.Ok ok-ty TcSelectedOccurrence.Unrepresented sink)]
       [(TcSelectedOccurrence.Selected value)
         (let
           [result? : bool
-            (match (tc-result-info-kind (tc-global-shared-view operand-info))
+            (match (tc-result-info-kind operand-info)
               [(TcTryResult) true]
               [(TcTryOption) false])]
-          [err-ty : ast.AstType
-            (tc-result-info-err-type (tc-global-shared-view operand-info))]
-          [return-err-ty : ast.AstType
-            (tc-result-info-err-type (tc-global-shared-view return-info))]
+          [err-ty : ast.AstType (tc-result-info-err-type operand-info)]
+          [return-err-ty : ast.AstType (tc-result-info-err-type return-info)]
           [enum-name : i64
             (match (& operand-info)
               [(TcResultInfo _ name _ _ _ _) name])]
@@ -17020,12 +16977,12 @@
             (tc-selected-variant
               ctx
               enum-name
-              (tc-result-info-ok-id (tc-global-shared-view operand-info)))]
+              (tc-result-info-ok-id operand-info))]
           [err-variant : TcSelectedVariant
             (tc-selected-variant
               ctx
               enum-name
-              (tc-result-info-err-id (tc-global-shared-view operand-info)))]
+              (tc-result-info-err-id operand-info))]
           ;; A payload-free `Ok*` yields `unit` (#8563): its arm binds nothing.
           [ok-payload? : bool
             (match (csym.compiler-registries-variant-fields-indexed
@@ -17033,7 +16990,7 @@
               (tc-source-variant-handle-for-enum-id-or
                 ctx
                 enum-name
-                (tc-result-info-ok-id (tc-global-shared-view operand-info))
+                (tc-result-info-ok-id operand-info)
                 (csym.compiler-symbols-missing-handle)))
               [(parser.ResultAstTypeList.Ok fields)
                 (> (ast.ast-type-list-len (& fields)) 0)]
@@ -17074,14 +17031,8 @@
             (and
               result?
               (or
-                (not
-                  (tc-selected-call-param-type-ok?
-                    ctx
-                    (tc-global-shared-view err-ty)))
-                (not
-                  (tc-selected-call-param-type-ok?
-                    ctx
-                    (tc-global-shared-view return-err-ty))))))
+                (not (tc-selected-call-param-type-ok? ctx err-ty))
+                (not (tc-selected-call-param-type-ok? ctx return-err-ty)))))
             (TcSelectedResult.Ok ok-ty TcSelectedOccurrence.Unrepresented sink)
             (match sink
               [(TcSelectedSink.Query)
@@ -17092,7 +17043,7 @@
               [(TcSelectedSink.Capture store lease bindings)
                 (match (tc-selected-scrutinee-binder!
                   ctx
-                  (tc-global-shared-view operand-ty)
+                  operand-ty
                   value
                   (& source)
                   store
@@ -17239,7 +17190,7 @@
             lease
             (&
               (if result?
-                (tc-global-shared-view err-ty)
+                err-ty
                 ast.AstType.Unit))
             (& source))
             [(TcSelectedSyntheticBinder.Ok id) id]
@@ -17304,7 +17255,7 @@
               (ast.ast-ty-func params (& return-ty)))
             (ast.ast-ty-func (ast.ast-type-list-new) (& return-ty)))]
         (match (tc-selected-publish-call
-          (ResultTcType.Ok (tc-global-shared-view return-ty))
+          (ResultTcType.Ok return-ty)
           typed.TypedCallKind.Construct
           signature
           typed.TypedSyntax.Generated
@@ -17688,9 +17639,7 @@
                               (tc-selected-canonical-type
                                 ctx
                                 (tc-type-strip-region-ref (& element-ty)))
-                              (tc-selected-canonical-type
-                                ctx
-                                (tc-global-shared-view value-ty)))
+                              (tc-selected-canonical-type ctx value-ty))
                               (if tc-atomic-arena-owner-seen?
                                 (let
                                   [owners : TcNameIdList
@@ -18083,8 +18032,7 @@
           (&mut bindings)
           (& outer)
           (array-ref captures index).slot
-          (owned_view.compiler-owned-reference-shared-view
-            (& (array-ref capture-types index)))
+          (deref (& (array-ref capture-types index)))
           typed.TypedBinderKind.Capture
           source)
           [(TcSelectedBinderLookup.Ok found)
@@ -18145,7 +18093,7 @@
                       ctx
                       inner-env
                       body-id
-                      (tc-global-shared-view ret)
+                      ret
                       (tc-ownership-source-copy source)
                       (TcSelectedSink.Capture store lease (&mut bindings))))]))]
           [_macro-unsafe-restore : unit
@@ -18181,10 +18129,7 @@
                         (TcSelectedLambdaInferred.Done
                           (TcSelectedLambdaBody.Err message))]
                       [(TcMaybeString.No)
-                        (match (typed.typed-type-add!
-                          store
-                          lease
-                          (tc-global-shared-view return-ty))
+                        (match (typed.typed-type-add! store lease return-ty)
                           [(typed.TypedTypeIdResult.Ok return-id)
                             (TcSelectedLambdaInferred.Root
                               id
@@ -18268,12 +18213,7 @@
     (set! index 0)
     (while (< index (array-length capture-types))
       (when
-        (tc-type-pred-any?
-          (&
-            (owned_view.compiler-owned-reference-shared-view
-              (& (array-ref capture-types index))))
-          3
-          0)
+        (tc-type-pred-any? (& (deref (& (array-ref capture-types index)))) 3 0)
         (set! mutable? true))
       (set! index (+ index 1)))
     (cond [once? 2] [mutable? 1] [else 0])))
@@ -18877,9 +18817,7 @@
     [index : i64 0]
     (while (and plain? (< index (array-length capture-types)))
       (let
-        [capture-type : ast.AstType
-          (owned_view.compiler-owned-reference-shared-view
-            (& (array-ref capture-types index)))]
+        [capture-type : ast.AstType (deref (& (array-ref capture-types index)))]
         (when
           (or
             (not (tc-type-copyable-ref? ctx (& capture-type)))
@@ -18906,13 +18844,9 @@
         (when
           (or
             (tc-type-contains-reference?
-              (&
-                (owned_view.compiler-owned-reference-shared-view
-                  (& (array-ref capture-types index)))))
+              (& (deref (& (array-ref capture-types index)))))
             (tc-type-contains-any-region
-              (&
-                (owned_view.compiler-owned-reference-shared-view
-                  (& (array-ref capture-types index))))))
+              (& (deref (& (array-ref capture-types index))))))
           (set! references? true))
         (set! index (+ index 1)))
       (ResultTcUnit.Err
@@ -18999,10 +18933,7 @@
       (match (tc-selected-op!
         store
         lease
-        (&
-          (ast.ast-ty-ref
-            capture.name
-            (& (tc-borrow-referent-type (tc-global-shared-view ty)))))
+        (& (ast.ast-ty-ref capture.name (& (tc-borrow-referent-type ty))))
         (typed.TypedOperation.Borrow false)
         (__tl_make-array formed)
         source)
@@ -19034,9 +18965,7 @@
     [index : i64 0]
     (while (< index (array-length capture-types))
       (let
-        [capture-type : ast.AstType
-          (owned_view.compiler-owned-reference-shared-view
-            (& (array-ref capture-types index)))]
+        [capture-type : ast.AstType (deref (& (array-ref capture-types index)))]
         (tc-selected-types-push!
           (&mut out)
           (if (array-ref kept index)
@@ -19091,8 +19020,7 @@
                 store
                 lease
                 (& (array-ref captures index))
-                (owned_view.compiler-owned-reference-shared-view
-                  (& (array-ref capture-types index)))
+                (deref (& (array-ref capture-types index)))
                 false
                 (& source))
               (tc-selected-op!
@@ -19245,12 +19173,12 @@
                     (& source))
                     [(TcSelectedPatternResult.Ok read)
                       (TcSelectedResult.Ok
-                        (tc-global-shared-view closure-ty)
+                        closure-ty
                         (TcSelectedOccurrence.Selected read)
                         (TcSelectedSink.Capture store lease bindings))]
                     [(TcSelectedPatternResult.Unsupported)
                       (tc-selected-unrepresented
-                        (ResultTcType.Ok (tc-global-shared-view closure-ty))
+                        (ResultTcType.Ok closure-ty)
                         (TcSelectedSink.Capture store lease bindings))]
                     [(TcSelectedPatternResult.Err message)
                       (TcSelectedResult.Err
@@ -19420,9 +19348,7 @@
                           (& source)
                           published)
                         published))
-                    (tc-selected-unrepresented
-                      (ResultTcType.Ok (tc-global-shared-view ty))
-                      next))])))]
+                    (tc-selected-unrepresented (ResultTcType.Ok ty) next))])))]
         [_ (tc-selected-unrepresented (ResultTcType.Ok ty) sink)])]))
 
 (define (tc-infer-selected-tuple-items
@@ -19540,7 +19466,7 @@
       (match (tc-struct-get-result-type-id
         ctx
         (TcMaybeTypeEnv.Some env)
-        (tc-global-shared-view receiver-ty)
+        receiver-ty
         field)
         [(ResultTcType.Err message) (TcSelectedResult.Err message next)]
         [(ResultTcType.Ok ty)
@@ -19854,7 +19780,7 @@
       (match (tc-resolve-type-ref ctx (& first))
         [(ast.AstType.MutRef _ inner) (tc-context-type-get ctx inner)]
         [(ast.AstType.Ref _ inner) (tc-context-type-get ctx inner)]
-        [_ (tc-global-shared-view first)])]
+        [_ first])]
     (cond
       [(= mode 3) (ast.AstMaybeType.Some ast.AstType.I64)]
       [(= mode 4)
@@ -20682,7 +20608,7 @@
       (tc-selected-holding-type? ctx (& resolved))
       (tc-selected-loan-array? ctx (& resolved))
       (let
-        [resolved : ast.AstType (tc-global-shared-view resolved)]
+        [resolved : ast.AstType resolved]
         (match (& resolved)
           [(or (ast.AstType.Ref lifetime _) (ast.AstType.MutRef lifetime _))
             (and
@@ -20773,7 +20699,7 @@
   [out : TcNameIdList]) : TcNameIdList
   (let
     [resolved : ast.AstType (tc-resolve-type ctx ty)]
-    (match (tc-global-shared-view resolved)
+    (match resolved
       [(ast.AstType.MutRef _ inner)
         (tc-type-collect-reference-lifetimes-into (ast.ty-node-get inner) out)]
       [(ast.AstType.Ref _ inner)
@@ -20841,7 +20767,7 @@
     [lifetimes : ast.AstLifetimeList
       (let
         [params : ast.AstTypeList (tc-global-shared-view params)]
-        [ret : ast.AstType (tc-global-shared-view ret)]
+        [ret : ast.AstType ret]
         (tc-name-id-list-to-lifetime-list
           (tc-type-collect-reference-lifetimes-into
             ret
@@ -20864,10 +20790,7 @@
             ctx
             (tc-selected-canonical-type
               ctx
-              (tc-selected-signature-arena-erase
-                ctx
-                (& arena-regions)
-                (tc-global-shared-view ret))))
+              (tc-selected-signature-arena-erase ctx (& arena-regions) ret)))
           (tc-selected-view-type? ctx (& (tc-resolve-type-ref ctx (& ret))))))]
     ;; A parameter's region tag is the graph's as for any value: dropped on a
     ;; Copy one, a view of a move-only one.
@@ -21059,7 +20982,7 @@
           (&
             (match (& fn-ty)
               [(ast.AstType.Func _ ret) (ast.ty-node-get ret)]
-              [_ (tc-global-shared-view fn-ty)]))
+              [_ fn-ty]))
           raw-name)]
       [(ResultTcType.Err _) false])))
 
@@ -21110,7 +21033,7 @@
   (match (tc-resolve-type-ref ctx (& ty))
     [(ast.AstType.Region region inner)
       (if (let
-        [owner : ast.AstType (tc-global-shared-view owner)]
+        [owner : ast.AstType owner]
         [lifetime : i64 region]
         (match owner
           [(ast.AstType.StructArgs _ lifetimes)
@@ -21162,7 +21085,7 @@
     intern
     bind)
   (tc-selected-publish-call
-    (ResultTcType.Ok (tc-global-shared-view ty))
+    (ResultTcType.Ok ty)
     typed.TypedCallKind.Construct
     (ast.ast-ty-func (ast.ast-type-list-new) ty)
     syntax
@@ -21855,11 +21778,11 @@
                       ctx
                       env
                       (tc-global-shared-view expr)
-                      (tc-global-shared-view ty)))
+                      ty))
                   (tc-selected-arena-handle-from-borrow
                     ctx
                     arg-id
-                    (tc-global-shared-view ty)
+                    ty
                     (& source)
                     (tc-selected-publish-borrow
                       (ast.ast-ty-ref
@@ -22973,11 +22896,7 @@
     lease
     intern
     bind)
-  (match (tc-expr-with-expected-or-actual-id
-    ctx
-    env
-    arg-id
-    (tc-global-shared-view want))
+  (match (tc-expr-with-expected-or-actual-id ctx env arg-id want)
     [(ResultTcType.Err message) (TcSelectedResult.Err message sink)]
     [(ResultTcType.Ok ty)
       (let
@@ -23077,7 +22996,7 @@
           ctx
           env
           (tc-global-shared-view arg)
-          (tc-global-shared-view want))
+          want)
           [(ResultTcType.Err message) (TcSelectedResult.Err message sink)]
           [(ResultTcType.Ok ty)
             (set! tc-call-temporary-borrow-typed true)
@@ -23102,7 +23021,7 @@
                       operand-id
                       (tc-call-temporary-referent-hint
                         ctx
-                        (tc-global-shared-view want)
+                        want
                         (tc-context-expr-get ctx operand-id))
                       source
                       (TcSelectedSink.Capture store lease bindings))
@@ -23416,8 +23335,7 @@
                 ;; read as `clone` reads its operand
                 ;; (`tc-infer-selected-read`).
                 (let
-                  [arg-source : ownership.OwnershipSource
-                    (tc-global-shared-view source)]
+                  [arg-source : ownership.OwnershipSource source]
                   [route : i64
                     (match want
                       [(ast.AstType.Ref _ _)
@@ -23645,7 +23563,7 @@
                   env
                   arg-id
                   (tc-global-shared-view arg)
-                  (tc-global-shared-view want)))
+                  want))
                 [(Ok effective) effective]
                 [(Err message)
                   (return
@@ -23759,12 +23677,7 @@
                     got)]
                 [(Err message)
                   (return (TcSelectedCallArgsResult.Err message sink))])]
-            (match (tc-match-call-type-for-expected
-              ctx
-              env
-              (& arg)
-              (tc-global-shared-view got)
-              (tc-global-shared-view want))
+            (match (tc-match-call-type-for-expected ctx env (& arg) got want)
               [(TcInferredTypeMatch.Compatible _) unit]
               [(TcInferredTypeMatch.Mismatch actual)
                 (return
@@ -23792,17 +23705,14 @@
               (tc-global-shared-view func)
               (tc-global-shared-view effective)
               index
-              (Some (tc-global-shared-view got))
+              (Some got)
               foreign?)
             (when
               (and
                 (tc-type-contains-any-region (& got))
                 (not allow-region-args)
                 (not (tc-type-contains-any-region (& want)))
-                (not
-                  (tc-type-regions-all-atomic-arena-owners?
-                    env
-                    (tc-global-shared-view got)))
+                (not (tc-type-regions-all-atomic-arena-owners? env got))
                 (not (tc-type-regions-all-scratch? (& got)))
                 (not (tc-active-region-by-value-arg? ctx env spawn? (& got)))
                 (not (tc-type-contains-reference? (& got)))
@@ -23849,9 +23759,7 @@
               join-operands?
               (tc-type-join-regions-into! env constructed (& got)))
             (when
-              (and
-                collect-owners?
-                (tc-formal-reaches-bare-arena? ctx (tc-global-shared-view want)))
+              (and collect-owners? (tc-formal-reaches-bare-arena? ctx want))
               (tc-call-collect-owners! ctx env arg-id (& got) summary))
             ;; An argument holding an arena (through fields, elements or
             ;; references) is a use of it (#11467).
@@ -23867,9 +23775,7 @@
                   (tc-arena-type-owner ctx env (& got)))))
             (when
               (= index send-index)
-              (set!
-                summary.send-type
-                (ast.AstMaybeType.Some (tc-global-shared-view got))))
+              (set! summary.send-type (ast.AstMaybeType.Some got)))
             (when
               invalidates?
               (ast.ast-type-list-push
@@ -24162,7 +24068,7 @@
   ;; enum's variant; the callee node is retargeted before the call's target is
   ;; resolved, as legacy typing does.
   (match (let
-    [expected : ast.AstMaybeType (tc-global-shared-view expected)]
+    [expected : ast.AstMaybeType expected]
     (match expected
       [(ast.AstMaybeType.No) ResultTcUnit.Ok]
       [(ast.AstMaybeType.Some want)
@@ -25623,7 +25529,7 @@
               [(ast.AstType.Region _ _) true]
               [_ false])
             (not global?)
-            (match (tc-global-shared-view expected)
+            (match expected
               [(ast.AstMaybeType.Some want)
                 (tc-selected-view-move-out? ctx env (& want) (& actual))]
               [(ast.AstMaybeType.No) false]))
@@ -25698,21 +25604,17 @@
                                       (ResultTcType.Ok owned)
                                       after)])])])]))]))))
         (match (match expected
-          [(ast.AstMaybeType.No)
-            (ResultTcType.Ok (tc-global-shared-view actual))]
+          [(ast.AstMaybeType.No) (ResultTcType.Ok actual)]
           [(ast.AstMaybeType.Some want)
             (tc-expr-result-with-expected-or-actual
               ctx
               env
               want
               false
-              (ResultTcType.Ok (tc-global-shared-view actual)))])
+              (ResultTcType.Ok actual))])
           [(ResultTcType.Err message) (TcSelectedResult.Err message sink)]
           [(ResultTcType.Ok ty)
-            (if (not
-              (tc-selected-same-type?
-                (tc-global-shared-view actual)
-                (tc-global-shared-view ty)))
+            (if (not (tc-selected-same-type? actual ty))
               ;; A branded arena owner erased into a bare `Arena` (a bare field
               ;; or binding) is read whole, which moves the owner (#8172), and
               ;; cast to the bare handle; a scalar is read and widened. Any
@@ -25720,8 +25622,8 @@
               ;; before it can be represented.
               (if (or
                 (let
-                  [actual : ast.AstType (tc-global-shared-view actual)]
-                  [ty : ast.AstType (tc-global-shared-view ty)]
+                  [actual : ast.AstType actual]
+                  [ty : ast.AstType ty]
                   (and
                     (tc-arena-type? ctx (& actual))
                     (not (tc-type-copyable-ref? ctx (& actual)))
@@ -25742,7 +25644,7 @@
                   env
                   name
                   syntax
-                  (ast.AstMaybeType.Some (tc-global-shared-view actual))
+                  (ast.AstMaybeType.Some actual)
                   source
                   sink)
                   [(TcSelectedResult.Ok _ occurrence next)
@@ -25856,8 +25758,8 @@
                                       (& binder-ty))
                                     0)
                                     binder-ty
-                                    (tc-global-shared-view ty)))
-                                (tc-global-shared-view ty)))
+                                    ty))
+                                ty))
                             syntax
                             source
                             (typed.TypedOperation.Read binder)
@@ -26191,10 +26093,7 @@
             (set! index (+ index 1))))
         (match (if (>= found 0)
           (typed.typed-binder-at! store lease found)
-          (match (typed.typed-type-add!
-            store
-            lease
-            (tc-global-shared-view type))
+          (match (typed.typed-type-add! store lease type)
             [(typed.TypedTypeIdResult.Err error)
               (typed.TypedBinderResult.Err error)]
             [(typed.TypedTypeIdResult.Ok type-id)
@@ -26435,7 +26334,7 @@
                       (& (tc-type-strip-region-ref (& base)))
                       index)
                       [(ResultTcType.Ok element) element]
-                      [(ResultTcType.Err _) (tc-global-shared-view type)]))
+                      [(ResultTcType.Err _) type]))
                   base-place
                   (typed.TypedProjectionKind.TupleElement index)
                   source
@@ -26498,7 +26397,7 @@
               (tc-struct-get-selected-id
                 ctx
                 (TcMaybeTypeEnv.Some env)
-                (tc-global-shared-view container)
+                container
                 field)])
             [(ResultTcField.Err message)
               (TcSelectedPlaceResult.Err message sink)]
@@ -26520,7 +26419,7 @@
                       (tc-resolve-type
                         ctx
                         (tc-selected-referent-ref ctx (& resolved))))
-                    (tc-global-shared-view resolved))]
+                    resolved)]
                 [owner : i64
                   (match (& selected.identity)
                     [(TcFieldIdentity.Nominal owner _) owner]
@@ -26535,13 +26434,12 @@
                     (&
                       (tc-type-strip-region
                         (tc-resolve-type-ref ctx (& container)))))
-                    [(ast.AstMaybeType.Some _)
-                      (tc-global-shared-view selected.type)]
+                    [(ast.AstMaybeType.Some _) selected.type]
                     [(ast.AstMaybeType.No)
                       (match (tc-struct-get-result-type-id
                         ctx
                         (TcMaybeTypeEnv.Some env)
-                        (tc-global-shared-view base)
+                        base
                         field)
                         [(ResultTcType.Ok ty) ty]
                         [(ResultTcType.Err _) ast.AstType.Never])])]
@@ -26549,7 +26447,7 @@
                   (< owner 0)
                   (not
                     (let
-                      [resolved : ast.AstType (tc-global-shared-view base)]
+                      [resolved : ast.AstType base]
                       (match resolved
                         [(ast.AstType.Struct _) true]
                         [(ast.AstType.StructArgs _ _) true]
@@ -26940,7 +26838,7 @@
                       TcSelectedPlace.Unrepresented
                       next)
                     (match (tc-selected-publish
-                      (ResultTcType.Ok (tc-global-shared-view ty))
+                      (ResultTcType.Ok ty)
                       typed.TypedSyntax.Generated
                       (& source)
                       (typed.TypedOperation.Primitive
@@ -26988,10 +26886,7 @@
                 (ResultTcType.Err (tc-global-shared-view message))))
             (TcSelectedPlaceResult.Err message next)]
           [(TcSelectedPlaceResult.Ok type place next)
-            (tc-body-type-fact-record!
-              (tc-context-body-state ctx)
-              id
-              (tc-global-shared-view type))
+            (tc-body-type-fact-record! (tc-context-body-state ctx) id type)
             (when
               (> tc-checked-expr-type-fact-recording-jobs 0)
               (tc-checked-expr-type-fact-record! ctx id -1 (& type)))
@@ -27001,7 +26896,7 @@
                 ctx
                 env
                 id
-                (ResultTcType.Ok (tc-global-shared-view type))))
+                (ResultTcType.Ok type)))
             (TcSelectedPlaceResult.Ok type place next)]))]))
 
 (define (tc-infer-selected-place-node
@@ -27284,10 +27179,7 @@
                       lease
                       (& id)
                       (& place-type)))
-                  (tc-selected-view-binder-type?
-                    ctx
-                    env
-                    (tc-global-shared-view place-type)))
+                  (tc-selected-view-binder-type? ctx env place-type))
                   (let
                     [referent : ast.AstType
                       (tc-resolve-type
@@ -27899,9 +27791,7 @@
         [(ast.AstType.Box inner)
           (let
             [contents : ast.AstType
-              (tc-project-from-region-container
-                (tc-global-shared-view type)
-                (ast.ty-node-get inner))]
+              (tc-project-from-region-container type (ast.ty-node-get inner))]
             (match next
               [(TcSelectedSink.Capture store lease bindings)
                 (let
@@ -28173,7 +28063,7 @@
                     (match (let
                       [regions : (__tl_dyn-array i64)
                         (typed.typed-arena-regions-copy (& store))]
-                      [type : ast.AstType (tc-global-shared-view type)]
+                      [type : ast.AstType type]
                       (match (& type)
                         [(ast.AstType.Region region _)
                           (if (tc-selected-arena-region-in?
@@ -28274,7 +28164,7 @@
         lease
         (& id)
         (& indices)
-        (tc-global-shared-view syntax)
+        syntax
         (& source))
         [(TcSelectedFormPlace.Err error)
           (tc-selected-failed error store lease bindings)]
@@ -28867,9 +28757,7 @@
               [(ast.AstType.Array _ _) true]
               [(ast.AstType.DynArray _) true]
               [_ false])]
-          (match (tc-array-readable-receiver
-            ctx
-            (tc-global-shared-view container))
+          (match (tc-array-readable-receiver ctx container)
             [(ResultTcArrayReceiver.Err message)
               (TcSelectedPlaceResult.Err message sink)]
             [(ResultTcArrayReceiver.Ok receiver)
@@ -35277,8 +35165,7 @@
           (tc-topenv-membership-mark! topenv-state name-id)
           unit))
       (let
-        [next-env : TcTypeEnv
-          (tc-type-env-bind-node env name-id (tc-global-shared-view ty))]
+        [next-env : TcTypeEnv (tc-type-env-bind-node env name-id ty)]
         (if (tc-type-env-scoped-runtime-active? next-env)
           (let
             [_rest-env : TcTypeEnv env]
@@ -38277,7 +38164,7 @@
                 shadow-flags
                 name-id
                 next
-                (tc-global-shared-view ty)
+                ty
                 (tc-binding-unsafe-marker-head-id? rest-env name-id)
                 (let
                   [default-shadow : bool still-above]
@@ -41047,12 +40934,7 @@
   [message : String]) : ResultTcUnit
   (let
     [got : ast.AstType
-      (try
-        (tc-expr-with-expected-or-actual-id
-          ctx
-          env
-          expr-id
-          (tc-global-shared-view expected)))]
+      (try (tc-expr-with-expected-or-actual-id ctx env expr-id expected))]
     (tc-expect
       (& (tc-resolve-type ctx got))
       (& expected)
@@ -41158,8 +41040,7 @@
                   end-box
                   true
                   "foreach"))]
-            [body-env : TcTypeEnv
-              (tc-bind-id env index (tc-global-shared-view resolved-index-ty))]
+            [body-env : TcTypeEnv (tc-bind-id env index resolved-index-ty)]
             [body-ty
               (try
                 (tc-semantic-spmd
@@ -41260,8 +41141,7 @@
                   end-box
                   true
                   "spmd-reduce"))]
-            [value-env : TcTypeEnv
-              (tc-bind-id env index (tc-global-shared-view resolved-index-ty))]
+            [value-env : TcTypeEnv (tc-bind-id env index resolved-index-ty)]
             [result-ty
               (try
                 (tc-spmd-reduce-init-value-type
@@ -41311,13 +41191,9 @@
                   end-box
                   true
                   "spmd-scan"))]
-            [value-env : TcTypeEnv
-              (tc-bind-id env index (tc-global-shared-view resolved-index-ty))]
+            [value-env : TcTypeEnv (tc-bind-id env index resolved-index-ty)]
             [body-env : TcTypeEnv
-              (tc-bind-id
-                value-env
-                prefix
-                (tc-global-shared-view resolved-prefix-ty))]
+              (tc-bind-id value-env prefix resolved-prefix-ty)]
             [_
               (try
                 (tc-spmd-scan-init-value-type
@@ -41680,7 +41556,7 @@
           start-box
           end-box
           init-box
-          (ast.AstMaybeType.Some (tc-global-shared-view ty))
+          (ast.AstMaybeType.Some ty)
           source
           sink)
           [(TcSelectedSpmdHeads.Done result) result]
@@ -41701,7 +41577,7 @@
                     ctx
                     body-env
                     value-box
-                    (ast.AstMaybeType.Some (tc-global-shared-view ty))
+                    (ast.AstMaybeType.Some ty)
                     source
                     after))
                   [(TcSelectedResult.Err message done)
@@ -41751,7 +41627,7 @@
       start-box
       end-box
       init-box
-      (ast.AstMaybeType.Some (tc-global-shared-view resolved-slot))
+      (ast.AstMaybeType.Some resolved-slot)
       (& source)
       sink)
       [(TcSelectedSpmdHeads.Done result) result]
@@ -41775,7 +41651,7 @@
                 (ast.AstMaybeType.Some
                   (if compact?
                     ast.AstType.Bool
-                    (tc-global-shared-view resolved-slot)))
+                    resolved-slot))
                 (& source)
                 after))
               [(TcSelectedResult.Err message done)
@@ -41976,7 +41852,7 @@
           ctx
           env
           start-box
-          (ast.AstMaybeType.Some (tc-global-shared-view resolved))
+          (ast.AstMaybeType.Some resolved)
           (& source)
           sink)
           [(TcSelectedResult.Err message next)
@@ -41986,7 +41862,7 @@
               ctx
               env
               end-box
-              (ast.AstMaybeType.Some (tc-global-shared-view resolved))
+              (ast.AstMaybeType.Some resolved)
               (& source)
               after-start)
               [(TcSelectedResult.Err message next)
@@ -42039,7 +41915,7 @@
         inner-end
         body-box)
       (match (let
-        [source : ownership.OwnershipSource (tc-global-shared-view source)]
+        [source : ownership.OwnershipSource source]
         [bounds : (__tl_dyn-array i64) (__tl_make-array i64 4)]
         (set! (array-ref bounds 0) outer-start)
         (set! (array-ref bounds 1) outer-end)
@@ -42365,7 +42241,7 @@
                           TcSelectedOccurrence.Unrepresented
                           done)
                         (tc-selected-publish
-                          (ResultTcType.Ok (tc-global-shared-view ty))
+                          (ResultTcType.Ok ty)
                           typed.TypedSyntax.Generated
                           source
                           (typed.TypedOperation.Primitive
@@ -42382,7 +42258,7 @@
                                 result-id)]
                             [(TcSelectedOccurrence.Unrepresented) unit])
                           (match (tc-selected-publish
-                            (ResultTcType.Ok (tc-global-shared-view ty))
+                            (ResultTcType.Ok ty)
                             syntax
                             source
                             typed.TypedOperation.Sequence
@@ -44092,7 +43968,7 @@
                         (= (array-ref (deref cache-ptr).unsafe-flags slot) 1))
                       false)]
                   (tc-semantic-observe-persistent-reference! env head)
-                  (tc-poison-observation-note! (tc-global-shared-view found-ty))
+                  (tc-poison-observation-note! found-ty)
                   (return (Ok found-ty found-unsafe)))
                 (set! head -1)))
             (let
@@ -44115,7 +43991,7 @@
                         (= (array-ref (deref cache-ptr).unsafe-flags index) 1))
                       false)]
                   (tc-semantic-observe-persistent-reference! env head)
-                  (tc-poison-observation-note! (tc-global-shared-view found-ty))
+                  (tc-poison-observation-note! found-ty)
                   (return (Ok found-ty found-unsafe)))
                 (if (unsafe
                   (deref cache-ptr).partial)
@@ -44140,7 +44016,7 @@
                     lookup-id)
                   false)]
               (tc-semantic-observe-persistent-reference! env head)
-              (tc-poison-observation-note! (tc-global-shared-view found-ty))
+              (tc-poison-observation-note! found-ty)
               (return (Ok found-ty found-unsafe)))
             (set! head (tc-type-env-binding-parent-at binding-ptr))))))
     (Err
@@ -47119,10 +46995,10 @@
   (match ty
     [(or (Region _ inner) (Invalidate _ inner))
       (tc-type-strip-region (ast.ty-node-get inner))]
-    [_ (owned_view.compiler-owned-reference-shared-view ty)]))
+    [_ (deref ty)]))
 
 (define (tc-type-strip-region [ty : ast.AstType]) : ast.AstType
-  (match (tc-global-shared-view ty)
+  (match ty
     [(or (Region _ inner) (Invalidate _ inner))
       (tc-type-strip-region (ast.ty-node-get inner))]
     ;; An `:invalidate` parameter wrapper is structurally its inner type; code
@@ -47955,7 +47831,7 @@
       [parameter : i64
         (let
           [params : ast.AstParamList (tc-global-shared-view params)]
-          [ret : ast.AstType (tc-global-shared-view ret)]
+          [ret : ast.AstType ret]
           [allowed : TcNameIdList
             (tc-param-list-reference-return-lifetimes-at ctx (& params) 0 Nil)]
           [cursor : TcNameIdList
@@ -53589,7 +53465,7 @@
         ty))))
 
 (define (tc-resolve-type-ref [ctx : TcContext] [ty : (& ty ast.AstType)]) : ast.AstType
-  (tc-resolve-type ctx (owned_view.compiler-owned-reference-shared-view ty)))
+  (tc-resolve-type ctx (deref ty)))
 
 (define (tc-resolve-type [ctx : TcContext] [ty : ast.AstType]) : ast.AstType
   ;; Concrete leaves return directly from this match. Keep that hot path free
@@ -53917,7 +53793,7 @@
             name)
           name
           (ast.ty-node-lifetimes lifetimes))
-        (tc-global-shared-view ty))]
+        ty)]
     [(Var name)
       (let
         [state : TcTypeResolutionCacheState
@@ -54394,7 +54270,7 @@
                 "typecheck: lifetime `"
                 (tc-lifetime-name-render lifetime)
                 "` is invalidated by more than one parameter"))]
-          [(tc-type-contains-region (tc-global-shared-view ret) lifetime)
+          [(tc-type-contains-region ret lifetime)
             (set!
               failure
               (str_cat.str-cat
@@ -54601,7 +54477,7 @@
         [(CFunc signature _)
           (let
             [shape : ast.AstType (tc-context-type-get ctx signature)]
-            [_ (try (tc-check-extern-c-abi ctx (tc-global-shared-view shape)))]
+            [_ (try (tc-check-extern-c-abi ctx shape))]
             (tc-source-type-policy-ok ctx (& shape)))]
         [(Func args ret)
           (tc-source-function-type-policy-ok ctx args (ast.ty-node-get ret))]
@@ -55532,7 +55408,7 @@
             (try
               (tc-source-invalidate-lifetimes-policy-ok
                 (tc-param-list-invalidate-lifetimes (& signature-params))
-                (tc-global-shared-view signature-ret)))]
+                signature-ret))]
           [_
             (try
               (tc-reference-return-policy-ok ctx signature-params signature-ret))]
@@ -57411,6 +57287,11 @@
                 env
                 actual-lifetime
                 expected-lifetime)
+              (not
+                (tc-mut-region-into-arena?
+                  env
+                  expected-lifetime
+                  actual-lifetime))
               (tc-type-eq
                 (ast.ty-node-get expected-inner)
                 (ast.ty-node-get actual-inner)))]
@@ -57438,7 +57319,15 @@
                   env
                   expected-name
                   (& (ast.ty-node-lifetimes expected-lifetimes))
-                  (& (ast.ty-node-lifetimes actual-lifetimes))))]
+                  (& (ast.ty-node-lifetimes actual-lifetimes)))
+                (not
+                  (tc-nominal-mut-region-into-arena?
+                    ctx
+                    env
+                    expected-name
+                    (& (ast.ty-node-lifetimes expected-lifetimes))
+                    (& (ast.ty-node-lifetimes actual-lifetimes))
+                    0)))]
             [_ false])
           false)]
       [_ false])))
@@ -57771,8 +57660,8 @@
               [want-fn : ast.AstType (Func want-params want-ret)]
               [got-fn : ast.AstType (Func got-params got-ret)]
               (if (let
-                [want : ast.AstType (tc-global-shared-view want-fn)]
-                [got : ast.AstType (tc-global-shared-view got-fn)]
+                [want : ast.AstType want-fn]
+                [got : ast.AstType got-fn]
                 (match want
                   [(Func want-params _)
                     (match got
@@ -57916,47 +57805,351 @@
 ;; region -- a borrow of that arena's storage -- joins only with another arm of
 ;; the same region. A store or a growing push through the joined reference
 ;; would otherwise put arena storage into the place the other arm borrowed.
+;; The rule holds for a `&mut` anywhere in a joined value: through tuple,
+;; array, slice, and box elements, and through a nominal's lifetime argument
+;; that its declaration uses as a `&mut` region.
 (define (tc-mut-ref-join-referent-disagrees?
+  [ctx : TcContext]
   [env : TcTypeEnv]
   [a : (& a ast.AstType)]
   [b : (& b ast.AstType)]) : bool
-  (match (tc-type-strip-region (deref a))
-    [(MutRef a-region a-inner)
-      (match (tc-type-strip-region (deref b))
-        [(MutRef b-region b-inner)
-          (let
-            [a-tags : TcNameIdList
-              (tc-type-collect-names-into
-                0
-                (& (ast.ty-node-get a-inner))
-                2
-                Nil
-                Nil)]
-            [b-tags : TcNameIdList
-              (tc-type-collect-names-into
-                0
-                (& (ast.ty-node-get b-inner))
-                2
-                Nil
-                Nil)]
-            (or
-              (not
-                (tc-type-eq (ast.ty-node-get a-inner) (ast.ty-node-get b-inner)))
-              (not
-                (tc-name-id-list-empty?
-                  (tc-name-id-list-difference a-tags b-tags)))
-              (not
-                (tc-name-id-list-empty?
-                  (tc-name-id-list-difference b-tags a-tags)))
-              (if (or
-                (tc-selected-arena-region? env a-region)
-                (tc-selected-arena-region? env b-region))
+  (let
+    [a-ty : ast.AstType (tc-type-strip-region (deref a))]
+    [b-ty : ast.AstType (tc-type-strip-region (deref b))]
+    (match (& a-ty)
+      [(MutRef a-region a-inner)
+        (match (& b-ty)
+          [(MutRef b-region b-inner)
+            (let
+              [a-tags : TcNameIdList
+                (tc-type-collect-names-into
+                  0
+                  (& (ast.ty-node-get a-inner))
+                  2
+                  Nil
+                  Nil)]
+              [b-tags : TcNameIdList
+                (tc-type-collect-names-into
+                  0
+                  (& (ast.ty-node-get b-inner))
+                  2
+                  Nil
+                  Nil)]
+              (or
                 (not
-                  (and
-                    (= a-region b-region)
-                    (tc-selected-arena-region? env a-region)))
-                false)))]
-        [_ false])]
+                  (tc-type-eq
+                    (ast.ty-node-get a-inner)
+                    (ast.ty-node-get b-inner)))
+                (not
+                  (tc-name-id-list-empty?
+                    (tc-name-id-list-difference a-tags b-tags)))
+                (not
+                  (tc-name-id-list-empty?
+                    (tc-name-id-list-difference b-tags a-tags)))
+                (tc-mut-region-join-disagrees? env a-region b-region)))]
+          [_ false])]
+      [(Tuple a-elems)
+        (match (& b-ty)
+          [(Tuple b-elems)
+            (tc-mut-ref-join-type-list-disagrees? ctx env a-elems b-elems 0)]
+          [_ false])]
+      [(or (Array a-elem _) (DynArray a-elem) (Slice a-elem) (Box a-elem))
+        (match (& b-ty)
+          [(or (Array b-elem _) (DynArray b-elem) (Slice b-elem) (Box b-elem))
+            (tc-mut-ref-join-referent-disagrees?
+              ctx
+              env
+              (& (ast.ty-node-get a-elem))
+              (& (ast.ty-node-get b-elem)))]
+          [_ false])]
+      [(or (StructArgs a-name a-lifetimes) (EnumArgs a-name a-lifetimes)
+           (VarArgs a-name a-lifetimes))
+        (match (& b-ty)
+          [(or (StructArgs b-name b-lifetimes) (EnumArgs b-name b-lifetimes)
+               (VarArgs b-name b-lifetimes))
+            (tc-mut-ref-join-lifetime-args-disagree?
+              ctx
+              env
+              (match (& b-ty)
+                [(VarArgs _ _) true]
+                [_ false])
+              a-name
+              (& (ast.ty-node-lifetimes a-lifetimes))
+              (& (ast.ty-node-lifetimes b-lifetimes))
+              0)]
+          [_ false])]
+      [_ false])))
+
+;; The region rule for a `&mut` arm: an arena region joins only itself.
+(define (tc-mut-region-join-disagrees?
+  [env : TcTypeEnv]
+  [a-region : i64]
+  [b-region : i64]) : bool
+  (and
+    (!= a-region b-region)
+    (or (tc-mut-arena-region? env a-region) (tc-mut-arena-region? env b-region))))
+
+;; A `&mut` coerced into an arena region gives that arena's storage to the
+;; place it borrows: a growing push through it allocates there. Only a `&mut`
+;; of the same region coerces into one.
+(define (tc-mut-region-into-arena?
+  [env : TcTypeEnv]
+  [expected-region : i64]
+  [actual-region : i64]) : bool
+  (and
+    (!= expected-region actual-region)
+    (tc-mut-arena-region? env expected-region)))
+
+;; `tc-selected-arena-region?` for a `&mut` region. A `&mut` call argument's
+;; region is almost always the call temporary, which is never an arena's region;
+;; answering it without the environment walk keeps the rule off the hot path.
+(define (tc-mut-arena-region? [env : TcTypeEnv] [region : i64]) : bool
+  (and
+    (!= region (tc-call-temporary-lifetime-id))
+    (tc-selected-arena-region? env region)))
+
+;; `tc-mut-region-into-arena?` for a nominal's lifetime arguments that its
+;; declaration uses as a `&mut` region.
+(define (tc-nominal-mut-region-into-arena?
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [name-id : i64]
+  [expected : (& expected ast.AstLifetimeList)]
+  [actual : (& actual ast.AstLifetimeList)]
+  [index : i64]) : bool
+  (cond
+    [(or
+        (>= index (ast.ast-lifetime-list-len expected))
+        (>= index (ast.ast-lifetime-list-len actual)))
+      false]
+    [(and
+        (tc-mut-region-into-arena?
+          env
+          (ast.ast-lifetime-list-get expected index (ast.ast-lifetime-fallback))
+          (ast.ast-lifetime-list-get actual index (ast.ast-lifetime-fallback)))
+        (tc-nominal-lifetime-mut-region-at? ctx name-id index Nil))
+      true]
+    [else
+      (tc-nominal-mut-region-into-arena?
+        ctx
+        env
+        name-id
+        expected
+        actual
+        (+ index 1))]))
+
+(define (tc-mut-ref-join-type-list-disagrees?
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [a-types : i64]
+  [b-types : i64]
+  [index : i64]) : bool
+  (cond
+    [(or
+        (>= index (ast.ty-node-list-len a-types))
+        (>= index (ast.ty-node-list-len b-types)))
+      false]
+    [(tc-mut-ref-join-referent-disagrees?
+        ctx
+        env
+        (& (ast.ty-node-get (ast.ty-node-list-get a-types index)))
+        (& (ast.ty-node-get (ast.ty-node-list-get b-types index))))
+      true]
+    [else
+      (tc-mut-ref-join-type-list-disagrees? ctx env a-types b-types (+ index 1))]))
+
+;; A nominal's lifetime argument that its declaration uses as a `&mut` region
+;; (a type variable's, conservatively, every one) takes the `&mut` region rule.
+(define (tc-mut-ref-join-lifetime-args-disagree?
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [type-var? : bool]
+  [name-id : i64]
+  [a : (& a ast.AstLifetimeList)]
+  [b : (& b ast.AstLifetimeList)]
+  [index : i64]) : bool
+  (cond
+    [(or
+        (>= index (ast.ast-lifetime-list-len a))
+        (>= index (ast.ast-lifetime-list-len b)))
+      false]
+    [(and
+        (tc-mut-region-join-disagrees?
+          env
+          (ast.ast-lifetime-list-get a index (ast.ast-lifetime-fallback))
+          (ast.ast-lifetime-list-get b index (ast.ast-lifetime-fallback)))
+        (or
+          type-var?
+          (tc-nominal-lifetime-mut-region-at? ctx name-id index Nil)))
+      true]
+    [else
+      (tc-mut-ref-join-lifetime-args-disagree?
+        ctx
+        env
+        type-var?
+        name-id
+        a
+        b
+        (+ index 1))]))
+
+;; Whether nominal NAME-ID's lifetime parameter INDEX is, in its declaration,
+;; the region of a `&mut` or reaches one through a nested nominal. An unknown
+;; declaration answers yes; STACK cuts a recursive declaration's cycle.
+(define (tc-nominal-lifetime-mut-region-at?
+  [ctx : TcContext]
+  [name-id : i64]
+  [index : i64]
+  [stack : TcNameIdList]) : bool
+  (let
+    [handle : i64
+      (csym.compiler-symbols-lookup-type-id-or
+        (tc-context-symbols-ref (& ctx))
+        name-id
+        (csym.compiler-symbols-missing-handle))]
+    (cond
+      [(not (csym.compiler-symbols-handle-found? handle)) true]
+      [(tc-name-id-list-contains stack name-id) false]
+      [else
+        (let
+          [owner-ctx : TcContext
+            (tc-context-with-nominal-owner-index-module
+              ctx
+              (csym.compiler-symbol-handle-index handle))]
+          [inner-stack : TcNameIdList (tc-name-id-list-add stack name-id)]
+          (match (csym.compiler-symbols-decl-at-index
+            (tc-context-symbols owner-ctx)
+            (csym.compiler-symbol-handle-index handle))
+            [(Ok decl)
+              (match decl
+                [(DefStructLifetimes _ _ lifetimes _ _ fields)
+                  (if (>= index (tc-lifetime-list-count lifetimes))
+                    true
+                    (let
+                      [lifetime-id : i64
+                        (ast.ast-lifetime-list-get
+                          (& lifetimes)
+                          index
+                          (ast.ast-lifetime-fallback))]
+                      [found : bool false]
+                      (for [at (iterator.range 0 fields.len)]
+                        (match (ast.ast-field-def-list-get
+                          (& fields)
+                          at
+                          (ast.ast-field-def-fallback))
+                          [(Def _ ty _ _)
+                            (when
+                              (tc-type-lifetime-mut-region?
+                                owner-ctx
+                                (& ty)
+                                lifetime-id
+                                inner-stack)
+                              (set! found true))]))
+                      found))]
+                [(DefEnumLifetimes _ _ lifetimes _ variants)
+                  (if (>= index (tc-lifetime-list-count lifetimes))
+                    true
+                    (let
+                      [lifetime-id : i64
+                        (ast.ast-lifetime-list-get
+                          (& lifetimes)
+                          index
+                          (ast.ast-lifetime-fallback))]
+                      [found : bool false]
+                      (for [at (iterator.range 0 variants.len)]
+                        (match (ast.ast-variant-def-list-get
+                          (& variants)
+                          at
+                          (ast.ast-variant-def-fallback))
+                          [(Def _ payloads _)
+                            (when
+                              (tc-type-list-lifetime-mut-region?
+                                owner-ctx
+                                (ast.ty-node-list-intern
+                                  (& payloads.slots)
+                                  payloads.len)
+                                lifetime-id
+                                inner-stack)
+                              (set! found true))]))
+                      found))]
+                [_ true])]
+            [(Err _) true]))])))
+
+(define (tc-type-list-lifetime-mut-region?
+  [ctx : TcContext]
+  [types : i64]
+  [lifetime-id : i64]
+  [stack : TcNameIdList]) : bool
+  (let
+    [found : bool false]
+    (for [index (iterator.range 0 (ast.ty-node-list-len types))]
+      (when
+        (tc-type-lifetime-mut-region?
+          ctx
+          (& (ast.ty-node-get (ast.ty-node-list-get types index)))
+          lifetime-id
+          stack)
+        (set! found true)))
+    found))
+
+;; Whether LIFETIME-ID is the region of a `&mut` somewhere in TY. A declared
+;; field names a nominal as a type variable until it is resolved; one that stays
+;; a type variable answers yes.
+(define (tc-type-lifetime-mut-region?
+  [ctx : TcContext]
+  [ty : (& ty ast.AstType)]
+  [lifetime-id : i64]
+  [stack : TcNameIdList]) : bool
+  (match ty
+    [(or (Var _) (VarArgs _ _))
+      (let
+        [resolved : ast.AstType (tc-resolve-type ctx (deref ty))]
+        (match (& resolved)
+          [(VarArgs _ lifetimes)
+            (>= (tc-lifetime-list-index-of lifetimes lifetime-id 0) 0)]
+          [(Var _) false]
+          [_ (tc-type-lifetime-mut-region? ctx (& resolved) lifetime-id stack)]))]
+    [(MutRef lifetime inner)
+      (or
+        (= lifetime lifetime-id)
+        (tc-type-lifetime-mut-region?
+          ctx
+          (& (ast.ty-node-get inner))
+          lifetime-id
+          stack))]
+    [(Func params ret)
+      (or
+        (tc-type-list-lifetime-mut-region? ctx params lifetime-id stack)
+        (tc-type-lifetime-mut-region?
+          ctx
+          (& (ast.ty-node-get ret))
+          lifetime-id
+          stack))]
+    [(Tuple elems)
+      (tc-type-list-lifetime-mut-region? ctx elems lifetime-id stack)]
+    [(or (Ref _ inner) (Region _ inner) (Invalidate _ inner) (Array inner _)
+         (DynArray inner) (Slice inner) (Box inner) (Ptr inner) (MutPtr inner)
+         (CFunc inner _))
+      (tc-type-lifetime-mut-region?
+        ctx
+        (& (ast.ty-node-get inner))
+        lifetime-id
+        stack)]
+    [(or (EnumArgs name lifetimes) (StructArgs name lifetimes))
+      (let
+        [list : ast.AstLifetimeList (ast.ty-node-lifetimes lifetimes)]
+        [found : bool false]
+        (for [at (iterator.range 0 (ast.ast-lifetime-list-len (& list)))]
+          (when
+            (and
+              (=
+                (ast.ast-lifetime-list-get
+                  (& list)
+                  at
+                  (ast.ast-lifetime-fallback))
+                lifetime-id)
+              (tc-nominal-lifetime-mut-region-at? ctx name at stack))
+            (set! found true)))
+        found)]
     [_ false]))
 
 (define (tc-merge-branch-type-raw
@@ -57969,7 +58162,7 @@
     [(tc-never-type-ref? (& b)) (Ok a)]
     ;; A mutable reference keeps its referent and its arena region: the arms
     ;; must agree on both.
-    [(tc-mut-ref-join-referent-disagrees? env (& a) (& b))
+    [(tc-mut-ref-join-referent-disagrees? ctx env (& a) (& b))
       (tc-err-type (TypeMismatch) "typecheck: if branches must match")]
     ;; The arms' region tags join; distinct lifetimes (such as two arenas'
     ;; brands) do not.
@@ -58001,11 +58194,7 @@
   [env : TcTypeEnv]
   [a : ast.AstType]
   [b : ast.AstType]) : ResultTcType
-  (match (tc-merge-branch-type-raw
-    ctx
-    env
-    (tc-global-shared-view a)
-    (tc-global-shared-view b))
+  (match (tc-merge-branch-type-raw ctx env a b)
     [(Ok merged) (Ok merged)]
     [(Err _)
       (tc-merge-branch-type-raw
@@ -58018,6 +58207,7 @@
   [previous : ast.AstType]
   [current : ast.AstType]) : String
   (str_cat.str-cat
+    (cdiag.compiler-diagnostic-typecheck-tag (TypeMismatch))
     "typecheck: match arms must agree: previous arm type "
     (tc-type-render previous)
     ", current arm type "
@@ -59470,9 +59660,9 @@
         (array-ref dst index)
         (tc-spmd-binding
           left.name
-          (tc-global-shared-view left.ty)
+          left.ty
           (let
-            [left : TcSpmdBinding (tc-global-shared-view left)]
+            [left : TcSpmdBinding left]
             (if (>= index right-len)
               left.class
               (let
@@ -60318,10 +60508,7 @@
               resolved-ty)]
           [resolved : ast.AstType (tc-param-binding-type name binding-ty)]
           [next : TcTypeEnvScopedCarrier
-            (tc-type-env-scoped-carrier-bind-value-id
-              carrier
-              name
-              (tc-global-shared-view resolved))]
+            (tc-type-env-scoped-carrier-bind-value-id carrier name resolved)]
           ;; An `(:invalidate r T)` parameter owns the brand `r`.
           [invalidates : i64
             (match (tc-type-invalidate-lifetime
@@ -60740,7 +60927,7 @@
         (let
           [ty : ast.AstType
             (try (tc-dispatch-variant-type ctx dispatch-name variant-name))]
-          (match (tc-global-shared-view expected)
+          (match expected
             [(No)
               (tc-dispatch-variant-signatures-from
                 ctx
@@ -60903,7 +61090,7 @@
     (ast.ast-type-cons
       (&
         (tc-project-from-region-container
-          (tc-global-shared-view container-ty)
+          container-ty
           (ast.ty-node-get
             (ast.ast-type-list-get types index (ast.ast-type-id-fallback)))))
       (&
@@ -62743,25 +62930,15 @@
           ctx
           left
           (tc-type-without-regions-ref (& right-ty))))]
-    [result-ty
-      (try
-        (tc-binop-type
-          op
-          (tc-global-shared-view left-ty)
-          (tc-global-shared-view right-ty)))]
+    [result-ty (try (tc-binop-type op left-ty right-ty))]
     (Ok (TcBinOpTypes left-ty right-ty result-ty))))
 
 (define (tc-binop-types-with-same-operands
   [op : ast.AstBinOp]
   [operand-ty : ast.AstType]) : ResultTcBinOpTypes
   (let
-    [result-ty
-      (try
-        (tc-binop-type
-          op
-          (tc-global-shared-view operand-ty)
-          (tc-global-shared-view operand-ty)))]
-    (Ok (TcBinOpTypes (tc-global-shared-view operand-ty) operand-ty result-ty))))
+    [result-ty (try (tc-binop-type op operand-ty operand-ty))]
+    (Ok (TcBinOpTypes operand-ty operand-ty result-ty))))
 
 (define (tc-binop-expr-types
   [ctx : TcContext]
@@ -62994,11 +63171,7 @@
                   [(ResultTcType.Ok _)
                     (tc-binop-types-with-same-operands op ast.AstType.F32)]
                   [(ResultTcType.Err message) (ResultTcBinOpTypes.Err message)])
-                (tc-binop-types-from-right
-                  ctx
-                  op
-                  left
-                  (tc-global-shared-view right-actual)))]
+                (tc-binop-types-from-right ctx op left right-actual))]
             [right : (TcSelectedResult store lease intern bind)
               (tc-selected-probe-finish
                 probe
@@ -63012,7 +63185,7 @@
                   [(ResultTcBinOpTypes.Err message)
                     (TcSelectedBinOpResult.Err message sink)]
                   [(ResultTcBinOpTypes.Ok types)
-                    (match (tc-global-shared-view types)
+                    (match types
                       [(TcBinOpTypes left-ty _ _)
                         (match (tc-selected-literal-publish
                           left-ty
@@ -63093,7 +63266,7 @@
           right-syntax
           (if own-count?
             ast.AstMaybeType.No
-            (ast.AstMaybeType.Some (tc-global-shared-view left-ty)))
+            (ast.AstMaybeType.Some left-ty))
           (tc-ownership-source-copy source)
           false
           next))
@@ -63106,8 +63279,8 @@
             op
             left-root
             right-root
-            (tc-global-shared-view left-ty)
-            (tc-global-shared-view right-ty))
+            left-ty
+            right-ty)
             [(ResultTcType.Err message)
               (TcSelectedBinOpResult.Err message ready)]
             [(ResultTcType.Ok result-ty)
@@ -64199,8 +64372,8 @@
               env
               (tc-context-expr-get ctx left-id)
               (typed.TypedSyntax.Source left-id)
-              (ast.AstMaybeType.Some (tc-global-shared-view operand-ty))
-              (tc-global-shared-view source)
+              (ast.AstMaybeType.Some operand-ty)
+              source
               false
               started)
               [(TcSelectedResult.Ok left-ty left-occurrence next)
@@ -64215,16 +64388,13 @@
                   (if (and (tc-shift-binop? op) (not literal-right?))
                     ast.AstMaybeType.No
                     (ast.AstMaybeType.Some operand-ty))
-                  (tc-global-shared-view source)
+                  source
                   false
                   next)
                   [(TcSelectedResult.Ok right-ty right-occurrence ready)
                     ;; Only arithmetic, shifts and boolean connectives select an
                     ;; operand type from their result. Equality uses the plain route.
-                    (match (tc-binop-type
-                      op
-                      (tc-global-shared-view left-ty)
-                      (tc-global-shared-view right-ty))
+                    (match (tc-binop-type op left-ty right-ty)
                       [(ResultTcType.Ok result-ty)
                         (let
                           [expected-tag (tc-checked-binary-scalar-tag (& want))]
@@ -64417,7 +64587,7 @@
               (tc-context-expr-get ctx inner-id)
               typed.TypedSyntax.Generated
               (ast.AstMaybeType.Some operand-ty)
-              (tc-global-shared-view source)
+              source
               false
               sink)
               [(TcSelectedResult.Err message next)
@@ -64453,16 +64623,15 @@
                             TcSelectedSink.Query)))
                       next)])])]))]))
 
-;; Checks each element against ELEM-TY. The result is the element type of the
-;; literal: ELEM-TY joined with every element's regions (`tc-type-join-regions`).
+;; Checks each element against the contextual element type ELEM-TY. The result
+;; is ELEM-TY joined with every element's regions (`tc-type-join-regions`).
 (define (tc-array-literal-elements
   [ctx : TcContext]
   [env : TcTypeEnv]
   [exprs : (& exprs ast.AstExprList)]
   [index : i64]
   [elem-ty : ast.AstType]
-  [joined : ast.AstType]
-  [fixed? : bool]) : ResultTcType
+  [joined : ast.AstType]) : ResultTcType
   (if (>= index exprs.len)
     (Ok joined)
     (let
@@ -64472,40 +64641,148 @@
             ctx
             env
             (ast.ast-expr-list-get exprs index 0)
-            (tc-global-shared-view elem-ty)))]
-      (match (if (tc-type-coercible? ctx env (& elem-ty) (& got))
-        ResultTcUnit.Ok
-        (tc-expect-noting-shadow
-          env
-          (& got)
-          (& elem-ty)
-          "typecheck: array elements must have same type"))
-        [(Ok)
-          (tc-array-literal-elements
-            ctx
-            env
-            exprs
-            (+ index 1)
-            elem-ty
-            (tc-type-join-regions env joined (& got))
-            fixed?)]
-        [(Err message)
-          (if (and
-            (not fixed?)
-            (not (tc-mut-ref-join-referent-disagrees? env (& elem-ty) (& got)))
-            (tc-type-coercible? ctx env (& got) (& elem-ty)))
-            (tc-array-literal-elements
+            elem-ty))]
+      [_
+        (unless
+          (tc-type-coercible? ctx env (& elem-ty) (& got))
+          (try
+            (tc-expect-noting-shadow
+              env
+              (& got)
+              (& elem-ty)
+              "typecheck: array elements must have same type")))]
+      (tc-array-literal-elements
+        ctx
+        env
+        exprs
+        (+ index 1)
+        elem-ty
+        (tc-type-join-regions env joined (& got))))))
+
+;; The hint a later element of an inferred array literal takes from the
+;; candidate element type CANDIDATE, or No to take CANDIDATE itself. An
+;; aggregate candidate's lifetimes become the unconstrained lifetime and its
+;; region tags drop, as for a call argument's aggregate hint: a nested literal
+;; takes its numeric context but infers its own lifetimes, since a hint slot is
+;; never required (`tc-tuple-contextual-elements`).
+(define (tc-array-element-hint [candidate : (& candidate ast.AstType)]) : ast.AstMaybeType
+  (match (tc-type-strip-region-ref candidate)
+    [(or (ast.AstType.Tuple _) (ast.AstType.Array _ _) (ast.AstType.DynArray _))
+      (let
+        [bare : ast.AstType (tc-type-without-regions-ref candidate)]
+        [cursor : TcNameIdList (tc-type-collect-regions (& bare))]
+        [subst : TcLifetimeSubst TcLifetimeSubst.Nil]
+        (if (tc-name-id-list-empty? cursor)
+          ast.AstMaybeType.No
+          (begin
+            (while (not (tc-name-id-list-empty? cursor))
+              (set!
+                subst
+                (tc-lifetime-subst-push
+                  subst
+                  (tc-name-id-list-head cursor)
+                  (tc-unconstrained-lifetime-id)))
+              (set! cursor (tc-name-id-list-rest cursor)))
+            (ast.AstMaybeType.Some (tc-lifetime-subst-type subst bare)))))]
+    [_ ast.AstMaybeType.No]))
+
+;; Infers a later element of an array literal against CANDIDATE
+;; (`tc-array-element-hint`).
+(define (tc-array-element-type
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [expr-id : i64]
+  [candidate : (& candidate ast.AstType)]) : ResultTcType
+  (match (tc-array-element-hint candidate)
+    [(ast.AstMaybeType.Some hint)
+      (let
+        [_enter : unit (+= tc-unconstrained-hint-depth 1)]
+        [got : ResultTcType
+          (tc-expr-with-expected-or-actual-id ctx env expr-id hint)]
+        [_leave : unit (-= tc-unconstrained-hint-depth 1)]
+        ;; The hint never decides the element type: fail closed if it leaked.
+        (match got
+          [(ResultTcType.Ok ty)
+            (if (tc-type-contains-unconstrained-lifetime-slow? (& ty))
+              (tc-err-type
+                (TypeMismatch)
+                "typecheck: array elements must have same type")
+              (ResultTcType.Ok ty))]
+          [(ResultTcType.Err message) (ResultTcType.Err message)]))]
+    [_ (tc-expr-with-expected-or-actual-id ctx env expr-id (deref candidate))]))
+
+;; The element type of an array literal with no contextual element type, whose
+;; first element has type FIRST (SPEC 3.8, array literal element inference).
+;; Each element is inferred once, in source order. The candidate steps through
+;; the branch join (`tc-merge-branch-type`), so it is always an element's own
+;; type; a pair that does not join keeps it, since a later element may be the
+;; common target. Every element must then coerce to the final candidate, which
+;; takes every element's regions (`tc-type-join-regions`). No type is
+;; synthesized and no lifetime widens.
+(define (tc-array-literal-join
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [exprs : (& exprs ast.AstExprList)]
+  [first : ast.AstType]) : ResultTcType
+  (let
+    [types : ast.AstTypeList (ast.ast-type-list-with-capacity exprs.len)]
+    [_
+      (ast.ast-type-list-push
+        (&mut types)
+        (ast.ast-node-pool-reader-type-push (& first)))]
+    [candidate : ast.AstType first]
+    [index : i64 1]
+    (while (< index exprs.len)
+      (let
+        [got : ast.AstType
+          (try
+            (tc-array-element-type
               ctx
               env
-              exprs
-              (+ index 1)
-              (deref (& got))
-              (tc-type-join-regions
+              (ast.ast-expr-list-get exprs index 0)
+              (& candidate)))]
+        (ast.ast-type-list-push
+          (&mut types)
+          (ast.ast-node-pool-reader-type-push (& got)))
+        (unless
+          (tc-type-eq-ref (& candidate) (& got))
+          (match (tc-merge-branch-type ctx env (deref (& candidate)) got)
+            [(ResultTcType.Ok merged) (set! candidate merged)]
+            [(ResultTcType.Err _) unit])))
+      (+= index 1))
+    (set! index 0)
+    (let
+      [joined : ast.AstType (deref (& candidate))]
+      (while (< index exprs.len)
+        (let
+          [got : ast.AstType
+            (ast.ty-node-get
+              (ast.ast-type-list-get (& types) index (ast.ast-type-id-fallback)))]
+          (when
+            (or
+              (tc-mut-ref-join-referent-disagrees?
+                ctx
                 env
-                (tc-contextual-result-type-inline got joined)
-                (& elem-ty))
-              false)
-            (Err message))]))))
+                (& candidate)
+                (& got))
+              (not
+                (or
+                  (tc-type-eq-ref (& candidate) (& got))
+                  (tc-type-coercible? ctx env (& candidate) (& got)))))
+            (return
+              (match (tc-expect-noting-shadow
+                env
+                (& got)
+                (& candidate)
+                "typecheck: array elements must have same type")
+                [(ResultTcUnit.Err message) (ResultTcType.Err message)]
+                [(ResultTcUnit.Ok)
+                  (tc-err-type
+                    (TypeMismatch)
+                    "typecheck: array elements must have same type")])))
+          (set! joined (tc-type-join-regions env joined (& got))))
+        (+= index 1))
+      (ResultTcType.Ok joined))))
 
 (define (tc-array-literal-type
   [ctx : TcContext]
@@ -64546,10 +64823,6 @@
       (match (& context)
         [(ast.AstMaybeType.Some _) true]
         [_ false])]
-    [start : i64
-      (if fixed?
-        0
-        1)]
     [elem
       (try
         (match context
@@ -64570,14 +64843,9 @@
             "typecheck: dynamic array literal element type is not supported")))]
     [joined
       (try
-        (tc-array-literal-elements
-          ctx
-          env
-          items
-          start
-          (deref (& elem))
-          elem
-          fixed?))]
+        (if fixed?
+          (tc-array-literal-elements ctx env items 0 (deref (& elem)) elem)
+          (tc-array-literal-join ctx env items elem)))]
     (ResultTcType.Ok
       (if dynamic?
         (tc-tag-active-region env (ast.ast-ty-dyn-array (& joined)))
@@ -64655,17 +64923,9 @@
           [(ResultTcType.Ok other)
             ;; Retyped only when the literal fits the other branch's type, as the
             ;; merge accepts it; otherwise the branches do not match.
-            (match (tc-expr-with-expected-or-actual-id
-              ctx
-              env
-              branch-id
-              (tc-global-shared-view other))
+            (match (tc-expr-with-expected-or-actual-id ctx env branch-id other)
               [(ResultTcType.Ok retyped)
-                (match (tc-merge-branch-type
-                  ctx
-                  env
-                  retyped
-                  (tc-global-shared-view other))
+                (match (tc-merge-branch-type ctx env retyped other)
                   [(ResultTcType.Ok _) (ast.AstMaybeType.Some other)]
                   [(ResultTcType.Err _) ast.AstMaybeType.No])]
               [(ResultTcType.Err _) ast.AstMaybeType.No])]
@@ -64749,7 +65009,7 @@
               (& expected)
               then-branch-id
               else-branch-id)
-            (tc-global-shared-view source)
+            source
             next)
             [(TcSelectedResult.Err message ready)
               (TcSelectedResult.Err message ready)]
@@ -64765,7 +65025,7 @@
                   (& expected)
                   else-branch-id
                   then-branch-id)
-                (tc-global-shared-view source)
+                source
                 ready)
                 [(TcSelectedResult.Err message done)
                   (TcSelectedResult.Err message done)]
@@ -64774,11 +65034,7 @@
                     [joined : ResultTcType
                       (match expected
                         [(ast.AstMaybeType.No)
-                          (tc-merge-branch-type
-                            ctx
-                            env
-                            (tc-global-shared-view then-ty)
-                            (tc-global-shared-view else-ty))]
+                          (tc-merge-branch-type ctx env then-ty else-ty)]
                         [(ast.AstMaybeType.Some want)
                           (if (and
                             (tc-type-coercible? ctx env (& want) (& then-ty))
@@ -64788,11 +65044,13 @@
                             ;; rejects a disagreeing one.
                             (not
                               (tc-mut-ref-join-referent-disagrees?
+                                ctx
                                 env
                                 (& want)
                                 (& then-ty)))
                             (not
                               (tc-mut-ref-join-referent-disagrees?
+                                ctx
                                 env
                                 (& want)
                                 (& else-ty))))
@@ -64803,11 +65061,7 @@
                                 env
                                 (tc-type-join-regions env want (& then-ty))
                                 (& else-ty)))
-                            (tc-merge-branch-type
-                              ctx
-                              env
-                              (tc-global-shared-view then-ty)
-                              (tc-global-shared-view else-ty)))])]
+                            (tc-merge-branch-type ctx env then-ty else-ty))])]
                     ;; A branch of another type needs a coercion occurrence.
                     [aligned? : bool
                       (and
@@ -65103,7 +65357,7 @@
       [id : i64 (ast.ast-expr-list-get exprs index 0)]
       [want : ast.AstMaybeType
         (if last?
-          (tc-global-shared-view expected)
+          expected
           ast.AstMaybeType.No)]
       (match (tc-infer-selected-result-child
         ctx
@@ -65437,11 +65691,7 @@
           (tc-call-string-temporary-ref-compatible? ctx (& expected) (& actual)))
         (Ok expected)]
       [else
-        (match (tc-match-inferred-type-for-expected
-          ctx
-          env
-          (tc-global-shared-view actual)
-          (tc-global-shared-view expected))
+        (match (tc-match-inferred-type-for-expected ctx env actual expected)
           [(Compatible matched)
             (Ok (tc-contextual-result-type-inline expected matched))]
           [(Mismatch _) (Ok actual)])])))
@@ -65634,7 +65884,7 @@
                               env
                               expr-id
                               name
-                              (tc-global-shared-view expected)))]
+                              expected))]
                         (ast.AstExpr.Var resolved))
                       expr)]
                   [_ expr]))]
@@ -68861,7 +69111,7 @@
         (let
           [ty (try (tc-expr ctx env arg))]
           (if (>= key 0)
-            (tc-body-type-fact-record! state key (tc-global-shared-view ty))
+            (tc-body-type-fact-record! state key ty)
             unit)
           (Ok ty))])))
 
@@ -68899,7 +69149,7 @@
   ;; Slice formals require an already-borrowed argument.  Do not run the
   ;; ordinary immutable-reference auto-borrow path for them.
   (try (tc-call-borrow-variant-retarget! ctx env (& arg) (& want)))
-  (if (tc-call-slice-ref-formal? ctx (tc-global-shared-view want))
+  (if (tc-call-slice-ref-formal? ctx want)
     (tc-call-arg-expr-type ctx env arg)
     (if (tc-call-immutable-ref-formal? ctx (& want))
       (match (ast.ast-expr-unspan-with-segment-bases
@@ -68991,7 +69241,7 @@
   [arg : ast.AstExpr]
   [want : ast.AstType]) : ResultTcExpr
   (try (tc-call-borrow-variant-retarget! ctx env (& arg) (& want)))
-  (if (tc-call-slice-ref-formal? ctx (tc-global-shared-view want))
+  (if (tc-call-slice-ref-formal? ctx want)
     (Ok arg)
     (if (tc-call-immutable-ref-formal? ctx (& want))
       (if (tc-call-explicit-borrow-expr?
@@ -69264,8 +69514,7 @@
   [want : ast.AstType]
   [got : ast.AstType]) : ResultTcLifetimeSubst
   (let
-    [canonical-got : ast.AstType
-      (tc-canonicalize-inferred-type ctx (tc-global-shared-view got))]
+    [canonical-got : ast.AstType (tc-canonicalize-inferred-type ctx got)]
     (match (tc-infer-lifetime-subst-from-type
       ctx
       env
@@ -71709,7 +71958,7 @@
       (let
         [source-name : String (tc-global-shared-view source-name)]
         [lookup-name : String (tc-global-shared-view lookup-name)]
-        [ret : ast.AstType (tc-global-shared-view ret)]
+        [ret : ast.AstType ret]
         (match (tc-thread-generated-name-module
           (tc-global-shared-view lookup-name)
           "spawn")
@@ -72024,9 +72273,7 @@
     [stack : TcStringList (tc-string-list-copy-ref stack)]
     [resolved : ast.AstType (tc-resolve-type-ref ctx ty)]
     [atomic-owner-regions : bool
-      (tc-type-regions-all-atomic-arena-owners?
-        env
-        (tc-global-shared-view resolved))]
+      (tc-type-regions-all-atomic-arena-owners? env resolved)]
     (match (& resolved)
       [(Region region inner)
         (cond
@@ -73257,17 +73504,13 @@
   [arg : (& arg ast.AstExpr)]
   [actual : ast.AstType]
   [expected : ast.AstType]) : TcInferredTypeMatch
-  (match (tc-match-inferred-type-for-expected
-    ctx
-    env
-    (tc-global-shared-view actual)
-    (tc-global-shared-view expected))
+  (match (tc-match-inferred-type-for-expected ctx env actual expected)
     [(Compatible matched) (Compatible matched)]
     [(Mismatch mismatched)
       (if (or
         (let
-          [expected : ast.AstType (tc-global-shared-view expected)]
-          [actual : ast.AstType (tc-global-shared-view actual)]
+          [expected : ast.AstType expected]
+          [actual : ast.AstType actual]
           (and
             (tc-call-reference-outlives?
               ctx
@@ -74087,7 +74330,7 @@
       (tc-slice-view-source-info ctx source-ty)]
     [source-element : ast.AstType
       (let
-        [source : TcSliceViewSourceInfo (tc-global-shared-view source-info)]
+        [source : TcSliceViewSourceInfo source-info]
         (match source
           [(Direct direct-ty)
             (match (tc-type-strip-region (tc-resolve-type ctx direct-ty))
@@ -74108,8 +74351,8 @@
           [_ false])
         (not
           (let
-            [source : TcSliceViewSourceInfo (tc-global-shared-view source-info)]
-            [element : ast.AstType (tc-global-shared-view source-element)]
+            [source : TcSliceViewSourceInfo source-info]
+            [element : ast.AstType source-element]
             [text-referent : bool
               (match source
                 [(Borrow _ _ referent)
@@ -75092,7 +75335,7 @@
               (tc-let-binding-plain-type
                 ctx
                 env
-                (tc-global-shared-view resolved-maybe-ty)
+                resolved-maybe-ty
                 (tc-global-shared-view init)))]
           [_
             (try
@@ -76506,8 +76749,8 @@
       (if body-state.inlay-hint-enabled
         (let
           [state : TcInlayHintState body-state.inlay-hint-state]
-          [maybe-ty : ast.AstMaybeType (tc-global-shared-view maybe-ty)]
-          [init-ty : ast.AstType (tc-global-shared-view init-ty)]
+          [maybe-ty : ast.AstMaybeType maybe-ty]
+          [init-ty : ast.AstType init-ty]
           (when
             (tc-inlay-hint-enabled? state)
             (match maybe-ty
@@ -76536,16 +76779,16 @@
               (tc-env-key-name-text-for-session
                 (tc-context-structural-session ctx)
                 name)
-              (& (ast.AstMaybeType.Some (tc-global-shared-view resolved-want)))
+              (& (ast.AstMaybeType.Some resolved-want))
               (tc-global-shared-view init)
               (& init-ty))
               [(ResultTcUnit.Err message)
                 (return (ResultTcLetBinding.Err message))]
               [(ResultTcUnit.Ok) unit])
             (if (tc-type-contains-any-region (& init-ty))
-              (tc-global-shared-view init-ty)
+              init-ty
               resolved-want))]
-        [(ast.AstMaybeType.No) (tc-global-shared-view init-ty)])]
+        [(ast.AstMaybeType.No) init-ty])]
     (match (tc-ensure-cleanup-resource-not-let-bound
       ctx
       env
@@ -76565,7 +76808,7 @@
           (let
             [applied : TcCheckedLetBindingApplied
               (let
-                [ty : ast.AstType (tc-global-shared-view binding-ty)]
+                [ty : ast.AstType binding-ty]
                 [_semantic-site : unit
                   (when
                     (tc-semantic-expression-observer-active? ctx)
@@ -76601,15 +76844,10 @@
               index
               name
               init-id
-              (tc-global-shared-view binding-ty)
+              binding-ty
               applied.transition)
             applied.env)
-          (tc-bind-initialized-value-id
-            ctx
-            env
-            name
-            (tc-global-shared-view binding-ty)
-            init))]
+          (tc-bind-initialized-value-id ctx env name binding-ty init))]
       (ResultTcLetBinding.Ok next-env binding-ty))))
 
 (defenum TcSelectedOriginResult
@@ -76709,9 +76947,7 @@
               ;; an element to discharge.
               [owner? : bool
                 (and
-                  (tc-type-reaches-cleanup?
-                    ctx
-                    (tc-global-shared-view binding-ty))
+                  (tc-type-reaches-cleanup? ctx binding-ty)
                   (not
                     (match (let
                       [id : typed.TypedOccurrenceId
@@ -76803,8 +77039,7 @@
                           (typed.TypedBinderKind.Owner
                             (tc-whole-cleanup-owner-type? ctx (& binding-ty)))]
                         [(let
-                            [ty : ast.AstType
-                              (tc-global-shared-view binding-ty)]
+                            [ty : ast.AstType binding-ty]
                             (or
                               (and
                                 (tc-move-arena-owner-local? env name)
@@ -77034,9 +77269,7 @@
             [(ResultTcType.Err message) (TcSelectedResult.Err message sink)]
             [(ResultTcType.Ok place-ty)
               (if (and
-                (tc-cleanup-owning-aggregate-type?
-                  ctx
-                  (tc-global-shared-view place-ty))
+                (tc-cleanup-owning-aggregate-type? ctx place-ty)
                 (not (tc-replace-owned-field-place? ctx env (& place))))
                 (TcSelectedResult.Err
                   (tc-kind-message
@@ -77379,7 +77612,7 @@
                     cleanup-box
                     expected-init-ty
                     end-kind
-                    (tc-global-shared-view init-ty))
+                    init-ty)
                     [(ResultTcEnv.Err message)
                       (TcSelectedResult.Err message next)]
                     [(ResultTcEnv.Ok next-env)
@@ -77410,10 +77643,8 @@
                               next-env
                               name
                               (if (tc-type-contains-region-tag-ref? (& init-ty))
-                                (tc-global-shared-view init-ty)
-                                (tc-with-binding-type
-                                  end-kind
-                                  (tc-global-shared-view init-ty)))
+                                init-ty
+                                (tc-with-binding-type end-kind init-ty))
                               (& init-ty)
                               true
                               move-aware?
@@ -77801,13 +78032,12 @@
             (let
               [_site : unit
                 (tc-semantic-observe-binding-site! ctx env source-id)]
-              [source-env : TcTypeEnv
-                (tc-bind-id env source-name (tc-global-shared-view source-ty))]
+              [source-env : TcTypeEnv (tc-bind-id env source-name source-ty)]
               (match (tc-selected-let-initialize
                 ctx
                 source-env
                 source-name
-                (tc-global-shared-view source-ty)
+                source-ty
                 (& source-ty)
                 false
                 true
@@ -77943,7 +78173,7 @@
                       env
                       done-id
                       (ast.ast-for-owned-step-expected-type payload)
-                      (tc-global-shared-view elem-ty))]
+                      elem-ty)]
                   (match validated
                     [(ResultTcUnit.Err message)
                       (TcSelectedResult.Err message indexed)]
@@ -78006,7 +78236,7 @@
                   (ResultTcType.Err
                     (cdiag.compiler-diagnostic-typecheck-error-text
                       (& diagnostic))))]))
-          (ResultTcType.Ok (tc-global-shared-view elem-ty))))]
+          (ResultTcType.Ok elem-ty)))]
     (tc-expect
       (& elem-ty)
       (& item-ty)
@@ -78119,7 +78349,7 @@
             (if (tc-selected-represented? (& tested))
               place
               TcSelectedPlace.Unrepresented)
-            (tc-global-shared-view source))
+            source)
             [(TcSelectedResult.Err message after)
               (TcSelectedResult.Err message after)]
             [(TcSelectedResult.Ok _ then-branch after)
@@ -78172,8 +78402,7 @@
     intern
     bind)
   (let
-    [item-env : TcTypeEnv
-      (tc-bind-id env binding-name (tc-global-shared-view elem-ty))]
+    [item-env : TcTypeEnv (tc-bind-id env binding-name elem-ty)]
     (match place
       [(TcSelectedPlace.Unrepresented)
         (tc-selected-for-owned-sequence
@@ -78188,10 +78417,10 @@
           sink)]
       [(TcSelectedPlace.Selected place-id indices)
         (match (let
-          [ty : ast.AstType (tc-global-shared-view elem-ty)]
+          [ty : ast.AstType elem-ty]
           [id : typed.TypedPlaceId place-id]
           [code : i64 152]
-          [source : ownership.OwnershipSource (tc-global-shared-view source)]
+          [source : ownership.OwnershipSource source]
           (tc-selected-publish-formed-place
             (ResultTcType.Ok ty)
             id
@@ -78210,7 +78439,7 @@
               ctx
               item-env
               binding-name
-              (tc-global-shared-view elem-ty)
+              elem-ty
               (& elem-ty)
               false
               false
@@ -78439,7 +78668,7 @@
                     (tc-env-key-name-text-for-session
                       (tc-context-structural-session ctx)
                       name)]
-                  [maybe-ty : ast.AstMaybeType (tc-global-shared-view maybe-ty)]
+                  [maybe-ty : ast.AstMaybeType maybe-ty]
                   [index : i64 (+ index 1)]
                   [body : ast.AstExpr (tc-global-shared-view body)]
                   (tc-selected-project
@@ -78466,7 +78695,7 @@
                 maybe-ty
                 init-id
                 init
-                (tc-global-shared-view init-ty)
+                init-ty
                 body-id
                 index)
                 [(ResultTcLetBinding.Err message)
@@ -79394,10 +79623,7 @@
                       next-caller-spmd-env
                       func
                       helper-ctx
-                      (tc-bind-id
-                        helper-env
-                        param-name
-                        (tc-global-shared-view bound-ty))
+                      (tc-bind-id helper-env param-name bound-ty)
                       (tc-spmd-env-bind-role-id
                         helper-spmd-env
                         param-name
@@ -80966,7 +81192,7 @@
                 (tc-spmd-let-bindings-at
                   ctx
                   expr-bases
-                  (tc-bind-id env name (tc-global-shared-view bound-ty))
+                  (tc-bind-id env name bound-ty)
                   (tc-spmd-env-bind-id
                     next-spmd-env
                     name
@@ -81324,7 +81550,7 @@
       [name-id : i64 (tc-name-id-list-head names)]
       [ty : ast.AstType (try (tc-lookup-id arm-env name-id))]
       (if (let
-        [ty : ast.AstType (tc-global-shared-view ty)]
+        [ty : ast.AstType ty]
         (if (tc-spmd-varying? class)
           (tc-spmd-lane-type-supported? (& ty))
           true))
@@ -81403,10 +81629,7 @@
               (tc-spmd-match-bind-pattern-names
                 arm-env
                 spmd-env
-                (tc-spmd-pattern-bound-names
-                  ctx
-                  (tc-global-shared-view scrut-ty)
-                  pattern)
+                (tc-spmd-pattern-bound-names ctx scrut-ty pattern)
                 scrut-class))]
           [_
             (try
@@ -81481,10 +81704,7 @@
               (tc-spmd-match-bind-pattern-names
                 arm-env
                 spmd-env
-                (tc-spmd-pattern-bound-names
-                  ctx
-                  (tc-global-shared-view scrut-ty)
-                  pattern)
+                (tc-spmd-pattern-bound-names ctx scrut-ty pattern)
                 scrut-class))]
           [body-info : TcSpmdExprInfo
             (try (tc-spmd-expr ctx expr-bases arm-env arm-spmd-env body))]
@@ -81521,8 +81741,7 @@
   [index-ty : ast.AstType]
   [body : ast.AstExpr]) : ResultTcUnit
   (let
-    [body-env : TcTypeEnv
-      (tc-bind-id env index-id (tc-global-shared-view index-ty))]
+    [body-env : TcTypeEnv (tc-bind-id env index-id index-ty)]
     [body-spmd-env : TcSpmdEnv
       (tc-spmd-env-bind-role-id
         (tc-spmd-env-mark-outer spmd-env)
@@ -81667,10 +81886,8 @@
   [prefix-ty : ast.AstType]
   [body : ast.AstExpr]) : ResultTcUnit
   (let
-    [index-env : TcTypeEnv
-      (tc-bind-id env index-id (tc-global-shared-view index-ty))]
-    [body-env : TcTypeEnv
-      (tc-bind-id index-env prefix-id (tc-global-shared-view prefix-ty))]
+    [index-env : TcTypeEnv (tc-bind-id env index-id index-ty)]
+    [body-env : TcTypeEnv (tc-bind-id index-env prefix-id prefix-ty)]
     [base-spmd-env : TcSpmdEnv
       (tc-spmd-env-mark-outer (tc-spmd-env-from-type-env env))]
     [index-spmd-env : TcSpmdEnv
@@ -81935,8 +82152,7 @@
   [index-ty : ast.AstType]
   [value : ast.AstExpr]) : ResultTcUnit
   (let
-    [value-env : TcTypeEnv
-      (tc-bind-id env index-id (tc-global-shared-view index-ty))]
+    [value-env : TcTypeEnv (tc-bind-id env index-id index-ty)]
     [value-spmd-env : TcSpmdEnv
       (tc-spmd-env-bind-role-id
         (tc-spmd-env-mark-outer (tc-spmd-env-from-type-env env))
@@ -82048,7 +82264,7 @@
           [mark : TcSpmdEnvMark (tc-spmd-env-mark source-env)]
           [body-env : TcTypeEnv
             (tc-bind-id
-              (tc-bind-id env source-name-id (tc-global-shared-view source-ty))
+              (tc-bind-id env source-name-id source-ty)
               index-name-id
               (I64))]
           [body-spmd-env : TcSpmdEnv
@@ -82085,8 +82301,7 @@
   (let
     [binding-name-id : i64 (tc-for-owned-name-id expr-bases binding-name)]
     [mark : TcSpmdEnvMark (tc-spmd-env-mark spmd-env)]
-    [body-env : TcTypeEnv
-      (tc-bind-id env binding-name-id (tc-global-shared-view elem-ty))]
+    [body-env : TcTypeEnv (tc-bind-id env binding-name-id elem-ty)]
     [body-spmd-env : TcSpmdEnv
       (tc-spmd-env-bind-id spmd-env binding-name-id elem-ty item-class Local)]
     [body-expr : ast.AstExpr (ast.ast-expr-segment-bases-get expr-bases body)]
@@ -84925,9 +85140,7 @@
         (cfg
           compile-profile
           (counters.bump! tc-profile-layout-inline-field-visits))
-        (if (=
-          (tc-inline-field-layout-name-id (tc-global-shared-view field))
-          name-id)
+        (if (= (tc-inline-field-layout-name-id field) name-id)
           (tc-inline-field-layout-offset field)
           (tc-inline-field-layout-list-offset-id-at fields name-id (+ index 1)))))))
 
@@ -84967,7 +85180,7 @@
       [field : TcInlineFieldLayout
         (tc-inline-field-layout-list-ref fields index)]
       (if (let
-        [field : TcInlineFieldLayout (tc-global-shared-view field)]
+        [field : TcInlineFieldLayout field]
         [offset : i64 (tc-inline-field-layout-offset field)]
         [size : i64
           (tc-register-field-size (tc-inline-field-layout-type field))]
@@ -84976,7 +85189,7 @@
         (let
           [class : i64
             (tc-register-field-class
-              (& (tc-inline-field-layout-type (tc-global-shared-view field)))
+              (& (tc-inline-field-layout-type field))
               (tc-inline-field-layout-offset field))]
           (cond
             [(= class 2) 2]
@@ -85097,9 +85310,7 @@
         (cfg
           compile-profile
           (counters.bump! tc-profile-layout-inline-payload-visits))
-        (if (=
-          (tc-inline-payload-layout-index (tc-global-shared-view payload))
-          payload-index)
+        (if (= (tc-inline-payload-layout-index payload) payload-index)
           (tc-inline-payload-layout-offset payload)
           (tc-inline-payload-layout-list-offset-at
             payloads
@@ -87192,7 +87403,7 @@
           [written : ast.AstType (tc-context-type-get ctx ty-id)]
           [resolved : ast.AstType (tc-resolve-type-ref ctx (& written))]
           (unless
-            (ast.ast-type-eq? written (tc-global-shared-view resolved))
+            (ast.ast-type-eq? written resolved)
             (ast.ast-type-list-push (&mut resolutions.written) ty-id)
             (ast.ast-type-list-push
               (&mut resolutions.resolved)
@@ -87603,9 +87814,8 @@
                 [(TcTryCarrier return-info)
                   (let
                     [operand-kind : TcTryKind
-                      (tc-result-info-kind (tc-global-shared-view operand-info))]
-                    [return-kind : TcTryKind
-                      (tc-result-info-kind (tc-global-shared-view return-info))]
+                      (tc-result-info-kind operand-info)]
+                    [return-kind : TcTryKind (tc-result-info-kind return-info)]
                     (match operand-kind
                       [(TcTryResult)
                         (match return-kind
@@ -87984,8 +88194,8 @@
         env
         (tc-global-shared-view value)
         typed.TypedSyntax.Generated
-        (ast.AstMaybeType.Some (tc-global-shared-view return-ty))
-        (tc-global-shared-view source)
+        (ast.AstMaybeType.Some return-ty)
+        source
         false
         sink)
         [(TcSelectedResult.Err message next)
@@ -88937,7 +89147,7 @@
                                     through-ref)]))]))
                       held)]
                   (match (if mutable
-                    (match (tc-global-shared-view place)
+                    (match place
                       [(TcBorrowPlace _ receiver-ty _ _)
                         (tc-struct-field-mutation-admission
                           ctx
@@ -89330,7 +89540,7 @@
           (let
             [box-expr : ast.AstExpr (tc-context-expr-get ctx box-box)]
             [box-ty (try (tc-expr ctx env (tc-global-shared-view box-expr)))]
-            [_ (try (tc-box-set-inner-type ctx (tc-global-shared-view box-ty)))]
+            [_ (try (tc-box-set-inner-type ctx box-ty))]
             (match (tc-type-strip-region (tc-resolve-type ctx box-ty))
               [(MutRef lifetime referent)
                 (tc-store-place-reference-target ctx lifetime referent)]
@@ -89346,11 +89556,7 @@
               [(Ptr _) (Err (tc-raw-deref-read-only-message))]
               [_
                 (let
-                  [_
-                    (try
-                      (tc-box-set-inner-type
-                        ctx
-                        (tc-global-shared-view receiver-ty)))]
+                  [_ (try (tc-box-set-inner-type ctx receiver-ty))]
                   (match (tc-type-strip-region
                     (tc-resolve-type ctx receiver-ty))
                     [(MutRef lifetime referent)
@@ -89965,7 +90171,7 @@
                   (tc-body-type-fact-record!
                     (tc-context-body-state ctx)
                     operand-box
-                    (tc-global-shared-view operand-ty))]
+                    operand-ty)]
                 [_cleanup-effect : unit
                   (tc-global-effect-record-temporary-cleanup!
                     ctx
@@ -89986,13 +90192,8 @@
                     (ResultTcType.Err
                       "typecheck: borrowing places that contain references is not implemented")]
                   [(and
-                      (tc-type-reaches-cleanup?
-                        ctx
-                        (tc-global-shared-view operand-ty))
-                      (not
-                        (tc-cleanup-owning-aggregate-type?
-                          ctx
-                          (tc-global-shared-view operand-ty))))
+                      (tc-type-reaches-cleanup? ctx operand-ty)
+                      (not (tc-cleanup-owning-aggregate-type? ctx operand-ty)))
                     (ResultTcType.Err
                       (tc-kind-message
                         (cdiag.CompilerTypecheckKind.ResourceOwnership)
@@ -90559,7 +90760,7 @@
             (ast.ast-pattern-fallback))]
         (when
           (let
-            [ty : ast.AstType (tc-global-shared-view ty)]
+            [ty : ast.AstType ty]
             [pattern : ast.AstPattern previous]
             (match site
               ;; Like the arm coverage walk, a borrowed enum arm is checked against the
@@ -90823,7 +91024,7 @@
                 patterns
                 index
                 (ast.ast-pattern-fallback))
-              (tc-global-shared-view elem-ty)))]
+              elem-ty))]
         (tc-bind-array-pattern-list-at
           ctx
           next-env
@@ -90951,7 +91152,7 @@
   (if (>= index count)
     (Ok env)
     (let
-      [element-ty : ast.AstType (tc-global-shared-view elem-ty)]
+      [element-ty : ast.AstType elem-ty]
       [next-env : TcTypeEnv
         (try
           (let
@@ -91268,7 +91469,7 @@
             (if (tc-box-pattern-inner-supported?
               ctx
               (tc-global-shared-view inner)
-              (tc-global-shared-view inner-ty))
+              inner-ty)
               (tc-bind-sub-pattern ctx env regions inner inner-ty)
               (ResultTcEnv.Err
                 (tc-kind-message
@@ -91688,9 +91889,7 @@
           [field-ty : ast.AstType ty]
           [items : ast.AstPatternList
             (ast.ast-pattern-list-box-shared-view items-box)]
-          (match (tc-slice-pattern-scrutinee
-            ctx
-            (tc-global-shared-view field-ty))
+          (match (tc-slice-pattern-scrutinee ctx field-ty)
             [(View _ mutable _ _)
               (if mutable
                 (Err
@@ -91854,7 +92053,7 @@
         [referent-ty : ast.AstType
           (tc-type-strip-region
             (tc-resolve-type ctx (ast.ty-node-get referent-box)))]
-        (match (tc-global-shared-view referent-ty)
+        (match referent-ty
           [(Enum enum-name)
             (tc-bind-borrowed-enum-match-pattern
               ctx
@@ -94763,7 +94962,7 @@
         [(Arm pattern _)
           (tc-match-arm-reachability-loop-at
             ctx
-            (tc-global-shared-view scrut-ty)
+            scrut-ty
             arms
             (tc-match-pattern-catchall-for-type? ctx (& scrut-ty) pattern)
             (+ index 1))]))))
@@ -94773,12 +94972,7 @@
   [scrut-ty : ast.AstType]
   [arms : ast.AstMatchArmList]) : ResultTcUnit
   (let
-    [_
-      (try
-        (tc-slice-match-arm-reachability-ok
-          ctx
-          (tc-global-shared-view scrut-ty)
-          (& arms)))]
+    [_ (try (tc-slice-match-arm-reachability-ok ctx scrut-ty (& arms)))]
     (tc-match-arm-reachability-loop-at ctx scrut-ty (& arms) false 0)))
 
 ;; Whether every element pattern of a slice arm is irrefutable, so the arm
@@ -94996,7 +95190,7 @@
   ;; A match without slice arms skips resolving its scrutinee type.
   (match (if (< (tc-slice-arms-max-count arms) 0)
     (TcSlicePatternScrutinee.Invalid)
-    (tc-slice-pattern-scrutinee ctx (tc-global-shared-view scrut-ty)))
+    (tc-slice-pattern-scrutinee ctx scrut-ty))
     [(View _ _ elem-ty _)
       (let
         [exact : (__tl_dyn-array bool)
@@ -95075,7 +95269,7 @@
                             ctx
                             (tc-global-shared-view items)
                             has-rest
-                            (tc-global-shared-view scrut-ty)))
+                            scrut-ty))
                         (set!
                           rest-min
                           (tc-slice-cover-add-arm!
@@ -95213,11 +95407,7 @@
             (NonExhaustiveMatch)
             "typecheck: match missing arm for true")))]
     [_
-      (if (tc-match-arms-have-catchall-for-type-at?
-        ctx
-        (tc-global-shared-view scrut-ty)
-        (& arms)
-        0)
+      (if (tc-match-arms-have-catchall-for-type-at? ctx scrut-ty (& arms) 0)
         Ok
         (match (tc-slice-pattern-scrutinee ctx scrut-ty)
           [(TcSlicePatternScrutinee.View _ _ elem-ty array-length)
@@ -95431,13 +95621,7 @@
       (try (tc-semantic-spmd ctx value-env (tc-expr ctx value-env value)))]
     (if (tc-reduce-op-type-ok? op (tc-resolve-type-ref ctx (& value-ty)))
       (let
-        [init-ty
-          (try
-            (tc-expr-with-expected-or-actual
-              ctx
-              env
-              init
-              (tc-global-shared-view value-ty)))]
+        [init-ty (try (tc-expr-with-expected-or-actual ctx env init value-ty))]
         [_
           (try
             (tc-expect
@@ -95494,7 +95678,7 @@
               ctx
               value-env
               (tc-global-shared-view value)
-              (tc-global-shared-view init-ty)))
+              init-ty))
             [(Ok value-ty)
               (match (tc-expect
                 (& value-ty)
@@ -95538,11 +95722,7 @@
       (let
         [init-ty
           (try
-            (tc-expr-with-expected-or-actual
-              ctx
-              env
-              init
-              (tc-global-shared-view resolved-prefix-ty)))]
+            (tc-expr-with-expected-or-actual ctx env init resolved-prefix-ty))]
         [_
           (try
             (tc-expect
@@ -95561,7 +95741,7 @@
                 ctx
                 value-env
                 value
-                (tc-global-shared-view resolved-prefix-ty))))]
+                resolved-prefix-ty)))]
         [_
           (try
             (tc-expect
@@ -95655,10 +95835,8 @@
           init-box
           (I64)
           "typecheck: spmd-compact initial slot must have type i64"))]
-    [index-env : TcTypeEnv
-      (tc-bind-id env index (tc-global-shared-view resolved-index-ty))]
-    [body-env : TcTypeEnv
-      (tc-bind-id index-env slot (tc-global-shared-view resolved-slot-ty))]
+    [index-env : TcTypeEnv (tc-bind-id env index resolved-index-ty)]
+    [body-env : TcTypeEnv (tc-bind-id index-env slot resolved-slot-ty)]
     [keep : ast.AstExpr (tc-context-expr-get ctx keep-box)]
     [body : ast.AstExpr (tc-context-expr-get ctx body-box)]
     [_
@@ -95688,10 +95866,8 @@
           [index-ty : ast.AstType resolved-index-ty]
           [slot-id : i64 slot]
           [slot-ty : ast.AstType resolved-slot-ty]
-          [index-env : TcTypeEnv
-            (tc-bind-id env index-id (tc-global-shared-view index-ty))]
-          [body-env : TcTypeEnv
-            (tc-bind-id index-env slot-id (tc-global-shared-view slot-ty))]
+          [index-env : TcTypeEnv (tc-bind-id env index-id index-ty)]
+          [body-env : TcTypeEnv (tc-bind-id index-env slot-id slot-ty)]
           [base-spmd-env : TcSpmdEnv
             (tc-spmd-env-mark-outer (tc-spmd-env-from-type-env env))]
           ;; The logical input index may participate in reads and predicates, but it
@@ -96177,7 +96353,7 @@
           ctx
           env
           (tc-global-shared-view value)
-          (tc-global-shared-view inner-ty)))]
+          inner-ty))]
     [_
       (try
         (tc-expect-noting-shadow
@@ -97397,7 +97573,7 @@
           [out-ty : ast.AstType
             (tc-clone-out-strip-copy-region ctx step-ty region)]
           (cond
-            [(tc-type-contains-region (tc-global-shared-view out-ty) region)
+            [(tc-type-contains-region out-ty region)
               (Err (tc-clone-out-escape-message ctx form out-ty))]
             [(tc-type-contains-region (deref (& out-ty)) name)
               (tc-err-type
@@ -98059,10 +98235,7 @@
   [body-ty : ast.AstType]) : ResultTcType
   (if (and
     (tc-type-contains-any-region (& body-ty))
-    (not
-      (tc-type-regions-all-atomic-arena-owners?
-        env
-        (tc-global-shared-view body-ty)))
+    (not (tc-type-regions-all-atomic-arena-owners? env body-ty))
     ;; A reference result tied to an input is already governed by its
     ;; signature and the ordinary return-lifetime checks.
     (not
@@ -98218,7 +98391,7 @@
               body-id
               (ast.ast-expr-ref-span-wrapper-inner (& body)))
             (tc-global-shared-view params)
-            (tc-global-shared-view ret)))))
+            ret))))
     (let
       [saved : TcTypeEnvScopedRuntimeSave (tc-type-env-scoped-runtime-save env)]
       [result : (TcSelectedResult store lease intern bind)
@@ -98851,7 +99024,7 @@
           ctx
           env
           (tc-global-shared-view value)
-          (tc-global-shared-view elem-ty)))]
+          elem-ty))]
     [_
       (unless
         (tc-type-coercible? ctx env (& elem-ty) (& value-ty))
@@ -99012,10 +99185,7 @@
   [env : TcTypeEnv]
   [receiver-ty : ast.AstType]
   [field-id : i64]) : ResultTcType
-  (match (tc-struct-set-field-type-id
-    ctx
-    (tc-global-shared-view receiver-ty)
-    field-id)
+  (match (tc-struct-set-field-type-id ctx receiver-ty field-id)
     [(ResultTcType.Ok field-ty)
       (match (tc-struct-field-mutation-admission ctx env receiver-ty field-id)
         [(ResultTcUnit.Ok) (ResultTcType.Ok field-ty)]
@@ -99274,7 +99444,7 @@
                 (match (if (tc-bare-variant-name-gate? ctx name)
                   (let
                     [name-id : i64 name]
-                    [ty : ast.AstType (tc-global-shared-view ty)]
+                    [ty : ast.AstType ty]
                     (if (and
                       (tc-bare-variant-declared-name? ctx name-id)
                       (tc-variant-constructor-shaped-type? ctx ty)
@@ -99700,19 +99870,13 @@
             ctx
             env
             value-id
-            (ast.AstMaybeType.Some (tc-global-shared-view var-ty))
+            (ast.AstMaybeType.Some var-ty)
             (& source)
             sink)
             [(TcSelectedResult.Err message next)
               (TcSelectedResult.Err message next)]
             [(TcSelectedResult.Ok value-ty child next)
-              (match (tc-set-value-ok
-                ctx
-                env
-                name
-                value
-                (tc-global-shared-view var-ty)
-                (tc-global-shared-view value-ty))
+              (match (tc-set-value-ok ctx env name value var-ty value-ty)
                 [(ResultTcUnit.Err message) (TcSelectedResult.Err message next)]
                 [(ResultTcUnit.Ok)
                   (when
@@ -99736,12 +99900,8 @@
                       ;; holds a plain `T` (`tc-selected-canonical-type`).
                       [(not
                           (tc-selected-same-type?
-                            (tc-selected-canonical-type
-                              ctx
-                              (tc-global-shared-view var-ty))
-                            (tc-selected-canonical-type
-                              ctx
-                              (tc-global-shared-view value-ty))))
+                            (tc-selected-canonical-type ctx var-ty)
+                            (tc-selected-canonical-type ctx value-ty)))
                         (TcSelectedResult.Ok
                           ast.AstType.Unit
                           TcSelectedOccurrence.Unrepresented
@@ -102474,7 +102634,7 @@
 (define (tc-param-storage-type? [ctx : TcContext] [ty : ast.AstType]) : bool
   (let
     [unwrapped : ast.AstType ty]
-    (if (tc-poison-type? (tc-global-shared-view unwrapped))
+    (if (tc-poison-type? unwrapped)
       false
       (tc-param-storage-resolved? ctx (tc-resolve-type ctx unwrapped)))))
 
@@ -103060,7 +103220,7 @@
 (define (tc-opaque-by-value-name [ctx : TcContext] [ty : (& ty ast.AstType)]) : i64
   (let
     [resolved : ast.AstType (tc-resolve-type-ref ctx ty)]
-    (match (tc-global-shared-view resolved)
+    (match resolved
       [(or (Struct _) (StructArgs _ _) (Enum _) (EnumArgs _ _))
         (tc-opaque-foreign-type-name ctx (& resolved))]
       [(Tuple elems) (tc-opaque-by-value-name-in-list ctx elems 0)]
@@ -110872,13 +111032,13 @@
   ;; A scalar, string or shared reference to one carries no region, reaches no
   ;; writable storage and is no function value: most arguments stop here.
   (when
-    (match (tc-global-shared-view arg)
+    (match arg
       [(Some ty) (tc-arena-store-plain-argument? (& ty))]
       [(No) false])
     (return unit))
   (let
     [function? : bool
-      (match (tc-global-shared-view arg)
+      (match arg
         [(Some ty)
           (match (tc-type-strip-region-ref (& ty))
             [(Func _ _) true]
@@ -110886,7 +111046,7 @@
         [(No) false])]
     ;; Only a by-value argument's region can be a foreign scratch region.
     [tagged? : bool
-      (match (tc-global-shared-view arg)
+      (match arg
         [(Some ty)
           (and
             (tc-type-contains-any-region (& ty))
@@ -110932,7 +111092,7 @@
           [head : i64 (tc-arena-store-expr-node ctx (& func))]
           [primary : TcMaybeAstSourceSpan
             (tc-expr-maybe-span-ref (tc-context-pools-ref (& ctx)) (& at))]
-          (match (tc-global-shared-view arg)
+          (match arg
             [(No)
               (when
                 (>= region 0)
@@ -117910,7 +118070,7 @@
         ctx
         fallback-module
         fallback-module-id
-        (tc-global-shared-view ty)
+        ty
         head-expr
         env
         fuel
@@ -118098,7 +118258,7 @@
                     ctx
                     (& fallback-module)
                     fallback-module-id
-                    (tc-global-shared-view ty))
+                    ty)
                     (macro-identity-key-param-exprs-at
                       ctx
                       (& fallback-module)
@@ -128830,9 +128990,7 @@
           (ctfe_support.ctfe-reflect-resolve-type-with-pools
             (tc-context-pools ctx)
             infos
-            (macro-type-arg-module-qualify
-              ctx
-              (tc-global-shared-view reflected)))]
+            (macro-type-arg-module-qualify ctx reflected))]
         (if (tc-type-needs-resolution-for-context? ctx (& qualified-reflected))
           reflected
           qualified-reflected))
@@ -129495,7 +129653,7 @@
                 ctx
                 env
                 (tc-global-shared-view arg)
-                (tc-global-shared-view resolved-expected))
+                resolved-expected)
                 [(Ok actual)
                   (if (tc-type-compatible-ref? (& resolved-expected) (& actual))
                     Ok
@@ -129551,7 +129709,7 @@
             env
             fallback-module
             fallback-module-id
-            (tc-global-shared-view expected)
+            expected
             head
             (ast.ast-expr-list-get args index 0)))]
       (macro-check-variadic-operands-at
@@ -130026,7 +130184,7 @@
           "typecheck: Module macro operand cannot be variadic"))]
     [(let
         [fallback-module : String (tc-global-shared-view fallback-module)]
-        [ty : ast.AstType (tc-global-shared-view ty)]
+        [ty : ast.AstType ty]
         (tc-macro-expr-clause-type?
           (&
             (macro-resolve-signature-type-id
@@ -130529,7 +130687,7 @@
                       type-env
                       (tc-global-shared-view macro-name)
                       pname
-                      (tc-global-shared-view pty)
+                      pty
                       type-kinds
                       arg
                       arg-expr
@@ -131696,8 +131854,7 @@
                                   tlci-native-route-stress)
                                 (compiler-tc-tlci-identity-route-emit!
                                   "native"
-                                  (compiler-tc-tlci-identity-result-kind
-                                    (tc-global-shared-view ret))
+                                  (compiler-tc-tlci-identity-result-kind ret)
                                   identity
                                   ""))
                               (cfg
@@ -133416,7 +133573,7 @@
             declaration-id
             (tc-global-shared-view macro-name)
             (tc-global-shared-view params)
-            (tc-global-shared-view ret)
+            ret
             env
             call-expr)]
         native-result)
@@ -133604,7 +133761,7 @@
     declaration-id
     (tc-global-shared-view macro-name)
     (tc-global-shared-view params)
-    (tc-global-shared-view ret)
+    ret
     (tc-global-shared-view expanded-args)
     (tc-global-shared-view call-expr))
     [(Value value)
@@ -134756,7 +134913,7 @@
             declaration-id
             macro-name
             params
-            (tc-global-shared-view ret)
+            ret
             body
             args
             depth
@@ -136811,7 +136968,7 @@
                 (match (tc-bind-match-pattern
                   ctx
                   env
-                  (tc-global-shared-view scrut-ty)
+                  scrut-ty
                   (tc-global-shared-view pattern))
                   [(Ok arm-env)
                     (try
@@ -137092,11 +137249,7 @@
                 env
                 (&
                   (ast.ast-let-binding-cons
-                    (&
-                      (ast.ast-let-binding-id
-                        name
-                        (tc-global-shared-view maybe-ty)
-                        ninit))
+                    (& (ast.ast-let-binding-id name maybe-ty ninit))
                     (& (ast.ast-let-binding-list-new))))
                 0)]
             ;; Expansion checks the binders that enclose a macro call (here,
@@ -138126,7 +138279,7 @@
                   [scratch-mark : i64
                     (tc-macro-scratch-without-expected-count macro-state)]
                   [body-expected : ast.AstMaybeType
-                    (match (tc-global-shared-view maybe-ret)
+                    (match maybe-ret
                       [(Some ret)
                         (ast.AstMaybeType.Some (tc-resolve-type ctx ret))]
                       [(No)
@@ -141888,9 +142041,7 @@
                 ;; again, so resolving it would rebuild the type it already
                 ;; is. Ask that cheaper question first; such an entry stays a
                 ;; candidate exactly as an unchanged re-resolution keeps it.
-                (if (tc-type-resolves-to-itself?
-                  binding-ctx
-                  (tc-global-shared-view before))
+                (if (tc-type-resolves-to-itself? binding-ctx before)
                   (begin
                     (cfg
                       compile-profile
@@ -141912,14 +142063,10 @@
                           (tc-context-macro-state ctx)
                           tc-profile-splice-env-reresolve-candidates
                           1))
-                      (if (ast.ast-type-eq?
-                        before
-                        (tc-global-shared-view after))
+                      (if (ast.ast-type-eq? before after)
                         unit
                         (begin
-                          (set!
-                            (array-ref values value-slot)
-                            (tc-global-shared-view after))
+                          (set! (array-ref values value-slot) after)
                           (cfg
                             compile-profile
                             (compiler-tc-macro-profile-metric-add!
@@ -146004,10 +146151,7 @@
   ;; member-cleanup-kind: 0=No, 1=Owned, 2=Fn
   (let
     [resolved-ty : ast.AstType (tc-type-strip-region (tc-resolve-type ctx ty))]
-    [cleanup-owning : bool
-      (tc-cleanup-owning-aggregate-type?
-        ctx
-        (tc-global-shared-view resolved-ty))]
+    [cleanup-owning : bool (tc-cleanup-owning-aggregate-type? ctx resolved-ty)]
     (if (not owner-has-cleanup?)
       (if (!= member-cleanup-kind 0)
         (Err
@@ -146638,7 +146782,7 @@
             [(ast.AstType.Region _ _) false]
             [(ast.AstType.Invalidate _ _) false]
             [_ (not (tc-selected-primitive-type? (& erased)))])
-          (tc-selected-type-loan-free? (tc-global-shared-view erased))
+          (tc-selected-type-loan-free? erased)
           ;; A struct or enum declaring reference fields without lifetime
           ;; parameters holds references its type does not name: legacy region
           ;; facts track them.
@@ -147689,7 +147833,7 @@
   [ctx : TcContext]
   [regions : (& regions (__tl_dyn-array i64))]
   [ty : ast.AstType]) : ast.AstType
-  (if (not (tc-selected-arena-tagged? ctx regions (tc-global-shared-view ty)))
+  (if (not (tc-selected-arena-tagged? ctx regions ty))
     ty
     (match (& ty)
       [(ast.AstType.Region region inner)
@@ -147793,7 +147937,7 @@
   (match ty
     [(ast.AstType.Region _ inner)
       (tc-selected-strip-regions (& (ast.ty-node-get inner)))]
-    [_ (owned_view.compiler-owned-reference-shared-view ty)]))
+    [_ (deref ty)]))
 
 ;; Equal ownership-graph types, region tags on Copy values aside.
 (define (tc-selected-aligned-type?
@@ -147875,9 +148019,7 @@
             [(ast.AstType.Never) false]
             [_ true])
           (not (tc-selected-arena-region? env region))
-          (tc-selected-same-type?
-            (tc-selected-strip-regions (& resolved))
-            (tc-global-shared-view want))
+          (tc-selected-same-type? (tc-selected-strip-regions (& resolved)) want)
           (not (tc-type-copyable-ref? ctx (& want))))]
       [_ false])))
 
@@ -148627,7 +148769,7 @@
         (tc-resolve-type ctx ty))]
     [rep : i64
       (let
-        [resolved : ast.AstType (tc-global-shared-view resolved)]
+        [resolved : ast.AstType resolved]
         [capacity : i64 (array-length table.memo.slots)]
         [entry : i64
           (if (= capacity 0)
@@ -148713,14 +148855,13 @@
           (let
             [ty : ast.AstType
               (match (typed.typed-type-view-at! store lease index)
-                [(typed.TypedTypeResult.Ok view)
-                  (owned_view.compiler-owned-reference-shared-view view)]
+                [(typed.TypedTypeResult.Ok view) (deref view)]
                 [(typed.TypedTypeResult.Err _) ast.AstType.Never])]
             (when
               variances?
               (tc-selected-nominal-variances-in!
                 ctx
-                (tc-global-shared-view ty)
+                ty
                 (&mut table.variances)
                 0))
             (set!
@@ -148733,10 +148874,7 @@
               hash
               (tc-selected-hash-type (tc-type-walk-table) (& resolved)))
             (set! primitive? (tc-selected-primitive-type? (& ty)))
-            (tc-selected-representative-noting!
-              table
-              (tc-global-shared-view resolved)
-              hash))]
+            (tc-selected-representative-noting! table resolved hash))]
         (when
           (< found 0)
           (let
@@ -148749,7 +148887,7 @@
                   -1
                   false)
                 (let
-                  [resolved : ast.AstType (tc-global-shared-view resolved)]
+                  [resolved : ast.AstType resolved]
                   [key : i64 table.representative-count]
                   [reference : i64
                     (tc-selected-reference-kind ctx (& resolved))]
@@ -148772,9 +148910,7 @@
                         (tc-type-copyable-ref? ctx (& resolved))
                         0
                         -1
-                        (tc-type-reaches-cleanup?
-                          ctx
-                          (tc-global-shared-view resolved)))]
+                        (tc-type-reaches-cleanup? ctx resolved))]
                     [(> reference 0)
                       (ownership_normalize.OwnershipNormalizeTypeClass
                         key
@@ -148799,9 +148935,7 @@
                         (tc-type-copyable-ref? ctx (& resolved))
                         1
                         -1
-                        (tc-type-reaches-cleanup?
-                          ctx
-                          (tc-global-shared-view resolved)))]
+                        (tc-type-reaches-cleanup? ctx resolved))]
                     ;; A lifetime-parameterized aggregate holds its references' loans (its
                     ;; parts share them: the normalizer notes them at the forest root).
                     [(tc-selected-holding-type? ctx (& resolved))
@@ -148810,9 +148944,7 @@
                         (tc-type-copyable-ref? ctx (& resolved))
                         1
                         -1
-                        (tc-type-reaches-cleanup?
-                          ctx
-                          (tc-global-shared-view resolved)))]
+                        (tc-type-reaches-cleanup? ctx resolved))]
                     ;; A slice, `str` or `bytes` is only ever the referent of a reference
                     ;; (typing has no bare unsized values): an opaque place its contents are
                     ;; reached through.
@@ -148987,9 +149119,7 @@
         ;; (an arena region tag, which the graph erases) is the owned struct,
         ;; whose parts are its own (#9509).
         [field-ty : ast.AstType
-          (tc-project-from-region-container
-            (deref container)
-            (tc-global-shared-view selected.type))]
+          (tc-project-from-region-container (deref container) selected.type)]
         [_view-part : unit
           (when
             (and
@@ -149151,7 +149281,7 @@
     [view? : bool (> (array-ref table.classes container).reference 0)]
     ;; A region-tagged view of a struct has the struct's fields as views.
     [stripped : ast.AstType (tc-selected-layout-type ctx (& ty))]
-    (match (tc-global-shared-view stripped)
+    (match stripped
       [(ast.AstType.Struct name)
         (tc-selected-struct-product!
           ctx
@@ -151095,8 +151225,7 @@
   (let
     ;; TcContext is a Copy handle; retain the borrowed live owner for resolver
     ;; references while passing the ordinary handle to existing read APIs.
-    [ctx-value : TcContext
-      (owned_view.compiler-owned-reference-shared-view ctx)]
+    [ctx-value : TcContext (deref ctx)]
     [session : ci.InternSourceNameSession
       (ci.intern-source-name-session-handle-session
         (tc-context-source-names ctx-value))]
@@ -151347,7 +151476,7 @@
               body-box
               (tc-global-shared-view registered-params)
               (if has-declared-ret?
-                (Some (tc-global-shared-view resolved-ret))
+                (Some resolved-ret)
                 ast.AstMaybeType.No))
             (FunctionEnter
               name
@@ -151389,7 +151518,7 @@
         params-carrier
         (tc-type-env-scoped-carrier-bind-return-type
           params-carrier
-          (tc-global-shared-view resolved-ret)))]
+          resolved-ret))]
     [env : TcTypeEnv (tc-type-env-scoped-carrier-env carrier)]
     [scoped-save : TcTypeEnvScopedRuntimeSave
       (tc-type-env-scoped-runtime-enter! carrier)]
@@ -151428,7 +151557,7 @@
             env
             body-box
             (if has-declared-ret?
-              (ast.AstMaybeType.Some (tc-global-shared-view resolved-ret))
+              (ast.AstMaybeType.Some resolved-ret)
               ast.AstMaybeType.No)
             root-source
             (TcSelectedSink.Capture (&mut store) lease (&mut bindings))))
@@ -151460,9 +151589,9 @@
                   ctx
                   env
                   inferred
-                  (tc-global-shared-view resolved-ret))]
+                  resolved-ret)]
               [got : ast.AstType
-                (match (tc-global-shared-view matched-got)
+                (match matched-got
                   [(TcInferredTypeMatch.Compatible actual) actual]
                   [(TcInferredTypeMatch.Mismatch actual) actual])]
               [view-move-out? : bool
@@ -151566,7 +151695,7 @@
                     (match (typed.typed-type-add!
                       (&mut store)
                       lease
-                      (tc-global-shared-view resolved-ret))
+                      resolved-ret)
                       [(typed.TypedTypeIdResult.Err error)
                         (ResultTcUnit.Err (tc-selected-error error))]
                       [(typed.TypedTypeIdResult.Ok return-type)

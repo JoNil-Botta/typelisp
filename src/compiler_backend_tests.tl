@@ -16967,7 +16967,7 @@ f:
     (test.assert-false
       (be_state.compiler-backend-state-function-sections? state windows)
       "a program over the budget keeps one .text")
-    (be_state.compiler-backend-state-set-closed-executable! state true)
+    (be_state.compiler-backend-state-set-closed-link! state true)
     (be_state.compiler-backend-state-set-function-sections! state 1)
     (test.assert-false
       (be_state.compiler-backend-state-function-sections? state windows)
@@ -52787,7 +52787,7 @@ entry:
             (be_state.compiler-backend-state-new
               (ci.intern-compat-state-capture-active))]
           (be_state.compiler-backend-state-set-opt-level! state 2)
-          (be_state.compiler-backend-state-set-closed-executable! state true)
+          (be_state.compiler-backend-state-set-closed-link! state true)
           (match (backend.compiler-backend-emit-program-target-with-mode-final-buffer-with-pools-and-crt-and-profile-state-backend-state
             state
             (ast.ast-node-pool-context-capture-active)

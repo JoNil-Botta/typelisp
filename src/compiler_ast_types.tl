@@ -4441,8 +4441,8 @@
   [type-pool : (& AstTypeNodePoolState)]
   [owner-arena : i64]) : AstNodePoolContext
   (ast-node-pool-context-new-with-pool-owner
-    (owned_view.compiler-owned-reference-shared-view expr-pool)
-    (owned_view.compiler-owned-reference-shared-view type-pool)
+    (deref expr-pool)
+    (deref type-pool)
     owner-arena
     owner-arena))
 
@@ -6790,9 +6790,7 @@
   (let
     [out : AstParamList
       (ast-param-list-with-capacity (+ 1 (ast-param-list-len rest)))]
-    (ast-param-list-push
-      (&mut out)
-      (owned_view.compiler-owned-reference-shared-view head))
+    (ast-param-list-push (&mut out) (deref head))
     (ast-param-list-append-from (&mut out) rest 0)
     out))
 
@@ -7490,9 +7488,7 @@
   (let
     [out : AstLetBindingList
       (ast-let-binding-list-with-capacity (+ 1 (ast-let-binding-list-len rest)))]
-    (ast-let-binding-list-push
-      (&mut out)
-      (owned_view.compiler-owned-reference-shared-view head))
+    (ast-let-binding-list-push (&mut out) (deref head))
     (ast-let-binding-list-append-from (&mut out) rest 0)
     out))
 
@@ -12079,7 +12075,7 @@
 (define (ast-compaction-remap-extern-abi
   [remap : (& remap AstProgramCompactionRemap)]
   [abi : (& AstExternAbi)]) : AstExternAbi
-  (match (owned_view.compiler-owned-reference-shared-view abi)
+  (match (deref abi)
     [(C) C]
     [(CVarargsOpen) CVarargsOpen]
     [(CVarargsTyped ty) (CVarargsTyped (ast-compaction-remap-type remap ty))]
@@ -13230,8 +13226,8 @@
   [b : (& AstType)]) : bool
   (ast-type-eq-with-seg-bases?
     (ast-node-pool-context-type-segment-bases pools)
-    (owned_view.compiler-owned-reference-shared-view a)
-    (owned_view.compiler-owned-reference-shared-view b)))
+    (deref a)
+    (deref b)))
 
 (define (ast-type-eq-with-seg-bases?
   [seg-bases : i64]

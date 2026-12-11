@@ -1,0 +1,120 @@
+# An array literal whose elements come from functions of a prebuilt library
+# joins at a common element's shorter lifetime: the prebuilt (--extra-tli)
+# route accepts and rejects what the source route does, and the joined type
+# keeps the local's concrete lifetime (#9089). Run by
+# scripts/verify-public-tools.sh.
+do none
+target -
+opt -
+
+case array-lifetime-join-extra-tli
+file lib/ajoin.tl
+(define (first [xs : (& a (Array i64 2))]) : (& a i64)
+  (& (array-ref xs 0)))
+
+(define (tagged [r : (& r i64)] [n : i64]) : (Tuple (& r i64) i64)
+  (tuple r n))
+end-file
+file lib/root.tl
+(import ajoin)
+
+(define (main) : i64 0)
+end-file
+file use/ok.tl
+(import ajoin)
+
+(define (probe [xs : (& a (Array i64 2))] [ys : (& b (Array i64 2))]) : i64
+  (let
+    [z : i64 5]
+    [refs (array (ajoin.first xs) (ajoin.first ys) (& z))]
+    [pairs
+      (array
+        (ajoin.tagged (ajoin.first xs) (cast 1 : i64))
+        (ajoin.tagged (ajoin.first ys) 2)
+        (ajoin.tagged (& z) 3))]
+    (+
+      (deref (array-ref refs 2))
+      (+
+        (tuple-ref (array-ref pairs 1) 1)
+        (deref (tuple-ref (array-ref pairs 2) 0))))))
+
+(define (main) : i64
+  (let
+    [xs : (Array i64 2) (array 30 0)]
+    [ys : (Array i64 2) (array 9 0)]
+    (+ (probe (& xs) (& ys)) 30)))
+end-file
+file use/shown.tl
+(import ajoin)
+
+(define (probe [xs : (& a (Array i64 2))]) : i64
+  (let
+    [z : i64 7]
+    [pairs
+      (array
+        (ajoin.tagged (ajoin.first xs) (cast 1 : i64))
+        (ajoin.tagged (& z) 2))]
+    [shown : bool pairs]
+    0))
+
+(define (main) : i64 0)
+end-file
+file use/unrelated.tl
+(import ajoin)
+
+(define (probe [xs : (& a (Array i64 2))] [ys : (& b (Array i64 2))]) : i64
+  (let
+    [z : i64 7]
+    [refs (array (ajoin.first xs) (ajoin.first ys))]
+    (+ z (deref (array-ref refs 0)))))
+
+(define (main) : i64 0)
+end-file
+file use/escape.tl
+(import ajoin)
+
+(define (probe [xs : (& a (Array i64 2))]) : (Array (& a i64) 2)
+  (let
+    [z : i64 7]
+    [refs (array (ajoin.first xs) (& z))]
+    refs))
+
+(define (main) : i64 0)
+end-file
+step emit-ajoin-tli
+run compile "{{dir}}/lib/root.tl" --emit-tli --target {{host-target}} -o "{{dir}}/ajoin.tli"
+exit 0
+stderr empty
+step prebuilt-join-ok
+run compile "{{dir}}/use/ok.tl" --extra-tli "{{dir}}/ajoin.tli" --target {{host-target}} -o "{{dir}}/ok.s"
+exit 0
+stderr empty
+step prebuilt-join-concrete-type
+run compile "{{dir}}/use/shown.tl" --extra-tli "{{dir}}/ajoin.tli" --target {{host-target}} -o "{{dir}}/shown.s"
+exit nonzero
+stderr contains expected bool, found (Array (Tuple (& z i64) i64) 2)
+step prebuilt-join-unrelated
+run compile "{{dir}}/use/unrelated.tl" --extra-tli "{{dir}}/ajoin.tli" --target {{host-target}} -o "{{dir}}/unrelated.s"
+exit nonzero
+stderr contains array elements must have same type: expected (& a i64), found (& b i64)
+step prebuilt-join-escape
+run compile "{{dir}}/use/escape.tl" --extra-tli "{{dir}}/ajoin.tli" --target {{host-target}} -o "{{dir}}/escape.s"
+exit nonzero
+stderr contains reference value would escape lexical scope
+step source-join-run
+sh cp "{{dir}}/lib/ajoin.tl" "{{dir}}/use/"
+run run "{{dir}}/use/ok.tl"
+exit 42
+stderr empty
+step source-join-concrete-type
+run compile "{{dir}}/use/shown.tl" --target {{host-target}} -o "{{dir}}/shown-src.s"
+exit nonzero
+stderr contains expected bool, found (Array (Tuple (& z i64) i64) 2)
+step source-join-unrelated
+run compile "{{dir}}/use/unrelated.tl" --target {{host-target}} -o "{{dir}}/unrelated-src.s"
+exit nonzero
+stderr contains array elements must have same type: expected (& a i64), found (& b i64)
+step source-join-escape
+run compile "{{dir}}/use/escape.tl" --target {{host-target}} -o "{{dir}}/escape-src.s"
+exit nonzero
+stderr contains reference value would escape lexical scope

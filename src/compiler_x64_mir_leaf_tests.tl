@@ -617,9 +617,7 @@
                   (be_state.compiler-backend-state-new
                     (ci.intern-compat-state-capture-active))]
                 (be_state.compiler-backend-state-set-opt-level! bs-mir 2)
-                (be_state.compiler-backend-state-set-closed-executable!
-                  bs-mir
-                  true)
+                (be_state.compiler-backend-state-set-closed-link! bs-mir true)
                 (let
                   [mir-out
                     (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
@@ -698,9 +696,7 @@
                   (be_state.compiler-backend-state-new
                     (ci.intern-compat-state-capture-active))]
                 (be_state.compiler-backend-state-set-opt-level! bs-txt 2)
-                (be_state.compiler-backend-state-set-closed-executable!
-                  bs-txt
-                  true)
+                (be_state.compiler-backend-state-set-closed-link! bs-txt true)
                 (let
                   [txt-out
                     (match (backend.compiler-backend-emit-program-target-with-mode-with-pools-and-crt-and-profile-state-backend-state
@@ -884,9 +880,7 @@
                 (be_state.compiler-backend-state-new
                   (ci.intern-compat-state-capture-active))]
               (be_state.compiler-backend-state-set-opt-level! bs-mir 1)
-              (be_state.compiler-backend-state-set-closed-executable!
-                bs-mir
-                true)
+              (be_state.compiler-backend-state-set-closed-link! bs-mir true)
               (let
                 [mir-out
                   (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
@@ -937,9 +931,7 @@
                 (be_state.compiler-backend-state-new
                   (ci.intern-compat-state-capture-active))]
               (be_state.compiler-backend-state-set-opt-level! bs-txt 1)
-              (be_state.compiler-backend-state-set-closed-executable!
-                bs-txt
-                true)
+              (be_state.compiler-backend-state-set-closed-link! bs-txt true)
               (let
                 [txt-out
                   (match (backend.compiler-backend-emit-program-target-with-mode-with-pools-and-crt-and-profile-state-backend-state
@@ -1457,9 +1449,7 @@
                 (be_state.compiler-backend-state-new
                   (ci.intern-compat-state-capture-active))]
               (be_state.compiler-backend-state-set-opt-level! bs-mir 2)
-              (be_state.compiler-backend-state-set-closed-executable!
-                bs-mir
-                true)
+              (be_state.compiler-backend-state-set-closed-link! bs-mir true)
               (let
                 [mir-lin
                   (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
@@ -1526,9 +1516,7 @@
                 (be_state.compiler-backend-state-new
                   (ci.intern-compat-state-capture-active))]
               (be_state.compiler-backend-state-set-opt-level! bs-txt 2)
-              (be_state.compiler-backend-state-set-closed-executable!
-                bs-txt
-                true)
+              (be_state.compiler-backend-state-set-closed-link! bs-txt true)
               (let
                 [txt-out
                   (match (backend.compiler-backend-emit-program-target-with-mode-with-pools-and-crt-and-profile-state-backend-state
@@ -2188,7 +2176,7 @@
                 (be_state.compiler-backend-state-new
                   (ci.intern-compat-state-capture-active))]
               (be_state.compiler-backend-state-set-opt-level! st lvl)
-              (be_state.compiler-backend-state-set-closed-executable! st true)
+              (be_state.compiler-backend-state-set-closed-link! st true)
               (if mir?
                 (let
                   [u
@@ -3083,9 +3071,9 @@
           "rotated-loop MIR binary exit code must match legacy")))))
 
 ;; The blocks of a loop whose body (block 3) has no terminator and falls
-;; through into its latch (block 4); the entry jumps to the header (block 2),
+;; through into its latch (block 4), or with `die?` ends in a `never` call; the entry jumps to the header (block 2),
 ;; which exits to block 1. `lbls` maps each label to its block.
-(define (fallthrough-loop-blocks [lbls : (&mut lmap.Map)]) : ir.CompilerIrBlockList
+(define (fallthrough-loop-blocks [lbls : (&mut lmap.Map)] [die? : bool]) : ir.CompilerIrBlockList
   (let
     [bb (ir.compiler-ir-block-builder-with-capacity 5)]
     [l0 (ir.compiler-ir-label "entry")]
@@ -3108,7 +3096,13 @@
       (ir.CompilerIrInstr.Branch (ir.CompilerIrValue.Var 2) l3 l1))
     (ir.compiler-ir-instr-builder-push!
       (&mut ib3)
-      (ir.CompilerIrInstr.Mov 1 (ir.CompilerIrValue.Var 0) (ast.AstType.I64)))
+      (if die?
+        (ir.CompilerIrInstr.Call
+          1
+          0
+          (ir.CompilerIrCallArgs.One (ir.CompilerIrValue.Var 0))
+          (ast.AstType.Never))
+        (ir.CompilerIrInstr.Mov 1 (ir.CompilerIrValue.Var 0) (ast.AstType.I64))))
     (ir.compiler-ir-instr-builder-push! (&mut ib4) (ir.CompilerIrInstr.Jump l2))
     (ir.compiler-ir-block-builder-push!
       (&mut bb)
@@ -3138,7 +3132,8 @@
   ;; whole function keeps IR order: every block is laid out exactly once.
   (let
     [lbls : lmap.Map (lmap.with-capacity 5)]
-    [blocks : ir.CompilerIrBlockList (fallthrough-loop-blocks (&mut lbls))]
+    [blocks : ir.CompilerIrBlockList
+      (fallthrough-loop-blocks (&mut lbls) false)]
     [order : (__tl_dyn-array i64) (__tl_make-array i64 5)]
     [pos : (__tl_dyn-array i64) (__tl_make-array i64 5)]
     (match (& blocks)
@@ -3153,3 +3148,326 @@
         (array-ref pos bi)
         bi
         "an unterminated block keeps every block at its IR position"))))
+
+(test
+  mir-block-layout-sinks-noreturn-block
+  ;; A loop body ending in a `never` call branches nowhere: it is terminated,
+  ;; so the function is laid out, and the cold block sinks to the end.
+  (let
+    [lbls : lmap.Map (lmap.with-capacity 5)]
+    [blocks : ir.CompilerIrBlockList (fallthrough-loop-blocks (&mut lbls) true)]
+    [order : (__tl_dyn-array i64) (__tl_make-array i64 5)]
+    [pos : (__tl_dyn-array i64) (__tl_make-array i64 5)]
+    (match (& blocks)
+      [(Array seq)
+        (mir_leaf.layout-blocks! seq (& lbls) (&mut order) (&mut pos))])
+    (test.assert-i64-eq (array-ref order 4) 3 "the noreturn block sinks last")
+    (test.assert-i64-eq (array-ref pos 3) 4 "pos is the inverse of order")))
+
+;; C293: noreturn block ends, Global Gep offsets and fixed-size `tl_alloc` bump
+;; stubs through -O1 MIR. `(:cold)` keeps each shape out of line.
+(define (noreturn-gep-alloc-program-source [die? : bool]) : String
+  (str_cat.str-cat
+    "(define (stub-exit [code : i64]) : never
+  (cfg windows unit (unsafe (syscall 231 code)))
+  (stub-exit code))
+(define (stub-oom) (:export-symbol \"tl_oom_abort\") : never
+  (stub-exit 99))
+(defstruct Box2 (a i64) (b i64))
+(define g_slot : i64 2)
+(define (die_if_neg [x : i64]) (:cold) : i64
+  (if (< x 0) (stub-exit 77) (+ x 1)))
+(define (slot_read [p : (Ptr i64)]) (:cold) : i64
+  (unsafe (ptr-read (ptr-offset p g_slot))))
+(define (mk_box [a : i64]) (:cold) : (Box Box2)
+  (box (Box2 a 5)))
+(define (main) : i64
+  (let [ns : (Array i64 4) (array 10 20 30 40)]
+       [bx : (Box Box2) (mk_box 9)]
+    (+ (die_if_neg (- (deref bx).b "
+    (if die?
+      "6"
+      "3")
+    "))
+       (+ (slot_read (unsafe (ptr-cast (ptr-addr-of ns) : (Ptr i64))))
+          (deref bx).a))))
+"))
+
+;; MIR opcode `op` count in the function of `u` whose symbol contains `needle`,
+;; or -1 when no MIR function matches.
+(define (unit-fn-op-count
+  [u : (& mir_obj.MirObjectUnit)]
+  [needle : (& str)]
+  [op : i64]) : i64
+  (for [fi (iterator.range 0 u.fn-units.len)]
+    (when
+      (string.contains (& (array-ref u.fn-units.slots fi).symbol) needle)
+      (let
+        [istart : i64 (array-ref u.fn-units.slots fi).instr-start]
+        [ilen : i64 (array-ref u.fn-units.slots fi).instr-len]
+        [n : i64 0]
+        (for [ii (iterator.range istart (+ istart ilen))]
+          (when
+            (= (cast (array-ref u.fn-instrs.slots ii).op : i64) op)
+            (+= n 1)))
+        (return n))))
+  -1)
+
+(test
+  mir-noreturn-global-gep-fast-alloc-o1-parity
+  (let
+    [src (noreturn-gep-alloc-program-source false)]
+    (match (backend.compiler-backend-lower-source-for-target
+      (string.copy (& src))
+      (be_state.CompilerBackendTarget.Linux))
+      [(Ok prog spans owner)
+        (match (opt.optimize-program-with-spans-and-level (& prog) spans 1)
+          [(Program opt-prog opt-spans)
+            (let
+              [pools (ast.ast-node-pool-reader-context-current)]
+              [ps (profile_state.compiler-profile-state-new)]
+              [bs-mir
+                (be_state.compiler-backend-state-new
+                  (ci.intern-compat-state-capture-active))]
+              (be_state.compiler-backend-state-set-opt-level! bs-mir 1)
+              (let
+                [u
+                  (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+                    bs-mir
+                    pools
+                    opt-prog
+                    (be_state.CompilerBackendTarget.Linux)
+                    (be_state.CompilerBackendMode.Scalar)
+                    opt-spans
+                    true
+                    false
+                    ps)
+                    [(Ok u) u]
+                    [(Err _) (io.panic "noreturn/gep/alloc mir emit failed")])]
+                ;; The noreturn arm ends in its call: no jmp or ret follows it.
+                (test.assert-true
+                  (>=
+                    (unit-fn-op-count
+                      (& u)
+                      "die_if_neg"
+                      mir_obj.mir-op-call-sym)
+                    1)
+                  "a block ending in a noreturn call must emit via -O1 MIR")
+                (test.assert-true
+                  (>=
+                    (unit-fn-op-count (& u) "slot_read" mir_obj.mir-op-load-sym)
+                    1)
+                  "a Global Gep offset must load from its symbol in MIR")
+                (test.assert-i64-eq
+                  (unit-fn-op-count (& u) "mk_box" mir_obj.mir-op-call-sym)
+                  1
+                  "a fixed-size tl_alloc must call its bump stub from MIR")
+                (lower.compiler-lower-arena-state-release!
+                  (lower.compiler-lower-state-arenas owner))))])]
+      [(Err diag) (io.panic (deref diag).message)]))
+  (for [die (iterator.range 0 2)]
+    (let
+      [src (noreturn-gep-alloc-program-source (= die 1))]
+      [mir-out (checked-ops-build-run (& src) 1 true 3)]
+      [txt-out (checked-ops-build-run (& src) 1 false 0)]
+      (test.assert-true
+        (string.eq (& mir-out) (& txt-out))
+        "noreturn/gep/alloc MIR must match legacy exit code")
+      (when
+        (cfg linux true false)
+        (test.assert-true
+          (string.is-string-prefix-at
+            (& mir-out)
+            (if (= die 1)
+              "77|"
+              "42|")
+            0)
+          "noreturn/gep/alloc program exit code")))))
+
+(test
+  mir-string-stride-gep-shifts-staged-index
+  ;; fn ir_str_gep(p, i): %2 = gep %0, %1 : String; return %2
+  ;; The 16-byte stride is no SIB scale: MIR stages `i`, shifts it by 4 and
+  ;; adds it to `p`, as legacy does.
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [pools (ast.ast-node-pool-reader-context-current)]
+    [ps (profile_state.compiler-profile-state-new)]
+    [bs-mir
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    (be_state.compiler-backend-state-set-opt-level! bs-mir 1)
+    (let
+      [f-name (ci.intern "ir_str_gep")]
+      [f-main-name (ci.intern "main")]
+      [l0 (ir.compiler-ir-label "entry")]
+      [pb (ir.compiler-ir-param-builder-with-capacity 2)]
+      [ib0 (ir.compiler-ir-instr-builder-with-capacity 2)]
+      [ibm (ir.compiler-ir-instr-builder-with-capacity 1)]
+      [bb (ir.compiler-ir-block-builder-with-capacity 1)]
+      [bbm (ir.compiler-ir-block-builder-with-capacity 1)]
+      [fn-arr (__tl_make-array ir.CompilerIrFunction 2)]
+      (ir.compiler-ir-param-builder-push!
+        (&mut pb)
+        (ir.CompilerIrParam.Param "p" (ast.AstType.I64) 0))
+      (ir.compiler-ir-param-builder-push!
+        (&mut pb)
+        (ir.CompilerIrParam.Param "i" (ast.AstType.I64) 1))
+      (ir.compiler-ir-instr-builder-push!
+        (&mut ib0)
+        (ir.CompilerIrInstr.Gep
+          2
+          (ir.CompilerIrValue.Var 0)
+          (ir.CompilerIrValue.Var 1)
+          (ast.AstType.String)))
+      (ir.compiler-ir-instr-builder-push!
+        (&mut ib0)
+        (ir.CompilerIrInstr.Return
+          (ir.CompilerIrMaybeValue.Some (ir.CompilerIrValue.Var 2))))
+      (ir.compiler-ir-block-builder-push!
+        (&mut bb)
+        (ir.CompilerIrBlock.Block l0 (ir.compiler-ir-instr-builder-to-seq ib0)))
+      (ir.compiler-ir-instr-builder-push!
+        (&mut ibm)
+        (ir.CompilerIrInstr.Return
+          (ir.CompilerIrMaybeValue.Some (ir.CompilerIrValue.I64 0))))
+      (ir.compiler-ir-block-builder-push!
+        (&mut bbm)
+        (ir.CompilerIrBlock.Block l0 (ir.compiler-ir-instr-builder-to-seq ibm)))
+      (set!
+        (array-ref fn-arr 0)
+        (ir.CompilerIrFunction.Function
+          f-name
+          (ir.compiler-ir-param-builder-to-seq pb)
+          (ast.AstType.I64)
+          3
+          (ir.compiler-ir-block-builder-to-list bb)
+          (ir.CompilerIrFunctionAbi.Ordinary)
+          false))
+      (set!
+        (array-ref fn-arr 1)
+        (ir.CompilerIrFunction.Function
+          f-main-name
+          (ir.compiler-ir-param-seq-empty)
+          (ast.AstType.I64)
+          1
+          (ir.compiler-ir-block-builder-to-list bbm)
+          (ir.CompilerIrFunctionAbi.Ordinary)
+          false))
+      (let
+        [prog
+          (ir.CompilerIrProgram.Program
+            (ir.compiler-ir-global-seq-empty)
+            (ir.CompilerIrFunctionSeq fn-arr 2)
+            (ir.compiler-ir-extern-seq-empty)
+            (ir.CompilerIrReturnStorageAuthority.None))]
+        [u
+          (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+            bs-mir
+            pools
+            prog
+            (be_state.CompilerBackendTarget.Linux)
+            (be_state.CompilerBackendMode.Scalar)
+            (ir.compiler-source-spans-empty)
+            true
+            false
+            ps)
+            [(Ok u) u]
+            [(Err _) (io.panic "string stride gep mir emit failed")])]
+        (test.assert-i64-eq
+          (unit-fn-op-count (& u) "ir_str_gep" mir_obj.mir-op-shift-imm)
+          1
+          "a 16-byte Gep stride must shift a staged index in -O1 MIR")
+        (test.assert-i64-eq
+          (unit-fn-op-count (& u) "ir_str_gep" mir_obj.mir-op-lea-idx)
+          1
+          "the shifted index must be added with one lea")))))
+
+;; The rsp stores at displacement `disp` left in `b`.
+(define (rsp-stores-at [b : (& mir_obj.MirFnBuilder)] [disp : i64]) : i64
+  (let
+    [n : i64 0]
+    (for [i (iterator.range 0 b.instrs.len)]
+      (let
+        [ins : mir_obj.MirInstr (array-ref b.instrs.slots i)]
+        [op : i64 (cast ins.op : i64)]
+        (when
+          (and
+            (or (= op mir_obj.mir-op-store-r) (= op mir_obj.mir-op-store-i))
+            (= (cast ins.src1 : i64) mir_leaf.r-rsp)
+            (= (mir_leaf.rsp-mem-disp ins) disp))
+          (+= n 1))))
+    n))
+
+(test
+  mir-leaf-dead-spill-store-elimination-keeps-read-slots
+  ;; Six spill words at rsp+16.. : word 0 read by a lea, word 1 by a 4-byte
+  ;; load of its upper half, word 2 by an alu-mr, word 3 (a packed-disp
+  ;; store-i) by a packed-disp cmp-mi; words 4 and 5 are never read.
+  (let
+    [b (mir_obj.mir-fn-builder-new)]
+    [cand : (__tl_dyn-array bool) (__tl_make-array bool 6)]
+    [rsp : i64 mir_leaf.r-rsp]
+    [rax : i64 mir_leaf.r-rax]
+    [rcx : i64 mir_leaf.r-rcx]
+    (for [k (iterator.range 0 6)]
+      (set! (array-ref cand k) true))
+    (mir_obj.mir-fn-builder-begin-block! (&mut b))
+    (mir_leaf.rsp-store-r! (&mut b) rax 16)
+    (mir_leaf.rsp-store-r! (&mut b) rax 24)
+    (mir_leaf.rsp-store-r! (&mut b) rax 32)
+    (mir_leaf.rsp-store-i! (&mut b) 7 40)
+    (mir_leaf.rsp-store-r! (&mut b) rax 48)
+    (mir_leaf.rsp-store-i! (&mut b) 9 56)
+    (mir_leaf.mem!
+      (&mut b)
+      mir_obj.mir-op-lea-idx
+      8
+      rcx
+      rsp
+      mir_leaf.no-reg
+      0
+      0
+      16)
+    (mir_leaf.mem!
+      (&mut b)
+      mir_obj.mir-op-load
+      4
+      rcx
+      rsp
+      mir_leaf.no-reg
+      0
+      0
+      28)
+    (mir_obj.mir-fn-builder-push-instr!
+      (&mut b)
+      mir_obj.mir-op-alu-mr
+      8
+      mir_obj.mir-alu-add
+      rcx
+      rsp
+      mir_leaf.no-reg
+      0
+      0
+      32)
+    (mir_leaf.rsp-cmp-i! (&mut b) 4 40 0)
+    (mir_obj.mir-fn-builder-push-instr!
+      (&mut b)
+      mir_obj.mir-op-ret
+      0
+      0
+      0
+      0
+      0
+      0
+      0
+      0)
+    (mir_leaf.drop-dead-spill-stores! (&mut b) (& (mir_leaf.DseSlots 16 cand)))
+    (test.assert-i64-eq b.instrs.len 9 "only the two unread stores go")
+    (for [d (iterator.range 0 4)]
+      (test.assert-i64-eq
+        (rsp-stores-at (& b) (+ 16 (* d 8)))
+        1
+        "a store to a read spill word stays"))
+    (test.assert-i64-eq (rsp-stores-at (& b) 48) 0 "unread store-r is dropped")
+    (test.assert-i64-eq (rsp-stores-at (& b) 56) 0 "unread store-i is dropped")))

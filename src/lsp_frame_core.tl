@@ -7350,12 +7350,9 @@
               (match (parser.parse-ast-decl-maybe-with-pools
                 dispatch
                 pools
-                (owned_view.compiler-owned-shared-view sexpr))
+                sexpr)
                 [(Err msg)
-                  (match (parser.parse-ast-expr-with-pools
-                    dispatch
-                    pools
-                    (owned_view.compiler-owned-shared-view sexpr))
+                  (match (parser.parse-ast-expr-with-pools dispatch pools sexpr)
                     [(Err _)
                       (set!
                         result
@@ -7368,10 +7365,7 @@
                       (set! done true)]
                     [(Ok _) unit])]
                 [(NoDecl)
-                  (match (parser.parse-ast-expr-with-pools
-                    dispatch
-                    pools
-                    (owned_view.compiler-owned-shared-view sexpr))
+                  (match (parser.parse-ast-expr-with-pools dispatch pools sexpr)
                     [(Err msg)
                       (set!
                         result

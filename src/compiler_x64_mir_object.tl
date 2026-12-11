@@ -195,9 +195,14 @@
 (define mir-op-alu-mr : i64
   53)
 
+;; `ud2`: closes a Win64 body that ends in a noreturn call, so the call's
+;; return address stays inside the function's `.pdata` range.
+(define mir-op-ud2 : i64
+  54)
+
 ;; One past the last opcode.
 (define mir-op-count : i64
-  54)
+  55)
 (define mir-alu-add : i64
   0)
 (define mir-alu-sub : i64
@@ -276,6 +281,8 @@
   (fn-syms mir_strings.Vec)
   (fn-units mir_fn_units.Vec)
   (fn-rows mir_rows.Vec)
+  (fn-fold mir_i64s.Vec)
+  (fn-tail mir_i64s.Vec)
   (abort-kinds i64)
   (label-base i64)
   (debug mir_dbg.MirDebugSinkHandle))
@@ -295,6 +302,8 @@
   (fn-syms mir_strings.Vec)
   (fn-units mir_fn_units.Vec)
   (fn-rows mir_rows.Vec)
+  (fn-fold mir_i64s.Vec)
+  (fn-tail mir_i64s.Vec)
   (debug mir_dbg.MirDebugUnit))
 
 (defenum ResultMirObjectUnit
@@ -345,6 +354,8 @@
         (mir_strings.new)
         (mir_fn_units.new)
         (mir_rows.new)
+        (mir_i64s.new)
+        (mir_i64s.new)
         0
         0
         (mir_dbg.mir-debug-sink-new home)))
@@ -744,7 +755,8 @@
           (= opcode mir-op-jmp-sym)
           (= opcode mir-op-jmp)
           (= opcode mir-op-jcc)
-          (= opcode mir-op-ret))
+          (= opcode mir-op-ret)
+          (= opcode mir-op-ud2))
         -1]
       [(= opcode mir-op-leave) abi.compiler-reg-id-rbp]
       [else (cast ins.dst : i64)])))
@@ -783,6 +795,19 @@
             (when (and (>= r 0) (< r 16)) (set! mask (bit-or mask (shl 1 r))))))))
     mask))
 
+;; Opcodes whose `imm` indexes the function's interned symbols.
+(define (mir-op-sym-ref? [op : i64]) : bool
+  (or
+    (= op mir-op-lea-sym)
+    (= op mir-op-load-sym)
+    (= op mir-op-alu-rm-sym)
+    (= op mir-op-call-sym)
+    (= op mir-op-jmp-sym)
+    (= op mir-op-store-sym)
+    (= op mir-op-label)
+    (= op mir-op-load-sym-idx)
+    (= op mir-op-imul-rm-sym)))
+
 (define (mir-fn-builder-commit!
   [handle : MirDataSinkHandle]
   [symbol : (& str)]
@@ -820,16 +845,7 @@
             (let
               [ins : MirInstr (array-ref b.instrs.slots i)]
               (when
-                (or
-                  (= (cast ins.op : i64) mir-op-lea-sym)
-                  (= (cast ins.op : i64) mir-op-load-sym)
-                  (= (cast ins.op : i64) mir-op-alu-rm-sym)
-                  (= (cast ins.op : i64) mir-op-call-sym)
-                  (= (cast ins.op : i64) mir-op-jmp-sym)
-                  (= (cast ins.op : i64) mir-op-store-sym)
-                  (= (cast ins.op : i64) mir-op-label)
-                  (= (cast ins.op : i64) mir-op-load-sym-idx)
-                  (= (cast ins.op : i64) mir-op-imul-rm-sym))
+                (mir-op-sym-ref? (cast ins.op : i64))
                 (set! ins.imm (+ sym-base ins.imm)))
               (when
                 (= (cast ins.op : i64) mir-op-blk-label)
@@ -904,6 +920,8 @@
         [fn-syms : mir_strings.Vec (deref ptr).fn-syms]
         [fn-units : mir_fn_units.Vec (deref ptr).fn-units]
         [fn-rows : mir_rows.Vec (deref ptr).fn-rows]
+        [fn-fold : mir_i64s.Vec (deref ptr).fn-fold]
+        [fn-tail : mir_i64s.Vec (deref ptr).fn-tail]
         [debug : mir_dbg.MirDebugUnit
           (mir_dbg.mir-debug-sink-finish (deref ptr).debug)]
         (set! (deref ptr).raw-bytes (buf.byte-buf-builder-new))
@@ -914,6 +932,8 @@
         (set! (deref ptr).fn-syms (mir_strings.new))
         (set! (deref ptr).fn-units (mir_fn_units.new))
         (set! (deref ptr).fn-rows (mir_rows.new))
+        (set! (deref ptr).fn-fold (mir_i64s.new))
+        (set! (deref ptr).fn-tail (mir_i64s.new))
         (set! (deref ptr).abort-kinds 0)
         (set! (deref ptr).label-base 0)
         (MirObjectUnit
@@ -928,6 +948,8 @@
           fn-syms
           fn-units
           fn-rows
+          fn-fold
+          fn-tail
           debug)))))
 
 (define (mir-object-unit-from-legacy-text [coff : bool] [legacy-asm : String]) : MirObjectUnit
@@ -943,6 +965,8 @@
     (mir_strings.new)
     (mir_fn_units.new)
     (mir_rows.new)
+    (mir_i64s.new)
+    (mir_i64s.new)
     (mir_dbg.mir-debug-unit-empty)))
 
 (define (mir-object-unit-function-count [object-unit : (& MirObjectUnit)]) : i64
@@ -1144,6 +1168,13 @@
 
 (define (mir-code-new) : MirCode
   (MirCode (make-array u8 16) 0 -1 true true))
+
+;; Empty `c` for the next instruction, keeping its byte buffer.
+(define (mir-code-reset! [c : (&mut MirCode)]) : unit
+  (set! c.len 0)
+  (set! c.fixup-at -1)
+  (set! c.fixup-pc true)
+  (set! c.valid true))
 
 (define (mir-code-byte! [c : (&mut MirCode)] [byte : i64]) : unit
   (set! (array-ref c.bytes c.len) (cast (bit-and byte 0xff) : u8))
@@ -1762,6 +1793,9 @@
       [(= opcode mir-op-pop-r) (mir-code-plus-r! c 4 0x58 dst)]
       [(= opcode mir-op-ret) (mir-code-byte! c 0xc3)]
       [(= opcode mir-op-leave) (mir-code-byte! c 0xc9)]
+      [(= opcode mir-op-ud2)
+        (mir-code-byte! c 0x0f)
+        (mir-code-byte! c 0x0b)]
       [else (set! c.valid false)])))
 
 ;; Local label `k` (rebased to a unit-wide label count at commit).
@@ -1920,11 +1954,22 @@
     (try (asm.emit-data-expr! image (sym.Expression pc -2 0 "") 4))
     (asm.emit-data-le! image row.loc 4)))
 
+;; The label of shared-tail anchor instruction `k` (compiler_x64_mir_shrink).
+(define (mir-anchor-id!
+  [image : (&mut asm.Image)]
+  [anchors : (&mut (__tl_dyn-array i64))]
+  [k : i64]) : i64
+  (when
+    (< (array-ref anchors k) 0)
+    (set! (array-ref anchors k) (sym.temporary! (&mut image.table))))
+  (array-ref anchors k))
+
 (define (mir-emit-function!
   [image : (&mut asm.Image)]
   [unwind-state : (&mut unwind.Unwind)]
   [object-unit : (& MirObjectUnit)]
-  [fn-unit : (& MirFunctionUnit)]) : asm.Status
+  [fn-unit : (& MirFunctionUnit)]
+  [anchors : (&mut (__tl_dyn-array i64))]) : asm.Status
   (try (mir-select-function-section! image fn-unit))
   (when (> fn-unit.align 1) (try (asm.emit-align! image fn-unit.align)))
   (let
@@ -2019,9 +2064,28 @@
                 object-unit.fn-block-starts.slots
                 (+ fn-unit.block-start (+ b 1)))
               i-end)]
+          [cut? : bool false]
           (for [k (iterator.range lo hi)]
             (let
               [ins : MirInstr (array-ref object-unit.fn-instrs.slots k)]
+              [tail : i64
+                (if (> (array-length anchors) 0)
+                  (array-ref object-unit.fn-tail.slots k)
+                  0)]
+              (when cut? (continue))
+              (when
+                (> tail 0)
+                (try
+                  (asm.define-label-id! image (mir-anchor-id! image anchors k))))
+              (when
+                (< tail 0)
+                (try
+                  (asm.emit-branch-direct!
+                    image
+                    0xeb
+                    (mir-anchor-id! image anchors (- -2 tail))))
+                (set! cut? true)
+                (continue))
               (when
                 (and
                   (= (cast ins.op : i64) mir-op-jmp)
@@ -2108,18 +2172,118 @@
           (array-ref row-labels r))))
     (Ok unit)))
 
+;; Symbols a non-branch field or an alias of the image names: their address
+;; is observable, so such a function keeps its own body.
+(define (mir-address-taken-ids [image : (& asm.Image)]) : (__tl_dyn-array bool)
+  (let
+    [count : i64 image.table.entries.len]
+    [taken : (__tl_dyn-array bool) (__tl_make-array bool count)]
+    (for [si (iterator.range 0 image.items.len)]
+      (let
+        [fixups (& (array-ref image.items.slots si).fixups)]
+        (for [fi (iterator.range 0 fixups.len)]
+          (let
+            [field (& (array-ref fixups.slots fi))]
+            (match field.intent
+              [(BranchRelative) unit]
+              [_ (mir-mark-expression! (&mut taken) (& field.expression))])))))
+    (for [id (iterator.range 0 count)]
+      (let
+        [entry (& (array-ref image.table.entries.slots id))]
+        (when
+          entry.is-alias
+          (mir-mark-expression! (&mut taken) (& entry.alias)))))
+    taken))
+
+(define (mir-mark-expression!
+  [taken : (&mut (__tl_dyn-array bool))]
+  [expression : (& sym.Expression)]) : unit
+  (when
+    (and
+      (>= expression.positive 0)
+      (< expression.positive (array-length taken)))
+    (set! (array-ref taken expression.positive) true))
+  (when
+    (and
+      (>= expression.negative 0)
+      (< expression.negative (array-length taken)))
+    (set! (array-ref taken expression.negative) true)))
+
+;; A folded function is its kept twin's body under one more global symbol
+;; (no code, SEH record or abort rows of its own).
+(define (mir-emit-folded!
+  [image : (&mut asm.Image)]
+  [fn-unit : (& MirFunctionUnit)]
+  [kept : (& MirFunctionUnit)]) : asm.Status
+  (let
+    [kept-id : i64 (sym.lookup-named (& image.table) (& kept.symbol))]
+    [fn-id : i64 (sym.named! (&mut image.table) (& fn-unit.symbol))]
+    (when
+      (or
+        (< kept-id 0)
+        (< fn-id 0)
+        (>= (array-ref image.table.entries.slots fn-id).position.section 0))
+      (return (Err "mir: invalid folded function symbol")))
+    (sym.set-symbol-global! (&mut image.table) fn-id)
+    (set!
+      (array-ref image.table.entries.slots fn-id).position
+      (array-ref image.table.entries.slots kept-id).position)
+    (unless
+      image.coff
+      (sym.set-symbol-type! (&mut image.table) fn-id 2)
+      (sym.set-symbol-size!
+        (&mut image.table)
+        fn-id
+        (sym.Position
+          (array-ref image.table.entries.slots kept-id).size-origin.section
+          (array-ref image.table.entries.slots kept-id).size-origin.fragment
+          (array-ref image.table.entries.slots kept-id).size-origin.delta)))
+    (Ok unit)))
+
+;; `fn-fold` (compiler_x64_mir_shrink) names an earlier identical function
+;; per folded function; the legacy text may still take its address.
 (define (mir-emit-all-functions!
   [image : (&mut img asm.Image)]
   [unwind-state : (&mut unwind.Unwind)]
   [object-unit : (& u MirObjectUnit)]) : asm.Status
-  (for [i (iterator.range 0 object-unit.fn-units.len)]
-    (try
-      (mir-emit-function!
-        image
-        unwind-state
-        object-unit
-        (& (array-ref object-unit.fn-units.slots i)))))
-  (Ok unit))
+  (let
+    [folds? : bool (> object-unit.fn-fold.len 0)]
+    [taken : (__tl_dyn-array bool)
+      (if folds?
+        (mir-address-taken-ids image)
+        (__tl_make-array bool 0))]
+    [anchors : (__tl_dyn-array i64)
+      (__tl_make-array i64 object-unit.fn-tail.len)]
+    (for [k (iterator.range 0 object-unit.fn-tail.len)]
+      (set! (array-ref anchors k) -1))
+    (for [i (iterator.range 0 object-unit.fn-units.len)]
+      (let
+        [fn-unit : (& u MirFunctionUnit)
+          (& (array-ref object-unit.fn-units.slots i))]
+        [into : i64
+          (if folds?
+            (array-ref object-unit.fn-fold.slots i)
+            -1)]
+        [id : i64
+          (if (>= into 0)
+            (sym.lookup-named (& image.table) (& fn-unit.symbol))
+            -1)]
+        (if (and
+          (>= into 0)
+          (or (< id 0) (>= id (array-length taken)) (not (array-ref taken id))))
+          (try
+            (mir-emit-folded!
+              image
+              fn-unit
+              (& (array-ref object-unit.fn-units.slots into))))
+          (try
+            (mir-emit-function!
+              image
+              unwind-state
+              object-unit
+              fn-unit
+              (&mut anchors))))))
+    (Ok unit)))
 
 (define (mir-object-unit-assemble-linux
   [object-unit : (& MirObjectUnit)]

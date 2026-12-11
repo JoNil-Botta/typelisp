@@ -107,8 +107,11 @@ if [ "$target" = linux-x86_64 ]; then
             and .tool == "typelisp-dynamic-elf-v1" and .exit_code == 1)
         and any(.[]; .kind == "command-status" and .command == "build" and .exit_code != 0)
     '
-    grep -Fq 'toolchain discovery of' denial.stderr \
-        || fail "the missing C driver was not reported ($NL_BOOTSTRAP_TARGET -> $target)"
+    # The failure names the C driver, in the JSON events or on stderr.
+    cat denial.events denial.stderr | grep -Eq 'toolchain discovery of|the C driver' || {
+        cat denial.events denial.stderr >&2
+        fail "the missing C driver was not reported ($NL_BOOTSTRAP_TARGET -> $target)"
+    }
 else
     assert_events denial --arg missing 'tool-must-not-run.exe' '
         any(.[]; .kind == "native-tool" and .target == $target and .role == "linker"

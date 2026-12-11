@@ -18774,7 +18774,7 @@
     [(Tuple elems)
       (lower-supported-reference-type-list-with-stack?
         ctx
-        (tc_core.tc-context-type-list ctx elems)
+        elems
         (& (lower-id-set-empty)))]
     ;; A fixed array stores its elements inline, so it is borrowable whenever
     ;; one element is a lowerable value: reference-bearing elements (shared
@@ -18839,21 +18839,21 @@
 
 (define (lower-supported-reference-type-list-with-stack?
   [ctx : tc_core.TcContext]
-  [types : ast.AstTypeList]
+  [types : i64]
   [stack : (& LowerIdSet)]) : bool
-  (lower-supported-reference-type-list-with-stack-at? ctx (& types) stack))
+  (lower-supported-reference-type-list-with-stack-at? ctx types stack))
 
 (define (lower-supported-reference-type-list-with-stack-at?
   [ctx : tc_core.TcContext]
-  [types : (& types ast.AstTypeList)]
+  [types : i64]
   [stack : (& LowerIdSet)]) : bool
-  (for [index (iterator.range 0 (ast.ast-type-list-len types))]
+  (for [index (iterator.range 0 (tc_core.tc-context-type-list-len ctx types))]
     (unless
       (lower-supported-reference-type-with-stack?
         ctx
         (tc_core.tc-context-type-get
           ctx
-          (ast.ast-type-list-get types index (ast.ast-type-id-fallback)))
+          (tc_core.tc-context-type-list-get ctx types index))
         stack)
       (return false))
     unit)
@@ -19017,10 +19017,7 @@
                 ctx
                 (tc_core.tc-context-type-get ctx inner))]
             [(Tuple elems)
-              (lower-supported-reference-type-list-with-stack?
-                ctx
-                (tc_core.tc-context-type-list ctx elems)
-                stack)]
+              (lower-supported-reference-type-list-with-stack? ctx elems stack)]
             [(or (Array elem _) (DynArray elem) (Box elem) (Region _ elem))
               (lower-supported-reference-type-with-stack?
                 ctx
@@ -19030,7 +19027,7 @@
               (and
                 (lower-supported-reference-type-list-with-stack?
                   ctx
-                  (tc_core.tc-context-type-list ctx params)
+                  params
                   stack)
                 (lower-supported-reference-type-with-stack?
                   ctx

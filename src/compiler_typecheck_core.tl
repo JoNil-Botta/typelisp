@@ -13348,20 +13348,17 @@
 
 (define (tc-type-list-contains-thread-safe-user-at?
   [ctx : TcContext]
-  [types : (& types ast.AstTypeList)]
+  [types : i64]
   [seen : (& seen TcNameIdList)]
   [depth : i64]) : bool
   (let
     [index : i64 0]
-    [len : i64 (ast.ast-type-list-len types)]
+    [len : i64 (ast.ty-node-list-len types)]
     (while (< index len)
       (when
         (tc-type-contains-thread-safe-user-at?
           ctx
-          (&
-            (tc-context-type-get
-              ctx
-              (ast.ast-type-list-get types index (ast.ast-type-id-fallback))))
+          (& (tc-context-type-get ctx (ast.ty-node-list-get types index)))
           (tc-clone-name-id-list seen)
           depth)
         (return true))
@@ -13391,7 +13388,7 @@
           [(ast.AstType.Tuple elems-box)
             (tc-type-list-contains-thread-safe-user-at?
               ctx
-              (& (ast.ty-node-type-list elems-box))
+              elems-box
               (& seen)
               (+ depth 1))]
           [(or (ast.AstType.Struct name) (ast.AstType.StructArgs name _))
@@ -13433,7 +13430,9 @@
                             (when
                               (tc-type-list-contains-thread-safe-user-at?
                                 ctx
-                                payloads
+                                (ast.ty-node-list-intern
+                                  (& payloads.slots)
+                                  payloads.len)
                                 (& next-seen)
                                 (+ depth 1))
                               (return true))])
@@ -13687,7 +13686,7 @@
 (define (tc-type-list-func-return-thread-user-atomic-owners-at
   [ctx : TcContext]
   [env : TcTypeEnv]
-  [types : (& types ast.AstTypeList)]
+  [types : i64]
   [subst : TcLifetimeSubst]
   [seen : (& seen TcNameIdList)]
   [depth : i64]
@@ -13695,13 +13694,11 @@
   (let
     [acc : TcNameIdList out]
     [index : i64 0]
-    [len : i64 (ast.ast-type-list-len types)]
+    [len : i64 (ast.ty-node-list-len types)]
     (while (< index len)
       (let
         [raw : ast.AstType
-          (tc-context-type-get
-            ctx
-            (ast.ast-type-list-get types index (ast.ast-type-id-fallback)))]
+          (tc-context-type-get ctx (ast.ty-node-list-get types index))]
         [inst : ast.AstType
           (match subst
             [(Nil) raw]
@@ -13796,7 +13793,7 @@
                     (tc-type-list-func-return-thread-user-atomic-owners-at
                       field-ctx
                       env
-                      payloads
+                      (ast.ty-node-list-intern (& payloads.slots) payloads.len)
                       subst
                       (& next-seen)
                       (+ depth 1)
@@ -13849,7 +13846,7 @@
           (tc-type-list-func-return-thread-user-atomic-owners-at
             ctx
             env
-            (& (ast.ty-node-type-list elems-box))
+            elems-box
             TcLifetimeSubst.Nil
             (& seen)
             (+ depth 1)
@@ -13945,7 +13942,7 @@
         (tc-type-list-func-return-thread-user-atomic-owners-at
           ctx
           env
-          g-types
+          (ast.ty-node-list-intern (& g-types.slots) g-types.len)
           g-subst
           (& empty-seen)
           depth
@@ -20565,7 +20562,12 @@
         (tc-name-id-list-to-lifetime-list
           (tc-type-collect-reference-lifetimes-into
             ret
-            (tc-type-list-collect-names-into 0 (& params) 1 Nil Nil))))]
+            (tc-type-list-collect-names-into
+              0
+              (ast.ty-node-list-intern (& params.slots) params.len)
+              1
+              Nil
+              Nil))))]
     [arena-regions : (__tl_dyn-array i64)
       (tc-selected-signature-arena-regions ctx (& params))]
     [index : i64 0]
@@ -24174,7 +24176,9 @@
                 (> types.len 0)
                 (set!
                   params
-                  (tc-type-list-subst-comptime-ref (& types) (& params)))
+                  (tc-type-list-subst-comptime-ref
+                    (& types)
+                    (ast.ty-node-list-intern (& params.slots) params.len)))
                 (set! ret (tc-type-subst-comptime (& types) ret))
                 (set! specialized? true))))
           (match abi
@@ -24218,7 +24222,12 @@
                     [collected : TcNameIdList
                       (tc-type-collect-reference-lifetimes-into
                         (ast.clone-ast-type (& ret))
-                        (tc-type-list-collect-names-into 0 (& params) 1 Nil Nil))]
+                        (tc-type-list-collect-names-into
+                          0
+                          (ast.ty-node-list-intern (& params.slots) params.len)
+                          1
+                          Nil
+                          Nil))]
                     (when
                       (and
                         (>= key 0)
@@ -24658,13 +24667,23 @@
             [ret : ast.AstType (ast.clone-ast-type (& ret))]
             [lifetimes : TcNameIdList
               (tc-name-id-list-without-program
-                (tc-type-list-collect-names-into 0 (& params) 1 Nil Nil))]
+                (tc-type-list-collect-names-into
+                  0
+                  (ast.ty-node-list-intern (& params.slots) params.len)
+                  1
+                  Nil
+                  Nil))]
             [kept : TcNameIdList
               (if (tc-name-id-list-empty? lifetimes)
                 lifetimes
                 (tc-name-id-list-filter-membership
                   lifetimes
-                  (tc-type-list-collect-names-into 0 (& params) 3 Nil Nil)
+                  (tc-type-list-collect-names-into
+                    0
+                    (ast.ty-node-list-intern (& params.slots) params.len)
+                    3
+                    Nil
+                    Nil)
                   true))]
             (tc-tag-result-region
               ctx
@@ -46622,16 +46641,15 @@
 ;; mode 5 = nested function lifetimes (skips outside Func, enters Func in mode 1)
 (define (tc-type-list-collect-names-into
   [type-bases : i64]
-  [types : (& types ast.AstTypeList)]
+  [types : i64]
   [mode : i64]
   [bound : TcNameIdList]
   [out : TcNameIdList]) : TcNameIdList
   (let
     [acc : TcNameIdList out]
-    (for [index (iterator.range 0 (ast.ast-type-list-len types))]
+    (for [index (iterator.range 0 (ast.ty-node-list-len types))]
       (let
-        [id : i64
-          (ast.ast-type-list-get types index (ast.ast-type-id-fallback))]
+        [id : i64 (ast.ty-node-list-get types index)]
         [child : ast.AstType
           (if (= mode 0)
             (ast.ast-type-segment-bases-get type-bases id)
@@ -46663,23 +46681,13 @@
         [(= mode 3)
           (let
             [inner : TcNameIdList
-              (tc-type-list-collect-names-into
-                -1
-                (& (ast.ty-node-type-list args))
-                4
-                Nil
-                bound)]
+              (tc-type-list-collect-names-into -1 args 4 Nil bound)]
             (tc-type-collect-names-into
               type-bases
               (& (ast.ty-node-get ret))
               mode
               inner
-              (tc-type-list-collect-names-into
-                type-bases
-                (& (ast.ty-node-type-list args))
-                mode
-                inner
-                out)))]
+              (tc-type-list-collect-names-into type-bases args mode inner out)))]
         [else
           (let
             [inner-mode : i64
@@ -46693,17 +46701,12 @@
               bound
               (tc-type-list-collect-names-into
                 type-bases
-                (& (ast.ty-node-type-list args))
+                args
                 inner-mode
                 bound
                 out)))])]
     [(Tuple elems)
-      (tc-type-list-collect-names-into
-        type-bases
-        (& (ast.ty-node-type-list elems))
-        mode
-        bound
-        out)]
+      (tc-type-list-collect-names-into type-bases elems mode bound out)]
     [(or (Array elem _) (DynArray elem) (Slice elem) (Box elem) (Ptr elem)
          (MutPtr elem))
       (let
@@ -46776,11 +46779,10 @@
     [(Invalidate _ inner) (ast.ty-node-get inner)]
     [_ ty]))
 
-(define (tc-type-list-contains-region-tag-ref?
-  [types : (& types ast.AstTypeList)]) : bool
-  (for [index (iterator.range 0 (ast.ast-type-list-len types))]
+(define (tc-type-list-contains-region-tag-ref? [types : i64]) : bool
+  (for [index (iterator.range 0 (ast.ty-node-list-len types))]
     (let
-      [id : i64 (ast.ast-type-list-get types index (ast.ast-type-id-fallback))]
+      [id : i64 (ast.ty-node-list-get types index)]
       (when
         (tc-walk-fan
           tc-walk-visits-0
@@ -46795,8 +46797,7 @@
 (define (tc-type-contains-region-tag-ref? [ty : (& ty ast.AstType)]) : bool
   (match ty
     [(Func args ret)
-      (if (tc-type-list-contains-region-tag-ref?
-        (& (ast.ty-node-type-list args)))
+      (if (tc-type-list-contains-region-tag-ref? args)
         true
         (tc-walk-fan
           tc-walk-visits-0
@@ -46805,8 +46806,7 @@
           0
           (tc-type-contains-region-tag? (ast.ty-node-get ret))
           (tc-type-contains-region-tag-id? ret)))]
-    [(Tuple elems)
-      (tc-type-list-contains-region-tag-ref? (& (ast.ty-node-type-list elems)))]
+    [(Tuple elems) (tc-type-list-contains-region-tag-ref? elems)]
     [(or (Array elem _) (DynArray elem) (Slice elem) (Box elem) (Ptr elem)
          (MutPtr elem) (Ref _ elem) (MutRef _ elem) (Invalidate _ elem))
       (tc-type-contains-region-tag? (ast.ty-node-get elem))]
@@ -46836,14 +46836,13 @@
               0)))
         answer))))
 
-(define (tc-type-list-without-regions-ref [types : (& types ast.AstTypeList)]) : ast.AstTypeList
+(define (tc-type-list-without-regions-ref [types : i64]) : ast.AstTypeList
   (let
-    [len : i64 (ast.ast-type-list-len types)]
+    [len : i64 (ast.ty-node-list-len types)]
     [out : ast.AstTypeList (ast.ast-type-list-with-capacity len)]
     (for [index (iterator.range 0 len)]
       (let
-        [id : i64
-          (ast.ast-type-list-get types index (ast.ast-type-id-fallback))]
+        [id : i64 (ast.ty-node-list-get types index)]
         (ast.ast-type-list-push
           (&mut out)
           (ast.ast-node-pool-reader-type-push
@@ -46862,9 +46861,8 @@
     (match ty
       [(Func args ret)
         (ast.ast-ty-func
-          (if (tc-type-list-contains-region-tag-ref?
-            (& (ast.ty-node-type-list args)))
-            (tc-type-list-without-regions-ref (& (ast.ty-node-type-list args)))
+          (if (tc-type-list-contains-region-tag-ref? args)
+            (tc-type-list-without-regions-ref args)
             (tc-type-list-copy-ref (& (ast.ty-node-type-list args))))
           (&
             (tc-walk-fan
@@ -46875,8 +46873,7 @@
               (tc-type-without-regions (ast.ty-node-get ret))
               (tc-type-without-regions-id ret))))]
       [(Tuple elems)
-        (ast.ast-ty-tuple
-          (tc-type-list-without-regions-ref (& (ast.ty-node-type-list elems))))]
+        (ast.ast-ty-tuple (tc-type-list-without-regions-ref elems))]
       [(Region _ inner) (tc-type-without-regions (ast.ty-node-get inner))]
       [(or (Array elem _) (DynArray elem) (Slice elem) (Box elem) (Ptr elem)
            (MutPtr elem) (Ref _ elem) (MutRef _ elem) (Invalidate _ elem))
@@ -46890,8 +46887,10 @@
     ty))
 
 (define (tc-type-list-without-regions [types : ast.AstTypeList]) : ast.AstTypeList
-  (if (tc-type-list-contains-region-tag-ref? (& types))
-    (tc-type-list-without-regions-ref (& types))
+  (if (tc-type-list-contains-region-tag-ref?
+    (ast.ty-node-list-intern (& types.slots) types.len))
+    (tc-type-list-without-regions-ref
+      (ast.ty-node-list-intern (& types.slots) types.len))
     types))
 
 (define (tc-type-without-regions-id [id : i64]) : ast.AstType
@@ -46974,7 +46973,12 @@
   [types : (& ast.AstTypeList)]) : TcMaybeNameId
   (let
     [lifetimes : TcNameIdList
-      (tc-type-list-collect-names-into type-bases types 0 Nil Nil)]
+      (tc-type-list-collect-names-into
+        type-bases
+        (ast.ty-node-list-intern (& types.slots) types.len)
+        0
+        Nil
+        Nil)]
     (if (= (tc-name-id-list-len lifetimes) 1)
       (Some (tc-name-id-list-head lifetimes))
       (No))))
@@ -47321,7 +47325,13 @@
   [params : (& params ast.AstTypeList)]
   [lifetimes : (& lifetimes ast.AstLifetimeList)]) : TcNameIdList
   (let
-    [bound : TcNameIdList (tc-type-list-collect-names-into -1 params 4 Nil Nil)]
+    [bound : TcNameIdList
+      (tc-type-list-collect-names-into
+        -1
+        (ast.ty-node-list-intern (& params.slots) params.len)
+        4
+        Nil
+        Nil)]
     [out : TcNameIdList Nil]
     (while (not (tc-name-id-list-empty? bound))
       (when
@@ -55353,15 +55363,15 @@
           (tc-context-restore-provider! ctx prev-provider prev-prov-id)
           result))]))
 
-(define (tc-type-list-eq-ref [a : i64] [b : (& b ast.AstTypeList)]) : bool
+(define (tc-type-list-eq-ref [a : i64] [b : i64]) : bool
   (let
     [len : i64 (ast.ty-node-list-len a)]
-    (unless (= len (ast.ast-type-list-len b)) (return false))
+    (unless (= len (ast.ty-node-list-len b)) (return false))
     (for [index (iterator.range 0 len)]
       (unless
         (tc-type-eq-id
           (ast.ty-node-list-get a index)
-          (ast.ast-type-list-get b index (ast.ast-type-id-fallback)))
+          (ast.ty-node-list-get b index))
         (return false)))
     true))
 
@@ -55426,17 +55436,12 @@
                 (match b
                   [(Func b-args b-ret)
                     (and
-                      (tc-type-list-eq-ref
-                        a-args
-                        (& (ast.ty-node-type-list b-args)))
+                      (tc-type-list-eq-ref a-args b-args)
                       (tc-type-eq-id a-ret b-ret))]
                   [_ false])]
               [(Tuple a-elems)
                 (match b
-                  [(Tuple b-elems)
-                    (tc-type-list-eq-ref
-                      a-elems
-                      (& (ast.ty-node-type-list b-elems)))]
+                  [(Tuple b-elems) (tc-type-list-eq-ref a-elems b-elems)]
                   [_ false])]
               [(Array a-elem a-len)
                 (match b
@@ -55640,17 +55645,17 @@
 
 (define (tc-type-list-lifetime-variance-at
   [ctx : TcContext]
-  [types : (& types ast.AstTypeList)]
+  [types : i64]
   [lifetime-id : i64]
   [table : (&mut table TcVarianceTable)]
   [position : TcVariance]
   [index : i64]) : TcVariance
-  (if (>= index (ast.ast-type-list-len types))
+  (if (>= index (ast.ty-node-list-len types))
     (TcVarianceBivariant)
     (tc-variance-merge
       (tc-type-id-lifetime-variance
         ctx
-        (ast.ast-type-list-get types index (ast.ast-type-id-fallback))
+        (ast.ty-node-list-get types index)
         lifetime-id
         table
         position)
@@ -55705,7 +55710,7 @@
         (tc-variance-merge
           (tc-type-list-lifetime-variance-at
             ctx
-            (& payloads)
+            (ast.ty-node-list-intern (& payloads.slots) payloads.len)
             lifetime-id
             table
             (TcVarianceCovariant)
@@ -56359,7 +56364,7 @@
         (tc-variance-merge
           (tc-type-list-lifetime-variance-at
             ctx
-            (& (ast.ty-node-type-list params))
+            params
             lifetime-id
             table
             (tc-variance-flip position)
@@ -56368,7 +56373,7 @@
       [(Tuple elems)
         (tc-type-list-lifetime-variance-at
           ctx
-          (& (ast.ty-node-type-list elems))
+          elems
           lifetime-id
           table
           position
@@ -56543,12 +56548,7 @@
       (let
         [cursor : TcNameIdList
           (tc-name-id-list-without-program
-            (tc-type-list-collect-names-into
-              -1
-              (& (ast.ty-node-type-list params))
-              4
-              Nil
-              Nil))]
+            (tc-type-list-collect-names-into -1 params 4 Nil Nil))]
         [out : TcNameIdList Nil]
         (while (not (tc-name-id-list-empty? cursor))
           (let
@@ -56599,12 +56599,7 @@
             (& (ast.ty-node-get ret))
             5
             Nil
-            (tc-type-list-collect-names-into
-              0
-              (& (ast.ty-node-type-list params))
-              5
-              Nil
-              Nil))]
+            (tc-type-list-collect-names-into 0 params 5 Nil Nil))]
         [cursor : TcNameIdList owned]
         [found : bool false]
         (while (and (not found) (not (tc-name-id-list-empty? cursor)))
@@ -57697,11 +57692,11 @@
 
 (define (tc-type-move-kind-copyable-type-list-at
   [ctx : TcContext]
-  [types : (& types ast.AstTypeList)]
+  [types : i64]
   [stack : TcNameIdList]
   [completed : (&mut completed TcNameIdList)]
   [index : i64]) : bool
-  (if (>= index (ast.ast-type-list-len types))
+  (if (>= index (ast.ty-node-list-len types))
     true
     (and
       (tc-move-kind-copyable?
@@ -57712,15 +57707,11 @@
           (tc-context-job-state ctx).address
           (tc-type-move-kind-with-stack
             ctx
-            (&
-              (tc-context-type-get
-                ctx
-                (ast.ast-type-list-get types index (ast.ast-type-id-fallback))))
+            (& (tc-context-type-get ctx (ast.ty-node-list-get types index)))
             stack
             completed)
           (let
-            [id : i64
-              (ast.ast-type-list-get types index (ast.ast-type-id-fallback))]
+            [id : i64 (ast.ty-node-list-get types index)]
             [code : i64
               (if (> tc-walk-serial-8 0)
                 (tc-walk-probe-table! 8 tc-walk-serial-8 id)
@@ -57766,7 +57757,9 @@
     [(Ok subst)
       (tc-type-move-kind-copyable-type-list-at
         ctx
-        (& (tc-lifetime-subst-type-list subst types))
+        (let
+          [tmp-list : ast.AstTypeList (tc-lifetime-subst-type-list subst types)]
+          (ast.ty-node-list-intern (& tmp-list.slots) tmp-list.len))
         stack
         completed
         0)]
@@ -57987,7 +57980,7 @@
       [(Tuple elems)
         (if (tc-type-move-kind-copyable-type-list-at
           ctx
-          (& (ast.ty-node-type-list elems))
+          elems
           stack
           completed
           0)
@@ -58044,12 +58037,7 @@
       (or
         (tc-arena-nominal-name-id? name)
         (tc-nominal-arena-handle? ctx name stack include-refs?))]
-    [(Tuple elems)
-      (tc-type-list-arena-handle?
-        ctx
-        (& (ast.ty-node-type-list elems))
-        stack
-        include-refs?)]
+    [(Tuple elems) (tc-type-list-arena-handle? ctx elems stack include-refs?)]
     [(or (Array inner _) (DynArray inner) (Box inner) (Invalidate _ inner))
       (tc-type-arena-handle?
         ctx
@@ -58070,19 +58058,17 @@
 
 (define (tc-type-list-arena-handle?
   [ctx : TcContext]
-  [types : (& types ast.AstTypeList)]
+  [types : i64]
   [stack : TcNameIdList]
   [include-refs? : bool]) : bool
   (let
     [index : i64 0]
     [found : bool false]
-    (while (and (not found) (< index (ast.ast-type-list-len types)))
+    (while (and (not found) (< index (ast.ty-node-list-len types)))
       (when
         (tc-type-arena-handle?
           ctx
-          (tc-context-type-get
-            ctx
-            (ast.ast-type-list-get types index (ast.ast-type-id-fallback)))
+          (tc-context-type-get ctx (ast.ty-node-list-get types index))
           stack
           include-refs?)
         (set! found true))
@@ -58142,7 +58128,9 @@
                               (tc-field-type-list owner-ctx (& fields))]
                             (tc-type-list-arena-handle?
                               owner-ctx
-                              (& field-types)
+                              (ast.ty-node-list-intern
+                                (& field-types.slots)
+                                field-types.len)
                               next
                               include-refs?))]
                         [(or (DefEnum _ _ _ variants)
@@ -58162,7 +58150,9 @@
                                     (when
                                       (tc-type-list-arena-handle?
                                         owner-ctx
-                                        (& payload-types)
+                                        (ast.ty-node-list-intern
+                                          (& payload-types.slots)
+                                          payload-types.len)
                                         next
                                         include-refs?)
                                       (set! found true)))])
@@ -68941,7 +68931,12 @@
                 ret
                 4
                 Nil
-                (tc-type-list-collect-names-into -1 all-params 4 Nil Nil))]
+                (tc-type-list-collect-names-into
+                  -1
+                  (ast.ty-node-list-intern (& all-params.slots) all-params.len)
+                  4
+                  Nil
+                  Nil))]
             [index : i64 0]
             [owned : TcNameIdList Nil]
             (while (< index (ast.ast-type-list-len all-params))
@@ -71247,19 +71242,17 @@
 (define (tc-thread-transfer-type-list-class-at
   [ctx : TcContext]
   [env : TcTypeEnv]
-  [types : (& types ast.AstTypeList)]
+  [types : i64]
   [stack : (& stack TcStringList)]
   [owner-proof : bool]
   [index : i64]) : TcThreadTransferClass
-  (if (>= index (ast.ast-type-list-len types))
+  (if (>= index (ast.ty-node-list-len types))
     (Shareable)
     (tc-thread-transfer-class-merge
       (tc-thread-transfer-type-class
         ctx
         env
-        (&
-          (ast.ty-node-get
-            (ast.ast-type-list-get types index (ast.ast-type-id-fallback))))
+        (& (ast.ty-node-get (ast.ty-node-list-get types index)))
         stack
         owner-proof)
       (tc-thread-transfer-type-list-class-at
@@ -71330,7 +71323,7 @@
           (tc-thread-transfer-type-list-class-at
             ctx
             env
-            (& payloads)
+            (ast.ty-node-list-intern (& payloads.slots) payloads.len)
             (& stack)
             owner-proof
             0)
@@ -71454,7 +71447,7 @@
           (tc-thread-transfer-type-list-class-at
             ctx
             env
-            (& (ast.ty-node-type-list elems))
+            elems
             (& stack)
             owner-proof
             0))]
@@ -72876,15 +72869,10 @@
   (match (& ty)
     [(Func params ret)
       (ast.ast-ty-func
-        (tc-type-list-subst-comptime-ref
-          subst
-          (& (ast.ty-node-type-list params)))
+        (tc-type-list-subst-comptime-ref subst params)
         (& (tc-type-subst-comptime subst (ast.ty-node-get ret))))]
     [(Tuple elems)
-      (ast.ast-ty-tuple
-        (tc-type-list-subst-comptime-ref
-          subst
-          (& (ast.ty-node-type-list elems))))]
+      (ast.ast-ty-tuple (tc-type-list-subst-comptime-ref subst elems))]
     [(or (Array elem _) (DynArray elem) (Slice elem) (Box elem) (Ptr elem)
          (MutPtr elem) (Ref _ elem) (MutRef _ elem) (Region _ elem)
          (Invalidate _ elem))
@@ -72904,9 +72892,9 @@
 
 (define (tc-type-list-subst-comptime-ref
   [subst : (& subst TcComptimeTypeArgs)]
-  [types : (& types ast.AstTypeList)]) : ast.AstTypeList
+  [types : i64]) : ast.AstTypeList
   (let
-    [len : i64 (ast.ast-type-list-len types)]
+    [len : i64 (ast.ty-node-list-len types)]
     [out : ast.AstTypeList (ast.ast-type-list-with-capacity len)]
     (for [index (iterator.range 0 len)]
       (ast.ast-type-list-push
@@ -72915,8 +72903,7 @@
           (&
             (tc-type-subst-comptime
               subst
-              (ast.ty-node-get
-                (ast.ast-type-list-get types index (ast.ast-type-id-fallback))))))))
+              (ast.ty-node-get (ast.ty-node-list-get types index)))))))
     out))
 
 (define (tc-phase-call
@@ -84655,20 +84642,18 @@
 
 (define (tc-inline-aggregate-type-list-finite-ok-at
   [ctx : TcContext]
-  [types : (& types ast.AstTypeList)]
+  [types : i64]
   [stack : (& stack TcStringList)]
   [completed : (&mut completed TcNameIdList)]
   [index : i64]) : ResultTcUnit
-  (if (>= index (ast.ast-type-list-len types))
+  (if (>= index (ast.ty-node-list-len types))
     Ok
     (let
       [_
         (try
           (tc-inline-aggregate-type-finite-ok
             ctx
-            (tc-context-type-get
-              ctx
-              (ast.ast-type-list-get types index (ast.ast-type-id-fallback)))
+            (tc-context-type-get ctx (ast.ty-node-list-get types index))
             stack
             completed))]
       (tc-inline-aggregate-type-list-finite-ok-at
@@ -84720,7 +84705,7 @@
             (try
               (tc-inline-aggregate-type-list-finite-ok-at
                 ctx
-                (& fields)
+                (ast.ty-node-list-intern (& fields.slots) fields.len)
                 (& stack)
                 completed
                 0))]
@@ -84867,12 +84852,7 @@
         [_ -1])]
     (match resolved
       [(Tuple elems)
-        (tc-inline-aggregate-type-list-finite-ok-at
-          ctx
-          (& (ast.ty-node-type-list elems))
-          stack
-          completed
-          0)]
+        (tc-inline-aggregate-type-list-finite-ok-at ctx elems stack completed 0)]
       [(Array elem _)
         (tc-inline-aggregate-type-finite-ok
           ctx
@@ -95610,8 +95590,7 @@
           [(or (Ref _ _) (MutRef _ _)) (NotZii (Reference))]
           [(Never) (NotZii (Never))]
           [(or (Expr) (ExprList)) (NotZii (SyntaxValue))]
-          [(Tuple elems)
-            (tc-type-list-zii-class ctx (& (ast.ty-node-type-list elems)) depth)]
+          [(Tuple elems) (tc-type-list-zii-class ctx elems depth)]
           [(Array elem count)
             (if (< count 0)
               (NotZii (Unsupported))
@@ -95645,20 +95624,19 @@
                                 fields)]
                             (tc-type-list-zii-class
                               field-ctx
-                              (& field-types)
+                              (ast.ty-node-list-intern
+                                (& field-types.slots)
+                                field-types.len)
                               depth))])])]
                 [(Err _) (NotZii (Unsupported))]))]
           [(or (Enum name) (EnumArgs name _))
             (tc-enum-zii-class ctx name resolved depth)]
           [_ (NotZii (Unsupported))])])))
 
-(define (tc-type-list-zii-class
-  [ctx : TcContext]
-  [types : (& types ast.AstTypeList)]
-  [depth : i64]) : TcZiiClass
+(define (tc-type-list-zii-class [ctx : TcContext] [types : i64] [depth : i64]) : TcZiiClass
   (let
     [class : TcZiiClass (Zii)]
-    (for [index (iterator.range 0 (ast.ast-type-list-len types))]
+    (for [index (iterator.range 0 (ast.ty-node-list-len types))]
       (set!
         class
         (let
@@ -95666,9 +95644,7 @@
           [right : TcZiiClass
             (tc-type-zii-class-at
               ctx
-              (tc-context-type-get
-                ctx
-                (ast.ast-type-list-get types index (ast.ast-type-id-fallback)))
+              (tc-context-type-get ctx (ast.ty-node-list-get types index))
               (+ depth 1))]
           (match right
             [(Zii) left]
@@ -95719,7 +95695,12 @@
                         enum-name-id
                         enum-ty
                         fields)]
-                    (tc-type-list-zii-class field-ctx (& field-types) depth))])])])]
+                    (tc-type-list-zii-class
+                      field-ctx
+                      (ast.ty-node-list-intern
+                        (& field-types.slots)
+                        field-types.len)
+                      depth))])])])]
     [(Err _) (NotZii (Unsupported))]))
 
 ;; Zeroing a nonempty array constructs each live struct representation. Keep
@@ -95742,12 +95723,14 @@
                   (tc-zii-nominal-field-context-id ctx name)]
                 (tc-make-array-field-list-construction-ok
                   ctx
-                  (&
-                    (tc-zii-struct-field-types-for-result
-                      owner-ctx
-                      name
-                      resolved
-                      fields))))]))]
+                  (let
+                    [tmp-list : ast.AstTypeList
+                      (tc-zii-struct-field-types-for-result
+                        owner-ctx
+                        name
+                        resolved
+                        fields)]
+                    (ast.ty-node-list-intern (& tmp-list.slots) tmp-list.len))))]))]
       [(or (Enum name) (EnumArgs name _))
         (match (try (tc-enum-decl-id ctx name))
           [(TcEnumDecl _ variants)
@@ -95761,16 +95744,15 @@
                     (tc-zii-nominal-field-context-id ctx name)]
                   (tc-make-array-field-list-construction-ok
                     ctx
-                    (&
-                      (tc-zii-enum-fields-for-result
-                        owner-ctx
-                        name
-                        resolved
-                        fields))))])])]
-      [(Tuple types)
-        (tc-make-array-field-list-construction-ok
-          ctx
-          (& (ast.ty-node-type-list types)))]
+                    (let
+                      [tmp-list : ast.AstTypeList
+                        (tc-zii-enum-fields-for-result
+                          owner-ctx
+                          name
+                          resolved
+                          fields)]
+                      (ast.ty-node-list-intern (& tmp-list.slots) tmp-list.len))))])])]
+      [(Tuple types) (tc-make-array-field-list-construction-ok ctx types)]
       [(Array elem count)
         (if (> count 0)
           (tc-make-array-field-construction-ok
@@ -95781,11 +95763,10 @@
 
 (define (tc-make-array-field-list-construction-ok
   [ctx : TcContext]
-  [types : (& types ast.AstTypeList)]) : ResultTcUnit
-  (for [index (iterator.range 0 (ast.ast-type-list-len types))]
+  [types : i64]) : ResultTcUnit
+  (for [index (iterator.range 0 (ast.ty-node-list-len types))]
     (let
-      [elem : i64
-        (ast.ast-type-list-get types index (ast.ast-type-id-fallback))]
+      [elem : i64 (ast.ty-node-list-get types index)]
       [_
         (try
           (tc-make-array-field-construction-ok
@@ -96177,17 +96158,15 @@
 
 (define (tc-clone-out-copy-value-type-list?
   [ctx : TcContext]
-  [types : (& types ast.AstTypeList)]
+  [types : i64]
   [stack : TcNameIdList]
   [index : i64]) : bool
-  (if (>= index (ast.ast-type-list-len types))
+  (if (>= index (ast.ty-node-list-len types))
     true
     (and
       (tc-clone-out-copy-value-with-stack?
         ctx
-        (tc-context-type-get
-          ctx
-          (ast.ast-type-list-get types index (ast.ast-type-id-fallback)))
+        (tc-context-type-get ctx (ast.ty-node-list-get types index))
         stack)
       (tc-clone-out-copy-value-type-list? ctx types stack (+ index 1)))))
 
@@ -96202,7 +96181,11 @@
       (let
         [substituted : ast.AstTypeList
           (tc-lifetime-subst-type-list subst types)]
-        (tc-clone-out-copy-value-type-list? ctx (& substituted) stack 0))]
+        (tc-clone-out-copy-value-type-list?
+          ctx
+          (ast.ty-node-list-intern (& substituted.slots) substituted.len)
+          stack
+          0))]
     [(Err _) false]))
 
 (define (tc-clone-out-copy-value-enum-variants?
@@ -96315,12 +96298,7 @@
           ctx
           (tc-context-type-get ctx inner)
           stack)]
-      [(Tuple elems)
-        (tc-clone-out-copy-value-type-list?
-          ctx
-          (& (ast.ty-node-type-list elems))
-          stack
-          0)]
+      [(Tuple elems) (tc-clone-out-copy-value-type-list? ctx elems stack 0)]
       [(Enum name)
         (let
           [empty : ast.AstLifetimeList (ast.ast-lifetime-list-new)]
@@ -96358,17 +96336,15 @@
 
 (define (tc-clone-out-forbidden-escape-type-list?
   [ctx : TcContext]
-  [types : (& types ast.AstTypeList)]
+  [types : i64]
   [stack : TcNameIdList]
   [index : i64]) : bool
-  (if (>= index (ast.ast-type-list-len types))
+  (if (>= index (ast.ty-node-list-len types))
     false
     (or
       (tc-clone-out-forbidden-escape-with-stack?
         ctx
-        (tc-context-type-get
-          ctx
-          (ast.ast-type-list-get types index (ast.ast-type-id-fallback)))
+        (tc-context-type-get ctx (ast.ty-node-list-get types index))
         stack)
       (tc-clone-out-forbidden-escape-type-list? ctx types stack (+ index 1)))))
 
@@ -96387,7 +96363,11 @@
         (let
           [resolved : ast.AstTypeList (tc-resolve-type-list ctx payloads)]
           (or
-            (tc-clone-out-forbidden-escape-type-list? ctx (& resolved) stack 0)
+            (tc-clone-out-forbidden-escape-type-list?
+              ctx
+              (ast.ty-node-list-intern (& resolved.slots) resolved.len)
+              stack
+              0)
             (tc-clone-out-forbidden-escape-enum-variants?
               ctx
               variants
@@ -96434,7 +96414,9 @@
                       (tc-field-type-list owner-ctx (& fields))]
                     (tc-clone-out-forbidden-escape-type-list?
                       owner-ctx
-                      (& field-types)
+                      (ast.ty-node-list-intern
+                        (& field-types.slots)
+                        field-types.len)
                       next-stack
                       0))]
                 [(or (DefEnum _ _ _ variants)
@@ -96460,12 +96442,7 @@
       (or
         (tc-arena-nominal-name-id? name)
         (tc-clone-out-forbidden-escape-nominal? ctx name stack))]
-    [(Tuple elems)
-      (tc-clone-out-forbidden-escape-type-list?
-        ctx
-        (& (ast.ty-node-type-list elems))
-        stack
-        0)]
+    [(Tuple elems) (tc-clone-out-forbidden-escape-type-list? ctx elems stack 0)]
     [(or (Array inner _) (DynArray inner) (Slice inner) (Box inner)
          (Invalidate _ inner))
       (tc-clone-out-forbidden-escape-with-stack?
@@ -102897,11 +102874,7 @@
     [(MutRef _ _) false]
     [(or (Region _ inner) (Invalidate _ inner) (Array inner _))
       (tc-move-global-copyable-type? ctx (tc-context-type-get ctx inner) depth)]
-    [(Tuple elems)
-      (tc-move-global-copyable-type-list-at?
-        ctx
-        (& (ast.ty-node-type-list elems))
-        depth)]
+    [(Tuple elems) (tc-move-global-copyable-type-list-at? ctx elems depth)]
     [(or (Enum name) (EnumArgs name _) (Struct name))
       (tc-move-global-copyable-nominal? ctx name depth)]
     [(StructArgs name lifetimes)
@@ -102938,15 +102911,13 @@
 ;; direct declaration walk is both sufficient and safer here.
 (define (tc-move-global-copyable-type-list-at?
   [ctx : TcContext]
-  [types : (& types ast.AstTypeList)]
+  [types : i64]
   [depth : i64]) : bool
-  (for [index (iterator.range 0 (ast.ast-type-list-len types))]
+  (for [index (iterator.range 0 (ast.ty-node-list-len types))]
     (unless
       (tc-move-global-copyable-type?
         ctx
-        (tc-context-type-get
-          ctx
-          (ast.ast-type-list-get types index (ast.ast-type-id-fallback)))
+        (tc-context-type-get ctx (ast.ty-node-list-get types index))
         depth)
       (return false))
     unit)
@@ -103012,7 +102983,10 @@
       (ast.ast-variant-def-fallback))
       [(Def _ payloads _)
         (unless
-          (tc-move-global-copyable-type-list-at? ctx (& payloads) depth)
+          (tc-move-global-copyable-type-list-at?
+            ctx
+            (ast.ty-node-list-intern (& payloads.slots) payloads.len)
+            depth)
           (return false))
         unit]))
   true)
@@ -104280,8 +104254,7 @@
                 (tc-arena-store-name-part-hash
                   (ci.intern-composite-right-id-unchecked key)))]
             [else (tc-arena-store-name-part-hash key)])))]
-    [(Tuple elems)
-      (tc-arena-store-types-hash (& (ast.ty-node-type-list elems)) 11)]
+    [(Tuple elems) (tc-arena-store-types-hash elems 11)]
     [(Func args _) (hash.combine 13 (ast.ty-node-list-len args))]
     [(CFunc signature mode)
       (let
@@ -104301,17 +104274,14 @@
       -1
       (hash.combine code inner-hash))))
 
-(define (tc-arena-store-types-hash
-  [types : (& types ast.AstTypeList)]
-  [seed : i64]) : i64
+(define (tc-arena-store-types-hash [types : i64] [seed : i64]) : i64
   (let
     [out : i64 seed]
-    (for [index (iterator.range 0 (ast.ast-type-list-len types))]
+    (for [index (iterator.range 0 (ast.ty-node-list-len types))]
       (let
         [part : i64
           (tc-arena-store-type-hash
-            (ast.ty-node-get
-              (ast.ast-type-list-get types index (ast.ast-type-id-fallback))))]
+            (ast.ty-node-get (ast.ty-node-list-get types index)))]
         (if (< part 0)
           (set! out -1)
           (when (>= out 0) (set! out (hash.combine out part))))))
@@ -104419,17 +104389,15 @@
 ;; (#10863/#11050), and Copy aggregates composed solely of them (#10635).
 (define (tc-arena-store-copy-type-list?
   [ctx : TcContext]
-  [types : (& types ast.AstTypeList)]
+  [types : i64]
   [stack : TcNameIdList]
   [index : i64]) : bool
-  (if (>= index (ast.ast-type-list-len types))
+  (if (>= index (ast.ty-node-list-len types))
     true
     (and
       (tc-arena-store-copy-type?
         ctx
-        (tc-context-type-get
-          ctx
-          (ast.ast-type-list-get types index (ast.ast-type-id-fallback)))
+        (tc-context-type-get ctx (ast.ty-node-list-get types index))
         stack)
       (tc-arena-store-copy-type-list? ctx types stack (+ index 1)))))
 
@@ -104480,7 +104448,9 @@
                             (tc-field-type-list owner-ctx (& fields))]
                           (tc-arena-store-copy-type-list?
                             owner-ctx
-                            (& field-types)
+                            (ast.ty-node-list-intern
+                              (& field-types.slots)
+                              field-types.len)
                             next-stack
                             0)))]
                     [(DefEnum _ _ cleanup variants)
@@ -104500,7 +104470,9 @@
                                   (unless
                                     (tc-arena-store-copy-type-list?
                                       owner-ctx
-                                      (& resolved-payloads)
+                                      (ast.ty-node-list-intern
+                                        (& resolved-payloads.slots)
+                                        resolved-payloads.len)
                                       next-stack
                                       0)
                                     (set! ok false)
@@ -104521,12 +104493,7 @@
         true]
       [(or (Region _ inner) (Array inner _))
         (tc-arena-store-copy-type? ctx (ast.ty-node-get inner) stack)]
-      [(Tuple elems)
-        (tc-arena-store-copy-type-list?
-          ctx
-          (& (ast.ty-node-type-list elems))
-          stack
-          0)]
+      [(Tuple elems) (tc-arena-store-copy-type-list? ctx elems stack 0)]
       [(or (Struct name) (Enum name))
         (and
           (tc-type-copyable-ref? ctx (& resolved))
@@ -109340,7 +109307,7 @@
     [(Tuple elems)
       (tc-types-reach-writable-storage?
         ctx
-        (ast.ty-node-type-list elems)
+        elems
         region
         shared
         include-cfunc?
@@ -109424,7 +109391,12 @@
                          (DefStructLifetimes _ _ _ _ _ fields))
                       (tc-types-reach-writable-storage?
                         owner
-                        (tc-field-type-list owner (& fields))
+                        (let
+                          [tmp-list : ast.AstTypeList
+                            (tc-field-type-list owner (& fields))]
+                          (ast.ty-node-list-intern
+                            (& tmp-list.slots)
+                            tmp-list.len))
                         -1
                         shared
                         include-cfunc?
@@ -109442,7 +109414,12 @@
                               (when
                                 (tc-types-reach-writable-storage?
                                   owner
-                                  (tc-resolve-type-list owner payloads)
+                                  (let
+                                    [tmp-list : ast.AstTypeList
+                                      (tc-resolve-type-list owner payloads)]
+                                    (ast.ty-node-list-intern
+                                      (& tmp-list.slots)
+                                      tmp-list.len))
                                   -1
                                   shared
                                   include-cfunc?
@@ -109455,20 +109432,18 @@
 
 (define (tc-types-reach-writable-storage?
   [ctx : TcContext]
-  [types : ast.AstTypeList]
+  [types : i64]
   [region : i64]
   [shared : bool]
   [include-cfunc? : bool]
   [stack : TcNameIdList]) : bool
   (let
     [found : bool false]
-    (for [index (iterator.range 0 (ast.ast-type-list-len (& types)))]
+    (for [index (iterator.range 0 (ast.ty-node-list-len types))]
       (when
         (tc-type-reaches-writable-storage?
           ctx
-          (&
-            (ast.ty-node-get
-              (ast.ast-type-list-get (& types) index (ast.ast-type-id-fallback))))
+          (& (ast.ty-node-get (ast.ty-node-list-get types index)))
           region
           shared
           include-cfunc?
@@ -109903,7 +109878,9 @@
                             index
                             (tc-types-reach-writable-storage?
                               ctx
-                              param-list
+                              (ast.ty-node-list-intern
+                                (& param-list.slots)
+                                param-list.len)
                               -1
                               false
                               true
@@ -145197,7 +145174,7 @@
     [(ast.AstType.DynArray elem)
       (tc-selected-holds-reference-in? ctx walk (& (ast.ty-node-get elem)))]
     [(ast.AstType.Tuple elems)
-      (tc-selected-types-hold-reference? ctx walk (ast.ty-node-type-list elems))]
+      (tc-selected-types-hold-reference? ctx walk elems)]
     [(ast.AstType.StructArgs name _)
       (tc-selected-nominal-holds-reference? ctx walk name false)]
     [(ast.AstType.Struct name)
@@ -145307,7 +145284,9 @@
                                         (tc-selected-types-hold-reference?
                                           ctx
                                           walk
-                                          payload))])
+                                          (ast.ty-node-list-intern
+                                            (& payload.slots)
+                                            payload.len)))])
                                   (set! index (+ index 1))))
                               found)])]
                       [(ResultTcEnumDecl.Err _) true])
@@ -145356,11 +145335,11 @@
 (define (tc-selected-types-hold-reference?
   [ctx : TcContext]
   [walk : (&mut walk TcSelectedHoldsWalk)]
-  [types : ast.AstTypeList]) : bool
+  [types : i64]) : bool
   (let
     [index : i64 0]
     [found : bool false]
-    (while (and (not found) (< index (ast.ast-type-list-len (& types))))
+    (while (and (not found) (< index (ast.ty-node-list-len types)))
       (set!
         found
         (tc-walk-fan
@@ -145371,15 +145350,9 @@
           (tc-selected-holds-reference-in?
             ctx
             walk
-            (&
-              (ast.ty-node-get
-                (ast.ast-type-list-get
-                  (& types)
-                  index
-                  (ast.ast-type-id-fallback)))))
+            (& (ast.ty-node-get (ast.ty-node-list-get types index))))
           (let
-            [id : i64
-              (ast.ast-type-list-get (& types) index (ast.ast-type-id-fallback))]
+            [id : i64 (ast.ty-node-list-get types index)]
             [code : i64
               (if (> tc-walk-serial-7 0)
                 (tc-walk-probe-table! 7 tc-walk-serial-7 id)

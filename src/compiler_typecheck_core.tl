@@ -145596,6 +145596,9 @@
         (tc-selected-no-i64s)
         (tc-selected-no-i64s)
         false)]
+    ;; A struct without lifetime parameters named without arguments has no
+    ;; lifetimes to substitute in its field types.
+    [has-args : bool (> (ast.ast-lifetime-list-len (& lifetimes)) 0)]
     [defs : ast.AstFieldDefList
       (match (csym.compiler-symbols-decl-at-index
         (tc-context-symbols ctx)
@@ -145603,7 +145606,9 @@
         [(parser.ResultAstDecl.Ok decl)
           (match decl
             [(ast.AstDecl.DefStruct _ _ _ _ list) list]
-            [(ast.AstDecl.DefStructLifetimes _ _ _ _ _ list) list]
+            [(ast.AstDecl.DefStructLifetimes _ _ _ _ _ list)
+              (set! has-args true)
+              list]
             [_ (return empty)])]
         [(parser.ResultAstDecl.Err _) (return empty)])]
     [fields : (__tl_dyn-array i64) (__tl_make-array i64 defs.len)]
@@ -145622,7 +145627,7 @@
           (match (tc-struct-field-selected-core-id
             ctx
             name
-            true
+            has-args
             (& lifetimes)
             field-id)
             [(ResultTcField.Ok field) field]
@@ -145676,8 +145681,6 @@
   [lifetimes : ast.AstLifetimeList]
   [declaration : i64]) : ownership_normalize.OwnershipNormalizeProduct
   (let
-    [fields : (__tl_dyn-array i64) (tc-selected-no-i64s)]
-    [names : (__tl_dyn-array i64) (tc-selected-no-i64s)]
     [empty : ownership_normalize.OwnershipNormalizeProduct
       (ownership_normalize.OwnershipNormalizeProduct
         (tc-selected-no-i64s)
@@ -145693,6 +145696,20 @@
             [(ast.AstDecl.DefEnumLifetimes _ _ _ _ list) list]
             [_ (return empty)])]
         [(parser.ResultAstDecl.Err _) (return empty)])]
+    ;; Resolving and substituting a payload keeps its declared length, so
+    ;; the flat shape is sized once (a push would copy it per field).
+    [total : i64 0]
+    [_total : unit
+      (for [at (iterator.range 0 variants.len)]
+        (match (ast.ast-variant-def-list-get
+          (& variants)
+          at
+          (ast.ast-variant-def-fallback))
+          [(ast.AstVariantDef.Def _ types _)
+            (+= total (ast.ast-type-list-len (& types)))]))]
+    [fields : (__tl_dyn-array i64) (__tl_make-array i64 total)]
+    [names : (__tl_dyn-array i64) (__tl_make-array i64 total)]
+    [count : i64 0]
     [variant : i64 0]
     (while (< variant variants.len)
       (let
@@ -145726,8 +145743,9 @@
                     index
                     (ast.ast-type-id-fallback))))]
             (when (< field 0) (return empty))
-            (tc-selected-i64s-push! (&mut names) (- -1 (array-length fields)))
-            (tc-selected-i64s-push! (&mut fields) field)
+            (set! (array-ref names count) (- -1 count))
+            (set! (array-ref fields count) field)
+            (+= count 1)
             (set! index (+ index 1))))
         (set! variant (+ variant 1))))
     (ownership_normalize.OwnershipNormalizeProduct fields names false)))
@@ -146624,7 +146642,7 @@
     [_ false]))
 
 ;; The classes plus the product shape of every struct or tuple class the body
-;; takes fields of (field and element projections of its typed places), and
+;; takes fields of (its field and element projection records), and
 ;; the declared variance of the nominal types they name.
 (define (tc-selected-type-shapes!
   [ctx : TcContext]
@@ -146634,7 +146652,7 @@
     [table : TcSelectedTypeTable
       (tc-selected-type-table-new (typed.typed-arena-regions-copy (& store)))]
     [count : i64
-      (match (typed.typed-place-count! store lease)
+      (match (typed.typed-projection-count! store lease)
         [(typed.TypedCountResult.Ok value) value]
         [(typed.TypedCountResult.Err _) 0])]
     [index : i64 0]
@@ -146643,41 +146661,24 @@
     (while (< index count)
       (let
         ;; The container's typed index and the struct declaration (-1 for a
-        ;; tuple), or -1 when the place is not a field projection.
+        ;; tuple), or -1 when the projection is not a field projection.
         [container : i64 -1]
         [declaration : i64 -1]
-        (match (typed.typed-place-at! store lease index)
-          [(typed.TypedPlaceResult.Ok id)
-            (let
-              [projection : TcSelectedMaybeProjection
-                (match (typed.typed-place-get! store lease id)
-                  [(typed.TypedPlaceView.Ok row)
-                    (match (& row.kind)
-                      [(typed.TypedPlaceKind.Projection _ step)
-                        (TcSelectedMaybeProjection.Some
-                          (typed.TypedProjectionId
-                            (typed.typed-handle-copy (& step.handle))))]
-                      [_ TcSelectedMaybeProjection.No])]
-                  [(typed.TypedPlaceView.Err _) TcSelectedMaybeProjection.No])]
-              (match projection
-                [(TcSelectedMaybeProjection.Some step)
-                  (match (typed.typed-projection-get! store lease step)
-                    [(typed.TypedProjectionView.Ok row)
-                      (match (& row.kind)
-                        [(typed.TypedProjectionKind.StructField global _)
-                          (set! container row.container-type.handle.index)
-                          (set! declaration global.index)]
-                        [(typed.TypedProjectionKind.TupleElement _)
-                          (set! container row.container-type.handle.index)]
-                        [(typed.TypedProjectionKind.FixedArrayElement _)
-                          (set! container row.container-type.handle.index)]
-                        [(typed.TypedProjectionKind.Payload global _)
-                          (set! container row.container-type.handle.index)
-                          (set! declaration global.index)]
-                        [_ unit])]
-                    [(typed.TypedProjectionView.Err _) unit])]
-                [(TcSelectedMaybeProjection.No) unit]))]
-          [(typed.TypedPlaceResult.Err _) unit])
+        (match (typed.typed-projection-view-at! store lease index)
+          [(typed.TypedProjectionView.Ok row)
+            (match (& row.kind)
+              [(typed.TypedProjectionKind.StructField global _)
+                (set! container row.container-type.handle.index)
+                (set! declaration global.index)]
+              [(typed.TypedProjectionKind.TupleElement _)
+                (set! container row.container-type.handle.index)]
+              [(typed.TypedProjectionKind.FixedArrayElement _)
+                (set! container row.container-type.handle.index)]
+              [(typed.TypedProjectionKind.Payload global _)
+                (set! container row.container-type.handle.index)
+                (set! declaration global.index)]
+              [_ unit])]
+          [(typed.TypedProjectionView.Err _) unit])
         (when
           (and (>= container 0) (< container (array-length table.classes)))
           (let
@@ -146850,10 +146851,6 @@
             heads
             bivariant
             owner-brand))))))
-
-(defenum TcSelectedMaybeProjection
-  (Some typed.TypedProjectionId)
-  (No))
 
 (define (tc-selected-normalization-failure
   [store : (&mut store typed.TypedStore)]

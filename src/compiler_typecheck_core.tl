@@ -121743,7 +121743,7 @@
           decl.module
           -1
           (tc-clone-ast-macro-param-list params)
-          ret
+          (deref (& ret))
           (ast.ast-expr-segment-bases-get expr-bases body-box))]
       [_ (No)])
     (No)))

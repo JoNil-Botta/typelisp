@@ -1219,3 +1219,73 @@ typecheck: return type mismatch")))]
     (return
       (io.panic "source-tool: Windows external relocation smoke regressed")))
   (doc-test-run-smoke))
+
+;; Overwrite retired scratch storage, so a row that still points there is seen.
+(define (doc-test-reuse-scratch!) : unit
+  (with-scratch
+    (let
+      [slots : (__tl_dyn-array i64) (__tl_make-array i64 1048576)]
+      [index : i64 0]
+      (while (< index (array-length slots))
+        (set! (array-ref slots index) 7666)
+        (+= index 1)))))
+
+(test
+  package-extraction-owns-code-output-and-errors
+  (compiler_load.compiler-load-test-mkdir "target/exp")
+  (compiler_load.compiler-load-test-mkdir
+    "target/exp/doctest-extraction-lifetime")
+  (load_tests.compiler-load-write-file-text
+    "target/exp/doctest-extraction-lifetime/extract.tl"
+    (doc-test-runnable-source))
+  (let
+    [runnable : doc_test.DocTestExtraction
+      (doc_test.doc-test-extract-package-file-text
+        "target/exp/doctest-extraction-lifetime/extract.tl")]
+    [_replace : unit
+      (load_tests.compiler-load-write-file-text
+        "target/exp/doctest-extraction-lifetime/extract.tl"
+        (doc-test-malformed-source))]
+    [malformed : doc_test.DocTestExtraction
+      (doc_test.doc-test-extract-package-file-text
+        "target/exp/doctest-extraction-lifetime/extract.tl")]
+    (doc-test-reuse-scratch!)
+    (match runnable
+      [(Extraction examples errors)
+        (unless
+          (and
+            (= (doc_example_vec.len examples) 2)
+            (= (doc_error_vec.len errors) 0)
+            (doc-test-runnable-example-ok?
+              (doc-test-example-at examples 0)
+              1
+              2
+              0
+              "hello\n"
+              "error\tline\r"
+              "(define (main)")
+            (doc-test-runnable-example-ok?
+              (doc-test-example-at examples 1)
+              2
+              14
+              42
+              ""
+              ""
+              "42"))
+          (io.panic "extracted code or runnable expectations escaped scratch"))])
+    (match malformed
+      [(Extraction examples errors)
+        (unless
+          (and
+            (= (doc_example_vec.len examples) 0)
+            (= (doc_error_vec.len errors) 3)
+            (doc-test-malformed-errors-ok? errors))
+          (io.panic "malformed fence ordering or messages escaped scratch"))])
+    (match (doc_test.doc-test-extract-package-file-text
+      "target/exp/doctest-extraction-lifetime/not-present.tl")
+      [(Extraction examples errors)
+        (unless
+          (and
+            (= (doc_example_vec.len examples) 0)
+            (= (doc_error_vec.len errors) 0))
+          (io.panic "missing package doctest path changed behavior"))])))

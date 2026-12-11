@@ -5,8 +5,9 @@
 #   finding, which lint still reports (#7428);
 # - recorded baseline debt: lint reports it with `"baseline":"recorded"`,
 #   check and build stay silent on it (#11366) and agree on the new findings;
-# - package dead-code analysis needs sources outside the entry's closure, so
-#   only lint reports `dead-code`.
+# - only lint runs the dead-code analysis, for a `bin` package; it reads the
+#   entry's closure, plus the sources under `src/tests/` and the roots in
+#   `src/compile_manifest.d`, whose uses keep a helper alive (#7428).
 do none
 target -
 opt -

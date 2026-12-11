@@ -7,6 +7,7 @@
 (import stdlib.profile)
 (import stdlib.io)
 (import compiler_intern as ci)
+(import sym_i64_env)
 (import compiler_load as load)
 (import compiler_load_tests as load_tests)
 (import stdlib.string)
@@ -17,6 +18,10 @@
 (import compiler_owned_view as owned_view)
 (import compiler_assemble_linux_x64 as linux_asm)
 (import compiler_assemble_windows_x64 as windows_asm)
+(import tlci_core as tlci)
+(import tlci_loader)
+(import tlci_core_tests)
+(import tlci_loader_tests)
 
 (define (runtime-owner-smoke-for-route-and-entry
   [source : String]
@@ -500,3 +505,125 @@
     (unless
       (= owners load.compiler-load-test-live-cache-owners)
       (io.panic "package runtime release retained child cache owners"))))
+
+(define (runtime-owner-reuse-scratch!) : unit
+  (with-scratch
+    (let
+      [slots : (__tl_dyn-array i64) (__tl_make-array i64 1048576)]
+      [index : i64 0]
+      (while (< index (array-length slots))
+        (set! (array-ref slots index) 7666)
+        (+= index 1)))))
+
+(test
+  package-cfg-snapshot-outlives-interns
+  (driver.compiler-driver-reset-file-state!)
+  (let
+    [cfgs : sym_i64_env.SymI64Env
+      (cfg_core.compiler-cfg-bind
+        (cfg_core.compiler-cfg-bind
+          (cfg_core.compiler-cfg-bind
+            (cfg_core.compiler-cfg-empty)
+            "snapshot-retained-value"
+            3)
+          "snapshot-retained-value"
+          17)
+        "snapshot-retained-zero"
+        0)]
+    [snapshot : cfg_core.CompilerCfgSnapshot
+      (cfg_core.compiler-cfg-snapshot-from-env cfgs)]
+    (driver.compiler-driver-reset-file-state!)
+    (ci.intern-persistent-arena-reset!)
+    (runtime-owner-reuse-scratch!)
+    (let
+      [restored : sym_i64_env.SymI64Env
+        (cfg_core.compiler-cfg-snapshot-to-env (& snapshot))]
+      [value-key : i64
+        (cfg_core.compiler-cfg-key-id
+          (cfg_core.compiler-cfg-key-from-name-id
+            (ci.intern "snapshot-retained-value")))]
+      [zero-key : i64
+        (cfg_core.compiler-cfg-key-id
+          (cfg_core.compiler-cfg-key-from-name-id
+            (ci.intern "snapshot-retained-zero")))]
+      (unless
+        (and
+          (= (sym_i64_env.sym-i64-lookup-id-or restored value-key -1) 17)
+          (= (sym_i64_env.sym-i64-lookup-id-or restored zero-key -1) 0))
+        (io.panic "cfg names, binding order or values escaped intern storage")))))
+
+(define (runtime-test-admit-native!
+  [state : load.CompilerLoadSessionState]
+  [owner : i64]) : bool
+  (in-arena
+    (unsafe
+      (arena.from-raw-handle owner))
+    (match (tlci_loader_tests.tlci-loader-test-emit-with-real-fixup)
+      [(Err _) false]
+      [(Ok bytes)
+        (match (tlci_loader.tlci-loader-load-from-bytes-with-host
+          owner
+          (& bytes)
+          (& (tlci_core_tests.tlci-test-host-callback-table)))
+          [(Err _) false]
+          [(Ok loaded)
+            (=
+              (load.compiler-load-dependency-catalog-record-owned!
+                state
+                (load.CompilerLoadDependencyCatalogEntry
+                  (load.CompilerLoadDependencyCatalogKey
+                    "target/exp/package-runtime-lifetime/native"
+                    "demo"
+                    "0.1.0"
+                    "target/exp/package-runtime-lifetime/native.tlci"
+                    7666
+                    1
+                    (tlci.tlci-build-host-platform)
+                    tlci.tlci-callback-abi-version
+                    "abcdef0")
+                  (Some (tlci_loader_tests.tlci-loader-test-image 0))
+                  (tlci.tlci-spmd-callables-empty)
+                  (make-array u8 32)
+                  (TrustedCode loaded)))
+              0)])])))
+
+(test
+  package-runtime-preserves-admitted-native-mapping
+  (driver.compiler-driver-reset-file-state!)
+  (let
+    [state : load.CompilerLoadSessionState
+      (load.compiler-load-active-session-state-shared-view)]
+    [owner : i64
+      (load.compiler-load-dependency-catalog-owner-arena-ensure!
+        (owned_view.compiler-owned-shared-view state))]
+    (unless
+      (runtime-test-admit-native!
+        (owned_view.compiler-owned-shared-view state)
+        owner)
+      (io.panic "native runtime fixture must admit its host mapping"))
+    (unless
+      (and
+        (string.contains
+          (runtime-owner-smoke "(define (main) : i64 42)")
+          "main:")
+        (string.contains
+          (runtime-owner-smoke "(define (main) : i64 missing_owner_name)")
+          "unbound name missing_owner_name"))
+      (io.panic "native catalog changed package runtime results"))
+    (load.compiler-load-session-state-tli-release! (& state))
+    (runtime-owner-reuse-scratch!)
+    (match (load.compiler-load-dependency-catalog-admitted-image state 0)
+      [(TrustedCode _ loaded)
+        (unless
+          (and
+            (=
+              (tlci_loader.tlci-loader-read-mapped-i64 loaded.rodata-addr)
+              loaded.image-region-addr)
+            (=
+              (tlci_loader.tlci-loader-read-mapped-i64 loaded.registration-addr)
+              tlci.tlci-image-registration-magic))
+          (io.panic "runtime retired the enclosing native mapping"))]
+      [_ (io.panic "runtime changed admitted catalog status")])
+    (match (load.compiler-load-session-state-dependency-catalog-release! state)
+      [(Ok) unit]
+      [(Err _) (io.panic "enclosing catalog must retain sole mapping release")])))

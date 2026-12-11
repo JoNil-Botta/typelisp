@@ -205,10 +205,6 @@
         (MustUseDecision "compiler_driver_core" "ResultCompilerDriverEmit" true)
         (MustUseDecision "compiler_driver_core" "CompilerDriverEmitted" true)
         (MustUseDecision
-          "compiler_driver_core"
-          "ResultCompilerDriverPackagePaths"
-          true)
-        (MustUseDecision
           "compile_cli_core"
           "ResultCompileCliBatchEntryList"
           true)

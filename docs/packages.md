@@ -723,8 +723,10 @@ does not signal its workers.
 
 Forced termination (such as SIGKILL or Windows `TerminateProcess`) and power
 loss bypass graceful cancellation. They can leave a partial output set and a
-private `.tN` stage containing `.previous` backups. A subsequent build checks
-the public files for freshness. Abandoned stages remain available for manual
+private `.tN` stage. A subsequent build checks the public files for freshness
+and, while it holds the profile lock, removes abandoned stages containing only
+recognized staging files and module assembly. It skips links, unknown entries
+and `.previous` backups. A stage with backups remains available for manual
 recovery. The dependency lockfile and sysroot publication contracts are
 described separately below.
 
@@ -896,10 +898,10 @@ stays empty. A selected variable absent at dispatch is removed from the
 subprocess environment even if an intervening launcher supplied it.
 `paths.executable` selects the worker launcher. `paths.sysroot.image-path`
 locates the compiler image. Workers and source fallbacks share the package
-metadata acquired for a command. A doctest or dependency-build worker receives
+metadata acquired for a command. A dependency-build worker receives
 the bytes of admitted dependency manifests on stdin. Fetched-library doctest
 discovery and extraction scan source bytes checked against the checkout
-inventory. Native and doctest workers receive the resolved scalar and list
+inventory. Native workers receive the resolved scalar and list
 origins with the logical roots.
 `build-package-emit` takes the complete `ResolvedCompilerConfig`.
 `resolved-compiler-origin-reason` borrows an origin for display.

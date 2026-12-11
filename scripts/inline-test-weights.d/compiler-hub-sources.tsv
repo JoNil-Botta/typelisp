@@ -30,7 +30,6 @@ src/tests/c_function_pointer_host_externs.tl	1880
 src/tests/compile_cli_batch_vector_smoke.tl	1793
 src/tests/compiler_driver_state_smoke.tl	3434
 src/tests/compiler_module_name_tests.tl	2039
-src/tests/compiler_package_discovery_lifetime_tests.tl	3728
 src/tests/compiler_package_export_lifetime_tests.tl	3563
 src/tests/compiler_package_runtime_lifetime_tests.tl	3273
 src/tests/compiler_semantic_lint_facts_tests.tl	2363

@@ -85,7 +85,7 @@ INLINE_TEST_COMBINED_LIGHT_CHUNKS=1
 INLINE_TEST_COMBINED_HUB_MIN_LINES=40000
 INLINE_TEST_COMBINED_HUB_TARGET_WEIGHT=60000
 # Linux cgroup MemoryMax bounds resident pages (RSS). The heaviest source alone,
-# src/tests/compiler_package_discovery_lifetime_tests.tl, measures 3728-3839
+# src/tests/compiler_package_export_lifetime_tests.tl, measures about 3563
 # MiB, so heavy chunks get 4608 MiB to keep 10% headroom over it, and 3 Linux
 # workers admit three of them concurrently (13824 MiB budget). Windows Job
 # Objects bound committed virtual memory across the compiler and child test

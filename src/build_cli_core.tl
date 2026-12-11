@@ -4351,6 +4351,42 @@
       (compiler_diagnostic.compiler-diagnostic-notes (& located))
       (compiler_diagnostic.compiler-diagnostic-fixes (& located)))))
 
+;; Publish `diagnostics` at their physical paths: every one as an event, or
+;; the text of the first for the caller to report.
+(define (build-package-report-physical-diagnostics
+  [entry-path : (& str)]
+  [source : test_cli_core.TlTestDiagnosticSource]
+  [diagnostics : (& compiler_diagnostic.CompilerDiagnosticList)])
+  (:cold) : String
+  (unless
+    (events.machine?)
+    (let
+      [located : compiler_diagnostic.CompilerDiagnostic
+        (build-package-diagnostic-physical
+          (string.copy entry-path)
+          (& source)
+          (compiler_diagnostic.compiler-diagnostic-list-first diagnostics))]
+      (return
+        (test_cli_core.tltest-render-source-diagnostic
+          (string.copy entry-path)
+          source
+          located))))
+  (let
+    [located : compiler_diagnostic.CompilerDiagnosticList
+      (compiler_diagnostic.compiler-diagnostic-list-empty)]
+    (for [index
+      (iterator.range
+        0
+        (compiler_diagnostic.compiler-diagnostic-list-count diagnostics))]
+      (compiler_diagnostic.compiler-diagnostic-list-push!
+        (&mut located)
+        (build-package-diagnostic-physical
+          (string.copy entry-path)
+          (& source)
+          (compiler_diagnostic.compiler-diagnostic-list-get diagnostics index))))
+    (compiler_driver_core.compiler-driver-emit-diagnostics! (& located))
+    ""))
+
 (define (build-package-link-assembly
   [tools : (& native_tools.SourceToolBindings)]
   [debug? : bool]
@@ -4591,27 +4627,6 @@
                 root
                 (package_dep_core.package-dep-activation-default)))))))
     deps))
-
-(define (build-package-tlci-owner-stdlib-path?
-  [owner : (& str)]
-  [path : (& path str)])
-  (:cold) : bool
-  (if (= (string.string-length owner) 0)
-    false
-    (let
-      [prefix : String (str_cat.str-cat-scoped owner "/stdlib/")]
-      [prefix-len : i64 (string.string-length prefix)]
-      (and
-        (>= (string.string-length path) prefix-len)
-        (string.eq (string.substring path 0 prefix-len) prefix)))))
-
-(define (build-package-tlci-stdlib-path?
-  [owner : (& str)]
-  [path : (& path str)])
-  (:cold) : bool
-  (or
-    (load.compiler-load-stdlib-import? path)
-    (build-package-tlci-owner-stdlib-path? owner path)))
 
 (define (build-package-tlci-metadata
   [manifest : (& manifest load.CompilerPkgManifest)]
@@ -6565,15 +6580,22 @@
       fingerprint-path
       pdb-path)))
 
+(define build-package-stage-limit : i64
+  64)
+
+(define (build-package-stage-dir-name [attempt : i64])
+  (:cold) : String
+  (str_cat.str-cat ".t" (string.int->string attempt)))
+
 (define (build-package-stage-dir-attempt [output-dir : String] [attempt : i64])
   (:cold) : ResultBuildString
-  (if (> attempt 64)
+  (if (> attempt build-package-stage-limit)
     (Err "build: package artifact staging has no free path")
     (let
       [candidate : String
         (load.compiler-load-join-root-path
           (owned_view.compiler-owned-shared-view output-dir)
-          (str_cat.str-cat ".t" (string.int->string attempt)))]
+          (build-package-stage-dir-name attempt))]
       [status : i64 (fs.mkdir-status (& candidate))]
       (cond
         [(= status build-status-ok) (Ok candidate)]
@@ -7815,22 +7837,13 @@
           [(Err diag advisories)
             (compiler_driver_core.compiler-driver-print-advisories
               (& advisories))
-            (let
-              [located : compiler_diagnostic.CompilerDiagnostic
-                (build-package-diagnostic-physical
-                  (string.copy (& entry-path))
-                  (& diagnostic-source)
-                  (deref diag))]
-              (Err
-                (if (events.machine?)
-                  (begin
-                    (compiler_driver_core.compiler-driver-emit-diagnostic!
-                      (& located))
-                    "")
-                  (test_cli_core.tltest-render-source-diagnostic
-                    (string.copy (& entry-path))
-                    diagnostic-source
-                    located))))]
+            (Err
+              (build-package-report-physical-diagnostics
+                (& entry-path)
+                diagnostic-source
+                (&
+                  (compiler_diagnostic.compiler-diagnostic-list-single
+                    (deref diag)))))]
           [(Ok asm advisories)
             (compiler_driver_core.compiler-driver-print-advisories
               (& advisories))
@@ -8099,6 +8112,102 @@
     (fs.try-remove-dir-if-exists mods-dir)
     unit))
 
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  ;: Remove the staging directories that interrupted builds left in
+  ;: `output-dir`. The caller holds its profile lock, so no live build owns
+  ;: one. A stage with `.previous` files keeps the only copies of the artifacts
+  ;: an interrupted commit replaced, so it stays for manual recovery. Removal
+  ;: is best-effort: staging skips a directory that is still there.
+  (define (build-package-sweep-stages! [output-dir : (& str)])
+    (:cold) : unit
+    (match (fs.try-read-dir output-dir)
+      [(ErrIoStringVector _) unit]
+      [(OkIoStringVector entries)
+        (for [attempt (iterator.range 1 (+ build-package-stage-limit 1))]
+          (let
+            [name : String (build-package-stage-dir-name attempt)]
+            (when
+              (fs.string-vector-contains? (& entries) (string.copy (& name)))
+              (build-package-sweep-stage!
+                (& (fs.path-join output-dir (& name)))))))])
+    unit))
+
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (define (build-package-stage-file-name? [name : (& str)] [module : bool])
+    (:cold) : bool
+    (if module
+      ;; Module assembly is named by tli-partition-pad3 and the sanitized module.
+      (let
+        [n (string.string-length name)]
+        [sep (string.index-of-byte name 0 (cast '_' : u8))]
+        (unless
+          (and
+            (>= sep 3)
+            (< (+ sep 3) n)
+            (string.eq (& (fs.extension name)) "s"))
+          (return false))
+        (for [i (iterator.range 0 sep)]
+          (let
+            [c (string.string-ref name i)]
+            (unless (and (>= c '0') (<= c '9')) (return false))))
+        (let
+          [stem (string.substring name (+ sep 1) (- n (+ sep 3)))]
+          (string.eq
+            (& stem)
+            (& (tli_extract.tli-partition-sanitize-module-filename (& stem))))))
+      (or
+        (string.eq name "a.s")
+        (string.eq name "o.o")
+        (string.eq name "o.obj")
+        (string.eq name "o.obj.manifest.res")
+        (string.eq name "r")
+        (string.eq name "r.exe")
+        (string.eq name "r.pdb")
+        (string.eq name "r.a")
+        (string.eq name "r.lib")
+        (string.eq name "f.runtime-inputs")
+        (string.eq name "i.tli")
+        (string.eq name "t.tlci")
+        (string.eq name "l.lint")))))
+
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  ;; Check the whole tree before deleting anything. Never descend through
+  ;; a link, or remove part of a stage containing backups or unknown files.
+  (define (build-package-stage-owned? [dir : (& str)] [module : bool])
+    (:cold) : bool
+    (match (fs.try-file-kind-no-follow dir)
+      [(OkFsFileKind (FsFileDirectory)) unit]
+      [_ (return false)])
+    (match (fs.try-read-dir dir)
+      [(ErrIoStringVector _) false]
+      [(OkIoStringVector files)
+        (for [i (iterator.range 0 (fs.string-vector-len (& files)))]
+          (let
+            [name (fs.string-vector-get (& files) i "")]
+            [path (fs.path-join dir (& name))]
+            (unless
+              (if (and (not module) (string.eq (& name) "mods"))
+                (build-package-stage-owned? (& path) true)
+                (and
+                  (build-package-stage-file-name? (& name) module)
+                  (match (fs.try-file-kind-no-follow (& path))
+                    [(OkFsFileKind (FsFileRegular)) true]
+                    [_ false])))
+              (return false))))
+        true])))
+
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (define (build-package-sweep-stage! [stage-dir : (& str)])
+    (:cold) : unit
+    (when
+      (build-package-stage-owned? stage-dir false)
+      (build-package-lib-clean-mods-dir! (& (fs.path-join stage-dir "mods")))
+      (build-package-lib-clean-mods-dir! stage-dir))))
+
 (define (build-package-target-is-host?
   [target : be_state.CompilerBackendTarget])
   (:cold) : bool
@@ -8217,6 +8326,7 @@
     [mods-dir : (& str)]
     [target : be_state.CompilerBackendTarget]
     [mode : be_state.CompilerBackendMode]
+    [diagnostic-source : test_cli_core.TlTestDiagnosticSource]
     [request : (& BuildPackageEmitRequest)])
     (:cold) : BuildPackageLibCode
     (let
@@ -8257,8 +8367,12 @@
             (tc_core.tc-checked-let-binding-facts-finish! let-facts)
             (lower.compiler-lower-state-release-arenas! lower-state)
             (BuildPackageLibCode.Failed
-              (compiler_driver_core.compiler-driver-emit-or-render-source-diagnostic
-                (deref diag-box)))]
+              (build-package-report-physical-diagnostics
+                (& request.entry-path)
+                diagnostic-source
+                (&
+                  (compiler_diagnostic.compiler-diagnostic-list-single
+                    (deref diag-box)))))]
           [(Ok whole-program whole-spans lower-owner)
             (tc_core.tc-checked-let-binding-facts-finish! let-facts)
             (let
@@ -8647,6 +8761,13 @@
             (& request.lib-sources))]
         [raw-by-owned : build_string_i64_map.Map
           (build-package-lib-owned-path-slots (& owned-paths))]
+        ;; Owned paths are virtual: snapshot the physical ones for diagnostics
+        ;; before the check consumes the declarations.
+        [diagnostic-source : test_cli_core.TlTestDiagnosticSource
+          (test_cli_core.tltest-diagnostic-source
+            (string.copy (& request.entry-path))
+            (& decls)
+            (& owned-paths))]
         [_capture-fe : unit
           (compiler_driver_core.compiler-driver-package-runtime-capture-frontend!
             (&mut scope))]
@@ -8714,14 +8835,10 @@
             ;; The diagnostic names package-runtime sources: render it first.
             (let
               [message : String
-                (if (events.machine?)
-                  (begin
-                    (compiler_driver_core.compiler-driver-emit-diagnostics!
-                      (& (__tl-box-place diagnostics)))
-                    "")
-                  (compiler_driver_core.compiler-driver-render-source-diagnostic
-                    (compiler_diagnostic.compiler-diagnostic-list-first
-                      (& (__tl-box-place diagnostics)))))]
+                (build-package-report-physical-diagnostics
+                  (& request.entry-path)
+                  diagnostic-source
+                  (& (__tl-box-place diagnostics)))]
               (tc_core.tc-global-call-effects-finish! job)
               (tc_core.tc-checked-let-binding-facts-finish! let-facts)
               (build-package-lint-check-end! session false)
@@ -8846,6 +8963,7 @@
                       (& mods-dir)
                       target
                       mode
+                      diagnostic-source
                       request))]
                 ;; The extracted bundle still names package-runtime strings: encode it
                 ;; while the runtime is live, so finishing reads only owned bytes.
@@ -9120,7 +9238,9 @@
             (return 1)])]
       [status : i64
         (if (build-mkdir-ok? (& output-dir))
-          (build-package-emit-attempts request true)
+          (begin
+            (build-package-sweep-stages! (& output-dir))
+            (build-package-emit-attempts request true))
           (begin
             (events.report-error
               (str_cat.str-cat

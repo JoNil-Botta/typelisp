@@ -1,6 +1,6 @@
 ## Compiler driver and command frontends (#7457)
 
-Mark 31 declarations in the driver, check, compile, clean, option, header,
+Mark 30 declarations in the driver, check, compile, clean, option, header,
 package-fetch and test cores.
 Each carries a driver diagnostic, a command configuration error or a test
 outcome, so a discard would drop a diagnostic or run an incomplete command. Every existing consumer
@@ -15,7 +15,7 @@ holds these decisions and shares the object gate's checks.
 
 | Module | Count | Declarations | Rationale |
 | --- | ---: | --- | --- |
-| `compiler_driver_core` | 7 | `ResultCompilerDriver`, `ResultCompilerDriverBuffer`, `ResultCompilerDriverPic`, `ResultCompilerDriverLowered`, `ResultCompilerDriverEmit`, `CompilerDriverEmitted`, `ResultCompilerDriverPackagePaths` | Preserve the driver diagnostic and the job's advisory list. `CompilerDriverEmitted` wraps an emit result with its advisories. |
+| `compiler_driver_core` | 6 | `ResultCompilerDriver`, `ResultCompilerDriverBuffer`, `ResultCompilerDriverPic`, `ResultCompilerDriverLowered`, `ResultCompilerDriverEmit`, `CompilerDriverEmitted` | Preserve the driver diagnostic and the job's advisory list. `CompilerDriverEmitted` wraps an emit result with its advisories. |
 | `compile_cli_core` | 6 | `ResultCompileCliBatchEntryList`, `ResultCompileCliWindowsBatchEntryList`, `ResultCompileCliWindowsBatchEntry`, `ResultCompileCliConfig`, `ResultCompileCliBatchConfig`, `CompileCliAction` | Preserve batch-plan decoding statuses and argument errors. `CompileCliAction` carries the parsed command or its `Error`. |
 | `clean_cli_core` | 1 | `ResultCleanConfig` | Preserve argument errors. |
 | `cli_option_core` | 1 | `ResultCliBackendMode` | Preserve an invalid `--backend` value. |

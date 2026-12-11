@@ -1,6 +1,6 @@
 ;; tlci_loader_tests.tl - image fixtures, fault-injection cases and the
 ;; self-test for tlci_loader, kept out of the production module.
-;; tlci_loader_smoke.tl runs the self-test; the package discovery lifetime
+;; tlci_loader_smoke.tl runs the self-test; the package runtime lifetime
 ;; tests reuse the fixtures.
 (import stdlib.iterator)
 

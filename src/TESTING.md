@@ -749,8 +749,7 @@ neither shares the importer's module nor removes the importer's macros; both
 Repeating an import binds another alias
 to the module the dependency declares. `package-dependency-module-holder-*` pin
 the one-holder rule for module identities; they also build through a bare
-`typelisp` on `PATH`, because the package doctest worker cannot start there and
-only the emit load decides.
+`typelisp` on `PATH`, where the build's one load must reject them too.
 
 `package-dependency-aggregate-abi` in `tests/cli/public-package.cases` builds and
 runs separate dependency and consumer objects at opt0/1/2 on both hosts. It
@@ -2611,6 +2610,9 @@ archive rename in a foreground build and SIGTERM after the fingerprint
 rename in a dependency worker. It compares all prior files and staging
 state, checks the event stream and verifies that the retry rebuilds and
 the next build is fresh. It also exercises COFF publication on a Linux host.
+It also interrupts a build after staging, just before its inline tests, and
+verifies that the next build removes the abandoned stage and keeps one with
+`.previous` backups.
 To repeat it with a bootstrapped compiler, run
 `TYPELISP_BIN=target/bootstrap-fixpoint/stage3 scripts/verify-archive-cancellation.sh`.
 The Windows native link gate builds an archive with the compiler detached

@@ -1,0 +1,94 @@
+# Library package builds: where a type error is reported, and which staging
+# directories a build removes from its profile directory.
+do none
+target -
+opt -
+
+# A type error names the source file, as `check` prints it, in a library whose
+# sources have inline tests and in one without.
+case package-library-type-error-source
+each plain tests
+file typelisp.pkg
+(package (name "root") (version "1") (kind "lib") (entry "src/main.tl"))
+end-file
+file src/main.tl
+(import helper)
+(define (main-value) : i64 (helper.value 1))
+end-file
+file src/helper.tl
+(define (value [x : i64]) : i64
+  (missing-name x))
+end-file
+file tests.tl
+(test one unit)
+end-file
+step setup
+sh if [ "{{each}}" = tests ]; then cat "{{dir}}/tests.tl" >> "{{dir}}/src/helper.tl"; fi
+cwd .
+step check
+exec "{{compiler}}" check 2> "{{dir}}/check.err"
+exit 1
+step build
+exec "{{compiler}}" build 2> "{{dir}}/build.err"
+exit 1
+stdout empty
+same "{{dir}}/check.err" "{{dir}}/build.err"
+sh grep -q '^ 2 |   (missing-name x))' "{{dir}}/build.err"
+step build-json
+exec "{{compiler}}" build --message-format json > "{{dir}}/build.ndjson"
+exit 1
+sh jq -e -s '[.[] | select(.kind == "diagnostic") | [(.primary.path | test("root/src") | not), .primary.start.line, .primary.start.byte_offset != null]] == [[true, 2, true]]' "{{dir}}/build.ndjson" >/dev/null
+
+# An interrupted build leaves its stage. The next build removes it, even one
+# that finds its archive fresh, but keeps a stage with `.previous` backups and
+# entries it does not own.
+case package-abandoned-stages
+file typelisp.pkg
+(package (name "root") (version "1") (kind "lib") (entry "src/main.tl"))
+end-file
+file src/main.tl
+(define (main-value) : i64 1)
+(test one unit)
+end-file
+file abandon.sh
+# usage: abandon.sh PROFILE_DIR: stages as interrupted builds leave them.
+mkdir -p "$1" || exit 2
+n=1
+while [ "$n" -le 64 ]; do
+  mkdir -p "$1/.t$n/mods" || exit 2
+  echo stale > "$1/.t$n/i.tli"
+  echo stale > "$1/.t$n/mods/000_root.s"
+  n=$((n + 1))
+done
+echo backup > "$1/.t7/r.a.previous"
+mkdir -p "$1/.t65" "$1/.tmp"
+end-file
+file stages.sh
+# usage: stages.sh PROFILE_DIR: the `.t*` entries left, sorted.
+cd "$1" && ls -d .t* | LC_ALL=C sort | tr '\n' ' '
+end-file
+cwd .
+step rebuilt
+sh sh "{{dir}}/abandon.sh" "{{dir}}/target/dev"
+run build
+sh test "$(sh "{{dir}}/stages.sh" "{{dir}}/target/dev")" = ".t65 .t7 .tmp "
+sh test "$(cat "{{dir}}/target/dev/.t7/r.a.previous")" = backup
+step fresh
+sh sh "{{dir}}/abandon.sh" "{{dir}}/target/dev"
+exec "{{compiler}}" build --message-format json > "{{dir}}/fresh.ndjson"
+sh jq -e -s '[.[] | select(.kind == "artifact") | .state] | length > 0 and all(. == "fresh")' "{{dir}}/fresh.ndjson" >/dev/null
+sh test "$(sh "{{dir}}/stages.sh" "{{dir}}/target/dev")" = ".t65 .t7 .tmp "
+
+step foreign-entries
+sh mkdir -p "{{dir}}/target/dev/.t3/mods" "{{dir}}/target/dev/.t4/mods"
+sh echo keep > "{{dir}}/target/dev/.t3/notes" && echo keep > "{{dir}}/target/dev/.t3/mods/000_root.s"
+sh echo keep > "{{dir}}/target/dev/.t4/mods/user.s" && echo keep > "{{dir}}/target/dev/.t4/i.tli"
+run build
+sh test "$(cat "{{dir}}/target/dev/.t3/notes" "{{dir}}/target/dev/.t3/mods/000_root.s" "{{dir}}/target/dev/.t4/mods/user.s" "{{dir}}/target/dev/.t4/i.tli" | grep -c '^keep$')" = 4
+if-host linux
+step stage-links
+sh mkdir -p "{{dir}}/target/dev/.t5" "{{dir}}/outside" && echo keep > "{{dir}}/outside/000_root.s"
+sh ln -s "{{dir}}/outside" "{{dir}}/target/dev/.t5/mods" && ln -s "{{dir}}/outside" "{{dir}}/target/dev/.t6"
+run build
+sh test -L "{{dir}}/target/dev/.t5/mods" && test -L "{{dir}}/target/dev/.t6" && test "$(cat "{{dir}}/outside/000_root.s")" = keep
+end-if

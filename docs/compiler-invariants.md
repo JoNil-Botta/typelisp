@@ -1303,24 +1303,14 @@ retirement. Pool-backed caches and derived dependency surfaces are cleared
 before the pools are destroyed; replacement session carriers live in the
 enclosing arena. The scalar scan for inline tests also releases its file text.
 
-Package doctest discovery uses a separate frontend lifetime through
-`compiler-driver-load-package-paths-with-runtime`. Earlier frontend consumers
-must be finished: discovery resets reader origins and analysis caches, while
-the caller retains manifest/root/dependency strings and its admitted catalog.
-The temporary load session
-borrows the enclosing package's admitted dependency catalog and owns its parsed
-AST/type pools, interner, caches, and hydrated dependency surfaces. It copies
-ordered path strings or a diagnostic into the caller's arena before restoring
-the enclosing session, interner and builtin state and releasing those temporary
-owners. The serial parser advances the active interner's scalar cursor, so this
-load session uses the serial adapter that captures that live cursor. Binding an
-explicit pre-parse interner snapshot here can silently omit imported modules.
-Returned paths use absent owner/provenance IDs (`-1`): the builtin for the empty
-spelling is itself an intern ID and cannot cross this
-boundary. Releasing the borrowed catalog would invalidate the enclosing
-package's native mappings and is forbidden.
+Package `check` and `build` find their preflights in the one production load:
+`compiler-load-package-reachable-paths` copies its path strings, so they outlive
+that load's frontend. The doctests then typecheck in a child package runtime
+scope, which owns its pools, interner, caches and dependency surfaces and
+restores the enclosing session when it is released. The caller retains the
+manifest, root and dependency strings.
 
-After discovery, package doctest file reading and fence extraction use another
+Package doctest file reading and fence extraction use another
 scratch lifetime. Only live example/error rows, including runnable output
 expectations, are copied into the checker arena. Source bytes, line buffers,
 and fence-scanner temporaries are released before typechecking. Both source
@@ -1363,10 +1353,11 @@ replacement storage in the caller's temporary arena. Installed contexts
 and fresh snapshots therefore observe the same published span generation.
 
 The lifetime tests in
-[`compiler_package_discovery_lifetime_tests.tl`](../src/tests/compiler_package_discovery_lifetime_tests.tl)
-exercise arena reuse, path and diagnostic ownership, session restoration,
-subsequent checking, target changes, cfg snapshots, admitted native mappings,
-and runnable/failure metadata. Ordinary
+[`compiler_package_runtime_lifetime_tests.tl`](../src/tests/compiler_package_runtime_lifetime_tests.tl)
+exercise arena reuse, diagnostic ownership, session restoration, target
+changes and cfg snapshots;
+[`doc_test_tests.tl`](../src/doc_test_tests.tl) covers extracted
+runnable/failure metadata. Ordinary
 `clone` is not a valid way to escape flat-node compiler ASTs: their pool-backed
 payloads require the loader's pool-aware compaction or an explicitly owned
 pool lifetime.
@@ -2864,7 +2855,7 @@ See [Machine-readable CLI events](cli-events.md) for the build, check and lint N
 repeatable root/cfg ordering and diagnostics. Commands start from the shared
 option record and apply their parsed settings. Backend conversion uses the
 parsed enum values directly. Package workers serialize the same options, including cfg names.
-Names cross the package-discovery scratch/interner boundary as strings and are
+Names cross the package runtime scope boundary as strings and are
 interned only after installing the child session; environments containing
 parent-session IDs cannot cross that boundary.
 

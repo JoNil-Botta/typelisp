@@ -361,7 +361,6 @@
         [mode : String (cli_option.cli-argv 2)]
         (or
           (cli-eq? mode "--package-worker")
-          (cli-eq? mode "--package-doctest-worker")
           (cli-eq? mode "--package-deps-worker"))))
     (= (user_config.user-config-initialize!) 0))
     (let

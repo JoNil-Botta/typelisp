@@ -444,6 +444,66 @@ GDB
     grep '"artifact_kind":"static-library".*"state":"rebuilt"' "$case_dir/after-clean.ndjson"
 }
 
+# Interrupt a build that has staged its interface and is about to check its inline
+# tests. Its stage stays behind; the next build removes it, and keeps one whose
+# `.previous` files an interrupted commit left for recovery.
+probe_abandoned_stage() {
+    signal=$1
+    case_dir="$WORK/abandoned-$signal"
+    out="$case_dir/target/dev"
+    mkdir -p "$case_dir/src"
+    cat > "$case_dir/typelisp.pkg" <<'PKG'
+(package (name "abandoned") (version "1") (kind staticlib))
+PKG
+    cat > "$case_dir/src/lib.tl" <<'TL'
+(define (answer) : i64 42)
+(test answers (answer) unit)
+TL
+    cat > "$case_dir/kill.gdb" <<GDB
+set confirm off
+set disable-randomization off
+set debuginfod enabled off
+set startup-with-shell off
+handle SIG$signal nostop noprint pass
+set \$at_interface = 0
+set \$sent = 0
+catch syscall open
+commands
+  silent
+  if !\$sent
+    if (long) \$rax == -38
+      set \$at_interface = \$_regex((char *) \$rdi, ".*/[.]t1/i[.]tli\$")
+    else
+      if \$at_interface && (long) \$rax >= 0
+        pipe info inferiors | awk '\$1 == "*" && \$3 == "process" { print \$4 }' | xargs -r kill -s $signal
+        set \$sent = 1
+      end
+      set \$at_interface = 0
+    end
+  end
+  continue
+end
+run
+if !\$sent
+  quit 1
+end
+GDB
+    set -- "$COMPILER" build --manifest-path "$case_dir/typelisp.pkg" \
+        --target linux-x86_64 --no-prebuilt-stdlib --opt-level 0 --message-format json
+    timeout 30s env --default-signal=INT,TERM gdb -nx -batch \
+        -x "$case_dir/kill.gdb" --args "$@" > "$case_dir/killed.log" 2>&1 ||
+        fail "could not kill the build after staging (see $case_dir/killed.log)"
+    grep -F "Program terminated with signal SIG$signal" "$case_dir/killed.log"
+    [ -d "$out/.t1/mods" ] || fail "killed build left no stage to sweep"
+    mkdir "$out/.t2"
+    printf 'backup\n' > "$out/.t2/r.a.previous"
+    "$@" > "$case_dir/rebuilt.ndjson"
+    grep '"artifact_kind":"static-library".*"state":"rebuilt"' "$case_dir/rebuilt.ndjson"
+    [ "$(find "$out" -name '.t[0-9]*')" = "$out/.t2" ] ||
+        fail "the next build did not keep exactly the stage with backups"
+    [ "$(cat "$out/.t2/r.a.previous")" = backup ] || fail "the sweep changed a backup"
+}
+
 probe_signal_mask() {
     fixture="$WORK/signal-mask"
     "$COMPILER" build --direct "$ROOT/tests/fixtures/archive_cancel_linux.tl" \
@@ -457,5 +517,7 @@ probe batch TERM 'f[.]runtime-inputs' linux-x86_64
 probe coff INT 'r[.]lib' windows-x86_64
 probe_concurrent
 probe_clean
+probe_abandoned_stage INT
+probe_abandoned_stage TERM
 probe_signal_mask
 printf 'Archive cancellation checks passed. Logs in %s\n' "$WORK"

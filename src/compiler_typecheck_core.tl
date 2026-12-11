@@ -116806,11 +116806,13 @@
                   : (Ptr MacroSegmentedProgramViewData))))
             : i64)))]
     (macro-alias-index-invalidate! macro-state)
+    (macro-alias-prefix-snapshot-invalidate! macro-state)
     (tc-job-state-set-macro-program-view-address! state address)))
 
 (define (macro-segmented-program-end! [state : TcJobState]) : unit
   (tc-job-state-set-macro-program-view-address! state 0)
-  (macro-alias-index-invalidate! (tc-job-state-macro-state state)))
+  (macro-alias-index-invalidate! (tc-job-state-macro-state state))
+  (macro-alias-prefix-snapshot-invalidate! (tc-job-state-macro-state state)))
 
 (define (macro-segmented-program-active? [state : TcJobState]) : bool
   (> (tc-job-state-macro-program-view-address state) 0))
@@ -117392,6 +117394,11 @@
           (arena.from-raw-handle data.storage))
         (let
           [restart? : bool (< len data.prefix-scanned)]
+          [_snapshot : unit
+            (when
+              restart?
+              (macro-alias-prefix-snapshot-invalidate!
+                (tc-job-state-macro-state state)))]
           [events : (__tl_dyn-array i64) data.prefix-events]
           [count : i64
             (if restart?
@@ -126798,10 +126805,16 @@
   (unqualified-values (__tl_dyn-array i64))
   (flat-module-keys (__tl_dyn-array i64))
   (flat-values (__tl_dyn-array MacroFlatImportTargetList))
+  ;; The alias table's occupied slots right after a segmented build indexed the
+  ;; first control-27 prefix events, four words each: slot, module key,
+  ;; qualifier key, value.
+  (alias-prefix-snapshot (__tl_dyn-array i64))
   ;; Scalar slots, kept in shared storage so nested index builders can update
   ;; them without a process-global selector or copying the state carrier.
   ;; 0..10 alias, 11..14 unqualified, 15..22 flat-import targets;
-  ;; 23..26 alias segmented view, splice generation, resolution and stub count.
+  ;; 23..26 alias segmented view, splice generation, resolution and stub count;
+  ;; 27..32 alias prefix snapshot: prefix events (-1 none), slot count, the
+  ;; table's slots 0 and 6, the module after the prefix, and the view.
   (control (__tl_dyn-array i64)))
 
 (define (tc-macro-import-index-state-address-initialize [state : TcMacroState]) : i64
@@ -126810,7 +126823,7 @@
     TcMacroImportIndexStateData
     tc-macro-state-slot-import-index
     (let
-      [control : (__tl_dyn-array i64) (__tl_make-array i64 27)]
+      [control : (__tl_dyn-array i64) (__tl_make-array i64 33)]
       (set! (array-ref control 1) -1)
       (set! (array-ref control 2) -1)
       (set! (array-ref control 7) -1)
@@ -126823,6 +126836,7 @@
       (set! (array-ref control 17) -1)
       (set! (array-ref control 21) -1)
       (set! (array-ref control 22) -1)
+      (set! (array-ref control 27) -1)
       (TcMacroImportIndexStateData
         (__tl_make-array i64 0)
         (__tl_make-array i64 0)
@@ -126832,6 +126846,7 @@
         (__tl_make-array i64 0)
         (__tl_make-array i64 0)
         (__tl_make-array MacroFlatImportTargetList 0)
+        (__tl_make-array i64 0)
         control))))
 
 (defmacro (tc-macro-import-index-control [state : Expr] [index : Expr]) : Expr
@@ -126888,7 +126903,7 @@
                 : (Ptr (__tl_dyn-array MacroFlatImportTargetList)))))]
         [(or "alias-module-keys" "alias-qualifier-keys" "alias-values"
              "unqualified-module-keys" "unqualified-name-keys"
-             "unqualified-values" "flat-module-keys")
+             "unqualified-values" "flat-module-keys" "alias-prefix-snapshot")
           `(unsafe
             (ptr-read
               (ptr-cast
@@ -126947,6 +126962,13 @@
   (when
     (> (tc-macro-state-slot-address state tc-macro-state-slot-import-index) 0)
     (tc-macro-import-index-control-set! state 3 0)))
+
+;; A new or ended view, or a prefix that no longer extends the one indexed,
+;; leaves the prefix snapshot describing other rows.
+(define (macro-alias-prefix-snapshot-invalidate! [state : TcMacroState]) : unit
+  (when
+    (> (tc-macro-state-slot-address state tc-macro-state-slot-import-index) 0)
+    (tc-macro-import-index-control-set! state 27 -1)))
 
 (define (macro-import-derived-cache-reset-for-state! [state : TcMacroState]) : unit
   (macro-alias-index-invalidate! state)
@@ -127758,14 +127780,29 @@
     [cur-module-id : i64 cbi.compiler-builtin-id-fix-empty]
     [node-address : i64 data.head]
     [start : i64 data.cursor]
+    [view-address : i64 (tc-job-state-macro-program-view-address job-state)]
+    [fresh? : bool false]
+    [prefix-start : i64 0]
     (when
       index-module-aliases?
       ;; Ensuring the stub owner may have invalidated an earlier source's
       ;; table. Initialize after that boundary, before publishing any rows.
       (macro-alias-cache-ensure! state)
-      (tc-macro-import-index-control-set! state 6 1))
+      (tc-macro-import-index-control-set! state 6 1)
+      (set! fresh? (= (tc-macro-import-index-control state 0) 0))
+      (when
+        fresh?
+        (set!
+          prefix-start
+          (macro-alias-prefix-snapshot-restore!
+            state
+            view-address
+            data.prefix-event-count))
+        (when
+          (> prefix-start 0)
+          (set! cur-module-id (tc-macro-import-index-control state 31)))))
     ;; Only event rows carry what the index reads (macro-decl-list-events).
-    (for [event (iterator.range 0 data.prefix-event-count)]
+    (for [event (iterator.range prefix-start data.prefix-event-count)]
       (set!
         cur-module-id
         (if index-module-aliases?
@@ -127780,6 +127817,13 @@
             (- (- len 1) (array-ref data.prefix-events (* event 2)))
             cur-module-id
             remove-bare?))))
+    (when
+      fresh?
+      (macro-alias-prefix-snapshot-record!
+        state
+        view-address
+        data.prefix-event-count
+        cur-module-id))
     (while (> node-address 0)
       (let
         [node : MacroProgramSegmentNodeData
@@ -127827,6 +127871,108 @@
         25
         tc-top-env-resolution-generation)
       (tc-macro-import-index-control-set! state 26 stub-count))))
+
+;; A segmented build indexes the emitted prefix's events first, from an empty
+;; table. The prefix only grows at its end and its rows do not change, so the
+;; table after its first events is the same in every build of one view: keep
+;; its occupied slots, and let the next build restore them and index only the
+;; events since.
+(define (macro-alias-prefix-snapshot-restore!
+  [state : TcMacroState]
+  [view-address : i64]
+  [prefix-event-count : i64]) : i64
+  (let
+    [events : i64 (tc-macro-import-index-control state 27)]
+    (if (or
+      (<= events 0)
+      (> events prefix-event-count)
+      (!= (tc-macro-import-index-control state 32) view-address))
+      0
+      (let
+        [snapshot : (__tl_dyn-array i64)
+          (tc-macro-import-index-array state alias-prefix-snapshot)]
+        [module-keys : (__tl_dyn-array i64)
+          (tc-macro-import-index-array state alias-module-keys)]
+        [qualifier-keys : (__tl_dyn-array i64)
+          (tc-macro-import-index-array state alias-qualifier-keys)]
+        [values : (__tl_dyn-array i64)
+          (tc-macro-import-index-array state alias-values)]
+        (for [entry (iterator.range 0 (tc-macro-import-index-control state 28))]
+          (let
+            [slot : i64 (array-ref snapshot (* entry 4))]
+            (set!
+              (array-ref module-keys slot)
+              (array-ref snapshot (+ (* entry 4) 1)))
+            (set!
+              (array-ref qualifier-keys slot)
+              (array-ref snapshot (+ (* entry 4) 2)))
+            (set!
+              (array-ref values slot)
+              (array-ref snapshot (+ (* entry 4) 3)))))
+        (tc-macro-import-index-control-set!
+          state
+          0
+          (tc-macro-import-index-control state 29))
+        (tc-macro-import-index-control-set!
+          state
+          6
+          (tc-macro-import-index-control state 30))
+        events))))
+
+(define (macro-alias-prefix-snapshot-record!
+  [state : TcMacroState]
+  [view-address : i64]
+  [prefix-event-count : i64]
+  [cur-module-id : i64]) : unit
+  (unless
+    (and
+      (= (tc-macro-import-index-control state 27) prefix-event-count)
+      (= (tc-macro-import-index-control state 32) view-address))
+    (let
+      [data : (MutPtr TcMacroImportIndexStateData)
+        (tc-macro-import-index-state-ptr state)]
+      (unsafe
+        (when
+          (= (array-length (deref data).alias-prefix-snapshot) 0)
+          (in-arena
+            (arena.from-raw-handle (tc-macro-state-owner-arena state))
+            (set!
+              (deref data).alias-prefix-snapshot
+              (__tl_make-array i64 (* 8192 4)))))))
+    (let
+      [snapshot : (__tl_dyn-array i64)
+        (tc-macro-import-index-array state alias-prefix-snapshot)]
+      [module-keys : (__tl_dyn-array i64)
+        (tc-macro-import-index-array state alias-module-keys)]
+      [qualifier-keys : (__tl_dyn-array i64)
+        (tc-macro-import-index-array state alias-qualifier-keys)]
+      [values : (__tl_dyn-array i64)
+        (tc-macro-import-index-array state alias-values)]
+      [count : i64 0]
+      (for [slot (iterator.range 0 16384)]
+        (when
+          (!= (array-ref module-keys slot) 0)
+          (set! (array-ref snapshot (* count 4)) slot)
+          (set!
+            (array-ref snapshot (+ (* count 4) 1))
+            (array-ref module-keys slot))
+          (set!
+            (array-ref snapshot (+ (* count 4) 2))
+            (array-ref qualifier-keys slot))
+          (set! (array-ref snapshot (+ (* count 4) 3)) (array-ref values slot))
+          (+= count 1)))
+      (tc-macro-import-index-control-set! state 27 prefix-event-count)
+      (tc-macro-import-index-control-set! state 28 count)
+      (tc-macro-import-index-control-set!
+        state
+        29
+        (tc-macro-import-index-control state 0))
+      (tc-macro-import-index-control-set!
+        state
+        30
+        (tc-macro-import-index-control state 6))
+      (tc-macro-import-index-control-set! state 31 cur-module-id)
+      (tc-macro-import-index-control-set! state 32 view-address))))
 
 ;; The table belongs to this macro state, not to a segment or a declaration
 ;; generation. Source identity and the exact view/splice stamp protect both
@@ -132924,7 +133070,7 @@
     [saved : TcDefmacroTransformerScope
       (tc-defmacro-transformer-enter! state params)]
     [result : ResultMacroExpr
-      (macro-expand-firing-node ctx env decls depth body-id)]
+      (macro-expand-firing-node ctx env decls depth body-id false)]
     (tc-defmacro-transformer-leave! state saved)
     result))
 
@@ -137253,27 +137399,82 @@
         expr-id)]
     (if (not fires)
       (Ok expr-id)
-      (macro-expand-node-fire-expected ctx env decls depth expr-id expected))))
+      (macro-expand-node-fire-checked ctx env decls depth expr-id expected))))
 
-;; The caller has already checked whether the tree can fire. Save and restore
-;; the scratch count so a non-tail form cannot trigger retries in enclosing forms.
+;; The span wrapper a walk expands views its expanded inner node with the
+;; wrapper's span.
+(define (macro-expand-span-wrapper-push
+  [ctx : TcContext]
+  [inner : i64]
+  [ninner : i64]
+  [span : ast.AstSourceSpan]) : i64
+  (when
+    comptime_diagnostics.compiler-comptime-route-journal?
+    (comptime_diagnostics.compiler-comptime-route-note-framed!
+      (tc-context-pools-ref (& ctx))
+      inner
+      ninner
+      span))
+  (ast.ast-expr-source-view-with-pools (tc-context-pools ctx) ninner span))
+
+;; `macro-expand-node-fire-expected` for a node that `macro-expr-id-might-fire?`
+;; has just answered true for, with nothing run since. A span wrapper can fire
+;; exactly when its inner node can, so the inner node of a wrapper chain is
+;; fired without asking the same question of it again.
+(define (macro-expand-node-fire-checked
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [decls : (& decls ast.AstDeclList)]
+  [depth : i64]
+  [expr-id : i64]
+  [expected : ast.AstMaybeType]) : ResultMacroExpr
+  (let
+    [expr : ast.AstExpr (tc-context-expr-get ctx expr-id)]
+    [inner : i64 (ast.ast-expr-ref-span-wrapper-inner (& expr))]
+    (if (or
+      (< inner 0)
+      (< (macro-expand-depth-limit) depth)
+      (match (tc-context-expr-get ctx inner)
+        [(or (WithEscape _ _) (WithScratch _)) true]
+        [_ false]))
+      (macro-expand-node-fire-expected ctx env decls depth expr-id expected)
+      (let
+        [span : ast.AstSourceSpan
+          (tc-context-wrapper-span (& ctx) expr-id (& expr))]
+        [ninner
+          (try
+            (macro-expand-node-fire-checked ctx env decls depth inner expected))]
+        (Ok (macro-expand-span-wrapper-push ctx inner ninner span))))))
+
+;; The caller has already checked whether the tree can fire; CHECKED? when
+;; nothing has run since. Save and restore the scratch count so a non-tail form
+;; cannot trigger retries in enclosing forms.
 (define (macro-expand-firing-node
   [ctx : TcContext]
   [env : TcTypeEnv]
   [decls : (& decls ast.AstDeclList)]
   [depth : i64]
-  [expr-id : i64]) : ResultMacroExpr
+  [expr-id : i64]
+  [checked? : bool]) : ResultMacroExpr
   (let
     [state : TcMacroState (tc-context-macro-state ctx)]
     [scratch-mark : i64 (tc-macro-scratch-without-expected-count state)]
     [result : ResultMacroExpr
-      (macro-expand-node-fire-expected
-        ctx
-        env
-        decls
-        depth
-        expr-id
-        (ast.AstMaybeType.No))]
+      (if checked?
+        (macro-expand-node-fire-checked
+          ctx
+          env
+          decls
+          depth
+          expr-id
+          (ast.AstMaybeType.No))
+        (macro-expand-node-fire-expected
+          ctx
+          env
+          decls
+          depth
+          expr-id
+          (ast.AstMaybeType.No)))]
     (tc-macro-scratch-without-expected-restore! state scratch-mark)
     result))
 
@@ -137291,7 +137492,7 @@
         (tc-context-expr-bases ctx)
         expr-id)]
     (if fires
-      (macro-expand-firing-node ctx env decls depth expr-id)
+      (macro-expand-firing-node ctx env decls depth expr-id true)
       (Ok expr-id))))
 
 ;; Whether NODE stores its last child, the value, into its first child.
@@ -137555,18 +137756,7 @@
                   expected)]))]
         (match view-span
           [(Some span)
-            (when
-              comptime_diagnostics.compiler-comptime-route-journal?
-              (comptime_diagnostics.compiler-comptime-route-note-framed!
-                (tc-context-pools-ref (& ctx))
-                spanned-inner
-                ninner
-                span))
-            (Ok
-              (ast.ast-expr-source-view-with-pools
-                (tc-context-pools ctx)
-                ninner
-                span))]
+            (Ok (macro-expand-span-wrapper-push ctx spanned-inner ninner span))]
           [(No) (Ok ninner)]))
       (let
         [view : ast.AstExpr (tc-global-shared-view expr)]

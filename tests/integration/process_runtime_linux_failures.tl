@@ -1,5 +1,7 @@
 ;; Deterministic Linux process execution and cleanup fault coverage. refs #7570
+(import stdlib.byte_buf)
 (import stdlib.string)
+(import stdlib.str_cat)
 (import stdlib.io)
 (import stdlib.process)
 (import stdlib.process_runtime)
@@ -1734,6 +1736,180 @@
         (assert-no-resource-growth baseline-fds "termination stress cleanup"))
       (+= round 1))))
 
+;; Sealed launch image faults. Every failure releases its descriptors, and a
+;; sealed launch passes the child no descriptor beyond a contained path
+;; launch's (both close inherited foreign descriptors).
+(define (image-capture-limits) : process.ProcessCaptureLimits
+  (match (process.capture-limits 65536 65536 (process.FailAndTerminate))
+    [(OkProcessCaptureLimits limits) limits]
+    [(ErrProcessCaptureLimits _) (io.panic "image capture limits")]))
+
+;: Run `command` from `image` and return its stdout, or a failure marker.
+(define (image-run-stdout
+  [image : (& process.ProcessSealedImage)]
+  [command : process.ProcessCommand]) : String
+  (match (process.start-bounded-image command image (& (image-capture-limits)))
+    [(ErrProcessChild _) "<spawn-failed>"]
+    [(OkProcessChild started)
+      (with
+        ([child started process.cleanup-process-child])
+        (match (process.wait-for-capture (&mut child) 10000)
+          [(ProcessCaptureReady output)
+            (if (= output.status 0)
+              (byte_buf.to-string output.stdout.bytes)
+              "<nonzero-status>")]
+          [(ProcessCaptureOutputLimit _) "<output-limit>"]
+          [(ProcessCaptureTimeout live)
+            (with ([_late live process.cleanup-process-child]) "<timeout>")]
+          [(ProcessCaptureWaitErr _) "<wait-failed>"]))]))
+
+;: Seal `path`; a sealed image must also launch `/usr/bin/true` cleanly.
+(define (image-outcome [path : (& str)]) : String
+  (match (process.seal-image path 268435456)
+    [(OkProcessSealedImage image)
+      (let
+        [stdout : String (image-run-stdout (& image) (true-command))]
+        (process.cleanup-process-sealed-image image)
+        (if (string.eq (& stdout) "")
+          "ok"
+          stdout))]
+    [(ErrProcessSealedImage failure)
+      (match failure
+        [(ProcessImageUnsupported _) "unsupported"]
+        [(ProcessImageTooLarge) "too-large"]
+        [(ProcessImageShortCopy) "short-copy"]
+        [(ProcessImageSealFailed _) "seal-failed"]
+        [(ProcessImageScript) "script"]
+        [(ProcessImageIo _) "io"])]))
+
+(define (assert-image-fault
+  [kind : i64]
+  [call : i64]
+  [errno-code : i64]
+  [path : (& str)]
+  [expected : (& str)]
+  [baseline-fds : i64]
+  [label : String]) : unit
+  (process_linux_test_hooks.reset!)
+  (process_linux_test_hooks.fail-on! kind call errno-code)
+  (test.assert-string-eq
+    (& (image-outcome path))
+    expected
+    (string.copy (& label)))
+  (process_linux_test_hooks.reset!)
+  (assert-no-resource-growth baseline-fds (string.copy (& label)))
+  (test.assert-string-eq
+    (& (image-outcome "/usr/bin/true"))
+    "ok"
+    (str_cat.str-cat (& label) " follow-up")))
+
+(define (run-image-faults [baseline-fds : i64]) : unit
+  (assert-image-fault
+    process_runtime.process-linux-syscall-memfd
+    1
+    13
+    "/usr/bin/true"
+    "unsupported"
+    baseline-fds
+    "image memfd rejected by a no-exec policy")
+  (assert-image-fault
+    process_runtime.process-linux-syscall-memfd
+    1
+    22
+    "/usr/bin/true"
+    "ok"
+    baseline-fds
+    "image memfd without MFD_EXEC support")
+  ;; The second chunk reads as end of file: fewer bytes than the opened length.
+  (assert-image-fault
+    process_runtime.process-linux-syscall-image-read
+    2
+    0
+    "/usr/bin/bash"
+    "short-copy"
+    baseline-fds
+    "image short copy")
+  (assert-image-fault
+    process_runtime.process-linux-syscall-image-read
+    1
+    5
+    "/usr/bin/true"
+    "io"
+    baseline-fds
+    "image source read failure")
+  (assert-image-fault
+    process_runtime.process-linux-syscall-image-seal-add
+    1
+    1
+    "/usr/bin/true"
+    "seal-failed"
+    baseline-fds
+    "image seal add failure")
+  ;; Verification reads back no seals at all.
+  (assert-image-fault
+    process_runtime.process-linux-syscall-image-seal-verify
+    1
+    0
+    "/usr/bin/true"
+    "seal-failed"
+    baseline-fds
+    "image seal mismatch")
+  (process_linux_test_hooks.reset!)
+  (match (process.seal-image "/usr/bin/true" 268435456)
+    [(ErrProcessSealedImage _) (io.panic "image for exec fault")]
+    [(OkProcessSealedImage image)
+      (process_linux_test_hooks.child-fail-on!
+        process_runtime.process-linux-child-syscall-exec
+        2)
+      (test.assert-string-eq
+        (& (image-run-stdout (& image) (true-command)))
+        "<spawn-failed>"
+        "image execveat failure")
+      (process_linux_test_hooks.reset!)
+      ;; CLOEXEC closes the image descriptor at exec: the child sees exactly
+      ;; the descriptors of a path launch.
+      (match (process.seal-image "/usr/bin/ls" 268435456)
+        [(ErrProcessSealedImage _) (io.panic "image for descriptor proof")]
+        [(OkProcessSealedImage ls)
+          (let
+            [sealed : String
+              (image-run-stdout
+                (& ls)
+                (process.command
+                  "/usr/bin/ls"
+                  (process.args-single "/proc/self/fd")))]
+            ;; The same contained launch by path: only the image differs.
+            [by-path : String
+              (match (process.start-bounded
+                (process.command
+                  "/usr/bin/ls"
+                  (process.args-single "/proc/self/fd"))
+                (& (image-capture-limits)))
+                [(ErrProcessChild _) "<path-launch-failed>"]
+                [(OkProcessChild started)
+                  (with
+                    ([child started process.cleanup-process-child])
+                    (match (process.wait-for-capture (&mut child) 10000)
+                      [(ProcessCaptureReady output)
+                        (byte_buf.to-string output.stdout.bytes)]
+                      [(ProcessCaptureOutputLimit _) "<output-limit>"]
+                      [(ProcessCaptureTimeout live)
+                        (with
+                          ([_late live process.cleanup-process-child])
+                          "<timeout>")]
+                      [(ProcessCaptureWaitErr _) "<wait-failed>"]))])]
+            (process.cleanup-process-sealed-image ls)
+            (test.assert-string-eq
+              (& sealed)
+              (& by-path)
+              "image descriptor leak")
+            (test.assert-string-eq
+              (& sealed)
+              "0\n1\n2\n3\n"
+              "image child descriptors"))])
+      (process.cleanup-process-sealed-image image)])
+  (assert-no-resource-growth baseline-fds "image faults"))
+
 (define (fault-main) : i64
   (let
     [baseline-fds : i64 (linux-test-open-fd-count process-fd-scan-limit)]
@@ -1753,6 +1929,7 @@
     (run-wait-authority-loss baseline-fds)
     (run-stress 20 baseline-fds)
     (run-metrics baseline-fds)
+    (run-image-faults baseline-fds)
     42))
 
 ;; Run without process-linux-test-hooks: its fault counters are intentionally

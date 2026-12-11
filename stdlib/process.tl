@@ -28,6 +28,7 @@
 ;#
 ;# Usage: `(import stdlib.process)`
 ;#
+(import stdlib.byte_buf)
 (import stdlib.clone)
 (import stdlib.string)
 (import stdlib.vector)
@@ -1547,6 +1548,173 @@
   [command : ProcessCommand]
   [limits : (& ProcessCaptureLimits)]) : ResultProcessChild
   (apply-capture-limits (start-contained command) limits))
+
+;: Typed sealed launch image failures. Messages are fixed texts plus the
+;: native error code; they never quote the image path.
+(defenum ProcessImageFailure
+  ;; The host cannot provide an executable sealed image, the path is not a
+  ;; regular file, or on Windows it is not the file's final path. There is no
+  ;; fallback to a mutable path launch.
+  (ProcessImageUnsupported String)
+  (ProcessImageTooLarge)
+  ;; The copied length differs from the length observed when opened.
+  (ProcessImageShortCopy)
+  (ProcessImageSealFailed String)
+  ;; Interpreter scripts (`#!`) are never launched from a descriptor.
+  (ProcessImageScript)
+  (ProcessImageIo String))
+
+;: Immutable launch image of one executable file. On Linux it is a sealed
+;: executable memfd copy (write, grow, shrink, exec and seal seals); on
+;: Windows it is a read handle that denies write and delete sharing, on a
+;: path that must equal the handle's final path when sealed; the pinned file
+;: cannot be rewritten, and `sealed-image-names-path?` detects a path that
+;: no longer names it. It is released exactly once, when its owner's scope
+;: ends.
+(defstruct ProcessSealedImage
+  (:cleanup cleanup-process-sealed-image)
+  (handle i64 (:opaque) (:cleanup process-sealed-image-handle-cleanup))
+  ;; The sealed path. Windows launches only this path, while the handle pins it.
+  (path String (:opaque)))
+
+;: Release a sealed image's native handle.
+(define (process-sealed-image-handle-cleanup [handle : i64]) : unit
+  (unsafe
+    (process_runtime.image-close handle)))
+
+;: A sealed launch image or the reason none was built.
+(defenum ResultProcessSealedImage
+  (:must-use)
+  (:cleanup cleanup-result-process-sealed-image)
+  (OkProcessSealedImage ProcessSealedImage (:owned))
+  (ErrProcessSealedImage ProcessImageFailure))
+
+;: Bytes read back from a sealed image.
+(defenum ProcessImageReadResult
+  (:must-use)
+  (ProcessImageReadOk byte_buf.ByteBuf)
+  (ProcessImageReadErr ProcessImageFailure))
+
+;: Largest accepted `sealed-image-read` request.
+(define process-image-max-read-bytes : i64
+  16777216)
+
+;: Append the native error code to a fixed sealed image diagnostic.
+(define (image-code-text [prefix : (& str)] [code : i64]) : String
+  (string.concat4-borrowed
+    prefix
+    " (native code "
+    (& (string.int->string code))
+    ")"))
+
+;: Translate a runtime sealed image failure kind into its public failure.
+(define (image-failure-public [kind : i64] [code : i64]) : ProcessImageFailure
+  (cond
+    [(= kind process_runtime.process-image-unsupported)
+      (ProcessImageUnsupported
+        (image-code-text
+          "process: executable sealed images are unsupported"
+          code))]
+    [(= kind process_runtime.process-image-not-regular)
+      (ProcessImageUnsupported "process: image is not a regular file")]
+    [(= kind process_runtime.process-image-indirect-path)
+      (ProcessImageUnsupported "process: image path is not its final path")]
+    [(= kind process_runtime.process-image-not-executable)
+      (ProcessImageUnsupported "process: image is not executable")]
+    [(= kind process_runtime.process-image-too-large) (ProcessImageTooLarge)]
+    [(= kind process_runtime.process-image-short-copy) (ProcessImageShortCopy)]
+    [(= kind process_runtime.process-image-seal-failed)
+      (ProcessImageSealFailed
+        (image-code-text "process: image seals did not verify" code))]
+    [(= kind process_runtime.process-image-script) (ProcessImageScript)]
+    [else (ProcessImageIo (image-code-text "process: image I/O failed" code))]))
+
+;: Build the sealed launch image of the regular file at `path`, at most
+;: `max-bytes` long. Linux copies it into a sealed executable memfd and
+;: returns `ProcessImageUnsupported` when the kernel or its memfd policy
+;: cannot execute one.
+(define (seal-image [path : (& str)] [max-bytes : i64]) : ResultProcessSealedImage
+  (cond
+    [(string.contains-char path (cast 0 : char))
+      (ErrProcessSealedImage
+        (ProcessImageIo "process: image path contains NUL"))]
+    [(< max-bytes 1) (ErrProcessSealedImage (ProcessImageTooLarge))]
+    [else
+      (let
+        [image : process_runtime.ProcessRuntimeImage
+          (unsafe
+            (process_runtime.image-seal path max-bytes))]
+        (if (= image.failure process_runtime.process-image-ok)
+          (OkProcessSealedImage
+            (ProcessSealedImage image.handle (string.copy path)))
+          (ErrProcessSealedImage
+            (image-failure-public image.failure image.code))))]))
+
+;: Read up to `count` bytes of the sealed image at `offset`, for digesting
+;: exactly the bytes a launch executes. Fewer bytes mean the end of the image.
+(define (sealed-image-read
+  [image : (& ProcessSealedImage)]
+  [offset : i64]
+  [count : i64]) : ProcessImageReadResult
+  (if (or (< offset 0) (< count 0) (> count process-image-max-read-bytes))
+    (ProcessImageReadErr
+      (ProcessImageIo "process: invalid sealed image read range"))
+    (match (unsafe
+      (process_runtime.image-read image.handle offset count))
+      [(process_runtime.ProcessRuntimeImageReadOk bytes)
+        (ProcessImageReadOk bytes)]
+      [(process_runtime.ProcessRuntimeImageReadErr code)
+        (ProcessImageReadErr
+          (ProcessImageIo (image-code-text "process: image read failed" code)))])))
+
+;: Whether the sealed image's path still names the pinned file. Windows
+;: compares the volume serial and 128-bit file ID of a fresh no-follow open
+;: of the path with the pinned handle's. A Linux image is a sealed copy that
+;: never launches by path, so this is true there.
+(define (sealed-image-names-path? [image : (& ProcessSealedImage)]) : bool
+  (unsafe
+    (process_runtime.image-path-current? image.handle (& image.path))))
+
+;: Start a contained, capture-limited tree that executes the sealed `image`
+;: instead of reopening a path. `command.executable` is the child's
+;: `argv[0]`, so the caller passes the selected logical path. Windows
+;: `CreateProcess` resolves that path again, so it must be the sealed path,
+;: and the launch is refused unless `sealed-image-names-path?` holds
+;: immediately before it. The path can still be swapped between that check
+;: and `CreateProcess`; a caller that needs the launched bytes rechecks
+;: `sealed-image-names-path?` after the child exits and rejects the run
+;: otherwise. A replacement undone between the two checks is not detected.
+(define (start-bounded-image
+  [command : ProcessCommand]
+  [image : (& ProcessSealedImage)]
+  [limits : (& ProcessCaptureLimits)]) : ResultProcessChild
+  (let
+    [validation : ProcessMaybeString (command-validation-error command)]
+    [info : ProcessMaybeStringInfo (maybe-string-info validation)]
+    (cond
+      [(maybe-string-info-present? info)
+        (child-error-public (error-from-runtime-kind 0 info.value))]
+      [(cfg
+          windows
+          (not (string.eq (& command.executable) (& image.path)))
+          false)
+        (child-error-public
+          (ProcessInvalidCommand
+            "process: a Windows sealed image launches only its own path"))]
+      [(not (sealed-image-names-path? image))
+        (child-error-public
+          (ProcessInvalidCommand
+            "process: the sealed image path no longer names the pinned file"))]
+      [else
+        (let
+          [runtime : process_runtime.ProcessRuntimeCommand
+            (runtime-command command)]
+          (set! runtime.exec-image image.handle)
+          (apply-capture-limits
+            (child-from-runtime
+              (unsafe
+                (process_runtime.start-contained-command runtime)))
+            limits))])))
 
 ;: Attach validated stdout and stderr capture limits to a started contained child.
 (define (apply-capture-limits

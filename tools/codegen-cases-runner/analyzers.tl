@@ -607,6 +607,211 @@
       (+= i 1))
     (string.int->string count)))
 
+;; The register number of an `%xmmN` / `%ymmN` / `%zmmN` operand, else -1.
+(define (vector-operand-family [op : (& op str)]) : i64
+  (let
+    [n : i64 (string.string-length op)]
+    [num : i64 0]
+    [i : i64 4]
+    (if (and
+      (> n 4)
+      (or
+        (util.starts-with? op "%xmm")
+        (util.starts-with? op "%ymm")
+        (util.starts-with? op "%zmm")))
+      (begin
+        (while (and (< i n) (util.is-digit-byte? (util.byte-at op i)))
+          (set! num (+ (* num 10) (- (util.byte-at op i) 48)))
+          (+= i 1))
+        (if (and (> i 4) (= i n))
+          num
+          -1))
+      -1)))
+
+;; AT&T operands of an instruction's operand text, split at top-level commas,
+;; with `{...}` decorations (masks, broadcasts, rounding) dropped.
+(define (instruction-operands [text : (& text str)]) : svec.Vec
+  (let
+    [out : svec.Vec (svec.new)]
+    [cur : bbc.ByteBufBuilder (bbc.byte-buf-builder-new)]
+    [n : i64 (string.string-length text)]
+    [depth : i64 0]
+    [brace : bool false]
+    [i : i64 0]
+    (while (< i n)
+      (let
+        [b : i64 (util.byte-at text i)]
+        (cond
+          [(= b 123) (set! brace true)]
+          [(= b 125) (set! brace false)]
+          [brace unit]
+          [(and (= b 44) (= depth 0))
+            (svec.push-ref!
+              (&mut out)
+              (util.trim-blanks
+                (& (bbc.byte-buf-builder-finish-string (& cur)))))
+            (set! cur (bbc.byte-buf-builder-new))]
+          [else
+            (when (= b 40) (+= depth 1))
+            (when (= b 41) (set! depth (- depth 1)))
+            (bbc.byte-buf-builder-append-string
+              (&mut cur)
+              (string.substring text i 1))]))
+      (+= i 1))
+    (let
+      [last : String
+        (util.trim-blanks (& (bbc.byte-buf-builder-finish-string (& cur))))]
+      (when
+        (> (string.string-length (& last)) 0)
+        (svec.push-ref! (&mut out) last)))
+    out))
+
+(define (win64-callee-xmm? [family : i64]) : bool
+  (and (>= family 6) (<= family 15)))
+
+;; Win64 keeps the low 128 bits of xmm6..xmm15 callee-saved. Count the
+;; instructions that write one of them, at any width, with no save of that
+;; register in force. A save in the prologue (before the function's first
+;; local label or control transfer) covers the whole function; a later save
+;; opens a bracket that the reload from the same slot closes. A reload from a
+;; slot the register was saved to is the restore, never a clobber. Compares and
+;; tests name no destination register; an AVX2 gather also writes its mask.
+(define (metric-win64-unsaved-callee-xmm-writes [lines : (& lines svec.Vec)]) : String
+  (let
+    [n : i64 (svec.len lines)]
+    [count : i64 0]
+    [in-fn : bool false]
+    [prologue : bool false]
+    ;; Per register 6..15: 0 unsaved, 1 bracket open, 2 prologue-saved.
+    [state : ivec.Vec (ivec.new)]
+    [slots : svec.Vec (svec.new)]
+    [i : i64 0]
+    (while (< (ivec.len (& state)) 16)
+      (ivec.push-ref! (&mut state) 0))
+    (while (< i n)
+      (let
+        [raw : String (svec.get lines i "")]
+        [line : String (util.trim-blanks (& raw))]
+        [first : i64
+          (if (> (string.string-length (& raw)) 0)
+            (util.byte-at (& raw) 0)
+            0)]
+        (cond
+          [(and
+            (is-label? (& raw))
+            (or (util.is-alpha-byte? first) (= first 95)))
+            (set! in-fn true)
+            (set! prologue true)
+            (set! state (ivec.new))
+            (while (< (ivec.len (& state)) 16)
+              (ivec.push-ref! (&mut state) 0))
+            (set! slots (svec.new))]
+          [(is-label? (& raw)) (set! prologue false)]
+          [(and
+              in-fn
+              (util.is-blank-byte? first)
+              (> (string.string-length (& line)) 0)
+              (util.is-lower-byte? (util.byte-at (& line) 0)))
+            (let
+              [space : i64 (util.index-of-byte-from (& line) 0 32)]
+              [mn : String
+                (if (< space 0)
+                  (string.copy (& line))
+                  (string.substring (& line) 0 space))]
+              [ops : svec.Vec
+                (if (< space 0)
+                  (svec.new)
+                  (instruction-operands
+                    (&
+                      (string.substring
+                        (& line)
+                        (+ space 1)
+                        (- (- (string.string-length (& line)) space) 1)))))]
+              [nops : i64 (svec.len (& ops))]
+              [dst : String (svec.get (& ops) (- nops 1) "")]
+              [src : String (svec.get (& ops) 0 "")]
+              [dst-family : i64 (vector-operand-family (& dst))]
+              [src-family : i64 (vector-operand-family (& src))]
+              [move? : bool
+                (and
+                  (= nops 2)
+                  (or
+                    (util.starts-with? (& mn) "mov")
+                    (util.starts-with? (& mn) "vmov")))]
+              [gather-mask : i64
+                (if (and
+                  (= nops 3)
+                  (or
+                    (util.starts-with? (& mn) "vgather")
+                    (util.starts-with? (& mn) "vpgather")))
+                  src-family
+                  -1)]
+              (cond
+                [(and
+                  move?
+                  (win64-callee-xmm? src-family)
+                  (>= (util.index-of-byte-from (& dst) 0 40) 0))
+                  (svec.push-ref!
+                    (&mut slots)
+                    (str_cat.str-cat
+                      (string.int->string src-family)
+                      " "
+                      (string.copy (& dst))))
+                  (when
+                    (< (ivec.get (& state) src-family 0) 2)
+                    (ivec.set-ref!
+                      (&mut state)
+                      src-family
+                      (if prologue
+                        2
+                        1)))]
+                [(or
+                    (util.starts-with? (& mn) "comis")
+                    (util.starts-with? (& mn) "ucomis")
+                    (util.starts-with? (& mn) "vcomis")
+                    (util.starts-with? (& mn) "vucomis")
+                    (util.starts-with? (& mn) "ptest")
+                    (util.starts-with? (& mn) "vptest")
+                    (util.starts-with? (& mn) "vtestp"))
+                  unit]
+                [else
+                  (let
+                    [k : i64 0]
+                    (while (< k 2)
+                      (let
+                        [w : i64
+                          (if (= k 0)
+                            dst-family
+                            gather-mask)]
+                        (when
+                          (and
+                            (win64-callee-xmm? w)
+                            (< (ivec.get (& state) w 0) 2))
+                          (cond
+                            [(and
+                                move?
+                                (= k 0)
+                                (util.svec-has?
+                                  (& slots)
+                                  (&
+                                    (str_cat.str-cat
+                                      (string.int->string w)
+                                      " "
+                                      (string.copy (& src))))))
+                              (ivec.set-ref! (&mut state) w 0)]
+                            [(= (ivec.get (& state) w 0) 1) unit]
+                            [else (+= count 1)])))
+                      (+= k 1)))])
+              (when
+                (or
+                  (util.starts-with? (& mn) "j")
+                  (util.starts-with? (& mn) "call")
+                  (util.starts-with? (& mn) "ret"))
+                (set! prologue false)))]
+          [else unit]))
+      (+= i 1))
+    (string.int->string count)))
+
 (define (metric-csr-pushes-parity [lines : (& lines svec.Vec)]) : String
   (let
     [s : String (metric-csr-pushes lines)]
@@ -1474,6 +1679,8 @@
         (AnalyzerResult true (metric-distinct (& lines) arg))]
       [(string.eq name "ymm-without-vzeroupper")
         (AnalyzerResult true (metric-ymm-without-vzeroupper (& lines)))]
+      [(string.eq name "win64-unsaved-callee-xmm-writes")
+        (AnalyzerResult true (metric-win64-unsaved-callee-xmm-writes (& lines)))]
       [(string.eq name "copy24-sequences")
         (AnalyzerResult true (metric-copy24-sequences (& lines)))]
       [else (AnalyzerResult false "analyzer-error")])))

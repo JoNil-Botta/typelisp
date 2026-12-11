@@ -24908,11 +24908,18 @@
         ;; frames, shrinkwrap, cold-call rewrite, %rbp pool, call-hole/loop
         ;; splitting, caller-save rewrite, stack coloring) stays bit-identical
         ;; to scalar mode.
-        [function-uses-simd? : bool
-          (if (be_state.compiler-backend-mode-sse2? mode)
+        ;; Win64 also needs the IR answer for its SIMD scratch duty below.
+        [ir-uses-simd? : bool
+          (and
+            (or
+              (be_state.compiler-backend-mode-sse2? mode)
+              target-policy.windows)
             (compiler-backend-function-uses-simd?
               (& function-abi)
-              (& folded-blocks))
+              (& folded-blocks)))]
+        [function-uses-simd? : bool
+          (if (be_state.compiler-backend-mode-sse2? mode)
+            ir-uses-simd?
             (not (be_state.compiler-backend-mode-scalar? mode)))]
         [mode : be_state.CompilerBackendMode
           (if (and
@@ -25059,6 +25066,11 @@
           (be_state.compiler-backend-set-current-fn-abi!
             program-index.backend-state
             fn-abi)]
+        [_simd-scratch : unit
+          (be_state.compiler-backend-function-state-set-bool!
+            function-state
+            be_state.compiler-backend-function-bool-win64-simd-scratch
+            (and target-policy.windows ir-uses-simd?))]
         ;; The scalar-opt2 plan and the caller-save rewrite below both need the
         ;; var-type view of `walk-func`. Compute it once here, on exactly the
         ;; path that takes

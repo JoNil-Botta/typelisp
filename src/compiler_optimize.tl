@@ -25294,8 +25294,7 @@
       [(string.eq pass "gep_split") (Shared)]
       [(string.eq pass "cmp_sink") (NotObservable "sinks compares")]
       [(string.eq pass "successor_sink") (Shared)]
-      [(string.eq pass "bool_branch_late")
-        (NotObservable "rewrites branch conditions")]
+      [(string.eq pass "bool_branch_late") (Shared)]
       [(string.eq pass "bitfold")
         (NotObservable "rewrites bitwise trees, never an addr_of")]
       [(string.eq pass "dce") (Effect)]
@@ -42735,6 +42734,9 @@
 ;; Record each definition on its first visit. The reference counts also
 ;; serve as the visited set. Once the walk finishes we know which compares
 ;; have outside readers, and first-visit order gives the short-circuit order.
+;; Entry verification guarantees single definitions. Stores can still change
+;; an address-taken result or operand, or a global read, before the branch.
+;; Both moving and cloning a comparison re-evaluate its operands there.
 (defstruct OptBoolBranchDag
   (refs (__tl_dyn-array i64))
   (order (__tl_dyn-array i64))
@@ -42753,6 +42755,7 @@
       (unless (and (>= var 0) (< var (array-length dag.refs))) (return false))
       (+= (array-ref dag.refs var) 1)
       (when (> (array-ref dag.refs var) 1) (return true))
+      (when (opt-addr-taken-operand? value) (return false))
       (set! (array-ref dag.order dag.len) var)
       (+= dag.len 1)
       (match (opt-bool-branch-def defs var)
@@ -42773,7 +42776,10 @@
                     defs
                     dag
                     (& rhs)))]
-              [(or (Eq) (Ne) (Lt) (Le) (Gt) (Ge)) true]
+              [(or (Eq) (Ne) (Lt) (Le) (Gt) (Ge))
+                (and
+                  (opt-successor-sink-remat-value? false (& lhs))
+                  (opt-successor-sink-remat-value? false (& rhs)))]
               [_ false]))]
         [_ false])]
     [_ false]))
@@ -43535,12 +43541,15 @@
         context
         verified?
         (opt-bool-branch-chain-blocks-have-candidate? blocks)
-        (opt-bool-branch-chain-blocks-raw
-          type-segment-bases
-          (opt-bool-branch-clone-blocks blocks)
-          frame
-          64
-          cache))]))
+        (begin
+          ;; Rewrites add only fresh comparison results, never an addr_of.
+          (opt-addr-taken-refresh! frame blocks)
+          (opt-bool-branch-chain-blocks-raw
+            type-segment-bases
+            (opt-bool-branch-clone-blocks blocks)
+            frame
+            64
+            cache)))]))
 
 ;; --- jump threading over constant branch conditions ------------------------
 ;;

@@ -758,21 +758,45 @@
   (:cold) : cdiag.CompilerDiagnostic
   (cdiag.compiler-diagnostic-emission
     kind
-    (match expr
-      [(Spanned _ span)
-        (cdiag.compiler-diagnostic-from-ast-span "" span message)]
-      [_ (cdiag.compiler-diagnostic-at-start "" message)])))
+    (cdiag.compiler-diagnostic-at-start "" message)))
+
+;; A diagnostic at expression ID, located by its own source view when it has
+;; one.
+(define (spec-diagnostic-at-expr-id
+  [kind : cdiag.CompilerEmissionKind]
+  [owner : (& owner SpecOwnerContext)]
+  [id : i64]
+  [message : String])
+  (:cold) : cdiag.CompilerDiagnostic
+  (cdiag.compiler-diagnostic-emission
+    kind
+    (match (spec-expr-id-own-view owner id)
+      [(Some span) (cdiag.compiler-diagnostic-from-ast-span "" span message)]
+      [(None) (cdiag.compiler-diagnostic-at-start "" message)])))
+
+;; The source view expression ID holds of its own.
+(define (spec-expr-id-own-view [owner : (& owner SpecOwnerContext)] [id : i64]) : SpecMaybeSourceSpan
+  (match (ast.ast-node-pool-context-expr-own-span
+    (& (array-ref owner.pools 0))
+    id)
+    [(Some _)
+      (match (ast.ast-node-pool-context-expr-view-span
+        (& (array-ref owner.pools 0))
+        id)
+        [(Some span) (Some span)]
+        [(No) (None)])]
+    [(No) (None)]))
 
 (define (spec-expr-maybe-span-with-owner
   [owner : (& owner SpecOwnerContext)]
-  [expr : (& ast.AstExpr)]) : SpecMaybeSourceSpan
-  (match expr
-    [(Spanned _ span) (Some span)]
-    [(or (Unary _ inner) (Ann inner _) (Cast inner _) (Borrow _ _ inner))
-      (spec-expr-maybe-span-with-owner
-        owner
-        (& (spec-owner-expr-get owner inner)))]
-    [_ (None)]))
+  [id : i64]) : SpecMaybeSourceSpan
+  (match (spec-expr-id-own-view owner id)
+    [(Some span) (Some span)]
+    [(None)
+      (match (spec-owner-expr-get owner id)
+        [(or (Unary _ inner) (Ann inner _) (Cast inner _) (Borrow _ _ inner))
+          (spec-expr-maybe-span-with-owner owner inner)]
+        [_ (None)])]))
 
 (define (spec-expr-list-maybe-span-at-with-owner
   [owner : (& owner SpecOwnerContext)]
@@ -780,7 +804,7 @@
   (for [index (iterator.range 0 (ast.ast-expr-list-len exprs))]
     (match (spec-expr-maybe-span-with-owner
       owner
-      (& (spec-owner-expr-get owner (ast.ast-expr-list-get exprs index 0))))
+      (ast.ast-expr-list-get exprs index 0))
       [(Some span) (return (Some span))]
       [(None) unit]))
   (None))
@@ -795,9 +819,7 @@
   [decl : (& ast.AstDecl)]) : SpecMaybeSourceSpan
   (match decl
     [(or (Def _ _ _ body) (DefFn _ _ _ _ body _) (DefMacro _ _ _ _ body))
-      (spec-expr-maybe-span-with-owner
-        owner
-        (& (spec-owner-expr-get owner body)))]
+      (spec-expr-maybe-span-with-owner owner body)]
     [(Test _ _ _ span) (Some span)]
     [(Unsafe inner-box)
       (spec-decl-maybe-span-with-owner owner (& (deref inner-box)))]
@@ -3031,9 +3053,10 @@
             [_
               (Err
                 (box
-                  (spec-diagnostic-at-expr
+                  (spec-diagnostic-at-expr-id
                     (GeneratedIdentity)
-                    (& head-expr)
+                    owner
+                    head-id
                     "generated-decl: key expression must evaluate to String")))])]
         [(Err diag) (Err diag)]))))
 
@@ -5250,7 +5273,7 @@
               expr-id)))]
       ;; A borrow's lifetime is not an expression child; its operand and a
       ;; source wrapper's inner node are type syntax.
-      [(or (Spanned _ _) (Borrow _ _ _))
+      [(Borrow _ _ _)
         (let
           [ids : ast.AstExprList (ast.ast-expr-ref-child-ids (& expr))]
           [inner : i64 (ast.ast-expr-list-get (& ids) 0 -1)]

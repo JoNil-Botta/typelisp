@@ -12224,60 +12224,50 @@
   ;; either its local alias or canonical module ID), retain the source module
   ;; instead of assuming a later typechecker fast path can materialize it.
   ;; This keeps arbitrary generated-module macros correct.
-  (let
-    [spanned : i64 (ast.ast-expr-span-wrapper-inner call-id)]
-    (if (>= spanned 0)
-      (compiler-load-session-state-lazy-module-macro-demand
-        state
-        spanned
-        alias
-        canonical
-        summary
-        locals)
-      (match (ast.ast-node-get call-id)
-        [(Call func args)
-          (let
-            [function-demand : CompilerLoadLazyAliasDemand
-              (compiler-load-session-state-lazy-module-macro-demand
-                state
-                func
-                alias
-                canonical
-                summary
-                locals)]
-            [macro-demand : CompilerLoadLazyAliasDemand
-              (if function-demand.direct
-                (compiler-load-lazy-alias-demand-unknown)
-                function-demand)]
-            (compiler-load-lazy-alias-demand-merge
-              macro-demand
-              (compiler-load-session-state-lazy-expr-list-demand
-                state
-                (& args)
-                alias
-                canonical
-                summary
-                locals)))]
-        [(Var name)
-          (let
-            [name-demand : CompilerLoadLazyAliasDemand
-              (compiler-load-session-state-lazy-name-demand
-                state
-                name
-                alias
-                canonical
-                summary
-                locals
-                true)]
-            (if (or
-              name-demand.direct
-              (compiler-load-session-state-lazy-name-qualified-by-id?
-                state
-                name
-                summary.module-id))
-              (compiler-load-lazy-alias-demand-unknown)
-              name-demand))]
-        [_ (compiler-load-lazy-alias-demand-unknown)]))))
+  (match (ast.ast-node-get call-id)
+    [(Call func args)
+      (let
+        [function-demand : CompilerLoadLazyAliasDemand
+          (compiler-load-session-state-lazy-module-macro-demand
+            state
+            func
+            alias
+            canonical
+            summary
+            locals)]
+        [macro-demand : CompilerLoadLazyAliasDemand
+          (if function-demand.direct
+            (compiler-load-lazy-alias-demand-unknown)
+            function-demand)]
+        (compiler-load-lazy-alias-demand-merge
+          macro-demand
+          (compiler-load-session-state-lazy-expr-list-demand
+            state
+            (& args)
+            alias
+            canonical
+            summary
+            locals)))]
+    [(Var name)
+      (let
+        [name-demand : CompilerLoadLazyAliasDemand
+          (compiler-load-session-state-lazy-name-demand
+            state
+            name
+            alias
+            canonical
+            summary
+            locals
+            true)]
+        (if (or
+          name-demand.direct
+          (compiler-load-session-state-lazy-name-qualified-by-id?
+            state
+            name
+            summary.module-id))
+          (compiler-load-lazy-alias-demand-unknown)
+          name-demand))]
+    [_ (compiler-load-lazy-alias-demand-unknown)]))
 
 (define (compiler-load-lazy-module-macro-qualified-by?
   [state : (& CompilerLoadSessionState)]
@@ -12286,19 +12276,15 @@
   ;; A moduleless source file has a path-derived summary ID, but a caller can
   ;; still invoke its macro through the canonical dotted import ID. Keep that
   ;; import loaded when the macro target uses that spelling.
-  (let
-    [spanned : i64 (ast.ast-expr-span-wrapper-inner call-id)]
-    (if (>= spanned 0)
-      (compiler-load-lazy-module-macro-qualified-by? state spanned module-id)
-      (match (ast.ast-node-get call-id)
-        [(Call func _)
-          (compiler-load-lazy-module-macro-qualified-by? state func module-id)]
-        [(Var name)
-          (compiler-load-session-state-lazy-name-qualified-by-id?
-            state
-            name
-            module-id)]
-        [_ false]))))
+  (match (ast.ast-node-get call-id)
+    [(Call func _)
+      (compiler-load-lazy-module-macro-qualified-by? state func module-id)]
+    [(Var name)
+      (compiler-load-session-state-lazy-name-qualified-by-id?
+        state
+        name
+        module-id)]
+    [_ false]))
 
 (define (compiler-load-lazy-decl-module-macro-qualified-by?
   [state : (& CompilerLoadSessionState)]

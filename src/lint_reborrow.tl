@@ -90,14 +90,9 @@
 ;; -1. Wrapper spans are looked through.
 (define (reborrow-operand-name [id : i64]) : i64
   (match (ast.ast-node-get id)
-    [(Spanned inner _) (reborrow-operand-name inner)]
     [(Borrow _ lifetime operand)
       (if (= lifetime ast.ast-borrow-lifetime-id-absent)
         (match (ast.ast-node-get operand)
-          [(Spanned inner _)
-            (match (ast.ast-node-get inner)
-              [(Var name) name]
-              [_ -1])]
           [(Var name) name]
           [_ -1])
         -1)]
@@ -105,13 +100,11 @@
 
 (define (reborrow-mutable? [id : i64]) : bool
   (match (ast.ast-node-get id)
-    [(Spanned inner _) (reborrow-mutable? inner)]
     [(Borrow mutable _ _) mutable]
     [_ false]))
 
 (define (reborrow-head-name? [id : i64]) : bool
   (match (ast.ast-node-get id)
-    [(Spanned inner _) (reborrow-head-name? inner)]
     [(Var _) true]
     [_ false]))
 
@@ -172,15 +165,15 @@
   [node-id : i64]) : unit
   (match (ast.ast-node-get node-id)
     [(or (Quote _) (Quasiquote _)) unit]
-    ;; A call's source span is on its `Spanned` wrapper.
-    [(Spanned inner span)
-      (match (ast.ast-node-get inner)
-        [(Call head args)
+    ;; A call is located by its own source span.
+    [(Call head args)
+      (match (ast.ast-expr-own-span node-id)
+        [(Some span)
           (when
             (> (ast.ast-source-span-start-line span) 0)
-            (reborrow-scan-call! build source span head (& args)))
-          (reborrow-scan-children! build source inner)]
-        [_ (reborrow-scan-children! build source node-id)])]
+            (reborrow-scan-call! build source span head (& args)))]
+        [(No) unit])
+      (reborrow-scan-children! build source node-id)]
     [_ (reborrow-scan-children! build source node-id)]))
 
 (define (reborrow-scan-children!

@@ -179,8 +179,6 @@
 
 (define (compiler-symbols-expr-source-id [expr : ast.AstExpr]) : i64
   (match expr
-    [(Spanned inner _)
-      (compiler-symbols-expr-source-id (ast.ast-node-get inner))]
     [(Var name-id) name-id]
     [_ -1]))
 
@@ -1700,10 +1698,10 @@
         [(Err _) false])]
     [(Err _) false]))
 
-;; A declaration's fallback error span is the first source-span wrapper around
-;; its body, found through unary, annotation, cast and borrow nodes. With two
-;; wrappers the outer span survives as the outer wrapper's ReSpan view, while
-;; the node-owned canonical span is the inner one.
+;; A declaration's fallback error span is the first source view around its
+;; body, found through unary, annotation, cast and borrow nodes. With two views
+;; the outer span survives as a copied node's ReSpan view, while the span that
+;; locates errors in it is the inner one.
 (define (compiler-symbols-span-is?
   [found : parser.CompilerParseMaybeDeclSpan]
   [want : ast.AstSourceSpan]) : bool
@@ -1716,8 +1714,8 @@
     [outer-span : ast.AstSourceSpan (ast.ast-source-span 3 1 3 30)]
     [inner-span : ast.AstSourceSpan (ast.ast-source-span 3 5 3 20)]
     [value : i64 (ast.ast-node-push (Literal (ast.ast-lit-int 7)))]
-    [inner : i64 (ast.ast-expr-spanned value inner-span)]
-    [outer : i64 (ast.ast-expr-spanned inner outer-span)]
+    [inner : i64 (ast.ast-expr-source-view value inner-span)]
+    [outer : i64 (ast.ast-expr-source-view inner outer-span)]
     [negated : i64 (ast.ast-expr-unary Neg inner)]
     [bare : i64 (ast.ast-node-push (Literal (ast.ast-lit-int 8)))]
     [name : i64 (ci.intern-generated-name "span_view")]
@@ -1734,7 +1732,7 @@
         (& (ast.ast-decl-def-id name No bare)))
         [(Some _) false]
         [(None) true])
-      (match (ast.ast-expr-canonical-span outer)
+      (match (ast.ast-expr-located-span outer)
         [(Some span) (ast.ast-source-span-eq? span inner-span)]
         [(No) false]))))
 

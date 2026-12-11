@@ -1200,39 +1200,26 @@
           [(Cons (DefFn decl-meta _ _ _ body-box _) _)
             (let
               [body : ast.AstExpr (ast.ast-node-get body-box)]
-              (match body
-                [(Spanned inner-box body-span)
-                  (let
-                    [inner : ast.AstExpr (ast.ast-node-get inner-box)]
-                    (match inner
-                      [(Binary _ _ right-box)
-                        (let
-                          [right : ast.AstExpr (ast.ast-node-get right-box)]
-                          (match right
-                            [(Spanned right-inner-box right-span)
-                              (let
-                                [right-inner : ast.AstExpr
-                                  (ast.ast-node-get right-inner-box)]
-                                (match right-inner
-                                  [(Binary _ _ _)
-                                    (and
-                                      (=
-                                        (ast.ast-source-span-start-line
-                                          body-span)
-                                        1)
-                                      (=
-                                        (ast.ast-source-span-start-line
-                                          right-span)
-                                        1)
-                                      (>
-                                        (ast.ast-source-span-start-col
-                                          right-span)
-                                        (ast.ast-source-span-start-col
-                                          body-span)))]
-                                  [_ false]))]
-                            [_ false]))]
-                      [_ false]))]
-                [_ false]))]
+              (match (ast.ast-expr-view-span body-box)
+                [(Some body-span)
+                  (match body
+                    [(Binary _ _ right-box)
+                      (match (ast.ast-expr-view-span right-box)
+                        [(Some right-span)
+                          (match (ast.ast-node-get right-box)
+                            [(Binary _ _ _)
+                              (and
+                                (= (ast.ast-source-span-start-line body-span) 1)
+                                (=
+                                  (ast.ast-source-span-start-line right-span)
+                                  1)
+                                (>
+                                  (ast.ast-source-span-start-col right-span)
+                                  (ast.ast-source-span-start-col body-span)))]
+                            [_ false])]
+                        [(No) false])]
+                    [_ false])]
+                [(No) false]))]
           [_ false]))]
     [_ false]))
 
@@ -3880,21 +3867,20 @@
   [end-col : i64]) : bool
   (match arm
     [(Arm _ body)
-      (match (ast.ast-node-get body)
-        [(Spanned inner _)
-          (match (ast.ast-node-get inner)
-            [(Spanned sequence span)
-              (match (ast.ast-node-get sequence)
-                [(Begin exprs)
-                  (and
-                    (= exprs.len forms)
-                    (= (ast.ast-source-span-start-line span) line)
-                    (= (ast.ast-source-span-start-col span) start-col)
-                    (= (ast.ast-source-span-end-line span) line)
-                    (= (ast.ast-source-span-end-col span) end-col))]
-                [_ false])]
+      ;; The arm body shows its pattern's span; its own (located) span is the
+      ;; merged body form's.
+      (match (ast.ast-expr-located-span body)
+        [(Some span)
+          (match (ast.ast-node-get body)
+            [(Begin exprs)
+              (and
+                (= exprs.len forms)
+                (= (ast.ast-source-span-start-line span) line)
+                (= (ast.ast-source-span-start-col span) start-col)
+                (= (ast.ast-source-span-end-line span) line)
+                (= (ast.ast-source-span-end-col span) end-col))]
             [_ false])]
-        [_ false])]))
+        [(No) false])]))
 
 (define (compiler-parse-match-arm-single-ok? [arm : ast.AstMatchArm]) : bool
   (match arm

@@ -3458,11 +3458,12 @@
       (selfhost-lint-dead-ref-add-raw refs name))))
 
 (define (selfhost-lint-dead-expr-span [expr-id : i64]) : ast.AstSourceSpan
-  (if (< (ast.ast-expr-span-wrapper-inner expr-id) 0)
-    (lint_core.lint-no-span)
-    (match (ast.ast-expr-view-span expr-id)
-      [(Some span) span]
-      [(No) (lint_core.lint-no-span)])))
+  (match (ast.ast-expr-own-span expr-id)
+    [(No) (lint_core.lint-no-span)]
+    [(Some _)
+      (match (ast.ast-expr-view-span expr-id)
+        [(Some span) span]
+        [(No) (lint_core.lint-no-span)])]))
 
 (define (selfhost-lint-dead-find-prefix-from
   [source : (& source str)]

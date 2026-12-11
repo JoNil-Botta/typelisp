@@ -1096,11 +1096,6 @@
   [id : i64]) : bool
   (let
     [expr : ast.AstExpr (ast.ast-expr-segment-bases-get expr-bases id)]
-    [spanned-inner : i64 (ast.ast-expr-ref-span-wrapper-inner (& expr))]
-    (when
-      (>= spanned-inner 0)
-      (return
-        (macro-expression-pending-in-node? expr-bases session spanned-inner)))
     (match (& expr)
       [(MacroExpansion inner origin _)
         (match (ast.ast-syntax-pending-proof origin)
@@ -1157,46 +1152,53 @@
                 path-id
                 (ast.ast-syntax-pending-proof context))]
             [_ (ci.intern-composite-pair-id -1 path-id)])]
-        [inner : i64 (ctfe-expr-span-wrapper-inner (& pools) node)]
-        (if (>= inner 0)
-          (let
-            [marker : i64
-              (ast.ast-node-pool-context-expr-push
-                pools
-                (MacroExpansion
-                  (if (>= (ctfe-expr-span-wrapper-inner (& pools) inner) 0)
-                    node
-                    (match (ast.ast-node-pool-context-expr-get pools inner)
-                      [(or (Call _ _) (MacroExpansion _ _ _)) node]
-                      [(or (Var _) (Binary _ _ _))
-                        (if (ctfe-untyped-expr-type?
-                          (&
-                            (ctfe-caller-origin-expr-type-inner-with-pools
-                              pools
-                              (deref ty))))
-                          node
-                          inner)]
-                      [_ inner]))
-                  origin
-                  -1))]
-            (match (ast.ast-node-pool-context-expr-view-span (& pools) node)
-              [(Some span)
-                (ast.ast-expr-source-view-with-pools pools marker span)]
-              [(No) marker]))
-          (ast.ast-node-pool-context-expr-push
-            pools
-            (MacroExpansion node origin -1)))))))
+        (match (ast.ast-node-pool-context-expr-own-span (& pools) node)
+          [(No)
+            (ast.ast-node-pool-context-expr-push
+              pools
+              (MacroExpansion node origin -1))]
+          [(Some located)
+            (let
+              [view : ast.AstSourceSpan
+                (match (ast.ast-node-pool-context-expr-view-span (& pools) node)
+                  [(Some span) span]
+                  [(No) located])]
+              ;; The marker sits over the node itself where its own span must
+              ;; locate errors under the marker (a copy shown with another
+              ;; span, a call or frame, or an initializer that did not produce
+              ;; a type and needs name or operator diagnostics); otherwise over
+              ;; a span-less copy, so the node's span applies above the marker.
+              [over-node? : bool
+                (or
+                  (not (ast.ast-source-span-eq? located view))
+                  (match (ast.ast-node-pool-context-expr-get pools node)
+                    [(or (Call _ _) (MacroExpansion _ _ _)) true]
+                    [(or (Var _) (Binary _ _ _))
+                      (ctfe-untyped-expr-type?
+                        (&
+                          (ctfe-caller-origin-expr-type-inner-with-pools
+                            pools
+                            (deref ty))))]
+                    [_ false]))]
+              [marker : i64
+                (ast.ast-node-pool-context-expr-push
+                  pools
+                  (MacroExpansion
+                    (if over-node?
+                      node
+                      (ast.ast-node-pool-context-expr-push
+                        pools
+                        (ast.ast-node-pool-context-expr-get pools node)))
+                    origin
+                    -1))]
+              (ast.ast-expr-source-view-with-pools (& pools) marker view))])))))
 
 (define (ctfe-expr-has-macro-expansion-wrapper-with-pools?
   [pools : ast.AstNodePoolContext]
   [node : i64]) : bool
-  (let
-    [inner : i64 (ctfe-expr-span-wrapper-inner (& pools) node)]
-    (if (>= inner 0)
-      (ctfe-expr-has-macro-expansion-wrapper-with-pools? pools inner)
-      (match (ast.ast-node-pool-context-expr-get pools node)
-        [(MacroExpansion _ _ _) true]
-        [_ false]))))
+  (match (ast.ast-node-pool-context-expr-get pools node)
+    [(MacroExpansion _ _ _) true]
+    [_ false]))
 
 (define (ctfe-expr-rewrap-macro-expansions-with-span
   [pools : ast.AstNodePoolContext]
@@ -1205,80 +1207,62 @@
   [inherit-clean? : bool]
   [has-span? : bool]
   [span : ast.AstSourceSpan]) : i64
-  (let
-    [spanned-inner : i64 (ctfe-expr-span-wrapper-inner (& pools) wrapper-node)]
-    (if (>= spanned-inner 0)
-      (ctfe-expr-rewrap-macro-expansions-with-span
-        pools
-        spanned-inner
-        child
-        inherit-clean?
-        has-span?
-        span)
-      (match (ast.ast-node-pool-context-expr-get pools wrapper-node)
-        [(MacroExpansion inner provenance-id macro-name-id)
-          (let
-            [rewrapped : i64
-              (ctfe-expr-rewrap-macro-expansions-with-span
-                pools
-                inner
-                child
-                inherit-clean?
-                has-span?
-                span)]
-            [effective-name : i64
-              (if (= macro-name-id (ctfe-compact-caller-origin-name))
-                -1
-                macro-name-id)]
-            [marker : i64
-              (ast.ast-node-pool-context-expr-push
-                pools
-                (MacroExpansion
-                  rewrapped
-                  (if (or
-                    (not inherit-clean?)
-                    (= (ast.ast-syntax-pending-proof provenance-id) 2))
-                    (ast.ast-unchecked-syntax-origin provenance-id)
-                    provenance-id)
-                  effective-name))]
-            (if has-span?
-              (ast.ast-expr-source-view-with-pools pools marker span)
-              marker))]
-        [_ child]))))
+  (match (ast.ast-node-pool-context-expr-get pools wrapper-node)
+    [(MacroExpansion inner provenance-id macro-name-id)
+      (let
+        [rewrapped : i64
+          (ctfe-expr-rewrap-macro-expansions-with-span
+            pools
+            inner
+            child
+            inherit-clean?
+            has-span?
+            span)]
+        [effective-name : i64
+          (if (= macro-name-id (ctfe-compact-caller-origin-name))
+            -1
+            macro-name-id)]
+        [marker : i64
+          (ast.ast-node-pool-context-expr-push
+            pools
+            (MacroExpansion
+              rewrapped
+              (if (or
+                (not inherit-clean?)
+                (= (ast.ast-syntax-pending-proof provenance-id) 2))
+                (ast.ast-unchecked-syntax-origin provenance-id)
+                provenance-id)
+              effective-name))]
+        (if has-span?
+          (ast.ast-expr-source-view-with-pools pools marker span)
+          marker))]
+    [_ child]))
 
 (define (ctfe-expr-project-child-with-pools
   [pools : ast.AstNodePoolContext]
   [wrapper-node : i64]
   [child : i64]
   [inherit-clean? : bool]) : i64
-  (if (>= (ctfe-expr-span-wrapper-inner (& pools) child) 0)
-    (match (ast.ast-node-pool-context-expr-view-span (& pools) child)
-      [(Some span)
-        (ctfe-expr-rewrap-macro-expansions-with-span
-          pools
-          wrapper-node
-          child
-          inherit-clean?
-          true
-          span)]
-      [(No)
-        (ctfe-expr-rewrap-macro-expansions-with-span
-          pools
-          wrapper-node
-          child
-          inherit-clean?
-          false
-          (ast.ast-source-span 0 0 0 0))])
-    (match (ast.ast-node-pool-context-expr-get pools child)
-      [(Literal _) child]
-      [_
-        (ctfe-expr-rewrap-macro-expansions-with-span
-          pools
-          wrapper-node
-          child
-          inherit-clean?
-          false
-          (ast.ast-source-span 0 0 0 0))])))
+  (match (ast.ast-node-pool-context-expr-view-span (& pools) child)
+    [(Some span)
+      (ctfe-expr-rewrap-macro-expansions-with-span
+        pools
+        wrapper-node
+        child
+        inherit-clean?
+        true
+        span)]
+    [(No)
+      (match (ast.ast-node-pool-context-expr-get pools child)
+        [(Literal _) child]
+        [_
+          (ctfe-expr-rewrap-macro-expansions-with-span
+            pools
+            wrapper-node
+            child
+            inherit-clean?
+            false
+            (ast.ast-source-span 0 0 0 0))])]))
 
 (define (ctfe-expr-rewrap-macro-expansions-with-pools
   [pools : ast.AstNodePoolContext]
@@ -2553,18 +2537,6 @@
 (define (ctfe-ast-push [env : (& env CtfeEnv)] [node : ast.AstExpr]) : i64
   (ast.ast-node-pool-context-expr-push (ctfe-env-pools env) node))
 
-(define (ctfe-expr-span-wrapper-inner
-  [pools : (& pools ast.AstNodePoolContext)]
-  [id : i64]) : i64
-  (if (< id 0)
-    -1
-    (let
-      [node : ast.AstExpr
-        (ast.ast-expr-segment-bases-get
-          (ast.ast-node-pool-context-expr-segment-bases pools)
-          id)]
-      (ast.ast-expr-ref-span-wrapper-inner (& node)))))
-
 (define (ctfe-expr-unspan [env : (& env CtfeEnv)] [expr : ast.AstExpr]) : ast.AstExpr
   (ast.ast-expr-unspan-with-pools (& (ctfe-env-pools env)) (& expr)))
 
@@ -3420,23 +3392,17 @@
   (:cold) : cdiag.CompilerDiagnostic
   (let
     [span : ast.AstMaybeSourceSpan
-      (if (< (ctfe-expr-span-wrapper-inner pools expr-id) 0)
-        (No)
-        (ast.ast-node-pool-context-expr-view-span pools expr-id))]
+      (ast.ast-node-pool-context-expr-view-span pools expr-id)]
     (ctfe-diagnostic-at-span kind (& span) message)))
 
+;; An expression read by value has no source span of its own: the evaluation
+;; of the nearest enclosing expression id fills it in.
 (define (ctfe-diagnostic-at-expr
   [kind : cdiag.CompilerMacroKind]
   [expr : (& ast.AstExpr)]
   [message : String])
   (:cold) : cdiag.CompilerDiagnostic
-  (let
-    ;; A wrapper read by value keeps its own span until #6927.
-    [span : ast.AstMaybeSourceSpan
-      (match expr
-        [(Spanned _ span) (Some span)]
-        [_ (No)])]
-    (ctfe-diagnostic-at-span kind (& span) message)))
+  (ctfe-diagnostic-at-span kind (& (ast.AstMaybeSourceSpan.No)) message))
 
 (define (ctfe-eval-error-id
   [pools : (& pools ast.AstNodePoolContext)]
@@ -3483,7 +3449,7 @@
   (:cold) : (Box cdiag.CompilerDiagnostic)
   (if (< expr-id 0)
     diag
-    (match (ast.ast-node-pool-context-expr-view-span pools expr-id)
+    (match (ast.ast-node-pool-context-expr-own-span pools expr-id)
       [(Some span) (ctfe-diagnostic-fill-span diag span)]
       [(No) diag])))
 
@@ -5794,13 +5760,10 @@
     (let
       [pools : ast.AstNodePoolContext (ctfe-env-pools env)]
       [node : ast.AstExpr (ast.ast-node-pool-context-expr-get pools expr-id)]
-      [spanned-inner : i64 (ast.ast-expr-ref-span-wrapper-inner (& node))]
-      (if (>= spanned-inner 0)
-        (match (ctfe-eval-id-expected spanned-inner env (- fuel 1) expected)
-          [(Ok value next-fuel) (Ok value next-fuel)]
-          [(Err diag)
-            (Err (ctfe-diagnostic-fill-expr-id-span diag (& pools) expr-id))])
-        (ctfe-eval-node-expected (& node) (deref env) (- fuel 1) expected)))))
+      (match (ctfe-eval-node-expected (& node) (deref env) (- fuel 1) expected)
+        [(Ok value next-fuel) (Ok value next-fuel)]
+        [(Err diag)
+          (Err (ctfe-diagnostic-fill-expr-id-span diag (& pools) expr-id))]))))
 
 (define (compiler-ctfe-eval-id-at-type
   [expr-id : i64]
@@ -5898,11 +5861,6 @@
   [fuel : i64]
   [expected : (& ast.AstMaybeType)]) : ResultCtfe
   (match expr
-    ;; A wrapper read by value keeps its own span until #6927.
-    [(Spanned inner-box span)
-      (match (ctfe-eval-id-expected inner-box (& env) fuel expected)
-        [(Ok value next-fuel) (Ok value next-fuel)]
-        [(Err diag) (Err (ctfe-diagnostic-fill-span diag span))])]
     [(or (MacroExpansion inner-box _ _) (Comptime inner-box))
       (ctfe-eval-id-expected inner-box (& env) fuel expected)]
     [(Ann inner-box ty-id)
@@ -13701,7 +13659,11 @@
   [env : (& env CtfeEnv)]) : bool
   (match (ctfe-expr-unspan env (ctfe-ast-get env template))
     [(Unquote _)
-      (>= (ctfe-expr-span-wrapper-inner (& (ctfe-env-pools env)) result-node) 0)]
+      (match (ast.ast-node-pool-context-expr-view-span
+        (& (ctfe-env-pools env))
+        result-node)
+        [(Some _) true]
+        [(No) false])]
     [_ false]))
 
 ;; Quote the pattern deferred at `index` of the scratch: a match arm's pattern
@@ -14048,46 +14010,61 @@
             (& inner)
             "internal unquote set! target must be an unquote form"))])))
 
-;; Quote the node `expr-id`. Leaves, forms whose result type or binders need
-;; their own order, and the unquote forms have arms; list-bearing nodes splice
-;; through `ctfe-quote-list-node`, and every other node quotes its children
-;; through `ctfe-quote-children`, using `scratch` above its current length.
+;; Quote the node `expr-id` and give the result the template's source views.
+;; An unquoted macro argument already shows its call-site span: preserve that
+;; origin rather than covering it with the template's quasiquote span, while
+;; retaining the template span for synthetic expressions with no caller origin.
 (define (ctfe-quote-expr
   [expr-id : i64]
   [env : (& env CtfeEnv)]
   [fuel : i64]
   [quasiquote : bool]
   [scratch : (&mut scratch ast.AstExprChildList)]) : ResultCtfeQuoteExpr
-  (let
-    [pools : ast.AstNodePoolContext (ctfe-env-pools env)]
-    [spanned-inner : i64 (ctfe-expr-span-wrapper-inner (& pools) expr-id)]
-    (when
-      (>= spanned-inner 0)
-      (return
-        (match (ctfe-quote-expr spanned-inner env fuel quasiquote scratch)
-          [(Ok node ty next-fuel)
-            ;; An unquoted macro argument is already source-spanned at its
-            ;; call site. Preserve that origin rather than covering it with
-            ;; the template's quasiquote span, while retaining the template
-            ;; span for synthetic expressions with no caller origin.
-            (if (and
-              quasiquote
-              (ctfe-quote-preserve-unquoted-source-span? spanned-inner node env))
-              (Ok node ty next-fuel)
-              (match (ast.ast-node-pool-context-expr-view-span
-                (& pools)
-                expr-id)
-                [(Some span)
-                  (Ok
-                    ;; The pool records this as canonical when `node` has no source
-                    ;; owner, or as a sparse ReSpan when a template view genuinely
-                    ;; differs. The unquoted branch above never manufactures that
-                    ;; alternate view: caller syntax keeps caller provenance.
-                    (ast.ast-expr-source-view-with-pools pools node span)
-                    ty
-                    next-fuel)]
-                [(No) (Ok node ty next-fuel)]))]
-          [(Err diag) (Err diag)]))))
+  (match (ctfe-quote-expr-node expr-id env fuel quasiquote scratch)
+    [(Ok node ty next-fuel)
+      (cond
+        [(not (and quasiquote (ctfe-quote-unquote-template? expr-id env)))
+          (Ok
+            (ast.ast-expr-copy-source-views-with-pools
+              (& (ctfe-env-pools env))
+              expr-id
+              node)
+            ty
+            next-fuel)]
+        [(ctfe-quote-preserve-unquoted-source-span? expr-id node env)
+          (Ok node ty next-fuel)]
+        ;; An unquoted value without a span takes the template position's
+        ;; located span only: once spanned, it keeps that origin.
+        [else
+          (Ok
+            (match (ast.ast-node-pool-context-expr-own-span
+              (& (ctfe-env-pools env))
+              expr-id)
+              [(Some located)
+                (ast.ast-expr-source-view-with-pools
+                  (& (ctfe-env-pools env))
+                  node
+                  located)]
+              [(No) node])
+            ty
+            next-fuel)])]
+    [(Err diag) (Err diag)]))
+
+(define (ctfe-quote-unquote-template? [template : i64] [env : (& env CtfeEnv)]) : bool
+  (match (ctfe-expr-unspan env (ctfe-ast-get env template))
+    [(Unquote _) true]
+    [_ false]))
+
+;; Quote the node `expr-id`. Leaves, forms whose result type or binders need
+;; their own order, and the unquote forms have arms; list-bearing nodes splice
+;; through `ctfe-quote-list-node`, and every other node quotes its children
+;; through `ctfe-quote-children`, using `scratch` above its current length.
+(define (ctfe-quote-expr-node
+  [expr-id : i64]
+  [env : (& env CtfeEnv)]
+  [fuel : i64]
+  [quasiquote : bool]
+  [scratch : (&mut scratch ast.AstExprChildList)]) : ResultCtfeQuoteExpr
   (let
     [expr : ast.AstExpr (ctfe-ast-get env expr-id)]
     (match (& expr)

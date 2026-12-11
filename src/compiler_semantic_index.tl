@@ -3066,9 +3066,44 @@
   [expr-id : i64]
   [fallback : i64])
   (:cold) : i64
+  (visibility-end-offset
+    state
+    (expr-offset state expr-id fallback false)
+    (expr-offset state expr-id fallback true)))
+
+;; A match arm body is located by its own span, not by the arm's source view.
+(define (arm-body-offset
+  [state : (& state CompilerSemanticWalkState)]
+  [body : i64]
+  [fallback : i64]
+  [end? : bool])
+  (:cold) : i64
+  (match (ast.ast-expr-own-span body)
+    [(Some span) (span-boundary state span end?)]
+    [(No) (expr-offset state body fallback end?)]))
+
+(define (arm-body-region-add!
+  [state : (&mut state CompilerSemanticWalkState)]
+  [parent : CompilerSemanticBindingSnapshot]
+  [child : CompilerSemanticBindingSnapshot]
+  [body : i64])
+  (:cold) : unit
+  (scope-region-add!
+    state
+    parent
+    child
+    (arm-body-offset state body -1 false)
+    (visibility-end-offset
+      state
+      (arm-body-offset state body -1 false)
+      (arm-body-offset state body -1 true))))
+
+(define (visibility-end-offset
+  [state : (& state CompilerSemanticWalkState)]
+  [start : i64]
+  [raw-end : i64])
+  (:cold) : i64
   (let
-    [start : i64 (expr-offset state expr-id fallback false)]
-    [raw-end : i64 (expr-offset state expr-id fallback true)]
     [source-len : i64 (string.string-length state.source)]
     [cursor : i64
       (cond
@@ -4021,14 +4056,6 @@
         scrutinee-ty
         (ast.clone-ast-pattern pattern))]))
 
-(define (match-body-source-expr-id [body : i64])
-  (:cold) : i64
-  (let
-    [inner : i64 (ast.ast-expr-span-wrapper-inner body)]
-    (if (and (>= inner 0) (>= (ast.ast-expr-span-wrapper-inner inner) 0))
-      inner
-      body)))
-
 (define (walk-match-arms!
   [state : (&mut state CompilerSemanticWalkState)]
   [scope : CompilerSemanticBindingSnapshot]
@@ -4047,11 +4074,10 @@
         (ast.ast-match-arm-fallback))
         [(Arm pattern body)
           (let
-            [source-body : i64 (match-body-source-expr-id body)]
             [body-start : i64
-              (expr-offset
+              (arm-body-offset
                 state
-                source-body
+                body
                 (string.string-length state.source)
                 false)]
             [saved : tc.TcTypeEnvScopedRuntimeSave
@@ -4090,7 +4116,7 @@
                 (& scrutinee-ty)
                 cursor
                 body-start)]
-            (scope-node-region-add! state scope bound.scope source-body)
+            (arm-body-region-add! state scope bound.scope body)
             (walk-node!
               state
               bound.scope
@@ -4099,7 +4125,7 @@
                 bound.env)
               body)
             (tc.tc-type-env-scoped-runtime-restore! saved)
-            (set! cursor (expr-offset state source-body body-start true)))]))))
+            (set! cursor (arm-body-offset state body body-start true)))]))))
 
 (define (walk-with-resources!
   [state : (&mut state CompilerSemanticWalkState)]
@@ -4471,16 +4497,11 @@
   ;; resolve names, scopes and fields; every other variant's children are
   ;; walked through the AstExpr child schema.
   (let
-    [spanned : i64 (ast.ast-expr-span-wrapper-inner node-id)]
-    (if (>= spanned 0)
-      (walk-node-with-span!
-        state
-        scope
-        env
-        spanned
-        (match (ast.ast-expr-view-span node-id)
-          [(Some span) (Some span)]
-          [(No) maybe-span]))
+    [maybe-span : CompilerSemanticMaybeSpan
+      (match (ast.ast-expr-own-span node-id)
+        [(Some span) (Some span)]
+        [(No) maybe-span])]
+    (begin
       (match (ast.ast-node-get node-id)
         [(MacroExpansion inner-id _ _)
           (walk-node-with-span! state scope env inner-id maybe-span)]

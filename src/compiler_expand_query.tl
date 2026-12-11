@@ -3,7 +3,7 @@
 ;;
 ;; One query checks a source exactly as `typelisp check` does, then reads the
 ;; checked program: every expression macro invocation leaves a
-;; `Spanned(MacroExpansion produced provenance name)` node at its call site,
+;; `MacroExpansion produced provenance name` node viewed at its call site,
 ;; whose provenance records the invoking and defining source paths. The query
 ;; selects the innermost invocation in the checked source that covers a
 ;; position, reports the ordered frames from the outermost invocation to it,
@@ -239,7 +239,7 @@
 (define compiler-expand-list-limit : i64
   4096)
 
-;; Walk expression `id`. A call-site `Spanned(MacroExpansion ...)` node of the
+;; Walk expression `id`. A call-site `MacroExpansion` node of the
 ;; inspected source that covers the position pushes a frame for its subtree;
 ;; the deepest one seen is the selection. Argument syntax a macro splices back
 ;; keeps its own invocations, so a covering nested invocation is found inside
@@ -256,9 +256,9 @@
     [expr : ast.AstExpr (ast.ast-expr-segment-bases-get walk.expr-bases id)]
     [pushed? : bool false]
     (match (& expr)
-      [(Spanned inner span)
-        (match (ast.ast-expr-segment-bases-get walk.expr-bases inner)
-          [(MacroExpansion produced provenance name-id)
+      [(MacroExpansion produced provenance name-id)
+        (match (compiler-expand-own-view walk.expr-bases id)
+          [(Some span)
             (when
               (and
                 (>= name-id 0)
@@ -294,7 +294,7 @@
                     provenance
                     span
                     walk.frames.len)]))]
-          [_ unit])]
+          [(No) unit])]
       [_ unit])
     (let
       [children : ast.AstExprList (ast.ast-expr-child-ids expr)]
@@ -319,9 +319,9 @@
     [expr : ast.AstExpr (ast.ast-expr-segment-bases-get walk.expr-bases id)]
     [inner-depth : i64 depth]
     (match (& expr)
-      [(Spanned inner span)
-        (match (ast.ast-expr-segment-bases-get walk.expr-bases inner)
-          [(MacroExpansion _ provenance macro-id)
+      [(MacroExpansion _ provenance macro-id)
+        (match (compiler-expand-own-view walk.expr-bases id)
+          [(Some span)
             (when
               (>= macro-id 0)
               (when
@@ -337,7 +337,7 @@
                 span
                 depth)
               (set! inner-depth (+ depth 1)))]
-          [_ unit])]
+          [(No) unit])]
       [_ unit])
     (let
       [children : ast.AstExprList (ast.ast-expr-child-ids expr)]
@@ -383,11 +383,11 @@
   (and
     (>= body 0)
     (match (ast.ast-expr-segment-bases-get walk.expr-bases body)
-      [(Spanned inner span)
-        (match (ast.ast-expr-segment-bases-get walk.expr-bases inner)
-          [(MacroExpansion _ provenance macro-id)
+      [(MacroExpansion _ provenance macro-id)
+        (match (compiler-expand-own-view walk.expr-bases body)
+          [(Some span)
             (compiler-expand-decl-selected? walk macro-id provenance span)]
-          [_ false])]
+          [(No) false])]
       [_ false])))
 
 ;; Record a generated declaration whose `MacroExpansion` frame is `wrapper`,
@@ -430,8 +430,8 @@
               (doc_expand.doc-expand-name-text names name-id))))]
       [_ unit])))
 
-;; A generated declaration's body is `Spanned(MacroExpansion ...)` at the
-;; invocation.
+;; A generated declaration's body is a `MacroExpansion` whose own source view
+;; is the invocation.
 (define (compiler-expand-decl-body!
   [walk : (&mut walk CompilerExpandWalk)]
   [names : doc_expand.DocExpandContext]
@@ -440,10 +440,10 @@
   [name-id : i64]
   [type-text : String])
   (:cold) : unit
-  (match (ast.ast-expr-segment-bases-get walk.expr-bases body)
-    [(Spanned inner span)
-      (compiler-expand-decl-push! walk names inner span kind name-id type-text)]
-    [_ unit]))
+  (match (compiler-expand-own-view walk.expr-bases body)
+    [(Some span)
+      (compiler-expand-decl-push! walk names body span kind name-id type-text)]
+    [(No) unit]))
 
 ;; A generated struct or enum `name-id` has no body to carry its frames: the
 ;; route journal holds an expression framed as its body would be. The first
@@ -677,9 +677,9 @@
   (let
     [expr : ast.AstExpr (ast.ast-expr-segment-bases-get bases id)]
     (match (& expr)
-      [(Spanned inner span)
-        (match (ast.ast-expr-segment-bases-get bases inner)
-          [(MacroExpansion _ provenance name-id)
+      [(MacroExpansion _ provenance name-id)
+        (match (compiler-expand-own-view bases id)
+          [(Some span)
             (when
               (and
                 (< name-id 0)
@@ -699,7 +699,7 @@
                 id
                 (- out.markers.len 1))
               (return unit))]
-          [_ unit])]
+          [(No) unit])]
       [_ unit])
     (let
       [children : ast.AstExprList (ast.ast-expr-child-ids expr)]
@@ -718,20 +718,48 @@
   [id : i64]
   [row : i64])
   (:cold) : unit
+  (when
+    (= bases (ast.ast-node-pool-active-expr-segment-bases))
+    (match (ast.ast-expr-own-span id)
+      [(Some located)
+        (compiler-expand-argument-key! out located row)
+        (match (ast.ast-expr-view-span id)
+          [(Some view)
+            (when
+              (not (ast.ast-source-span-eq? view located))
+              (compiler-expand-argument-key! out view row))]
+          [(No) unit])]
+      [(No) unit]))
   (match (ast.ast-expr-segment-bases-get bases id)
-    [(Spanned inner span)
-      (smap.insert-ref!
-        (&mut out.arguments)
-        (compiler-expand-span-key
-          (cast span.start-line : i64)
-          (cast span.start-col : i64)
-          (cast span.end-line : i64)
-          (cast span.end-col : i64))
-        row)
-      (compiler-expand-argument-chain! out bases inner row)]
     [(MacroExpansion inner _ _)
       (compiler-expand-argument-chain! out bases inner row)]
     [_ unit]))
+
+(define (compiler-expand-argument-key!
+  [out : (&mut out CompilerExpandText)]
+  [span : ast.AstSourceSpan]
+  [row : i64])
+  (:cold) : unit
+  (smap.insert-ref!
+    (&mut out.arguments)
+    (compiler-expand-span-key
+      (cast span.start-line : i64)
+      (cast span.start-col : i64)
+      (cast span.end-line : i64)
+      (cast span.end-col : i64))
+    row))
+
+;; The source view the node at ID holds of its own, read from the installed
+;; pool that BASES names.
+(define (compiler-expand-own-view [bases : i64] [id : i64])
+  (:cold) : ast.AstMaybeSourceSpan
+  (if (and
+    (= bases (ast.ast-node-pool-active-expr-segment-bases))
+    (match (ast.ast-expr-own-span id)
+      [(Some _) true]
+      [(No) false]))
+    (ast.ast-expr-view-span id)
+    (ast.AstMaybeSourceSpan.No)))
 
 ;; The rendering state: the text, its byte budget, the list nesting depth and
 ;; its bound, and with `provenance?` the argument syntax (marker spans and

@@ -878,13 +878,6 @@
       [(Binary _ left right)
         (if (= left right)
           (match (ast.ast-node-get left)
-            [(Spanned inner _)
-              (match (ast.ast-node-get inner)
-                [(Literal lit)
-                  (match lit
-                    [(Int value _) (= value 7)]
-                    [_ false])]
-                [_ false])]
             [_ false])
           false)]
       [_ false])
@@ -1333,12 +1326,6 @@
                           (match (ast.ast-node-pool-context-expr-get
                             out-pools
                             inner)
-                            [(Spanned var _)
-                              (match (ast.ast-node-pool-context-expr-get
-                                out-pools
-                                var)
-                                [(Var got-name) (= got-name name)]
-                                [_ false])]
                             [_ false]))]
                       [_ false])]
                   [_ false])]

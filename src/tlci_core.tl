@@ -705,17 +705,16 @@
   compiler-comptime-host-callback-expr-call
   compiler-comptime-host-callback-expr-shared-call1
   compiler-comptime-host-callback-commit-result
-  ;; Template source spans. The parser wraps every expression it reads in an
-  ;; `AstExpr.Spanned`, and the interpreted quasiquote reconstructs that
-  ;; wrapper around every template node it rebuilds, so a natively produced
-  ;; expansion only matches the interpreted one when it rebuilds the wrappers
-  ;; too. Both ops re-wrap the stack top and take the span in their
-  ;; immediates: `a` is the start line, `b` the start column, `c` the end line
-  ;; and column packed `(line << 32) | column`. expr-span is the
-  ;; template-origin form and always wraps. expr-span-unquoted covers a
-  ;; template position that was an unquote: the substituted value is already
-  ;; spanned at its own call site, so the template span applies only when it
-  ;; is not, matching the interpreted quote's unquoted-origin rule. Neither op
+  ;; Template source spans. The interpreted quasiquote gives every template
+  ;; node it rebuilds the template node's own source views, so a natively
+  ;; produced expansion only matches the interpreted one when it applies them
+  ;; too. Both ops show a source view on the stack top and take the span in
+  ;; their immediates: `a` is the start line, `b` the start column, `c` the end
+  ;; line and column packed `(line << 32) | column`. expr-span is the
+  ;; template-origin form and always applies. expr-span-unquoted covers a
+  ;; template position that was an unquote: the substituted value already
+  ;; shows its own call-site span, so the template span applies only when it
+  ;; does not, matching the interpreted quote's unquoted-origin rule. Neither op
   ;; disturbs a stack top that carries no expression node (a type or a
   ;; comptime scalar), which the interpreted route never spans either. Refs
   ;; #5212.

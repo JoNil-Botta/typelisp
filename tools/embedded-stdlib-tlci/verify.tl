@@ -53,24 +53,19 @@
       (<= (* compressed-len 100) (* raw-len 40))
       (tlci_core.tlci-bytes-eq? (& raw) (& expanded)))))
 
-;; The expansion carries the template's `Spanned` wrappers, the way the
-;; interpreted quote leaves them, so the shape probe reads through them.
+;; The expansion carries the template's source views on its own nodes, the
+;; way the interpreted quote leaves them, so the shape probe reads the nodes.
 (define (embedded-verify-expr-get
   [pools : compiler_ast_types.AstNodePoolContext]
   [node : i64]) : compiler_ast_types.AstExpr
-  (let
-    [expr : compiler_ast_types.AstExpr
-      (compiler_ast_types.ast-node-pool-context-expr-get pools node)]
-    (match (& expr)
-      [(Spanned inner _) (embedded-verify-expr-get pools inner)]
-      [_ expr])))
+  (compiler_ast_types.ast-node-pool-context-expr-get pools node))
 
 ;; The operand is the node a parsed call site would hand over, so it carries
 ;; its own span: substitution into the template's unquote position keeps that
 ;; origin and the argument stays the very node passed in.
 (define (embedded-verify-operand-node
   [pools : compiler_ast_types.AstNodePoolContext]) : i64
-  (compiler_ast_types.ast-expr-spanned-with-pools
+  (compiler_ast_types.ast-expr-source-view-with-pools
     pools
     (compiler_ast_types.ast-node-pool-context-expr-push
       (compiler_ast_types.ast-node-pool-context-shared-view (& pools))

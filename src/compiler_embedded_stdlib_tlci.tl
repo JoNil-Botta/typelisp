@@ -1172,7 +1172,7 @@
   [pools : (& pools ast.AstNodePoolContext)]
   [expr : ast.AstExpr]) : ast.AstExpr
   (match (& expr)
-    [(or (Spanned inner _) (MacroExpansion inner _ _))
+    [(MacroExpansion inner _ _)
       (host-unspanned-expr
         pools
         (ast.ast-node-pool-context-expr-get pools inner))]
@@ -1976,15 +1976,15 @@
               value-node)]
           (host-replace-expr! 2 node))))))
 
-;; Does `node` already carry a parser or template source-span wrapper?
+;; Does `node` already carry a parser or template source view?
 ;; `ctfe-quote-preserve-unquoted-source-span?` asks exactly this question of a
 ;; substituted unquote result before it decides to keep the caller's origin.
 (define (host-node-spanned?
   [pools : (& pools ast.AstNodePoolContext)]
   [node : i64]) : bool
-  (match (ast.ast-node-pool-context-expr-get pools node)
-    [(Spanned _ _) true]
-    [_ false]))
+  (match (ast.ast-node-pool-context-expr-view-span pools node)
+    [(Some _) true]
+    [(No) false]))
 
 ;; Re-wrap the stack top in one template source span. `unquoted?` marks a
 ;; template position that was an unquote, where a value that already carries

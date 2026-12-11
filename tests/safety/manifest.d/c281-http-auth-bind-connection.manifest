@@ -1,0 +1,3 @@
+# Safe code cannot bind a connection it opened to an authorization frame's
+# destination, which would send the credential to that connection.
+http_auth_bind_connection_safe_reject|check-fail|tests/safety/http_auth_bind_connection_safe_reject.tl|-|bind-connection requires unsafe context

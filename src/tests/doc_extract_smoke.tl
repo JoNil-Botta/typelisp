@@ -11,23 +11,25 @@
 
 (define (doc-item-ok?
   [item : doc_extract.DocItem]
-  [kind-tag : i64]
+  [kind-name : String]
   [name : String]
   [doc-text : String]
   [signature-fragment : String]) : bool
   (match item
     [(Item kind item-name item-doc signature _)
-      (unless (= (doc_extract.doc-kind-tag kind) kind-tag) (return false))
+      (unless
+        (string.eq (doc_extract.doc-kind-name kind) kind-name)
+        (return false))
       (unless (string.eq item-name name) (return false))
       (unless (string.eq item-doc doc-text) (return false))
       (string.contains signature signature-fragment)]))
 
 (define (doc-extract-smoke-items-ok? [items : doc_item_vec.Vec]) : bool
-  (unless (= (doc_extract.doc-item-list-count items) 6) (return false))
+  (unless (= (doc_item_vec.len (& items)) 6) (return false))
   (unless
     (doc-item-ok?
       (doc_extract.doc-item-list-ref items 0)
-      1
+      "define"
       "answer"
       "answer doc\nstill answer"
       "(define answer : i64 42)")
@@ -35,7 +37,7 @@
   (unless
     (doc-item-ok?
       (doc_extract.doc-item-list-ref items 1)
-      2
+      "define-function"
       "main"
       "function doc"
       "(define (main [argc : i64])")
@@ -43,7 +45,7 @@
   (unless
     (doc-item-ok?
       (doc_extract.doc-item-list-ref items 2)
-      4
+      "defenum"
       "Maybe"
       "enum doc"
       "(defenum Maybe")
@@ -51,7 +53,7 @@
   (unless
     (doc-item-ok?
       (doc_extract.doc-item-list-ref items 3)
-      3
+      "extern"
       "io.emit"
       "external doc"
       "(extern (io.emit")
@@ -59,14 +61,14 @@
   (unless
     (doc-item-ok?
       (doc_extract.doc-item-list-ref items 4)
-      5
+      "defstruct"
       "Point"
       "struct doc"
       "(defstruct Point")
     (return false))
   (doc-item-ok?
     (doc_extract.doc-item-list-ref items 5)
-    6
+    "defmacro"
     "guard"
     "macro doc"
     "(defmacro (guard"))
@@ -82,16 +84,16 @@
   value.value)")
     [(Extraction _ items)
       (and
-        (= (doc_extract.doc-item-list-count items) 2)
+        (= (doc_item_vec.len (& items)) 2)
         (doc-item-ok?
           (doc_extract.doc-item-list-ref items 0)
-          5
+          "defstruct"
           "Box_String"
           "box doc"
           "(defstruct Box_String")
         (doc-item-ok?
           (doc_extract.doc-item-list-ref items 1)
-          2
+          "define-function"
           "box-string-value"
           "helper doc"
           "(define (box-string-value"))]))
@@ -100,11 +102,9 @@
   (match (doc_extract.doc-extract-source ";: docs\n(define answer : i64 42)\n")
     [(Extraction _ items)
       (and
-        (= (doc_extract.doc-item-list-count items) 1)
-        (=
-          (doc_extract.doc-item-source-line
-            (doc_extract.doc-item-list-ref items 0))
-          2))]))
+        (= (doc_item_vec.len (& items)) 1)
+        (match (doc_extract.doc-item-list-ref items 0)
+          [(Item _ _ _ _ line) (= line 2)]))]))
 
 ;; Extract `src` and check its module doc, its item count, and the doc text and
 ;; one-based source line of its first item.
@@ -118,7 +118,7 @@
     [(Extraction got-module items)
       (and
         (string.eq got-module module-doc)
-        (= (doc_extract.doc-item-list-count items) count)
+        (= (doc_item_vec.len (& items)) count)
         (or
           (= count 0)
           (match (doc_extract.doc-item-list-ref items 0)
@@ -219,15 +219,11 @@
     ";: docs\r\r(define answer : i64 42)\r;: point\r(defstruct Point\r  (x i64)\r  (y i64))\r")
     [(Extraction _ items)
       (and
-        (= (doc_extract.doc-item-list-count items) 2)
-        (=
-          (doc_extract.doc-item-source-line
-            (doc_extract.doc-item-list-ref items 0))
-          3)
-        (=
-          (doc_extract.doc-item-source-line
-            (doc_extract.doc-item-list-ref items 1))
-          5)
+        (= (doc_item_vec.len (& items)) 2)
+        (match (doc_extract.doc-item-list-ref items 0)
+          [(Item _ _ _ _ line) (= line 3)])
+        (match (doc_extract.doc-item-list-ref items 1)
+          [(Item _ _ _ _ line) (= line 5)])
         (doc-member-lines-from?
           (doc_extract.doc-item-public-members
             (& (doc_extract.doc-item-list-ref items 1)))
@@ -270,7 +266,7 @@
         (string.eq module-doc "Module title\nsecond module line\nlater module")
         (return (io.panic "doc-extract: module doc smoke mismatch")))
       (unless
-        (= (doc_extract.doc-item-list-count items) 6)
+        (= (doc_item_vec.len (& items)) 6)
         (return (io.panic "doc-extract: item count smoke mismatch")))
       (unless
         (doc-extract-smoke-items-ok? items)
@@ -299,12 +295,12 @@
             (string.eq legacy-module "Legacy module")
             (return (io.panic "doc-extract: legacy module doc mismatch")))
           (unless
-            (= (doc_extract.doc-item-list-count legacy-items) 1)
+            (= (doc_item_vec.len (& legacy-items)) 1)
             (return (io.panic "doc-extract: legacy item count mismatch")))
           (unless
             (doc-item-ok?
               (doc_extract.doc-item-list-ref legacy-items 0)
-              1
+              "define"
               "legacy"
               "legacy item"
               "(define legacy : i64 1)")

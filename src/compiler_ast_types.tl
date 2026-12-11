@@ -350,11 +350,6 @@
 (define (ast-lit-int [value : i64]) : AstLiteral
   (Int value ""))
 
-(define (ast-lit-int-value [lit : (& AstLiteral)]) : i64
-  (match lit
-    [(Int value _) value]
-    [_ 0]))
-
 (define (ast-lit-int-text [lit : AstLiteral]) : String
   (match lit
     [(Int value text)

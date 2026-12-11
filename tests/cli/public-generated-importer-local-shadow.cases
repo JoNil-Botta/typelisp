@@ -1,19 +1,18 @@
 # stage2-public-tool-cli-transcripts-4
-# #10669: a generated module's own `len` beside its flat generated import.
-# Known gap #10696: lowering would still call the import's `len`, so the build
-# must keep rejecting the call instead of producing a binary that calls the
-# wrong function. `check` accepts this program; only the build rejects it.
+# #10669, #10696: a generated module's own `len` shadows its flat generated
+# import's `len` in both typechecking and lowering (SPEC 4.4), regardless of
+# declaration order.
 do none
 case generated-importer-local-value-shadow
 target linux-x86_64 windows-x86_64
 file main.tl
-(defmacro (gen-b [key : String]) : Module
+(defmacro (gen-b [_key : String]) : Module
   `(begin
     (module generated.b)
     (define (len [v : bool]) : bool
       v)))
 
-(defmacro (gen-a [key : String]) : Module
+(defmacro (gen-a [_key : String]) : Module
   `(begin
     (module generated.a)
     (import (gen-b "b"))
@@ -27,7 +26,57 @@ file main.tl
 (define (main) : i64
   (+ (ga.val) 1))
 end-file
-step build
-run build "{{dir}}/main.tl" --target {{host-target}} -o "{{dir}}/shadow{{exe}}"
-exit 1
-stderr contains error[E0206]: typecheck: call `len` argument 1 (parameter `x`) type mismatch: expected bool, found i32
+step check
+run check "{{dir}}/main.tl" --target {{target}}
+stderr empty
+step compile-opt0
+run compile "{{dir}}/main.tl" --target {{target}} --opt-level 0 -o "{{dir}}/shadow-o0.s"
+stderr empty
+in file {{dir}}/shadow-o0.s
+contains _tl_main_generated_a_len:
+match (call|jmp) _tl_main_generated_a_len
+not-contains _tl_main_generated_b_len
+step run-opt0
+run build "{{dir}}/main.tl" --target {{host-target}} --opt-level 0 -o "{{dir}}/shadow-o0{{exe}}"
+stderr empty
+exec "{{dir}}/shadow-o0{{exe}}"
+exit 42
+step run
+run run "{{dir}}/main.tl" --target {{host-target}}
+exit 42
+
+case generated-importer-local-value-shadow-before
+target -
+file main.tl
+(defmacro (gen-b [_key : String]) : Module
+  `(begin
+    (module generated.b)
+    (define (len [v : bool]) : bool
+      v)
+    (define (from-b [x : i64]) : i64
+      (+ x 2))))
+
+(defmacro (gen-a [_key : String]) : Module
+  `(begin
+    (module generated.a)
+    (define (len [x : i64]) : i64
+      (+ x 1))
+    (import (gen-b "b"))
+    (define (val) : i64
+      (+ (len 19) (from-b 8)))))
+
+(import (gen-a "a") as ga)
+
+(define (main) : i64
+  (+ (ga.val) (ga.len 11)))
+end-file
+step compile-opt0
+run compile "{{dir}}/main.tl" --target {{host-target}} --opt-level 0 -o "{{dir}}/shadow-before-o0.s"
+stderr empty
+in file {{dir}}/shadow-before-o0.s
+contains _tl_main_generated_a_len:
+match (call|jmp) _tl_main_generated_a_len
+not-contains _tl_main_generated_b_len
+step run
+run run "{{dir}}/main.tl" --target {{host-target}}
+exit 42

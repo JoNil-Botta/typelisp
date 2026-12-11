@@ -54,14 +54,14 @@
     (try (verify.read-layout! image entry (&mut sections)))
     (let
       [ro (& (array-ref sections input.rodata))]
-      [rva (le.read-u32 image (+ layout.optional 112 (* 6 8)))]
+      [rva (le.read-u32 image (+ layout.optional 112 (* layout.debug-slot 8)))]
       [at (verify.file-at ro rva)]
       (unless
         (and
           (> size 0)
           (<= size (- input.max-bytes entry-size))
           (= (% rva 4) 0)
-          (verify.directory? image 6 rva entry-size)
+          (verify.directory? image layout.debug-slot rva entry-size)
           (verify.contains? ro rva (+ entry-size size))
           (= (le.read-u64 image at) 0)
           (= (le.read-u32 image (+ at 8)) 0)
@@ -77,7 +77,8 @@
   [g : (& g graph.Graph)]
   [p : (& p layout.Plan)]
   [claim : (& Claim)]
-  [payload : (& (__tl_dyn-array u8))]) : graph.Status
+  [payload : (& (__tl_dyn-array u8))]
+  [dirs : (&mut layout.Directories)]) : graph.Status
   (unless
     (and
       (> claim.section 0)
@@ -88,7 +89,7 @@
     [owner : (& g graph.LinkSection)
       (& (array-ref g.sections.slots claim.section))]
     [ro : (& p layout.Span) (& (array-ref p.sections input.rodata))]
-    [rva (+ ro.rva owner.offset)]
+    [rva (layout.contribution-rva g p claim.section)]
     [at (+ ro.file owner.offset)]
     [size (array-length payload)]
     [sections (layout.spans)]
@@ -110,9 +111,10 @@
         (= ro.size (array-ref sections input.rodata).size)
         (verify.contains? ro rva owner.size)
         (reader.range-present? (array-length image) at owner.size)
-        (verify.directory? image 6 0 0))
+        (verify.directory? image layout.debug-slot 0 0))
       (return (Err "invalid debug directory placement")))
-    (layout.directory! image 6 rva entry-size)
+    (try (layout.claim! dirs layout.debug-slot rva entry-size))
+    (layout.directory! image layout.debug-slot rva entry-size)
     (le.set-u32! image (+ at 12) 2)
     (le.set-u32! image (+ at 16) size)
     (le.set-u32! image (+ at 20) (+ rva entry-size))

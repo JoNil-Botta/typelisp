@@ -161,12 +161,7 @@
     [(Err err)
       (and
         (string.eq (& err.message) expected)
-        (format_tests.format-source-span-eq?
-          (ft.format-source-error-span err)
-          line
-          col
-          line
-          col))]))
+        (format_tests.format-source-span-eq? err.span line col line col))]))
 
 (define (fe-format-cst-malformed-exponents-ok?) : bool
   (let
@@ -207,7 +202,7 @@
       (and
         (string.eq (& err.message) "format lexer: malformed number literal")
         (let
-          [span : ft.FormatSourceSpan (ft.format-source-error-span err)]
+          [span : ft.FormatSourceSpan err.span]
           (format_tests.format-source-span-eq? span line col line col)))]))
 
 (test

@@ -3985,32 +3985,47 @@
             (Err (DependencyManifestFailure resolved-dep.alias diag))]
           [_ (Err failure)])]
       [(Ok dep-manifest)
-        (let
-          [_
-            (try
-              (build-package-validate-fetched-checkout
-                (& provenance)
-                (& dep-manifest)))]
-          (if (not (build-package-kind-lib? dep-manifest.kind))
-            (Err
-              (build-package-failure
-                DependencyGraph
-                (string.copy (& dep-manifest-path))
-                (str_cat.str-cat
-                  "build: dependency `"
-                  resolved-dep.alias
-                  "` at "
-                  dep-manifest-path
-                  " must be a staticlib package")))
-            ;; Do not resolve or read the acquired library's lock. Its
-            ;; dependency-free invariant is checked when the node enters
-            ;; the graph below.
-            (Ok
-              (BuildPackageGraphNode
-                dep-manifest-path
-                dep-manifest
-                provenance
-                production))))])))
+        (build-package-admitted-dep-node
+          dep-manifest-path
+          dep-manifest
+          (& resolved-dep.alias)
+          provenance
+          production)])))
+
+;; The graph node of a dependency manifest that was read: its fetched checkout
+;; must pass the audit and it must be a static library. Do not resolve or read
+;; the acquired library's lock; its dependency-free invariant is checked when
+;; the node enters the graph (build-package-graph-add-node).
+(define (build-package-admitted-dep-node
+  [dep-manifest-path : String]
+  [dep-manifest : load.CompilerPkgManifest]
+  [alias : (& str)]
+  [provenance : BuildPackageSourceProvenance]
+  [production : bool])
+  (:cold) : ResultBuildPackageGraphNode
+  (let
+    [_
+      (try
+        (build-package-validate-fetched-checkout
+          (& provenance)
+          (& dep-manifest)))]
+    (if (not (build-package-kind-lib? dep-manifest.kind))
+      (Err
+        (build-package-failure
+          DependencyGraph
+          (string.copy (& dep-manifest-path))
+          (str_cat.str-cat
+            "build: dependency `"
+            (string.copy alias)
+            "` at "
+            dep-manifest-path
+            " must be a staticlib package")))
+      (Ok
+        (BuildPackageGraphNode
+          dep-manifest-path
+          dep-manifest
+          provenance
+          production)))))
 
 (define (build-package-acquired-library-dependency-message
   [node : (& node BuildPackageGraphNode)]
@@ -4086,6 +4101,16 @@
         production-pass
         next-state))))
 
+;; An empty graph whose root manifest already counts as seen.
+(define (build-package-graph-initial-state [root-path : String])
+  (:cold) : BuildPackageGraphState
+  (BuildPackageGraphState
+    (build-string-index-map-put
+      (build_string_i64_map.with-capacity 32)
+      root-path
+      1)
+    (build-package-graph-node-vec-with-capacity 4)))
+
 (define (build-package-dependency-graph
   [paths : (& cli_option.CompilerInvocationPaths)]
   [manifest-path : String]
@@ -4096,12 +4121,7 @@
     [root-path : String (build-package-normalize-manifest-path manifest-path)]
     [root-dir : String (load.compiler-load-dirname root-path)]
     [initial : BuildPackageGraphState
-      (BuildPackageGraphState
-        (build-string-index-map-put
-          (build_string_i64_map.with-capacity 32)
-          root-path
-          1)
-        (build-package-graph-node-vec-with-capacity 4))]
+      (build-package-graph-initial-state root-path)]
     ;; Normal aliases enter first, so a package that a normal and a test-only
     ;; alias both request is one production node built once.
     [production
@@ -4480,6 +4500,25 @@
                 false))))
         (-= index 1)))
     (Ok out)))
+
+;; A binary's whole native link plan: the root manifest's `(link ...)` inputs,
+;; then its `extern` link metadata, then the dependency section. The dependency
+;; section keeps each package's raw arguments.
+(define (build-package-effective-link-inputs
+  [manifest-inputs : (& build_run_core.SourceToolLinkInputs)]
+  [metadata-inputs : (& build_run_core.SourceToolLinkInputs)]
+  [dep-inputs : (& build_run_core.SourceToolLinkInputs)])
+  (:cold) : build_run_core.SourceToolLinkInputs
+  (build_run_core.clone-source-tool-link-inputs
+    (&
+      (build_run_core.source-tool-link-inputs-merge-with
+        (&
+          (build_run_core.source-tool-link-inputs-merge-with
+            (& (build_run_core.clone-source-tool-link-inputs manifest-inputs))
+            metadata-inputs
+            true))
+        (& (build_run_core.clone-source-tool-link-inputs dep-inputs))
+        false))))
 
 (define (build-package-catalog-dep-root
   [manifest-dir : (& str)]
@@ -9457,22 +9496,11 @@
                     (build_run_core.source-tool-link-inputs-from-decls
                       (& decls)
                       (& paths))]
-                  ;; The dependency section keeps each package's raw arguments.
                   [effective-link-inputs : build_run_core.SourceToolLinkInputs
-                    (build_run_core.clone-source-tool-link-inputs
-                      (&
-                        (build_run_core.source-tool-link-inputs-merge-with
-                          (&
-                            (build_run_core.source-tool-link-inputs-merge-with
-                              (&
-                                (build_run_core.clone-source-tool-link-inputs
-                                  (& request.manifest-link-inputs)))
-                              (& metadata-link-inputs)
-                              true))
-                          (&
-                            (build_run_core.clone-source-tool-link-inputs
-                              (& request.dep-link-inputs)))
-                          false)))]
+                    (build-package-effective-link-inputs
+                      (& request.manifest-link-inputs)
+                      (& metadata-link-inputs)
+                      (& request.dep-link-inputs))]
                   [crt-entry : bool
                     (and
                       request.emit-entry

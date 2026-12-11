@@ -722,6 +722,30 @@ Summary:
 "
     ""))
 
+(define (cli-metadata-page) : CommandPage
+  (CommandPage
+    "metadata"
+    "Print the package graph as one versioned JSON document"
+    ""
+    "Usage:
+    typelisp metadata [--manifest-path <typelisp.pkg>] [--target <target>] [--profile <name>|--release] [--cfg <name>]...
+
+Summary:
+    Print one JSON document (schema_version 1) on stdout: packages with
+    sources, exact commits and planned artifacts, declared edges with their
+    activation, the effective configuration with origins, and the ordered
+    production native-link plan from manifest declarations. Reads the
+    manifest, typelisp.lock, and the package cache only; nothing is fetched,
+    written, built, or run.
+"
+    "    --manifest-path <file>\t         Defaults to nearest typelisp.pkg upward
+    --target <target>\t              linux-x86_64 or windows-x86_64 (default host)
+    --profile <name>\t               Package profile (default dev)
+    --release\t                      Select the release profile
+    --cfg <name>\t                   Add a compile-time cfg flag
+"
+    ""))
+
 (define (cli-help-page) : CommandPage
   (CommandPage
     "help"
@@ -840,15 +864,16 @@ Summary:
     [14 (cli-inspect-page)]
     [15 (cli-lint-page)]
     [16 (cli-lsp-page)]
-    [17 (cli-new-page)]
-    [18 (cli-repl-page)]
-    [19 (cli-run-page)]
-    [20 (cli-test-page)]
-    [21 (cli-toolchain-page)]
-    [22 (cli-tree-page)]
-    [23 (cli-help-page)]
-    [24 (cli-completions-page)]
-    [25 (cli-reference-page)]
+    [17 (cli-metadata-page)]
+    [18 (cli-new-page)]
+    [19 (cli-repl-page)]
+    [20 (cli-run-page)]
+    [21 (cli-test-page)]
+    [22 (cli-toolchain-page)]
+    [23 (cli-tree-page)]
+    [24 (cli-help-page)]
+    [25 (cli-completions-page)]
+    [26 (cli-reference-page)]
     [_ (CommandPage "" "" "" "" "" "")]))
 
 (define (page [name : (& str)]) : CommandPage

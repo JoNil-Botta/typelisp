@@ -319,13 +319,3 @@
         reproducibility
         roots
         (take-events builder)))))
-
-;: Artifact/export requirements use the same event stream and keep their
-;: semantic identity even when a source or CLI event has identical payload.
-(define (append-artifact!
-  [builder : (&mut b NativeEventBuilder)]
-  [artifact : String]
-  [export : String]
-  [index : u64]
-  [payload : n.NativeEventPayload]) : unit
-  (append! builder (n.ArtifactOrigin artifact export index) payload))

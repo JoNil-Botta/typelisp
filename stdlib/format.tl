@@ -2039,16 +2039,381 @@
         "debug"
         (comptime.module-value-type "stdlib.format" "debug-hook-tail"))]
     [hook : comptime.Expr (comptime.expr-int 0)]
+    [module : String (type-nominal-module T)]
+    [length : i64 (__tl_string_length module)]
+    [generated : bool false]
     (if (= (comptime.expr-list-length info) 2)
       (set! hook (comptime.expr-list-nth info 1))
       unit)
-    `(stdlib.format.debug-owner-dispatch!
+    ;; A generated `hashmap.Map` / `set.Set` has no hook; its Debug is
+    ;; rendered on demand.
+    (if (= (comptime.expr-list-length info) 1)
+      (match (type-nominal-name T)
+        ["Map"
+          (if (> length 25)
+            (set!
+              generated
+              (string.eq
+                (comptime.string-slice module 0 25)
+                "stdlib.hashmap.generated."))
+            unit)]
+        ["Set"
+          (if (> length 21)
+            (set!
+              generated
+              (string.eq
+                (comptime.string-slice module 0 21)
+                "stdlib.set.generated."))
+            unit)]
+        [_ unit])
+      unit)
+    (if generated
+      `(let
+        [result
+          (stdlib.format.debug-unordered!
+            ,(comptime.type-expr T)
+            (& ,value)
+            ,formatter
+            ,context)]
+        (stdlib.format.debug-note-result! ,formatter result))
+      `(stdlib.format.debug-owner-dispatch!
+        ,(comptime.type-expr T)
+        ,(comptime.expr-list-nth info 0)
+        ,hook
+        ,value
+        ,formatter
+        ,context))))
+
+;: Render a generated `hashmap.Map` or `set.Set` on demand, at its first Debug
+;: use, history-independently. Bucket order depends on capacity and
+;: insertion/removal history, so every occupied key/value is rendered once
+;: into an owned fragment with exactly the child context a builder entry would
+;: pass, and the fragments are emitted ordered by their rendered bytes (map:
+;: key, then value) for the active mode; equal contents print identically. The
+;: scan calls the owner module's `len` and `next-occupied` and borrows its
+;: `slots` directly: a map `GeneratedHashmapSlot` struct with `key`/`value`
+;: fields, or a set `Slot` enum whose `Occupied` payload is the key. When a key
+;: or value type lacks safe Debug (a primitive, a safe owner hook, or a safe
+;: derive registration), this reports the ordinary missing-Debug diagnostic
+;: for `T`. Each child hook runs exactly
+;: once, in unspecified relative order; the first child-hook error stops the
+;: scan and is returned before any output.
+(defmacro (debug-unordered!
+  [T : type]
+  [borrowed : comptime.Expr]
+  [formatter : comptime.Expr]
+  [context : comptime.Expr]) : FormatResult
+  (let
+    [owner : String (type-nominal-module T)]
+    [map? : bool (string.eq (type-nominal-name T) "Map")]
+    [slot : comptime.Expr T]
+    [key-type : comptime.Expr T]
+    [value-type : comptime.Expr T]
+    [ready : bool true]
+    [index : i64 0]
+    [field : i64 0]
+    [fields : i64 (struct-field-count T)]
+    ;; The slot type is the element of the owner's `slots` array.
+    (while (< field fields)
+      (if (string.eq (struct-field-name T field) "slots")
+        (set! slot (array-element-type (struct-field-type T field)))
+        unit)
+      (set! field (+ field 1)))
+    (set! field 0)
+    (set!
+      fields
+      (if map?
+        (struct-field-count slot)
+        (enum-variant-count slot)))
+    ;; A map slot has `key`/`value` fields; a set slot's `Occupied` payload is
+    ;; its key.
+    (while (< field fields)
+      (if map?
+        (match (struct-field-name slot field)
+          ["key" (set! key-type (struct-field-type slot field))]
+          ["value" (set! value-type (struct-field-type slot field))]
+          [_ unit])
+        (if (string.eq (enum-variant-name slot field) "Occupied")
+          (set! key-type (enum-variant-payload-type slot field 0))
+          unit))
+      (set! field (+ field 1)))
+    (set!
+      value-type
+      (if map?
+        value-type
+        key-type))
+    (while (if ready
+      (< index 2)
+      false)
+      (let
+        [operand : comptime.Expr
+          (if (= index 0)
+            key-type
+            value-type)]
+        [kind : String (type-kind operand)]
+        [leaf : bool
+          (match kind
+            ["unit" true]
+            ["bool" true]
+            ["char" true]
+            ["string" true]
+            ["f32" true]
+            ["f64" true]
+            ["i8" true]
+            ["i16" true]
+            ["i32" true]
+            ["i64" true]
+            ["u8" true]
+            ["u16" true]
+            ["u32" true]
+            ["u64" true]
+            [_ false])]
+        [nominal : bool
+          (match kind
+            ["struct" true]
+            ["enum" true]
+            [_ false])]
+        [info : comptime.ExprList
+          (if nominal
+            (comptime.borrowed-owner-hook
+              operand
+              "debug"
+              (comptime.module-value-type "stdlib.format" "debug-hook-tail"))
+            (comptime.expr-list-cons
+              (comptime.expr-int 0)
+              (comptime.expr-list-empty)))]
+        [status : i64 3]
+        [registration : String
+          (comptime.string-append "stdlib.debug.generated." (type-key operand))]
+        (match (comptime.expr-list-nth info 0)
+          [(comptime.Expr.Int n) (set! status n)]
+          [_ unit])
+        ;; Pointers are neither leaves nor nominal, and have no safe registration.
+        (match status
+          [1 (set! leaf true)]
+          [0
+            (if (comptime.module-value? registration "debug-root")
+              (if (comptime.module-value?
+                registration
+                "debug-root-requires-unsafe")
+                unit
+                (set! leaf true))
+              unit)]
+          [_ unit])
+        (if leaf
+          unit
+          (set! ready false))
+        (set! index (+ index 1))))
+    (if ready
+      (let
+        [next : comptime.Expr
+          (comptime.module-value-expr owner "next-occupied")]
+        [len : comptime.Expr (comptime.module-value-expr owner "len")]
+        [child : comptime.Expr `stdlib.format.debug-unordered-entry-context]
+        [finish : comptime.Expr
+          (if map?
+            `stdlib.format.debug-unordered-finish-map!
+            `stdlib.format.debug-unordered-finish-set!)]
+        ;; The generated module imports the format-free byte ordering when
+        ;; stdlib.format is loaded.
+        [order : comptime.Expr
+          (comptime.module-value-expr "stdlib.debug_unordered" "record-order")]
+        [stride : comptime.Expr
+          (if map?
+            `2
+            `1)]
+        [length : comptime.Expr
+          (if map?
+            `(* 2 __tl_debug_unordered_entries)
+            `__tl_debug_unordered_entries)]
+        [slot-expr : comptime.Expr
+          `(&
+            (array-ref
+              (__tl-project-field-name __tl_debug_unordered_collection "slots")
+              __tl_debug_unordered_scan))]
+        [render : comptime.Expr
+          (if map?
+            `(let
+              [__tl_debug_unordered_slot ,slot-expr]
+              (set!
+                (array-ref
+                  __tl_debug_unordered_fragments
+                  (* __tl_debug_unordered_count 2))
+                (stdlib.format.format-materialize-at!
+                  stdlib.format.debug-unordered-fragment!
+                  ,(comptime.type-expr key-type)
+                  (__tl-project-field-name __tl_debug_unordered_slot "key")
+                  __tl_debug_unordered_child
+                  __tl_debug_unordered_status))
+              (set!
+                (array-ref
+                  __tl_debug_unordered_fragments
+                  (+ (* __tl_debug_unordered_count 2) 1))
+                (stdlib.format.format-materialize-at!
+                  stdlib.format.debug-unordered-fragment!
+                  ,(comptime.type-expr value-type)
+                  (__tl-project-field-name __tl_debug_unordered_slot "value")
+                  __tl_debug_unordered_child
+                  __tl_debug_unordered_status)))
+            ;; The variant resolves against the scrutinee's enum.
+            `(match ,slot-expr
+              [(Occupied __tl_debug_unordered_key _)
+                (set!
+                  (array-ref
+                    __tl_debug_unordered_fragments
+                    __tl_debug_unordered_count)
+                  (stdlib.format.format-materialize-at!
+                    stdlib.format.debug-unordered-fragment!
+                    ,(comptime.type-expr value-type)
+                    __tl_debug_unordered_key
+                    __tl_debug_unordered_child
+                    __tl_debug_unordered_status))]
+              [_ unit]))]
+        `(let
+          [__tl_debug_unordered_context : stdlib.format.DebugContext ,context]
+          [__tl_debug_unordered_collection ,borrowed]
+          [__tl_debug_unordered_child : stdlib.format.DebugContext
+            (,child __tl_debug_unordered_context)]
+          [__tl_debug_unordered_entries : i64
+            (,len __tl_debug_unordered_collection)]
+          [__tl_debug_unordered_fragments : (__tl_dyn-array String)
+            (__tl_make-array String ,length)]
+          [__tl_debug_unordered_count : i64 0]
+          [__tl_debug_unordered_status : i64 0]
+          [__tl_debug_unordered_scan : i64
+            (,next __tl_debug_unordered_collection 0)]
+          (while (if (= __tl_debug_unordered_status 0)
+            (< __tl_debug_unordered_count __tl_debug_unordered_entries)
+            false)
+            ,render
+            (set! __tl_debug_unordered_count (+ __tl_debug_unordered_count 1))
+            (set!
+              __tl_debug_unordered_scan
+              (,next
+                __tl_debug_unordered_collection
+                (+ __tl_debug_unordered_scan 1))))
+          (let
+            [__tl_debug_unordered_order : (__tl_dyn-array i64)
+              (,order
+                (& __tl_debug_unordered_fragments)
+                ,stride
+                __tl_debug_unordered_count)]
+            (,finish
+              ,formatter
+              __tl_debug_unordered_context
+              __tl_debug_unordered_fragments
+              __tl_debug_unordered_order
+              __tl_debug_unordered_count
+              __tl_debug_unordered_status))))
+      `(stdlib.format.debug-owner-dispatch!
+        ,(comptime.type-expr T)
+        0
+        0
+        (deref ,borrowed)
+        ,formatter
+        ,context))))
+
+;: Render one `debug-unordered!` key or value exactly as a builder entry child
+;: would, into a scratch Formatter, and move a child-hook error into `status`.
+(defmacro (debug-unordered-fragment!
+  [T : type]
+  [formatter : comptime.Expr]
+  [value : comptime.Expr]
+  [context : comptime.Expr]
+  [status : comptime.Expr]) : String
+  `(begin
+    (stdlib.format.debug-child-resolved!
       ,(comptime.type-expr T)
-      ,(comptime.expr-list-nth info 0)
-      ,hook
       ,value
       ,formatter
-      ,context)))
+      ,context)
+    (stdlib.format.debug-unordered-take-status! ,formatter (&mut ,status))))
+
+;: Context a builder entry passes to its children: one more indentation level.
+(define (debug-unordered-entry-context [context : DebugContext]) : DebugContext
+  (DebugContext
+    context.options
+    context.remaining-depth
+    (+ context.indentation 1)
+    context.width-present))
+
+;: Move the scratch Formatter's first error into `status` and clear it, so the
+;: String sink never treats a child-hook error as its own failure.
+(define (debug-unordered-take-status!
+  [formatter : (&mut formatter Formatter)]
+  [status : (&mut status i64)]) : String
+  (when
+    (!= formatter.status 0)
+    (when (= (deref status) 0) (set! (deref status) formatter.status))
+    (set! formatter.status 0))
+  "")
+
+;: Write one pre-rendered entry with the builder's punctuation and layout.
+;: A nonempty `key` is a map key followed by `": "`; set entries pass "".
+(define (debug-unordered-emit-entry!
+  [state : (&mut builder (DebugBuilderState sink))]
+  [key : String]
+  [value : String]) : unit
+  (debug-builder-before! state)
+  (when
+    (> (string.string-length (& key)) 0)
+    (formatter-write-string! state.formatter key)
+    (formatter-write-string! state.formatter ": "))
+  (formatter-write-string! state.formatter value)
+  (debug-builder-after! state))
+
+;: Report the first child-hook error without writing any collection output.
+(define (debug-unordered-scan-failed
+  [sink : (&mut sink Formatter)]
+  [status : i64]) : FormatResult
+  (debug-note-result! sink (FormatErr status))
+  (FormatErr status))
+
+;: Emit `count` rendered key/value records as a map in `order`, the canonical
+;: record order from `stdlib.debug_unordered.record-order`.
+(define (debug-unordered-finish-map!
+  [sink : (&mut sink Formatter)]
+  [context : DebugContext]
+  [fragments : (__tl_dyn-array String)]
+  [order : (__tl_dyn-array i64)]
+  [count : i64]
+  [status : i64]) : FormatResult
+  (if (!= status 0)
+    (debug-unordered-scan-failed sink status)
+    (let
+      [builder (debug-map sink context)]
+      [i : i64 0]
+      (while (< i count)
+        (let
+          [record : i64 (array-ref order i)]
+          (debug-unordered-emit-entry!
+            (debug-map-state (&mut builder))
+            (replace! (array-ref fragments (* record 2)) "")
+            (replace! (array-ref fragments (+ (* record 2) 1)) "")))
+        (set! i (+ i 1)))
+      (debug-map-finish builder))))
+
+;: Emit `count` rendered values as a set in `order`, the canonical record
+;: order from `stdlib.debug_unordered.record-order`.
+(define (debug-unordered-finish-set!
+  [sink : (&mut sink Formatter)]
+  [context : DebugContext]
+  [fragments : (__tl_dyn-array String)]
+  [order : (__tl_dyn-array i64)]
+  [count : i64]
+  [status : i64]) : FormatResult
+  (if (!= status 0)
+    (debug-unordered-scan-failed sink status)
+    (let
+      [builder (debug-set sink context)]
+      [i : i64 0]
+      (while (< i count)
+        (debug-unordered-emit-entry!
+          (debug-set-state (&mut builder))
+          ""
+          (replace! (array-ref fragments (array-ref order i)) ""))
+        (set! i (+ i 1)))
+      (debug-set-finish builder))))
 
 ;: Invoke a classified owner hook or diagnose its canonical signature.
 (defmacro (debug-owner-dispatch!

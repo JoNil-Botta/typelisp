@@ -107,18 +107,9 @@
       (+= index 1))
     matches))
 
-;; The model stored in the envelope. A short model, a code length outside 1..15
-;; or a Kraft sum over one is a malformed payload, so the bounds are checked
-;; before any symbol is decoded with it.
-(define (compiler-embedded-stdlib-tlci-codec-model
-  [payload : (& payload (__tl_dyn-array u8))]) : ResultCompilerEmbeddedStdlibTlciCodecModel
-  (when
-    (<
-      (array-length payload)
-      (+
-        (compiler-embedded-stdlib-tlci-codec-model-start)
-        (compiler-embedded-stdlib-tlci-codec-model-bytes)))
-    (return (Err "embedded stdlib tlci codec: truncated model")))
+;; The stored model's code lengths, unpacked without checking them.
+(define (compiler-embedded-stdlib-tlci-codec-model-lengths
+  [payload : (& payload (__tl_dyn-array u8))]) : (__tl_dyn-array i64)
   (let
     [count : i64 (lzss.compiler-lzss-model-spec-bytes)]
     [start : i64 (compiler-embedded-stdlib-tlci-codec-model-start)]
@@ -132,6 +123,23 @@
           (< (+ index 1) count)
           (set! (array-ref lengths (+ index 1)) (shr packed 4))))
       (set! index (+ index 2)))
+    lengths))
+
+;; The model stored in the envelope. A short model, a code length outside 1..15
+;; or a Kraft sum over one is a malformed payload, so the bounds are checked
+;; before any symbol is decoded with it.
+(define (compiler-embedded-stdlib-tlci-codec-model
+  [payload : (& payload (__tl_dyn-array u8))]) : ResultCompilerEmbeddedStdlibTlciCodecModel
+  (when
+    (<
+      (array-length payload)
+      (+
+        (compiler-embedded-stdlib-tlci-codec-model-start)
+        (compiler-embedded-stdlib-tlci-codec-model-bytes)))
+    (return (Err "embedded stdlib tlci codec: truncated model")))
+  (let
+    [lengths : (__tl_dyn-array i64)
+      (compiler-embedded-stdlib-tlci-codec-model-lengths payload)]
     (match (lzss.compiler-lzss-model-check (& lengths))
       [(lzss.CompilerLzssCheck.Err message) (Err message)]
       [(lzss.CompilerLzssCheck.Ok _)

@@ -219,10 +219,7 @@
           prev-ok
           (or
             (lexer.is-digit c)
-            (and
-              (= c '-')
-              (< (+ start 1) n)
-              (lexer.is-digit (string.string-ref source (+ start 1))))))))))
+            (and (= c '-') (lexer.negative-number-start? source start n))))))))
 
 (define (doc-html-syntax-valid-escape-end
   [source : (& source str)]

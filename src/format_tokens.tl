@@ -7,7 +7,6 @@
 (import compiler_owned_view as owned_view)
 (import stdlib.str_cat_runtime as str_cat)
 (import stdlib.string)
-(import stdlib.result)
 (import lex as lexer)
 (import source_text_core as source_text)
 
@@ -39,8 +38,6 @@
   (message String)
   (span FormatSourceSpan))
 
-(import (result.result i64 FormatSourceError) as result_fmt_i64)
-
 (defstruct FormatTokenStream
   (source String)
   (tokens (__tl_dyn-array FormatToken))
@@ -54,12 +51,6 @@
 (defenum ResultFormatTokenStream
   (:must-use)
   (Ok FormatTokenStream)
-  (Err FormatSourceError))
-
-(defenum ResultFmtMaybeCharEnd
-  (:must-use)
-  (No)
-  (Ok i64)
   (Err FormatSourceError))
 
 (define (fmt-tag-lparen)
@@ -197,14 +188,6 @@
   (:cold) : i64
   stream.count)
 
-(define (format-source-error-span [err : (& FormatSourceError)])
-  (:cold) : FormatSourceSpan
-  (FormatSourceSpan
-    err.span.start-line
-    err.span.start-col
-    err.span.end-line
-    err.span.end-col))
-
 (define (fmt-source-position-at [src : (& src str)] [target : i64])
   (:cold) : FormatPosition
   (let
@@ -225,27 +208,6 @@
   (fmt-point-span
     (fmt-source-position-at stream.source (format-token-start stream idx))))
 
-(define (fmt-is-symbol-char [c : char])
-  (:cold) : bool
-  (or
-    (and (>= c 'A') (<= c 'Z'))
-    (and (>= c 'a') (<= c 'z'))
-    (lexer.is-digit c)
-    (= c '-')
-    (= c '+')
-    (= c '*')
-    (= c '/')
-    (= c '?')
-    (= c '!')
-    (= c '>')
-    (= c '<')
-    (= c '=')
-    (= c '_')
-    (= c '$')
-    (= c '.')
-    (= c '%')
-    (= c '&')))
-
 ;; Caller must prove `idx` is within the original source string bounds.
 (defmacro (fmt-source-byte-bounds-proven [data : Expr] [idx : Expr]) : char
   `(cast
@@ -253,89 +215,16 @@
       (ptr-read (ptr-offset ,data ,idx)))
     : char))
 
-;; --- char classification lookup table (lexer hot path) ----------------------
-;; The per-character scan loops (symbol and number scans, whitespace skipping,
-;; the main dispatch) would pay a real call per byte through `fmt-is-*`, which
-;; stay real function calls at every opt level. Precompute a 256-entry class
-;; table once per process and test membership with an inline array lookup.
-;; Bit 0 = whitespace, bit 1 = digit, bit 2 = symbol char, bit 3 = hex digit.
-(define fmt-char-class-table : (__tl_dyn-array i64)
-  (__tl_make-array i64 256))
-(define fmt-char-class-ready : bool
-  false)
+;; Byte classes from the lexer's table, as inline loads so the per-byte scans
+;; make no call. A symbol byte is the lexer's ordinary class: the formatter
+;; keeps `:` as its own token.
+(defmacro (fmt-byte-class? [c : Expr] [class : i64]) : bool
+  `(= (array-ref lexer.symbol-byte-table (cast ,c : i64)) (cast ,class : u8)))
 
-(define (fmt-char-class-init)
-  (:cold) : unit
-  (if fmt-char-class-ready
-    unit
-    (begin
-      (for [i (iterator.range 0 256)]
-        (let
-          [c : char (cast i : char)]
-          [mask : i64
-            (+
-              (if (lexer.is-space c)
-                1
-                0)
-              (+
-                (if (lexer.is-digit c)
-                  2
-                  0)
-                (+
-                  (if (fmt-is-symbol-char c)
-                    4
-                    0)
-                  (if (lexer.is-hex-digit c)
-                    8
-                    0))))]
-          (set! (array-ref fmt-char-class-table i) mask)))
-      (set! fmt-char-class-ready true))))
-
-;; Inline class test: no function call, just a table load and bit test.
-(defmacro (fmt-char-class? [c : Expr] [mask : i64]) : bool
-  `(not (= 0 (bit-and (array-ref fmt-char-class-table (cast ,c : i64)) ,mask))))
-
-(define (fmt-starts-number [data : (Ptr u8)] [i : i64] [n : i64])
-  (:cold) : bool
-  (let
-    [c : char (fmt-source-byte-bounds-proven data i)]
-    (if (fmt-char-class? c 2)
-      true
-      (if (= c '-')
-        (if (< (+ i 1) n)
-          (fmt-char-class? (fmt-source-byte-bounds-proven data (+ i 1)) 2)
-          false)
-        false))))
-
-(define (fmt-number-digits-start [data : (Ptr u8)] [start : i64])
-  (:cold) : i64
-  (if (= (fmt-source-byte-bounds-proven data start) '-')
-    (+ start 1)
-    start))
-
-(define (fmt-number-prefixed? [data : (Ptr u8)] [start : i64] [n : i64])
-  (:cold) : bool
-  (let
-    [digits-start : i64 (fmt-number-digits-start data start)]
-    (if (< (+ digits-start 1) n)
-      (if (= (fmt-source-byte-bounds-proven data digits-start) '0')
-        (let
-          [prefix : char
-            (fmt-source-byte-bounds-proven data (+ digits-start 1))]
-          (or (= prefix 'x') (= prefix 'X') (= prefix 'b') (= prefix 'B')))
-        false)
-      false)))
-
-(define (fmt-number-prefix-base [data : (Ptr u8)] [start : i64])
-  (:cold) : i64
-  (let
-    [prefix : char
-      (fmt-source-byte-bounds-proven
-        data
-        (+ (fmt-number-digits-start data start) 1))]
-    (if (or (= prefix 'x') (= prefix 'X'))
-      16
-      2)))
+;; A lexer diagnostic, as the formatter names it.
+(define (fmt-lexer-error [src : (& src str)] [idx : i64] [message : String])
+  (:cold) : FormatSourceError
+  (fmt-source-error-at src idx (str_cat.str-cat "format " message)))
 
 (define (fmt-starts-ellipsis [data : (Ptr u8)] [i : i64] [n : i64])
   (:cold) : bool
@@ -345,262 +234,15 @@
     (= (fmt-source-byte-bounds-proven data (+ i 1)) '.')
     (= (fmt-source-byte-bounds-proven data (+ i 2)) '.')))
 
-(define (fmt-scan-based-int-end
-  [data : (Ptr u8)]
-  [start : i64]
-  [n : i64]
-  [base : i64])
-  (:cold) : i64
-  (let
-    [j : i64 start]
-    [keep : bool true]
-    (while keep
-      (if (< j n)
-        (let
-          [c : char (fmt-source-byte-bounds-proven data j)]
-          (if (if (= base 16)
-            (fmt-char-class? c 8)
-            (or (= c '0') (= c '1')))
-            (+= j 1)
-            (set! keep false)))
-        (set! keep false)))
-    j))
-
-(define (fmt-scan-prefixed-number-end-result
-  [src : (& src str)]
-  [data : (Ptr u8)]
-  [start : i64]
-  [n : i64])
-  (:cold) : result_fmt_i64.Result
-  (let
-    [digits-start : i64 (fmt-number-digits-start data start)]
-    [base : i64 (fmt-number-prefix-base data start)]
-    [value-start : i64 (+ digits-start 2)]
-    [end : i64 (fmt-scan-based-int-end data value-start n base)]
-    (if (= end value-start)
-      (Err
-        (fmt-source-error-at
-          src
-          start
-          "format lexer: malformed integer literal"))
-      (if (if (< end n)
-        (fmt-char-class? (fmt-source-byte-bounds-proven data end) 4)
-        false)
-        (Err
-          (fmt-source-error-at
-            src
-            start
-            "format lexer: malformed integer literal"))
-        (Ok end)))))
-
-(define (fmt-scan-decimal-number-end [data : (Ptr u8)] [start : i64] [n : i64])
-  (:cold) : i64
-  (let
-    [j : i64 start]
-    [seen-dot : bool false]
-    [found : bool false]
-    [valid : bool true]
-    [keep : bool true]
-    (if (< j n)
-      (if (= (fmt-source-byte-bounds-proven data j) '-')
-        (+= j 1)
-        unit)
-      unit)
-    (while keep
-      (if (< j n)
-        (let
-          [c : char (fmt-source-byte-bounds-proven data j)]
-          (cond
-            [(and (= c '.') (not seen-dot))
-              (set! seen-dot true)
-              (+= j 1)]
-            [(or (fmt-char-class? c 2) (= c '_'))
-              (if (= c '_')
-                (set! valid false)
-                (if (and seen-dot (fmt-char-class? c 2))
-                  (set! found true)
-                  unit))
-              (+= j 1)]
-            [(and valid (or (not seen-dot) found) (or (= c 'e') (= c 'E')))
-              (let
-                [mark : i64 j]
-                [exp-digits : i64 (+ j 1)]
-                (if (< exp-digits n)
-                  (if (or
-                    (= (fmt-source-byte-bounds-proven data exp-digits) '+')
-                    (= (fmt-source-byte-bounds-proven data exp-digits) '-'))
-                    (+= exp-digits 1)
-                    unit)
-                  unit)
-                (if (< exp-digits n)
-                  (if (fmt-char-class?
-                    (fmt-source-byte-bounds-proven data exp-digits)
-                    2)
-                    (begin
-                      (while (and
-                        (< exp-digits n)
-                        (fmt-char-class?
-                          (fmt-source-byte-bounds-proven data exp-digits)
-                          2))
-                        (+= exp-digits 1))
-                      (set! j exp-digits)
-                      ;; A valid exponent terminates the numeric token;
-                      ;; any following dot/underscore is rejected by the
-                      ;; trailing-symbol guard rather than absorbed here.
-                      (set! keep false))
-                    (begin
-                      ;; Leave an invalid marker at the scan end so the
-                      ;; result wrapper can report the error at the
-                      ;; numeric token start.
-                      (set! j mark)
-                      (set! keep false)))
-                  (begin
-                    (set! j mark)
-                    (set! keep false))))]
-            [else (set! keep false)]))
-        (set! keep false)))
-    j))
-
-(define (fmt-scan-number-end-result
-  [src : (& src str)]
-  [data : (Ptr u8)]
-  [start : i64]
-  [n : i64])
-  (:cold) : result_fmt_i64.Result
-  (if (fmt-number-prefixed? data start n)
-    (fmt-scan-prefixed-number-end-result src data start n)
-    (let
-      [end : i64 (fmt-scan-decimal-number-end data start n)]
-      [malformed : bool
-        (if (< end n)
-          (fmt-char-class? (fmt-source-byte-bounds-proven data end) 4)
-          false)]
-      (if malformed
-        (Err
-          (fmt-source-error-at
-            src
-            start
-            (str_cat.str-cat
-              (string.substring "format lexer: malformed integer literal" 0 24)
-              "number"
-              (string.substring "format lexer: malformed integer literal" 31 8))))
-        (Ok end)))))
-
 (define (fmt-scan-symbol-end [data : (Ptr u8)] [start : i64] [n : i64])
   (:cold) : i64
   (let
     [j : i64 start]
-    [keep : bool true]
-    (while keep
-      (if (< j n)
-        (if (fmt-char-class? (fmt-source-byte-bounds-proven data j) 4)
-          (+= j 1)
-          (set! keep false))
-        (set! keep false)))
+    (while (and
+      (< j n)
+      (fmt-byte-class? (fmt-source-byte-bounds-proven data j) 1))
+      (+= j 1))
     j))
-
-(define (fmt-scan-comment-end [data : (Ptr u8)] [start : i64] [n : i64])
-  (:cold) : i64
-  (let
-    [j : i64 start]
-    [keep : bool true]
-    (while keep
-      (if (< j n)
-        (if (= (fmt-source-byte-bounds-proven data j) '\n')
-          (set! keep false)
-          (+= j 1))
-        (set! keep false)))
-    j))
-
-(define (fmt-scan-string-end-result
-  [src : (& src str)]
-  [data : (Ptr u8)]
-  [start : i64]
-  [n : i64])
-  (:cold) : result_fmt_i64.Result
-  (let
-    [j : i64 start]
-    [escaped : bool false]
-    [keep : bool true]
-    (while keep
-      (if (< j n)
-        (let
-          [c : char (fmt-source-byte-bounds-proven data j)]
-          (cond
-            [escaped
-              (set! escaped false)
-              (+= j 1)]
-            [(= c '\\')
-              (set! escaped true)
-              (+= j 1)]
-            [(= c '"')
-              (+= j 1)
-              (set! keep false)]
-            [else (+= j 1)]))
-        (return
-          (Err
-            (fmt-source-error-at
-              src
-              (- start 1)
-              "format lexer: unterminated string literal")))))
-    (Ok j)))
-
-(define (fmt-apostrophe-escape? [c : char])
-  (:cold) : bool
-  (or (= c 'n') (= c 't') (= c 'r') (= c '0') (= c '\\') (= c '\'')))
-
-(define (fmt-char-close-error
-  [src : (& src str)]
-  [data : (Ptr u8)]
-  [idx : i64]
-  [n : i64])
-  (:cold) : ResultFmtMaybeCharEnd
-  (if (< idx n)
-    (if (= (fmt-source-byte-bounds-proven data idx) '\'')
-      (Ok (+ idx 1))
-      (Err
-        (fmt-source-error-at src idx "format lexer: expected ' after character")))
-    (Err
-      (fmt-source-error-at
-        src
-        (- idx 1)
-        "format lexer: unterminated character literal"))))
-
-(define (fmt-scan-apostrophe-char-end-result
-  [src : (& src str)]
-  [data : (Ptr u8)]
-  [start : i64]
-  [n : i64])
-  (:cold) : ResultFmtMaybeCharEnd
-  (if (< (+ start 1) n)
-    (let
-      [payload : char (fmt-source-byte-bounds-proven data (+ start 1))]
-      (cond
-        [(= payload '\\')
-          (let
-            [esc-idx : i64 (+ start 2)]
-            (if (< esc-idx n)
-              (if (fmt-apostrophe-escape?
-                (fmt-source-byte-bounds-proven data esc-idx))
-                (fmt-char-close-error src data (+ start 3) n)
-                (Err
-                  (fmt-source-error-at
-                    src
-                    esc-idx
-                    "format lexer: unknown character escape")))
-              (Err
-                (fmt-source-error-at
-                  src
-                  start
-                  "format lexer: unterminated character literal"))))]
-        [(or (= payload '\'') (= payload '\n') (= payload '\r')) (No)]
-        [else
-          (if (< (+ start 2) n)
-            (if (= (fmt-source-byte-bounds-proven data (+ start 2)) '\'')
-              (Ok (+ start 3))
-              (No))
-            (No))]))
-    (No)))
 
 ;; Copy `count` token slots into a freshly sized array. The lexer sizes its
 ;; token buffers to an estimate of the token count and grows them by doubling
@@ -638,7 +280,7 @@
 (define (fmt-recovery-token-delimiter? [c : char])
   (:cold) : bool
   (or
-    (fmt-char-class? c 1)
+    (fmt-byte-class? c 3)
     (= c '(')
     (= c ')')
     (= c '[')
@@ -678,7 +320,6 @@
     [starts : (__tl_dyn-array i64) (__tl_make-array i64 cap)]
     [i : i64 0]
     [count : i64 0]
-    (fmt-char-class-init)
     (while (< i n)
       ;; Each iteration emits at most one token; keep one free slot.
       (if (>= count cap)
@@ -693,9 +334,9 @@
         [c : char (fmt-source-byte-bounds-proven data i)]
         [token : FormatToken
           (cond
-            [(fmt-char-class? c 1) (End)]
+            [(fmt-byte-class? c 3) (End)]
             [(= c ';')
-              (set! i (fmt-scan-comment-end data start n))
+              (set! i (lexer.scan-comment-end src start n))
               (Comment (string.substring src start (- i start)))]
             [(= c '(') (LParen)]
             [(= c ')') (RParen)]
@@ -703,13 +344,15 @@
             [(= c ']') (RBracket)]
             [(= c ':') (Colon)]
             [(= c '\'')
-              (match (fmt-scan-apostrophe-char-end-result src data start n)
+              (match (lexer.apostrophe-char-literal-result src start n)
                 [(No) (Quote)]
-                [(Ok end)
+                [(Ok _ end)
                   (set! i end)
                   (Char (string.substring src start (- end start)))]
-                [(Err err)
-                  (unless recover (return (Err err)))
+                [(Err message position)
+                  (unless
+                    recover
+                    (return (Err (fmt-lexer-error src position message))))
                   (Quote)])]
             [(= c '`') (Backtick)]
             [(fmt-starts-ellipsis data start n)
@@ -727,33 +370,45 @@
             [(= c '"')
               (set!
                 i
-                (match (fmt-scan-string-end-result src data (+ start 1) n)
-                  [(Ok end)
-                    (match (lexer.string-literal-result
-                      src
-                      (+ start 1)
-                      (- end 1))
+                (match (lexer.scan-str-end-result src (+ start 1) n)
+                  [(Ok close)
+                    (match (lexer.string-literal-result src (+ start 1) close)
                       [(Ok _) unit]
                       [(Err message position)
                         (unless
                           recover
                           (return
                             (Err (fmt-source-error-at src position message))))])
-                    end]
-                  [(Err err)
-                    (unless recover (return (Err err)))
+                    (+ close 1)]
+                  [(Err _)
+                    (unless
+                      recover
+                      (return
+                        (Err
+                          (fmt-source-error-at
+                            src
+                            start
+                            "format lexer: unterminated string literal"))))
                     n]))
               (String (string.substring src start (- i start)))]
-            [(fmt-starts-number data start n)
+            ;; Most tokens are symbols that cannot begin a number.
+            [(=
+              (array-ref lexer.fast-symbol-start-table (cast c : i64))
+              (cast 1 : u8))
+              (set! i (fmt-scan-symbol-end data start n))
+              (Symbol (string.substring src start (- i start)))]
+            [(or (lexer.is-digit c) (lexer.negative-number-start? src start n))
               (set!
                 i
-                (match (fmt-scan-number-end-result src data start n)
+                (match (lexer.scan-number-end-result src start n)
                   [(Ok end) end]
-                  [(Err err)
-                    (unless recover (return (Err err)))
+                  [(Err message)
+                    (unless
+                      recover
+                      (return (Err (fmt-lexer-error src start message))))
                     (fmt-scan-recovery-token-end data start n)]))
               (Int (string.substring src start (- i start)))]
-            [(fmt-char-class? c 4)
+            [(fmt-byte-class? c 1)
               (set! i (fmt-scan-symbol-end data start n))
               (Symbol (string.substring src start (- i start)))]
             [else

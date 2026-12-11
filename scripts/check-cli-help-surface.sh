@@ -45,6 +45,7 @@ header header
 inspect inspect
 lint lint
 lsp lsp
+package_metadata metadata
 package_tree tree
 repl repl
 run run

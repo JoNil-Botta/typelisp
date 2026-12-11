@@ -1,0 +1,76 @@
+do none
+target -
+opt -
+
+# The error budget applies once to a root's parse and type errors in source
+# order (#11413).
+
+case max-errors-parse-at-limit
+cwd .
+sh { awk 'BEGIN {for (i=0;i<20;i++) printf "(define (f%d) : i64 missing_%d)\n", i, i}'; awk 'BEGIN {for (i=0;i<3;i++) print "(define)"}'; } > "{{dir}}/at-limit.tl"
+sh { awk 'BEGIN {for (i=0;i<2;i++) printf "(define (ok%d) : i64 0)\n", i}'; awk 'BEGIN {for (i=0;i<3;i++) print "(define)"}'; } > "{{dir}}/clean-then-limit.tl"
+step earlier-type-errors
+run check at-limit.tl --max-errors 3
+exit 1
+stderr count = 3 ^error\[E0201\]
+stderr not-contains E0103
+stderr count = 1 ^error\[E0900\]
+stderr contains error[E0900]: aborting after 3 errors; 20 later declarations were not checked
+step earlier-type-errors-json
+exec "{{compiler}}" check --message-format json at-limit.tl --max-errors 3 > "{{dir}}/at-limit-events"
+exit 1
+sh jq -es '[.[] | select(.kind=="diagnostic") | [.code, .primary.start.line]] == [["E0201",1],["E0201",2],["E0201",3]] and [.[] | select(.kind=="diagnostic-summary") | [.phase, .reported_errors, .budget, .truncated, .unchecked_declarations]] == [["typecheck",3,3,true,20]]' "{{dir}}/at-limit-events" >/dev/null
+step nothing-left-out
+run check clean-then-limit.tl --max-errors 3
+exit 1
+stderr count = 3 ^error\[E0103\]
+stderr not-contains E0900
+
+case max-errors-source-order
+cwd .
+sh { awk 'BEGIN {for (i=0;i<100;i++) printf "(define (f%d) : i64 missing_%d)\n", i, i}'; awk 'BEGIN {for (i=0;i<10;i++) print "(define)"}'; } > "{{dir}}/types-then-parse.tl"
+sh { awk 'BEGIN {for (i=0;i<45;i++) printf "(define (f%d) : i64 missing_%d)\n", i, i}'; awk 'BEGIN {for (i=0;i<10;i++) print "(define)"}'; } > "{{dir}}/fill-then-parse.tl"
+sh { awk 'BEGIN {for (i=0;i<10;i++) print "(define)"}'; awk 'BEGIN {for (i=0;i<100;i++) printf "(define (f%d) : i64 missing_%d)\n", i, i}'; } > "{{dir}}/parse-then-types.tl"
+step types-then-parse
+run check types-then-parse.tl
+exit 1
+stderr count = 50 ^error\[E0201\]
+stderr not-contains E0103
+stderr contains error[E0201]: typecheck: unbound name missing_49
+stderr not-contains missing_50
+stderr contains error[E0900]: aborting after 50 errors; 60 later declarations were not checked
+exec "{{compiler}}" check --message-format json types-then-parse.tl > "{{dir}}/types-then-parse-events"
+exit 1
+sh jq -es '[.[] | select(.kind=="diagnostic") | [.code, .primary.start.line]] == [range(1;51) | ["E0201", .]] and [.[] | select(.kind=="diagnostic-summary") | [.phase, .reported_errors, .unchecked_declarations]] == [["typecheck",50,60]]' "{{dir}}/types-then-parse-events" >/dev/null
+step fill-then-parse
+exec "{{compiler}}" check --message-format json fill-then-parse.tl > "{{dir}}/fill-then-parse-events"
+exit 1
+sh jq -es '[.[] | select(.kind=="diagnostic") | [.code, .primary.start.line]] == ([range(1;46) | ["E0201", .]] + [range(46;51) | ["E0103", .]]) and [.[] | select(.kind=="diagnostic-summary") | [.phase, .reported_errors, .unchecked_declarations]] == [["typecheck",50,5]]' "{{dir}}/fill-then-parse-events" >/dev/null
+run check fill-then-parse.tl
+exit 1
+stderr contains error[E0900]: aborting after 50 errors; 5 later declarations were not checked
+step parse-then-types
+exec "{{compiler}}" check --message-format json parse-then-types.tl > "{{dir}}/parse-then-types-events"
+exit 1
+sh jq -es '[.[] | select(.kind=="diagnostic") | [.code, .primary.start.line]] == ([range(1;11) | ["E0103", .]] + [range(11;51) | ["E0201", .]]) and [.[] | select(.kind=="diagnostic-summary") | [.phase, .reported_errors, .unchecked_declarations]] == [["typecheck",50,60]]' "{{dir}}/parse-then-types-events" >/dev/null
+
+# Exactly the limit with unchecked declarations after it keeps the trailer;
+# exactly the limit with nothing left out ends without one (#7784).
+case max-errors-exact-then-clean
+cwd .
+sh { awk 'BEGIN {for (i=0;i<50;i++) printf "(define (f%d) : i64 missing_%d)\n", i, i}'; awk 'BEGIN {for (i=0;i<2;i++) printf "(define (ok%d) : i64 0)\n", i}'; } > "{{dir}}/exact-then-clean.tl"
+sh awk 'BEGIN {for (i=0;i<50;i++) printf "(define (f%d) : i64 missing_%d)\n", i, i}' > "{{dir}}/exact.tl"
+step exact-then-clean
+run check exact-then-clean.tl
+exit 1
+stderr count = 50 ^error\[E0201\]
+stderr count = 1 ^error\[E0900\]
+stderr contains error[E0900]: aborting after 50 errors; 2 later declarations were not checked
+exec "{{compiler}}" check --message-format json exact-then-clean.tl > "{{dir}}/exact-then-clean-events"
+exit 1
+sh jq -es '[.[] | select(.kind=="diagnostic-summary") | [.phase, .reported_errors, .unchecked_declarations]] == [["typecheck",50,2]]' "{{dir}}/exact-then-clean-events" >/dev/null
+step exact
+run check exact.tl
+exit 1
+stderr count = 50 ^error\[E0201\]
+stderr not-contains E0900

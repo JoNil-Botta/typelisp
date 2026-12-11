@@ -1,38 +1,12 @@
 shared	linux
 blocked-call-closure	function:stdlib.debug_unordered/compare-bytes	unknown
-blocked-call-closure	function:stdlib.debug_unordered/emit-entry!	unknown
-blocked-call-closure	function:stdlib.debug_unordered/finish-map!	unknown
-blocked-call-closure	function:stdlib.debug_unordered/finish-set!	unknown
 blocked-call-closure	function:stdlib.debug_unordered/record-less?	unknown
 blocked-call-closure	function:stdlib.debug_unordered/record-order	unknown
-call	function:stdlib.debug_unordered/emit-entry!	function:stdlib.format/debug-builder-after!
-call	function:stdlib.debug_unordered/emit-entry!	function:stdlib.format/debug-builder-before!
-call	function:stdlib.debug_unordered/emit-entry!	function:stdlib.format/formatter-write-string!
-call	function:stdlib.debug_unordered/emit-entry!	function:stdlib.string/string-length
-call	function:stdlib.debug_unordered/finish-map!	function:stdlib.debug_unordered/emit-entry!
-call	function:stdlib.debug_unordered/finish-map!	function:stdlib.debug_unordered/record-order
-call	function:stdlib.debug_unordered/finish-map!	function:stdlib.debug_unordered/scan-failed
-call	function:stdlib.debug_unordered/finish-map!	function:stdlib.format/debug-map
-call	function:stdlib.debug_unordered/finish-map!	function:stdlib.format/debug-map-finish
-call	function:stdlib.debug_unordered/finish-map!	function:stdlib.format/debug-map-state
-call	function:stdlib.debug_unordered/finish-set!	function:stdlib.debug_unordered/emit-entry!
-call	function:stdlib.debug_unordered/finish-set!	function:stdlib.debug_unordered/record-order
-call	function:stdlib.debug_unordered/finish-set!	function:stdlib.debug_unordered/scan-failed
-call	function:stdlib.debug_unordered/finish-set!	function:stdlib.format/debug-set
-call	function:stdlib.debug_unordered/finish-set!	function:stdlib.format/debug-set-finish
-call	function:stdlib.debug_unordered/finish-set!	function:stdlib.format/debug-set-state
 call	function:stdlib.debug_unordered/record-less?	function:stdlib.debug_unordered/compare-bytes
 call	function:stdlib.debug_unordered/record-order	function:stdlib.debug_unordered/record-less?
-call	function:stdlib.debug_unordered/scan-failed	function:stdlib.format/debug-note-result!
-decl	function:stdlib.debug_unordered/compare-bytes	function	stdlib/debug_unordered.tl	48	3	ordinary	-	-	-
-decl	function:stdlib.debug_unordered/emit-entry!	function	stdlib/debug_unordered.tl	0	0	ordinary	-	-	-
-decl	function:stdlib.debug_unordered/entry-context	function	stdlib/debug_unordered.tl	29	3	ordinary	-	-	-
-decl	function:stdlib.debug_unordered/finish-map!	function	stdlib/debug_unordered.tl	202	3	ordinary	-	-	-
-decl	function:stdlib.debug_unordered/finish-set!	function	stdlib/debug_unordered.tl	225	3	ordinary	-	-	-
-decl	function:stdlib.debug_unordered/record-less?	function	stdlib/debug_unordered.tl	81	3	ordinary	-	-	-
-decl	function:stdlib.debug_unordered/record-order	function	stdlib/debug_unordered.tl	99	3	ordinary	-	-	-
-decl	function:stdlib.debug_unordered/scan-failed	function	stdlib/debug_unordered.tl	0	0	ordinary	-	-	-
-decl	function:stdlib.debug_unordered/take-status!	function	stdlib/debug_unordered.tl	0	0	ordinary	-	-	-
+decl	function:stdlib.debug_unordered/compare-bytes	function	stdlib/debug_unordered.tl	18	3	ordinary	-	-	-
+decl	function:stdlib.debug_unordered/record-less?	function	stdlib/debug_unordered.tl	51	3	ordinary	-	-	-
+decl	function:stdlib.debug_unordered/record-order	function	stdlib/debug_unordered.tl	69	3	ordinary	-	-	-
 operation	function:stdlib.debug_unordered/compare-bytes	surface:!=
 operation	function:stdlib.debug_unordered/compare-bytes	surface:+
 operation	function:stdlib.debug_unordered/compare-bytes	surface:<
@@ -44,27 +18,6 @@ operation	function:stdlib.debug_unordered/compare-bytes	surface:if
 operation	function:stdlib.debug_unordered/compare-bytes	surface:string-length
 operation	function:stdlib.debug_unordered/compare-bytes	surface:string-ref
 operation	function:stdlib.debug_unordered/compare-bytes	surface:while
-operation	function:stdlib.debug_unordered/emit-entry!	surface:>
-operation	function:stdlib.debug_unordered/emit-entry!	surface:begin
-operation	function:stdlib.debug_unordered/emit-entry!	surface:if
-operation	function:stdlib.debug_unordered/entry-context	surface:+
-operation	function:stdlib.debug_unordered/finish-map!	surface:!=
-operation	function:stdlib.debug_unordered/finish-map!	surface:*
-operation	function:stdlib.debug_unordered/finish-map!	surface:+
-operation	function:stdlib.debug_unordered/finish-map!	surface:<
-operation	function:stdlib.debug_unordered/finish-map!	surface:array-ref
-operation	function:stdlib.debug_unordered/finish-map!	surface:begin
-operation	function:stdlib.debug_unordered/finish-map!	surface:if
-operation	function:stdlib.debug_unordered/finish-map!	surface:replace!
-operation	function:stdlib.debug_unordered/finish-map!	surface:while
-operation	function:stdlib.debug_unordered/finish-set!	surface:!=
-operation	function:stdlib.debug_unordered/finish-set!	surface:+
-operation	function:stdlib.debug_unordered/finish-set!	surface:<
-operation	function:stdlib.debug_unordered/finish-set!	surface:array-ref
-operation	function:stdlib.debug_unordered/finish-set!	surface:begin
-operation	function:stdlib.debug_unordered/finish-set!	surface:if
-operation	function:stdlib.debug_unordered/finish-set!	surface:replace!
-operation	function:stdlib.debug_unordered/finish-set!	surface:while
 operation	function:stdlib.debug_unordered/record-less?	surface:*
 operation	function:stdlib.debug_unordered/record-less?	surface:+
 operation	function:stdlib.debug_unordered/record-less?	surface:<
@@ -85,12 +38,6 @@ operation	function:stdlib.debug_unordered/record-order	surface:begin
 operation	function:stdlib.debug_unordered/record-order	surface:if
 operation	function:stdlib.debug_unordered/record-order	surface:not
 operation	function:stdlib.debug_unordered/record-order	surface:while
-operation	function:stdlib.debug_unordered/scan-failed	surface:begin
-operation	function:stdlib.debug_unordered/take-status!	surface:!=
-operation	function:stdlib.debug_unordered/take-status!	surface:=
-operation	function:stdlib.debug_unordered/take-status!	surface:__tl_box-take
-operation	function:stdlib.debug_unordered/take-status!	surface:begin
-operation	function:stdlib.debug_unordered/take-status!	surface:if
 reaches-operation	function:stdlib.debug_unordered/compare-bytes	surface:!=
 reaches-operation	function:stdlib.debug_unordered/compare-bytes	surface:+
 reaches-operation	function:stdlib.debug_unordered/compare-bytes	surface:<
@@ -102,60 +49,6 @@ reaches-operation	function:stdlib.debug_unordered/compare-bytes	surface:if
 reaches-operation	function:stdlib.debug_unordered/compare-bytes	surface:string-length
 reaches-operation	function:stdlib.debug_unordered/compare-bytes	surface:string-ref
 reaches-operation	function:stdlib.debug_unordered/compare-bytes	surface:while
-reaches-operation	function:stdlib.debug_unordered/emit-entry!	surface:!=
-reaches-operation	function:stdlib.debug_unordered/emit-entry!	surface:+
-reaches-operation	function:stdlib.debug_unordered/emit-entry!	surface:<
-reaches-operation	function:stdlib.debug_unordered/emit-entry!	surface:<=
-reaches-operation	function:stdlib.debug_unordered/emit-entry!	surface:=
-reaches-operation	function:stdlib.debug_unordered/emit-entry!	surface:>
-reaches-operation	function:stdlib.debug_unordered/emit-entry!	surface:__tl_box-take
-reaches-operation	function:stdlib.debug_unordered/emit-entry!	surface:__tl_string_length
-reaches-operation	function:stdlib.debug_unordered/emit-entry!	surface:begin
-reaches-operation	function:stdlib.debug_unordered/emit-entry!	surface:if
-reaches-operation	function:stdlib.debug_unordered/emit-entry!	surface:while
-reaches-operation	function:stdlib.debug_unordered/entry-context	surface:+
-reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:!=
-reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:*
-reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:+
-reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:-
-reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:<
-reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:<=
-reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:=
-reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:>
-reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:__tl_array-set!
-reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:__tl_box-take
-reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:__tl_make-array
-reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:__tl_string_length
-reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:array-ref
-reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:begin
-reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:cast
-reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:if
-reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:not
-reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:replace!
-reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:string-length
-reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:string-ref
-reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:while
-reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:!=
-reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:*
-reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:+
-reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:-
-reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:<
-reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:<=
-reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:=
-reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:>
-reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:__tl_array-set!
-reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:__tl_box-take
-reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:__tl_make-array
-reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:__tl_string_length
-reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:array-ref
-reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:begin
-reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:cast
-reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:if
-reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:not
-reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:replace!
-reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:string-length
-reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:string-ref
-reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:while
 reaches-operation	function:stdlib.debug_unordered/record-less?	surface:!=
 reaches-operation	function:stdlib.debug_unordered/record-less?	surface:*
 reaches-operation	function:stdlib.debug_unordered/record-less?	surface:+
@@ -186,60 +79,20 @@ reaches-operation	function:stdlib.debug_unordered/record-order	surface:not
 reaches-operation	function:stdlib.debug_unordered/record-order	surface:string-length
 reaches-operation	function:stdlib.debug_unordered/record-order	surface:string-ref
 reaches-operation	function:stdlib.debug_unordered/record-order	surface:while
-reaches-operation	function:stdlib.debug_unordered/scan-failed	surface:=
-reaches-operation	function:stdlib.debug_unordered/scan-failed	surface:begin
-reaches-operation	function:stdlib.debug_unordered/scan-failed	surface:if
-reaches-operation	function:stdlib.debug_unordered/take-status!	surface:!=
-reaches-operation	function:stdlib.debug_unordered/take-status!	surface:=
-reaches-operation	function:stdlib.debug_unordered/take-status!	surface:__tl_box-take
-reaches-operation	function:stdlib.debug_unordered/take-status!	surface:begin
-reaches-operation	function:stdlib.debug_unordered/take-status!	surface:if
 scc	function:stdlib.debug_unordered/compare-bytes	function:stdlib.debug_unordered/compare-bytes
-scc	function:stdlib.debug_unordered/emit-entry!	function:stdlib.debug_unordered/emit-entry!
-scc	function:stdlib.debug_unordered/entry-context	function:stdlib.debug_unordered/entry-context
-scc	function:stdlib.debug_unordered/finish-map!	function:stdlib.debug_unordered/finish-map!
-scc	function:stdlib.debug_unordered/finish-set!	function:stdlib.debug_unordered/finish-set!
 scc	function:stdlib.debug_unordered/record-less?	function:stdlib.debug_unordered/record-less?
 scc	function:stdlib.debug_unordered/record-order	function:stdlib.debug_unordered/record-order
-scc	function:stdlib.debug_unordered/scan-failed	function:stdlib.debug_unordered/scan-failed
-scc	function:stdlib.debug_unordered/take-status!	function:stdlib.debug_unordered/take-status!
 unresolved-call	function:stdlib.debug_unordered/compare-bytes	function:stdlib.string/string-length
 unresolved-call	function:stdlib.debug_unordered/compare-bytes	function:stdlib.string/string-ref
 shared	windows
 blocked-call-closure	function:stdlib.debug_unordered/compare-bytes	unknown
-blocked-call-closure	function:stdlib.debug_unordered/emit-entry!	unknown
-blocked-call-closure	function:stdlib.debug_unordered/finish-map!	unknown
-blocked-call-closure	function:stdlib.debug_unordered/finish-set!	unknown
 blocked-call-closure	function:stdlib.debug_unordered/record-less?	unknown
 blocked-call-closure	function:stdlib.debug_unordered/record-order	unknown
-call	function:stdlib.debug_unordered/emit-entry!	function:stdlib.format/debug-builder-after!
-call	function:stdlib.debug_unordered/emit-entry!	function:stdlib.format/debug-builder-before!
-call	function:stdlib.debug_unordered/emit-entry!	function:stdlib.format/formatter-write-string!
-call	function:stdlib.debug_unordered/emit-entry!	function:stdlib.string/string-length
-call	function:stdlib.debug_unordered/finish-map!	function:stdlib.debug_unordered/emit-entry!
-call	function:stdlib.debug_unordered/finish-map!	function:stdlib.debug_unordered/record-order
-call	function:stdlib.debug_unordered/finish-map!	function:stdlib.debug_unordered/scan-failed
-call	function:stdlib.debug_unordered/finish-map!	function:stdlib.format/debug-map
-call	function:stdlib.debug_unordered/finish-map!	function:stdlib.format/debug-map-finish
-call	function:stdlib.debug_unordered/finish-map!	function:stdlib.format/debug-map-state
-call	function:stdlib.debug_unordered/finish-set!	function:stdlib.debug_unordered/emit-entry!
-call	function:stdlib.debug_unordered/finish-set!	function:stdlib.debug_unordered/record-order
-call	function:stdlib.debug_unordered/finish-set!	function:stdlib.debug_unordered/scan-failed
-call	function:stdlib.debug_unordered/finish-set!	function:stdlib.format/debug-set
-call	function:stdlib.debug_unordered/finish-set!	function:stdlib.format/debug-set-finish
-call	function:stdlib.debug_unordered/finish-set!	function:stdlib.format/debug-set-state
 call	function:stdlib.debug_unordered/record-less?	function:stdlib.debug_unordered/compare-bytes
 call	function:stdlib.debug_unordered/record-order	function:stdlib.debug_unordered/record-less?
-call	function:stdlib.debug_unordered/scan-failed	function:stdlib.format/debug-note-result!
-decl	function:stdlib.debug_unordered/compare-bytes	function	stdlib/debug_unordered.tl	48	3	ordinary	-	-	-
-decl	function:stdlib.debug_unordered/emit-entry!	function	stdlib/debug_unordered.tl	0	0	ordinary	-	-	-
-decl	function:stdlib.debug_unordered/entry-context	function	stdlib/debug_unordered.tl	29	3	ordinary	-	-	-
-decl	function:stdlib.debug_unordered/finish-map!	function	stdlib/debug_unordered.tl	202	3	ordinary	-	-	-
-decl	function:stdlib.debug_unordered/finish-set!	function	stdlib/debug_unordered.tl	225	3	ordinary	-	-	-
-decl	function:stdlib.debug_unordered/record-less?	function	stdlib/debug_unordered.tl	81	3	ordinary	-	-	-
-decl	function:stdlib.debug_unordered/record-order	function	stdlib/debug_unordered.tl	99	3	ordinary	-	-	-
-decl	function:stdlib.debug_unordered/scan-failed	function	stdlib/debug_unordered.tl	0	0	ordinary	-	-	-
-decl	function:stdlib.debug_unordered/take-status!	function	stdlib/debug_unordered.tl	0	0	ordinary	-	-	-
+decl	function:stdlib.debug_unordered/compare-bytes	function	stdlib/debug_unordered.tl	18	3	ordinary	-	-	-
+decl	function:stdlib.debug_unordered/record-less?	function	stdlib/debug_unordered.tl	51	3	ordinary	-	-	-
+decl	function:stdlib.debug_unordered/record-order	function	stdlib/debug_unordered.tl	69	3	ordinary	-	-	-
 operation	function:stdlib.debug_unordered/compare-bytes	surface:!=
 operation	function:stdlib.debug_unordered/compare-bytes	surface:+
 operation	function:stdlib.debug_unordered/compare-bytes	surface:<
@@ -251,27 +104,6 @@ operation	function:stdlib.debug_unordered/compare-bytes	surface:if
 operation	function:stdlib.debug_unordered/compare-bytes	surface:string-length
 operation	function:stdlib.debug_unordered/compare-bytes	surface:string-ref
 operation	function:stdlib.debug_unordered/compare-bytes	surface:while
-operation	function:stdlib.debug_unordered/emit-entry!	surface:>
-operation	function:stdlib.debug_unordered/emit-entry!	surface:begin
-operation	function:stdlib.debug_unordered/emit-entry!	surface:if
-operation	function:stdlib.debug_unordered/entry-context	surface:+
-operation	function:stdlib.debug_unordered/finish-map!	surface:!=
-operation	function:stdlib.debug_unordered/finish-map!	surface:*
-operation	function:stdlib.debug_unordered/finish-map!	surface:+
-operation	function:stdlib.debug_unordered/finish-map!	surface:<
-operation	function:stdlib.debug_unordered/finish-map!	surface:array-ref
-operation	function:stdlib.debug_unordered/finish-map!	surface:begin
-operation	function:stdlib.debug_unordered/finish-map!	surface:if
-operation	function:stdlib.debug_unordered/finish-map!	surface:replace!
-operation	function:stdlib.debug_unordered/finish-map!	surface:while
-operation	function:stdlib.debug_unordered/finish-set!	surface:!=
-operation	function:stdlib.debug_unordered/finish-set!	surface:+
-operation	function:stdlib.debug_unordered/finish-set!	surface:<
-operation	function:stdlib.debug_unordered/finish-set!	surface:array-ref
-operation	function:stdlib.debug_unordered/finish-set!	surface:begin
-operation	function:stdlib.debug_unordered/finish-set!	surface:if
-operation	function:stdlib.debug_unordered/finish-set!	surface:replace!
-operation	function:stdlib.debug_unordered/finish-set!	surface:while
 operation	function:stdlib.debug_unordered/record-less?	surface:*
 operation	function:stdlib.debug_unordered/record-less?	surface:+
 operation	function:stdlib.debug_unordered/record-less?	surface:<
@@ -292,12 +124,6 @@ operation	function:stdlib.debug_unordered/record-order	surface:begin
 operation	function:stdlib.debug_unordered/record-order	surface:if
 operation	function:stdlib.debug_unordered/record-order	surface:not
 operation	function:stdlib.debug_unordered/record-order	surface:while
-operation	function:stdlib.debug_unordered/scan-failed	surface:begin
-operation	function:stdlib.debug_unordered/take-status!	surface:!=
-operation	function:stdlib.debug_unordered/take-status!	surface:=
-operation	function:stdlib.debug_unordered/take-status!	surface:__tl_box-take
-operation	function:stdlib.debug_unordered/take-status!	surface:begin
-operation	function:stdlib.debug_unordered/take-status!	surface:if
 reaches-operation	function:stdlib.debug_unordered/compare-bytes	surface:!=
 reaches-operation	function:stdlib.debug_unordered/compare-bytes	surface:+
 reaches-operation	function:stdlib.debug_unordered/compare-bytes	surface:<
@@ -309,60 +135,6 @@ reaches-operation	function:stdlib.debug_unordered/compare-bytes	surface:if
 reaches-operation	function:stdlib.debug_unordered/compare-bytes	surface:string-length
 reaches-operation	function:stdlib.debug_unordered/compare-bytes	surface:string-ref
 reaches-operation	function:stdlib.debug_unordered/compare-bytes	surface:while
-reaches-operation	function:stdlib.debug_unordered/emit-entry!	surface:!=
-reaches-operation	function:stdlib.debug_unordered/emit-entry!	surface:+
-reaches-operation	function:stdlib.debug_unordered/emit-entry!	surface:<
-reaches-operation	function:stdlib.debug_unordered/emit-entry!	surface:<=
-reaches-operation	function:stdlib.debug_unordered/emit-entry!	surface:=
-reaches-operation	function:stdlib.debug_unordered/emit-entry!	surface:>
-reaches-operation	function:stdlib.debug_unordered/emit-entry!	surface:__tl_box-take
-reaches-operation	function:stdlib.debug_unordered/emit-entry!	surface:__tl_string_length
-reaches-operation	function:stdlib.debug_unordered/emit-entry!	surface:begin
-reaches-operation	function:stdlib.debug_unordered/emit-entry!	surface:if
-reaches-operation	function:stdlib.debug_unordered/emit-entry!	surface:while
-reaches-operation	function:stdlib.debug_unordered/entry-context	surface:+
-reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:!=
-reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:*
-reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:+
-reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:-
-reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:<
-reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:<=
-reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:=
-reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:>
-reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:__tl_array-set!
-reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:__tl_box-take
-reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:__tl_make-array
-reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:__tl_string_length
-reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:array-ref
-reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:begin
-reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:cast
-reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:if
-reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:not
-reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:replace!
-reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:string-length
-reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:string-ref
-reaches-operation	function:stdlib.debug_unordered/finish-map!	surface:while
-reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:!=
-reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:*
-reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:+
-reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:-
-reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:<
-reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:<=
-reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:=
-reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:>
-reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:__tl_array-set!
-reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:__tl_box-take
-reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:__tl_make-array
-reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:__tl_string_length
-reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:array-ref
-reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:begin
-reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:cast
-reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:if
-reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:not
-reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:replace!
-reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:string-length
-reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:string-ref
-reaches-operation	function:stdlib.debug_unordered/finish-set!	surface:while
 reaches-operation	function:stdlib.debug_unordered/record-less?	surface:!=
 reaches-operation	function:stdlib.debug_unordered/record-less?	surface:*
 reaches-operation	function:stdlib.debug_unordered/record-less?	surface:+
@@ -393,22 +165,8 @@ reaches-operation	function:stdlib.debug_unordered/record-order	surface:not
 reaches-operation	function:stdlib.debug_unordered/record-order	surface:string-length
 reaches-operation	function:stdlib.debug_unordered/record-order	surface:string-ref
 reaches-operation	function:stdlib.debug_unordered/record-order	surface:while
-reaches-operation	function:stdlib.debug_unordered/scan-failed	surface:=
-reaches-operation	function:stdlib.debug_unordered/scan-failed	surface:begin
-reaches-operation	function:stdlib.debug_unordered/scan-failed	surface:if
-reaches-operation	function:stdlib.debug_unordered/take-status!	surface:!=
-reaches-operation	function:stdlib.debug_unordered/take-status!	surface:=
-reaches-operation	function:stdlib.debug_unordered/take-status!	surface:__tl_box-take
-reaches-operation	function:stdlib.debug_unordered/take-status!	surface:begin
-reaches-operation	function:stdlib.debug_unordered/take-status!	surface:if
 scc	function:stdlib.debug_unordered/compare-bytes	function:stdlib.debug_unordered/compare-bytes
-scc	function:stdlib.debug_unordered/emit-entry!	function:stdlib.debug_unordered/emit-entry!
-scc	function:stdlib.debug_unordered/entry-context	function:stdlib.debug_unordered/entry-context
-scc	function:stdlib.debug_unordered/finish-map!	function:stdlib.debug_unordered/finish-map!
-scc	function:stdlib.debug_unordered/finish-set!	function:stdlib.debug_unordered/finish-set!
 scc	function:stdlib.debug_unordered/record-less?	function:stdlib.debug_unordered/record-less?
 scc	function:stdlib.debug_unordered/record-order	function:stdlib.debug_unordered/record-order
-scc	function:stdlib.debug_unordered/scan-failed	function:stdlib.debug_unordered/scan-failed
-scc	function:stdlib.debug_unordered/take-status!	function:stdlib.debug_unordered/take-status!
 unresolved-call	function:stdlib.debug_unordered/compare-bytes	function:stdlib.string/string-length
 unresolved-call	function:stdlib.debug_unordered/compare-bytes	function:stdlib.string/string-ref

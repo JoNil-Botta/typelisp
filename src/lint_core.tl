@@ -663,10 +663,6 @@
   (No)
   (Some LintFinding))
 
-(define (lint-findings-slots [items : LintFindings]) : (__tl_dyn-array
-    LintFinding)
-  items.slots)
-
 ;: Number of live findings in `items`.
 (define (lint-findings-count [items : LintFindings]) : i64
   items.len)
@@ -5678,7 +5674,7 @@
         (match (lexer.apostrophe-char-literal-result source idx n)
           [(Ok _ end) end]
           [(No) idx]
-          [(Err _) idx])]
+          [(Err _ _) idx])]
       [else idx])))
 
 ;; Whether `idx` lies inside a comment or a literal that starts on its line.

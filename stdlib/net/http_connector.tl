@@ -672,9 +672,15 @@
 (define (connected-stream-destination-key
   [stream : (& HttpConnectedStream)]
   [target : (& bytes)]) : String
+  (transport-destination-key (& stream.identity) target))
+
+;: The same attestation for a connection of `identity`, such as a pool lease.
+(define (transport-destination-key
+  [identity : (& HttpTransportIdentity)]
+  [target : (& bytes)]) : String
   (if (origin-form-target-valid? target)
     (str_cat.str-cat
-      (transport-identity-origin-key (& stream.identity))
+      (transport-identity-origin-key identity)
       (byte_buf.bytes-to-string target))
     ""))
 

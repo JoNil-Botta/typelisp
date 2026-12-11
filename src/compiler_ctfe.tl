@@ -6489,7 +6489,10 @@
     (let
       [type-arg : ast.AstExpr (ctfe-expr-arg args 0 env)]
       [field-arg : ast.AstExpr (ctfe-expr-arg args 1 env)]
-      (match (compiler-ctfe-eval (& type-arg) env fuel)
+      (match (compiler-ctfe-eval-id
+        (ast.ast-expr-list-get (& args) 0 0)
+        env
+        fuel)
         [(Err d) (Err d)]
         [(Ok value arg-fuel)
           (ctfe-eval-offset-value
@@ -7348,7 +7351,7 @@
   (if (= args.len 1)
     (match (match kind
       [(IntLeaf) (ctfe-eval-i64-param (& (ctfe-expr-arg args 0 env)) env fuel)]
-      [_ (compiler-ctfe-eval (& (ctfe-expr-arg args 0 env)) env fuel)])
+      [_ (compiler-ctfe-eval-id (ast.ast-expr-list-get (& args) 0 0) env fuel)])
       [(Ok value next-fuel)
         (ctfe-eval-syntax-leaf kind value env expr next-fuel)]
       [(Err diag) (Err diag)])
@@ -7389,7 +7392,10 @@
   (if (= args.len 1)
     (let
       [arg : ast.AstExpr (ctfe-expr-arg args 0 env)]
-      (match (compiler-ctfe-eval (& arg) env fuel)
+      (match (compiler-ctfe-eval-id
+        (ast.ast-expr-list-get (& args) 0 0)
+        env
+        fuel)
         [(Ok value arg-fuel)
           (match value
             [(String text string-id)
@@ -7435,7 +7441,10 @@
   (if (= args.len 1)
     (let
       [arg : ast.AstExpr (ctfe-expr-arg args 0 env)]
-      (match (compiler-ctfe-eval (& arg) env fuel)
+      (match (compiler-ctfe-eval-id
+        (ast.ast-expr-list-get (& args) 0 0)
+        env
+        fuel)
         [(Ok value arg-fuel)
           (match (ctfe-value-reference-name-id
             (ctfe-env-source-names env)
@@ -7980,9 +7989,11 @@
   [fuel : i64]) : ResultCtfe
   (if (= args.len 2)
     (let
-      [module-arg : ast.AstExpr (ctfe-expr-arg args 0 env)]
       [name-arg : ast.AstExpr (ctfe-expr-arg args 1 env)]
-      (match (compiler-ctfe-eval (& module-arg) env fuel)
+      (match (compiler-ctfe-eval-id
+        (ast.ast-expr-list-get (& args) 0 0)
+        env
+        fuel)
         [(Err d) (Err d)]
         [(Ok module-value module-fuel)
           (let
@@ -8126,9 +8137,11 @@
   [fuel : i64]) : ResultCtfe
   (if (= args.len 2)
     (let
-      [module-arg : ast.AstExpr (ctfe-expr-arg args 0 env)]
       [name-arg : ast.AstExpr (ctfe-expr-arg args 1 env)]
-      (match (compiler-ctfe-eval (& module-arg) env fuel)
+      (match (compiler-ctfe-eval-id
+        (ast.ast-expr-list-get (& args) 0 0)
+        env
+        fuel)
         [(Err d) (Err d)]
         [(Ok module-value module-fuel)
           (let
@@ -8169,34 +8182,34 @@
   [env : CtfeEnv]
   [fuel : i64]) : ResultCtfe
   (if (= args.len 2)
-    (let
-      [target-arg : ast.AstExpr (ctfe-expr-arg args 0 env)]
-      [field-arg : ast.AstExpr (ctfe-expr-arg args 1 env)]
-      (match (compiler-ctfe-eval (& target-arg) env fuel)
-        [(Ok target-val target-fuel)
-          (match target-val
-            [(Expr target-node _)
-              (match (compiler-ctfe-eval (& field-arg) env target-fuel)
-                [(Ok field-val field-fuel)
-                  (match (ctfe-value-field-name-id
-                    (ctfe-env-source-names env)
-                    (& field-val))
-                    [(Some field-id)
-                      (Ok
-                        (Expr
-                          (ast.ast-expr-struct-get-id-with-pools
-                            (ctfe-env-pools env)
-                            target-node
-                            field-id)
-                          (ctfe-untyped-expr-type))
-                        field-fuel)]
-                    [(None)
-                      (ctfe-eval-error
-                        expr
-                        "expr-struct-get field expects String")])]
-                [(Err diag) (Err diag)])]
-            [_ (ctfe-eval-error expr "expr-struct-get target expects Expr")])]
-        [(Err diag) (Err diag)]))
+    (match (compiler-ctfe-eval-id (ast.ast-expr-list-get (& args) 0 0) env fuel)
+      [(Ok target-val target-fuel)
+        (match target-val
+          [(Expr target-node _)
+            (match (compiler-ctfe-eval-id
+              (ast.ast-expr-list-get (& args) 1 0)
+              env
+              target-fuel)
+              [(Ok field-val field-fuel)
+                (match (ctfe-value-field-name-id
+                  (ctfe-env-source-names env)
+                  (& field-val))
+                  [(Some field-id)
+                    (Ok
+                      (Expr
+                        (ast.ast-expr-struct-get-id-with-pools
+                          (ctfe-env-pools env)
+                          target-node
+                          field-id)
+                        (ctfe-untyped-expr-type))
+                      field-fuel)]
+                  [(None)
+                    (ctfe-eval-error
+                      expr
+                      "expr-struct-get field expects String")])]
+              [(Err diag) (Err diag)])]
+          [_ (ctfe-eval-error expr "expr-struct-get target expects Expr")])]
+      [(Err diag) (Err diag)])
     (ctfe-eval-error expr "expr-struct-get expects exactly two args")))
 
 ;; `(expr-tuple-ref target index)` builds a tuple-ref Expr whose index is
@@ -8208,9 +8221,11 @@
   [fuel : i64]) : ResultCtfe
   (if (= args.len 2)
     (let
-      [target-arg : ast.AstExpr (ctfe-expr-arg args 0 env)]
       [index-arg : ast.AstExpr (ctfe-expr-arg args 1 env)]
-      (match (compiler-ctfe-eval (& target-arg) env fuel)
+      (match (compiler-ctfe-eval-id
+        (ast.ast-expr-list-get (& args) 0 0)
+        env
+        fuel)
         [(Ok target-val target-fuel)
           (match target-val
             [(Expr target-node _)
@@ -8257,7 +8272,6 @@
     (let
       [name-arg : ast.AstExpr (ctfe-expr-arg args 0 env)]
       [type-arg : ast.AstExpr (ctfe-expr-arg args 1 env)]
-      [body-arg : ast.AstExpr (ctfe-expr-arg args 2 env)]
       (match (ctfe-eval-syntax-name-arg
         (& name-arg)
         expr
@@ -8272,7 +8286,10 @@
             name-fuel
             "expr-lambda1")
             [(Ok parameter-type type-fuel)
-              (match (compiler-ctfe-eval (& body-arg) env type-fuel)
+              (match (compiler-ctfe-eval-id
+                (ast.ast-expr-list-get (& args) 2 0)
+                env
+                type-fuel)
                 [(Ok body-value body-fuel)
                   (let
                     [body-node : i64
@@ -8303,45 +8320,47 @@
   [env : CtfeEnv]
   [fuel : i64]) : ResultCtfe
   (if (= args.len 3)
-    (let
-      [target-arg : ast.AstExpr (ctfe-expr-arg args 0 env)]
-      [field-arg : ast.AstExpr (ctfe-expr-arg args 1 env)]
-      [value-arg : ast.AstExpr (ctfe-expr-arg args 2 env)]
-      (match (compiler-ctfe-eval (& target-arg) env fuel)
-        [(Ok target-val target-fuel)
-          (match target-val
-            [(Expr target-node _)
-              (match (compiler-ctfe-eval (& field-arg) env target-fuel)
-                [(Ok field-val field-fuel)
-                  (match (ctfe-value-field-name-id
-                    (ctfe-env-source-names env)
-                    (& field-val))
-                    [(Some field-id)
-                      (match (compiler-ctfe-eval (& value-arg) env field-fuel)
-                        [(Ok value-val value-fuel)
-                          (match value-val
-                            [(Expr value-node _)
-                              (Ok
-                                (Expr
-                                  (ast.ast-expr-struct-set-id-with-pools
-                                    (ctfe-env-pools env)
-                                    target-node
-                                    field-id
-                                    value-node)
-                                  (Unit))
-                                value-fuel)]
-                            [_
-                              (ctfe-eval-error
-                                expr
-                                "expr-struct-set value expects Expr")])]
-                        [(Err diag) (Err diag)])]
-                    [(None)
-                      (ctfe-eval-error
-                        expr
-                        "expr-struct-set field expects String")])]
-                [(Err diag) (Err diag)])]
-            [_ (ctfe-eval-error expr "expr-struct-set target expects Expr")])]
-        [(Err diag) (Err diag)]))
+    (match (compiler-ctfe-eval-id (ast.ast-expr-list-get (& args) 0 0) env fuel)
+      [(Ok target-val target-fuel)
+        (match target-val
+          [(Expr target-node _)
+            (match (compiler-ctfe-eval-id
+              (ast.ast-expr-list-get (& args) 1 0)
+              env
+              target-fuel)
+              [(Ok field-val field-fuel)
+                (match (ctfe-value-field-name-id
+                  (ctfe-env-source-names env)
+                  (& field-val))
+                  [(Some field-id)
+                    (match (compiler-ctfe-eval-id
+                      (ast.ast-expr-list-get (& args) 2 0)
+                      env
+                      field-fuel)
+                      [(Ok value-val value-fuel)
+                        (match value-val
+                          [(Expr value-node _)
+                            (Ok
+                              (Expr
+                                (ast.ast-expr-struct-set-id-with-pools
+                                  (ctfe-env-pools env)
+                                  target-node
+                                  field-id
+                                  value-node)
+                                (Unit))
+                              value-fuel)]
+                          [_
+                            (ctfe-eval-error
+                              expr
+                              "expr-struct-set value expects Expr")])]
+                      [(Err diag) (Err diag)])]
+                  [(None)
+                    (ctfe-eval-error
+                      expr
+                      "expr-struct-set field expects String")])]
+              [(Err diag) (Err diag)])]
+          [_ (ctfe-eval-error expr "expr-struct-set target expects Expr")])]
+      [(Err diag) (Err diag)])
     (ctfe-eval-error expr "expr-struct-set expects exactly three args")))
 
 ;; `expr-borrow` and `expr-mut-borrow` build explicit inferred-lifetime borrow
@@ -8354,46 +8373,44 @@
   [env : CtfeEnv]
   [fuel : i64]) : ResultCtfe
   (if (= args.len 1)
-    (let
-      [place-arg : ast.AstExpr (ctfe-expr-arg args 0 env)]
-      (match (compiler-ctfe-eval (& place-arg) env fuel)
-        [(Ok place-value place-fuel)
-          (let
-            [place-node : i64
-              (ctfe-syntax-expr-value-node (& place-value) (& env))]
-            (if (>= place-node 0)
-              (match place-value
-                [(CapturedExpr _ _ place-pools)
-                  ;; A captured operand's own context owns the parent, as in
-                  ;; `expr-call`; an unrelated retained binding must not.
-                  (let
-                    [owner : ast.AstNodePoolContext
-                      (ctfe-list-builder-pools (& env) place-pools place-pools)]
-                    [node : i64
-                      (ast.ast-expr-borrow-with-pools
-                        owner
-                        mutable
-                        Inferred
-                        place-node)]
-                    (ctfe-list-builder-publish-pools! (& env) owner place-pools)
-                    (Ok
-                      (CapturedExpr node (ctfe-untyped-expr-type) owner)
-                      place-fuel))]
-                [_
+    (match (compiler-ctfe-eval-id (ast.ast-expr-list-get (& args) 0 0) env fuel)
+      [(Ok place-value place-fuel)
+        (let
+          [place-node : i64
+            (ctfe-syntax-expr-value-node (& place-value) (& env))]
+          (if (>= place-node 0)
+            (match place-value
+              [(CapturedExpr _ _ place-pools)
+                ;; A captured operand's own context owns the parent, as in
+                ;; `expr-call`; an unrelated retained binding must not.
+                (let
+                  [owner : ast.AstNodePoolContext
+                    (ctfe-list-builder-pools (& env) place-pools place-pools)]
+                  [node : i64
+                    (ast.ast-expr-borrow-with-pools
+                      owner
+                      mutable
+                      Inferred
+                      place-node)]
+                  (ctfe-list-builder-publish-pools! (& env) owner place-pools)
                   (Ok
-                    (ctfe-syntax-expr-value
-                      env
-                      (ast.ast-expr-borrow-with-pools
-                        (ctfe-env-syntax-pool-context-live env)
-                        mutable
-                        Inferred
-                        place-node)
-                      (ctfe-untyped-expr-type))
-                    place-fuel)])
-              (ctfe-eval-error
-                expr
-                (str_cat.str-cat builder-name " expects Expr"))))]
-        [(Err diag) (Err diag)]))
+                    (CapturedExpr node (ctfe-untyped-expr-type) owner)
+                    place-fuel))]
+              [_
+                (Ok
+                  (ctfe-syntax-expr-value
+                    env
+                    (ast.ast-expr-borrow-with-pools
+                      (ctfe-env-syntax-pool-context-live env)
+                      mutable
+                      Inferred
+                      place-node)
+                    (ctfe-untyped-expr-type))
+                  place-fuel)])
+            (ctfe-eval-error
+              expr
+              (str_cat.str-cat builder-name " expects Expr"))))]
+      [(Err diag) (Err diag)])
     (ctfe-eval-error
       expr
       (str_cat.str-cat builder-name " expects exactly one arg"))))
@@ -8407,47 +8424,47 @@
   [env : CtfeEnv]
   [fuel : i64]) : ResultCtfe
   (if (= args.len 2)
-    (let
-      [target-arg : ast.AstExpr (ctfe-expr-arg args 0 env)]
-      [index-arg : ast.AstExpr (ctfe-expr-arg args 1 env)]
-      (match (compiler-ctfe-eval (& target-arg) env fuel)
-        [(Ok target-value target-fuel)
-          (let
-            [target-node : i64
-              (ctfe-syntax-expr-value-node (& target-value) (& env))]
-            (if (>= target-node 0)
-              (match (compiler-ctfe-eval (& index-arg) env target-fuel)
-                [(Ok index-value index-fuel)
-                  (let
-                    [index-node : i64
-                      (ctfe-syntax-expr-value-node (& index-value) (& env))]
-                    (if (>= index-node 0)
-                      (Ok
-                        (ctfe-syntax-expr-value
-                          env
-                          (if replace?
-                            (ast.ast-expr-replace-with-pools
-                              (ctfe-env-pools env)
-                              target-node
-                              index-node)
-                            (ast.ast-expr-array-ref-with-pools
-                              (ctfe-env-pools env)
-                              target-node
-                              index-node))
-                          (ctfe-untyped-expr-type))
-                        index-fuel)
-                      (ctfe-eval-error
-                        expr
+    (match (compiler-ctfe-eval-id (ast.ast-expr-list-get (& args) 0 0) env fuel)
+      [(Ok target-value target-fuel)
+        (let
+          [target-node : i64
+            (ctfe-syntax-expr-value-node (& target-value) (& env))]
+          (if (>= target-node 0)
+            (match (compiler-ctfe-eval-id
+              (ast.ast-expr-list-get (& args) 1 0)
+              env
+              target-fuel)
+              [(Ok index-value index-fuel)
+                (let
+                  [index-node : i64
+                    (ctfe-syntax-expr-value-node (& index-value) (& env))]
+                  (if (>= index-node 0)
+                    (Ok
+                      (ctfe-syntax-expr-value
+                        env
                         (if replace?
-                          "expr-replace replacement expects Expr"
-                          "expr-array-ref index expects Expr"))))]
-                [(Err diag) (Err diag)])
-              (ctfe-eval-error
-                expr
-                (if replace?
-                  "expr-replace place expects Expr"
-                  "expr-array-ref target expects Expr"))))]
-        [(Err diag) (Err diag)]))
+                          (ast.ast-expr-replace-with-pools
+                            (ctfe-env-pools env)
+                            target-node
+                            index-node)
+                          (ast.ast-expr-array-ref-with-pools
+                            (ctfe-env-pools env)
+                            target-node
+                            index-node))
+                        (ctfe-untyped-expr-type))
+                      index-fuel)
+                    (ctfe-eval-error
+                      expr
+                      (if replace?
+                        "expr-replace replacement expects Expr"
+                        "expr-array-ref index expects Expr"))))]
+              [(Err diag) (Err diag)])
+            (ctfe-eval-error
+              expr
+              (if replace?
+                "expr-replace place expects Expr"
+                "expr-array-ref target expects Expr"))))]
+      [(Err diag) (Err diag)])
     (ctfe-eval-error
       expr
       (if replace?
@@ -8506,56 +8523,55 @@
   [env : CtfeEnv]
   [fuel : i64]) : ResultCtfe
   (if (= args.len 2)
-    (let
-      [head-arg : ast.AstExpr (ctfe-expr-arg args 0 env)]
-      [tail-arg : ast.AstExpr (ctfe-expr-arg args 1 env)]
-      (match (compiler-ctfe-eval (& head-arg) env fuel)
-        [(Ok head-value head-fuel)
-          (let
-            [head-pools : ast.AstNodePoolContext
-              (match (ctfe-value-syntax-pools (& head-value))
-                [(Some pools) pools]
-                [(None) (ctfe-env-pools env)])]
-            [head-node : i64
-              (ctfe-syntax-expr-value-node (& head-value) (& env))]
-            (if (>= head-node 0)
-              (match (compiler-ctfe-eval (& tail-arg) env head-fuel)
-                [(Ok tail-value tail-fuel)
-                  (match tail-value
-                    [(ExprList tail)
-                      (Ok
-                        (ExprList (ast.ast-expr-cons head-node (& tail)))
-                        tail-fuel)]
-                    [(CapturedExprList tail pools)
-                      ;; Child ids index one pool's storage. Expansion keeps
-                      ;; operands and generated syntax in one storage, so the
-                      ;; rejection guards internal callers rather than a
-                      ;; macro-visible rule.
-                      (if (ctfe-node-pools-share-storage? head-pools pools)
-                        (let
-                          [owner : ast.AstNodePoolContext
-                            (ctfe-list-builder-pools (& env) head-pools pools)]
-                          ;; Nothing is appended, but the result keeps the
-                          ;; tail's children live under the newest cursor.
-                          (ctfe-list-builder-publish-pools!
-                            (& env)
-                            owner
-                            head-pools)
-                          (Ok
-                            (CapturedExprList
-                              (ast.ast-expr-cons head-node (& tail))
-                              owner)
-                            tail-fuel))
-                        (ctfe-eval-error
-                          expr
-                          "expr-list-cons expects head and tail from the same syntax pool"))]
-                    [_
+    (match (compiler-ctfe-eval-id (ast.ast-expr-list-get (& args) 0 0) env fuel)
+      [(Ok head-value head-fuel)
+        (let
+          [head-pools : ast.AstNodePoolContext
+            (match (ctfe-value-syntax-pools (& head-value))
+              [(Some pools) pools]
+              [(None) (ctfe-env-pools env)])]
+          [head-node : i64 (ctfe-syntax-expr-value-node (& head-value) (& env))]
+          (if (>= head-node 0)
+            (match (compiler-ctfe-eval-id
+              (ast.ast-expr-list-get (& args) 1 0)
+              env
+              head-fuel)
+              [(Ok tail-value tail-fuel)
+                (match tail-value
+                  [(ExprList tail)
+                    (Ok
+                      (ExprList (ast.ast-expr-cons head-node (& tail)))
+                      tail-fuel)]
+                  [(CapturedExprList tail pools)
+                    ;; Child ids index one pool's storage. Expansion keeps
+                    ;; operands and generated syntax in one storage, so the
+                    ;; rejection guards internal callers rather than a
+                    ;; macro-visible rule.
+                    (if (ctfe-node-pools-share-storage? head-pools pools)
+                      (let
+                        [owner : ast.AstNodePoolContext
+                          (ctfe-list-builder-pools (& env) head-pools pools)]
+                        ;; Nothing is appended, but the result keeps the
+                        ;; tail's children live under the newest cursor.
+                        (ctfe-list-builder-publish-pools!
+                          (& env)
+                          owner
+                          head-pools)
+                        (Ok
+                          (CapturedExprList
+                            (ast.ast-expr-cons head-node (& tail))
+                            owner)
+                          tail-fuel))
                       (ctfe-eval-error
                         expr
-                        "expr-list-cons tail expects ExprList")])]
-                [(Err diag) (Err diag)])
-              (ctfe-eval-error expr "expr-list-cons head expects Expr")))]
-        [(Err diag) (Err diag)]))
+                        "expr-list-cons expects head and tail from the same syntax pool"))]
+                  [_
+                    (ctfe-eval-error
+                      expr
+                      "expr-list-cons tail expects ExprList")])]
+              [(Err diag) (Err diag)])
+            (ctfe-eval-error expr "expr-list-cons head expects Expr")))]
+      [(Err diag) (Err diag)])
     (ctfe-eval-error expr "expr-list-cons expects exactly two args")))
 
 ;; `(expr-call callee args)` preserves the supplied argument order and builds
@@ -8566,61 +8582,61 @@
   [env : CtfeEnv]
   [fuel : i64]) : ResultCtfe
   (if (= args.len 2)
-    (let
-      [callee-arg : ast.AstExpr (ctfe-expr-arg args 0 env)]
-      [args-arg : ast.AstExpr (ctfe-expr-arg args 1 env)]
-      (match (compiler-ctfe-eval (& callee-arg) env fuel)
-        [(Ok callee-value callee-fuel)
-          (let
-            [callee-pools : ast.AstNodePoolContext
-              (match (ctfe-value-syntax-pools (& callee-value))
-                [(Some pools) pools]
-                [(None) (ctfe-env-pools env)])]
-            [callee-node : i64
-              (ctfe-syntax-expr-value-node (& callee-value) (& env))]
-            (if (>= callee-node 0)
-              (match (compiler-ctfe-eval (& args-arg) env callee-fuel)
-                [(Ok args-value args-fuel)
-                  (match args-value
-                    [(ExprList call-args)
-                      (Ok
-                        (ctfe-syntax-expr-value
-                          env
+    (match (compiler-ctfe-eval-id (ast.ast-expr-list-get (& args) 0 0) env fuel)
+      [(Ok callee-value callee-fuel)
+        (let
+          [callee-pools : ast.AstNodePoolContext
+            (match (ctfe-value-syntax-pools (& callee-value))
+              [(Some pools) pools]
+              [(None) (ctfe-env-pools env)])]
+          [callee-node : i64
+            (ctfe-syntax-expr-value-node (& callee-value) (& env))]
+          (if (>= callee-node 0)
+            (match (compiler-ctfe-eval-id
+              (ast.ast-expr-list-get (& args) 1 0)
+              env
+              callee-fuel)
+              [(Ok args-value args-fuel)
+                (match args-value
+                  [(ExprList call-args)
+                    (Ok
+                      (ctfe-syntax-expr-value
+                        env
+                        (ctfe-ast-expr-call-with-provenance
+                          (ctfe-env-macro-state env)
+                          (ctfe-env-syntax-pool-context-live env)
+                          callee-node
+                          (& call-args))
+                        (ctfe-untyped-expr-type))
+                      args-fuel)]
+                  [(CapturedExprList call-args pools)
+                    ;; The storage guard matches `expr-list-cons`. The call
+                    ;; is appended through the tail's refreshed context, and
+                    ;; its cursor then reaches the callee's context too.
+                    (if (ctfe-node-pools-share-storage? callee-pools pools)
+                      (let
+                        [owner : ast.AstNodePoolContext
+                          (ctfe-list-builder-pools (& env) callee-pools pools)]
+                        [node : i64
                           (ctfe-ast-expr-call-with-provenance
                             (ctfe-env-macro-state env)
-                            (ctfe-env-syntax-pool-context-live env)
-                            callee-node
-                            (& call-args))
-                          (ctfe-untyped-expr-type))
-                        args-fuel)]
-                    [(CapturedExprList call-args pools)
-                      ;; The storage guard matches `expr-list-cons`. The call
-                      ;; is appended through the tail's refreshed context, and
-                      ;; its cursor then reaches the callee's context too.
-                      (if (ctfe-node-pools-share-storage? callee-pools pools)
-                        (let
-                          [owner : ast.AstNodePoolContext
-                            (ctfe-list-builder-pools (& env) callee-pools pools)]
-                          [node : i64
-                            (ctfe-ast-expr-call-with-provenance
-                              (ctfe-env-macro-state env)
-                              owner
-                              callee-node
-                              (& call-args))]
-                          (ctfe-list-builder-publish-pools!
-                            (& env)
                             owner
-                            callee-pools)
-                          (Ok
-                            (CapturedExpr node (ctfe-untyped-expr-type) owner)
-                            args-fuel))
-                        (ctfe-eval-error
-                          expr
-                          "expr-call expects callee and arguments from the same syntax pool"))]
-                    [_ (ctfe-eval-error expr "expr-call args expects ExprList")])]
-                [(Err diag) (Err diag)])
-              (ctfe-eval-error expr "expr-call callee expects Expr")))]
-        [(Err diag) (Err diag)]))
+                            callee-node
+                            (& call-args))]
+                        (ctfe-list-builder-publish-pools!
+                          (& env)
+                          owner
+                          callee-pools)
+                        (Ok
+                          (CapturedExpr node (ctfe-untyped-expr-type) owner)
+                          args-fuel))
+                      (ctfe-eval-error
+                        expr
+                        "expr-call expects callee and arguments from the same syntax pool"))]
+                  [_ (ctfe-eval-error expr "expr-call args expects ExprList")])]
+              [(Err diag) (Err diag)])
+            (ctfe-eval-error expr "expr-call callee expects Expr")))]
+      [(Err diag) (Err diag)])
     (ctfe-eval-error expr "expr-call expects exactly two args")))
 
 ;; Shared-borrow calls may lend an existing place directly. A temporary needs a
@@ -8673,37 +8689,37 @@
   [env : CtfeEnv]
   [fuel : i64]) : ResultCtfe
   (if (= args.len 2)
-    (let
-      [callee-arg : ast.AstExpr (ctfe-expr-arg args 0 env)]
-      [value-arg : ast.AstExpr (ctfe-expr-arg args 1 env)]
-      (match (compiler-ctfe-eval (& callee-arg) env fuel)
-        [(Ok callee-value callee-fuel)
-          (let
-            [callee-node : i64
-              (ctfe-syntax-expr-value-node (& callee-value) (& env))]
-            (if (< callee-node 0)
-              (ctfe-eval-error expr "expr-shared-call1 callee expects Expr")
-              (match (compiler-ctfe-eval (& value-arg) env callee-fuel)
-                [(Ok value value-fuel)
-                  (let
-                    [value-node : i64
-                      (ctfe-syntax-expr-value-node (& value) (& env))]
-                    (if (< value-node 0)
-                      (ctfe-eval-error
-                        expr
-                        "expr-shared-call1 value expects Expr")
-                      (Ok
-                        (ctfe-syntax-expr-value
-                          env
-                          (ctfe-expr-shared-call1-node-with-pools
-                            (ctfe-env-macro-state env)
-                            (ctfe-env-syntax-pool-context env)
-                            callee-node
-                            value-node)
-                          (ctfe-untyped-expr-type))
-                        value-fuel)))]
-                [(Err diag) (Err diag)])))]
-        [(Err diag) (Err diag)]))
+    (match (compiler-ctfe-eval-id (ast.ast-expr-list-get (& args) 0 0) env fuel)
+      [(Ok callee-value callee-fuel)
+        (let
+          [callee-node : i64
+            (ctfe-syntax-expr-value-node (& callee-value) (& env))]
+          (if (< callee-node 0)
+            (ctfe-eval-error expr "expr-shared-call1 callee expects Expr")
+            (match (compiler-ctfe-eval-id
+              (ast.ast-expr-list-get (& args) 1 0)
+              env
+              callee-fuel)
+              [(Ok value value-fuel)
+                (let
+                  [value-node : i64
+                    (ctfe-syntax-expr-value-node (& value) (& env))]
+                  (if (< value-node 0)
+                    (ctfe-eval-error
+                      expr
+                      "expr-shared-call1 value expects Expr")
+                    (Ok
+                      (ctfe-syntax-expr-value
+                        env
+                        (ctfe-expr-shared-call1-node-with-pools
+                          (ctfe-env-macro-state env)
+                          (ctfe-env-syntax-pool-context env)
+                          callee-node
+                          value-node)
+                        (ctfe-untyped-expr-type))
+                      value-fuel)))]
+              [(Err diag) (Err diag)])))]
+      [(Err diag) (Err diag)])
     (ctfe-eval-error expr "expr-shared-call1 expects exactly two args")))
 
 ;; Build a call whose receiver is an explicit inferred-lifetime mutable borrow.
@@ -8740,75 +8756,74 @@
   [ordinary-count : i64]
   [arity-message : String]) : ResultCtfe
   (if (= args.len (+ ordinary-count 2))
-    (let
-      [callee-arg : ast.AstExpr (ctfe-expr-arg args 0 env)]
-      [place-arg : ast.AstExpr (ctfe-expr-arg args 1 env)]
-      (match (compiler-ctfe-eval (& callee-arg) env fuel)
-        [(Ok callee-value callee-fuel)
-          (match callee-value
-            [(Expr callee _)
-              (match (compiler-ctfe-eval (& place-arg) env callee-fuel)
-                [(Ok place-value place-fuel)
-                  (match place-value
-                    [(Expr place _)
-                      (if (= ordinary-count 0)
-                        (ctfe-expr-mut-call-result
-                          callee
-                          place
-                          (& (ast.ast-expr-list-new))
-                          env
-                          place-fuel)
-                        (match (compiler-ctfe-eval
-                          (& (ctfe-expr-arg args 2 env))
-                          env
-                          place-fuel)
-                          [(Ok first-value first-fuel)
-                            (match first-value
-                              [(Expr first _)
-                                (if (= ordinary-count 1)
-                                  (ctfe-expr-mut-call-result
-                                    callee
-                                    place
-                                    (&
-                                      (ast.ast-expr-cons
-                                        first
-                                        (& (ast.ast-expr-list-new))))
-                                    env
-                                    first-fuel)
-                                  (match (compiler-ctfe-eval
-                                    (& (ctfe-expr-arg args 3 env))
-                                    env
-                                    first-fuel)
-                                    [(Ok second-value second-fuel)
-                                      (match second-value
-                                        [(Expr second _)
-                                          (ctfe-expr-mut-call-result
-                                            callee
-                                            place
-                                            (&
-                                              (ast.ast-expr-cons
-                                                first
-                                                (&
-                                                  (ast.ast-expr-cons
-                                                    second
-                                                    (& (ast.ast-expr-list-new))))))
-                                            env
-                                            second-fuel)]
-                                        [_
-                                          (ctfe-eval-error
-                                            expr
-                                            "expr-mut-call arguments expect Expr")])]
-                                    [(Err diag) (Err diag)]))]
-                              [_
-                                (ctfe-eval-error
-                                  expr
-                                  "expr-mut-call arguments expect Expr")])]
-                          [(Err diag) (Err diag)]))]
-                    [_
-                      (ctfe-eval-error expr "expr-mut-call place expects Expr")])]
-                [(Err diag) (Err diag)])]
-            [_ (ctfe-eval-error expr "expr-mut-call callee expects Expr")])]
-        [(Err diag) (Err diag)]))
+    (match (compiler-ctfe-eval-id (ast.ast-expr-list-get (& args) 0 0) env fuel)
+      [(Ok callee-value callee-fuel)
+        (match callee-value
+          [(Expr callee _)
+            (match (compiler-ctfe-eval-id
+              (ast.ast-expr-list-get (& args) 1 0)
+              env
+              callee-fuel)
+              [(Ok place-value place-fuel)
+                (match place-value
+                  [(Expr place _)
+                    (if (= ordinary-count 0)
+                      (ctfe-expr-mut-call-result
+                        callee
+                        place
+                        (& (ast.ast-expr-list-new))
+                        env
+                        place-fuel)
+                      (match (compiler-ctfe-eval
+                        (& (ctfe-expr-arg args 2 env))
+                        env
+                        place-fuel)
+                        [(Ok first-value first-fuel)
+                          (match first-value
+                            [(Expr first _)
+                              (if (= ordinary-count 1)
+                                (ctfe-expr-mut-call-result
+                                  callee
+                                  place
+                                  (&
+                                    (ast.ast-expr-cons
+                                      first
+                                      (& (ast.ast-expr-list-new))))
+                                  env
+                                  first-fuel)
+                                (match (compiler-ctfe-eval
+                                  (& (ctfe-expr-arg args 3 env))
+                                  env
+                                  first-fuel)
+                                  [(Ok second-value second-fuel)
+                                    (match second-value
+                                      [(Expr second _)
+                                        (ctfe-expr-mut-call-result
+                                          callee
+                                          place
+                                          (&
+                                            (ast.ast-expr-cons
+                                              first
+                                              (&
+                                                (ast.ast-expr-cons
+                                                  second
+                                                  (& (ast.ast-expr-list-new))))))
+                                          env
+                                          second-fuel)]
+                                      [_
+                                        (ctfe-eval-error
+                                          expr
+                                          "expr-mut-call arguments expect Expr")])]
+                                  [(Err diag) (Err diag)]))]
+                            [_
+                              (ctfe-eval-error
+                                expr
+                                "expr-mut-call arguments expect Expr")])]
+                        [(Err diag) (Err diag)]))]
+                  [_ (ctfe-eval-error expr "expr-mut-call place expects Expr")])]
+              [(Err diag) (Err diag)])]
+          [_ (ctfe-eval-error expr "expr-mut-call callee expects Expr")])]
+      [(Err diag) (Err diag)])
     (ctfe-eval-error expr arity-message)))
 
 ;; `(expr-type e)`: the reflected type a typechecked Expr carries.
@@ -8839,7 +8854,10 @@
   (if (= args.len 1)
     (let
       [arg : ast.AstExpr (ctfe-expr-arg args 0 env)]
-      (match (compiler-ctfe-eval (& arg) env fuel)
+      (match (compiler-ctfe-eval-id
+        (ast.ast-expr-list-get (& args) 0 0)
+        env
+        fuel)
         [(Ok value arg-fuel)
           (let
             [reflections : CtfeReflectInfoList (ctfe-env-reflections env)]
@@ -8888,28 +8906,26 @@
   [env : CtfeEnv]
   [fuel : i64]) : ResultCtfe
   (if (= args.len 1)
-    (let
-      [arg : ast.AstExpr (ctfe-expr-arg args 0 env)]
-      (match (compiler-ctfe-eval (& arg) env fuel)
-        [(Ok value arg-fuel)
-          (match value
-            [(Type ty)
-              (let
-                [pools : ast.AstNodePoolContext
-                  (ctfe-env-syntax-pool-context env)]
-                (Ok
-                  (ctfe-syntax-expr-value
-                    env
-                    (ast.ast-expr-type-literal-with-pools pools (& ty))
-                    (Expr))
-                  arg-fuel))]
-            [_
-              (ctfe-eval-error
-                expr
-                (cdiag.compiler-diagnostic-typecheck-tagged
-                  (ArityMismatch)
-                  "type-expr expects a type argument"))])]
-        [(Err diag) (Err diag)]))
+    (match (compiler-ctfe-eval-id (ast.ast-expr-list-get (& args) 0 0) env fuel)
+      [(Ok value arg-fuel)
+        (match value
+          [(Type ty)
+            (let
+              [pools : ast.AstNodePoolContext
+                (ctfe-env-syntax-pool-context env)]
+              (Ok
+                (ctfe-syntax-expr-value
+                  env
+                  (ast.ast-expr-type-literal-with-pools pools (& ty))
+                  (Expr))
+                arg-fuel))]
+          [_
+            (ctfe-eval-error
+              expr
+              (cdiag.compiler-diagnostic-typecheck-tagged
+                (ArityMismatch)
+                "type-expr expects a type argument"))])]
+      [(Err diag) (Err diag)])
     (ctfe-eval-error
       expr
       (cdiag.compiler-diagnostic-typecheck-tagged
@@ -8925,7 +8941,10 @@
   (if (= args.len 1)
     (let
       [arg : ast.AstExpr (ctfe-expr-arg args 0 env)]
-      (match (compiler-ctfe-eval (& arg) env fuel)
+      (match (compiler-ctfe-eval-id
+        (ast.ast-expr-list-get (& args) 0 0)
+        env
+        fuel)
         [(Ok value arg-fuel)
           (match value
             [(ExprClauseList clauses)
@@ -8949,7 +8968,10 @@
   (if (= args.len 1)
     (let
       [arg : ast.AstExpr (ctfe-expr-arg args 0 env)]
-      (match (compiler-ctfe-eval (& arg) env fuel)
+      (match (compiler-ctfe-eval-id
+        (ast.ast-expr-list-get (& args) 0 0)
+        env
+        fuel)
         [(Ok value arg-fuel)
           (match value
             [(ExprBindingClauseList clauses)
@@ -8978,7 +9000,10 @@
   (if (= args.len 1)
     (let
       [arg : ast.AstExpr (ctfe-expr-arg args 0 env)]
-      (match (compiler-ctfe-eval (& arg) env fuel)
+      (match (compiler-ctfe-eval-id
+        (ast.ast-expr-list-get (& args) 0 0)
+        env
+        fuel)
         [(Ok value arg-fuel)
           (match value
             [(ExprBindingClause clause)
@@ -9040,7 +9065,10 @@
   (if (= args.len 1)
     (let
       [arg : ast.AstExpr (ctfe-expr-arg args 0 env)]
-      (match (compiler-ctfe-eval (& arg) env fuel)
+      (match (compiler-ctfe-eval-id
+        (ast.ast-expr-list-get (& args) 0 0)
+        env
+        fuel)
         [(Ok value arg-fuel)
           (match value
             [(or (ExprList nodes) (CapturedExprList nodes _))
@@ -9085,9 +9113,11 @@
   [fuel : i64]) : ResultCtfe
   (if (= args.len 2)
     (let
-      [seq-arg : ast.AstExpr (ctfe-expr-arg args 0 env)]
       [index-arg : ast.AstExpr (ctfe-expr-arg args 1 env)]
-      (match (compiler-ctfe-eval (& seq-arg) env fuel)
+      (match (compiler-ctfe-eval-id
+        (ast.ast-expr-list-get (& args) 0 0)
+        env
+        fuel)
         [(Ok seq-value seq-fuel)
           (match (ctfe-eval-i64-param (& index-arg) env seq-fuel)
             [(Ok index-value index-fuel)
@@ -9153,9 +9183,11 @@
   [fuel : i64]) : ResultCtfe
   (if (= args.len 2)
     (let
-      [items-arg : ast.AstExpr (ctfe-expr-arg args 0 env)]
       [index-arg : ast.AstExpr (ctfe-expr-arg args 1 env)]
-      (match (compiler-ctfe-eval (& items-arg) env fuel)
+      (match (compiler-ctfe-eval-id
+        (ast.ast-expr-list-get (& args) 0 0)
+        env
+        fuel)
         [(Ok items items-fuel)
           (match (ctfe-eval-i64-param (& index-arg) env items-fuel)
             [(Ok index-value index-fuel)
@@ -9504,18 +9536,24 @@
       3
       4))
     (let
-      [items-arg : ast.AstExpr (ctfe-expr-arg args 0 env)]
-      [when-true-arg : ast.AstExpr (ctfe-expr-arg args 1 env)]
-      [when-false-arg : ast.AstExpr (ctfe-expr-arg args 2 env)]
       [continue-arg : ast.AstExpr
         (if clauses?
           (Literal (Unit))
           (ctfe-expr-arg args 3 env))]
-      (match (compiler-ctfe-eval (& items-arg) env fuel)
+      (match (compiler-ctfe-eval-id
+        (ast.ast-expr-list-get (& args) 0 0)
+        env
+        fuel)
         [(Ok items-value items-fuel)
-          (match (compiler-ctfe-eval (& when-true-arg) env items-fuel)
+          (match (compiler-ctfe-eval-id
+            (ast.ast-expr-list-get (& args) 1 0)
+            env
+            items-fuel)
             [(Ok when-true-value when-true-fuel)
-              (match (compiler-ctfe-eval (& when-false-arg) env when-true-fuel)
+              (match (compiler-ctfe-eval-id
+                (ast.ast-expr-list-get (& args) 2 0)
+                env
+                when-true-fuel)
                 [(Ok when-false-value when-false-fuel)
                   (when
                     clauses?
@@ -9758,7 +9796,6 @@
   (if (= args.len 2)
     (let
       [name-arg : ast.AstExpr (ctfe-expr-arg args 0 env)]
-      [type-arg : ast.AstExpr (ctfe-expr-arg args 1 env)]
       (match (ctfe-eval-syntax-name-arg
         (& name-arg)
         expr
@@ -9766,7 +9803,10 @@
         fuel
         "pattern-binding-typed")
         [(Ok name-id name-fuel)
-          (match (compiler-ctfe-eval (& type-arg) env name-fuel)
+          (match (compiler-ctfe-eval-id
+            (ast.ast-expr-list-get (& args) 1 0)
+            env
+            name-fuel)
             [(Ok type-value type-fuel)
               (match (ctfe-pattern-binding-type-value
                 type-value
@@ -9799,10 +9839,12 @@
   (if (= args.len 2)
     (let
       [name-arg : ast.AstExpr (ctfe-expr-arg args 0 env)]
-      [payloads-arg : ast.AstExpr (ctfe-expr-arg args 1 env)]
       (match (ctfe-eval-string-arg (& name-arg) expr env fuel "pattern-variant")
         [(Ok name name-id name-fuel)
-          (match (compiler-ctfe-eval (& payloads-arg) env name-fuel)
+          (match (compiler-ctfe-eval-id
+            (ast.ast-expr-list-get (& args) 1 0)
+            env
+            name-fuel)
             [(Ok payloads-val payloads-fuel)
               (match payloads-val
                 [(PatternList payloads)
@@ -9836,30 +9878,30 @@
   [env : CtfeEnv]
   [fuel : i64]) : ResultCtfe
   (if (= args.len 2)
-    (let
-      [head-arg : ast.AstExpr (ctfe-expr-arg args 0 env)]
-      [rest-arg : ast.AstExpr (ctfe-expr-arg args 1 env)]
-      (match (compiler-ctfe-eval (& head-arg) env fuel)
-        [(Ok head-val head-fuel)
-          (match head-val
-            [(Pattern head-pattern)
-              (match (compiler-ctfe-eval (& rest-arg) env head-fuel)
-                [(Ok rest-val rest-fuel)
-                  (match rest-val
-                    [(PatternList rest-patterns)
-                      (Ok
-                        (PatternList
-                          (ast.ast-pattern-cons
-                            (& head-pattern)
-                            (& rest-patterns)))
-                        rest-fuel)]
-                    [_
-                      (ctfe-eval-error
-                        expr
-                        "pattern-list-cons tail expects PatternList")])]
-                [(Err diag) (Err diag)])]
-            [_ (ctfe-eval-error expr "pattern-list-cons head expects Pattern")])]
-        [(Err diag) (Err diag)]))
+    (match (compiler-ctfe-eval-id (ast.ast-expr-list-get (& args) 0 0) env fuel)
+      [(Ok head-val head-fuel)
+        (match head-val
+          [(Pattern head-pattern)
+            (match (compiler-ctfe-eval-id
+              (ast.ast-expr-list-get (& args) 1 0)
+              env
+              head-fuel)
+              [(Ok rest-val rest-fuel)
+                (match rest-val
+                  [(PatternList rest-patterns)
+                    (Ok
+                      (PatternList
+                        (ast.ast-pattern-cons
+                          (& head-pattern)
+                          (& rest-patterns)))
+                      rest-fuel)]
+                  [_
+                    (ctfe-eval-error
+                      expr
+                      "pattern-list-cons tail expects PatternList")])]
+              [(Err diag) (Err diag)])]
+          [_ (ctfe-eval-error expr "pattern-list-cons head expects Pattern")])]
+      [(Err diag) (Err diag)])
     (ctfe-eval-error expr "pattern-list-cons expects exactly two args")))
 
 (define (ctfe-pattern-list-bindings-build
@@ -9930,26 +9972,26 @@
   [env : CtfeEnv]
   [fuel : i64]) : ResultCtfe
   (if (= args.len 2)
-    (let
-      [pattern-arg : ast.AstExpr (ctfe-expr-arg args 0 env)]
-      [body-arg : ast.AstExpr (ctfe-expr-arg args 1 env)]
-      (match (compiler-ctfe-eval (& pattern-arg) env fuel)
-        [(Ok pattern-val pattern-fuel)
-          (match pattern-val
-            [(Pattern pattern)
-              (match (compiler-ctfe-eval (& body-arg) env pattern-fuel)
-                [(Ok body-val body-fuel)
-                  (let
-                    [body-node : i64
-                      (ctfe-syntax-expr-value-node (& body-val) (& env))]
-                    (if (>= body-node 0)
-                      (Ok
-                        (MatchArm (ast.ast-match-arm pattern body-node))
-                        body-fuel)
-                      (ctfe-eval-error expr "match-arm body expects Expr")))]
-                [(Err diag) (Err diag)])]
-            [_ (ctfe-eval-error expr "match-arm pattern expects Pattern")])]
-        [(Err diag) (Err diag)]))
+    (match (compiler-ctfe-eval-id (ast.ast-expr-list-get (& args) 0 0) env fuel)
+      [(Ok pattern-val pattern-fuel)
+        (match pattern-val
+          [(Pattern pattern)
+            (match (compiler-ctfe-eval-id
+              (ast.ast-expr-list-get (& args) 1 0)
+              env
+              pattern-fuel)
+              [(Ok body-val body-fuel)
+                (let
+                  [body-node : i64
+                    (ctfe-syntax-expr-value-node (& body-val) (& env))]
+                  (if (>= body-node 0)
+                    (Ok
+                      (MatchArm (ast.ast-match-arm pattern body-node))
+                      body-fuel)
+                    (ctfe-eval-error expr "match-arm body expects Expr")))]
+              [(Err diag) (Err diag)])]
+          [_ (ctfe-eval-error expr "match-arm pattern expects Pattern")])]
+      [(Err diag) (Err diag)])
     (ctfe-eval-error expr "match-arm expects exactly two args")))
 
 (define (ctfe-eval-match-arm-list-empty-call
@@ -9966,29 +10008,28 @@
   [env : CtfeEnv]
   [fuel : i64]) : ResultCtfe
   (if (= args.len 2)
-    (let
-      [head-arg : ast.AstExpr (ctfe-expr-arg args 0 env)]
-      [rest-arg : ast.AstExpr (ctfe-expr-arg args 1 env)]
-      (match (compiler-ctfe-eval (& head-arg) env fuel)
-        [(Ok head-val head-fuel)
-          (match head-val
-            [(MatchArm head-arm)
-              (match (compiler-ctfe-eval (& rest-arg) env head-fuel)
-                [(Ok rest-val rest-fuel)
-                  (match rest-val
-                    [(MatchArmList rest-arms)
-                      (Ok
-                        (MatchArmList
-                          (ast.ast-match-arm-cons (& head-arm) (& rest-arms)))
-                        rest-fuel)]
-                    [_
-                      (ctfe-eval-error
-                        expr
-                        "match-arm-list-cons tail expects MatchArmList")])]
-                [(Err diag) (Err diag)])]
-            [_
-              (ctfe-eval-error expr "match-arm-list-cons head expects MatchArm")])]
-        [(Err diag) (Err diag)]))
+    (match (compiler-ctfe-eval-id (ast.ast-expr-list-get (& args) 0 0) env fuel)
+      [(Ok head-val head-fuel)
+        (match head-val
+          [(MatchArm head-arm)
+            (match (compiler-ctfe-eval-id
+              (ast.ast-expr-list-get (& args) 1 0)
+              env
+              head-fuel)
+              [(Ok rest-val rest-fuel)
+                (match rest-val
+                  [(MatchArmList rest-arms)
+                    (Ok
+                      (MatchArmList
+                        (ast.ast-match-arm-cons (& head-arm) (& rest-arms)))
+                      rest-fuel)]
+                  [_
+                    (ctfe-eval-error
+                      expr
+                      "match-arm-list-cons tail expects MatchArmList")])]
+              [(Err diag) (Err diag)])]
+          [_ (ctfe-eval-error expr "match-arm-list-cons head expects MatchArm")])]
+      [(Err diag) (Err diag)])
     (ctfe-eval-error expr "match-arm-list-cons expects exactly two args")))
 
 (define (ctfe-eval-expr-match-call
@@ -9997,35 +10038,35 @@
   [env : CtfeEnv]
   [fuel : i64]) : ResultCtfe
   (if (= args.len 2)
-    (let
-      [scrutinee-arg : ast.AstExpr (ctfe-expr-arg args 0 env)]
-      [arms-arg : ast.AstExpr (ctfe-expr-arg args 1 env)]
-      (match (compiler-ctfe-eval (& scrutinee-arg) env fuel)
-        [(Ok scrutinee-val scrutinee-fuel)
-          (let
-            [scrutinee-node : i64
-              (ctfe-syntax-expr-value-node (& scrutinee-val) (& env))]
-            (if (>= scrutinee-node 0)
-              (match (compiler-ctfe-eval (& arms-arg) env scrutinee-fuel)
-                [(Ok arms-val arms-fuel)
-                  (match arms-val
-                    [(MatchArmList arms)
-                      (Ok
-                        (ctfe-syntax-expr-value
-                          env
-                          (ast.ast-expr-match-with-pools
-                            (ctfe-env-syntax-pool-context-live env)
-                            scrutinee-node
-                            arms)
-                          (ctfe-untyped-expr-type))
-                        arms-fuel)]
-                    [_
-                      (ctfe-eval-error
-                        expr
-                        "expr-match arms expects MatchArmList")])]
-                [(Err diag) (Err diag)])
-              (ctfe-eval-error expr "expr-match scrutinee expects Expr")))]
-        [(Err diag) (Err diag)]))
+    (match (compiler-ctfe-eval-id (ast.ast-expr-list-get (& args) 0 0) env fuel)
+      [(Ok scrutinee-val scrutinee-fuel)
+        (let
+          [scrutinee-node : i64
+            (ctfe-syntax-expr-value-node (& scrutinee-val) (& env))]
+          (if (>= scrutinee-node 0)
+            (match (compiler-ctfe-eval-id
+              (ast.ast-expr-list-get (& args) 1 0)
+              env
+              scrutinee-fuel)
+              [(Ok arms-val arms-fuel)
+                (match arms-val
+                  [(MatchArmList arms)
+                    (Ok
+                      (ctfe-syntax-expr-value
+                        env
+                        (ast.ast-expr-match-with-pools
+                          (ctfe-env-syntax-pool-context-live env)
+                          scrutinee-node
+                          arms)
+                        (ctfe-untyped-expr-type))
+                      arms-fuel)]
+                  [_
+                    (ctfe-eval-error
+                      expr
+                      "expr-match arms expects MatchArmList")])]
+              [(Err diag) (Err diag)])
+            (ctfe-eval-error expr "expr-match scrutinee expects Expr")))]
+      [(Err diag) (Err diag)])
     (ctfe-eval-error expr "expr-match expects exactly two args")))
 
 (define (ctfe-syntax-expr-value-node
@@ -10121,9 +10162,6 @@
   (if (= args.len 5)
     (let
       [name-arg : ast.AstExpr (ctfe-expr-arg args 0 env)]
-      [init-arg : ast.AstExpr (ctfe-expr-arg args 1 env)]
-      [cleanup-arg : ast.AstExpr (ctfe-expr-arg args 2 env)]
-      [body-arg : ast.AstExpr (ctfe-expr-arg args 3 env)]
       [move-aware-arg : ast.AstExpr (ctfe-expr-arg args 4 env)]
       (match (ctfe-eval-syntax-name-arg
         (& name-arg)
@@ -10132,11 +10170,20 @@
         fuel
         "expr-resource-scope")
         [(Ok name-id name-fuel)
-          (match (compiler-ctfe-eval (& init-arg) env name-fuel)
+          (match (compiler-ctfe-eval-id
+            (ast.ast-expr-list-get (& args) 1 0)
+            env
+            name-fuel)
             [(Ok init-value init-fuel)
-              (match (compiler-ctfe-eval (& cleanup-arg) env init-fuel)
+              (match (compiler-ctfe-eval-id
+                (ast.ast-expr-list-get (& args) 2 0)
+                env
+                init-fuel)
                 [(Ok cleanup-value cleanup-fuel)
-                  (match (compiler-ctfe-eval (& body-arg) env cleanup-fuel)
+                  (match (compiler-ctfe-eval-id
+                    (ast.ast-expr-list-get (& args) 3 0)
+                    env
+                    cleanup-fuel)
                     [(Ok body-value body-fuel)
                       (match (compiler-ctfe-eval
                         (& move-aware-arg)
@@ -10201,7 +10248,10 @@
   [builder-name : String]) : ResultCtfeQuoteExprList
   (if (>= index args.len)
     (Ok (ast.ast-expr-list-new) fuel)
-    (match (compiler-ctfe-eval (& (ctfe-expr-arg args index env)) env fuel)
+    (match (compiler-ctfe-eval-id
+      (ast.ast-expr-list-get (& args) index 0)
+      env
+      fuel)
       [(Ok value value-fuel)
         (let
           [node : i64 (ctfe-syntax-expr-value-node (& value) (& env))]
@@ -10307,13 +10357,17 @@
           "expr-shared-let-scope"
           "expr-let-scope")]
       [name-arg : ast.AstExpr (ctfe-expr-arg args 0 env)]
-      [init-arg : ast.AstExpr (ctfe-expr-arg args 1 env)]
-      [body-arg : ast.AstExpr (ctfe-expr-arg args 2 env)]
       (match (ctfe-eval-syntax-name-arg (& name-arg) expr env fuel name)
         [(Ok name-id name-fuel)
-          (match (compiler-ctfe-eval (& init-arg) env name-fuel)
+          (match (compiler-ctfe-eval-id
+            (ast.ast-expr-list-get (& args) 1 0)
+            env
+            name-fuel)
             [(Ok init-value init-fuel)
-              (match (compiler-ctfe-eval (& body-arg) env init-fuel)
+              (match (compiler-ctfe-eval-id
+                (ast.ast-expr-list-get (& args) 2 0)
+                env
+                init-fuel)
                 [(Ok body-value next-fuel)
                   (let
                     [init-node : i64
@@ -10360,7 +10414,6 @@
   (if (= args.len 2)
     (let
       [name-arg : ast.AstExpr (ctfe-expr-arg args 0 env)]
-      [value-arg : ast.AstExpr (ctfe-expr-arg args 1 env)]
       (match (ctfe-eval-syntax-name-arg
         (& name-arg)
         expr
@@ -10368,7 +10421,10 @@
         fuel
         "expr-set-var")
         [(Ok name-id name-fuel)
-          (match (compiler-ctfe-eval (& value-arg) env name-fuel)
+          (match (compiler-ctfe-eval-id
+            (ast.ast-expr-list-get (& args) 1 0)
+            env
+            name-fuel)
             [(Ok value next-fuel)
               (let
                 [value-node : i64
@@ -10405,31 +10461,29 @@
   [env : CtfeEnv]
   [fuel : i64]) : ResultCtfe
   (if (= args.len 1)
-    (let
-      [items-arg : ast.AstExpr (ctfe-expr-arg args 0 env)]
-      (match (compiler-ctfe-eval (& items-arg) env fuel)
-        [(Ok items-value next-fuel)
-          (match items-value
-            [(CapturedExprList items pools)
+    (match (compiler-ctfe-eval-id (ast.ast-expr-list-get (& args) 0 0) env fuel)
+      [(Ok items-value next-fuel)
+        (match items-value
+          [(CapturedExprList items pools)
+            (Ok
+              (CapturedExpr
+                (ctfe-expr-begin-unit-node (& items) pools)
+                ;; Preserve the captured pool owner in the returned value.
+                (Unit)
+                pools)
+              next-fuel)]
+          [(ExprList items)
+            (let
+              [pools : ast.AstNodePoolContext
+                (ctfe-env-syntax-pool-context-live env)]
               (Ok
                 (CapturedExpr
                   (ctfe-expr-begin-unit-node (& items) pools)
-                  ;; Preserve the captured pool owner in the returned value.
                   (Unit)
                   pools)
-                next-fuel)]
-            [(ExprList items)
-              (let
-                [pools : ast.AstNodePoolContext
-                  (ctfe-env-syntax-pool-context-live env)]
-                (Ok
-                  (CapturedExpr
-                    (ctfe-expr-begin-unit-node (& items) pools)
-                    (Unit)
-                    pools)
-                  next-fuel))]
-            [_ (ctfe-eval-error expr "expr-begin-unit expects ExprList")])]
-        [(Err diag) (Err diag)]))
+                next-fuel))]
+          [_ (ctfe-eval-error expr "expr-begin-unit expects ExprList")])]
+      [(Err diag) (Err diag)])
     (ctfe-eval-error
       expr
       (cdiag.compiler-diagnostic-typecheck-tagged
@@ -10442,24 +10496,22 @@
   [env : CtfeEnv]
   [fuel : i64]) : ResultCtfe
   (if (= args.len 1)
-    (let
-      [value-arg : ast.AstExpr (ctfe-expr-arg args 0 env)]
-      (match (compiler-ctfe-eval (& value-arg) env fuel)
-        [(Ok value next-fuel)
-          (let
-            [value-node : i64 (ctfe-syntax-expr-value-node (& value) (& env))]
-            (if (>= value-node 0)
-              (Ok
-                (ctfe-syntax-expr-value
-                  env
-                  (ast.ast-expr-unary-with-pools
-                    (ctfe-env-syntax-pool-context-live env)
-                    (Not)
-                    value-node)
-                  (Bool))
-                next-fuel)
-              (ctfe-eval-error expr "expr-not expects Expr")))]
-        [(Err diag) (Err diag)]))
+    (match (compiler-ctfe-eval-id (ast.ast-expr-list-get (& args) 0 0) env fuel)
+      [(Ok value next-fuel)
+        (let
+          [value-node : i64 (ctfe-syntax-expr-value-node (& value) (& env))]
+          (if (>= value-node 0)
+            (Ok
+              (ctfe-syntax-expr-value
+                env
+                (ast.ast-expr-unary-with-pools
+                  (ctfe-env-syntax-pool-context-live env)
+                  (Not)
+                  value-node)
+                (Bool))
+              next-fuel)
+            (ctfe-eval-error expr "expr-not expects Expr")))]
+      [(Err diag) (Err diag)])
     (ctfe-eval-error
       expr
       (cdiag.compiler-diagnostic-typecheck-tagged
@@ -10472,34 +10524,34 @@
   [env : CtfeEnv]
   [fuel : i64]) : ResultCtfe
   (if (= args.len 2)
-    (let
-      [condition-arg : ast.AstExpr (ctfe-expr-arg args 0 env)]
-      [body-arg : ast.AstExpr (ctfe-expr-arg args 1 env)]
-      (match (compiler-ctfe-eval (& condition-arg) env fuel)
-        [(Ok condition-value condition-fuel)
-          (let
-            [condition-node : i64
-              (ctfe-syntax-expr-value-node (& condition-value) (& env))]
-            (if (>= condition-node 0)
-              (match (compiler-ctfe-eval (& body-arg) env condition-fuel)
-                [(Ok body-value next-fuel)
-                  (let
-                    [body-node : i64
-                      (ctfe-syntax-expr-value-node (& body-value) (& env))]
-                    (if (>= body-node 0)
-                      (Ok
-                        (ctfe-syntax-expr-value
-                          env
-                          (ast.ast-expr-while-with-pools
-                            (ctfe-env-syntax-pool-context-live env)
-                            condition-node
-                            body-node)
-                          (Unit))
-                        next-fuel)
-                      (ctfe-eval-error expr "expr-while body expects Expr")))]
-                [(Err diag) (Err diag)])
-              (ctfe-eval-error expr "expr-while condition expects Expr")))]
-        [(Err diag) (Err diag)]))
+    (match (compiler-ctfe-eval-id (ast.ast-expr-list-get (& args) 0 0) env fuel)
+      [(Ok condition-value condition-fuel)
+        (let
+          [condition-node : i64
+            (ctfe-syntax-expr-value-node (& condition-value) (& env))]
+          (if (>= condition-node 0)
+            (match (compiler-ctfe-eval-id
+              (ast.ast-expr-list-get (& args) 1 0)
+              env
+              condition-fuel)
+              [(Ok body-value next-fuel)
+                (let
+                  [body-node : i64
+                    (ctfe-syntax-expr-value-node (& body-value) (& env))]
+                  (if (>= body-node 0)
+                    (Ok
+                      (ctfe-syntax-expr-value
+                        env
+                        (ast.ast-expr-while-with-pools
+                          (ctfe-env-syntax-pool-context-live env)
+                          condition-node
+                          body-node)
+                        (Unit))
+                      next-fuel)
+                    (ctfe-eval-error expr "expr-while body expects Expr")))]
+              [(Err diag) (Err diag)])
+            (ctfe-eval-error expr "expr-while condition expects Expr")))]
+      [(Err diag) (Err diag)])
     (ctfe-eval-error expr "expr-while expects exactly two args")))
 
 ;; `(syntax-name-fresh text)`: the generated syntax identity for a spelling.
@@ -10702,7 +10754,7 @@
   [env : CtfeEnv]
   [fuel : i64]) : ResultCtfe
   (if (= args.len 1)
-    (match (compiler-ctfe-eval (& (ctfe-expr-arg args 0 env)) env fuel)
+    (match (compiler-ctfe-eval-id (ast.ast-expr-list-get (& args) 0 0) env fuel)
       [(Ok value next-fuel)
         (ctfe-eval-comptime-direct-inspector-value
           name
@@ -11079,20 +11131,28 @@
   [fuel : i64]) : ResultCtfe
   (if (= args.len 3)
     (let
-      [arg0 : ast.AstExpr (ctfe-expr-arg args 0 env)]
       [arg1 : ast.AstExpr (ctfe-expr-arg args 1 env)]
       [arg2 : ast.AstExpr (ctfe-expr-arg args 2 env)]
-      (match (compiler-ctfe-eval (& arg0) (& env) fuel)
+      (match (compiler-ctfe-eval-id
+        (ast.ast-expr-list-get (& args) 0 0)
+        (& env)
+        fuel)
         [(Err d) (Err d)]
         [(Ok v0 f1)
           (match v0
             [(F64 a)
-              (match (compiler-ctfe-eval (& arg1) (& env) f1)
+              (match (compiler-ctfe-eval-id
+                (ast.ast-expr-list-get (& args) 1 0)
+                (& env)
+                f1)
                 [(Err d) (Err d)]
                 [(Ok v1 f2)
                   (match v1
                     [(F64 b)
-                      (match (compiler-ctfe-eval (& arg2) (& env) f2)
+                      (match (compiler-ctfe-eval-id
+                        (ast.ast-expr-list-get (& args) 2 0)
+                        (& env)
+                        f2)
                         [(Err d) (Err d)]
                         [(Ok v2 f3)
                           (match v2

@@ -10,12 +10,9 @@
 (import stdlib.byte_buf_core as buf)
 (import stdlib.iterator)
 (import stdlib.string)
-(import stdlib.hashmap)
 (import stdlib.str_cat_runtime as cat)
-(import (hashmap.hashmap String i64) as groups)
-(import (vector.vector String core) as stems)
 (import linker_coff_directive_reader as dr)
-(import stdlib.vector)
+(import linker_coff_resolve_core as rc)
 
 (define code : i64
   1)
@@ -98,15 +95,17 @@
     ": "
     message))
 
-;; The internal linker searches no default libraries and forwards nothing to
-;; another linker, so every directive is either already satisfied by the
-;; explicit link or rejected with its provenance.
+;; Directives feed the link-wide policy, which applies them once the inputs
+;; they concern are known. The internal linker searches no default library and
+;; forwards nothing to another linker; an option it cannot honour is rejected
+;; with its provenance.
 (define (directives!
+  [g : (&mut graph.Graph)]
+  [policy : (&mut rc.Policy)]
   [raw : (& r (__tl_dyn-array u8))]
   [origin : (& ObjectOrigin)]
   [index : i64]
-  [h : (& co cor.CoffSection)]
-  [libraries : (& stems.Vec)]) : graph.Status
+  [h : (& co cor.CoffSection)]) : graph.Status
   (let
     [section
       (dr.CoffDirectiveSection
@@ -116,6 +115,7 @@
         h.characteristics
         h.relocation-count
         h.line-count)]
+    [at (- g.sections.len 1)]
     [records
       (match (dr.read-directives
         (& section)
@@ -128,71 +128,38 @@
     (for [i (iterator.range 0 records.len)]
       (let
         [r : (& records dr.CoffDirectiveRecord) (& (array-ref records.slots i))]
-        [detail
-          (match (& r.directive)
-            [(DefaultLib name)
-              (if (library-on-link? libraries name)
-                ""
-                (cat.str-cat
-                  (string.copy (& r.spelling))
-                  " names a library that is not on the link; add it as a native library or compile with /Zl"))]
-            [(NoDefaultLibAll) ""]
-            [(NoDefaultLib _) ""]
-            [_
-              (cat.str-cat
-                (string.copy (& r.spelling))
-                " is not supported by the internal PE linker")])]
-        (unless
-          (string.eq (& detail) "")
-          (return
-            (Err
-              (dr.directive-error
-                (& section)
-                (dr.CoffDirectiveErrorKind.UnsupportedOption)
-                r.start
-                r.end
-                detail).message)))))
+        (match (& r.directive)
+          [(DefaultLib name)
+            (unless
+              (rc.default-library? policy name)
+              (return
+                (Err
+                  (dr.directive-error
+                    (& section)
+                    (dr.CoffDirectiveErrorKind.UnsupportedOption)
+                    r.start
+                    r.end
+                    (cat.str-cat
+                      (string.copy (& r.spelling))
+                      " names a library that is not on the link; add it as a native library or compile with /Zl")).message)))]
+          [(NoDefaultLibAll) (rc.suppress! policy "")]
+          [(NoDefaultLib name) (rc.suppress! policy name)]
+          [(Include name) (rc.include! policy name at)]
+          [(AlternateName from to) (try (rc.alternate! policy g from to at))]
+          [(FailIfMismatch key value)
+            (try (rc.mismatch! policy g key value at))]
+          [_
+            (return
+              (Err
+                (dr.directive-error
+                  (& section)
+                  (dr.CoffDirectiveErrorKind.UnsupportedOption)
+                  r.start
+                  r.end
+                  (cat.str-cat
+                    (string.copy (& r.spelling))
+                    " is not supported by the internal PE linker")).message))])))
     (Ok)))
-
-;; `name` matches a library whose file stem equals it, ignoring ASCII case and
-;; an optional `.lib` suffix, as the Microsoft linker resolves /DEFAULTLIB.
-(define (library-on-link? [libraries : (& stems.Vec)] [name : (& str)]) : bool
-  (let
-    [wanted (lower-stem name)]
-    (for [i (iterator.range 0 libraries.len)]
-      (let
-        [stem (lower-stem (& (array-ref libraries.slots i)))]
-        (when (string.eq (& stem) (& wanted)) (return true))))
-    false))
-
-(define (lower-stem [path : (& str)]) : String
-  (let
-    [length (string.string-length path)]
-    [start : i64 0]
-    [out (buf.byte-buf-builder-with-capacity length)]
-    (for [i (iterator.range 0 length)]
-      (let
-        [c (cast (string.string-ref path i) : i64)]
-        (when (or (= c 47) (= c 92)) (set! start (+ i 1)))))
-    (for [i (iterator.range start length)]
-      (let
-        [c (cast (string.string-ref path i) : i64)]
-        (buf.byte-buf-builder-push
-          (&mut out)
-          (cast
-            (if (and (>= c 65) (<= c 90))
-              (+ c 32)
-              c)
-            : u8))))
-    (when
-      (and
-        (>= out.len 4)
-        (= (array-ref out.slots (- out.len 4)) (cast 46 : u8))
-        (= (array-ref out.slots (- out.len 3)) (cast 108 : u8))
-        (= (array-ref out.slots (- out.len 2)) (cast 105 : u8))
-        (= (array-ref out.slots (- out.len 1)) (cast 98 : u8)))
-      (-= out.len 4))
-    (buf.byte-buf-builder-to-string (& out))))
 
 (define (relocation-error
   [origin : (& ObjectOrigin)]
@@ -289,14 +256,58 @@
 (define (file-symbol? [sym : (& co cor.CoffSymbol)]) : bool
   (and (= sym.storage 103) (= sym.section -2)))
 
+;; IMAGE_SYM_CLASS_WEAK_EXTERNAL: an undefined name with a fallback tag.
+(define (weak-external? [sym : (& co cor.CoffSymbol)]) : bool
+  (= sym.storage 105))
+
+(define (append! [out : (&mut buf.ByteBufBuilder)] [text : String]) : unit
+  (buf.byte-buf-builder-append-string out text))
+
+;; EXACT_MATCH section `sec`'s relocations in record order, each target as a
+;; global name, an offset in the section itself, or another section's name
+;; and offset. Malformed rows are rejected when the relocations are admitted.
+(define (relocation-text [o : (& co cor.CoffObject)] [sec : i64]) : String
+  (let
+    [record : (& co cor.CoffSection) (& (array-ref o.sections.slots sec))]
+    [out (buf.byte-buf-builder-with-capacity 64)]
+    (for [r (iterator.range 0 record.relocation-count)]
+      (let
+        [row (+ record.first-relocation r)]
+        (when (>= row o.relocations.len) (break))
+        (let
+          [rel : (& co cor.CoffRelocation)
+            (& (array-ref o.relocations.slots row))]
+          (append! (&mut out) (string.int->string rel.offset))
+          (append! (&mut out) ":")
+          (append! (&mut out) (string.int->string rel.kind))
+          (if (or (< rel.symbol 0) (>= rel.symbol o.slot-count))
+            (append! (&mut out) "!")
+            (let
+              [t : (& co cor.CoffSymbol) (cor.slot-symbol o rel.symbol)]
+              (cond
+                [(or (= t.storage 2) (= t.storage 105))
+                  (append! (&mut out) "=")
+                  (append! (&mut out) (string.copy (& t.name)))]
+                [(= t.section (+ sec 1)) (append! (&mut out) ".")]
+                [(and (> t.section 0) (<= t.section o.sections.len))
+                  (append! (&mut out) "@")
+                  (append!
+                    (&mut out)
+                    (string.copy
+                      (& (array-ref o.sections.slots (- t.section 1)).name)))]
+                [else (append! (&mut out) "#")])
+              (append! (&mut out) "+")
+              (append! (&mut out) (string.int->string t.value))))
+          (append! (&mut out) ";"))))
+    (buf.byte-buf-builder-to-string (& out))))
+
 (define (object!
   [g : (&mut graph.Graph)]
-  [keys : (&mut groups.Map)]
+  [policy : (&mut rc.Policy)]
   [raw : (& r (__tl_dyn-array u8))]
   [o : (& co cor.CoffObject)]
   [origin : (& ObjectOrigin)]
-  [inspect? : bool]
-  [libraries : (& stems.Vec)]) : graph.Status
+  [inspect? : bool]) : graph.Status
   (let
     [n o.sections.len]
     [symtab o.symbol-table]
@@ -389,7 +400,7 @@
               (graph.add-section! g section))))
         (when
           (= class directives)
-          (try (directives! raw origin (+ i 1) record libraries)))
+          (try (directives! g policy raw origin (+ i 1) record)))
         (set! (array-ref sections i).flags flags)))
     ;; Record selection before admitting any symbols so a duplicate associative
     ;; child cannot become the winner just because it precedes its parent.
@@ -403,7 +414,7 @@
           (and (> aux 1) (not (file-symbol? sym)))
           (return (Err "invalid COFF auxiliary record")))
         (when
-          (and (= aux 1) (not (file-symbol? sym)))
+          (and (= aux 1) (not (file-symbol? sym)) (not (weak-external? sym)))
           (unless
             (and
               (= storage 3)
@@ -424,14 +435,25 @@
               (= comdat (!= kind 0))
               (return (Err "COFF COMDAT flag mismatch")))
             (cond
-              [(= kind 5)
+              [(= kind rc.associative)
                 (let
                   [owner (- definition.number 1)]
                   (when
                     (or (< owner 0) (>= owner n) (= owner sec))
                     (return (Err "invalid associative COMDAT owner")))
                   (set! (array-ref sections sec).parent owner))]
-              [(or (= kind 1) (= kind 2))
+              [(= kind rc.newest)
+                (return
+                  (Err
+                    (cat.str-cat
+                      "unsupported COMDAT selection NEWEST (7) for section "
+                      (explain.quoted (& (array-ref o.sections.slots sec).name))
+                      " in "
+                      (object-label
+                        origin
+                        (array-ref o.sections.slots sec).header)
+                      ": no reproducible link.exe or lld-link contract defines it")))]
+              [(rc.keyed? kind)
                 ;; The key is the first symbol after the section's own,
                 ;; external or static (a /Gy static function). A static
                 ;; key is local to its object, as its symbol is, so no
@@ -451,47 +473,59 @@
                       (or (= class 2) (= class 3))
                       (= k.section (+ sec 1)))
                     (return (Err "missing COMDAT key")))
-                  (let
-                    [key (string.copy (& k.name))]
-                    (when
-                      (string.eq (& key) "")
-                      (return (Err "empty COMDAT key")))
-                    (cond
-                      [(= class 3) unit]
-                      [(>=
-                          (groups.lookup-value-or
-                            (groups.get-borrowed keys (& key))
-                            -1)
-                          0)
-                        (let
-                          [first
-                            (groups.lookup-value-or
-                              (groups.get-borrowed keys (& key))
-                              -1)]
-                          (explain.note!
-                            (&mut g.explain)
-                            (if (= kind 1)
-                              explain.symbol-duplicate
-                              explain.symbol-comdat-loser)
-                            (& key)
-                            first
-                            (+ base sec))
-                          (when
-                            (= kind 1)
-                            (return
-                              (Err
-                                (graph.fail!
-                                  g
-                                  (graph.DuplicateSymbol)
-                                  (cat.str-cat
-                                    "duplicate symbol: "
-                                    key
-                                    (explain.duplicate-note
-                                      (& g.explain)
-                                      first
-                                      (+ base sec)))))))
-                          (set! (array-ref sections sec).discard true))]
-                      [else (groups.insert-ref! keys key (+ base sec))])))]
+                  (when
+                    (string.eq (& k.name) "")
+                    (return (Err "empty COMDAT key")))
+                  (when
+                    (= class 2)
+                    (match (rc.choose!
+                      policy
+                      g
+                      (& k.name)
+                      (+ base sec)
+                      kind
+                      (if (= kind rc.exact-match)
+                        (relocation-text o sec)
+                        ""))
+                      [(Lead) unit]
+                      [(Lose kept)
+                        (explain.note!
+                          (&mut g.explain)
+                          explain.symbol-comdat-loser
+                          (& k.name)
+                          kept
+                          (+ base sec))
+                        (set! (array-ref sections sec).discard true)]
+                      [(Replace prior)
+                        (explain.note!
+                          (&mut g.explain)
+                          explain.symbol-comdat-loser
+                          (& k.name)
+                          (+ base sec)
+                          prior)
+                        (try (rc.displace! policy g prior))]
+                      [(Conflict first why)
+                        (explain.note!
+                          (&mut g.explain)
+                          explain.symbol-duplicate
+                          (& k.name)
+                          first
+                          (+ base sec))
+                        (return
+                          (Err
+                            (graph.fail!
+                              g
+                              (graph.DuplicateSymbol)
+                              (cat.str-cat
+                                "duplicate symbol: "
+                                (explain.quoted (& k.name))
+                                " ("
+                                why
+                                ")"
+                                (explain.duplicate-note
+                                  (& g.explain)
+                                  first
+                                  (+ base sec))))))])))]
               [(!= kind 0) (return (Err "unsupported COMDAT selection"))]
               [else unit])))))
     (for [i (iterator.range 0 n)]
@@ -501,20 +535,28 @@
           (and (!= (bit-and (array-ref sections i).flags 0x1000) 0) (= kind 0))
           (return (Err "missing COMDAT section definition")))
         (when
-          (= kind 5)
+          (= kind rc.associative)
           (let
             [p (array-ref sections i).parent]
+            [root p]
+            [steps : i64 0]
+            ;; The reader proved every chain acyclic; it ends at its root.
+            (while (= (array-ref sections root).kind rc.associative)
+              (set! root (array-ref sections root).parent)
+              (+= steps 1)
+              (when
+                (> steps n)
+                (return (Err "invalid associative COMDAT chain"))))
             (unless
-              (or
-                (= (array-ref sections p).kind 1)
-                (= (array-ref sections p).kind 2))
+              (rc.keyed? (array-ref sections root).kind)
               (return (Err "invalid associative COMDAT chain")))
-            (set! (array-ref sections i).discard (array-ref sections p).discard)
-            ;; The child follows its owner; the pair is one COMDAT group. The
-            ;; owner is never associative itself, so every chain is one level
-            ;; and acyclic by construction; marking needs no owner validation.
-            ;; Associative CodeView is metadata: it is retained through its
-            ;; owner and never marks anything itself.
+            (set!
+              (array-ref sections i).discard
+              (array-ref sections root).discard)
+            (rc.associate! policy (+ base root) (+ base i))
+            ;; The child follows its owner, transitively up to the root; the
+            ;; chain is one COMDAT group. Associative CodeView is metadata:
+            ;; it is retained through its owner and never marks anything.
             (if (metadata? (array-ref g.sections.slots (+ base i)).class)
               (try (graph.link! g (+ base p) (+ base i) (gc.DebugDependency)))
               (begin
@@ -526,7 +568,7 @@
           (graph.discard! g (+ base i) (gc.ComdatLoser)))
         (when
           (and
-            (or (= kind 1) (= kind 2))
+            (rc.keyed? kind)
             (not (array-ref sections i).discard)
             (= (array-ref g.sections.slots (+ base i)).class code))
           (graph.foldable! g (+ base i)))
@@ -555,7 +597,8 @@
           [storage sym.storage]
           [value sym.value]
           [name (string.copy (& sym.name))]
-          [common (and (= sec 0) (> value 0))]
+          [weak (weak-external? sym)]
+          [common (and (= sec 0) (> value 0) (not weak))]
           [id
             (cond
               [(file-symbol? sym) graph.absent]
@@ -569,8 +612,9 @@
             (or
               (string.eq (& name) "")
               (= id graph.absent)
-              (and (!= storage 2) (!= storage 3))
-              (and (= sec 0) (!= storage 2))
+              (and (!= storage 2) (!= storage 3) (not weak))
+              (and (= sec 0) (!= storage 2) (not weak))
+              (and weak (or (!= sec 0) (!= value 0) (!= sym.aux-count 1)))
               (and common (> value max-bytes))
               (and (>= id 0) (> value (array-ref g.sections.slots id).size)))
             (return (Err "unsupported COFF symbol")))
@@ -593,6 +637,7 @@
                   -1
                   0))))
           (set! (array-ref mapping sym.slot) (+ g.symbols.len 1))
+          (when weak (rc.weak-reference! policy g (& name)))
           (try
             (graph.add-symbol!
               g
@@ -607,8 +652,8 @@
                 (if common
                   0
                   value)
-                (= storage 2)
-                false
+                (or (= storage 2) weak)
+                weak
                 false
                 common
                 0
@@ -616,6 +661,23 @@
                 (if common
                   value
                   0))))))
+      ;; Tags may follow their weak externals, so aliases bind once every
+      ;; symbol has its graph identity. lld-link accepts each search mode on
+      ;; AMD64, and so binds all four alike; see linker_coff_resolve_core.
+      (for [j (iterator.range 0 o.symbols.len)]
+        (let
+          [sym : (& co cor.CoffSymbol) (& (array-ref o.symbols.slots j))]
+          (when
+            (weak-external? sym)
+            (match (array-ref o.auxiliary.slots sym.first-aux).aux
+              [(WeakExternal tag search)
+                (let
+                  [target (array-ref mapping tag)]
+                  (when
+                    (or (< search 1) (> search 4) (= target 0))
+                    (return (Err "unsupported COFF weak external")))
+                  (try (rc.weak-alias! policy g (& sym.name) (- target 1) base)))]
+              [_ (return (Err "unsupported COFF weak external"))]))))
       (for [j (iterator.range 0 n)]
         (let
           [record : (& co cor.CoffSection) (& (array-ref o.sections.slots j))]

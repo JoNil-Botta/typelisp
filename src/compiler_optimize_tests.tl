@@ -90758,6 +90758,165 @@ exit:
                     (opt.opt-function-eq bases (& prod-out) (& ver-out))
                     "prod and --verify-ir rollback match on return-storage return loop")])]))])))
 
+;; Plans the switch pass on a raw fixture (no SSA entry gate) and reports
+;; whether a var switch formed.
+(define (opt-switch-plan-forms-var-switch? [text : String]) : bool
+  (let
+    [func : ir.CompilerIrFunction (irt.func text)]
+    (match (& func)
+      [(Function _ _ _ frame blocks _ _)
+        (opt.opt-function-addr-taken-install! frame blocks)
+        (let
+          [ctx : opt.OptCfgContext (opt.opt-cfg-context-build-borrowed blocks)]
+          (match (opt.opt-switch-form-function-plan
+            (& func)
+            (& ctx)
+            true
+            (&mut (opt.opt-use-cache-new)))
+            [(Result out _ changed?)
+              (and changed? (opt.opt-switch-blocks-have-var-switch? (& out)))]))])))
+
+;; Legality guards of cross-block switch tags. Each refusal fixture differs
+;; from a forming control only in what its guard sees.
+(test
+  switch-cross-block-eq-guards
+  (let
+    [chain : String
+      "c0:
+branch %1, a, c1
+c1:
+branch %2, b, c2
+c2:
+branch %3, c, c3
+c3:
+branch %4, d, e
+a:
+return 0
+b:
+return 1
+c:
+return 2
+d:
+return 3
+e:
+return 4
+z:
+return 5
+}"]
+    ;; (a) A store through a pointer rewrites the index var after the
+    ;; dominating `Eq`s: single-def cannot see it, address-taken refuses.
+    (test.assert-true
+      (opt-switch-plan-forms-var-switch?
+        (str_cat.str-cat
+          "function @sw_addr(tag=%0:i64) -> i64 vars 9 {
+entry:
+%5 = add %0, 0 : i64
+%1 = eq %5, 0 : i64
+%2 = eq %5, 1 : i64
+%3 = eq %5, 2 : i64
+%4 = eq %5, 3 : i64
+%8 = eq %5, 4 : i64
+branch %8, z, c0
+"
+          (string.copy (& chain))))
+      "control: dominating Eqs on an unaliased index var form a switch")
+    (test.assert-true
+      (not
+        (opt-switch-plan-forms-var-switch?
+          (str_cat.str-cat
+            "function @sw_addr(tag=%0:i64) -> i64 vars 9 {
+entry:
+%5 = add %0, 0 : i64
+%1 = eq %5, 0 : i64
+%2 = eq %5, 1 : i64
+%3 = eq %5, 2 : i64
+%4 = eq %5, 3 : i64
+%6 = addr_of %5
+store_ptr %6, 2 : i64
+%8 = eq %5, 4 : i64
+branch %8, z, c0
+"
+            (string.copy (& chain)))))
+      "a store through the index var's address between Eq and head refuses")
+    ;; (b) A second def of a cond on a path into the chain: not SSA, so the
+    ;; defs index refuses every cross-block lookup.
+    (test.assert-true
+      (opt-switch-plan-forms-var-switch?
+        (str_cat.str-cat
+          "function @sw_dup(tag=%0:i64, flag=%9:bool) -> i64 vars 10 {
+entry:
+%1 = eq %0, 0 : i64
+%2 = eq %0, 1 : i64
+%3 = eq %0, 2 : i64
+%4 = eq %0, 3 : i64
+branch %9, x, y
+x:
+%7 = eq %0, 7 : i64
+jump h
+y:
+jump h
+h:
+%8 = eq %0, 4 : i64
+branch %8, z, c0
+"
+          (string.copy (& chain))))
+      "control: single-def conds form a switch past a diamond")
+    (test.assert-true
+      (not
+        (opt-switch-plan-forms-var-switch?
+          (str_cat.str-cat
+            "function @sw_dup(tag=%0:i64, flag=%9:bool) -> i64 vars 10 {
+entry:
+%1 = eq %0, 0 : i64
+%2 = eq %0, 1 : i64
+%3 = eq %0, 2 : i64
+%4 = eq %0, 3 : i64
+branch %9, x, y
+x:
+%1 = eq %0, 7 : i64
+jump h
+y:
+jump h
+h:
+%8 = eq %0, 4 : i64
+branch %8, z, c0
+"
+            (string.copy (& chain)))))
+      "a cond defined twice refuses the cross-block switch")
+    ;; (c) The head's cond is defined earlier in its own block: the head stays
+    ;; a plain bool head, so the chain on %0 never starts.
+    (test.assert-true
+      (not
+        (opt-switch-plan-forms-var-switch?
+          "function @sw_own(tag=%0:i64) -> i64 vars 6 {
+entry:
+%1 = eq %0, 0 : i64
+%2 = eq %0, 1 : i64
+%3 = eq %0, 2 : i64
+%4 = eq %0, 3 : i64
+%5 = mov %0 : i64
+branch %1, a, c1
+c1:
+branch %2, b, c2
+c2:
+branch %3, c, c3
+c3:
+branch %4, d, e
+a:
+return 0
+b:
+return 1
+c:
+return 2
+d:
+return 3
+e:
+return 4
+z:
+return 5
+}"))
+      "a head whose cond is defined in its own block stays a bool head")))
+
 (test
   full-verifier-pass-mutation-coverage
   (tl_arena_poison_enable)
@@ -91790,6 +91949,46 @@ return 4
         (opt.opt-function-addr-taken-install! frame blocks)])
     (match (opt-switch-form-function-pass func)
       [(Result _ changed?) (test.assert-true changed? "switch boundary ran")]))
+  ;; Cross-block dominating single-def SSA `Eq` vars join the jump table.
+  (let
+    [func
+      (irt.func
+        "function @switch_cross_block_ssa_eq(tag=%0:i64) -> i64 vars 5 {
+entry:
+%2 = eq %0, 1 : i64
+%3 = eq %0, 2 : i64
+%4 = eq %0, 3 : i64
+%1 = eq %0, 0 : i64
+branch %1, a, c1
+c1:
+branch %2, b, c2
+c2:
+branch %3, c, c3
+c3:
+branch %4, d, e
+a:
+return 0
+b:
+return 1
+c:
+return 2
+d:
+return 3
+e:
+return 4
+}")]
+    (match (& func)
+      [(Function _ _ _ frame blocks _ _)
+        (opt.opt-function-addr-taken-install! frame blocks)])
+    (match (opt-switch-form-function-pass func)
+      [(Result out changed?)
+        (test.assert-true
+          changed?
+          "cross-block verified-SSA Eq chain forms a switch")
+        (test.assert-true
+          (opt.opt-switch-blocks-have-var-switch?
+            (& (opt.opt-function-blocks (& out))))
+          "cross-block verified-SSA Eq chain emits a var switch")]))
   ;; The public unroller can receive an unverified input independently of the
   ;; outer driver. Its false gate must still run the original full check.
   (let
@@ -102712,11 +102911,15 @@ i0.cont:
 
 (define (opt-switch-form-function-pass [func : ir.CompilerIrFunction]) : opt.OptFunctionPassResult
   (let
+    [ctx : opt.OptCfgContext
+      (match (& func)
+        [(Function _ _ _ _ blocks _ _)
+          (opt.opt-cfg-context-build-borrowed blocks)])]
     [plan : opt.OptBlockRewriteResult
       (opt.opt-switch-form-function-plan
         (& func)
-        (& (opt.opt-cfg-context-empty))
-        false
+        (& ctx)
+        true
         (&mut (opt.opt-use-cache-new)))]
     (opt.opt-verify-at
       "switch"

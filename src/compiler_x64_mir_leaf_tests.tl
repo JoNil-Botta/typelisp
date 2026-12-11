@@ -2307,3 +2307,128 @@
                   (lower.compiler-lower-arena-state-release!
                     (lower.compiler-lower-state-arenas owner))))])]
         [(Err _) (io.panic "checked-ops win64 lower failed")]))))
+
+;; Many -O1 functions, each with a signed variable divide after a chain of
+;; spilled adds (whose reloads block compaction removes) and another divide in
+;; a later block: the overflow-guard local labels must stay unique per object.
+(define (local-label-program-source) : String
+  (let
+    [out : String
+      "(define (stub-exit [code : i64]) : never
+  (cfg windows unit (unsafe (syscall 231 code)))
+  (stub-exit code))
+(unsafe
+  (define (stub-div-at [site : (Ptr i64)] [a : i64] [d : i64])
+    (:export-symbol \"tl_div_abort_at\") : never
+    (stub-exit 77)))
+(define (side [x : i64]) (:cold) : i64 (* x 3))
+"]
+    [calls : String ""]
+    (for [m (iterator.range 6 30)]
+      (for [k (iterator.range 0 3)]
+        (let
+          [name : String
+            (str_cat.str-cat
+              "g"
+              (string.int->string m)
+              "_"
+              (string.int->string k))]
+          [chain-a : String ""]
+          [chain-b : String ""]
+          (for [i (iterator.range 1 (+ m 1))]
+            (set!
+              chain-a
+              (str_cat.str-cat
+                chain-a
+                " [a"
+                (string.int->string i)
+                " : i64 (+ a"
+                (string.int->string (- i 1))
+                " "
+                (string.int->string i)
+                ")]")))
+          (for [i (iterator.range 1 (+ k 1))]
+            (set!
+              chain-b
+              (str_cat.str-cat
+                chain-b
+                " [b"
+                (string.int->string i)
+                " : i64 (+ b"
+                (string.int->string (- i 1))
+                " "
+                (string.int->string i)
+                ")]")))
+          (set!
+            out
+            (str_cat.str-cat
+              out
+              (str_cat.str-cat
+                "(define ("
+                (string.copy (& name))
+                " [x : i64] [d : i64]) : i64\n  (let [a0 : i64 (side x)]"
+                chain-a)
+              (str_cat.str-cat
+                " [q : i64 (/ a"
+                (string.int->string m)
+                " d)]\n    (if (> q 5)\n      (let [b0 : i64 (side q)]"
+                chain-b)
+              (str_cat.str-cat
+                " (/ b"
+                (string.int->string k)
+                " (+ d 1)))\n      q)))\n")))
+          (set!
+            calls
+            (str_cat.str-cat
+              calls
+              "    (set! s (+ s ("
+              (string.copy (& name))
+              " "
+              (string.int->string (+ m k))
+              " 3)))\n")))))
+    (str_cat.str-cat
+      out
+      "(define (main) : i64\n  (let [s : i64 0]\n"
+      calls
+      "    (bit-and s 127)))\n")))
+
+(test
+  mir-local-labels-stay-unique-after-block-compaction
+  (let
+    [src (local-label-program-source)]
+    [mir-out (checked-ops-build-run (& src) 1 true)]
+    [txt-out (checked-ops-build-run (& src) 1 false)]
+    (test.assert-true
+      (string.eq (& mir-out) (& txt-out))
+      "-O1 MIR with many guarded divides must assemble and match legacy")))
+
+(test
+  mir-deferred-add-requires-a-64-bit-add
+  (let
+    [regs (__tl_make-array i64 3)]
+    [da (__tl_make-array mir_leaf.MirAddr 3)]
+    (set! (array-ref regs 1) abi.compiler-reg-id-rsi)
+    (set! (array-ref regs 2) abi.compiler-reg-id-rdi)
+    (for [v (iterator.range 0 3)]
+      (set! (array-ref da v) (mir_leaf.no-addr)))
+    (let
+      [narrow
+        (ir.CompilerIrInstr.BinOp
+          2
+          (ir.CompilerIrBinOp.Add)
+          (ir.CompilerIrValue.Var 1)
+          (ir.CompilerIrValue.I64 1)
+          (ast.AstType.U32))]
+      [wide
+        (ir.CompilerIrInstr.BinOp
+          2
+          (ir.CompilerIrBinOp.Add)
+          (ir.CompilerIrValue.Var 1)
+          (ir.CompilerIrValue.I64 1)
+          (ast.AstType.I64))]
+      (test.assert-true
+        (not (mir_leaf.defer-cand 0 (& regs) (& da) (& narrow)).ok)
+        "a u32 add must not fold into a 64-bit address")
+      (test.assert-true
+        (mir_leaf.defer-cand 0 (& regs) (& da) (& wide)).ok
+        "an i64 add folds into the address"))))

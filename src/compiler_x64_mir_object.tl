@@ -273,6 +273,7 @@
   (fn-units mir_fn_units.Vec)
   (fn-rows mir_rows.Vec)
   (abort-kinds i64)
+  (label-base i64)
   (debug mir_dbg.MirDebugSinkHandle))
 
 (defstruct MirDataSinkHandle
@@ -340,6 +341,7 @@
         (mir_strings.new)
         (mir_fn_units.new)
         (mir_rows.new)
+        0
         0
         (mir_dbg.mir-debug-sink-new home)))
     (MirDataSinkHandle
@@ -602,7 +604,10 @@
   (rows mir_rows.Vec)
   (seh-push-count i64)
   (seh-stack-alloc i64)
-  (seh-prolog-end i64))
+  (seh-prolog-end i64)
+  (labels i64)
+  (thunk-keys mir_strings.Vec)
+  (thunk-bodies mir_strings.Vec))
 
 (define (mir-fn-builder-new) : MirFnBuilder
   (MirFnBuilder
@@ -612,7 +617,26 @@
     (mir_rows.new)
     -1
     0
-    0))
+    0
+    0
+    (mir_strings.new)
+    (mir_strings.new)))
+
+;; Queue a copy thunk for registration when the function commits.
+(define (mir-fn-builder-add-thunk!
+  [b : (&mut MirFnBuilder)]
+  [key : (& str)]
+  [body : (& str)]) : unit
+  (mir_strings.push-ref! (&mut b.thunk-keys) (string.copy key))
+  (mir_strings.push-ref! (&mut b.thunk-bodies) (string.copy body)))
+
+;; A fresh function-local label id: a counter, never an instruction index,
+;; since block compaction moves instructions after a label is taken.
+(define (mir-fn-builder-new-label! [b : (&mut MirFnBuilder)]) : i64
+  (let
+    [k : i64 b.labels]
+    (set! b.labels (+ k 1))
+    k))
 
 ;; Attach an abort row to the `call` just pushed.
 (define (mir-fn-builder-add-abort-row!
@@ -770,6 +794,7 @@
           [dst-rows : mir_rows.Vec (deref ptr).fn-rows]
           [row-base : i64 dst-rows.len]
           [kinds : i64 (deref ptr).abort-kinds]
+          [label-base : i64 (deref ptr).label-base]
           [instr-base : i64 dst-instrs.len]
           [block-base : i64 dst-blocks.len]
           [sym-base : i64 dst-syms.len]
@@ -804,7 +829,7 @@
                 (or
                   (= (cast ins.op : i64) mir-op-jcc-local)
                   (= (cast ins.op : i64) mir-op-local))
-                (set! ins.imm (+ instr-base ins.imm)))
+                (set! ins.imm (+ label-base ins.imm)))
               (mir_instrs.push-ref! (&mut dst-instrs) ins)))
           (for [i (iterator.range 0 b.rows.len)]
             (set! kinds (bit-or kinds (array-ref b.rows.slots i).kind))
@@ -832,6 +857,7 @@
               b.rows.len))
           (set! (deref ptr).fn-rows dst-rows)
           (set! (deref ptr).abort-kinds kinds)
+          (set! (deref ptr).label-base (+ label-base b.labels))
           (set! (deref ptr).fn-instrs dst-instrs)
           (set! (deref ptr).fn-block-starts dst-blocks)
           (set! (deref ptr).fn-syms dst-syms)
@@ -879,6 +905,8 @@
         (set! (deref ptr).fn-syms (mir_strings.new))
         (set! (deref ptr).fn-units (mir_fn_units.new))
         (set! (deref ptr).fn-rows (mir_rows.new))
+        (set! (deref ptr).abort-kinds 0)
+        (set! (deref ptr).label-base 0)
         (MirObjectUnit
           (deref ptr).coff
           (deref ptr).prune-optional-literals
@@ -1250,7 +1278,7 @@
     (string.copy a)
     (string.copy b)))
 
-;; Local label `k` (rebased to a unit-wide instruction index at commit).
+;; Local label `k` (rebased to a unit-wide label count at commit).
 (define (mir-local-name [k : i64]) : String
   (str_cat.str-cat ".Lmir_l" (string.int->string k)))
 

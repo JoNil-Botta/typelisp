@@ -89,8 +89,7 @@
   (has-alloc? bool)
   (has-phis? bool)
   (max-out-bytes i64)
-  (var-div? bool)
-  (has-loop? bool))
+  (var-div? bool))
 
 (defstruct LeafCtx
   (bases i64)
@@ -120,7 +119,7 @@
   (fsec? bool)
   (fname i64)
   (compact? bool)
-  (hoist? bool)
+  (framed? bool)
   (daddr (__tl_dyn-array MirAddr))
   (calls? bool))
 
@@ -889,9 +888,6 @@
         true)
       (= prev t))))
 
-(define (lbl-seen? [m : (& lmap.Map)] [l : i64]) : bool
-  (>= (lmap.lookup-value-or (lmap.get-borrowed m l) -1) 0))
-
 (define (scan-fn
   [bases : i64]
   [tp : bs.CompilerBackendTargetPolicy]
@@ -918,7 +914,6 @@
     [has-phis : bool false]
     [max-out : i64 0]
     [var-div : bool false]
-    [has-loop : bool false]
     [ok : bool true]
     [in-reg-cnt : i64
       (abi.compiler-abi-gp-arg-register-count tp.abi (Internal))]
@@ -1069,24 +1064,16 @@
                   (unless
                     (note-def! (&mut refs) (&mut written) (&mut tys) d 8)
                     (set! ok false))]
-                [(Jump tl)
-                  (when (= tl b0-lbl) (set! b0-hit true))
-                  (when (lbl-seen? (& lbls) tl) (set! has-loop true))]
+                [(Jump tl) (when (= tl b0-lbl) (set! b0-hit true))]
                 [(or (Switch i _ cases dl) (TotalEnumSwitch i _ cases dl _))
                   (mark-val! (&mut refs) (&mut uses) i)
                   (when (= dl b0-lbl) (set! b0-hit true))
-                  (when (lbl-seen? (& lbls) dl) (set! has-loop true))
                   (for [k (it.range 0 cases.len)]
                     (match (& (array-ref cases.slots k))
-                      [(Case _ cl)
-                        (when (= cl b0-lbl) (set! b0-hit true))
-                        (when (lbl-seen? (& lbls) cl) (set! has-loop true))]))]
+                      [(Case _ cl) (when (= cl b0-lbl) (set! b0-hit true))]))]
                 [(or (Branch c tl fl) (TotalEnumBranch c tl fl))
                   (mark-val! (&mut refs) (&mut uses) c)
-                  (when (or (= tl b0-lbl) (= fl b0-lbl)) (set! b0-hit true))
-                  (when
-                    (or (lbl-seen? (& lbls) tl) (lbl-seen? (& lbls) fl))
-                    (set! has-loop true))]
+                  (when (or (= tl b0-lbl) (= fl b0-lbl)) (set! b0-hit true))]
                 [(Return (Some v)) (mark-val! (&mut refs) (&mut uses) v)]
                 [_ unit]))
             (set! (array-ref phi-end bi) pe))]))
@@ -1106,8 +1093,7 @@
       has-alloc
       has-phis
       max-out
-      var-div
-      has-loop)))
+      var-div)))
 
 ;; Deferred address values: a Gep, or an `add x, c`, whose every use is an
 ;; address use (Gep base/offset, Load/Store pointer) later in its own block is
@@ -1157,6 +1143,12 @@
           (no-addr)))]
     [_ (no-addr)]))
 
+;; An `i64`/`u64` type: integer arithmetic that address math may absorb.
+(define (wide-int-ty? [ty : (& ast.AstType)]) : bool
+  (match ty
+    [(or (I64) (U64)) true]
+    [_ false]))
+
 (define (defer-cand
   [bases : i64]
   [regs : (& (__tl_dyn-array i64))]
@@ -1169,9 +1161,11 @@
         off
         (scan-addr regs da off)
         (bo.compiler-backend-type-size bases ety))]
-    [(BinOp _ op (Var x) (I64 c) _)
+    [(BinOp _ op (Var x) (I64 c) aty)
       (match op
         [(Add)
+          ;; A 64-bit add only: a narrower one wraps, which an address does not.
+          (unless (wide-int-ty? aty) (return (no-addr)))
           (if (and
             (>= (array-ref regs x) 0)
             (not (array-ref da x).ok)
@@ -1323,6 +1317,7 @@
   [bases : i64]
   [seq : (& ir.CompilerIrBlockSeq)]
   [vars : i64]
+  [on? : bool]
   [regs : (& (__tl_dyn-array i64))]
   [uses : (& (__tl_dyn-array i64))]) : (__tl_dyn-array MirAddr)
   (let
@@ -1331,7 +1326,7 @@
     (for [v (it.range 0 vars)]
       (set! (array-ref da v) (no-addr))
       (set! (array-ref pin v) false))
-    (for [pass (it.range 0 3)]
+    (for [pass (it.range 0 (pick on? 3 0))]
       (for [bi (it.range 0 seq.len)]
         (match (& (array-ref seq.slots bi))
           [(Block _ instrs)
@@ -1974,7 +1969,7 @@
   [seq : (& c ir.CompilerIrBlockSeq)]
   [bi : i64]) : bool
   (when
-    (ret-blk? ctx seq bi)
+    (and ctx.framed? (ret-blk? ctx seq bi))
     (match (& (array-ref seq.slots bi))
       [(Block _ instrs)
         (match (& (array-ref instrs.slots 0))
@@ -2001,7 +1996,13 @@
     [fp? : bool (phi-edge-moves? ctx pi seq from-lbl fb)]
     [nxt : i64 (+ cur 1)]
     (cond
-      [(and (not tp?) (not fp?) (!= mtb nxt) (!= mfb nxt) (!= tb fb))
+      [(and
+          ctx.framed?
+          (not tp?)
+          (not fp?)
+          (!= mtb nxt)
+          (!= mfb nxt)
+          (!= tb fb))
         (if (ret-blk? ctx seq tb)
           (begin
             (br! b mo.mir-op-jcc (bit-xor cc 1) mfb)
@@ -2416,7 +2417,7 @@
                   (return true))))]
           [(None)
             (when
-              (or (not mul?) (>= w 2))
+              (or (not mul?) (and ctx.framed? (>= w 2)))
               (match rhs
                 [(Global g)
                   (when
@@ -2846,6 +2847,7 @@
     (when (or (= lt 0) (< addr.base 0)) (return -1))
     (when
       (and
+        ctx.framed?
         (= (array-ref ctx.uses ldst) 1)
         (try-rmw! b ctx pi instrs load-ii ldst lt addr))
       (return (+ load-ii 3)))
@@ -3211,8 +3213,10 @@
         (let
           [addr : MirAddr (try-gep-addr ctx base (& x) ety)]
           [disp : i64 (* c (bo.compiler-backend-type-size ctx.bases ety))]
-          (when (or (not addr.ok) (not (imm32? disp))) (return -2))
-          (set! addr.disp disp)
+          (when
+            (or (not addr.ok) (not (imm32? (+ addr.disp disp))))
+            (return -2))
+          (set! addr.disp (+ addr.disp disp))
           (try-fuse-addr-consumer!
             b
             ctx
@@ -3736,45 +3740,85 @@
           "%xmm2")]
       (when (or (< sr 0) (= sr r-rsp) (= dr r-rsp)) (return -1))
       (let
-        [sym : String
-          (in-arena
-            (bsc.compiler-backend-copy-thunk-arena-ensure! st)
-            (let
-              [srcs : String (abi.compiler-abi-register-spelling sr)]
-              [dsts : String (abi.compiler-abi-register-spelling dr)]
-              [key : String
-                (str.concat
-                  (&
-                    (str.concat
-                      (& (str.concat (& (str.int->string size)) "|"))
-                      (& (str.concat (& srcs) "|"))))
-                  (&
-                    (str.concat
-                      (& (str.concat (& dsts) "|"))
-                      (&
-                        (str.concat
-                          (& (str.concat (& (str.int->string bias)) "|"))
-                          (& xmm))))))]
-              [body : String
-                (if (bsc.compiler-backend-copy-thunk-registered? (& key) st)
-                  ""
+        [srcs : String (abi.compiler-abi-register-spelling sr)]
+        [dsts : String (abi.compiler-abi-register-spelling dr)]
+        [key : String
+          (str.concat
+            (&
+              (str.concat
+                (& (str.concat (& (str.int->string size)) "|"))
+                (& (str.concat (& srcs) "|"))))
+            (&
+              (str.concat
+                (& (str.concat (& dsts) "|"))
+                (&
+                  (str.concat
+                    (& (str.concat (& (str.int->string bias)) "|"))
+                    (& xmm))))))]
+        [pend : i64 b.thunk-keys.len]
+        [n : i64 -1]
+        [mask : i64 0]
+        (if (bsc.compiler-backend-copy-thunk-registered? (& key) st)
+          (let
+            [sym : String
+              (bsc.compiler-backend-copy-thunk-register
+                (str.copy (& key))
+                ""
+                st)]
+            (for [i (it.range 15 (str.string-length (& sym)))]
+              (set!
+                n
+                (+
+                  (* (pick (< n 0) 0 n) 10)
+                  (- (cast (str.string-ref (& sym) i) : i64) 48))))
+            (set! mask (bs.compiler-backend-state-copy-thunk-xmm-mask st n)))
+          ;; A new thunk is registered at commit: until then its index is the
+          ;; next free one after this function's other pending thunks.
+          (begin
+            (for [i (it.range 0 pend)]
+              (when
+                (str.eq (& (array-ref b.thunk-keys.slots i)) (& key))
+                (set! n (+ (bsc.compiler-backend-state-copy-thunk-count st) i))
+                (set!
+                  mask
+                  (bsc.compiler-backend-copy-thunk-key-xmm-mask
+                    (& key)
+                    (& (array-ref b.thunk-bodies.slots i))))))
+            (when
+              (< n 0)
+              (when
+                (>=
+                  (+ (bsc.compiler-backend-state-copy-thunk-count st) pend)
+                  bsc.compiler-backend-copy-thunk-capacity)
+                (return -1))
+              (let
+                [body : String
                   (bsc.compiler-backend-emit-copy-bytes-chunks-canonical
                     (& dsts)
                     (& srcs)
                     (& xmm)
                     0
                     size
-                    bias))]
-              (bsc.compiler-backend-copy-thunk-register key body st)))]
-        [n : i64 0]
-        (for [i (it.range 15 (str.string-length (& sym)))]
-          (set! n (+ (* n 10) (- (cast (str.string-ref (& sym) i) : i64) 48))))
-        (let
-          [mask : i64 (bs.compiler-backend-state-copy-thunk-xmm-mask st n)]
-          (if (< mask 0)
-            (set! clob.fail-closed? true)
-            (set! clob.xmm (bit-or clob.xmm mask))))
-        (br! b mo.mir-op-call-sym 0 (mo.mir-fn-builder-intern-sym! b (& sym)))
+                    bias)]
+                (set!
+                  n
+                  (+ (bsc.compiler-backend-state-copy-thunk-count st) pend))
+                (set!
+                  mask
+                  (bsc.compiler-backend-copy-thunk-key-xmm-mask
+                    (& key)
+                    (& body)))
+                (mo.mir-fn-builder-add-thunk! b (& key) (& body))))))
+        (if (< mask 0)
+          (set! clob.fail-closed? true)
+          (set! clob.xmm (bit-or clob.xmm mask)))
+        (br!
+          b
+          mo.mir-op-call-sym
+          0
+          (mo.mir-fn-builder-intern-sym!
+            b
+            (& (str.concat "tl_copy_chunks_" (& (str.int->string n))))))
         1))))
 
 (define (emit-copy-bytes!
@@ -3846,7 +3890,8 @@
 ;; Jump to one small Phi join block that branches or returns, or with three or
 ;; more case targets that are small Phi merge blocks ending in a Jump, stays on
 ;; the legacy path. The legacy layout threads and duplicates those joins into
-;; every arm, which MIR block layout does not do.
+;; every arm, which MIR block layout does not do. Temporary: it only matches
+;; the legacy layout until MIR block layout duplicates small joins itself.
 (define (switch-join-dup?
   [ctx : (& LeafCtx)]
   [seq : (& ir.CompilerIrBlockSeq)]
@@ -4128,7 +4173,6 @@
           [else
             (when neg? (alu! b mo.mir-op-neg 8 0 r-rax 0 0))
             r-rax])]
-      [ctx.hoist? -1]
       [sgn
         (let
           [plan : be_div.CompilerBackendSignedDivMagic
@@ -4263,7 +4307,7 @@
         (when
           sgn
           (let
-            [lbl : i64 b.instrs.len]
+            [lbl : i64 (mo.mir-fn-builder-new-label! b)]
             (cmp! b mo.mir-op-cmp-ri w r-rax 0 1)
             (mo.mir-fn-builder-push-instr!
               b
@@ -5054,10 +5098,13 @@
     (= (cast ld.src2 : i64) no-reg)
     (= st.imm ld.imm)))
 
-(define (compact-block! [b : (&mut mo.MirFnBuilder)] [start : i64]) : unit
+(define (compact-block!
+  [b : (&mut mo.MirFnBuilder)]
+  [start : i64]
+  [framed? : bool]) : unit
   ;; A reload of the spill slot just stored is the stored register: a copy,
   ;; or nothing when it lands back in that register (dropped below).
-  (for [i (it.range (+ start 1) b.instrs.len)]
+  (for [i (it.range (+ start 1) (pick framed? b.instrs.len 0))]
     (let
       [st : mo.MirInstr (array-ref b.instrs.slots (- i 1))]
       (when
@@ -5086,7 +5133,7 @@
         [s1 : i64 (cast ins.src1 : i64)]
         [drop : bool
           (or
-            (and (= op mo.mir-op-mov-rr) (= w 8) (= d s1))
+            (and framed? (= op mo.mir-op-mov-rr) (= w 8) (= d s1))
             (and
               (= op mo.mir-op-mov-rr)
               (= w 4)
@@ -5101,7 +5148,7 @@
           drop
           (when (!= wp i) (set! (array-ref b.instrs.slots wp) ins))
           (+= wp 1)
-          (if (= op mo.mir-op-call-sym)
+          (if (or (= op mo.mir-op-call-sym) (= op mo.mir-op-muldiv))
             (begin
               (set! z32 0)
               (set! s32 0))
@@ -5288,7 +5335,7 @@
                     cur)]
                 (when (< nxt 0) (return (None)))
                 (set! ii nxt)))
-            (compact-block! b blk-start))]))
+            (compact-block! b blk-start ctx.framed?))]))
     ;; Writes on a cold abort path never reach a caller: summarize the body
     ;; and the Phi edges only, as the legacy IPRA skips noreturn aborts.
     (set! ret-gp (mo.mir-fn-builder-clobber-gp b))
@@ -5306,7 +5353,7 @@
                 (emit-phi-edge! b ctx pi seq tr.from-lbl tr.dst-bi)
                 (return (None)))
               (br! b mo.mir-op-jmp 0 (+ tr.dst-bi ctx.boff))))
-          (compact-block! b tstart)
+          (compact-block! b tstart ctx.framed?)
           (unless
             tr.abort?
             (set!
@@ -5316,6 +5363,15 @@
                 (mo.mir-fn-builder-clobber-gp-in b t0 b.instrs.len)))))))
     ;; Keep `.word` case offsets of a compact table within 16 bits.
     (when (and ctx.compact? (> b.instrs.len 2000)) (return (None)))
+    ;; The function is final: register its new copy thunks, in the order
+    ;; their indices were predicted.
+    (for [i (it.range 0 b.thunk-keys.len)]
+      (in-arena
+        (bsc.compiler-backend-copy-thunk-arena-ensure! st)
+        (bsc.compiler-backend-copy-thunk-register
+          (str.copy (& (array-ref b.thunk-keys.slots i)))
+          (str.copy (& (array-ref b.thunk-bodies.slots i)))
+          st)))
     (mo.mir-fn-builder-commit!
       (mo.mir-data-sink-from-address
         (bs.compiler-backend-state-mir-data-sink-address st))
@@ -5526,7 +5582,13 @@
                 (mo.mir-fn-builder-begin-block! (&mut b)))
               (let
                 [da0 : (__tl_dyn-array MirAddr)
-                  (defer-scan bases seq use-vars (& regs) (& scan.use-counts))]
+                  (defer-scan
+                    bases
+                    seq
+                    use-vars
+                    framed?
+                    (& regs)
+                    (& scan.use-counts))]
                 [ctx : LeafCtx
                   (LeafCtx
                     bases
@@ -5556,7 +5618,7 @@
                     (bs.compiler-backend-state-function-sections? st target)
                     fname
                     compact?
-                    (and o2? scan.has-loop?)
+                    framed?
                     da0
                     scan.has-calls?)]
                 (emit-fn-body!

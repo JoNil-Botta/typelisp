@@ -1,0 +1,2 @@
+owner	class	disposition	preconditions	postconditions	caller_obligations	issue
+macro:stdlib.io/print-dispatch	safe-wrapper	blocked	The raw and optional borrowed writer accept the selected stream and live pieces.	Forward template and operands in caller scope to format dispatch. Exit with status 134 on a formatter error.	-	JoNil-Botta/typelisp#7468

@@ -84,30 +84,29 @@
     [15 2]
     [_ -1]))
 
-;; The array kind's section name, which GNU ld collects with any `.` suffix.
+;; The array kind's section name.
 (define (array-base [kind : i64]) : String
   (match kind
     [0 ".preinit_array"]
     [1 ".init_array"]
     [_ ".fini_array"]))
 
-(define (array-name? [name : (& str)] [kind : i64]) : bool
-  (let
-    [base : String (array-base kind)]
-    [size : i64 (string.string-length (& base))]
-    (and
-      (string.is-string-prefix-at name (& base) 0)
-      (or
-        (= (string.string-length name) size)
-        (= (string.string-ref name size) '.')))))
+;; GNU ld also collects names with a dot suffix.
+(define (section-family? [name : (& str)] [base : (& str)]) : bool
+  (and
+    (string.is-string-prefix-at name base 0)
+    (or
+      (= (string.string-length name) (string.string-length base))
+      (= (string.string-ref name (string.string-length base)) '.'))))
 
 ;; Whether `name` is `.init_array` or `.fini_array` with an optional
 ;; `.<digits>` priority, or exactly `.preinit_array`, for an array of `kind`.
 (define (array-name-fits? [name : (& str)] [kind : i64]) : bool
   (let
-    [size : i64 (string.string-length (& (array-base kind)))]
+    [base (array-base kind)]
+    [size (string.string-length (& base))]
     [length : i64 (string.string-length name)]
-    (unless (array-name? name kind) (return false))
+    (unless (section-family? name (& base)) (return false))
     (when (= length size) (return true))
     (when (or (= kind 0) (= length (+ size 1))) (return false))
     (for [i (iterator.range (+ size 1) length)]
@@ -122,7 +121,13 @@
   (let
     [kind : i64 (array-kind section-type)]
     (if (< kind 0)
-      (or (array-name? name 0) (array-name? name 1) (array-name? name 2))
+      (and
+        (>= (string.string-length name) 11)
+        (match (string.string-ref name 1)
+          ['p' (section-family? name (& (array-base 0)))]
+          ['i' (section-family? name (& (array-base 1)))]
+          ['f' (section-family? name (& (array-base 2)))]
+          [_ false]))
       (not (array-name-fits? name kind)))))
 
 ;; The numeric priority an array section's name carries, -1 without one;
@@ -138,11 +143,12 @@
 ;; GCC's legacy constructor tables run from the end in their own priority
 ;; order; the static profile rejects them rather than converting them.
 (define (legacy-ctors? [name : (& str)]) : bool
-  (or
-    (string.eq name ".ctors")
-    (string.eq name ".dtors")
-    (string.is-string-prefix-at name ".ctors." 0)
-    (string.is-string-prefix-at name ".dtors." 0)))
+  (and
+    (>= (string.string-length name) 6)
+    (match (string.string-ref name 1)
+      ['c' (section-family? name ".ctors")]
+      ['d' (section-family? name ".dtors")]
+      [_ false])))
 
 ;; `string-from-bytes` aliases the input, so the graph keeps a copy: input
 ;; bytes end with the scratch arena that read them.
@@ -161,17 +167,19 @@
       (return true)))
   false)
 
-(define (debug-name? [name : (& str)]) : bool
-  (or
-    (string.is-string-prefix-at name ".debug_" 0)
-    (string.is-string-prefix-at name ".zdebug_" 0)))
-
-(define (metadata-use? [name : (& str)]) : bool
-  (or
-    (string.eq name "tl_backtrace_map_data")
-    (string.eq name ".eh_frame")
-    (string.eq name ".sframe")
-    (debug-name? name)))
+(define (metadata-kind [name : (& str)]) : i64
+  (when (< (string.string-length name) 7) (return 0))
+  (let
+    [c (string.string-ref name 1)]
+    (cond
+      [(and (= c 'l') (string.eq name "tl_backtrace_map_data")) backtrace-map]
+      [(and (= c 'e') (string.eq name ".eh_frame")) unwind]
+      [(and (= c 's') (string.eq name ".sframe")) sframe]
+      [(and (= c 'd') (string.is-string-prefix-at name ".debug_" 0))
+        dwarf.first]
+      [(and (= c 'z') (string.is-string-prefix-at name ".zdebug_" 0))
+        dwarf.first]
+      [else 0])))
 
 ;; SHF_GNU_RETAIN: keep the section without a reference.
 (define gnu-retain : i64
@@ -190,10 +198,7 @@
 ;; The allocated notes an image drops: dropping `.note.gnu.property` never
 ;; claims a property, and the loader ignores crt1's `.note.ABI-tag`.
 (define (dropped-note? [name : (& str)]) : bool
-  (let
-    [notes : (Array String 2) (array ".note.gnu.property" ".note.ABI-tag")]
-    (any? [i (iterator.range 0 2)]
-      (string.eq name (& (array-ref notes i))))))
+  (or (string.eq name ".note.gnu.property") (string.eq name ".note.ABI-tag")))
 
 ;; Read-only data flags (SHF_MERGE 16, SHF_STRINGS 32): plain SHF_ALLOC,
 ;; mergeable constants of any entry size, kept unmerged, or mergeable byte
@@ -204,12 +209,16 @@
     (and (= flags 18) (> entry-size (cast 0 : u64)))
     (and (= flags 50) (= entry-size (cast 1 : u64)))))
 
-(define (storage [s : (& elf.ElfSection)] [name : (& str)] [strip-debug : bool]) : i64
+(define (storage
+  [s : (& elf.ElfSection)]
+  [name : (& str)]
+  [meta : i64]
+  [strip-debug : bool]) : i64
   (let
     [flags : i64
       (bit-and (cast s.flags : i64) (bit-not (bit-or 512 gnu-retain)))]
     (cond
-      [(string.eq name "tl_backtrace_map_data")
+      [(= meta backtrace-map)
         (if (and
           (= flags 130)
           (= s.section-type 1)
@@ -221,7 +230,7 @@
         (if (and (= flags 2) (= s.section-type 1))
           backtrace-strings
           -1)]
-      [(debug-name? name)
+      [(= meta dwarf.first)
         (cond
           [(and strip-debug (= (bit-and flags 2) 0)) 0]
           [(and
@@ -234,7 +243,7 @@
             (dwarf.storage name)]
           [else -1])]
       ;; Clang types its frame table SHT_X86_64_UNWIND, GNU as SHT_PROGBITS.
-      [(string.eq name ".eh_frame")
+      [(= meta unwind)
         (if (and
           (= flags 2)
           (or (= s.section-type 1) (= s.section-type 1879048193))
@@ -242,7 +251,7 @@
           unwind
           -1)]
       ;; GNU as types its SFrame table SHT_GNU_SFRAME.
-      [(string.eq name ".sframe")
+      [(= meta sframe)
         (if (and
           (= flags 2)
           (= s.section-type 1879048180)
@@ -285,7 +294,7 @@
         [id : i64 (symbol-index obj (& r.symbol))]
         [s : (& g graph.LinkSection)
           (& (array-ref g.sections.slots (+ base r.target.index)))]
-        (if (metadata-use? (& s.name))
+        (if (!= (metadata-kind (& s.name)) 0)
           (when
             (= (array-ref uses id) (cast 0 : u8))
             (set! (array-ref uses id) (cast 1 : u8)))
@@ -420,10 +429,12 @@
       (let
         [s : (& o elf.ElfSection) (& (array-ref obj.sections i))]
         [name : String (span-name obj.bytes (& s.name))]
+        [meta (metadata-kind (& name))]
+        [initial (storage s (& name) meta strip-debug)]
         [class : i64
-          (if (and (array-ref discard i) (not (debug-name? (& name))))
+          (if (and (array-ref discard i) (!= meta dwarf.first))
             0
-            (storage s (& name) strip-debug))]
+            initial)]
         (when
           (legacy-ctors? (& name))
           (return
@@ -463,7 +474,7 @@
             (when
               (> debug-bytes 268435456)
               (return (Err (graph.capacity! g "DWARF exceeds image limit"))))))
-        (when (metadata-use? (& name)) (set! has-metadata true))
+        (when (!= meta 0) (set! has-metadata true))
         (when
           (or
             (< class 0)
@@ -485,9 +496,7 @@
           (return (Err (graph.capacity! g "ELF section exceeds layout limits"))))
         (let
           [graph-class
-            (if (and
-              (array-ref discard i)
-              (= (storage s (& name) strip-debug) code))
+            (if (and (array-ref discard i) (= initial code))
               discarded-code
               class)]
           [n : i64
@@ -1028,29 +1037,28 @@
 (define (bucket [q : (& Requests)] [text : (& str)] [start : i64] [n : i64]) : i64
   (string.substring-bounds-check text start n)
   (let
-    [words : i64 (/ n 8)]
     [h : i64 n]
     [i : i64 0]
     (unsafe
       (let
         [p : (Ptr u8) (ptr-offset (string-data text) start)]
-        [w : (Ptr i64) (ptr-cast p : (Ptr i64))]
-        (while (< i words)
-          (set!
-            h
-            (*
-              (bit-xor (bit-xor h (ptr-read (ptr-offset w i))) (shr h 29))
-              -4658895280553007687))
-          (+= i 1))
-        (set! i (* words 8))
-        (while (< i n)
-          (set!
-            h
-            (*
-              (bit-xor h (cast (ptr-read (ptr-offset p i)) : i64))
-              -4658895280553007687))
-          (+= i 1))))
-    (bit-and (bit-xor h (shr h 32)) q.mask)))
+        ;; The final word may overlap the preceding one.
+        (if (>= n 8)
+          (let
+            [last (- n 8)]
+            (while (< i last)
+              (let
+                [w (ptr-read (ptr-cast (ptr-offset p i) : (Ptr i64)))]
+                (set! h (* (bit-xor h w) -4658895280553007687)))
+              (+= i 8))
+            (set!
+              h
+              (bit-xor h (ptr-read (ptr-cast (ptr-offset p last) : (Ptr i64))))))
+          (while (< i n)
+            (set! h (bit-or (shl h 8) (cast (ptr-read (ptr-offset p i)) : i64)))
+            (+= i 1)))))
+    (set! h (* h -4658895280553007687))
+    (bit-and (bit-xor h (shr h 49)) q.mask)))
 
 (define (schedule!
   [q : (&mut Requests)]
@@ -1065,7 +1073,11 @@
       (let
         [s : (& g graph.LinkSymbol) (& (array-ref g.symbols.slots j))]
         (when
-          (and s.global (demand? g (graph.global g (& s.name))))
+          (and
+            s.global
+            ;; A strong non-common definition cannot leave a demand.
+            (or (= s.section graph.undefined) s.common s.weak)
+            (demand? g (graph.global g (& s.name))))
           (let
             [b : i64 (bucket q (& s.name) 0 (string.string-length (& s.name)))]
             [prior : i64 0]

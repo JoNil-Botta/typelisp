@@ -2,6 +2,7 @@
 ;; round trips and the rejection of malformed or truncated frames.
 (import stdlib.string)
 (import stdlib.byte_buf_core)
+(import stdlib.iterator)
 (import stdlib.str_cat_runtime as str_cat)
 (import compiler_lzss as lzss)
 
@@ -332,6 +333,61 @@
                 same))]
           [(Err _) false])))))
 
+;; The fixed model's parse of `text` after `window` is `count` tokens, the last
+;; of them a match of `length` bytes at `distance`.
+(define (compiler-lzss-test-parse?
+  [window : (& window str)]
+  [text : (& text str)]
+  [count : i64]
+  [length : i64]
+  [distance : i64]) : bool
+  (let
+    [joined : String (str_cat.str-cat (string.copy window) (string.copy text))]
+    [model : lzss.CompilerLzssModel
+      (lzss.compiler-lzss-model-from-spec (& lzss.compiler-lzss-fixed-spec))]
+    [tokens : (__tl_dyn-array lzss.CompilerLzssToken)
+      (lzss.compiler-lzss-tokenize
+        (& joined)
+        (string.string-length window)
+        (& model))]
+    (and
+      (compiler-lzss-test-history-round-trip? window text)
+      (= (array-length tokens) count)
+      (let
+        [last : lzss.CompilerLzssToken (array-ref tokens (- count 1))]
+        (and
+          (>= last.symbol (lzss.compiler-lzss-match-new))
+          (= last.length length)
+          (= last.distance distance))))))
+
+;; A run is one literal and maximum-length matches; a match reaches the first
+;; byte of the preset window and is cut at the maximum length; and two literals
+;; before one long match beat the two matches a greedy parse takes.
+(define (compiler-lzss-test-parses-ok?) : bool
+  (let
+    [run : byte_buf_core.ByteBufBuilder
+      (byte_buf_core.byte-buf-builder-with-capacity 1024)]
+    [noise : String (compiler-lzss-test-noise 99 300)]
+    [maximum : i64 (lzss.compiler-lzss-max-match)]
+    (while (<
+      (byte_buf_core.byte-buf-builder-length (& run))
+      (+ (* 3 maximum) 1))
+      (byte_buf_core.byte-buf-builder-append-string (&mut run) "a"))
+    (and
+      (compiler-lzss-test-parse?
+        ""
+        (& (byte_buf_core.byte-buf-builder-to-string (& run)))
+        4
+        maximum
+        1)
+      (compiler-lzss-test-parse? (& noise) (& noise) 2 (- 300 maximum) 300)
+      (compiler-lzss-test-parse?
+        "e index of the first byte ... the i"
+        "the index of the first byte "
+        3
+        26
+        37))))
+
 ;; The stored-model path: the same bytes decode through a model parsed from its
 ;; spec, and a prefix decode stops exactly at the requested length.
 (define (compiler-lzss-test-stored-model-ok?) : bool
@@ -579,6 +635,76 @@
             1
             "compiler lzss: trailing compressed bytes"))))))
 
+;; Whether `joined` after its first `history` bytes survives the fixed model's
+;; parse and the decoder.
+(define (compiler-lzss-test-split-round-trip?
+  [joined : (& joined str)]
+  [history : i64]) : bool
+  (let
+    [model (& (array-ref lzss.compiler-lzss-fixed-model-cell 0))]
+    [raw : i64 (- (string.string-length joined) history)]
+    [tokens : (__tl_dyn-array lzss.CompilerLzssToken)
+      (lzss.compiler-lzss-tokenize joined history model)]
+    [writer : lzss.CompilerLzssWriter (lzss.compiler-lzss-writer)]
+    (lzss.compiler-lzss-emit joined history (& tokens) model (&mut writer))
+    (let
+      [body : String (lzss.compiler-lzss-finish-writer (&mut writer))]
+      [text : String (string.substring joined history raw)]
+      (match (lzss.compiler-lzss-decode-after
+        (& (compiler-lzss-test-bytes-of (& body)))
+        0
+        (&
+          (compiler-lzss-test-bytes-of (& (string.substring joined 0 history))))
+        raw
+        false
+        model)
+        [(Ok bytes) (compiler-lzss-test-same? (& bytes) (& text))]
+        [(Err _) false]))))
+
+;; Every string of two byte values up to eleven bytes long, split at every point
+;; into window and text, then seeded longer strings over small alphabets. Zero is
+;; one of the values: positions too close to the end to hash look up slot zero,
+;; which zero bytes share.
+(define (compiler-lzss-test-exhaustive?) : bool
+  (lzss.compiler-lzss-fixed-model-ensure!)
+  (for [size (iterator.range 0 12)]
+    (for [bits (iterator.range 0 (shl 1 size))]
+      (let
+        [out : byte_buf_core.ByteBufBuilder
+          (byte_buf_core.byte-buf-builder-with-capacity 16)]
+        (for [at (iterator.range 0 size)]
+          (byte_buf_core.byte-buf-builder-push
+            (&mut out)
+            (cast (bit-and (shr bits at) 1) : u8)))
+        (let
+          [joined : String (byte_buf_core.byte-buf-builder-to-string (& out))]
+          (for [history (iterator.range 0 (+ size 1))]
+            (unless
+              (with-scratch
+                (compiler-lzss-test-split-round-trip? (& joined) history))
+              (return false)))))))
+  (for [seed (iterator.range 1 200)]
+    (unless
+      (with-scratch
+        (compiler-lzss-test-split-round-trip?
+          (& (compiler-lzss-test-letters seed (* seed 11) (+ 2 (% seed 5))))
+          (* seed (% seed 11))))
+      (return false)))
+  true)
+
+;; `count` pseudo-random bytes below `letters`.
+(define (compiler-lzss-test-letters [seed : i64] [count : i64] [letters : i64]) : String
+  (let
+    [out : byte_buf_core.ByteBufBuilder
+      (byte_buf_core.byte-buf-builder-with-capacity count)]
+    [state : i64 seed]
+    (for [_at (iterator.range 0 count)]
+      (set! state (% (+ (* state 1103515245) 12345) 2147483648))
+      (byte_buf_core.byte-buf-builder-push
+        (&mut out)
+        (cast (% (shr state 16) letters) : u8)))
+    (byte_buf_core.byte-buf-builder-to-string (& out))))
+
 (define (compiler-lzss-codec-status) : i64
   (let
     [noise : String (compiler-lzss-test-noise 4242 6000)]
@@ -625,6 +751,7 @@
             (compiler-lzss-test-rejects? packed 8)))
         15]
       [(not (compiler-lzss-test-word-reader?)) 19]
+      [(not (compiler-lzss-test-parses-ok?)) 24]
       [else 0])))
 
 (test
@@ -632,3 +759,7 @@
   (if (= (compiler-lzss-codec-status) 0)
     unit
     (string.tl_oob_abort)))
+
+(test
+  compiler-lzss-exhaustive-round-trips
+  (unless (compiler-lzss-test-exhaustive?) (string.tl_oob_abort)))

@@ -51197,7 +51197,7 @@ entry:
   (match (irt.func body)
     [(ir.CompilerIrFunction.Function _ params _ vars blocks _ _)
       (irt.blocks-text
-        (backend.compiler-backend-sret-reuse-blocks
+        (be_calls.compiler-backend-sret-reuse-blocks
           (compiler-backend-program-index-build
             (ast.ast-node-pool-reader-type-segment-bases)
             (ir.compiler-ir-function-seq-empty)
@@ -51653,8 +51653,14 @@ entry:
         (ci.intern-compat-state-capture-active))]
     [startup-syms : (__tl_dyn-array String) (__tl_make-array String 1)]
     (set! (array-ref startup-syms 0) "_tl___tl_mod_init_stdlib_format")
-    (be_state.compiler-backend-state-set-archive-runtime! state-archive true)
-    (be_state.compiler-backend-state-set-archive-runtime! state-startup true)
+    (be_state.compiler-backend-state-set-archive-runtime!
+      state-archive
+      true
+      false)
+    (be_state.compiler-backend-state-set-archive-runtime!
+      state-startup
+      true
+      false)
     (be_state.compiler-backend-state-set-startup-init-symbols!
       state-startup
       startup-syms)

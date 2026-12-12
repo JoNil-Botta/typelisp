@@ -13,6 +13,23 @@
   (backtrace bool)
   (leaf-mask i64))
 
+;; Only this complete recipe is available as a sysroot member. In
+;; particular, the quarantine leaf (64) is a per-program variant.
+(define (compiler-backend-runtime-default?
+  [f : (& CompilerBackendRuntimeFeatures)]) : bool
+  (and
+    f.alloc
+    f.region-mark
+    f.region-reset
+    (not
+      (or
+        f.arena-debug
+        f.profile
+        f.tlci-macro-entry
+        f.startup-profile
+        f.backtrace))
+    (= f.leaf-mask 63)))
+
 (define (compiler-backend-runtime-features-leaf?
   [features : (& features CompilerBackendRuntimeFeatures)]
   [bit : i64]) : bool
@@ -340,7 +357,7 @@ tl_profile_alloc_peak_bytes:
 
 ")
 
-(define (compiler-backend-runtime-argv-data) : String
+(define (compiler-backend-runtime-entry-data) : String
   "    .data
     .balign 8
     .globl __tl_argc
@@ -352,10 +369,7 @@ __tl_argv:
 .L_tl_argv:
     .quad 0
 
-")
-
-(define (compiler-backend-runtime-env-data) : String
-  "    .data
+    .data
     .balign 8
     .globl __tl_envp
 __tl_envp:
@@ -369,15 +383,19 @@ __tl_envp:
 ;; segment rather than trying to commit image storage. Linux ignores that word.
 (define (compiler-backend-runtime-common-data
   [features : (& features CompilerBackendRuntimeFeatures)]
+  [member? : bool]
   [arena-data : String]) : String
   (str_cat.str-cat
     arena-data
     (if (and
       features.alloc
       (compiler-backend-runtime-features-leaf? features 32))
-      "    .section .data
-    .balign 8
-.L_tl_global_aggregate_arena:
+      (str_cat.str-cat
+        "    .section .data\n    .balign 8\n"
+        (if member?
+          "    .globl __tl_global_aggregate_arena\n__tl_global_aggregate_arena:\n"
+          "")
+        ".L_tl_global_aggregate_arena:
     .quad 0
     .quad .L_tl_global_aggregate_storage
     .quad .L_tl_global_aggregate_storage
@@ -393,15 +411,16 @@ __tl_envp:
     .zero 4096
 .L_tl_global_aggregate_storage_end:
 
-"
+")
       "")
     (compiler-backend-runtime-startup-profile-data features.startup-profile)
     (compiler-backend-runtime-profile-data features.profile)
     (if features.region-reset
       (compiler-backend-runtime-region-reset-data)
       "")
-    (compiler-backend-runtime-argv-data)
-    (compiler-backend-runtime-env-data)))
+    (if member?
+      ""
+      (compiler-backend-runtime-entry-data))))
 
 ;; Implicit global storage must survive the caller's temporary arena. The
 ;; private atomic root starts with one static page and reuses ordinary arena

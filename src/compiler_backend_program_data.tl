@@ -50,9 +50,6 @@
 (define (compiler-backend-string-set-list [set : be_state.BackendStringSet]) : be_state.BackendStringSeq
   set.items)
 
-(define (compiler-backend-symbol-set-list [set : be_state.BackendSymbolSet]) : be_state.BackendSymbolSeq
-  set.items)
-
 (define (compiler-backend-float-set-list [set : be_state.BackendFloatSet]) : be_state.BackendFloatSeq
   set.items)
 
@@ -2693,9 +2690,9 @@
 ;; are reached through root+56 and never replace this public identity. It is a
 ;; per-thread active-arena slot: Linux uses local-exec ELF TLS; Windows stores
 ;; the root in the TEB arbitrary-user slot (GS:0x28). Like the arena
-;; primitives, the runtime lives in exactly ONE object per executable (the entry
-;; object, `emit-entry=true`); library/dependency objects (`emit-entry=false`)
-;; emit none of the runtime and reference the Linux TLS slot as an extern.
+;; primitives, the runtime has one provider per executable, either the entry
+;; object or the default Linux sysroot member. Other objects reference its
+;; Linux TLS slot as an extern.
 ;; Runtime planning and indexing stay in this module. Emission consumes one
 ;; narrow immutable recipe and selects a platform leaf once for each composed
 ;; data, function, and extern fragment.
@@ -2824,7 +2821,7 @@
   [freestanding : bool]) : String
   (match target
     [(be_state.CompilerBackendTarget.Linux)
-      (runtime_linux.compiler-backend-runtime-data features freestanding)]
+      (runtime_linux.compiler-backend-runtime-data features freestanding false)]
     [(be_state.CompilerBackendTarget.Windows)
       (runtime_windows.compiler-backend-runtime-data features freestanding)]))
 
@@ -3658,12 +3655,15 @@
   [capture-env : bool]
   [startup-profile : bool]
   [init-null-arena : bool]
+  [external-runtime? : bool]
   [global-inits : String]
   [debug? : bool]) : String
   (let
     [null-arena-init-asm : String
       (if init-null-arena
-        "    movb $17, .L_tl_null_arena+48(%rip)\n"
+        (if external-runtime?
+          "    movb $17, __tl_null_arena+48(%rip)\n"
+          "    movb $17, .L_tl_null_arena+48(%rip)\n")
         "")]
     [startup-profile-asm : String
       (if startup-profile
@@ -3739,6 +3739,8 @@
           (not
             (be_state.compiler-backend-runtime-tail-arena-debug?
               (be_state.compiler-backend-runtime-plan-tail plan)))
+          (be_state.compiler-backend-state-external-runtime?
+            program-index.backend-state)
           (compiler-backend-global-initializers
             type-segment-bases
             target
@@ -3769,6 +3771,7 @@
   [uses-f32-neg : bool]
   [globals-buf : text_buf.TextBuf]
   [emit-entry : bool]
+  [runtime-member? : bool]
   [crt-entry : bool]) : text_buf.TextBuf
   (let
     [sink-addr : i64
@@ -3906,16 +3909,19 @@
                     [runtime-data-buf : text_buf.TextBuf
                       (text_buf.append
                         switch-buf
-                        (if emit-entry
-                          (compiler-backend-runtime-data-for-target
-                            target
-                            runtime-features
-                            (not
-                              (or
-                                crt-entry
-                                (be_state.compiler-backend-state-emission-target-policy
-                                  program-index.backend-state).shared-object)))
-                          ""))]
+                        (cond
+                          [(not emit-entry) ""]
+                          [runtime-member?
+                            (runtime_common.compiler-backend-runtime-entry-data)]
+                          [else
+                            (compiler-backend-runtime-data-for-target
+                              target
+                              runtime-features
+                              (not
+                                (or
+                                  crt-entry
+                                  (be_state.compiler-backend-state-emission-target-policy
+                                    program-index.backend-state).shared-object)))]))]
                     (begin
                       (cfg
                         compile-profile
@@ -3949,11 +3955,15 @@
                             [runtime-externs-buf : text_buf.TextBuf
                               (text_buf.append
                                 externs-buf
-                                (if emit-entry
-                                  (compiler-backend-runtime-externs-for-target
-                                    target
-                                    runtime-features)
-                                  ""))]
+                                (cond
+                                  [(not emit-entry) ""]
+                                  ;; Declare the archived allocator's dependency
+                                  ;; for the same link signal as inline allocators.
+                                  [runtime-member? ".extern tl_oom_abort\n"]
+                                  [else
+                                    (compiler-backend-runtime-externs-for-target
+                                      target
+                                      runtime-features)]))]
                             (begin
                               (cfg
                                 compile-profile

@@ -17,6 +17,7 @@
   [p : (& p layout.Plan)]
   [i : i64]
   [offset : i64]
+  [addr : i64]
   [file : i64]
   [memory : i64]) : bool
   (let
@@ -26,17 +27,28 @@
       [(= i 1)
         (and
           (= offset 0)
+          (= addr layout.image-base)
           (= file (array-ref p.ranges input.abort-rows).end)
           (= memory file))]
       [(= i 2)
         (and
-          (= offset text.start)
+          (=
+            offset
+            (if (layout.zero-rw? p)
+              data.start
+              text.start))
+          (= addr (+ layout.image-base text.start))
           (= file (- text.end text.start))
           (= memory file))]
       [else
         (and
           (= offset data.start)
-          (= file (- data.end data.start))
+          (= addr (+ layout.image-base data.start))
+          (=
+            file
+            (if (layout.zero-rw? p)
+              0
+              (- data.end data.start)))
           (= memory (- (array-ref p.ranges input.tbss).end data.start)))])))
 
 (define (structure [image : (& i (__tl_dyn-array u8))] [p : (& p layout.Plan)]) : graph.Status
@@ -108,6 +120,8 @@
           ;; role 8 is PT_GNU_SFRAME, written last.
           [i : i64
             (cond
+              ;; Roles 2 and 3 remain RX and RW, in virtual address order.
+              [(and (layout.zero-rw? p) (or (= h 2) (= h 3))) (- 5 h)]
               [(and sframe? (= h (- p.headers 1))) 8]
               [(and
                   index?
@@ -136,10 +150,10 @@
           (cond
             [(and (>= i 1) (<= i 3))
               (unless
-                (and (= a layout.page) (= addr (+ layout.image-base offset)))
+                (= a layout.page)
                 (return (Err "ELF load segment differs from the plan")))
               (unless
-                (load-span? p i offset file mem)
+                (load-span? p i offset addr file mem)
                 (return (Err "ELF load extent differs from section plan")))]
             [(= i 0) unit]
             [(= i 4)
@@ -180,9 +194,7 @@
                   (and
                     (=
                       offset
-                      (layout.align
-                        (array-ref p.ranges input.data).end
-                        tls.alignment))
+                      (layout.section-offset p input.tbss tls.alignment))
                     (= addr (+ layout.image-base tls.start))
                     (= a tls.alignment)
                     (= file 0)
@@ -196,18 +208,13 @@
             (if (> r.alignment 0)
               r.alignment
               1)]
-          [file-backed : bool (and (!= i input.bss) (!= i input.tbss))]
           [perms : (Array i64 12) (array 0 6 2 2 3 3 1027 2 2 2 2 2)]
           (unless
             (and
-              (= (le.read-u32 image (+ at 4)) (layout.section-type i))
+              (= (le.read-u32 image (+ at 4)) (layout.section-type p i))
               (= (le.read-u64 image (+ at 8)) (array-ref perms i))
               (= (le.read-u64 image (+ at 16)) (+ layout.image-base r.start))
-              (=
-                (le.read-u64 image (+ at 24))
-                (if file-backed
-                  r.start
-                  (layout.align (array-ref p.ranges input.data).end a)))
+              (= (le.read-u64 image (+ at 24)) (layout.section-offset p i a))
               (= (le.read-u64 image (+ at 32)) (- r.end r.start))
               (= (le.read-u64 image (+ at 48)) a)
               (= (% r.start a) 0))
@@ -230,7 +237,7 @@
             (= (% sz 24) 0)
             (> sz 0)
             (= (le.read-u32 image (+ str 4)) 3)
-            (>= so (array-ref p.ranges input.data).end)
+            (>= so (layout.file-end p))
             (reader.range-present? sh so sz)
             (= st (+ so sz))
             (reader.range-present? sh st ss)
@@ -239,7 +246,7 @@
             (= (le.byte-le-at image (- (+ st ss) 1)) 0))
           (return (Err "invalid static ELF symbol tables")))
         (let
-          [cursor (array-ref p.ranges input.data).end]
+          [cursor (layout.file-end p)]
           (for [i (iterator.range 0 (array-length p.debug))]
             (let
               [at (+ sh (* 64 (+ (+ (layout.last-class p) 2) i)))]

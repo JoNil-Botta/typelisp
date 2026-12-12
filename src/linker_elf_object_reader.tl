@@ -536,11 +536,13 @@
   [index : i64]) : ElfSection
   (let
     [at : i64 (+ header.section-offset (* index 64))]
-    [kind : i64 (le.read-u32 data (+ at 4))]
+    [name-kind : u64 (word data at)]
+    [link-info : u64 (word data (+ at 40))]
+    [kind : i64 (cast (shr name-kind 32) : i64)]
     [flags : u64 (word data (+ at 8))]
     (ElfSection
       (ElfSectionId (ElfIdentity identity.input identity.content) index at)
-      (le.read-u32 data at)
+      (cast (cast name-kind : u32) : i64)
       (ElfSpan 0 0)
       kind
       (section-class kind flags)
@@ -548,8 +550,8 @@
       (word data (+ at 16))
       (word data (+ at 24))
       (word data (+ at 32))
-      (le.read-u32 data (+ at 40))
-      (le.read-u32 data (+ at 44))
+      (cast (cast link-info : u32) : i64)
+      (cast (shr link-info 32) : i64)
       (word data (+ at 48))
       (word data (+ at 56))
       (ElfSpan 0 0)
@@ -1568,10 +1570,11 @@
               (set! check.entry index)
               (let
                 [at : i64 (+ (cast table.file-offset : i64) (* index 24))]
-                [name : i64 (le.read-u32 data at)]
-                [info : i64 (le.byte-le-at data (+ at 4))]
-                [other : i64 (le.byte-le-at data (+ at 5))]
-                [raw : i64 (le.read-u16 data (+ at 6))]
+                [fields : u64 (word data at)]
+                [name : i64 (cast (cast fields : u32) : i64)]
+                [info : i64 (cast (cast (shr fields 32) : u8) : i64)]
+                [other : i64 (cast (cast (shr fields 40) : u8) : i64)]
+                [raw : i64 (cast (shr fields 48) : i64)]
                 [value : u64 (word data (+ at 8))]
                 [size : u64 (word data (+ at 16))]
                 [binding : i64 (shr info 4)]

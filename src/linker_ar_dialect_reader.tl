@@ -487,6 +487,16 @@
     (fail! check (IndexSize) at (cast width : u64))
     (return 0))
   (unless (charge! check width at) (return 0))
+  (when
+    (and (= width 4) (not little))
+    (return
+      (bit-or
+        (bit-or
+          (shl (cast (string.string-ref data at) : i64) 24)
+          (shl (cast (string.string-ref data (+ at 1)) : i64) 16))
+        (bit-or
+          (shl (cast (string.string-ref data (+ at 2)) : i64) 8)
+          (cast (string.string-ref data (+ at 3)) : i64)))))
   (let
     [value : u64 (cast 0 : u64)]
     [i : i64 0]
@@ -642,11 +652,9 @@
                       (set! name (+ strings relative))))
                   (let
                     [offset-at : i64
-                      (+
-                        row
-                        (if bsd
-                          width
-                          0))]
+                      (if bsd
+                        (+ row width)
+                        row)]
                     [offset : i64
                       (word! check directory.bytes offset-at end width little)]
                     [name-end : i64
@@ -655,29 +663,31 @@
                     (set! session.work-left check.work-left)
                     ;; A member's rows are adjacent: a repeated offset reuses
                     ;; the previous row's id and charges what its search did.
-                    (match (if (and
+                    (if (and
                       (= offset last-offset)
                       (< session.index-entries session.limits.max-index-entries)
                       (>= session.work-left last-cost))
                       (begin
                         (+= session.index-entries 1)
                         (-= session.work-left last-cost)
-                        (archive.IndexMapped
-                          (match (array-ref hints (- at 1)).target
-                            [id id])))
-                      (archive.map-index! directory session offset true))
-                      [(IndexFailed error)
-                        (fail!
-                          check
-                          (Container error.kind)
-                          offset-at
-                          (cast offset : u64))]
-                      [(IndexMapped id)
-                        (set! last-offset offset)
-                        (set! last-cost (- check.work-left session.work-left))
-                        (set!
-                          (array-ref hints at)
-                          (ArSymbolHint name (- name-end name) id))])
+                        (match (array-ref hints (- at 1)).target
+                          [id
+                            (set!
+                              (array-ref hints at)
+                              (ArSymbolHint name (- name-end name) id))]))
+                      (match (archive.map-index! directory session offset true)
+                        [(IndexFailed error)
+                          (fail!
+                            check
+                            (Container error.kind)
+                            offset-at
+                            (cast offset : u64))]
+                        [(IndexMapped id)
+                          (set! last-offset offset)
+                          (set! last-cost (- check.work-left session.work-left))
+                          (set!
+                            (array-ref hints at)
+                            (ArSymbolHint name (- name-end name) id))]))
                     (set! check.work-left session.work-left)
                     (when
                       (and

@@ -187,6 +187,69 @@ grep -Fq 'GNU build ID digest mismatch' "$RUN/rejected.err"
 capture "$RUN/h" "$RUN/hydrated" hello
 test "$(cat "$RUN/h.status")" = 37
 test "$(cat "$RUN/h.out")" = 'argument hello'
+
+# The sysroot must apply the executable peepholes before assembling the member.
+runtime="$RUN/archive-objects/tl_runtime.o"
+nm -u "$runtime" | grep -q ' U tl_oom_abort$'
+objdump -d --disassemble=tl_region_reset "$runtime" | grep -Fq '0x38(%r12),%r9'
+objdump -d --disassemble=tl_alloc_zeroed "$runtime" | grep -Eq 'movups[[:space:]]+%xmm4,0x10\(%rax\)'
+objdump -d --disassemble=tl_mem_copy8_fwd "$runtime" | grep -Fq 'rep movsq'
+cat > "$RUN/member.tl" <<'TL'
+(import stdlib.io)
+(defstruct Pair (x i64) (y i64))
+(define (make [n : i64]) (:cold) : (Box Pair)
+  (box (Pair n 5)))
+(define (pick [n : i64]) (:cold) : i64
+  (let [values : (Array i64 2) (array 0 37)] (array-ref values n)))
+(define (main) : i64
+  (let [p (make (pick (io.arg-count)))]
+    (+ (deref p).x (deref p).y)))
+TL
+(
+    export TYPELISP_SYSROOT="$sysroot"
+    . "$ROOT/scripts/lib-native-link.sh"
+    archive="$sysroot/lib/x86_64-unknown-linux-gnu/libstdlib.a"
+    # Flip the provider twice on the same backend state. Even an entry
+    # without a single stdlib call needs the runtime member.
+    echo '(define (main) : i64 42)' > "$RUN/empty.tl"
+    printf '%s|%s\n' "$RUN/empty.tl" "$RUN/empty.s" \
+        "$ROOT/tests/integration/arena_sanitizer.tl" "$RUN/variant.s" \
+        "$RUN/member.tl" "$RUN/member.s" > "$RUN/batch"
+    "$TL" compile --batch "$RUN/batch" --opt-level 1
+    grep -q '^\.extern tl_oom_abort$' "$RUN/empty.s"
+    test "$(linux_stdlib_archive_for_asm "$RUN/empty.s" "$TL")" = "$archive"
+    test "$(native_link_find_stdlib_archive "$RUN/empty.s")" = "$archive"
+    # Internal build uses MIR. The external route consumes textual assembly.
+    denied "$TL" build "$RUN/member.tl" --opt-level 1 -o "$RUN/internal"
+    grep -Fq 'call tl_alloc16' "$RUN/member.s"
+    if grep -q '^tl_thread_init:' "$RUN/member.s"; then exit 1; fi
+    as "$RUN/member.s" -o "$RUN/member.o"
+    link_native_object member "$RUN/member.o" "$RUN/external" _tl_start "$archive"
+    for route in internal external; do
+        nm "$RUN/$route" | awk '$3 == "tl_alloc16" {n++} $3 == "tl_alloc64" {exit 1} END {if (n != 1) exit 1}'
+        capture "$RUN/ok" "$RUN/$route"
+        test "$(cat "$RUN/ok.status")" = 42
+        capture "$RUN/bounds" "$RUN/$route" bad
+        test "$(cat "$RUN/bounds.status")" = 134
+        grep -Fq 'member.tl:6:64: array index out of bounds: index=2 length=2' "$RUN/bounds.err"
+    done
+    # The allocator call in maybe_result now lives inside the linked function.
+    denied "$TL" build tests/integration/maybe_result.tl -o "$RUN/maybe"
+    objdump -d --disassemble=_tl_stdlib_string_stdlib_string_append "$RUN/maybe" | grep -Eq 'call.*<tl_alloc>'
+    capture "$RUN/result" "$RUN/maybe"
+    test "$(cat "$RUN/result.status")" = 65
+    # A hydrated variant keeps the inline allocator and needs the stdlib's
+    # OOM handler, as does a published seed. A source build defines its own.
+    grep -q '^tl_arena_sanitize_enable:' "$RUN/variant.s"
+    grep -q '^tl_thread_init:' "$RUN/variant.s"
+    test "$(native_link_find_stdlib_archive "$RUN/variant.s")" = "$archive"
+    denied "$TL" build tests/integration/arena_sanitizer.tl --opt-level 1 -o "$RUN/variant"
+    capture "$RUN/sanitizer" "$RUN/variant" 4
+    test "$(cat "$RUN/sanitizer.status")" = 42
+    test -z "$(native_link_find_stdlib_archive "$RUN/main.s")"
+    test -z "$(TYPELISP_SYSROOT=none native_link_find_stdlib_archive "$RUN/member.s")"
+    test "$(TYPELISP_NATIVE_LINK_STDLIB_ARCHIVE="$archive" native_link_find_stdlib_archive "$RUN/main.s")" = "$archive"
+)
 denied "$TL" build --no-prebuilt-stdlib --stdlib-root stdlib "$RUN/argv.tl" -o "$RUN/repeat"
 cmp "$RUN/argv.bin" "$RUN/repeat"
 mkdir "$RUN/other-root"
@@ -645,6 +708,82 @@ space: .zero 16
 ASM
 as -mx86-used-note=no "$RUN/mutation.s" -o "$RUN/mutation.o"
 "$RUN/driver" --mutations "$RUN/mutation.o"
+
+# RW has no file pages. Its empty span and the TLS offset must remain
+# inside the file after ordinary GNU strip, even for a multi-page BSS.
+compact_image() {
+    strip -o "$1.stripped" "$1"
+    for image in "$1" "$1.stripped"; do
+        "$RUN/driver" --validate-image "$image"
+        readelf -Wl "$image" | awk '
+            $1 == "LOAD" {
+                n++
+                if (n == 1 && $7 == "R" && $8 != "E") ro++
+                if (n == 2 && $7 == "RW" && $5 ~ /^0x0+$/) rw++
+                if (n == 3 && $7 == "R" && $8 == "E") rx++
+            }
+            END { if (n != 3 || !ro || !rw || !rx) exit 1 }'
+        capture "$RUN/compact" "$image" hello
+        test "$(cat "$RUN/compact.status")" = "$2"
+        test "$(cat "$RUN/compact.out")" = "$3"
+    done
+    test "$(readelf -n "$1")" = "$(readelf -n "$1.stripped")"
+}
+
+# Cross the RW/text gap with both absolute and PC-relative references.
+cat > "$RUN/zero.s" <<'ASM'
+.section cells,"aw",@progbits
+.zero 32
+.bss
+.balign 4096
+space: .zero 8192
+.section .tbss,"awT",@nobits
+.balign 16
+word: .zero 16
+.text
+.globl _tl_start
+_tl_start:
+    mov $1, %edi
+    movabs $__start_cells, %rax
+    lea __stop_cells(%rip), %rcx
+    sub %rax, %rcx
+    cmp $32, %rcx
+    jne 1f
+    cmpq $0, (%rax)
+    jne 1f
+    movq $word@tpoff, %rcx
+    cmp $-16, %ecx
+    jne 1f
+    movb $42, space+8191(%rip)
+    movzbl space+8191(%rip), %edi
+1:  mov $60, %eax
+    syscall
+ASM
+sed 's/\.zero 32/.zero 24; .quad _tl_start/' "$RUN/zero.s" > "$RUN/relocated.s"
+sed 's/\.zero 32/.zero 24; .quad 1/' "$RUN/zero.s" > "$RUN/mixed.s"
+sed 's/\.zero 8192/.zero 8193/' "$RUN/zero.s" > "$RUN/tls-gap.s"
+cat "$RUN/zero.s" > "$RUN/constructor.s"
+printf '\n.section .init_array,"aw",@init_array\n.quad 0\n' >> "$RUN/constructor.s"
+for case_name in zero relocated mixed tls-gap constructor; do
+    stem="$RUN/$case_name"
+    as -mx86-used-note=no "$stem.s" -o "$stem.o"
+    "$RUN/driver" "$stem.o" '' "$stem.bin"
+    "$RUN/driver" --mutations "$stem.o"
+    if test "$case_name" = zero; then
+        readelf -WS "$stem.bin" | grep -Eq '\.data +NOBITS '
+        compact_image "$stem.bin" 42 ''
+    else
+        readelf -WS "$stem.bin" | grep -Eq '\.data +PROGBITS '
+        readelf -Wl "$stem.bin" | awk '$1 == "LOAD" && ++n == 3 && $7 == "RW" && $5 !~ /^0x0+$/ {rw++} END {if (!rw) exit 1}'
+    fi
+done
+
+# The source route also exercises the runtime TLS block and relocated DWARF.
+denied "$TL" build --debug --opt-level s --no-prebuilt-stdlib --stdlib-root stdlib "$RUN/argv.tl" -o "$RUN/zero-debug"
+llvm-dwarfdump --verify "$RUN/zero-debug"
+verify_note "$RUN/zero-debug" "$RUN/debug.manifest" "$RUN/debug.profile"
+"$RUN/driver" --verify-replay "$RUN/zero-debug" "$RUN/debug.manifest" "$RUN/debug.profile"
+compact_image "$RUN/zero-debug" 37 'argument hello'
 
 # A start/stop marker is provided only for an actual live output table.
 cat > "$RUN/no-table.s" <<'ASM'

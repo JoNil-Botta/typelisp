@@ -20559,19 +20559,19 @@
 ;; The symbol index of the function definition or extern the declared-name key
 ;; `key` denotes for `name`, or -1, once the key is known
 ;; (`tc-declared-name-key`, or a lookup of the same name that already resolved
-;; it). One value-map lookup, no name resolution.
+;; it). Keep the original module or hygiene identity when resolving an alias.
 (define (tc-declared-symbol-index [ctx : TcContext] [name : i64] [key : i64]) : i64
   (if (< key 0)
     -1
     (let
+      [direct : i64 (tc-selected-value-symbol-handle ctx name)]
       [handle : i64
-        (tc-selected-value-symbol-handle
-          ctx
-          (if (macro-hygiene-global-id?
-            (tc-context-structural-session ctx)
-            name)
-            name
-            key))]
+        (cond
+          [(csym.compiler-symbols-handle-found? direct) direct]
+          [(!= key name) (tc-selected-value-symbol-handle ctx key)]
+          [(tc-stdlib-string-exported-helper-base-id? name)
+            (tc-stdlib-string-wrapper-handle (tc-context-symbols ctx) name)]
+          [else direct])]
       (if (and
         (csym.compiler-symbols-handle-found? handle)
         (or
@@ -43809,7 +43809,9 @@
                   (tc-bind-id env name-id ty)))
               (tc-bind-id out id ty))))
         (set! pos (+ end 1))))
-    out))
+    ;; Transformer helpers are implicit declarations. Only parameters and
+    ;; lexical bindings above this layer shadow a builtin in the macro body.
+    (tc-env-with-cache-layer-over-explicit out)))
 
 (defstruct TcMacroHelperStateData
   (ready bool)
@@ -124121,11 +124123,23 @@
                             hygiene.use-context
                             definition-module-id)
                           full-module-id)))
-                    (macro-hygiene-global-id
-                      session
-                      full-owner-id
-                      final-id
-                      false)]
+                    ;; A fully qualified variant already carries its module.
+                    ;; Keep the member spelling for contextual constructor
+                    ;; resolution instead of turning it into a bare global.
+                    (if (and
+                      (= full-owner-id full-module-id)
+                      (tc-selected-symbol-kind?
+                        (macro-hygiene-definition-context
+                          hygiene.use-context
+                          full-module-id)
+                        final-id
+                        (csym.compiler-symbol-kind-enum-variant)))
+                      source-name-id
+                      (macro-hygiene-global-id
+                        session
+                        full-owner-id
+                        final-id
+                        false))]
                   [else
                     ;; A projection or variant keeps the leading binding's owner.
                     (let

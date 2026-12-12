@@ -646,6 +646,82 @@ ASM
 as -mx86-used-note=no "$RUN/mutation.s" -o "$RUN/mutation.o"
 "$RUN/driver" --mutations "$RUN/mutation.o"
 
+# RW has no file pages. Its empty span and the TLS offset must remain
+# inside the file after ordinary GNU strip, even for a multi-page BSS.
+compact_image() {
+    strip -o "$1.stripped" "$1"
+    for image in "$1" "$1.stripped"; do
+        "$RUN/driver" --validate-image "$image"
+        readelf -Wl "$image" | awk '
+            $1 == "LOAD" {
+                n++
+                if (n == 1 && $7 == "R" && $8 != "E") ro++
+                if (n == 2 && $7 == "RW" && $5 ~ /^0x0+$/) rw++
+                if (n == 3 && $7 == "R" && $8 == "E") rx++
+            }
+            END { if (n != 3 || !ro || !rw || !rx) exit 1 }'
+        capture "$RUN/compact" "$image" hello
+        test "$(cat "$RUN/compact.status")" = "$2"
+        test "$(cat "$RUN/compact.out")" = "$3"
+    done
+    test "$(readelf -n "$1")" = "$(readelf -n "$1.stripped")"
+}
+
+# Cross the RW/text gap with both absolute and PC-relative references.
+cat > "$RUN/zero.s" <<'ASM'
+.section cells,"aw",@progbits
+.zero 32
+.bss
+.balign 4096
+space: .zero 8192
+.section .tbss,"awT",@nobits
+.balign 16
+word: .zero 16
+.text
+.globl _tl_start
+_tl_start:
+    mov $1, %edi
+    movabs $__start_cells, %rax
+    lea __stop_cells(%rip), %rcx
+    sub %rax, %rcx
+    cmp $32, %rcx
+    jne 1f
+    cmpq $0, (%rax)
+    jne 1f
+    movq $word@tpoff, %rcx
+    cmp $-16, %ecx
+    jne 1f
+    movb $42, space+8191(%rip)
+    movzbl space+8191(%rip), %edi
+1:  mov $60, %eax
+    syscall
+ASM
+sed 's/\.zero 32/.zero 24; .quad _tl_start/' "$RUN/zero.s" > "$RUN/relocated.s"
+sed 's/\.zero 32/.zero 24; .quad 1/' "$RUN/zero.s" > "$RUN/mixed.s"
+sed 's/\.zero 8192/.zero 8193/' "$RUN/zero.s" > "$RUN/tls-gap.s"
+cat "$RUN/zero.s" > "$RUN/constructor.s"
+printf '\n.section .init_array,"aw",@init_array\n.quad 0\n' >> "$RUN/constructor.s"
+for case_name in zero relocated mixed tls-gap constructor; do
+    stem="$RUN/$case_name"
+    as -mx86-used-note=no "$stem.s" -o "$stem.o"
+    "$RUN/driver" "$stem.o" '' "$stem.bin"
+    "$RUN/driver" --mutations "$stem.o"
+    if test "$case_name" = zero; then
+        readelf -WS "$stem.bin" | grep -Eq '\.data +NOBITS '
+        compact_image "$stem.bin" 42 ''
+    else
+        readelf -WS "$stem.bin" | grep -Eq '\.data +PROGBITS '
+        readelf -Wl "$stem.bin" | awk '$1 == "LOAD" && ++n == 3 && $7 == "RW" && $5 !~ /^0x0+$/ {rw++} END {if (!rw) exit 1}'
+    fi
+done
+
+# The source route also exercises the runtime TLS block and relocated DWARF.
+denied "$TL" build --debug --opt-level s --no-prebuilt-stdlib --stdlib-root stdlib "$RUN/argv.tl" -o "$RUN/zero-debug"
+llvm-dwarfdump --verify "$RUN/zero-debug"
+verify_note "$RUN/zero-debug" "$RUN/debug.manifest" "$RUN/debug.profile"
+"$RUN/driver" --verify-replay "$RUN/zero-debug" "$RUN/debug.manifest" "$RUN/debug.profile"
+compact_image "$RUN/zero-debug" 37 'argument hello'
+
 # A start/stop marker is provided only for an actual live output table.
 cat > "$RUN/no-table.s" <<'ASM'
 .text

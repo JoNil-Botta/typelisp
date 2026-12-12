@@ -303,22 +303,22 @@
 (define (compiler-abi-c-export-body-symbol [symbol : String]) : String
   (str_cat.str-cat symbol "$typelisp"))
 
+(define (compiler-abi-c-export-body-symbol? [symbol : (& str)]) : bool
+  (let
+    [len : i64 (string.string-length symbol)]
+    (and (> len 9) (string.is-string-prefix-at symbol "$typelisp" (- len 9)))))
+
 (define (compiler-abi-internal-link-symbol
   [abi : CompilerRegTargetAbi]
   [symbol : String]) : String
   ;; Package metadata keeps the target-independent body identity. SysV shares
   ;; its C/Internal convention and resolves that reserved identity to the C
   ;; symbol; Win64 needs the distinct Internal body and Platform bridge.
-  (let
-    [len : i64 (string.string-length symbol)]
-    [suffix : String "$typelisp"]
-    [suffix-len : i64 (string.string-length suffix)]
-    (if (and
-      (not (compiler-abi-platform-entry-bridge? abi))
-      (> len suffix-len)
-      (string.eq (string.substring symbol (- len suffix-len) suffix-len) suffix))
-      (string.substring symbol 0 (- len suffix-len))
-      symbol)))
+  (if (and
+    (not (compiler-abi-platform-entry-bridge? abi))
+    (compiler-abi-c-export-body-symbol? (& symbol)))
+    (string.substring symbol 0 (- (string.string-length (& symbol)) 9))
+    symbol))
 
 (define (compiler-abi-platform-entry-bridge? [abi : CompilerRegTargetAbi]) : bool
   (match abi

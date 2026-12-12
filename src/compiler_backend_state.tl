@@ -404,19 +404,16 @@
   (op-src-key i64)
   (op-dst-key i64))
 
-;; One emitted line, compacted to 64 bytes for the dense array below. The fat
-;; CompilerBackendPeepholeLine stays the TRANSIENT streaming descriptor; this is
-;; what survives the emit step, carrying exactly what the three post-push
-;; consumers read (sweep driver, sweep region, final render) and nothing else.
+;; One emitted line. Frame reads and epilogue effects are consumed by the
+;; producer. IPRA and stack compaction still use the packed flags and offsets.
 ;;  * `src`    the owned synthesized text, or the group asm for borrowed lines.
 ;;             Uniform so `data` is always (string-data src) and never stored.
 ;;  * `span`   start | end << 32 (a group string is far below 2^31 bytes).
 ;;  * `tokens` cached mnemonic span, exact branch/call prefixes and register mask.
 ;;             Zero denotes synthesized text without cached tokens.
-;;  * `meta`   kind / sweep flags / newline / owned / `.globl` / access width /
+;;  * `meta`   kind / sweep flags / newline / owned / `.globl` /
 ;;             memory-reference count -- see the accessors beside the builder.
 ;;  * `cand`     raw `movq SRC, N(%rsp)` offset, or the no-candidate sentinel.
-;;  * `epilogue` raw `leaq N(%rsp), %rsp` offset, or the no-candidate sentinel.
 ;;  * `value`  the tracked rsp `$imm` when the line is a tracked rsp write, else
 ;;             the first `(%rsp)` displacement. The two are mutually exclusive:
 ;;             a tracked write has `$` immediately after its mnemonic, so it has
@@ -426,13 +423,11 @@
   (span i64)
   (meta i64)
   (cand i64)
-  (epilogue i64)
   (value i64)
   (tokens i64))
 
-;; Dense arena-backed line-record array produced by the streaming peephole and
-;; consumed by the dead-store sweep and the single final render. `live` is the
-;; parallel deletion mask (1 = emit, 0 = swept); marking is O(1), the arrays are
+;; Dense arena-backed line-record array produced by the streaming peephole.
+;; `live` is the parallel deletion mask (1 = emit, 0 = swept). Marking is O(1), the arrays are
 ;; never rebuilt, and deadness stays OUT of the packed word because array-set!
 ;; rewrites a whole element.
 ;; `rmw-cands` holds the RMW-2 candidate spans the walk recognized, as the
@@ -460,15 +455,9 @@
   ;; Record indices of simple stack LEAs, in emission order.
   (stack-lea-cands (__tl_dyn-array i64))
   (stack-lea-cand-len i64)
-  ;; Indexed deadstore-sweep function boundaries, entry labels, and running
-  ;; candidate-store counts (all in assembly-peephole-arena).
+  ;; Function boundary indices retained for the live-record IPRA fold.
   (sweep-boundaries (__tl_dyn-array i64))
-  (sweep-boundary-cands (__tl_dyn-array i64))
-  (sweep-boundary-len i64)
-  (sweep-global-labels (__tl_dyn-array i64))
-  (sweep-global-label-cands (__tl_dyn-array i64))
-  (sweep-global-label-len i64)
-  (sweep-cand-total i64))
+  (sweep-boundary-len i64))
 
 ;; The physical chunks the streaming peephole parses in place, in emission
 ;; order, plus their combined byte count. A group chunk is one whole emitted
@@ -481,13 +470,10 @@
   (count i64)
   (total i64))
 
-;; State carried while sweeping chunked peephole output. Metadata is recorded
-;; in function emission order, so the next entry is the only candidate to
-;; match in each following assembly group.
+;; Buffers carried across one assembly batch flush.
 (defstruct CompilerBackendPeepholeSweepChunkState
   (out text_buf.TextBuf)
-  (group text_buf.TextBuf)
-  (sweep-cursor i64))
+  (group text_buf.TextBuf))
 
 ;; Opt2 argument-entry symbols, indexed by ordinary function slot.
 (defstruct CompilerBackendArgEntries
@@ -543,8 +529,7 @@
   ;; `sweep-addr-rbp`/`sweep-addr-ext` hold one entry per emitted frame
   ;; address as (rbp-relative slot offset, object extent in bytes) in
   ;; emission order; `sweep-addr-start-arr`/`-len-arr` slice that list per
-  ;; sweep-metadata entry; `sweep-poison-bits` is the per-region bitmap the
-  ;; sweep marks the resolved poison spans in.
+  ;; sweep-metadata entry.
   (sweep-addr-rbp (__tl_dyn-array i64))
   (sweep-addr-ext (__tl_dyn-array i64))
   (sweep-addr-start-arr (__tl_dyn-array i64))
@@ -552,8 +537,7 @@
   (sweep-addr-count i64)
   (sweep-addr-flushed i64)
   (sweep-addr-overflow bool)
-  (sweep-poison-bits (__tl_dyn-array i64))
-  ;; Per-program scratch for the address-extent tables and the poison bitmap:
+  ;; Per-program scratch for the address-extent tables:
   ;; a dedicated arena (raw handle + start mark) rewound by `sweep-reset!`, so
   ;; none of it is retained after a program's emission. `sweep-scratch-empty`
   ;; is the shared empty array the cleared fields point at.
@@ -571,13 +555,6 @@
   ;; 1), so each one's COMDAT body is written once. Lives in the home arena and
   ;; is recreated by `assembly-stream-start!`.
   (abort-thunk-ids backend_string_i64_map.Map)
-  ;; Reusable per-batch scratch arrays for `sweep-region-records!` (allocated
-  ;; in assembly-peephole-arena and reset on every batch flush).
-  (sweep-scratch-cand-pos (__tl_dyn-array i64))
-  (sweep-scratch-cand-off (__tl_dyn-array i64))
-  (sweep-scratch-reads-lo (__tl_dyn-array i64))
-  (sweep-scratch-reads-hi (__tl_dyn-array i64))
-  (sweep-scratch-leaqs (__tl_dyn-array i64))
   ;; Active streaming live-record IPRA fold context pointer (0 when inactive).
   (ipra-fold-ctx i64))
 
@@ -2044,7 +2021,6 @@
           0
           0
           false
-          (__tl_make-array i64 0)
           0
           0
           (__tl_make-array i64 0)
@@ -2052,11 +2028,6 @@
           0
           0
           (backend_string_i64_map.with-capacity 1)
-          (__tl_make-array i64 0)
-          (__tl_make-array i64 0)
-          (__tl_make-array i64 0)
-          (__tl_make-array i64 0)
-          (__tl_make-array i64 0)
           0))]
     (CompilerBackendStreamState
       (cast

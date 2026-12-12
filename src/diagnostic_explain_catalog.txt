@@ -2048,17 +2048,17 @@ Setup in an empty directory (shell):
     printf '%s\n' '(package (name "left") (version "1") (kind staticlib))' > left/typelisp.pkg
     printf '%s\n' '(package (name "right") (version "1") (kind staticlib))' > right/typelisp.pkg
     printf '%s\n' '(package (name "app") (version "1") (kind bin) (dependencies (left "left") (right "right")))' > typelisp.pkg
-    printf '%s\n' '(import left.src.lib as left)' '(import right.src.lib as right)' '(define (main) : i64 (+ (left.left-value) (right.right-value)))' > src/main.tl
+    printf '%s\n' '(import left.src.lib as left)' '(unsafe (extern (right-value) : i64 (:symbol "right_value")))' '(define (main) : i64 (+ (left.left-value) (unsafe (right-value))))' > src/main.tl
 
 Minimal failing example:
-    printf '%s\n' '(define (right-tag) (:export-symbol "shared_tag") : i64 3)' '(define (right-value) : i64 4)' > right/src/lib.tl
+    printf '%s\n' '(define (right-tag) (:export-symbol "shared_tag") : i64 3)' '(define (right-value) (:export-symbol "right_value") : i64 4)' > right/src/lib.tl
     typelisp build --manifest-path typelisp.pkg --target windows-x86_64
 
 Fix:
     Give each exported definition its own native name.
 
 Corrected example:
-    printf '%s\n' '(define (right-tag) (:export-symbol "right_tag") : i64 3)' '(define (right-value) : i64 4)' > right/src/lib.tl
+    printf '%s\n' '(define (right-tag) (:export-symbol "right_tag") : i64 3)' '(define (right-value) (:export-symbol "right_value") : i64 4)' > right/src/lib.tl
     typelisp build --manifest-path typelisp.pkg --target windows-x86_64
 
 See also:

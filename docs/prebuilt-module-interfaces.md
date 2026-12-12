@@ -243,9 +243,7 @@ d) `functions` (`TliFnDecl`): `s:name`, `s:module`, `s:link_symbol`, `u8 abi`
    callback, bit17 `SPAWN_CALLBACK` when the function's value escapes in its
    module's safe code, derived from the spawn graph where `unsafe` is exempt,
    so a consumer's spawned-task check makes it a callback of its signature
-   bucket, bit18 `WITH_ESCAPE` when the function reaches a `with-escape` that
-   rewinds an arena other than its own local `arena.make` scratch, so a consumer's
-   call checks a shared atomic arena released first). A source check adds every runtime lambda
+   bucket). A source check adds every runtime lambda
    body to its parameter types' bucket and to the plain indirect union,
    whether or not the lambda escapes, so each bucket and return type that a
    module's lambdas join gets one synthetic row `<lambda <module> <k>>`, a

@@ -1,4 +1,4 @@
-;; #11467: a worker that rewinds a phase of a captured atomic arena conflicts with the spawner's allocation into it until join.
+;; #11467: a worker cannot rewind a phase of an atomic arena it captures.
 (import stdlib.arena)
 (import stdlib.string)
 (import stdlib.thread)

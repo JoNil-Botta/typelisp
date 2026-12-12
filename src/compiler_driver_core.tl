@@ -3272,7 +3272,19 @@
         (be_state.compiler-backend-state-set-optimize-for-size!
           backend-state
           (opt_level.opt-level-size? opt-level))
-        (Program optimized optimized-spans)])))
+        ;; Ordinary emission and Windows COFF batches share this last walk
+        ;; over the surviving startup globals and post-specialization bodies.
+        (Program
+          (if (and
+            (compiler-driver-route-backend? route)
+            (be_state.compiler-backend-state-closed-executable? backend-state))
+            (in-arena
+              (unsafe
+                (arena.from-raw-handle compiler-driver-optimize-output-arena))
+              (compiler_optimize.compiler-optimize-prune-orphan-initializers
+                optimized))
+            optimized)
+          optimized-spans)])))
 
 (define (compiler-driver-emit-lowered
   [route : CompilerDriverOutputRoute]
@@ -3310,16 +3322,6 @@
           (box (compiler-driver-ty-node-pool-exhausted-diagnostic input-path)))]
       [(Program optimized optimized-spans)
         (let
-          [optimized : compiler_ir_types.CompilerIrProgram
-            (if (and
-              (be_state.compiler-backend-target-elf? target)
-              (be_state.compiler-backend-state-closed-executable? backend-state))
-              (in-arena
-                (unsafe
-                  (arena.from-raw-handle compiler-driver-optimize-output-arena))
-                (compiler_optimize.compiler-optimize-prune-orphan-initializers
-                  optimized))
-              optimized)]
           [_finish-optimize : unit
             (when
               (>= optimize-start -1)
@@ -3511,12 +3513,10 @@
         (arena.tl_arena_destroy retire-arena)
         (arena.tl_arena_set retained-arena)))))
 
-(cfg
-  compile-profile
-  (define (compiler-driver-route-backend? [route : CompilerDriverOutputRoute]) : bool
-    (match route
-      [(Ir) false]
-      [_ true])))
+(define (compiler-driver-route-backend? [route : CompilerDriverOutputRoute]) : bool
+  (match route
+    [(Ir) false]
+    [_ true]))
 
 (cfg
   compile-profile
@@ -5247,7 +5247,6 @@
               "load"))
           (Err diag (compiler-driver-state-advisories state)))])))
 
-;; COFF uses the closed-image opt-in for cold machine outlining.
 (define (compiler-driver-closed-executable-image?
   [target : be_state.CompilerBackendTarget]
   [opt-level : i64]

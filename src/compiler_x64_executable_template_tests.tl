@@ -160,6 +160,7 @@
     [at : i64 0]
     [event-count : i64 0]
     [event-bytes : i64 0]
+    [reset-variants : i64 0]
     [pinned-payloads : i64 0]
     [unpinned-assembly : i64 0]
     [events-valid : bool true]
@@ -209,6 +210,14 @@
             "emission gate hash matches detailed evidence")
           (+= event-count row.event-count)
           (+= event-bytes (string.string-length (& row.events)))
+          (when
+            (string.eq row.end-anchor "tl_region_reset:end")
+            (+= reset-variants 1)
+            (test.assert-true
+              (and
+                (string.eq row.entry-anchor "tl_region_escape_reset")
+                (string.eq row.interior-anchors "tl_region_reset"))
+              "both implicit and explicit reset entries are anchored"))
           (if (>= row.expected-rendered-size 0)
             (begin
               (+= pinned-payloads 1)
@@ -228,12 +237,18 @@
         71
         "bounded all-row construction capacity")
       (test.assert-i64-eq
+        reset-variants
+        16
+        "all Linux and Windows region reset variants")
+      ;; Each reset variant starts with the atomic guard's branch and return
+      ;; (B and R), adding two events and four transcript bytes per variant.
+      (test.assert-i64-eq
         event-count
-        4475
+        4507
         "reviewed ordered control/frame event count")
       (test.assert-i64-eq
         event-bytes
-        26007
+        26071
         "reviewed event-transcript byte count")
       (test.assert-i64-eq
         pinned-payloads

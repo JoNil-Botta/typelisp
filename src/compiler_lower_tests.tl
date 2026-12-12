@@ -3888,6 +3888,16 @@
 (define (copy-slot [dst : (MutPtr Slot)] [src : (Ptr Slot)]) : unit
   (unsafe
     (ptr-write! dst (ptr-read src))))
+(define (copy-fixed-array-data) : i64
+  (let
+    [slots : (Array Slot 2) (array (Occupied 1 2 3) (Empty))]
+    (unsafe
+      (let
+        [p (ptr-cast (__tl_array-data slots) : (MutPtr i64))]
+        (ptr-write!
+          (ptr-cast (ptr-offset p 1) : (MutPtr Slot))
+          (array-ref slots 0))))
+    0))
 (define (fresh-slot [dst : (MutPtr Slot)]) : unit
   (unsafe
     (ptr-write! dst (Occupied 1 2 3))))
@@ -13266,6 +13276,13 @@
         (= (lower-test-function-call-count functions "copy-slot" "tl_memcpy") 1)
         (= (lower-test-count functions "copy-slot" (CopyBytes)) 0)
         (= (lower-test-count functions "copy-slot" (StorePtr)) 0)
+        (=
+          (lower-test-function-call-count
+            functions
+            "copy-fixed-array-data"
+            "tl_memcpy")
+          1)
+        (= (lower-test-count functions "copy-fixed-array-data" (CopyBytes)) 0)
         (=
           (lower-test-function-call-count functions "fresh-slot" "tl_memcpy")
           0)

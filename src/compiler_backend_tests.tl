@@ -2,6 +2,7 @@
 (import compiler_backend_operands as be_operand)
 (import compiler_backend_program_facts as be_facts)
 (import compiler_backend_state as be_state)
+(import compiler_backend_frame as frame)
 (import stdlib.iterator)
 (import stdlib.test)
 (import stdlib.io)
@@ -11256,7 +11257,7 @@ high:
       (compiler-backend-peephole-test-win64-asm "main" 48 5 -512 2 0 input)]
     (string.eq got want)))
 
-;; Pass-1 fast paths: an inert record following a candidate must still poison
+;; An inert record following a candidate must still poison
 ;; a Win64 epilogue tail, so nothing in the region is swept.
 (define (compiler-backend-deadstore-sweep-win64-inert-tail-poison-ok?) : bool
   (let
@@ -11282,9 +11283,8 @@ high:
         (string.copy (& input)))]
     (string.eq got input)))
 
-;; Pass-1 fast paths: a candidate as the region's last record is swept by the
-;; candidate hoist, and a candidate inside a Win64 epilogue tail still poisons
-;; the region through that same hoist.
+;; A final store is resolved when the producer closes the function.
+;; A store inside a Win64 epilogue tail still poisons the region.
 (define (compiler-backend-deadstore-sweep-candidate-last-ok?) : bool
   (let
     [last-input : String
@@ -47067,8 +47067,7 @@ b_keep:
         backend-state
         stream
         (+ be_peephole.compiler-backend-sweep-initial-bytes-capacity 1))]
-    [sweep-coverage-grew? : bool
-      (backend.compiler-backend-sweep-coverage-ensure! backend-state stream 65)]
+    [sweep-coverage-grew? (frame.coverage-ensure! backend-state stream 65)]
     [sweep-restored-caller? : bool (arena.eq? (arena.current) scratch)]
     [slot-render : String
       (be_operand.compiler-backend-slot-with-backend-state backend-state 0)]

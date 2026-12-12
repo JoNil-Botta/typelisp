@@ -24822,7 +24822,7 @@
               (& split-reg-plan))
             (Rewrite
               split-blocks
-              split-vars
+              (compiler_regalloc.compiler-reg-color-origins split-vars 0)
               split-vars
               (compiler_regalloc.compiler-reg-assignment-table-empty)
               (compiler_regalloc.compiler-reg-var-types-empty)))]
@@ -24971,21 +24971,24 @@
           ;; vector and mask homes need this layout even when sharing is off.
           (if (not (or full-width-homes? share-stack-slots?))
             None
-            (compiler_regalloc.compiler-reg-color-stack-slots-with-stack-only-with-ep-live
-              type-segment-bases
-              (& rewritten-reg-plan)
-              (& fn-group-vars)
-              (& params)
-              (& rewritten-blocks)
-              scratch-vars
-              rewritten-vars
-              (& coloring-pinned-vars)
-              (& direct-stack-offsets)
-              (> params.len source-param-count)
-              (and scalar-pipeline? (not scalar-registers-enabled))
-              share-stack-slots?
-              shared-ep-live-valid?
-              (& shared-ep-live)))]
+            (match (& call-save-rewrite)
+              [(Rewrite _ origins _ _ _)
+                (compiler_regalloc.compiler-reg-color-stack-slots-with-stack-only-with-ep-live
+                  origins
+                  type-segment-bases
+                  (& rewritten-reg-plan)
+                  (& fn-group-vars)
+                  (& params)
+                  (& rewritten-blocks)
+                  scratch-vars
+                  rewritten-vars
+                  (& coloring-pinned-vars)
+                  (& direct-stack-offsets)
+                  (> params.len source-param-count)
+                  (and scalar-pipeline? (not scalar-registers-enabled))
+                  share-stack-slots?
+                  shared-ep-live-valid?
+                  (& shared-ep-live))]))]
         [slot-vars : i64
           (match (& coloring)
             ;; Synthetic scratch ids are register-only and are not referenced

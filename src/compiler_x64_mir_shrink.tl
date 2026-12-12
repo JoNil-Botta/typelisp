@@ -5,8 +5,9 @@
 ;;   shape and abort rows match (up to their own symbol and function-local
 ;;   label numbering) keep the first body, and the other symbol becomes an
 ;;   alias of it (`fn-fold`), unless the image can observe its address;
-;; - outlining (`-O2`): repeated straight-line runs of cold functions call
-;;   one helper, selected by the legacy text outliner over MIR tokens.
+;; - outlining (`-O2`): repeated straight-line runs of cold functions, and
+;;   repeated block copies of all, call one helper, selected by the legacy text
+;;   outliner's miner over MIR tokens;
 ;; - cross-function identical tails (`fn-tail`, ELF): a block suffix ending in
 ;;   `ret` or a tail `jmp` jumps into an earlier copy.
 ;; compiler_x64_mir_object applies the fold and tail plans while encoding.
@@ -47,7 +48,10 @@
   (+ (* h 1099511628211) v))
 
 (define (local-op? [op : i64]) : bool
-  (or (= op mir_obj.mir-op-jcc-local) (= op mir_obj.mir-op-local)))
+  (or
+    (= op mir_obj.mir-op-jcc-local)
+    (= op mir_obj.mir-op-jmp-local)
+    (= op mir_obj.mir-op-local)))
 
 ;; Function-local labels number from a sink-wide counter: identical bodies
 ;; differ by the lowest id they use.
@@ -78,12 +82,12 @@
   (let
     [op : i64 (cast ins.op : i64)]
     (cond
-      [(mir_obj.mir-op-sym-ref? op)
+      [(>= (mir_obj.mir-instr-sym ins) 0)
         (let
-          [name (& (array-ref syms.slots ins.imm))]
+          [name (& (array-ref syms.slots (mir_obj.mir-instr-sym ins)))]
           (if (string.eq name (& fu.symbol))
             0
-            (sym-hash name)))]
+            (mix (sym-hash name) (mir_obj.mir-instr-rest ins))))]
       [(local-op? op) (- ins.imm lbase)]
       [else ins.imm])))
 
@@ -144,13 +148,16 @@
   (let
     [op : i64 (cast x.op : i64)]
     (cond
-      [(mir_obj.mir-op-sym-ref? op)
+      [(>= (mir_obj.mir-instr-sym x) 0)
         (let
-          [xn (& (array-ref view.syms.slots x.imm))]
-          [yn (& (array-ref view.syms.slots y.imm))]
+          [xn (& (array-ref view.syms.slots (mir_obj.mir-instr-sym x)))]
+          [yn (& (array-ref view.syms.slots (mir_obj.mir-instr-sym y)))]
           [xself : bool (string.eq xn (& a.symbol))]
           [yself : bool (string.eq yn (& b.symbol))]
-          (and (= xself yself) (or xself (string.eq xn yn))))]
+          (and
+            (= (mir_obj.mir-instr-rest x) (mir_obj.mir-instr-rest y))
+            (= xself yself)
+            (or xself (string.eq xn yn))))]
       [(local-op? op) (= (- x.imm abase) (- y.imm bbase))]
       [else (= x.imm y.imm)])))
 
@@ -205,12 +212,13 @@
         [op : i64 (cast ins.op : i64)]
         (when
           (and
-            (mir_obj.mir-op-sym-ref? op)
+            (>= (mir_obj.mir-instr-sym ins) 0)
             (!= op mir_obj.mir-op-call-sym)
             (!= op mir_obj.mir-op-jmp-sym))
           (shrink_map.insert-ref!
             (&mut taken)
-            (sym-hash (& (array-ref view.syms.slots ins.imm)))
+            (sym-hash
+              (& (array-ref view.syms.slots (mir_obj.mir-instr-sym ins))))
             1))))
     (for [i (iterator.range 0 items.len)]
       (match (& (array-ref items.slots i))
@@ -332,8 +340,10 @@
 (define (token-hash [syms : (& mir_strings.Vec)] [ins : mir_obj.MirInstr]) : i64
   (mix
     (instr-key ins)
-    (if (mir_obj.mir-op-sym-ref? (cast ins.op : i64))
-      (sym-hash (& (array-ref syms.slots ins.imm)))
+    (if (>= (mir_obj.mir-instr-sym ins) 0)
+      (mix
+        (sym-hash (& (array-ref syms.slots (mir_obj.mir-instr-sym ins))))
+        (mir_obj.mir-instr-rest ins))
       ins.imm)))
 
 (define (same-token?
@@ -342,11 +352,12 @@
   [y : mir_obj.MirInstr]) : bool
   (and
     (= (instr-key x) (instr-key y))
-    (if (mir_obj.mir-op-sym-ref? (cast x.op : i64))
+    (= (mir_obj.mir-instr-rest x) (mir_obj.mir-instr-rest y))
+    (or
+      (< (mir_obj.mir-instr-sym x) 0)
       (string.eq
-        (& (array-ref syms.slots x.imm))
-        (& (array-ref syms.slots y.imm)))
-      (= x.imm y.imm))))
+        (& (array-ref syms.slots (mir_obj.mir-instr-sym x)))
+        (& (array-ref syms.slots (mir_obj.mir-instr-sym y)))))))
 
 ;; The token of instruction `k`: equal instructions (their symbols by name)
 ;; share one; a hash collision with another instruction stops the tail (-1).
@@ -513,6 +524,13 @@
     (mir_obj.mir-instr-rebase ins rsp 8)
     ins))
 
+(define (copy-ins? [ins : mir_obj.MirInstr]) : bool
+  (and
+    (or
+      (= (cast ins.op : i64) mir_obj.mir-op-load-xmm)
+      (= (cast ins.op : i64) mir_obj.mir-op-store-xmm))
+    (= (cast ins.flags : i64) mir_obj.mir-xmm-copy-flag)))
+
 ;; A function whose frame is the red zone cannot call.
 (define (outline-unit?
   [instrs : (& mir_instrs.Vec)]
@@ -545,7 +563,8 @@
               (< (mir_obj.mir-instr-disp ins) 0)
               (> (mir_obj.mir-instr-disp ins) 2147483639))))))))
 
-;; Outline repeated straight-line runs of cold functions. Each helper is a MIR function
+;; Outline the repeated straight-line runs of the sink's cold functions, and
+;; repeated block copies of any function. Each helper is a MIR function
 ;; (its run, then `ret`), each occurrence a `call` to it.
 (define (outline-runs! [sink-address : i64]) : unit
   (when (= sink-address 0) (return unit))
@@ -581,7 +600,6 @@
         (when
           (and
             (or (= fold.len 0) (< (array-ref fold.slots f) 0))
-            fu.cold?
             (outline-unit? (& view.instrs) fu))
           (let
             [b : i64 0]
@@ -598,7 +616,7 @@
                   (unless
                     (or
                       (= (cast ins.op : i64) mir_obj.mir-op-pop-r)
-                      (outlinable? ins))
+                      (and (outlinable? ins) (not (copy-ins? ins))))
                     (break))
                   (-= hi 1))))
             (for [k (iterator.range lo hi)]
@@ -610,7 +628,7 @@
               (let
                 [ins : mir_obj.MirInstr (array-ref view.instrs.slots k)]
                 [size : i64
-                  (if (outlinable? ins)
+                  (if (and (or fu.cold? (copy-ins? ins)) (outlinable? ins))
                     (tail-bytes (&mut code) ins)
                     -1)]
                 [tok : i64

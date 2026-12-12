@@ -207,9 +207,18 @@
 (define mir-op-call-helper : i64
   55)
 
+;; `jmp` to function-local label `imm`.
+(define mir-op-jmp-local : i64
+  56)
+
 ;; One past the last opcode.
 (define mir-op-count : i64
-  56)
+  57)
+
+;; `flags` of the `load-xmm`/`store-xmm` pairs of a block copy that repeats
+;; program-wide: the closed image may outline them in warm code too.
+(define mir-xmm-copy-flag : i64
+  1)
 (define mir-alu-add : i64
   0)
 (define mir-alu-sub : i64
@@ -222,6 +231,10 @@
   4)
 (define mir-alu-adc : i64
   5)
+
+;; `alu-rm` only: compares `dst` with memory, writing no register.
+(define mir-alu-cmp : i64
+  6)
 (define mir-shift-shl : i64
   0)
 (define mir-shift-shr : i64
@@ -232,6 +245,25 @@
   3)
 (define mir-no-reg : i64
   255)
+
+;; Memory base naming `sym+off(%rip)`: the operand's displacement packs the
+;; function symbol index above bit 32 (rebased with the symbols on commit) and
+;; the signed 32-bit offset below; a packed disp/imm operand carries the
+;; symbol index alone as its displacement (offset 0).
+(define mir-rip-reg : i64
+  254)
+
+(define (mir-rip-sym [disp : i64]) : i64
+  (shr (+ disp 0x80000000) 32))
+
+(define (mir-rip-off [disp : i64]) : i64
+  (- disp (shl (mir-rip-sym disp) 32)))
+
+;; The displacement of a packed disp/imm operand; a rip base keeps its symbol.
+(define (mir-packed-disp [base : i64] [imm : i64]) : i64
+  (if (= base mir-rip-reg)
+    (shl (mir-unpack-disp imm) 32)
+    (mir-unpack-disp imm)))
 
 (defstruct MirInstr
   (op u8)
@@ -857,6 +889,7 @@
           (= opcode mir-op-cmp-rr)
           (= opcode mir-op-cmp-ri)
           (= opcode mir-op-cmp-mr)
+          (and (= opcode mir-op-alu-rm) (= (cast ins.cc : i64) mir-alu-cmp))
           (= opcode mir-op-cmp-mi)
           (= opcode mir-op-test-rr)
           (= opcode mir-op-test-ri)
@@ -867,6 +900,7 @@
           (= opcode mir-op-jmp-r)
           (= opcode mir-op-label)
           (= opcode mir-op-blk-label)
+          (= opcode mir-op-jmp-local)
           (= opcode mir-op-jcc-local)
           (= opcode mir-op-local)
           (= opcode mir-op-alu-mi)
@@ -930,6 +964,21 @@
     (= op mir-op-load-sym-idx)
     (= op mir-op-imul-rm-sym)))
 
+;; The symbol index `ins` names, or -1, and the rest of its immediate. A call
+;; packs register sets and a %rip operand its offset or immediate beside it.
+(define (mir-instr-sym [ins : MirInstr]) : i64
+  (cond
+    [(mir-op-sym-ref? (cast ins.op : i64)) (bit-and ins.imm 0xffffffff)]
+    [(!= (cast ins.src1 : i64) mir-rip-reg) -1]
+    [(mir-op-imm-mem? (cast ins.op : i64)) (mir-unpack-disp ins.imm)]
+    [else (mir-rip-sym ins.imm)]))
+
+(define (mir-instr-rest [ins : MirInstr]) : i64
+  (cond
+    [(mir-op-sym-ref? (cast ins.op : i64)) 0]
+    [(= (cast ins.src1 : i64) mir-rip-reg) (bit-and ins.imm 0xffffffff)]
+    [else ins.imm]))
+
 (define (mir-fn-builder-commit!
   [handle : MirDataSinkHandle]
   [symbol : (& str)]
@@ -969,13 +1018,18 @@
               [ins : MirInstr (array-ref b.instrs.slots i)]
               (when
                 (mir-op-sym-ref? (cast ins.op : i64))
-                (set! ins.imm (+ sym-base ins.imm)))
+                ;; Calls drop the register sets packed above the symbol.
+                (set! ins.imm (+ sym-base (bit-and ins.imm 0xffffffff))))
               (when
                 (= (cast ins.op : i64) mir-op-blk-label)
                 (set! ins.imm (+ (shl sym-base 20) ins.imm)))
               (when
+                (= (cast ins.src1 : i64) mir-rip-reg)
+                (set! ins.imm (+ (shl sym-base 32) ins.imm)))
+              (when
                 (or
                   (= (cast ins.op : i64) mir-op-jcc-local)
+                  (= (cast ins.op : i64) mir-op-jmp-local)
                   (= (cast ins.op : i64) mir-op-local))
                 (set! ins.imm (+ label-base ins.imm)))
               (mir_instrs.push-ref! (&mut dst-instrs) ins)))
@@ -1296,15 +1350,21 @@
   (len i64)
   (fixup-at i64)
   (fixup-pc bool)
-  (valid bool))
+  (valid bool)
+  ;; A `mir-rip-reg` operand's symbol index (else -1: `imm` names it) and
+  ;; addend.
+  (fixup-sym i64)
+  (fixup-addend i64))
 
 (define (mir-code-new) : MirCode
-  (MirCode (make-array u8 16) 0 -1 true true))
+  (MirCode (make-array u8 16) 0 -1 true true -1 0))
 
 ;; Empty `c` for the next instruction, keeping its byte buffer.
 (define (mir-code-reset! [c : (&mut MirCode)]) : unit
   (set! c.len 0)
   (set! c.fixup-at -1)
+  (set! c.fixup-sym -1)
+  (set! c.fixup-addend 0)
   (set! c.fixup-pc true)
   (set! c.valid true))
 
@@ -1417,10 +1477,16 @@
     [byte-rex : bool (and reg-byte (>= reg 4))]
     [reg-field : i64 (* (bit-and reg 7) 8)]
     (cond
-      [(= base -1)
+      [(or (= base -1) (= base mir-rip-reg))
         (mir-code-op! c width rex-r byte-rex map opcode)
         (mir-code-byte! c (+ reg-field 5))
         (set! c.fixup-at c.len)
+        (when
+          (= base mir-rip-reg)
+          ;; %rip takes no index.
+          (when (!= idx mir-no-reg) (set! c.valid false))
+          (set! c.fixup-sym (mir-rip-sym disp))
+          (set! c.fixup-addend (mir-rip-off disp)))
         (mir-code-le! c 0 4)]
       [(< base 0)
         (when (or (= idx 4) (> idx 15)) (set! c.valid false))
@@ -1627,6 +1693,7 @@
     [(= alu mir-alu-and) 4]
     [(= alu mir-alu-or) 1]
     [(= alu mir-alu-adc) 2]
+    [(= alu mir-alu-cmp) 7]
     [else 6]))
 
 (define (mir-shift-group [kind : i64]) : i64
@@ -1664,7 +1731,7 @@
     ;; store-i / cmp-mi / test-mi pack a displacement beside the immediate.
     [disp : i64
       (if (!= flags 0)
-        (mir-unpack-disp imm)
+        (mir-packed-disp src1 imm)
         0)]
     [val : i64
       (if (!= flags 0)
@@ -1741,6 +1808,11 @@
             scale
             disp)
           (mir-code-imm! c val w))]
+      [(and (= opcode mir-op-lea-sym) (= width 4))
+        (mir-code-plus-r! c 4 0xb8 dst)
+        (set! c.fixup-at c.len)
+        (set! c.fixup-pc false)
+        (mir-code-le! c 0 4)]
       [(= opcode mir-op-lea-sym)
         (mir-code-mem! c 8 0 0x8d dst false -1 mir-no-reg 0 0)]
       [(= opcode mir-op-lea-idx)
@@ -1804,7 +1876,7 @@
           src1
           src2
           scale
-          (mir-unpack-disp imm))]
+          (mir-packed-disp src1 imm))]
       [(= opcode mir-op-imul-rm-sym)
         (if byte
           (set! c.valid false)
@@ -1919,6 +1991,9 @@
         (mir-code-rr! c 16 1 0x57 dst false dst false)]
       [(= opcode mir-op-load-xmm)
         (mir-code-mem! c 16 1 0x10 dst false src1 src2 scale imm)]
+      ;; Width 8 is `movq` (its 0x66 prefix from an operand width of 2).
+      [(and (= opcode mir-op-store-xmm) (= width 8))
+        (mir-code-mem! c 2 1 0xd6 src2 false src1 dst scale imm)]
       [(= opcode mir-op-store-xmm)
         (mir-code-mem! c 16 1 0x11 src2 false src1 dst scale imm)]
       [(= opcode mir-op-push-r) (mir-code-plus-r! c 4 0x50 src1)]
@@ -1945,6 +2020,7 @@
           (= opcode mir-op-jmp)
           (= opcode mir-op-jcc)
           (= opcode mir-op-jcc-local)
+          (= opcode mir-op-jmp-local)
           (= opcode mir-op-label)
           (= opcode mir-op-blk-label)
           (= opcode mir-op-local))
@@ -1975,6 +2051,11 @@
           image
           (sym.named! (&mut image.table) (& (array-ref fn-syms.slots ins.imm))))]
       [(= opcode mir-op-blk-label) (Ok unit)]
+      [(= opcode mir-op-jmp-local)
+        (asm.emit-branch-direct!
+          image
+          0xeb
+          (sym.intern! (&mut image.table) (& (mir-local-name ins.imm))))]
       [(= opcode mir-op-jcc-local)
         (asm.emit-branch-direct!
           image
@@ -2020,7 +2101,13 @@
               -1
               (sym.named!
                 (&mut image.table)
-                (& (array-ref fn-syms.slots ins.imm))))))])))
+                (&
+                  (array-ref
+                    fn-syms.slots
+                    (if (>= code.fixup-sym 0)
+                      code.fixup-sym
+                      ins.imm)))))
+            code.fixup-addend))])))
 
 (define (mir-select-function-section!
   [image : (&mut asm.Image)]

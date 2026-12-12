@@ -379,7 +379,7 @@
     [b (mir_obj.mir-fn-builder-new)]
     [out : i64_vec.Vec (i64_vec.new)]
     (mir_obj.mir-fn-builder-begin-block! (&mut b))
-    (mir_leaf.emit-prologue! (&mut b) true saved saved-cnt sub-bytes true)
+    (mir_leaf.emit-prologue! (&mut b) true saved saved-cnt false sub-bytes true)
     (mir_obj.mir-fn-builder-push-instr!
       (&mut b)
       mir_obj.mir-op-ret
@@ -1630,6 +1630,12 @@
         [_rm4 (fs.remove-file-status txt-obj-path)]
         unit))))
 
+;; The framed/calling functions of the parity program MIR emits at `opt-lvl`.
+(define (framed-parity-min-count [opt-lvl : i64]) : i64
+  (if (= opt-lvl 1)
+    6
+    3))
+
 (test
   mir-framed-calls-phi-alloc-tailcall-and-win64-seh-parity
   (let
@@ -1720,14 +1726,11 @@
                     [obj-mir
                       (unwrap-object
                         (mir_obj.mir-object-unit-assemble (& mir-lin) false))]
-                    (if (= opt-lvl 1)
-                      (test.assert-true
-                        (>= fn-cnt 6)
-                        "framed/calling/phi/alloc/tailcall functions must route through -O1 MIR")
-                      (test.assert-i64-eq
-                        fn-cnt
-                        0
-                        "-O2 keeps framed/calling functions on the legacy path"))
+                    ;; -O2 keeps loops, self-recursion and shrink-wrappable
+                    ;; frames on the legacy layout (the eligibility rules).
+                    (test.assert-true
+                      (>= fn-cnt (framed-parity-min-count opt-lvl))
+                      "framed/calling functions must route through MIR")
                     (set! mir-elf-bytes obj-mir.bytes)
                     (lower.compiler-lower-arena-state-release!
                       (lower.compiler-lower-state-arenas owner))))])]
@@ -1809,10 +1812,8 @@
                       (unwrap-object
                         (mir_obj.mir-object-unit-assemble (& mir-win) false))]
                     (test.assert-true
-                      (if (= opt-lvl 1)
-                        (>= win-cnt 6)
-                        (= win-cnt 0))
-                      "Win64 framed/calling fns route through MIR at -O1 only")
+                      (>= win-cnt (framed-parity-min-count opt-lvl))
+                      "Win64 framed/calling fns route through MIR")
                     (test.assert-true
                       (string.contains (& obj-win.bytes) ".pdata")
                       "Win64 framed COFF64 must emit .pdata")
@@ -1876,13 +1877,16 @@
   (found bool)
   (jmp-only-blocks i64)
   (addr-arith i64)
-  (calls i64))
+  (calls i64)
+  (returns i64)
+  (stack-writes i64)
+  (call-sub i64))
 
 ;; Describe the MIR function of `u` whose symbol contains `needle`: its blocks
 ;; that only `jmp`, its add/lea instructions and its direct calls.
 (define (unit-fn-shape [u : (& mir_obj.MirObjectUnit)] [needle : (& str)]) : MirFnShape
   (let
-    [shape : MirFnShape (MirFnShape false 0 0 0)]
+    [shape : MirFnShape (MirFnShape false 0 0 0 0 0 0)]
     (for [fi (iterator.range 0 u.fn-units.len)]
       (let
         [bstart : i64 (array-ref u.fn-units.slots fi).block-start]
@@ -1909,7 +1913,27 @@
                 (+= shape.jmp-only-blocks 1))))
           (for [ii (iterator.range istart (+ istart ilen))]
             (let
-              [op : i64 (cast (array-ref u.fn-instrs.slots ii).op : i64)]
+              [ins : mir_obj.MirInstr (array-ref u.fn-instrs.slots ii)]
+              [op : i64 (cast ins.op : i64)]
+              (when (= op mir_obj.mir-op-ret) (+= shape.returns 1))
+              (when
+                (or
+                  (= (mir_obj.mir-instr-written-reg ins) mir_leaf.r-rsp)
+                  (= op mir_obj.mir-op-push-r)
+                  (= op mir_obj.mir-op-pop-r)
+                  (= op mir_obj.mir-op-leave))
+                (+= shape.stack-writes 1))
+              (when
+                (and (= op mir_obj.mir-op-call-sym) (> ii istart))
+                (let
+                  [prev (array-ref u.fn-instrs.slots (- ii 1))]
+                  (when
+                    (and
+                      (= (cast prev.op : i64) mir_obj.mir-op-alu-ri)
+                      (= (cast prev.width : i64) 8)
+                      (= (cast prev.cc : i64) mir_obj.mir-alu-sub)
+                      (= (cast prev.dst : i64) mir_leaf.r-rsp))
+                    (set! shape.call-sub prev.imm))))
               (when
                 (or
                   (= op mir_obj.mir-op-alu-ri)
@@ -1953,6 +1977,68 @@
                 (lower.compiler-lower-state-arenas owner))
               shape))])]
     [(Err diag) (io.panic (deref diag).message)]))
+
+(define (assert-terminal-pad [shape : (& MirFnShape)]) : unit
+  ;; The only change to the incoming %rsp (8 mod 16) must be subq $8
+  ;; immediately before the foreign call, after all argument moves.
+  (test.assert-true shape.found "the caller goes through MIR")
+  (test.assert-i64-eq shape.calls 1 "MIR emits a direct foreign call")
+  (test.assert-i64-eq shape.stack-writes 1 "exactly one adjustment")
+  (test.assert-i64-eq shape.call-sub 8 "SysV calls need aligned %rsp"))
+
+(test
+  mir-foreign-never-call-aligns-stack
+  (let
+    [src
+      "(extern (foreign-stop [code : i64]) : never (:symbol \"tl_probe_abort_demo\"))
+(define (guard_stop) (:cold) : never (foreign-stop 7))
+(define (main) : i64 (guard_stop))
+"]
+    (for [level (iterator.range 1 3)]
+      (assert-terminal-pad (& (src-fn-shape src level "guard_stop"))))))
+
+(test
+  mir-foreign-never-call-keeps-normal-return-frameless
+  (let
+    [src
+      "(extern (foreign-stop [code : i64]) : never (:symbol \"unrelated_stop\"))
+(extern (read-code) : i64 (:symbol \"read_code\"))
+(define (guard_stop [x : i64]) (:cold) : i64
+  (if (< x 0) (foreign-stop 7) x))
+(define (main) : i64 (guard_stop (read-code)))
+"]
+    [shape (src-fn-shape src 2 "guard_stop")]
+    (assert-terminal-pad (& shape))
+    (test.assert-i64-eq shape.returns 1 "the hot path returns without a pad")))
+
+(test
+  mir-foreign-never-call-keeps-outgoing-stack-space
+  (let
+    [src
+      "(extern (foreign-stop [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [f : i64] [g : i64]) : never
+  (:symbol \"tl_probe_abort_stack\"))
+(define (guard_stop) (:cold) : never (foreign-stop 1 2 3 4 5 6 7))
+(define (main) : i64 (guard_stop))
+"]
+    [shape (src-fn-shape src 2 "guard_stop")]
+    (test.assert-i64-eq shape.calls 1 "the seventh argument is on the stack")
+    (test.assert-i64-eq shape.stack-writes 1 "one outgoing area")
+    (test.assert-i64-eq shape.call-sub 0 "do not move %rsp after storing arg 7")))
+
+(test
+  mir-returning-call-still-has-an-aligned-frame
+  (let
+    [src
+      "(extern (foreign-stop [code : i64]) : never (:symbol \"tl_probe_abort_demo\"))
+(extern (read-code) : i64 (:symbol \"read_code\"))
+(define (guard_stop) (:cold) : i64
+  (let [x (read-code)] (if (< x 0) (foreign-stop x) x)))
+(define (main) : i64 (guard_stop))
+"]
+    [shape (src-fn-shape src 2 "guard_stop")]
+    (test.assert-i64-eq shape.calls 2 "one returning and one terminal call")
+    (test.assert-i64-eq shape.returns 1 "the caller can return")
+    (test.assert-i64-eq shape.stack-writes 2 "allocate and restore the frame")))
 
 (test
   mir-add-index-folds-into-gep-displacement
@@ -3222,6 +3308,26 @@
         (return n))))
   -1)
 
+;; Loads off a symbol (`sym(%rip)`) in the first function named like `needle`.
+(define (unit-fn-rip-loads [u : (& mir_obj.MirObjectUnit)] [needle : (& str)]) : i64
+  (for [fi (iterator.range 0 u.fn-units.len)]
+    (when
+      (string.contains (& (array-ref u.fn-units.slots fi).symbol) needle)
+      (let
+        [istart : i64 (array-ref u.fn-units.slots fi).instr-start]
+        [ilen : i64 (array-ref u.fn-units.slots fi).instr-len]
+        [n : i64 0]
+        (for [ii (iterator.range istart (+ istart ilen))]
+          (let
+            [ins : mir_obj.MirInstr (array-ref u.fn-instrs.slots ii)]
+            (when
+              (and
+                (= (cast ins.op : i64) mir_obj.mir-op-load)
+                (= (cast ins.src1 : i64) mir_obj.mir-rip-reg))
+              (+= n 1))))
+        (return n))))
+  -1)
+
 (test
   mir-noreturn-global-gep-fast-alloc-o1-parity
   (let
@@ -3263,9 +3369,7 @@
                     1)
                   "a block ending in a noreturn call must emit via -O1 MIR")
                 (test.assert-true
-                  (>=
-                    (unit-fn-op-count (& u) "slot_read" mir_obj.mir-op-load-sym)
-                    1)
+                  (>= (unit-fn-rip-loads (& u) "slot_read") 1)
                   "a Global Gep offset must load from its symbol in MIR")
                 (test.assert-i64-eq
                   (unit-fn-op-count (& u) "mk_box" mir_obj.mir-op-call-sym)
@@ -3598,8 +3702,8 @@
     (let
       [same-ends (tail-ends-of (& same))]
       [split-ends (tail-ends-of (& split))]
-      (mir_leaf.merge-tails! (&mut same) (& same-ends))
-      (mir_leaf.merge-tails! (&mut split) (& split-ends)))
+      (mir_leaf.merge-tails! (&mut same) (& same-ends) false)
+      (mir_leaf.merge-tails! (&mut split) (& split-ends) false))
     (test.assert-i64-eq
       (count-ops (& same) mir_obj.mir-op-ret)
       1
@@ -3645,7 +3749,7 @@
         (&mut b)
         (& (mir_leaf.DseSlots 0 cand))
         (&mut ends))
-      (mir_leaf.merge-tails! (&mut b) (& ends)))
+      (mir_leaf.merge-tails! (&mut b) (& ends) false))
     (test.assert-i64-eq
       (count-ops (& b) mir_obj.mir-op-ret)
       1
@@ -3740,7 +3844,7 @@
         (& (mir_leaf.DseSlots 0 cand))
         (&mut ends))
       (test.assert-i64-eq (rsp-stores-at (& b) 0) 0 "the dead stores go")
-      (mir_leaf.merge-tails! (&mut b) (& ends))
+      (mir_leaf.merge-tails! (&mut b) (& ends) false)
       (test.assert-i64-eq
         (count-ops (& b) mir_obj.mir-op-ret)
         1
@@ -3763,7 +3867,7 @@
     [lc : i64 0]
     (mir_obj.mir-fn-builder-begin-block! (&mut b))
     (mir_obj.mir-fn-builder-note-loc! (&mut b) 20)
-    (mir_leaf.emit-prologue! (&mut b) false (& none) 0 12304 false)
+    (mir_leaf.emit-prologue! (&mut b) false (& none) 0 false 12304 false)
     (for [i (iterator.range 0 src.instrs.len)]
       (let
         [ins (array-ref src.instrs.slots i)]
@@ -3814,7 +3918,7 @@
       (& (mir_leaf.DseSlots 0 cand))
       (&mut ends))
     (test.assert-i64-eq (rsp-stores-at (& b) 8) 0 "the dead stores go")
-    (mir_leaf.merge-tails! (&mut b) (& ends))
+    (mir_leaf.merge-tails! (&mut b) (& ends) false)
     (test.assert-i64-eq
       (count-ops (& b) mir_obj.mir-op-ret)
       1
@@ -4098,24 +4202,25 @@
     ;; guard whose handler exits with `count * 3 + width` (+ 100 if unsigned).
     [codes : (Array i64 6) (array -1 61 6 131 152 3)]
     (for [mode (iterator.range 0 6)]
-      (let
-        [src (coverage-tail-program-source mode)]
-        [mir-out (checked-ops-build-run (& src) 1 true 9)]
-        [txt-out (checked-ops-build-run (& src) 1 false 0)]
-        (test.assert-true
-          (string.eq (& mir-out) (& txt-out))
-          "coverage tail MIR must match legacy exit code")
-        (when
-          (and (cfg linux true false) (> mode 0))
+      (for [level (iterator.range 1 3)]
+        (let
+          [src (coverage-tail-program-source mode)]
+          [mir-out (checked-ops-build-run (& src) level true 9)]
+          [txt-out (checked-ops-build-run (& src) level false 0)]
           (test.assert-true
-            (string.is-string-prefix-at
-              (& mir-out)
-              (&
-                (str_cat.str-cat
-                  (string.int->string (array-ref codes mode))
-                  "|"))
-              0)
-            "a rejected count reaches the handler with its width and sign"))))))
+            (string.eq (& mir-out) (& txt-out))
+            "coverage tail MIR must match legacy exit code")
+          (when
+            (and (cfg linux true false) (> mode 0))
+            (test.assert-true
+              (string.is-string-prefix-at
+                (& mir-out)
+                (&
+                  (str_cat.str-cat
+                    (string.int->string (array-ref codes mode))
+                    "|"))
+                0)
+              "a rejected count reaches the handler with its width and sign")))))))
 
 (test
   mir-platform-call-passes-string-words
@@ -4188,3 +4293,253 @@
               (lower.compiler-lower-arena-state-release!
                 (lower.compiler-lower-state-arenas owner))))])]
     [(Err diag) (io.panic (deref diag).message)]))
+
+(define (no-spill-slots) : mir_leaf.DseSlots
+  (mir_leaf.DseSlots 0 (__tl_make-array bool 0)))
+
+(test
+  mir-coalesce-copies-defines-copy-destinations-directly
+  (let
+    [b (mir_obj.mir-fn-builder-new)]
+    [rax : i64 abi.compiler-reg-id-rax]
+    [rcx : i64 abi.compiler-reg-id-rcx]
+    [rdx : i64 abi.compiler-reg-id-rdx]
+    [rdi : i64 abi.compiler-reg-id-rdi]
+    [r8 : i64 8]
+    [r9 : i64 9]
+    [r12 : i64 12]
+    ;; Each call reads its argument registers and clobbers the caller-saved
+    ;; set (bits 16-31).
+    [clob : i64 (shl 0x0fc7 16)]
+    (mir_obj.mir-fn-builder-begin-block! (&mut b))
+    ;; `mov 8(%r12), %rax; mov %rax, %rdx; call f(rdi, rdx)`
+    (push-ins! (&mut b) mir_obj.mir-op-load 8 rax r12 mir_obj.mir-no-reg 8)
+    (push-ins! (&mut b) mir_obj.mir-op-mov-rr 8 rdx rax 0 0)
+    (push-ins! (&mut b) mir_obj.mir-op-mov-rr 8 rdi r12 0 0)
+    (mir_leaf.call-br! (&mut b) mir_obj.mir-op-call-sym 0 (bit-or 0x84 clob))
+    ;; A two-word result through (r8, r9) into argument pair (rdx, rcx).
+    (push-ins! (&mut b) mir_obj.mir-op-mov-rr 8 r8 rax 0 0)
+    (push-ins! (&mut b) mir_obj.mir-op-mov-rr 8 r9 rdx 0 0)
+    (push-ins! (&mut b) mir_obj.mir-op-mov-rr 8 rdx r8 0 0)
+    (push-ins! (&mut b) mir_obj.mir-op-mov-rr 8 rcx r9 0 0)
+    (mir_leaf.call-br! (&mut b) mir_obj.mir-op-call-sym 0 (bit-or 0x06 clob))
+    ;; The result reaches `ret` through a copy it must keep.
+    (push-ins! (&mut b) mir_obj.mir-op-mov-rr 8 rcx rax 0 0)
+    (push-ins! (&mut b) mir_obj.mir-op-mov-rr 8 rax rcx 0 0)
+    (push-ins! (&mut b) mir_obj.mir-op-ret 0 0 0 0 0)
+    (mir_leaf.coalesce-copies!
+      (&mut b)
+      (& (no-spill-slots))
+      (&mut (tail-ends-of (& b))))
+    (test.assert-i64-eq b.instrs.len 7 "five copies fold away")
+    (let
+      [i0 : mir_obj.MirInstr (array-ref b.instrs.slots 0)]
+      [i3 : mir_obj.MirInstr (array-ref b.instrs.slots 3)]
+      [i4 : mir_obj.MirInstr (array-ref b.instrs.slots 4)]
+      [i6 : mir_obj.MirInstr (array-ref b.instrs.slots 6)]
+      (test.assert-i64-eq (cast i0.dst : i64) rdx "the load defines %rdx")
+      (test.assert-i64-eq
+        (+ (* (cast i3.dst : i64) 16) (cast i3.src1 : i64))
+        (+ (* rcx 16) rdx)
+        "word 1 moves %rdx -> %rcx first")
+      (test.assert-i64-eq
+        (+ (* (cast i4.dst : i64) 16) (cast i4.src1 : i64))
+        (+ (* rdx 16) rax)
+        "then word 0 moves %rax -> %rdx")
+      (test.assert-i64-eq
+        (cast i6.op : i64)
+        mir_obj.mir-op-ret
+        "the result copy pair collapses to nothing")
+      (test.assert-i64-eq
+        (count-ops (& b) mir_obj.mir-op-mov-rr)
+        3
+        "argument copies stay"))))
+
+(test
+  mir-coalesce-reuses-spill-words-and-folds-leas
+  (let
+    [b (mir_obj.mir-fn-builder-new)]
+    [cand : (__tl_dyn-array bool) (__tl_make-array bool 1)]
+    [rax : i64 abi.compiler-reg-id-rax]
+    [rcx : i64 abi.compiler-reg-id-rcx]
+    [rsp : i64 abi.compiler-reg-id-rsp]
+    [none : i64 mir_obj.mir-no-reg]
+    (set! (array-ref cand 0) true)
+    (mir_obj.mir-fn-builder-begin-block! (&mut b))
+    ;; `mov (%rsp), %rax; lea 24(%rax), %rax; mov (%rax), %rax`
+    (push-ins! (&mut b) mir_obj.mir-op-load 8 rcx rsp none 0)
+    (push-ins! (&mut b) mir_obj.mir-op-load 8 rax rsp none 0)
+    (push-ins! (&mut b) mir_obj.mir-op-lea-idx 8 rax rax none 24)
+    (push-ins! (&mut b) mir_obj.mir-op-load 8 rax rax none 0)
+    (push-ins! (&mut b) mir_obj.mir-op-alu-rr 8 rax rcx 0 0)
+    (push-ins! (&mut b) mir_obj.mir-op-ret 0 0 0 0 0)
+    (mir_leaf.coalesce-copies!
+      (&mut b)
+      (& (mir_leaf.DseSlots 0 cand))
+      (&mut (tail-ends-of (& b))))
+    (test.assert-i64-eq
+      (count-ops (& b) mir_obj.mir-op-load)
+      2
+      "the word is reloaded once")
+    (test.assert-i64-eq
+      (count-ops (& b) mir_obj.mir-op-lea-idx)
+      0
+      "the load addresses 24 off the base itself")))
+
+(test
+  mir-anchored-frame-keeps-the-stack-probe-on-rsp
+  (let
+    [b (mir_obj.mir-fn-builder-new)]
+    [rsp : i64 abi.compiler-reg-id-rsp]
+    [rbp : i64 abi.compiler-reg-id-rbp]
+    [none : i64 mir_obj.mir-no-reg]
+    (mir_obj.mir-fn-builder-begin-block! (&mut b))
+    (push-ins! (&mut b) mir_obj.mir-op-load 8 0 rsp none 0)
+    (push-ins! (&mut b) mir_obj.mir-op-lea-idx 8 rbp rsp none 112)
+    (push-ins! (&mut b) mir_obj.mir-op-load 8 0 rsp none 120)
+    (mir_leaf.anchor-frame! (&mut b))
+    (test.assert-i64-eq
+      (cast (array-ref b.instrs.slots 0).src1 : i64)
+      rsp
+      "%rbp is not set yet in the prologue")
+    (test.assert-i64-eq
+      (cast (array-ref b.instrs.slots 2).src1 : i64)
+      rbp
+      "the body addresses its frame off %rbp")
+    (test.assert-i64-eq
+      (array-ref b.instrs.slots 2).imm
+      8
+      "8 past the anchor at 112")))
+
+(test
+  mir-fold-immediates-respect-operand-width-and-displacement
+  (let
+    [nr : i64 mir_obj.mir-no-reg]
+    [rip : i64 mir_obj.mir-rip-reg]
+    [sym : i64 (shl 2 32)]
+    [b (mir_obj.mir-fn-builder-new)]
+    [mov (mir_leaf.mk-ins mir_obj.mir-op-mov-ri 8 1 0 0 0 -1)]
+    [st (mir_leaf.mk-ins mir_obj.mir-op-store-r 1 nr rip 1 0 sym)]
+    [out (mir_leaf.fold-mem (& b) (& mov) (& st) (& st))]
+    (test.assert-i64-eq
+      (cast out.op : i64)
+      mir_obj.mir-op-store-i
+      "store immediate")
+    (test.assert-i64-eq
+      (mir_obj.mir-unpack-imm out.imm 1)
+      255
+      "store only the low byte")
+    (test.assert-i64-eq (mir_obj.mir-instr-sym out) 2 "keep symbol")
+    (set! st.imm (- sym 1))
+    (set! out (mir_leaf.fold-mem (& b) (& mov) (& st) (& st)))
+    (test.assert-i64-eq
+      (cast out.op : i64)
+      mir_leaf.no-fold
+      "nonzero RIP offset needs its own field")
+    (set! st.imm sym)
+    (set! st.width (cast 8 : u8))
+    (set! mov.imm 2147483648)
+    (set! out (mir_leaf.fold-mem (& b) (& mov) (& st) (& st)))
+    (test.assert-i64-eq
+      (cast out.op : i64)
+      mir_leaf.no-fold
+      "qword store sign extends imm32")
+    (let
+      [last (mir_leaf.MirAddr true rip nr 0 (+ sym 2147483639))]
+      (test.assert-true (mir_leaf.addr-add-ok? last 8) "largest disp32")
+      (test.assert-false
+        (mir_leaf.addr-add-ok? last 9)
+        "carry into next symbol"))
+    (let
+      [ld (mir_leaf.mk-ins mir_obj.mir-op-load 2 1 7 nr 0 0)]
+      [cmp (mir_leaf.mk-ins mir_obj.mir-op-cmp-ri 1 0 1 0 0 0)]
+      [jcc (mir_leaf.mk-ins mir_obj.mir-op-jcc 0 0 0 0 0 0)]
+      (set! jcc.cc (cast 4 : u8))
+      (set! out (mir_leaf.fold-mem (& b) (& ld) (& cmp) (& jcc)))
+      (test.assert-i64-eq
+        (cast out.op : i64)
+        mir_leaf.no-fold
+        "byte comparison cannot read a word"))))
+
+(test
+  mir-unit-result-allows-memory-update-but-live-result-keeps-register
+  (for [unit-ret (iterator.range 0 2)]
+    (let
+      [b (mir_obj.mir-fn-builder-new)]
+      [rax : i64 abi.compiler-reg-id-rax]
+      [nr : i64 mir_obj.mir-no-reg]
+      (mir_obj.mir-fn-builder-begin-block! (&mut b))
+      (push-ins! (&mut b) mir_obj.mir-op-load 8 rax 7 nr 8)
+      (push-ins! (&mut b) mir_obj.mir-op-inc 8 rax 0 0 0)
+      (push-ins! (&mut b) mir_obj.mir-op-store-r 8 nr 7 rax 8)
+      (push-ins! (&mut b) mir_obj.mir-op-ret 0 0 0 0 (* unit-ret 128))
+      (mir_leaf.fold-mem-ops! (&mut b) 0 (&mut (tail-ends-of (& b))))
+      (test.assert-i64-eq
+        (count-ops (& b) mir_obj.mir-op-alu-mi)
+        unit-ret
+        "only fold dead results"))))
+
+(test
+  mir-shared-copy-loads-overlapping-tail-before-store
+  (let
+    [b (mir_obj.mir-fn-builder-new)]
+    (mir_leaf.copy-chunks!
+      (&mut b)
+      (mir_leaf.MirAddr true 7 mir_obj.mir-no-reg 0 0)
+      (mir_leaf.MirAddr true 6 mir_obj.mir-no-reg 0 0)
+      -1
+      52
+      mir_obj.mir-xmm-copy-flag)
+    (test.assert-i64-eq b.instrs.len 8 "four load/store pairs")
+    (let
+      [last (array-ref b.instrs.slots 5)]
+      [first-store (array-ref b.instrs.slots 6)]
+      (test.assert-i64-eq
+        (cast last.op : i64)
+        mir_obj.mir-op-load-xmm
+        "load final vector")
+      (test.assert-i64-eq last.imm 36 "last valid vector")
+      (test.assert-i64-eq
+        (cast first-store.op : i64)
+        mir_obj.mir-op-store-xmm
+        "then store")
+      (test.assert-i64-eq first-store.imm 32 "overlap by twelve bytes")
+      (test.assert-i64-eq
+        (mir_obj.mir-fn-builder-clobber-xmm (& b))
+        12
+        "both XMM registers in IPRA"))))
+
+(test
+  mir-invert-only-boolean-negation-within-a-block
+  (for [mode (iterator.range 0 3)]
+    (let
+      [b (mir_obj.mir-fn-builder-new)]
+      [r : i64 abi.compiler-reg-id-rcx]
+      [flag : i64
+        (if (= mode 1)
+          0
+          1)]
+      (mir_obj.mir-fn-builder-begin-block! (&mut b))
+      (mir_obj.mir-fn-builder-push-instr!
+        (&mut b)
+        mir_obj.mir-op-alu-ri
+        4
+        mir_obj.mir-alu-xor
+        r
+        0
+        0
+        0
+        flag
+        1)
+      (when (= mode 2) (mir_obj.mir-fn-builder-begin-block! (&mut b)))
+      (push-ins! (&mut b) mir_obj.mir-op-test-rr 1 0 r r 0)
+      (mir_leaf.br! (&mut b) mir_obj.mir-op-jcc 5 b.block-starts.len)
+      (mir_obj.mir-fn-builder-begin-block! (&mut b))
+      (push-ins! (&mut b) mir_obj.mir-op-ret 0 0 0 0 0)
+      (mir_leaf.drop-bool-nots! (&mut b) (&mut (tail-ends-of (& b))))
+      (test.assert-i64-eq
+        (cast (array-ref b.instrs.slots (- b.instrs.len 2)).cc : i64)
+        (if (= mode 0)
+          4
+          5)
+        "integer xor and an alternate entry must keep the original branch"))))

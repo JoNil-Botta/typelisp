@@ -1329,3 +1329,99 @@ entry_fn:
         "fb's 24-byte body jumps into fa's")
       (unwrap-object (mir_obj.mir-object-unit-assemble-linux (& ou) false))
       unit)))
+
+;; A packed displacement sits above the immediate, and a %rip operand's symbol
+;; above a negative one: neither may be read through the other.
+(test
+  mir-instr-operands-keep-packed-halves-apart
+  (let
+    [ins : mir_obj.MirInstr
+      (mir_obj.MirInstr
+        (cast mir_obj.mir-op-store-i : u8)
+        (cast 8 : u8)
+        (cast 0 : u8)
+        (cast mir_obj.mir-no-reg : u8)
+        (cast 1 : u8)
+        (cast 0 : u8)
+        (cast 0 : u8)
+        (cast 1 : u8)
+        (mir_obj.mir-pack-disp-imm 8 -1))]
+    [other : mir_obj.MirInstr ins]
+    (set! other.imm (mir_obj.mir-pack-disp-imm 16 -1))
+    (test.assert-true
+      (!= (mir_obj.mir-instr-rest ins) (mir_obj.mir-instr-rest other))
+      "stores at 8 and 16 differ")
+    (test.assert-i64-eq
+      (mir_obj.mir-instr-sym ins)
+      -1
+      "a register base names no symbol")
+    (set! ins.src1 (cast mir_obj.mir-rip-reg : u8))
+    (test.assert-i64-eq
+      (mir_obj.mir-instr-sym ins)
+      8
+      "`movq $-1, sym(%rip)` names its own symbol")))
+
+(test
+  mir-local-jump-and-private-call-have-independent-labels
+  ;; Both targets are number zero in separate namespaces. The jump skips
+  ;; ud2, then the call skips the caller's ret to reach the helper's ret.
+  (let
+    [sink (mir_obj.mir-data-sink-new false false)]
+    [b (mir_obj.mir-fn-builder-new)]
+    [helper (mir_obj.mir-fn-builder-new)]
+    [label (mir_obj.mir-fn-builder-new-label! (&mut b))]
+    [ops : (Array i64 5)
+      (array
+        mir_obj.mir-op-jmp-local
+        mir_obj.mir-op-ud2
+        mir_obj.mir-op-local
+        mir_obj.mir-op-call-helper
+        mir_obj.mir-op-ret)]
+    (test.assert-i64-eq mir_obj.mir-op-call-helper 55 "private call opcode")
+    (test.assert-i64-eq mir_obj.mir-op-jmp-local 56 "local jump opcode")
+    (test.assert-i64-eq mir_obj.mir-op-count 57 "layout opcode coverage")
+    (mir_obj.mir-fn-builder-begin-block! (&mut b))
+    (for [i (iterator.range 0 5)]
+      (mir_obj.mir-fn-builder-push-instr!
+        (&mut b)
+        (array-ref ops i)
+        0
+        0
+        0
+        0
+        0
+        0
+        0
+        label))
+    (mir_obj.mir-fn-builder-commit! sink "caller" false false 1 (& b))
+    (mir_obj.mir-fn-builder-begin-block! (&mut helper))
+    (mir_obj.mir-fn-builder-push-instr!
+      (&mut helper)
+      mir_obj.mir-op-ret
+      0
+      0
+      0
+      0
+      0
+      0
+      0
+      0)
+    (mir_obj.mir-fn-builder-commit! sink "" false false 1 (& helper))
+    (let
+      [ou (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
+      [bytes : (Array i64 11) (array 0xeb 2 0x0f 0x0b 0xe8 1 0 0 0 0xc3 0xc3)]
+      [expected (buf_core.byte-buf-builder-new)]
+      (set! (array-ref ou.fn-units.slots 1).helper 0)
+      (for [i (iterator.range 0 11)]
+        (buf_core.byte-buf-builder-push
+          (&mut expected)
+          (cast (array-ref bytes i) : u8)))
+      (let
+        [obj
+          (unwrap-object (mir_obj.mir-object-unit-assemble-linux (& ou) false))]
+        (test.assert-i64-eq ou.fn-syms.len 0 "neither target has a symbol slot")
+        (test.assert-true
+          (string.contains
+            (& obj.bytes)
+            (& (buf_core.byte-buf-builder-finish-string (& expected))))
+          "short jump and rel32 helper call resolve to distinct labels")))))

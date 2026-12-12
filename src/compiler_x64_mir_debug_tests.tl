@@ -561,7 +561,7 @@ f2:
     (when (string.is-string-prefix-at f prefix 0) (return true)))
   false)
 
-;; MIR and legacy objects of the same -O1 program describe each MIR function
+;; MIR and legacy objects of the same optimized program describe each MIR function
 ;; alike: the same backtrace-map row, every legacy line row (function, file,
 ;; line, column) and no row outside the function's legacy source files. MIR
 ;; may hold more rows: legacy fuses a compare into its branch terminator and
@@ -583,7 +583,7 @@ f2:
     (test.assert-owned-string-eq
       mir-rows
       legacy-rows
-      "-O1 MIR backtrace-map rows must match legacy")
+      "Optimized MIR backtrace-map rows must match legacy")
     (for [name fns]
       (let
         [prefix (str_cat.str-cat (string.copy name) " ")]
@@ -873,9 +873,10 @@ f2:
 (define (emit-debug-source-parity!
   [source : (& str)]
   [target : be_state.CompilerBackendTarget]
-  [unoptimized? : bool]
+  [level : i64]
   [mir-count : i64]) : unit
   (let
+    [unoptimized? : bool (= level 0)]
     [coff? : bool (be_state.compiler-backend-target-coff? target)]
     [request : lower.CompilerLowerRequest
       (lower.compiler-lower-request
@@ -898,11 +899,7 @@ f2:
               [bs
                 (be_state.compiler-backend-state-new
                   (ci.intern-compat-state-capture-active))]
-              (be_state.compiler-backend-state-set-opt-level!
-                bs
-                (if unoptimized?
-                  0
-                  1))
+              (be_state.compiler-backend-state-set-opt-level! bs level)
               (when
                 (and (not coff?) unoptimized?)
                 (be_state.compiler-backend-state-set-debug-formals!
@@ -1008,13 +1005,13 @@ f2:
                       (test.assert-true
                         (> mir-out.debug.dwarf-members.len 0)
                         "Linux unoptimized MirDebugUnit must record DWARF members"))))
-                ;; -O1 debug functions run on MIR, each with its own record.
+                ;; Optimized debug functions run on MIR, each with its own record.
                 (unless
                   unoptimized?
                   (test.assert-i64-eq
                     mir-out.debug.fns.len
                     (mir_obj.mir-object-unit-function-count (& mir-out))
-                    "every -O1 debug MIR function carries a debug record"))
+                    "every optimized debug MIR function carries a debug record"))
                 (lower.compiler-lower-arena-state-release!
                   (lower.compiler-lower-state-arenas owner))
                 obj.bytes))]
@@ -1031,11 +1028,7 @@ f2:
               [bs
                 (be_state.compiler-backend-state-new
                   (ci.intern-compat-state-capture-active))]
-              (be_state.compiler-backend-state-set-opt-level!
-                bs
-                (if unoptimized?
-                  0
-                  1))
+              (be_state.compiler-backend-state-set-opt-level! bs level)
               (when
                 (and (not coff?) unoptimized?)
                 (be_state.compiler-backend-state-set-debug-formals!
@@ -1089,7 +1082,7 @@ f2:
                 obj.bytes))]
           [(Err _) (io.panic "lower failed in legacy debug parity test")])]
       ;; -O0 emits every function through legacy text: whole-object byte
-      ;; parity. -O1 lowers functions through MIR, whose code differs from
+      ;; parity. Optimized code lowers functions through MIR, whose code differs from
       ;; legacy, so each MIR function's debug metadata is compared instead
       ;; (`assert-debug-facts-equivalent!`), and on ELF one FDE must cover
       ;; exactly its code.
@@ -1129,6 +1122,16 @@ f2:
   (let
     [leaf (Node 7 (unsafe (int->ptr (cast 0 : u64) : (Ptr Node))))]
     (sum-pair (Pair 10 25) (& leaf))))
+"]
+    ;; At -O2 only the nonrecursive caller has a frame with no call-free exit.
+    [o2-src
+      "(define (descend [n : i64]) : i64
+  (if (= n 0) 0 (descend (- n 1))))
+(define (caller [x : i64]) : i64
+  (let [n (descend x)]
+    (+ n x)))
+(define (main) : i64
+  (caller 3))
 "]
     ;; -O1: all but main lower through MIR; `checked` ends in a noreturn call.
     ;; `shifted` guards both counts with a cold abort stub; a COFF object gives
@@ -1188,23 +1191,33 @@ f2:
     (emit-debug-source-parity!
       (& src)
       (be_state.CompilerBackendTarget.Linux)
-      true
+      0
       0)
     (emit-debug-source-parity!
       (& src)
       (be_state.CompilerBackendTarget.Windows)
-      true
+      0
       0)
     (emit-debug-source-parity!
       (& o1-src)
       (be_state.CompilerBackendTarget.Linux)
-      false
+      1
       6)
     (emit-debug-source-parity!
       (& o1-src)
       (be_state.CompilerBackendTarget.Windows)
-      false
-      5)))
+      1
+      5)
+    (emit-debug-source-parity!
+      (& o2-src)
+      (be_state.CompilerBackendTarget.Linux)
+      2
+      1)
+    (emit-debug-source-parity!
+      (& o2-src)
+      (be_state.CompilerBackendTarget.Windows)
+      2
+      1)))
 
 ;; --- Per-MIR-function line rows, call frame and backtrace-map row ---------
 (define (packed-loc [file : i64] [line : i64] [col : i64]) : i64
@@ -1603,7 +1616,7 @@ f:
       0
       0
       h)
-    (mir_leaf.merge-tails! (&mut b) (& ends))
+    (mir_leaf.merge-tails! (&mut b) (& ends) false)
     (set!
       b.debug-fn
       (mir_dbg.mir-debug-sink-push-fn!

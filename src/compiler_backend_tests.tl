@@ -6431,6 +6431,223 @@ high:
       (asm-lacks? squeezed-text "(%rbp)")
       (not band-ref.ok))))
 
+;; Each straight-line caller has its own COMDAT and one call relocation.
+;; Read its pushes and subq from .text and follow its .pdata relocations to
+;; the actual unwind codes, which may be shared with another function.
+(define (check-win64-push-frame
+  [stream : be_state.CompilerBackendStreamState]
+  [obj : (& str)]
+  [name : String]
+  [pushes : i64]
+  [expected : i64]
+  [locals? : bool]) : unit
+  (let
+    [code (final_tests.coff-symbol-section obj (& name))]
+    [label (str_cat.str-cat (string.copy (& name)) ":")]
+    [data (be_state.compiler-backend-stream-state-view stream)]
+    [idx : i64 0]
+    (when (< code 0) (io.panic "missing caller"))
+    (unsafe
+      (while (and
+        (< idx (deref data).sweep-count)
+        (not
+          (backend.compiler-backend-sweep-label-matches?
+            stream
+            (string-data (& label))
+            0
+            (string.string-length (& label))
+            idx)))
+        (+= idx 1))
+      (when (= idx (deref data).sweep-count) (io.panic "missing sweep record"))
+      (test.assert-true
+        (=
+          locals?
+          (<=
+            (array-ref (deref data).sweep-lo-arr idx)
+            (array-ref (deref data).sweep-hi-arr idx)))
+        "only live local slots belong to the sweep window"))
+    (let
+      [start (layout.compiler-object-layout-u32-at obj (+ code 20))]
+      [rel (layout.compiler-object-layout-u32-at obj (+ code 24))]
+      [pc (+ 4 (layout.compiler-object-layout-u32-at obj rel))]
+      [sub (+ start (* 2 pushes))]
+      [alloc (layout.compiler-object-layout-u8-at obj (+ sub 3))]
+      [depth (+ (* pushes 8) alloc)]
+      (test.assert-i64-eq
+        (unsafe
+          (array-ref (deref data).sweep-disp-arr idx))
+        depth
+        "sweep displacement vs live caller depth")
+      (test.assert-i64-eq
+        (layout.compiler-object-layout-u16-at obj (+ code 32))
+        1
+        "one call")
+      (test.assert-i64-eq
+        (layout.compiler-object-layout-u8-at obj (+ start (- pc 5)))
+        0xe8
+        "call rel32")
+      (test.assert-i64-eq
+        (bit-and (layout.compiler-object-layout-u32-at obj sub) 0xffffff)
+        0xec8348
+        "subq imm8, %rsp")
+      (for [i (iterator.range 0 (layout.compiler-object-layout-u16-at obj 2))]
+        (let
+          [pdata (+ 20 (* 40 i))]
+          [r (layout.compiler-object-layout-u32-at obj (+ pdata 24))]
+          (when
+            (and
+              (string.is-string-prefix-at obj ".pdata" pdata)
+              (= (final_tests.coff-relocated-offset obj pdata 0 r code) 0))
+            (let
+              [end
+                (final_tests.coff-relocated-offset obj pdata 4 (+ r 10) code)]
+              [row (final_tests.coff-relocated-xdata obj pdata 8 (+ r 20))]
+              [prologue (+ (* 2 pushes) 4)]
+              (test.assert-true
+                (and (>= row 0) (<= prologue (- pc 5)) (< pc end))
+                "SEH covers return PC")
+              (test.assert-i64-eq
+                (layout.compiler-object-layout-u8-at obj (+ row 1))
+                prologue
+                "prologue length")
+              (test.assert-i64-eq
+                (layout.compiler-object-layout-u8-at obj (+ row 2))
+                (+ pushes 1)
+                "unwind code count")
+              (for [k (iterator.range 0 pushes)]
+                (let
+                  [off (* k 2)]
+                  [at (+ row (+ 4 (* 2 (- pushes k))))]
+                  (test.assert-i64-eq
+                    (layout.compiler-object-layout-u16-at obj (+ start off))
+                    (+ 0x5441 (* k 256))
+                    "push R12..R15")
+                  (test.assert-i64-eq
+                    (layout.compiler-object-layout-u16-at obj at)
+                    (+ (+ off 2) (* (+ 12 k) 4096))
+                    "PUSH_NONVOL in reverse order")))
+              (let
+                [op (layout.compiler-object-layout-u8-at obj (+ row 5))]
+                (test.assert-i64-eq
+                  (layout.compiler-object-layout-u8-at obj (+ row 4))
+                  prologue
+                  "allocation ends the prologue")
+                (test.assert-i64-eq (bit-and op 15) 2 "ALLOC_SMALL")
+                (test.assert-i64-eq
+                  depth
+                  (* 8 (+ pushes 1 (shr op 4)))
+                  "live caller depth vs SEH")
+                (test.assert-i64-eq depth expected name)
+                (return unit))))))
+      (io.panic "missing caller unwind record"))))
+
+(test
+  backend-win64-push-outgoing-frame
+  (let
+    [program
+      (irt.program
+        "extern @foreign symbol \"foreign\" : (-> i64 i64) abi c
+extern @many symbol \"many\" : (-> i64 i64 i64 i64 i64 i64 i64) abi c
+extern @sink symbol \"sink\" : (-> (MutPtr i64) i64) abi c
+function @keep(x=%0:i64, y=%1:i64) -> i64 vars 4 {
+entry:
+  %2 = call foreign(%0) : i64
+  %3 = add %2, %1 : i64
+  return %3
+}
+function @send(x=%0:i64, y=%1:i64) -> i64 vars 9 {
+entry:
+  %7 = call many(%0, 2, 3, 4, 5, 6) : i64
+  %8 = add %7, %1 : i64
+  return %8
+}
+function @stack(a=%0:i64, b=%1:i64, c=%2:i64, d=%3:i64, e=%4:i64, f=%5:i64, g=%6:i64, h=%7:i64, i=%8:i64) -> i64 vars 18 {
+entry:
+  %9 = add %0, %1 : i64
+  %10 = add %9, %2 : i64
+  %11 = add %10, %3 : i64
+  %12 = add %11, %4 : i64
+  %13 = call foreign(%12) : i64
+  %14 = add %13, %5 : i64
+  %15 = add %14, %6 : i64
+  %16 = add %7, %8 : i64
+  %17 = add %15, %16 : i64
+  return %17
+}
+function @local(x=%0:i64, y=%1:i64) -> i64 vars 5 {
+entry:
+  %2 = addr_of %0
+  %3 = call sink(%2) : i64
+  %4 = add %3, %1 : i64
+  return %4
+}
+function @pressure(a=%0:i64, b=%1:i64, c=%2:i64, d=%3:i64, e=%4:i64, f=%5:i64) -> i64 vars 16 {
+entry:
+  %6 = mul %0, %5 : i64
+  %8 = call foreign(%6) : i64
+  %9 = add %8, %0 : i64
+  %10 = add %9, %1 : i64
+  %11 = add %10, %2 : i64
+  %12 = add %11, %3 : i64
+  %13 = add %12, %4 : i64
+  %14 = add %13, %5 : i64
+  %15 = add %14, %6 : i64
+  return %15
+}")]
+    [state
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    [_
+      (be_state.compiler-backend-state-set-scalar-registers-enabled! state true)]
+    [text
+      (match (compiler-backend-test-emit-program-with-state
+        state
+        (Windows)
+        (& program)
+        (& (ir.compiler-source-spans-empty))
+        false)
+        [(Ok asm) asm]
+        [(Err diag)
+          (io.panic (cdiag.compiler-diagnostic-message (& (deref diag))))])]
+    [obj
+      (match (windows_asm.assemble-windows-x64 (& text))
+        [(Ok bytes) bytes]
+        [(Err message) (io.panic message)])]
+    [stream (be_state.compiler-backend-state-stream-state state)]
+    (check-win64-push-frame stream (& obj) "_tl_keep" 1 40 false)
+    (check-win64-push-frame stream (& obj) "_tl_send" 1 56 false)
+    (check-win64-push-frame stream (& obj) "_tl_stack" 4 72 false)
+    (check-win64-push-frame stream (& obj) "_tl_local" 1 56 true)
+    (test.assert-true
+      (asm-has?
+        (compiler-backend-asm-function-body text "_tl_send")
+        "movq $5, 32(%rsp)"
+        "movq $6, 40(%rsp)"
+        "addq $48, %rsp")
+      "arguments five and six follow the home area")
+    (test.assert-true
+      (asm-has?
+        (compiler-backend-asm-function-body text "_tl_stack")
+        " 80(%rsp),"
+        " 88(%rsp),"
+        " 96(%rsp),"
+        "addq $40, %rsp")
+      "incoming arguments follow four pushes, the aligned allocation and return address")
+    (test.assert-true
+      (asm-has?
+        (compiler-backend-asm-function-body text "_tl_local")
+        "movq %rcx, 40(%rsp)"
+        "leaq 40(%rsp), %rcx")
+      "address-taken parameter stays above home space")
+    (test.assert-true
+      (asm-has?
+        (compiler-backend-asm-function-body text "_tl_pressure")
+        "subq $88, %rsp"
+        "movq %rsi, 48(%rsp)"
+        "addq 48(%rsp), %rax")
+      "seven live values keep a real spill across the call")
+    (backend.compiler-backend-state-release-final-arenas! state)))
+
 ;; The same body with %r13 named through its 32-bit spelling. A register named
 ;; at ANY width is used; reading only the 64-bit spellings makes this body look
 ;; empty of %r13 and trims a save the function needs.

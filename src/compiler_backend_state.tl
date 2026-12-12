@@ -3371,8 +3371,12 @@
 ;; (compiler-backend-win64-simd-scratch-reg?).
 (define compiler-backend-function-bool-win64-simd-scratch : i64
   23)
-(define compiler-backend-function-bool-count : i64
+(define compiler-backend-function-bool-plain-abort : i64
   24)
+(define compiler-backend-function-bool-plain-bounds : i64
+  25)
+(define compiler-backend-function-bool-count : i64
+  26)
 (define compiler-backend-function-string-shrinkwrap-bare-label : i64
   0)
 (define compiler-backend-function-string-abort-site-path-asm : i64

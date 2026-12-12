@@ -26188,7 +26188,7 @@ entry:
       "    movsbq -48(%rbp), %r8\n")
     (compiler-backend-instr-contains?
       (irt.instr "bounds_check %1, %2 message \"bounds_ok\"")
-      "    jb .L_tl_test_bounds_ok\n")))
+      "    jae .L_tl_bounds_fail__tl_test\n")))
 
 (define (compiler-backend-scalar-load-scratch-ok?) : bool
   (and
@@ -28866,7 +28866,7 @@ entry:
 (define (compiler-backend-cmp-mem-bounds-fold-shape-ok?) : bool
   (asm-ok?
     (compiler-backend-cmp-mem-bounds-asm (ir.compiler-ir-instr-seq-empty))
-    (has "    cmpq 8(%r12), %r14\n")
+    (has "    cmpq 8(%r12), %r14\n    jae .L_tl_bounds_fail__tl_test\n")
     (lacks "    movq 8(%r12)")))
 
 ;; A second use of the loaded length keeps the load: the home register is read
@@ -28892,7 +28892,7 @@ entry:
          bounds_check %7, %6 message \"ok\"")
       (compiler-backend-cmp-mem-fold-assignments)
       8)
-    (has "    cmpq 8(%r12), %r14\n")
+    (has "    cmpq 8(%r12), %r14\n    jae .L_tl_bounds_fail__tl_test\n")
     (lacks "    movq 8(%r12)")))
 
 ;; M6-B tail: `compare ; branch`. `mem-on-rhs?` puts the loaded value on the
@@ -43668,6 +43668,127 @@ b_keep:
       (compiler-backend-inline-aggregate-global-source)
       (Windows))))
 
+;; Each caller has two fault sites. Check the actual calls, since a
+;; runtime definition alone says nothing about the symbol they use.
+(define (compiler-backend-plain-abort-caller?
+  [body : String]
+  [symbol : (& str)]
+  [windows? : bool]) : bool
+  (let
+    [trap (str_cat.str-cat "    call " symbol "\n    ud2\n")]
+    [bounds? (string.eq symbol "tl_oob_abort")]
+    [calls : i64
+      (if bounds?
+        1
+        2)]
+    (and
+      (= (backend.compiler-backend-string-count body "    call ") calls)
+      (= (backend.compiler-backend-string-count body trap) calls)
+      (or
+        (not bounds?)
+        (asm-has?
+          body
+          "    jae .L_tl_bounds_fail_f0\n"
+          "    jbe .L_tl_bounds_fail_f0\n"
+          ".L_tl_bounds_fail_f0:\n    call tl_oob_abort\n"))
+      (or
+        (not windows?)
+        (asm-has?
+          body
+          "    subq $56, %rsp\n    .seh_stackalloc 56\n    .seh_endprologue\n")))))
+
+;; Empty spans exercise the plain guards produced by declaration macros.
+(test
+  backend-plain-scalar-abort-calls
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (for [abi (iterator.range 0 2)]
+    (let
+      [program
+        (irt.program
+          "extern @tl_oob_abort symbol \"other_bounds\" : (-> i64) abi c
+extern @tl_div_abort symbol \"other_div\" : (-> i64) abi c
+extern @tl_shift_abort symbol \"other_shift\" : (-> i64) abi c
+function @idx(i=%0:i64, n=%1:i64) -> i64 vars 2 {
+entry:
+  bounds_check %0, %1 message \"ok\"
+  bounds_check 1, %1 message \"const_ok\"
+  return %0
+}
+function @quot(x=%0:i64, d=%1:i64) -> i64 vars 3 {
+entry:
+  %2 = div %0, %1 : i64
+  return %2
+}
+function @shift(x=%0:i64, n=%1:i64) -> i64 vars 3 {
+entry:
+  %2 = shl %0, %1 : i64
+  return %2
+}
+function @safe(x=%0:i64) -> i64 vars 2 {
+entry:
+  %1 = shl %0, 3 : i64
+  return %1
+}
+function @explicit() -> i64 vars 3 {
+entry:
+  %0 = call tl_oob_abort() : i64
+  %1 = call tl_div_abort() : i64
+  %2 = call tl_shift_abort() : i64
+  return %2
+}")]
+      [state
+        (be_state.compiler-backend-state-new
+          (ci.intern-compat-state-capture-active))]
+      [target : be_state.CompilerBackendTarget
+        (if (= abi 0)
+          (Windows)
+          (Linux))]
+      (be_state.compiler-backend-state-set-scalar-registers-enabled! state true)
+      (match (compiler-backend-test-emit-program-with-state
+        state
+        target
+        (& program)
+        (& (ir.compiler-source-spans-empty))
+        false)
+        [(Err _) (test.assert-true false "plain guard program must emit")]
+        [(Ok asm)
+          (let
+            [windows? (= abi 0)]
+            [safe (compiler-backend-asm-function-body asm "_tl_safe")]
+            [explicit (compiler-backend-asm-function-body asm "_tl_explicit")]
+            (test.assert-true
+              (compiler-backend-plain-abort-caller?
+                (compiler-backend-asm-function-body asm "_tl_idx")
+                "tl_oob_abort"
+                windows?)
+              "ordinary and folded bounds checks")
+            (test.assert-true
+              (compiler-backend-plain-abort-caller?
+                (compiler-backend-asm-function-body asm "_tl_quot")
+                "tl_div_abort"
+                windows?)
+              "division by zero and signed overflow")
+            (test.assert-true
+              (compiler-backend-plain-abort-caller?
+                (compiler-backend-asm-function-body asm "_tl_shift")
+                "tl_shift_abort"
+                windows?)
+              "negative and excessive shifts")
+            (test.assert-true
+              (and
+                (asm-has?
+                  explicit
+                  "call other_bounds\n"
+                  "call other_div\n"
+                  "call other_shift\n")
+                (asm-lacks? explicit "ud2"))
+              "explicit extern calls keep their aliases and can return")
+            (test.assert-true
+              (and
+                (asm-has? safe "    ret")
+                (asm-lacks? safe "call " ".seh_stackalloc"))
+              "a proven-safe shift remains a leaf"))]))))
+
 (define (compiler-backend-signed-div-guard-shape-ok?
   [ty : ast.AstType]
   [suffix : String]
@@ -43696,7 +43817,7 @@ b_keep:
         suffix
         " $-1, "
         rhs
-        "\n    jne 1f\n    call tl_div_abort\n1:\n"))))
+        "\n    jne 1f\n    call tl_div_abort\n    ud2\n1:\n"))))
 
 (define (compiler-backend-signed-div-guard-shapes-ok?) : bool
   (and

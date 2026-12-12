@@ -2474,16 +2474,12 @@
       [(BoundsCheck index length ok-label)
         (compiler-backend-with-instr-diagnostic
           (be_scalar.compiler-backend-emit-bounds-check
-            ctx.target-policy.target
             ctx.function
             ctx.assignments
             index
             length
             ok-label
-            ctx.plan
-            ctx.functions
-            ctx.externs
-            ctx.program-index)
+            ctx.backend-state)
           (compiler-backend-emission-instr-diagnostic ctx source-instr))]
       [(Cast dst src from-ty to-ty)
         (compiler-backend-with-instr-diagnostic
@@ -6477,18 +6473,10 @@
         ""
         length-operand
         index-operand
-        (let
-          [args (compiler_ir_types.CompilerIrCallArgs.Nil)]
-          [types (compiler_ast_types.ast-type-list-new)]
-          (be_operand.compiler-backend-call-arg-space
-            ctx.target-policy.target
-            args
-            types
-            false
-            ctx.program-index))
-        (be_operand.compiler-backend-asm-label ctx.function ok-label)
-        ctx.plan
-        ctx.program-index))))
+        false
+        ctx.function
+        ok-label
+        ctx.backend-state))))
 
 ;; `cmp`/`test` with one memory operand, at an explicit width. `src` is the
 ;; AT&T source operand and `dst` the destination one: exactly one of them is
@@ -26071,6 +26059,18 @@
                 (if shrinkwrap-active?
                   shrinkwrap-bare-label
                   ""))]
+            ;; Frame and shrink-wrap retries share the function state. Only
+            ;; guards emitted by this attempt need a home area.
+            [_plain-abort-reset : unit
+              (begin
+                (be_state.compiler-backend-function-state-set-bool!
+                  function-state
+                  be_state.compiler-backend-function-bool-plain-abort
+                  false)
+                (be_state.compiler-backend-function-state-set-bool!
+                  function-state
+                  be_state.compiler-backend-function-bool-plain-bounds
+                  false))]
             [blocks-result : be_state.ResultCompilerBackend
               (compiler-backend-emit-blocks
                 type-segment-bases
@@ -26133,6 +26133,33 @@
                         program-index
                         name)))
                   (let
+                    [bounds-tail : String
+                      (if (be_state.compiler-backend-function-state-bool?
+                        function-state
+                        be_state.compiler-backend-function-bool-plain-bounds)
+                        (str_cat.str-cat
+                          ".L_tl_bounds_fail_"
+                          label-scope
+                          ":\n"
+                          (be_scalar.compiler-backend-plain-abort-call
+                            backend-state
+                            "tl_oob_abort"))
+                        "")]
+                    ;; Plain guards can disappear during selection. Share the
+                    ;; outgoing area with ordinary calls, including it in the
+                    ;; frame verified below before committing offsets and SEH.
+                    [_plain-home : unit
+                      (when
+                        (and
+                          (<
+                            outgoing-frame-space
+                            target-policy.outgoing-shadow-space)
+                          (be_state.compiler-backend-function-state-bool?
+                            function-state
+                            be_state.compiler-backend-function-bool-plain-abort))
+                        (set!
+                          outgoing-frame-space
+                          target-policy.outgoing-shadow-space))]
                     [dynamic-frame-extra : i64
                       (+
                         simd-scratch-bytes
@@ -27128,6 +27155,7 @@
                                     ;; later, folded into the streaming
                                     ;; records parse, over the same bytes.
                                     described-body
+                                    bounds-tail
                                     (compiler-backend-debug-function-end-label
                                       target
                                       program-index

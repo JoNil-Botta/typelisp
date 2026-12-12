@@ -45415,20 +45415,6 @@
         (tc-lifetime-list-contains-after? items item (+ index 1))
         (tc-lifetime-list-duplicates-at? items (+ index 1))))))
 
-(define (tc-lifetime-list-eq
-  [left : (& left ast.AstLifetimeList)]
-  [right : (& right ast.AstLifetimeList)]) : bool
-  (let
-    [len : i64 (ast.ast-lifetime-list-len left)]
-    (unless (= len (ast.ast-lifetime-list-len right)) (return false))
-    (for [index (iterator.range 0 len)]
-      (unless
-        (=
-          (ast.ast-lifetime-list-get left index (ast.ast-lifetime-fallback))
-          (ast.ast-lifetime-list-get right index (ast.ast-lifetime-fallback)))
-        (return false)))
-    true))
-
 (define (tc-lifetime-list-to-name-id-list-into-at
   [items : i64]
   [out : TcNameIdList]
@@ -45620,16 +45606,6 @@
   (match (tc-lifetime-subst-lookup subst name)
     [(Some replacement) replacement]
     [(No) name]))
-
-(define (tc-lifetime-list-copy-ref [items : (& items ast.AstLifetimeList)]) : ast.AstLifetimeList
-  (let
-    [len : i64 (ast.ast-lifetime-list-len items)]
-    [out : ast.AstLifetimeList (ast.ast-lifetime-list-with-capacity len)]
-    (for [pos (iterator.range 0 len)]
-      (ast.ast-lifetime-list-push
-        (&mut out)
-        (ast.ast-lifetime-list-get items pos (ast.ast-lifetime-fallback))))
-    out))
 
 (define (tc-type-list-copy-ref [items : (& items ast.AstTypeList)]) : ast.AstTypeList
   (let
@@ -81819,20 +81795,6 @@
       [(Ok ty) (tc-spmd-expr-id-typed ctx expr-bases env spmd-env expr-id ty)]
       [(Err message) (ResultTcSpmdExprInfo.Err message)])))
 
-(define (tc-spmd-expr-id-with-expected-or-actual
-  [ctx : TcContext]
-  [expr-bases : i64]
-  [env : TcTypeEnv]
-  [spmd-env : TcSpmdEnv]
-  [expr-id : i64]
-  [expected : ast.AstType]) : ResultTcSpmdExprInfo
-  (tc-semantic-spmd
-    ctx
-    env
-    (match (tc-expr-with-expected-or-actual-id ctx env expr-id expected)
-      [(Ok ty) (tc-spmd-expr-id-typed ctx expr-bases env spmd-env expr-id ty)]
-      [(Err message) (ResultTcSpmdExprInfo.Err message)])))
-
 (define (tc-spmd-expr
   [ctx : TcContext]
   [expr-bases : i64]
@@ -83214,22 +83176,6 @@
         bound)
       (+ index 1))))
 
-(define (tc-let-binding-list-add-bound-names-at
-  [bindings : (& bindings ast.AstLetBindingList)]
-  [bound : TcStringList]
-  [index : i64]) : TcStringList
-  (if (>= index (ast.ast-let-binding-list-len bindings))
-    bound
-    (match (ast.ast-let-binding-list-get
-      bindings
-      index
-      (ast.ast-let-binding-fallback))
-      [(Binding name _ _)
-        (tc-let-binding-list-add-bound-names-at
-          bindings
-          (tc-string-list-add bound (tc-env-key-name-text name))
-          (+ index 1))])))
-
 (define (tc-let-binding-list-add-bound-name-ids-at
   [bindings : (& bindings ast.AstLetBindingList)]
   [bound : TcNameIdList]
@@ -83264,22 +83210,6 @@
           (tc-name-id-list-add
             bound
             (tc-lookup-binder-storage-lifetime-alias env name))
-          (+ index 1))])))
-
-(define (tc-resource-binding-list-add-bound-names-at
-  [bindings : (& bindings ast.AstResourceBindingList)]
-  [bound : TcStringList]
-  [index : i64]) : TcStringList
-  (if (>= index (ast.ast-resource-binding-list-len bindings))
-    bound
-    (match (ast.ast-resource-binding-list-get
-      bindings
-      index
-      (ast.ast-resource-binding-fallback))
-      [(Binding name _ _ _)
-        (tc-resource-binding-list-add-bound-names-at
-          bindings
-          (tc-string-list-add bound (tc-env-key-name-text name))
           (+ index 1))])))
 
 (define (tc-resource-binding-list-add-bound-name-ids-at
@@ -115453,22 +115383,6 @@
           (tc-context-pools-ref (& ctx))
           call-id)])))
 
-(define (macro-expansion-site-span
-  [ctx : TcContext]
-  [call-expr : (& ast.AstExpr)]) : TcMaybeAstSourceSpan
-  (let
-    [spanned-inner : i64 (ast.ast-expr-ref-span-wrapper-inner call-expr)]
-    (if (>= spanned-inner 0)
-      (macro-expansion-site-span-id ctx spanned-inner)
-      (match call-expr
-        [(MacroExpansion inner-box _ _)
-          (macro-expansion-site-span-id ctx inner-box)]
-        [(Call func-box _)
-          (tc-expr-id-maybe-span-with-pools
-            (tc-context-pools-ref (& ctx))
-            func-box)]
-        [_ (tc-expr-maybe-span-ref (tc-context-pools-ref (& ctx)) call-expr)]))))
-
 ;; Report the error of the operand a macro asked `expr-type` about, at the
 ;; operand, in place of the generic `expr-type` message (#8871). The transformer
 ;; evaluation notes that operand, with the pools it read it from, in the job's
@@ -140988,14 +140902,6 @@
     (or
       (= tag (parser.compiler-parse-tag-decl-define))
       (= tag (parser.compiler-parse-tag-decl-defmacro)))))
-
-(define (macro-declaration-head-id?
-  [state : TcMacroState]
-  [expr-bases : i64]
-  [func-box : i64]) : bool
-  (match (tc-expr-get-unspanned-bases expr-bases func-box)
-    [(Var head-id) (macro-declaration-head-name? state head-id)]
-    [_ false]))
 
 (define (macro-expr-id-might-fire?
   [state : TcMacroState]

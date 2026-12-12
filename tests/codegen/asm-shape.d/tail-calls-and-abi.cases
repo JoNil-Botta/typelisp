@@ -296,8 +296,10 @@ count = 1 ^[[:space:]]+call _tl_tail_call_stack_forward_make_wide$
 
 # Branded Arena is already the root word: capture it without a struct snapshot.
 # Native opt0/1/2 rows in native.manifest also cover both operations.
+# Check local calls here and public calls in stdlib-runtime-member.cases.
 case lambda-capture-atomic-arena-alloc
 source tests/integration/lambda_capture_atomic_arena_alloc.tl
+args --stdlib-root {{root}}/stdlib --stdlib-root {{root}}/src --no-prebuilt-stdlib
 target linux-x86_64 windows-x86_64
 opt 0
 in fn main
@@ -306,6 +308,7 @@ count = 2 ^[[:space:]]+call \.L_tl_alloc(8|16)$
 
 case lambda-capture-atomic-arena-destroy
 source tests/integration/lambda_capture_atomic_arena_destroy.tl
+args --stdlib-root {{root}}/stdlib --stdlib-root {{root}}/src --no-prebuilt-stdlib
 target linux-x86_64 windows-x86_64
 opt 0
 in fn main
@@ -315,6 +318,7 @@ count = 2 ^[[:space:]]+call \.L_tl_alloc(8|16)$
 # Lifetime arguments preserve the enum's packed representation at capture.
 case lambda-capture-lifetime-enum-packed
 source tests/integration/lambda_capture_lifetime_enum.tl
+args --stdlib-root {{root}}/stdlib --stdlib-root {{root}}/src --no-prebuilt-stdlib
 target linux-x86_64 windows-x86_64
 opt 0
 in fn main
@@ -322,6 +326,7 @@ count = 2 ^[[:space:]]+call \.L_tl_alloc(8|16)$
 
 case lambda-capture-lifetime-enum-one-word
 source tests/integration/lambda_capture_lifetime_enum_variants.tl
+args --stdlib-root {{root}}/stdlib --stdlib-root {{root}}/src --no-prebuilt-stdlib
 target linux-x86_64 windows-x86_64
 opt 0
 in fn _tl_lambda_capture_lifetime_enum_variants_case_one_word
@@ -329,6 +334,7 @@ count = 2 ^[[:space:]]+call \.L_tl_alloc(8|16)$
 
 case lambda-capture-lifetime-enum-nested
 source tests/integration/lambda_capture_lifetime_enum_variants.tl
+args --stdlib-root {{root}}/stdlib --stdlib-root {{root}}/src --no-prebuilt-stdlib
 target linux-x86_64 windows-x86_64
 opt 0
 in fn _tl_lambda_capture_lifetime_enum_variants_case_nested

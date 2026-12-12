@@ -921,9 +921,6 @@
     [(F32) "f32"]
     [_ "f64"]))
 
-(define (compiler-backend-float-type-name [ty : compiler_ast_types.AstType]) : String
-  (compiler-backend-float-type-name-ref (& ty)))
-
 (define (compiler-backend-function-forwarded-addr-of-src
   [function-state : be_state.CompilerBackendFunctionState]
   [var-id : i64]) : i64

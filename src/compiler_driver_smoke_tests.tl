@@ -827,6 +827,13 @@
       (compiler_optimize.optimize-request pools-a level)]
     [request-b : compiler_optimize.OptimizeRequest
       (compiler_optimize.optimize-request pools-b level)]
+    ;; B's authority was transferred to its own mirrored name table.
+    (set!
+      request-a.interns
+      (be_state.compiler-backend-state-exact-intern backend-state-a))
+    (set!
+      request-b.interns
+      (be_state.compiler-backend-state-exact-intern backend-state-b))
     (set!
       request-a.input-retirement
       (compiler_optimize.OptInputRetirement.Retire

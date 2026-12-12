@@ -5872,23 +5872,6 @@
       [(Ok value next-fuel) (ctfe-coerce-to-type value context expr next-fuel)]
       [(Err diag) (Err diag)])))
 
-(define (compiler-ctfe-eval-in-context
-  [expr : (& ast.AstExpr)]
-  [env : (& env CtfeEnv)]
-  [fuel : i64]
-  [context : (& ast.AstMaybeType)]) : ResultCtfe
-  (match context
-    [(Some ty) (compiler-ctfe-eval-at-type expr env fuel ty)]
-    ;; The checker types a fold without a context by its value, an integer as
-    ;; i64, and lowering evaluates the fold at the checked type. An integer
-    ;; body is evaluated at that type here too, so both see one value and one
-    ;; set of diagnostics. A body without an integer in a context position
-    ;; evaluates the same either way.
-    [(No)
-      (if (= (ctfe-int-static-kind expr (deref env)) 0)
-        (compiler-ctfe-eval expr env fuel)
-        (compiler-ctfe-eval-at-type expr env fuel (& (I64))))]))
-
 (define (ctfe-eval-node [expr : (& ast.AstExpr)] [env : CtfeEnv] [fuel : i64]) : ResultCtfe
   (ctfe-eval-node-expected expr env fuel (& (ast.AstMaybeType.No))))
 

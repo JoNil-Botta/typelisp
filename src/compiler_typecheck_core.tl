@@ -226,7 +226,9 @@
   (definition-paths tc_i64_i64_map.Map)
   ;; Per definition file, the direct module imports eligible for a free value.
   (definition-import-heads tc_i64_i64_map.Map)
+  ;; Reuse the job's high-water storage across file resets and full rebuilds.
   (definition-imports (__tl_dyn-array TcNameIdListNode))
+  (definition-import-count i64)
   ;; While an expansion's produced code is rewalked, the file that code was
   ;; written in (the macro's definition file, or the caller's file inside a
   ;; spliced caller operand); -1 outside such a walk. A macro call found there
@@ -882,6 +884,7 @@
         (tc_i64_i64_map.with-capacity 64)
         (tc_i64_i64_map.with-capacity 0)
         (__tl_make-array TcNameIdListNode 0)
+        0
         -1))
     (TcMacroCallSiteState
       (cast
@@ -3377,7 +3380,7 @@
     (tc-cache-map-clear! (&mut data.seen-sites))
     (tc-cache-map-clear! (&mut data.definition-paths))
     (tc-cache-map-clear! (&mut data.definition-import-heads))
-    (set! data.definition-imports (__tl_make-array TcNameIdListNode 0))
+    (set! data.definition-import-count 0)
     (tc-macro-call-site-state-data-set! state data)))
 
 (define (tc-macro-call-site-text [id : i64]) : String
@@ -102807,39 +102810,39 @@
           base-id
           fallback)))))
 
-(define (tc-move-value-symbol-handle-id [ctx : TcContext] [name-id : i64]) : i64
+(define (tc-bare-value-name-id? [ctx : TcContext] [name : i64]) : bool
+  (not
+    (or
+      (tc-name-qualified-id? (tc-context-structural-session ctx) name)
+      (>= (tc-name-first-dot-id (tc-context-structural-session ctx) name) 0))))
+
+;; The first probe uses the declaration index alone. A miss can still name
+;; a function through a module alias, which needs ordinary call resolution.
+(define (tc-indexed-value-symbol-handle-id [ctx : TcContext] [name-id : i64]) : i64
   (let
     [lookup-id : i64
       (tc-env-name-key-id (tc-context-structural-session ctx) name-id)]
-    (if (macro-hygiene-global-id? (tc-context-structural-session ctx) name-id)
+    (if (or
+      (macro-hygiene-global-id? (tc-context-structural-session ctx) name-id)
+      (not (tc-bare-value-name-id? ctx name-id)))
       (csym.compiler-symbols-lookup-value-id-or
         (tc-context-symbols ctx)
         lookup-id
         (csym.compiler-symbols-missing-handle))
-      (if (or
-        (tc-name-qualified-id? (tc-context-structural-session ctx) name-id)
-        (>=
-          (tc-name-first-dot-id (tc-context-structural-session ctx) name-id)
-          0))
-        (let
-          [direct : i64
-            (csym.compiler-symbols-lookup-value-id-or
-              (tc-context-symbols ctx)
-              lookup-id
-              (csym.compiler-symbols-missing-handle))]
-          (if (csym.compiler-symbols-handle-found? direct)
-            direct
-            (tc-move-qualified-value-symbol-handle-id
-              ctx
-              name-id
-              (csym.compiler-symbols-missing-handle))))
-        (let
-          [module-id : i64 (tc-context-module-id ctx)]
-          (csym.compiler-symbols-lookup-value-in-module-id-or
-            (tc-context-symbols ctx)
-            module-id
-            lookup-id
-            (csym.compiler-symbols-missing-handle)))))))
+      (csym.compiler-symbols-lookup-value-in-module-id-or
+        (tc-context-symbols ctx)
+        (tc-context-module-id ctx)
+        lookup-id
+        (csym.compiler-symbols-missing-handle)))))
+
+(define (tc-move-value-symbol-handle-id [ctx : TcContext] [name-id : i64]) : i64
+  (let
+    [direct : i64 (tc-indexed-value-symbol-handle-id ctx name-id)]
+    (if (or
+      (csym.compiler-symbols-handle-found? direct)
+      (tc-bare-value-name-id? ctx name-id))
+      direct
+      (tc-move-qualified-value-symbol-handle-id ctx name-id direct))))
 
 (define (tc-move-global-source-name [name-id : i64]) : String
   (tc-hygiene-global-symbol-name (tc-hygiene-name-text-id name-id)))
@@ -106669,14 +106672,6 @@
         false)]
     [_ false]))
 
-;; Whether pattern variable `name` binds a local: a qualified top-level name
-;; can only denote a nullary variant.
-(define (tc-global-effect-pattern-local? [ctx : TcContext] [name : i64]) : bool
-  (not
-    (or
-      (tc-name-qualified-id? (tc-context-structural-session ctx) name)
-      (>= (tc-name-first-dot-id (tc-context-structural-session ctx) name) 0))))
-
 (define (tc-global-effect-bind-pattern!
   [ctx : TcContext]
   [collector : (&mut collector TcGlobalEffectCollector)]
@@ -106685,7 +106680,8 @@
   (match pattern
     [(or (Var name _) (Binding name))
       (when
-        (and (not enum-arm) (tc-global-effect-pattern-local? ctx name))
+        ;; A qualified top-level name can only denote a nullary variant.
+        (and (not enum-arm) (tc-bare-value-name-id? ctx name))
         (tc-global-effect-bind-push! collector name (No) -1))]
     [(or (Tuple items) (Array items) (Slice items _) (Or items) (Fields items)
          (Field _ items) (Variant _ items))
@@ -106728,7 +106724,7 @@
             index
             (ast.ast-pattern-fallback))
             [(or (ast.AstPattern.Var name (No)) (ast.AstPattern.Binding name))
-              (when (tc-global-effect-pattern-local? ctx name) (return true))]
+              (when (tc-bare-value-name-id? ctx name) (return true))]
             [_ unit]))
         false)]
     [_ false]))
@@ -106767,7 +106763,7 @@
                   [(or (ast.AstPattern.Var name (No))
                        (ast.AstPattern.Binding name))
                     (when
-                      (tc-global-effect-pattern-local? ctx name)
+                      (tc-bare-value-name-id? ctx name)
                       (tc-global-effect-bind-push!
                         collector
                         name
@@ -116229,12 +116225,15 @@
     [imports : (__tl_dyn-array TcNameIdListNode)
       (unsafe
         (deref sites).definition-imports)]
+    [count : i64
+      (unsafe
+        (deref sites).definition-import-count)]
     [module-id : i64
       (match delta-module
         [(Some id) id]
         [(No)
           (tc-cache-map-clear! (&mut heads))
-          (set! imports (__tl_make-array TcNameIdListNode 0))
+          (set! count 0)
           cbi.compiler-builtin-id-fix-empty])]
     (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
       (let
@@ -116257,11 +116256,15 @@
                       (arena.from-raw-handle (deref sites).fixed-storage-arena))
                     (let
                       [prev (tc_i64_i64_map.get-value-or (& heads) path -1)]
-                      (tc_i64_i64_map.insert-ref!
-                        (&mut heads)
-                        path
-                        (array-length imports))
-                      (__tl_array-push! imports (TcNameIdListNode target prev)))))))]
+                      (tc_i64_i64_map.insert-ref! (&mut heads) path count)
+                      (if (< count (array-length imports))
+                        (set!
+                          (array-ref imports count)
+                          (TcNameIdListNode target prev))
+                        (__tl_array-push!
+                          imports
+                          (TcNameIdListNode target prev)))
+                      (set! count (+ count 1)))))))]
           [_
             (macro-definition-path-note-decl!
               ctx
@@ -116270,7 +116273,8 @@
               (ast.ast-decl-path-list-get paths index ""))])))
     (unsafe
       (set! (deref sites).definition-import-heads heads)
-      (set! (deref sites).definition-imports imports))))
+      (set! (deref sites).definition-imports imports)
+      (set! (deref sites).definition-import-count count))))
 
 (define (macro-decl-expansion-with-frame
   [ctx : TcContext]

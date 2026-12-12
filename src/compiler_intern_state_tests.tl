@@ -88,12 +88,20 @@
       (cis.intern-structural-session-template-source-identity
         right-session
         right-source)]
-    [invalid-role-macro-global : i64
+    [contextual : i64
       (cis.intern-structural-key-raw
         (cis.intern-structural-session-key
           left-session
           (ci.intern-structural-kind-macro-global)
           5
+          9
+          left-source))]
+    [invalid-role-macro-global : i64
+      (cis.intern-structural-key-raw
+        (cis.intern-structural-session-key
+          left-session
+          (ci.intern-structural-kind-macro-global)
+          6
           9
           left-source))]
     [malformed-template : i64
@@ -193,6 +201,23 @@
         left-session
         malformed-fresh)
       "fresh-local decoder rejects a populated reserved lane")
+    (test.assert-true
+      (match (cis.intern-structural-session-macro-global-record-for-raw
+        left-session
+        contextual)
+        [(Some record)
+          (match record.role
+            [(Contextual) true]
+            [_ false])]
+        [(No) false])
+      "macro-global decoder recognizes the contextual role")
+    (test.assert-i64-eq
+      (cis.intern-structural-session-syntax-source-name-id-or
+        left-session
+        contextual
+        -1)
+      left-source
+      "mixed renderer decodes a contextual macro global")
     (test.assert-true
       (match (cis.intern-structural-session-macro-global-record-for-raw
         left-session

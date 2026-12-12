@@ -69459,13 +69459,19 @@
     (lower-resolve-name-id state name)
     (lower-state-current-function state)))
 
-(define (lower-symbol-function-define-id?
+;; Only form an early tail call for an indexed definition. Calls requiring
+;; module-alias resolution stay ordinary direct calls so the inliner can
+;; absorb the callee into the forwarding function.
+(define (lower-tail-call-indexed-definition?
   [ctx : tc_core.TcContext]
   [name-id : i64]) : bool
-  (tc_core.tc-selected-symbol-kind?
-    ctx
-    name-id
-    (csym.compiler-symbol-kind-function-define)))
+  (let
+    [handle : i64 (tc_core.tc-indexed-value-symbol-handle-id ctx name-id)]
+    (and
+      (csym.compiler-symbols-handle-found? handle)
+      (=
+        (csym.compiler-symbol-handle-kind handle)
+        (csym.compiler-symbol-kind-function-define)))))
 
 ;; Hydrated TypeLisp functions use the internal return-storage ABI too.
 (define (lower-symbol-typelisp-extern-function-id?
@@ -69754,7 +69760,7 @@
       false]
     [(lower-tail-call-direct-structural-param? scope state name) false]
     [(lower-tail-call-self-target? state name) true]
-    [(lower-symbol-function-define-id? scope.ctx name)
+    [(lower-tail-call-indexed-definition? scope.ctx name)
       (match (lower-scope-lookup-type-id scope state name)
         [(Ok fn-ty)
           (match (tc_core.tc-type-strip-region
@@ -70020,7 +70026,10 @@
     ;; A function-valued cell uses the indirect-call path, including in a TLI.
     (not
       (or
-        (lower-symbol-function-define-id? scope.ctx name-id)
+        (tc_core.tc-selected-symbol-kind?
+          scope.ctx
+          name-id
+          (csym.compiler-symbol-kind-function-define))
         (lower-symbol-typelisp-extern-function-id? scope.ctx name-id)))
     (lower-bytes-view-from-parts-name? (& name)))
     (LowerSlotStore.No state)

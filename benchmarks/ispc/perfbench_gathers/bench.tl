@@ -6,7 +6,7 @@
 ;; Keep offsets lane-specific and the values/sums exactly representable as
 ;; binary32. Five elements of backing padding admit every active offset while
 ;; leaving inactive tail lanes out of range if masking is lost.
-(import stdlib.io)
+(import stdlib.math)
 (import stdlib.vector)
 (import (vector.vector f32) as f32v)
 (import (vector.vector i64) as i64v)
@@ -99,10 +99,10 @@
     (foreach
       ([i : i64 0 32])
       (set! (array-ref lanes-view i) (array-ref markers-view (program-index))))
-    (set! first-bits (io.float-f32-bits (array-ref lanes-view 0)))
+    (set! first-bits (math.f32-to-bits (array-ref lanes-view 0)))
     (while (and
       (< width 32)
-      (!= (io.float-f32-bits (array-ref lanes-view width)) first-bits))
+      (!= (math.f32-to-bits (array-ref lanes-view width)) first-bits))
       (set! width (+ width 1)))
     width))
 
@@ -149,7 +149,7 @@
         (while (< repetition 100)
           (set! result (kernel values-view count offsets-view))
           (set! repetition (+ repetition 1)))
-        (if (= (io.float-f32-bits result) (io.float-f32-bits expected))
+        (if (= (math.f32-to-bits result) (math.f32-to-bits expected))
           unit
           (set! ok false))
         (set! case-id (+ case-id 1))))

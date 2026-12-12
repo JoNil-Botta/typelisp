@@ -4970,6 +4970,19 @@
           [after-div : i64 (+ index 1)]
           (match (& div-instr)
             [(BinOp div-dst div-op div-lhs div-rhs div-ty)
+              ;; Magic planning assumes a valid nonzero divisor.
+              (unless
+                (and
+                  (be_simd.compiler-backend-var-single-use?
+                    ctx.use-counts
+                    alu-dst)
+                  (be_operand.compiler-backend-branch-uses-var? div-lhs alu-dst)
+                  (be_scalar.compiler-backend-signed-literal-divmod-src-shape?
+                    ctx.type-segment-bases
+                    div-op
+                    div-rhs
+                    div-ty))
+                (return (No)))
               (let
                 [magic : String
                   (compiler-backend-divmod-polish-magic-ahead
@@ -5024,15 +5037,6 @@
                     assignments
                     offset1)]
                 (if (and
-                  (be_simd.compiler-backend-var-single-use?
-                    ctx.use-counts
-                    alu-dst)
-                  (be_operand.compiler-backend-branch-uses-var? div-lhs alu-dst)
-                  (be_scalar.compiler-backend-signed-literal-divmod-src-shape?
-                    ctx.type-segment-bases
-                    div-op
-                    div-rhs
-                    div-ty)
                   (be_scalar.compiler-backend-divmod-src-register? src)
                   (or
                     (not (string.eq div-dst-home ""))
@@ -29265,8 +29269,13 @@ tl_shared_object_init:
     (return (Err (be_operand.compiler-backend-shared-object-thread-diagnostic))))
   (let
     [target : be_state.CompilerBackendTarget target-policy.target]
-    [debug? : bool
-      (be_state.compiler-backend-state-debug-info? program-index.backend-state)]
+    [backend-state program-index.backend-state]
+    [stream (be_state.compiler-backend-state-stream-state backend-state)]
+    [streaming? (be_facts.compiler-backend-assembly-stream-active? stream)]
+    [sink (be_state.compiler-backend-state-mir-data-sink-address backend-state)]
+    [archive-runtime?
+      (be_state.compiler-backend-state-archive-runtime? backend-state)]
+    [debug? : bool (be_state.compiler-backend-state-debug-info? backend-state)]
     [_arg-entries : unit
       (be_peephole.compiler-backend-arg-entry-prepare!
         program-index
@@ -29277,7 +29286,7 @@ tl_shared_object_init:
       (if (and
         (not debug?)
         (be_state.compiler-backend-state-scalar-registers-enabled?
-          program-index.backend-state))
+          backend-state))
         (compiler_regalloc.compiler-reg-nocapture-build-program! (& functions))
         (compiler_regalloc.compiler-reg-nocapture-clear!))]
     [closure-names : be_state.BackendSymbolSeq collections.functions.items]
@@ -29291,7 +29300,7 @@ tl_shared_object_init:
     [uses-f32-neg : bool collections.uses-f32-neg]
     [span-index : be_state.CompilerBackendSourceSpanIndex
       (be_state.compiler-backend-source-span-index-build-with-backend-state
-        program-index.backend-state
+        backend-state
         (be_state.compiler-backend-global-shared-view spans))]
     [global-types : be_state.CompilerBackendGlobalTypeTable
       (be_facts.compiler-backend-global-types globals)]
@@ -29299,20 +29308,29 @@ tl_shared_object_init:
       (be_data.compiler-backend-runtime-features-for-emission
         target
         plan
-        program-index.backend-state
+        backend-state
         runtime-index
         (& collections.references)
         externs
         emit-entry)]
     [runtime-member? : bool
       (be_state.compiler-backend-state-select-runtime-member!
-        program-index.backend-state
+        backend-state
         (and
           emit-entry
           target-policy.linux
           (not (or crt-entry target-policy.shared-object))
           (runtime_common.compiler-backend-runtime-default?
             (& runtime-features))))]
+    [inline-runtime? : bool (and emit-entry (not runtime-member?))]
+    [direct-tail? : bool
+      (and
+        inline-runtime?
+        (!= sink 0)
+        (not target-policy.shared-object)
+        (not archive-runtime?)
+        (unsafe
+          (deref (be_state.compiler-backend-state-view backend-state)).opt1))]
     (begin
       (cfg
         compile-profile
@@ -29334,13 +29352,12 @@ tl_shared_object_init:
         ;; otherwise the compatibility getter installs one in the backend
         ;; state's process-lived owner on every batch entry.
         [prefix-previous-function-state-address : i64
-          (be_state.compiler-backend-state-function-state-address
-            program-index.backend-state)]
+          (be_state.compiler-backend-state-function-state-address backend-state)]
         [prefix-function-state : be_state.CompilerBackendFunctionState
           (be_state.compiler-backend-function-state-new)]
         [_prefix-function-state-install : unit
           (be_state.compiler-backend-state-install-function-state!
-            program-index.backend-state
+            backend-state
             prefix-function-state)]
         ;; Preserve the carrier across the prefix rewind; everything allocated
         ;; after this mark is pure prefix output and may be released once the
@@ -29386,33 +29403,31 @@ tl_shared_object_init:
                 (& spans))
               (be_scalar.compiler-backend-backtrace-map-prefix
                 target
-                (be_state.compiler-backend-state-library-object?
-                  program-index.backend-state)
+                (be_state.compiler-backend-state-library-object? backend-state)
                 target-policy.shared-object
                 debug?)
               (be_scalar.compiler-backend-abort-table-prefix
                 target
                 (be_state.compiler-backend-state-function-sections?
-                  program-index.backend-state
+                  backend-state
                   target)
                 target-policy.shared-object)))]
         [function-input : text_buf.TextBuf
-          (if (be_facts.compiler-backend-assembly-stream-active?
-            (be_state.compiler-backend-state-stream-state
-              program-index.backend-state))
+          (if streaming?
             (begin
-              (compiler-backend-assembly-stream-append-passthrough-buffer!
+              (compiler-backend-assembly-stream-append-buffer!
                 prefix-buf
-                program-index.backend-state
-                (be_state.compiler-backend-state-stream-state
-                  program-index.backend-state))
+                backend-state
+                stream
+                true
+                false)
               ;; The prefix bytes now live in the flushed output stream, and the
               ;; per-function caches that could still name region-owned strings
               ;; are cleared before the region goes away.
               (be_state.compiler-backend-state-user-symbol-cache-reset!
-                program-index.backend-state)
+                backend-state)
               (be_facts.compiler-backend-state-slot-cache-epoch-bump!
-                program-index.backend-state)
+                backend-state)
               (unsafe
                 (arena.rewind prefix-mark))
               (text_buf.empty))
@@ -29420,9 +29435,9 @@ tl_shared_object_init:
         [_prefix-function-state-retire : unit
           (begin
             (be_facts.compiler-backend-clear-function-owned-state!
-              program-index.backend-state)
+              backend-state)
             (be_state.compiler-backend-state-set-function-state-address!
-              program-index.backend-state
+              backend-state
               prefix-previous-function-state-address))]
         (begin
           ;; Report the prefix-composition window before the next start
@@ -29438,12 +29453,11 @@ tl_shared_object_init:
               program-index.profile-state))
           (compiler-backend-copy-thunk-size-counts-collect!
             (& functions)
-            program-index.backend-state)
+            backend-state)
           (unsafe
             (in-arena
               (arena.from-raw-handle
-                (be_state.compiler-backend-state-emission-arena
-                  program-index.backend-state))
+                (be_state.compiler-backend-state-emission-arena backend-state))
               (compiler-backend-cold-outline-reset!)))
           (compiler-backend-cold-callees-install! (& functions) (& externs))
           (match (compiler-backend-emit-functions-buffer-into
@@ -29491,29 +29505,27 @@ tl_shared_object_init:
                         target
                         target-policy.shared-object
                         (be_state.compiler-backend-state-abort-site-counter
-                          program-index.backend-state)
-                        (mir_obj.mir-data-sink-abort-kinds
-                          (be_state.compiler-backend-state-mir-data-sink-address
-                            program-index.backend-state))
+                          backend-state)
+                        (mir_obj.mir-data-sink-abort-kinds sink)
                         debug?
                         (and
                           emit-entry
                           (not crt-entry)
                           (not debug?)
                           (compiler-backend-compact-abort-candidate?
-                            program-index.backend-state
+                            backend-state
                             target-policy
                             (& externs))))
                       (be_scalar.compiler-backend-backtrace-map-trailer
                         target
                         (be_state.compiler-backend-state-library-object?
-                          program-index.backend-state)
+                          backend-state)
                         target-policy.shared-object
                         debug?)
                       (be_scalar.compiler-backend-debug-trailer
                         target
                         debug?
-                        program-index.backend-state))))
+                        backend-state))))
                   [(Ok with-adapters)
                     (begin
                       (cfg
@@ -29533,7 +29545,7 @@ tl_shared_object_init:
                               (str_cat.str-cat
                                 (be_scalar.compiler-backend-copy-thunk-text
                                   program-index)
-                                (if (and emit-entry (not runtime-member?))
+                                (if inline-runtime?
                                   (be_data.compiler-backend-runtime-functions-for-target
                                     target
                                     runtime-features
@@ -29541,7 +29553,7 @@ tl_shared_object_init:
                                       (be_state.compiler-backend-target-elf?
                                         target)
                                       (be_state.compiler-backend-state-closed-executable?
-                                        program-index.backend-state))
+                                        backend-state))
                                     ;; COFF skips the assembly-level runtime
                                     ;; prune, so each helper gets its own
                                     ;; COMDAT (with associative `.pdata`) for
@@ -29549,8 +29561,7 @@ tl_shared_object_init:
                                     (or
                                       (be_state.compiler-backend-target-coff?
                                         target)
-                                      (be_state.compiler-backend-state-archive-runtime?
-                                        program-index.backend-state))
+                                      archive-runtime?)
                                     (not
                                       (or crt-entry target-policy.shared-object)))
                                   "")))
@@ -29578,18 +29589,15 @@ tl_shared_object_init:
                               program-index.profile-state
                               "compose_tail"))
                           (Ok
-                            (if (be_facts.compiler-backend-assembly-stream-active?
-                              (be_state.compiler-backend-state-stream-state
-                                program-index.backend-state))
+                            (if streaming?
                               (begin
-                                (compiler-backend-assembly-stream-process-buffer!
+                                (compiler-backend-assembly-stream-append-buffer!
                                   buf
-                                  program-index.backend-state
-                                  (be_state.compiler-backend-state-stream-state
-                                    program-index.backend-state))
-                                (compiler-backend-assembly-stream-output
-                                  (be_state.compiler-backend-state-stream-state
-                                    program-index.backend-state)))
+                                  backend-state
+                                  stream
+                                  direct-tail?
+                                  target-policy.seh-unwind)
+                                (compiler-backend-assembly-stream-output stream))
                               buf)))))]
                   [(Err message)
                     (begin
@@ -29597,7 +29605,7 @@ tl_shared_object_init:
                         (in-arena
                           (arena.from-raw-handle
                             (be_state.compiler-backend-state-emission-arena
-                              program-index.backend-state))
+                              backend-state))
                           (compiler-backend-cold-outline-reset!)))
                       (cfg
                         compile-profile
@@ -29612,7 +29620,7 @@ tl_shared_object_init:
                   (in-arena
                     (arena.from-raw-handle
                       (be_state.compiler-backend-state-emission-arena
-                        program-index.backend-state))
+                        backend-state))
                     (compiler-backend-cold-outline-reset!)))
                 (cfg
                   compile-profile
@@ -30158,25 +30166,42 @@ tl_shared_object_init:
       (set! (deref data).assembly-raw-ready false)
       (set! (deref data).assembly-active true))))
 
-(define (compiler-backend-assembly-stream-append-passthrough-buffer!
+;; The prefix and -O1 MIR executable tail have no probe-sized decrements or
+;; entry markers. Flush pending functions/adapters before reading the home
+;; handle. Win64 plans tail unwind edits in emission scratch and writes home.
+(define (compiler-backend-assembly-stream-append-buffer!
   [raw : text_buf.TextBuf]
   [backend-state : be_state.CompilerBackendState]
-  [stream : be_state.CompilerBackendStreamState]) : unit
-  (unless
-    (or
-      (not (be_facts.compiler-backend-assembly-stream-active? stream))
-      (text_buf.empty? (& raw)))
-    (compiler-backend-assembly-stream-flush-batch! backend-state stream)
-    (let
-      [data : (MutPtr be_state.CompilerBackendStreamStateData)
-        (be_state.compiler-backend-stream-state-ptr stream)]
+  [stream : be_state.CompilerBackendStreamState]
+  [passthrough? : bool]
+  [unwind? : bool]) : unit
+  (compiler-backend-assembly-stream-flush-batch! backend-state stream)
+  (when (text_buf.empty? (& raw)) (return unit))
+  (let
+    [data (be_state.compiler-backend-stream-state-ptr stream)]
+    (unless
+      passthrough?
+      ;; Keep all chunks for the record pipeline, which also handles unwind.
       (unsafe
+        (set! (deref data).assembly-batch raw)
+        (set! (deref data).assembly-batch-count 1))
+      (return
+        (compiler-backend-assembly-stream-flush-batch! backend-state stream)))
+    (unsafe
+      (let
+        [home (arena.raw-handle (deref data).assembly-home-arena)]
+        [kept
+          (if unwind?
+            (be_peephole.compiler-backend-win64-lower-unwind
+              stream
+              (text_buf.render raw)
+              (arena.from-raw-handle home))
+            (in-arena (arena.from-raw-handle home) (text_buf.render raw)))]
         (in-arena
-          (arena.from-raw-handle
-            (arena.raw-handle (deref data).assembly-home-arena))
+          (arena.from-raw-handle home)
           (set!
             (deref data).assembly-out
-            (text_buf.append (deref data).assembly-out (text_buf.render raw))))))))
+            (text_buf.append (deref data).assembly-out kept)))))))
 
 (define (compiler-backend-assembly-stream-begin-raw!
   [backend-state : be_state.CompilerBackendState]
@@ -30277,28 +30302,6 @@ tl_shared_object_init:
           data.assembly-batch-count
           be_state.compiler-backend-assembly-stream-batch-function-limit)
         (compiler-backend-assembly-stream-flush-batch! backend-state stream)))))
-
-(define (compiler-backend-assembly-stream-process-buffer!
-  [raw : text_buf.TextBuf]
-  [backend-state : be_state.CompilerBackendState]
-  [stream : be_state.CompilerBackendStreamState]) : unit
-  (unless
-    (or
-      (not (be_facts.compiler-backend-assembly-stream-active? stream))
-      (text_buf.empty? (& raw)))
-    (compiler-backend-assembly-stream-flush-batch! backend-state stream)
-    ;; Preserve the chunked representation for oversized functions. Flattening
-    ;; RAW here can require one allocation larger than an arena segment before
-    ;; the peephole pipeline has a chance to consume its chunks.
-    (let
-      [data : (MutPtr be_state.CompilerBackendStreamStateData)
-        (be_state.compiler-backend-stream-state-ptr stream)]
-      (unsafe
-        ;; The flush above leaves the batch empty, so moving RAW into it is
-        ;; the chunk-preserving equivalent of appending to that empty batch.
-        (set! (deref data).assembly-batch raw)
-        (set! (deref data).assembly-batch-count 1)))
-    (compiler-backend-assembly-stream-flush-batch! backend-state stream)))
 
 (define (compiler-backend-assembly-stream-output
   [stream : be_state.CompilerBackendStreamState]) : text_buf.TextBuf
@@ -30486,7 +30489,7 @@ tl_shared_object_init:
   [emit-entry : bool]
   [crt-entry : bool]
   [profile-state : profile_state.CompilerProfileState]) : be_state.ResultCompilerBackendBuffer
-  ;; Stream prefix/function/adapter/tail emission through peephole and sweep.
+  ;; Stream functions and adapters through peephole and sweep in bounded batches.
   ;; Each function's raw arena is rewound as soon as its final output chunk is
   ;; copied home, so the backend never retains the program's raw function text.
   (let
@@ -30520,31 +30523,18 @@ tl_shared_object_init:
           home-arena)
         (let
           [emitted : be_state.ResultCompilerBackendBuffer
-            (if crt-entry
-              (compiler-backend-emit-program-target-with-mode-buffer-with-type-segment-bases-and-crt-and-profile-state-backend-state
-                backend-state
-                type-segment-bases
-                program
-                target
-                mode
-                spans
-                emit-entry
-                crt-entry
-                false
-                (&mut export-hashes)
-                profile-state)
-              (compiler-backend-emit-program-target-with-mode-buffer-with-type-segment-bases-and-crt-and-profile-state-backend-state
-                backend-state
-                type-segment-bases
-                program
-                target
-                mode
-                spans
-                emit-entry
-                false
-                false
-                (&mut export-hashes)
-                profile-state))]
+            (compiler-backend-emit-program-target-with-mode-buffer-with-type-segment-bases-and-crt-and-profile-state-backend-state
+              backend-state
+              type-segment-bases
+              program
+              target
+              mode
+              spans
+              emit-entry
+              crt-entry
+              false
+              (&mut export-hashes)
+              profile-state)]
           [stream-data : (MutPtr be_state.CompilerBackendStreamStateData)
             (be_state.compiler-backend-stream-state-ptr stream)]
           [arg-entries : i64

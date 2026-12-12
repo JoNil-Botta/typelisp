@@ -5,9 +5,13 @@
 (import compiler_assemble_linux_x64 as linux_asm)
 (import compiler_ast_types as ast)
 (import compiler_backend as backend)
+(import compiler_backend_program_data as data)
+(import compiler_backend_program_facts as facts)
+(import compiler_backend_scalar as scalar)
 (import compiler_backend_state as be_state)
 (import compiler_builtin_ids as cbi)
 (import compiler_intern as ci)
+(import compiler_ir_text as irt)
 (import compiler_ir_types as ir)
 (import compiler_lower as lower)
 (import compiler_object_layout as layout)
@@ -17,8 +21,10 @@
 (import compiler_x64_mir_ipra as mir_ipra)
 (import compiler_x64_mir_leaf as mir_leaf)
 (import compiler_x64_mir_object as mir_obj)
+(import linker_coff_object_reader as coff)
 (import linker_elf_object_reader as elf_reader)
 (import linker_elf_static as elf_link)
+(import stdlib.arena)
 (import stdlib.byte_buf as buf)
 (import stdlib.fs)
 (import stdlib.hashmap)
@@ -1980,134 +1986,123 @@
           0
           "add+gep must fold into the access displacement")))))
 
+;; One typed function and a legacy main. The entry must use the front end's
+;; builtin symbol ID, which the IR text reader cannot express.
+(define (mixed-phi-object
+  [state : be_state.CompilerBackendState]
+  [target : be_state.CompilerBackendTarget]) : mir_obj.MirObjectUnit
+  (let
+    [fns (__tl_make-array ir.CompilerIrFunction 2)]
+    (set!
+      (array-ref fns 0)
+      (irt.func
+        "function @ir_phi_edge(a=%0:i64, b=%1:i64) -> i64 vars 3 {
+         entry:
+           %2 = lt %0, %1 : i64
+           branch %2, merge, other
+         other:
+           jump merge
+         merge:
+           %0 = phi [%0, entry], [%1, other] : i64
+           return %0
+         }"))
+    (set!
+      (array-ref fns 1)
+      (ir.CompilerIrFunction.Function
+        cbi.compiler-builtin-id-fix-main
+        (ir.compiler-ir-param-seq-empty)
+        (ast.AstType.I64)
+        1
+        (irt.blocks "entry:\n  return 0")
+        (ir.CompilerIrFunctionAbi.Ordinary)
+        false))
+    (be_state.compiler-backend-state-set-opt-level! state 1)
+    (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+      state
+      (ast.ast-node-pool-reader-context-current)
+      (ir.CompilerIrProgram.Program
+        (ir.compiler-ir-global-seq-empty)
+        (ir.CompilerIrFunctionSeq fns 2)
+        (ir.compiler-ir-extern-seq-empty)
+        (ir.CompilerIrReturnStorageAuthority.None))
+      target
+      (be_state.CompilerBackendMode.Scalar)
+      (ir.compiler-source-spans-empty)
+      true
+      false
+      (profile_state.compiler-profile-state-new))
+      [(Ok u) u]
+      [(Err diag) (io.panic (deref diag).message)])))
+
 (test
   mir-coalesced-phi-edge-branches-without-trampoline
-  ;; fn ir_coalesced_edge(a, b): entry: branch a < b, merge, other
-  ;;   other: jump merge;  merge: a = phi [entry: a] [other: b]; return a
-  ;; `main` stays legacy, so the only MIR function is `ir_coalesced_edge`.
-  ;; The entry -> merge edge moves nothing, so its branch targets `merge`
-  ;; directly instead of a trampoline block that only jumps there.
+  ;; The entry -> merge edge moves nothing and branches directly to merge.
   (cbi.compiler-builtin-initialize-for-parse!)
   (let
-    [pools (ast.ast-node-pool-reader-context-current)]
-    [ps (profile_state.compiler-profile-state-new)]
-    [bs-mir
+    [state
       (be_state.compiler-backend-state-new
         (ci.intern-compat-state-capture-active))]
-    (be_state.compiler-backend-state-set-opt-level! bs-mir 1)
+    [u (mixed-phi-object state (be_state.CompilerBackendTarget.Linux))]
+    [shape (unit-fn-shape (& u) "ir_phi_edge")]
+    (test.assert-true shape.found "ir_phi_edge must emit via -O1 MIR")
+    (test.assert-i64-eq
+      shape.jmp-only-blocks
+      0
+      "a coalesced phi edge must not get a jmp-only trampoline")
+    (backend.compiler-backend-state-release-final-arenas! state)))
+
+(test
+  mir-o1-executable-tail-skips-records
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (for [i (iterator.range 0 2)]
     (let
-      [f-name (ci.intern "ir_coalesced_edge")]
-      [f-main-name (ci.intern "main")]
-      [l0 (ir.compiler-ir-label "entry")]
-      [l1 (ir.compiler-ir-label "other")]
-      [l2 (ir.compiler-ir-label "merge")]
-      [pb (ir.compiler-ir-param-builder-with-capacity 2)]
-      [ib0 (ir.compiler-ir-instr-builder-with-capacity 2)]
-      [ib1 (ir.compiler-ir-instr-builder-with-capacity 1)]
-      [ib2 (ir.compiler-ir-instr-builder-with-capacity 2)]
-      [ibm (ir.compiler-ir-instr-builder-with-capacity 1)]
-      [bb (ir.compiler-ir-block-builder-with-capacity 3)]
-      [bbm (ir.compiler-ir-block-builder-with-capacity 1)]
-      [phi-in (ir.compiler-ir-phi-input-storage 2)]
-      [fn-arr (__tl_make-array ir.CompilerIrFunction 2)]
-      (ir.compiler-ir-param-builder-push!
-        (&mut pb)
-        (ir.CompilerIrParam.Param "a" (ast.AstType.I64) 0))
-      (ir.compiler-ir-param-builder-push!
-        (&mut pb)
-        (ir.CompilerIrParam.Param "b" (ast.AstType.I64) 1))
-      (ir.compiler-ir-instr-builder-push!
-        (&mut ib0)
-        (ir.CompilerIrInstr.BinOp
-          2
-          (ir.CompilerIrBinOp.Lt)
-          (ir.CompilerIrValue.Var 0)
-          (ir.CompilerIrValue.Var 1)
-          (ast.AstType.I64)))
-      (ir.compiler-ir-instr-builder-push!
-        (&mut ib0)
-        (ir.CompilerIrInstr.Branch (ir.CompilerIrValue.Var 2) l2 l1))
-      (ir.compiler-ir-instr-builder-push!
-        (&mut ib1)
-        (ir.CompilerIrInstr.Jump l2))
-      (set!
-        (array-ref phi-in 0)
-        (ir.compiler-ir-phi-input-of (ir.CompilerIrValue.Var 0) l0))
-      (set!
-        (array-ref phi-in 1)
-        (ir.compiler-ir-phi-input-of (ir.CompilerIrValue.Var 1) l1))
-      (ir.compiler-ir-instr-builder-push!
-        (&mut ib2)
-        (ir.CompilerIrInstr.Phi
-          0
-          (ir.compiler-ir-phi-input-seq-of phi-in 0 2)
-          (ast.AstType.I64)))
-      (ir.compiler-ir-instr-builder-push!
-        (&mut ib2)
-        (ir.CompilerIrInstr.Return
-          (ir.CompilerIrMaybeValue.Some (ir.CompilerIrValue.Var 0))))
-      (ir.compiler-ir-block-builder-push!
-        (&mut bb)
-        (ir.CompilerIrBlock.Block l0 (ir.compiler-ir-instr-builder-to-seq ib0)))
-      (ir.compiler-ir-block-builder-push!
-        (&mut bb)
-        (ir.CompilerIrBlock.Block l1 (ir.compiler-ir-instr-builder-to-seq ib1)))
-      (ir.compiler-ir-block-builder-push!
-        (&mut bb)
-        (ir.CompilerIrBlock.Block l2 (ir.compiler-ir-instr-builder-to-seq ib2)))
-      (ir.compiler-ir-instr-builder-push!
-        (&mut ibm)
-        (ir.CompilerIrInstr.Return
-          (ir.CompilerIrMaybeValue.Some (ir.CompilerIrValue.I64 0))))
-      (ir.compiler-ir-block-builder-push!
-        (&mut bbm)
-        (ir.CompilerIrBlock.Block l0 (ir.compiler-ir-instr-builder-to-seq ibm)))
-      (set!
-        (array-ref fn-arr 0)
-        (ir.CompilerIrFunction.Function
-          f-name
-          (ir.compiler-ir-param-builder-to-seq pb)
-          (ast.AstType.I64)
-          3
-          (ir.compiler-ir-block-builder-to-list bb)
-          (ir.CompilerIrFunctionAbi.Ordinary)
-          false))
-      (set!
-        (array-ref fn-arr 1)
-        (ir.CompilerIrFunction.Function
-          f-main-name
-          (ir.compiler-ir-param-seq-empty)
-          (ast.AstType.I64)
-          1
-          (ir.compiler-ir-block-builder-to-list bbm)
-          (ir.CompilerIrFunctionAbi.Ordinary)
-          false))
-      (let
-        [prog
-          (ir.CompilerIrProgram.Program
-            (ir.compiler-ir-global-seq-empty)
-            (ir.CompilerIrFunctionSeq fn-arr 2)
-            (ir.compiler-ir-extern-seq-empty)
-            (ir.CompilerIrReturnStorageAuthority.None))]
-        [u
-          (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
-            bs-mir
-            pools
-            prog
-            (be_state.CompilerBackendTarget.Linux)
-            (be_state.CompilerBackendMode.Scalar)
-            (ir.compiler-source-spans-empty)
-            true
-            false
-            ps)
-            [(Ok u) u]
-            [(Err _) (io.panic "coalesced phi edge mir emit failed")])]
-        [shape : MirFnShape (unit-fn-shape (& u) "")]
-        (test.assert-true shape.found "ir_coalesced_edge must emit via -O1 MIR")
-        (test.assert-i64-eq
-          shape.jmp-only-blocks
-          0
-          "a coalesced phi edge must not get a jmp-only trampoline")))))
+      [target : be_state.CompilerBackendTarget
+        (if (= i 0)
+          (be_state.CompilerBackendTarget.Linux)
+          (be_state.CompilerBackendTarget.Windows))]
+      [state
+        (be_state.compiler-backend-state-new
+          (ci.intern-compat-state-capture-active))]
+      [stream (be_state.compiler-backend-state-stream-state state)]
+      [_closed (be_state.compiler-backend-state-set-closed-link! state true)]
+      [u (mixed-phi-object state target)]
+      [asm (& u.legacy-asm)]
+      (test.assert-i64-eq
+        (mir_obj.mir-object-unit-function-count (& u))
+        1
+        "one typed function")
+      (test.assert-true
+        (and
+          (string.contains asm "\nmain:\n")
+          (string.contains asm "\ntl_memcpy:\n")
+          (string.contains asm "\n_tl_start:\n"))
+        "the fallback body, runtime and startup must all survive the flush")
+      ;; A fresh owner table starts at one. Each record walk increments its
+      ;; generation once, regardless of the number of chunks in the batch.
+      (test.assert-i64-eq
+        (unsafe
+          (deref (be_state.compiler-backend-stream-state-view stream)).owner-global-generation)
+        2
+        "only main should enter the record pipeline")
+      (match target
+        [(be_state.CompilerBackendTarget.Linux)
+          (test.assert-true
+            (and
+              (string.contains asm "js .L_tl_main_stack_protect_abort\n")
+              (string.contains asm "movq %rax, %rsp\n    call main\n")
+              (not (string.contains asm "# tl-stack-entry")))
+            "Linux keeps the guarded stack switch before main")]
+        [(be_state.CompilerBackendTarget.Windows)
+          (test.assert-true
+            (and
+              (string.contains asm "call ExitProcess\n    ud2\n.L_tl_seh_end_")
+              (string.contains
+                asm
+                ".pdata,\"dr\",associative,_tl_start\n    .rva _tl_start, ")
+              (string.contains asm ".rva .L_tl_main_fiber, ")
+              (not (string.contains asm ".seh_proc _tl_start")))
+            "Win64 lowers startup unwind records and covers noreturn calls")])
+      (backend.compiler-backend-state-release-final-arenas! state))))
 
 ;; C288 PR2: checked ops, CopyBytes, Div/Mod and dense switches through MIR.
 (define (checked-ops-program-source [oob? : bool]) : String
@@ -4188,3 +4183,368 @@
               (lower.compiler-lower-arena-state-release!
                 (lower.compiler-lower-state-arenas owner))))])]
     [(Err diag) (io.panic (deref diag).message)]))
+
+;; Small COFF programs admit plain guards in function sections. Located
+;; ones use MIR above the section limit. Pass the count directly to the
+;; production policy so both cases need only one fixture function.
+(define (win64-abort-unit [check : (& str)] [caller? : bool] [located? : bool]) : mir_obj.MirObjectUnit
+  (let
+    [target (be_state.CompilerBackendTarget.Windows)]
+    [prog
+      (irt.program
+        (str_cat.str-cat
+          "extern @tl_oob_abort symbol \"six\" : (-> u64 u64 u64 u64 u64 u64 u64) abi c
+extern @tl_div_abort symbol \"wrong_div\" : (-> u64) abi c
+extern @tl_shift_abort symbol \"wrong_shift\" : (-> u64) abi c
+function @probe(x=%0:u64, n=%1:u64) -> u64 vars 4 {
+entry:
+  "
+          (if caller?
+            "%2 = call tl_oob_abort(%0, %1, 3, 4, 5, 6) : u64\n  "
+            "")
+          (string.copy check)
+          "\n  return %0\n}"))]
+    [spans (ir.compiler-source-spans-empty)]
+    [st
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    [bases (ast.ast-node-pool-reader-type-segment-bases)]
+    [scratch (arena.make)]
+    [sink (mir_obj.mir-data-sink-attach! st target)]
+    (be_state.compiler-backend-state-set-opt-level! st 1)
+    (be_state.compiler-backend-state-set-emission-target-policy!
+      st
+      (be_state.compiler-backend-target-policy-new target))
+    (be_state.compiler-backend-state-set-function-sections!
+      st
+      (if located?
+        (+ 1 be_state.compiler-backend-coff-function-section-limit)
+        1))
+    (when
+      located?
+      (set!
+        spans
+        (ir.compiler-source-spans-insert-instr-located
+          spans
+          (ir.compiler-ir-symbol-typed-id (ir.compiler-ir-test-symbol "probe"))
+          (& (irt.instr (string.copy check)))
+          (ci.intern "probe.tl")
+          (ast.ast-source-span 2 3 2 4))))
+    (match (ir.compiler-ir-clone-program-shell
+      (ast.ast-node-pool-reader-context-current)
+      (& prog))
+      [(Program _ fns exts _)
+        ;; IR text gives both identities IR symbols. Source lowering keeps
+        ;; the parsed spelling as the source id, where the alias can collide
+        ;; with a fixed fault builtin.
+        (for [i (iterator.range 0 exts.len)]
+          (match (ir.compiler-ir-extern-seq-ref (& exts) i)
+            [(Extern
+                id
+                _
+                name
+                ty
+                abi
+                link
+                inputs
+                provided
+                storage
+                data?
+                global
+                cold?)
+              (set!
+                (array-ref exts.slots i)
+                (ir.CompilerIrExtern.Extern
+                  id
+                  (ci.intern (ir.compiler-ir-symbol-text id))
+                  name
+                  ty
+                  abi
+                  link
+                  inputs
+                  provided
+                  storage
+                  data?
+                  global
+                  cold?))]))
+        (let
+          [func (ir.compiler-ir-function-seq-ref (& fns) 0)]
+          [plan
+            (match (data.compiler-backend-runtime-plan-with-backend-state
+              st
+              prog)
+              [(Ok p) p]
+              [(Err _) (io.panic "abort plan")])]
+          [pi
+            (facts.compiler-backend-program-index-build-with-backend-state-and-profile-state
+              st
+              bases
+              fns
+              exts
+              (profile_state.compiler-profile-state-new))]
+          [idx
+            (be_state.compiler-backend-source-span-index-build-with-backend-state
+              st
+              (ir.compiler-source-spans-empty))]
+          (match (mir_leaf.mir-try-emit-leaf-function!
+            bases
+            target
+            plan
+            pi
+            (& func)
+            (arena.raw-handle scratch)
+            0
+            -1
+            (& spans)
+            (& idx))
+            [(Some _) unit]
+            [(None) (io.panic "Win64 abort probe missed MIR")]))])
+    (arena.destroy-safe! scratch)
+    (mir_obj.mir-data-sink-finish
+      sink
+      (text_buf.append
+        (text_buf.empty)
+        (scalar.compiler-backend-abort-table-trailer
+          target
+          false
+          0
+          (mir_obj.mir-data-sink-abort-kinds sink.address)
+          false
+          false)))))
+
+;; Follow the guard's taken edge. The successful return's stack restores
+;; precede the cold stub in layout but never execute on this path.
+(define (abort-call-depth [u : (& mir_obj.MirObjectUnit)] [caller? : bool]) : i64
+  (let
+    [depth : i64 0]
+    [args : i64 0]
+    [cold? false]
+    [i : i64 0]
+    (while (< i u.fn-instrs.len)
+      (let
+        [ins (array-ref u.fn-instrs.slots i)]
+        [op (cast ins.op : i64)]
+        (+= i 1)
+        (cond
+          [(= op mir_obj.mir-op-jcc)
+            (set! cold? true)
+            (set! i (array-ref u.fn-block-starts.slots ins.imm))]
+          [(= op mir_obj.mir-op-push-r) (+= depth 8)]
+          [(= (mir_obj.mir-instr-written-reg ins) mir_leaf.r-rsp)
+            (test.assert-true
+              (and
+                (= op mir_obj.mir-op-alu-ri)
+                (= (cast ins.cc : i64) mir_obj.mir-alu-sub))
+              "unexpected stack adjustment")
+            (+= depth ins.imm)]
+          [(and
+              (= op mir_obj.mir-op-store-i)
+              (= (cast ins.src1 : i64) mir_leaf.r-rsp))
+            (let
+              [off (mir_obj.mir-instr-disp ins)]
+              (when (= off 32) (set! args (bit-or args 1)))
+              (when (= off 40) (set! args (bit-or args 2))))]
+          [(= op mir_obj.mir-op-call-sym)
+            (if (not cold?)
+              (begin
+                (test.assert-true
+                  (string.eq (& (array-ref u.fn-syms.slots ins.imm)) "six")
+                  "explicit calls retain the extern alias")
+                (test.assert-i64-eq
+                  args
+                  3
+                  "Win64 arguments 5 and 6 follow the home area"))
+              (begin
+                (test.assert-i64-eq
+                  args
+                  (if caller?
+                    3
+                    0)
+                  "outgoing stack arguments")
+                (return depth)))]
+          [else unit])))
+    (io.panic "missing MIR abort call")))
+
+;; The probe ends in call + ud2. Resolve its own .text and unwind record
+;; since the lookup stub also has a .text COMDAT and a .pdata record.
+(define (abort-unwind-depth
+  [bytes : (& str)]
+  [located? : bool]
+  [handler : (& str)]) : i64
+  (let
+    [raw (buf.to-array (buf.from-string (string.copy bytes)))]
+    [o
+      (match (coff.read (& raw) (& (coff.default-limits)))
+        [(Object obj) obj]
+        [_ (io.panic "invalid abort COFF")])]
+    [section : i64 0]
+    (for [i (iterator.range 0 o.symbols.len)]
+      (let
+        [s (& (array-ref o.symbols.slots i))]
+        (when (string.eq (& s.name) "_tl_probe") (set! section s.section))))
+    (when (= section 0) (io.panic "missing probe symbol"))
+    (let
+      [code (& (array-ref o.sections.slots (- section 1)))]
+      [pc (- code.size 2)]
+      [at (+ code.offset pc)]
+      [depth : i64 0]
+      [row? : bool false]
+      [target : String ""]
+      ;; The located call reaches a local jump at .text+0. Plain calls
+      ;; relocate the call operand itself, even with a same-named extern.
+      (for [r
+        (iterator.range
+          code.first-relocation
+          (+ code.first-relocation code.relocation-count))]
+        (let
+          [rel (& (array-ref o.relocations.slots r))]
+          (when
+            (=
+              rel.offset
+              (if located?
+                1
+                (- pc 4)))
+            (set!
+              target
+              (let
+                [sym (coff.slot-symbol (& o) rel.symbol)]
+                (string.copy (& sym.name)))))))
+      (test.assert-owned-string-eq
+        target
+        (if located?
+          (str_cat.str-cat "tl_site_" (string.copy handler) "_at")
+          (string.copy handler))
+        "implicit guard relocation must name the runtime")
+      (test.assert-i64-eq
+        (layout.compiler-object-layout-u8-at bytes (- at 5))
+        0xe8
+        "abort call")
+      (test.assert-i64-eq
+        (layout.compiler-object-layout-u16-at bytes at)
+        0x0b0f
+        "abort return PC")
+      (for [i (iterator.range 0 o.sections.len)]
+        (let
+          [s (& (array-ref o.sections.slots i))]
+          (when
+            (string.is-string-prefix-at (& s.name) ".rdata$TLAS" 0)
+            ;; REL32's base is four bytes beyond the row field.
+            (test.assert-i64-eq
+              (layout.compiler-object-layout-u32-at bytes (+ s.offset 8))
+              (+ pc 4)
+              "abort row PC")
+            (set! row? true))
+          (when
+            (string.eq (& s.name) ".pdata")
+            (let
+              [r s.first-relocation]
+              [fn
+                (coff.slot-symbol
+                  (& o)
+                  (array-ref o.relocations.slots r).symbol)]
+              (when
+                (= fn.section section)
+                (let
+                  [x
+                    (coff.slot-symbol
+                      (& o)
+                      (array-ref o.relocations.slots (+ r 2)).symbol)]
+                  [base
+                    (+
+                      (array-ref o.sections.slots (- x.section 1)).offset
+                      (layout.compiler-object-layout-u32-at
+                        bytes
+                        (+ s.offset 8)))]
+                  [start (layout.compiler-object-layout-u32-at bytes s.offset)]
+                  [end
+                    (layout.compiler-object-layout-u32-at bytes (+ s.offset 4))]
+                  (test.assert-true
+                    (and (<= start pc) (< pc end))
+                    "SEH must cover the abort return PC")
+                  (for [k
+                    (iterator.range
+                      0
+                      (layout.compiler-object-layout-u8-at bytes (+ base 2)))]
+                    (let
+                      [op
+                        (layout.compiler-object-layout-u8-at
+                          bytes
+                          (+ base (+ 5 (* k 2))))]
+                      (match (bit-and op 15)
+                        [0 (+= depth 8)] ;; PUSH_NONVOL
+                        [2 (+= depth (* 8 (+ 1 (shr op 4))))] ;; ALLOC_SMALL
+                        [_ (io.panic "unexpected probe unwind opcode")])))))))))
+      (test.assert-true (= row? located?) "only located calls have packed rows")
+      depth)))
+
+(test
+  mir-win64-abort-unwind
+  (cbi.compiler-builtin-initialize-for-parse!)
+  ;; A trap only at the end of the function lets a returning provider
+  ;; fall through from the first guard into the next one.
+  (let
+    [u
+      (win64-abort-unit
+        "bounds_check %0, %1 message \"ok\"\n  %3 = div %0, %1 : u64"
+        false
+        false)]
+    [calls : i64 0]
+    (for [i (iterator.range 0 u.fn-instrs.len)]
+      (when
+        (=
+          (cast (array-ref u.fn-instrs.slots i).op : i64)
+          mir_obj.mir-op-call-sym)
+        (+= calls 1)
+        (test.assert-i64-eq
+          (cast (array-ref u.fn-instrs.slots (+ i 1)).op : i64)
+          mir_obj.mir-op-ud2
+          "every plain abort call must trap on return")))
+    (test.assert-i64-eq calls 2 "both implicit abort stubs must be present"))
+  (let
+    [safe
+      (array
+        "%3 = div %0, 7 : u64"
+        "%3 = div %0, -9223372036854775808 : u64"
+        "%2 = bit_and %1, 63 : u64\n  %3 = shl %0, %2 : u64")]
+    (for [check (& safe)]
+      (let
+        [u (win64-abort-unit check false false)]
+        (test.assert-i64-eq
+          (array-ref u.fn-units.slots 0).seh-push-count
+          -1
+          "guard-free leaves stay frameless"))))
+  (let
+    [cases
+      (array
+        "bounds_check %0, %1 message \"ok\""
+        "%3 = div %0, %1 : u64"
+        "%3 = div %0, -9223372036854775807 : u64"
+        "%3 = shl %0, %1 : u64")]
+    [handlers
+      (array "tl_oob_abort" "tl_div_abort" "tl_div_abort" "tl_shift_abort")]
+    (for [i (iterator.range 0 (array-length cases))]
+      (for [mode (iterator.range 0 4)]
+        (let
+          [caller? (< mode 2)]
+          [located? (= (% mode 2) 1)]
+          [u (win64-abort-unit (& (array-ref cases i)) caller? located?)]
+          [live (abort-call-depth (& u) caller?)]
+          [obj
+            (unwrap-object
+              (mir_obj.mir-object-unit-assemble-windows (& u) false))]
+          (test.assert-i64-eq
+            live
+            (abort-unwind-depth
+              (& obj.bytes)
+              located?
+              (& (array-ref handlers i)))
+            "abort stack vs SEH")
+          (test.assert-i64-eq (% live 16) 8 "aligned Win64 abort call")
+          (unless
+            caller?
+            (test.assert-i64-eq
+              live
+              (if located?
+                8
+                40)
+              "only the plain external call also needs caller home space")))))))

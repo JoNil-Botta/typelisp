@@ -18,7 +18,7 @@
   (Line i64 i64 i64)
   (Function i64 String)
   (Parameter i64 i64 i64 i64 String)
-  (Home)
+  (Home i64)
   (Leave)
   (Resume)
   (Start)
@@ -60,7 +60,10 @@
   (frames bool)
   (primary-file i64)
   (in-function bool)
-  (after-leave bool))
+  (rbp? bool)
+  (cfa-offset i64)
+  ;; 0 in the body, 1 after leave, 2 after its ret or tail jump.
+  (epilogue i64))
 
 (define (new) : Debug
   (Debug
@@ -72,7 +75,9 @@
     false
     0
     false
-    false))
+    false
+    0
+    0))
 
 (define (reg [name : (& str)]) : dir.Number
   (match (string.copy name)
@@ -101,27 +106,31 @@
   [action : Action]) : unit
   (let
     [id image.current]
-    [pos (asm.position (& (array-ref image.items.slots id)) id)]
     (while (<= debug.by-section.len id)
       (lists.push-ref! (&mut debug.by-section) (events.new)))
     (events.push-ref!
       (&mut (array-ref debug.by-section.slots id))
-      (Event pos action))))
+      (Event (asm.current-position image) action))))
 
-;; In framed scalar text a leave is followed by the terminating ret or jmp.
-;; The byte immediately after the terminator can be a different CFG block.
+;; Before each instruction in an rbp+16 frame, including optimized functions
+;; without a DWARF5 declaration. Only a following block needs a Resume.
 (define (instruction-boundary!
   [debug : (&mut Debug)]
   [image : (& asm.Image)]
-  [leave? : bool]) : unit
+  [line : (& str)]
+  [at : i64]
+  [end : i64]) : unit
+  (when (= debug.epilogue 2) (record-action! debug image (Resume)))
   (cond
-    [debug.after-leave
-      (record-action! debug image (Resume))
-      (set! debug.after-leave false)]
-    [leave?
-      (record-action! debug image (Leave))
-      (set! debug.after-leave true)]
-    [else unit]))
+    [(and (= (- end at) 5) (string.is-string-prefix-at line "leave" at))
+      (set! debug.epilogue 1)]
+    [(= debug.epilogue 1)
+      (match (op.range line at end)
+        [(or "ret" "retq" "jmp" "jmpq")
+          (record-action! debug image (Leave))
+          (set! debug.epilogue 2)]
+        [_ (set! debug.epilogue 0)])]
+    [else (set! debug.epilogue 0)]))
 
 (define (record-dwarf!
   [debug : (&mut Debug)]
@@ -138,7 +147,13 @@
         (set! debug.primary-file file))]
     [(string.eq word ".tl_dwarf_home")
       (unless debug.in-function (return (Err "DWARF home outside function")))
-      (record-action! debug image (Home))]
+      (record-action!
+        debug
+        image
+        (Home
+          (if debug.rbp?
+            debug.cfa-offset
+            0)))]
     [else
       (let
         [i : i64 0]
@@ -291,12 +306,20 @@
           [(string.eq word ".cfi_startproc") (Start)]
           [(string.eq word ".cfi_endproc")
             (set! debug.in-function false)
-            (set! debug.after-leave false)
+            (set! debug.rbp? false)
+            (set! debug.cfa-offset 0)
+            (set! debug.epilogue 0)
             (End)]
           [(string.eq word ".cfi_def_cfa_offset")
-            (CfaOffset (try (dir.number args)))]
+            (set! debug.epilogue 0)
+            (set! debug.cfa-offset (try (dir.number args)))
+            (CfaOffset debug.cfa-offset)]
           [(string.eq word ".cfi_def_cfa_register")
-            (CfaRegister (try (reg args)))]
+            (let
+              [r (try (reg args))]
+              (set! debug.epilogue 0)
+              (set! debug.rbp? (= r 6))
+              (CfaRegister r))]
           [(string.eq word ".cfi_offset")
             (let
               [i : i64 0]
@@ -407,7 +430,7 @@
       (let
         [row : (& rows Event) (& (array-ref rows.slots i))]
         (match row.action
-          [(Home)
+          [(Home _)
             (when
               started
               (let
@@ -485,6 +508,10 @@
       (u8! b 4)
       (byte_le.push-u32! b n)]))
 
+(define (frame-rule! [b : (&mut buf.ByteBufBuilder)] [op : i64] [v : i64]) : unit
+  (u8! b op)
+  (leb128.push-unsigned! b v))
+
 (define (frame-program!
   [s : (&mut asm.Section)]
   [code : (& asm.Section)]
@@ -499,9 +526,7 @@
         [row : (& rows Event) (& (array-ref rows.slots i))]
         [at (asm.label-address code (& row.at))]
         (match row.action
-          [(or (Line _ _ _) (Function _ _) (Parameter _ _ _ _ _) (Home) (Leave)
-               (Resume))
-            unit]
+          [(or (Line _ _ _) (Function _ _) (Parameter _ _ _ _ _) (Home _)) unit]
           [(Start)
             (when (>= fde 0) (return (Err "nested .cfi_startproc")))
             (set! fde s.raw.len)
@@ -524,15 +549,16 @@
             (advance! (&mut s.raw) (- at pc))
             (set! pc at)
             (match row.action
-              [(CfaOffset v)
-                (u8! (&mut s.raw) 14)
-                (leb128.push-unsigned! (&mut s.raw) v)]
-              [(CfaRegister r)
-                (u8! (&mut s.raw) 13)
-                (leb128.push-unsigned! (&mut s.raw) r)]
+              [(Leave)
+                (frame-rule! (&mut s.raw) 13 7)
+                (frame-rule! (&mut s.raw) 14 8)]
+              [(Resume)
+                (frame-rule! (&mut s.raw) 13 6)
+                (frame-rule! (&mut s.raw) 14 16)]
+              [(CfaOffset v) (frame-rule! (&mut s.raw) 14 v)]
+              [(CfaRegister r) (frame-rule! (&mut s.raw) 13 r)]
               [(RegisterOffset r offset)
-                (u8! (&mut s.raw) (+ 128 r))
-                (leb128.push-unsigned! (&mut s.raw) offset)]
+                (frame-rule! (&mut s.raw) (+ 128 r) offset)]
               [_ unit])])))
     (if (< fde 0)
       (Ok unit)
@@ -542,41 +568,14 @@
   ;; A DWARF 4 compilation unit with section ranges, followed by subprogram
   ;; DIEs. high_pc is an unsigned size relative to low_pc.
   (let
-    [bytes : (Array u8 29)
-      (array
-        1
-        17
-        1
-        16
-        23
-        85
-        23
-        3
-        8
-        37
-        8
-        19
-        5
-        0
-        0
-        2
-        46
-        0
-        3
-        8
-        63
-        12
-        17
-        1
-        18
-        7
-        0
-        0
-        0)]
-    (for [i (iterator.range 0 29)]
-      (buf.byte-buf-builder-push (&mut s.raw) (array-ref bytes i)))))
+    [unit-attrs : (Array u8 10)
+      (array 0x10 0x17 0x55 0x17 0x3 0x8 0x25 0x8 0x13 0x5)]
+    [fn-attrs : (Array u8 8) (array 0x3 0x8 0x3f 0xc 0x11 0x1 0x12 0x7)]
+    (abbrev! s 1 0x11 1 (& unit-attrs))
+    (abbrev! s 2 0x2e 0 (& fn-attrs)))
+  (u8! (&mut s.raw) 0))
 
-;; DWARF5 abbreviations. The numeric pairs are DW_AT / DW_FORM.
+;; The numeric pairs are DW_AT / DW_FORM.
 (define (abbrev!
   [s : (&mut asm.Section)]
   [code : i64]
@@ -834,8 +833,6 @@
     [fn : i64 -1]
     [home : i64 -1]
     [cfa-offset : i64 0]
-    [cfa-register : i64 -1]
-    [established? false]
     [has-params? false]
     (for [i (iterator.range 0 rows.len)]
       (let
@@ -846,16 +843,11 @@
             (set! home -1)
             (set! ranges.len 0)
             (set! cfa-offset 0)
-            (set! cfa-register -1)
-            (set! established? false)
             (set! has-params? false)]
           [(Parameter _ _ _ _ _) (set! has-params? true)]
-          [(CfaOffset bytes) (set! cfa-offset bytes)]
-          [(CfaRegister reg) (set! cfa-register reg)]
-          [(Home)
-            (set! established? (= cfa-register 6))
-            ;; DWARF x86-64 rbp
-            (when established? (set! home (asm.label-address code (& row.at))))]
+          [(Home offset)
+            (set! cfa-offset offset)
+            (when (> offset 0) (set! home (asm.label-address code (& row.at))))]
           [(Leave)
             (v5-close-home!
               (&mut ranges)
@@ -863,7 +855,9 @@
               (asm.label-address code (& row.at)))
             (set! home -1)]
           [(Resume)
-            (when established? (set! home (asm.label-address code (& row.at))))]
+            (when
+              (> cfa-offset 0)
+              (set! home (asm.label-address code (& row.at))))]
           [(End)
             (when
               (>= fn 0)

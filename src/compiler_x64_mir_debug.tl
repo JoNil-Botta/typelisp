@@ -404,10 +404,6 @@
     [(= r 7) 5]
     [else r]))
 
-(define (frame-established! [debug : (&mut dbg.Debug)] [image : (& asm.Image)]) : unit
-  (dbg.record-action! debug image (dbg.Action.CfaRegister 6))
-  (dbg.record-action! debug image (dbg.Action.CfaOffset 16)))
-
 (define (mir-debug-emit-begin!
   [debug : (&mut dbg.Debug)]
   [image : (& asm.Image)]
@@ -484,7 +480,10 @@
   [unit-in : (& u MirDebugUnit)]
   [rel : i64]) : unit
   (when (< st.fn 0) (return unit))
-  (when (= st.epilogue 2) (frame-established! debug image) (set! st.epilogue 0))
+  (when
+    (= st.epilogue 2)
+    (dbg.record-action! debug image (dbg.Action.Resume))
+    (set! st.epilogue 0))
   (rows-through! st debug codeview image unit-in rel))
 
 ;; The call frame of the framed prologue `push %rbp; mov %rsp, %rbp; push
@@ -514,8 +513,7 @@
         [else (set! st.prologue? false)])]
     [(< st.pushes 1) unit]
     [(= kind mir-debug-kind-leave)
-      (dbg.record-action! debug image (dbg.Action.CfaRegister 7))
-      (dbg.record-action! debug image (dbg.Action.CfaOffset 8))
+      (dbg.record-action! debug image (dbg.Action.Leave))
       (set! st.epilogue 1)]
     [(and (= st.epilogue 1) (= kind mir-debug-kind-exit)) (set! st.epilogue 2)]
     [else unit]))

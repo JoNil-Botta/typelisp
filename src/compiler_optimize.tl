@@ -572,8 +572,23 @@
 
 (define (compiler-opt-debug-replace-state!
   [slot : (&mut CompilerOptOwnedState)]
-  [next : CompilerOptOwnedState]) : CompilerOptOwnedState
-  (replace! (deref slot) next))
+  [structural-session : cis.InternStructuralSessionHandle]
+  [dump-pass : String]) : CompilerOptOwnedState
+  (replace!
+    (deref slot)
+    (CompilerOptOwnedState
+      (OptInlineOwnedState
+        (unsafe
+          (arena.from-raw-handle 0))
+        (__tl_make-array i64 0)
+        (__tl_make-array i64 0)
+        (opt-global-mod-ref-none))
+      (OptDebugState
+        (arena.current)
+        structural-session
+        dump-pass
+        (compiler-opt-debug-text-buf-cell-empty)
+        ""))))
 
 (define (compiler-opt-debug-enter!
   [structural-session : cis.InternStructuralSessionHandle]
@@ -584,19 +599,8 @@
     [owned : CompilerOptOwnedState
       (compiler-opt-debug-replace-state!
         (&mut compiler-opt-owned-state)
-        (CompilerOptOwnedState
-          (OptInlineOwnedState
-            (unsafe
-              (arena.from-raw-handle 0))
-            (__tl_make-array i64 0)
-            (__tl_make-array i64 0)
-            (opt-global-mod-ref-none))
-          (OptDebugState
-            (arena.current)
-            structural-session
-            dump-pass
-            (compiler-opt-debug-text-buf-cell-empty)
-            "")))]
+        structural-session
+        dump-pass)]
     [previous : CompilerOptDebugScope
       (CompilerOptDebugScope
         owned
@@ -611,11 +615,36 @@
     previous))
 
 (define (compiler-opt-debug-leave! [previous : CompilerOptDebugScope]) : unit
-  (set! compiler-opt-owned-state previous.owned)
-  (set! compiler-opt-debug-trace-passes previous.trace-passes)
-  (set! compiler-opt-debug-verify-ir previous.verify-ir)
-  (set! compiler-opt-debug-suppressed? previous.suppressed)
-  (reg.compiler-reg-debug-set-trace-homes! previous.trace-homes))
+  (let
+    [owned : CompilerOptOwnedState previous.owned]
+    [inline-state : OptInlineOwnedState owned.inline-state]
+    [debug-state : OptDebugState owned.debug-state]
+    ;; unsafe: restores the process-serial ambient optimizer state saved by
+    ;; compiler-opt-debug-enter! (#6257, #11558).
+    [verify-scratch : arena.Arena
+      (unsafe
+        (arena.from-raw-handle (arena.raw-handle inline-state.verify-scratch)))]
+    [dump-arena : arena.Arena
+      (unsafe
+        (arena.from-raw-handle (arena.raw-handle debug-state.dump-arena)))]
+    (set!
+      compiler-opt-owned-state
+      (CompilerOptOwnedState
+        (OptInlineOwnedState
+          verify-scratch
+          inline-state.multiblock-ok-memo
+          inline-state.single-shape-traced
+          inline-state.global-mod-ref)
+        (OptDebugState
+          dump-arena
+          debug-state.structural-session
+          debug-state.dump-pass
+          debug-state.dump-buf
+          debug-state.verify-error)))
+    (set! compiler-opt-debug-trace-passes previous.trace-passes)
+    (set! compiler-opt-debug-verify-ir previous.verify-ir)
+    (set! compiler-opt-debug-suppressed? previous.suppressed)
+    (reg.compiler-reg-debug-set-trace-homes! previous.trace-homes)))
 
 (cfg
   test

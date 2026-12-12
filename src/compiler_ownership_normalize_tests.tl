@@ -375,7 +375,7 @@
       (& lease)
       scope
       text
-      (__tl_make-array (norm.OwnershipNormalizeTypeClass 0 false 0 -1 false))
+      (__tl_make-array (norm.OwnershipNormalizeTypeClass 0 false 0 -1 false 0))
       (__tl_make-array norm.OwnershipNormalizeProduct 0)
       variances
       (norm.ownership-normalize-global-writes-empty)
@@ -745,8 +745,8 @@
           (__tl_array-push!
             classes
             (if (= index text-type.handle.index)
-              (norm.OwnershipNormalizeTypeClass 0 (= mode 1) 0 -1 false)
-              (norm.OwnershipNormalizeTypeClass -1 true 0 -1 false)))
+              (norm.OwnershipNormalizeTypeClass 0 (= mode 1) 0 -1 false 0)
+              (norm.OwnershipNormalizeTypeClass -1 true 0 -1 false 0)))
           (set! index (+ index 1)))))
     (match (norm.ownership-normalize!
       (&mut store)
@@ -974,16 +974,16 @@
     (while (<= index signature.handle.index)
       (let
         [class : norm.OwnershipNormalizeTypeClass
-          (norm.OwnershipNormalizeTypeClass -1 true 0 -1 false)]
+          (norm.OwnershipNormalizeTypeClass -1 true 0 -1 false 0)]
         (when
           (= index text-type.handle.index)
-          (set! class (norm.OwnershipNormalizeTypeClass 0 false 0 -1 false)))
+          (set! class (norm.OwnershipNormalizeTypeClass 0 false 0 -1 false 0)))
         (when
           (= index shared-type.handle.index)
-          (set! class (norm.OwnershipNormalizeTypeClass 1 true 1 -1 false)))
+          (set! class (norm.OwnershipNormalizeTypeClass 1 true 1 -1 false 0)))
         (when
           (= index mutable-type.handle.index)
-          (set! class (norm.OwnershipNormalizeTypeClass 2 false 2 -1 false)))
+          (set! class (norm.OwnershipNormalizeTypeClass 2 false 2 -1 false 0)))
         (__tl_array-push! classes class)
         (set! index (+ index 1))))
     (match (norm.ownership-normalize!
@@ -1171,13 +1171,13 @@
     (while (<= index pair-type.handle.index)
       (let
         [class : norm.OwnershipNormalizeTypeClass
-          (norm.OwnershipNormalizeTypeClass -1 true 0 -1 false)]
+          (norm.OwnershipNormalizeTypeClass -1 true 0 -1 false 0)]
         (when
           (= index pair-type.handle.index)
-          (set! class (norm.OwnershipNormalizeTypeClass 0 false 0 -1 false)))
+          (set! class (norm.OwnershipNormalizeTypeClass 0 false 0 -1 false 0)))
         (when
           (= index text-type.handle.index)
-          (set! class (norm.OwnershipNormalizeTypeClass 1 false 0 -1 false)))
+          (set! class (norm.OwnershipNormalizeTypeClass 1 false 0 -1 false 0)))
         (__tl_array-push! classes class)
         (set! index (+ index 1))))
     (match (norm.ownership-normalize-with-products!

@@ -1,0 +1,11 @@
+# A bare Arena parameter is borrowed for the call, including at cleanup (#11558).
+arena_bare_handle_global_store_reject|check-fail|tests/safety/arena_bare_handle_global_store_reject.tl|tests/safety/arena_bare_handle_global_store_reject.tl:8:9|error[E0205]: typecheck: cannot store a borrowed arena handle
+arena_bare_handle_mut_store_reject|check-fail|tests/safety/arena_bare_handle_mut_store_reject.tl|tests/safety/arena_bare_handle_mut_store_reject.tl:5:3|error[E0205]: typecheck: cannot store a borrowed arena handle
+arena_bare_handle_alias_store_reject|check-fail|tests/safety/arena_bare_handle_alias_store_reject.tl|tests/safety/arena_bare_handle_alias_store_reject.tl:10:11|error[E0205]: typecheck: cannot store a borrowed arena handle
+arena_bare_handle_cleanup_store_reject|check-fail|tests/safety/arena_bare_handle_cleanup_store_reject.tl|tests/safety/arena_bare_handle_cleanup_store_reject.tl:11:9|error[E0205]: typecheck: cannot store a borrowed arena handle
+arena_bare_handle_copy_field_reject|check-fail|tests/safety/arena_bare_handle_copy_field_reject.tl|tests/safety/arena_bare_handle_copy_field_reject.tl:22:11|error[E0205]: typecheck: cannot store a borrowed arena handle
+arena_bare_handle_ctor_field_reject|check-fail|tests/safety/arena_bare_handle_ctor_field_reject.tl|tests/safety/arena_bare_handle_ctor_field_reject.tl:22:11|error[E0205]: typecheck: cannot store a borrowed arena handle
+arena_bare_handle_loop_carried_reject|check-fail|tests/safety/arena_bare_handle_loop_carried_reject.tl|tests/safety/arena_bare_handle_loop_carried_reject.tl:20:13|error[E0205]: typecheck: cannot store a borrowed arena handle
+arena_bare_handle_replace_after_write_reject|check-fail|tests/safety/arena_bare_handle_replace_after_write_reject.tl|tests/safety/arena_bare_handle_replace_after_write_reject.tl:20:13|error[E0205]: typecheck: cannot store a borrowed arena handle
+arena_bare_handle_other_mut_param_reject|check-fail|tests/safety/arena_bare_handle_other_mut_param_reject.tl|tests/safety/arena_bare_handle_other_mut_param_reject.tl:9:9|error[E0205]: typecheck: cannot store a borrowed arena handle
+arena_bare_handle_local_store_ok|check-ok|tests/safety/arena_bare_handle_local_store_ok.tl|-|-

@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/cli/public-c312-bare-arena-stores.cases	stage2-public-tool-cli-transcripts-4	@corpus	Bare arena handle store rejection at --emit-tli and source vs --extra-tli consumer parity (#11558).

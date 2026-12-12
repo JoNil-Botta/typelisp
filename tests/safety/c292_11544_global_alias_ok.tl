@@ -28,7 +28,11 @@
   (arena.make))
 
 (define (stash [a : arena.Arena]) : unit
-  (set! g a))
+  ;; unsafe: intentionally aliases the atomic arena in a global for #11544 (#11558).
+  (set!
+    g
+    (unsafe
+      (arena.from-raw-handle (arena.raw-handle a)))))
 
 (define (use-g) : i64
   (alloc-check g))

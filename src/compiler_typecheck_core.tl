@@ -148336,7 +148336,8 @@
               (array-ref table.representative-classes index).copy?
               (array-ref table.representative-classes index).reference
               (array-ref table.representative-classes index).referent
-              (array-ref table.representative-classes index).cleanup?))
+              (array-ref table.representative-classes index).cleanup?
+              (array-ref table.representative-classes index).arena-flags))
           (set!
             (array-ref indices index)
             (array-ref table.representative-indices index))
@@ -148408,6 +148409,243 @@
 ;; types name, as typing relates them (`tc-nominal-args-lifetime-variance-at`,
 ;; Arena's brand invariant), in record order: the ownership graph relates a
 ;; nominal type's lifetime arguments by it.
+;; 3-bit bare-arena classification on raw `ty` before canonicalization (#11558):
+;; bit 0 bare `arena.Arena` (including elided `arena_parameter_*`, not explicit
+;; user-branded `(arena.Arena r)`), bit 1 can hold a bare `arena.Arena`, bit 2
+;; positional struct/tuple product.
+(define (tc-selected-bare-arena-lifetimes?
+  [lifetimes : (& lifetimes ast.AstLifetimeList)]) : bool
+  (let
+    [len : i64 (ast.ast-lifetime-list-len lifetimes)]
+    (cond
+      [(= len 0) true]
+      [(= len 1)
+        (let
+          [region : i64
+            (ast.ast-lifetime-list-get lifetimes 0 (ast.ast-lifetime-fallback))]
+          (and
+            (ci.intern-renderable-id? region)
+            (tc-diag-string-prefix?
+              (ci.intern-str region)
+              (str_cat.str-cat
+                (tc-scratch-region-name-prefix)
+                "arena_parameter_"))))]
+      [else false])))
+
+(define (tc-selected-type-id-holds-bare-arena?
+  [ctx : TcContext]
+  [type-id : i64]
+  [visited-types : (&mut visited-types TcNameIdList)]
+  [visited-nominals : (&mut visited-nominals TcNameIdList)]) : bool
+  (if (tc-name-id-list-contains (deref visited-types) type-id)
+    false
+    (begin
+      (set!
+        (deref visited-types)
+        (tc-name-id-list-add (deref visited-types) type-id))
+      (tc-selected-type-holds-bare-arena?
+        ctx
+        (tc-context-type-get ctx type-id)
+        visited-types
+        visited-nominals))))
+
+(define (tc-selected-type-list-holds-bare-arena?
+  [ctx : TcContext]
+  [types : i64]
+  [visited-types : (&mut visited-types TcNameIdList)]
+  [visited-nominals : (&mut visited-nominals TcNameIdList)]) : bool
+  (let
+    [index : i64 0]
+    [found : bool false]
+    (while (and (not found) (< index (ast.ty-node-list-len types)))
+      (when
+        (tc-selected-type-id-holds-bare-arena?
+          ctx
+          (ast.ty-node-list-get types index)
+          visited-types
+          visited-nominals)
+        (set! found true))
+      (set! index (+ index 1)))
+    found))
+
+(define (tc-selected-nominal-holds-bare-arena?
+  [ctx : TcContext]
+  [name-id : i64]
+  [visited-types : (&mut visited-types TcNameIdList)]
+  [visited-nominals : (&mut visited-nominals TcNameIdList)]) : bool
+  ;; `ArenaPhase` has its own dedicated phase-token ownership rules (#10947).
+  (when
+    (tc-nominal-name-id-eq? name-id cbi.compiler-builtin-id-arena-phase-type)
+    (return false))
+  (let
+    [nominal-state : TcNominalCacheState
+      (tc-job-state-nominal-cache (tc-context-job-state ctx))]
+    [cached : i64
+      (tc-type-handle-cache-bits
+        nominal-state
+        (tc-context-symbols-ref (& ctx))
+        name-id
+        12)]
+    (when (= cached 8) (return false))
+    (let
+      [handle : i64
+        (tc-type-handle-lookup-id
+          nominal-state
+          (tc-context-symbols-ref (& ctx))
+          name-id
+          tc-type-handle-lookup-caller-aggregate-layout)]
+      [nominal-id : i64
+        (if (csym.compiler-symbols-handle-found? handle)
+          (tc-nominal-owner-id-or ctx handle name-id)
+          -1)]
+      (if (or
+        (< nominal-id 0)
+        (tc-name-id-list-contains (deref visited-nominals) nominal-id))
+        false
+        (let
+          [owner-ctx : TcContext
+            (tc-context-with-nominal-owner-index-module
+              ctx
+              (csym.compiler-symbol-handle-index handle))]
+          (set!
+            (deref visited-nominals)
+            (tc-name-id-list-add (deref visited-nominals) nominal-id))
+          (match (csym.compiler-symbols-decl-at-index
+            (tc-context-symbols-ref (& owner-ctx))
+            (csym.compiler-symbol-handle-index handle))
+            [(Ok decl)
+              (match decl
+                [(or (DefStruct _ _ _ _ fields)
+                     (DefStructLifetimes _ _ _ _ _ fields))
+                  (let
+                    [field-types : ast.AstTypeList
+                      (tc-field-type-list owner-ctx (& fields))]
+                    (tc-selected-type-list-holds-bare-arena?
+                      owner-ctx
+                      (ast.ty-node-list-intern
+                        (& field-types.slots)
+                        field-types.len)
+                      visited-types
+                      visited-nominals))]
+                [(or (DefEnum _ _ _ variants)
+                     (DefEnumLifetimes _ _ _ _ variants))
+                  (let
+                    [index : i64 0]
+                    [found : bool false]
+                    (while (and (not found) (< index variants.len))
+                      (match (ast.ast-variant-def-list-get
+                        (& variants)
+                        index
+                        (ast.ast-variant-def-fallback))
+                        [(Def _ payloads _)
+                          (let
+                            [payload-types : ast.AstTypeList
+                              (tc-resolve-type-list owner-ctx payloads)]
+                            (when
+                              (tc-selected-type-list-holds-bare-arena?
+                                owner-ctx
+                                (ast.ty-node-list-intern
+                                  (& payload-types.slots)
+                                  payload-types.len)
+                                visited-types
+                                visited-nominals)
+                              (set! found true)))])
+                      (set! index (+ index 1)))
+                    found)]
+                [_ false])]
+            [(Err _) false]))))))
+
+(define (tc-selected-type-holds-bare-arena?
+  [ctx : TcContext]
+  [ty : ast.AstType]
+  [visited-types : (&mut visited-types TcNameIdList)]
+  [visited-nominals : (&mut visited-nominals TcNameIdList)]) : bool
+  (let
+    [resolved : ast.AstType (tc-resolve-type ctx ty)]
+    (match (tc-type-strip-region-ref (& resolved))
+      [(ast.AstType.Func _ _) false]
+      [(ast.AstType.Struct name)
+        (if (tc-arena-nominal-name-id? name)
+          true
+          (tc-selected-nominal-holds-bare-arena?
+            ctx
+            name
+            visited-types
+            visited-nominals))]
+      [(ast.AstType.StructArgs name lifetimes)
+        (if (tc-arena-nominal-name-id? name)
+          (tc-selected-bare-arena-lifetimes?
+            (& (ast.ty-node-lifetimes lifetimes)))
+          (tc-selected-nominal-holds-bare-arena?
+            ctx
+            name
+            visited-types
+            visited-nominals))]
+      [(or (ast.AstType.Enum name) (ast.AstType.EnumArgs name _))
+        (tc-selected-nominal-holds-bare-arena?
+          ctx
+          name
+          visited-types
+          visited-nominals)]
+      [(ast.AstType.Tuple elems)
+        (tc-selected-type-list-holds-bare-arena?
+          ctx
+          elems
+          visited-types
+          visited-nominals)]
+      [(or (ast.AstType.Array inner _) (ast.AstType.DynArray inner)
+           (ast.AstType.Box inner) (ast.AstType.Invalidate _ inner))
+        (tc-selected-type-id-holds-bare-arena?
+          ctx
+          inner
+          visited-types
+          visited-nominals)]
+      [_ false])))
+
+(define (tc-selected-bare-arena-flags
+  [ctx : TcContext]
+  [ty : (& ty ast.AstType)]) : i64
+  (let
+    [resolved : ast.AstType (tc-resolve-type-ref ctx ty)]
+    [stripped : ast.AstType (tc-type-strip-region-ref (& resolved))]
+    [bare? : bool
+      (match (& stripped)
+        [(ast.AstType.Struct name) (tc-arena-nominal-name-id? name)]
+        [(ast.AstType.StructArgs name lifetimes)
+          (and
+            (tc-arena-nominal-name-id? name)
+            (tc-selected-bare-arena-lifetimes?
+              (& (ast.ty-node-lifetimes lifetimes))))]
+        [_ false])]
+    [holds? : bool
+      (if bare?
+        true
+        (let
+          [visited-types : TcNameIdList Nil]
+          [visited-nominals : TcNameIdList Nil]
+          (tc-selected-type-holds-bare-arena?
+            ctx
+            (deref (& stripped))
+            (&mut visited-types)
+            (&mut visited-nominals))))]
+    [product? : bool
+      (match (& stripped)
+        [(or (ast.AstType.Struct name) (ast.AstType.StructArgs name _))
+          (not (tc-arena-nominal-name-id? name))]
+        [(ast.AstType.Tuple _) true]
+        [_ false])]
+    (+
+      (if bare?
+        1
+        0)
+      (+
+        (if holds?
+          2
+          0)
+        (if product?
+          4
+          0)))))
+
 (define (tc-selected-classify!
   [ctx : TcContext]
   [store : (&mut store typed.TypedStore)]
@@ -148432,7 +148670,8 @@
           (array-ref table.classes copied).copy?
           (array-ref table.classes copied).reference
           (array-ref table.classes copied).referent
-          (array-ref table.classes copied).cleanup?))
+          (array-ref table.classes copied).cleanup?
+          (array-ref table.classes copied).arena-flags))
       (set! copied (+ copied 1)))
     (while (< count total)
       (let
@@ -148440,6 +148679,7 @@
         [resolved : ast.AstType ast.AstType.Never]
         [hash : i64 0]
         [primitive? : bool false]
+        [arena-flags : i64 0]
         ;; The record's type is read in place through a view of the store,
         ;; which ends here, before a referent is indexed (that can add
         ;; records). The store keeps one record per type
@@ -148458,6 +148698,10 @@
                 ty
                 (&mut table.variances)
                 0))
+            (set! primitive? (tc-selected-primitive-type? (& ty)))
+            (unless
+              primitive?
+              (set! arena-flags (tc-selected-bare-arena-flags ctx (& ty))))
             (set!
               resolved
               (tc-selected-canonical-type-in
@@ -148467,7 +148711,6 @@
             (set!
               hash
               (tc-selected-hash-type (tc-type-walk-table) (& resolved)))
-            (set! primitive? (tc-selected-primitive-type? (& ty)))
             (tc-selected-representative-noting! table resolved hash))]
         (when
           (< found 0)
@@ -148479,7 +148722,8 @@
                   true
                   0
                   -1
-                  false)
+                  false
+                  0)
                 (let
                   [resolved : ast.AstType resolved]
                   [key : i64 table.representative-count]
@@ -148497,21 +148741,24 @@
                         true
                         0
                         -1
-                        false)]
+                        false
+                        0)]
                     [(tc-selected-value-type-supported? ctx (& resolved))
                       (ownership_normalize.OwnershipNormalizeTypeClass
                         key
                         (tc-type-copyable-ref? ctx (& resolved))
                         0
                         -1
-                        (tc-type-reaches-cleanup? ctx resolved))]
+                        (tc-type-reaches-cleanup? ctx resolved)
+                        arena-flags)]
                     [(> reference 0)
                       (ownership_normalize.OwnershipNormalizeTypeClass
                         key
                         (= reference 1)
                         reference
                         -1
-                        false)]
+                        false
+                        arena-flags)]
                     [(or
                         (tc-selected-view-type? ctx (& resolved))
                         (tc-selected-nominal-holder-view? ctx (& resolved)))
@@ -148520,7 +148767,8 @@
                         true
                         1
                         -1
-                        false)]
+                        false
+                        arena-flags)]
                     ;; An array of references (or of aggregates holding them) holds its
                     ;; elements' loans, and their cleanup obligations if they have any.
                     [(tc-selected-loan-array? ctx (& resolved))
@@ -148529,7 +148777,8 @@
                         (tc-type-copyable-ref? ctx (& resolved))
                         1
                         -1
-                        (tc-type-reaches-cleanup? ctx resolved))]
+                        (tc-type-reaches-cleanup? ctx resolved)
+                        arena-flags)]
                     ;; A lifetime-parameterized aggregate holds its references' loans (its
                     ;; parts share them: the normalizer notes them at the forest root).
                     [(tc-selected-holding-type? ctx (& resolved))
@@ -148538,7 +148787,8 @@
                         (tc-type-copyable-ref? ctx (& resolved))
                         1
                         -1
-                        (tc-type-reaches-cleanup? ctx resolved))]
+                        (tc-type-reaches-cleanup? ctx resolved)
+                        arena-flags)]
                     ;; A slice, `str` or `bytes` is only ever the referent of a reference
                     ;; (typing has no bare unsized values): an opaque place its contents are
                     ;; reached through.
@@ -148555,14 +148805,16 @@
                         false
                         0
                         -1
-                        false)]
+                        false
+                        0)]
                     [else
                       (ownership_normalize.OwnershipNormalizeTypeClass
                         -1
                         false
                         0
                         -1
-                        false)])))]
+                        false
+                        arena-flags)])))]
             ;; A reference's or view's referent; an owned box's contents.
             [referent : i64
               (cond
@@ -148599,7 +148851,8 @@
                 fresh.copy?
                 fresh.reference
                 referent
-                fresh.cleanup?))
+                fresh.cleanup?
+                fresh.arena-flags))
             (set! (array-ref table.representative-indices found) index)
             (set! (array-ref table.representatives found) resolved)
             (tc-selected-representative-file! table found hash)
@@ -148621,7 +148874,8 @@
                   (array-ref cells moved).copy?
                   (array-ref cells moved).reference
                   (array-ref cells moved).referent
-                  (array-ref cells moved).cleanup?))
+                  (array-ref cells moved).cleanup?
+                  (array-ref cells moved).arena-flags))
               (set! moved (+ moved 1)))
             (set! cells grown)))
         (set!
@@ -148631,7 +148885,8 @@
             (array-ref table.representative-classes found).copy?
             (array-ref table.representative-classes found).reference
             (array-ref table.representative-classes found).referent
-            (array-ref table.representative-classes found).cleanup?))
+            (array-ref table.representative-classes found).cleanup?
+            arena-flags))
         (set! count (+ count 1))))
     (when
       (= count (array-length cells))
@@ -148649,7 +148904,8 @@
             (array-ref cells index).copy?
             (array-ref cells index).reference
             (array-ref cells index).referent
-            (array-ref cells index).cleanup?))
+            (array-ref cells index).cleanup?
+            (array-ref cells index).arena-flags))
         (set! index (+ index 1)))
       (set! table.classes exact))))
 
@@ -150152,6 +150408,19 @@
   [name : String]
   [diagnostic : (& diagnostic ownership_normalize.OwnershipEscapeDiagnostic)])
   (:cold) : ResultTcUnit
+  (when
+    (= diagnostic.kind 4)
+    (return
+      (ResultTcUnit.Err
+        (tc-selected-expansion-framed
+          diagnostic.use.expansion
+          (tc-rich-error-with-help
+            (tc-selected-source-span (& diagnostic.use))
+            (str_cat.str-cat
+              (cdiag.compiler-diagnostic-typecheck-tag
+                (cdiag.CompilerTypecheckKind.RegionEscape))
+              "typecheck: cannot store a borrowed arena handle in a global or through a mutable parameter")
+            "use an explicit branded `(arena.Arena r)` parameter or create a fresh arena with `(arena.make)`")))))
   (let
     [temporary? : bool (= (string.string-length (& name)) 0)]
     [owner : String

@@ -287,7 +287,12 @@
   (referent i64)
   ;; A value owning a cleanup obligation somewhere in it (SPEC 4.7.1):
   ;; overwriting it while initialized would lose that cleanup.
-  (cleanup? bool))
+  (cleanup? bool)
+  ;; 3-bit bare-arena flags computed on the raw type before canonicalization
+  ;; (#11558): bit 0 bare `arena.Arena` (including elided `arena_parameter_*`,
+  ;; not explicit user-branded `(arena.Arena r)`), bit 1 can hold a bare
+  ;; `arena.Arena`, bit 2 positional struct/tuple product.
+  (arena-flags i64))
 
 ;; The shape of a struct or tuple class, indexed by class key: each field's
 ;; typed type index in ordinal order and its source name id (a tuple
@@ -2178,7 +2183,36 @@
   (arena-loans NormalizeTable)
   ;; Per `ArenaEnd` sentinel place, the ended binder's place plus 1; per
   ;; `with` owner place whose cleanup is an `ArenaEnd`, -1.
-  (arena-ends NormalizeTable))
+  (arena-ends NormalizeTable)
+  ;; True when any parameter or capture of the body can hold a bare
+  ;; `arena.Arena` handle (#11558); skips event recording and dataflow otherwise.
+  (track-bare-arena? bool)
+  (arena-events NormalizeArenaEvents))
+
+;; Per-step bare-arena loan events recorded during `ownership-normalize-walk!`
+;; when `state.track-bare-arena?` holds (#11558).
+(defstruct NormalizeArenaEvents
+  (blocks NormalizeI64s)
+  (kinds NormalizeI64s)
+  (arg-a NormalizeI64s)
+  (arg-b NormalizeI64s)
+  (arg-c NormalizeI64s)
+  (arg-d NormalizeI64s)
+  (operands NormalizeI64s)
+  (sources (__tl_dyn-array own.OwnershipSource))
+  (source-count i64))
+
+(define (normalize-arena-events-empty) : NormalizeArenaEvents
+  (NormalizeArenaEvents
+    (normalize-i64s)
+    (normalize-i64s)
+    (normalize-i64s)
+    (normalize-i64s)
+    (normalize-i64s)
+    (normalize-i64s)
+    (normalize-i64s)
+    (normalize-no-sources)
+    0))
 
 ;; Borrowed walker context threading state, typed store, and body lease.
 (defstruct NormalizeWalk
@@ -3123,6 +3157,18 @@
                   (normalize-binder-name (& w.state) place))
                 (try (normalize-note-origin! w.state place loan))))))
         (set! index (+ index 1))))
+    (let
+      [bi : i64 0]
+      (while (and (not w.state.track-bare-arena?) (< bi w.state.binder-count))
+        (when
+          (array-ref w.state.binders bi).parameter?
+          (let
+            [bplace : i64 (array-ref w.state.binders bi).place]
+            [rec : i64 (normalize-place-typed-record (& w.state) bplace)]
+            (when
+              (normalize-record-reaches-bare-arena? (& w.state) rec)
+              (set! w.state.track-bare-arena? true))))
+        (set! bi (+ bi 1))))
     (Ok unit)))
 
 ;; The body type of a reference parameter's referent when its class names a
@@ -3410,6 +3456,7 @@
     [tagged : i64
       (normalize-i64-index (& state.obligation-values) source-place)]
     (when (>= tagged 0) (set! (array-ref state.obligation-values tagged) dest)))
+  (normalize-arena-record! state block 0 source-place dest -1 0 source)
   (if (normalize-copy-type?
     (& state)
     (array-ref state.body.places source-place).type.index)
@@ -6365,7 +6412,16 @@
         result
         kept-source
         -1
-        reserve-parent))
+        reserve-parent)
+      (normalize-arena-record!
+        state
+        borrowed.block
+        1
+        borrowed.place
+        result
+        via
+        0
+        (& node.source)))
     (Ok (NormalizeValue node.type result borrowed.block))))
 
 ;; Record a pending activation for the enclosing call.
@@ -6595,7 +6651,8 @@
         result
         kept-source
         loan
-        -1))
+        -1)
+      (normalize-arena-record! state active 0 place result -1 0 (& node.source)))
     (Ok (NormalizeValue node.type result active))))
 
 ;; A whole binder place evaluates nothing; its value is the binder's own place.
@@ -7920,6 +7977,15 @@
         [moved : NormalizeValue
           (try
             (normalize-value! w.state formed.block node.type (& node.source)))]
+        (normalize-arena-record!
+          w.state
+          formed.block
+          0
+          formed.place
+          moved.place
+          -1
+          1
+          (& node.source))
         (try (normalize-note-flow! w.state formed.place moved.place))
         (try
           (normalize-part-moved!
@@ -8079,6 +8145,19 @@
           [value : NormalizeValue
             (try
               (normalize-value! w.state formed.block node.type (& node.source)))]
+          (normalize-arena-record!
+            w.state
+            formed.block
+            0
+            formed.place
+            value.place
+            (if (>= loan 0)
+              binder
+              -1)
+            (if indexed
+              1
+              0)
+            (& node.source))
           ;; A reference read out of a view keeps the view's loans.
           (try (normalize-note-flow! w.state formed.place value.place))
           (try
@@ -8148,6 +8227,15 @@
         formed.place
         (& node.source))
       ;; The stored value's loans are now held by the whole place.
+      (normalize-arena-record!
+        w.state
+        value.block
+        2
+        value.place
+        formed.place
+        -1
+        1
+        (& node.source))
       (try (normalize-note-flow! w.state value.place formed.place))
       (normalize-emit-op!
         Consume
@@ -8216,6 +8304,17 @@
         ;; The referent now holds the value's loans: they stay live while it
         ;; is used, and a parameter's referent is used at every return
         ;; (`normalize-note-exit-referent-uses!`).
+        (normalize-arena-record!
+          w.state
+          value.block
+          2
+          value.place
+          formed.place
+          binder
+          (if indexed
+            1
+            0)
+          (& node.source))
         (try (normalize-note-flow! w.state value.place formed.place))))
     (normalize-value! w.state value.block 0 (& node.source))))
 
@@ -8357,6 +8456,24 @@
           [old : NormalizeValue
             (try
               (normalize-value! w.state value.block node.type (& node.source)))]
+          (normalize-arena-record!
+            w.state
+            value.block
+            0
+            formed.place
+            old.place
+            -1
+            1
+            (& node.source))
+          (normalize-arena-record!
+            w.state
+            value.block
+            2
+            value.place
+            formed.place
+            -1
+            1
+            (& node.source))
           (try (normalize-note-flow! w.state formed.place old.place))
           (Ok old))]
       [(< loan 0)
@@ -8404,6 +8521,28 @@
           [old : NormalizeValue
             (try
               (normalize-value! w.state value.block node.type (& node.source)))]
+          (normalize-arena-record!
+            w.state
+            value.block
+            0
+            formed.place
+            old.place
+            binder
+            (if indexed
+              1
+              0)
+            (& node.source))
+          (normalize-arena-record!
+            w.state
+            value.block
+            2
+            value.place
+            formed.place
+            binder
+            (if indexed
+              1
+              0)
+            (& node.source))
           (try (normalize-note-flow! w.state formed.place old.place))
           (try (normalize-note-flow! w.state value.place formed.place))
           (Ok old))])))
@@ -8963,6 +9102,15 @@
           mutable?
           (& node.source)))
       (normalize-emit-op! Assign w.state borrowed.block result (& node.source))
+      (normalize-arena-record!
+        w.state
+        borrowed.block
+        1
+        place
+        result
+        via
+        0
+        (& node.source))
       (try (normalize-note-origin! w.state result loan))
       ;; A reference to a place holding references keeps those loans too,
       ;; and they stay in that place: they are used through it here. A view
@@ -10111,6 +10259,153 @@
                     (array-ref operands index)
                     result.place))
                 (set! index (+ index 1))))))
+        (when
+          (and w.state.track-bare-arena? (> (array-length operands) 1))
+          (cond
+            [writes?
+              (normalize-arena-record!
+                w.state
+                active
+                2
+                (array-ref operands (- (array-length operands) 1))
+                -1
+                (array-ref operands 0)
+                3
+                (& node.source))]
+            [(match (& node.operation)
+                [(NormalizeOperation.Primitive (typed.TypedPrimitive.PtrWrite))
+                  true]
+                [_ false])
+              (normalize-arena-record!
+                w.state
+                active
+                2
+                (array-ref operands 1)
+                -1
+                (array-ref operands 0)
+                7
+                (& node.source))]
+            [else unit]))
+        (when
+          w.state.track-bare-arena?
+          (match (& node.operation)
+            [(NormalizeOperation.Call key _ discharge? indirect? _ _)
+              (if (and (= key -1) discharge? (not indirect?))
+                (normalize-arena-record-operands!
+                  w.state
+                  active
+                  3
+                  (& operands)
+                  result.place
+                  (if (>
+                    (bit-and
+                      (normalize-record-arena-flags (& w.state) node.typed)
+                      4)
+                    0)
+                    1
+                    0)
+                  (& node.source))
+                (normalize-arena-record-operands!
+                  w.state
+                  active
+                  4
+                  (& operands)
+                  result.place
+                  (if (and (not indirect?) (= (array-length operands) 0))
+                    1
+                    8)
+                  (& node.source)))]
+            [(NormalizeOperation.Primitive
+                (typed.TypedPrimitive.Builtin code _))
+              (cond
+                [(= code 129)
+                  (normalize-arena-record-operands!
+                    w.state
+                    active
+                    3
+                    (& operands)
+                    result.place
+                    1
+                    (& node.source))]
+                [(and
+                    (or (= code 116) (= code 128))
+                    (>= (array-length operands) 2))
+                  (normalize-arena-record!
+                    w.state
+                    active
+                    0
+                    (array-ref operands 1)
+                    result.place
+                    -1
+                    0
+                    (& node.source))]
+                [(and (= code 127) (>= (array-length operands) 1))
+                  (normalize-arena-record!
+                    w.state
+                    active
+                    0
+                    (array-ref operands 0)
+                    result.place
+                    -1
+                    0
+                    (& node.source))]
+                [(= code 135)
+                  (normalize-arena-record-operands!
+                    w.state
+                    active
+                    4
+                    (& operands)
+                    result.place
+                    2
+                    (& node.source))]
+                [(= code 101)
+                  (normalize-arena-record-operands!
+                    w.state
+                    active
+                    4
+                    (& operands)
+                    result.place
+                    16
+                    (& node.source))]
+                [writes? unit]
+                [else
+                  (normalize-arena-record-operands!
+                    w.state
+                    active
+                    4
+                    (& operands)
+                    result.place
+                    (if (= (array-length operands) 0)
+                      1
+                      0)
+                    (& node.source))])]
+            [(NormalizeOperation.Primitive
+                (or
+                  (typed.TypedPrimitive.PtrOffset)
+                  (typed.TypedPrimitive.PtrCast)))
+              (normalize-arena-record-operands!
+                w.state
+                active
+                4
+                (& operands)
+                result.place
+                4
+                (& node.source))]
+            [(NormalizeOperation.Primitive (typed.TypedPrimitive.RawWrite _))
+              unit]
+            [(NormalizeOperation.Primitive (typed.TypedPrimitive.PtrWrite))
+              unit]
+            [_
+              (normalize-arena-record-operands!
+                w.state
+                active
+                4
+                (& operands)
+                result.place
+                (if (= (array-length operands) 0)
+                  1
+                  0)
+                (& node.source))]))
         (match (& node.operation)
           [(NormalizeOperation.Call _ _ _ _ _ _)
             (try
@@ -11374,10 +11669,20 @@
             (normalize-emit-op! Assign w.state block place source)
             ;; The binder takes the loans the box contents hold, as a part
             ;; moved out of the box does.
+            (normalize-arena-record! w.state block 0 position place -1 1 source)
             (try (normalize-note-flow! w.state position place)))
           (if (< position 0)
             (begin
               (normalize-emit-op! Assign w.state block place source)
+              (normalize-arena-record!
+                w.state
+                block
+                0
+                source-place
+                place
+                -1
+                1
+                source)
               (try (normalize-note-view-binder! w source-place place))
               (let
                 [edge : i64 w.state.flow-count]
@@ -20604,6 +20909,1710 @@
       (set! (array-ref normalize-lender-test-log 0) 0)
       out)))
 
+;; --- Bare arena handle loan pass (#11558, SPEC.md:7762-7768) ----------------
+(define (normalize-record-arena-flags
+  [state : (& state NormalizeState)]
+  [record : i64]) : i64
+  (if (and (>= record 0) (< record (array-length state.classes)))
+    (array-ref state.classes record).arena-flags
+    0))
+
+(define (normalize-record-reaches-bare-arena?
+  [state : (& state NormalizeState)]
+  [record : i64]) : bool
+  (let
+    [cursor : i64 record]
+    [depth : i64 0]
+    (while (and
+      (>= cursor 0)
+      (< cursor (array-length state.classes))
+      (< depth 8))
+      (when
+        (> (bit-and (array-ref state.classes cursor).arena-flags 2) 0)
+        (return true))
+      (if (> (array-ref state.classes cursor).reference 0)
+        (set! cursor (array-ref state.classes cursor).referent)
+        (return false))
+      (set! depth (+ depth 1)))
+    false))
+
+(define (normalize-place-typed-record
+  [state : (& state NormalizeState)]
+  [place : i64]) : i64
+  (if (or (< place 0) (>= place state.place-count))
+    -1
+    (let
+      [record : i64 (array-ref state.place-typed place)]
+      (if (>= record 0)
+        record
+        (let
+          [through : i64 (array-ref state.place-deref place)]
+          (if (and (>= through 0) (< through state.place-count))
+            (let
+              [ref-rec : i64 (array-ref state.place-typed through)]
+              (if (and (>= ref-rec 0) (< ref-rec (array-length state.classes)))
+                (array-ref state.classes ref-rec).referent
+                -1))
+            -1))))))
+
+(define (normalize-place-arena-flags
+  [state : (& state NormalizeState)]
+  [place : i64]) : i64
+  (normalize-record-arena-flags
+    state
+    (normalize-place-typed-record state place)))
+
+(define (normalize-arena-record!
+  [state : (&mut state NormalizeState)]
+  [block : i64]
+  [kind : i64]
+  [arg-a : i64]
+  [arg-b : i64]
+  [arg-c : i64]
+  [arg-d : i64]
+  [source : (& source own.OwnershipSource)]) : unit
+  (when
+    (and state.track-bare-arena? (>= block 0))
+    (normalize-i64s-push! (&mut state.arena-events.blocks) block)
+    (normalize-i64s-push! (&mut state.arena-events.kinds) kind)
+    (normalize-i64s-push! (&mut state.arena-events.arg-a) arg-a)
+    (normalize-i64s-push! (&mut state.arena-events.arg-b) arg-b)
+    (normalize-i64s-push! (&mut state.arena-events.arg-c) arg-c)
+    (normalize-i64s-push! (&mut state.arena-events.arg-d) arg-d)
+    (let
+      [sc : i64 state.arena-events.source-count]
+      (normalize-reserve! state.arena-events.sources sc own.OwnershipSource)
+      (set!
+        (array-ref state.arena-events.sources sc)
+        (own.OwnershipSource
+          (own.ownership-path-copy (& source.path))
+          source.line
+          source.column
+          source.expansion))
+      (set! state.arena-events.source-count (+ sc 1)))))
+
+(define (normalize-arena-record-operands!
+  [state : (&mut state NormalizeState)]
+  [block : i64]
+  [kind : i64]
+  [operands : (& operands (__tl_dyn-array i64))]
+  [dst : i64]
+  [flags : i64]
+  [source : (& source own.OwnershipSource)]) : unit
+  (when
+    (and state.track-bare-arena? (>= block 0))
+    (let
+      [start : i64 state.arena-events.operands.len]
+      [count : i64 (array-length operands)]
+      [i : i64 0]
+      (while (< i count)
+        (normalize-i64s-push!
+          (&mut state.arena-events.operands)
+          (array-ref operands i))
+        (set! i (+ i 1)))
+      (normalize-arena-record! state block kind start dst count flags source))))
+
+;; Interned field-path trie capped at depth 8 (paths deeper collapse to their
+;; depth-8 prefix, keeping the dataflow lattice finite and monotone).
+(defstruct ArenaPathTable
+  (parents NormalizeI64s)
+  (fields NormalizeI64s)
+  (depths NormalizeI64s))
+
+(define (arena-path-table-new) : ArenaPathTable
+  (let
+    [parents : NormalizeI64s (normalize-i64s)]
+    [fields : NormalizeI64s (normalize-i64s)]
+    [depths : NormalizeI64s (normalize-i64s)]
+    (normalize-i64s-push! (&mut parents) -1)
+    (normalize-i64s-push! (&mut fields) -1)
+    (normalize-i64s-push! (&mut depths) 0)
+    (ArenaPathTable parents fields depths)))
+
+(define (arena-path-child!
+  [paths : (&mut paths ArenaPathTable)]
+  [parent : i64]
+  [field : i64]) : i64
+  (let
+    [depth : i64 (array-ref paths.depths.items parent)]
+    (when (>= depth 8) (return parent))
+    (let
+      [index : i64 1]
+      (while (< index paths.parents.len)
+        (when
+          (and
+            (= (array-ref paths.parents.items index) parent)
+            (= (array-ref paths.fields.items index) field))
+          (return index))
+        (set! index (+ index 1)))
+      (let
+        [fresh : i64 paths.parents.len]
+        (normalize-i64s-push! (&mut paths.parents) parent)
+        (normalize-i64s-push! (&mut paths.fields) field)
+        (normalize-i64s-push! (&mut paths.depths) (+ depth 1))
+        fresh))))
+
+(define (arena-path-prefix?
+  [paths : (& paths ArenaPathTable)]
+  [anc : i64]
+  [desc : i64]) : bool
+  (cond
+    [(= anc desc) true]
+    [(= anc 0) true]
+    [else
+      (let
+        [ad : i64 (array-ref paths.depths.items anc)]
+        [dd : i64 (array-ref paths.depths.items desc)]
+        (if (>= ad dd)
+          false
+          (let
+            [cur : i64 desc]
+            [steps : i64 (- dd ad)]
+            (while (> steps 0)
+              (set! cur (array-ref paths.parents.items cur))
+              (set! steps (- steps 1)))
+            (= cur anc))))]))
+
+(define (arena-path-field-at
+  [paths : (& paths ArenaPathTable)]
+  [pid : i64]
+  [target-depth : i64]) : i64
+  (let
+    [steps : i64 (- (- (array-ref paths.depths.items pid) 1) target-depth)]
+    [cur : i64 pid]
+    (while (> steps 0)
+      (set! cur (array-ref paths.parents.items cur))
+      (set! steps (- steps 1)))
+    (array-ref paths.fields.items cur)))
+
+(define (arena-path-concat!
+  [paths : (&mut paths ArenaPathTable)]
+  [prefix : i64]
+  [suffix : i64]) : i64
+  (cond
+    [(= suffix 0) prefix]
+    [(= prefix 0) suffix]
+    [else
+      (let
+        [sd : i64 (array-ref paths.depths.items suffix)]
+        [cur : i64 prefix]
+        [d : i64 0]
+        (while (< d sd)
+          (let
+            [f : i64 (arena-path-field-at paths suffix d)]
+            (set! cur (arena-path-child! paths cur f)))
+          (set! d (+ d 1)))
+        cur)]))
+
+(define (arena-path-strip-prefix!
+  [paths : (&mut paths ArenaPathTable)]
+  [prefix : i64]
+  [full : i64]) : i64
+  (cond
+    [(= prefix 0) full]
+    [(= prefix full) 0]
+    [else
+      (let
+        [pd : i64 (array-ref paths.depths.items prefix)]
+        [fd : i64 (array-ref paths.depths.items full)]
+        [cur : i64 0]
+        [d : i64 pd]
+        (while (< d fd)
+          (let
+            [f : i64 (arena-path-field-at paths full d)]
+            (set! cur (arena-path-child! paths cur f)))
+          (set! d (+ d 1)))
+        cur)]))
+
+(defstruct ArenaLoanCtx
+  (place-local (__tl_dyn-array i64))
+  (place-pid (__tl_dyn-array i64))
+  (local-root-place (__tl_dyn-array i64))
+  (is-global-local (__tl_dyn-array bool))
+  (is-mut-param-local (__tl_dyn-array bool))
+  (mut-param-self-bit (__tl_dyn-array i64)))
+
+(defstruct ArenaFlowState
+  (loan-roots NormalizeI64s)
+  (loan-pids NormalizeI64s)
+  (loan-masks NormalizeI64s)
+  (ref-src-roots NormalizeI64s)
+  (ref-src-pids NormalizeI64s)
+  (ref-dst-roots NormalizeI64s)
+  (ref-dst-pids NormalizeI64s))
+
+(define (arena-flow-empty) : ArenaFlowState
+  (ArenaFlowState
+    (normalize-i64s)
+    (normalize-i64s)
+    (normalize-i64s)
+    (normalize-i64s)
+    (normalize-i64s)
+    (normalize-i64s)
+    (normalize-i64s)))
+
+(define (arena-i64s-clone [src : (& src NormalizeI64s)]) : NormalizeI64s
+  (let
+    [n : i64 src.len]
+    [items : (__tl_dyn-array i64) (__tl_make-array i64 n)]
+    [i : i64 0]
+    (while (< i n)
+      (set! (array-ref items i) (array-ref src.items i))
+      (set! i (+ i 1)))
+    (NormalizeI64s items n)))
+
+(define (arena-flow-clone [src : (& src ArenaFlowState)]) : ArenaFlowState
+  (ArenaFlowState
+    (arena-i64s-clone (& src.loan-roots))
+    (arena-i64s-clone (& src.loan-pids))
+    (arena-i64s-clone (& src.loan-masks))
+    (arena-i64s-clone (& src.ref-src-roots))
+    (arena-i64s-clone (& src.ref-src-pids))
+    (arena-i64s-clone (& src.ref-dst-roots))
+    (arena-i64s-clone (& src.ref-dst-pids))))
+
+(define (arena-flow-add-loan!
+  [st : (&mut st ArenaFlowState)]
+  [root : i64]
+  [pid : i64]
+  [mask : i64]) : bool
+  (when (= mask 0) (return false))
+  (let
+    [i : i64 0]
+    (while (< i st.loan-roots.len)
+      (when
+        (and
+          (= (array-ref st.loan-roots.items i) root)
+          (= (array-ref st.loan-pids.items i) pid))
+        (let
+          [old : i64 (array-ref st.loan-masks.items i)]
+          [next : i64 (bit-or old mask)]
+          (if (= next old)
+            (return false)
+            (begin
+              (set! (array-ref st.loan-masks.items i) next)
+              (return true)))))
+      (set! i (+ i 1)))
+    (normalize-i64s-push! (&mut st.loan-roots) root)
+    (normalize-i64s-push! (&mut st.loan-pids) pid)
+    (normalize-i64s-push! (&mut st.loan-masks) mask)
+    true))
+
+(define (arena-flow-add-ref!
+  [st : (&mut st ArenaFlowState)]
+  [sr : i64]
+  [sp : i64]
+  [dr : i64]
+  [dp : i64]) : bool
+  (let
+    [i : i64 0]
+    [count : i64 0]
+    (while (< i st.ref-src-roots.len)
+      (when
+        (and
+          (= (array-ref st.ref-src-roots.items i) sr)
+          (= (array-ref st.ref-src-pids.items i) sp))
+        (when
+          (and
+            (= (array-ref st.ref-dst-roots.items i) dr)
+            (= (array-ref st.ref-dst-pids.items i) dp))
+          (return false))
+        (set! count (+ count 1)))
+      (set! i (+ i 1)))
+    (when (>= count 32) (return false))
+    (normalize-i64s-push! (&mut st.ref-src-roots) sr)
+    (normalize-i64s-push! (&mut st.ref-src-pids) sp)
+    (normalize-i64s-push! (&mut st.ref-dst-roots) dr)
+    (normalize-i64s-push! (&mut st.ref-dst-pids) dp)
+    true))
+
+(define (arena-flow-join!
+  [dst : (&mut dst ArenaFlowState)]
+  [src : (& src ArenaFlowState)]) : bool
+  (let
+    [changed : bool false]
+    [i : i64 0]
+    (while (< i src.loan-roots.len)
+      (when
+        (arena-flow-add-loan!
+          dst
+          (array-ref src.loan-roots.items i)
+          (array-ref src.loan-pids.items i)
+          (array-ref src.loan-masks.items i))
+        (set! changed true))
+      (set! i (+ i 1)))
+    (set! i 0)
+    (while (< i src.ref-src-roots.len)
+      (when
+        (arena-flow-add-ref!
+          dst
+          (array-ref src.ref-src-roots.items i)
+          (array-ref src.ref-src-pids.items i)
+          (array-ref src.ref-dst-roots.items i)
+          (array-ref src.ref-dst-pids.items i))
+        (set! changed true))
+      (set! i (+ i 1)))
+    changed))
+
+(define (arena-flow-put-loan!
+  [st : (&mut st ArenaFlowState)]
+  [root : i64]
+  [pid : i64]
+  [mask : i64]) : unit
+  (let
+    [_ : bool (arena-flow-add-loan! st root pid mask)]
+    unit))
+
+(define (arena-flow-put-ref!
+  [st : (&mut st ArenaFlowState)]
+  [sr : i64]
+  [sp : i64]
+  [dr : i64]
+  [dp : i64]) : unit
+  (let
+    [_ : bool (arena-flow-add-ref! st sr sp dr dp)]
+    unit))
+
+(define (arena-flow-read-loans
+  [paths : (& paths ArenaPathTable)]
+  [st : (& st ArenaFlowState)]
+  [root : i64]
+  [pid : i64]
+  [can-hold-bare? : bool]) : i64
+  (let
+    [mask : i64 0]
+    [i : i64 0]
+    (while (< i st.loan-roots.len)
+      (when
+        (= (array-ref st.loan-roots.items i) root)
+        (let
+          [p : i64 (array-ref st.loan-pids.items i)]
+          (when
+            (or
+              (arena-path-prefix? paths pid p)
+              (and can-hold-bare? (arena-path-prefix? paths p pid)))
+            (set! mask (bit-or mask (array-ref st.loan-masks.items i))))))
+      (set! i (+ i 1)))
+    mask))
+
+(define (arena-flow-clear-subtree!
+  [paths : (& paths ArenaPathTable)]
+  [st : (&mut st ArenaFlowState)]
+  [root : i64]
+  [pid : i64]) : unit
+  (let
+    [i : i64 0]
+    (while (< i st.loan-roots.len)
+      (if (and
+        (= (array-ref st.loan-roots.items i) root)
+        (arena-path-prefix? paths pid (array-ref st.loan-pids.items i)))
+        (let
+          [last : i64 (- st.loan-roots.len 1)]
+          (set!
+            (array-ref st.loan-roots.items i)
+            (array-ref st.loan-roots.items last))
+          (set!
+            (array-ref st.loan-pids.items i)
+            (array-ref st.loan-pids.items last))
+          (set!
+            (array-ref st.loan-masks.items i)
+            (array-ref st.loan-masks.items last))
+          (set! st.loan-roots.len last)
+          (set! st.loan-pids.len last)
+          (set! st.loan-masks.len last))
+        (set! i (+ i 1))))))
+
+(define (arena-flow-clear-refs-subtree!
+  [paths : (& paths ArenaPathTable)]
+  [st : (&mut st ArenaFlowState)]
+  [root : i64]
+  [pid : i64]) : unit
+  (let
+    [i : i64 0]
+    (while (< i st.ref-src-roots.len)
+      (if (and
+        (= (array-ref st.ref-src-roots.items i) root)
+        (arena-path-prefix? paths pid (array-ref st.ref-src-pids.items i)))
+        (let
+          [last : i64 (- st.ref-src-roots.len 1)]
+          (set!
+            (array-ref st.ref-src-roots.items i)
+            (array-ref st.ref-src-roots.items last))
+          (set!
+            (array-ref st.ref-src-pids.items i)
+            (array-ref st.ref-src-pids.items last))
+          (set!
+            (array-ref st.ref-dst-roots.items i)
+            (array-ref st.ref-dst-roots.items last))
+          (set!
+            (array-ref st.ref-dst-pids.items i)
+            (array-ref st.ref-dst-pids.items last))
+          (set! st.ref-src-roots.len last)
+          (set! st.ref-src-pids.len last)
+          (set! st.ref-dst-roots.len last)
+          (set! st.ref-dst-pids.len last))
+        (set! i (+ i 1))))))
+
+;; Typed type record of `(root, anc)` by walking `OwnershipNormalizeProduct`
+;; shapes from `root`'s place type; -1 if any step lacks a product shape.
+(define (arena-type-at-path
+  [state : (& state NormalizeState)]
+  [ctx : (& ctx ArenaLoanCtx)]
+  [paths : (& paths ArenaPathTable)]
+  [root : i64]
+  [anc : i64]) : i64
+  (when
+    (or (< root 0) (>= root (array-length ctx.local-root-place)))
+    (return -1))
+  (let
+    [rp : i64 (array-ref ctx.local-root-place root)]
+    [rec : i64 (normalize-place-typed-record state rp)]
+    [depth : i64 (array-ref paths.depths.items anc)]
+    [d : i64 0]
+    (while (and (>= rec 0) (< d depth))
+      (if (< rec (array-length state.classes))
+        (let
+          [key : i64 (array-ref state.classes rec).key]
+          [f : i64 (arena-path-field-at paths anc d)]
+          (if (and
+            (>= key 0)
+            (< key (array-length state.products))
+            (>= f 0)
+            (< f (array-length (array-ref state.products key).fields)))
+            (set! rec (array-ref (array-ref state.products key).fields f))
+            (set! rec -1)))
+        (set! rec -1))
+      (set! d (+ d 1)))
+    rec))
+
+;; Expand any strict ancestor prefix `(root, anc)` of `(root, pid)` using
+;; `OwnershipNormalizeProduct` so sibling fields retain their loan while `pid`
+;; is strong-updated. Unshaped containers keep their ancestor prefix (sound).
+(define (arena-flow-expand-ancestors!
+  [state : (& state NormalizeState)]
+  [ctx : (& ctx ArenaLoanCtx)]
+  [paths : (&mut paths ArenaPathTable)]
+  [st : (&mut st ArenaFlowState)]
+  [root : i64]
+  [pid : i64]) : unit
+  (when (= pid 0) (return unit))
+  (let
+    [expanded? : bool true]
+    (while expanded?
+      (set! expanded? false)
+      (let
+        [i : i64 0]
+        (while (and (not expanded?) (< i st.loan-roots.len))
+          (when
+            (and
+              (= (array-ref st.loan-roots.items i) root)
+              (!= (array-ref st.loan-pids.items i) pid)
+              (arena-path-prefix? paths (array-ref st.loan-pids.items i) pid))
+            (let
+              [anc : i64 (array-ref st.loan-pids.items i)]
+              [mask : i64 (array-ref st.loan-masks.items i)]
+              [rec : i64 (arena-type-at-path state ctx paths root anc)]
+              [key : i64
+                (if (and (>= rec 0) (< rec (array-length state.classes)))
+                  (array-ref state.classes rec).key
+                  -1)]
+              (when
+                (and
+                  (>= key 0)
+                  (< key (array-length state.products))
+                  (> (array-length (array-ref state.products key).fields) 0))
+                (let
+                  [anc-depth : i64 (array-ref paths.depths.items anc)]
+                  [pid-depth : i64 (array-ref paths.depths.items pid)]
+                  [next-f : i64 (arena-path-field-at paths pid anc-depth)]
+                  [fcount : i64
+                    (array-length (array-ref state.products key).fields)]
+                  [last : i64 (- st.loan-roots.len 1)]
+                  [f : i64 0]
+                  (set!
+                    (array-ref st.loan-roots.items i)
+                    (array-ref st.loan-roots.items last))
+                  (set!
+                    (array-ref st.loan-pids.items i)
+                    (array-ref st.loan-pids.items last))
+                  (set!
+                    (array-ref st.loan-masks.items i)
+                    (array-ref st.loan-masks.items last))
+                  (set! st.loan-roots.len last)
+                  (set! st.loan-pids.len last)
+                  (set! st.loan-masks.len last)
+                  (while (< f fcount)
+                    (if (!= f next-f)
+                      (when
+                        (>
+                          (bit-and
+                            (normalize-record-arena-flags
+                              state
+                              (array-ref
+                                (array-ref state.products key).fields
+                                f))
+                            2)
+                          0)
+                        (arena-flow-put-loan!
+                          st
+                          root
+                          (arena-path-child! paths anc f)
+                          mask))
+                      (when
+                        (< (+ anc-depth 1) pid-depth)
+                        (arena-flow-put-loan!
+                          st
+                          root
+                          (arena-path-child! paths anc next-f)
+                          mask)))
+                    (set! f (+ f 1)))
+                  (set! expanded? true)))))
+          (set! i (+ i 1)))))))
+
+(define (arena-flow-extract-subtree!
+  [paths : (&mut paths ArenaPathTable)]
+  [st : (& st ArenaFlowState)]
+  [root : i64]
+  [pid : i64]
+  [can-hold-bare? : bool]
+  [out-pids : (&mut out-pids NormalizeI64s)]
+  [out-masks : (&mut out-masks NormalizeI64s)]) : unit
+  (let
+    [i : i64 0]
+    (while (< i st.loan-roots.len)
+      (when
+        (= (array-ref st.loan-roots.items i) root)
+        (let
+          [p : i64 (array-ref st.loan-pids.items i)]
+          [m : i64 (array-ref st.loan-masks.items i)]
+          (cond
+            [(arena-path-prefix? paths pid p)
+              (normalize-i64s-push!
+                out-pids
+                (arena-path-strip-prefix! paths pid p))
+              (normalize-i64s-push! out-masks m)]
+            [(and can-hold-bare? (arena-path-prefix? paths p pid))
+              (normalize-i64s-push! out-pids 0)
+              (normalize-i64s-push! out-masks m)]
+            [else unit])))
+      (set! i (+ i 1)))))
+
+(define (arena-flow-extract-refs!
+  [paths : (&mut paths ArenaPathTable)]
+  [st : (& st ArenaFlowState)]
+  [root : i64]
+  [pid : i64]
+  [out-sp : (&mut out-sp NormalizeI64s)]
+  [out-dr : (&mut out-dr NormalizeI64s)]
+  [out-dp : (&mut out-dp NormalizeI64s)]) : unit
+  (let
+    [i : i64 0]
+    (while (< i st.ref-src-roots.len)
+      (when
+        (= (array-ref st.ref-src-roots.items i) root)
+        (let
+          [sp : i64 (array-ref st.ref-src-pids.items i)]
+          [dr : i64 (array-ref st.ref-dst-roots.items i)]
+          [dp : i64 (array-ref st.ref-dst-pids.items i)]
+          (cond
+            [(arena-path-prefix? paths pid sp)
+              (normalize-i64s-push!
+                out-sp
+                (arena-path-strip-prefix! paths pid sp))
+              (normalize-i64s-push! out-dr dr)
+              (normalize-i64s-push! out-dp dp)]
+            [(arena-path-prefix? paths sp pid)
+              (normalize-i64s-push! out-sp 0)
+              (normalize-i64s-push! out-dr dr)
+              (normalize-i64s-push! out-dp dp)]
+            [else unit])))
+      (set! i (+ i 1)))))
+
+(define (arena-collect-refs!
+  [paths : (& paths ArenaPathTable)]
+  [st : (& st ArenaFlowState)]
+  [rr : i64]
+  [rp : i64]
+  [out-dr : (&mut out-dr NormalizeI64s)]
+  [out-dp : (&mut out-dp NormalizeI64s)]) : bool
+  (let
+    [matched? : bool false]
+    [j : i64 0]
+    (while (< j st.ref-src-roots.len)
+      (when
+        (and
+          (= (array-ref st.ref-src-roots.items j) rr)
+          (or
+            (arena-path-prefix? paths (array-ref st.ref-src-pids.items j) rp)
+            (arena-path-prefix? paths rp (array-ref st.ref-src-pids.items j))))
+        (normalize-i64s-push! out-dr (array-ref st.ref-dst-roots.items j))
+        (normalize-i64s-push! out-dp (array-ref st.ref-dst-pids.items j))
+        (set! matched? true))
+      (set! j (+ j 1)))
+    matched?))
+
+(define (arena-alloc-mut-bit! [next-mask : (&mut next-mask i64)]) : i64
+  (let
+    [cur : i64 (deref next-mask)]
+    (if (and (> cur 0) (<= cur 4611686018427387904))
+      (begin
+        (set!
+          (deref next-mask)
+          (if (= cur 4611686018427387904)
+            0
+            (* cur 2)))
+        cur)
+      1)))
+
+(define (arena-resolve-place!
+  [state : (& state NormalizeState)]
+  [ctx : (& ctx ArenaLoanCtx)]
+  [paths : (&mut paths ArenaPathTable)]
+  [st : (& st ArenaFlowState)]
+  [place : i64]
+  [out-roots : (&mut out-roots NormalizeI64s)]
+  [out-pids : (&mut out-pids NormalizeI64s)]
+  [depth : i64]) : bool
+  (when (or (> depth 8) (< place 0) (>= place state.place-count)) (return true))
+  (let
+    [root-place : i64 (normalize-place-root state place)]
+    [pid : i64 (array-ref ctx.place-pid place)]
+    [deref-of : i64 (array-ref state.place-deref root-place)]
+    (if (< deref-of 0)
+      (begin
+        (normalize-i64s-push! out-roots (array-ref ctx.place-local place))
+        (normalize-i64s-push! out-pids pid)
+        false)
+      (let
+        [sub-r : NormalizeI64s (normalize-i64s)]
+        [sub-p : NormalizeI64s (normalize-i64s)]
+        [sub-unknown? : bool
+          (arena-resolve-place!
+            state
+            ctx
+            paths
+            st
+            deref-of
+            (&mut sub-r)
+            (&mut sub-p)
+            (+ depth 1))]
+        (if (= (normalize-reference-kind state deref-of) 0)
+          (let
+            [i : i64 0]
+            (while (< i sub-r.len)
+              (normalize-i64s-push! out-roots (array-ref sub-r.items i))
+              (normalize-i64s-push!
+                out-pids
+                (arena-path-concat! paths (array-ref sub-p.items i) pid))
+              (set! i (+ i 1)))
+            sub-unknown?)
+          (let
+            [unknown? : bool sub-unknown?]
+            [i : i64 0]
+            (when (= sub-r.len 0) (set! unknown? true))
+            (while (< i sub-r.len)
+              (let
+                [dr : NormalizeI64s (normalize-i64s)]
+                [dp : NormalizeI64s (normalize-i64s)]
+                [matched? : bool
+                  (arena-collect-refs!
+                    paths
+                    st
+                    (array-ref sub-r.items i)
+                    (array-ref sub-p.items i)
+                    (&mut dr)
+                    (&mut dp))]
+                [j : i64 0]
+                (while (< j dr.len)
+                  (normalize-i64s-push! out-roots (array-ref dr.items j))
+                  (normalize-i64s-push!
+                    out-pids
+                    (arena-path-concat! paths (array-ref dp.items j) pid))
+                  (set! j (+ j 1)))
+                (unless matched? (set! unknown? true)))
+              (set! i (+ i 1)))
+            unknown?))))))
+
+(define (arena-loan-store-forbidden?
+  [ctx : (& ctx ArenaLoanCtx)]
+  [target-root : i64]
+  [loans : i64]) : bool
+  (if (= loans 0)
+    false
+    (cond
+      [(and
+          (>= target-root 0)
+          (< target-root (array-length ctx.is-global-local))
+          (array-ref ctx.is-global-local target-root))
+        true]
+      [(and
+          (>= target-root 0)
+          (< target-root (array-length ctx.is-mut-param-local))
+          (array-ref ctx.is-mut-param-local target-root))
+        (let
+          [self-bit : i64 (array-ref ctx.mut-param-self-bit target-root)]
+          (not (and (> self-bit 0) (= loans self-bit))))]
+      [else false])))
+
+(define (arena-escape-failure [source : (& source own.OwnershipSource)])
+  (:cold) : NormalizeUnit
+  (Err
+    (box
+      (OwnershipNormalizeFailure.Escaped
+        (OwnershipEscapeDiagnostic
+          -1
+          false
+          false
+          4
+          (own.OwnershipSource
+            (own.ownership-path-copy (& source.path))
+            source.line
+            source.column
+            source.expansion)
+          (own.OwnershipSource
+            (own.ownership-path-copy (& source.path))
+            source.line
+            source.column
+            source.expansion))))))
+
+(define (arena-apply-strong!
+  [state : (& state NormalizeState)]
+  [ctx : (& ctx ArenaLoanCtx)]
+  [paths : (&mut paths ArenaPathTable)]
+  [st : (&mut st ArenaFlowState)]
+  [dst-root : i64]
+  [dst-pid : i64]
+  [sub-pids : (& sub-pids NormalizeI64s)]
+  [sub-masks : (& sub-masks NormalizeI64s)]
+  [ref-sp : (& ref-sp NormalizeI64s)]
+  [ref-dr : (& ref-dr NormalizeI64s)]
+  [ref-dp : (& ref-dp NormalizeI64s)]) : unit
+  (arena-flow-expand-ancestors! state ctx paths st dst-root dst-pid)
+  (arena-flow-clear-subtree! paths st dst-root dst-pid)
+  (arena-flow-clear-refs-subtree! paths st dst-root dst-pid)
+  (let
+    [i : i64 0]
+    (while (< i sub-pids.len)
+      (arena-flow-put-loan!
+        st
+        dst-root
+        (arena-path-concat! paths dst-pid (array-ref sub-pids.items i))
+        (array-ref sub-masks.items i))
+      (set! i (+ i 1)))
+    (set! i 0)
+    (while (< i ref-sp.len)
+      (arena-flow-put-ref!
+        st
+        dst-root
+        (arena-path-concat! paths dst-pid (array-ref ref-sp.items i))
+        (array-ref ref-dr.items i)
+        (array-ref ref-dp.items i))
+      (set! i (+ i 1)))))
+
+(define (arena-exec-step!
+  [state : (& state NormalizeState)]
+  [ctx : (& ctx ArenaLoanCtx)]
+  [paths : (&mut paths ArenaPathTable)]
+  [st : (&mut st ArenaFlowState)]
+  [ev : i64]
+  [check? : bool]) : NormalizeUnit
+  (let
+    [kind : i64 (array-ref state.arena-events.kinds.items ev)]
+    [arg-a : i64 (array-ref state.arena-events.arg-a.items ev)]
+    [arg-b : i64 (array-ref state.arena-events.arg-b.items ev)]
+    [arg-c : i64 (array-ref state.arena-events.arg-c.items ev)]
+    [arg-d : i64 (array-ref state.arena-events.arg-d.items ev)]
+    [source : (& state own.OwnershipSource)
+      (& (array-ref state.arena-events.sources ev))]
+    (cond
+      ;; 0 = Transfer: src -> dst
+      [(= kind 0)
+        (let
+          [indexed? : bool (= arg-d 1)]
+          [src-r : NormalizeI64s (normalize-i64s)]
+          [src-p : NormalizeI64s (normalize-i64s)]
+          [unknown-src? : bool
+            (arena-resolve-place!
+              state
+              ctx
+              paths
+              st
+              arg-a
+              (&mut src-r)
+              (&mut src-p)
+              0)]
+          [sub-p : NormalizeI64s (normalize-i64s)]
+          [sub-m : NormalizeI64s (normalize-i64s)]
+          [ref-sp : NormalizeI64s (normalize-i64s)]
+          [ref-dr : NormalizeI64s (normalize-i64s)]
+          [ref-dp : NormalizeI64s (normalize-i64s)]
+          [dst-holds-bare? : bool
+            (> (bit-and (normalize-place-arena-flags state arg-b) 2) 0)]
+          [src-holds-bare? : bool
+            (or
+              dst-holds-bare?
+              (> (bit-and (normalize-place-arena-flags state arg-a) 2) 0))]
+          [i : i64 0]
+          (when
+            (and unknown-src? src-holds-bare?)
+            (normalize-i64s-push! (&mut sub-p) 0)
+            (normalize-i64s-push! (&mut sub-m) 1))
+          (while (< i src-r.len)
+            (let
+              [sr : i64 (array-ref src-r.items i)]
+              [sp : i64 (array-ref src-p.items i)]
+              (if indexed?
+                (let
+                  [m : i64
+                    (arena-flow-read-loans paths st sr sp dst-holds-bare?)]
+                  (when
+                    (!= m 0)
+                    (normalize-i64s-push! (&mut sub-p) 0)
+                    (normalize-i64s-push! (&mut sub-m) m))
+                  (when
+                    (and
+                      (> (normalize-reference-kind state arg-a) 0)
+                      (= (normalize-reference-kind state arg-b) 0))
+                    (let
+                      [dr : NormalizeI64s (normalize-i64s)]
+                      [dp : NormalizeI64s (normalize-i64s)]
+                      [_m : bool
+                        (arena-collect-refs! paths st sr sp (&mut dr) (&mut dp))]
+                      [j : i64 0]
+                      (while (< j dr.len)
+                        (let
+                          [m2 : i64
+                            (arena-flow-read-loans
+                              paths
+                              st
+                              (array-ref dr.items j)
+                              (array-ref dp.items j)
+                              dst-holds-bare?)]
+                          (when
+                            (!= m2 0)
+                            (normalize-i64s-push! (&mut sub-p) 0)
+                            (normalize-i64s-push! (&mut sub-m) m2)))
+                        (set! j (+ j 1))))))
+                (arena-flow-extract-subtree!
+                  paths
+                  st
+                  sr
+                  sp
+                  dst-holds-bare?
+                  (&mut sub-p)
+                  (&mut sub-m)))
+              (arena-flow-extract-refs!
+                paths
+                st
+                sr
+                sp
+                (&mut ref-sp)
+                (&mut ref-dr)
+                (&mut ref-dp)))
+            (set! i (+ i 1)))
+          (let
+            [total : i64 0]
+            [dst-root : i64 (array-ref ctx.place-local arg-b)]
+            [dst-pid : i64 (array-ref ctx.place-pid arg-b)]
+            (set! i 0)
+            (while (< i sub-m.len)
+              (set! total (bit-or total (array-ref sub-m.items i)))
+              (set! i (+ i 1)))
+            (when
+              (and check? (arena-loan-store-forbidden? ctx dst-root total))
+              (return (arena-escape-failure source)))
+            (arena-apply-strong!
+              state
+              ctx
+              paths
+              st
+              dst-root
+              dst-pid
+              (& sub-p)
+              (& sub-m)
+              (& ref-sp)
+              (& ref-dr)
+              (& ref-dp))
+            (Ok unit)))]
+      ;; 1 = Borrow: target -> dst
+      [(= kind 1)
+        (let
+          [t-r : NormalizeI64s (normalize-i64s)]
+          [t-p : NormalizeI64s (normalize-i64s)]
+          [_u : bool
+            (arena-resolve-place!
+              state
+              ctx
+              paths
+              st
+              arg-a
+              (&mut t-r)
+              (&mut t-p)
+              0)]
+          [dst-root : i64 (array-ref ctx.place-local arg-b)]
+          [dst-pid : i64 (array-ref ctx.place-pid arg-b)]
+          [i : i64 0]
+          (arena-flow-clear-refs-subtree! paths st dst-root dst-pid)
+          (while (< i t-r.len)
+            (arena-flow-put-ref!
+              st
+              dst-root
+              dst-pid
+              (array-ref t-r.items i)
+              (array-ref t-p.items i))
+            (set! i (+ i 1)))
+          (Ok unit))]
+      ;; 2 = Store: val -> dst / via
+      [(= kind 2)
+        (let
+          [weak? : bool (> (bit-and arg-d 1) 0)]
+          [via-only? : bool (> (bit-and arg-d 2) 0)]
+          [raw-ignore-empty? : bool (> (bit-and arg-d 4) 0)]
+          [val-r : NormalizeI64s (normalize-i64s)]
+          [val-p : NormalizeI64s (normalize-i64s)]
+          [uval? : bool
+            (arena-resolve-place!
+              state
+              ctx
+              paths
+              st
+              arg-a
+              (&mut val-r)
+              (&mut val-p)
+              0)]
+          [sub-p : NormalizeI64s (normalize-i64s)]
+          [sub-m : NormalizeI64s (normalize-i64s)]
+          [ref-sp : NormalizeI64s (normalize-i64s)]
+          [ref-dr : NormalizeI64s (normalize-i64s)]
+          [ref-dp : NormalizeI64s (normalize-i64s)]
+          [val-holds-bare? : bool
+            (> (bit-and (normalize-place-arena-flags state arg-a) 2) 0)]
+          [total : i64 0]
+          [i : i64 0]
+          (when
+            (and uval? val-holds-bare?)
+            (normalize-i64s-push! (&mut sub-p) 0)
+            (normalize-i64s-push! (&mut sub-m) 1))
+          (while (< i val-r.len)
+            (arena-flow-extract-subtree!
+              paths
+              st
+              (array-ref val-r.items i)
+              (array-ref val-p.items i)
+              val-holds-bare?
+              (&mut sub-p)
+              (&mut sub-m))
+            (arena-flow-extract-refs!
+              paths
+              st
+              (array-ref val-r.items i)
+              (array-ref val-p.items i)
+              (&mut ref-sp)
+              (&mut ref-dr)
+              (&mut ref-dp))
+            (set! i (+ i 1)))
+          (set! i 0)
+          (while (< i sub-m.len)
+            (set! total (bit-or total (array-ref sub-m.items i)))
+            (set! i (+ i 1)))
+          (let
+            [t-r : NormalizeI64s (normalize-i64s)]
+            [t-p : NormalizeI64s (normalize-i64s)]
+            [unknown-dst? : bool
+              (if via-only?
+                (let
+                  [vr : NormalizeI64s (normalize-i64s)]
+                  [vp : NormalizeI64s (normalize-i64s)]
+                  [u1 : bool
+                    (arena-resolve-place!
+                      state
+                      ctx
+                      paths
+                      st
+                      arg-c
+                      (&mut vr)
+                      (&mut vp)
+                      0)]
+                  [vi : i64 0]
+                  [unk : bool u1]
+                  (when (= vr.len 0) (set! unk true))
+                  (while (< vi vr.len)
+                    (unless
+                      (arena-collect-refs!
+                        paths
+                        st
+                        (array-ref vr.items vi)
+                        (array-ref vp.items vi)
+                        (&mut t-r)
+                        (&mut t-p))
+                      (set! unk true))
+                    (set! vi (+ vi 1)))
+                  unk)
+                (arena-resolve-place!
+                  state
+                  ctx
+                  paths
+                  st
+                  arg-b
+                  (&mut t-r)
+                  (&mut t-p)
+                  0))]
+            (when (and (= t-r.len 0) raw-ignore-empty?) (return (Ok unit)))
+            (when
+              (and unknown-dst? (not raw-ignore-empty?) check? (!= total 0))
+              (return (arena-escape-failure source)))
+            (let
+              [can-strong? : bool
+                (and (not weak?) (not unknown-dst?) (= t-r.len 1))]
+              [ti : i64 0]
+              (while (< ti t-r.len)
+                (let
+                  [tr : i64 (array-ref t-r.items ti)]
+                  [tp : i64 (array-ref t-p.items ti)]
+                  (when
+                    (and check? (arena-loan-store-forbidden? ctx tr total))
+                    (return (arena-escape-failure source)))
+                  (if can-strong?
+                    (arena-apply-strong!
+                      state
+                      ctx
+                      paths
+                      st
+                      tr
+                      tp
+                      (& sub-p)
+                      (& sub-m)
+                      (& ref-sp)
+                      (& ref-dr)
+                      (& ref-dp))
+                    (if weak?
+                      (begin
+                        (arena-flow-put-loan! st tr tp total)
+                        (let
+                          [rj : i64 0]
+                          (while (< rj ref-dr.len)
+                            (arena-flow-put-ref!
+                              st
+                              tr
+                              tp
+                              (array-ref ref-dr.items rj)
+                              (array-ref ref-dp.items rj))
+                            (set! rj (+ rj 1)))))
+                      (let
+                        [si : i64 0]
+                        (while (< si sub-p.len)
+                          (arena-flow-put-loan!
+                            st
+                            tr
+                            (arena-path-concat!
+                              paths
+                              tp
+                              (array-ref sub-p.items si))
+                            (array-ref sub-m.items si))
+                          (set! si (+ si 1)))
+                        (set! si 0)
+                        (while (< si ref-sp.len)
+                          (arena-flow-put-ref!
+                            st
+                            tr
+                            (arena-path-concat!
+                              paths
+                              tp
+                              (array-ref ref-sp.items si))
+                            (array-ref ref-dr.items si)
+                            (array-ref ref-dp.items si))
+                          (set! si (+ si 1)))))))
+                (set! ti (+ ti 1)))
+              (Ok unit))))]
+      ;; 3 = Construct: operands[arg-a .. arg-a+arg-c] -> dst (arg-b), positional=(arg-d==1)
+      [(= kind 3)
+        (let
+          [dst-root : i64 (array-ref ctx.place-local arg-b)]
+          [dst-pid : i64 (array-ref ctx.place-pid arg-b)]
+          [positional? : bool (= arg-d 1)]
+          [i : i64 0]
+          (arena-flow-clear-subtree! paths st dst-root dst-pid)
+          (arena-flow-clear-refs-subtree! paths st dst-root dst-pid)
+          (while (< i arg-c)
+            (let
+              [op : i64
+                (array-ref state.arena-events.operands.items (+ arg-a i))]
+              [op-r : i64 (array-ref ctx.place-local op)]
+              [op-p : i64 (array-ref ctx.place-pid op)]
+              [sub-p : NormalizeI64s (normalize-i64s)]
+              [sub-m : NormalizeI64s (normalize-i64s)]
+              [ref-sp : NormalizeI64s (normalize-i64s)]
+              [ref-dr : NormalizeI64s (normalize-i64s)]
+              [ref-dp : NormalizeI64s (normalize-i64s)]
+              [op-holds-bare? : bool
+                (> (bit-and (normalize-place-arena-flags state op) 2) 0)]
+              (arena-flow-extract-subtree!
+                paths
+                st
+                op-r
+                op-p
+                op-holds-bare?
+                (&mut sub-p)
+                (&mut sub-m))
+              (arena-flow-extract-refs!
+                paths
+                st
+                op-r
+                op-p
+                (&mut ref-sp)
+                (&mut ref-dr)
+                (&mut ref-dp))
+              (if positional?
+                (let
+                  [fpid : i64 (arena-path-child! paths dst-pid i)]
+                  [j : i64 0]
+                  (while (< j sub-p.len)
+                    (arena-flow-put-loan!
+                      st
+                      dst-root
+                      (arena-path-concat! paths fpid (array-ref sub-p.items j))
+                      (array-ref sub-m.items j))
+                    (set! j (+ j 1)))
+                  (set! j 0)
+                  (while (< j ref-sp.len)
+                    (arena-flow-put-ref!
+                      st
+                      dst-root
+                      (arena-path-concat! paths fpid (array-ref ref-sp.items j))
+                      (array-ref ref-dr.items j)
+                      (array-ref ref-dp.items j))
+                    (set! j (+ j 1))))
+                (let
+                  [u : i64 0]
+                  [j : i64 0]
+                  (while (< j sub-m.len)
+                    (set! u (bit-or u (array-ref sub-m.items j)))
+                    (set! j (+ j 1)))
+                  (arena-flow-put-loan! st dst-root dst-pid u)
+                  (set! j 0)
+                  (while (< j ref-dr.len)
+                    (arena-flow-put-ref!
+                      st
+                      dst-root
+                      dst-pid
+                      (array-ref ref-dr.items j)
+                      (array-ref ref-dp.items j))
+                    (set! j (+ j 1))))))
+            (set! i (+ i 1)))
+          (Ok unit))]
+      ;; 4 = Call / Primitive / Closure
+      [else
+        (let
+          [fresh? : bool (> (bit-and arg-d 1) 0)]
+          [propagate-anyway? : bool (> (bit-and arg-d 2) 0)]
+          [ptr-ref-pass? : bool (> (bit-and arg-d 4) 0)]
+          [collapse-mut-args? : bool (> (bit-and arg-d 8) 0)]
+          [array-data-pass? : bool (> (bit-and arg-d 16) 0)]
+          [dst-root : i64 (array-ref ctx.place-local arg-b)]
+          [dst-pid : i64 (array-ref ctx.place-pid arg-b)]
+          [i : i64 0]
+          ;; A call taking `&mut local` may move loans between fields of `local`.
+          (when
+            collapse-mut-args?
+            (while (< i arg-c)
+              (let
+                [op : i64
+                  (array-ref state.arena-events.operands.items (+ arg-a i))]
+                (when
+                  (= (normalize-reference-kind state op) 2)
+                  (let
+                    [op-r : i64 (array-ref ctx.place-local op)]
+                    [op-p : i64 (array-ref ctx.place-pid op)]
+                    [tr-list : NormalizeI64s (normalize-i64s)]
+                    [tp-list : NormalizeI64s (normalize-i64s)]
+                    [_m : bool
+                      (arena-collect-refs!
+                        paths
+                        st
+                        op-r
+                        op-p
+                        (&mut tr-list)
+                        (&mut tp-list))]
+                    [j : i64 0]
+                    (while (< j tr-list.len)
+                      (let
+                        [tr : i64 (array-ref tr-list.items j)]
+                        [tp : i64 (array-ref tp-list.items j)]
+                        (when
+                          (and
+                            (>= tr 0)
+                            (< tr (array-length ctx.is-global-local))
+                            (not (array-ref ctx.is-global-local tr))
+                            (not (array-ref ctx.is-mut-param-local tr)))
+                          (let
+                            [u : i64
+                              (arena-flow-read-loans paths st tr tp true)]
+                            (arena-flow-put-loan! st tr tp u))))
+                      (set! j (+ j 1))))))
+              (set! i (+ i 1))))
+          (arena-flow-clear-subtree! paths st dst-root dst-pid)
+          (arena-flow-clear-refs-subtree! paths st dst-root dst-pid)
+          (when fresh? (return (Ok unit)))
+          (if (or ptr-ref-pass? array-data-pass?)
+            (when
+              (> arg-c 0)
+              (let
+                [op0 : i64 (array-ref state.arena-events.operands.items arg-a)]
+                [op0-r : i64 (array-ref ctx.place-local op0)]
+                [op0-p : i64 (array-ref ctx.place-pid op0)]
+                [ref-sp : NormalizeI64s (normalize-i64s)]
+                [ref-dr : NormalizeI64s (normalize-i64s)]
+                [ref-dp : NormalizeI64s (normalize-i64s)]
+                (arena-flow-extract-refs!
+                  paths
+                  st
+                  op0-r
+                  op0-p
+                  (&mut ref-sp)
+                  (&mut ref-dr)
+                  (&mut ref-dp))
+                (if (> ref-dr.len 0)
+                  (let
+                    [j : i64 0]
+                    (while (< j ref-dr.len)
+                      (arena-flow-put-ref!
+                        st
+                        dst-root
+                        dst-pid
+                        (array-ref ref-dr.items j)
+                        (array-ref ref-dp.items j))
+                      (set! j (+ j 1))))
+                  (when
+                    (and
+                      array-data-pass?
+                      (= (normalize-reference-kind state op0) 0))
+                    (let
+                      [tr : NormalizeI64s (normalize-i64s)]
+                      [tp : NormalizeI64s (normalize-i64s)]
+                      [_u : bool
+                        (arena-resolve-place!
+                          state
+                          ctx
+                          paths
+                          st
+                          op0
+                          (&mut tr)
+                          (&mut tp)
+                          0)]
+                      [j : i64 0]
+                      (while (< j tr.len)
+                        (arena-flow-put-ref!
+                          st
+                          dst-root
+                          dst-pid
+                          (array-ref tr.items j)
+                          (array-ref tp.items j))
+                        (set! j (+ j 1))))))))
+            (let
+              [dst-holds? : bool
+                (or
+                  propagate-anyway?
+                  (> (bit-and (normalize-place-arena-flags state arg-b) 2) 0))]
+              [dst-ref? : bool (> (normalize-reference-kind state arg-b) 0)]
+              (when
+                dst-holds?
+                (let
+                  [u : i64 0]
+                  (set! i 0)
+                  (while (< i arg-c)
+                    (let
+                      [op : i64
+                        (array-ref
+                          state.arena-events.operands.items
+                          (+ arg-a i))]
+                      [op-r : i64 (array-ref ctx.place-local op)]
+                      [op-p : i64 (array-ref ctx.place-pid op)]
+                      [op-holds? : bool
+                        (> (bit-and (normalize-place-arena-flags state op) 2) 0)]
+                      [op-ref-holds? : bool
+                        (normalize-record-reaches-bare-arena?
+                          state
+                          (normalize-place-typed-record state op))]
+                      [dr : NormalizeI64s (normalize-i64s)]
+                      [dp : NormalizeI64s (normalize-i64s)]
+                      [_m : bool
+                        (arena-collect-refs!
+                          paths
+                          st
+                          op-r
+                          op-p
+                          (&mut dr)
+                          (&mut dp))]
+                      [j : i64 0]
+                      (set!
+                        u
+                        (bit-or
+                          u
+                          (arena-flow-read-loans paths st op-r op-p op-holds?)))
+                      (while (< j dr.len)
+                        (set!
+                          u
+                          (bit-or
+                            u
+                            (arena-flow-read-loans
+                              paths
+                              st
+                              (array-ref dr.items j)
+                              (array-ref dp.items j)
+                              op-ref-holds?)))
+                        (set! j (+ j 1))))
+                    (set! i (+ i 1)))
+                  (arena-flow-put-loan! st dst-root dst-pid u)))
+              (when
+                dst-ref?
+                (set! i 0)
+                (while (< i arg-c)
+                  (let
+                    [op : i64
+                      (array-ref state.arena-events.operands.items (+ arg-a i))]
+                    [op-r : i64 (array-ref ctx.place-local op)]
+                    [op-p : i64 (array-ref ctx.place-pid op)]
+                    [ref-sp : NormalizeI64s (normalize-i64s)]
+                    [ref-dr : NormalizeI64s (normalize-i64s)]
+                    [ref-dp : NormalizeI64s (normalize-i64s)]
+                    [j : i64 0]
+                    (arena-flow-extract-refs!
+                      paths
+                      st
+                      op-r
+                      op-p
+                      (&mut ref-sp)
+                      (&mut ref-dr)
+                      (&mut ref-dp))
+                    (while (< j ref-dr.len)
+                      (arena-flow-put-ref!
+                        st
+                        dst-root
+                        dst-pid
+                        (array-ref ref-dr.items j)
+                        (array-ref ref-dp.items j))
+                      (set! j (+ j 1))))
+                  (set! i (+ i 1))))))
+          (Ok unit))])))
+
+(define (arena-propagate-edge!
+  [succ : i64]
+  [cur : (& cur ArenaFlowState)]
+  [in-states : (&mut in-states (__tl_dyn-array ArenaFlowState))]
+  [reached : (&mut reached (__tl_dyn-array bool))]
+  [queued : (&mut queued (__tl_dyn-array bool))]
+  [worklist : (&mut worklist NormalizeI64s)]) : unit
+  (when
+    (and (>= succ 0) (< succ (array-length reached)))
+    (if (not (array-ref reached succ))
+      (begin
+        (set! (array-ref reached succ) true)
+        (set! (array-ref in-states succ) (arena-flow-clone cur))
+        (unless
+          (array-ref queued succ)
+          (set! (array-ref queued succ) true)
+          (normalize-i64s-push! worklist succ)))
+      (when
+        (arena-flow-join! (&mut (array-ref in-states succ)) cur)
+        (unless
+          (array-ref queued succ)
+          (set! (array-ref queued succ) true)
+          (normalize-i64s-push! worklist succ))))))
+
+(define (normalize-check-bare-arena-loans!
+  [state : (&mut state NormalizeState)]) : NormalizeUnit
+  (when
+    (or (not state.track-bare-arena?) (= state.arena-events.blocks.len 0))
+    (return (Ok unit)))
+  (let
+    [paths : ArenaPathTable (arena-path-table-new)]
+    [place-count : i64 state.place-count]
+    [local-count : i64 state.local-count]
+    [block-count : i64 state.block-count]
+    [event-count : i64 state.arena-events.blocks.len]
+    [place-local : (__tl_dyn-array i64) (__tl_make-array i64 place-count)]
+    [place-pid : (__tl_dyn-array i64) (__tl_make-array i64 place-count)]
+    [local-root-place : (__tl_dyn-array i64)
+      (normalize-filled-i64s local-count -1)]
+    ;; Count captured references to give each a virtual referent local.
+    [cap-refs : i64 0]
+    [bi : i64 0]
+    (while (< bi state.binder-count)
+      (when
+        (and
+          (array-ref state.binders bi).parameter?
+          (= (array-ref state.binders bi).owner 8)
+          (>
+            (normalize-reference-kind state (array-ref state.binders bi).place)
+            0))
+        (set! cap-refs (+ cap-refs 1)))
+      (set! bi (+ bi 1)))
+    (let
+      [total-locals : i64 (+ local-count cap-refs)]
+      [is-global : (__tl_dyn-array bool) (__tl_make-array bool total-locals)]
+      [is-mut-param : (__tl_dyn-array bool) (__tl_make-array bool total-locals)]
+      [mut-self-bit : (__tl_dyn-array i64) (__tl_make-array i64 total-locals)]
+      [entry-state : ArenaFlowState (arena-flow-empty)]
+      [next-mut-mask : i64 2]
+      [p : i64 0]
+      ;; Precompute (local, interned field-path) for every place.
+      (while (< p place-count)
+        (let
+          [loc : i64 (array-ref state.body.places p).local.index]
+          [rev : NormalizeI64s (normalize-i64s)]
+          [cur : i64 p]
+          [pid : i64 0]
+          (set! (array-ref place-local p) loc)
+          (match (& (array-ref state.body.places p).projection)
+            [(own.OwnershipProjection.Root)
+              (when
+                (and (>= loc 0) (< loc local-count))
+                (set! (array-ref local-root-place loc) p))]
+            [_
+              (let
+                [walking? : bool true]
+                (while walking?
+                  (match (& (array-ref state.body.places cur).projection)
+                    [(own.OwnershipProjection.Field parent ordinal)
+                      (normalize-i64s-push! (&mut rev) ordinal)
+                      (set! cur parent.index)]
+                    [(own.OwnershipProjection.Root) (set! walking? false)])))
+              (let
+                [ri : i64 (- rev.len 1)]
+                (while (>= ri 0)
+                  (set!
+                    pid
+                    (arena-path-child!
+                      (&mut paths)
+                      pid
+                      (array-ref rev.items ri)))
+                  (set! ri (- ri 1))))])
+          (set! (array-ref place-pid p) pid))
+        (set! p (+ p 1)))
+      ;; Mark global locals.
+      (let
+        [gi : i64 0]
+        (while (< gi (array-length state.global-locals))
+          (let
+            [gl : i64 (array-ref state.global-locals gi)]
+            (when
+              (and (>= gl 0) (< gl total-locals))
+              (set! (array-ref is-global gl) true)))
+          (set! gi (+ gi 1))))
+      ;; Seed parameter referents (& and &mut parameters).
+      (let
+        [ri : i64 0]
+        (while (< ri (array-length state.referent-places))
+          (let
+            [ref-place : i64 (array-ref state.referent-binders ri)]
+            [referent : i64 (array-ref state.referent-places ri)]
+            [ref-local : i64 (array-ref place-local ref-place)]
+            [referent-local : i64 (array-ref place-local referent)]
+            [kind : i64 (normalize-reference-kind state ref-place)]
+            [holds? : bool
+              (normalize-record-reaches-bare-arena?
+                state
+                (normalize-place-typed-record state referent))]
+            (arena-flow-put-ref!
+              (&mut entry-state)
+              ref-local
+              0
+              referent-local
+              0)
+            (if (= kind 2)
+              (begin
+                (set! (array-ref is-mut-param referent-local) true)
+                (when
+                  holds?
+                  (let
+                    [bit : i64 (arena-alloc-mut-bit! (&mut next-mut-mask))]
+                    (when
+                      (> bit 1)
+                      (set! (array-ref mut-self-bit referent-local) bit))
+                    (arena-flow-put-loan!
+                      (&mut entry-state)
+                      referent-local
+                      0
+                      bit))))
+              (when
+                holds?
+                (arena-flow-put-loan! (&mut entry-state) referent-local 0 1))))
+          (set! ri (+ ri 1))))
+      ;; Seed by-value parameters/captures and captured references.
+      (let
+        [next-vlocal : i64 local-count]
+        (set! bi 0)
+        (while (< bi state.binder-count)
+          (when
+            (array-ref state.binders bi).parameter?
+            (let
+              [bp : i64 (array-ref state.binders bi).place]
+              [bl : i64 (array-ref place-local bp)]
+              [rec : i64 (normalize-place-typed-record state bp)]
+              [flags : i64 (normalize-record-arena-flags state rec)]
+              [ref-kind : i64 (normalize-reference-kind state bp)]
+              (when
+                (> (bit-and flags 2) 0)
+                (arena-flow-put-loan! (&mut entry-state) bl 0 1))
+              (when
+                (and (= (array-ref state.binders bi).owner 8) (> ref-kind 0))
+                (let
+                  [vl : i64 next-vlocal]
+                  [holds? : bool
+                    (normalize-record-reaches-bare-arena? state rec)]
+                  (set! next-vlocal (+ next-vlocal 1))
+                  (arena-flow-put-ref! (&mut entry-state) bl 0 vl 0)
+                  (if (= ref-kind 2)
+                    (begin
+                      (set! (array-ref is-mut-param vl) true)
+                      (when
+                        holds?
+                        (let
+                          [bit : i64
+                            (arena-alloc-mut-bit! (&mut next-mut-mask))]
+                          (when
+                            (> bit 1)
+                            (set! (array-ref mut-self-bit vl) bit))
+                          (arena-flow-put-loan! (&mut entry-state) vl 0 bit))))
+                    (when
+                      holds?
+                      (arena-flow-put-loan! (&mut entry-state) vl 0 1)))))))
+          (set! bi (+ bi 1))))
+      ;; Group recorded events by CFG block in exact intra-block order.
+      (let
+        [ctx : ArenaLoanCtx
+          (ArenaLoanCtx
+            place-local
+            place-pid
+            local-root-place
+            is-global
+            is-mut-param
+            mut-self-bit)]
+        [counts : (__tl_dyn-array i64) (__tl_make-array i64 block-count)]
+        [starts : (__tl_dyn-array i64) (__tl_make-array i64 (+ block-count 1))]
+        [cursors : (__tl_dyn-array i64) (__tl_make-array i64 block-count)]
+        [block-events : (__tl_dyn-array i64) (__tl_make-array i64 event-count)]
+        [ei : i64 0]
+        [b : i64 0]
+        (while (< ei event-count)
+          (let
+            [eb : i64 (array-ref state.arena-events.blocks.items ei)]
+            (when
+              (and (>= eb 0) (< eb block-count))
+              (set! (array-ref counts eb) (+ (array-ref counts eb) 1))))
+          (set! ei (+ ei 1)))
+        (let
+          [acc : i64 0]
+          (while (< b block-count)
+            (set! (array-ref starts b) acc)
+            (set! (array-ref cursors b) acc)
+            (set! acc (+ acc (array-ref counts b)))
+            (set! b (+ b 1)))
+          (set! (array-ref starts block-count) acc))
+        (set! ei 0)
+        (while (< ei event-count)
+          (let
+            [eb : i64 (array-ref state.arena-events.blocks.items ei)]
+            (when
+              (and (>= eb 0) (< eb block-count))
+              (let
+                [pos : i64 (array-ref cursors eb)]
+                (set! (array-ref block-events pos) ei)
+                (set! (array-ref cursors eb) (+ pos 1)))))
+          (set! ei (+ ei 1)))
+        ;; Monotone worklist fixed-point over `state.body.blocks`.
+        (let
+          [in-states : (__tl_dyn-array ArenaFlowState)
+            (__tl_make-array ArenaFlowState block-count)]
+          [reached : (__tl_dyn-array bool) (__tl_make-array bool block-count)]
+          [queued : (__tl_dyn-array bool) (__tl_make-array bool block-count)]
+          [worklist : NormalizeI64s (normalize-i64s)]
+          [head : i64 0]
+          [iters : i64 0]
+          [max-iters : i64 (+ 64 (* 64 block-count))]
+          [entry : i64 state.body.entry.index]
+          (set! b 0)
+          (while (< b block-count)
+            (set! (array-ref in-states b) (arena-flow-empty))
+            (set! b (+ b 1)))
+          (when
+            (and (>= entry 0) (< entry block-count))
+            (set! (array-ref reached entry) true)
+            (set! (array-ref in-states entry) entry-state)
+            (set! (array-ref queued entry) true)
+            (normalize-i64s-push! (&mut worklist) entry))
+          (while (< head worklist.len)
+            (when (>= iters max-iters) (return (normalize-unit-resource)))
+            (set! iters (+ iters 1))
+            (let
+              [cur-b : i64 (array-ref worklist.items head)]
+              [cur : ArenaFlowState
+                (arena-flow-clone (& (array-ref in-states cur-b)))]
+              [start : i64 (array-ref starts cur-b)]
+              [end : i64 (array-ref starts (+ cur-b 1))]
+              [k : i64 start]
+              (set! head (+ head 1))
+              (set! (array-ref queued cur-b) false)
+              (try (normalize-charge! state 0 (+ 1 (- end start)) 0))
+              (while (< k end)
+                (try
+                  (arena-exec-step!
+                    state
+                    (& ctx)
+                    (&mut paths)
+                    (&mut cur)
+                    (array-ref block-events k)
+                    false))
+                (set! k (+ k 1)))
+              (match (& (array-ref state.body.blocks cur-b).terminator)
+                [(own.OwnershipTerminator.Goto target)
+                  (arena-propagate-edge!
+                    target.index
+                    (& cur)
+                    (&mut in-states)
+                    (&mut reached)
+                    (&mut queued)
+                    (&mut worklist))]
+                [(own.OwnershipTerminator.Branch _ then-b else-b)
+                  (arena-propagate-edge!
+                    then-b.index
+                    (& cur)
+                    (&mut in-states)
+                    (&mut reached)
+                    (&mut queued)
+                    (&mut worklist))
+                  (arena-propagate-edge!
+                    else-b.index
+                    (& cur)
+                    (&mut in-states)
+                    (&mut reached)
+                    (&mut queued)
+                    (&mut worklist))]
+                [_ unit])))
+          ;; Deterministic verification sweep over converged block states.
+          (set! b 0)
+          (while (< b block-count)
+            (when
+              (array-ref reached b)
+              (let
+                [cur : ArenaFlowState
+                  (arena-flow-clone (& (array-ref in-states b)))]
+                [start : i64 (array-ref starts b)]
+                [end : i64 (array-ref starts (+ b 1))]
+                [k : i64 start]
+                (while (< k end)
+                  (try
+                    (arena-exec-step!
+                      state
+                      (& ctx)
+                      (&mut paths)
+                      (&mut cur)
+                      (array-ref block-events k)
+                      true))
+                  (set! k (+ k 1)))))
+            (set! b (+ b 1)))
+          (Ok unit))))))
+
 ;; `products` gives the struct and tuple shapes by class key (see
 ;; `OwnershipNormalizeProduct`); a body without projections needs none.
 (define (ownership-normalize-with-products!
@@ -20873,7 +22882,8 @@
           (seq (normalize-no-i64s) 0)
           (rep 2 (normalize-i64s))
           (rep 11 (normalize-no-i64s))
-          (rep 2 (NormalizeTable (normalize-no-i64s))))]
+          (rep 2 (NormalizeTable (normalize-no-i64s)))
+          (seq false (normalize-arena-events-empty)))]
       [lenders : OwnershipNormalizedLenders
         (try
           (ownership-normalize-walk! (&mut state) store lease root return-type))]
@@ -20883,6 +22893,7 @@
         state.limits.core
         state.limits.verify-ir?)
         [(own.OwnershipResult.Ok)
+          (try (normalize-check-bare-arena-loans! (&mut state)))
           (let
             [_charged : unit
               (let

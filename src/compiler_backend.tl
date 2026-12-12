@@ -4984,6 +4984,19 @@
           [after-div : i64 (+ index 1)]
           (match (& div-instr)
             [(BinOp div-dst div-op div-lhs div-rhs div-ty)
+              ;; Magic planning assumes a valid nonzero divisor.
+              (unless
+                (and
+                  (be_simd.compiler-backend-var-single-use?
+                    ctx.use-counts
+                    alu-dst)
+                  (be_operand.compiler-backend-branch-uses-var? div-lhs alu-dst)
+                  (be_scalar.compiler-backend-signed-literal-divmod-src-shape?
+                    ctx.type-segment-bases
+                    div-op
+                    div-rhs
+                    div-ty))
+                (return (No)))
               (let
                 [magic : String
                   (compiler-backend-divmod-polish-magic-ahead
@@ -5038,15 +5051,6 @@
                     assignments
                     offset1)]
                 (if (and
-                  (be_simd.compiler-backend-var-single-use?
-                    ctx.use-counts
-                    alu-dst)
-                  (be_operand.compiler-backend-branch-uses-var? div-lhs alu-dst)
-                  (be_scalar.compiler-backend-signed-literal-divmod-src-shape?
-                    ctx.type-segment-bases
-                    div-op
-                    div-rhs
-                    div-ty)
                   (be_scalar.compiler-backend-divmod-src-register? src)
                   (or
                     (not (string.eq div-dst-home ""))

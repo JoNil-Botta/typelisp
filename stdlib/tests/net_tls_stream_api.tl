@@ -51,4 +51,15 @@
       (tls.error-message (& (tls.CertificateRejected (verify.UntrustedChain))))
       "certificate chain has no trusted root")
     "untrusted diagnostic")
+  (test.assert-true
+    (string.eq
+      (tls.error-message
+        (& (tls.CertificateRejected (verify.UnsupportedAlgorithm))))
+      "certificate chain uses an unsupported signature algorithm")
+    "unsupported algorithm diagnostic")
+  (test.assert-true
+    (string.eq
+      (tls.error-message (& (tls.CertificateRejected (verify.UnsupportedKey))))
+      "certificate has an unsupported public key")
+    "unsupported key diagnostic")
   42)

@@ -2,7 +2,7 @@
 # Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
 
 rsa_verify_digest_as_message_reject|check-fail|tests/safety/rsa_verify_digest_as_message_reject.tl|-|expected (& message bytes), found (& digest stdlib.crypto_sha256/Sha256Digest)
-p256_ecdsa_digest_as_message_reject|check-fail|tests/safety/p256_ecdsa_digest_as_message_reject.tl|-|expected (& message bytes), found (& digest stdlib.crypto_sha256/Sha256Digest)
+ecdsa_digest_as_message_reject|check-fail|tests/safety/ecdsa_digest_as_message_reject.tl|-|expected (& message bytes), found (& digest stdlib.crypto_sha256/Sha256Digest)
 opaque_family_descendant_ok|run-exit|tests/safety/opaque_family_descendant_ok.tl|42|-
 opaque_family_patterns_ok|run-exit|tests/safety/opaque_family_patterns_ok.tl|42|-
 opaque_foreign_pointer_ok|run-exit|tests/safety/opaque_foreign_pointer_ok.tl|42|-

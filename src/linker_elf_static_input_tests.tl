@@ -28,6 +28,30 @@
     input.backtrace-map
     "map"))
 
+;; Assemble each word bytewise, ending the last one exactly at the name end.
+(define (name-hash [name : (& str)]) : i64
+  (let
+    [n (string.string-length name)]
+    [h n]
+    (if (< n 8)
+      (begin
+        (for [i (iterator.range 0 n)]
+          (set! h (bit-or (shl h 8) (cast (string.string-ref name i) : i64))))
+        (set! h (* h -4658895280553007687)))
+      (for [i (iterator.range 0 (/ (+ n 7) 8))]
+        (let
+          [end (* (+ i 1) 8)]
+          [word : i64 0]
+          (when (> end n) (set! end n))
+          (for [j (iterator.range 1 9)]
+            (set!
+              word
+              (bit-or
+                (shl word 8)
+                (cast (string.string-ref name (- end j)) : i64))))
+          (set! h (* (bit-xor h word) -4658895280553007687)))))
+    (bit-xor h (shr h 49))))
+
 (test
   elf-archive-name-spans
   (let
@@ -38,7 +62,7 @@
         (__tl_make-array i64 0)
         (__tl_make-array i64 0)
         0)]
-    [text "0123456789abcdefghijklmnopqrstuvwxyz"]
+    [text "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGH"]
     (for [n (iterator.range 0 26)]
       (for [at (iterator.range 0 8)]
         (let
@@ -46,7 +70,19 @@
           (test.assert-i64-eq
             (input.bucket (& q) (& text) at n)
             (input.bucket (& q) (& name) 0 n)
-            "unaligned archive span and exact-length request"))))))
+            "unaligned archive span and exact-length request"))))
+    (set! q.mask -1)
+    (for [base (iterator.range 0 8)]
+      (for [at (iterator.range 0 8)]
+        (for [n (iterator.range 0 26)]
+          (test.assert-i64-eq
+            (input.bucket
+              (& q)
+              (string.substring-view (& text) base (+ at n))
+              at
+              n)
+            (name-hash (string.substring-view (& text) (+ base at) n))
+            "full hash at every view and name alignment"))))))
 
 ;; A one-bucket chain forces a collision. Only the exact matches leave the
 ;; chain, even when they straddle another spelling and a pass boundary.

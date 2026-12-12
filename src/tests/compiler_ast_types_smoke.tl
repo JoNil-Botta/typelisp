@@ -3013,6 +3013,73 @@
     (compiler-ast-span-forwarding-smoke?)
     "consumed span slots preserve sharing, provenance, growth and destination ownership"))
 
+;; The writer grows the shared pool past the segment count cached by the
+;; reader. A live span in the new segment must never become a forwarding id.
+(define (compiler-ast-span-forwarding-stale-alias?) : bool
+  (let
+    [reader (ast.ast-node-pool-context-new-with-capacities 1 1)]
+    [writer (ast.ast-node-pool-context-clone reader)]
+    [dest (ast.ast-node-pool-context-new-with-capacities 1 1)]
+    [size ast.ast-expr-node-pool-segment-size]
+    (for [i (iterator.range 0 size)]
+      (ast.ast-node-pool-context-expr-push writer (Literal (ast.ast-lit-int i))))
+    (let
+      [view (compiler-ast-span-segment-push-view writer 73)]
+      [segments (ast.ast-node-pool-context-expr-segment-count reader)]
+      [program
+        (ast.ast-program
+          (ast.ast-decl-cons
+            (& (ast.ast-decl-def-id (ci.intern-generated-name "live") No view))
+            (& (ast.ast-decl-list-new))))]
+      (match (ast.ast-program-compact-with-pools reader dest (& program) true)
+        [(AstProgramCompaction (Program decls) pools)
+          (cfg
+            test
+            (let
+              [state (ast.ast-expr-pool-cell-read writer.expr-pool)]
+              (for [segment (iterator.range 0 segments)]
+                (tl_test.assert-i64-eq
+                  (ast.ast-expr-span-table-word
+                    state.span-slot-segment-bases
+                    segment)
+                  0
+                  "compaction poisons every retired span segment"))))
+          (ast.ast-node-pool-context-destroy-storage! writer)
+          (let
+            [ok
+              (match (ast.ast-decl-list-get
+                (& (deref decls))
+                0
+                (ast.ast-decl-fallback))
+                [(Def _ _ _ body)
+                  (and
+                    (>= view size)
+                    (= segments 2)
+                    (>= body 0)
+                    (< body (ast.ast-node-pool-context-expr-len pools))
+                    (compiler-ast-expr-int-lit-value?
+                      (ast.ast-expr-unspan-with-pools
+                        (& pools)
+                        (& (ast.ast-node-pool-context-expr-get (& pools) body)))
+                      73)
+                    (match (ast.ast-node-pool-context-expr-view-span
+                      (& pools)
+                      body)
+                      [(Some actual)
+                        (ast.ast-source-span-eq?
+                          actual
+                          (ast.ast-source-span 74 1 74 2))]
+                      [_ false]))]
+                [_ false])]
+            (ast.ast-node-pool-context-destroy-storage! pools)
+            ok)]))))
+
+(test
+  compiler-ast-span-forwarding-stale-alias
+  (tl_test.assert-true
+    (compiler-ast-span-forwarding-stale-alias?)
+    "compaction through an older pool view preserves the new segment's body and span"))
+
 (test
   compiler-ast-canonical-reserve
   (tl_test.assert-true
@@ -4701,5 +4768,6 @@
   (unless (compiler-ast-generated-dense-list-operations-smoke?) (return 25))
   (unless (compiler-ast-canonical-reserve-smoke?) (return 27))
   (unless (compiler-ast-span-forwarding-smoke?) (return 32))
+  (unless (compiler-ast-span-forwarding-stale-alias?) (return 34))
   (unless (compiler-ast-macro-expansion-alternate-view-smoke?) (return 33))
   42)

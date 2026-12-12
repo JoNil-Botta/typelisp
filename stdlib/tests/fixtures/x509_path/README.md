@@ -1,12 +1,13 @@
 # Certification-path fixtures
 
-`stdlib/tests/x509_path_api.tl` reads two pinned files with `include-str`.
+`stdlib/tests/x509_path_api.tl` reads three pinned files with `include-str`.
 Compiling and running the test calls no OpenSSL, network or other certificate
-engine. Neither file contains private keys.
+engine. No file contains private keys.
 
 | File | SHA-256 |
 |---|---|
-| chains.in | 45277368db1067808f9dafb218846b6e1d5f36b0cb1a352735255ec97613d1a4 |
+| chains.in | 3b470eb8c5fb5cfb582e079f4ffc4f3c922b8425169f3a30d8ed8840441acf7a |
+| github.in | 01f5e7904f10023b12b588daeaa421103dd578ac668cfb38fcca3ee4044f7be1 |
 | limbo.in | e2636511d190cb21c45a784bc30734fc22caaf04f80d44cd198c692f96838b88 |
 
 ## Generated chains (`chains.in`)
@@ -24,16 +25,30 @@ is kept here as documentation and never runs in CI. It makes fresh keys, so a re
 hash above when you regenerate. The seven trailing-dot certificates (`ncx_*`,
 `ncxd_*`, `nc_dot`) were added on 2026-12-04 with the same OpenSSL by running
 only their lines of the script against the original work directory, so every
-earlier line is unchanged. CA certificates are valid 2026-01-01 to
+earlier line is unchanged. The SHA-384, P-384 and P-521 certificates (`k*`,
+`m_*`, `q*`, `w_*`, `y_leaf`, `z_leaf`), which have their own roots, were added
+the same way on 2026-12-11 with OpenSSL 4.1.1. CA certificates are valid 2026-01-01 to
 2036-01-01 and leaves 2026-06-01 to 2028-06-01 (all 00:00:00Z). The test
 validates at 2027-01-01T00:00:00Z and probes the leaf boundaries. The script
 describes each family: RSA PKCS#1, P-256 and RSA-PSS baselines; CA=false,
 pathLen, EKU, keyUsage, unknown critical extension, critical
-certificatePolicies and requireExplicitPolicy cases; SHA-384 and Ed25519
-signatures; DNS/IP/dirName name constraints, including names and bases with
+certificatePolicies and requireExplicitPolicy cases; SHA-384 under RSA, P-256
+and P-384, with unsupported PSS parameters, SHA-512, P-521 and Ed25519 beside
+them; DNS/IP/dirName name constraints, including names and bases with
 a trailing root dot; a two-certificate cycle; a
 six-deep chain; and five mutually issued "Fan CA" certificates for the
 candidate budget.
+
+The six `pss256_*` and `pss384_*` leaves added on 2026-12-12 use the
+`q_leaf` template and serials 501–506. The two suffix letters describe the
+message and MGF1 hash parameters in order (`a` absent, `n` NULL). The
+original `p_leaf` and `q_leaf` cover `nn`. For each remaining combination,
+OpenSSL 4.1.1 `asn1parse -genconf` encoded an RSASSA-PSS AlgorithmIdentifier
+with explicit fields 0, 1 and 2, the same hash in both positions and a
+digest-sized salt. Both signature identifiers were replaced, the enclosing
+DER lengths recomputed and the new TBSCertificate signed with `openssl dgst`
+using the `q_int` key, PSS padding, matching MGF1 digest and salt length.
+All eight paths passed the strict OpenSSL check below.
 
 Independent check: `openssl verify -x509_strict -purpose sslserver -attime`
 (at 2027-01-01) over the PEM copies in the work directory agreed with every
@@ -41,8 +56,9 @@ expected result except these documented policy differences:
 
 - `ku_leaf` (keyEncipherment only): OpenSSL accepts it; this module requires
   digitalSignature for a TLS 1.3 leaf.
-- `sha384_leaf`, `ed_leaf`: OpenSSL accepts them; these algorithms are
-  unsupported here and fail closed.
+- `ed_leaf`, `q512_leaf`, `k512_leaf`, `w_leaf`, `qsalt_leaf` (PSS salt 32 with
+  SHA-384) and `qmgf_leaf` (MGF1-SHA-256 with SHA-384): OpenSSL accepts them;
+  these algorithms are unsupported here and fail closed.
 - `pc_leaf` (requireExplicitPolicy): OpenSSL accepts it without
   `-policy_check`; this module keeps no policy tree and fails closed.
 - `nc_wild` (`*.example.test` under excluded `bad.example.test`): OpenSSL
@@ -56,6 +72,25 @@ expected result except these documented policy differences:
 - `nc_dot` (`www.example.test.` under permitted `example.test`): OpenSSL
   rejects it as a permitted-subtree violation; this module accepts it for the
   same reason.
+
+## github.com chains (`github.in`)
+
+The two chains https://github.com served on 2026-12-11, in the same `name hex`
+format and in the order sent (`leaf`, `int`, `cross`):
+
+```sh
+openssl s_client -connect github.com:443 -servername github.com -showcerts
+openssl s_client -connect github.com:443 -servername github.com -showcerts \
+  -sigalgs RSA-PSS+SHA256:RSA+SHA256:RSA+SHA384
+```
+
+`github_ec_*` has a P-256 leaf and intermediate, the latter signed
+ecdsa-with-SHA384 by the P-384 Sectigo root E46; `github_rsa_*` has an
+intermediate signed sha384WithRSAEncryption by the Sectigo root R46. `cross` is
+the server's copy of that root, signed by an older USERTrust root. `root` (E46,
+R46) and `top` (USERTrust ECC, RSA) are the self-signed roots of the Mozilla
+store, from `/etc/ssl/certs/ca-certificates.crt`. Both leaves are valid at the
+test's instant, 2027-01-01T00:00:00Z.
 
 ## x509-limbo subset (`limbo.in`)
 
@@ -73,9 +108,6 @@ python3 -I extract-limbo.py limbo.json
 ```
 
 Each `case` line keeps limbo's expected result; the test asserts the reason.
-One case deliberately differs: `online::apple.com` succeeds in limbo, but
-its intermediate is signed with ECDSA P-384/SHA-384, so this module reports
-`unsupported-algorithm`.
 
 ## Generator script
 
@@ -280,6 +312,8 @@ key() { # name type
   case "$2" in
     rsa) openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$1.key" 2>/dev/null ;;
     ec) openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$1.key" ;;
+    ec384) openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-384 -out "$1.key" ;;
+    ec521) openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-521 -out "$1.key" ;;
     ed) openssl genpkey -algorithm ED25519 -out "$1.key" ;;
   esac
 }
@@ -320,6 +354,7 @@ key e_leaf ec
 key ed_int ed
 key ncx ec
 key ncxd ec
+key x_leaf ec
 
 # RSA PKCS#1 v1.5 SHA-256 baseline: root, intermediate (pathlen 0), leaf.
 cert r_root r_root "Path Root RSA" root $ca_from $ca_to self -sha256
@@ -390,13 +425,46 @@ done
 cert ncxd_int ncxd "Path Int Dotted Base" ca_ncxd $ca_from $ca_to e_root -sha256
 cert ncxd_leaf e_leaf "www.example.test" leaf_ncxd $leaf_from $leaf_to ncxd_int -sha256
 cert nc_dot leaf "www.example.test" leaf_nc_dot $leaf_from $leaf_to nc_int -sha256
+# SHA-384 with P-384, P-256 and RSA issuers, then unsupported algorithms.
+key k_root ec384
+key k_int ec384
+key m_int ec
+key q_root rsa
+key q_int rsa
+key w_root ec521
+cert k_root k_root "Path Root P-384" root $ca_from $ca_to self -sha384
+cert k_int k_int "Path Int P-384" ca $ca_from $ca_to k_root -sha384
+cert k_leaf x_leaf "www.example.test" leaf $leaf_from $leaf_to k_int -sha384
+cert k256_leaf x_leaf "www.example.test" leaf $leaf_from $leaf_to k_int -sha256
+cert m_int m_int "Path Int P-256 under P-384" ca $ca_from $ca_to k_root -sha384
+cert m_leaf x_leaf "www.example.test" leaf $leaf_from $leaf_to m_int -sha384
+cert q_root q_root "Path Root RSA SHA-384" root $ca_from $ca_to self -sha384
+cert q_int q_int "Path Int RSA SHA-384" ca $ca_from $ca_to q_root -sha384
+cert q_leaf x_leaf "www.example.test" leaf $leaf_from $leaf_to q_int -sha384 \
+  -sigopt rsa_padding_mode:pss -sigopt rsa_pss_saltlen:48 -sigopt rsa_mgf1_md:sha384
+cert qsalt_leaf x_leaf "www.example.test" leaf $leaf_from $leaf_to q_int -sha384 \
+  -sigopt rsa_padding_mode:pss -sigopt rsa_pss_saltlen:32 -sigopt rsa_mgf1_md:sha384
+cert qmgf_leaf x_leaf "www.example.test" leaf $leaf_from $leaf_to q_int -sha384 \
+  -sigopt rsa_padding_mode:pss -sigopt rsa_pss_saltlen:48 -sigopt rsa_mgf1_md:sha256
+cert q512_leaf x_leaf "www.example.test" leaf $leaf_from $leaf_to q_int -sha512
+cert k512_leaf x_leaf "www.example.test" leaf $leaf_from $leaf_to k_int -sha512
+cert w_root w_root "Path Root P-521" root $ca_from $ca_to self -sha384
+cert w_leaf x_leaf "www.example.test" leaf $leaf_from $leaf_to w_root -sha384
+# Same subjects as k_int and q_int under the other key type, with no key
+# identifiers, so path building still offers k_int and q_int as issuers.
+cert z_int q_int "Path Int P-384" fan $ca_from $ca_to q_root -sha384
+cert z_leaf x_leaf "www.example.test" leaf_fan $leaf_from $leaf_to z_int -sha384
+cert y_int k_int "Path Int RSA SHA-384" fan $ca_from $ca_to k_root -sha384
+cert y_leaf x_leaf "www.example.test" leaf_fan $leaf_from $leaf_to y_int -sha384
 
 emit r_root r_root2 r_int r_leaf r_other e_root e_int e_leaf p_int p_leaf \
   noca_int noca_leaf sub_int sub_leaf client_leaf client_int client_int_leaf \
   ku_leaf crit_leaf cp_leaf pc_int pc_leaf sha384_leaf ed_int ed_leaf nc_int \
   nc_ok nc_dns nc_suffix nc_excl nc_wild nc_ip ncdir_int ncdir_leaf cyc_a cyc_b \
   cyc_leaf d1 d2 d3 d4 d5 d6 d_leaf fan1 fan2 fan3 fan4 fan5 fan_leaf \
-  ncx_int ncx_dot ncx_wild ncx_ok ncxd_int ncxd_leaf nc_dot
+  ncx_int ncx_dot ncx_wild ncx_ok ncxd_int ncxd_leaf nc_dot \
+  k_root k_int k_leaf k256_leaf m_int m_leaf q_root q_int q_leaf qsalt_leaf \
+  qmgf_leaf q512_leaf k512_leaf w_root w_leaf z_leaf y_leaf
 mv chains.tmp "$out"
 sha256sum "$out"
 ```

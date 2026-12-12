@@ -3908,20 +3908,6 @@
           be_state.compiler-backend-function-bool-addr-of-forwarding-enabled
           true)))))
 
-(define (compiler-backend-addr-of-forwarding-enable!
-  [backend-state : be_state.CompilerBackendState]
-  [vars : i64]
-  [params : (& params compiler_ir_types.CompilerIrParamSeq)]
-  [blocks : (& compiler_ir_types.CompilerIrBlockList)]
-  [use-counts : (& (__tl_dyn-array i64))]) : unit
-  (compiler-backend-addr-of-forwarding-enable-with-remat!
-    backend-state
-    vars
-    params
-    blocks
-    use-counts
-    (& compiler-backend-empty-i64-array)))
-
 (define (compiler-backend-addr-of-forwarding-disable!
   [backend-state : be_state.CompilerBackendState]) : unit
   (be_state.compiler-backend-function-state-set-bool!

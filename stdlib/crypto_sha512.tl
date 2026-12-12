@@ -1,6 +1,8 @@
-;# Streaming SHA-512 message digests.
+;# Streaming SHA-512 message digests, and one-shot SHA-384.
 ;#
 ;# This module implements FIPS 180-4 SHA-512 over exact borrowed byte views.
+;# `sha384` is the same compression from its own initial state, with the digest
+;# truncated to 48 bytes.
 ;# `Sha512State` retains at most one 128-byte partial block, and `update!` does
 ;# not allocate or depend on host byte order. The checked high/low byte count
 ;# admits exactly the SHA-512 message domain below 2^128 bits.
@@ -73,6 +75,16 @@
 (defstruct Sha512Digest
   (octets (Array u8 64)))
 
+;: Exact public SHA-384 digest bytes in network order.
+(defstruct Sha384Digest
+  (octets (Array u8 48)))
+
+;: Result of a one-shot SHA-384.
+(defenum Sha384Result
+  (:must-use)
+  (Sha384Ok Sha384Digest)
+  (Sha384Err Sha512Error))
+
 ;: Result of extending a streaming SHA-512 state.
 (defenum Sha512UpdateResult
   (:must-use)
@@ -112,9 +124,13 @@
       (Sha512LengthErr (Sha512MessageTooLong high low additional))
       (Sha512LengthOk (Sha512Length next-high next-low)))))
 
+;: A live, empty state with the given chaining words.
+(define (initial-state [words : (Array u64 8)]) : Sha512State
+  (Sha512State words (make-array u8 128) 0 (cast 0 : u64) (cast 0 : u64) false))
+
 ;: Construct the FIPS 180-4 SHA-512 initial state.
 (define (new) : Sha512State
-  (Sha512State
+  (initial-state
     (array
       0x6a09e667f3bcc908
       0xbb67ae8584caa73b
@@ -123,12 +139,7 @@
       0x510e527fade682d1
       0x9b05688c2b3e6c1f
       0x1f83d9abfb41bd6b
-      0x5be0cd19137e2179)
-    (make-array u8 128)
-    0
-    (cast 0 : u64)
-    (cast 0 : u64)
-    false))
+      0x5be0cd19137e2179)))
 
 ;: Rotate one 64-bit word right by a checked nonzero count below 64.
 (define (rotate-right [value : u64] [count : i64]) : u64
@@ -555,6 +566,35 @@
     (match (update! (&mut state) input)
       [(Sha512UpdateErr error) (Sha512FinalizeErr error)]
       [(Sha512UpdateOk) (finalize! (&mut state))])))
+
+;: Compute a one-shot SHA-384 digest over exact borrowed bytes: SHA-512 from
+;: the FIPS 180-4 section 5.3.4 initial state, truncated to 48 bytes.
+(define (sha384 [input : (& input bytes)]) : Sha384Result
+  (let
+    [state : Sha512State
+      (initial-state
+        (array
+          0xcbbb9d5dc1059ed8
+          0x629a292a367cd507
+          0x9159015a3070dd17
+          0x152fecd8f70e5939
+          0x67332667ffc00b31
+          0x8eb44a8768581511
+          0xdb0c2e0d64f98fa7
+          0x47b5481dbefa4fa4))]
+    (match (update! (&mut state) input)
+      [(Sha512UpdateErr error) (Sha384Err error)]
+      [(Sha512UpdateOk)
+        (match (finalize! (&mut state))
+          [(Sha512FinalizeErr error) (Sha384Err error)]
+          [(Sha512FinalizeOk full)
+            (let
+              [octets : (Array u8 48) (make-array u8 48)]
+              [index : i64 0]
+              (while (< index 48)
+                (set! (array-ref octets index) (array-ref full.octets index))
+                (set! index (+ index 1)))
+              (Sha384Ok (Sha384Digest octets)))])])))
 
 ;: Return one public digest byte, trapping when `index` is outside `[0, 64)`.
 (define (digest-byte [digest : (& digest Sha512Digest)] [index : i64]) : u8

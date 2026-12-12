@@ -1186,20 +1186,6 @@
             (str_cat.str-cat "    " mov " " slot ", " reg "\n")
             (str_cat.str-cat "    " mov " " reg ", " slot "\n")))])))
 
-(define (compiler-backend-emit-load-float-var
-  [assignments : compiler_regalloc.CompilerRegAssignmentTable]
-  [var-id : i64]
-  [ty : compiler_ast_types.AstType]
-  [reg : String]
-  [backend-state : be_state.CompilerBackendState]) : String
-  (compiler-backend-emit-float-var-transfer
-    true
-    assignments
-    var-id
-    reg
-    (& ty)
-    backend-state))
-
 (define (compiler-backend-emit-store-float-var
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [var-id : i64]

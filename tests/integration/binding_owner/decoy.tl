@@ -17,6 +17,7 @@
 (define (lane [x : i64]) : i64
   (* x 77))
 
+;; lint-allow: global-name-case -- collide with the imported enum variant.
 (define Green : i64
   77)
 (define offset : i64

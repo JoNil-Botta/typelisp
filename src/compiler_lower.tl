@@ -10612,28 +10612,27 @@
           (& shadowed)
           (& func))
           [(Some name params ret body)
-            (begin
-              (set! children.bitcast-mode 2)
-              (let
-                [res : ResultLowerAstExpr
-                  (lower-spmd-inline-helper-body
-                    ctx
-                    function-state
-                    type-env
-                    name
-                    params
-                    rewritten-args
-                    body
-                    origin
-                    children)]
-                (set! children.bitcast-mode 1)
-                (match res
-                  [(Ok res-expr)
-                    (Ok
-                      (Ann
-                        (lower-context-expr-push ctx res-expr)
-                        (tc_core.tc-context-type-push-value ctx ret)))]
-                  [(Err err) (Err err)])))]
+            (set! children.bitcast-mode 2)
+            (let
+              [res : ResultLowerAstExpr
+                (lower-spmd-inline-helper-body
+                  ctx
+                  function-state
+                  type-env
+                  name
+                  params
+                  rewritten-args
+                  body
+                  origin
+                  children)]
+              (set! children.bitcast-mode 1)
+              (match res
+                [(Ok res-expr)
+                  (Ok
+                    (Ann
+                      (lower-context-expr-push ctx res-expr)
+                      (tc_core.tc-context-type-push-value ctx ret)))]
+                [(Err err) (Err err)]))]
           [_ (lower-spmd-preserve-call ctx func rewritten-args)])))
     (let
       [helper

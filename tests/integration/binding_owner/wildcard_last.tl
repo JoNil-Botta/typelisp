@@ -6,6 +6,7 @@
   `(invoke step))
 
 (define (main) : i64
+  (when (!= decoy.step 7) (return 5))
   (let
     [step : i64 77]
     (when (!= (from-scope) 42) (return 1))

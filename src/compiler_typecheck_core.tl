@@ -224,8 +224,9 @@
   (active-key-id i64)
   ;; Stable source-facing macro display-name id -> defining source path.
   (definition-paths tc_i64_i64_map.Map)
-  ;; (Definition file, free operand) -> unique direct import, or -1 on conflict.
-  (definition-globals tc_i64_i64_map.Map)
+  ;; Per definition file, the direct module imports eligible for a free value.
+  (definition-import-heads tc_i64_i64_map.Map)
+  (definition-imports (__tl_dyn-array TcNameIdListNode))
   ;; While an expansion's produced code is rewalked, the file that code was
   ;; written in (the macro's definition file, or the caller's file inside a
   ;; spliced caller operand); -1 outside such a walk. A macro call found there
@@ -877,6 +878,7 @@
         -1
         (tc_i64_i64_map.with-capacity 64)
         (tc_i64_i64_map.with-capacity 0)
+        (__tl_make-array TcNameIdListNode 0)
         -1))
     (TcMacroCallSiteState
       (cast
@@ -3371,7 +3373,8 @@
     (set! data.expansion-path-id -1)
     (tc-cache-map-clear! (&mut data.seen-sites))
     (tc-cache-map-clear! (&mut data.definition-paths))
-    (tc-cache-map-clear! (&mut data.definition-globals))
+    (tc-cache-map-clear! (&mut data.definition-import-heads))
+    (set! data.definition-imports (__tl_make-array TcNameIdListNode 0))
     (tc-macro-call-site-state-data-set! state data)))
 
 (define (tc-macro-call-site-text [id : i64]) : String
@@ -116143,72 +116146,35 @@
         path)]
     [_ unit]))
 
-;; An entry template can read a unique global from a lazy module import in
-;; its own file. Index just those declarations alongside definition paths.
-;; The index stores intern ids, so no rows escape a splice or scratch arena.
-(define (macro-definition-import-globals!
-  [ctx : TcContext]
-  [decls : (& decls ast.AstDeclList)]
-  [path : i64]
-  [target : i64]) : unit
-  (let
-    [state (tc-context-macro-state ctx)]
-    [sites
-      (tc-macro-call-site-state-ptr
-        (tc-job-state-macro-call-sites (tc-context-job-state ctx)))]
-    [index (tc-module-decl-index-state-ptr state)]
-    (tc-module-decl-index-ensure! state decls)
-    (unsafe
-      (let
-        [slot
-          (tc-module-decl-index-slot
-            (ptr-cast index : (Ptr TcModuleDeclIndexStateData))
-            target)]
-        [globals : tc_i64_i64_map.Map (deref sites).definition-globals]
-        (when (< slot 0) (return unit))
-        (in-arena
-          (arena.from-raw-handle (deref sites).fixed-storage-arena)
-          (for [j
-            (iterator.range
-              (array-ref (deref index).starts slot)
-              (array-ref (deref index).ends slot))]
-            (match (ast.ast-decl-list-ref-borrowed
-              decls
-              (array-ref (deref index).positions j))
-              [(or (Def _ name _ _) (Extern _ name (Value) _ _))
-                (let
-                  [key (csym.compiler-composite-pair-key-id path name)]
-                  [previous
-                    (tc_i64_i64_map.get-value-or (& globals) key target)]
-                  (tc_i64_i64_map.insert-ref!
-                    (&mut globals)
-                    key
-                    (if (= previous target)
-                      target
-                      -1)))]
-              [_ unit])))
-        (set! (deref sites).definition-globals globals)))))
-
+;; Keep the eligible imports, not a snapshot of the globals a module had
+;; before its declaration macros ran. A segmented append supplies only the
+;; delta and its starting module. A whole-program rebuild replaces the index.
 (define (macro-definition-paths-index!
   [ctx : TcContext]
   [decls : (& decls ast.AstDeclList)]
-  [paths : (& paths ast.AstDeclPathList)]) : unit
+  [paths : (& paths ast.AstDeclPathList)]
+  [delta-module : TcMaybeNameId]) : unit
   (let
-    [count : i64 (ast.ast-decl-list-len (& decls))]
-    [module-id : i64 cbi.compiler-builtin-id-fix-empty]
     [sites
       (tc-macro-call-site-state-ptr
         (tc-job-state-macro-call-sites (tc-context-job-state ctx)))]
-    (unsafe
-      (let
-        [globals : tc_i64_i64_map.Map (deref sites).definition-globals]
-        (tc-cache-map-clear! (&mut globals))
-        (set! (deref sites).definition-globals globals)))
-    (for [index (iterator.range 0 count)]
+    [heads : tc_i64_i64_map.Map
+      (unsafe
+        (deref sites).definition-import-heads)]
+    [imports : (__tl_dyn-array TcNameIdListNode)
+      (unsafe
+        (deref sites).definition-imports)]
+    [module-id : i64
+      (match delta-module
+        [(Some id) id]
+        [(No)
+          (tc-cache-map-clear! (&mut heads))
+          (set! imports (__tl_make-array TcNameIdListNode 0))
+          cbi.compiler-builtin-id-fix-empty])]
+    (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
       (let
         [decl : ast.AstDecl
-          (ast.ast-decl-list-get (& decls) index (ast.ast-decl-fallback))]
-        [path : String (ast.ast-decl-path-list-get (& paths) index "")]
+          (ast.ast-decl-list-get decls index (ast.ast-decl-fallback))]
         (match (ast.ast-decl-unwrapped (& decl))
           [(Module name) (set! module-id name)]
           [(Import _ (Spec (Module) _ (Some target) (Some alias) _))
@@ -116217,12 +116183,28 @@
                 (csym.compiler-symbol-root-module-id? module-id)
                 (!= alias cbi.compiler-builtin-id-fix-empty))
               (let
-                [provenance
-                  (ast.ast-decl-path-list-provenance-id paths index -1)]
+                [path (ast.ast-decl-path-list-provenance-id paths index -1)]
                 (when
-                  (>= provenance 0)
-                  (macro-definition-import-globals! ctx decls provenance target))))]
-          [_ (macro-definition-path-note-decl! ctx module-id decl path)])))))
+                  (>= path 0)
+                  (in-arena
+                    (unsafe
+                      (arena.from-raw-handle (deref sites).fixed-storage-arena))
+                    (let
+                      [prev (tc_i64_i64_map.get-value-or (& heads) path -1)]
+                      (tc_i64_i64_map.insert-ref!
+                        (&mut heads)
+                        path
+                        (array-length imports))
+                      (__tl_array-push! imports (TcNameIdListNode target prev)))))))]
+          [_
+            (macro-definition-path-note-decl!
+              ctx
+              module-id
+              decl
+              (ast.ast-decl-path-list-get paths index ""))])))
+    (unsafe
+      (set! (deref sites).definition-import-heads heads)
+      (set! (deref sites).definition-imports imports))))
 
 (define (macro-decl-expansion-with-frame
   [ctx : TcContext]
@@ -124605,13 +124587,31 @@
         -1)]
     (when (< path 0) (return -1))
     (let
-      [globals : tc_i64_i64_map.Map
+      [heads : tc_i64_i64_map.Map
         (unsafe
-          (deref sites).definition-globals)]
-      (tc_i64_i64_map.get-value-or
-        (& globals)
-        (csym.compiler-composite-pair-key-id path name)
-        -1))))
+          (deref sites).definition-import-heads)]
+      [cursor (tc_i64_i64_map.get-value-or (& heads) path -1)]
+      [symbols (tc-context-symbols ctx)]
+      [owner : i64 -1]
+      (while (>= cursor 0)
+        (let
+          [row
+            (unsafe
+              (array-ref (deref sites).definition-imports cursor))]
+          [handle
+            (csym.compiler-symbols-lookup-value-in-module-id-or
+              symbols
+              row.value
+              name
+              (csym.compiler-symbols-missing-handle))]
+          (when
+            (and
+              (tc-global-data-symbol? ctx handle)
+              (= row.value (tc-move-global-owner-module-id ctx handle)))
+            (when (and (>= owner 0) (!= owner row.value)) (return -1))
+            (set! owner row.value))
+          (set! cursor row.parent)))
+      owner)))
 
 ;; Resolve the fallback independently of any binder a receiving macro may
 ;; introduce. A name in that scope can still select the binder by its origin.
@@ -142463,7 +142463,13 @@
               (tc-context-body-state cur-ctx)
               (tc-context-semantic-observer cur-ctx))]
           [_definition-paths : unit
-            (macro-definition-paths-index! next-ctx next-decls next-paths)]
+            (macro-definition-paths-index!
+              next-ctx
+              next-decls
+              next-paths
+              (if reuse-segmented?
+                (Some module-id)
+                (No)))]
           (tc-macro-walk-set! state macro-expand-active-module "")
           (macro-expand-set-macro-names!
             state
@@ -144865,7 +144871,8 @@
                           (macro-definition-paths-index!
                             ctx
                             active-decls
-                            active-paths)]
+                            active-paths
+                            (No))]
                         (match (tc-stdlib-comptime-surface-ok-for-macro ctx)
                           [(Ok)
                             (match (tc-build-top-env ctx active-program)

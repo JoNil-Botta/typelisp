@@ -13,3 +13,4 @@ binding_owner_enum_first|all|0,1,2|tests/integration/binding_owner/enum_first.tl
 binding_owner_enum_last|all|0,1,2|tests/integration/binding_owner/enum_last.tl|2|-|-|decoy.tl colors.tl|-
 binding_owner_transitive|all|0,1,2|tests/integration/binding_owner/transitive.tl|42|-|-|transit.tl decoy.tl|-
 binding_owner_context|all|0,1,2|tests/integration/binding_owner/context.tl|42|-|-|-|-
+binding_owner_splice|all|0,1,2|tests/integration/binding_owner/splice.tl|42|-|-|late.tl generator.tl|-

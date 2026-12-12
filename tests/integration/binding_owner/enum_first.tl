@@ -19,9 +19,10 @@
 (define (main) : i64
   (let
     [offset : i64 1]
+    ;; lint-allow: local-name-case -- the caller must shadow the template spelling.
     [Green : i64 99]
     (when (!= (sum offset) 42) (return 3))
-    (when (!= (number) 78) (return 4))
+    (when (or (!= decoy.Green 77) (!= (number) 78)) (return 4))
     (when (!= Green 99) (return 5))
     (if (= (bare) 2)
       (call)

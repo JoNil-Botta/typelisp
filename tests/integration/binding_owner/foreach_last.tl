@@ -2,4 +2,6 @@
 (import decoy)
 
 (define (main) : i64
-  (loop.run))
+  (if (= (decoy.lane 1) 77)
+    (loop.run)
+    2))

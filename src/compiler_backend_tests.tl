@@ -39909,6 +39909,55 @@ entry:
     [(Ok asm) (compiler-backend-asm-function-body asm symbol)]
     [(Err _) ""]))
 
+;; Lower source to exercise the extern's actual identity. The IR text reader
+;; already gives the same spelling a distinct, generated symbol.
+(define (check-returning-extern-calls [source : String]) : unit
+  (let
+    [control
+      (string.replace
+        (string.replace (string.copy (& source)) "tl_div_abort" "second")
+        "tl_div_abort"
+        "second")]
+    (for [abi (iterator.range 0 2)]
+      (let
+        [target : be_state.CompilerBackendTarget
+          (if (= abi 0)
+            (Linux)
+            (Windows))]
+        [expected
+          (compiler-backend-swb-body-for
+            (string.copy (& control))
+            target
+            "_tl_sum")]
+        [actual
+          (compiler-backend-swb-body-for
+            (string.copy (& source))
+            target
+            "_tl_sum")]
+        (test.assert-true
+          (asm-has? expected "call first_value\n" "call second_value\n")
+          "the control calls both providers")
+        (test.assert-true
+          (string.eq actual expected)
+          "renaming a returning extern must preserve the live first result")))))
+
+(test
+  backend-returning-extern-u32
+  (check-returning-extern-calls
+    "(extern (value) : u32 (:symbol \"first_value\"))
+(extern (tl_div_abort) : u32 (:symbol \"second_value\"))
+(define (sum) (:cold) : i64 (+ (cast (value) : i64) (cast (tl_div_abort) : i64)))
+(define (main) : i64 (sum))"))
+
+(test
+  backend-returning-extern-unit
+  (check-returning-extern-calls
+    "(extern (value) : u32 (:symbol \"first_value\"))
+(extern (tl_div_abort) : unit (:symbol \"second_value\"))
+(define (sum) (:cold) : i64
+  (let [x (cast (value) : i64)] (tl_div_abort) (+ x 31)))
+(define (main) : i64 (sum))"))
+
 ;; (1) The `table_invalidate_var` shape: the early exit is guarded by a GLOBAL
 ;; load, so form (a) -- which admits only compares on parameters and constants --
 ;; cannot fire.  The general placement must: the entry block returns bare and

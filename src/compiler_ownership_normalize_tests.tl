@@ -59,7 +59,7 @@
     (__tl_array-push! children node)
     children))
 
-(define (normalize-test-primitive? [mode : i64]) : bool
+(define (normalize-test-primitive? [mode : i64] [omit? : bool]) : bool
   (let
     [intern-state : ci.InternCompatState
       (ci.intern-compat-state-capture-active)]
@@ -111,6 +111,7 @@
             right)))]
     [limits : norm.OwnershipNormalizeLimits
       (norm.ownership-normalize-default-limits)]
+    (set! limits.omit-children? omit?)
     (cond
       [(= mode 6) (set! limits.depth 1)]
       [(= mode 7) (set! limits.records 32)]
@@ -145,8 +146,24 @@
             (set!
               (array-ref store.origins 0).source.path
               (own.ownership-body-path "retired-source.tl"))
+            (set! (array-ref store.children 0) root)
+            (set! (array-ref store.children 1) root)
             (typed.typed-store-retire! (&mut store))
             (and
+              (= (array-length output.nodes) 3)
+              (let
+                [children : (& output (__tl_dyn-array typed.TypedOccurrenceId))
+                  (& (array-ref output.nodes 2).children)]
+                (if omit?
+                  (= (array-length children) 0)
+                  (and
+                    (= (array-length children) 2)
+                    (typed.typed-handle-equal?
+                      (& (array-ref children 0).handle)
+                      (& left.handle))
+                    (typed.typed-handle-equal?
+                      (& (array-ref children 1).handle)
+                      (& right.handle)))))
               ;; Primitive codes and the reserved Never slot; no value
               ;; class was needed.
               (=
@@ -285,7 +302,15 @@
     (set! limits.work work)
     (set! limits.records records)
     (set! limits.source-bytes bytes)
-    (= 0 (normalize-test-budget-sum 16 limits (&mut probe)))))
+    (unless
+      (= 0 (normalize-test-budget-sum 16 limits (&mut probe)))
+      (return false))
+    (set! limits.omit-children? true)
+    (and
+      (= 0 (normalize-test-budget-sum 16 limits (&mut probe)))
+      (= (array-ref probe 0) records)
+      (= (array-ref probe 1) work)
+      (= (array-ref probe 2) bytes))))
 
 (test
   ownership-normalize-budget-exact
@@ -2951,7 +2976,12 @@
     (while (< mode 12)
       (begin
         (test.assert-true
-          (normalize-test-primitive? mode)
+          (normalize-test-primitive? mode false)
+          (str_cat.str-cat
+            "normalizer owned child snapshot mode "
+            (string.int->string mode)))
+        (test.assert-true
+          (normalize-test-primitive? mode true)
           (str_cat.str-cat
             "normalizer primitive/rejection mode "
             (string.int->string mode)))

@@ -15278,6 +15278,7 @@
         1
         (& (Register cabi.compiler-reg-id-r12)))]
     (match (reg.compiler-reg-color-stack-slots-with-stack-only-with-ep-live
+      (& (reg.compiler-reg-color-origins 3 0))
       (ast.ast-node-pool-reader-type-segment-bases)
       (&
         (Plan
@@ -15352,6 +15353,7 @@
   (match (irt.func text)
     [(Function _ params _ vars blocks _ _)
       (reg.compiler-reg-color-stack-slots-with-stack-only-with-ep-live
+        (& (reg.compiler-reg-color-origins vars 0))
         (ast.ast-node-pool-reader-type-segment-bases)
         (&
           (Plan
@@ -15698,6 +15700,7 @@
   (match (compiler-reg-color-vector-stack-unshared-function)
     [(Function _ params _ vars blocks _ _)
       (match (reg.compiler-reg-color-stack-slots-with-stack-only-with-ep-live
+        (& (reg.compiler-reg-color-origins vars 0))
         (ast.ast-node-pool-reader-type-segment-bases)
         (&
           (Plan
@@ -15927,6 +15930,7 @@
     (match func
       [(Function _ params _ vars blocks _ _)
         (reg.compiler-reg-color-inline-storage
+          (& (reg.compiler-reg-color-origins vars 0))
           (ast.ast-node-pool-reader-type-segment-bases)
           params
           (ir.compiler-ir-representation-index-empty)
@@ -16194,6 +16198,7 @@
     (for [index (iterator.range 0 14)]
       (set! (array-ref remap index) -1))
     (reg.compiler-reg-color-inline-storage
+      (& (reg.compiler-reg-color-origins 14 0))
       (ast.ast-node-pool-reader-type-segment-bases)
       (ir.compiler-ir-param-seq-empty)
       (if available?
@@ -16242,6 +16247,154 @@
         false)
       (compiler-reg-sret-color-case-with-authority false false false true false))
     "sret calls reuse disjoint ranges; ordinary, derived and overlapping uses do not"))
+
+;; The plan has %3, but the caller-save rewrite moved the entire projection
+;; (definition and uses) to %9. The original itself has no remaining root.
+(define (compiler-reg-carrier-shares?
+  [group? : bool]
+  [overlap? : bool]
+  [parent : i64]
+  [start : i64]
+  [end : i64]) : bool
+  (let
+    [origins (reg.compiler-reg-color-origins 9 1)]
+    [slots (__tl_make-array i64 24)]
+    [a (__tl_make-array i64 10)]
+    [b (__tl_make-array i64 10)]
+    [items (__tl_make-array reg.CompilerRegInterval 5)]
+    [params (ir.compiler-ir-param-seq-empty)]
+    [blocks
+      (irt.blocks
+        (str_cat.str-cat
+          "entry:\n"
+          (if group?
+            "%1 = pack [1, 24] : (Tuple i64 i64)\n"
+            "%0 = alloc Pair\n%1 = alloc Pair\n")
+          "%2 = addr_of %1 storage 2\n%9 = gep %2, 8 : u8\n"
+          (if overlap?
+            ""
+            "%8 = load %9 : i64\n")
+          (if group?
+            "%5 = pack [1, 1] : (Tuple i64 i64)\n"
+            "%4 = alloc Pair\n%5 = alloc Pair\n")
+          "%6 = addr_of %5 storage 2\n%7 = load %6 : i64\n"
+          (if overlap?
+            "%8 = load %9 : i64\n"
+            "")
+          "return %8"))]
+    (set! (array-ref origins.sources 0) (+ parent 1))
+    (for [i (iterator.range 0 24)]
+      (set! (array-ref slots i) -1))
+    (for [i (iterator.range 0 10)]
+      (set! (array-ref a i) -1)
+      (set! (array-ref b i) -1))
+    (set! (array-ref items 0) (reg.CompilerRegInterval 1 2 4))
+    (set! (array-ref items 1) (reg.CompilerRegInterval 2 4 6))
+    (set! (array-ref items 2) (reg.CompilerRegInterval 3 start end))
+    (set! (array-ref items 3) (reg.CompilerRegInterval 5 10 12))
+    (set! (array-ref items 4) (reg.CompilerRegInterval 6 12 16))
+    (let
+      [intervals (reg.CompilerRegIntervalSeq items 5)]
+      (if group?
+        (let
+          [groups (live.compiler-live-set-insert (live.compiler-live-set1 1) 5)]
+          [starts (__tl_make-array i64 10)]
+          [ends (__tl_make-array i64 10)]
+          (reg.compiler-reg-fill-i64-array (&mut starts) -1)
+          (reg.compiler-reg-fill-i64-array (&mut ends) -1)
+          (reg.compiler-reg-color-fill-interval-bounds
+            (& intervals)
+            (&mut starts)
+            (&mut ends))
+          (reg.compiler-reg-color-addressable-groups!
+            (& origins)
+            (& blocks)
+            (& params)
+            (& groups)
+            (& starts)
+            (& ends)
+            (&mut slots)
+            (&mut a)
+            (&mut b)
+            10
+            10
+            0))
+        (reg.compiler-reg-color-inline-storage
+          (& origins)
+          (ast.ast-node-pool-reader-type-segment-bases)
+          params
+          (ir.compiler-ir-representation-index-empty)
+          (& blocks)
+          (& intervals)
+          (&mut slots)
+          (&mut a)
+          10
+          0)))
+    (and (>= (array-ref a 1) 0) (= (array-ref a 1) (array-ref a 5)))))
+
+(test
+  regalloc-carrier-storage-ranges
+  (for [mode (iterator.range 0 2)]
+    (let
+      [group? (= mode 1)]
+      (test.assert-true
+        (and
+          (compiler-reg-carrier-shares? group? false 3 6 8)
+          (not (compiler-reg-carrier-shares? group? true 3 6 18))
+          (not (compiler-reg-carrier-shares? group? true -1 6 18))
+          (not (compiler-reg-carrier-shares? group? true 10 6 18))
+          (not (compiler-reg-carrier-shares? group? true 3 -1 -1))
+          (not (compiler-reg-carrier-shares? group? true 3 6 4)))
+        "inline and addressable pairs only share with proven disjoint carrier lifetimes"))))
+
+(test
+  regalloc-carriers-with-one-parent
+  (for [mode (iterator.range 0 2)]
+    (let
+      [different? (= mode 1)]
+      [origins (reg.compiler-reg-color-origins 3 2)]
+      [invalid (__tl_make-array bool 2)]
+      [roots (__tl_make-array i64 5)]
+      [starts (__tl_make-array i64 5)]
+      [ends (__tl_make-array i64 5)]
+      [lo (__tl_make-array i64 2)]
+      [hi (__tl_make-array i64 2)]
+      [pieces (__tl_make-array reg.CompilerRegInterval 2)]
+      (reg.compiler-reg-fill-i64-array (&mut roots) -1)
+      (reg.compiler-reg-fill-i64-array (&mut starts) -1)
+      (reg.compiler-reg-fill-i64-array (&mut ends) -1)
+      (reg.compiler-reg-fill-i64-array (&mut lo) 1000)
+      (reg.compiler-reg-fill-i64-array (&mut hi) -1)
+      (set! (array-ref origins.sources 0) 2)
+      (set! (array-ref origins.sources 1) 2)
+      (set! (array-ref roots 3) 0)
+      (set!
+        (array-ref roots 4)
+        (if different?
+          1
+          0))
+      (set! (array-ref pieces 0) (reg.CompilerRegInterval 1 4 8))
+      (set! (array-ref pieces 1) (reg.CompilerRegInterval 1 14 26))
+      (reg.compiler-reg-color-fill-interval-bounds
+        (& (reg.CompilerRegIntervalSeq pieces 2))
+        (&mut starts)
+        (&mut ends))
+      (reg.compiler-reg-color-range-liveness!
+        (& origins)
+        (&mut invalid)
+        (&mut roots)
+        (& starts)
+        (& ends)
+        (&mut lo)
+        (&mut hi))
+      (test.assert-true
+        (if different?
+          (and (array-ref invalid 0) (array-ref invalid 1))
+          (and
+            (not (array-ref invalid 0))
+            (= (array-ref lo 0) 4)
+            (= (array-ref hi 0) 26)))
+        "carrier siblings preserve the whole parent hull or invalidate conflicting roots"))))
 
 ;; Coalescing class chains (#7874). The coalescer enumerates a class by
 ;; walking `next` from its root; these fixtures hold that walk to a full scan of
@@ -16718,6 +16871,7 @@
     (match func
       [(Function _ params _ vars blocks _ _)
         (match (reg.compiler-reg-color-stack-slots-with-stack-only-with-ep-live
+          (& (reg.compiler-reg-color-origins vars 0))
           (ast.ast-node-pool-reader-type-segment-bases)
           (& plan)
           (& (live.compiler-live-set-empty))
@@ -19516,6 +19670,7 @@
   [slot-candidate-vars : i64]
   [identity-pinned : live.CompilerLiveI64Set]) : reg.CompilerRegColoring
   (reg.compiler-reg-color-stack-slots-with-stack-only-with-ep-live
+    (& (reg.compiler-reg-color-origins vars 0))
     type-segment-bases
     (& plan)
     (& group-vars)
@@ -20018,6 +20173,7 @@
     (match func
       [(Function _ params _ vars blocks _ _)
         (match (reg.compiler-reg-color-stack-slots-with-stack-only-with-ep-live
+          (& (reg.compiler-reg-color-origins vars 0))
           (ast.ast-node-pool-reader-type-segment-bases)
           (& plan)
           (& (live.compiler-live-set-empty))
@@ -20095,6 +20251,7 @@
     (match func
       [(Function _ pseq _ vars blocks _ _)
         (match (reg.compiler-reg-color-stack-slots-with-stack-only-with-ep-live
+          (& (reg.compiler-reg-color-origins vars 0))
           (ast.ast-node-pool-reader-type-segment-bases)
           (& plan)
           (& (live.compiler-live-set-empty))
@@ -20156,6 +20313,7 @@
       (live.compiler-live-set-insert (live.compiler-live-set1 0) 1)]
     [disjoint-coloring : reg.CompilerRegColoring
       (reg.compiler-reg-color-stack-slots-with-stack-only-with-ep-live
+        (& (reg.compiler-reg-color-origins 2 0))
         bases
         (&
           (reg.CompilerRegPlan.Plan
@@ -20185,6 +20343,7 @@
         (& (live.compiler-live-function-empty)))]
     [overlap-coloring : reg.CompilerRegColoring
       (reg.compiler-reg-color-stack-slots-with-stack-only-with-ep-live
+        (& (reg.compiler-reg-color-origins 2 0))
         bases
         (&
           (reg.CompilerRegPlan.Plan
@@ -20208,6 +20367,7 @@
         (& (live.compiler-live-function-empty)))]
     [regpair-coloring : reg.CompilerRegColoring
       (reg.compiler-reg-color-stack-slots-with-stack-only-with-ep-live
+        (& (reg.compiler-reg-color-origins 1 0))
         bases
         (&
           (reg.CompilerRegPlan.Plan
@@ -20322,6 +20482,7 @@
     (match const-func
       [(Function _ pseq _ vars blocks _ _)
         (match (reg.compiler-reg-color-stack-slots-with-stack-only-with-ep-live
+          (& (reg.compiler-reg-color-origins vars 0))
           bases
           (& const-plan)
           (& (live.compiler-live-set1 0))
@@ -20431,6 +20592,7 @@
     (match func
       [(Function _ pseq _ vars fblocks _ _)
         (match (reg.compiler-reg-color-stack-slots-with-stack-only-with-ep-live
+          (& (reg.compiler-reg-color-origins vars 0))
           bases
           (& plan)
           (& gvars)
@@ -20560,6 +20722,7 @@
       [gset : live.CompilerLiveI64Set
         (live.compiler-live-set-insert (live.compiler-live-set1 1) 2)]
       (match (reg.compiler-reg-color-stack-slots-with-stack-only-with-ep-live
+        (& (reg.compiler-reg-color-origins 3 0))
         bases
         (&
           (reg.CompilerRegPlan.Plan
@@ -20952,6 +21115,7 @@
         (live.compiler-live-set-insert (live.compiler-live-set1 4) 5)
         6)]
     (match (reg.compiler-reg-color-stack-slots-with-stack-only-with-ep-live
+      (& (reg.compiler-reg-color-origins 8 0))
       bases
       (&
         (reg.CompilerRegPlan.Plan
@@ -21604,6 +21768,7 @@
           (match disjoint-fn
             [(Function _ params _ vars blocks _ _)
               (reg.compiler-reg-color-inline-storage
+                (& (reg.compiler-reg-color-origins vars 0))
                 (ast.ast-node-pool-reader-type-segment-bases)
                 params
                 (ir.compiler-ir-representation-index-empty)
@@ -21616,6 +21781,7 @@
           (match escape-fn
             [(Function _ params _ vars blocks _ _)
               (reg.compiler-reg-color-inline-storage
+                (& (reg.compiler-reg-color-origins vars 0))
                 (ast.ast-node-pool-reader-type-segment-bases)
                 params
                 (ir.compiler-ir-representation-index-empty)
@@ -21628,6 +21794,7 @@
           (match fill-escape-fn
             [(Function _ params _ vars blocks _ _)
               (reg.compiler-reg-color-inline-storage
+                (& (reg.compiler-reg-color-origins vars 0))
                 (ast.ast-node-pool-reader-type-segment-bases)
                 params
                 (ir.compiler-ir-representation-index-empty)
@@ -21745,6 +21912,7 @@
     (match disjoint-fn
       [(Function _ params _ vars blocks _ _)
         (reg.compiler-reg-color-inline-storage
+          (& (reg.compiler-reg-color-origins vars 0))
           (ast.ast-node-pool-reader-type-segment-bases)
           params
           (ir.compiler-ir-representation-index-empty)
@@ -21757,6 +21925,7 @@
     (match overlap-fn
       [(Function _ params _ vars blocks _ _)
         (reg.compiler-reg-color-inline-storage
+          (& (reg.compiler-reg-color-origins vars 0))
           (ast.ast-node-pool-reader-type-segment-bases)
           params
           (ir.compiler-ir-representation-index-empty)
@@ -21769,6 +21938,7 @@
     (match loop-overlap-fn
       [(Function _ params _ vars blocks _ _)
         (reg.compiler-reg-color-inline-storage
+          (& (reg.compiler-reg-color-origins vars 0))
           (ast.ast-node-pool-reader-type-segment-bases)
           params
           (ir.compiler-ir-representation-index-empty)
@@ -21856,6 +22026,7 @@
     (match hdr-zero-fn
       [(Function _ params _ vars blocks _ _)
         (reg.compiler-reg-color-inline-storage
+          (& (reg.compiler-reg-color-origins vars 0))
           (ast.ast-node-pool-reader-type-segment-bases)
           params
           (ir.compiler-ir-representation-index-empty)
@@ -21868,6 +22039,7 @@
     (match backward-hdr-fn
       [(Function _ params _ vars blocks _ _)
         (reg.compiler-reg-color-inline-storage
+          (& (reg.compiler-reg-color-origins vars 0))
           (ast.ast-node-pool-reader-type-segment-bases)
           params
           (ir.compiler-ir-representation-index-empty)

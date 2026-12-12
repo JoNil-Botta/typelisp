@@ -651,7 +651,8 @@ tl_region_reset:
     movq 0(%r8), %r8
     testq %r8, %r8
     jnz .L_tl_region_reset_find
-    jmp .L_tl_region_reset_invalid
+.L_tl_region_reset_invalid:
+    jmp tl_region_abort
 .L_tl_region_reset_found:
     movq %r12, %r9
     movq 56(%r9), %r9
@@ -671,7 +672,8 @@ tl_region_reset:
     movq %r9, %rdi
     movq $11, %rax
     syscall
-    jmp .L_tl_region_reset_drop_newer_next
+    movq %r10, %r9
+    jmp .L_tl_region_reset_drop_newer
 .L_tl_region_reset_drop_newer_poison:
     movq 8(%r9), %rdi
     movq 24(%r9), %rcx
@@ -684,7 +686,6 @@ tl_region_reset:
     movq %r11, 32(%r9)
     movq $0, 0(%r9)
     movq %r9, 32(%r12)
-.L_tl_region_reset_drop_newer_next:
     movq %r10, %r9
     jmp .L_tl_region_reset_drop_newer
 .L_tl_region_reset_restore:
@@ -756,8 +757,6 @@ tl_region_reset:
     pop %r12
     pop %rbx
     ret
-.L_tl_region_reset_invalid:
-    jmp tl_region_abort
     .size tl_region_reset, . - tl_region_reset
 
 "))

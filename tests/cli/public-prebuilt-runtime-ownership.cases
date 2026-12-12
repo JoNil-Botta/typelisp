@@ -1,0 +1,285 @@
+# Prebuilt stdlib and prebuilt package runtime/export symbol ownership parity (#11608).
+# Compile-only negative checks never execute rejected or invalid binaries.
+do none
+target -
+opt 0 1 2 s
+
+case prebuilt-runtime-override-11608
+file override.tl
+(define (other-a) (:export-symbol "tl_oom_abort") : i64 123)
+(define (other-b) (:export-symbol "tl_region_abort") : i64 123)
+(define (replace) (:export-symbol "tl_oob_abort") : i64 123)
+(defmacro (checked) : Decls `(begin (define (idx [a : (& (Array i64 2))] [i : i64]) (:cold) : i64 (+ (array-ref (deref a) i) 1))))
+(checked)
+(define (main) : i64 (let [a : (Array i64 2) (array 7 11)] (idx (& a) 2)))
+end-file
+step prebuilt-compile
+run compile "{{dir}}/override.tl" --opt-level {{opt}} -o "{{dir}}/pre.s"
+exit 1
+stderr contains error[E0720]
+stderr contains tl_oob_abort
+step source-compile
+run compile "{{dir}}/override.tl" --no-prebuilt-stdlib --opt-level {{opt}} -o "{{dir}}/src.s"
+exit 1
+stderr contains error[E0720]
+stderr contains tl_oom_abort
+step prebuilt-build
+run build "{{dir}}/override.tl" --opt-level {{opt}} -o "{{dir}}/pre{{exe}}"
+exit 1
+stderr contains error[E0720]
+stderr contains tl_oob_abort
+test ! -e "{{dir}}/pre{{exe}}"
+step source-build
+run build "{{dir}}/override.tl" --no-prebuilt-stdlib --opt-level {{opt}} -o "{{dir}}/src{{exe}}"
+exit 1
+stderr contains error[E0720]
+stderr contains tl_oom_abort
+test ! -e "{{dir}}/src{{exe}}"
+step windows-compile
+run compile "{{dir}}/override.tl" --target windows-x86_64 --opt-level {{opt}} -o "{{dir}}/win.s"
+exit 1
+stderr contains error[E0720]
+stderr contains _abort
+
+case prebuilt-single-runtime-aborts
+file oob.tl
+(define (replace) (:export-symbol "tl_oob_abort") : i64 123)
+(define (idx [a : (& (Array i64 2))] [i : i64]) : i64 (+ (array-ref (deref a) i) 1))
+(define (main) : i64 (let [a : (Array i64 2) (array 7 11)] (idx (& a) 0)))
+end-file
+file div.tl
+(define (replace) (:export-symbol "tl_div_abort") : i64 123)
+(define (main) : i64 (/ 10 2))
+end-file
+file shift.tl
+(define (replace) (:export-symbol "tl_shift_abort") : i64 123)
+(define (main) : i64 (shl 1 2))
+end-file
+file abort_string.tl
+(define (replace [msg : String]) (:export-symbol "tl_abort_string") : i64 (length msg))
+(define (main) : i64 (replace "x"))
+end-file
+step oob-prebuilt-compile
+run compile "{{dir}}/oob.tl" --opt-level {{opt}} -o "{{dir}}/oob-pre.s"
+exit 1
+stderr contains error[E0720]
+stderr contains tl_oob_abort
+step oob-source-compile
+run compile "{{dir}}/oob.tl" --no-prebuilt-stdlib --opt-level {{opt}} -o "{{dir}}/oob-src.s"
+exit 1
+stderr contains error[E0720]
+stderr contains tl_oob_abort
+step oob-prebuilt-build
+run build "{{dir}}/oob.tl" --opt-level {{opt}} -o "{{dir}}/oob-pre{{exe}}"
+exit 1
+stderr contains error[E0720]
+stderr contains tl_oob_abort
+test ! -e "{{dir}}/oob-pre{{exe}}"
+step oob-source-build
+run build "{{dir}}/oob.tl" --no-prebuilt-stdlib --opt-level {{opt}} -o "{{dir}}/oob-src{{exe}}"
+exit 1
+stderr contains error[E0720]
+stderr contains tl_oob_abort
+test ! -e "{{dir}}/oob-src{{exe}}"
+step oob-windows-compile
+run compile "{{dir}}/oob.tl" --target windows-x86_64 --opt-level {{opt}} -o "{{dir}}/oob-win.s"
+exit 1
+stderr contains error[E0720]
+stderr contains tl_oob_abort
+step div-prebuilt-compile
+run compile "{{dir}}/div.tl" --opt-level {{opt}} -o "{{dir}}/div-pre.s"
+exit 1
+stderr contains error[E0720]
+stderr contains tl_div_abort
+step div-source-compile
+run compile "{{dir}}/div.tl" --no-prebuilt-stdlib --opt-level {{opt}} -o "{{dir}}/div-src.s"
+exit 1
+stderr contains error[E0720]
+stderr contains tl_div_abort
+step div-prebuilt-build
+run build "{{dir}}/div.tl" --opt-level {{opt}} -o "{{dir}}/div-pre{{exe}}"
+exit 1
+stderr contains error[E0720]
+stderr contains tl_div_abort
+test ! -e "{{dir}}/div-pre{{exe}}"
+step div-source-build
+run build "{{dir}}/div.tl" --no-prebuilt-stdlib --opt-level {{opt}} -o "{{dir}}/div-src{{exe}}"
+exit 1
+stderr contains error[E0720]
+stderr contains tl_div_abort
+test ! -e "{{dir}}/div-src{{exe}}"
+step div-windows-compile
+run compile "{{dir}}/div.tl" --target windows-x86_64 --opt-level {{opt}} -o "{{dir}}/div-win.s"
+exit 1
+stderr contains error[E0720]
+stderr contains tl_div_abort
+step shift-prebuilt-compile
+run compile "{{dir}}/shift.tl" --opt-level {{opt}} -o "{{dir}}/shift-pre.s"
+exit 1
+stderr contains error[E0720]
+stderr contains tl_shift_abort
+step shift-source-compile
+run compile "{{dir}}/shift.tl" --no-prebuilt-stdlib --opt-level {{opt}} -o "{{dir}}/shift-src.s"
+exit 1
+stderr contains error[E0720]
+stderr contains tl_shift_abort
+step shift-prebuilt-build
+run build "{{dir}}/shift.tl" --opt-level {{opt}} -o "{{dir}}/shift-pre{{exe}}"
+exit 1
+stderr contains error[E0720]
+stderr contains tl_shift_abort
+test ! -e "{{dir}}/shift-pre{{exe}}"
+step shift-source-build
+run build "{{dir}}/shift.tl" --no-prebuilt-stdlib --opt-level {{opt}} -o "{{dir}}/shift-src{{exe}}"
+exit 1
+stderr contains error[E0720]
+stderr contains tl_shift_abort
+test ! -e "{{dir}}/shift-src{{exe}}"
+step shift-windows-compile
+run compile "{{dir}}/shift.tl" --target windows-x86_64 --opt-level {{opt}} -o "{{dir}}/shift-win.s"
+exit 1
+stderr contains error[E0720]
+stderr contains tl_shift_abort
+step abort-string-prebuilt-compile
+run compile "{{dir}}/abort_string.tl" --opt-level {{opt}} -o "{{dir}}/abort-pre.s"
+exit 1
+stderr contains error[E0720]
+stderr contains tl_abort_string
+step abort-string-source-compile
+run compile "{{dir}}/abort_string.tl" --no-prebuilt-stdlib --opt-level {{opt}} -o "{{dir}}/abort-src.s"
+exit 1
+stderr contains error[E0720]
+stderr contains tl_abort_string
+step abort-string-prebuilt-build
+run build "{{dir}}/abort_string.tl" --opt-level {{opt}} -o "{{dir}}/abort-pre{{exe}}"
+exit 1
+stderr contains error[E0720]
+stderr contains tl_abort_string
+test ! -e "{{dir}}/abort-pre{{exe}}"
+step abort-string-source-build
+run build "{{dir}}/abort_string.tl" --no-prebuilt-stdlib --opt-level {{opt}} -o "{{dir}}/abort-src{{exe}}"
+exit 1
+stderr contains error[E0720]
+stderr contains tl_abort_string
+test ! -e "{{dir}}/abort-src{{exe}}"
+step abort-string-windows-compile
+run compile "{{dir}}/abort_string.tl" --target windows-x86_64 --opt-level {{opt}} -o "{{dir}}/abort-win.s"
+exit 1
+stderr contains error[E0720]
+stderr contains tl_abort_string
+
+case prebuilt-stdlib-fs-export-collision
+file fs_override.tl
+(import stdlib.fs)
+(define (fake-vec) (:export-symbol "_tl_fs_stdlib_fs_fs_string_vector_new") : i64 7)
+(define (main) : i64 (fake-vec))
+end-file
+step prebuilt-compile
+run compile "{{dir}}/fs_override.tl" --opt-level {{opt}} -o "{{dir}}/fs-pre.s"
+exit 1
+stderr contains error[E0720]
+stderr contains _tl_fs_stdlib_fs_fs_string_vector_new
+step source-compile
+run compile "{{dir}}/fs_override.tl" --no-prebuilt-stdlib --opt-level {{opt}} -o "{{dir}}/fs-src.s"
+exit 1
+stderr contains error[E0720]
+stderr contains _tl_fs_stdlib_fs_fs_string_vector_new
+step prebuilt-build
+run build "{{dir}}/fs_override.tl" --opt-level {{opt}} -o "{{dir}}/fs-pre{{exe}}"
+exit 1
+stderr contains error[E0720]
+stderr contains _tl_fs_stdlib_fs_fs_string_vector_new
+test ! -e "{{dir}}/fs-pre{{exe}}"
+step source-build
+run build "{{dir}}/fs_override.tl" --no-prebuilt-stdlib --opt-level {{opt}} -o "{{dir}}/fs-src{{exe}}"
+exit 1
+stderr contains error[E0720]
+stderr contains _tl_fs_stdlib_fs_fs_string_vector_new
+test ! -e "{{dir}}/fs-src{{exe}}"
+step windows-compile
+run compile "{{dir}}/fs_override.tl" --target windows-x86_64 --opt-level {{opt}} -o "{{dir}}/fs-win.s"
+exit 1
+stderr contains error[E0720]
+stderr contains _tl_fs_stdlib_fs_fs_string_vector_new
+
+case prebuilt-valid-custom-export-lazy-archive
+file control.tl
+(define (custom-export) (:export-symbol "custom_safe_export") : i64 34)
+(define (idx [a : (& (Array i64 2))] [i : i64]) : i64
+  (+ (array-ref (deref a) i) 1))
+(define (main) : i64
+  (let [a : (Array i64 2) (array 7 11)]
+    (+ (idx (& a) 0) (custom-export))))
+end-file
+step prebuilt-compile
+run compile "{{dir}}/control.tl" --opt-level {{opt}} -o "{{dir}}/control-pre.s"
+stderr empty
+in file {{dir}}/control-pre.s
+contains .globl custom_safe_export
+not-contains tl_oob_abort:
+not-contains .extern tl_div_abort
+not-contains .extern tl_shift_abort
+not-contains .extern tl_abort_string
+not-contains _tl_stdlib_io_
+step source-compile
+run compile "{{dir}}/control.tl" --no-prebuilt-stdlib --opt-level {{opt}} -o "{{dir}}/control-src.s"
+stderr empty
+in file {{dir}}/control-src.s
+contains .globl custom_safe_export
+step prebuilt-build
+run build "{{dir}}/control.tl" --opt-level {{opt}} -o "{{dir}}/control-pre{{exe}}"
+stderr empty
+step prebuilt-run
+exec "{{dir}}/control-pre{{exe}}"
+exit 42
+stderr empty
+step source-build
+run build "{{dir}}/control.tl" --no-prebuilt-stdlib --opt-level {{opt}} -o "{{dir}}/control-src{{exe}}"
+stderr empty
+step source-run
+exec "{{dir}}/control-src{{exe}}"
+exit 42
+stderr empty
+step windows-compile
+run compile "{{dir}}/control.tl" --target windows-x86_64 --opt-level {{opt}} -o "{{dir}}/control-win.s"
+stderr empty
+in file {{dir}}/control-win.s
+contains .globl custom_safe_export
+
+case prebuilt-duplicate-package-export-collision
+opt 1
+file pkg_a/typelisp.pkg
+(package (name "pkg_a") (version "0.1.0") (kind "staticlib"))
+end-file
+file pkg_a/src/lib.tl
+(define (exp-a) (:export-symbol "shared_pkg_export") : i64 1)
+(define (ok-a) : i64 20)
+end-file
+file pkg_b/typelisp.pkg
+(package (name "pkg_b") (version "0.1.0") (kind "staticlib"))
+end-file
+file pkg_b/src/lib.tl
+(define (exp-b) (:export-symbol "shared_pkg_export") : i64 2)
+(define (ok-b) : i64 22)
+end-file
+file app/typelisp.pkg
+(package (name "dup_app") (version "0.1.0") (kind "bin")
+  (dependencies (pkg_a "../pkg_a") (pkg_b "../pkg_b")))
+end-file
+file app/src/main.tl
+(import pkg_a.src.lib as a)
+(import pkg_b.src.lib as b)
+(define (main) : i64 (+ (a.ok-a) (b.ok-b)))
+end-file
+step build-pkg-a
+run build --manifest-path "{{dir}}/pkg_a/typelisp.pkg" --opt-level 1
+stderr empty
+step build-pkg-b
+run build --manifest-path "{{dir}}/pkg_b/typelisp.pkg" --opt-level 1
+stderr empty
+step build-app-reject
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --opt-level 1
+exit 1
+stderr contains error[E0720]
+stderr contains shared_pkg_export
+test ! -e "{{dir}}/app/target/dev/dup_app{{exe}}"

@@ -1932,41 +1932,67 @@
   [externs : (& compiler_ir_types.CompilerIrExternSeq)]
   [plan : be_state.CompilerBackendRuntimePlan]
   [seen : backend_string_i64_map.Map]) : be_state.ResultCompilerBackendSymbolValidation
-  (for [seq-index
-    (iterator.range 0 (compiler_ir_types.compiler-ir-extern-seq-count externs))]
-    (match (compiler_ir_types.compiler-ir-extern-seq-borrow externs seq-index)
-      [(Extern name-id _ _ ty abi link-symbol-id _ provided _ _ _ _)
-        (if (compiler-backend-emits-extern-symbol?
-          backend-state
-          name-id
-          link-symbol-id
-          provided
-          plan)
+  (let
+    [out : backend_string_i64_map.Map seen]
+    (for [seq-index
+      (iterator.range
+        0
+        (compiler_ir_types.compiler-ir-extern-seq-count externs))]
+      (match (compiler_ir_types.compiler-ir-extern-seq-borrow externs seq-index)
+        [(Extern name-id _ _ ty abi link-symbol-id _ provided _ _ _ _)
           (let
-            [symbol : String
-              (be_operand.compiler-backend-link-symbol-id
-                link-symbol-id
-                plan
-                backend-state
-                (compiler_ast_types.ast-extern-abi-c? abi))]
+            [c-abi? : bool (compiler_ast_types.ast-extern-abi-c? abi)]
             (when
-              (match (backend_string_i64_map.get-borrowed (& seen) (& symbol))
-                [(LookupMissing) false]
-                [(LookupFound kind)
-                  (not
-                    (and
-                      (= kind 2)
-                      (compiler_ast_types.ast-extern-abi-c? abi)
-                      (match ty
-                        [(Func _ _) false]
-                        [_ true])))])
-              (return
-                (compiler-backend-native-symbol-error
-                  (str_cat.str-cat
-                    "backend: extern symbol collides with emitted symbol "
-                    symbol)))))
-          unit)]))
-  (Ok seen))
+              (or
+                (and (not provided) (not c-abi?))
+                (compiler-backend-emits-extern-symbol?
+                  backend-state
+                  name-id
+                  link-symbol-id
+                  provided
+                  plan))
+              (let
+                [symbol : String
+                  (be_operand.compiler-backend-link-symbol-id
+                    link-symbol-id
+                    plan
+                    backend-state
+                    c-abi?)]
+                (match (backend_string_i64_map.get-borrowed (& out) (& symbol))
+                  [(LookupMissing)
+                    (when
+                      (not c-abi?)
+                      (backend_string_i64_map.insert-ref!
+                        (&mut out)
+                        symbol
+                        (- -1 (compiler_ir_types.compiler-ir-symbol-id name-id))))]
+                  [(LookupFound kind)
+                    (if (< kind 0)
+                      (when
+                        (and
+                          (not c-abi?)
+                          (!=
+                            (- -1 kind)
+                            (compiler_ir_types.compiler-ir-symbol-id name-id)))
+                        (return
+                          (compiler-backend-native-symbol-error
+                            (str_cat.str-cat
+                              "backend: duplicate extern symbol "
+                              symbol))))
+                      (when
+                        (not
+                          (and
+                            (= kind 2)
+                            c-abi?
+                            (match ty
+                              [(Func _ _) false]
+                              [_ true])))
+                        (return
+                          (compiler-backend-native-symbol-error
+                            (str_cat.str-cat
+                              "backend: extern symbol collides with emitted symbol "
+                              symbol)))))]))))]))
+    (Ok out)))
 
 (define (compiler-backend-validate-function-symbols
   [globals : (& compiler_ir_types.CompilerIrGlobalSeq)]

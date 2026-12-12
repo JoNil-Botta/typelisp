@@ -16,6 +16,52 @@ WORK="$ROOT/target/exp/dwarf-params/gate"
 FIXTURES="$ROOT/tests/fixtures/dwarf-parameters"
 mkdir -p "$WORK/sections"
 
+# The seventh argument lives on the stack. The caller needs its frame pointer
+# through the call and until leave (or the MIR pop), then the entry CFA at ret.
+for level in 1 2; do
+    exe="$WORK/retstack-$level"
+    "$COMPILER" build "$FIXTURES/retstack.tl" --debug --opt-level "$level" -o "$exe"
+    gdb -nx -q -batch -ex 'disassemble _tl_retstack_caller' "$exe" > "$exe.dis"
+    awk '
+        $1 ~ /^0x/ {
+            pc = substr($1, 3)
+            if ($2 == "<+0>:" && $3 ~ /^pushq?$/ && $4 == "%rbp") start = pc
+            if (start && $3 ~ /^movq?$/ && $4 == "%rsp,%rbp") framed = 1
+            if (called) { after = pc; called = 0 }
+            if (framed && $3 ~ /^movq?$/ && $4 ~ /,\(%rsp\)$/) stacked = 1
+            if (stacked && $3 ~ /^callq?$/ && $NF == "<_tl_retstack_pick>") called = 1
+            if (after && $3 ~ /^retq?$/ && restored) print start, after, pc
+            restored = ($3 ~ /^leaveq?$/ || ($3 ~ /^popq?$/ && $4 == "%rbp"))
+        }
+    ' "$exe.dis" > "$exe.pcs"
+    read -r start after ret < "$exe.pcs" || fail "O$level missing framed pick call and return"
+    readelf --debug-dump=frames-interp "$exe" > "$exe.frames"
+    awk -v start="$start" -v after="$after" -v ret="$ret" '
+        / FDE / {
+            split($NF, bounds, /\.\./)
+            active = (bounds[1] == "pc=" start && "x" ret < "x" bounds[2])
+        }
+        active && $1 ~ /^[0-9a-f]+$/ && length($1) == length(start) {
+            if ("x" $1 <= "x" after) call_ok = ($2 == "rbp+16" && $NF == "c-8")
+            if ("x" $1 > "x" after && "x" $1 < "x" ret && $2 != "rbp+16") early = 1
+            if ($1 == ret) ret_ok = ($2 == "rsp+8" && $NF == "c-8")
+        }
+        END { exit !(call_ok && !early && ret_ok) }
+    ' "$exe.frames" || fail "O$level wrong CFA at pick return 0x$after or caller ret 0x$ret"
+    # Stop at entry before recursion, then at the caller's actual ret.
+    gdb -nx -q -batch -ex 'tbreak *_tl_retstack_pick' -ex "tbreak *0x$ret" \
+        -ex run -ex 'bt 3' -ex continue -ex 'bt 2' "$exe" > "$exe.gdb" 2>&1
+    awk '
+        /^#0 / { stop++ }
+        stop == 1 && /^#0 .*_tl_retstack_pick / { pick = 1 }
+        stop == 1 && /^#1 .*_tl_retstack_caller / { caller = 1 }
+        stop == 1 && /^#2 .*_tl_start / { root = 1 }
+        stop == 2 && /^#0 .*_tl_retstack_caller / { returning = 1 }
+        stop == 2 && /^#1 .*_tl_start / { resumed = 1 }
+        END { exit !(pick && caller && root && returning && resumed) }
+    ' "$exe.gdb" || fail "O$level lost a frame at pick entry or caller ret"
+done
+
 # A package entry's logical owner is empty. Its line table must still use
 # the remapped source path, as must declarations from the imported module.
 PACKAGE="$WORK/package"

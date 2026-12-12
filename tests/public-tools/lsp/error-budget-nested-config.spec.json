@@ -1,0 +1,11 @@
+{
+  "exit": 0,
+  "stderr_exact": "",
+  "message_count": 6,
+  "message_checks": [
+    {"raw_contains": "\"uri\":\"${{TMP_URI}}/main.tl\"", "raw_contains": "\"version\":1,\"kind\":\"compiler\",\"index\":4}", "raw_not_contains": "\"index\":5}", "raw_contains": "aborting after 5 errors; 7 later declarations were not checked"},
+    {"raw_contains": "\"uri\":\"${{TMP_URI}}/main.tl\"", "raw_contains": "\"version\":1,\"kind\":\"compiler\",\"index\":7}", "raw_not_contains": "\"index\":8}", "raw_contains": "aborting after 8 errors; 4 later declarations were not checked"},
+    {"raw_contains": "\"method\":\"window/logMessage\"", "raw_contains": "\"type\":2", "raw_contains": "maxErrors"},
+    {"raw_contains": "\"uri\":\"${{TMP_URI}}/main.tl\"", "raw_contains": "\"version\":2,\"kind\":\"compiler\",\"index\":7}", "raw_not_contains": "\"index\":8}", "raw_contains": "aborting after 8 errors; 4 later declarations were not checked"}
+  ]
+}

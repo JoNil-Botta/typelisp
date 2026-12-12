@@ -1212,7 +1212,8 @@
   [roots : svec.Vec]
   [cfgs : sym_i64_env.SymI64Env]
   [project : (& CompilerCheckSourceProject)]
-  [job : tc.TcJobState]) : ResultCompilerCheck
+  [job : tc.TcJobState]
+  [error-limit : i64]) : ResultCompilerCheck
   (match project
     [(File)
       (compiler-check-source-prepared
@@ -1221,7 +1222,7 @@
         roots
         cfgs
         job
-        parser.parse-recovery-unlimited
+        error-limit
         CompilerCheckPreparation.Unchanged)]
     [(Package manifest-dir deps _ config _ _)
       (let
@@ -1237,7 +1238,7 @@
             (cfg_core.compiler-cfg-snapshot-to-env (& config.cfgs))
             (& config.graph)
             job
-            parser.parse-recovery-unlimited
+            error-limit
             CompilerCheckPreparation.Unchanged)]
         (compiler-check-source-project-finish! scope)
         result)]))

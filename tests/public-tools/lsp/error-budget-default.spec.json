@@ -1,0 +1,11 @@
+{
+  "exit": 0,
+  "stderr_exact": "",
+  "message_count": 6,
+  "message_checks": [
+    {"raw_contains": "\"uri\":\"${{TMP_URI}}/main.tl\"", "raw_contains": "\"version\":1,\"kind\":\"compiler\",\"index\":99}", "raw_not_contains": "\"index\":100}", "raw_contains": "\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":0}},\"severity\":3,\"source\":\"typelisp\",\"code\":\"E0900\"", "raw_contains": "aborting after 100 errors; 50 later declarations were not checked"},
+    {"jsonpath_id": 2, "raw_contains": "\"success\":false", "raw_contains": "missing_0", "raw_not_contains": "aborting after"},
+    {"raw_contains": "\"uri\":\"${{TMP_URI}}/main.tl\",\"diagnostics\":[]", "raw_contains": "\"version\":2", "raw_not_contains": "\"code\":\"E0900\""},
+    {"jsonpath_id": 3, "raw_contains": "\"success\":true"}
+  ]
+}

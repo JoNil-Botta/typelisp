@@ -418,3 +418,18 @@ use the end-state forms:
   runtime-sized collections. Public unsized `(Array T)` is rejected.
 - Mutate places in place with `set!`, including struct fields and boxed
   storage, instead of copy-on-update helpers.
+
+## Diagnostics and LSP error budget
+
+Each compiled root enforces a per-root error budget (`--max-errors <n>`, integer
+`1..1000000`) across source-ordered parse and type errors, appending one `E0900`
+summary when later declarations are left unchecked. CLI compiling commands
+default to 50 errors; `typelisp lsp` defaults to 100 errors per analyzed root
+and publishes `E0900` on the analyzed document URI (`0:0`–`0:0`, severity 3,
+source `typelisp`).
+
+In `typelisp lsp`, the limit is configured by `initializationOptions.maxErrors`
+or `workspace/didChangeConfiguration` (direct or nested under `typelisp`),
+taking precedence over `typelisp lsp --max-errors <n>` and the default 100.
+Invalid, non-integer, or out-of-range `maxErrors` settings are ignored with a
+`window/logMessage` warning (`type: 2`) while preserving the active limit.

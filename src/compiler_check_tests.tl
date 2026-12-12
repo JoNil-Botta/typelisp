@@ -20,6 +20,8 @@
 (import compiler_target_cfg_core as target_cfg)
 (import compiler_parse_core as parser)
 (import sym_i64_env)
+(cfg test (import cli_option_core as cli_option))
+(cfg test (import package_profile_core as pkg_profile))
 (cfg test (import stdlib.iterator))
 (cfg test (import stdlib.test))
 
@@ -39,7 +41,8 @@
             (svec.new)
             (check_core.compiler-check-language-cfgs)
             (& project)
-            job)
+            job
+            parser.parse-recovery-unlimited)
           (check_core.compiler-check-source-with-roots-and-cfg-and-job-state
             "root.tl"
             source
@@ -138,6 +141,82 @@
           (compiler-check-budget-test-typed 5)))
       51
       "49 parse errors, one type error and the summary")))
+
+(cfg
+  test
+  (define (compiler-check-in-project-assert-budget!
+    [label : String]
+    [project : (& check_core.CompilerCheckSourceProject)]) : unit
+    (let
+      [job : tc_core.TcJobState (tc_core.tc-job-state-new)]
+      [result : check_core.ResultCompilerCheck
+        (check_core.compiler-check-source-in-project
+          "budget_in_project.tl"
+          (compiler-check-budget-test-typed 5)
+          (svec.new)
+          (check_core.compiler-check-language-cfgs)
+          project
+          job
+          2)]
+      (match result
+        [(Ok _ _)
+          (test.assert-true false (str_cat.str-cat label ": expected errors"))]
+        [(Err diagnostics _)
+          (let
+            [diags : cdiag.CompilerDiagnosticList (deref diagnostics)]
+            [count : i64 (cdiag.compiler-diagnostic-list-count diags)]
+            (test.assert-i64-eq
+              count
+              3
+              (str_cat.str-cat
+                (string.copy (& label))
+                ": 2 errors plus E0900 summary"))
+            (let
+              [summary : cdiag.CompilerDiagnostic
+                (cdiag.compiler-diagnostic-list-get diags 2)]
+              [msg : String (cdiag.compiler-diagnostic-message (& summary))]
+              (test.assert-true
+                (cdiag.compiler-diagnostic-budget-summary? (& summary))
+                (str_cat.str-cat
+                  (string.copy (& label))
+                  ": trailing diagnostic is E0900 summary"))
+              (test.assert-true
+                (string.eq
+                  (cdiag.compiler-diagnostic-code-or-empty (& summary))
+                  "E0900")
+                (str_cat.str-cat (string.copy (& label)) ": summary code E0900"))
+              (test.assert-true
+                (string.contains
+                  (& msg)
+                  "aborting after 2 errors; 3 later declarations were not checked")
+                (str_cat.str-cat
+                  (string.copy (& label))
+                  ": summary reports unchecked declarations"))
+              (test.assert-i64-eq
+                (cdiag.compiler-error-budget-unchecked
+                  (tc_core.tc-job-state-error-budget job))
+                3
+                (str_cat.str-cat
+                  label
+                  ": job error budget tracks unchecked count"))))]))))
+
+(test
+  check-source-in-project-enforces-error-limit
+  (let
+    [file-project : check_core.CompilerCheckSourceProject (File)]
+    [pkg-project : check_core.CompilerCheckSourceProject
+      (Package
+        "."
+        (compiler_load.compiler-pkg-deps-empty)
+        (pkg_profile.package-default-profile)
+        (check_core.compiler-check-package-config
+          (check_core.compiler-check-language-cfgs)
+          (check_core.compiler-check-language-cfgs)
+          (svec.new))
+        (cli_option.compiler-invocation-paths)
+        (__tl_make-array compiler_load.CompilerPackageManifestInput 0))]
+    (compiler-check-in-project-assert-budget! "file" (& file-project))
+    (compiler-check-in-project-assert-budget! "package" (& pkg-project))))
 
 (test
   fixed-array-reference-reborrow-and-replacement

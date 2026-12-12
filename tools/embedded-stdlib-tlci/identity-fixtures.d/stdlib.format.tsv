@@ -20,7 +20,6 @@ stdlib.format/format-expand-arguments-finish	5	fixed	expr	tests/integration/form
 stdlib.format/format-arguments-render-at-resolved!	4	fixed	expr	tests/integration/format_arguments.tl	ok	default	assembly
 stdlib.format/format-arguments-render-at!	2	fixed	expr	tests/integration/format_arguments.tl	ok	default	assembly
 stdlib.format/format-arguments-materialize	1	fixed	expr	tests/integration/format_arguments.tl	ok	default	assembly
-stdlib.format/format-select-plain-template	3	fixed	expr	tests/integration/format_stdio_empty_newline.tl	ok	default	assembly
 stdlib.format/format-write-callback-dispatch	5	fixed	expr	tests/integration/format_arguments.tl	ok	default	assembly
 stdlib.format/args	2	variadic	expr	tests/integration/format_arguments.tl	ok	default	assembly
 stdlib.format/format	2	variadic	expr	tests/integration/tlci_native_format_scanner.tl	ok	default	assembly

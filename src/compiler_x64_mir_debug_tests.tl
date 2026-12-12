@@ -13,6 +13,7 @@
 (import compiler_object_layout as layout)
 (import compiler_profile_state as profile_state)
 (import compiler_x64_mir_debug as mir_dbg)
+(import compiler_x64_mir_leaf as mir_leaf)
 (import compiler_x64_mir_object as mir_obj)
 (import linker_coff_object_reader as cor)
 (import linker_elf_object_reader as elf_reader)
@@ -1130,6 +1131,8 @@ f2:
     (sum-pair (Pair 10 25) (& leaf))))
 "]
     ;; -O1: all but main lower through MIR; `checked` ends in a noreturn call.
+    ;; `shifted` guards both counts with a cold abort stub; a COFF object gives
+    ;; each function its own section, where one with an abort row stays legacy.
     [o1-src
       "(import stdlib.core_macros)
 (defstruct Pair
@@ -1168,13 +1171,19 @@ f2:
       (+ (clamp a b x)
         (* y b))
       (die (* a b)))))
+(define (shifted [x : i64] [n : i64]) : i64
+  (let
+    [hi : i64 (shl x n)]
+    (bit-xor hi
+      (shr x (+ n 1)))))
 (define (main) : i64
   (let
     [leaf (Node 7 (unsafe (int->ptr (cast 0 : u64) : (Ptr Node))))]
     (+
       (sum-pair (Pair 10 25) (& leaf))
       (count-up 9 3)
-      (checked 4 5))))
+      (checked 4 5)
+      (shifted 6 3))))
 "]
     (emit-debug-source-parity!
       (& src)
@@ -1190,7 +1199,7 @@ f2:
       (& o1-src)
       (be_state.CompilerBackendTarget.Linux)
       false
-      5)
+      6)
     (emit-debug-source-parity!
       (& o1-src)
       (be_state.CompilerBackendTarget.Windows)
@@ -1255,7 +1264,7 @@ f2:
       (mir_dbg.mir-debug-sink-push-fn!
         dbg-sink
         (& (mir_dbg.MirDebugFn 0 "f" "a.tl" 7 3 (not coff) 0 0))))
-    (mir_obj.mir-fn-builder-commit! sink "f" false 1 (& b))
+    (mir_obj.mir-fn-builder-commit! sink "f" false false 1 (& b))
     (mir_obj.mir-data-sink-finish sink (text_buf.empty))))
 
 (define (assert-line-row!
@@ -1432,7 +1441,7 @@ f:
       (mir_dbg.mir-debug-sink-push-fn!
         dbg-sink
         (& (mir_dbg.MirDebugFn 0 "f" "a.tl" 7 3 true 0 0))))
-    (mir_obj.mir-fn-builder-commit! sink "f" false 1 (& b))
+    (mir_obj.mir-fn-builder-commit! sink "f" false false 1 (& b))
     (mir_obj.mir-data-sink-finish sink (text_buf.empty))))
 
 (test
@@ -1531,6 +1540,139 @@ f:
           "MIR "
           (string.copy name)
           " across ret tails, re-framed blocks, a tail call and a noreturn end must match reference assembly")))))
+
+;; `f` (a.tl:7:3) on Linux, its %rbp frame and %rbx saved: three copies of
+;; one return, each behind the `jcc` that skips it, then a noreturn end.
+;; `merge-tails!` folds the first two into the third.
+(define (merged-exit-fn-unit) : mir_obj.MirObjectUnit
+  (let
+    [sink (mir_obj.mir-data-sink-new false false)]
+    [dbg-sink (mir_obj.mir-data-sink-debug sink)]
+    [b (mir_obj.mir-fn-builder-new)]
+    [h : i64 (mir_obj.mir-fn-builder-intern-sym! (&mut b) "h")]
+    [ends (mir_leaf.tail-ends-new)]
+    [srcs : (Array i64 3)
+      (array
+        abi.compiler-reg-id-rdi
+        abi.compiler-reg-id-rsi
+        abi.compiler-reg-id-rdx)]
+    (mir_dbg.mir-debug-sink-push-file! dbg-sink "a.tl")
+    (mir_obj.mir-fn-builder-begin-block! (&mut b))
+    (mir_obj.mir-fn-builder-note-loc! (&mut b) (packed-loc 1 7 3))
+    (push-rr! (&mut b) mir_obj.mir-op-push-r 0 0 abi.compiler-reg-id-rbp)
+    (push-rr!
+      (&mut b)
+      mir_obj.mir-op-mov-rr
+      0
+      abi.compiler-reg-id-rbp
+      abi.compiler-reg-id-rsp)
+    (push-rr! (&mut b) mir_obj.mir-op-push-r 0 0 abi.compiler-reg-id-rbx)
+    (for [k (iterator.range 0 3)]
+      ;; Block 2k: a framed body.
+      (when (> k 0) (mir_obj.mir-fn-builder-begin-block! (&mut b)))
+      (mir_obj.mir-fn-builder-note-loc! (&mut b) (packed-loc 1 (+ 8 k) 5))
+      (push-rr!
+        (&mut b)
+        mir_obj.mir-op-alu-rr
+        mir_obj.mir-alu-add
+        abi.compiler-reg-id-rax
+        (array-ref srcs k))
+      (push-branch! (&mut b) 5 (+ (* 2 k) 2))
+      ;; Block 2k + 1: `mov %rbx, %rax`, the epilogue and `ret`.
+      (mir_obj.mir-fn-builder-begin-block! (&mut b))
+      (ints.push-ref! (&mut ends.lo) b.instrs.len)
+      (mir_obj.mir-fn-builder-note-loc! (&mut b) (packed-loc 1 (+ 20 k) 7))
+      (push-rr!
+        (&mut b)
+        mir_obj.mir-op-mov-rr
+        0
+        abi.compiler-reg-id-rax
+        abi.compiler-reg-id-rbx)
+      (push-epilogue! (&mut b) mir_obj.mir-op-ret 0)
+      (ints.push-ref! (&mut ends.at) (- b.instrs.len 1)))
+    (mir_obj.mir-fn-builder-begin-block! (&mut b))
+    (mir_obj.mir-fn-builder-note-loc! (&mut b) (packed-loc 1 11 5))
+    (mir_obj.mir-fn-builder-push-instr!
+      (&mut b)
+      mir_obj.mir-op-call-sym
+      8
+      0
+      0
+      0
+      0
+      0
+      0
+      h)
+    (mir_leaf.merge-tails! (&mut b) (& ends))
+    (set!
+      b.debug-fn
+      (mir_dbg.mir-debug-sink-push-fn!
+        dbg-sink
+        (& (mir_dbg.MirDebugFn 0 "f" "a.tl" 7 3 true 0 0))))
+    (mir_obj.mir-fn-builder-commit! sink "f" false false 1 (& b))
+    (mir_obj.mir-data-sink-finish sink (text_buf.empty))))
+
+(test
+  mir-debug-linux-function-merged-exit-frame
+  ;; A dropped copy takes its call-frame and line rows along: the body runs on
+  ;; framed, and only the kept `ret` is followed by a re-framed block.
+  (let
+    [unit-out (merged-exit-fn-unit)]
+    [obj
+      (unwrap-object
+        (mir_obj.mir-object-unit-assemble-linux (& unit-out) false))]
+    [ref-asm
+      ".file 1 \"a.tl\"
+.text
+.globl f
+.type f,@function
+f:
+    .cfi_startproc
+    .loc 1 7 3
+    pushq %rbp
+    .cfi_def_cfa_offset 16
+    .cfi_offset %rbp, -16
+    movq %rsp, %rbp
+    .cfi_def_cfa_register %rbp
+    pushq %rbx
+    .cfi_offset %rbx, -24
+    .loc 1 8 5
+    addq %rdi, %rax
+    je .Lkept
+    .loc 1 9 5
+    addq %rsi, %rax
+    je .Lkept
+    .loc 1 10 5
+    addq %rdx, %rax
+    jne .Lb6
+.Lkept:
+    .loc 1 22 7
+    movq %rbx, %rax
+    popq %rbx
+    popq %rbp
+    .cfi_def_cfa_register %rsp
+    .cfi_def_cfa_offset 8
+    ret
+.Lb6:
+    .cfi_def_cfa_register %rbp
+    .cfi_def_cfa_offset 16
+    .loc 1 11 5
+    call h
+    .cfi_endproc
+    .size f, .-f
+"]
+    [ref
+      (unwrap-object (linux_asm.assemble-linux-x64-object (& ref-asm) false))]
+    [sections : (Array String 4)
+      (array ".text" ".eh_frame" ".rela.eh_frame" ".debug_line")]
+    (for [name (& sections)]
+      (test.assert-owned-string-eq
+        (elf-section-bytes (& obj.bytes) name)
+        (elf-section-bytes (& ref.bytes) name)
+        (str_cat.str-cat
+          "MIR "
+          (string.copy name)
+          " after tail merging must match reference assembly")))))
 
 (test
   mir-debug-windows-function-codeview-lines-and-backtrace-row

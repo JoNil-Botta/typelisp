@@ -67,7 +67,8 @@ under #7055 and #11277. The target assemblers share x86-64 instruction encoding,
 section layout and symbol resolution, then serialize ELF or COFF. PIC and
 native TLCI images consume the resolved section and relocation facts from
 the same assembler. `compiler_backend_peephole` owns post-emission
-passes, `compiler_backend_simd` AVX2/AVX-512, `compiler_backend_scalar`
+passes, `compiler_outline_miner` the repeated-run miner its outliner uses,
+`compiler_backend_simd` AVX2/AVX-512, `compiler_backend_scalar`
 scalar, frame-slot and cast, and `compiler_backend_calls`
 call and switch emission; all four use operands and program facts, scalar
 adds division planning, calls adds peephole, SIMD and scalar.
@@ -185,6 +186,19 @@ from Windows. Declared native controls and other archive combinations use
 the external linker route. Both static routes
 assemble the target object in-process and publish through the normal build
 artifact transaction.
+
+For a freestanding Linux executable using the prebuilt stdlib, the default
+runtime comes from `tl_runtime.o` in `libstdlib.a`. The sysroot builder runs
+the executable peepholes once and gives each helper its own section for
+linker garbage collection. The entry object keeps argc, argv, envp and the
+program's local abort sites. It references the runtime's TLS and public
+allocator symbols just like a library object. Source builds, Windows, CRT
+and shared-object entries, and recipes with instrumentation or other
+non-default features keep the runtime in the entry object.
+Assembly link helpers recognize a reference to `tl_oom_abort` without a local
+definition. Inline allocators reference this handler directly, including
+those emitted by published seeds. A consumer of the runtime member declares
+the same dependency with `.extern`, even when user code imports no modules.
 
 The [sysroot resolver](../src/tli_cli_core.tl) resolves the requested target
 before opening a TLI catalog. In automatic mode an absent foreign target

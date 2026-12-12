@@ -7473,9 +7473,6 @@ evidence	macro:stdlib.format/format-materialize-at!	lifetime-ownership	fixture|t
 evidence	macro:stdlib.format/format-materialize-at!	memory-validity	-	-
 evidence	macro:stdlib.format/format-materialize-at!	resource-state	fixture|tests/integration/format_arguments.tl|      (= direct-hook-calls 11)	-
 evidence	macro:stdlib.format/format-parse	untrusted-input	fixture|tests/integration/format_audit_bytes.tl|      (string.eq field "    ab"))	-
-evidence	macro:stdlib.format/format-select-plain-template	abi-callback	-	-
-evidence	macro:stdlib.format/format-select-plain-template	lifetime-ownership	-	-
-evidence	macro:stdlib.format/format-select-plain-template	untrusted-input	-	-
 evidence	macro:stdlib.format/format-stream-direct-owner-at-resolved!	abi-callback	-	-
 evidence	macro:stdlib.format/format-stream-direct-owner-at-resolved!	lifetime-ownership	-	-
 evidence	macro:stdlib.format/format-stream-direct-owner-at-resolved!	untrusted-input	-	-
@@ -7593,6 +7590,9 @@ evidence	macro:stdlib.io/print	resource-state	-	-
 evidence	macro:stdlib.io/print-default-to-fd	abi-callback	-	-
 evidence	macro:stdlib.io/print-default-to-fd	lifetime-ownership	-	-
 evidence	macro:stdlib.io/print-default-to-fd	resource-state	-	-
+evidence	macro:stdlib.io/print-dispatch	abi-callback	-	-
+evidence	macro:stdlib.io/print-dispatch	lifetime-ownership	-	-
+evidence	macro:stdlib.io/print-dispatch	resource-state	-	-
 evidence	macro:stdlib.io/print-format	abi-callback	-	-
 evidence	macro:stdlib.io/print-format	lifetime-ownership	-	-
 evidence	macro:stdlib.io/print-format	resource-state	-	-
@@ -7604,6 +7604,7 @@ evidence	macro:stdlib.io/print-to-fd	lifetime-ownership	-	-
 evidence	macro:stdlib.io/print-to-fd	resource-state	-	-
 evidence	macro:stdlib.io/print-to-fd-resolved	abi-callback	-	-
 evidence	macro:stdlib.io/print-to-fd-resolved	lifetime-ownership	-	-
+evidence	macro:stdlib.io/print-to-fd-resolved	untrusted-input	-	-
 evidence	macro:stdlib.io/println	abi-callback	-	-
 evidence	macro:stdlib.io/println	lifetime-ownership	-	-
 evidence	macro:stdlib.io/println	resource-state	-	-
@@ -9941,7 +9942,6 @@ proof	macro:stdlib.format/format-expand-arguments-finish	safe-wrapper	blocked	We
 proof	macro:stdlib.format/format-expand-call	safe-wrapper	blocked	Well-typed operands in their original lexical and module contexts.	Classify and bind one direct format operand before continuing expansion. Prove evaluation count, hygienic binding and selected generated calls on source and native expansion.	-	JoNil-Botta/typelisp#7467
 proof	macro:stdlib.format/format-materialize-at!	safe-wrapper	blocked	Checked renderer and live operands for synchronous use.	Register the local sink, run the renderer, unregister it and materialize the initialized prefix only after successful status.	-	JoNil-Botta/typelisp#7467
 proof	macro:stdlib.format/format-parse	safe-wrapper	blocked	Literal template and argument carrier.	Parse selectors, counts and captures into a plan or issue a compile-time diagnostic.	-	JoNil-Botta/typelisp#7467
-proof	macro:stdlib.format/format-select-plain-template	safe-wrapper	blocked	Well-typed operands in their original lexical and module contexts.	Choose the direct writer for a literal with no fields or escapes. Prove evaluation count, hygienic binding and selected generated calls on source and native expansion.	-	JoNil-Botta/typelisp#7467
 proof	macro:stdlib.format/format-stream-direct-owner-at-resolved!	safe-wrapper	blocked	Well-typed operands in their original lexical and module contexts.	Resolve and invoke a nominal owner's direct formatter hook when available. Remaining cases must bind the reflected type to the runtime operand and preserve the selected effects.	-	JoNil-Botta/typelisp#7467
 proof	macro:stdlib.format/format-stream-plan!	safe-wrapper	blocked	A bound stream plan with its Formatter, borrowed piece writer, operand names and corresponding hook witnesses in scope.	Stream every plan piece in order. Use the borrowed writer through the first possible hook and the live Formatter for subsequent pieces. Tuple classification, evaluation count, hygienic binding and selected generated calls remain open on source and native expansion.	-	JoNil-Botta/typelisp#7467
 proof	macro:stdlib.format/format-stream-value-at!	safe-wrapper	blocked	Well-typed operands in their original lexical and module contexts.	Classify and stream one value through an exclusive Formatter reference. Prove evaluation count, hygienic binding and selected generated calls on source and native expansion.	-	JoNil-Botta/typelisp#7467
@@ -9981,10 +9981,11 @@ proof	macro:stdlib.io/eprint	safe-wrapper	blocked	Expansion must select the matc
 proof	macro:stdlib.io/eprintln	safe-wrapper	blocked	Expansion must select the matching standard writer.	Splice the template and operands into the target sink, preserving the macro's newline choice.	-	JoNil-Botta/typelisp#7468
 proof	macro:stdlib.io/print	safe-wrapper	blocked	Expansion must select the matching standard writer.	Splice the template and operands into the target sink, preserving the macro's newline choice.	-	JoNil-Botta/typelisp#7468
 proof	macro:stdlib.io/print-default-to-fd	safe-wrapper	blocked	The selected generated writer and its context must agree with the stream and argument evaluation lifetime.	Expansion delegates scalar pieces or format dispatch to the sink. Producer observations do not establish which writes succeeded at runtime.	-	JoNil-Botta/typelisp#7468
+proof	macro:stdlib.io/print-dispatch	safe-wrapper	blocked	The raw and optional borrowed writer accept the selected stream and live pieces.	Forward template and operands in caller scope to format dispatch. Exit with status 134 on a formatter error.	-	JoNil-Botta/typelisp#7468
 proof	macro:stdlib.io/print-format	safe-wrapper	blocked	Expansion must select the matching standard writer.	Splice the template and operands into the target sink, preserving the macro's newline choice.	-	JoNil-Botta/typelisp#7468
 proof	macro:stdlib.io/print-positional-to-fd	safe-wrapper	blocked	The selected generated writer and its context must agree with the stream and argument evaluation lifetime.	Expansion delegates scalar pieces or format dispatch to the sink. Producer observations do not establish which writes succeeded at runtime.	-	JoNil-Botta/typelisp#7468
 proof	macro:stdlib.io/print-to-fd	safe-wrapper	blocked	The selected generated writer and its context must agree with the stream and argument evaluation lifetime.	Expansion delegates scalar pieces or format dispatch to the sink. Producer observations do not establish which writes succeeded at runtime.	-	JoNil-Botta/typelisp#7468
-proof	macro:stdlib.io/print-to-fd-resolved	safe-wrapper	blocked	A caller-scoped allocation expression and the selected raw and optional borrowed stdio adapters.	Reflect the allocation type at expansion time. Use the explicit borrowed adapter when rendering is arena-scoped, or the compact owned route otherwise. Prove the scoped choice and generated calls.	-	JoNil-Botta/typelisp#7468
+proof	macro:stdlib.io/print-to-fd-resolved	safe-wrapper	blocked	A caller-scoped allocation expression and the selected raw and optional borrowed stdio adapters.	Check the allocation type even for plain literals. Only bypass parsing for zero-argument literals without braces. Use the explicit borrowed adapter when rendering is arena-scoped, or the compact owned route otherwise. Prove the scoped choice and generated calls.	-	JoNil-Botta/typelisp#7468
 proof	macro:stdlib.io/println	safe-wrapper	blocked	Expansion must select the matching standard writer.	Splice the template and operands into the target sink, preserving the macro's newline choice.	-	JoNil-Botta/typelisp#7468
 proof	macro:stdlib.io/println-to-fd	safe-wrapper	blocked	The selected generated writer and its context must agree with the stream and argument evaluation lifetime.	Expansion delegates scalar pieces or format dispatch to the sink. Producer observations do not establish which writes succeeded at runtime.	-	JoNil-Botta/typelisp#7468
 proof	macro:stdlib.io/println-to-fd-resolved	safe-wrapper	blocked	A descriptor and compatible writer expressions in the original call context.	Pass the explicit writers and allocation witness into the newline printing expansion. Prove operand forwarding and writer identity.	-	JoNil-Botta/typelisp#7468

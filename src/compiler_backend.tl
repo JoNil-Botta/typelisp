@@ -8563,7 +8563,7 @@
             target
             convention
             name
-            (be_state.compiler-backend-state-library-object?
+            (be_state.compiler-backend-state-external-runtime?
               program-index.backend-state)
             instr-diag)
             [(Ok inline-asm)
@@ -24260,382 +24260,6 @@
                           dup.site-count
                           dup.text)))))))))))))
 
-;; --- hidden-result reuse ----------------------------------------------------
-;; A hidden-result call returns the slot pointer it was passed: an internal
-;; leading return-storage callee returns its hidden argument as `u64` on every
-;; path (a C callee returns it in the same register by its ABI). After the
-;; call, its result and the slot pointer name one address. Lowering reads the
-;; result through the slot pointer, which slot forwarding and scalarization key
-;; on; left that way at emission, the slot pointer stays live across the call
-;; and takes a callee-saved register, while the result already sits in the
-;; return register. So, before the register plan, later reads of a slot
-;; pointer that exactly one call fills read that call's result instead, and
-;; the slot pointer ends at the call. A call fills its marked Sret argument, or
-;; the hidden argument of a direct callee the program index declares internal
-;; leading. The slot pointer must have one definition, earlier in the call's
-;; own block, and the result no other: that block then dominates every other
-;; use, and every path to such a use runs the call after the definition. A
-;; parameter is defined on entry, so one reassignment is a second definition.
-;; Only reads after the call in walk order are renamed; phi inputs keep the
-;; slot pointer.
-;;
-;; A site is `block * compiler-backend-sret-reuse-block-stride + index`; the
-;; per-var tables hold `site + 1` for one definition (or fill), 0 for none and
-;; -1 for more than one.
-(define compiler-backend-sret-reuse-block-stride : i64
-  4294967296)
-
-(define (compiler-backend-sret-reuse-value-var
-  [value : (& value compiler_ir_types.CompilerIrValue)]) : i64
-  (match value
-    [(Var id) id]
-    [_ -1]))
-
-;; The var at `index` of `args`, or -1.
-(define (compiler-backend-sret-reuse-arg-var
-  [args : (& args compiler_ir_types.CompilerIrCallArgs)]
-  [index : i64]) : i64
-  (match args
-    [(One value)
-      (if (= index 0)
-        (compiler-backend-sret-reuse-value-var value)
-        -1)]
-    [(Two pair)
-      (cond
-        [(= index 0) (compiler-backend-sret-reuse-value-var (& pair.first))]
-        [(= index 1) (compiler-backend-sret-reuse-value-var (& pair.second))]
-        [else -1])]
-    [(or (Array values) (Sret values _))
-      (if (and (>= index 0) (< index (array-length values)))
-        (compiler-backend-sret-reuse-value-var (& (array-ref values index)))
-        -1)]
-    [_ -1]))
-
-;; The slot var a hidden-result call fills, or -1.
-(define (compiler-backend-sret-reuse-call-slot
-  [program-index : be_state.CompilerBackendProgramIndex]
-  [instr : (& instr compiler_ir_types.CompilerIrInstr)]) : i64
-  (match instr
-    [(Call dst callee args _)
-      (cond
-        [(< dst 0) -1]
-        [else
-          (match args
-            [(Sret _ index) (compiler-backend-sret-reuse-arg-var args index)]
-            [_
-              (compiler-backend-sret-reuse-arg-var
-                args
-                (be_operand.compiler-backend-index-function-leading-sret
-                  program-index
-                  callee))])])]
-    [(CallIndirect payload)
-      (if (< payload.dst 0)
-        -1
-        (match (& payload.args)
-          [(Sret _ index)
-            (compiler-backend-sret-reuse-arg-var (& payload.args) index)]
-          [_ -1]))]
-    [_ -1]))
-
-(define (compiler-backend-sret-reuse-note!
-  [table : (&mut table (__tl_dyn-array i64))]
-  [var : i64]
-  [site : i64]) : unit
-  (when
-    (and (>= var 0) (< var (array-length table)))
-    (set!
-      (array-ref table var)
-      (if (= (array-ref table var) 0)
-        (+ site 1)
-        -1))))
-
-;; `old`'s first `len` entries in an array with room for one more.
-(define (compiler-backend-sret-reuse-grown
-  [old : (__tl_dyn-array i64)]
-  [len : i64]) : (__tl_dyn-array i64)
-  (if (< len (array-length old))
-    old
-    (let
-      [grown : (__tl_dyn-array i64) (__tl_make-array i64 (+ (* len 2) 8))]
-      (for [k (iterator.range 0 len)]
-        (set! (array-ref grown k) (array-ref old k)))
-      grown)))
-
-;; One function's admitted hidden-result calls in walk order (the slot each
-;; fills, its result and its site), and by var the `site + 1` of an admitted
-;; slot's call, else 0.
-(defstruct CompilerBackendSretReuseCalls
-  (slot (__tl_dyn-array i64))
-  (dst (__tl_dyn-array i64))
-  (site (__tl_dyn-array i64))
-  (count i64)
-  (fills (__tl_dyn-array i64)))
-
-;; Whether `var` is one of `params`.
-(define (compiler-backend-sret-reuse-param?
-  [params : (& params compiler_ir_types.CompilerIrParamSeq)]
-  [var : i64]) : bool
-  (let
-    [found : bool false]
-    (for [k (iterator.range 0 params.len)]
-      (match (compiler_ir_types.compiler-ir-param-seq-borrow params k)
-        [(Param _ _ id) (when (= id var) (set! found true))]))
-    found))
-
-;; One walk records definitions and fills; then the calls that admit their
-;; slot. A parameter's entry value reaches every block, so no instruction is
-;; its one definition and it is never admitted.
-(define (compiler-backend-sret-reuse-admit
-  [program-index : be_state.CompilerBackendProgramIndex]
-  [params : (& params compiler_ir_types.CompilerIrParamSeq)]
-  [vars : i64]
-  [seq : (& seq compiler_ir_types.CompilerIrBlockSeq)]) : CompilerBackendSretReuseCalls
-  (let
-    [defs : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
-    [fills : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
-    [slot : (__tl_dyn-array i64) (__tl_make-array i64 0)]
-    [dst : (__tl_dyn-array i64) (__tl_make-array i64 0)]
-    [site : (__tl_dyn-array i64) (__tl_make-array i64 0)]
-    [seen : i64 0]
-    [admitted : i64 0]
-    (for [b
-      (iterator.range 0 (compiler_ir_types.compiler-ir-block-seq-count seq))]
-      (match (compiler_ir_types.compiler-ir-block-seq-borrow seq b)
-        [(Block _ instrs)
-          (let
-            [base : i64 (* b compiler-backend-sret-reuse-block-stride)]
-            (for [j (iterator.range 0 instrs.len)]
-              (let
-                [instr : (& instrs compiler_ir_types.CompilerIrInstr)
-                  (compiler_ir_types.compiler-ir-instr-seq-borrow instrs j)]
-                [at : i64 (+ base j)]
-                [def : i64 (compiler_ir_types.compiler-ir-instr-dst instr)]
-                (when
-                  (and (>= def 0) (< def vars))
-                  (set!
-                    (array-ref defs def)
-                    (if (= (array-ref defs def) 0)
-                      (+ at 1)
-                      -1)))
-                (match instr
-                  [(or (Call _ _ _ _) (CallIndirect _))
-                    (let
-                      [filled : i64
-                        (compiler-backend-sret-reuse-call-slot
-                          program-index
-                          instr)]
-                      (when
-                        (and (>= filled 0) (< filled vars))
-                        (compiler-backend-sret-reuse-note!
-                          (&mut fills)
-                          filled
-                          at)
-                        (set!
-                          slot
-                          (compiler-backend-sret-reuse-grown slot seen))
-                        (set! dst (compiler-backend-sret-reuse-grown dst seen))
-                        (set!
-                          site
-                          (compiler-backend-sret-reuse-grown site seen))
-                        (set! (array-ref slot seen) filled)
-                        (set! (array-ref dst seen) def)
-                        (set! (array-ref site seen) at)
-                        (+= seen 1)))]
-                  [_ unit]))))]))
-    (for [k (iterator.range 0 seen)]
-      (let
-        [s : i64 (array-ref slot k)]
-        [r : i64 (array-ref dst k)]
-        [at : i64 (array-ref site k)]
-        [def : i64 (- (array-ref defs s) 1)]
-        (if (and
-          (< r vars)
-          (= (array-ref fills s) (+ at 1))
-          (= (array-ref defs r) (+ at 1))
-          (>= def 0)
-          (=
-            (/ def compiler-backend-sret-reuse-block-stride)
-            (/ at compiler-backend-sret-reuse-block-stride))
-          (< def at)
-          (not (compiler-backend-sret-reuse-param? params s)))
-          (begin
-            (set! (array-ref slot admitted) s)
-            (set! (array-ref dst admitted) r)
-            (set! (array-ref site admitted) at)
-            (+= admitted 1))
-          ;; Only admitted slots keep a fill: a refused slot that one call
-          ;; fills has no other call filling it.
-          (when (> (array-ref fills s) 0) (set! (array-ref fills s) 0)))))
-    (CompilerBackendSretReuseCalls slot dst site admitted fills)))
-
-;; Whether every admitted slot `instr` reads (outside phi inputs) was filled
-;; earlier in walk order than `at`, and it reads one. A read before its call
-;; keeps the whole instruction unrenamed.
-(define (compiler-backend-sret-reuse-renames?
-  [fills : (& fills (__tl_dyn-array i64))]
-  [at : i64]
-  [instr : (& instr compiler_ir_types.CompilerIrInstr)]) : bool
-  (let
-    [ids : (__tl_dyn-array i64) (compiler_liveness.compiler-live-instr-ids)]
-    [count : i64 (compiler_liveness.compiler-live-instr-use-ids-nophi! instr)]
-    [after : bool false]
-    [before : bool false]
-    (for [k (iterator.range 0 count)]
-      (let
-        [v : i64 (array-ref ids k)]
-        (when
-          (and (>= v 0) (< v (array-length fills)) (> (array-ref fills v) 0))
-          (if (<= (array-ref fills v) at)
-            (set! after true)
-            (set! before true)))))
-    (and after (not before))))
-
-;; Entry: the blocks with every admitted slot pointer read after its call
-;; renamed, or the input list when none is.
-(define (compiler-backend-sret-reuse-blocks
-  [program-index : be_state.CompilerBackendProgramIndex]
-  [params : (& params compiler_ir_types.CompilerIrParamSeq)]
-  [vars : i64]
-  [blocks : compiler_ir_types.CompilerIrBlockList]) : compiler_ir_types.CompilerIrBlockList
-  (match (& blocks)
-    [(Array seq)
-      (if (<= vars 0)
-        blocks
-        (let
-          [calls : CompilerBackendSretReuseCalls
-            (compiler-backend-sret-reuse-admit program-index params vars seq)]
-          (if (= calls.count 0)
-            blocks
-            (let
-              [block-count : i64
-                (compiler_ir_types.compiler-ir-block-seq-count seq)]
-              [map : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
-              [_unmapped : unit
-                (for [v (iterator.range 0 vars)]
-                  (set! (array-ref map v) -1))]
-              [_mapped : unit
-                (for [k (iterator.range 0 calls.count)]
-                  (set!
-                    (array-ref map (array-ref calls.slot k))
-                    (array-ref calls.dst k)))]
-              [rename : compiler_optimize.OptOperandRewrite
-                (compiler_optimize.OptOperandRewrite.Rename map)]
-              [rw : compiler_ir_types.CompilerIrInstrRewrite
-                (compiler_ir_types.compiler-ir-instr-rewrite-new)]
-              [rebuilt : (__tl_dyn-array compiler_ir_types.CompilerIrBlock)
-                (__tl_make-array compiler_ir_types.CompilerIrBlock 0)]
-              [start : i64 (array-ref calls.site 0)]
-              [start-block : i64
-                (/ start compiler-backend-sret-reuse-block-stride)]
-              (for [b (iterator.range start-block block-count)]
-                (match (compiler_ir_types.compiler-ir-block-seq-borrow seq b)
-                  [(Block label instrs)
-                    (let
-                      [base : i64
-                        (* b compiler-backend-sret-reuse-block-stride)]
-                      [n : i64 instrs.len]
-                      [out : (__tl_dyn-array compiler_ir_types.CompilerIrInstr)
-                        (__tl_make-array compiler_ir_types.CompilerIrInstr 0)]
-                      (for [j
-                        (iterator.range
-                          (if (= b start-block)
-                            (+ (- start base) 1)
-                            0)
-                          n)]
-                        (let
-                          [instr : (& instrs compiler_ir_types.CompilerIrInstr)
-                            (compiler_ir_types.compiler-ir-instr-seq-borrow
-                              instrs
-                              j)]
-                          (when
-                            (compiler-backend-sret-reuse-renames?
-                              (& calls.fills)
-                              (+ base j)
-                              instr)
-                            (when
-                              (= (array-length out) 0)
-                              (set!
-                                out
-                                (__tl_make-array
-                                  compiler_ir_types.CompilerIrInstr
-                                  n))
-                              (for [k (iterator.range 0 n)]
-                                (set!
-                                  (array-ref out k)
-                                  (compiler_ir_types.compiler-ir-instr-seq-ref
-                                    instrs
-                                    k))))
-                            (set!
-                              (array-ref out j)
-                              (compiler_optimize.opt-rewrite-operands
-                                (&mut rw)
-                                (& rename)
-                                instr)))))
-                      (when
-                        (> (array-length out) 0)
-                        (when
-                          (= (array-length rebuilt) 0)
-                          (set!
-                            rebuilt
-                            (__tl_make-array
-                              compiler_ir_types.CompilerIrBlock
-                              block-count))
-                          (for [k (iterator.range 0 block-count)]
-                            (set!
-                              (array-ref rebuilt k)
-                              (compiler_ir_types.compiler-ir-block-seq-ref
-                                seq
-                                k))))
-                        (set!
-                          (array-ref rebuilt b)
-                          (Block
-                            label
-                            (compiler_ir_types.CompilerIrInstrSeq out n)))))]))
-              (if (= (array-length rebuilt) 0)
-                blocks
-                (Array
-                  (compiler_ir_types.CompilerIrBlockSeq rebuilt block-count)))))))]))
-
-;; Use the caller's aggregate bank walk. A parameter that advances the GP
-;; bank by two and takes no stack space has exactly the same transport as
-;; two scalar GP arguments, even following a mixed or rolled-back group.
-(define (compiler-backend-project-entry-words
-  [type-segment-bases : i64]
-  [target : be_state.CompilerBackendTarget]
-  [program-index : be_state.CompilerBackendProgramIndex]
-  [func : compiler_ir_types.CompilerIrFunction]) : compiler_ir_types.CompilerIrFunction
-  (match (& func)
-    [(Function _ params _ vars (Array _) _ _)
-      (let
-        [banks : (Array i64 4) (make-array i64 4)]
-        [words : (__tl_dyn-array i64) (__tl_make-array i64 0)]
-        (for [i (iterator.range 0 params.len)]
-          (match (compiler_ir_types.compiler-ir-param-seq-borrow params i)
-            [(Param _ ty var)
-              (let
-                [gp (array-ref banks 0)]
-                [stack (array-ref banks 3)]
-                [_slot
-                  (be_calls.compiler-backend-abi-bank-step!
-                    type-segment-bases
-                    target
-                    (Internal)
-                    program-index
-                    ty
-                    (&mut banks))]
-                (when
-                  (and
-                    (= (array-ref banks 0) (+ gp 2))
-                    (= stack (array-ref banks 3)))
-                  (when
-                    (= (array-length words) 0)
-                    (set! words (__tl_make-array i64 vars)))
-                  (set! (array-ref words var) 1)))]))
-        (if (= (array-length words) 0)
-          func
-          (compiler_regalloc.compiler-reg-project-entry-words func words)))]
-    [_ func]))
-
 ;; Exclude formals whose incoming slots can be overwritten or exposed by
 ;; address. Copying a scalar value out of its slot leaves the home intact.
 (define (compiler-backend-dwarf-uncertain-formals!
@@ -24897,7 +24521,7 @@
             function-state
             type-segment-bases
             vars
-            (compiler-backend-sret-reuse-blocks
+            (be_calls.compiler-backend-sret-reuse-blocks
               program-index
               (& params)
               vars
@@ -24969,7 +24593,7 @@
                   (be_operand.compiler-backend-index-c-export?
                     program-index
                     name)))
-                (compiler-backend-project-entry-words
+                (be_calls.compiler-backend-project-entry-words
                   type-segment-bases
                   target
                   program-index
@@ -29594,6 +29218,37 @@ tl_shared_object_init:
           (return true))]))
   false)
 
+;; Source builds already exclude command-line and declared link inputs from
+;; closed links. The compile-to-assembly route can opt into a closed image
+;; independently, so also check the extern declarations and hydrated archives.
+(define (compiler-backend-compact-abort-candidate?
+  [state : be_state.CompilerBackendState]
+  [policy : be_state.CompilerBackendTargetPolicy]
+  [externs : (& compiler_ir_types.CompilerIrExternSeq)]) : bool
+  (unless
+    (and
+      (be_state.compiler-backend-state-closed-executable? state)
+      (not policy.shared-object)
+      (not (be_state.compiler-backend-state-archive-runtime? state))
+      (not
+        (be_state.compiler-backend-state-function-sections? state policy.target))
+      (>=
+        (+
+          (be_state.compiler-backend-state-abort-site-counter state)
+          (mir_obj.mir-data-sink-abort-count
+            (be_state.compiler-backend-state-mir-data-sink-address state)))
+        (if (be_state.compiler-backend-target-coff? policy.target)
+          128
+          512)))
+    (return false))
+  (for [i (iterator.range 0 externs.len)]
+    (match (compiler_ir_types.compiler-ir-extern-seq-borrow externs i)
+      [(Extern _ _ _ _ _ _ links _ _ _ _ _)
+        (when
+          (> (compiler_ast_types.ast-extern-link-input-list-len links) 0)
+          (return false))]))
+  true)
+
 (define (compiler-backend-emit-program-buffer-after-index
   [type-segment-bases : i64]
   [_program : compiler_ir_types.CompilerIrProgram]
@@ -29663,6 +29318,15 @@ tl_shared_object_init:
         (& collections.references)
         externs
         emit-entry)]
+    [runtime-member? : bool
+      (be_state.compiler-backend-state-select-runtime-member!
+        program-index.backend-state
+        (and
+          emit-entry
+          target-policy.linux
+          (not (or crt-entry target-policy.shared-object))
+          (runtime_common.compiler-backend-runtime-default?
+            (& runtime-features))))]
     (begin
       (cfg
         compile-profile
@@ -29718,6 +29382,7 @@ tl_shared_object_init:
             uses-f32-neg
             globals-buf
             emit-entry
+            runtime-member?
             crt-entry)]
         [prefix-buf : text_buf.TextBuf
           (text_buf.append
@@ -29844,7 +29509,15 @@ tl_shared_object_init:
                         (mir_obj.mir-data-sink-abort-kinds
                           (be_state.compiler-backend-state-mir-data-sink-address
                             program-index.backend-state))
-                        debug?)
+                        debug?
+                        (and
+                          emit-entry
+                          (not crt-entry)
+                          (not debug?)
+                          (compiler-backend-compact-abort-candidate?
+                            program-index.backend-state
+                            target-policy
+                            (& externs))))
                       (be_scalar.compiler-backend-backtrace-map-trailer
                         target
                         (be_state.compiler-backend-state-library-object?
@@ -29874,7 +29547,7 @@ tl_shared_object_init:
                               (str_cat.str-cat
                                 (be_scalar.compiler-backend-copy-thunk-text
                                   program-index)
-                                (if emit-entry
+                                (if (and emit-entry (not runtime-member?))
                                   (be_data.compiler-backend-runtime-functions-for-target
                                     target
                                     runtime-features
@@ -30944,7 +30617,8 @@ tl_shared_object_init:
                   backend-state)
                 (compiler-backend-fold-mir-functions!
                   backend-state
-                  (& export-hashes))
+                  (& export-hashes)
+                  (be_state.compiler-backend-target-elf? target))
                 (cond
                   [(be_state.compiler-backend-state-emission-target-policy
                     backend-state).shared-object
@@ -31129,12 +30803,24 @@ tl_shared_object_init:
 ;; every complete native link without debug info, -O1 included.
 (define (compiler-backend-fold-mir-functions!
   [backend-state : be_state.CompilerBackendState]
-  [export-hashes : (& (__tl_dyn-array i64))]) : unit
+  [export-hashes : (& (__tl_dyn-array i64))]
+  [elf? : bool]) : unit
   (when
     (be_state.compiler-backend-state-closed-link? backend-state)
-    (mir_shrink.fold-identical-functions!
-      (be_state.compiler-backend-state-mir-data-sink-address backend-state)
-      export-hashes)))
+    (let
+      [sink
+        (be_state.compiler-backend-state-mir-data-sink-address backend-state)]
+      (mir_shrink.fold-identical-functions! sink export-hashes)
+      (when
+        (and
+          elf?
+          (be_state.compiler-backend-state-closed-executable? backend-state)
+          (be_state.compiler-backend-state-scalar-registers-enabled?
+            backend-state)
+          (not
+            (be_state.compiler-backend-state-optimize-for-size? backend-state)))
+        (mir_shrink.outline-runs! sink)
+        (mir_shrink.merge-tails! sink false)))))
 
 (define (compiler-backend-fold-closed-image
   [backend-state : be_state.CompilerBackendState]
@@ -31203,11 +30889,12 @@ tl_shared_object_init:
             (&mut compiler-backend-cold-outline-ends)
             (& mir-roots))))]
     ;; Typed MIR functions share identical tails as the ELF size-mode text
-    ;; does below; at -O2 the extra jumps cost more than the bytes they save.
+    ;; does below. At -O2, warm tails have a higher threshold.
     (when
       (and opt-size? (not coff?))
       (mir_shrink.merge-tails!
-        (be_state.compiler-backend-state-mir-data-sink-address backend-state)))
+        (be_state.compiler-backend-state-mir-data-sink-address backend-state)
+        true))
     (cond
       [cold-outline?
         (let

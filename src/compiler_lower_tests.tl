@@ -23285,3 +23285,190 @@
       (tuple-ref dup-modules 1)
       0
       "non-colliding hydrated extern stays deferred across multi-module builds")))
+
+(define (lower-test-hydrated-package-export-wire
+  [cfg-digest : (Array u8 32)]
+  [pkg-export-symbol : String]) : (__tl_dyn-array u8)
+  (let
+    [rec-pkg : tli.TliModuleRecord
+      (lower-test-hydrated-export-ownership-record
+        cfg-digest
+        "hyd_pkg_b"
+        "hyd_pkg_b.tl"
+        "exp-pkg"
+        pkg-export-symbol
+        "unused-pkg")]
+    [bundle : tli.TliBundle
+      (tli.TliBundle
+        0
+        "test-build"
+        "x86_64-unknown-linux-gnu"
+        (__tl_make-array rec-pkg)
+        (__tl_make-array tli.TliCompactGlobal 0)
+        (__tl_make-array tli.TliCompactBodyEntry 0))]
+    (tli_codec.tli-encode-bundle (& bundle))))
+
+(define (lower-test-hydrated-eager-package-vs-deferred-stdlib-counts
+  [pkg-export-symbol : String]
+  [wanted-link : (& str)]
+  [unused-link : (& str)]) : (Tuple i64 i64)
+  (load.compiler-load-default-session-use!)
+  (load.compiler-load-tli-release!)
+  (load.compiler-load-session-reset-pools!)
+  (load.compiler-load-session-reset-interns!)
+  (tc_core.compiler-typecheck-reset-intern-owned-state!)
+  (cbi.compiler-builtin-reset!)
+  (ctfe.ctfe-builtin-reset!)
+  (tc_core.compiler-typecheck-reset-file-state!)
+  (lower.lower-reset-file-state!)
+  (let
+    [cfg-digest : (Array u8 32) (make-array u8 32)]
+    [std-wire : (__tl_dyn-array u8)
+      (lower-test-hydrated-export-ownership-wire cfg-digest false)]
+    [pkg-wire : (__tl_dyn-array u8)
+      (lower-test-hydrated-package-export-wire cfg-digest pkg-export-symbol)]
+    [std-cat : tli_hydrate.TliCatalog
+      (match (tli_hydrate.tli-catalog-open-lazy
+        (& std-wire)
+        "test-build"
+        "x86_64-unknown-linux-gnu"
+        (& cfg-digest))
+        [(Ok c) c]
+        [(Err f) (io.panic f.message)])]
+    [pkg-cat : tli_hydrate.TliCatalog
+      (match (tli_hydrate.tli-catalog-open-lazy
+        (& pkg-wire)
+        "test-build"
+        "x86_64-unknown-linux-gnu"
+        (& cfg-digest))
+        [(Ok c) c]
+        [(Err f) (io.panic f.message)])]
+    [lower-owner : lower.CompilerLowerState (lower.compiler-lower-state-new)]
+    [pools : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
+    [cfgs : sym_i64_env.SymI64Env (lower.lower-source-language-cfgs)]
+    (match (load.compiler-load-session-state-tli-attach-bundle!
+      (& (load.compiler-load-serial-test-session-state))
+      0
+      true
+      ""
+      ""
+      ""
+      "libhyd_std.a"
+      (tlci.tlci-spmd-callables-empty)
+      std-cat.directory
+      (& cfg-digest)
+      (sym_i64_env.sym-i64-empty))
+      [(Ok _) unit]
+      [(Err m) (io.panic m)])
+    (match (load.compiler-load-session-state-tli-attach-bundle!
+      (& (load.compiler-load-serial-test-session-state))
+      0
+      false
+      "hyd_pkg"
+      "0.1.0"
+      ""
+      "libhyd_pkg.a"
+      (tlci.tlci-spmd-callables-empty)
+      pkg-cat.directory
+      (& cfg-digest)
+      (sym_i64_env.sym-i64-empty))
+      [(Ok _) unit]
+      [(Err m) (io.panic m)])
+    (match (load.compiler-load-source-with-paths-and-roots-expect-cfg-with-pools
+      (load.compiler-load-serial-test-session-state)
+      "<hydrated-eager-pkg-vs-deferred-stdlib-test>"
+      "(import hyd_own_a)
+(import hyd_pkg_b)
+(define (main) : i64 0)"
+      (sym_i64_env.sym-i64-empty)
+      (& (svec.new))
+      (ast.AstMaybeModuleName.No)
+      cfgs
+      pools)
+      [(Err message)
+        (load.compiler-load-tli-release!)
+        (lower.compiler-lower-arena-state-release!
+          (lower.compiler-lower-state-arenas lower-owner))
+        (io.panic (cdiag.compiler-diagnostic-message (deref message)))]
+      [(Ok decls paths _modules _seen)
+        (let
+          [interns : ci.InternCompatState
+            (ci.intern-compat-state-capture-active)]
+          [tc-job : tc_core.TcJobState (tc_core.tc-job-state-new)]
+          [result : lower.ResultCompilerLower
+            (lower.lower-compiler-program-with-decl-paths-mode-cache-and-pools-and-source-names-and-load-state-and-intern-state
+              lower-owner
+              (load.compiler-load-serial-test-session-state)
+              (tc_core.tc-prefix-snapshot-cache-state-new)
+              tc-job
+              ""
+              "<hydrated-eager-pkg-vs-deferred-stdlib-test>"
+              (ast.ast-program decls)
+              paths
+              (lower.CompilerLowerMode.Scalar)
+              (svec.new)
+              (lower.lower-source-language-cfgs)
+              (tc_core.tc-prefix-default-cache-scope)
+              pools
+              (ci.intern-source-name-session-capture-active-handle)
+              interns
+              (cbi.state-capture))]
+          (match result
+            [(Err message)
+              (load.compiler-load-tli-release!)
+              (lower.compiler-lower-arena-state-release!
+                (lower.compiler-lower-state-arenas lower-owner))
+              (io.panic (cdiag.compiler-diagnostic-message (deref message)))]
+            [(Ok program _ owner-out)
+              (let
+                [counts : (Tuple i64 i64)
+                  (match (& program)
+                    [(ir.CompilerIrProgram.Program _ _ exs _)
+                      (tuple
+                        (lower-test-externs-count-link-symbol
+                          exs
+                          wanted-link
+                          false)
+                        (lower-test-externs-count-link-symbol
+                          exs
+                          unused-link
+                          false))])]
+                (load.compiler-load-tli-release!)
+                (lower.compiler-lower-arena-state-release!
+                  (lower.compiler-lower-state-arenas owner-out))
+                counts)]))])))
+
+(test
+  compiler-lower-eager-package-extern-materializes-deferred-stdlib-export
+  (let
+    [unused-sym : String
+      (tli_hydrate.tli-hydrate-archive-qualified-symbol
+        "hyd_own_a.tl"
+        "hyd_own_a"
+        "unused-a")]
+    [colliding : (Tuple i64 i64)
+      (lower-test-hydrated-eager-package-vs-deferred-stdlib-counts
+        "hyd_owned_export"
+        "hyd_owned_export$typelisp"
+        (& unused-sym))]
+    [control : (Tuple i64 i64)
+      (lower-test-hydrated-eager-package-vs-deferred-stdlib-counts
+        "other_pkg_export"
+        "hyd_owned_export$typelisp"
+        (& unused-sym))]
+    (test.assert-i64-eq
+      (tuple-ref colliding 0)
+      2
+      "eager TypeLisp-ABI $typelisp package extern must materialize colliding deferred stdlib extern")
+    (test.assert-i64-eq
+      (tuple-ref colliding 1)
+      0
+      "unrelated deferred stdlib extern stays deferred on eager package export collision")
+    (test.assert-i64-eq
+      (tuple-ref control 0)
+      0
+      "non-colliding eager package export keeps deferred stdlib $typelisp extern deferred")
+    (test.assert-i64-eq
+      (tuple-ref control 1)
+      0
+      "unrelated deferred stdlib extern stays deferred on non-colliding package export")))

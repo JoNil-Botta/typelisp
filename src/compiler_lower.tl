@@ -76941,19 +76941,27 @@
                         (&mut uses)))]))])]))
     (for [ei (iterator.range 0 cur-externs.len)]
       (match (& (array-ref cur-externs.slots ei))
-        [(ir.CompilerIrExtern.Extern ename _ _ _ _ elink _ provided _ _ _ _)
-          (when
-            provided
-            (set! has-provided-exports? true)
-            (lower-collect-needed-sym! (&mut needed-syms) ename)
-            (lower-collect-needed-sym! (&mut needed-syms) elink)
+        [(ir.CompilerIrExtern.Extern ename _ _ _ eabi elink _ provided _ _ _ _)
+          (if provided
+            (begin
+              (set! has-provided-exports? true)
+              (lower-collect-needed-sym! (&mut needed-syms) ename)
+              (lower-collect-needed-sym! (&mut needed-syms) elink)
+              (when
+                (>= elink 0)
+                (lower-collect-needed-sym!
+                  (&mut needed-syms)
+                  (ci.intern
+                    (cabi.compiler-abi-c-export-body-symbol
+                      (ir.compiler-ir-symbol-text elink))))))
             (when
-              (>= elink 0)
-              (lower-collect-needed-sym!
-                (&mut needed-syms)
-                (ci.intern
-                  (cabi.compiler-abi-c-export-body-symbol
-                    (ir.compiler-ir-symbol-text elink))))))]))
+              (and
+                (not (ast.ast-extern-abi-c? eabi))
+                (>= elink 0)
+                (let
+                  [elink-text : String (ir.compiler-ir-symbol-text elink)]
+                  (cabi.compiler-abi-c-export-body-symbol? (& elink-text))))
+              (lower-collect-needed-sym! (&mut needed-syms) elink)))]))
     (lower-collect-duplicate-deferred-extern-syms! deferred (&mut needed-syms))
     (let
       [mat-externs : ir.CompilerIrExternBuilder

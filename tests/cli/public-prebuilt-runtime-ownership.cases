@@ -283,3 +283,67 @@ exit 1
 stderr contains error[E0720]
 stderr contains shared_pkg_export
 test ! -e "{{dir}}/app/target/dev/dup_app{{exe}}"
+
+case prebuilt-package-vs-stdlib-export-collision
+opt 1
+file pkg_rt/typelisp.pkg
+(package (name "pkg_rt") (version "0.1.0") (kind "staticlib"))
+end-file
+file pkg_rt/src/lib.tl
+(define (fake-oom) (:export-symbol "tl_oom_abort") : i64 7)
+(define (ok-rt) : i64 20)
+end-file
+file pkg_fs/typelisp.pkg
+(package (name "pkg_fs") (version "0.1.0") (kind "staticlib"))
+end-file
+file pkg_fs/src/lib.tl
+(define (fake-fs) (:export-symbol "_tl_fs_stdlib_fs_fs_string_vector_new") : i64 7)
+(define (ok-fs) : i64 22)
+end-file
+file app_rt/typelisp.pkg
+(package (name "app_rt") (version "0.1.0") (kind "bin")
+  (dependencies (pkg_rt "../pkg_rt")))
+end-file
+file app_rt/src/main.tl
+(import pkg_rt.src.lib as p)
+(define (main) : i64 (p.ok-rt))
+end-file
+file app_fs/typelisp.pkg
+(package (name "app_fs") (version "0.1.0") (kind "bin")
+  (dependencies (pkg_fs "../pkg_fs")))
+end-file
+file app_fs/src/main.tl
+(import stdlib.fs)
+(import pkg_fs.src.lib as p)
+(define (main) : i64 (p.ok-fs))
+end-file
+step build-pkg-rt
+run build --manifest-path "{{dir}}/pkg_rt/typelisp.pkg" --opt-level 1
+stderr empty
+step build-app-rt-prebuilt
+run build --manifest-path "{{dir}}/app_rt/typelisp.pkg" --opt-level 1
+exit 1
+stderr contains error[E0720]
+stderr contains tl_oom_abort
+test ! -e "{{dir}}/app_rt/target/dev/app_rt{{exe}}"
+step build-app-rt-source
+run build --manifest-path "{{dir}}/app_rt/typelisp.pkg" --no-prebuilt-stdlib --opt-level 1
+exit 1
+stderr contains error[E0720]
+stderr contains tl_oom_abort
+test ! -e "{{dir}}/app_rt/target/dev/app_rt{{exe}}"
+step build-pkg-fs
+run build --manifest-path "{{dir}}/pkg_fs/typelisp.pkg" --opt-level 1
+stderr empty
+step build-app-fs-prebuilt
+run build --manifest-path "{{dir}}/app_fs/typelisp.pkg" --opt-level 1
+exit 1
+stderr contains error[E0720]
+stderr contains _tl_fs_stdlib_fs_fs_string_vector_new
+test ! -e "{{dir}}/app_fs/target/dev/app_fs{{exe}}"
+step build-app-fs-source
+run build --manifest-path "{{dir}}/app_fs/typelisp.pkg" --no-prebuilt-stdlib --opt-level 1
+exit 1
+stderr contains error[E0720]
+stderr contains _tl_fs_stdlib_fs_fs_string_vector_new
+test ! -e "{{dir}}/app_fs/target/dev/app_fs{{exe}}"

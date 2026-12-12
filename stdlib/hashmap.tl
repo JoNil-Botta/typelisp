@@ -283,11 +283,17 @@
       (if (string.eq key-kind "i64")
         (string.eq value-kind "i64")
         false)]
-    ;; Scalar slots are bitwise-movable. Rehash through raw pointers so the
-    ;; capacity invariants discharge bounds once, then copy each contiguous
-    ;; 32-byte slot through aggregate ptr-write!; lowering emits two 16-byte
-    ;; load/store chunks. Other families reconstruct slots so String and
-    ;; aggregate keys/values receive their required owned copies.
+    [rehash-index : comptime.Expr
+      `(let
+        [cursor : i64 (slot-index hash mask)]
+        (while (match (__tl-project-field-name (array-ref fresh cursor) "state")
+          [GeneratedHashmapSlotState.Empty false]
+          [_ true])
+          (set! cursor (bit-and (+ cursor 1) mask)))
+        cursor)]
+    ;; The old table stays in place while we fill a separate allocation.
+    ;; Advance the scalar cursor once per old slot and copy occupied slots
+    ;; whole. Other families keep the stored hash and clone owned fields.
     [grow-rehash-body : comptime.Expr
       (if scalar-family
         `(let
@@ -296,10 +302,8 @@
               (ptr-cast
                 (__tl_array-data map.slots)
                 : (Ptr GeneratedHashmapSlot)))]
-          [fresh-data : (MutPtr GeneratedHashmapSlot)
-            (unsafe
-              (ptr-cast (__tl_array-data fresh) : (MutPtr GeneratedHashmapSlot)))]
-          (while (< scan old-capacity)
+          [remaining : i64 old-capacity]
+          (while (!= remaining 0)
             (match (unsafe
               (__tl-project-field-name (deref old-ptr) "state"))
               [GeneratedHashmapSlotState.Occupied
@@ -307,28 +311,23 @@
                   [key : ,K
                     (unsafe
                       (__tl-project-field-name (deref old-ptr) "key"))]
-                  [index : i64 (slot-index (hash-key key) mask)]
-                  (while (match (unsafe
-                    (__tl-project-field-name
-                      (deref (ptr-offset fresh-data index))
-                      "state"))
-                    [GeneratedHashmapSlotState.Empty false]
-                    [_ true])
-                    (set! index (bit-and (+ index 1) mask)))
-                  (unsafe
-                    (ptr-write!
-                      (ptr-offset fresh-data index)
+                  [hash : i64 (hash-key key)]
+                  [index : i64 ,rehash-index]
+                  (set!
+                    (array-ref fresh index)
+                    (unsafe
                       (ptr-read old-ptr))))]
               [_ unit])
             (set!
               old-ptr
               (unsafe
                 (ptr-offset old-ptr 1)))
-            (set! scan (+ scan 1))))
+            (set! remaining (- remaining 1))))
         `(let
           [old-slots : (& map (__tl_dyn-array GeneratedHashmapSlot))
             (& map.slots)]
           [old-count : i64 (array-length old-slots)]
+          [scan : i64 0]
           (while (< scan old-count)
             (let
               [slot : (& map GeneratedHashmapSlot)
@@ -337,13 +336,7 @@
                 [GeneratedHashmapSlotState.Occupied
                   (let
                     [hash : i64 (__tl-project-field-name slot "hash")]
-                    [index : i64 (slot-index hash mask)]
-                    (while (match (__tl-project-field-name
-                      (array-ref fresh index)
-                      "state")
-                      [GeneratedHashmapSlotState.Empty false]
-                      [_ true])
-                      (set! index (bit-and (+ index 1) mask)))
+                    [index : i64 ,rehash-index]
                     (publish-occupied!
                       (&mut fresh)
                       index
@@ -1094,7 +1087,6 @@
                 (stdlib.checked_size.add old-capacity old-capacity))]
             [fresh : (__tl_dyn-array GeneratedHashmapSlot)
               (__tl_make-array GeneratedHashmapSlot new-capacity)]
-            [scan : i64 0]
             ;; Read the capacity back off `fresh` and mask with that, under an
             ;; explicit `cap >= 1` guard. `__tl_array-length fresh` is
             ;; `new-capacity` by construction, so the arithmetic is unchanged --

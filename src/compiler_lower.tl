@@ -2337,6 +2337,9 @@
   (storage-root-names lower_i64_i64_map.Map)
   ;; Vars holding a `ptr-read` view of memory-class storage.
   (storage-raw-views lower_i64_i64_map.Map)
+  ;; Expression-join `Phi` vars whose every input is unnamed fresh storage:
+  ;; maps `var-id` -> minimum fresh root var id across all inputs.
+  (storage-fresh-joins lower_i64_i64_map.Map)
   ;; Binding var -> how many store places captured into its home are pending
   ;; while their values are lowered (`lower-state-home-pinned?`).
   (pinned-homes lower_i64_i64_map.Map)
@@ -2426,6 +2429,7 @@
           (lower_i64_i64_map.with-capacity 8)
           (lower_i64_i64_map.with-capacity 8)
           (lower_i64_i64_map.with-capacity 4)
+          (lower_i64_i64_map.with-capacity 0)
           (lower_i64_i64_map.with-capacity 4)
           (No)
           -1
@@ -14337,6 +14341,66 @@
       (& (__tl-project-field (__tl-box-place data) storage-raw-views))
       var-id)))
 
+(define (lower-state-storage-fresh-join [state : LowerState] [var-id : i64]) : i64
+  (let
+    [data : (Box LowerStateData) (lower-state-box state)]
+    (lower_i64_i64_map.get-value-or
+      (& (__tl-project-field (__tl-box-place data) storage-fresh-joins))
+      var-id
+      -1)))
+
+;; Minimum fresh root var id for an unnamed fresh storage value (or an
+;; expression-join `Phi` whose every input is unnamed fresh storage), or -1.
+(define (lower-unnamed-fresh-root-min
+  [state : LowerState]
+  [value : (& ir.CompilerIrValue)]) : i64
+  (match value
+    [(ir.CompilerIrValue.Var id)
+      (if (lower-state-storage-raw-view? state id)
+        -1
+        (let
+          [root : i64 (lower-state-storage-root state id)]
+          (if (and
+            (>= root 0)
+            (=
+              (lower-state-storage-root-kind state root)
+              lower-storage-kind-fresh)
+            (< (lower-state-storage-root-name state root) 0))
+            root
+            (lower-state-storage-fresh-join state id))))]
+    [_ -1]))
+
+;; If `inputs` is non-empty and every `Phi` input has an unnamed fresh root
+;; minimum >= 0, record their minimum in `storage-fresh-joins` for `var-id`.
+(define (lower-state-storage-fresh-join-note-phi!
+  [state : LowerState]
+  [var-id : i64]
+  [inputs : (& ir.CompilerIrPhiInputSeq)]) : unit
+  (when
+    (> inputs.len 0)
+    (let
+      [min-root : i64 -1]
+      [index : i64 0]
+      (while (< index inputs.len)
+        (let
+          [input : ir.CompilerIrPhiInput
+            (array-ref inputs.slots (+ inputs.start index))]
+          [root : i64 (lower-unnamed-fresh-root-min state (& input.value))]
+          (when (< root 0) (return unit))
+          (if (or (< min-root 0) (< root min-root))
+            (set! min-root root)
+            unit))
+        (set! index (+ index 1)))
+      (when
+        (>= min-root 0)
+        (let
+          [data : (Box LowerStateData) (lower-state-box state)]
+          (lower_i64_i64_map.insert-ref!
+            (&mut
+              (__tl-project-field (__tl-box-place data) storage-fresh-joins))
+            var-id
+            min-root))))))
+
 ;; True when `var-id` is bound to `name` as the owner of its own storage: the
 ;; var points into a root whose owning binding is exactly `name`.
 (define (lower-state-storage-owned-by?
@@ -14874,6 +14938,31 @@
           (ast.ast-expr-unspan-with-pools pools (& expr)))])
     (set! scan.loop? previous-loop?)))
 
+;; `__tl_array-data` on a dynamic array loads its heap buffer pointer without
+;; taking the address of the local header. On a fixed array it returns the
+;; address of the inline storage itself, so fail closed unless typecheck proved
+;; the operand is a `DynArray`.
+(define (lower-array-data-targets-dyn-array?
+  [ctx : (& tc_core.TcContext)]
+  [array-id : i64]) : bool
+  (let
+    [semantic : i64 (lower-context-semantic-id ctx array-id)]
+    (if (< semantic 0)
+      false
+      (let
+        [no-expected : ast.AstMaybeType ast.AstMaybeType.No]
+        (match (tc_core.tc-checked-expr-type-fact-erased
+          (deref ctx)
+          semantic
+          (& no-expected)
+          false)
+          [(Hit ty)
+            (match (tc_core.tc-type-strip-region
+              (tc_core.tc-resolve-type (deref ctx) ty))
+              [(DynArray _) true]
+              [_ false])]
+          [(Miss) false])))))
+
 (define (lower-exposure-walk-structural!
   [scan : (&mut scan LowerExposureScan)]
   [env : sym_i64_env.SymI64Env]
@@ -14885,6 +14974,16 @@
       [(PtrAddrOf place)
         (when
           scan.loop?
+          (lower-exposure-place!
+            scan
+            env
+            type-env
+            (lower-context-expr-get ctx place)))]
+      [(ArrayData place)
+        (when
+          (and
+            scan.loop?
+            (not (lower-array-data-targets-dyn-array? (& ctx) place)))
           (lower-exposure-place!
             scan
             env
@@ -14935,6 +15034,14 @@
           ctx
           (lower-context-expr-get ctx place)
           false
+          budget))]
+    [(ArrayData place)
+      (or
+        (and loop? (not (lower-array-data-targets-dyn-array? (& ctx) place)))
+        (lower-exposure-has-address?
+          ctx
+          (lower-context-expr-get ctx place)
+          loop?
           budget))]
     [(Borrow false _ place)
       (or
@@ -16781,8 +16888,8 @@
 ;; word copies (`movq ...,%r10 ; movq off(%r10),%rax ; movq %rax,SLOT`); one
 ;; call collapses each run to a few
 ;; instructions. tl_memcpy takes (dst, src, len) and is emitted unconditionally in
-;; the runtime. Only used for copies large enough that the call beats the inline
-;; chunks (see lower-copy-bytes threshold).
+;; the runtime. It also handles overlap when an inline store could overwrite
+;; bytes that a later chunk still needs to read.
 (define (lower-emit-memcpy
   [state : LowerState]
   [dst : ir.CompilerIrValue]
@@ -17940,6 +18047,95 @@
     (lower-copy-inline-aggregate-to-inline ctx state value ty)
     (ResultLowerExpr.Ok (LowerExpr.Expr state value (deref ty)))))
 
+(define (lower-fresh-rhs-storage?
+  [state : LowerState]
+  [value : (& ir.CompilerIrValue)]
+  [rhs-mark : i64]) : bool
+  (match value
+    [(ir.CompilerIrValue.Var var-id)
+      (let
+        [root : i64 (lower-state-storage-root state var-id)]
+        (and
+          (>= root rhs-mark)
+          (=
+            (lower-state-storage-root-kind state root)
+            lower-storage-kind-fresh)))]
+    [_ false]))
+
+;; Materialize a scope's result before exit cleanups or arena teardown run.
+;; When `arena-only?` is true, only arena memory is reclaimed, so frame-backed
+;; aggregates (`storage-root >= 0`, or joins of unnamed fresh slots) and
+;; non-memory values already survive. Otherwise, arbitrary cleanup code may
+;; run, so only unnamed fresh body-local slots (or joins of them) or a fresh
+;; body-local slot in a raw-address-free function is exempt, and bare globals
+;; are snapshotted.
+(define (lower-snapshot-before-scope-exit
+  [ctx : (& tc_core.TcContext)]
+  [state : LowerState]
+  [value : ir.CompilerIrValue]
+  [ty : (& ast.AstType)]
+  [mode : (& LowerResultMode)]
+  [arena-only? : bool]
+  [scope-mark : i64]) : ResultLowerExpr
+  (let
+    [value-mode? : bool
+      (match mode
+        [(LowerResultMode.Value) true]
+        [_ false])]
+    (if (or (not value-mode?) (lower-never-type? ty))
+      (ResultLowerExpr.Ok (LowerExpr.Expr state value (deref ty)))
+      (if (lower-inline-aggregate-abi-copy-needed? (deref ctx) ty)
+        (let
+          [survives? : bool
+            (if arena-only?
+              (or
+                (match (& value)
+                  [(ir.CompilerIrValue.Var var-id)
+                    (>= (lower-state-storage-root state var-id) 0)]
+                  [_ false])
+                (>= (lower-unnamed-fresh-root-min state (& value)) 0))
+              (or
+                (>= (lower-unnamed-fresh-root-min state (& value)) scope-mark)
+                (and
+                  (compiler-lower-function-state-raw-address-free?
+                    (lower-state-function-state state))
+                  (lower-fresh-rhs-storage? state (& value) scope-mark))))]
+          (if survives?
+            (ResultLowerExpr.Ok (LowerExpr.Expr state value (deref ty)))
+            (lower-copy-inline-aggregate-to-inline (deref ctx) state value ty)))
+        (ResultLowerExpr.Ok
+          (if arena-only?
+            (LowerExpr.Expr state value (deref ty))
+            (match (& value)
+              [(or (ir.CompilerIrValue.Global _)
+                   (ir.CompilerIrValue.RuntimeGlobal _))
+                (lower-snapshot-one-word (deref ctx) state (& value) ty)]
+              [_ (LowerExpr.Expr state value (deref ty))])))))))
+
+;; A single scalar or 16-byte transfer reads the whole value before writing.
+;; Multi-chunk stores are safe if the source cannot be written in this body
+;; or its storage was created after the raw destination was captured.
+(define (lower-ptr-write-aggregate
+  [ctx : tc_core.TcContext]
+  [state : LowerState]
+  [dst : ir.CompilerIrValue]
+  [src : ir.CompilerIrValue]
+  [ty : (& ast.AstType)]
+  [rhs-mark : i64]) : LowerState
+  (let
+    [size : i64 (lower-type-size ctx ty)]
+    (if (or
+      (> size lower-inline-copy-threshold)
+      (<= size (lower-copy-chunk-size size))
+      (= size 16)
+      (lower-fresh-rhs-storage? state (& src) rhs-mark)
+      (>= (lower-unnamed-fresh-root-min state (& src)) rhs-mark)
+      (lower-operand-storage-immutable? ctx state (& src) ty))
+      (lower-copy-bytes state (& dst) 0 src 0 size)
+      ;; Pass an address even when the source has an aggregate ABI type.
+      (match (lower-gep-byte state (& src) 0)
+        [(Expr addressed ptr _) (lower-emit-memcpy addressed dst 0 ptr 0 size)]))))
+
 ;; A memory-class `set!` of a local whose value sits in fresh storage that
 ;; this assignment's right-hand side produced may make that storage the
 ;; binding's new home (the binding var takes its address) instead of copying.
@@ -17962,16 +18158,7 @@
     (and
       (compiler-lower-function-state-raw-address-free? function-state)
       (not (compiler-lower-function-state-set-in-loop? function-state value-id))
-      (match value
-        [(ir.CompilerIrValue.Var var-id)
-          (let
-            [root : i64 (lower-state-storage-root state var-id)]
-            (and
-              (>= root rhs-mark)
-              (=
-                (lower-state-storage-root-kind state root)
-                lower-storage-kind-fresh)))]
-        [_ false]))))
+      (lower-fresh-rhs-storage? state value rhs-mark))))
 
 ;; A memory-class `set!` of a local may copy its value straight into the
 ;; binding's home when the value cannot partially overlap it: any complete value
@@ -25988,6 +26175,12 @@
                   0
                   root
                   budget))]
+            [(ast.AstExpr.ArrayData place-box)
+              (or
+                (and
+                  (not (lower-array-data-targets-dyn-array? (& ctx) place-box))
+                  (lower-snapshot-place-roots-at? ctx type-env place-box root))
+                (lower-snapshot-writes-root? ctx type-env place-box root budget))]
             [(ast.AstExpr.Borrow mutable? _ place-box)
               (or
                 (and
@@ -26613,6 +26806,31 @@
             (>= target 0)
             (not (lower-written-roots-note-mentions-id! ctx target scan)))
           (return false))
+        (return
+          (or
+            (< target 0)
+            (lower-body-proof-node-id!
+              ctx
+              target
+              child-exposure
+              child-loop?
+              child-writes
+              scan)))]
+      [(ast.AstExpr.ArrayData target)
+        (when
+          read-pointer?
+          (when (<= scan.write-budget 0) (return false))
+          (-= scan.write-budget 1))
+        (unless
+          (lower-array-data-targets-dyn-array? (& ctx) target)
+          (set! scan.raw-address true)
+          (when (= exposure 1) (set! scan.address-found true))
+          (when
+            (and
+              (not count-mentions?)
+              (>= target 0)
+              (not (lower-written-roots-note-mentions-id! ctx target scan)))
+            (return false)))
         (return
           (or
             (< target 0)
@@ -28116,6 +28334,10 @@
                    (ArraySet place-box _ _) (ArrayPush place-box _)
                    (ArrayTake place-box _ _) (PtrAddrOf place-box))
                 (lower-call-arg-place-write-code ctx name place-box)]
+              [(ArrayData place-box)
+                (if (lower-array-data-targets-dyn-array? (& ctx) place-box)
+                  0
+                  (lower-call-arg-place-write-code ctx name place-box))]
               [(Borrow mutable _ place-box)
                 (if mutable
                   (lower-call-arg-place-write-code ctx name place-box)
@@ -32313,6 +32535,7 @@
                       ptr-var
                       ptr-value
                       (lower-raw-pointer-ir-type (& ptr-ty))))]
+                [rhs-mark : i64 (lower-state-next-var ptr-home-state)]
                 (match (tc_core.tc-mut-pointer-elem
                   (tc_core.tc-resolve-type scope.ctx ptr-ty)
                   "lower: ptr-write! requires MutPtr pointer operand")
@@ -32327,27 +32550,17 @@
                       [(Expr value-state value-ir value-ty)
                         (Ok
                           (Expr
-                            ;; Raw-pointer writes use the same storage
-                            ;; contract as array element writes.
-                            ;; Memory aggregates are represented by
-                            ;; an address and must copy their complete
-                            ;; inline representation; StorePtr would
-                            ;; otherwise write that address into only
-                            ;; the first word. Two-word register
-                            ;; groups likewise need both words.
-                            (if (and
-                              (lower-type-inline-storage? scope.ctx value-ty)
-                              (not
-                                (lower-type-register-resident?
-                                  scope.ctx
-                                  value-ty)))
-                              (lower-copy-bytes
+                            ;; Copy the pointee's bytes, not its address.
+                            (if (lower-inline-aggregate-abi-copy-needed?
+                              scope.ctx
+                              value-ty)
+                              (lower-ptr-write-aggregate
+                                scope.ctx
                                 value-state
-                                (& (Var ptr-var))
-                                0
+                                (Var ptr-var)
                                 value-ir
-                                0
-                                (lower-type-size scope.ctx value-ty))
+                                value-ty
+                                rhs-mark)
                               (if (lower-type-register-group?
                                 scope.ctx
                                 value-ty)
@@ -45898,6 +46111,15 @@
                         (lower-alias-place-roots-at? proof place)
                         (return -1))
                       (set! writes? true)]
+                    [(ast.AstExpr.ArrayData place)
+                      (unless
+                        (lower-array-data-targets-dyn-array?
+                          (& proof.ctx)
+                          place)
+                        (when
+                          (lower-alias-place-roots-at? proof place)
+                          (return -1))
+                        (set! writes? true))]
                     [(or (ast.AstExpr.PtrWrite _ _) (ast.AstExpr.Call _ _)
                          (ast.AstExpr.Syscall _))
                       (set! children-in-call? true)
@@ -46980,24 +47202,39 @@
         body-env
         body-type-env
         cleanups)
-      (match (try
-        (lower-begin-mode
-          (LowerExprScope scope.ctx body-env body-type-env)
-          binding-state
-          body
-          expected
-          mode))
-        [(LowerExpr.Expr body-state value body-ty)
-          (if (lower-never-type? (& body-ty))
-            (ResultLowerExpr.Ok (LowerExpr.Expr body-state value body-ty))
-            (let
-              [cleanup-state : LowerState
-                (try
-                  (lower-emit-cleanup-stack
-                    (LowerExprScope scope.ctx body-env body-type-env)
+      (let
+        [scope-mark : i64 (lower-state-next-var binding-state)]
+        (match (try
+          (lower-begin-mode
+            (LowerExprScope scope.ctx body-env body-type-env)
+            binding-state
+            body
+            expected
+            mode))
+          [(LowerExpr.Expr body-state value body-ty)
+            (if (lower-never-type? (& body-ty))
+              (ResultLowerExpr.Ok (LowerExpr.Expr body-state value body-ty))
+              (match (try
+                (if (> cleanups.count 0)
+                  (lower-snapshot-before-scope-exit
+                    (& scope.ctx)
                     body-state
-                    cleanups))]
-              (ResultLowerExpr.Ok (LowerExpr.Expr cleanup-state value body-ty))))])]
+                    value
+                    (& body-ty)
+                    (& mode)
+                    false
+                    scope-mark)
+                  (ResultLowerExpr.Ok (LowerExpr.Expr body-state value body-ty))))
+                [(LowerExpr.Expr snap-state snap-value snap-ty)
+                  (let
+                    [cleanup-state : LowerState
+                      (try
+                        (lower-emit-cleanup-stack
+                          (LowerExprScope scope.ctx body-env body-type-env)
+                          snap-state
+                          cleanups))]
+                    (ResultLowerExpr.Ok
+                      (LowerExpr.Expr cleanup-state snap-value snap-ty)))]))]))]
     [(LowerResourceBindings.Diverged diverged-state)
       (ResultLowerExpr.Ok
         (LowerExpr.Expr
@@ -47379,28 +47616,42 @@
                         (ResultLowerExpr.Ok
                           (LowerExpr.Expr body-state value body-ty))
                         (match (try
-                          (lower-runtime-call-values
+                          (lower-snapshot-before-scope-exit
+                            (& scope.ctx)
                             body-state
-                            (lower-tl-arena-current-symbol)
-                            (ir.compiler-ir-value-seq-empty)
-                            (& (I64))))
-                          [(Expr cur-state cur-value _)
+                            value
+                            (& body-ty)
+                            (& mode)
+                            true
+                            0))
+                          [(LowerExpr.Expr snap-state snap-value snap-ty)
                             (match (try
                               (lower-runtime-call-values
-                                cur-state
-                                (lower-tl-arena-set-symbol)
-                                (ir.compiler-ir-value-seq1 (Var enclosing-var))
-                                (& (Unit))))
-                              [(Expr restore-state _ _)
+                                snap-state
+                                (lower-tl-arena-current-symbol)
+                                (ir.compiler-ir-value-seq-empty)
+                                (& (I64))))
+                              [(Expr cur-state cur-value _)
                                 (match (try
                                   (lower-runtime-call-values
-                                    restore-state
-                                    (lower-tl-arena-destroy-symbol)
-                                    (ir.compiler-ir-value-seq1 cur-value)
+                                    cur-state
+                                    (lower-tl-arena-set-symbol)
+                                    (ir.compiler-ir-value-seq1
+                                      (Var enclosing-var))
                                     (& (Unit))))
-                                  [(Expr done-state _ _)
-                                    (ResultLowerExpr.Ok
-                                      (LowerExpr.Expr done-state value body-ty))])])]))]))])])]
+                                  [(Expr restore-state _ _)
+                                    (match (try
+                                      (lower-runtime-call-values
+                                        restore-state
+                                        (lower-tl-arena-destroy-symbol)
+                                        (ir.compiler-ir-value-seq1 cur-value)
+                                        (& (Unit))))
+                                      [(Expr done-state _ _)
+                                        (ResultLowerExpr.Ok
+                                          (LowerExpr.Expr
+                                            done-state
+                                            snap-value
+                                            snap-ty))])])])]))]))])])]
       [_ (Err (lower-err "lower: missing enclosing arena"))])
     (match (lower-state-alloc-var state)
       [(LowerAlloc.Alloc mark-allocated mark-var)
@@ -47435,20 +47686,30 @@
             [(LowerExpr.Expr body-state value body-ty)
               (if (lower-never-type? (& body-ty))
                 (ResultLowerExpr.Ok (LowerExpr.Expr body-state value body-ty))
-                (match (lower-state-alloc-var body-state)
-                  [(LowerAlloc.Alloc reset-allocated reset-var)
-                    (ResultLowerExpr.Ok
-                      (LowerExpr.Expr
-                        (lower-state-emit
-                          reset-allocated
-                          (ir.CompilerIrInstr.Call
-                            reset-var
-                            (lower-tl-region-reset-symbol)
-                            (ir.CompilerIrCallArgs.One
-                              (ir.CompilerIrValue.Var mark-var))
-                            (ast.AstType.Unit)))
-                        value
-                        body-ty))]))]))])))
+                (match (try
+                  (lower-snapshot-before-scope-exit
+                    (& scope.ctx)
+                    body-state
+                    value
+                    (& body-ty)
+                    (& mode)
+                    true
+                    0))
+                  [(LowerExpr.Expr snap-state snap-value snap-ty)
+                    (match (lower-state-alloc-var snap-state)
+                      [(LowerAlloc.Alloc reset-allocated reset-var)
+                        (ResultLowerExpr.Ok
+                          (LowerExpr.Expr
+                            (lower-state-emit
+                              reset-allocated
+                              (ir.CompilerIrInstr.Call
+                                reset-var
+                                (lower-tl-region-reset-symbol)
+                                (ir.CompilerIrCallArgs.One
+                                  (ir.CompilerIrValue.Var mark-var))
+                                (ast.AstType.Unit)))
+                            snap-value
+                            snap-ty))])]))]))])))
 
 (define (lower-arena-handle
   [scope : LowerExprScope]
@@ -47829,13 +48090,23 @@
                     body-ty
                     expected-ty))
                   [(Expr escaped-state escaped-value escaped-ty)
-                    (lower-with-scratch-or-escape-cleanup
-                      escaped-state
-                      scratch-head-var
-                      mark-var
-                      alias-var
-                      escaped-value
-                      escaped-ty)])])]
+                    (match (try
+                      (lower-snapshot-before-scope-exit
+                        (& scope.ctx)
+                        escaped-state
+                        escaped-value
+                        (& escaped-ty)
+                        (& (LowerResultMode.Value))
+                        true
+                        0))
+                      [(LowerExpr.Expr snap-state snap-value snap-ty)
+                        (lower-with-scratch-or-escape-cleanup
+                          snap-state
+                          scratch-head-var
+                          mark-var
+                          alias-var
+                          snap-value
+                          snap-ty)])])])]
           [_ (Err (lower-err "lower: missing scratch head arena"))])])))
 
 ;; Enter `with-escape` after switching to `scratch`: compare its canonical root
@@ -48046,23 +48317,27 @@
         merge-label)]
     (match (lower-state-alloc-var merge-start)
       [(Alloc allocated var-id)
-        (Ok
-          (Expr
-            (lower-state-emit
-              allocated
-              (Phi
-                var-id
+        (let
+          [phi-inputs : ir.CompilerIrPhiInputSeq
+            (ir.compiler-ir-phi-input-seq-prepend
+              then-value
+              then-end-label
+              (&
                 (ir.compiler-ir-phi-input-seq-prepend
-                  then-value
-                  then-end-label
-                  (&
-                    (ir.compiler-ir-phi-input-seq-prepend
-                      else-value
-                      else-end-label
-                      (& (ir.compiler-ir-phi-input-seq-empty)))))
-                expr-ir-ty))
-            (Var var-id)
-            expr-ty))])))
+                  else-value
+                  else-end-label
+                  (& (ir.compiler-ir-phi-input-seq-empty)))))]
+          (when
+            (lower-inline-aggregate-abi-copy-needed? ctx (& expr-ty))
+            (lower-state-storage-fresh-join-note-phi!
+              allocated
+              var-id
+              (& phi-inputs)))
+          (Ok
+            (Expr
+              (lower-state-emit allocated (Phi var-id phi-inputs expr-ir-ty))
+              (Var var-id)
+              expr-ty)))])))
 
 (define (lower-if-single-merge
   [state : LowerState]
@@ -67534,6 +67809,12 @@
         [_
           (match (lower-state-alloc-var merge-start)
             [(Alloc allocated var-id)
+              (when
+                (lower-inline-aggregate-abi-copy-needed? ctx (& expr-ty))
+                (lower-state-storage-fresh-join-note-phi!
+                  allocated
+                  var-id
+                  (& phi-inputs)))
               (Ok
                 (Expr
                   (lower-state-emit

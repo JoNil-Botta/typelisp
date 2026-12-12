@@ -5,6 +5,24 @@ target -
 opt -
 
 case borrowed-arena-store-extra-tli
+file invalid/stash.tl
+(import stdlib.arena)
+
+(define saved : arena.Arena (arena.make))
+
+(define (stash [a : arena.Arena]) : unit
+  (set! saved a))
+
+(define (main) : i64 0)
+end-file
+file invalid/put.tl
+(import stdlib.arena)
+
+(define (put [dst : (&mut arena.Arena)] [a : arena.Arena]) : unit
+  (set! (deref dst) a))
+
+(define (main) : i64 0)
+end-file
 file lib/wr.tl
 (import stdlib.arena)
 (import stdlib.string)
@@ -48,11 +66,11 @@ file use/ended.tl
       (string.string-length (in-arena t (string.concat "a" "b"))))))
 end-file
 step reject-global-store-at-emit
-run compile "{{root}}/tests/safety/arena_bare_handle_global_store_reject.tl" --emit-tli --target {{host-target}} -o "{{dir}}/stash.tli"
+run compile "{{dir}}/invalid/stash.tl" --emit-tli --target {{host-target}} -o "{{dir}}/stash.tli"
 exit nonzero
 stderr contains error[E0205]: typecheck: cannot store a borrowed arena handle
 step reject-mutable-store-at-emit
-run compile "{{root}}/tests/safety/arena_bare_handle_mut_store_reject.tl" --emit-tli --target {{host-target}} -o "{{dir}}/put.tli"
+run compile "{{dir}}/invalid/put.tl" --emit-tli --target {{host-target}} -o "{{dir}}/put.tli"
 exit nonzero
 stderr contains error[E0205]: typecheck: cannot store a borrowed arena handle
 step emit-valid-provider

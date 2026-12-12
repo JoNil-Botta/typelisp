@@ -2453,34 +2453,38 @@
     (let
       [ie : i64 (array-ref s.tls-ie target)]
       [gd : i64 (array-ref s.tls-gd target)]
-      [dynamic : bool (bind.dynsym? p target)]
-      [symbol : i64
-        (if dynamic
-          (array-ref dynsym-index (by-symbol s target))
-          0)]
-      [offset : i64
-        (if dynamic
-          0
-          (- (address-of g s l target) l.tls.start))]
-      (when
-        (>= ie 0)
-        (reloc_vec.push-ref!
-          rows
-          (DynamicRelocation (tls-got-address l s ie) r-tpoff64 symbol offset)))
-      (when
-        (>= gd 0)
-        (reloc_vec.push-ref!
-          rows
-          (DynamicRelocation (tls-got-address l s gd) r-dtpmod64 symbol 0))
-        (if dynamic
+      ;; References share their canonical target's binding flags, but only
+      ;; the target owns slots and a possible .dynsym row.
+      (when (and (< ie 0) (< gd 0)) (continue))
+      (let
+        [dynamic : bool (bind.dynsym? p target)]
+        [symbol : i64
+          (if dynamic
+            (array-ref dynsym-index (by-symbol s target))
+            0)]
+        [offset : i64
+          (if dynamic
+            0
+            (- (address-of g s l target) l.tls.start))]
+        (when
+          (>= ie 0)
           (reloc_vec.push-ref!
             rows
-            (DynamicRelocation
-              (tls-got-address l s (+ gd 1))
-              r-dtpoff64
-              symbol
-              0))
-          (le.set-u64! out (tls-got-address l s (+ gd 1)) offset)))))
+            (DynamicRelocation (tls-got-address l s ie) r-tpoff64 symbol offset)))
+        (when
+          (>= gd 0)
+          (reloc_vec.push-ref!
+            rows
+            (DynamicRelocation (tls-got-address l s gd) r-dtpmod64 symbol 0))
+          (if dynamic
+            (reloc_vec.push-ref!
+              rows
+              (DynamicRelocation
+                (tls-got-address l s (+ gd 1))
+                r-dtpoff64
+                symbol
+                0))
+            (le.set-u64! out (tls-got-address l s (+ gd 1)) offset))))))
   (when
     (>= s.tls-ld 0)
     (reloc_vec.push-ref!

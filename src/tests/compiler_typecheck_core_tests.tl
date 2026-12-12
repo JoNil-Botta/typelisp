@@ -11859,6 +11859,59 @@
 (cfg
   test
   (test
+    splice-resolution-reissued-leaf
+    (let
+      [saved : ast.AstNodePoolContext
+        (ast.ast-node-pool-context-capture-active)]
+      [pools : ast.AstNodePoolContext
+        (ast.ast-node-pool-context-new-with-capacities 16 16)]
+      [_install : unit
+        (unsafe
+          (ast.ast-node-pool-context-install! pools))]
+      [job : tc_core.TcJobState (tc_core.tc-job-state-new)]
+      [ctx : tc_core.TcContext
+        (tc_core.tc-context-new-with-source-names-and-job-state
+          (ast.ast-program (ast.ast-decl-list-new))
+          (csym.compiler-symbols-empty)
+          (csym.compiler-registries-empty)
+          ""
+          cbi.compiler-builtin-id-fix-empty
+          pools
+          (ci.intern-source-name-session-capture-active-handle)
+          job)]
+      [name : i64 (ci.intern "waiting")]
+      [child : i64 (ast.ty-node-push (& (Var (ci.intern "Later"))))]
+      [env : tc_core.TcTypeEnv
+        (tc_core.tc-env-with-cache-layer-over-explicit
+          (tc_core.tc-bind-id
+            (tc_core.tc-empty-env-with-job-state job)
+            name
+            (tc_core.tc-fn0 (ast.ty-node-get child))))]
+      (tc_core.tc-top-env-resolution-inputs-changed!)
+      (tc_core.tc-top-env-reresolve-caches! ctx env)
+      (tc_core.tc-top-env-resolution-inputs-changed!)
+      (tc_core.tc-top-env-reresolve-caches! ctx env)
+      (ast.ty-node-pool-truncate! child)
+      (test.assert-i64-eq
+        child
+        (ast.ty-node-push (& (Var (ci.intern "Expr"))))
+        "reuse the result type ID in a new revision")
+      (tc_core.tc-top-env-resolution-inputs-changed!)
+      (tc_core.tc-top-env-reresolve-caches! ctx env)
+      (test.assert-true
+        (match (tc_core.tc-lookup-unsafe-key-id env name)
+          [(Ok (Func _ ret) _)
+            (match (ast.ty-node-get ret)
+              [(Expr) true]
+              [_ false])]
+          [_ false])
+        "resolve the new leaf at the same slot")
+      (unsafe
+        (ast.ast-node-pool-context-install! saved)))))
+
+(cfg
+  test
+  (test
     type-resolution-list-order-and-allocation
     (let
       [installed : ast.AstNodePoolContext

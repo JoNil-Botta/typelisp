@@ -433,6 +433,9 @@
 
 (test
   x64-mir-direct-encoder-matches-text-encoder
+  (test.assert-true
+    (<= mir_obj.mir-op-count 64)
+    "symbol and tail opcode masks cover every opcode")
   (let
     [scratch (arena.make)]
     [widths : (Array i64 4) (array 1 2 4 8)]

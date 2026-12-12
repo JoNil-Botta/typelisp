@@ -881,9 +881,10 @@ entry_fn:
 ;; The displacement of a memory-immediate instruction precedes its immediate.
 (test
   mir-rip-memory-relocations-match-elf-and-coff
-  (for [i (iterator.range 0 2)]
+  (for [i (iterator.range 0 4)]
     (let
-      [win? : bool (= i 1)]
+      [win? : bool (= (bit-and i 1) 1)]
+      [host? : bool (>= i 2)]
       [sink (mir_obj.mir-data-sink-new win? false)]
       [b (mir_obj.mir-fn-builder-new)]
       [x (mir_obj.mir-fn-builder-intern-sym! (&mut b) "ext_x")]
@@ -891,51 +892,114 @@ entry_fn:
       [rip : i64 mir_obj.mir-rip-reg]
       [nr : i64 mir_obj.mir-no-reg]
       (mir_obj.mir-fn-builder-begin-block! (&mut b))
-      (mir_leaf.mem!
-        (&mut b)
-        mir_obj.mir-op-load
-        1
+      ;; The conditional branch grows from short to near when the host
+      ;; needs separate address instructions. Its target stays at the ret.
+      (mir_leaf.br! (&mut b) mir_obj.mir-op-jcc-local 4 0)
+      (mir_leaf.mem! (&mut b) mir_obj.mir-op-cmp-mr 8 9 rip nr 11 0 (shl x 32))
+      (test.assert-i64-eq
+        (mir_obj.mir-fn-builder-clobber-gp (& b))
         0
-        rip
-        nr
-        0
-        1
-        (mir_obj.mir-pack-disp-imm x -7))
-      (mir_leaf.mem!
-        (&mut b)
-        mir_obj.mir-op-store-r
-        8
-        nr
-        rip
-        9
-        0
-        0
-        (mir_obj.mir-pack-disp-imm y 16))
-      (mir_leaf.mem-imm!
-        (&mut b)
-        mir_obj.mir-op-cmp-mi
-        8
-        rip
-        nr
-        0
-        (shl x 32)
-        -1)
-      (mir_leaf.mem-imm!
-        (&mut b)
-        mir_obj.mir-op-store-i
-        4
-        rip
-        nr
-        0
-        (shl y 32)
-        4294967295)
+        "a plain symbol comparison has no scratch clobber")
+      (for [_ (iterator.range 0 2)]
+        (mir_leaf.mem!
+          (&mut b)
+          mir_obj.mir-op-load
+          1
+          0
+          rip
+          nr
+          10
+          1
+          (mir_obj.mir-pack-disp-imm x -7))
+        (mir_leaf.mem!
+          (&mut b)
+          mir_obj.mir-op-store-r
+          8
+          nr
+          rip
+          9
+          10
+          0
+          (mir_obj.mir-pack-disp-imm y 16))
+        (mir_leaf.mem-imm!
+          (&mut b)
+          mir_obj.mir-op-cmp-mi
+          8
+          rip
+          nr
+          10
+          (shl x 32)
+          -1)
+        (mir_leaf.mem-imm!
+          (&mut b)
+          mir_obj.mir-op-store-i
+          4
+          rip
+          nr
+          10
+          (shl y 32)
+          4294967295)
+        ;; Raw disp32 limits remain encodable even though the selector needs
+        ;; additional headroom for the final link.
+        (mir_leaf.mem!
+          (&mut b)
+          mir_obj.mir-op-load
+          8
+          0
+          rip
+          nr
+          10
+          0
+          (mir_obj.mir-pack-disp-imm x -2147483648))
+        (mir_leaf.mem!
+          (&mut b)
+          mir_obj.mir-op-store-r
+          8
+          nr
+          rip
+          9
+          10
+          0
+          (mir_obj.mir-pack-disp-imm y 2147483647)))
+      (mir_leaf.br! (&mut b) mir_obj.mir-op-local 0 0)
       (mir_leaf.br! (&mut b) mir_obj.mir-op-ret 0 0)
+      (test.assert-i64-eq
+        (mir_obj.mir-fn-builder-clobber-gp (& b))
+        1025
+        "account for both the load destination and host LEA scratch")
       (mir_obj.mir-fn-builder-commit! sink "probe" false false 1 (& b))
       (let
         [u (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
+        [_host (set! u.host-link host?)]
         [obj (unwrap-object (mir_obj.mir-object-unit-assemble (& u) false))]
+        [part
+          (if host?
+            "    leaq ext_x(%rip), %rax
+    movsbq -7(%rax), %rax
+    leaq ext_y(%rip), %r10
+    movq %r9, 16(%r10)
+    leaq ext_x(%rip), %r10
+    cmpq $-1, (%r10)
+    leaq ext_y(%rip), %r10
+    movl $4294967295, (%r10)
+    leaq ext_x(%rip), %rax
+    movq -2147483648(%rax), %rax
+    leaq ext_y(%rip), %r10
+    movq %r9, 2147483647(%r10)
+"
+            "    movsbq ext_x-7(%rip), %rax
+    movq %r9, ext_y+16(%rip)
+    cmpq $-1, ext_x(%rip)
+    movl $4294967295, ext_y(%rip)
+    movq ext_x-2147483648(%rip), %rax
+    movq %r9, ext_y+2147483647(%rip)
+")]
         [body
-          ".text\n.globl probe\nprobe:\n    movsbq ext_x-7(%rip), %rax\n    movq %r9, ext_y+16(%rip)\n    cmpq $-1, ext_x(%rip)\n    movl $4294967295, ext_y(%rip)\n    ret\n"]
+          (str_cat.str-cat
+            ".text\n.globl probe\nprobe:\n    je .Lmir_l0\n    cmpq %r9, ext_x(%rip)\n"
+            (& part)
+            (& part)
+            ".Lmir_l0:\n    ret\n")]
         [reference
           (unwrap-object
             (if win?
@@ -1031,7 +1095,7 @@ entry_fn:
             -3)
           "share only matching stores"))
       (test.assert-i64-eq
-        (mir_obj.mir-instr-sym (array-ref u.fn-instrs.slots 12))
+        (mir_obj.mir-instr-sym (& (array-ref u.fn-instrs.slots 12)))
         8
         "negative addend leaves the high half intact")
       (test.assert-i64-eq

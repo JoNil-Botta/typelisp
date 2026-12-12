@@ -2424,9 +2424,35 @@
     [notes : String (source-tool-link-failure-notes (& why) inputs)]
     (Err (str_cat.str-cat "Error: dynamic ELF link: " why notes))))
 
+;; A closed build can still exceed the ELF layout budget or need a Windows
+;; provider supplied by the host. Only direct MIR objects can have operands
+;; selected against the internal linkers' virtual image bounds.
+(defenum SourceToolLinkObject
+  (:lifetimes u)
+  (Staged)
+  (Direct (&mut u mir_obj.MirObjectUnit) (& u str)))
+
+(define (source-tool-prepare-host-object
+  [object : (SourceToolLinkObject u)]
+  [target : be_state.CompilerBackendTarget]
+  [path : (& str)])
+  (:cold) : SourceToolCommandStatus
+  (match object
+    [(Staged) (Ok)]
+    [(Direct obj asm-path)
+      (when
+        (any? [i (iterator.range 0 obj.fn-instrs.len)]
+          (>=
+            (mir_obj.mir-host-addr-reg (& (array-ref obj.fn-instrs.slots i)))
+            0))
+        (set! obj.host-link true)
+        (try (with-scratch (mir_obj.emit-obj obj target asm-path path))))
+      (Ok)]))
+
 (define (source-tool-link
   [tools : (& native_tools.SourceToolBindings)]
   [target : be_state.CompilerBackendTarget]
+  [object : (SourceToolLinkObject u)]
   [obj-path : String]
   [bin-path : String]
   [link-inputs : SourceToolLinkInputs]
@@ -2498,6 +2524,7 @@
                         (& failure)))))
                 (set! capacity failure.message)
                 (set! (deref external-fallback) true)])))
+        (try (source-tool-prepare-host-object object target (& obj-path)))
         (try
           (source-tool-explain-host-link!
             (& link-inputs)
@@ -2599,6 +2626,7 @@
             (match result
               [(Err why) (set! reason why)]
               [(Ok) unit])))
+        (try (source-tool-prepare-host-object object target (& obj-path)))
         (source-tool-link-plan! target (& link-inputs.origins) (& reason))
         (try (source-tool-explain-host-link! (& link-inputs) (& reason)))
         (let
@@ -2663,6 +2691,7 @@
     (source-tool-link
       tools
       target
+      (Staged)
       obj-path
       bin-path
       link-inputs
@@ -2677,7 +2706,7 @@
   [asm-path : String]
   [obj-path : String]
   [bin-path : String]
-  [object-unit : (& mir_obj.MirObjectUnit)]
+  [object-unit : (&mut mir_obj.MirObjectUnit)]
   [link-inputs : SourceToolLinkInputs]
   [debug? : bool])
   (:cold) : SourceToolCommandStatus
@@ -2692,6 +2721,7 @@
     (source-tool-link
       tools
       target
+      (Direct object-unit (& asm-path))
       obj-path
       bin-path
       link-inputs
@@ -3073,7 +3103,7 @@
             request.files.asm
             request.files.obj
             request.files.bin
-            (& object-unit)
+            (&mut object-unit)
             (source-tool-link-inputs-with-hydrated-archives link-inputs)
             request.debug-info)])]
     (unless

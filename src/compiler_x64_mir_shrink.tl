@@ -74,13 +74,14 @@
   [syms : (& mir_strings.Vec)]
   [fu : (& mir_obj.MirFunctionUnit)]
   [lbase : i64]
-  [ins : mir_obj.MirInstr]) : i64
+  [ins : (& mir_obj.MirInstr)]) : i64
   (let
     [op : i64 (cast ins.op : i64)]
+    [idx (mir_obj.mir-instr-sym ins)]
     (cond
-      [(>= (mir_obj.mir-instr-sym ins) 0)
+      [(>= idx 0)
         (let
-          [name (& (array-ref syms.slots (mir_obj.mir-instr-sym ins)))]
+          [name (& (array-ref syms.slots idx))]
           (bit-xor
             (mir_obj.mir-sym-payload ins)
             (if (string.eq name (& fu.symbol))
@@ -89,7 +90,7 @@
       [(local-op? op) (- ins.imm lbase)]
       [else ins.imm])))
 
-(define (instr-key [ins : mir_obj.MirInstr]) : i64
+(define (instr-key [ins : (& mir_obj.MirInstr)]) : i64
   (+
     (shl (cast ins.op : i64) 56)
     (+
@@ -125,7 +126,7 @@
           (- (array-ref view.blocks.slots (+ fu.block-start b)) fu.instr-start))))
     (for [k (iterator.range fu.instr-start (+ fu.instr-start fu.instr-len))]
       (let
-        [ins : mir_obj.MirInstr (array-ref view.instrs.slots k)]
+        [ins (& (array-ref view.instrs.slots k))]
         (set!
           h
           (mix (mix h (instr-key ins)) (instr-imm (& view.syms) fu lbase ins)))))
@@ -139,16 +140,17 @@
   [view : (& MirShrinkView)]
   [a : (& mir_obj.MirFunctionUnit)]
   [abase : i64]
-  [x : mir_obj.MirInstr]
+  [x : (& mir_obj.MirInstr)]
   [b : (& mir_obj.MirFunctionUnit)]
   [bbase : i64]
-  [y : mir_obj.MirInstr]) : bool
+  [y : (& mir_obj.MirInstr)]) : bool
   (let
     [op : i64 (cast x.op : i64)]
+    [idx (mir_obj.mir-instr-sym x)]
     (cond
-      [(>= (mir_obj.mir-instr-sym x) 0)
+      [(>= idx 0)
         (let
-          [xn (& (array-ref view.syms.slots (mir_obj.mir-instr-sym x)))]
+          [xn (& (array-ref view.syms.slots idx))]
           [yn (& (array-ref view.syms.slots (mir_obj.mir-instr-sym y)))]
           [xself : bool (string.eq xn (& a.symbol))]
           [yself : bool (string.eq yn (& b.symbol))]
@@ -182,8 +184,8 @@
     [bbase : i64 (local-base (& view.instrs) b)]
     (for [i (iterator.range 0 a.instr-len)]
       (let
-        [x : mir_obj.MirInstr (array-ref view.instrs.slots (+ a.instr-start i))]
-        [y : mir_obj.MirInstr (array-ref view.instrs.slots (+ b.instr-start i))]
+        [x (& (array-ref view.instrs.slots (+ a.instr-start i)))]
+        [y (& (array-ref view.instrs.slots (+ b.instr-start i)))]
         (when
           (or
             (!= (instr-key x) (instr-key y))
@@ -206,17 +208,17 @@
       (shrink_map.insert-ref! (&mut taken) (array-ref export-hashes i) 1))
     (for [k (iterator.range 0 view.instrs.len)]
       (let
-        [ins : mir_obj.MirInstr (array-ref view.instrs.slots k)]
+        [ins (& (array-ref view.instrs.slots k))]
         [op : i64 (cast ins.op : i64)]
+        [idx (mir_obj.mir-instr-sym ins)]
         (when
           (and
-            (>= (mir_obj.mir-instr-sym ins) 0)
+            (>= idx 0)
             (!= op mir_obj.mir-op-call-sym)
             (!= op mir_obj.mir-op-jmp-sym))
           (shrink_map.insert-ref!
             (&mut taken)
-            (sym-hash
-              (& (array-ref view.syms.slots (mir_obj.mir-instr-sym ins))))
+            (sym-hash (& (array-ref view.syms.slots idx)))
             1))))
     (for [i (iterator.range 0 items.len)]
       (match (& (array-ref items.slots i))
@@ -335,19 +337,21 @@
       (= op mir_obj.mir-op-ret)
       (and (= op mir_obj.mir-op-jmp-sym) (= (cast ins.flags : i64) 0)))))
 
-(define (token-hash [syms : (& mir_strings.Vec)] [ins : mir_obj.MirInstr]) : i64
-  (mix
-    (instr-key ins)
-    (if (>= (mir_obj.mir-instr-sym ins) 0)
-      (bit-xor
-        (sym-hash (& (array-ref syms.slots (mir_obj.mir-instr-sym ins))))
-        (mir_obj.mir-sym-payload ins))
-      ins.imm)))
+(define (token-hash [syms : (& mir_strings.Vec)] [ins : (& mir_obj.MirInstr)]) : i64
+  (let
+    [idx (mir_obj.mir-instr-sym ins)]
+    (mix
+      (instr-key ins)
+      (if (>= idx 0)
+        (bit-xor
+          (sym-hash (& (array-ref syms.slots idx)))
+          (mir_obj.mir-sym-payload ins))
+        ins.imm))))
 
 (define (same-token?
   [syms : (& mir_strings.Vec)]
-  [x : mir_obj.MirInstr]
-  [y : mir_obj.MirInstr]) : bool
+  [x : (& mir_obj.MirInstr)]
+  [y : (& mir_obj.MirInstr)]) : bool
   (and (= (instr-key x) (instr-key y)) (mir_obj.mir-same-imm? syms x y)))
 
 ;; The token of instruction `k`: equal instructions (their symbols by name)
@@ -358,7 +362,7 @@
   [tokens : (&mut shrink_map.Map)]
   [k : i64]) : i64
   (let
-    [ins : mir_obj.MirInstr (array-ref view.instrs.slots k)]
+    [ins (& (array-ref view.instrs.slots k))]
     [h : i64 (token-hash (& view.syms) ins)]
     [found : i64 (shrink_map.get-value-or tokens h -1)]
     (cond
@@ -368,7 +372,7 @@
         (- reps.len 1)]
       [(same-token?
           (& view.syms)
-          (array-ref view.instrs.slots (array-ref reps.slots found))
+          (& (array-ref view.instrs.slots (array-ref reps.slots found)))
           ins)
         found]
       [else -1])))

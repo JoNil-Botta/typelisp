@@ -235,6 +235,8 @@
 
 ;; For sym+off(%rip), mir-pack-disp-imm holds the symbol slot in the high
 ;; half and signed off in the low half. An immediate replaces off (then 0).
+;; RIP has no index. Its unused scale records a spare GP register for any
+;; separate LEA needed if the internal link yields to the host.
 (define mir-rip-reg : i64
   254)
 
@@ -308,6 +310,7 @@
 (defstruct MirObjectUnit
   (coff bool)
   (prune-optional-literals bool)
+  (host-link bool)
   (legacy-asm String)
   (raw-bytes buf.ByteBufBuilder)
   (items data_items.Vec)
@@ -892,6 +895,19 @@
       [(= opcode mir-op-leave) abi.compiler-reg-id-rbp]
       [else (cast ins.dst : i64)])))
 
+;; A plain sym(%rip) ends at the same rel32 field as the original LEA or
+;; symbol load. Only an addend or a trailing immediate changes that reach.
+;; Every MIR GP load overwrites all 64 bits, so it can address itself even
+;; for byte/word extensions. A store or compare must keep its inputs intact.
+(define (mir-host-addr-reg [ins : (& MirInstr)]) : i64
+  (when (!= (cast ins.src1 : i64) mir-rip-reg) (return -1))
+  (let
+    [op (cast ins.op : i64)]
+    (cond
+      [(and (= (bit-and ins.imm 0xffffffff) 0) (not (mir-op-imm-mem? op))) -1]
+      [(= op mir-op-load) (cast ins.dst : i64)]
+      [else (cast ins.scale : i64)])))
+
 (define (mir-fn-builder-clobber-gp [b : (& MirFnBuilder)]) : i64
   (mir-fn-builder-clobber-gp-in b 0 b.instrs.len))
 
@@ -904,11 +920,16 @@
     [mask : i64 0]
     (for [i (iterator.range lo hi)]
       (let
-        [r : i64 (mir-instr-written-reg (array-ref b.instrs.slots i))]
+        [ins (& (array-ref b.instrs.slots i))]
+        [r : i64 (mir-instr-written-reg (deref ins))]
         (when (and (>= r 0) (< r 16)) (set! mask (bit-or mask (shl 1 r))))
+        ;; IPRA must also cover the host link's address materialization.
         (when
-          (= (cast (array-ref b.instrs.slots i).op : i64) mir-op-muldiv)
-          (set! mask (bit-or mask 5)))))
+          (= (cast ins.src1 : i64) mir-rip-reg)
+          (let
+            [base (mir-host-addr-reg ins)]
+            (when (>= base 0) (set! mask (bit-or mask (shl 1 base))))))
+        (when (= (cast ins.op : i64) mir-op-muldiv) (set! mask (bit-or mask 5)))))
     mask))
 
 (define (mir-fn-builder-clobber-xmm [b : (& MirFnBuilder)]) : i64
@@ -926,28 +947,27 @@
             (when (and (>= r 0) (< r 16)) (set! mask (bit-or mask (shl 1 r))))))))
     mask))
 
-;; Opcodes whose `imm` indexes the function's interned symbols.
-(define (mir-op-sym-ref? [op : i64]) : bool
-  (or
-    (= op mir-op-lea-sym)
-    (= op mir-op-load-sym)
-    (= op mir-op-alu-rm-sym)
-    (= op mir-op-call-sym)
-    (= op mir-op-jmp-sym)
-    (= op mir-op-store-sym)
-    (= op mir-op-label)
-    (= op mir-op-load-sym-idx)
-    (= op mir-op-imul-rm-sym)))
+;; Opcodes whose entire `imm` indexes the function's interned symbols.
+(define mir-symbol-ops : i64
+  (bit-or
+    (bit-or
+      (bit-or (shl 1 mir-op-lea-sym) (shl 1 mir-op-load-sym))
+      (bit-or (shl 1 mir-op-alu-rm-sym) (shl 1 mir-op-store-sym)))
+    (bit-or
+      (bit-or (shl 1 mir-op-call-sym) (shl 1 mir-op-jmp-sym))
+      (bit-or
+        (bit-or (shl 1 mir-op-load-sym-idx) (shl 1 mir-op-imul-rm-sym))
+        (shl 1 mir-op-label)))))
 
 ;; The symbol slot, or -1. Only a RIP operand carries a separate payload
 ;; (the addend or immediate) alongside the slot.
-(define (mir-instr-sym [ins : MirInstr]) : i64
+(define (mir-instr-sym [ins : (& MirInstr)]) : i64
   (cond
     [(= (cast ins.src1 : i64) mir-rip-reg) (mir-unpack-disp ins.imm)]
-    [(mir-op-sym-ref? (cast ins.op : i64)) ins.imm]
+    [(!= (bit-and mir-symbol-ops (shl 1 (cast ins.op : i64))) 0) ins.imm]
     [else -1]))
 
-(define (mir-sym-payload [ins : MirInstr]) : i64
+(define (mir-sym-payload [ins : (& MirInstr)]) : i64
   (if (= (cast ins.src1 : i64) mir-rip-reg)
     (bit-and ins.imm 0xffffffff)
     0))
@@ -956,15 +976,16 @@
 ;; its own symbol slot, even within a function.
 (define (mir-same-imm?
   [syms : (& mir_strings.Vec)]
-  [x : MirInstr]
-  [y : MirInstr]) : bool
-  (or
-    (= x.imm y.imm)
+  [x : (& MirInstr)]
+  [y : (& MirInstr)]) : bool
+  (when (= x.imm y.imm) (return true))
+  (let
+    [idx (mir-instr-sym x)]
     (and
-      (>= (mir-instr-sym x) 0)
+      (>= idx 0)
       (= (mir-sym-payload x) (mir-sym-payload y))
       (string.eq
-        (& (array-ref syms.slots (mir-instr-sym x)))
+        (& (array-ref syms.slots idx))
         (& (array-ref syms.slots (mir-instr-sym y)))))))
 
 (define (mir-fn-builder-commit!
@@ -1005,7 +1026,7 @@
             (let
               [ins : MirInstr (array-ref b.instrs.slots i)]
               (when
-                (mir-op-sym-ref? (cast ins.op : i64))
+                (!= (bit-and mir-symbol-ops (shl 1 (cast ins.op : i64))) 0)
                 (set! ins.imm (+ sym-base ins.imm)))
               (when
                 (= (cast ins.src1 : i64) mir-rip-reg)
@@ -1117,6 +1138,7 @@
         (MirObjectUnit
           (deref ptr).coff
           (deref ptr).prune-optional-literals
+          false
           legacy-text
           raw
           items
@@ -1133,6 +1155,7 @@
 (define (mir-object-unit-from-legacy-text [coff : bool] [legacy-asm : String]) : MirObjectUnit
   (MirObjectUnit
     coff
+    false
     false
     legacy-asm
     (buf.byte-buf-builder-new)
@@ -2067,7 +2090,7 @@
               -1
               (sym.named!
                 (&mut image.table)
-                (& (array-ref fn-syms.slots (mir-instr-sym (deref ins))))))
+                (& (array-ref fn-syms.slots (mir-instr-sym ins)))))
             (if (= (cast ins.src1 : i64) mir-rip-reg)
               (mir-instr-disp (deref ins))
               0)))])))
@@ -2361,6 +2384,27 @@
                       (+ fn-unit.block-start ins.imm))
                     hi))
                 (continue))
+              ;; The host's layout is unbounded. Reuse the same MIR, labels
+              ;; and clobber plan, but relocate only the base address.
+              (when
+                object-unit.host-link
+                (let
+                  [base (mir-host-addr-reg (& ins))]
+                  (when
+                    (>= base 0)
+                    (let
+                      [lea
+                        (mir-branch mir-op-lea-sym 0 (mir-instr-sym (& ins)))]
+                      (set! lea.width (cast 8 : u8))
+                      (set! lea.dst (cast base : u8))
+                      (try
+                        (mir-emit-instr!
+                          image
+                          (& lea)
+                          (& block-labels)
+                          helpers
+                          (& object-unit.fn-syms)))
+                      (set! ins (mir-instr-rebase ins base 0))))))
               (try
                 (mir-emit-instr!
                   image

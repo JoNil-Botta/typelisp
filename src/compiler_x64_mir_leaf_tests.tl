@@ -24,6 +24,8 @@
 (import linker_coff_object_reader as coff)
 (import linker_elf_object_reader as elf_reader)
 (import linker_elf_static as elf_link)
+(import linker_elf_static_layout as elf_layout)
+(import linker_pe_input as pe_input)
 (import stdlib.arena)
 (import stdlib.byte_buf as buf)
 (import stdlib.fs)
@@ -3218,7 +3220,7 @@
   -1)
 
 (test
-  mir-rip-disp32-limits-and-packed-store-identity
+  mir-rip-image-headroom-and-packed-store-identity
   (cbi.compiler-builtin-initialize-for-parse!)
   (let
     [cell (ir.CompilerIrValue.GlobalAddr (ir.compiler-ir-test-symbol "cell"))]
@@ -3226,8 +3228,24 @@
       (be_state.compiler-backend-state-new
         (ci.intern-compat-state-capture-active))]
     [b (mir_obj.mir-fn-builder-new)]
-    [limits : (Array i64 4)
-      (array -2147483648 2147483647 -2147483649 2147483648)]
+    [lo (+ -2147483648 mir_leaf.rip-image-span)]
+    [hi (- 2147483647 mir_leaf.rip-image-span)]
+    [limits : (Array i64 9)
+      (array
+        lo
+        hi
+        (- lo 1)
+        (+ hi 1)
+        -2147483648
+        2147483647
+        -2147483649
+        2147483648
+        2147483640)]
+    (test.assert-true
+      (and
+        (>= mir_leaf.rip-image-span elf_layout.max-image)
+        (>= mir_leaf.rip-image-span pe_input.max-bytes))
+      "cover both linkers' virtual image bounds")
     (be_state.compiler-backend-state-set-opt-level! state 2)
     (let
       [pi
@@ -3237,11 +3255,16 @@
           (ir.compiler-ir-function-seq-empty)
           (ir.compiler-ir-extern-seq-empty)
           (profile_state.compiler-profile-state-new))]
-      (for [i (iterator.range 0 4)]
+      (test.assert-false
+        (mir_leaf.rip-addr! (&mut b) pi (& cell) 8 -1).ok
+        "a missing scratch disables the fold")
+      (for [i (iterator.range 0 (array-length limits))]
         (let
           [off (array-ref limits i)]
-          [a (mir_leaf.rip-addr! (&mut b) pi (& cell) off)]
-          (test.assert-true (= a.ok (< i 2)) "check disp32 before packing")
+          [a (mir_leaf.rip-addr! (&mut b) pi (& cell) off 10)]
+          (test.assert-true
+            (= a.ok (< i 2))
+            "reserve symbol-to-instruction distance before packing")
           (when
             a.ok
             (test.assert-i64-eq
@@ -3276,6 +3299,10 @@
       (mir_leaf.ins=? (& b) 2 3)
       "equal symbols in separate slots")
     (test.assert-false (mir_leaf.ins=? (& b) 2 4) "different immediates")
+    (test.assert-i64-eq
+      (mir_obj.mir-host-addr-reg (& (array-ref b.instrs.slots 4)))
+      0
+      "even a zero immediate follows the relocation field")
     (test.assert-false
       (mir_leaf.zero-store-ok? (array-ref b.instrs.slots 4))
       "symbol slots are not consecutive addresses")
@@ -3284,12 +3311,24 @@
 (test
   mir-rip-global-addresses-and-fallbacks
   (cbi.compiler-builtin-initialize-for-parse!)
-  (for [level (iterator.range 1 3)]
+  (for [mode (iterator.range 0 4)]
     (let
+      [level
+        (if (= mode 0)
+          2
+          mode)]
+      [fold? (>= mode 2)]
       [prog
         (irt.program
           "global @cell : i64 = 7
 global @buf : (Array i64 4) = 0 inline 32 8
+extern @foreign symbol \"foreign\" : i64 abi c
+function @outside() -> i64 vars 2 {
+entry:
+  %0 = gep &@foreign, 1 : i64
+  %1 = load %0 : i64
+  return %1
+}
 function @fixed() -> i64 vars 2 {
 entry:
   store_ptr &@cell, -1 : i64
@@ -3302,6 +3341,18 @@ entry:
   %1 = gep @buf, %0 : i64
   %2 = load %1 : i64
   return %2
+}
+function @positive() -> i64 vars 2 {
+entry:
+  %0 = gep &@cell, 268435455 : i64
+  %1 = load %0 : i64
+  return %1
+}
+function @negative(x=%0:i64) -> i64 vars 2 {
+entry:
+  %1 = gep &@cell, -268435456 : i64
+  store_ptr %1, %0 : i64
+  return 0
 }
 function @indirect() -> i64 vars 1 {
 entry:
@@ -3324,6 +3375,7 @@ entry:
         (be_state.compiler-backend-state-new
           (ci.intern-compat-state-capture-active))]
       (be_state.compiler-backend-state-set-opt-level! state level)
+      (be_state.compiler-backend-state-set-closed-link! state (!= mode 0))
       (let
         [u
           (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
@@ -3346,6 +3398,11 @@ entry:
               (= (cast ins.src1 : i64) mir_obj.mir-rip-reg)
               (+= n 1)
               (when
+                (= (cast ins.op : i64) mir_obj.mir-op-store-r)
+                (test.assert-true
+                  (!= (mir_obj.mir-host-addr-reg (& ins)) (cast ins.src2 : i64))
+                  "host address must not overwrite the store source"))
+              (when
                 (= (cast ins.op : i64) mir_obj.mir-op-load)
                 (test.assert-i64-eq
                   (mir_obj.mir-instr-disp ins)
@@ -3359,12 +3416,24 @@ entry:
                   "register < memory reverses to memory > register")))))
         (test.assert-i64-eq
           n
-          (if (= level 1)
-            0
-            5)
-          "only full optimization uses RIP operands")
+          (if fold?
+            5
+            0)
+          "only a closed, fully optimized image uses RIP operands")
         (when
-          (= level 2)
+          fold?
+          (test.assert-i64-eq
+            (unit-fn-op-count (& u) "outside" mir_obj.mir-op-lea-sym)
+            1
+            "an external symbol has no guaranteed image offset")
+          (test.assert-i64-eq
+            (unit-fn-op-count (& u) "positive" mir_obj.mir-op-lea-sym)
+            1
+            "large positive displacement stays on a register")
+          (test.assert-i64-eq
+            (unit-fn-op-count (& u) "negative" mir_obj.mir-op-lea-sym)
+            1
+            "large negative displacement stays on a register")
           (test.assert-i64-eq
             (unit-fn-op-count (& u) "fixed" mir_obj.mir-op-store-i)
             1
@@ -3382,6 +3451,26 @@ entry:
             1
             "read the pointer stored in a scalar global")))
       (backend.compiler-backend-state-release-final-arenas! state))))
+
+(test
+  mir-rip-near-limit-guarded-load-links
+  (let
+    [src
+      "(define cell : i64 42)
+(define (guarded [i : i64]) : i64
+  (if (< i 0)
+    (unsafe (ptr-read (ptr-offset (ptr-addr-of cell) 268435455)))
+    cell))
+(define (main) : i64 (guarded cell))
+"]
+    (for [level (iterator.range 2 4)]
+      (let
+        [result (checked-ops-build-run (& src) level true 1)]
+        (when
+          (cfg linux true false)
+          (test.assert-true
+            (string.eq (& result) "42|")
+            "the unexecuted load must still link"))))))
 
 (test
   mir-noreturn-global-gep-fast-alloc-o1-parity

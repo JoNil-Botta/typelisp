@@ -105694,9 +105694,8 @@
     ;; folds below see literals: a mask global otherwise keeps its `and`
     ;; alive into the loop cluster, pushing an otherwise-unrollable body
     ;; past the unroll size gate (the opt_crc32 shape). Use positions
-    ;; are covered wholesale (BinOp/UnOp/Cast/Bitcast/Mov plus Store and
-    ;; StorePtr values and BoundsCheck operands -- see
-    ;; opt-const-divisor-rewrite-instr-with-size), so a literal global bound also
+    ;; include arithmetic, moves, stores, Pack words and BoundsCheck
+    ;; operands (opt-const-divisor-rewrite-instr-with-size). A literal bound
     ;; constant-enables induction, bce_version, and unrolling below, and
     ;; a descriptor-stored length global forwards as the SAME literal the
     ;; compares see (mixed symbolic/literal state would defeat the
@@ -125393,25 +125392,23 @@
         (opt-const-global-subst-value const-divisors index)
         (opt-const-global-subst-value const-divisors length)
         label)]
+    [(Pack dst values ty)
+      (if (opt-const-divisor-value-seq-has-subst? const-divisors (& values))
+        (let
+          [n : i64 (ir.compiler-ir-value-seq-count (& values))]
+          [slots : (__tl_dyn-array ir.CompilerIrValue)
+            (__tl_make-array ir.CompilerIrValue n)]
+          (for [i (iterator.range 0 n)]
+            (set!
+              (array-ref slots i)
+              (opt-const-global-subst-value
+                const-divisors
+                (ir.compiler-ir-value-seq-borrow (& values) i))))
+          (Pack dst (ir.CompilerIrValueSeq slots n) ty))
+        (Pack dst values ty))]
     [_
       (if size-opt?
         (match instr
-          [(Pack dst values ty)
-            (if (opt-const-divisor-value-seq-has-subst?
-              const-divisors
-              (& values))
-              (let
-                [n : i64 (ir.compiler-ir-value-seq-count (& values))]
-                [slots : (__tl_dyn-array ir.CompilerIrValue)
-                  (__tl_make-array ir.CompilerIrValue n)]
-                (for [i (iterator.range 0 n)]
-                  (set!
-                    (array-ref slots i)
-                    (opt-const-global-subst-value
-                      const-divisors
-                      (ir.compiler-ir-value-seq-borrow (& values) i))))
-                (Pack dst (ir.CompilerIrValueSeq slots n) ty))
-              (Pack dst values ty))]
           [(Call dst callee args ty)
             (if (opt-const-divisor-call-args-has-subst? const-divisors (& args))
               (Call

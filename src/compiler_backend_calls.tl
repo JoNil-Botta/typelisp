@@ -10359,6 +10359,13 @@
   [vars : i64]
   [instr-diag : compiler_diagnostic.CompilerDiagnostic]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
+  (when
+    (cbi.compiler-builtin-guard-callee? name)
+    (return
+      (Ok
+        (be_scalar.compiler-backend-plain-abort-call
+          backend-state
+          (be_state.compiler-backend-symbol-text-index program-index name)))))
   (let
     [convention : compiler_abi.CompilerCallConvention
       (compiler_regalloc.compiler-reg-direct-call-convention name)]

@@ -4234,6 +4234,7 @@
         (emit-call-args! b ctx fa pi name args ty sh false)
         (return false))
       (br! b mo.mir-op-call-sym 0 sid)
+      (when (cbi.compiler-builtin-guard-callee? name) (br! b mo.mir-op-ud2 0 0))
       (when (and c-ret? (ty-b? rt)) (mov! b mo.mir-op-mov-zx 1 r-rax r-rax 0 0))
       (if tail?
         (begin

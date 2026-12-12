@@ -44064,6 +44064,85 @@ b_keep:
       (compiler-backend-inline-aggregate-global-source)
       (Windows))))
 
+;; Lower real calls alongside the guards. Even an extern with the exact
+;; no-argument, never-returning signature still names its own link target.
+(define (compiler-backend-lowered-guard-calls [result : String]) : unit
+  (for [abi (iterator.range 0 2)]
+    (let
+      [target : be_state.CompilerBackendTarget
+        (if (= abi 0)
+          (Linux)
+          (Windows))]
+      [source
+        (str_cat.str-cat
+          "(extern (tl_oob_abort) : "
+          result
+          " (:symbol \"other_bounds\"))
+(extern (tl_shift_abort) : "
+          result
+          " (:symbol \"other_shift\"))
+(define (explicit [bounds : bool]) : "
+          result
+          "
+  (if bounds (tl_oob_abort) (tl_shift_abort)))
+(define (main) : i64 (length (__tl_make-array i64 2)))\n"
+          (lower_tests.compiler-lower-masked-if-shift-value-source))]
+      (match (lower.lower-compiler-source-with-mode
+        source
+        (backend.compiler-backend-lower-mode-for-target target (Avx2)))
+        [(Err diag)
+          (test.assert-true
+            false
+            (cdiag.compiler-diagnostic-message (__tl-box-place diag)))]
+        [(Ok program spans owner)
+          (match (backend.compiler-backend-emit-program-target-with-mode
+            program
+            target
+            (Avx2)
+            spans
+            true)
+            [(Err diag)
+              (test.assert-true
+                false
+                (cdiag.compiler-diagnostic-message (__tl-box-place diag)))]
+            [(Ok asm)
+              (let
+                [explicit
+                  (compiler-backend-asm-function-body asm "_tl_explicit")]
+                [main (compiler-backend-asm-function-body asm "main")]
+                [fill (compiler-backend-asm-function-body asm "_tl_fill")]
+                (test.assert-true
+                  (asm-has? explicit "call other_bounds\n" "call other_shift\n")
+                  "explicit calls retain both extern aliases")
+                (test.assert-true
+                  (and
+                    (asm-has?
+                      main
+                      "make_array_len_fail."
+                      "call tl_oob_abort\n    ud2\n")
+                    (asm-lacks? main "call other_bounds\n"))
+                  "array length failure calls the runtime and stops")
+                (test.assert-true
+                  (and
+                    (asm-has? fill "spmd_shift_abort.")
+                    (=
+                      (backend.compiler-backend-string-count
+                        fill
+                        "call tl_shift_abort\n    ud2\n")
+                      4)
+                    (asm-lacks? fill "call other_shift\n"))
+                  "each masked shift failure calls the runtime and stops"))])
+          (lower.compiler-lower-arena-state-release!
+            (lower.compiler-lower-state-arenas owner))]))))
+
+(test
+  backend-lowered-guards-returning-extern
+  (compiler-backend-lowered-guard-calls "u32"))
+
+(test
+  backend-lowered-guards-matching-extern
+  (compiler-backend-lowered-guard-calls "never"))
+
 ;; Each caller has two fault sites. Check the actual calls, since a
 ;; runtime definition alone says nothing about the symbol they use.
 (define (compiler-backend-plain-abort-caller?

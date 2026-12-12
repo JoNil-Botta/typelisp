@@ -2141,6 +2141,9 @@
         (string.eq name "tl_mem_fill8")
         (string.eq name "tl_mem_copy_fwd")
         (string.eq name "tl_mem_copy8_fwd")
+        ;; These are public linker names. Guard calls have separate opaque IDs.
+        (string.eq name "tl_oob_abort")
+        (string.eq name "tl_shift_abort")
         (string.eq name "tl_abort_string")
         (string.eq name "tl_c_fn_null_abort")
         (string.eq name "tl_arena_sanitize_enable")

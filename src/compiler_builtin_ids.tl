@@ -30,9 +30,11 @@
 ;;
 ;; The fixed table: a row `(id global slot "spelling")` ties a
 ;; `compiler-builtin-id-*` global to its slot in `CompilerBuiltinIdsState.ids`
-;; and to the source spelling it interns. A row without a spelling is captured
-;; but never loaded, so its global stays -1. Rows are in load order, which is
-;; the order their spellings enter the intern table. It declares:
+;; and to the source spelling it interns. A `guard` row instead mints an
+;; opaque callee per table generation. Its linker spelling is renderable but
+;; no parsed or canonical generated name can resolve to it.
+;; A row without a spelling is captured but never loaded, so its global
+;; stays -1. Source spellings are interned in row order. It declares:
 ;; - each row's `(define global : i64 -1)` global;
 ;; - `compiler-builtin-id-slot-count`, one past the largest slot: the length
 ;;   of the id array, so every row's slot is in bounds;
@@ -205,10 +207,10 @@
           (id compiler-builtin-id-tl-env-var-exists 33 "tl_env_var_exists")
           (id compiler-builtin-id-tl-env-var-value 34 "tl_env_var_value")
           (id compiler-builtin-id-env-path-separator 35 "path-separator")
-          (id compiler-builtin-id-tl-oob-abort 36 "tl_oob_abort")
+          (guard compiler-builtin-id-tl-oob-abort 36 "tl_oob_abort")
           (id compiler-builtin-id-tl-abort-label 37 ".L_tl_abort")
           (id compiler-builtin-id-tl-div-abort 38 "tl_div_abort")
-          (id compiler-builtin-id-tl-shift-abort 39 "tl_shift_abort")
+          (guard compiler-builtin-id-tl-shift-abort 39 "tl_shift_abort")
           (id compiler-builtin-id-tl-stdin-eof-label 308 ".L_tl_stdin_eof")
           (id
             compiler-builtin-id-tl-flush-stdout-label
@@ -998,7 +1000,7 @@
     ;; Walk back to front: prepending keeps every list in row order.
     (while (>= index 0)
       (match (comptime.expr-list-nth rows index)
-        [(comptime.Expr.Call _ fields)
+        [(comptime.Expr.Call kind fields)
           (let
             [field-count : i64 (comptime.expr-list-length fields)]
             [slot : i64 -1]
@@ -1071,17 +1073,27 @@
                         (comptime.expr-list-empty)))
                     arms))
                 unit))
-            (if spelled?
-              (begin
-                (set!
-                  chunk
-                  (comptime.string-append
+            (if (match kind
+              [(comptime.Expr.Var name) (string-eq name "guard")]
+              [_ false])
+              (set!
+                loads
+                (comptime.expr-list-cons
+                  `(set!
+                    (array-ref state.ids ,(comptime.expr-int slot))
+                    (ci.intern-generated-name ,(comptime.expr-string spelling)))
+                  loads))
+              (if spelled?
+                (begin
+                  (set!
+                    chunk
                     (comptime.string-append
-                      (comptime.string-append (int->string slot) ":")
-                      (comptime.string-append spelling "|"))
-                    chunk))
-                (set! count (+ count 1)))
-              unit)
+                      (comptime.string-append
+                        (comptime.string-append (int->string slot) ":")
+                        (comptime.string-append spelling "|"))
+                      chunk))
+                  (set! count (+ count 1)))
+                unit))
             (if (= count 16)
               (begin
                 (set!
@@ -1968,11 +1980,18 @@
       compiler-builtin-id-tl-int-to-string
       -1)))
 
-;; Helpers the backend emits in assembly under the platform calling convention:
-;; the allocator/arena/TLS core, the profile shims and the bulk memory helpers.
-;; Stdlib TypeLisp helpers are compiled TypeLisp code.
+(define (compiler-builtin-guard-callee? [name-id : i64]) : bool
+  (and
+    (>= name-id 0)
+    (compiler-builtin-id-any2?
+      name-id
+      compiler-builtin-id-tl-oob-abort
+      compiler-builtin-id-tl-shift-abort)))
+
+;; Backend helpers and the plain guard calls to the prelude's C exports.
 (define (compiler-builtin-backend-runtime-platform-id? [name-id : i64]) : bool
   (or
+    (compiler-builtin-guard-callee? name-id)
     (compiler-builtin-backend-runtime-core-id? name-id)
     (compiler-builtin-backend-runtime-stdlib-ffi-id? name-id)
     (compiler-builtin-id-any3?
@@ -2058,11 +2077,8 @@
 (define (compiler-builtin-backend-fixed-fault-id? [name-id : i64]) : bool
   (compiler-builtin-refresh!)
   (or
-    (compiler-builtin-id-any3?
-      name-id
-      compiler-builtin-id-tl-oob-abort
-      compiler-builtin-id-tl-div-abort
-      compiler-builtin-id-tl-shift-abort)
+    (compiler-builtin-guard-callee? name-id)
+    (= name-id compiler-builtin-id-tl-div-abort)
     (compiler-builtin-id-any2?
       name-id
       compiler-builtin-id-tl-array-zero

@@ -46482,7 +46482,10 @@
   [state : LowerState]
   [bindings : (& ast.AstLetBindingList)]
   [body : i64]) : i64
-  (match (lower-zero-fill-node scope body)
+  ;; Rebuild only a bare Begin. Expansion wrappers supply the source path
+  ;; for later instructions in a macro body and must reach normal lowering.
+  (when (< body 0) (return body))
+  (match (tc_core.tc-context-expr-get scope.ctx body)
     [(Begin items)
       (match (lower-zero-fill-node scope (ast.ast-expr-list-get (& items) 0 -1))
         [(While test steps)

@@ -5,3 +5,4 @@ vector_zero_fill|all|0,1,2|tests/integration/vector_zero_fill.tl|42|-|-|stdlib/a
 vector_zero_fill_addr|all|0,1,2|tests/integration/vector_zero_fill_addr.tl|11|-|-|stdlib/vector.tl|-
 vector_zero_fill_spoof|all|0,1,2|tests/integration/vector_zero_fill_spoof.tl|8|-|-|-|-
 vector_zero_fill_abort_row|all|0,1,2|tests/integration/vector_zero_fill_abort_row.tl|134|-|-|stdlib/vector.tl|expected-stderr:tl: $SRC:16:37: array index out of bounds: index=4 length=4\n
+vector_zero_fill_macro|all|0,1,2|tests/integration/vector_zero_fill_macro/main.tl|135|-|-|fill_body.tl stdlib/vector.tl|expected-stderr:tl: $CASEDIR/fill_body.tl:4:5: integer division or remainder error: dividend=83 divisor=0\n

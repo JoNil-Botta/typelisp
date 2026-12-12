@@ -80023,43 +80023,32 @@
       (tc-name-qualified? name)
       (tc-spmd-atomic-public-name? (tc-qualified-name-base name)))))
 
-(define (tc-spmd-program-imports-atomic? [decls : ast.AstDeclList]) : bool
-  (match (ast.ast-decl-list-step decls)
-    [(Nil) false]
-    [(Cons decl rest)
-      (let
-        [rest : ast.AstDeclList rest]
-        (match decl
-          [(Import decl-meta (Spec _ path _ _ _))
-            (or
-              (string.eq path "stdlib/atomic.tl")
-              (string.eq path "atomic.tl")
-              (tc-spmd-program-imports-atomic? rest))]
-          [_ (tc-spmd-program-imports-atomic? rest)]))]))
-
-(define (tc-spmd-atomic-imported-symbol-for-name
+;; An imported module alone cannot confer atomic semantics on a same-named
+;; call. Typechecking, SIMD planning and emission require the selected extern.
+(define (tc-atomic-extern-symbol-for-name-id
   [ctx : TcContext]
-  [name : String]) : TcMaybeString
-  (if (and
-    (tc-spmd-atomic-public-name? name)
-    (let
-      [program : ast.AstProgram (tc-context-program ctx)]
-      (match program
-        [(Program decls-box)
-          (tc-spmd-program-imports-atomic?
-            (ast.ast-decl-list-box-shared-view decls-box))])))
-    (Some
-      (cond
-        [(string.eq name "atomic-i64-load") "tl_atomic_i64_load"]
-        [(string.eq name "atomic-i64-store!") "tl_atomic_i64_store"]
-        [(string.eq name "atomic-i64-add!") "tl_atomic_i64_add"]
-        [(string.eq name "atomic-i64-fetch-add!") "tl_atomic_i64_fetch_add"]
-        [(string.eq name "atomic-i32-load") "tl_atomic_i32_load"]
-        [(string.eq name "atomic-i32-store!") "tl_atomic_i32_store"]
-        [(string.eq name "atomic-i32-add!") "tl_atomic_i32_add"]
-        [(string.eq name "atomic-i32-fetch-add!") "tl_atomic_i32_fetch_add"]
-        [else ""]))
-    (No)))
+  [name : String]
+  [name-id : i64]) : String
+  (unless (tc-spmd-atomic-name-candidate? name) (return ""))
+  (let
+    [handle (tc-selected-value-symbol-handle ctx name-id)]
+    (unless
+      (and
+        (csym.compiler-symbols-handle-found? handle)
+        (=
+          (csym.compiler-symbol-handle-kind handle)
+          (csym.compiler-symbol-kind-extern)))
+      (return ""))
+    (match (csym.compiler-symbols-decl-at-index
+      (tc-context-symbols ctx)
+      (csym.compiler-symbol-handle-index handle))
+      [(Ok (Extern _ _ (Function) metadata _))
+        (let
+          [symbol (ast.ast-extern-metadata-symbol (& (deref metadata)))]
+          (if (tc-spmd-atomic-public-symbol? symbol)
+            symbol
+            ""))]
+      [_ ""])))
 
 (define (tc-spmd-atomic-call-symbol
   [ctx : TcContext]
@@ -80067,51 +80056,8 @@
   [spmd-env : TcSpmdEnv]
   [func : (& ast.AstExpr)]) : ResultTcString
   (match (tc-spmd-inline-helper-resolve-name ctx env spmd-env func)
-    [(Ok lookup-name lookup-id)
-      (if (string.eq lookup-name "")
-        (Ok "")
-        (match (let
-          [name : String lookup-name]
-          [name-id : i64 lookup-id]
-          (if (not
-            (tc-spmd-atomic-name-candidate? (tc-global-shared-view name)))
-            (TcMaybeString.No)
-            (let
-              [symbols (tc-context-symbols ctx)]
-              [direct : TcMaybeString
-                (let
-                  [lookup-id : i64 name-id]
-                  [handle : i64 (tc-selected-value-symbol-handle ctx lookup-id)]
-                  (if (csym.compiler-symbols-handle-found? handle)
-                    (if (=
-                      (csym.compiler-symbol-handle-kind handle)
-                      (csym.compiler-symbol-kind-extern))
-                      (match (csym.compiler-symbols-decl-at-index
-                        symbols
-                        (csym.compiler-symbol-handle-index handle))
-                        [(Ok decl)
-                          (match decl
-                            [(Extern decl-meta _ kind metadata _)
-                              (match kind
-                                [(Function)
-                                  (let
-                                    [symbol : String
-                                      (ast.ast-extern-metadata-symbol
-                                        (& (deref metadata)))]
-                                    (if (tc-spmd-atomic-public-symbol? symbol)
-                                      (Some symbol)
-                                      (No)))]
-                                [(Value) (No)])]
-                            [_ (No)])]
-                        [(Err _) (No)])
-                      (No))
-                    (No)))]
-              [source-name : String (tc-hygiene-global-symbol-name name)]
-              (match direct
-                [(Some symbol) (TcMaybeString.Some symbol)]
-                [(No) (tc-spmd-atomic-imported-symbol-for-name ctx source-name)]))))
-          [(Some symbol) (Ok symbol)]
-          [(No) (Ok "")]))]
+    [(Ok name name-id)
+      (Ok (tc-atomic-extern-symbol-for-name-id ctx name name-id))]
     [(Err message)
       (if (string.eq message "")
         (Ok "")

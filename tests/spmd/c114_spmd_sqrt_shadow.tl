@@ -32,7 +32,7 @@
   [n : i64]) : unit
   (foreach
     ([i : i64 0 n])
-    (set! (array-ref out i) (+ (array-ref xs i) (my-sqrt (array-ref xs 0))))))
+    (set! (array-ref out i) (+ (my-sqrt (array-ref xs 0)) (array-ref xs i)))))
 
 (define (local-shadow-map
   [xs : (& xs (__tl_dyn-array f32))]
@@ -42,7 +42,7 @@
     [my-sqrt : (-> f32 f32) inc1]
     (foreach
       ([i : i64 0 n])
-      (set! (array-ref out i) (+ (array-ref xs i) (my-sqrt (array-ref xs 0)))))))
+      (set! (array-ref out i) (+ (my-sqrt (array-ref xs 0)) (array-ref xs i))))))
 
 (define (import-shadow-map
   [xs : (& xs (__tl_dyn-array f32))]
@@ -52,7 +52,7 @@
     [f32-sqrt : (-> f32 f32) inc1]
     (foreach
       ([i : i64 0 n])
-      (set! (array-ref out i) (+ (array-ref xs i) (f32-sqrt (array-ref xs 0)))))))
+      (set! (array-ref out i) (+ (f32-sqrt (array-ref xs 0)) (array-ref xs i))))))
 
 (define (main) : i64
   (let

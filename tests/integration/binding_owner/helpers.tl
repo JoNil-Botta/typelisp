@@ -22,5 +22,9 @@
 (define (retained [x : i64]) : i64
   (large x))
 
+;; Keep the nested call in the private helper, beyond the inline limit.
+(define (private-lane [x : i64]) : i64
+  (+ (+ (+ (+ (+ (+ (+ (lane x) 1) 2) 3) 4) 5) 6) -21))
+
 (defmacro (at [x : Expr]) : Expr
   `(lane ,x))

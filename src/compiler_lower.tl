@@ -22059,164 +22059,6 @@
       (lower-function-type? (& (ast.ty-node-get inner)))]
     [_ false]))
 
-(define (lower-atomic-public-symbol? [symbol : (& symbol str)]) : bool
-  (or
-    (string.eq symbol "tl_atomic_i64_load")
-    (string.eq symbol "tl_atomic_i64_store")
-    (string.eq symbol "tl_atomic_i64_add")
-    (string.eq symbol "tl_atomic_i64_fetch_add")
-    (string.eq symbol "tl_atomic_i32_load")
-    (string.eq symbol "tl_atomic_i32_store")
-    (string.eq symbol "tl_atomic_i32_add")
-    (string.eq symbol "tl_atomic_i32_fetch_add")))
-
-(define (lower-atomic-public-name? [name : (& str)]) : bool
-  (or
-    (string.eq name "atomic-i64-load")
-    (string.eq name "atomic-i64-store!")
-    (string.eq name "atomic-i64-add!")
-    (string.eq name "atomic-i64-fetch-add!")
-    (string.eq name "atomic-i32-load")
-    (string.eq name "atomic-i32-store!")
-    (string.eq name "atomic-i32-add!")
-    (string.eq name "atomic-i32-fetch-add!")))
-
-(define (lower-atomic-name-candidate? [name : (& str)]) : bool
-  (or
-    (lower-atomic-public-name? name)
-    (lower-atomic-public-symbol? name)
-    (and
-      (tc_core.tc-name-qualified? name)
-      (lower-atomic-public-name?
-        (& (tc_core.tc-qualified-name-base (string.copy name)))))))
-
-(define (lower-atomic-symbol-for-name [name : String]) : String
-  (cond
-    [(string.eq name "atomic-i64-load") "tl_atomic_i64_load"]
-    [(string.eq name "atomic-i64-store!") "tl_atomic_i64_store"]
-    [(string.eq name "atomic-i64-add!") "tl_atomic_i64_add"]
-    [(string.eq name "atomic-i64-fetch-add!") "tl_atomic_i64_fetch_add"]
-    [(string.eq name "atomic-i32-load") "tl_atomic_i32_load"]
-    [(string.eq name "atomic-i32-store!") "tl_atomic_i32_store"]
-    [(string.eq name "atomic-i32-add!") "tl_atomic_i32_add"]
-    [(string.eq name "atomic-i32-fetch-add!") "tl_atomic_i32_fetch_add"]
-    [else ""]))
-
-(define (lower-atomic-import-path? [path : String]) : bool
-  (or (string.eq path "stdlib/atomic.tl") (string.eq path "atomic.tl")))
-
-(define (lower-program-imports-atomic? [decls : ast.AstDeclList]) : bool
-  (match (ast.ast-decl-list-step decls)
-    [(Nil) false]
-    [(Cons decl rest)
-      (let
-        [rest : ast.AstDeclList rest]
-        (match decl
-          [(Import decl-meta (Spec _ path _ _ _))
-            (or
-              (lower-atomic-import-path? path)
-              (lower-program-imports-atomic? rest))]
-          [_ (lower-program-imports-atomic? rest)]))]))
-
-(define (lower-context-imports-atomic? [ctx : tc_core.TcContext]) : bool
-  (let
-    [program : ast.AstProgram (tc_core.tc-context-program ctx)]
-    (match program
-      [(Program decls-box) (lower-program-imports-atomic? (deref decls-box))])))
-
-(define (lower-atomic-imported-symbol-for-name
-  [ctx : tc_core.TcContext]
-  [name : String]) : String
-  (if (and (lower-atomic-public-name? name) (lower-context-imports-atomic? ctx))
-    (lower-atomic-symbol-for-name name)
-    ""))
-
-(define (lower-atomic-extern-symbol-from-handle
-  [symbols : (& symbols csym.CompilerSymbols)]
-  [handle : i64]) : String
-  (if (=
-    (csym.compiler-symbol-handle-kind handle)
-    (csym.compiler-symbol-kind-extern))
-    (match (csym.compiler-symbols-decl-at-index
-      symbols
-      (csym.compiler-symbol-handle-index handle))
-      [(Ok decl)
-        (match decl
-          [(Extern decl-meta _ kind metadata _)
-            (match kind
-              [(Function)
-                (let
-                  [symbol : String
-                    (ast.ast-extern-metadata-symbol (& (deref metadata)))]
-                  (if (lower-atomic-public-symbol? symbol)
-                    symbol
-                    ""))]
-              [(Value) ""])]
-          [_ ""])]
-      [(Err _) ""])
-    ""))
-
-(define (lower-atomic-extern-symbol-for-name-id
-  [ctx : tc_core.TcContext]
-  [name : String]
-  [name-id : i64]) : String
-  (if (not (lower-atomic-name-candidate? (& name)))
-    ""
-    (let
-      [symbols : (& ctx csym.CompilerSymbols) (tc_core.tc-context-symbols ctx)]
-      [handle : i64 (tc_core.tc-selected-value-symbol-handle ctx name-id)]
-      (if (csym.compiler-symbols-handle-found? handle)
-        (lower-atomic-extern-symbol-from-handle symbols handle)
-        (lower-atomic-imported-symbol-for-name
-          ctx
-          (tc_core.tc-hygiene-global-symbol-name name))))))
-
-(define (lower-atomic-extern-symbol-for-func
-  [lower-state : CompilerLowerState]
-  [ctx : tc_core.TcContext]
-  [type-env : tc_core.TcTypeEnv]
-  [func : (& ast.AstExpr)]) : String
-  (match (ast.ast-expr-unspan func)
-    [(Var raw-name)
-      (let
-        [source-id : i64
-          (tc_core.macro-hygiene-global-source-name-id-or
-            (tc_core.tc-context-structural-session ctx)
-            raw-name
-            raw-name)]
-        [raw-text : String (lower-context-intern-str ctx source-id)]
-        (match (if (or
-          (tc_core.macro-hygiene-global-id?
-            (tc_core.tc-context-structural-session ctx)
-            raw-name)
-          (tc_core.tc-hygiene-global-name? raw-text))
-          (tc_core.TcNameLookup.Ok
-            (if (tc_core.macro-hygiene-global-id?
-              (tc_core.tc-context-structural-session ctx)
-              raw-name)
-              (lower-hygiene-source-name-in-context-id
-                lower-state
-                ctx
-                type-env
-                raw-name)
-              (tc_core.tc-hygiene-global-call-name raw-text))
-            source-id)
-          (if (tc_core.tc-source-slash-qualified-id?
-            (tc_core.tc-context-structural-session ctx)
-            (lower-global-shared-view raw-text)
-            source-id)
-            (tc_core.TcNameLookup.Ok raw-text source-id)
-            (tc_core.tc-source-name-lookup-key-with-field-check-lookup
-              ctx
-              type-env
-              raw-text
-              source-id
-              true)))
-          [(Ok lookup-name lookup-id)
-            (lower-atomic-extern-symbol-for-name-id ctx lookup-name lookup-id)]
-          [(Err _) ""]))]
-    [_ ""]))
-
 ;; A declaration decides whether a symbol names storage or code. Its emitted
 ;; name can include a source path, which is not a symbol-table lookup key.
 (define (lower-symbol-function-value-id?
@@ -39434,32 +39276,20 @@
                                 func
                                 args)
                               0)]
-                          (match (let
-                            [helper-ctx : tc_core.TcContext
-                              (lower-spmd-helper-context scope.ctx handle)]
-                            (lower-spmd-specialized-helper-function
-                              helper-ctx
-                              (tc_core.tc-spmd-inline-helper-env
-                                helper-ctx
-                                scope.type-env
-                                (tc_core.tc-context-module helper-ctx)
-                                (tc_core.tc-context-module-id helper-ctx))
-                              (lower-state-type-cache named-state)
-                              helper-function-state
-                              hidden-name
-                              params
-                              ret
-                              result-varying
-                              body
-                              (lower-spmd-helper-body-id helper-ctx handle)
-                              (ir.CompilerIrSpmdBackend.Scalar)
-                              call-args
-                              1
-                              ""
-                              -1
-                              (lower-state-spans named-state)
-                              (lower-state-names named-state)
-                              (lower-state-mode named-state)))
+                          (match (lower-spmd-specialized-helper-function
+                            scope.ctx
+                            scope.type-env
+                            named-state
+                            helper-function-state
+                            hidden-name
+                            params
+                            ret
+                            result-varying
+                            handle
+                            (ir.CompilerIrSpmdBackend.Scalar)
+                            call-args
+                            1
+                            "")
                             [(ResultLowerFunction.Ok functions helper-spans)
                               (match (lower-spmd-generated-helper-abi
                                 (& functions)
@@ -39819,7 +39649,7 @@
                           source-id
                           (lower-context-intern-str scope.ctx source-id)))]
                     [atomic-symbol : String
-                      (lower-atomic-extern-symbol-for-name-id
+                      (tc_core.tc-atomic-extern-symbol-for-name-id
                         scope.ctx
                         (lower-global-shared-view name)
                         lookup-name-id)]
@@ -48818,6 +48648,21 @@
   (function-state CompilerLowerFunctionState)
   (mode CompilerLowerMode))
 
+(define (lower-spmd-helper-scope
+  [ctx : tc_core.TcContext]
+  [type-env : tc_core.TcTypeEnv]
+  [handle : i64]
+  [params : (& ast.AstParamList)]) : LowerSpmdScope
+  (let
+    [helper-ctx (lower-spmd-helper-context ctx handle)]
+    (LowerSpmdScope
+      helper-ctx
+      (sym_i64_env.sym-i64-empty)
+      (tc_core.tc-bind-top-params
+        helper-ctx
+        (lower-spmd-helper-type-env helper-ctx type-env)
+        params))))
+
 (defstruct LowerMaskedSpmdSite
   (scope LowerSpmdScope)
   (index-var i64)
@@ -51173,8 +51018,17 @@
                                   lane-locals
                                   (& params)
                                   args)]
+                              [helper-analysis
+                                (LowerSpmdAnalysis
+                                  (lower-spmd-helper-scope
+                                    ctx
+                                    type-env
+                                    name
+                                    (& params))
+                                  fn-state
+                                  mode)]
                               (lower-masked-expr-lanes
-                                analysis
+                                (& helper-analysis)
                                 ""
                                 (& lane-locals-arg)
                                 body)))
@@ -51689,14 +51543,13 @@
                   [(Err _) false])]
               [(Atomic)
                 (or
-                  (>
-                    (string.string-length
-                      (lower-atomic-extern-symbol-for-func
-                        (compiler-lower-function-state-owner function-state)
-                        ctx
-                        type-env
-                        func))
-                    0)
+                  (match (tc_core.tc-spmd-atomic-call-symbol
+                    ctx
+                    type-env
+                    (tc_core.TcSpmdEnv 0 0)
+                    (& func))
+                    [(Ok symbol) (> (string.string-length symbol) 0)]
+                    [(Err _) false])
                   (lower-atomic-pointer-func? type-env func)
                   (lower-vector-call-target-has-atomic?
                     ctx
@@ -52198,7 +52051,7 @@
     func)
     [(Ok helper)
       (match helper
-        [(Some name _ _ body)
+        [(Some name params _ body)
           (if (let
             [helper-stack
               (compiler-lower-function-state-inline-helper-stack function-state)]
@@ -52208,6 +52061,7 @@
               [previous : LowerIdSet
                 (compiler-lower-function-state-inline-helper-stack
                   function-state)]
+              [scope (lower-spmd-helper-scope ctx type-env name (& params))]
               [result : bool false]
               (compiler-lower-function-state-inline-helper-stack-set!
                 function-state
@@ -52215,10 +52069,10 @@
               (set!
                 result
                 (lower-spmd-expr-has-call?
-                  ctx
+                  scope.ctx
                   function-state
-                  env
-                  type-env
+                  scope.env
+                  scope.type-env
                   (Atomic)
                   body))
               (compiler-lower-function-state-inline-helper-stack-set!
@@ -52465,10 +52319,7 @@
                   [helper-body-id : i64 (lower-spmd-helper-body-id ctx name)]
                   [helper-analysis : LowerSpmdAnalysis
                     (LowerSpmdAnalysis
-                      (LowerSpmdScope
-                        ctx
-                        env
-                        (tc_core.tc-bind-params ctx type-env params))
+                      (lower-spmd-helper-scope ctx type-env name (& params))
                       function-state
                       mode)]
                   [result : LowerMaybeSpmdNumericFailure (No)]
@@ -61529,45 +61380,68 @@
         out-type-cache
         out-names))))
 
+;; A private helper uses its definition's type and name overlays in both
+;; backends. A module whose declaration epoch has ended can be reconstructed
+;; from the module index in the current scratch arena.
 (define (lower-spmd-specialized-helper-function
-  [ctx : tc_core.TcContext]
-  [top-env : tc_core.TcTypeEnv]
-  [type-cache : LowerTypeCache]
+  [caller : tc_core.TcContext]
+  [type-env : tc_core.TcTypeEnv]
+  [state : LowerState]
   [function-state : CompilerLowerFunctionState]
   [hidden-name : i64]
   [params : (& ast.AstParamList)]
   [ret : ast.AstType]
   [result-varying : bool]
-  [_body : ast.AstExpr]
-  [body-id : i64]
+  [handle : i64]
   [backend : ir.CompilerIrSpmdBackend]
   [call-args : (& call-args ir.CompilerIrSpmdCallArgSeq)]
   [lanes : i64]
-  [helper-index : String]
-  [helper-index-source-param : i64]
-  [spans : ir.CompilerSourceSpans]
-  [names : LowerNameCache]
-  [mode : CompilerLowerMode]) : ResultLowerFunction
-  (match (lower-spmd-build-helper-function
-    ctx
-    top-env
-    type-cache
-    function-state
-    hidden-name
-    params
-    ret
-    result-varying
-    body-id
-    backend
-    call-args
-    lanes
-    helper-index
-    helper-index-source-param
-    spans
-    names
-    mode)
-    [(Ok functions next-spans _ _) (Ok functions next-spans)]
-    [(Err message) (Err message)]))
+  [helper-index : String]) : ResultLowerFunction
+  (let
+    [ctx (lower-spmd-helper-context caller handle)]
+    [module-id (tc_core.tc-context-module-id ctx)]
+    [owner (lower-state-owner state)]
+    [view : LowerModuleLocalView
+      (if (= module-id (tc_core.tc-context-module-id caller))
+        (LowerModuleLocalView
+          (lower-spmd-helper-type-env ctx type-env)
+          (lower-state-names state)
+          (lower-state-type-cache state))
+        (match (lower-active-module-local-view-lookup owner module-id)
+          [(Some found) found]
+          [(No)
+            (match (lower-module-local-view-build
+              owner
+              ctx
+              (tc_core.tc-spmd-inline-helper-env
+                ctx
+                type-env
+                ""
+                cbi.compiler-builtin-id-fix-empty)
+              (tc_core.tc-context-module ctx)
+              module-id)
+              [(Ok built) built]
+              [(Err message) (return (Err (lower-err message)))])]))]
+    (match (lower-spmd-build-helper-function
+      ctx
+      view.local-top-env
+      view.type-cache
+      function-state
+      hidden-name
+      params
+      ret
+      result-varying
+      (lower-spmd-helper-body-id ctx handle)
+      backend
+      call-args
+      lanes
+      helper-index
+      -1
+      (lower-state-spans state)
+      view.name-cache
+      (lower-state-mode state))
+      [(Ok functions next-spans _ _) (Ok functions next-spans)]
+      [(Err message) (Err message)])))
 
 (define (lower-spmd-package-specialization-function-active
   [helper-scope : (& LowerSpmdHelperScope)]
@@ -62045,7 +61919,7 @@
         (& m.lane-locals)
         func-id
         (& func)))
-      [(Some name params ret body)
+      [(Some name params ret _)
         (match (lower-spmd-scope-expr-type (lower-mctx-scope m) state expr-id)
           [(Err message) (Err (lower-err-at-id (& ctx) expr-id message))]
           [(Ok result-ty)
@@ -62109,22 +61983,17 @@
                       (match (lower-spmd-specialized-helper-function
                         ctx
                         (lower-mctx-type-env m)
-                        (lower-state-type-cache named-state)
+                        named-state
                         helper-function-state
                         private-name
                         params
                         ret
                         result-varying
-                        body
-                        (lower-spmd-helper-body-id ctx name)
+                        name
                         backend
                         abi-call-args
                         lanes
-                        helper-index
-                        -1
-                        (lower-state-spans named-state)
-                        (lower-state-names named-state)
-                        (lower-state-mode named-state))
+                        helper-index)
                         [(Ok functions helper-spans)
                           (match (lower-spmd-generated-helper-abi
                             (& functions)

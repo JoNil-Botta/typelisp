@@ -9,6 +9,48 @@
 (import stdlib.string)
 (import stdlib.test)
 
+(test
+  return-storage-type-list-bounds
+  (let
+    [pools (ast.ast-node-pool-context-new-with-capacities 4 16)]
+    [scalar (ast.ast-node-pool-context-type-push pools (I64))]
+    [bases (ast.ast-node-pool-context-type-segment-bases pools)]
+    [count (ir.compiler-ir-type-pool-count pools)]
+    [budget : i64 64]
+    ;; A scalar node does not allocate the list store. After interning one
+    ;; child, the first unused word is still inside the allocated capacity.
+    (for [stored? (array false true)]
+      (let
+        [id
+          (if stored?
+            (ast.ast-id-list-intern-with-pools
+              (& pools)
+              (& (__tl_make-array scalar))
+              1)
+            0)]
+        [bad
+          (if stored?
+            (+ id 2)
+            1)]
+        (for [ty (array (ast.AstType.Func id scalar) (ast.AstType.Tuple id))]
+          (test.assert-true
+            (ir.compiler-ir-return-storage-type-valid?
+              bases
+              count
+              ty
+              (&mut budget)
+              8)
+            "empty and interned lists are valid"))
+        (for [ty (array (ast.AstType.Func bad scalar) (ast.AstType.Tuple bad))]
+          (test.assert-false
+            (ir.compiler-ir-return-storage-type-valid?
+              bases
+              count
+              ty
+              (&mut budget)
+              8)
+            "a missing or out-of-range list declines before dereference"))))))
+
 (define (internal-callee) : ir.CompilerIrFunction
   (irt.func
     "function @make(output=%0:u64) -> u64 vars 1 abi return-storage internal-leading arg 0 bytes 24 output SretValue result u64 params (u64) source (-> SretValue) {
@@ -282,6 +324,22 @@
         actual
         empty
         authority)]
+    (when
+      (= mode 5)
+      ;; The optimizer accepts either captured target. Emission requests
+      ;; the actual target and must still reject the mismatch below.
+      (let
+        [neutral
+          (ir.compiler-ir-return-storage-index-authorized
+            pools
+            interns
+            -1
+            actual
+            empty
+            authority)]
+        (test.assert-true
+          (string.eq neutral.problem "")
+          "target-neutral optimization")))
     (string.eq
       result.problem
       (cond

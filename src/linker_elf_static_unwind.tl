@@ -190,8 +190,8 @@
             (Ok
               (Prepared (- g.sections.len 2) (- g.sections.len 1) output.rows)))]))))
 
-;; `text-start` is the placed code class's file offset and `base` the address
-;; offset 0 maps to: the static image base, or 0 in a PIE or DSO.
+;; `text-start` is the code's virtual address relative to `base`, which is
+;; the static image base or zero in a PIE or DSO.
 (define (relocate!
   [g : (&mut g graph.Graph)]
   [text-start : i64]

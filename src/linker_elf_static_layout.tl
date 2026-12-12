@@ -56,9 +56,38 @@
       input.backtrace-strings]
     [else input.tbss]))
 
+;; Ranges and graph offsets are always relative virtual addresses. When RW
+;; precedes text it occupies no file pages. Only text needs a file translation.
+(define (zero-rw? [p : (& Plan)]) : bool
+  (<
+    (array-ref p.ranges input.data).start
+    (array-ref p.ranges input.code).start))
+
+(define (file-offset [p : (& Plan)] [class : i64] [offset : i64]) : i64
+  (if (and (= class input.code) (zero-rw? p))
+    (+
+      (array-ref p.ranges input.data).start
+      (- offset (array-ref p.ranges input.code).start))
+    offset))
+
+(define (file-end [p : (& Plan)]) : i64
+  (if (zero-rw? p)
+    (file-offset p input.code (array-ref p.ranges input.code).end)
+    (array-ref p.ranges input.data).end))
+
+(define (section-offset [p : (& p Plan)] [class : i64] [a : i64]) : i64
+  (let
+    [data : (& p Range) (& (array-ref p.ranges input.data))]
+    (if (or (= class input.bss) (= class input.tbss))
+      (if (zero-rw? p)
+        data.start
+        (align data.end a))
+      (file-offset p class (array-ref p.ranges class).start))))
+
 ;; The ELF section type of an output class: NOBITS, SHT_GNU_SFRAME or PROGBITS.
-(define (section-type [class : i64]) : i64
+(define (section-type [p : (& Plan)] [class : i64]) : i64
   (cond
+    [(and (= class input.data) (zero-rw? p)) 8]
     [(or (= class input.bss) (= class input.tbss)) 8]
     [(= class input.sframe) 1879048180]
     [else 1]))
@@ -491,6 +520,8 @@
         input.data
         input.bss
         input.tbss)]
+    [zeroed? (= g.init-arrays.len 0)]
+    [rw-sizes : i64 0]
     (for [i (iterator.range 0 g.sections.len)]
       (let
         [s : (& g graph.LinkSection) (& (array-ref g.sections.slots i))]
@@ -511,8 +542,33 @@
                   "live symbol in discarded or non-allocatable section: "
                   (string.copy (& s.name))))))
           (when
+            (and zeroed? (or (= s.class input.data) (= s.class input.bss)))
+            (set! rw-sizes (bit-or rw-sizes s.size))
+            ;; Zero RELA placeholders can become nonzero during relocation.
+            (when
+              (= s.class input.data)
+              (set!
+                zeroed?
+                (and
+                  (< s.first-edge 0)
+                  (= (array-length s.bytes) s.size)
+                  (all? [k (iterator.range 0 s.size)]
+                    (= (array-ref s.bytes k) (cast 0 : u8)))))))
+          (when
             (> s.alignment (array-ref p.ranges s.class).alignment)
             (set! (array-ref p.ranges s.class).alignment s.alignment)))))
+    ;; GNU strip ends RW at the last non-TLS byte. From a page boundary,
+    ;; power-of-two alignments preserve TLS alignment if every size does.
+    ;; Their bitwise union tests this in any placement order.
+    (when
+      (and
+        zeroed?
+        (> rw-sizes 0)
+        (= rw-sizes (align rw-sizes (array-ref p.ranges input.tbss).alignment)))
+      (set! (array-ref order 7) input.data)
+      (set! (array-ref order 8) input.bss)
+      (set! (array-ref order 9) input.tbss)
+      (set! (array-ref order 10) input.code))
     (when (> (array-ref p.ranges input.tbss).alignment 0) (+= p.headers 1))
     (when
       (> (array-ref p.ranges input.unwind-index).alignment 0)

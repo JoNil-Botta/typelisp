@@ -77913,6 +77913,32 @@ return 0" true)
     "global-cell entry-load + rewrite with store/call/address-taken exclusions and idempotence"))
 
 (test
+  global-cell-noreturn-extern
+  (let
+    [trap
+      (opt.opt-global-cell-scan-instr
+        false
+        (opt.opt-global-cell-scan-new)
+        (& (irt.instr "%0 = call stop(@cell) : never")))]
+    [resuming
+      (opt.opt-global-cell-scan-instr
+        false
+        (opt.opt-global-cell-scan-new)
+        (& (irt.instr "%0 = call stop(@cell) : unit")))]
+    (test.assert-i64-eq
+      (opt.opt-label-count trap.callee-list)
+      0
+      "a never call cannot change a later global read")
+    (test.assert-i64-eq
+      (opt.opt-label-count trap.ref-list)
+      1
+      "the global argument is still read before the trap")
+    (test.assert-i64-eq
+      (opt.opt-label-count resuming.callee-list)
+      1
+      "a returning extern can still change globals")))
+
+(test
   fill-call-constant-fill
   (test.assert-i64-eq
     (compiler-optimize-fill-call-self-test)

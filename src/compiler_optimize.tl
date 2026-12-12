@@ -125924,12 +125924,7 @@
 ;; load and a use of `%g`. A non-returning trap helper could not: control never
 ;; comes back from it, so NO use of `%g` executes after it on any path, and no
 ;; value it could write is ever read. That is the same argument
-;; opt-direct-call-noreturn? states in full, and the same one the pass header
-;; already makes for BoundsCheck and explicit panic paths ("diverge before any
-;; write could interleave") -- a `call tl_oob_abort` is exactly that panic path
-;; after the backend has expanded a check, or after a stdlib range guard has
-;; been inlined here. Recording it would charge every otherwise call-free
-;; function that inlines one with its callee's row.
+;; opt-direct-call-noreturn? makes for known traps without a Never result.
 (define (opt-global-cell-scan-direct-call!
   [scan : (&mut OptGlobalCellScan)]
   [name : i64]) : unit
@@ -125979,6 +125974,9 @@
   [entry? : bool]
   [instr : (& ir.CompilerIrInstr)]) : unit
   (match instr
+    ;; An inlined guard may call an ordinary extern. Its Never result proves
+    ;; there is no later read, regardless of its link name. Still scan arguments.
+    [(or (Call _ _ _ (Never)) (TailCall _ _ (Never))) unit]
     [(or (Call _ name _ _) (TailCall name _ _))
       (opt-global-cell-scan-direct-call! scan name)]
     [(or (CallIndirect _) (CallIndirectC _) (CallCAbiStoreResult _)

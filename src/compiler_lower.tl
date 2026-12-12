@@ -2557,11 +2557,14 @@
 (defstruct LowerVectorMapLocals
   (index lower_i64_i64_map.Map)
   (entries (__tl_dyn-array LowerVectorMapLocalEntry))
-  (count i64))
+  (count i64)
+  ;; Cheap arithmetic operations in the store, or -1 for other expressions.
+  (simple-ops i64))
 
 (defstruct LowerVectorMapStore
   (array-var i64)
-  (value LowerVectorMapValue))
+  (value LowerVectorMapValue)
+  (simple-ops i64))
 
 (defstruct LowerVectorMapStoreList
   (items (__tl_dyn-array LowerVectorMapStore))
@@ -52826,7 +52829,7 @@
     [flags : i64 0]
     (for [i (iterator.range 0 stores.count)]
       (match (lower-vector-map-store-list-ref stores i)
-        [(LowerVectorMapStore _ value-plan)
+        [(LowerVectorMapStore _ value-plan _)
           (set! flags (bit-or flags (lower-vector-map-value-flags value-plan)))]))
     flags))
 
@@ -52849,6 +52852,7 @@
   (LowerVectorMapLocals
     (lower_i64_i64_map.with-capacity 0)
     (__tl_make-array LowerVectorMapLocalEntry 0)
+    0
     0))
 
 ;; Independent non-aliasing snapshot of LOCALS's active scope prefix.
@@ -52872,7 +52876,8 @@
     (LowerVectorMapLocals
       (lower_i64_i64_map.clone-map (& locals.index))
       entries
-      count)))
+      count
+      locals.simple-ops)))
 
 ;; Current undo-trail depth for restoring LOCALS after a nested scope.
 (define (lower-vector-map-locals-checkpoint
@@ -53217,6 +53222,13 @@
       (ast.ast-expr-unspan-with-segment-bases
         (tc_core.tc-context-expr-bases ctx)
         (& value))]
+    ;; Count while planning, before e.g. an identity shuffle loses its wrapper.
+    (when
+      (>= locals.simple-ops 0)
+      (match (& unspanned)
+        [(Binary (or (Add) (Sub) (Mul)) _ _) (+= locals.simple-ops 1)]
+        [(or (ArrayRef _ _) (Ann _ _) (Var _) (Literal _)) unit]
+        [_ (set! locals.simple-ops -1)]))
     (match (& unspanned)
       [(Ann inner-box ann-ty-id)
         (let
@@ -53598,7 +53610,7 @@
     [found : bool false]
     (while (and (not found) (< index count))
       (match (lower-vector-map-store-list-ref stores index)
-        [(LowerVectorMapStore array-var-found _)
+        [(LowerVectorMapStore array-var-found _ _)
           (if (= array-var-found array-var)
             (set! found true)
             (+= index 1))]))
@@ -53612,12 +53624,12 @@
     [found : bool false]
     (while (and (not found) (< index count))
       (match (lower-vector-map-store-list-ref stores index)
-        [(LowerVectorMapStore _ value-plan)
+        [(LowerVectorMapStore _ value-plan _)
           (let
             [dst-index : i64 0]
             (while (and (not found) (< dst-index count))
               (match (lower-vector-map-store-list-ref stores dst-index)
-                [(LowerVectorMapStore dst-array _)
+                [(LowerVectorMapStore dst-array _ _)
                   (if (lower-vector-map-value-uses-array? value-plan dst-array)
                     (set! found true)
                     (+= dst-index 1))]))
@@ -53631,7 +53643,7 @@
     [arrays : LowerArrayVarSet (lower-array-var-set-empty)]
     (for [index (iterator.range 0 count)]
       (match (lower-vector-map-store-list-ref stores index)
-        [(LowerVectorMapStore dst-array value-plan)
+        [(LowerVectorMapStore dst-array value-plan _)
           (set!
             arrays
             (lower-array-var-set-merge
@@ -53726,7 +53738,10 @@
                             (& value-plan)
                             (& dst-elem))
                             (Some
-                              (LowerVectorMapStore dst-var value-plan)
+                              (LowerVectorMapStore
+                                dst-var
+                                value-plan
+                                locals.simple-ops)
                               dst-elem
                               lanes)
                             (No))]
@@ -53752,7 +53767,7 @@
         (lower-context-expr-get ctx (ast.ast-expr-list-get exprs expr-index 0)))
         [(Some store store-elem store-lanes)
           (match (& store)
-            [(LowerVectorMapStore dst-array _)
+            [(LowerVectorMapStore dst-array _ _)
               (when
                 (lower-vector-map-store-list-has-destination?
                   (& stores)
@@ -56592,7 +56607,7 @@
         [cache : LowerVectorMapValueCache data-cache]
         (for [index (iterator.range 0 stores.count)]
           (match (lower-vector-map-store-list-ref stores index)
-            [(LowerVectorMapStore _ value-plan)
+            [(LowerVectorMapStore _ value-plan _)
               (match (lower-vector-map-preheader-cache-leaves
                 s
                 lanes
@@ -57997,7 +58012,7 @@
     (set! s (lower-spmd-branch-to-body s tail-cond body-label exit-label))
     (for [store-index (iterator.range 0 stores.count)]
       (match (lower-vector-map-store-list-ref (& stores) store-index)
-        [(LowerVectorMapStore dst-array value-plan)
+        [(LowerVectorMapStore dst-array value-plan _)
           (match (lower-emit-vector-map-value
             (& (lower-vector-map-site ctx index-var lanes))
             s
@@ -58065,7 +58080,7 @@
     ;; products stay in one side-effect-free region for normal CSE.
     (for [store-index (iterator.range 0 count)]
       (match (lower-vector-map-store-list-ref stores store-index)
-        [(LowerVectorMapStore _ value-plan)
+        [(LowerVectorMapStore _ value-plan _)
           (match (lower-emit-vector-map-value
             (& map-site)
             s
@@ -58081,7 +58096,7 @@
           unit]))
     (for [store-index (iterator.range 0 count)]
       (match (lower-vector-map-store-list-ref stores store-index)
-        [(LowerVectorMapStore dst-array _)
+        [(LowerVectorMapStore dst-array _ _)
           (match mode
             [(Full)
               (match (lower-vector-map-value-cache-lookup
@@ -62937,6 +62952,23 @@
               Unit
               (Unit)))])]))
 
+;; SSE2 masks each load and store lane by lane. With multiple inputs, budget
+;; one cheap arithmetic op per masked memory access (including the store).
+;; Count each array just once, as the vector value cache reuses loads.
+(define (lower-sse2-map-prefers-scalar-tail?
+  [strategy : (& LowerSpmdForeachStrategy)]
+  [array-count : i64]) : bool
+  (match strategy
+    [(Masked _) false]
+    [(DirectMap stores elem-ty _)
+      (and
+        (= stores.count 1)
+        (>= array-count 3)
+        (tc_core.tc-float-type? elem-ty)
+        (let
+          [ops (lower-vector-map-store-list-ref stores 0).simple-ops]
+          (and (>= ops 0) (<= ops array-count))))]))
+
 (define (lower-spmd-foreach-vector-loop
   [binding : LowerSpmdForeachBinding]
   [state : LowerState]
@@ -62992,15 +63024,21 @@
       [needs-scalar-tail? : bool (!= (bit-and plan-flags 1) 0)]
       [has-gather? : bool (!= (bit-and plan-flags 2) 0)]
       [has-shuffle? : bool (!= (bit-and plan-flags 4) 0)]
-      [predicated-tail? : bool
-        (or
-          masked?
-          (lower-mode-avx512? (lower-state-mode state))
-          (not needs-scalar-tail?))]
       [all-proven? : bool
         (and
           (not has-gather?)
           (lower-array-var-set-all-proven? (& arrays) proven-views))]
+      [predicated-tail? : bool
+        (or
+          masked?
+          (lower-mode-avx512? (lower-state-mode state))
+          (and
+            (not needs-scalar-tail?)
+            (or
+              all-proven?
+              (not (lower-mode-sse2? (lower-state-mode state)))
+              (not
+                (lower-sse2-map-prefers-scalar-tail? (& strategy) arrays.count)))))]
       [proven-tail? : bool (and predicated-tail? all-proven?)]
       [preheader-label : i64 (ir.compiler-ir-label-none)]
       [preheader-block-index : i64 (- 0 1)]

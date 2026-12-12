@@ -1,0 +1,4 @@
+# A single condition is checked by the expanded if. Discarded and repeated operands are checked in argument order.
+deferred_bool_once|check-fail|tests/safety/deferred_bool_operands/once.tl|tests/safety/deferred_bool_operands/once.tl:4:30|error[E0206]: typecheck: if condition must be bool: expected bool, found i32
+deferred_bool_discarded|check-fail|tests/safety/deferred_bool_operands/discarded.tl|tests/safety/deferred_bool_operands/discarded.tl:4:25|error[E0206]: typecheck: macro operand type mismatch: expected bool, got i32
+deferred_bool_repeated|check-fail|tests/safety/deferred_bool_operands/repeated.tl|tests/safety/deferred_bool_operands/repeated.tl:4:35|error[E0206]: typecheck: macro operand type mismatch: expected bool, got i32

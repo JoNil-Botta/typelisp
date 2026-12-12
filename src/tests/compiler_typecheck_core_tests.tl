@@ -18091,7 +18091,8 @@
       (tc_core.tc-context-type-cell-address-live ctx)
       arg
       (tc_core.tc-context-expr-get ctx arg)
-      record?)))
+      record?
+      -1)))
 
 (cfg
   test
@@ -18203,6 +18204,30 @@
             [(No) true]
             [(Some _) false]))
         "a plain operand's compact marker wraps a span-less copy of it"))
+    ;; Two positions can name the same row. Each must keep its own copy,
+    ;; even if a later non-deferred capture also names that row.
+    (let
+      [state (tc_core.tc-context-macro-state ctx)]
+      [mark (tc_core.macro-deferred-bool-mark ctx)]
+      [args (ast.ast-expr-list-new)]
+      (for [_index (iterator.range 0 2)]
+        (ast.ast-expr-list-push (&mut args) var-arg)
+        (match (tc_core.macro-defer-bool-operand! ctx var-arg)
+          [(Ok) unit]
+          [(Err _) (io.panic "could not defer operand")]))
+      (let
+        [markers (tc_core.macro-caller-origin-expr-list ctx args mark)]
+        [_ (tc-caller-marker-test-capture ctx var-arg true)]
+        [ids (tc_core.tc-macro-walk-field state macro-deferred-bool-operands)]
+        (for [i (iterator.range 0 2)]
+          (test.assert-i64-eq
+            (ast.ast-expr-list-get (& ids) (+ (+ mark 1) (* i 2)) -1)
+            (tc_core.macro-caller-origin-operand
+              ctx
+              (ast.ast-expr-list-get (& markers) i -1))
+            "duplicate operands keep distinct compact captures"))
+        (ast.ast-expr-list-truncate! (&mut ids) mark)
+        (tc_core.tc-macro-walk-set! state macro-deferred-bool-operands ids)))
     ;; A call keeps its row: the expansion walk frames a macro call with the
     ;; span-wrapper row directly above it. A nested view keeps its distinct span.
     (test.assert-i64-eq

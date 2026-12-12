@@ -129520,6 +129520,11 @@
       (tc-macro-walk-field state macro-bool-operands-main-checked)
       (= (tc-macro-walk-field state macro-expression-operand-depth) 0))))
 
+(define (macro-deferred-bool-mark [ctx : TcContext]) : i64
+  (tc-macro-walk-field
+    (tc-context-macro-state ctx)
+    macro-deferred-bool-operands).len)
+
 (define (macro-defer-bool-operand! [ctx : TcContext] [arg-id : i64]) : ResultMacroCheck
   (let
     [state : TcMacroState (tc-context-macro-state ctx)]
@@ -129527,7 +129532,7 @@
       (tc-macro-walk-field state macro-deferred-bool-operands)]
     ;; The list outlives the scratch arenas a nested expansion opens. Each
     ;; operand is followed by the row its marker captures, itself until a
-    ;; compact marker copies it (`macro-deferred-operand-captured!`).
+    ;; compact marker copies it (`macro-captured-expr-node`).
     (unsafe
       (in-arena
         (arena.from-raw-handle (tc-macro-state-owner-arena state))
@@ -129535,25 +129540,6 @@
         (ast.ast-expr-list-push (&mut ids) arg-id)))
     (tc-macro-walk-set! state macro-deferred-bool-operands ids)
     ResultMacroCheck.Ok))
-
-;; Record that a compact marker captured operand ARG-ID as the copy CAPTURED,
-;; which the expansion shows in its place.
-(define (macro-deferred-operand-captured!
-  [ctx : TcContext]
-  [arg-id : i64]
-  [captured : i64]) : unit
-  (let
-    [ids : ast.AstExprList
-      (tc-macro-walk-field
-        (tc-context-macro-state ctx)
-        macro-deferred-bool-operands)]
-    [at : i64 (- ids.len 2)]
-    (while (>= at 0)
-      (when
-        (= (ast.ast-expr-list-get (& ids) at -1) arg-id)
-        (ast.ast-expr-list-set! (&mut ids) (+ at 1) captured)
-        (return unit))
-      (-= at 2))))
 
 ;; The operand a caller-origin marker at ID wraps, or -1.
 (define (macro-caller-origin-operand [ctx : TcContext] [id : i64]) : i64
@@ -130063,7 +130049,8 @@
 ;; CTFE constructors do not allocate over the checked operands.
 (define (macro-caller-origin-expr-list
   [ctx : TcContext]
-  [args : ast.AstExprList]) : ast.AstExprList
+  [args : ast.AstExprList]
+  [deferred-mark : i64]) : ast.AstExprList
   (let
     [count : i64 args.len]
     [out : ast.AstExprList (ast.ast-expr-list-with-capacity count)]
@@ -130079,7 +130066,8 @@
             (tc-context-type-cell-address-live ctx)
             arg-id
             arg
-            true))))
+            true
+            (+ deferred-mark (* index 2))))))
     out))
 
 (define (macro-caller-origin-expr-clause
@@ -130095,14 +130083,16 @@
         (tc-context-type-cell-address-live ctx)
         first-id
         (tc-context-expr-get ctx first-id)
-        true)
+        true
+        -1)
       (macro-captured-expr-node
         ctx
         (tc-context-expr-cell-address-live ctx)
         (tc-context-type-cell-address-live ctx)
         second-id
         (tc-context-expr-get ctx second-id)
-        true))))
+        true
+        -1))))
 
 (define (macro-caller-origin-expr-clause-list
   [ctx : TcContext]
@@ -130259,6 +130249,7 @@
             clauses)))]
     [else
       (let
+        [deferred-mark : i64 (macro-deferred-bool-mark ctx)]
         [_
           (try
             (let
@@ -130293,7 +130284,7 @@
               [(ctfe_support.CtfeMaybeSyntaxPools.Some pools)
                 (let
                   [captured-items : ast.AstExprList
-                    (macro-caller-origin-expr-list ctx args)]
+                    (macro-caller-origin-expr-list ctx args deferred-mark)]
                   ;; Caller-origin wrapping appends through `ctx`, after `pools` was
                   ;; selected. Advance the captured value's own state cell before CTFE
                   ;; allocates a parent beside those wrappers.
@@ -130310,7 +130301,7 @@
               ;; rebases the evaluator on its pools so it reads them.
               [(ctfe_support.CtfeMaybeSyntaxPools.None)
                 (ctfe_support.CompilerCtfeValue.ExprList
-                  (macro-caller-origin-expr-list ctx args))]))))]))
+                  (macro-caller-origin-expr-list ctx args deferred-mark))]))))]))
 
 (define (macro-bind-variadic-param
   [ctx : TcContext]
@@ -130401,7 +130392,8 @@
   [type-cell-address : u64]
   [arg-id : i64]
   [arg-expr : ast.AstExpr]
-  [record-caller-origin : bool]) : i64
+  [record-caller-origin : bool]
+  [deferred-pair : i64]) : i64
   (let
     [compact? : bool false]
     [spanned-inner : i64 (tc-context-own-span-node (& ctx) arg-id)]
@@ -130455,7 +130447,19 @@
                       (tc-context-expr-get ctx arg-id))
                     arg-id)]))]
           (set! compact? (and eligible? (!= operand arg-id)))
-          (when compact? (macro-deferred-operand-captured! ctx arg-id operand))
+          ;; A deferred parameter appends one pair per operand in order,
+          ;; even for duplicate IDs. Otherwise the mark is past the last
+          ;; pair, or -1 for a clause.
+          (when
+            compact?
+            (let
+              [ids : ast.AstExprList
+                (tc-macro-walk-field
+                  (tc-context-macro-state ctx)
+                  macro-deferred-bool-operands)]
+              (when
+                (= (ast.ast-expr-list-get (& ids) deferred-pair -1) arg-id)
+                (ast.ast-expr-list-set! (&mut ids) (+ deferred-pair 1) operand))))
           operand)
         (match (tc-global-shared-view arg-expr)
           [(Literal (String string-id))
@@ -130573,6 +130577,7 @@
                     clause))))]
           [else
             (let
+              [deferred-mark : i64 (macro-deferred-bool-mark ctx)]
               [_
                 (try
                   (macro-check-operand-with-resolved
@@ -130591,7 +130596,8 @@
                   type-cell-address
                   arg-id
                   (tc-global-shared-view arg-expr)
-                  record-caller-origin)]
+                  record-caller-origin
+                  deferred-mark)]
               ;; Caller-origin wrapping advances the context cell directly.
               ;; Publish that newer state before `expr-type` checking can
               ;; capture the installed pool back into the context; otherwise
@@ -134950,10 +134956,7 @@
               tc-macro-transformer-run-count
               (+ tc-macro-transformer-run-count 1))
             unit)]
-        [deferred-mark : i64
-          (tc-macro-walk-field
-            (tc-context-macro-state ctx)
-            macro-deferred-bool-operands).len]
+        [deferred-mark : i64 (macro-deferred-bool-mark ctx)]
         [value
           (match (macro-eval-transformer
             ctx

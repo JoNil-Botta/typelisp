@@ -4322,7 +4322,7 @@
                         generated
                         generated-paths
                         pools
-                        (strings.clone-vec (& stdlib-roots))
+                        (& stdlib-roots)
                         (& source-root)
                         cfgs
                         (intern.intern-compat-state-capture-active))]

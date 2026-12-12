@@ -1,8 +1,9 @@
 ;; Exact-message ECDSA verification, strict DER and fixed-width boundaries.
 (import stdlib.byte_buf as buf)
-(import stdlib.crypto_p256 as p256)
-(import stdlib.crypto_p256_ecdsa as ecdsa)
+(import stdlib.crypto_ecdsa as ecdsa)
 (import stdlib.crypto_sha256 as sha)
+(import stdlib.io)
+(import stdlib.iterator)
 (import stdlib.string)
 (import stdlib.test)
 (cfg compile-profile (import stdlib.profile))
@@ -40,26 +41,29 @@
         (set! index (+ index 2))))
     out))
 
-(define (public-key [hex : String]) : p256.P256PublicPoint
+(define (parse-key [curve : ecdsa.NamedCurve] [hex : String]) : ecdsa.PublicKey
   (let
     [encoded : buf.ByteBuf (hex-bytes hex)]
-    (match (p256.public-point-parse (buf.as-bytes (& encoded)))
-      [(OkP256PublicPoint key) key]
-      [(ErrP256PublicPoint _)
-        (test.assert-true false "fixture public point")
-        (p256.P256PublicPoint (p256.field-zero) (p256.field-zero))])))
+    (match (ecdsa.public-key-parse curve (buf.as-bytes (& encoded)))
+      [(PublicKeyOk key) key]
+      [(PublicKeyErr _) (io.panic "fixture public point")])))
 
-(define (expect-result [result : ecdsa.P256EcdsaVerifyResult] [valid : bool]) : unit
+(define (public-key [hex : String]) : ecdsa.PublicKey
+  (parse-key (ecdsa.Secp256r1) hex))
+
+(define (verify-sha256
+  [key : (& ecdsa.PublicKey)]
+  [message : (& bytes)]
+  [signature : (& bytes)]) : ecdsa.EcdsaVerifyResult
+  (ecdsa.verify key (ecdsa.EcdsaSha256) message signature))
+
+(define (expect-result [result : ecdsa.EcdsaVerifyResult] [valid : bool]) : unit
   (match result
-    [(P256EcdsaValid) (test.assert-true valid "unexpected valid signature")]
-    [(P256EcdsaInvalidSignature)
+    [(EcdsaValid) (test.assert-true valid "unexpected valid signature")]
+    [(EcdsaInvalidSignature)
       (test.assert-true (not valid) "signature rejected")]
-    [(P256EcdsaHashFailure _)
-      (test.assert-true false "unexpected hash failure")]
-    [(P256EcdsaCoreFailure _)
-      (test.assert-true false "unexpected core failure")]))
+    [(EcdsaHashFailure) (test.assert-true false "unexpected hash failure")]))
 
-;: Canonical DER conversion of checked-in raw r/s; test-only, never a signer.
 (define (append-integer [out : buf.ByteBuf] [raw : (& raw bytes)]) : buf.ByteBuf
   (let
     [start : i64 0]
@@ -119,14 +123,14 @@
   [signature : (& signature bytes)]
   [valid : bool]) : unit
   (let
-    [key : p256.P256PublicPoint (public-key key-hex)]
+    [key : ecdsa.PublicKey (public-key key-hex)]
     (cfg
       compile-profile
       (let
         [before : i64 (profile.alloc-total)]
         [live : i64 (profile.alloc-live)]
         (profile.alloc-reset-peak)
-        (expect-result (ecdsa.verify-sha256 key message signature) valid)
+        (expect-result (verify-sha256 (& key) message signature) valid)
         (test.assert-i64-eq
           (profile.alloc-total)
           before
@@ -135,7 +139,7 @@
           (profile.alloc-peak)
           live
           "verification arena peak unchanged"))
-      (expect-result (ecdsa.verify-sha256 key message signature) valid))))
+      (expect-result (verify-sha256 (& key) message signature) valid))))
 
 ;: A NIST SigVer row: retain the original raw values and compare their DER
 ;: conversion to a separately checked-in canonical encoding before verifying.
@@ -152,10 +156,9 @@
     [der : buf.ByteBuf (hex-bytes der-hex)]
     [converted : buf.ByteBuf (canonical-signature r s)]
     (expect-same-bytes (buf.as-bytes (& der)) (buf.as-bytes (& converted)))
-    (match (p256.public-point-parse (buf.as-bytes (& key)))
-      [(ErrP256PublicPoint _)
-        (test.assert-true (not valid) "NIST key validation")]
-      [(OkP256PublicPoint _)
+    (match (ecdsa.public-key-parse (ecdsa.Secp256r1) (buf.as-bytes (& key)))
+      [(PublicKeyErr _) (test.assert-true (not valid) "NIST key validation")]
+      [(PublicKeyOk _)
         (message-vector
           key-hex
           (buf.as-bytes (& message))
@@ -167,6 +170,7 @@
   (let
     [der : buf.ByteBuf (hex-bytes (rfc-der))]
     [converted : buf.ByteBuf (canonical-signature (rfc-r) (rfc-s))]
+    [terminated (buf.push (buf.from-string "sample") (cast 0 : u8))]
     [paired : buf.ByteBuf
       (canonical-signature
         (rfc-r)
@@ -191,7 +195,12 @@
       false)
     (message-vector
       (rfc-key)
-      (buf.str-as-bytes "sample\0")
+      (buf.str-as-bytes "sample0")
+      (buf.as-bytes (& der))
+      false)
+    (message-vector
+      (rfc-key)
+      (buf.as-bytes (& terminated))
       (buf.as-bytes (& der))
       false)
     (message-vector
@@ -203,23 +212,23 @@
       [swapped : buf.ByteBuf (canonical-signature (rfc-s) (rfc-r))]
       [duplicate-r : buf.ByteBuf (canonical-signature (rfc-r) (rfc-r))]
       [duplicate-s : buf.ByteBuf (canonical-signature (rfc-s) (rfc-s))]
-      [key : p256.P256PublicPoint (public-key (rfc-key))]
+      [key : ecdsa.PublicKey (public-key (rfc-key))]
       [index : i64 0]
       (expect-result
-        (ecdsa.verify-sha256
-          key
+        (verify-sha256
+          (& key)
           (buf.str-as-bytes "sample")
           (buf.as-bytes (& swapped)))
         false)
       (expect-result
-        (ecdsa.verify-sha256
-          key
+        (verify-sha256
+          (& key)
           (buf.str-as-bytes "sample")
           (buf.as-bytes (& duplicate-r)))
         false)
       (expect-result
-        (ecdsa.verify-sha256
-          key
+        (verify-sha256
+          (& key)
           (buf.str-as-bytes "sample")
           (buf.as-bytes (& duplicate-s)))
         false)
@@ -233,8 +242,8 @@
               index
               (bit-xor (buf.ref (& der) index) (cast 1 : u8))))
           (expect-result
-            (ecdsa.verify-sha256
-              key
+            (verify-sha256
+              (& key)
               (buf.str-as-bytes "sample")
               (buf.as-bytes (& changed)))
             false))
@@ -269,14 +278,14 @@
 (define (der-mutations) : unit
   (let
     [der : buf.ByteBuf (hex-bytes (rfc-der))]
-    [key : p256.P256PublicPoint (public-key (rfc-key))]
+    [key : ecdsa.PublicKey (public-key (rfc-key))]
     [positions : (Array i64 6) (array 0 1 2 3 37 38)]
     [slot : i64 0]
     [length : i64 0]
     (while (< length 72)
       (expect-result
-        (ecdsa.verify-sha256
-          key
+        (verify-sha256
+          (& key)
           (buf.str-as-bytes "sample")
           (buf.bytes-slice-view (buf.as-bytes (& der)) 0 length))
         false)
@@ -288,8 +297,8 @@
             (buf.from-bytes-range (buf.as-bytes (& der)) 0 length)]
           (set! truncated (buf.set! truncated 1 (cast (- length 2) : u8)))
           (expect-result
-            (ecdsa.verify-sha256
-              key
+            (verify-sha256
+              (& key)
               (buf.str-as-bytes "sample")
               (buf.as-bytes (& truncated)))
             false))
@@ -305,8 +314,8 @@
               [changed : buf.ByteBuf (buf.from-bytes (buf.as-bytes (& der)))]
               (set! changed (buf.set! changed at (cast value : u8)))
               (expect-result
-                (ecdsa.verify-sha256
-                  key
+                (verify-sha256
+                  (& key)
                   (buf.str-as-bytes "sample")
                   (buf.as-bytes (& changed)))
                 false))
@@ -320,8 +329,8 @@
           [appended : buf.ByteBuf
             (buf.push (buf.from-bytes (buf.as-bytes (& der))) (cast value : u8))]
           (expect-result
-            (ecdsa.verify-sha256
-              key
+            (verify-sha256
+              (& key)
               (buf.str-as-bytes "sample")
               (buf.as-bytes (& appended)))
             false))
@@ -346,17 +355,17 @@
 
 ;: Every unsigned width, both sign-bit classes, and minimal padding. The
 ;: parser itself distinguishes canonical values from mathematical validity.
-(define (integer-boundaries) : unit
+(define (integer-boundaries [limit : i64]) : unit
   (let
     [width : i64 1]
-    (while (<= width 32)
+    (while (<= width limit)
       (let
         [high : i64 0]
         (while (< high 2)
           (let
             [raw : buf.ByteBuf (buf.with-capacity width)]
             [count : i64 1]
-            [out : buf.ByteBuf (buf.with-capacity 35)]
+            [out : buf.ByteBuf (buf.with-capacity (+ limit 3))]
             (set!
               raw
               (buf.push
@@ -370,16 +379,16 @@
               (set! raw (buf.push raw (cast 0 : u8)))
               (set! count (+ count 1)))
             (set! out (append-integer out (buf.as-bytes (& raw))))
-            (match (ecdsa.ecdsa-der-integer (buf.as-bytes (& out)) 0)
-              [(EcdsaDerIntegerInvalid)
+            (match (ecdsa.ecdsa-der-integer (buf.as-bytes (& out)) 0 limit)
+              [(EcdsaOctetsInvalid)
                 (test.assert-true false "canonical integer")]
-              [(EcdsaDerIntegerOk value)
+              [(EcdsaOctetsOk value)
                 (test.assert-i64-eq
                   value.next
                   (+ (+ width 2) high)
                   "integer cursor")
                 (test.assert-i64-eq
-                  (cast (array-ref value.octets (- 32 width)) : i64)
+                  (cast (array-ref value.octets (- limit width)) : i64)
                   (if (= high 0)
                     1
                     128)
@@ -390,26 +399,31 @@
                 [negative : buf.ByteBuf
                   (buf.append-bytes
                     (buf.push
-                      (buf.push (buf.with-capacity 35) (cast 2 : u8))
+                      (buf.push (buf.with-capacity (+ limit 3)) (cast 2 : u8))
                       (cast width : u8))
                     (buf.as-bytes (& raw)))]
-                (match (ecdsa.ecdsa-der-integer (buf.as-bytes (& negative)) 0)
-                  [(EcdsaDerIntegerInvalid) unit]
-                  [(EcdsaDerIntegerOk _)
+                (match (ecdsa.ecdsa-der-integer
+                  (buf.as-bytes (& negative))
+                  0
+                  limit)
+                  [(EcdsaOctetsInvalid) unit]
+                  [(EcdsaOctetsOk _)
                     (test.assert-true false "missing sign pad")]))
               (let
                 [padded : buf.ByteBuf
                   (buf.append-bytes
                     (buf.push
                       (buf.push
-                        (buf.push (buf.with-capacity 35) (cast 2 : u8))
+                        (buf.push (buf.with-capacity (+ limit 3)) (cast 2 : u8))
                         (cast (+ width 1) : u8))
                       (cast 0 : u8))
                     (buf.as-bytes (& raw)))]
-                (match (ecdsa.ecdsa-der-integer (buf.as-bytes (& padded)) 0)
-                  [(EcdsaDerIntegerInvalid) unit]
-                  [(EcdsaDerIntegerOk _)
-                    (test.assert-true false "extra sign pad")]))))
+                (match (ecdsa.ecdsa-der-integer
+                  (buf.as-bytes (& padded))
+                  0
+                  limit)
+                  [(EcdsaOctetsInvalid) unit]
+                  [(EcdsaOctetsOk _) (test.assert-true false "extra sign pad")]))))
           (set! high (+ high 1))))
       (set! width (+ width 1)))))
 
@@ -471,10 +485,9 @@
 (define (key-rejection [hex : String]) : unit
   (let
     [encoded : buf.ByteBuf (hex-bytes hex)]
-    (match (p256.public-point-parse (buf.as-bytes (& encoded)))
-      [(ErrP256PublicPoint _) unit]
-      [(OkP256PublicPoint _)
-        (test.assert-true false "invalid SEC1 key accepted")])))
+    (match (ecdsa.public-key-parse (ecdsa.Secp256r1) (buf.as-bytes (& encoded)))
+      [(PublicKeyErr _) unit]
+      [(PublicKeyOk _) (test.assert-true false "invalid SEC1 key accepted")])))
 
 (define (key-boundaries) : unit
   (key-rejection "00")
@@ -640,6 +653,241 @@
     true)
   unit)
 
+(include-str cavp-sigver "stdlib/tests/fixtures/ecdsa/cavp-sigver.in")
+
+;; The bytes of `text` from `start` to the next separator or the end.
+(define (field-end [text : (& str)] [start : i64]) : i64
+  (let
+    [end : i64 start]
+    (while (and
+      (< end (string-length text))
+      (!= (string.char-at text end) ' ')
+      (!= (string.char-at text end) '\n'))
+      (set! end (+ end 1)))
+    end))
+
+(define (named-hash [bits : (& str)]) : ecdsa.EcdsaHash
+  (if (string.eq bits "384")
+    (ecdsa.EcdsaSha384)
+    (ecdsa.EcdsaSha256)))
+
+(define (named-curve [bits : (& str)]) : ecdsa.NamedCurve
+  (if (string.eq bits "384")
+    (ecdsa.Secp384r1)
+    (ecdsa.Secp256r1)))
+
+;: NIST CAVP SigVer.rsp, the complete [P-256,SHA-384], [P-384,SHA-256] and
+;: [P-384,SHA-384] sections of the archive named at `nist-vectors`. Each line is
+;: `curve hash P|F SEC1-key message r s` (fixtures/ecdsa/README.md).
+(define (cavp-vectors) : unit
+  (let
+    [position : i64 0]
+    [rows : i64 0]
+    [passing : i64 0]
+    (while (< position (string-length cavp-sigver))
+      (let
+        [starts : (Array i64 8) (make-array i64 8)]
+        (for [i (iterator.range 0 7)]
+          (set! (array-ref starts i) position)
+          (set! position (+ 1 (field-end (& cavp-sigver) position))))
+        (set! (array-ref starts 7) position)
+        (let
+          [field
+            (lambda ([i : i64]) : String
+              (string.slice
+                cavp-sigver
+                (array-ref starts i)
+                (- (- (array-ref starts (+ i 1)) (array-ref starts i)) 1)))]
+          [valid : bool (string.eq (& (field 2)) "P")]
+          [key-bytes (hex-bytes (field 3))]
+          [message (hex-bytes (field 4))]
+          [signature (canonical-signature (field 5) (field 6))]
+          (match (ecdsa.public-key-parse
+            (named-curve (& (field 0)))
+            (buf.as-bytes (& key-bytes)))
+            [(PublicKeyErr _)
+              (test.assert-true (not valid) "CAVP key validation")]
+            [(PublicKeyOk key)
+              (expect-result
+                (ecdsa.verify
+                  (& key)
+                  (named-hash (& (field 1)))
+                  (buf.as-bytes (& message))
+                  (buf.as-bytes (& signature)))
+                valid)])
+          (set! rows (+ rows 1))
+          (when valid (set! passing (+ passing 1))))))
+    (test.assert-i64-eq rows 45 "CAVP rows")
+    (test.assert-i64-eq passing 9 "CAVP passing rows")))
+
+(define (p384-key) : String
+  "04ec3a4e415b4e19a4568618029f427fa5da9a8bc4ae92e02e06aae5286b300c64def8f0ea9055866064a254515480bc138015d9b72d7d57244ea8ef9ac0c621896708a59367f9dfb9f54ca84b3f1c9db1288b231c3ae0d4fe7344fd2533264720")
+
+(define (p384-row
+  [hash : ecdsa.EcdsaHash]
+  [message : (& str)]
+  [r : String]
+  [s : String]
+  [valid : bool]) : unit
+  (let
+    [key (parse-key (ecdsa.Secp384r1) (p384-key))]
+    [signature (canonical-signature r s)]
+    (expect-result
+      (ecdsa.verify
+        (& key)
+        hash
+        (buf.str-as-bytes message)
+        (buf.as-bytes (& signature)))
+      valid)))
+
+;: RFC 6979 A.2.6 (P-384) with SHA-256 and SHA-384, then every rejection the
+;: scalar range, the curve, the hash and the encoding are responsible for.
+(define (p384-vectors) : unit
+  (let
+    [r384
+      "94edbb92a5ecb8aad4736e56c691916b3f88140666ce9fa73d64c4ea95ad133c81a648152e44acf96e36dd1e80fabe46"]
+    [s384
+      "99ef4aeb15f178cea1fe40db2603138f130e740a19624526203b6351d0a3a94fa329c145786e679e7b82c71a38628ac8"]
+    [r256
+      "21b13d1e013c7fa1392d03c5f99af8b30c570c6f98d4ea8e354b63a21d3daa33bde1e888e63355d92fa2b3c36d8fb2cd"]
+    [s256
+      "f3aa443fb107745bf4bd77cb3891674632068a10ca67e3d45db2266fa7d1feebefdc63eccd1ac42ec0cb8668a4fa0ab0"]
+    [n
+      "ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973"]
+    [above-n
+      "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"]
+    [copy
+      (lambda ([text : (& str)]) : String
+        (string.copy text))]
+    (p384-row (ecdsa.EcdsaSha384) "sample" (copy (& r384)) (copy (& s384)) true)
+    (p384-row (ecdsa.EcdsaSha256) "sample" (copy (& r256)) (copy (& s256)) true)
+    (p384-row
+      (ecdsa.EcdsaSha384)
+      "test"
+      "8203b63d3c853e8d77227fb377bcf7b7b772e97892a80f36ab775d509d7a5feb0542a7f0812998da8f1dd3ca3cf023db"
+      "ddd0760448d42d8a43af45af836fce4de8be06b485e9b61b827c2f13173923e06a739f040649a667bf3b828246baa5a5"
+      true)
+    ;; The other hash, another message and swapped scalars.
+    (p384-row
+      (ecdsa.EcdsaSha256)
+      "sample"
+      (copy (& r384))
+      (copy (& s384))
+      false)
+    (p384-row
+      (ecdsa.EcdsaSha384)
+      "sample"
+      (copy (& r256))
+      (copy (& s256))
+      false)
+    (p384-row (ecdsa.EcdsaSha384) "test" (copy (& r384)) (copy (& s384)) false)
+    (p384-row
+      (ecdsa.EcdsaSha384)
+      "sample"
+      (copy (& s384))
+      (copy (& r384))
+      false)
+    ;; r and s outside 1..n-1.
+    (p384-row (ecdsa.EcdsaSha384) "sample" "00" (copy (& s384)) false)
+    (p384-row (ecdsa.EcdsaSha384) "sample" (copy (& r384)) "00" false)
+    (p384-row (ecdsa.EcdsaSha384) "sample" (copy (& n)) (copy (& s384)) false)
+    (p384-row (ecdsa.EcdsaSha384) "sample" (copy (& r384)) (copy (& n)) false)
+    (p384-row
+      (ecdsa.EcdsaSha384)
+      "sample"
+      (copy (& above-n))
+      (copy (& s384))
+      false)
+    (p384-row
+      (ecdsa.EcdsaSha384)
+      "sample"
+      (copy (& r384))
+      (copy (& above-n))
+      false)
+    ;; Every single-bit change of one octet, and every truncation.
+    (let
+      [key (parse-key (ecdsa.Secp384r1) (p384-key))]
+      [der (canonical-signature (copy (& r384)) (copy (& s384)))]
+      (for [at (iterator.range 0 (buf.length (& der)))]
+        (let
+          [changed
+            (buf.set!
+              (buf.from-bytes (buf.as-bytes (& der)))
+              at
+              (bit-xor (buf.ref (& der) at) (cast 1 : u8)))]
+          (expect-result
+            (ecdsa.verify
+              (& key)
+              (ecdsa.EcdsaSha384)
+              (buf.str-as-bytes "sample")
+              (buf.as-bytes (& changed)))
+            false)
+          (expect-result
+            (ecdsa.verify
+              (& key)
+              (ecdsa.EcdsaSha384)
+              (buf.str-as-bytes "sample")
+              (buf.bytes-slice-view (buf.as-bytes (& der)) 0 at))
+            false))))
+    ;; A P-384 signature under a P-256 key is too wide for its scalars.
+    (let
+      [other (public-key (rfc-key))]
+      [signature (canonical-signature (copy (& r384)) (copy (& s384)))]
+      (expect-result
+        (ecdsa.verify
+          (& other)
+          (ecdsa.EcdsaSha384)
+          (buf.str-as-bytes "sample")
+          (buf.as-bytes (& signature)))
+        false))))
+
+;: RFC 6979 A.2.5 with SHA-384: the leftmost 256 bits of the digest count.
+(define (p256-sha384-vector) : unit
+  (let
+    [key (public-key (rfc-key))]
+    [signature
+      (canonical-signature
+        "0eafea039b20e9b42309fb1d89e213057cbf973dc0cfc8f129edddc800ef7719"
+        "4861f0491e6998b9455193e34e7b0d284ddd7149a74b95b9261f13abde940954")]
+    (expect-result
+      (ecdsa.verify
+        (& key)
+        (ecdsa.EcdsaSha384)
+        (buf.str-as-bytes "sample")
+        (buf.as-bytes (& signature)))
+      true)
+    (expect-result
+      (verify-sha256
+        (& key)
+        (buf.str-as-bytes "sample")
+        (buf.as-bytes (& signature)))
+      false)))
+
+(define (expect-key-error [curve : ecdsa.NamedCurve] [hex : String]) : unit
+  (let
+    [encoded (hex-bytes hex)]
+    (match (ecdsa.public-key-parse curve (buf.as-bytes (& encoded)))
+      [(PublicKeyErr _) unit]
+      [(PublicKeyOk _) (test.assert-true false "invalid SEC1 key accepted")])))
+
+;: Points off the curve, at infinity, above p, compressed, or of the other curve.
+(define (p384-key-rejections) : unit
+  (expect-key-error
+    (ecdsa.Secp384r1)
+    "04ec3a4e415b4e19a4568618029f427fa5da9a8bc4ae92e02e06aae5286b300c64def8f0ea9055866064a254515480bc138015d9b72d7d57244ea8ef9ac0c621896708a59367f9dfb9f54ca84b3f1c9db1288b231c3ae0d4fe7344fd2533264721")
+  (expect-key-error (ecdsa.Secp384r1) "00")
+  (expect-key-error
+    (ecdsa.Secp384r1)
+    "04000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000")
+  (expect-key-error
+    (ecdsa.Secp384r1)
+    "04fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffffffff0000000000000000ffffffff8015d9b72d7d57244ea8ef9ac0c621896708a59367f9dfb9f54ca84b3f1c9db1288b231c3ae0d4fe7344fd2533264720")
+  (expect-key-error
+    (ecdsa.Secp384r1)
+    "02ec3a4e415b4e19a4568618029f427fa5da9a8bc4ae92e02e06aae5286b300c64def8f0ea9055866064a254515480bc13")
+  (expect-key-error (ecdsa.Secp384r1) (rfc-key))
+  (expect-key-error (ecdsa.Secp256r1) (p384-key)))
+
 (define (run-tests) : unit
   (cfg
     compile-profile
@@ -654,9 +902,14 @@
   (rfc-vectors)
   (nist-vectors)
   (der-mutations)
-  (integer-boundaries)
+  (integer-boundaries 32)
+  (integer-boundaries 48)
   (verification-edges)
-  (key-boundaries))
+  (key-boundaries)
+  (cavp-vectors)
+  (p384-vectors)
+  (p256-sha384-vector)
+  (p384-key-rejections))
 
 (cfg test (test p256-ecdsa-rfc (rfc-vectors)))
 
@@ -664,11 +917,17 @@
 
 (cfg test (test p256-ecdsa-der (der-mutations)))
 
-(cfg test (test p256-ecdsa-integers (integer-boundaries)))
+(cfg test (test ecdsa-integers (integer-boundaries 32) (integer-boundaries 48)))
 
 (cfg test (test p256-ecdsa-edges (verification-edges)))
 
 (cfg test (test p256-ecdsa-keys (key-boundaries)))
+
+(cfg test (test ecdsa-cavp (cavp-vectors)))
+
+(cfg test (test p384-ecdsa (p384-vectors) (p384-key-rejections)))
+
+(cfg test (test p256-ecdsa-sha384 (p256-sha384-vector)))
 
 (define (main) : i64
   (run-tests)

@@ -172,7 +172,11 @@
         scratch
         (match public
           [(RsaKey pk)
-            (match (rsav.verify-pkcs1-sha256 (& (deref pk)) preimage signature)
+            (match (rsav.verify-pkcs1
+              (& (rsav.RsaSha256))
+              (& (deref pk))
+              preimage
+              signature)
               [(RsaVerifyOk) true]
               [_ false])]
           [_ false]))]
@@ -181,7 +185,11 @@
         scratch
         (match public
           [(RsaKey pk)
-            (match (rsav.verify-pkcs1-sha512 (& (deref pk)) preimage signature)
+            (match (rsav.verify-pkcs1
+              (& (rsav.RsaSha512))
+              (& (deref pk))
+              preimage
+              signature)
               [(RsaVerifyOk) true]
               [_ false])]
           [_ false]))]))

@@ -2,6 +2,7 @@
 (import stdlib.byte_buf as buf)
 (import stdlib.crypto_p256 as p)
 (import stdlib.crypto_p256_secret as curve)
+(import stdlib.crypto_prime_curve as prime_curve)
 (import stdlib.crypto_secret as secret)
 (import stdlib.iterator)
 (import stdlib.string)
@@ -119,15 +120,18 @@
 
 ;; Inspect only public test points and oracle residues with the raw test helpers.
 (unsafe
-  (define (write-field! [w : (MutPtr u32)] [slot : i64] [field : p.P256Field]) : unit
+  (define (write-field!
+    [w : (MutPtr u32)]
+    [slot : i64]
+    [field : (& prime_curve.Residue)]) : unit
     (for [i (iterator.range 0 8)]
       (unsafe
         (curve.put! w slot i (array-ref field.limbs i))))))
 
 (unsafe
-  (define (read-field [w : (MutPtr u32)] [slot : i64]) : p.P256Field
+  (define (read-field [w : (MutPtr u32)] [slot : i64]) : prime_curve.Residue
     (let
-      [field (p.field-zero)]
+      [field (prime_curve.Residue (make-array u32 12))]
       (for [i (iterator.range 0 8)]
         (set!
           (array-ref field.limbs i)
@@ -135,28 +139,45 @@
             (cast (curve.word w slot i) : u32))))
       field)))
 
+(define (same-residue?
+  [a : (& prime_curve.Residue)]
+  [b : (& prime_curve.Residue)]) : bool
+  (= (prime_curve.limbs-compare (& a.limbs) (& b.limbs)) 0))
+
+;; Compare homogeneous coordinates without inverting Z, including at infinity.
+(define (same-point? [a : (& prime_curve.Point)] [b : (& prime_curve.Point)]) : bool
+  (let
+    [params (p.curve)]
+    (and
+      (same-residue?
+        (& (prime_curve.multiply (& a.x) (& b.z) (& params.field)))
+        (& (prime_curve.multiply (& b.x) (& a.z) (& params.field))))
+      (same-residue?
+        (& (prime_curve.multiply (& a.y) (& b.z) (& params.field)))
+        (& (prime_curve.multiply (& b.y) (& a.z) (& params.field)))))))
+
 (unsafe
   (define (check-add!
     [w : (MutPtr u32)]
-    [left : p.P256Point]
-    [right : p.P256Point]
-    [expected : p.P256Point]) : unit
+    [left : (& prime_curve.Point)]
+    [right : (& prime_curve.Point)]
+    [expected : (& prime_curve.Point)]) : unit
     (unsafe
-      (write-field! w 0 left.x)
-      (write-field! w 1 left.y)
-      (write-field! w 2 left.z)
-      (write-field! w 3 right.x)
-      (write-field! w 4 right.y)
-      (write-field! w 5 right.z)
+      (write-field! w 0 (& left.x))
+      (write-field! w 1 (& left.y))
+      (write-field! w 2 (& left.z))
+      (write-field! w 3 (& right.x))
+      (write-field! w 4 (& right.y))
+      (write-field! w 5 (& right.z))
       (curve.complete-add! w)
       (let
         [actual
-          (p.P256Point (read-field w 6) (read-field w 7) (read-field w 8))]
-        (test.assert-true (p.point-eq? actual expected) "complete addition")
+          (prime_curve.Point (read-field w 6) (read-field w 7) (read-field w 8))]
+        (test.assert-true (same-point? (& actual) expected) "complete addition")
         (when
-          (p.point-identity? expected)
+          (prime_curve.limbs-zero? (& expected.z.limbs))
           (test.assert-true
-            (not (p.field-zero? actual.y))
+            (not (prime_curve.limbs-zero? (& actual.y.limbs)))
             "nondegenerate identity"))))))
 
 (define (projective-cases) : unit
@@ -175,28 +196,46 @@
                 [w
                   (unsafe
                     (ptr-cast raw : (MutPtr u32)))]
-                [g (p.point-generator)]
-                [identity (p.point-identity)]
-                [two (p.field-add (p.field-one) (p.field-one))]
+                [params (p.curve)]
+                [g (prime_curve.Point params.gx params.gy params.one)]
+                [identity (prime_curve.point-identity (& params))]
+                [zero (prime_curve.Residue (make-array u32 12))]
+                [negative
+                  (prime_curve.Point
+                    g.x
+                    (prime_curve.subtract (& zero) (& g.y) (& params.field))
+                    g.z)]
+                [two
+                  (prime_curve.add
+                    (& params.one)
+                    (& params.one)
+                    (& params.field))]
                 [scaled
-                  (p.P256Point (p.field-mul g.x two) (p.field-mul g.y two) two)]
+                  (prime_curve.Point
+                    (prime_curve.multiply (& g.x) (& two) (& params.field))
+                    (prime_curve.multiply (& g.y) (& two) (& params.field))
+                    two)]
                 (unsafe
-                  (write-field! w 14 (p.P256Field p.p256-b-limbs))
-                  (write-field! w 15 (p.field-one))
-                  (check-add! w g identity g)
-                  (check-add! w identity g g)
-                  (check-add! w g (p.point-negate g) identity)
-                  (check-add! w identity identity identity)
-                  (check-add! w scaled g (p.point-double g))
+                  (write-field! w 14 (& params.b))
+                  (write-field! w 15 (& params.one))
+                  (check-add! w (& g) (& identity) (& g))
+                  (check-add! w (& identity) (& g) (& g))
+                  (check-add! w (& g) (& negative) (& identity))
+                  (check-add! w (& identity) (& identity) (& identity))
+                  (check-add!
+                    w
+                    (& scaled)
+                    (& g)
+                    (& (prime_curve.point-double (& g) (& params))))
                   ;; Homogeneous affine recovery uses one power of Z inverse on both axes.
                   (curve.invert-z! w)
                   (curve.mul! w 0 0 17)
                   (curve.mul! w 1 1 17)
                   (test.assert-true
-                    (p.field-eq? (read-field w 0) g.x)
+                    (same-residue? (& (read-field w 0)) (& g.x))
                     "rescaled x")
                   (test.assert-true
-                    (p.field-eq? (read-field w 1) g.y)
+                    (same-residue? (& (read-field w 1)) (& g.y))
                     "rescaled y")))]))
         (for [i (iterator.range 0 640)]
           (test.assert-true

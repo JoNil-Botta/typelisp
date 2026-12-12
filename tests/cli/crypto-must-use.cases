@@ -8,8 +8,8 @@ case crypto-must-use-results
 file crypto_results.tl
 (import stdlib.crypto_ed25519 as ed25519)
 (import stdlib.crypto_operation_poll as poll)
-(import stdlib.crypto_p256 as p256)
-(import stdlib.crypto_p256_ecdsa as ecdsa)
+(import stdlib.crypto_ecdsa as ecdsa)
+(import stdlib.crypto_prime_curve as prime_curve)
 (import stdlib.crypto_rsa_core as rsa)
 (import stdlib.crypto_rsa_verify as rsa_verify)
 (import stdlib.crypto_sha1_git as sha1)
@@ -23,7 +23,7 @@ file crypto_results.tl
     (sha512.Sha512UpdateResult.Sha512UpdateOk)
     (sha1.GitSha1UpdateResult.GitSha1UpdateOk)
     (rsa_verify.RsaVerifyResult.RsaVerifyInvalidSignature)
-    (ecdsa.P256EcdsaVerifyResult.P256EcdsaInvalidSignature)
+    (ecdsa.EcdsaVerifyResult.EcdsaInvalidSignature)
     (ed25519.Ed25519VerifyResult.Ed25519Valid)
     (poll.Status.Continue)
     unit))
@@ -38,14 +38,14 @@ file crypto_results.tl
     [_sha512 (sha512.Sha512UpdateResult.Sha512UpdateOk)]
     [_sha1 (sha1.GitSha1UpdateResult.GitSha1UpdateOk)]
     [_rsa (rsa_verify.RsaVerifyResult.RsaVerifyInvalidSignature)]
-    [_ecdsa (ecdsa.P256EcdsaVerifyResult.P256EcdsaInvalidSignature)]
+    [_ecdsa (ecdsa.EcdsaVerifyResult.EcdsaInvalidSignature)]
     [_ed25519 (ed25519.Ed25519VerifyResult.Ed25519Valid)]
     [_poll (poll.Status.Continue)]
     unit))
 
 (define (discard-unmarked-controls) : unit
   (sha256.Sha256Error.Sha256Finalized)
-  (p256.P256ErrorKind.P256InvalidLength)
+  (prime_curve.CurveErrorKind.InvalidLength)
   (rsa.RsaCoreErrorKind.RsaNegativeModulus)
   (ed25519.Ed25519Rejection.Ed25519ScalarNotReduced)
   (poll.StopReason.Canceled)
@@ -67,7 +67,7 @@ stdout contains unused must-use value of type stdlib.crypto_sha256/Sha256UpdateR
 stdout contains unused must-use value of type stdlib.crypto_sha512/Sha512UpdateResult
 stdout contains unused must-use value of type stdlib.crypto_sha1_git/GitSha1UpdateResult
 stdout contains unused must-use value of type stdlib.crypto_rsa_verify/RsaVerifyResult
-stdout contains unused must-use value of type stdlib.crypto_p256_ecdsa/P256EcdsaVerifyResult
+stdout contains unused must-use value of type stdlib.crypto_ecdsa/EcdsaVerifyResult
 stdout contains unused must-use value of type stdlib.crypto_ed25519/Ed25519VerifyResult
 stdout contains unused must-use value of type stdlib.crypto_operation_poll/Status
 step handled-source

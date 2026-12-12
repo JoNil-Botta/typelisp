@@ -14674,9 +14674,19 @@
   (let
     [index : i64 0]
     [len : i64 (array-length bindings.atomic-owner-ids)]
+    ;; A cached binder a rolled-back attempt discarded, replaced below.
+    [stale : i64 -1]
     (while (< index len)
       (when
-        (= (array-ref bindings.atomic-owner-ids index) owner)
+        (and
+          (= (array-ref bindings.atomic-owner-ids index) owner)
+          (match (typed.typed-binder-ok
+            store
+            (& (array-ref bindings.atomic-owner-binders index)))
+            [(typed.TypedResult.Ok _) true]
+            [(typed.TypedResult.Err _)
+              (set! stale index)
+              false]))
         (let
           [found : typed.TypedBinderId
             (typed.TypedBinderId
@@ -14712,10 +14722,16 @@
         [(TcSelectedSyntheticBinder.Err message)
           (TcSelectedSyntheticBinder.Err message)]
         [(TcSelectedSyntheticBinder.Ok created)
-          (tc-selected-i64s-push! (&mut bindings.atomic-owner-ids) owner)
-          (tc-selected-binders-push!
-            (&mut bindings.atomic-owner-binders)
-            (typed.TypedBinderId (typed.typed-handle-copy (& created.handle))))
+          (if (< stale 0)
+            (begin
+              (tc-selected-i64s-push! (&mut bindings.atomic-owner-ids) owner)
+              (tc-selected-binders-push!
+                (&mut bindings.atomic-owner-binders)
+                (typed.TypedBinderId
+                  (typed.typed-handle-copy (& created.handle)))))
+            (set!
+              (array-ref bindings.atomic-owner-binders stale)
+              (typed.TypedBinderId (typed.typed-handle-copy (& created.handle)))))
           (TcSelectedSyntheticBinder.Ok created)]))))
 
 ;; Emit `TrackThreadUser` (when `user` is `Found`) or unconditional

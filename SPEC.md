@@ -7706,12 +7706,12 @@ clone-out is `with-escape`'s. `with-arena` continues to reject region-tagged esc
 clone-out is explicit through `with-escape` for reusable first-class scratch
 arenas and `with-scratch` for one-shot scratch work.
 
-**Scratch body region:** the scratch arena is rewound (`with-escape`) or
-destroyed (`with-scratch`) when the form exits, so the checker checks the body
-under a fresh anonymous region scoped to the form, as it does a `with-arena`
-body. That region is an arena of its own in the sense of arena identity
-above: it ends at every exit of the form, after the clone-out has read the
-body's value, and a body allocation used after that is rejected.
+**Scratch body region:** the checker assigns the body a fresh anonymous
+region scoped to the form, as it does for `with-arena`. This region has its own
+arena identity and ends on every exit after clone-out reads the body's value.
+The checker rejects subsequent use of a body allocation even when
+`with-escape` leaves an atomic arena's storage intact. On exit, `with-escape`
+rewinds an ordinary arena and `with-scratch` destroys its fresh arena.
 Body allocations carry that region, and the region checks reject (E0205)
 a body allocation that would outlive the form: stored into a binding, field or
 container declared outside the body or into a global, captured by a lambda,

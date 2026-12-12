@@ -51,3 +51,4 @@ c292_11544_spawner_destroy_boxed_handle_reject|check-fail|tests/safety/c292_1154
 c292_11544_both_threads_ok|run-exit|tests/safety/c292_11544_both_threads_ok.tl|42|-
 c292_11544_nested_ok|run-exit|tests/safety/c292_11544_nested_ok.tl|42|-
 c292_11544_rewind_marks_ok|run-exit|tests/safety/c292_11544_rewind_marks_ok.tl|42|-
+c292_11544_atomic_rewind_comparison_ok|run-exit|tests/safety/c292_11544_atomic_rewind_comparison_ok.tl|42|-

@@ -321,15 +321,45 @@
               "same-name"
               source-id
               (& (lower-symbol-smoke-extern-metadata link-id true)))
-            link-id)
-          (=
-            (lower.lower-extern-logical-symbol-id
-              lower-state
-              source-id
-              "same-name"
-              source-id
-              (& (lower-symbol-smoke-extern-metadata link-id false)))
-            source-id)))
+            link-id)))
+      ;; A redirected root extern keeps its spelling, but calls and the
+      ;; declaration share a qualified identity distinct from both raw IDs.
+      (let
+        [metadata (lower-symbol-smoke-extern-metadata link-id false)]
+        [alias-id
+          (lower.lower-extern-logical-symbol-id
+            lower-state
+            source-id
+            "same-name"
+            source-id
+            (& metadata))]
+        [bindings
+          (lower.lower-name-env-add-module-extern-binding-id
+            lower-state
+            Nil
+            (compiler_symbols.compiler-symbol-root-module-id)
+            "same-name"
+            source-id
+            (& metadata))]
+        (set!
+          ok
+          (and
+            ok
+            (!= source-id link-id)
+            (!= alias-id source-id)
+            (!= alias-id link-id)
+            (ci.intern-generated-canonical-id? alias-id)
+            (ci.intern-qualified? alias-id)
+            (=
+              (ci.intern-qualified-module-id alias-id)
+              cbi.compiler-builtin-id-fix-empty)
+            (= (ci.intern-qualified-base-id alias-id) source-id)
+            (string.eq
+              (compiler_ir_types.compiler-ir-symbol-text alias-id)
+              "same-name")
+            (=
+              (lower.lower-name-env-lookup-symbol-id (& bindings) source-id -1)
+              alias-id))))
       (let
         [module-symbol : i64
           (lower.lower-extern-logical-symbol-id

@@ -672,14 +672,6 @@ coverage	function:stdlib.io/float-decimal-to-f64	unreviewed
 coverage	function:stdlib.io/float-decimal-to-f64-exact	unreviewed
 coverage	function:stdlib.io/float-exact-pow10	unreviewed
 coverage	function:stdlib.io/float-exponent-char?	unreviewed
-coverage	function:stdlib.io/float-f32-bits	unreviewed
-coverage	function:stdlib.io/float-f32-finite?	unreviewed
-coverage	function:stdlib.io/float-f32-from-bits	unreviewed
-coverage	function:stdlib.io/float-f32-zero-magnitude?	unreviewed
-coverage	function:stdlib.io/float-f64-bits	unreviewed
-coverage	function:stdlib.io/float-f64-finite?	unreviewed
-coverage	function:stdlib.io/float-f64-from-bits	unreviewed
-coverage	function:stdlib.io/float-f64-zero-magnitude?	unreviewed
 coverage	function:stdlib.io/float-parse-decimal	unreviewed
 coverage	function:stdlib.io/float-parse-f64	unreviewed
 coverage	function:stdlib.io/float-ratio-floor-log2	unreviewed

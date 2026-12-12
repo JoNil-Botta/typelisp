@@ -60084,7 +60084,7 @@
 ;;    Rewriting v changes v's VALUE (from (u+K1)*C2 to u*C2), so this arm is
 ;;    gated on uses(v) == 1 -- the current Add is that single use, and the
 ;;    gate also guarantees no OTHER record was derived from v.
-;;  * The use counts are collected once per function and then kept EXACT:
+;;  * The use counts are kept EXACT for this pass and the next reader:
 ;;    every rewrite that retargets an operand from one var to another also
 ;;    moves that use in the count array, so a later single-use consult never
 ;;    sees a stale count.
@@ -60672,31 +60672,39 @@
             binds
             (opt-affine-env-bind-def! env binds dst (No))))])))
 
-(define (opt-affine-fold-step!
-  [instrs : (&mut ir.CompilerIrInstrSeq)]
-  [uses : (&mut (__tl_dyn-array i64))]
-  [env : (&mut OptAffineEnv)]) : unit
-  (let
-    [binds : i64 0]
-    (for [index (iterator.range 0 instrs.len)]
-      (set! binds (opt-affine-instr-step instrs uses index env binds)))))
-
 ;; An affine chain needs two constant operations, or a constant offset
-;; and two variable sums. Skip blocks made up solely of variable adds.
+;; and two variable sums. The first rewrite also needs an earlier constant
+;; operation or register copy as an input. Colliding bits and stale definitions
+;; only admit extra blocks; the fold still looks up the exact live record.
 (define (opt-affine-seq-candidate? [instrs : (& ir.CompilerIrInstrSeq)]) : bool
+  (when (< instrs.len 2) (return false))
   (let
     [constants : i64 0]
     [sums : i64 0]
+    [defs : i64 0]
+    [linked? : bool false]
     (for [index (iterator.range 0 instrs.len)]
       (match (ir.compiler-ir-instr-seq-borrow instrs index)
-        [(BinOp _ (Add) (Var _) (Var _) (or (I64) (U64))) (+= sums 1)]
-        [(BinOp _ (or (Add) (Sub) (Mul)) lhs rhs (or (I64) (U64)))
-          (match (opt-affine-var-const lhs rhs)
-            [(Some _ _) (+= constants 1)]
-            [(No) (continue)])]
+        [(BinOp dst op lhs rhs ty)
+          (unless (opt-affine-64bit-type? ty) (continue))
+          (let
+            [left (opt-dom-cmp-value-bit lhs)]
+            [right (opt-dom-cmp-value-bit rhs)]
+            (match op
+              [(Add) (when (and (!= left 0) (!= right 0)) (+= sums 1))]
+              [(or (Sub) (Mul)) unit]
+              [_ (continue)])
+            (when (!= (bit-and defs (bit-or left right)) 0) (set! linked? true))
+            (when
+              (opt-bit-test-values-var-and-literal? lhs rhs)
+              (+= constants 1)
+              (set! defs (bit-or defs (shl 1 (bit-and dst 63))))))]
+        [(Mov dst (Var _) _)
+          (set! defs (bit-or defs (shl 1 (bit-and dst 63))))
+          (continue)]
         [_ (continue)])
       (when
-        (or (>= constants 2) (and (> constants 0) (>= sums 2)))
+        (and linked? (or (>= constants 2) (and (> constants 0) (>= sums 2))))
         (return true)))
     false))
 
@@ -60707,27 +60715,32 @@
       [(Block _ instrs) (when (opt-affine-seq-candidate? instrs) (return true))]))
   false)
 
-;; This stage owns the fold output and can update its instruction slots.
-(define (opt-affine-fold-blocks [frame : i64] [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrBlockList
+;; A fold replaces whole slots. Copy only candidate rows and leave the
+;; original instructions intact for the fixpoint comparison and rollback.
+(define (opt-affine-fold-seq
+  [uses : (&mut (__tl_dyn-array i64))]
+  [env : (&mut OptAffineEnv)]
+  [instrs : ir.CompilerIrInstrSeq]) : ir.CompilerIrInstrSeq
+  (unless (opt-affine-seq-candidate? (& instrs)) (return instrs))
+  (opt-affine-env-clear! env)
+  (let
+    [out (opt-bool-branch-clone-instr-seq instrs)]
+    [binds : i64 0]
+    (for [index (iterator.range 0 out.len)]
+      (set! binds (opt-affine-instr-step (&mut out) uses index env binds)))
+    out))
+
+(define (opt-affine-fold-blocks
+  [frame : i64]
+  [cache : (&mut OptUseCache)]
+  [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrBlockList
   (opt-addr-taken-refresh! frame (& blocks))
   (let
-    [uses : (__tl_dyn-array i64)
-      (opt-collect-blocks-uses-array frame (& blocks))]
+    [uses (opt-dce-copy-used (opt-use-cache-counts cache frame (& blocks)))]
     [env : OptAffineEnv (opt-affine-env-new frame)]
-    (match blocks
-      [(Array seq)
-        (for [index (iterator.range 0 seq.len)]
-          (let
-            [block : ir.CompilerIrBlock
-              (ir.compiler-ir-block-seq-ref seq index)]
-            (match block
-              [(Block label instrs)
-                (when
-                  (opt-affine-seq-candidate? (& instrs))
-                  (opt-affine-env-clear! (&mut env))
-                  (opt-affine-fold-step! (&mut instrs) (&mut uses) (&mut env))
-                  (set! (array-ref seq.slots index) (Block label instrs)))])))
-        (Array seq)])))
+    [out (opt-blocks-map-seq blocks opt-affine-fold-seq (&mut uses) (&mut env))]
+    (set! cache.counts uses)
+    out))
 
 ;; Drops the constant fact a fold or strength step just bound for an
 ;; address-taken var (#7973), for the reason `opt-copy-update-env` gives: a call
@@ -106423,9 +106436,8 @@
           admitted?
           (& func)))]
     ;; Affine chain folding runs after the loop cluster so it sees the
-    ;; unroller's output inside the same pipeline iteration. The pass edits
-    ;; instructions in place (no CFG change), so clone if nothing earlier
-    ;; changed the input blocks; the post-LFTR LICM context stays valid below.
+    ;; unroller's output inside the same pipeline iteration. The CFG stays
+    ;; valid and the fold retargets the counts for every changed operand.
     [s
       (opt-stage
         "affine"
@@ -106433,17 +106445,17 @@
           [blocks (opt-pass-blocks s)]
           (opt-affine-blocks-have-candidate?
             (ir.compiler-ir-block-list-view blocks)))
-          (opt-pass-preserve-accepted
-            (opt-pass-ssa-verified? (& s))
-            (opt-pass-with-blocks
-              (opt-affine-fold-blocks
-                (opt-pass-frame s)
-                (if s.changed?
-                  (opt-pass-blocks s)
-                  (ir.compiler-ir-clone-block-list
-                    pools
-                    (& (opt-pass-blocks s)))))
-              s))
+          (let
+            [accepted? (opt-pass-ssa-verified? (& s))]
+            [next
+              (opt-pass-with-blocks
+                (opt-affine-fold-blocks
+                  (opt-pass-frame s)
+                  (&mut s.uses)
+                  (opt-pass-blocks s))
+                s)]
+            (set! next.uses.filled next.uses.generation)
+            (opt-pass-preserve-accepted accepted? next))
           s))]
     ;; Cross-block global value numbering + copy propagation runs after local
     ;; GVN/SCCP/CFG/LICM cleanup, on the post-stack-promotion frame so its

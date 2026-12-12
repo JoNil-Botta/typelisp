@@ -8,7 +8,7 @@
 ;; no transcendental or host-libm work is part of correctness or measurement.
 (import stdlib.vector)
 (import (vector.vector f32) as f32v)
-(import stdlib.io)
+(import stdlib.math)
 
 (define (transform-points
   [points-x : (& points-x (Slice f32))]
@@ -162,8 +162,8 @@
 
 (define (point-transform-ulp-distance [left : f32] [right : f32]) : i64
   (let
-    [left-bits : u32 (io.float-f32-bits left)]
-    [right-bits : u32 (io.float-f32-bits right)]
+    [left-bits : u32 (math.f32-to-bits left)]
+    [right-bits : u32 (math.f32-to-bits right)]
     [left-mag : i64 (cast (bit-and left-bits (cast 0x7fffffff : u32)) : i64)]
     [right-mag : i64 (cast (bit-and right-bits (cast 0x7fffffff : u32)) : i64)]
     [same-sign : bool
@@ -178,8 +178,8 @@
 
 (define (point-transform-close? [got : f32] [want : f32] [max-ulp : i64]) : bool
   (and
-    (io.float-f32-finite? got)
-    (io.float-f32-finite? want)
+    (math.f32-finite? got)
+    (math.f32-finite? want)
     (<= (point-transform-ulp-distance got want) max-ulp)))
 
 (define (point-transform-fixed-exact?
@@ -316,11 +316,11 @@
       (and
         ok
         (=
-          (io.float-f32-bits (array-ref result-x-view count))
-          (io.float-f32-bits sentinel))
+          (math.f32-to-bits (array-ref result-x-view count))
+          (math.f32-to-bits sentinel))
         (=
-          (io.float-f32-bits (array-ref result-y-view count))
-          (io.float-f32-bits sentinel))))))
+          (math.f32-to-bits (array-ref result-y-view count))
+          (math.f32-to-bits sentinel))))))
 
 (define (point-transform-buffer [capacity : i64]) : f32v.Vec
   (let

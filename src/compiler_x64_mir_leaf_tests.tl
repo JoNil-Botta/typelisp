@@ -8,6 +8,7 @@
 (import compiler_backend_state as be_state)
 (import compiler_builtin_ids as cbi)
 (import compiler_intern as ci)
+(import compiler_ir_text as irt)
 (import compiler_ir_types as ir)
 (import compiler_lower as lower)
 (import compiler_object_layout as layout)
@@ -1980,134 +1981,123 @@
           0
           "add+gep must fold into the access displacement")))))
 
+;; One typed function and a legacy main. The entry must use the front end's
+;; builtin symbol ID, which the IR text reader cannot express.
+(define (mixed-phi-object
+  [state : be_state.CompilerBackendState]
+  [target : be_state.CompilerBackendTarget]) : mir_obj.MirObjectUnit
+  (let
+    [fns (__tl_make-array ir.CompilerIrFunction 2)]
+    (set!
+      (array-ref fns 0)
+      (irt.func
+        "function @ir_phi_edge(a=%0:i64, b=%1:i64) -> i64 vars 3 {
+         entry:
+           %2 = lt %0, %1 : i64
+           branch %2, merge, other
+         other:
+           jump merge
+         merge:
+           %0 = phi [%0, entry], [%1, other] : i64
+           return %0
+         }"))
+    (set!
+      (array-ref fns 1)
+      (ir.CompilerIrFunction.Function
+        cbi.compiler-builtin-id-fix-main
+        (ir.compiler-ir-param-seq-empty)
+        (ast.AstType.I64)
+        1
+        (irt.blocks "entry:\n  return 0")
+        (ir.CompilerIrFunctionAbi.Ordinary)
+        false))
+    (be_state.compiler-backend-state-set-opt-level! state 1)
+    (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+      state
+      (ast.ast-node-pool-reader-context-current)
+      (ir.CompilerIrProgram.Program
+        (ir.compiler-ir-global-seq-empty)
+        (ir.CompilerIrFunctionSeq fns 2)
+        (ir.compiler-ir-extern-seq-empty)
+        (ir.CompilerIrReturnStorageAuthority.None))
+      target
+      (be_state.CompilerBackendMode.Scalar)
+      (ir.compiler-source-spans-empty)
+      true
+      false
+      (profile_state.compiler-profile-state-new))
+      [(Ok u) u]
+      [(Err diag) (io.panic (deref diag).message)])))
+
 (test
   mir-coalesced-phi-edge-branches-without-trampoline
-  ;; fn ir_coalesced_edge(a, b): entry: branch a < b, merge, other
-  ;;   other: jump merge;  merge: a = phi [entry: a] [other: b]; return a
-  ;; `main` stays legacy, so the only MIR function is `ir_coalesced_edge`.
-  ;; The entry -> merge edge moves nothing, so its branch targets `merge`
-  ;; directly instead of a trampoline block that only jumps there.
+  ;; The entry -> merge edge moves nothing and branches directly to merge.
   (cbi.compiler-builtin-initialize-for-parse!)
   (let
-    [pools (ast.ast-node-pool-reader-context-current)]
-    [ps (profile_state.compiler-profile-state-new)]
-    [bs-mir
+    [state
       (be_state.compiler-backend-state-new
         (ci.intern-compat-state-capture-active))]
-    (be_state.compiler-backend-state-set-opt-level! bs-mir 1)
+    [u (mixed-phi-object state (be_state.CompilerBackendTarget.Linux))]
+    [shape (unit-fn-shape (& u) "ir_phi_edge")]
+    (test.assert-true shape.found "ir_phi_edge must emit via -O1 MIR")
+    (test.assert-i64-eq
+      shape.jmp-only-blocks
+      0
+      "a coalesced phi edge must not get a jmp-only trampoline")
+    (backend.compiler-backend-state-release-final-arenas! state)))
+
+(test
+  mir-o1-executable-tail-skips-records
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (for [i (iterator.range 0 2)]
     (let
-      [f-name (ci.intern "ir_coalesced_edge")]
-      [f-main-name (ci.intern "main")]
-      [l0 (ir.compiler-ir-label "entry")]
-      [l1 (ir.compiler-ir-label "other")]
-      [l2 (ir.compiler-ir-label "merge")]
-      [pb (ir.compiler-ir-param-builder-with-capacity 2)]
-      [ib0 (ir.compiler-ir-instr-builder-with-capacity 2)]
-      [ib1 (ir.compiler-ir-instr-builder-with-capacity 1)]
-      [ib2 (ir.compiler-ir-instr-builder-with-capacity 2)]
-      [ibm (ir.compiler-ir-instr-builder-with-capacity 1)]
-      [bb (ir.compiler-ir-block-builder-with-capacity 3)]
-      [bbm (ir.compiler-ir-block-builder-with-capacity 1)]
-      [phi-in (ir.compiler-ir-phi-input-storage 2)]
-      [fn-arr (__tl_make-array ir.CompilerIrFunction 2)]
-      (ir.compiler-ir-param-builder-push!
-        (&mut pb)
-        (ir.CompilerIrParam.Param "a" (ast.AstType.I64) 0))
-      (ir.compiler-ir-param-builder-push!
-        (&mut pb)
-        (ir.CompilerIrParam.Param "b" (ast.AstType.I64) 1))
-      (ir.compiler-ir-instr-builder-push!
-        (&mut ib0)
-        (ir.CompilerIrInstr.BinOp
-          2
-          (ir.CompilerIrBinOp.Lt)
-          (ir.CompilerIrValue.Var 0)
-          (ir.CompilerIrValue.Var 1)
-          (ast.AstType.I64)))
-      (ir.compiler-ir-instr-builder-push!
-        (&mut ib0)
-        (ir.CompilerIrInstr.Branch (ir.CompilerIrValue.Var 2) l2 l1))
-      (ir.compiler-ir-instr-builder-push!
-        (&mut ib1)
-        (ir.CompilerIrInstr.Jump l2))
-      (set!
-        (array-ref phi-in 0)
-        (ir.compiler-ir-phi-input-of (ir.CompilerIrValue.Var 0) l0))
-      (set!
-        (array-ref phi-in 1)
-        (ir.compiler-ir-phi-input-of (ir.CompilerIrValue.Var 1) l1))
-      (ir.compiler-ir-instr-builder-push!
-        (&mut ib2)
-        (ir.CompilerIrInstr.Phi
-          0
-          (ir.compiler-ir-phi-input-seq-of phi-in 0 2)
-          (ast.AstType.I64)))
-      (ir.compiler-ir-instr-builder-push!
-        (&mut ib2)
-        (ir.CompilerIrInstr.Return
-          (ir.CompilerIrMaybeValue.Some (ir.CompilerIrValue.Var 0))))
-      (ir.compiler-ir-block-builder-push!
-        (&mut bb)
-        (ir.CompilerIrBlock.Block l0 (ir.compiler-ir-instr-builder-to-seq ib0)))
-      (ir.compiler-ir-block-builder-push!
-        (&mut bb)
-        (ir.CompilerIrBlock.Block l1 (ir.compiler-ir-instr-builder-to-seq ib1)))
-      (ir.compiler-ir-block-builder-push!
-        (&mut bb)
-        (ir.CompilerIrBlock.Block l2 (ir.compiler-ir-instr-builder-to-seq ib2)))
-      (ir.compiler-ir-instr-builder-push!
-        (&mut ibm)
-        (ir.CompilerIrInstr.Return
-          (ir.CompilerIrMaybeValue.Some (ir.CompilerIrValue.I64 0))))
-      (ir.compiler-ir-block-builder-push!
-        (&mut bbm)
-        (ir.CompilerIrBlock.Block l0 (ir.compiler-ir-instr-builder-to-seq ibm)))
-      (set!
-        (array-ref fn-arr 0)
-        (ir.CompilerIrFunction.Function
-          f-name
-          (ir.compiler-ir-param-builder-to-seq pb)
-          (ast.AstType.I64)
-          3
-          (ir.compiler-ir-block-builder-to-list bb)
-          (ir.CompilerIrFunctionAbi.Ordinary)
-          false))
-      (set!
-        (array-ref fn-arr 1)
-        (ir.CompilerIrFunction.Function
-          f-main-name
-          (ir.compiler-ir-param-seq-empty)
-          (ast.AstType.I64)
-          1
-          (ir.compiler-ir-block-builder-to-list bbm)
-          (ir.CompilerIrFunctionAbi.Ordinary)
-          false))
-      (let
-        [prog
-          (ir.CompilerIrProgram.Program
-            (ir.compiler-ir-global-seq-empty)
-            (ir.CompilerIrFunctionSeq fn-arr 2)
-            (ir.compiler-ir-extern-seq-empty)
-            (ir.CompilerIrReturnStorageAuthority.None))]
-        [u
-          (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
-            bs-mir
-            pools
-            prog
-            (be_state.CompilerBackendTarget.Linux)
-            (be_state.CompilerBackendMode.Scalar)
-            (ir.compiler-source-spans-empty)
-            true
-            false
-            ps)
-            [(Ok u) u]
-            [(Err _) (io.panic "coalesced phi edge mir emit failed")])]
-        [shape : MirFnShape (unit-fn-shape (& u) "")]
-        (test.assert-true shape.found "ir_coalesced_edge must emit via -O1 MIR")
-        (test.assert-i64-eq
-          shape.jmp-only-blocks
-          0
-          "a coalesced phi edge must not get a jmp-only trampoline")))))
+      [target : be_state.CompilerBackendTarget
+        (if (= i 0)
+          (be_state.CompilerBackendTarget.Linux)
+          (be_state.CompilerBackendTarget.Windows))]
+      [state
+        (be_state.compiler-backend-state-new
+          (ci.intern-compat-state-capture-active))]
+      [stream (be_state.compiler-backend-state-stream-state state)]
+      [_closed (be_state.compiler-backend-state-set-closed-link! state true)]
+      [u (mixed-phi-object state target)]
+      [asm (& u.legacy-asm)]
+      (test.assert-i64-eq
+        (mir_obj.mir-object-unit-function-count (& u))
+        1
+        "one typed function")
+      (test.assert-true
+        (and
+          (string.contains asm "\nmain:\n")
+          (string.contains asm "\ntl_memcpy:\n")
+          (string.contains asm "\n_tl_start:\n"))
+        "the fallback body, runtime and startup must all survive the flush")
+      ;; A fresh owner table starts at one. Each record walk increments its
+      ;; generation once, regardless of the number of chunks in the batch.
+      (test.assert-i64-eq
+        (unsafe
+          (deref (be_state.compiler-backend-stream-state-view stream)).owner-global-generation)
+        2
+        "only main should enter the record pipeline")
+      (match target
+        [(be_state.CompilerBackendTarget.Linux)
+          (test.assert-true
+            (and
+              (string.contains asm "js .L_tl_main_stack_protect_abort\n")
+              (string.contains asm "movq %rax, %rsp\n    call main\n")
+              (not (string.contains asm "# tl-stack-entry")))
+            "Linux keeps the guarded stack switch before main")]
+        [(be_state.CompilerBackendTarget.Windows)
+          (test.assert-true
+            (and
+              (string.contains asm "call ExitProcess\n    ud2\n.L_tl_seh_end_")
+              (string.contains
+                asm
+                ".pdata,\"dr\",associative,_tl_start\n    .rva _tl_start, ")
+              (string.contains asm ".rva .L_tl_main_fiber, ")
+              (not (string.contains asm ".seh_proc _tl_start")))
+            "Win64 lowers startup unwind records and covers noreturn calls")])
+      (backend.compiler-backend-state-release-final-arenas! state))))
 
 ;; C288 PR2: checked ops, CopyBytes, Div/Mod and dense switches through MIR.
 (define (checked-ops-program-source [oob? : bool]) : String

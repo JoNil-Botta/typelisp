@@ -5,7 +5,10 @@
 (import stdlib.byte_le)
 (import stdlib.string)
 (import stdlib.test)
+(import stdlib.text_buf)
+(import stdlib.io)
 (import compiler_tlci_native_image as native_image)
+(import compiler_x64_mir_object as mir_obj)
 
 (define (compiler-tlci-native-test-assembly
   [import-name : (& str)]
@@ -14,24 +17,25 @@
   [windows-target : bool]) : native_image.ResultCompilerTlciNativeAssembly
   (native_image.compiler-tlci-native-assemble
     (&
-      (str_cat.str-cat
-        ".text\n_entry:\ncall "
-        (if direct-extern-call
-          (str_cat.str-cat "\"" (string.copy import-name) "\"")
-          "_helper")
-        "\nmovq \""
-        (string.copy import-name)
-        "\"(%rip), %rax\n_helper:\nret\n"
-        (if windows-target
-          ".section .rdata\n"
-          ".section .rodata\n")
-        "_constant:\n.asciz \"x\"\n"
-        ".data\n_pointer:\n"
-        (if rva32
-          ".rva _constant\n"
-          ".quad _constant\n")
-        ".bss\n_zero:\n.zero 16\n"))
-    windows-target))
+      (mir_obj.mir-object-unit-from-legacy-text
+        windows-target
+        (str_cat.str-cat
+          ".text\n_entry:\ncall "
+          (if direct-extern-call
+            (str_cat.str-cat "\"" (string.copy import-name) "\"")
+            "_helper")
+          "\nmovq \""
+          (string.copy import-name)
+          "\"(%rip), %rax\n_helper:\nret\n"
+          (if windows-target
+            ".section .rdata\n"
+            ".section .rodata\n")
+          "_constant:\n.asciz \"x\"\n"
+          ".data\n_pointer:\n"
+          (if rva32
+            ".rva _constant\n"
+            ".quad _constant\n")
+          ".bss\n_zero:\n.zero 16\n")))))
 
 (define (compiler-tlci-native-test-layout
   [import-name : (& str)]
@@ -187,8 +191,7 @@
           ".comm cell,24,4\n.comm other,3,3\n"
           ".comm cell,24,16\n.comm other,3,8\n"))]
     (match (native_image.compiler-tlci-native-assemble
-      (& source)
-      windows-target)
+      (& (mir_obj.mir-object-unit-from-legacy-text windows-target source)))
       [(Err message) (test.assert-true false message)]
       [(Ok assembly)
         (match (native_image.compiler-tlci-native-layout-image
@@ -258,6 +261,100 @@
   (compiler-tlci-native-test-common! true false)
   (compiler-tlci-native-test-common! false true)
   (compiler-tlci-native-test-common! true true))
+
+;; The residual entry calls a typed function. Only the function references
+;; the optional pointer, which in turn names a common with an addend.
+(define (native-mixed-object! [coff : bool]) : unit
+  (let
+    [sink (mir_obj.mir-data-sink-new coff (not coff))]
+    [b (mir_obj.mir-fn-builder-new)]
+    [slot (mir_obj.mir-fn-builder-intern-sym! (&mut b) "slot")]
+    [root (mir_obj.mir-data-sink-begin-unit sink)]
+    (mir_obj.mir-data-sink-push-global! sink "cell")
+    (mir_obj.mir-data-sink-push-common! sink "cell" 16 8)
+    (mir_obj.mir-data-sink-end-unit!
+      sink
+      (& (mir_obj.MirSectionSpec.NoSection))
+      0
+      root)
+    (let
+      [start (mir_obj.mir-data-sink-begin-unit sink)]
+      (mir_obj.mir-data-sink-push-label! sink "slot")
+      (mir_obj.mir-data-sink-push-word-symbol! sink "cell" 8 8)
+      (mir_obj.mir-data-sink-end-unit!
+        sink
+        (& (mir_obj.MirSectionSpec.Rodata))
+        1
+        start))
+    (mir_obj.mir-fn-builder-begin-block! (&mut b))
+    (mir_obj.mir-fn-builder-push-instr!
+      (&mut b)
+      mir_obj.mir-op-lea-sym
+      8
+      0
+      0
+      0
+      0
+      0
+      0
+      slot)
+    (mir_obj.mir-fn-builder-push-instr!
+      (&mut b)
+      mir_obj.mir-op-ret
+      0
+      0
+      0
+      0
+      0
+      0
+      0
+      0)
+    (mir_obj.mir-fn-builder-commit! sink "helper" false false 1 (& b))
+    (let
+      [obj
+        (mir_obj.mir-data-sink-finish
+          sink
+          (text_buf.append (text_buf.empty) ".text\nentry:\ncall helper\nret\n"))]
+      [assembly
+        (match (native_image.compiler-tlci-native-assemble (& obj))
+          [(Err message) (io.panic message)]
+          [(Ok result) result])]
+      [layout
+        (match (native_image.compiler-tlci-native-layout-image
+          (&mut assembly.image)
+          (&mut assembly.values))
+          [(Err message) (io.panic message)]
+          [(Ok result) result])]
+      [helper
+        (native_image.compiler-tlci-native-entry-offset
+          (& assembly)
+          (& layout)
+          "helper")]
+      (test.assert-i64-eq
+        (+ 5 (byte_le.read-u32 (& layout.bytes) 1))
+        helper
+        "call to MIR")
+      (test.assert-i64-eq
+        layout.import-count
+        0
+        "all references resolve locally")
+      (test.assert-i64-eq layout.bss-size 16 "typed common")
+      (test.assert-i64-eq layout.fixup-count 1 "typed pointer survives pruning")
+      (let
+        [at (array-ref layout.fixup-offsets 0)]
+        (test.assert-i64-eq
+          (+ helper 7 (byte_le.read-u32 (& layout.bytes) (+ helper 3)))
+          at
+          "MIR addresses the fixup slot")
+        (test.assert-i64-eq
+          (byte_le.read-u64 (& layout.bytes) at)
+          (+ layout.size 8)
+          "the pointer targets the second word of BSS")))))
+
+(test
+  compiler-tlci-native-mixed-object
+  (native-mixed-object! false)
+  (native-mixed-object! true))
 
 (test
   compiler-tlci-native-layout

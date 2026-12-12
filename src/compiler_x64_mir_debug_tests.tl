@@ -115,14 +115,12 @@ entry_fn:
 "
           body-asm)]
       [direct
-        (unwrap-object
-          (mir_obj.mir-object-unit-assemble-linux (& unit-out) false))]
+        (unwrap-object (mir_obj.mir-object-unit-assemble (& unit-out) false))]
       [legacy
         (unwrap-object
           (linux_asm.assemble-linux-x64-object (& legacy-text) false))]
       [direct-ar
-        (unwrap-object
-          (mir_obj.mir-object-unit-assemble-linux (& unit-out) true))]
+        (unwrap-object (mir_obj.mir-object-unit-assemble (& unit-out) true))]
       [legacy-ar
         (unwrap-object
           (linux_asm.assemble-linux-x64-object (& legacy-text) true))]
@@ -162,8 +160,7 @@ f:
           (text_buf.append (text_buf.empty) (string.copy (& body-asm))))]
       [legacy-text (str_cat.str-cat "    .file 1 \"math.tl\"\n" body-asm)]
       [direct
-        (unwrap-object
-          (mir_obj.mir-object-unit-assemble-linux (& unit-out) false))]
+        (unwrap-object (mir_obj.mir-object-unit-assemble (& unit-out) false))]
       [legacy
         (unwrap-object
           (linux_asm.assemble-linux-x64-object (& legacy-text) false))]
@@ -229,14 +226,12 @@ f2:
     .text
 ")]
       [direct
-        (unwrap-object
-          (mir_obj.mir-object-unit-assemble-windows (& unit-out) false))]
+        (unwrap-object (mir_obj.mir-object-unit-assemble (& unit-out) false))]
       [legacy
         (unwrap-object
           (windows_asm.assemble-windows-x64-object (& legacy-text) false))]
       [direct-ar
-        (unwrap-object
-          (mir_obj.mir-object-unit-assemble-windows (& unit-out) true))]
+        (unwrap-object (mir_obj.mir-object-unit-assemble (& unit-out) true))]
       [legacy-ar
         (unwrap-object
           (windows_asm.assemble-windows-x64-object (& legacy-text) true))]
@@ -258,7 +253,7 @@ f2:
     (let
       [u (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
       (expect-err
-        (mir_obj.mir-object-unit-assemble-linux (& u) false)
+        (mir_obj.mir-object-unit-assemble (& u) false)
         "Out-of-range DWARF primary file must be rejected")))
   ;; DWARF type without primary file
   (let
@@ -269,7 +264,7 @@ f2:
     (let
       [u (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
       (expect-err
-        (mir_obj.mir-object-unit-assemble-linux (& u) false)
+        (mir_obj.mir-object-unit-assemble (& u) false)
         "DWARF type without primary file must be rejected")))
   ;; Invalid CodeView function ID order
   (let
@@ -280,7 +275,7 @@ f2:
     (let
       [u (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
       (expect-err
-        (mir_obj.mir-object-unit-assemble-windows (& u) false)
+        (mir_obj.mir-object-unit-assemble (& u) false)
         "Non-sequential CodeView function ID must be rejected")))
   ;; CodeView checksums without stringtable
   (let
@@ -290,7 +285,7 @@ f2:
     (let
       [u (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
       (expect-err
-        (mir_obj.mir-object-unit-assemble-windows (& u) false)
+        (mir_obj.mir-object-unit-assemble (& u) false)
         "CodeView checksums without stringtable must be rejected"))))
 
 ;; --- Object readers for the debug-metadata equivalence checks -------------
@@ -1291,9 +1286,7 @@ f2:
   mir-debug-linux-function-lines-frame-and-backtrace-row
   (let
     [unit-out (debug-fn-unit false)]
-    [obj
-      (unwrap-object
-        (mir_obj.mir-object-unit-assemble-linux (& unit-out) false))]
+    [obj (unwrap-object (mir_obj.mir-object-unit-assemble (& unit-out) false))]
     [ref-asm
       ".file 1 \"a.tl\"
 .text
@@ -1448,9 +1441,7 @@ f:
   mir-debug-linux-function-multi-exit-frame
   (let
     [unit-out (multi-exit-fn-unit)]
-    [obj
-      (unwrap-object
-        (mir_obj.mir-object-unit-assemble-linux (& unit-out) false))]
+    [obj (unwrap-object (mir_obj.mir-object-unit-assemble (& unit-out) false))]
     [ref-asm
       ".file 1 \"a.tl\"
 .text
@@ -1618,9 +1609,7 @@ f:
   ;; framed, and only the kept `ret` is followed by a re-framed block.
   (let
     [unit-out (merged-exit-fn-unit)]
-    [obj
-      (unwrap-object
-        (mir_obj.mir-object-unit-assemble-linux (& unit-out) false))]
+    [obj (unwrap-object (mir_obj.mir-object-unit-assemble (& unit-out) false))]
     [ref-asm
       ".file 1 \"a.tl\"
 .text
@@ -1678,9 +1667,7 @@ f:
   mir-debug-windows-function-codeview-lines-and-backtrace-row
   (let
     [unit-out (debug-fn-unit true)]
-    [obj
-      (unwrap-object
-        (mir_obj.mir-object-unit-assemble-windows (& unit-out) false))]
+    [obj (unwrap-object (mir_obj.mir-object-unit-assemble (& unit-out) false))]
     [ref-asm
       ".section .debug$S,\"dr\"
 .long 4

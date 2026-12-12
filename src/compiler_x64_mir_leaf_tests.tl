@@ -400,8 +400,7 @@
     (mir_obj.mir-fn-builder-commit! sink "seh_fn" false false 1 (& b))
     (let
       [ou (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
-      [obj
-        (unwrap-object (mir_obj.mir-object-unit-assemble-windows (& ou) false))]
+      [obj (unwrap-object (mir_obj.mir-object-unit-assemble (& ou) false))]
       [bytes (& obj.bytes)]
       [x : i64 -1]
       (for [i (iterator.range 0 (layout.compiler-object-layout-u16-at bytes 2))]
@@ -4529,9 +4528,7 @@ entry:
           [located? (= (% mode 2) 1)]
           [u (win64-abort-unit (& (array-ref cases i)) caller? located?)]
           [live (abort-call-depth (& u) caller?)]
-          [obj
-            (unwrap-object
-              (mir_obj.mir-object-unit-assemble-windows (& u) false))]
+          [obj (unwrap-object (mir_obj.mir-object-unit-assemble (& u) false))]
           (test.assert-i64-eq
             live
             (abort-unwind-depth

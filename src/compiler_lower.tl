@@ -4897,13 +4897,20 @@
         [link-id : i64
           (ci.intern-id-value (ast.ast-extern-metadata-symbol-id metadata))]
         [c-abi? : bool (ast.ast-extern-abi-c? (& abi))]
-        (if (not c-abi?)
-          link-id
-          (if (and
-            (ast.ast-extern-metadata-symbol-matches-source? metadata)
-            direct)
-            link-id
-            (lower-logical-symbol-id-select logical-name logical-id direct))))]))
+        (cond
+          [(not c-abi?) link-id]
+          [(not direct) (lower-derived-symbol-id logical-name)]
+          [(ast.ast-extern-metadata-symbol-matches-source? metadata) link-id]
+          ;; A root C alias must not inherit the source id's runtime effects
+          ;; or share a plain derived symbol with an imported declaration.
+          [else
+            (let
+              [interns (compiler-lower-state-interns lower-state)]
+              (ci.intern-compat-state-generated-canonical-qualified-name
+                (&mut interns)
+                logical-name
+                cbi.compiler-builtin-id-fix-empty
+                source-id))]))]))
 
 (define (lower-name-cache-interns [cache : (& cache LowerNameCache)]) : ci.InternCompatState
   (compiler-lower-state-interns (compiler-lower-state-from-name-cache cache)))
@@ -7613,22 +7620,13 @@
   [paths : (& ast.AstDeclPathList)]
   [entry-path : (& str)]
   [names : LowerNameEnv]) : LowerNameEnv
-  (let
-    [base : LowerNameEnv
-      (lower-name-env-from-decls-in-module
-        lower-state
-        decls
-        paths
-        entry-path
-        names
-        cbi.compiler-builtin-id-fix-empty)]
-    (lower-name-env-with-import-aliases
-      lower-state
-      decls
-      paths
-      entry-path
-      base
-      true)))
+  (lower-name-env-from-decls-in-module
+    lower-state
+    decls
+    paths
+    entry-path
+    names
+    true))
 
 (define (lower-name-env-from-decls-in-module
   [lower-state : CompilerLowerState]
@@ -7636,11 +7634,11 @@
   [paths : (& paths ast.AstDeclPathList)]
   [entry-path : (& str)]
   [names : LowerNameEnv]
-  [module-id : i64]) : LowerNameEnv
+  [path-aware : bool]) : LowerNameEnv
   (let
     [count : i64 (ast.ast-decl-list-len decls)]
     [cur-names : LowerNameEnv names]
-    [cur-module-id : i64 module-id]
+    [cur-module-id : i64 cbi.compiler-builtin-id-fix-empty]
     (for [index (iterator.range 0 count)]
       (let
         [decl (ast.ast-decl-list-ref-borrowed decls index)]
@@ -7656,6 +7654,15 @@
         (match decl
           [(Module next-module) (set! cur-module-id next-module)]
           [_
+            ;; Standalone sources keep unprefixed function names, but their
+            ;; root externs need the same bindings before imports are added.
+            (unless
+              (or
+                path-aware
+                (and
+                  (csym.compiler-symbol-root-module-id? logical-module-id)
+                  (lower-decl-extern-only? decl)))
+              (continue))
             (let
               [owner-names : LowerNameEnv
                 (lower-name-env-add-decl-in-module
@@ -7680,7 +7687,15 @@
                     owner-names
                     decl)
                   owner-names)))])))
-    cur-names))
+    (lower-name-env-from-import-aliases
+      lower-state
+      decls
+      paths
+      decls
+      entry-path
+      cur-names
+      cbi.compiler-builtin-id-fix-empty
+      path-aware)))
 
 (define (lower-alias-logical-name-id
   [lower-state : CompilerLowerState]
@@ -8191,23 +8206,6 @@
           [_ unit])))
     (lower-alias-symbol-memo-release! lower-state)
     cur-names))
-
-(define (lower-name-env-with-import-aliases
-  [lower-state : CompilerLowerState]
-  [decls : (& ast.AstDeclList)]
-  [paths : (& ast.AstDeclPathList)]
-  [entry-path : (& str)]
-  [names : LowerNameEnv]
-  [path-aware : bool]) : LowerNameEnv
-  (lower-name-env-from-import-aliases
-    lower-state
-    decls
-    paths
-    decls
-    entry-path
-    names
-    cbi.compiler-builtin-id-fix-empty
-    path-aware))
 
 (define (lower-name-env-from-import-aliases-in-module-cache
   [all-decls : (& ast.AstDeclList)]
@@ -79730,7 +79728,7 @@
                         [alias-names : LowerNameEnv
                           (match (& specialized)
                             [(Program decls-box)
-                              (lower-name-env-with-import-aliases
+                              (lower-name-env-from-decls-in-module
                                 lower-state
                                 (deref decls-box)
                                 paths

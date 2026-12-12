@@ -11685,13 +11685,15 @@
 ;; span sidecar. Only the consuming caller retires that sidecar before walking.
 ;; Every slot segment is a whole, aligned allocation, so its unused tail is also
 ;; writable. Clear it unconditionally: fresh-allocation zeroing can skip reused
-;; live storage while the current arena is still virgin.
+;; live storage while the current arena is still virgin. Another pool view can
+;; grow the shared table beyond the segment count cached in the source cell.
 (define (ast-compaction-forwarding-slots-clear!
   [source-pools : (& AstNodePoolContext)]) : unit
   (let
     [source : AstExprNodePoolState
       (ast-expr-pool-cell-read source-pools.expr-pool)]
-    (for [segment (iterator.range 0 source.segment-count)]
+    (for [segment
+      (iterator.range 0 (ast-expr-pool-cursor-segments source.segment-bases))]
       (let
         [first : i64 (* segment ast-expr-node-pool-segment-size)]
         [base : i64
@@ -12786,9 +12788,7 @@
               (for [segment
                 (iterator.range
                   0
-                  (__tl-project-field
-                    (ast-expr-pool-cell-read source-pools.expr-pool)
-                    segment-count))]
+                  (ast-node-pool-context-expr-segment-count source-pools))]
                 (unsafe
                   (ptr-write!
                     (ptr-offset

@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/fixtures/win64-seh/guarded.tl	win64-seh-unwind-verifier,stage2-codegen-target-parity,compiler-state-schema-boundary,zero-cons-fixture-and-embedded-source-invariant,stage2-regalloc-backend-asm-shape-gates	@corpus	Closed executable bounds checks and their linked Win64 return PCs.

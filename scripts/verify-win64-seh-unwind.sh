@@ -3,7 +3,7 @@ set -eu
 
 # verify-win64-seh-unwind.sh - Windows unwind descriptions of rbp-framed
 # prologues (#7564). Needs a Windows host with clang, lld-link and
-# llvm-readobj.
+# llvm-readobj and llvm-objdump.
 #
 # 1. Savereg oracle. src/tests/compiler_backend_seh_savereg_fixture.tl emits
 #    framed prologues through the backend's own entry and save splice. The
@@ -17,6 +17,8 @@ set -eu
 #    Linked with driver.s.in, its probe
 #    unwinds through each victim with RtlVirtualUnwind and must recover every
 #    nonvolatile register the driver seeded, and the driver's %rsp and %rip.
+# 3. Direct builds. Check the linked ordinary and bounds-failure return PCs
+#    with RtlVirtualUnwind, without taking a failing branch.
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT"
@@ -33,7 +35,7 @@ gate_compiler
 gate_compiler_absolute
 gate_require_compiler
 
-for tool in clang lld-link llvm-readobj cygpath; do
+for tool in clang lld-link llvm-readobj llvm-objdump cygpath; do
     command -v "$tool" >/dev/null 2>&1 \
         || fail "win64 SEH unwind verification requires $tool"
 done
@@ -169,3 +171,123 @@ cat "$WORK/run.out"
     && grep -q '^anchored mismatch=0 ' "$WORK/run.out" \
     || fail "virtual unwind through the win64 SEH fixture did not recover the seeded registers (exit $status)"
 echo "win64 SEH virtual unwind recovered every seeded register"
+
+# Derive stack depth and GP save order from LLVM disassembly, following
+# jae over the success epilogue. Compare the depth with LLVM's unwind
+# report before asking Windows to recover the caller and register values.
+guarded_calls() {
+    llvm-readobj --unwind "$1" > "$1.unwind"
+    llvm-objdump -d --no-show-raw-insn --no-print-imm-hex "$1" > "$1.dis"
+    awk '
+        BEGIN {
+            reg["%rbx"]=3; reg["%rbp"]=5; reg["%rsi"]=6; reg["%rdi"]=7
+            for (i=12; i<=15; i++) reg["%r" i]=i
+        }
+        { sub(/\r$/, "") }
+        NR == FNR {
+            gsub(/[()]/, "")
+            if ($1 == "StartAddress:") { fn=tolower($NF); start[fn]=1 }
+            if ($1 == "EndAddress:") stop[tolower($NF)]=1
+            if ($2 == "PUSH_NONVOL") seh[fn]+=8
+            if ($2 ~ /^ALLOC_/) seh[fn]+=substr($3, 6)+0
+            next
+        }
+        $1 ~ /^[0-9a-f]+:$/ {
+            sub(/^0+/, "", $1)
+            pc = "0x" substr($1, 1, length($1)-1)
+            if (pc in stop) entry=""
+            if (pc in start) entry=pc
+            if ($2 == "callq") called[$3]=1
+            addr[++n]=pc; at[pc]=n; owner[n]=entry
+            op[n]=$2; arg[n]=$3; dest[n]=$4
+            if ($2 == "jae" && op[n-1] == "cmpq" && arg[n-1] ~ /^\$[23],$/)
+                guard[n]=(arg[n-1] == "$2,")
+        }
+        function require(ok, why) {
+            if (!ok) { print "guarded PE", pc, why > "/dev/stderr"; exit 1 }
+        }
+        function check(branch, located,    i, pushes, alloc, saved, ordinary, taken, target, depth) {
+            pc=addr[branch]
+            entry=owner[branch]
+            require(entry in called, "guard outside a called function")
+            for (i=at[entry]; owner[i] == entry; i++) {
+                if (i == branch) {
+                    i=at[arg[i]]
+                    require(i > branch && owner[i] == entry, "missing guard target")
+                    taken=1
+                }
+                pc=addr[i]
+                if (op[i] == "pushq") {
+                    require(!alloc && (arg[i] in reg), "unexpected push")
+                    saved=saved " " reg[arg[i]]; pushes++
+                } else if (op[i] == "subq" && dest[i] == "%rsp" && arg[i] ~ /^\$[0-9]+,$/) {
+                    alloc+=substr(arg[i], 2)+0
+                } else if (op[i] == "callq") {
+                    depth=8*pushes+alloc
+                    require(depth % 16 == 8 && owner[i+1] == entry, "alignment or coverage")
+                    require(depth == seh[entry], "actual " depth " vs SEH " seh[entry] " at " addr[i+1])
+                    target=arg[i]
+                    require(target ~ /^0x/, "expected a direct call")
+                    print addr[i+1], depth, (taken && located), saved
+                    if (!taken) {
+                        require(!ordinary && (!add || add == target), "different ordinary calls")
+                        add=target; ordinary=1
+                    } else {
+                        require(op[i+1] == "ud2", "missing abort trap")
+                        if (located) {
+                            require(ordinary, "missing idx0 call")
+                            site=target; idx0++
+                        } else {
+                            require(alloc >= 32 && (!plain || plain == target), "plain guard home or target")
+                            plain=target
+                            if (ordinary) caller++; else idx++
+                        }
+                        return
+                    }
+                } else {
+                    require(op[i] !~ /^(j|pop|push|leave|enter|ret)/ && dest[i] !~ /^%[er]sp$/,
+                            "unexpected control or stack change")
+                }
+            }
+            require(0, "missing guard call")
+        }
+        END {
+            for (b in guard) check(b, guard[b])
+            require(idx0 == 1 && idx == 1 && caller == 1 && plain != site && add != plain && add != site,
+                    "expected three distinct guards")
+        }
+    ' "$1.unwind" "$1.dis" > "$1.pcs" || fail "cannot identify guarded calls in $1"
+}
+
+# Direct executable emission reaches MIR. compile + assemble does not.
+for level in 1 2; do
+    for route in source prebuilt; do
+        image="$WORK/guarded-$level-$route.exe"
+        if [ "$route" = source ]; then
+            set -- --no-prebuilt-stdlib
+            cache=miss
+        else
+            set -- --sysroot "$(dirname -- "$COMPILER")"
+            cache=hit
+        fi
+        "$COMPILER" build "$FIXTURES/guarded.tl" --target windows-x86_64 \
+            --opt-level "$level" --stdlib-root "$ROOT/stdlib" "$@" \
+            --message-format json-telemetry -o "$image" > "$image.events" \
+            || { cat "$image.events" >&2; fail "guarded build failed"; }
+        grep -q '"tool":"typelisp-static-pe-v1","exit_code":0' "$image.events" &&
+            grep -q '"cache":"prebuilt-stdlib".*"result":"'"$cache"'"' "$image.events" \
+            || fail "expected closed PE with $route stdlib"
+        status=0
+        "$image" || status=$?
+        [ "$status" = 28 ] || fail "$image index 0 returned $status"
+        status=0
+        "$image" one || status=$?
+        [ "$status" = 42 ] || fail "$image index 1 returned $status"
+        guarded_calls "$image"
+        while read -r pc depth located saved; do
+            echo "$image return $pc depth $depth located $located saved $saved"
+            "$image" "$((pc))" "$depth" "$located" $saved \
+                || fail "$image unwind at $pc failed (exit $?)"
+        done < "$image.pcs"
+    done
+done

@@ -145,7 +145,7 @@
 
 (defenum LspInitializeLanguageConfig
   (:must-use)
-  (Ok cli_option.CliCompileOptions)
+  (Ok cli_option.CliCompileOptions String)
   (Err String))
 
 (defenum LspDocumentLookup
@@ -841,8 +841,11 @@
   false)
 
 (define (lsp-default-compiler-options) : cli_option.CliCompileOptions
-  (cli_option.cli-compile-options-with-paths
-    (compiler_load.compiler-load-active-invocation-paths)))
+  (let
+    [paths : cli_option.CompilerInvocationPaths
+      (compiler_load.compiler-load-active-invocation-paths)]
+    (set! paths.max-errors sem.compiler-semantic-index-parse-error-limit)
+    (cli_option.cli-compile-options-with-paths paths)))
 
 (define (lsp-position-encoding-name)
   (:cold) : String
@@ -904,6 +907,7 @@
     (= left.has-profile right.has-profile)
     (= left.has-debug right.has-debug)
     (= left.debug right.debug)
+    (= left.paths.max-errors right.paths.max-errors)
     (=
       (pkg_profile.package-profile-release? (& left.profile))
       (pkg_profile.package-profile-release? (& right.profile)))
@@ -921,6 +925,7 @@
     [out : cli_option.CliCompileOptions
       (cli_option.clone-cli-compile-options previous)]
     [error : String ""]
+    [warning : String ""]
     (match (json.object-get-value-owned-ref (& options) "target")
       [(JsonMissing) unit]
       [(JsonFound target-value)
@@ -956,6 +961,26 @@
               (set! out.has-debug true)]
             [_ (set! error "lsp: compiler debug must be a boolean")])]))
     (when
+      (= (string.string-length (& error)) 0)
+      (match (lsp-json-field-ref (& options) "maxErrors")
+        [(Missing) unit]
+        [(Found value)
+          (match value
+            [(JsonNumber text)
+              (let
+                [limit : i64 (cli_option.cli-option-max-errors text)]
+                (if (< limit 0)
+                  (set!
+                    warning
+                    "lsp: ignoring invalid maxErrors; expected an integer from 1 to 1000000")
+                  (begin
+                    (set! out.paths.max-errors limit)
+                    (set! out.has-max-errors true))))]
+            [_
+              (set!
+                warning
+                "lsp: ignoring invalid maxErrors; expected an integer from 1 to 1000000")])]))
+    (when
       (= (string.string-length error) 0)
       (match (json.object-get options "cfg")
         [(JsonMissing) unit]
@@ -983,7 +1008,7 @@
                   (+= index 1)))]
             [_ (set! error "lsp: initializationOptions.cfg must be an array")])]))
     (if (= (string.string-length error) 0)
-      (Ok out)
+      (Ok out warning)
       (Err error))))
 
 (define (lsp-read-typelisp-options
@@ -998,10 +1023,10 @@
   [defaults : (& cli_option.CliCompileOptions)])
   (:cold) : LspInitializeLanguageConfig
   (match (json.object-get-value-owned-ref message "params")
-    [(JsonMissing) (Ok (cli_option.clone-cli-compile-options defaults))]
+    [(JsonMissing) (Ok (cli_option.clone-cli-compile-options defaults) "")]
     [(JsonFound params)
       (match (json.object-get params "initializationOptions")
-        [(JsonMissing) (Ok (cli_option.clone-cli-compile-options defaults))]
+        [(JsonMissing) (Ok (cli_option.clone-cli-compile-options defaults) "")]
         [(JsonFound options) (lsp-read-typelisp-options options defaults)])]))
 
 (define (lsp-write-json [value : json.Json])
@@ -1028,6 +1053,21 @@
       (lsp-json-obj
         "code"
         (lsp-json-number code)
+        "message"
+        (JsonString (string.copy message))))))
+
+(define (lsp-write-log-message [kind : i64] [message : (& str)])
+  (:cold) : unit
+  (lsp-write-json
+    (lsp-json-obj
+      "jsonrpc"
+      (JsonString "2.0")
+      "method"
+      (JsonString "window/logMessage")
+      "params"
+      (lsp-json-obj
+        "type"
+        (lsp-json-number kind)
         "message"
         (JsonString (string.copy message))))))
 
@@ -2770,7 +2810,8 @@
     out))
 
 (define (lsp-compiler-diagnostics-for-uri
-  [uri : (& str)]
+  [root-uri : (& str)]
+  [target-uri : (& str)]
   [fallback-path : (& str)]
   [text : (& str)]
   [version : i64]
@@ -2786,7 +2827,9 @@
         [diag : cdiag.CompilerDiagnostic
           (cdiag.compiler-diagnostic-list-get diagnostics cursor)]
         (when
-          (string.eq (lsp-diagnostic-uri uri fallback-path diag) uri)
+          (string.eq
+            (lsp-diagnostic-uri root-uri fallback-path diag)
+            target-uri)
           (set!
             out
             (lsp-json-list-cons
@@ -2823,6 +2866,7 @@
           (lsp-publish-diagnostics
             (& diag-uri)
             (lsp-compiler-diagnostics-for-uri
+              root-uri
               diag-uri
               fallback-path
               text
@@ -2885,6 +2929,7 @@
     [uri-diags : json.JsonSeq
       (lsp-compiler-diagnostics-for-uri
         uri
+        uri
         path
         text
         version
@@ -2909,6 +2954,7 @@
   [path : (& str)]
   [text : (& str)]
   [cfgs : sym_i64_env.SymI64Env]
+  [error-limit : i64]
   [session : i64]) : parser.ResultAstProgramRecovery
   ;; The parser reads the entry source synchronously. Its AST and the paths
   ;; admitted into the loader cache must outlive the request.
@@ -2916,7 +2962,7 @@
     [source (string.copy text)]
     (lsp-in-compiler-session
       session
-      (sem.compiler-check-source-index-parse path (& source) cfgs))))
+      (sem.compiler-check-source-index-parse path (& source) cfgs error-limit))))
 
 (define (lsp-check-document-index
   [path : (& str)]
@@ -2927,6 +2973,7 @@
   [project : (& compiler_check_core.CompilerCheckSourceProject)]
   [observer : compiler_check_core.CompilerCheckObserver]
   [track-unsafe? : bool]
+  [error-limit : i64]
   [session : i64]) : sem.ResultCompilerCheckWithSemanticIndex
   (let
     [source (string.copy text)]
@@ -2940,7 +2987,8 @@
         cfgs
         project
         observer
-        track-unsafe?))))
+        track-unsafe?
+        error-limit))))
 
 (define (lsp-lint-syntax
   [path : (& str)]
@@ -3010,6 +3058,7 @@
   [cfgs : sym_i64_env.SymI64Env]
   [project : (& compiler_check_core.CompilerCheckSourceProject)]
   [lint-input : (& LspLint)]
+  [error-limit : i64]
   [session : i64])
   (:cold) : LspAnalyzeResult
   (match lint-input
@@ -3028,7 +3077,7 @@
     [(Resolved config root cwd)
       (let
         [parsed : parser.ResultAstProgramRecovery
-          (lsp-parse-document path text cfgs session)]
+          (lsp-parse-document path text cfgs error-limit session)]
         [clean? : bool (lsp-parse-clean? (& parsed))]
         [baseline : LspLintBaseline (lsp-lint-baseline-prepare config root cwd)]
         [collector : lint_driver_core.SelfhostLintMustUseCollector
@@ -3088,6 +3137,7 @@
                   (arena.raw-handle facts-arena)))
               compiler_check_core.CompilerCheckObserver.Unobserved)
             track-unsafe?
+            error-limit
             session)]
         [_facts : unit (arena.destroy-safe! facts-arena)]
         [unsafe-findings : lint.LintFindings
@@ -3186,7 +3236,8 @@
   [stdlib-roots : lsp_svec.Vec]
   [cfgs : sym_i64_env.SymI64Env]
   [project : (& compiler_check_core.CompilerCheckSourceProject)]
-  [lint-input : (& LspLint)]) : lsp_document_vec.Vec
+  [lint-input : (& LspLint)]
+  [error-limit : i64]) : lsp_document_vec.Vec
   (let
     [analysis : LspAnalyzeResult
       (lsp-analyze-document
@@ -3198,6 +3249,7 @@
         cfgs
         project
         lint-input
+        error-limit
         (arena.tl_arena_current))]
     (lsp-clear-stale-diagnostics
       docs
@@ -3230,7 +3282,8 @@
   [stdlib-roots : lsp_svec.Vec]
   [cfgs : sym_i64_env.SymI64Env]
   [project : (& compiler_check_core.CompilerCheckSourceProject)]
-  [lint-input : (& LspLint)])
+  [lint-input : (& LspLint)]
+  [error-limit : i64])
   (:cold) : LspDocumentHandleResult
   (match (json.object-get params "textDocument")
     [(JsonFound document)
@@ -3254,7 +3307,8 @@
                     stdlib-roots
                     cfgs
                     project
-                    lint-input))]
+                    lint-input
+                    error-limit))]
               [(Err message)
                 (lsp-publish-uri-diagnostic uri message)
                 (Continue docs)]))]
@@ -3279,7 +3333,8 @@
   [stdlib-roots : lsp_svec.Vec]
   [cfgs : sym_i64_env.SymI64Env]
   [project : (& compiler_check_core.CompilerCheckSourceProject)]
-  [lint-input : (& LspLint)])
+  [lint-input : (& LspLint)]
+  [error-limit : i64])
   (:cold) : LspDocumentHandleResult
   (match (json.object-get-value-owned-ref (& params) "textDocument")
     [(JsonFound document)
@@ -3306,7 +3361,8 @@
                         stdlib-roots
                         cfgs
                         project
-                        lint-input))]
+                        lint-input
+                        error-limit))]
                   [(Err message)
                     (lsp-publish-uri-diagnostic uri message)
                     (Continue docs)])]
@@ -3331,7 +3387,8 @@
                           stdlib-roots
                           cfgs
                           project
-                          lint-input)))))]))]
+                          lint-input
+                          error-limit)))))]))]
         [(Missing) (Continue docs)])]
     [(JsonMissing) (Continue docs)]))
 
@@ -3845,7 +3902,8 @@
   [stdlib-roots : lsp_svec.Vec]
   [acc : json.JsonSeq]
   [cfgs : sym_i64_env.SymI64Env]
-  [project : (& compiler_check_core.CompilerCheckSourceProject)])
+  [project : (& compiler_check_core.CompilerCheckSourceProject)]
+  [error-limit : i64])
   (:cold) : json.JsonSeq
   (match (compiler_check_core.compiler-check-source-in-project
     (string.copy (& path))
@@ -3853,7 +3911,8 @@
     stdlib-roots
     cfgs
     project
-    (tc.tc-serial-job-state))
+    (tc.tc-serial-job-state)
+    error-limit)
     [(Ok _ _) acc]
     [(Err diagnostic-box _)
       (lsp-code-action-compiler-diagnostics
@@ -4006,7 +4065,8 @@
   [stdlib-roots : lsp_svec.Vec]
   [cfgs : sym_i64_env.SymI64Env]
   [project : (& compiler_check_core.CompilerCheckSourceProject)]
-  [lint-input : (& LspLint)])
+  [lint-input : (& LspLint)]
+  [error-limit : i64])
   (:cold) : unit
   (match (json.object-get-value-owned-ref (& params) "textDocument")
     [(JsonMissing) (lsp-write-response id (lsp-json-array (json.list-empty)))]
@@ -4074,7 +4134,8 @@
                                   stdlib-roots
                                   (json.list-empty)
                                   cfgs
-                                  project)
+                                  project
+                                  error-limit)
                                 (json.list-empty))]
                             [actions : json.JsonSeq
                               (match (& doc.lint)
@@ -4109,9 +4170,18 @@
   [stdlib-roots : lsp_svec.Vec]
   [cfgs : sym_i64_env.SymI64Env]
   [project : (& compiler_check_core.CompilerCheckSourceProject)]
-  [lint-input : (& LspLint)])
+  [lint-input : (& LspLint)]
+  [error-limit : i64])
   (:cold) : unit
-  (lsp-code-action-respond id params docs stdlib-roots cfgs project lint-input))
+  (lsp-code-action-respond
+    id
+    params
+    docs
+    stdlib-roots
+    cfgs
+    project
+    lint-input
+    error-limit))
 
 ;; --------------------------------------------------------------------------
 ;; Go-to-definition (textDocument/definition).
@@ -6982,7 +7052,8 @@
   [stdlib-roots : lsp_svec.Vec]
   [job-state : tc.TcJobState]
   [cfgs : sym_i64_env.SymI64Env]
-  [project : (& compiler_check_core.CompilerCheckSourceProject)])
+  [project : (& compiler_check_core.CompilerCheckSourceProject)]
+  [error-limit : i64])
   (:cold) : unit
   (match (lsp-documents-lookup docs uri)
     [(Found path text _)
@@ -7011,7 +7082,8 @@
           stdlib-roots
           cfgs
           project
-          job-state)
+          job-state
+          error-limit)
           [(or (Ok _ _) (Err _ _)) unit])
         (let
           [hints : json.JsonSeq
@@ -7031,7 +7103,8 @@
   [stdlib-roots : lsp_svec.Vec]
   [job-state : tc.TcJobState]
   [cfgs : sym_i64_env.SymI64Env]
-  [project : (& compiler_check_core.CompilerCheckSourceProject)])
+  [project : (& compiler_check_core.CompilerCheckSourceProject)]
+  [error-limit : i64])
   (:cold) : unit
   (match (json.object-get-value-owned-ref (& params) "textDocument")
     [(JsonFound document)
@@ -7047,7 +7120,8 @@
                 stdlib-roots
                 job-state
                 cfgs
-                project)]
+                project
+                error-limit)]
             [(JsonMissing)
               (lsp-write-response id (lsp-json-array (json.list-empty)))])]
         [(Missing) (lsp-write-response id (lsp-json-array (json.list-empty)))])]
@@ -8590,7 +8664,10 @@
             (lsp-workspace-semantic-key-field root.uri)
             (lsp-workspace-semantic-key-field root.path)))
         (+= index 1)))
-    key))
+    (cat.str-cat
+      key
+      "|max-errors|"
+      (string.int->string workspace.options.paths.max-errors))))
 
 (define (lsp-workspace-semantic-source-fingerprint [text : (& text str)])
   (:cold) : i64
@@ -8703,7 +8780,8 @@
   (stdlib-bindings lsp_svec.Vec)
   (cfgs sym_i64_env.SymI64Env)
   (project compiler_check_core.CompilerCheckSourceProject)
-  (lint LspLint))
+  (lint LspLint)
+  (error-limit i64))
 
 ;: The configured lint of a document whose compiler config resolved.
 (define (lsp-resolved-lint
@@ -8735,13 +8813,19 @@
               (lsp_svec.clone-vec (& resolved.compiler.stdlib-bindings)))
             (set! cfgs (lsp-begin-semantic-check! (& resolved.compiler.values)))]
           [(Rejected _) unit])
-        (LspAnalysisConfig stdlib-bindings cfgs project lint))]
+        (LspAnalysisConfig
+          stdlib-bindings
+          cfgs
+          project
+          lint
+          options.paths.max-errors))]
     [(Err error)
       (LspAnalysisConfig
         (lsp_svec.new)
         (sym_i64_env.sym-i64-empty)
         compiler_check_core.CompilerCheckSourceProject.File
-        (Rejected error))]))
+        (Rejected error)
+        options.paths.max-errors)]))
 
 ;; Only ancestors belonging to an opened workspace can supply project settings.
 (define (lsp-compiler-manifest
@@ -9004,11 +9088,13 @@
                     (match (let
                       [cfgs : sym_i64_env.SymI64Env
                         (lsp-begin-semantic-check! (& resolved.values))]
+                      [error-limit : i64 workspace.options.paths.max-errors]
                       [parsed : parser.ResultAstProgramRecovery
                         (sem.compiler-check-source-index-parse
                           (& source.path)
                           (& text)
-                          cfgs)]
+                          cfgs
+                          error-limit)]
                       (sem.compiler-check-source-index-in-project
                         (string.copy (& source.path))
                         text
@@ -9017,7 +9103,8 @@
                         cfgs
                         (& project)
                         compiler_check_core.CompilerCheckObserver.Unobserved
-                        false))
+                        false
+                        error-limit))
                       [(Ok _ index) index]
                       [(Partial _ index) index]
                       [(Err _) (sem.compiler-semantic-source-index-empty)])])]
@@ -12962,6 +13049,7 @@
   [stdlib-roots : lsp_svec.Vec]
   [cfgs : sym_i64_env.SymI64Env]
   [project : (& compiler_check_core.CompilerCheckSourceProject)]
+  [error-limit : i64]
   [session : i64])
   (:cold) : lvf.LspCheckCache
   (match (lsp-validate-forms-for-session text session)
@@ -12974,7 +13062,8 @@
           stdlib-roots
           cfgs
           project
-          (tc.tc-serial-job-state)))
+          (tc.tc-serial-job-state)
+          error-limit))
         [(Ok _ _) LspCheckCacheOk]
         [(Err diag _)
           (let
@@ -13009,6 +13098,7 @@
   [stdlib-roots : lsp_svec.Vec]
   [cfgs : sym_i64_env.SymI64Env]
   [project : (& compiler_check_core.CompilerCheckSourceProject)]
+  [error-limit : i64]
   [session : i64])
   (:cold) : LspDocumentHandleResult
   (let
@@ -13016,7 +13106,14 @@
     (lsp-in-compiler-session session (lsp-typecheck-tool-session-before!))
     (set!
       check-cache
-      (lsp-check-source-cache path text stdlib-roots cfgs project session))
+      (lsp-check-source-cache
+        path
+        text
+        stdlib-roots
+        cfgs
+        project
+        error-limit
+        session))
     (let
       [doc-index : i64 (lsp-documents-find-index docs uri)]
       (when
@@ -13035,6 +13132,7 @@
   [stdlib-roots : lsp_svec.Vec]
   [cfgs : sym_i64_env.SymI64Env]
   [project : (& compiler_check_core.CompilerCheckSourceProject)]
+  [error-limit : i64]
   [session : i64])
   (:cold) : LspDocumentHandleResult
   (let
@@ -13070,6 +13168,7 @@
               stdlib-roots
               cfgs
               project
+              error-limit
               session))
           (match (lsp-file-uri-to-path uri)
             [(Ok path)
@@ -13094,6 +13193,7 @@
                     stdlib-roots
                     cfgs
                     project
+                    error-limit
                     session)))]
             [(Err message)
               (lsp-write-response
@@ -13156,6 +13256,7 @@
   [job-state : tc.TcJobState]
   [cfgs : sym_i64_env.SymI64Env]
   [project : (& compiler_check_core.CompilerCheckSourceProject)]
+  [error-limit : i64]
   [session : i64])
   (:cold) : LspDocumentHandleResult
   (match (lsp-get-document-ref params (&mut docs))
@@ -13183,7 +13284,8 @@
                 stdlib-roots
                 cfgs
                 project
-                job-state)
+                job-state
+                error-limit)
                 [(or (Ok _ _) (Err _ _)) unit]))
             (let
               [found-idx : i64
@@ -13963,7 +14065,8 @@
   [job-state : tc.TcJobState]
   [cfgs : sym_i64_env.SymI64Env]
   [project : (& compiler_check_core.CompilerCheckSourceProject)]
-  [lint-input : (& LspLint)])
+  [lint-input : (& LspLint)]
+  [error-limit : i64])
   (:cold) : unit
   (cond
     [(string.eq method "textDocument/codeAction")
@@ -13974,7 +14077,8 @@
         stdlib-roots
         cfgs
         project
-        lint-input)]
+        lint-input
+        error-limit)]
     [(string.eq method "textDocument/definition")
       (lsp-handle-definition id params docs stdlib-roots)]
     [(string.eq method "textDocument/documentHighlight")
@@ -13982,7 +14086,15 @@
     [(string.eq method "textDocument/signatureHelp")
       (lsp-signature-help-respond id params docs)]
     [(string.eq method "textDocument/inlayHint")
-      (lsp-handle-inlay id params docs stdlib-roots job-state cfgs project)]
+      (lsp-handle-inlay
+        id
+        params
+        docs
+        stdlib-roots
+        job-state
+        cfgs
+        project
+        error-limit)]
     [(string.eq method "textDocument/formatting")
       (lsp-handle-formatting id params docs)]
     [(string.eq method "textDocument/hover") (lsp-handle-hover id params docs)]
@@ -13998,6 +14110,7 @@
   [cfgs : sym_i64_env.SymI64Env]
   [project : (& compiler_check_core.CompilerCheckSourceProject)]
   [lint-input : (& LspLint)]
+  [error-limit : i64]
   [session : i64])
   (:cold) : LspDocumentHandleResult
   (match (lsp-json-string-field message "method")
@@ -14021,7 +14134,8 @@
                     job-state
                     cfgs
                     project
-                    lint-input)]
+                    lint-input
+                    error-limit)]
                 [(JsonMissing)
                   (lsp-write-response
                     id
@@ -14055,6 +14169,7 @@
                   job-state
                   cfgs
                   project
+                  error-limit
                   session)]
               (unsafe
                 (arena.tl_arena_set enclosing))
@@ -14090,7 +14205,7 @@
         [(Err config-error)
           (lsp-write-error id -32602 config-error)
           (Continue state)]
-        [(Ok options)
+        [(Ok options warning)
           (set!
             lsp-hierarchical-symbols
             (lsp-initialize-hierarchical-symbols? (& message)))
@@ -14103,6 +14218,9 @@
             [next : lvf.LspServerState
               (lsp-server-state-initialize-workspaces state message (& options))]
             (lsp-write-response id (lsp-initialize-result))
+            (unless
+              (string.eq (& warning) "")
+              (lsp-write-log-message 2 (& warning)))
             (Continue next))])]))
 
 (define (lsp-handle-document-event-in-current
@@ -14135,7 +14253,8 @@
                   analysis.stdlib-bindings
                   analysis.cfgs
                   (& analysis.project)
-                  (& analysis.lint))
+                  (& analysis.lint)
+                  analysis.error-limit)
                 uri
                 false)]
             [(string.eq method "textDocument/didChange")
@@ -14147,7 +14266,8 @@
                   analysis.stdlib-bindings
                   analysis.cfgs
                   (& analysis.project)
-                  (& analysis.lint))
+                  (& analysis.lint)
+                  analysis.error-limit)
                 uri
                 false)]
             [else
@@ -14268,7 +14388,8 @@
   [stdlib-roots : lsp_svec.Vec]
   [cfgs : sym_i64_env.SymI64Env]
   [project : (& compiler_check_core.CompilerCheckSourceProject)]
-  [lint-input : (& LspLint)]) : unit
+  [lint-input : (& LspLint)]
+  [error-limit : i64]) : unit
   (let
     [session (arena.tl_arena_current)]
     [scratch (arena.tl_arena_make)]
@@ -14287,6 +14408,7 @@
         cfgs
         project
         lint-input
+        error-limit
         session)]
     (lsp-clear-diagnostic-uris-not-in
       (& doc.diagnostic-uris)
@@ -14345,7 +14467,8 @@
           analysis.stdlib-bindings
           analysis.cfgs
           (& analysis.project)
-          (& analysis.lint))))
+          (& analysis.lint)
+          analysis.error-limit)))
     (lsp-server-state-finish-swap state draft owner previous)))
 
 (define (lsp-handle-configuration-change
@@ -14359,7 +14482,10 @@
         [(Err error)
           (lsp-frame-stderr-write error)
           (Continue state)]
-        [(Ok options)
+        [(Ok options warning)
+          (unless
+            (string.eq (& warning) "")
+            (lsp-write-log-message 2 (& warning)))
           (if (lsp-compiler-options-equal?
             (& state.workspace.options)
             (& options))
@@ -15267,6 +15393,7 @@
                           resolved
                           lint-source
                           (& state.workspace.options)))
+                      state.workspace.options.paths.max-errors
                       session))])]
             (if (lsp-tool-method-mutates-document? method)
               (lsp-server-state-copy-document-result state document-result true)
@@ -15312,6 +15439,7 @@
   [job-state : tc.TcJobState]
   [cfgs : sym_i64_env.SymI64Env]
   [project : (& compiler_check_core.CompilerCheckSourceProject)]
+  [error-limit : i64]
   [session : i64])
   (:cold) : LspDocumentHandleResult
   (cond
@@ -15326,7 +15454,15 @@
     [(string.eq method "tl/expandMacro")
       (lsp-handle-tl-expand-macro id params docs stdlib-roots cfgs session)]
     [(string.eq method "tl/check")
-      (lsp-handle-tl-check id params docs stdlib-roots cfgs project session)]
+      (lsp-handle-tl-check
+        id
+        params
+        docs
+        stdlib-roots
+        cfgs
+        project
+        error-limit
+        session)]
     [(string.eq method "tl/getType")
       (lsp-handle-tl-get-type-at
         id
@@ -15336,6 +15472,7 @@
         job-state
         cfgs
         project
+        error-limit
         session)]
     [(string.eq method "tl/appendFunction")
       (lsp-handle-tl-append-function id params docs)]
@@ -15361,6 +15498,7 @@
   [job-state : tc.TcJobState]
   [cfgs : sym_i64_env.SymI64Env]
   [project : (& compiler_check_core.CompilerCheckSourceProject)]
+  [error-limit : i64]
   [session : i64])
   (:cold) : LspDocumentHandleResult
   (match (json.object-get-value-owned-ref (& message) "id")
@@ -15377,6 +15515,7 @@
             job-state
             cfgs
             project
+            error-limit
             session)]
         [(JsonMissing)
           (lsp-handle-tool-missing-params! method message id)
@@ -15456,13 +15595,15 @@
 
 (define (lsp-frame-run-with-config
   [stdlib-roots : (& lsp_svec.Vec)]
-  [prefix-cache-stats : bool])
+  [prefix-cache-stats : bool]
+  [error-limit : i64])
   (:cold) : i64
   (let
     [done : bool false]
     [status : i64 0]
     [state : lvf.LspServerState (lsp-server-state-new)]
     [job : tc.TcJobState (tc.tc-job-state-new)]
+    (set! state.workspace.options.paths.max-errors error-limit)
     (set! lsp-hierarchical-symbols false)
     (lsp-position-encoding-use-utf16!)
     (lsp-frame-session-cache-enable!)
@@ -15511,12 +15652,17 @@
   [stdlib-roots : lsp_svec.Vec]
   [prefix-cache-stats : bool])
   (:cold) : LspTranscriptResult
-  (lsp-frame-run-transcript-ref input (& stdlib-roots) prefix-cache-stats))
+  (lsp-frame-run-transcript-ref
+    input
+    (& stdlib-roots)
+    prefix-cache-stats
+    sem.compiler-semantic-index-parse-error-limit))
 
 (define (lsp-frame-run-transcript-ref
   [input : (& input str)]
   [stdlib-roots : (& lsp_svec.Vec)]
-  [prefix-cache-stats : bool])
+  [prefix-cache-stats : bool]
+  [error-limit : i64])
   (:cold) : LspTranscriptResult
   (let
     [enclosing : i64 (arena.tl_arena_current)]
@@ -15527,7 +15673,8 @@
         (arena.tl_arena_set session))]
     [transport : i64 (arena.tl_arena_make)]
     [_install-transport : unit (lsp-frame-memory-install! input transport)]
-    [status : i64 (lsp-frame-run-with-config stdlib-roots prefix-cache-stats)]
+    [status : i64
+      (lsp-frame-run-with-config stdlib-roots prefix-cache-stats error-limit)]
     [_restore-enclosing : unit
       (unsafe
         (arena.tl_arena_set enclosing))]
@@ -15704,7 +15851,8 @@
 (define (lsp-transcript-batch-run-entries
   [text : (& text str)]
   [stdlib-roots : lsp_svec.Vec]
-  [prefix-cache-stats : bool])
+  [prefix-cache-stats : bool]
+  [error-limit : i64])
   (:cold) : i64
   (let
     [n : i64 (string.string-length text)]
@@ -15733,7 +15881,8 @@
                 (lsp-frame-run-transcript-ref
                   (& input)
                   stdlib-roots
-                  prefix-cache-stats)]
+                  prefix-cache-stats
+                  error-limit)]
               (lsp-write-file-text entry.stdout-path result.stdout)
               (lsp-write-file-text entry.stderr-path result.stderr)
               (lsp-write-file-text
@@ -15752,7 +15901,8 @@
 (define (lsp-transcript-batch-run
   [manifest-path : String]
   [stdlib-roots : lsp_svec.Vec]
-  [prefix-cache-stats : bool])
+  [prefix-cache-stats : bool]
+  [error-limit : i64])
   (:cold) : i64
   (if (not (io.file-exists? (string.copy (& manifest-path))))
     (begin
@@ -15770,7 +15920,11 @@
           (io.print-error error)
           (io.print-error "\n")
           2)
-        (lsp-transcript-batch-run-entries text stdlib-roots prefix-cache-stats)))))
+        (lsp-transcript-batch-run-entries
+          text
+          stdlib-roots
+          prefix-cache-stats
+          error-limit)))))
 
 (define (lsp-frame-run-from [idx : i64] [count : i64])
   (:cold) : i64
@@ -15778,7 +15932,7 @@
     [args : cli_option.CliArgs
       (cli_option.cli-args
         "lsp"
-        "--stdlib-root <dir> --prefix-cache-stats --transcript-batch <manifest>"
+        "--stdlib-root <dir> --max-errors <n> --prefix-cache-stats --transcript-batch <manifest>"
         idx
         count)]
     [options : cli_option.CliCompileOptions (cli_option.cli-compile-options)]
@@ -15800,6 +15954,11 @@
               (set! has-manifest true)))]
         [else
           (cli_option.cli-args-fail-arg! (&mut args) "lsp: unknown argument ")]))
+    (unless
+      options.has-max-errors
+      (set!
+        options.paths.max-errors
+        sem.compiler-semantic-index-parse-error-limit))
     (cond
       [args.failed
         (io.print-error args.error)
@@ -15812,12 +15971,14 @@
             (lsp-transcript-batch-run
               manifest
               options.stdlib-roots
-              prefix-cache-stats)
+              prefix-cache-stats
+              options.paths.max-errors)
             (let
               [status
                 (lsp-frame-run-with-config
                   options.stdlib-roots
-                  prefix-cache-stats)]
+                  prefix-cache-stats
+                  options.paths.max-errors)]
               (lsp-frame-fresh-session-reset!)
               status)))])))
 

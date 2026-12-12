@@ -35,10 +35,12 @@
       (if (= r.kind 1)
         8
         4)]
-    [place : i64 (+ s.offset r.offset)]
+    [site : i64 (+ s.offset r.offset)]
+    [place : i64 (plan.file-offset p s.class site)]
     (unless
       (and
         (<= s.class input.data)
+        (not (and (= s.class input.data) (plan.zero-rw? p)))
         (>= r.offset 0)
         (<= r.offset (- s.size width)))
       (return (Err "relocation field outside file-backed section")))
@@ -86,7 +88,7 @@
           [else (return (Err "undefined local relocation symbol"))])))
     (unless (= tls (= r.kind 23)) (return (Err "TLS relocation type mismatch")))
     (cond
-      [(or (= r.kind 2) (= r.kind 4)) (-= value (+ plan.image-base place))]
+      [(or (= r.kind 2) (= r.kind 4)) (-= value (+ plan.image-base site))]
       [(= r.kind 23)
         (let
           [range : (& p plan.Range) (& (array-ref p.ranges input.tbss))]
@@ -161,6 +163,7 @@
     [text : (& p plan.Range) (& (array-ref p.ranges input.code))]
     [data : (& p plan.Range) (& (array-ref p.ranges input.data))]
     [tls : (& p plan.Range) (& (array-ref p.ranges input.tbss))]
+    [zeroed? (plan.zero-rw? p)]
     (le.set-u32! out 0 1179403647)
     (set! (array-ref out 4) (cast 2 : u8))
     (set! (array-ref out 5) (cast 1 : u8))
@@ -195,22 +198,28 @@
       plan.page)
     (phdr!
       out
-      2
+      (if zeroed?
+        3
+        2)
       1
       5
-      text.start
+      (plan.file-offset p input.code text.start)
       (+ plan.image-base text.start)
       (- text.end text.start)
       (- text.end text.start)
       plan.page)
     (phdr!
       out
-      3
+      (if zeroed?
+        2
+        3)
       1
       6
       data.start
       (+ plan.image-base data.start)
-      (- data.end data.start)
+      (if zeroed?
+        0
+        (- data.end data.start))
       (- tls.end data.start)
       plan.page)
     (phdr! out 4 1685382481 6 0 0 0 0 16)
@@ -267,7 +276,7 @@
         6
         7
         4
-        (plan.align data.end tls.alignment)
+        (plan.section-offset p input.tbss tls.alignment)
         (+ plan.image-base tls.start)
         0
         (- tls.end tls.start)
@@ -344,7 +353,7 @@
     [written
       : (__tl_dyn-array u8)
       ;; One pad byte keeps the two-byte window of `patch!` in range.
-      (__tl_make-array u8 (+ (/ (+ (array-ref p.ranges input.data).end 7) 8) 1))]
+      (__tl_make-array u8 (+ (/ (+ (plan.file-end p) 7) 8) 1))]
     (headers! (&mut out) p)
     (for [i (iterator.range 0 g.sections.len)]
       (let
@@ -352,10 +361,12 @@
         (when
           (graph.section-live? g s)
           (when
-            (> (array-length s.bytes) 0)
+            (and
+              (> (array-length s.bytes) 0)
+              (not (and (= s.class input.data) (plan.zero-rw? p))))
             (object_layout.compiler-object-layout-copy-bytes!
               (&mut out)
-              s.offset
+              (plan.file-offset p s.class s.offset)
               (& s.bytes)
               0
               s.size))

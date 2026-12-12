@@ -19,6 +19,7 @@
 (import stdlib.byte_buf as buf)
 (import stdlib.byte_buf_core as buf_core)
 (import stdlib.io)
+(import stdlib.iterator)
 (import stdlib.string)
 (import stdlib.test)
 (import stdlib.text_buf)
@@ -836,7 +837,7 @@ entry_fn:
             0
             0
             tail-sid)
-          (mir_obj.mir-fn-builder-commit! sink "mir_caller" false 1 (& b))
+          (mir_obj.mir-fn-builder-commit! sink "mir_caller" false false 1 (& b))
           (mir_obj.mir-data-sink-finish sink (text_buf.empty))))]
     [lin-mir (build-fn false false)]
     [lin-obj
@@ -932,7 +933,7 @@ entry_fn:
       0
       0
       0)
-    (mir_obj.mir-fn-builder-commit! sink name false 16 (& b))))
+    (mir_obj.mir-fn-builder-commit! sink name false false 16 (& b))))
 
 ;; `fd`: leaq target(%rip), %rax; ret.
 (define (shrink-test-commit-taker!
@@ -964,7 +965,7 @@ entry_fn:
       0
       0
       0)
-    (mir_obj.mir-fn-builder-commit! sink "fd" false 16 (& b))))
+    (mir_obj.mir-fn-builder-commit! sink "fd" false false 16 (& b))))
 
 ;; The twins fa and fb, folded with `exports`: fb's fold, or -1.
 (define (shrink-test-fold-fb
@@ -992,7 +993,7 @@ entry_fn:
     (shrink-test-commit! sink "fb" 7 false)
     (shrink-test-commit! sink "fc" 5 false)
     (mir_shrink.fold-identical-functions! sink.address (& exports))
-    (mir_shrink.merge-tails! sink.address)
+    (mir_shrink.merge-tails! sink.address true)
     (let
       [ou (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
       [parser (reader.new-reader)]
@@ -1092,12 +1093,239 @@ entry_fn:
     [sink (mir_obj.mir-data-sink-new false false)]
     (shrink-test-commit! sink "fa" 7 true)
     (shrink-test-commit! sink "fc" 5 true)
-    (mir_shrink.merge-tails! sink.address)
+    (mir_shrink.merge-tails! sink.address true)
     (let
       [ou (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
       (test.assert-i64-eq
         ou.fn-tail.len
         0
         "a call with an abort row ends a shared tail")
+      (unwrap-object (mir_obj.mir-object-unit-assemble-linux (& ou) false))
+      unit)))
+
+;; `movq %rbx, %rdi`, three `movq off(%rsp), %rax`-style loads from `base`,
+;; `call callee`, ret.
+(define (outline-test-commit!
+  [sink : mir_obj.MirDataSinkHandle]
+  [name : (& str)]
+  [cold? : bool]) : unit
+  (let
+    [b (mir_obj.mir-fn-builder-new)]
+    [callee (mir_obj.mir-fn-builder-intern-sym! (&mut b) "callee")]
+    (mir_obj.mir-fn-builder-begin-block! (&mut b))
+    (mir_obj.mir-fn-builder-push-instr!
+      (&mut b)
+      mir_obj.mir-op-mov-rr
+      8
+      0
+      7
+      3
+      0
+      0
+      0
+      0)
+    (for [k (iterator.range 0 3)]
+      (mir_obj.mir-fn-builder-push-instr!
+        (&mut b)
+        mir_obj.mir-op-load
+        8
+        0
+        k
+        4
+        mir_obj.mir-no-reg
+        0
+        0
+        (+ 16 (* k 8))))
+    (mir_obj.mir-fn-builder-push-instr!
+      (&mut b)
+      mir_obj.mir-op-call-sym
+      0
+      0
+      0
+      0
+      0
+      0
+      0
+      callee)
+    (mir_obj.mir-fn-builder-push-instr!
+      (&mut b)
+      mir_obj.mir-op-ret
+      0
+      0
+      0
+      0
+      0
+      0
+      0
+      0)
+    (mir_obj.mir-fn-builder-commit! sink name false cold? 1 (& b))))
+
+(test
+  mir-shrink-outlines-cold-runs-only
+  (for [cold (iterator.range 0 2)]
+    (let
+      [sink (mir_obj.mir-data-sink-new false false)]
+      (outline-test-commit!
+        sink
+        (& (be_state.compiler-backend-user-symbol-uncached "mir.tl:outline_0"))
+        (= cold 1))
+      (outline-test-commit! sink "fb" (= cold 1))
+      (outline-test-commit! sink "fc" (= cold 1))
+      (mir_shrink.outline-runs! sink.address)
+      (let
+        [ou (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
+        (test.assert-i64-eq
+          ou.fn-units.len
+          (+ 3 cold)
+          "one helper for cold functions, none for unaligned warm ones")
+        (when
+          (= cold 1)
+          (test.assert-true
+            (and
+              (string.eq
+                (& (array-ref ou.fn-units.slots 0).symbol)
+                "_tl_mir_outline_0")
+              (= (array-ref ou.fn-units.slots 3).helper 0)
+              (=
+                (cast (array-ref ou.fn-instrs.slots 0).op : i64)
+                mir_obj.mir-op-call-helper)
+              (= ou.fn-syms.len 3))
+            "mir.tl's outline_0 keeps its symbol and the helper uses a private label")
+          (test.assert-i64-eq
+            (array-ref ou.fn-units.slots 0).instr-len
+            3
+            "the run becomes one call")
+          (test.assert-i64-eq
+            (array-ref
+              ou.fn-instrs.slots
+              (+ (array-ref ou.fn-units.slots 3).instr-start 1)).imm
+            24
+            "the helper reads 8 bytes past the caller's offset"))
+        (unwrap-object (mir_obj.mir-object-unit-assemble-linux (& ou) false))
+        (unwrap-object (mir_obj.mir-object-unit-assemble-windows (& ou) false))
+        unit))))
+
+(test
+  mir-shrink-keeps-warm-call-free-returns-inline
+  (for [mode (iterator.range 0 3)]
+    (let
+      [sink (mir_obj.mir-data-sink-new false false)]
+      (for [i (iterator.range 0 2)]
+        (let
+          [b (mir_obj.mir-fn-builder-new)]
+          [name : String
+            (if (= i 0)
+              "fa"
+              "fb")]
+          (mir_obj.mir-fn-builder-begin-block! (&mut b))
+          (mir_obj.mir-fn-builder-push-instr!
+            (&mut b)
+            mir_obj.mir-op-mov-ri
+            8
+            0
+            0
+            0
+            0
+            0
+            0
+            i)
+          ;; Five adds and a ret exceed the warm tail size threshold.
+          (for [j (iterator.range 1 6)]
+            (mir_obj.mir-fn-builder-push-instr!
+              (&mut b)
+              mir_obj.mir-op-alu-ri
+              8
+              mir_obj.mir-alu-add
+              0
+              0
+              0
+              0
+              0
+              j))
+          (mir_obj.mir-fn-builder-push-instr!
+            (&mut b)
+            mir_obj.mir-op-ret
+            0
+            0
+            0
+            0
+            0
+            0
+            0
+            0)
+          (mir_obj.mir-fn-builder-commit!
+            sink
+            (& name)
+            false
+            (= mode 1)
+            1
+            (& b))))
+      (mir_shrink.merge-tails! sink.address (= mode 2))
+      (let
+        [ou (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
+        (if (= mode 0)
+          (test.assert-i64-eq
+            ou.fn-tail.len
+            0
+            "a warm leaf pays no new jump at -O2")
+          (test.assert-i64-eq
+            (array-ref ou.fn-tail.slots 8)
+            -3
+            "cold and size-mode tails still share"))
+        (unwrap-object (mir_obj.mir-object-unit-assemble-linux (& ou) false))
+        unit))))
+
+(test
+  mir-shrink-rejects-unsafe-stack-and-unwind-sites
+  (let
+    [sink (mir_obj.mir-data-sink-new false false)]
+    (outline-test-commit! sink "fa" true)
+    (let
+      [ou (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
+      [fu (& (array-ref ou.fn-units.slots 0))]
+      (for [disp (iterator.range 0 3)]
+        (set!
+          (array-ref ou.fn-instrs.slots 1).imm
+          (cond [(= disp 0) -8] [(= disp 1) 2147483640] [else 16]))
+        (when
+          (= disp 2)
+          (set! (array-ref ou.fn-instrs.slots 1).src2 (cast 3 : u8)))
+        (test.assert-true
+          (not (mir_shrink.outline-unit? (& ou.fn-instrs) fu))
+          "red zone, overflowing disp32 and indexed stack access each veto the whole caller"))))
+  (let
+    [sink (mir_obj.mir-data-sink-new true false)]
+    (outline-test-commit! sink "fa" true)
+    (outline-test-commit! sink "fb" true)
+    (outline-test-commit! sink "fc" true)
+    (mir_shrink.outline-runs! sink.address)
+    (let
+      [ou (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
+      (test.assert-i64-eq
+        ou.fn-units.len
+        3
+        "COFF leaf unwind coverage stays unchanged"))))
+
+(test
+  mir-shrink-shares-only-long-warm-tails-at-o2
+  (let
+    [sink (mir_obj.mir-data-sink-new false false)]
+    (shrink-test-commit! sink "sa" 7 false)
+    (shrink-test-commit! sink "sc" 5 false)
+    (outline-test-commit! sink "fa" false)
+    (outline-test-commit! sink "fb" false)
+    (mir_shrink.merge-tails! sink.address false)
+    (let
+      [ou (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
+      [short : i64 (array-ref ou.fn-units.slots 1).instr-start]
+      [long : i64 (array-ref ou.fn-units.slots 3).instr-start]
+      (test.assert-true
+        (all? [k (iterator.range short (+ short 4))]
+          (= (array-ref ou.fn-tail.slots k) 0))
+        "a 10-byte warm suffix stays")
+      (test.assert-i64-eq
+        (array-ref ou.fn-tail.slots long)
+        (- -2 (array-ref ou.fn-units.slots 2).instr-start)
+        "fb's 24-byte body jumps into fa's")
       (unwrap-object (mir_obj.mir-object-unit-assemble-linux (& ou) false))
       unit)))

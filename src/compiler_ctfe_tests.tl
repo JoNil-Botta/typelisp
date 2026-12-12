@@ -21,6 +21,10 @@
 (import stdlib.string)
 (cfg test (import lint_core))
 (cfg test (import lint_driver_core as lint_driver))
+(cfg test (import compiler_check_core))
+(cfg test (import lint_manual_result))
+(cfg test (import lint_match_coverage))
+(cfg test (import lint_reborrow))
 (cfg test (import stdlib.vector))
 (cfg test (import (vector.vector String) as lint_roots))
 
@@ -5800,14 +5804,21 @@
       (lint_roots.push-ref! (&mut roots) "src")
       (let
         [findings
-          (lint_driver.selfhost-lint-typed-findings
-            "ctfe_must_use_probe.tl"
-            source
-            roots
+          (lint_driver.selfhost-lint-typed-findings-for-baseline
+            (& "ctfe_must_use_probe.tl")
+            (& source)
+            (compiler_check_core.CompilerCheckEntry.Text
+              (string.copy (& source)))
+            (& roots)
             (& (lint_driver.FileContext))
             (parser.compiler-cfg-empty)
             false
-            true)]
+            true
+            0
+            false
+            (lint_manual_result.manual-result-scan-disabled)
+            (lint_match_coverage.coverage-scan-disabled)
+            (lint_reborrow.reborrow-scan-disabled))]
         (unless
           (= findings.len 1)
           (io.panic "Expected one finding for the discarded CTFE result"))

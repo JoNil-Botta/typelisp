@@ -2564,7 +2564,7 @@
     [decl-diag : cdiag.CompilerDiagnostic
       (tc_core.tc-decl-diag
         pools
-        (ast.ast-decl-def-id (ci.intern "span-isolation/decl") (No) root-id)
+        (& (ast.ast-decl-def-id (ci.intern "span-isolation/decl") (No) root-id))
         "typecheck: span isolation")]
     [escape : String
       (match (tc_core.tc-spanned-escape-error
@@ -2785,7 +2785,7 @@
       (match (tc_core.macro-expr-to-spanned-sexpr
         (& owner)
         (ast.ast-expr-clone-node (& call-expr))
-        (ast.ast-expr-clone-node (& call-expr)))
+        (& (ast.ast-expr-clone-node (& call-expr))))
         [(Ok form)
           (match (parser.parse-ast-decl-maybe dispatch form)
             [(SomeDecl decl)
@@ -3009,7 +3009,7 @@
     (test.assert-true
       (match (tc_core.tc-spmd-scan-body-no-nested-spmd
         bases
-        (TupleRef receiver 1))
+        (& (TupleRef receiver 1)))
         [(Ok) true]
         [(Err _) false])
       "the SPMD scan skips the unrelated program-index at node 1")
@@ -3018,7 +3018,7 @@
     (test.assert-true
       (match (tc_core.tc-spmd-scan-body-no-nested-spmd
         bases
-        (TupleRef receiver 1))
+        (& (TupleRef receiver 1)))
         [(Ok) false]
         [(Err _) true])
       "the SPMD scan visits the tuple receiver")))
@@ -3136,7 +3136,7 @@
         (match (tc_core.macro-expr-id-to-spanned-sexpr
           (& owner)
           body-id
-          (ast.ast-expr-clone-node (& first-expr)))
+          (& (ast.ast-expr-clone-node (& first-expr))))
           [(Err _) false]
           [(Ok first)
             (match (parser.parse-ast-expr-with-pools
@@ -3158,7 +3158,7 @@
                   (match (tc_core.macro-expr-id-to-spanned-sexpr
                     (& second-owner)
                     second-id
-                    (ast.ast-expr-clone-node (& second-expr)))
+                    (& (ast.ast-expr-clone-node (& second-expr))))
                     [(Err _) false]
                     [(Ok second)
                       (and
@@ -6246,9 +6246,7 @@
       [stack-mark : tc_core.TcTypeEnvScopedMark
         (tc-type-env-scoped-sidecar-save! (&mut sidecar))]
       [mark : tc_core.TcTypeEnvScopedSidecarMark
-        (tc_core.tc-type-env-scoped-sidecar-mark
-          (tc_core.tc-global-shared-view sidecar)
-          stack-mark)]
+        (tc_core.tc-type-env-scoped-sidecar-mark sidecar stack-mark)]
       [generation-before : i64
         (tc_core.tc-type-env-scoped-stack-cache-generation sidecar.stack)]
       (set!
@@ -6286,20 +6284,17 @@
                   (= generation generation-before))]
               [_ false])
             (match (tc_core.tc-lookup-id
-              (tc_core.tc-type-env-scoped-sidecar-persistent
-                (tc_core.tc-global-shared-view sidecar))
+              (tc_core.tc-type-env-scoped-sidecar-persistent sidecar)
               value-id)
               [(Err _) true]
               [_ false])
             (match (tc_core.tc-lookup-unsafe-id
-              (tc_core.tc-type-env-scoped-sidecar-materialize
-                (tc_core.tc-global-shared-view sidecar))
+              (tc_core.tc-type-env-scoped-sidecar-materialize sidecar)
               fn-id)
               [(Ok (I64) unsafe) unsafe]
               [_ false])
             (match (tc_core.tc-lookup-id
-              (tc_core.tc-type-env-scoped-sidecar-materialize
-                (tc_core.tc-global-shared-view sidecar))
+              (tc_core.tc-type-env-scoped-sidecar-materialize sidecar)
               value-id)
               [(Ok (Bool)) true]
               [_ false]))]
@@ -6322,8 +6317,7 @@
                 (= depth 0))]
             [_ false])
           (match (tc_core.tc-lookup-id
-            (tc_core.tc-type-env-scoped-sidecar-materialize
-              (tc_core.tc-global-shared-view sidecar))
+            (tc_core.tc-type-env-scoped-sidecar-materialize sidecar)
             value-id)
             [(Ok (I64)) true]
             [_ false])
@@ -7726,11 +7720,11 @@
         (= root-a root-c)
         (tc_core.tc-float-literal-expr?
           ctx-b
-          (tc_core.tc-context-expr-get ctx-b root-b))
+          (& (tc_core.tc-context-expr-get ctx-b root-b)))
         (not
           (tc_core.tc-integer-literal-expr?
             ctx-b
-            (tc_core.tc-context-expr-get ctx-b root-b)))
+            (& (tc_core.tc-context-expr-get ctx-b root-b))))
         (match (tc_core.tc-float-literal-expr-with-expected
           ctx-b
           (tc_core.tc-context-expr-get ctx-b root-b)
@@ -7773,19 +7767,19 @@
       (and
         (tc_core.tc-integer-literal-expr?
           ctx-a
-          (tc_core.tc-context-expr-get ctx-a root-a))
+          (& (tc_core.tc-context-expr-get ctx-a root-a)))
         (not
           (tc_core.tc-float-literal-expr?
             ctx-a
-            (tc_core.tc-context-expr-get ctx-a root-a)))
+            (& (tc_core.tc-context-expr-get ctx-a root-a))))
         (match (tc_core.tc-integer-literal-expr-with-expected
           ctx-a
           (tc_core.tc-context-expr-get ctx-a root-a)
           (I64))
           [(Ok ty) (tc_core.tc-type-eq ty (I64))]
           [_ false])
-        (not (tc_core.tc-integer-literal-expr? ctx-a (Literal (Bool true))))
-        (not (tc_core.tc-float-literal-expr? ctx-a (Literal (Bool true))))))
+        (not (tc_core.tc-integer-literal-expr? ctx-a (& (Literal (Bool true)))))
+        (not (tc_core.tc-float-literal-expr? ctx-a (& (Literal (Bool true)))))))
     ;; A compatibility pool context does not redirect typechecker reads: the
     ;; owner-A context still reads its integer literal at the shared id.
     (unsafe
@@ -7795,11 +7789,11 @@
       (and
         (tc_core.tc-integer-literal-expr?
           ctx-a
-          (tc_core.tc-context-expr-get ctx-a root-b))
+          (& (tc_core.tc-context-expr-get ctx-a root-b)))
         (not
           (tc_core.tc-float-literal-expr?
             ctx-a
-            (tc_core.tc-context-expr-get ctx-a root-b)))
+            (& (tc_core.tc-context-expr-get ctx-a root-b))))
         (match (tc_core.tc-integer-literal-expr-with-expected
           ctx-a
           (tc_core.tc-context-expr-get ctx-a root-b)
@@ -10621,7 +10615,7 @@
         (array-ref segmented index)
         (match (tc_core.macro-import-alias-target-cached-id
           macro-state
-          (tc-test-copy-decl-list (& flat-decls))
+          (& (tc-test-copy-decl-list (& flat-decls)))
           (array-ref pairs index)
           (array-ref pairs (+ index 1)))
           [(Some target) target]
@@ -10636,7 +10630,7 @@
         (array-ref segmented index)
         (match (tc_core.macro-import-alias-target-cached-id
           macro-state
-          (tc-test-copy-decl-list (& flat-decls))
+          (& (tc-test-copy-decl-list (& flat-decls)))
           (array-ref pairs index)
           (array-ref pairs (+ index 1)))
           [(Some target) target]
@@ -10960,7 +10954,7 @@
           (tc_core.macro-paths-for-decls state (& delta) "alias-retain"))
         (match (tc_core.macro-import-alias-target-cached-id-in-context
           ctx
-          (ast.ast-decl-list-new)
+          (& (ast.ast-decl-list-new))
           module-id
           missing)
           [_ unit])
@@ -11024,8 +11018,8 @@
           (test.assert-true
             (tc_core.macro-live-registries-append-decls!
               state
-              (tc-test-copy-decl-list (& delta))
-              (ast.clone-ast-decl-path-list (& delta-paths))
+              (& (tc-test-copy-decl-list (& delta)))
+              (& (ast.clone-ast-decl-path-list (& delta-paths)))
               module-id)
             "fresh registries committed")
           (match (tc_core.macro-expand-rebuild-context-for-splice
@@ -11066,7 +11060,7 @@
       (test.assert-true
         (match (tc_core.macro-import-alias-target-cached-id-in-context
           ctx
-          (tc-test-copy-decl-list (& decls))
+          (& (tc-test-copy-decl-list (& decls)))
           module-id
           missing)
           [(Some target) (= target (ci.intern "lazy-target"))]
@@ -11079,7 +11073,7 @@
       (test.assert-true
         (match (tc_core.macro-import-alias-target-cached-id-in-context
           ctx
-          (tc-test-copy-decl-list (& decls))
+          (& (tc-test-copy-decl-list (& decls)))
           module-id
           missing)
           [(No) true]
@@ -11088,7 +11082,7 @@
       (tc_core.macro-segmented-program-end! job)
       (match (tc_core.macro-import-alias-target-cached-id-in-context
         ctx
-        (tc-test-copy-decl-list (& decls))
+        (& (tc-test-copy-decl-list (& decls)))
         module-id
         missing)
         [_ unit])
@@ -13275,7 +13269,7 @@
       module
       module-id
       seen
-      (svec.clone-vec stdlib-roots)
+      (& (svec.clone-vec stdlib-roots))
       ""
       cfgs
       pools)))

@@ -19988,7 +19988,7 @@
         [resolved : ast.AstType (tc_core.tc-resolve-type ctx ty)]
         [offset : i64
           (tc_core.tc-inline-aggregate-layout-variant-payload-offset-id
-            (lower-global-shared-view layout)
+            layout
             variant-name-id
             index)]
         (when
@@ -27505,10 +27505,7 @@
   [arg-ty : (& ast.AstType)]) : ResultLowerCallArg
   (let
     [operand-id : i64
-      (tc_core.tc-call-temporary-borrow-operand-id
-        scope.ctx
-        scope.type-env
-        (lower-global-shared-view arg))]
+      (tc_core.tc-call-temporary-borrow-operand-id scope.ctx scope.type-env arg)]
     [operand : ast.AstExpr (tc_core.tc-context-expr-get scope.ctx operand-id)]
     [hint : ast.AstMaybeType
       (tc_core.tc-call-temporary-referent-hint
@@ -27719,10 +27716,7 @@
     (match arg-ty
       [(or (ast.AstType.Ref _ _) (ast.AstType.MutRef _ _)) true]
       [_ false])
-    (tc_core.tc-call-temporary-borrow-arg?
-      scope.ctx
-      scope.type-env
-      (lower-global-shared-view arg)))
+    (tc_core.tc-call-temporary-borrow-arg? scope.ctx scope.type-env arg))
     (lower-call-arg-temporary-borrow scope state arg-id arg arg-ty)
     (match (lower-call-effective-arg-expr
       scope
@@ -29300,7 +29294,7 @@
   [type-cache : (& LowerTypeCache)]
   [expr : (& ast.AstExpr)]) : tc_core.ResultTcType
   (match expr
-    [(Literal lit) (Ok (tc_core.tc-literal-type (ast.clone-ast-literal lit)))]
+    [(Literal lit) (Ok (tc_core.tc-literal-type lit))]
     [(BinaryData _) (Ok (ast.ast-ty-dyn-array (& (U8))))]
     [(StringData _) (Ok (ast.ast-ty-ptr (& (U8))))]
     [(or (SpmdProgramIndex) (SpmdProgramCount)) (Ok (I64))]
@@ -33661,8 +33655,7 @@
             scope.ctx
             (tc_core.tc-context-type-get scope.ctx elem-ty))]
         [elem-size : i64 (lower-type-size scope.ctx resolved-elem)]
-        [count : i64
-          (tc_core.tc-expr-list-len (lower-global-shared-view values))]
+        [count : i64 (tc_core.tc-expr-list-len values)]
         [byte-count : ir.CompilerIrValue (I64 (* count elem-size))]
         [arr-ty : ast.AstType (ast.ast-ty-dyn-array (& resolved-elem))]
         (if (= count 0)
@@ -35126,9 +35119,7 @@
   [align : i64]
   [variants : tc_core.TcInlineVariantLayoutList]
   [allow-return? : bool]) : LowerCAbiAggregate
-  (if (tc_core.tc-inline-enum-layout-tag-only?
-    size
-    (lower-global-shared-view variants))
+  (if (tc_core.tc-inline-enum-layout-tag-only? size variants)
     (Integer (lower-c-abi-integer-scalar-type size) size)
     (lower-c-abi-sysv-register-aggregate-from-slots
       mode
@@ -40191,7 +40182,7 @@
                           scope.ctx
                           scope.type-env
                           source-id
-                          (lower-context-intern-str scope.ctx source-id)))]
+                          (& (lower-context-intern-str scope.ctx source-id))))]
                     [atomic-symbol : String
                       (lower-atomic-extern-symbol-for-name-id
                         scope.ctx
@@ -40246,8 +40237,7 @@
                           origin)]
                       [(and
                           builtin-available
-                          (tc_core.tc-layout-query-name?
-                            (lower-global-shared-view name)))
+                          (tc_core.tc-layout-query-name? name))
                         (Err
                           (lower-err-at-id
                             scope.ctx
@@ -53881,8 +53871,7 @@
                     [_ false]))]
               [_
                 (let
-                  [lit-ty : ast.AstType
-                    (tc_core.tc-literal-type (ast.clone-ast-literal lit))]
+                  [lit-ty : ast.AstType (tc_core.tc-literal-type lit)]
                   (and
                     (> (lower-simd-lanes-for-elem-type mode (& lit-ty)) 0)
                     (tc_core.tc-type-eq lit-ty (deref dst-elem))))])]
@@ -62832,7 +62821,7 @@
               [ty
                 (if has-expected
                   (tc_core.tc-type-without-regions (deref expected-ty))
-                  (tc_core.tc-literal-type (ast.clone-ast-literal lit)))]
+                  (tc_core.tc-literal-type lit))]
               (Ok
                 (lower-emit-masked-preheader-splat
                   state
@@ -66853,7 +66842,7 @@
         scope.ctx
         (lower-struct-type-name-id-or scrut-ty -1)
         (deref scrut-ty)
-        (lower-global-shared-view fields))
+        fields)
         [(Ok field-types)
           (lower-bind-struct-pattern-fields
             scope
@@ -67220,7 +67209,7 @@
         scope.ctx
         (lower-struct-type-name-id-or scrut-ty -1)
         (deref scrut-ty)
-        (lower-global-shared-view fields))
+        fields)
         [(Ok field-types)
           (lower-bind-borrowed-struct-pattern-at
             scope
@@ -78875,10 +78864,10 @@
                   row.offset
                   (if (< variant-id 0)
                     (tc_core.tc-inline-aggregate-layout-field-offset-id
-                      (lower-global-shared-view aggregate)
+                      aggregate
                       row.name-id)
                     (tc_core.tc-inline-aggregate-layout-variant-payload-offset-id
-                      (lower-global-shared-view aggregate)
+                      aggregate
                       variant-id
                       row.name-id))))
               (+= member 1)))]
@@ -79514,7 +79503,7 @@
                     committed-macro-pools
                     driver.source-names
                     driver.job-state
-                    (lower-global-shared-view stdlib-roots)
+                    stdlib-roots
                     (& pre-macro.source-root)
                     cfgs
                     (ci.intern-global-shared-view intern-state))]

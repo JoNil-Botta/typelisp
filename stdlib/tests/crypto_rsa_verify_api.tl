@@ -3,6 +3,7 @@
 (import stdlib.crypto_rsa_verify as verify)
 (import stdlib.crypto_sha256 as sha)
 (import stdlib.crypto_sha512 as sha512)
+(import stdlib.io)
 (import stdlib.iterator)
 (import stdlib.test)
 
@@ -33,6 +34,35 @@
         (set! out (byte_buf.push out (cast (+ (* high 16) low) : u8)))
         (set! index (+ index 2))))
     out))
+
+(define (rsa-pkcs1-sha256-encoding-valid?
+  [encoded : (& bytes)]
+  [digest : (& sha.Sha256Digest)]) : bool
+  (verify.rsa-pkcs1-encoding-valid?
+    (& (verify.RsaSha256))
+    encoded
+    (& digest.octets)))
+
+(define (rsa-pkcs1-sha512-encoding-valid?
+  [encoded : (& bytes)]
+  [digest : (& sha512.Sha512Digest)]) : bool
+  (verify.rsa-pkcs1-encoding-valid?
+    (& (verify.RsaSha512))
+    encoded
+    (& digest.octets)))
+
+(define (rsa-pss-sha256-encoding-valid
+  [encoded : (& bytes)]
+  [bits : i64]
+  [digest : (& sha.Sha256Digest)]) : verify.RsaVerifyResult
+  (verify.rsa-pss-encoding-valid
+    (& (verify.RsaSha256))
+    encoded
+    bits
+    (& digest.octets)))
+
+(define (rsa-mgf1-sha256 [seed : (& sha.Sha256Digest)] [mask-length : i64]) : verify.RsaMgf1Result
+  (verify.rsa-mgf1 (& (verify.RsaSha256)) (& seed.octets) mask-length))
 
 (define (bytes-equal? [left : (& left bytes)] [right : (& right bytes)]) : bool
   (let
@@ -103,7 +133,7 @@
     [changed : byte_buf.ByteBuf (mutated encoded index (cast 1 : u8))]
     (test.assert-true
       (not
-        (verify.rsa-pkcs1-sha256-encoding-valid?
+        (rsa-pkcs1-sha256-encoding-valid?
           (byte_buf.as-bytes (& changed))
           digest))
       message)))
@@ -118,7 +148,7 @@
   (let
     [changed : byte_buf.ByteBuf (mutated encoded index change)]
     (expect-invalid
-      (verify.rsa-pss-sha256-encoding-valid
+      (rsa-pss-sha256-encoding-valid
         (byte_buf.as-bytes (& changed))
         bits
         digest)
@@ -137,19 +167,17 @@
         (byte_buf.from-bytes (byte_buf.as-bytes (& minimum)))
         (cast 0 : u8))]
     (test.assert-true
-      (verify.rsa-pkcs1-sha256-encoding-valid?
-        (byte_buf.as-bytes (& minimum))
-        digest)
+      (rsa-pkcs1-sha256-encoding-valid? (byte_buf.as-bytes (& minimum)) digest)
       "PKCS eight-FF minimum")
     (test.assert-true
       (not
-        (verify.rsa-pkcs1-sha256-encoding-valid?
+        (rsa-pkcs1-sha256-encoding-valid?
           (byte_buf.as-bytes (& too-short))
           digest))
       "PKCS seven-FF reject")
     (test.assert-true
       (not
-        (verify.rsa-pkcs1-sha256-encoding-valid?
+        (rsa-pkcs1-sha256-encoding-valid?
           (byte_buf.as-bytes (& trailing))
           digest))
       "PKCS trailing bytes reject")))
@@ -168,7 +196,7 @@
         [short-signature : byte_buf.ByteBuf
           (byte_buf.from-bytes-range signature 1 (- width 1))]
         (test.assert-true
-          (verify.rsa-pkcs1-sha256-encoding-valid? view digest)
+          (rsa-pkcs1-sha256-encoding-valid? view digest)
           "PKCS canonical encoded message")
         (expect-pkcs-field-reject view digest 0 "PKCS leading zero")
         (expect-pkcs-field-reject view digest 1 "PKCS block type")
@@ -186,7 +214,8 @@
           "PKCS DigestInfo NULL")
         (expect-pkcs-field-reject view digest (- width 1) "PKCS digest")
         (expect-core-failure
-          (verify.verify-pkcs1-sha256
+          (verify.verify-pkcs1
+            (& (verify.RsaSha256))
             key
             message
             (byte_buf.as-bytes (& short-signature)))
@@ -208,13 +237,13 @@
         [db-length : i64 (- em-length 33)]
         [padding-length : i64 (- db-length 33)]
         (expect-verified
-          (verify.rsa-pss-sha256-encoding-valid view bits digest)
+          (rsa-pss-sha256-encoding-valid view bits digest)
           "PSS canonical encoded message")
         (expect-invalid
-          (verify.rsa-pss-sha256-encoding-valid view (+ bits 1) digest)
+          (rsa-pss-sha256-encoding-valid view (+ bits 1) digest)
           "PSS mismatched modulus width")
         (expect-invalid
-          (verify.rsa-pss-sha256-encoding-valid view 9223372036854775807 digest)
+          (rsa-pss-sha256-encoding-valid view 9223372036854775807 digest)
           "PSS untrusted bit length overflow")
         (expect-pss-field-reject
           view
@@ -261,16 +290,16 @@
 
 (define (assert-mask-bounds [digest : (& digest sha.Sha256Digest)]) : unit
   (test.assert-true
-    (verify.rsa-mgf1-sha256-domain-valid? 137438953472)
+    (verify.rsa-mgf1-domain-valid? (& (verify.RsaSha256)) 137438953472)
     "MGF1 maximum counter domain")
   (test.assert-true
-    (not (verify.rsa-mgf1-sha256-domain-valid? 137438953473))
+    (not (verify.rsa-mgf1-domain-valid? (& (verify.RsaSha256)) 137438953473))
     "MGF1 counter overflow")
-  (match (verify.rsa-mgf1-sha256 digest 0)
+  (match (rsa-mgf1-sha256 digest 0)
     [(RsaMgf1Ok mask)
       (test.assert-i64-eq (byte_buf.length (& mask)) 0 "MGF1 zero length")]
     [_ (test.assert-true false "MGF1 zero rejected")])
-  (match (verify.rsa-mgf1-sha256 digest 32)
+  (match (rsa-mgf1-sha256 digest 32)
     [(RsaMgf1Ok mask)
       (let
         [expected : byte_buf.ByteBuf
@@ -282,7 +311,7 @@
             (byte_buf.as-bytes (& expected)))
           "MGF1 independently computed first block"))]
     [_ (test.assert-true false "MGF1 digest multiple rejected")])
-  (match (verify.rsa-mgf1-sha256 digest 33)
+  (match (rsa-mgf1-sha256 digest 33)
     [(RsaMgf1Ok mask)
       (let
         [expected : byte_buf.ByteBuf
@@ -294,10 +323,10 @@
             (byte_buf.as-bytes (& expected)))
           "MGF1 independently computed partial block"))]
     [_ (test.assert-true false "MGF1 partial digest rejected")])
-  (match (verify.rsa-mgf1-sha256 digest 1025)
+  (match (rsa-mgf1-sha256 digest 1025)
     [(RsaMgf1InvalidLength _) unit]
     [_ (test.assert-true false "MGF1 RSA cap")])
-  (match (verify.rsa-mgf1-sha256 digest 137438953473)
+  (match (rsa-mgf1-sha256 digest 137438953473)
     [(RsaMgf1InvalidLength _) unit]
     [_ (test.assert-true false "MGF1 domain cap")]))
 
@@ -334,55 +363,64 @@
           bits
           "Wycheproof key bits")
         (expect-verified
-          (verify.verify-pkcs1-sha256
+          (verify.verify-pkcs1
+            (& (verify.RsaSha256))
             (& key)
             (byte_buf.str-as-bytes (& empty))
             (byte_buf.as-bytes (& pkcs)))
           "Wycheproof PKCS#1 valid")
         (expect-verified
-          (verify.verify-pss-sha256
+          (verify.verify-pss
+            (& (verify.RsaSha256))
             (& key)
             (byte_buf.str-as-bytes (& empty))
             (byte_buf.as-bytes (& pss)))
           "Wycheproof PSS valid")
         (expect-invalid
-          (verify.verify-pkcs1-sha256
+          (verify.verify-pkcs1
+            (& (verify.RsaSha256))
             (& key)
             (byte_buf.str-as-bytes (& altered))
             (byte_buf.as-bytes (& pkcs)))
           "PKCS#1 changed message")
         (expect-invalid
-          (verify.verify-pss-sha256
+          (verify.verify-pss
+            (& (verify.RsaSha256))
             (& key)
             (byte_buf.str-as-bytes (& altered))
             (byte_buf.as-bytes (& pss)))
           "PSS changed message")
         (expect-core-failure
-          (verify.verify-pkcs1-sha256
+          (verify.verify-pkcs1
+            (& (verify.RsaSha256))
             (& key)
             (byte_buf.str-as-bytes (& empty))
             (byte_buf.as-bytes (& modulus)))
           "PKCS representative >= modulus")
         (expect-core-failure
-          (verify.verify-pss-sha256
+          (verify.verify-pss
+            (& (verify.RsaSha256))
             (& key)
             (byte_buf.str-as-bytes (& empty))
             (byte_buf.as-bytes (& modulus)))
           "PSS representative >= modulus")
         (expect-core-failure
-          (verify.verify-pss-sha256
+          (verify.verify-pss
+            (& (verify.RsaSha256))
             (& key)
             (byte_buf.str-as-bytes (& empty))
             (byte_buf.as-bytes (& short-pss)))
           "PSS wrong signature width")
         (expect-not-verified
-          (verify.verify-pkcs1-sha256
+          (verify.verify-pkcs1
+            (& (verify.RsaSha256))
             (& key)
             (byte_buf.str-as-bytes (& empty))
             (byte_buf.as-bytes (& altered-pkcs)))
           "PKCS altered signature")
         (expect-not-verified
-          (verify.verify-pss-sha256
+          (verify.verify-pss
+            (& (verify.RsaSha256))
             (& key)
             (byte_buf.str-as-bytes (& empty))
             (byte_buf.as-bytes (& altered-pss)))
@@ -393,13 +431,15 @@
           [(ErrRsaPublicKey _) (test.assert-true false "mutated key parse")]
           [(OkRsaPublicKey other-key)
             (expect-not-verified
-              (verify.verify-pkcs1-sha256
+              (verify.verify-pkcs1
+                (& (verify.RsaSha256))
                 (& other-key)
                 (byte_buf.str-as-bytes (& empty))
                 (byte_buf.as-bytes (& pkcs)))
               "PKCS altered key")
             (expect-not-verified
-              (verify.verify-pss-sha256
+              (verify.verify-pss
+                (& (verify.RsaSha256))
                 (& other-key)
                 (byte_buf.str-as-bytes (& empty))
                 (byte_buf.as-bytes (& pss)))
@@ -425,7 +465,8 @@
                 (assert-mask-bounds (& digest))
                 (assert-pkcs-boundaries (& digest))
                 (expect-invalid
-                  (verify.verify-pss-sha256
+                  (verify.verify-pss
+                    (& (verify.RsaSha256))
                     (& key)
                     (byte_buf.str-as-bytes (& empty))
                     (byte_buf.as-bytes (& wrong-salt)))
@@ -459,7 +500,8 @@
           2049
           "PSS edge modulus bits")
         (expect-verified
-          (verify.verify-pss-sha256
+          (verify.verify-pss
+            (& (verify.RsaSha256))
             (& key)
             (byte_buf.str-as-bytes (& empty))
             (byte_buf.as-bytes (& signature)))
@@ -468,7 +510,8 @@
           [high-em-signature : byte_buf.ByteBuf
             (one-below-odd-modulus (byte_buf.as-bytes (& modulus)))]
           (expect-invalid
-            (verify.verify-pss-sha256
+            (verify.verify-pss
+              (& (verify.RsaSha256))
               (& key)
               (byte_buf.str-as-bytes (& empty))
               (byte_buf.as-bytes (& high-em-signature)))
@@ -534,7 +577,8 @@
             (if pss
               (begin
                 (expect-verified
-                  (verify.verify-pss-sha256
+                  (verify.verify-pss
+                    (& (verify.RsaSha256))
                     (& key)
                     (byte_buf.str-as-bytes (& empty))
                     (byte_buf.as-bytes (& signature)))
@@ -545,7 +589,8 @@
                   (& digest)))
               (begin
                 (expect-verified
-                  (verify.verify-pkcs1-sha256
+                  (verify.verify-pkcs1
+                    (& (verify.RsaSha256))
                     (& key)
                     (byte_buf.str-as-bytes (& empty))
                     (byte_buf.as-bytes (& signature)))
@@ -564,14 +609,14 @@
         "0001ffffffffffffffff003051300d060960864801650304020305000440431185e3cee9972b55ed620489496e85ea73bfba1a46a1b6c99ba4ab8227d4abfea171e1088a12e1284b4eb2b4a83c9c7e2a72752cac0efe953e2c2037929f9d")]
     [view (byte_buf.as-bytes (& minimum))]
     (test.assert-true
-      (verify.rsa-pkcs1-sha512-encoding-valid? view digest)
+      (rsa-pkcs1-sha512-encoding-valid? view digest)
       "eight FF octets")
     (for [i (iterator.range 0 (byte_buf.bytes-length view))]
       (let
         [bad (mutated view i (cast 1 : u8))]
         (test.assert-true
           (not
-            (verify.rsa-pkcs1-sha512-encoding-valid?
+            (rsa-pkcs1-sha512-encoding-valid?
               (byte_buf.as-bytes (& bad))
               digest))
           "altered SHA-512 encoding octet")))
@@ -592,19 +637,19 @@
       [trailing (byte_buf.push (byte_buf.from-bytes view) (cast 0 : u8))]
       (test.assert-true
         (not
-          (verify.rsa-pkcs1-sha512-encoding-valid?
+          (rsa-pkcs1-sha512-encoding-valid?
             (byte_buf.as-bytes (& absent-null))
             digest))
         "DigestInfo with absent algorithm parameters")
       (test.assert-true
         (not
-          (verify.rsa-pkcs1-sha512-encoding-valid?
+          (rsa-pkcs1-sha512-encoding-valid?
             (byte_buf.as-bytes (& short))
             digest))
         "seven FF octets")
       (test.assert-true
         (not
-          (verify.rsa-pkcs1-sha512-encoding-valid?
+          (rsa-pkcs1-sha512-encoding-valid?
             (byte_buf.as-bytes (& trailing))
             digest))
         "trailing octet"))))
@@ -638,13 +683,14 @@
       (byte_buf.as-bytes (& exponent)))
       [(OkRsaPublicKey pk)
         (expect-verified
-          (verify.verify-pkcs1-sha512 (& pk) message signature)
+          (verify.verify-pkcs1 (& (verify.RsaSha512)) (& pk) message signature)
           "SHA-512 exact message")
         (expect-invalid
-          (verify.verify-pkcs1-sha256 (& pk) message signature)
+          (verify.verify-pkcs1 (& (verify.RsaSha256)) (& pk) message signature)
           "SHA-512 under SHA-256")
         (expect-invalid
-          (verify.verify-pkcs1-sha512
+          (verify.verify-pkcs1
+            (& (verify.RsaSha512))
             (& pk)
             (byte_buf.bytes-slice-view message 0 7)
             signature)
@@ -652,27 +698,213 @@
         (let
           [oversized (byte_buf.append-bytes (hex-bytes "00") signature)]
           (expect-core-failure
-            (verify.verify-pkcs1-sha512
+            (verify.verify-pkcs1
+              (& (verify.RsaSha512))
               (& pk)
               message
               (byte_buf.as-bytes (& oversized)))
             "redundant leading signature octet"))
         (expect-core-failure
-          (verify.verify-pkcs1-sha512
+          (verify.verify-pkcs1
+            (& (verify.RsaSha512))
             (& pk)
             message
             (byte_buf.bytes-slice-view signature 1 255))
           "short signature")
         (expect-core-failure
-          (verify.verify-pkcs1-sha512
+          (verify.verify-pkcs1
+            (& (verify.RsaSha512))
             (& pk)
             message
             (byte_buf.as-bytes (& modulus)))
           "signature outside RSAVP1 domain")]
       [_ (test.assert-true false "fixture RSA key")])))
 
+;: Parse a fixture modulus with exponent 65537.
+(define (fixture-key [modulus-hex : String]) : rsa.RsaPublicKey
+  (let
+    [modulus (hex-bytes modulus-hex)]
+    [exponent (hex-bytes "010001")]
+    (match (rsa.parse-public-key
+      (byte_buf.as-bytes (& modulus))
+      (byte_buf.as-bytes (& exponent)))
+      [(OkRsaPublicKey key) key]
+      [(ErrRsaPublicKey _) (io.panic "RSA fixture key")])))
+
+;; Wycheproof rsa_pss_4096_sha512_mgf1_64_test.json, tcId 1 at the pin above.
+;; Valid for the empty message, but SHA-512 is supported only with PKCS#1 v1.5.
+(define (reject-pss-sha512) : unit
+  (let
+    [key
+      (fixture-key
+        "c9a765c2661b4674cff3480e9a5e462ad0ad2fc9bc6fbef62847b3113d20991f653967971c28252753f5fbacce012c2a8ab592914d269efafa724fa4b920e340930c106f7b36f79cebf0e62e88e0e476888e9f0e22186acdb6c4523a232b65b4ff2cc22dc44f8a559527d79d7cd7dcf3773212f7bb9aa133c31165cc663690bf123d73923c838929ccafee59d6c7095b8d4a74baf2d192c9a4e87c4e12bc58013078b28a7789e82e9f31de1f4d6a2aa6e80632be8e4bdf263e8d49b09416fb19c488c07ad8af722ab79182b23028a71e065d02412a9eebc46d7d8f4e03d79238d8c0cb4a97a9a1200ebb6ec64042ebeccad9567526eeef12c17d94c1049c889970b96e94cc353172a268a49c5e8bee13c15b39dec44f2c7a1aa37a7a0b6f72290acada32b1d8af1fc3dc8a89487ba81347cbeb1350925d30f923958106b49959c871e7c1dba55da0772e362cf8621d78610868b894e16e5dfec96874a93a4cf379b47e7e318ce315066d70ee3938140a60148f205085cef8a7700ca3c53d52a5756a63b3b16f153062b61262a68496210c8be4ef3f9029ca0ea0e3b3a0d5d6d226edbbf44daf8f045dc286ded3c4ec4db6b45347079f33eaf98e3c95b4b60e79ef4a3093feec543703422ba74a118511c2193b54fe8b633866ed2c705ccbc6e7d9d3656809ec3d3356e7400a9648ec37505041e3e31af1c02eefe924a67047d3")]
+    [signature
+      (hex-bytes
+        "bbb7dab2ab26bb86660f02822cac2ce6317872ed07b83022e693c9ad38ca746437cb3601e26a39ed4ee528e023a9f418d16c88bf0096e5e83aae2365ea8aae415f7012f5a303ad2bc37f9749d307ef9a1e4b6a48e49770f46dec1b3a29c96d14bad91a441413012cc4a032f8b31d110fc1df22d0ad173be06ab6b81f557d85115b62cc5c557744048771d10ba187f39b28b6166c7560145192ad1e9f3b61a6bf9bbfc61ea567ed5c95a807716644ecce8f33de35cccc7813a57605d5754db66a38c744ca7a468bba3a0dac4046e472bcd98757383c5fe1c227763b3b1597f17e69f11599c16e7175d70cca60b719c008e0629288679644015352c169cac298259cf5724671e316f4c914b522bb507d7f5afb3e9599901aa77ce431102a925cf3a66bd1708a8ed1f3428aa9aafe41fc433ea3ea0e5326efa65b42ffe1bc3b7eafd1c52302ecf7d3aa326067b6ed892af9ccb0ca0ca8dc1fa111bae768fed2213de448f8aef2497de83a2d046b7d9a4c1c487bf3892022a243dff3e3c3ba713032c5f6bc63d1f206d1831aaab55129787ffcb18b164edecc6fbfb90284b3dfa6a28557b72864b1b8a63d8ad406339badab7b724dec46e4cfaac2b545537aeb3ec2b72d6266172eabd22dc276a626663940201bb08a6c91d59fcee8205667a54cb7be5770cf6eb5fdbf4a6b76fcc5a7b34b6a56f1bf89ea8ff25ec364dbdfd5159e")]
+    (expect-invalid
+      (verify.verify-pss
+        (& (verify.RsaSha512))
+        (& key)
+        (byte_buf.str-as-bytes "")
+        (byte_buf.as-bytes (& signature)))
+      "valid SHA-512 PSS signature outside the supported profile")))
+
+;: SHA-384 encodings an otherwise valid block must not match: each altered
+;: octet, a digest cut short, another hash's digest cut to the same length and
+;: a DigestInfo without its NULL.
+(define (assert-sha384-encoding [digest : (& sha512.Sha384Digest)]) : unit
+  (let
+    [hash (verify.RsaSha384)]
+    [encoded
+      (hex-bytes
+        "0001ffffffffffffffff003041300d06096086480165030402020500043038b060a751ac96384cd9327eb1b1e36a21fdb71114be07434c0cc7bf63f6e1da274edebfe76f65fbd51ad2f14898b95b")]
+    [view (byte_buf.as-bytes (& encoded))]
+    (test.assert-true
+      (verify.rsa-pkcs1-encoding-valid? (& hash) view (& digest.octets))
+      "SHA-384 encoding")
+    (for [i (iterator.range 0 (byte_buf.bytes-length view))]
+      (let
+        [bad (mutated view i (cast 1 : u8))]
+        (test.assert-true
+          (not
+            (verify.rsa-pkcs1-encoding-valid?
+              (& hash)
+              (byte_buf.as-bytes (& bad))
+              (& digest.octets)))
+          "altered SHA-384 encoding octet")))
+    (for [short (iterator.range 0 48)]
+      (test.assert-true
+        (not
+          (verify.rsa-pkcs1-encoding-valid?
+            (& hash)
+            (byte_buf.bytes-slice-view
+              view
+              0
+              (- (byte_buf.bytes-length view) (- 48 short)))
+            (slice-view digest.octets 0 short)))
+        "truncated SHA-384 digest"))
+    (match (sha512.digest (byte_buf.str-as-bytes ""))
+      [(Sha512FinalizeErr _) (test.assert-true false "SHA-512 empty message")]
+      [(Sha512FinalizeOk other)
+        (test.assert-true
+          (not
+            (verify.rsa-pkcs1-encoding-valid?
+              (& hash)
+              view
+              (slice-view other.octets 0 48)))
+          "SHA-512 digest cut to 48 octets")])
+    (let
+      [absent-null
+        (byte_buf.append-bytes
+          (hex-bytes
+            "0001ffffffffffffffffffff00303f300b06096086480165030402020430")
+          (byte_buf.bytes-slice-view
+            view
+            (- (byte_buf.bytes-length view) 48)
+            48))]
+      (test.assert-true
+        (not
+          (verify.rsa-pkcs1-encoding-valid?
+            (& hash)
+            (byte_buf.as-bytes (& absent-null))
+            (& digest.octets)))
+        "SHA-384 DigestInfo with absent algorithm parameters"))))
+
+;: Wycheproof SHA-384 PKCS#1 v1.5 and PSS/MGF1-SHA-384/48-byte-salt positives,
+;: and what each must not verify as.
+(define (assert-sha384-vectors) : unit
+  (let
+    [pkcs-key
+      (fixture-key
+        "cda6fa5ca76bfe0492ec57e0a3bfff7272dc8d1e25ad1fb338aa050f02c104e63133d6b5b7c4985ebbae9ac036a5b9c03074d60aec8e25baf392a0c430ff05b88e948805d3dd74511d8885250a7b574215ada015c559076686e253ccc96c0815b1291ee787cc3363b4f77d930eb998d7c582b24cea9ce21de9722791989863a27ebc80a00de5bd2f9228775e5a4ceb054d58c9be36a054336971a13642dd9510dd696aa268db3aab2299d5d88f8e562434d1427094d3df8e72d1ef69b4ed34d12bac375223b2a25cf227f735f816e85e17239304769a6082154cd15899fc1eaefb69b748a3e5ed24d38372597de3e4e2a27b951d6ac7db182d6809d8ff511b7f")]
+    [pkcs
+      (hex-bytes
+        "c5b6f5fd8ea320880e9e27b0026b1d63bcd1152c72855853294b7683a759dee042be8bb0c350b0c31aea76e1ba2c6d79920c3e21b6e97b6cf46fabf92a701a7555540dd7c325e7c657fd9a079bc5a58923d2ccaef51014acd6fc6e5296960362a94688f2cb2675d5062c5101c3875399b95143511e6ea156ebbdd32c9ef8b061dc66e2c912bf2ae37e3ddcfd5f32a72412db8ba7a1ce3b44ea4c6e2a858b3f3cb198cf41914e4970b03edb1bf81f8abea6371b469d2e80883d7760c0707dac808fb55e588b285153b8ee5c32ffe90197991a567499d5ed62a6b810581901cf8abf086ddf84c10b03ad6845c977ec72d02028308cbd19daea2668865f00a23ab5")]
+    [pss-key
+      (fixture-key
+        "cda6fa5ca76bfe0492ec57e0a3bfff7272dc8d1e25ad1fb338aa050f02c104e63133d6b5b7c4985ebbae9ac036a5b9c03074d60aec8e25baf392a0c430ff05b88e948805d3dd74511d8885250a7b574215ada015c559076686e253ccc96c0815b1291ee787cc3363b4f77d930eb998d7c582b24cea9ce21de9722791989863a27ebc80a00de5bd2f9228775e5a4ceb054d58c9be36a054336971a13642dd9510dd696aa268db3aab2299d5d88f8e562434d1427094d3df8e72d1ef69b4ed34d12bac375223b2a25cf227f735f816e85e17239304769a6082154cd15899fc1eaefb69b748a3e5ed24d38372597de3e4e2a27b951d6ac7db182d6809d8ff511b7f")]
+    [pss
+      (hex-bytes
+        "0e899239050ab21c102394e6d22090f51a225112a73257413b7fbc9dc5c479aa21537cbe2b126b69b7857d97c58b5425cbd67b41e8b17c37d6df0bb0d73bd468103ac09a11ee5edaa42dad5080765b539921c031994cd02b367b586477ddf45a280499cc31d5f2853874836c0ed0c220cd388e698d94f10d20f696030af751ba9ebe44a19341a9f539ceebee0c0da6ec6333da9c7bfd44b6e48ef29bc07c43e9f0d829a888b6b19dd282dbe29e93d80c46a6fd0416c912967319b5c967c85002654f75ea03f5ad1e3c7e5c696c01d0bbfbfbe22d3a5ead904c8d810b655443da34d76e2f71ff58401bc0d93adcd38175c94a2ae6a2b4b8066b53a9fc38fa5740")]
+    [empty (byte_buf.str-as-bytes "")]
+    [sha384 (verify.RsaSha384)]
+    [sha256 (verify.RsaSha256)]
+    (match (sha512.sha384 empty)
+      [(Sha384Ok digest) (assert-sha384-encoding (& digest))]
+      [(Sha384Err _) (test.assert-true false "SHA-384 empty message")])
+    (expect-verified
+      (verify.verify-pkcs1
+        (& sha384)
+        (& pkcs-key)
+        empty
+        (byte_buf.as-bytes (& pkcs)))
+      "PKCS#1 SHA-384")
+    (expect-verified
+      (verify.verify-pss
+        (& sha384)
+        (& pss-key)
+        empty
+        (byte_buf.as-bytes (& pss)))
+      "PSS SHA-384")
+    (expect-invalid
+      (verify.verify-pkcs1
+        (& sha256)
+        (& pkcs-key)
+        empty
+        (byte_buf.as-bytes (& pkcs)))
+      "PKCS#1 SHA-384 under SHA-256")
+    (expect-invalid
+      (verify.verify-pss
+        (& sha256)
+        (& pss-key)
+        empty
+        (byte_buf.as-bytes (& pss)))
+      "PSS SHA-384 under SHA-256")
+    (expect-invalid
+      (verify.verify-pkcs1
+        (& sha384)
+        (& pss-key)
+        empty
+        (byte_buf.as-bytes (& pss)))
+      "PSS signature under PKCS#1")
+    (expect-invalid
+      (verify.verify-pkcs1
+        (& sha384)
+        (& pkcs-key)
+        (byte_buf.str-as-bytes "altered")
+        (byte_buf.as-bytes (& pkcs)))
+      "PKCS#1 SHA-384 changed message")
+    (expect-invalid
+      (verify.verify-pss
+        (& sha384)
+        (& pss-key)
+        (byte_buf.str-as-bytes "altered")
+        (byte_buf.as-bytes (& pss)))
+      "PSS SHA-384 changed message")
+    (for [at (iterator.range 1 16)]
+      (let
+        [bad-pkcs
+          (mutated (byte_buf.as-bytes (& pkcs)) (* at 16) (cast 1 : u8))]
+        [bad-pss (mutated (byte_buf.as-bytes (& pss)) (* at 16) (cast 1 : u8))]
+        (expect-not-verified
+          (verify.verify-pkcs1
+            (& sha384)
+            (& pkcs-key)
+            empty
+            (byte_buf.as-bytes (& bad-pkcs)))
+          "PKCS#1 SHA-384 altered signature")
+        (expect-not-verified
+          (verify.verify-pss
+            (& sha384)
+            (& pss-key)
+            empty
+            (byte_buf.as-bytes (& bad-pss)))
+          "PSS SHA-384 altered signature")))))
+
 (define (main) : i64
   (assert-sha512-vector)
+  (reject-pss-sha512)
+  (assert-sha384-vectors)
   (assert-vector
     2048
     "a2b451a07d0aa5f96e455671513550514a8a5b462ebef717094fa1fee82224e637f9746d3f7cafd31878d80325b6ef5a1700f65903b469429e89d6eac8845097b5ab393189db92512ed8a7711a1253facd20f79c15e8247f3d3e42e46e48c98e254a2fe9765313a03eff8f17e1a029397a1fa26a8dce26f490ed81299615d9814c22da610428e09c7d9658594266f5c021d0fceca08d945a12be82de4d1ece6b4c03145b5d3495d4ed5411eb878daf05fd7afc3e09ada0f1126422f590975a1969816f48698bcbba1b4d9cae79d460d8f9f85e7975005d9bc22c4e5ac0f7c1a45d12569a62807d3b9a02e5a530e773066f453d1f5b4c2e9cf7820283f742b9d5"

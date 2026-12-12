@@ -14,6 +14,7 @@
 (import format_cli_core as fcli)
 (import stdlib.format)
 (import stdlib.io)
+(import stdlib.math)
 (import stdlib.string)
 
 (define (fe-assert [condition : bool] [message : String]) : unit
@@ -91,12 +92,12 @@
             (shl (cast (% (* i 7919) 2048) : u64) 32)
             (cast (* i 2654435761) : u64))]
         [bits : u64 (bit-or sign (bit-or (shl exp-field 52) mantissa))]
-        [text : String (format.format-float-core (io.float-f64-from-bits bits))]
+        [text : String (format.format-float-core (math.f64-from-bits bits))]
         (if (and
           (not
             (or (string.contains (& text) "e") (string.contains (& text) "E")))
           (match (io.float-parse-f64 text)
-            [(IoFloatSomeF64 value) (= (io.float-f64-bits value) bits)]
+            [(IoFloatSomeF64 value) (= (math.f64-to-bits value) bits)]
             [(IoFloatNoF64) false]))
           unit
           (set! ok false))

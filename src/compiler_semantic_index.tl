@@ -5848,10 +5848,21 @@
           (match (tc.tc-context-program ctx)
             [(Program decls-box) (deref decls-box)])]
         [decl-count : i64 (ast.ast-decl-list-len (& decls))]
+        [unchecked : i64
+          (if complete
+            -1
+            (cdiag.compiler-error-budget-unchecked
+              (tc.tc-job-state-error-budget (tc.tc-context-job-state ctx))))]
+        [checked-decl-count : i64
+          (if (and (not complete) (> unchecked 0))
+            (if (> unchecked decl-count)
+              0
+              (- decl-count unchecked))
+            decl-count)]
         [symbol-count : i64
           (csym.compiler-symbols-decl-count (tc.tc-context-symbols (& ctx)))]
-        [path-capacity : i64 (+ decl-count 4)]
-        [module-capacity : i64 (+ decl-count 4)]
+        [path-capacity : i64 (+ checked-decl-count 4)]
+        [module-capacity : i64 (+ checked-decl-count 4)]
         [decl-record-indices : (__tl_dyn-array i64)
           (__tl_make-array i64 symbol-count)]
         [state : CompilerSemanticWalkState
@@ -5868,9 +5879,8 @@
             true
             false
             EditableSource
-            (compiler-semantic-record-vec-new
-              (* (ast.ast-decl-list-len (& decls)) 2))
-            (binding-vec-new (* (ast.ast-decl-list-len (& decls)) 2))
+            (compiler-semantic-record-vec-new (* checked-decl-count 2))
+            (binding-vec-new (* checked-decl-count 2))
             -1
             -1
             (CompilerSemanticVisibilityBuildStorage
@@ -5880,9 +5890,9 @@
               0
               (__tl_make-array
                 CompilerSemanticModuleEvent
-                (+ (* decl-count 2) 8))
+                (+ (* checked-decl-count 2) 8))
               0
-              (scope-event-vec-new (+ (* decl-count 2) 8))
+              (scope-event-vec-new (+ (* checked-decl-count 2) 8))
               0)
             (__tl_make-array
               i64
@@ -5896,7 +5906,7 @@
         [cached-omissions : ces.CompilerEmbeddedStdlibTestRanges (Unscannable)]
         [form-search-start : i64 0]
         [module-id : i64 cbi.compiler-builtin-id-fix-empty]
-        (for [index (iterator.range 0 (ast.ast-decl-list-len (& decls)))]
+        (for [index (iterator.range 0 checked-decl-count)]
           (let
             [decl : ast.AstDecl
               (ast.ast-decl-list-get (& decls) index (ast.ast-decl-fallback))]
@@ -6428,24 +6438,34 @@
           (cdiag.compiler-diagnostic-list-box-single diag)
           (compiler-semantic-source-index-empty-owned)))]))
 
+(define (index-diagnostics-within-budget
+  [diagnostics : cdiag.CompilerDiagnosticList]
+  [budget : cdiag.CompilerErrorBudget])
+  (:cold) : (Box cdiag.CompilerDiagnosticList)
+  (let
+    [owned : cdiag.CompilerDiagnosticList diagnostics]
+    (cdiag.compiler-error-budget-apply! budget (&mut owned))
+    (box owned)))
+
 (define (index-result-with-parse-diagnostics
   [parse-diagnostics : cdiag.CompilerDiagnosticList]
+  [budget : cdiag.CompilerErrorBudget]
   [result : ResultCompilerCheckWithSemanticIndex])
   (:cold) : ResultCompilerCheckWithSemanticIndex
-  (if (= (cdiag.compiler-diagnostic-list-count parse-diagnostics) 0)
-    result
-    (let
-      [count : i64 (cdiag.compiler-diagnostic-list-count parse-diagnostics)]
-      [owned-parse : cdiag.CompilerDiagnosticList
-        (cdiag.compiler-diagnostic-list-with-capacity count)]
-      (for [index (iterator.range 0 count)]
-        (cdiag.compiler-diagnostic-list-push!
-          (&mut owned-parse)
-          (cdiag.compiler-diagnostic-list-get parse-diagnostics index)))
-      (match result
-        [(Ok _ source-index)
+  (let
+    [count : i64 (cdiag.compiler-diagnostic-list-count parse-diagnostics)]
+    [owned-parse : cdiag.CompilerDiagnosticList
+      (cdiag.compiler-diagnostic-list-with-capacity count)]
+    (for [index (iterator.range 0 count)]
+      (cdiag.compiler-diagnostic-list-push!
+        (&mut owned-parse)
+        (cdiag.compiler-diagnostic-list-get parse-diagnostics index)))
+    (match result
+      [(Ok summary source-index)
+        (if (= count 0)
+          (Ok summary source-index)
           (Partial
-            (box owned-parse)
+            (index-diagnostics-within-budget owned-parse budget)
             (CompilerSemanticSourceIndex
               source-index.owner-arena
               source-index.records
@@ -6468,17 +6488,37 @@
               source-index.top-candidates
               source-index.top-labels
               source-index.top-visible-bindings
-              source-index.top-candidate-len))]
-        [(Partial semantic-diagnostics source-index)
-          (check_core.compiler-check-diagnostic-list-insert-all-source-order
-            (deref semantic-diagnostics)
-            (&mut owned-parse))
-          (Partial (box owned-parse) source-index)]
-        [(Err failure)
-          (check_core.compiler-check-diagnostic-list-insert-all-source-order
-            (deref failure.diagnostics)
-            (&mut owned-parse))
-          (Err (CompilerSemanticCheckFailure (box owned-parse) false))]))))
+              source-index.top-candidate-len)))]
+      [(Partial semantic-diagnostics source-index)
+        (if (= count 0)
+          (Partial
+            (index-diagnostics-within-budget
+              (deref semantic-diagnostics)
+              budget)
+            source-index)
+          (begin
+            (check_core.compiler-check-diagnostic-list-insert-all-source-order
+              (deref semantic-diagnostics)
+              (&mut owned-parse))
+            (Partial
+              (index-diagnostics-within-budget owned-parse budget)
+              source-index)))]
+      [(Err failure)
+        (if (= count 0)
+          (Err
+            (CompilerSemanticCheckFailure
+              (index-diagnostics-within-budget
+                (deref failure.diagnostics)
+                budget)
+              failure.parser-budget-exhausted))
+          (begin
+            (check_core.compiler-check-diagnostic-list-insert-all-source-order
+              (deref failure.diagnostics)
+              (&mut owned-parse))
+            (Err
+              (CompilerSemanticCheckFailure
+                (index-diagnostics-within-budget owned-parse budget)
+                false))))])))
 
 (define compiler-semantic-index-parse-error-limit : i64
   100)
@@ -6494,17 +6534,24 @@
   [cfgs : sym_i64_env.SymI64Env]
   [cache-scope : String]
   [project : (& check_core.CompilerCheckSourceProject)]
+  [budget : cdiag.CompilerErrorBudget]
   [track-unsafe? : bool])
   (:cold) : ResultCompilerCheckWithSemanticIndex
   (match parsed
     [(Fatal diagnostics)
       ;; Fatal also covers reader failures; at the limit the parser stopped
-      ;; before the end of the file.
+      ;; before the end of the file and appended the E0900 summary.
       (let
+        [count : i64
+          (cdiag.compiler-diagnostic-list-count (& (deref diagnostics)))]
         [parser-budget-exhausted : bool
-          (>=
-            (cdiag.compiler-diagnostic-list-count (deref diagnostics))
-            compiler-semantic-index-parse-error-limit)]
+          (and
+            (> count 0)
+            (cdiag.compiler-diagnostic-budget-summary?
+              (&
+                (cdiag.compiler-diagnostic-list-get
+                  (& (deref diagnostics))
+                  (- count 1)))))]
         (cfg compile-profile (check_core.compiler-check-profile-finish "load"))
         (Err (CompilerSemanticCheckFailure diagnostics parser-budget-exhausted)))]
     [(Parsed program diagnostics)
@@ -6538,6 +6585,7 @@
                 parse-identity)])]
         (index-result-with-parse-diagnostics
           (deref diagnostics)
+          budget
           (compiler-check-loaded-with-prelude-index-cache
             path
             source
@@ -6555,14 +6603,15 @@
 (define (compiler-check-source-index-parse
   [path : (& str)]
   [source : (& str)]
-  [cfgs : sym_i64_env.SymI64Env])
+  [cfgs : sym_i64_env.SymI64Env]
+  [error-limit : i64])
   (:cold) : parse_core.ResultAstProgramRecovery
   (check_core.compiler-check-reset-pools!)
   (parse_core.parse-ast-source-recovery-diagnostic
     (string.copy path)
     source
     cfgs
-    compiler-semantic-index-parse-error-limit))
+    error-limit))
 
 ;: Check the program `compiler-check-source-index-parse` parsed from
 ;: `source` with the same `cfgs`, without parsing it again. With
@@ -6576,18 +6625,21 @@
   [cfgs : sym_i64_env.SymI64Env]
   [project : (& check_core.CompilerCheckSourceProject)]
   [observer : check_core.CompilerCheckObserver]
-  [track-unsafe? : bool]) : ResultCompilerCheckWithSemanticIndex
+  [track-unsafe? : bool]
+  [error-limit : i64]) : ResultCompilerCheckWithSemanticIndex
   (cfg compile-profile (check_core.compiler-check-profile-start))
   (let
+    [job-state : tc.TcJobState (tc.tc-serial-job-state)]
+    [budget : cdiag.CompilerErrorBudget
+      (tc.tc-job-state-error-budget job-state)]
     ;; An observer sees this one check. The check keeps its plain cfgs, so its
     ;; parse records origins in the default parse state the typecheck reads and
     ;; the session's program caches still hit.
     [observing : check_core.CompilerCheckObserverState
-      (check_core.compiler-check-observer-begin!
-        (tc.tc-serial-job-state)
-        observer)]
+      (check_core.compiler-check-observer-begin! job-state observer)]
     [scope : check_core.CompilerCheckProjectScope
       (check_core.compiler-check-source-project-begin! project cfgs)]
+    [_budget : unit (cdiag.compiler-error-budget-begin! budget error-limit)]
     [seen : sym_i64_env.SymI64Env (sym_i64_env.sym-i64-empty)]
     [result : ResultCompilerCheckWithSemanticIndex
       (match (match project
@@ -6620,6 +6672,7 @@
               stdlib-roots
               cfgs)
             project
+            budget
             track-unsafe?)]
         [(Err diag)
           (cfg
@@ -6641,7 +6694,11 @@
   (:cold) : ResultCompilerCheckWithSemanticIndex
   (let
     [parsed : parse_core.ResultAstProgramRecovery
-      (compiler-check-source-index-parse (& path) (& source) cfgs)]
+      (compiler-check-source-index-parse
+        (& path)
+        (& source)
+        cfgs
+        compiler-semantic-index-parse-error-limit)]
     (compiler-check-source-index-in-project
       path
       source
@@ -6650,7 +6707,8 @@
       cfgs
       (& (check_core.CompilerCheckSourceProject.File))
       check_core.CompilerCheckObserver.Unobserved
-      false)))
+      false
+      compiler-semantic-index-parse-error-limit)))
 
 (define (compiler-semantic-source-index-find-editable-record-at
   [index : (& index CompilerSemanticSourceIndex)]

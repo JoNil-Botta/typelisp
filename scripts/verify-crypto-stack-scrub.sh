@@ -24,6 +24,7 @@ sha256sum "$COMPILER" "$0" scripts/check-crypto-stack-scrub.sh \
     stdlib/crypto_aes_core.tl stdlib/crypto_aes128_gcm.tl \
     stdlib/crypto_ghash_core.tl stdlib/crypto_secret.tl \
     stdlib/crypto_stack_scrub.tl stdlib/crypto_p256_secret.tl stdlib/crypto_p256.tl \
+    stdlib/crypto_prime_curve.tl \
     stdlib/crypto_p256_ecdh.tl stdlib/crypto_random.tl \
     tests/fixtures/crypto-aes/stack-residue.tl \
     tests/fixtures/crypto-aes/stack-residue-mutants.tsv > "$work/inputs.sha256"

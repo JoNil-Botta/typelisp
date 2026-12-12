@@ -79,10 +79,10 @@
           [_ false])
         item.valid
         "complete source parser acceptance")
-      (match (lsp.lsp-resolve-import-target-at
+      (match (lsp.lsp-resolve-import-target-at-ref
         (& text)
         "__7525__/main.tl"
-        (svec.new)
+        (& (svec.new))
         8)
         [(Found _ start end)
           (test.assert-true item.valid "invalid complete operand resolved")
@@ -193,10 +193,10 @@
         [_ false])
       "valid name remains complete in an unfinished form")
     (for [index (iterator.range 0 (array-length cases))]
-      (match (lsp.lsp-resolve-import-target-at
+      (match (lsp.lsp-resolve-import-target-at-ref
         (& (array-ref cases index))
         "__7525__/main.tl"
-        (svec.new)
+        (& (svec.new))
         8)
         [(Found _ start end)
           (test.assert-i64-eq start 8 "editor operand start")
@@ -233,10 +233,10 @@
             [_ false])
           "closed invalid name cannot be an editor prefix")
         (test.assert-true
-          (match (lsp.lsp-resolve-import-target-at
+          (match (lsp.lsp-resolve-import-target-at-ref
             (& text)
             "__7525__/main.tl"
-            (svec.new)
+            (& (svec.new))
             8)
             [(Missing) true]
             [_ false])
@@ -255,10 +255,10 @@
       (let
         [text : (& cases str) (& (array-ref cases index))]
         (test.assert-true
-          (match (lsp.lsp-resolve-import-target-at
+          (match (lsp.lsp-resolve-import-target-at-ref
             text
             "__7525__/main.tl"
-            (svec.new)
+            (& (svec.new))
             8)
             [(Missing) true]
             [_ false])

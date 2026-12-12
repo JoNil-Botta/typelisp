@@ -1685,7 +1685,10 @@
           (tc_core.tc-kind-message (TypeMismatch) "typecheck: operand mismatch"))
         (tc_core.tc-rich-error-one-secondary
           primary
-          (tc_core.tc-kind-message (TypeMismatch) "typecheck: operand mismatch")
+          (&
+            (tc_core.tc-kind-message
+              (TypeMismatch)
+              "typecheck: operand mismatch"))
           "keep the original brand"
           secondary
           "brand introduced here"))]

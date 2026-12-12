@@ -1,0 +1,10 @@
+{
+  "exit": 0,
+  "stderr_exact": "",
+  "message_count": 5,
+  "message_checks": [
+    {"jsonpath_id": 1, "raw_contains": "\"capabilities\":", "raw_not_contains": "\"error\":"},
+    {"raw_contains": "\"method\":\"window/logMessage\"", "raw_contains": "\"type\":2", "raw_contains": "maxErrors"},
+    {"raw_contains": "\"uri\":\"${{TMP_URI}}/main.tl\"", "raw_contains": "\"version\":1,\"kind\":\"compiler\",\"index\":99}", "raw_not_contains": "\"index\":100}", "raw_contains": "aborting after 100 errors; 5 later declarations were not checked"}
+  ]
+}

@@ -6,7 +6,7 @@
 ;; The source deliberately preserves f32 accumulation and horizontal-sum
 ;; intent. Scalar, AVX2, and AVX-512 TypeLisp modes must all pass the fixed
 ;; bit-pattern oracle; do not widen this case to f64.
-(import stdlib.io)
+(import stdlib.math)
 (import stdlib.vector)
 (import (vector.vector f32) as f32v)
 
@@ -92,9 +92,9 @@
           (set! repetition (+ repetition 1)))
         (if (and
           (=
-            (io.float-f32-bits (loads-scalar values-view count))
+            (math.f32-to-bits (loads-scalar values-view count))
             (loads-case-expected-bits case-id))
-          (= (io.float-f32-bits result) (loads-case-expected-bits case-id)))
+          (= (math.f32-to-bits result) (loads-case-expected-bits case-id)))
           unit
           (set! ok false))
         (set! case-id (+ case-id 1))))

@@ -2,8 +2,8 @@
 ;;
 ;; usage:
 ;;   diff-fuzzer <seed> [--mode <auto|arith|loops|borrow|arena|spmd|mixed|
-;;     closures|views|cleanup|enums|traps|generic|neg|neg-control>]
-;;   diff-fuzzer --batch <seed-start> <count> <out-dir> [classic|valid|neg|all]
+;;     closures|views|cleanup|enums|traps|generic|fill|neg|neg-control>]
+;;   diff-fuzzer --batch <seed-start> <count> <out-dir> [classic|valid|fill|neg|all]
 ;;
 ;; Emits valid, bounded, deterministic TypeLisp programs exercising arithmetic,
 ;; if/match, nested while/for with continue/break (including multi-latch loops),
@@ -14,8 +14,9 @@
 ;; function values), nested slice views with explicit (& view) weakening,
 ;; implicit cleanups (with across early-return/if/match/loop, let discharge),
 ;; SPMD foreach/spmd-reduce kernels, enums with owning payloads moved through
-;; match arms, runtime traps (division, shift count, bounds) and comptime-type
-;; template functions over owned and borrowed arguments.
+;; match arms, runtime traps (division, shift count, bounds), comptime-type
+;; template functions over owned and borrowed arguments, and counted fills of
+;; fresh vectors.
 ;;
 ;; The negative mode (`neg`) takes a valid arena or closures seed and injects
 ;; one probe function committing exactly one named ownership violation; the
@@ -1853,6 +1854,190 @@
     (emit-ln! g "  (let [n : i64 (array-length view)]")
     (emit-ln! g "    (if (> n 0) (array-ref view (- n 1)) 0)))")))
 
+;; ZERO-FILL in src/compiler_lower.tl: `fill` counts a fresh vector up with
+;; pushes. An exact zero fill (`fill.hit`) must lose its loop from -O1 up, and
+;; its mutation in one place (`fill.miss`) must behave like the loop it is. The
+;; storage comes from a rewound arena that held ones.
+(define (emit-profile-fill [g : (&mut g GenState)]) : unit
+  (let
+    [ty : i64 (gen-range! g 0 5)]
+    [miss : i64
+      (if (= (gen-range! g 0 2) 0)
+        -1
+        (gen-range! g 0 13))]
+    [type-name : String
+      (cond
+        [(= ty 0) "u8"]
+        [(= ty 1) "i32"]
+        [(= ty 2) "f32"]
+        [(= ty 3) "f64"]
+        [else "i64"])]
+    [zero : String
+      (str_cat.str-cat
+        (if (or (= ty 2) (= ty 3))
+          "(ann 0.0 : "
+          "(ann 0 : ")
+        (string.copy (& type-name))
+        ")")]
+    [one : String
+      (str_cat.str-cat "(cast 1 : " (string.copy (& type-name)) ")")]
+    [named? : bool (or (= miss 4) (= (gen-range! g 0 2) 0))]
+    [element : String
+      (cond
+        [(= miss 0)
+          (if (= ty 4)
+            "i"
+            (str_cat.str-cat "(cast i : " (string.copy (& type-name)) ")"))]
+        [(= miss 12) (string.copy (& one))]
+        [named? "z"]
+        [else (string.copy (& zero))])]
+    [counter : String
+      (if (= miss 1)
+        " [i : i64 1]"
+        " [i : i64 0]")]
+    [named : String
+      (str_cat.str-cat
+        " [z : "
+        (string.copy (& type-name))
+        " "
+        (string.copy (& zero))
+        "]"
+        (if (= miss 4)
+          (str_cat.str-cat
+            " [z : "
+            (string.copy (& type-name))
+            " "
+            (string.copy (& one))
+            "]")
+          ""))]
+    [push : String
+      (str_cat.str-cat
+        (if (= (gen-range! g 0 2) 0)
+          "(V.push! v "
+          "(V.push-ref! (&mut v) ")
+        element
+        ")")]
+    [loop : String
+      (str_cat.str-cat
+        (if (= miss 11)
+          "(set! i 1) "
+          "")
+        (if (= miss 3)
+          "(while (<= i n) "
+          "(while (< i n) ")
+        (string.copy (& push))
+        (cond
+          [(= miss 6) " (set! n (- n 1))"]
+          [(= miss 7) " (unsafe (ptr-write! p 3))"]
+          [(= miss 9) (str_cat.str-cat " " (string.copy (& push)))]
+          [else ""])
+        (if (= miss 2)
+          " (set! i (+ i 2)))"
+          " (set! i (+ i 1)))"))]
+    [after : String
+      (cond
+        [(= (gen-range! g 0 3) 0)
+          (str_cat.str-cat
+            " (V.set-ref! (&mut v) (- i 2) "
+            (string.copy (& one))
+            ")")]
+        [(= (gen-range! g 0 2) 0) " (set! i (+ i n)) (set! n (* n 3))"]
+        [else " (unsafe (ptr-write! (ptr-addr-of i) (+ i 5)))"])]
+    [body : String
+      (str_cat.str-cat
+        "(let [v : V.Vec (V.with-capacity n)]"
+        (cond
+          [(= miss 5) " [n : i64 2]"]
+          [(= miss 7) " [p : (MutPtr i64) (unsafe (ptr-addr-of n))]"]
+          [(= miss 8) " [side : i64 (bump! 1)]"]
+          [else ""])
+        (if (= (gen-range! g 0 2) 0)
+          (str_cat.str-cat named counter)
+          (str_cat.str-cat counter named))
+        (if (= miss 10)
+          " [i : i64 2] "
+          " ")
+        loop
+        after
+        " (+ (* i 1000003) (* n 8191) bumps (hash (& v))))")]
+    [wrap : i64 (gen-range! g 0 4)]
+    (set!
+      g.label
+      (if (< miss 0)
+        "fill.hit"
+        "fill.miss"))
+    (emit-ln! g "(import stdlib.arena)")
+    (emit-ln! g "(import stdlib.vector)")
+    (emit-ln!
+      g
+      (str_cat.str-cat
+        "(import (vector.vector "
+        (string.copy (& type-name))
+        (if (= (gen-range! g 0 2) 0)
+          " core) as V)"
+          ") as V)")))
+    (emit-report-helper g)
+    (emit-ln! g "(define bumps : i64 0)")
+    (emit-ln!
+      g
+      "(define (bump! [by : i64]) : i64 (set! bumps (+ bumps by)) bumps)")
+    (emit-ln! g "(define (hash [v : (& V.Vec)]) : i64")
+    (emit-ln!
+      g
+      "  (let [h : i64 (+ (V.len v) (* 1000 (V.capacity v)))] [j : i64 0]")
+    (emit-ln! g "    (while (< j (V.len v))")
+    (emit-ln!
+      g
+      (str_cat.str-cat
+        "      (set! h (bit-and (+ (* h 33) (cast (* 1 (cast (V.get v j "
+        (string.copy (& one))
+        ") : i64)) : i64)) 1099511627775))"))
+    (emit-ln! g "      (set! j (+ j 1)))")
+    (emit-ln! g "    h))")
+    (emit-ln! g "(define (fill [n : i64]) : i64")
+    (emit-ln!
+      g
+      (str_cat.str-cat
+        (cond
+          [(= wrap 0) "  (+ 1 "]
+          [(= wrap 1) "  (if (> n -100) "]
+          [(= wrap 2) "  (let [r : i64 "]
+          [else "  (begin "])
+        body
+        (cond [(= wrap 1) " 0))"] [(= wrap 2) "] (* r 3)))"] [else "))"])))
+    (emit-ln! g "(define (dirty [n : i64]) : i64")
+    (emit-ln! g "  (let [v : V.Vec (V.with-capacity n)] [i : i64 0]")
+    (emit-ln!
+      g
+      (str_cat.str-cat
+        "    (while (< i n) (V.push! v "
+        one
+        ") (set! i (+ i 1)))"))
+    (emit-ln! g "    (V.len (& v))))")
+    (emit-ln! g "(define (main) : i64")
+    (emit-ln!
+      g
+      "  (let [owner : arena.Arena (arena.make)] [out : i64 (fill 2)]")
+    (emit-ln!
+      g
+      (str_cat.str-cat
+        "    (for [n (array (ann 0 : i64) 1 -2 "
+        (string.int->string (gen-range! g 2 40))
+        " "
+        (string.int->string (gen-range! g 40 600))
+        ")]"))
+    (emit-ln! g "      (let [phase : arena.ArenaPhase (arena.phase owner)]")
+    (emit-ln! g "        (set! out (+ out (in-arena owner (dirty (+ n 16)))))")
+    (emit-ln! g "        (arena.rewind-safe! phase))")
+    (emit-ln! g "      (let [phase : arena.ArenaPhase (arena.phase owner)]")
+    (emit-ln!
+      g
+      "        (set! out (bit-and (+ (* out 31) (in-arena owner (fill n))) 1099511627775))")
+    (emit-ln! g "        (arena.rewind-safe! phase)))")
+    (emit-ln! g "    (arena.destroy-safe! owner)")
+    (emit-ln! g "    (report-out out bumps)")
+    (emit-ln! g "    (bit-and out 63)))")))
+
 ;; Emit one `[name : ty expr]` let binding line.
 (define (emit-bind!
   [g : (&mut g GenState)]
@@ -2538,14 +2723,17 @@
     (emit-mutant! (&mut g) (& plan) violate)
     g))
 
-(define profile-neg : i64
+(define profile-fill : i64
   12)
-(define profile-neg-control : i64
+(define profile-neg : i64
   13)
+(define profile-neg-control : i64
+  14)
 
 ;; `classic` keeps the original nine-profile seed mapping; `valid` cycles the
-;; twelve valid profiles; `neg` mutates every seed; `all` mutates every fourth
-;; seed and cycles the valid profiles over the rest.
+;; thirteen valid profiles; `fill` is one of them alone; `neg` mutates every
+;; seed; `all` mutates every fourth seed and cycles the valid profiles over the
+;; rest.
 (define (profile-for-campaign [seed : i64] [campaign : (& campaign str)]) : i64
   (let
     [s : i64
@@ -2553,12 +2741,13 @@
         (neg seed)
         seed)]
     (cond
-      [(string.eq campaign "valid") (% s 12)]
+      [(string.eq campaign "valid") (% s 13)]
+      [(string.eq campaign "fill") profile-fill]
       [(string.eq campaign "neg") profile-neg]
       [(string.eq campaign "all")
         (if (= (% s 4) 3)
           profile-neg
-          (% (- s (/ s 4)) 12))]
+          (% (- s (/ s 4)) 13))]
       [else (% s 9)])))
 
 (define (profile-for-seed [seed : i64] [mode : (& mode str)]) : i64
@@ -2575,6 +2764,7 @@
     [(string.eq mode "enums") 9]
     [(string.eq mode "traps") 10]
     [(string.eq mode "generic") 11]
+    [(string.eq mode "fill") profile-fill]
     [(string.eq mode "neg") profile-neg]
     [(string.eq mode "neg-control") profile-neg-control]
     [else (profile-for-campaign seed "classic")]))
@@ -2593,6 +2783,7 @@
     [(= profile 9) "enums"]
     [(= profile 10) "traps"]
     [(= profile 11) "generic"]
+    [(= profile profile-fill) "fill"]
     [else "neg"]))
 
 (define (generate-state [seed : i64] [profile : i64]) : GenState
@@ -2612,6 +2803,7 @@
         [(= profile 8) (emit-profile-cleanup (&mut g))]
         [(= profile 9) (emit-profile-enums (&mut g))]
         [(= profile 10) (emit-profile-traps (&mut g))]
+        [(= profile profile-fill) (emit-profile-fill (&mut g))]
         [else (emit-profile-generic (&mut g))])
       (when
         (= (string.string-length (& g.label)) 0)
@@ -2643,7 +2835,7 @@
 
 (define (usage) : i64
   (io.print-error
-    "usage:\n  diff-fuzzer <seed> [--mode <auto|arith|loops|borrow|arena|spmd|mixed|closures|views|cleanup|enums|traps|generic|neg|neg-control>]\n  diff-fuzzer --batch <seed-start> <count> <out-dir> [classic|valid|neg|all]\n")
+    "usage:\n  diff-fuzzer <seed> [--mode <auto|arith|loops|borrow|arena|spmd|mixed|closures|views|cleanup|enums|traps|generic|fill|neg|neg-control>]\n  diff-fuzzer --batch <seed-start> <count> <out-dir> [classic|valid|fill|neg|all]\n")
   2)
 
 (define (write-text [path : (& path str)] [text : (& text str)]) : unit
@@ -2729,6 +2921,7 @@
             (or
               (string.eq (& campaign) "classic")
               (string.eq (& campaign) "valid")
+              (string.eq (& campaign) "fill")
               (string.eq (& campaign) "neg")
               (string.eq (& campaign) "all")))
             (run-batch

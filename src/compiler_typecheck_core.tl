@@ -141211,7 +141211,8 @@
 ;; retained top-env spine or source tail. A layer already re-resolved at the
 ;; current resolution generation is skipped: most splices add only functions,
 ;; and signatures waiting for a later generated import would otherwise be
-;; re-resolved at every splice before it.
+;; re-resolved at every splice before it. Return the next head from the same
+;; snapshot so the walk need not copy each cache again to follow the chain.
 (define (tc-top-env-reresolve-cache-node!
   [ctx : TcContext]
   [env : (& TcTypeEnv)]
@@ -141220,6 +141221,10 @@
     [cache : TcTypeEnvCache
       (unsafe
         (ptr-read cache-ptr))]
+    [next-head : i64
+      (if cache.partial
+        cache.below
+        -1)]
     [ids : tc_i64_i64_map.Map cache.ids]
     [values : (__tl_dyn-array ast.AstType) cache.values]
     [sidecar : (__tl_dyn-array i64) cache.unsafe-flags]
@@ -141231,11 +141236,11 @@
     [generation : i64 tc-top-env-resolution-generation]
     [read-index : i64 0]
     [write-index : i64 0]
-    (when (= (array-ref sidecar stamp-slot) generation) (return count))
+    (when (= (array-ref sidecar stamp-slot) generation) (return next-head))
     (when
       (= count 0)
       (set! (array-ref sidecar stamp-slot) generation)
-      (return 0))
+      (return next-head))
     ;; Names and offsets compact toward opposite ends of the candidate
     ;; space. The leaf lists between them stay put. Each starts with its
     ;; exclusive end so a changed signature can reuse its own space.
@@ -141385,45 +141390,29 @@
           0)))
     (set! (array-ref sidecar capacity) write-index)
     (set! (array-ref sidecar stamp-slot) generation)
-    write-index))
+    next-head))
 
 (define (tc-top-env-reresolve-caches! [ctx : TcContext] [env : TcTypeEnv]) : unit
   (let
     [store-handle : i64 env.store]
     [head : i64 env.head]
-    [done : bool false]
-    (begin
-      (cfg
-        compile-profile
-        (compiler-tc-macro-profile-metric-add!
-          (tc-context-macro-state ctx)
-          tc-profile-splice-env-reresolve-calls
-          1))
-      ;; A batch of consecutive module markers can leave a small raw prefix.
-      ;; Skip it to the first explicit layer, then follow only partial `below`
-      ;; links, exactly like the lookup chain being invalidated.
-      (while (not done)
-        (cond
-          [(= head -1) (set! done true)]
-          [(>= head 0)
-            (set!
-              head
-              (tc-type-env-binding-parent-at
-                (tc-type-env-binding-ptr store-handle head)))]
-          [else
-            (let
-              [cache-ptr : (Ptr TcTypeEnvCache)
-                (unsafe
-                  (int->ptr
-                    (cast (tc-type-env-cache-index head) : u64)
-                    : (Ptr TcTypeEnvCache)))]
-              [cache : TcTypeEnvCache
-                (unsafe
-                  (ptr-read (ptr-cast cache-ptr : (Ptr TcTypeEnvCache))))]
-              (tc-top-env-reresolve-cache-node! ctx (& env) cache-ptr)
-              (if cache.partial
-                (set! head cache.below)
-                (set! done true)))])))))
+    (cfg
+      compile-profile
+      (compiler-tc-macro-profile-metric-add!
+        (tc-context-macro-state ctx)
+        tc-profile-splice-env-reresolve-calls
+        1))
+    ;; Consecutive module markers can leave raw bindings above the first layer.
+    (while (!= head -1)
+      (set!
+        head
+        (if (>= head 0)
+          (tc-type-env-binding-parent-at
+            (tc-type-env-binding-ptr store-handle head))
+          (tc-top-env-reresolve-cache-node!
+            ctx
+            (& env)
+            (tc-type-env-cache-ptr store-handle (tc-type-env-cache-index head))))))))
 
 (define (tc-extend-top-env-for-splice
   [ctx : TcContext]

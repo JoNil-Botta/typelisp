@@ -88052,9 +88052,171 @@
         -1)))
   (> (array-ref cache type) 0))
 
-;; Each half of the graph has occurrence indices followed by binder indices.
-;; The first tracks values, the second storage. Only actual stores move a
-;; value into storage, including stores through aliases of local aggregates.
+;; Children precede their parent in the store, but siblings need not be
+;; recorded in evaluation order. Lay out their subtrees in child order,
+;; committing each operation last. A loop's condition and body can both
+;; observe stores from a previous iteration, so process them as one group.
+;; Fall back to shared storage unless we have a single occurrence tree.
+(define (tc-selected-arena-order!
+  [store : (& store typed.TypedStore)]
+  [order : (&mut order (__tl_dyn-array i64))]
+  [loops : (&mut loops (__tl_dyn-array i64))]) : bool
+  (let
+    [count : i64 store.occurrence-count]
+    [sizes : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+    [ends : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+    (for [i (iterator.range 0 count)]
+      (let
+        [node : (& store typed.TypedOccurrence)
+          (& (array-ref store.occurrences i))]
+        [size : i64 1]
+        (for [at
+          (iterator.range
+            node.child-start
+            (+ node.child-start node.child-count))]
+          (+= size (array-ref sizes (array-ref store.children at).handle.index))
+          (when (> size count) (return false)))
+        (set! (array-ref sizes i) size)))
+    (unless (= (array-ref sizes (- count 1)) count) (return false))
+    (set! (array-ref ends (- count 1)) count)
+    (for [offset (iterator.range 0 count)]
+      (let
+        [i : i64 (- (- count 1) offset)]
+        [node : (& store typed.TypedOccurrence)
+          (& (array-ref store.occurrences i))]
+        [end : i64 (array-ref ends i)]
+        [at : i64 (- end (array-ref sizes i))]
+        (when (= end 0) (return false))
+        (set! (array-ref order (- end 1)) i)
+        (match (& node.operation)
+          [(typed.TypedOperation.While)
+            (when (= (array-ref loops at) 0) (set! (array-ref loops at) end))]
+          [_ unit])
+        (for [child
+          (iterator.range
+            node.child-start
+            (+ node.child-start node.child-count))]
+          (let
+            [id : i64 (array-ref store.children child).handle.index]
+            (+= at (array-ref sizes id))
+            (set! (array-ref ends id) at)))))
+    true))
+
+;; Local stores extend two histories: one for this field (0 for a whole
+;; write) and one for any part of the aggregate (-1). Each new node keeps
+;; earlier alternatives at joins without changing an earlier snapshot.
+(define (tc-selected-arena-extend!
+  [graph : (&mut graph global_effects.Graph)]
+  [latest : (&mut latest arena_store_nodes.Map)]
+  [key : (Tuple i64 i64)]
+  [version : i64]
+  [value : i64]) : unit
+  (let
+    [prior : i64 (arena_store_nodes.get-value-or latest key -1)]
+    (when (>= prior 0) (global_effects.add-call! graph version prior))
+    (global_effects.add-call! graph version value)
+    (arena_store_nodes.insert-ref! latest key version)))
+
+;; A direct store to an unaliased local reaches subsequent reads of the
+;; same field and of the whole value. In particular ReplacePlace's first
+;; child sees the pre-store version. The RHS contributes only on commit.
+(define (tc-selected-arena-local-stores!
+  [store : (& store typed.TypedStore)]
+  [graph : (&mut graph global_effects.Graph)]
+  [roots : (& roots (__tl_dyn-array i64))]
+  [fields : (& fields (__tl_dyn-array i64))]
+  [aliased : (& aliased (__tl_dyn-array i64))]
+  [local : (&mut local (__tl_dyn-array bool))]) : unit
+  (let
+    [base : i64 store.occurrence-count]
+    [storage : i64 (+ base store.binder-count)]
+    [version : i64 (* 2 storage)]
+    [latest : arena_store_nodes.Map (arena_store_nodes.with-capacity 0)]
+    [order : (__tl_dyn-array i64) (__tl_make-array i64 base)]
+    [loops : (__tl_dyn-array i64) (__tl_make-array i64 base)]
+    [start : i64 0]
+    (unless
+      (tc-selected-arena-order! store (&mut order) (&mut loops))
+      (return unit))
+    (while (< start base)
+      (let
+        [end : i64
+          (if (> (array-ref loops start) 0)
+            (array-ref loops start)
+            (+ start 1))]
+        ;; For a loop, join all writes before connecting any of its reads.
+        (for [at (iterator.range start end)]
+          (let
+            [i : i64 (array-ref order at)]
+            [node : (& store typed.TypedOccurrence)
+              (& (array-ref store.occurrences i))]
+            [place : i64
+              (match (& node.operation)
+                [(or (typed.TypedOperation.AssignPlace id)
+                     (typed.TypedOperation.ReplacePlace id))
+                  id.handle.index]
+                [_ -1])]
+            (when (< place 0) (continue))
+            (let
+              [root : i64 (array-ref roots place)]
+              [field : i64 (array-ref fields place)]
+              [value : i64
+                (array-ref store.children (+ node.child-start 1)).handle.index]
+              (unless
+                (and
+                  (>= field 0)
+                  (= (array-ref aliased (+ storage base root)) 0)
+                  (match (& (array-ref store.binders root).kind)
+                    [(typed.TypedBinderKind.Local) true]
+                    [_ false]))
+                (continue))
+              (set! (array-ref local i) true)
+              (tc-selected-arena-extend!
+                graph
+                (&mut latest)
+                (tuple root field)
+                version
+                value)
+              (tc-selected-arena-extend!
+                graph
+                (&mut latest)
+                (tuple root -1)
+                (+ version 1)
+                value)
+              (+= version 2))))
+        (for [at (iterator.range start end)]
+          (let
+            [i : i64 (array-ref order at)]
+            [field : i64 -1]
+            [root : i64
+              (match (& (array-ref store.occurrences i).operation)
+                [(typed.TypedOperation.FormPlace place)
+                  (set! field (array-ref fields place.handle.index))
+                  (array-ref roots place.handle.index)]
+                [(typed.TypedOperation.Read binder) binder.handle.index]
+                [_ -1])]
+            (when (< root 0) (continue))
+            (let
+              [part : i64
+                (if (> field 0)
+                  field
+                  -1)]
+              [last : i64
+                (arena_store_nodes.get-value-or (& latest) (tuple root part) -1)]
+              (when (>= last 0) (global_effects.add-call! graph i last))
+              (when
+                (> field 0)
+                (let
+                  [whole : i64
+                    (arena_store_nodes.get-value-or
+                      (& latest)
+                      (tuple root 0)
+                      -1)]
+                  (when (>= whole 0) (global_effects.add-call! graph i whole)))))))
+        (set! start end)))))
+
+;; Occurrence and binder values, then the same indices for shared storage,
+;; followed by two version nodes per direct local store.
 (define (tc-selected-arena-store-failure
   [ctx : TcContext]
   [store : (& store typed.TypedStore)]) : TcMaybeString
@@ -88067,6 +88229,7 @@
     [storage : i64 (+ base store.binder-count)]
     [loan : i64 1]
     [outside : i64 2]
+    [alias : i64 3]
     [stores : (__tl_dyn-array i64) (tc-selected-no-i64s)]
     ;; Borrowing and forwarding without a store need no graph.
     (for [i (iterator.range 0 base)]
@@ -88078,7 +88241,8 @@
           (tc-selected-i64s-push! (&mut stores) i))))
     (when (= (array-length stores) 0) (return TcMaybeString.No))
     (let
-      [graph : global_effects.Graph (global_effects.new (* 2 storage))]
+      [count : i64 (* 2 (+ storage (array-length stores)))]
+      [graph : global_effects.Graph (global_effects.new count)]
       [roots : (__tl_dyn-array i64) (__tl_make-array i64 store.place-count)]
       [fields : (__tl_dyn-array i64) (__tl_make-array i64 store.place-count)]
       [borrowed : (__tl_dyn-array i64) (__tl_make-array i64 store.binder-count)]
@@ -88116,17 +88280,29 @@
               [(typed.TypedPlaceKind.Projection parent projection)
                 (let
                   [field : i64 (array-ref fields parent.handle.index)]
+                  [root : i64 (array-ref roots parent.handle.index)]
+                  [kind : (& store typed.TypedProjectionKind)
+                    (&
+                      (array-ref store.projections projection.handle.index).kind)]
+                  ;; A field reached through indirection need not be local
+                  ;; even if the reference itself is held in a local.
+                  (match kind
+                    [(typed.TypedProjectionKind.Deref)
+                      (global_effects.add-write!
+                        (&mut graph)
+                        (+ storage base root)
+                        alias)]
+                    [_ unit])
                   (set!
                     (array-ref fields i)
                     (if (!= field 0)
                       field
-                      (match (&
-                        (array-ref store.projections projection.handle.index).kind)
+                      (match kind
                         [(typed.TypedProjectionKind.StructField _ ordinal)
                           (+ ordinal 1)]
                         [(typed.TypedProjectionKind.Deref) 0]
-                        [_ -1]))))
-                (array-ref roots parent.handle.index)])]
+                        [_ -1])))
+                  root)])]
           (set! (array-ref roots i) root)
           (when
             (and
@@ -88156,6 +88332,11 @@
           [type : i64 node.type.handle.index]
           [start : i64 node.child-start]
           [end : i64 (+ start node.child-count)]
+          ;; Mark storage in the same alias component as any mutable
+          ;; reference before adding the directed edges for stores.
+          (when
+            (tc-selected-mut-ref-type? store type)
+            (global_effects.add-write! (&mut graph) (+ storage i) alias))
           (match (& node.operation)
             [(typed.TypedOperation.FormPlace place)
               (let
@@ -88222,9 +88403,20 @@
                   (array-ref store.children at).handle.index
                   (tc-selected-mut-ref-type? store type)))])))
       (let
-        [external : (__tl_dyn-array i64) (__tl_make-array i64 (* 2 storage))]
+        [external : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+        [aliased : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+        [local : (__tl_dyn-array bool) (__tl_make-array bool base)]
         (global_effects.reach! (& graph) outside (&mut external))
+        (global_effects.reach! (& graph) alias (&mut aliased))
+        (tc-selected-arena-local-stores!
+          store
+          (&mut graph)
+          (& roots)
+          (& fields)
+          (& aliased)
+          (&mut local))
         (for [i (& stores)]
+          (when (array-ref local (deref i)) (continue))
           (let
             [node : (& store typed.TypedOccurrence)
               (& (array-ref store.occurrences (deref i)))]
@@ -88237,7 +88429,7 @@
             (global_effects.add-call! (&mut graph) (+ storage dest) value)
             (global_effects.add-call! (&mut graph) dest (+ storage dest))))
         (let
-          [loans : (__tl_dyn-array i64) (__tl_make-array i64 (* 2 storage))]
+          [loans : (__tl_dyn-array i64) (__tl_make-array i64 count)]
           (global_effects.reach! (& graph) loan (&mut loans))
           (for [i (& stores)]
             (let

@@ -30,6 +30,20 @@
   (home arena.Arena)
   (item Holder))
 
+;; The replacement becomes h.a only after the old handle is copied out.
+(define (save-old [a : arena.Arena]) : unit
+  (let
+    [h (Holder (mk) 1)]
+    [old (replace! h.a a)]
+    (set! saved old)))
+
+;; Only home receives the loan. The nested item remains independent.
+(define (save-item [a : arena.Arena]) : unit
+  (let
+    [table (Table (mk) (Holder (mk) 1))]
+    (set! table.home a)
+    (set! saved table.item.a)))
+
 (define (transfer [table : (&mut Table)]) : unit
   (in-arena
     table.home

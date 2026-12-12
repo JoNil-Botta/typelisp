@@ -7348,8 +7348,9 @@
         (ir.clone-compiler-ir-instr-seq (& instrs)))]
     [fold-fire-result : opt.OptBlockListPassResult
       (opt.optimize-block-list-for-function-pass
-        (profile_state.compiler-profile-state-metrics
-          (profile_state.compiler-profile-state-new))
+        (&
+          (profile_state.compiler-profile-state-metrics
+            (profile_state.compiler-profile-state-new)))
         (ast.ast-node-pool-reader-context-current)
         (ast.ast-node-pool-reader-type-segment-bases)
         8
@@ -7363,8 +7364,9 @@
              %2 = add %0, %1 : i64")))]
     [fold-noop-result : opt.OptBlockListPassResult
       (opt.optimize-block-list-for-function-pass
-        (profile_state.compiler-profile-state-metrics
-          (profile_state.compiler-profile-state-new))
+        (&
+          (profile_state.compiler-profile-state-metrics
+            (profile_state.compiler-profile-state-new)))
         (ast.ast-node-pool-reader-context-current)
         (ast.ast-node-pool-reader-type-segment-bases)
         1
@@ -37071,8 +37073,7 @@
     [(No) false]
     [(Some loop)
       (let
-        [walked-blocks : ir.CompilerIrBlockList
-          (opt.opt-natural-loop-body-blocks loop)]
+        [walked-blocks (opt.opt-natural-loop-body-blocks loop)]
         (opt-block-list-label-at?
           (ir.compiler-ir-block-list-view walked-blocks)
           index
@@ -39227,11 +39228,10 @@
     (match (opt_natural_loop_vec.view loops)
       [(slice loop)
         (let
-          [body : ir.CompilerIrBlockList
-            (opt.opt-natural-loop-body-blocks loop)]
+          [body (opt.opt-natural-loop-body-blocks loop)]
           [body-instrs : i64 (ir.compiler-ir-block-list-instruction-count body)]
           [defs : (__tl_dyn-array i64)
-            (opt.opt-licm-loop-def-rows (& body) body-instrs)]
+            (opt.opt-licm-loop-def-rows body body-instrs)]
           (test.assert-true
             (opt.opt-used-array-contains (& defs) 14)
             "LICM def rows grow to include an address-taken local")
@@ -51576,10 +51576,9 @@ exit:
     [sources : opt.OptValueSources
       (opt.opt-gvn-sources-blocks
         blocks
-        (&
-          (opt.opt-gvn-sources-params
-            (& (opt-flag-facts-test-params))
-            (opt.opt-value-sources-new))))]
+        (opt.opt-gvn-sources-params
+          (& (opt-flag-facts-test-params))
+          (opt.opt-value-sources-new)))]
     ;; cvp_range's half: dominated re-tests only.
     [branches : ir.CompilerIrBlockList
       (match (opt.opt-cvp-range-blocks-with-context
@@ -58815,10 +58814,8 @@ exit:
   (let
     [left-labels : opt.OptLabelSet (opt.opt-natural-loop-body left)]
     [right-labels : opt.OptLabelSet (opt.opt-natural-loop-body right)]
-    [left-blocks : ir.CompilerIrBlockList
-      (opt.opt-natural-loop-body-blocks left)]
-    [right-blocks : ir.CompilerIrBlockList
-      (opt.opt-natural-loop-body-blocks right)]
+    [left-blocks (opt.opt-natural-loop-body-blocks left)]
+    [right-blocks (opt.opt-natural-loop-body-blocks right)]
     [left-seq (ir.compiler-ir-block-list-view left-blocks)]
     [right-seq (ir.compiler-ir-block-list-view right-blocks)]
     [same : bool
@@ -68394,9 +68391,7 @@ done:
   [func : ir.CompilerIrFunction]) : ir.CompilerIrFunction
   (let
     [snapshot : ir.CompilerIrFunction
-      (opt.opt-global-snapshot-entry-function
-        (owned_view.compiler-owned-reference-shared-view summaries)
-        func)]
+      (opt.opt-global-snapshot-entry-function summaries func)]
     (opt.opt-global-entry-loads summaries snapshot)))
 
 (define (opt-gc-test-pressure-run [symbols : OptGcTestSymbols] [live-ins : i64]) : ir.CompilerIrFunction
@@ -74523,7 +74518,7 @@ done:
     [input (irt.func body)]
     [output
       (opt.opt-global-snapshot-entry-function
-        (opt.opt-program-summaries-empty-for priced?)
+        (& (opt.opt-program-summaries-empty-for priced?))
         (ir.clone-compiler-ir-function (& input)))]
     (opt.opt-function-eq
       (ast.ast-node-pool-reader-type-segment-bases)
@@ -74592,7 +74587,7 @@ done:
          }")]
     [after
       (opt.opt-global-snapshot-entry-function
-        (opt.opt-program-summaries-empty)
+        (& (opt.opt-program-summaries-empty))
         before)]
     [expected
       (irt.func
@@ -74667,7 +74662,7 @@ done:
         [expected (irt.func (string.copy (& case.after)))]
         [actual
           (opt.opt-global-snapshot-entry-function
-            (opt.opt-program-summaries-empty)
+            (& (opt.opt-program-summaries-empty))
             input)]
         (test.assert-true
           (opt.opt-function-eq
@@ -79222,8 +79217,9 @@ done:
 (test
   cse-tables-do-not-cross-a-fallthrough-block
   (match (opt.optimize-block-list-for-function-pass
-    (profile_state.compiler-profile-state-metrics
-      (profile_state.compiler-profile-state-new))
+    (&
+      (profile_state.compiler-profile-state-metrics
+        (profile_state.compiler-profile-state-new)))
     (ast.ast-node-pool-reader-context-current)
     (ast.ast-node-pool-reader-type-segment-bases)
     8
@@ -79435,9 +79431,9 @@ done:
       (opt.opt-expr-key-hash bases (& b))
       (opt.opt-expr-key-hash bases (& c))
       "all three share one bucket")
-    (set! table (opt.opt-expr-table-add bases (& table) (& a) 11))
-    (set! table (opt.opt-expr-table-add bases (& table) (& b) 22))
-    (set! table (opt.opt-expr-table-add bases (& table) (& c) 33))
+    (set! table (opt.opt-expr-table-add bases table (& a) 11))
+    (set! table (opt.opt-expr-table-add bases table (& b) 22))
+    (set! table (opt.opt-expr-table-add bases table (& c) 33))
     (test.assert-i64-eq
       (opt-cse-table-result bases (& table) (& a))
       11
@@ -79450,7 +79446,7 @@ done:
       (opt-cse-table-result bases (& table) (& c))
       33
       "collision lookup checks the head key")
-    (set! table (opt.opt-expr-invalidate-var (& table) 22))
+    (set! table (opt.opt-expr-invalidate-var table 22))
     (test.assert-i64-eq
       (opt-cse-table-result bases (& table) (& b))
       -1
@@ -79459,7 +79455,7 @@ done:
       (opt-cse-table-result bases (& table) (& a))
       11
       "unlinking the middle preserves its successor")
-    (set! table (opt.opt-expr-invalidate-var (& table) 11))
+    (set! table (opt.opt-expr-invalidate-var table 11))
     (test.assert-i64-eq
       (opt-cse-table-result bases (& table) (& a))
       -1
@@ -79468,21 +79464,21 @@ done:
       (opt-cse-table-result bases (& table) (& c))
       33
       "removing that successor preserves the live head")
-    (set! table (opt.opt-expr-table-add bases (& table) (& b) 44))
+    (set! table (opt.opt-expr-table-add bases table (& b) 44))
     (test.assert-i64-eq
       (opt-cse-table-result bases (& table) (& a))
       -1
       "a removed successor stays absent when a second live key restores indexed lookup")
-    (set! table (opt.opt-expr-table-clear (& table)))
-    (set! table (opt.opt-expr-table-add bases (& table) (& a) 11))
-    (set! table (opt.opt-expr-table-add bases (& table) (& c) 33))
+    (set! table (opt.opt-expr-table-clear table))
+    (set! table (opt.opt-expr-table-add bases table (& a) 11))
+    (set! table (opt.opt-expr-table-add bases table (& c) 33))
     (test.assert-i64-eq
       (opt-cse-table-result bases (& table) (& b))
       -1
       "a prior generation cannot leak a missing colliding key into the new index")
-    (set! table (opt.opt-expr-table-add bases (& table) (& b) 22))
-    (set! table (opt.opt-expr-invalidate-var (& table) 22))
-    (set! table (opt.opt-expr-invalidate-var (& table) 33))
+    (set! table (opt.opt-expr-table-add bases table (& b) 22))
+    (set! table (opt.opt-expr-invalidate-var table 22))
+    (set! table (opt.opt-expr-invalidate-var table 33))
     (test.assert-i64-eq
       (opt-cse-table-result bases (& table) (& c))
       -1
@@ -79491,12 +79487,12 @@ done:
       (opt-cse-table-result bases (& table) (& a))
       11
       "unlinking the head advances the bucket")
-    (set! table (opt.opt-expr-table-add bases (& table) (& b) 44))
+    (set! table (opt.opt-expr-table-add bases table (& b) 44))
     (test.assert-i64-eq
       (opt-cse-table-result bases (& table) (& c))
       -1
       "a removed head stays absent when indexed lookup resumes")
-    (set! table (opt.opt-expr-invalidate-var (& table) 11))
+    (set! table (opt.opt-expr-invalidate-var table 11))
     (test.assert-i64-eq
       (opt-cse-table-result bases (& table) (& a))
       -1
@@ -79505,13 +79501,13 @@ done:
       (opt-cse-table-result bases (& table) (& b))
       44
       "unlinking the tail preserves a reinserted key")
-    (set! table (opt.opt-expr-invalidate-var (& table) 44))
+    (set! table (opt.opt-expr-invalidate-var table 44))
     (test.assert-i64-eq
       (opt-cse-table-result bases (& table) (& b))
       -1
       "the last removal empties the bucket")
-    (set! table (opt.opt-expr-table-clear (& table)))
-    (set! table (opt.opt-expr-table-add bases (& table) (& a) 0))
+    (set! table (opt.opt-expr-table-clear table))
+    (set! table (opt.opt-expr-table-add bases table (& a) 0))
     (test.assert-i64-eq
       (opt-cse-table-result bases (& table) (& a))
       0
@@ -79533,14 +79529,14 @@ done:
       (opt-cse-table-result bases (& table) (& missing))
       -1
       "empty lookup misses")
-    (set! table (opt.opt-expr-invalidate-var (& table) 7))
-    (set! table (opt.opt-expr-table-clear (& table)))
+    (set! table (opt.opt-expr-invalidate-var table 7))
+    (set! table (opt.opt-expr-table-clear table))
     (test.assert-i64-eq
       (opt-cse-table-index-capacity (& table))
       0
       "invalidation and clear leave a never-used table unallocated")
-    (set! table (opt.opt-expr-table-add bases (& table) (& missing) 7))
-    (set! table (opt.opt-expr-invalidate-var (& table) 7))
+    (set! table (opt.opt-expr-table-add bases table (& missing) 7))
+    (set! table (opt.opt-expr-invalidate-var table 7))
     (for [index (iterator.range 0 65)]
       (let
         [key : opt.OptExprKey
@@ -79549,7 +79545,7 @@ done:
               "%0 = add %1000000000, "
               (string.int->string index)
               " : i64"))]
-        (set! table (opt.opt-expr-table-add bases (& table) (& key) index))))
+        (set! table (opt.opt-expr-table-add bases table (& key) index))))
     (for [index (iterator.range 0 65)]
       (let
         [key : opt.OptExprKey
@@ -79570,7 +79566,7 @@ done:
     (test.assert-true
       (<= grown-capacity 512)
       "index size follows entry count rather than the sparse operand ID")
-    (set! table (opt.opt-expr-table-clear (& table)))
+    (set! table (opt.opt-expr-table-clear table))
     (test.assert-i64-eq
       (opt-cse-table-index-capacity (& table))
       grown-capacity
@@ -79579,7 +79575,7 @@ done:
       (opt-cse-table-result bases (& table) (& missing))
       -1
       "a cleared index contains no earlier key")
-    (set! table (opt.opt-expr-table-add bases (& table) (& missing) 7))
+    (set! table (opt.opt-expr-table-add bases table (& missing) 7))
     (test.assert-i64-eq
       (opt-cse-table-result bases (& table) (& missing))
       7
@@ -79596,15 +79592,11 @@ done:
     [key : opt.OptExprKey (opt-cse-table-key "%0 = add %7, 2 : i64")]
     [current-collision : opt.OptExprKey
       (opt-cse-table-key "%0 = add %7, 2147483649 : i64")]
-    (set! table (opt.opt-expr-table-add bases (& table) (& retired) 9))
-    (set!
-      table
-      (opt.opt-expr-table-add bases (& table) (& retired-collision) 10))
-    (set! table (opt.opt-expr-table-clear (& table)))
-    (set! table (opt.opt-expr-table-add bases (& table) (& key) 11))
-    (set!
-      table
-      (opt.opt-expr-table-add bases (& table) (& current-collision) 12))
+    (set! table (opt.opt-expr-table-add bases table (& retired) 9))
+    (set! table (opt.opt-expr-table-add bases table (& retired-collision) 10))
+    (set! table (opt.opt-expr-table-clear table))
+    (set! table (opt.opt-expr-table-add bases table (& key) 11))
+    (set! table (opt.opt-expr-table-add bases table (& current-collision) 12))
     (match (owned_view.compiler-owned-reference-shared-view (& table))
       [(Empty)
         (test.assert-true false "the populated rollover fixture has storage")]
@@ -79629,7 +79621,7 @@ done:
       (opt-cse-table-result bases (& table) (& key))
       11
       "the last generation still owns its key")
-    (set! table (opt.opt-expr-table-clear (& table)))
+    (set! table (opt.opt-expr-table-clear table))
     (match (owned_view.compiler-owned-reference-shared-view (& table))
       [(Empty)
         (test.assert-true false "clear retains the rollover fixture storage")]
@@ -79652,7 +79644,7 @@ done:
       (opt-cse-table-result bases (& table) (& key))
       -1
       "rollover retires every old bucket")
-    (set! table (opt.opt-expr-table-add bases (& table) (& key) 0))
+    (set! table (opt.opt-expr-table-add bases table (& key) 0))
     (test.assert-i64-eq
       (opt-cse-table-result bases (& table) (& key))
       0
@@ -98094,8 +98086,8 @@ i0.cont:
         [(No) -1]
         [(Some loop)
           (let
-            [body : opt.OptLoopBody (opt.opt-natural-loop-body-info loop)]
-            (opt.opt-bg-loop-exit-count (& blocks) (& context.index) (& body)))]))))
+            [body (opt.opt-natural-loop-body-info loop)]
+            (opt.opt-bg-loop-exit-count (& blocks) (& context.index) body))]))))
 
 (test
   bounds-group-exit-count-skips-runtime-abort
@@ -104495,15 +104487,15 @@ i0.cont:
     [(No) false]
     [(Some _)
       (let
-        [bb : ir.CompilerIrBlockList (opt.opt-natural-loop-body-blocks loop)]
-        [ldefs : (__tl_dyn-array i64) (opt.opt-licm-loop-def-rows (& bb) frame)]
+        [bb (opt.opt-natural-loop-body-blocks loop)]
+        [ldefs : (__tl_dyn-array i64) (opt.opt-licm-loop-def-rows bb frame)]
         (or
           (opt.opt-blocks-any-borrowed?
             bb
             opt.opt-licm-seed-instr?
             late?
             (& ldefs))
-          (and gprom? (opt.opt-licm-body-has-global-reference? (& bb)))))]))
+          (and gprom? (opt.opt-licm-body-has-global-reference? bb))))]))
 
 (define (opt-licm-loops-may-change?
   [frame : i64]

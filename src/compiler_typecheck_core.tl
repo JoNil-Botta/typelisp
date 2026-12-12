@@ -116287,10 +116287,11 @@
         (match (ast.ast-decl-unwrapped (& decl))
           [(Module name) (set! module-id name)]
           [(Import _ (Spec (Module) _ (Some target) (Some alias) _))
+            ;; The loader can force a lazy import from a nested module in
+            ;; the entry macro's file. The file provenance bounds this
+            ;; fallback, while ordinary aliases stay in their own module.
             (when
-              (and
-                (csym.compiler-symbol-root-module-id? module-id)
-                (!= alias cbi.compiler-builtin-id-fix-empty))
+              (!= alias cbi.compiler-builtin-id-fix-empty)
               (let
                 [path (ast.ast-decl-path-list-provenance-id paths index -1)]
                 (when

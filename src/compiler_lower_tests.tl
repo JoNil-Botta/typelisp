@@ -14576,16 +14576,10 @@
           (lower.lower-name-env-lookup-symbol-id base source-id -1)
           base-symbol-id)
         (=
-          (lower.lower-name-env-lookup-symbol-id
-            (lower.lower-global-shared-view child)
-            source-id
-            -1)
+          (lower.lower-name-env-lookup-symbol-id child source-id -1)
           child-symbol-id)
         (=
-          (lower.lower-name-env-lookup-symbol-id
-            (lower.lower-global-shared-view sibling)
-            source-id
-            -1)
+          (lower.lower-name-env-lookup-symbol-id sibling source-id -1)
           base-symbol-id)
         (=
           (lower.lower-name-env-lookup-symbol-id grown source-id -1)
@@ -14594,10 +14588,7 @@
           (lower.lower-name-env-lookup-symbol-id sibling sibling-id -1)
           sibling-symbol-id)
         (=
-          (lower.lower-name-env-lookup-symbol-id
-            (lower.lower-global-shared-view copied)
-            source-id
-            -1)
+          (lower.lower-name-env-lookup-symbol-id copied source-id -1)
           child-symbol-id)
         (=
           (lower.lower-name-env-lookup-symbol-id copy-branch source-id -1)
@@ -14666,7 +14657,9 @@
             (ptr->int (ptr-cast (__tl_array-data before.slots) : (Ptr i64))))
           : i64)]
       (lower.lower-alias-overlay-reset! state)
-      (lower.lower-alias-overlay-seed-from-env! state Nil)
+      (lower.lower-alias-overlay-seed-from-env!
+        state
+        (& lower.LowerNameEnv.Nil))
       (let
         [after : lower_i64_i64_map.Map
           (lower.compiler-lower-state-alias-overlay-ids state)]
@@ -14706,9 +14699,7 @@
         source-id
         symbol-id
         (lower.lower-name-env-bind-logical-symbol-id -1 -1 symbol-id Nil))]
-    (lower.lower-alias-overlay-seed-from-env!
-      state
-      (lower.lower-global-shared-view names))
+    (lower.lower-alias-overlay-seed-from-env! state names)
     (let
       [degraded : bool
         (not (lower.compiler-lower-state-alias-overlay-valid state))]
@@ -16743,16 +16734,10 @@
           alias)]
       (and
         (=
-          (lower.lower-name-env-lookup-logical-id
-            (lower.lower-global-shared-view aliased)
-            alias-key
-            -1)
+          (lower.lower-name-env-lookup-logical-id aliased alias-key -1)
           target-key)
         (=
-          (lower.lower-name-env-lookup-symbol-id
-            (lower.lower-global-shared-view aliased)
-            alias-key
-            -1)
+          (lower.lower-name-env-lookup-symbol-id aliased alias-key -1)
           symbol-id)
         (=
           (lower.lower-name-env-lookup-symbol-id aliased target-key -1)
@@ -17527,11 +17512,7 @@
             left-names)))
       (let
         [_left-env-hit : i64
-          (lower.lower-name-env-lookup-symbol-id-profile
-            left
-            (lower.lower-global-shared-view left-names)
-            0
-            -1)]
+          (lower.lower-name-env-lookup-symbol-id-profile left left-names 0 -1)]
         [_copy : lower.LowerNameEnv
           (lower.lower-name-env-materialize-two-profile
             left
@@ -17561,11 +17542,7 @@
         [right-names : lower.LowerNameEnv
           (lower.lower-name-env-bind-ids-profile right 0 0 0 Nil)]
         [_right-env-hit : i64
-          (lower.lower-name-env-lookup-symbol-id-profile
-            right
-            (lower.lower-global-shared-view right-names)
-            0
-            -1)]
+          (lower.lower-name-env-lookup-symbol-id-profile right right-names 0 -1)]
         [right-cache : lower.LowerNameCache
           (lower.lower-name-cache-from-env right right-names)]
         [_right-name-miss : i64

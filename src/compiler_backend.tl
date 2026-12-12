@@ -8563,7 +8563,7 @@
             target
             convention
             name
-            (be_state.compiler-backend-state-library-object?
+            (be_state.compiler-backend-state-external-runtime?
               program-index.backend-state)
             instr-diag)
             [(Ok inline-asm)
@@ -29287,6 +29287,15 @@ tl_shared_object_init:
         (& collections.references)
         externs
         emit-entry)]
+    [runtime-member? : bool
+      (be_state.compiler-backend-state-select-runtime-member!
+        program-index.backend-state
+        (and
+          emit-entry
+          target-policy.linux
+          (not (or crt-entry target-policy.shared-object))
+          (runtime_common.compiler-backend-runtime-default?
+            (& runtime-features))))]
     (begin
       (cfg
         compile-profile
@@ -29342,6 +29351,7 @@ tl_shared_object_init:
             uses-f32-neg
             globals-buf
             emit-entry
+            runtime-member?
             crt-entry)]
         [prefix-buf : text_buf.TextBuf
           (text_buf.append
@@ -29498,7 +29508,7 @@ tl_shared_object_init:
                               (str_cat.str-cat
                                 (be_scalar.compiler-backend-copy-thunk-text
                                   program-index)
-                                (if emit-entry
+                                (if (and emit-entry (not runtime-member?))
                                   (be_data.compiler-backend-runtime-functions-for-target
                                     target
                                     runtime-features

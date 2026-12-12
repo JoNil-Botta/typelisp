@@ -7,7 +7,6 @@
 (import compiler_backend_div_magic as be_div)
 (import compiler_backend_operands as bo)
 (import compiler_backend_program_facts as bf)
-(import compiler_backend_runtime_common as brc)
 (import compiler_backend_scalar as bsc)
 (import compiler_backend_state as bs)
 (import compiler_builtin_ids as cbi)
@@ -4239,8 +4238,7 @@
               (store-var! b ctx dst r-rax))]
           [else true])))))
 
-;; `call .L_tl_alloc<size>` (public `tl_alloc<size>` in a library object):
-;; the argument-free bump stub legacy calls outside loop blocks.
+;; Target the same argument-free bump stub as the textual emitter.
 (define (lower-fast-alloc!
   [b : (&mut mo.MirFnBuilder)]
   [ctx : (& c LeafCtx)]
@@ -4249,10 +4247,7 @@
   [dst : i64]
   [size : i64]) : bool
   (let
-    [sym : String
-      (brc.compiler-backend-runtime-fast-alloc-label
-        size
-        (bs.compiler-backend-state-library-object? pi.backend-state))]
+    [sym : String (bc.compiler-backend-fast-alloc-symbol pi.backend-state size)]
     (note-callee-ipra! ctx clob (& sym))
     (br! b mo.mir-op-call-sym 0 (mo.mir-fn-builder-intern-sym! b (& sym)))
     (if (reg-skip? (array-ref ctx.regs dst))

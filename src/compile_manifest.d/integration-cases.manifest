@@ -43,7 +43,7 @@ not-contains|tl_string_to_int:
 not-contains|call tl_string_to_int
 not-contains|tl_hash_string:
 not-contains|call tl_hash_string
-contains|call tl_alloc
+contains|call _tl_string_append
 end
 
 case|integration_nested_eval|tests/integration/nested_eval.tl|assembly|present|direct

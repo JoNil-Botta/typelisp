@@ -11,6 +11,7 @@
 (import stdlib.text_buf)
 (import stdlib.text_buf_borrowed)
 (import stdlib.vector)
+(import (vector.vector i64 core) as boundaries)
 (import compiler_intern as ci)
 (import stdlib.arena)
 (import stdlib.hashmap)
@@ -6196,7 +6197,7 @@
   (stack-lea-cands (__tl_dyn-array i64))
   (stack-lea-cand-len i64)
   (cache-tokens bool)
-  (sweep-boundaries (__tl_dyn-array i64))
+  (sweep-boundaries boundaries.Vec)
   (frames frame.Facts)
   ;; RMW-2 fast filter: destination register of the immediately preceding
   ;; pushed `movq MEM, %reg` load (-1 if prev was not a movq load, -2 if
@@ -6230,26 +6231,24 @@
   [walk : CompilerBackendPeepholeWalkState]) : be_state.CompilerBackendPeepholeLineVec
   (compiler-backend-peephole-records-publish!
     (be_state.compiler-backend-global-shared-view walk))
-  (let
-    [bound-len (array-length walk.sweep-boundaries)]
-    (be_state.CompilerBackendPeepholeLineVec
-      walk.lines
-      walk.live
-      walk.len
-      walk.rmw-cands
-      walk.rmw-cand-len
-      walk.abort-cands
-      walk.abort-cand-len
-      walk.close-cands
-      walk.close-cand-len
-      walk.edge-cands
-      walk.edge-cand-len
-      walk.probe-cands
-      walk.probe-cand-len
-      walk.stack-lea-cands
-      walk.stack-lea-cand-len
-      walk.sweep-boundaries
-      bound-len)))
+  (be_state.CompilerBackendPeepholeLineVec
+    walk.lines
+    walk.live
+    walk.len
+    walk.rmw-cands
+    walk.rmw-cand-len
+    walk.abort-cands
+    walk.abort-cand-len
+    walk.close-cands
+    walk.close-cand-len
+    walk.edge-cands
+    walk.edge-cand-len
+    walk.probe-cands
+    walk.probe-cand-len
+    walk.stack-lea-cands
+    walk.stack-lea-cand-len
+    walk.sweep-boundaries.slots
+    walk.sweep-boundaries.len))
 
 (define (compiler-backend-peephole-records-state-grow!
   [stream : be_state.CompilerBackendStreamState]) : unit
@@ -6934,7 +6933,7 @@
           (&mut walk.frames)
           (&mut walk.live)
           (be_state.CompilerBackendState walk.backend-state-address))
-        (__tl_array-push! walk.sweep-boundaries index))
+        (boundaries.push-ref! (&mut walk.sweep-boundaries) index))
       (when
         (=
           (bit-and rec-meta compiler-backend-peephole-record-kind-mask)
@@ -22907,7 +22906,7 @@
         (__tl_make-array i64 0)
         0
         (be_state.compiler-backend-state-tail-merging-enabled? backend-state)
-        (__tl_make-array i64 0)
+        (boundaries.new)
         (frame.new
           stream.address
           (unsafe
@@ -27981,7 +27980,7 @@ k:
         (__tl_make-array i64 0)
         0
         false
-        (__tl_make-array i64 0)
+        (boundaries.new)
         (frame.new 0 0)
         (- 0 1))]
     [cs : CarrySafeScan

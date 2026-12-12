@@ -23,46 +23,71 @@
     [bs
       (state.compiler-backend-state-new
         (intern.intern-compat-state-capture-active))]
-    [program
-      (irt.program
-        "function @direct() -> i64 vars 0 {
+    [functions (ir.compiler-ir-function-builder-with-capacity 3)]
+    (ir.compiler-ir-function-builder-push!
+      (&mut functions)
+      (irt.func "function @direct() -> i64 vars 0 {
 entry:
   return 7
-}
-
-function @count() -> i64 vars 1 {
+}"))
+    (ir.compiler-ir-function-builder-push!
+      (&mut functions)
+      (irt.func
+        "function @count() -> i64 vars 1 {
 entry:
   %0 = entry_argc
   return %0
-}
-
-function @main() -> i64 vars 2 {
-entry:
-  %0 = call direct() : i64
+}"))
+    ;; Entry validation requires the parser's builtin ID for main.
+    (ir.compiler-ir-function-builder-push!
+      (&mut functions)
+      (Function
+        builtins.compiler-builtin-id-fix-main
+        (ir.compiler-ir-param-seq-empty)
+        (I64)
+        2
+        (ir.compiler-ir-blocks
+          (ir.CompilerIrBlock.Block
+            (ir.compiler-ir-label "entry")
+            (irt.instrs
+              "%0 = call direct() : i64
   %1 = call count() : i64
-  return %1
-}")]
+  return %1")))
+        Ordinary
+        false))
     (state.compiler-backend-state-set-opt-level! bs 1)
     (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
       bs
       (ast.ast-node-pool-reader-context-current)
-      program
+      (Program
+        (ir.compiler-ir-global-seq-empty)
+        (ir.compiler-ir-function-builder-to-seq functions)
+        (ir.compiler-ir-extern-seq-empty)
+        (ir.CompilerIrReturnStorageAuthority.None))
       (state.CompilerBackendTarget.Linux)
       (state.CompilerBackendMode.Scalar)
       (ir.compiler-source-spans-empty)
-      false
+      true
       false
       (profile.compiler-profile-state-new))
       [(Ok u)
         (test.assert-true
           (and
-            (> (mir.mir-object-unit-function-count (& u)) 0)
+            (= (mir.mir-object-unit-function-count (& u)) 1)
             (not (string.contains (& u.legacy-asm) "_tl_direct:"))
+            (string.contains (& u.legacy-asm) "_tl_start:")
+            (string.contains (& u.legacy-asm) "    call main\n"))
+          "the executable tail calls main alongside a direct MIR leaf")
+        (test.assert-true
+          (and
             (string.contains (& u.legacy-asm) "_tl_count:")
             (string.contains
               (& u.legacy-asm)
-              "movq __tl_argc(%rip), %r11\n    movq %r11, %rax\n    ret")
-            (not (string.contains (& u.legacy-asm) "movq %r11, -8(%rsp)")))
+              "movq .L_tl_argc(%rip), %r11\n    movq %r11, %rax\n    ret\n    .size _tl_count")
+            (not
+              (string.contains
+                (& u.legacy-asm)
+                "movq .L_tl_argc(%rip), %r11\n    movq %r11, -8(%rsp)")))
           "the mixed sink resolves the fallback's dead stack home")]
       [(Err _) (test.assert-true false "mixed MIR emission failed")])))
 
@@ -177,6 +202,41 @@ last:
           (not (string.contains (& output) "$7,"))
           (string.contains (& output) "$8,"))
         "push reads before the adjustment, pop after, and both wide spans protect their last word"))))
+
+;; A Win64 frame beyond the bitmap limit uses exact read intervals. The
+;; unaligned loads touch just one byte of each last protected slot.
+(test
+  backend-frame-stores-win64-wide-reads
+  (builtins.compiler-builtin-initialize-for-parse!)
+  (let
+    [output
+      (fixtures.compiler-backend-peephole-test-win64-asm
+        "wide"
+        320032
+        40000
+        0
+        0
+        0
+        "wide:
+    pushq %rbp
+    movq %rsp, %rbp
+    subq $320032, %rsp
+    movq $11, 104(%rsp)
+    movq $12, 112(%rsp)
+    movq $13, 144(%rsp)
+    movq $14, 152(%rsp)
+    vmovdqu64 41(%rsp), %zmm0
+    movdqu 129(%rsp), %xmm1
+    leave
+    ret
+")]
+    (test.assert-true
+      (and
+        (string.contains (& output) "$11,")
+        (not (string.contains (& output) "$12,"))
+        (string.contains (& output) "$13,")
+        (not (string.contains (& output) "$14,")))
+      "only the overlapping slots survive the Win64 interval fallback")))
 
 (test
   backend-frame-stores-cursor-survives-batch-rewind

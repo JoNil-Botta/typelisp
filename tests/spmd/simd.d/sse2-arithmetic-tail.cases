@@ -1,0 +1,93 @@
+target -
+opt 2
+
+case sse2-arithmetic-tail
+source tests/spmd/sse2_arithmetic_tail.tl
+mode sse2
+in fn _tl_sse2_arithmetic_tail_difference
+contains addps
+contains subps
+contains addss
+contains subss
+contains foreach_tail_body
+not-contains foreach_tail_mask
+in fn _tl_sse2_arithmetic_tail_product
+contains mulpd
+contains mulsd
+contains foreach_tail_body
+not-contains foreach_tail_mask
+in fn _tl_sse2_arithmetic_tail_pair_product
+contains mulps
+contains mulss
+contains foreach_tail_body
+not-contains foreach_tail_mask
+
+case sse2-arithmetic-tail-guards
+source tests/spmd/sse2_arithmetic_tail_guards.tl
+mode sse2
+in fn _tl_sse2_arithmetic_tail_guards_guarded
+count = 5 foreach_tail_mask\.[0-9]+:
+in fn _tl_sse2_arithmetic_tail_guards_rows
+contains row_origin_native
+contains foreach_tail_mask
+
+case avx-arithmetic-tail
+source tests/spmd/sse2_arithmetic_tail.tl
+mode avx2 avx512
+in fn _tl_sse2_arithmetic_tail_difference
+contains foreach_tail_mask
+in fn _tl_sse2_arithmetic_tail_product
+contains foreach_tail_mask
+in fn _tl_sse2_arithmetic_tail_pair_product
+contains foreach_tail_mask
+
+case arithmetic-tail-bits
+source tests/spmd/sse2_arithmetic_tail.tl
+mode scalar sse2 avx2 avx512
+do link-run
+exit 42
+
+case arithmetic-tail-short-input
+source tests/spmd/sse2_arithmetic_tail.tl
+mode scalar sse2 avx2 avx512
+do link-run
+args --cfg short-input
+exit 134
+in stderr
+contains array index out of bounds: index=8 length=8
+
+case arithmetic-tail-short-output
+source tests/spmd/sse2_arithmetic_tail.tl
+mode scalar sse2 avx2 avx512
+do link-run
+args --cfg short-output
+exit 134
+in stderr
+contains array index out of bounds: index=8 length=8
+
+case arithmetic-tail-negative-start
+source tests/spmd/sse2_arithmetic_tail.tl
+mode scalar sse2 avx2 avx512
+do link-run
+args --cfg bad-start
+exit 134
+in stderr
+contains array index out of bounds: index=-1 length=0
+
+case arithmetic-tail-invalid-length
+source tests/spmd/sse2_arithmetic_tail.tl
+mode scalar sse2 avx2 avx512
+do link-run
+args --cfg bad-length
+exit 134
+in stderr
+contains array index out of bounds
+
+case arithmetic-tail-invalid-offset
+source tests/spmd/sse2_arithmetic_tail.tl
+mode scalar sse2 avx2 avx512
+do link-run
+args --cfg bad-offset
+exit 134
+in stderr
+contains array index out of bounds

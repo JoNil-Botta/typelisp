@@ -124647,9 +124647,10 @@
             source-id]
           [else -1])))))
 
-;; A free name in an entry-file expression template can name a value from a
-;; lazy import in that file, even inside a nested module. Keep that lookup
-;; local to the template. Two different owners never pick a winner by order.
+;; An entry-file expression template can read a global from a lazy import in
+;; that file, even inside a nested module. Only a unique, directly declared
+;; global can supply a free operand. Call heads and constructors keep their
+;; ordinary resolution, including context-dependent variant selection.
 (define (macro-hygiene-entry-import-owner
   [state : TcJobState]
   [hygiene : (& hygiene MacroHygieneContext)]
@@ -124666,6 +124667,8 @@
       (or (< file 0) (not (macro-segmented-program-active? state)))
       (return -1))
     (let
+      [decls : (__tl_dyn-array ast.AstDecl)
+        (csym.compiler-symbols-decls symbols)]
       [iter : MacroSegmentedProgramIter (macro-segmented-program-iter state)]
       (while iter.has-current
         (match (ast.ast-decl-list-ref-borrowed (& iter.decls) iter.index)
@@ -124679,12 +124682,17 @@
                     (& iter.paths)
                     iter.index
                     -1))
-                (csym.compiler-symbols-handle-found?
-                  (csym.compiler-symbols-lookup-value-in-module-id-or
-                    symbols
-                    target
-                    name
-                    (csym.compiler-symbols-missing-handle))))
+                (let
+                  [index : i64
+                    (csym.compiler-symbols-module-own-value-decl-index
+                      symbols
+                      target
+                      name)]
+                  (and
+                    (>= index 0)
+                    (match (& (array-ref decls index))
+                      [(Def _ _ _ _) true]
+                      [_ false]))))
               (when (and (>= owner 0) (!= owner target)) (return -1))
               (set! owner target))]
           [_ unit])
@@ -124770,6 +124778,7 @@
           (when
             (and
               (not env.generated?)
+              (not tc-macro-hygiene-call-head?)
               (csym.compiler-symbol-root-module-id?
                 macro-name.definition-module-id)
               (not

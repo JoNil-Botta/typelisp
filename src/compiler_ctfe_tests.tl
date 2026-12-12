@@ -5483,6 +5483,52 @@
 (cfg
   test
   (test
+    compiler-ctfe-fuel-follows-nested-views
+    (let
+      [env : ctfe.CtfeEnv (ctfe.ctfe-env-empty)]
+      [pools : ast.AstNodePoolContext (ctfe.ctfe-env-pools env)]
+      [inner : i64
+        (ast.ast-expr-push-with-source-span
+          pools
+          (Literal (Int 42 ""))
+          (ast.ast-source-span 2 3 2 5))]
+      [middle : i64
+        (ast.ast-expr-source-view-with-pools
+          pools
+          inner
+          (ast.ast-source-span 2 2 2 6))]
+      [outer : i64
+        (ast.ast-expr-source-view-with-pools
+          pools
+          middle
+          (ast.ast-source-span 2 1 2 7))]
+      ;; The first unpaid step is the outer, middle, inner view, then the literal.
+      (for [fuel (iterator.range 0 4)]
+        (match (ctfe.compiler-ctfe-eval-id outer env fuel)
+          [(Err diag)
+            (let
+              [span
+                (cdiag.compiler-diagnostic-primary-span (__tl-box-place diag))]
+              [col : i64 (cast (array-ref (array 1 2 3 3) fuel) : i64)]
+              (unless
+                (and
+                  (string.eq
+                    (cdiag.compiler-diagnostic-code-or-empty
+                      (__tl-box-place diag))
+                    "E0507")
+                  (= span.start-line 2)
+                  (= span.start-col col)
+                  (= span.end-line 2)
+                  (= span.end-col (- 8 col)))
+                (io.panic "CTFE fuel exhaustion reported the wrong source view")))]
+          [(Ok _ _) (io.panic "CTFE skipped a source view or the literal")]))
+      (match (ctfe.compiler-ctfe-eval-id outer env 4)
+        [(Ok (I64 42) 0) unit]
+        [_ (io.panic "CTFE should charge three views and the literal once")]))))
+
+(cfg
+  test
+  (test
     compiler-ctfe-fuel-follows-operand-order
     (let
       [env : ctfe.CtfeEnv (ctfe.ctfe-env-empty)]

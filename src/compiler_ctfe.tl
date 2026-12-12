@@ -5754,26 +5754,32 @@
     [pools : ast.AstNodePoolContext (ctfe-env-pools env)]
     ;; Each source view the row carries costs one step, as its span wrapper
     ;; row did.
-    [cost : i64
-      (+ 1 (ast.ast-node-pool-context-expr-span-view-count (& pools) expr-id))]
-    (if (< fuel cost)
-      ;; Fuel left for some of its views ran out below the outermost one,
-      ;; where the innermost view locates the failure.
-      (if (= fuel 0)
+    [views : i64
+      (ast.ast-node-pool-context-expr-span-view-count (& pools) expr-id)]
+    (if (<= fuel views)
+      (if (<= fuel 0)
         (ctfe-fuel-exhausted-id (& pools) expr-id)
-        (Err
-          (box
-            (ctfe-diagnostic-at-span
-              (ComptimeFuel)
-              (&
-                (ast.ast-node-pool-context-expr-located-span (& pools) expr-id))
-              (comptime_diagnostics.compiler-comptime-fuel-diagnostic-message)))))
+        ;; Views are stored innermost first and charged outermost first.
+        ;; A failure on the node itself inherits its innermost view.
+        (let
+          [at : i64
+            (if (= fuel views)
+              0
+              (- (- views 1) fuel))]
+          [span : ast.AstSourceSpan
+            (ast.ast-node-pool-context-expr-span-view-at (& pools) expr-id at)]
+          (Err
+            (box
+              (ctfe-diagnostic-at-span
+                (ComptimeFuel)
+                (& (ast.AstMaybeSourceSpan.Some span))
+                (comptime_diagnostics.compiler-comptime-fuel-diagnostic-message))))))
       (let
         [node : ast.AstExpr (ast.ast-node-pool-context-expr-get pools expr-id)]
         (match (ctfe-eval-node-expected
           (& node)
           (deref env)
-          (- fuel cost)
+          (- fuel (+ 1 views))
           expected)
           [(Ok value next-fuel) (Ok value next-fuel)]
           [(Err diag)

@@ -146873,6 +146873,8 @@
         (tc-body-sync-proof-open! body-state true)
         (tc-selected-admit-certified body-state params parameters returns?)]
       [(TcSelectedScalarBody.No)
+        ;; Only the pending synchronization proofs inspect child IDs.
+        (set! limits.omit-children? (= (array-length data.sync-proofs) 0))
         (match (tc-selected-normalize-body
           ctx
           store

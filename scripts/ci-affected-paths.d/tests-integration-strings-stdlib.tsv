@@ -1,6 +1,6 @@
 path	required	advisory	reason
 tests/integration/stdlib_hash_generated.tl	ir-observability-golden	@corpus	Direct fixture input in verify-ir-observability.sh.
-tests/integration/maybe_result.tl	stage2-selfhost-compile-manifest	@corpus	Direct tracked input named by its owning verifier or compile manifest.
+tests/integration/maybe_result.tl	stage2-selfhost-compile-manifest,stage2-static-elf-link	@corpus	The manifest checks the string append call and the ELF oracle verifies its allocation.
 tests/integration/stdlib_serialize_json.tl	stage2-compile-profile-verifier	@corpus	Direct tracked input named by its owning verifier or compile manifest.
 tests/integration/stdlib_text_buf.tl	stage2-compile-profile-verifier	@corpus	Direct tracked input named by its owning verifier or compile manifest.
 tests/integration/str_cat_native_arities.tl	stage2-compile-profile-verifier	@corpus	Direct tracked input named by its owning verifier or compile manifest.

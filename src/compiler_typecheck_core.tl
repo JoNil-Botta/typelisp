@@ -67634,11 +67634,11 @@
 
 (define (tc-call-parameter-name-at
   [ctx : TcContext]
-  [func : ast.AstExpr]
+  [func : (& ast.AstExpr)]
   [index : i64]) : TcMaybeNameId
   (match (ast.ast-expr-unspan-with-segment-bases
     (tc-context-expr-segment-bases ctx)
-    (& func))
+    func)
     [(Lambda lambda-box)
       (match (ast.ast-lambda-box-shared-view lambda-box)
         [(Lambda params _ _) (tc-call-param-list-name-at (& params) index)])]
@@ -67647,7 +67647,7 @@
         [handle : i64
           (let
             [name-id : i64
-              (tc-expr-var-name-id (tc-context-expr-segment-bases ctx) func)]
+              (tc-expr-var-name-id-ref (tc-context-expr-segment-bases ctx) func)]
             [module-id : i64 (tc-context-module-id ctx)]
             [symbols-ctx : TcContext ctx]
             (if (< name-id 0)
@@ -67713,7 +67713,7 @@
   [func : ast.AstExpr]
   [index : i64])
   (:cold) : TcMaybeNameId
-  (match (tc-call-parameter-name-at ctx (tc-global-shared-view func) index)
+  (match (tc-call-parameter-name-at ctx (& func) index)
     [(Some name) (Some name)]
     [(No)
       (let
@@ -67731,7 +67731,7 @@
           (if (tc-imported-module-identity-id? ctx provider)
             (tc-call-parameter-name-at
               ctx
-              (Var (tc-module-name-id-by-id provider id))
+              (& (Var (tc-module-name-id-by-id provider id)))
               index)
             No)))]))
 
@@ -69878,12 +69878,7 @@
             [index : i64 0]
             [owned : TcNameIdList Nil]
             (while (< index (ast.ast-type-list-len all-params))
-              (match (tc-call-parameter-name-at
-                ctx
-                (ast.ast-expr-unspan-with-segment-bases
-                  (tc-context-expr-segment-bases ctx)
-                  func)
-                index)
+              (match (tc-call-parameter-name-at ctx func index)
                 [(Some name) (set! fixed (tc-name-id-list-add fixed name))]
                 [(No) unit])
               (+= index 1))

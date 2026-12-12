@@ -12116,6 +12116,56 @@ high:
         "    jae .Lf1_a.cold\n.Lf1_a:\n    ret\n.Lf1_a.cold:\n    call tl_oob_abort\n    .size g, . - g\n"))))
 
 (test
+  peephole-cold-shares-only-identical-trapping-aborts
+  (let
+    [input
+      ".text
+.globl f
+f:
+    jne .Lf0_a
+    call tl_div_abort
+.Lf0_a:
+    jne .Lf0_b
+    call tl_div_abort
+    ud2
+.Lf0_b:
+    jne .Lf0_c
+    call tl_div_abort
+    ud2
+.Lf0_c:
+    jne .Lf0_d
+    call tl_shift_abort
+    ud2
+.Lf0_d:
+    jne .Lf0_e
+    call tl_div_abort
+    nop
+.Lf0_e:
+    ret
+    .size f, . - f
+.globl g
+g:
+    jne .Lf1_a
+    call tl_div_abort
+    ud2
+.Lf1_a:
+    ret
+    .size g, . - g
+"]
+    [out (compiler-backend-tail-test-stream (& input))]
+    (test.assert-true
+      (and
+        (= (backend.compiler-backend-string-count out "    je .Lf0_b.cold\n") 2)
+        (asm-lacks? out ".Lf0_c.cold")
+        (asm-has?
+          out
+          ".Lf0_a.cold:\n    call tl_div_abort\n.Lf0_b.cold:\n    call tl_div_abort\n    ud2\n"
+          ".Lf0_d.cold:\n    call tl_shift_abort\n    ud2\n"
+          ".Lf0_e.cold:\n    call tl_div_abort\n    nop\n"
+          ".Lf1_a.cold:\n    call tl_div_abort\n    ud2\n"))
+      "only identical call and trap pairs in one function share a failure target")))
+
+(test
   peephole-cold-shares-only-equivalent-located-aborts
   (let
     [input : String
@@ -43693,9 +43743,14 @@ b_keep:
           ".L_tl_bounds_fail_f0:\n    call tl_oob_abort\n"))
       (or
         (not windows?)
-        (asm-has?
-          body
-          "    subq $56, %rsp\n    .seh_stackalloc 56\n    .seh_endprologue\n")))))
+        (and
+          (= (backend.compiler-backend-string-count body "    subq ") 1)
+          (asm-lacks? body "pushq " "popq ")
+          (asm-has?
+            body
+            "    subq $40, %rsp\n    .seh_stackalloc 40\n    .seh_endprologue\n"
+            "    addq $40, %rsp\n    ret\n"
+            "    .seh_endproc\n"))))))
 
 ;; Empty spans exercise the plain guards produced by declaration macros.
 (test
@@ -43719,6 +43774,17 @@ entry:
   %2 = div %0, %1 : i64
   return %2
 }
+function @last(a=%0:i64, b=%1:i64, c=%2:i64, d=%3:i64, e=%4:i64, f=%5:i64, g=%6:i64, h=%7:i64) -> i64 vars 15 cold {
+entry:
+  %8 = add %0, %1 : i64
+  %9 = add %8, %2 : i64
+  %10 = add %9, %3 : i64
+  %11 = add %10, %4 : i64
+  %12 = add %11, %5 : i64
+  %13 = mod %6, %7 : i64
+  %14 = add %12, %13 : i64
+  return %14
+}
 function @shift(x=%0:i64, n=%1:i64) -> i64 vars 3 {
 entry:
   %2 = shl %0, %1 : i64
@@ -43728,6 +43794,19 @@ function @safe(x=%0:i64) -> i64 vars 2 {
 entry:
   %1 = shl %0, 3 : i64
   return %1
+}
+function @wrapped(i=%0:i64, n=%1:i64) -> i64 vars 6 {
+entry:
+  %2 = add %0, %1 : i64
+  %3 = lt %2, 0 : i64
+  branch %3, bare, checked
+bare:
+  return 0
+checked:
+  bounds_check %0, %1 message \"ok\"
+  %4 = call tl_oob_abort() : i64
+  %5 = add %4, 1 : i64
+  return %5
 }
 function @explicit() -> i64 vars 3 {
 entry:
@@ -43754,8 +43833,21 @@ entry:
         [(Ok asm)
           (let
             [windows? (= abi 0)]
+            [last (compiler-backend-asm-function-body asm "_tl_last")]
             [safe (compiler-backend-asm-function-body asm "_tl_safe")]
+            [wrapped (compiler-backend-asm-function-body asm "_tl_wrapped")]
             [explicit (compiler-backend-asm-function-body asm "_tl_explicit")]
+            (unless
+              windows?
+              (test.assert-true
+                (and
+                  (compiler-backend-swb-sunk? wrapped)
+                  (asm-lacks? wrapped "__shrinkwrap")
+                  (asm-has?
+                    wrapped
+                    "call other_bounds\n"
+                    "call tl_oob_abort\n    ud2\n"))
+                "a shared failure target must not force a frame on the bare exit"))
             (test.assert-true
               (compiler-backend-plain-abort-caller?
                 (compiler-backend-asm-function-body asm "_tl_idx")
@@ -43768,6 +43860,16 @@ entry:
                 "tl_div_abort"
                 windows?)
               "division by zero and signed overflow")
+            (test.assert-true
+              (and
+                (or
+                  (not windows?)
+                  (asm-has? last "movq 48(%rsp)," "movq 56(%rsp),"))
+                (compiler-backend-plain-abort-caller?
+                  last
+                  "tl_div_abort"
+                  windows?))
+              "stack arguments follow the real guard frame without dead local homes")
             (test.assert-true
               (compiler-backend-plain-abort-caller?
                 (compiler-backend-asm-function-body asm "_tl_shift")

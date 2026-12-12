@@ -247,6 +247,7 @@
           "ResultCompilerCheckOverlayPackage"
           true)
         (MustUseDecision "check_cli_core" "ResultSelfhostCheckConfig" true)
+        (MustUseDecision "check_cli_core" "SelfhostCheckInlineSources" true)
         (MustUseDecision "header_cli_core" "ResultHeaderConfig" true)
         (MustUseDecision "package_fetch_cli_core" "ResultFetchConfig" true)
         ;; Exclusions: observations and option matches, not failures.

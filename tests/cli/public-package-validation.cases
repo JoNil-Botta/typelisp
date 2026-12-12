@@ -1,0 +1,139 @@
+do none
+target -
+opt -
+
+# Use the same cwd and spellings throughout. The only difference between
+# the two builds of lib is which validation its graph requires (#11566).
+case package-acquired-then-root
+each unlinted denied
+file kit/typelisp.pkg
+(package (name "kit") (version "1") (kind "lib") (entry "src/main.tl"))
+end-file
+file kit/src/main.tl
+(define (k) : i64 1)
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind "bin") (entry "src/main.tl")
+  (dependencies (lib "../lib")))
+end-file
+file app/src/main.tl
+(import lib.src.main as l)
+(define (main) : i64 (l.f))
+end-file
+file lib/typelisp.pkg
+(package (name "lib") (version "1") (kind "lib") (entry "src/main.tl")
+  (dependencies (dep "../kit" (context test))))
+end-file
+file lint.pkg
+(package (name "lib") (version "1") (kind "lib") (entry "src/main.tl")
+  (dependencies (dep "../kit" (context test)))
+  (lint (rule unused-must-use-value deny)))
+end-file
+file warn.pkg
+(package (name "lib") (version "1") (kind "lib") (entry "src/main.tl")
+  (dependencies (dep "../kit" (context test)))
+  (lint (rule unused-must-use-value warn)))
+end-file
+file lib/src/main.tl
+(define (f) : i64 1)
+end-file
+file unlinted.tl
+(test broken (missing))
+end-file
+file denied.tl
+(defenum Outcome (:must-use) (Done) (Failed))
+(define (attempt) : Outcome (Outcome.Done))
+(test discard (attempt) unit)
+end-file
+file valid.tl
+(define (f) : i64 1)
+(cfg test (import dep.src.main as kit))
+(test works (kit.k) unit)
+end-file
+cwd .
+step acquire
+sh if [ "{{each}}" = denied ]; then cp "{{dir}}/lint.pkg" "{{dir}}/lib/typelisp.pkg"; fi
+sh cat "{{dir}}/{{each}}.tl" >> "{{dir}}/lib/src/main.tl"
+run build --manifest-path app/typelisp.pkg
+stderr empty
+test ! -d "{{dir}}/kit/target"
+step validate-as-root
+exec "{{compiler}}" build --manifest-path lib/typelisp.pkg 2> "{{dir}}/warm.err"
+exit 1
+sh if [ "{{each}}" = unlinted ]; then grep -q 'unbound name missing' "{{dir}}/warm.err" && grep -q 'inline preflight failed' "{{dir}}/warm.err"; fi
+sh if [ "{{each}}" = denied ]; then grep -q 'error\[unused-must-use-value\]' "{{dir}}/warm.err"; fi
+step repeat-root
+exec "{{compiler}}" build --manifest-path lib/typelisp.pkg --message-format json-telemetry > "{{dir}}/repeat.json"
+exit 1
+sh jq -es '[.[] | select(.kind=="compiler-phase" and .phase=="load" and .path=="lib/src/main.tl")] | length == 1' "{{dir}}/repeat.json" >/dev/null
+step cold-root
+sh mv "{{dir}}/lib/target" "{{dir}}/saved"
+exec "{{compiler}}" build --manifest-path lib/typelisp.pkg 2> "{{dir}}/cold.err"
+exit 1
+same "{{dir}}/warm.err" "{{dir}}/cold.err"
+step valid
+sh cp "{{dir}}/valid.tl" "{{dir}}/lib/src/main.tl"
+run build --manifest-path app/typelisp.pkg
+exec "{{compiler}}" build --manifest-path lib/typelisp.pkg --message-format json-telemetry > "{{dir}}/valid.json"
+exit 0
+sh jq -es '[.[] | select(.kind=="compiler-phase" and .phase=="load" and .path=="lib/src/main.tl")] | length == 1' "{{dir}}/valid.json" >/dev/null
+step fresh
+exec "{{compiler}}" build --manifest-path lib/typelisp.pkg --message-format json-telemetry > "{{dir}}/fresh.json"
+exit 0
+sh jq -es '[.[] | select(.kind=="compiler-phase") | .phase] == ["load","load"] and any(.[]; .kind=="compiler-cache" and .cache=="package-library" and (.path | contains("lib/target/")) and .result=="hit")' "{{dir}}/fresh.json" >/dev/null
+run build --manifest-path app/typelisp.pkg
+stdout not-contains Built
+step warning-in-root-test
+sh cp "{{dir}}/warn.pkg" "{{dir}}/lib/typelisp.pkg"
+sh cat "{{dir}}/denied.tl" >> "{{dir}}/lib/src/main.tl"
+run build --manifest-path lib/typelisp.pkg
+stderr contains warning[unused-must-use-value]
+run build --manifest-path lib/typelisp.pkg
+stdout contains Fresh
+stderr contains warning[unused-must-use-value]
+run build --manifest-path app/typelisp.pkg
+stderr empty
+
+# A new earlier match is invisible to the predictor. Only the final load
+# reports its two independent errors, in the same order as a cold build.
+case package-rescan-import-errors
+file dep/typelisp.pkg
+(package (name "dep") (version "1") (stdlib-root "../override" "../roots")
+  (lint (rule unused-variable warn)))
+end-file
+file dep/src/lib.tl
+(import stdlib.replay_value as external)
+(define (answer) : i64 external.value)
+end-file
+file roots/replay_value.tl
+(define value : i64 1)
+end-file
+file override/shadow.tl
+(import first_missing)
+(import second_missing)
+(define value : i64 1)
+end-file
+cwd dep
+step warm
+run build
+stdout contains Built
+run build
+stdout contains Fresh
+step shadow
+sh mv "{{dir}}/override/shadow.tl" "{{dir}}/override/replay_value.tl"
+exec "{{compiler}}" build 2> "{{dir}}/warm.err"
+exit 1
+exec "{{compiler}}" build --message-format json-telemetry > "{{dir}}/warm.json"
+exit 1
+sh jq -es '[.[] | select(.kind=="compiler-phase" and .phase=="load")] | length == 2' "{{dir}}/warm.json" >/dev/null
+sh jq -cs '[.[] | select(.kind=="diagnostic")]' "{{dir}}/warm.json" > "{{dir}}/warm.diags"
+sh jq -e 'map([.code,.primary.start.line]) == [["E0301",1],["E0301",2]]' "{{dir}}/warm.diags" >/dev/null
+step cold
+sh mv "{{dir}}/dep/target" "{{dir}}/saved"
+exec "{{compiler}}" build 2> "{{dir}}/cold.err"
+exit 1
+same "{{dir}}/warm.err" "{{dir}}/cold.err"
+exec "{{compiler}}" build --message-format json > "{{dir}}/cold.json"
+exit 1
+sh jq -cs '[.[] | select(.kind=="diagnostic")]' "{{dir}}/cold.json" > "{{dir}}/cold.diags"
+same "{{dir}}/warm.diags" "{{dir}}/cold.diags"

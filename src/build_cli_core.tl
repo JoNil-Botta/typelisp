@@ -52,7 +52,9 @@
 (import tli_cli_core as tli_cli)
 (import compiler_target_cfg_core as target_cfg)
 (import build_run_core)
-(import compiler_archive as archive)
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (import compiler_archive as archive))
 (import compiler_ast_types as ast)
 (import compiler_load as load)
 (import compiler_symbols as csym)
@@ -5580,21 +5582,6 @@
                   (- total (+ size marker))))]
             [else Unreplayable]))])))
 
-;: Whether a fresh library archive's stamp holds `header`, the lint its
-;: build publishes under, with findings this output mode can replay; its
-;: stored warnings then print as the check would. An empty header is a
-;: build that publishes no lint and reads no stamp.
-(define (build-package-lint-stamp-replayed!
-  [artifact-path : (& str)]
-  [header : (& str)])
-  (:cold) : bool
-  (match (build-package-lint-stamp artifact-path header)
-    [(Unreplayable) false]
-    [(Clean) true]
-    [(Warnings rendered)
-      (check_cli_core.selfhost-check-print-lint rendered)
-      true]))
-
 (define (build-package-file-regular? [path : (& str)])
   (:cold) : bool
   (match (build-package-artifact-file-state path)
@@ -6410,51 +6397,118 @@
   (Fresh String cli_svec.Vec)
   (Stale))
 
-(define (build-package-lib-fresh-archive
-  [input-transcript : String]
-  [tli-path : (& str)]
-  [asm-path : (& str)]
-  [artifact-path : (& str)]
-  [tlci-path : (& str)]
-  [fingerprint-path : (& str)]
-  [windows? : bool])
-  (:cold) : BuildPackageArchiveFreshness
-  (unless
-    (and
-      (build-package-file-regular? tli-path)
-      (build-package-file-regular? asm-path)
-      (build-package-file-regular? artifact-path)
-      (build-package-file-regular? fingerprint-path)
-      (<= (fs.file-size artifact-path) archive.max-archive-bytes))
-    (return (Stale)))
-  (match (io.try-read-file artifact-path)
-    [(ErrIoBytes _) (Stale)]
-    [(OkIoBytes contents)
-      (let
-        [archive-bytes (byte_buf.as-bytes (& contents))]
-        [digest (build-package-content-digest archive-bytes)]
-        (match (build-package-lib-output-fingerprint
-          input-transcript
-          tli-path
-          asm-path
-          digest
-          tlci-path)
-          [(Err _) (Stale)]
-          [(Ok prefix digest)
+;; The last field records validation even for a build without a lint
+;; policy. A root needs the tests. A consumer that skips them can reuse a
+;; fully validated archive without opening any test-only dependencies.
+(define (build-package-lib-validation [tests : bool]) : String
+  (build-package-transcript-field
+    "validated-tests"
+    (if tests
+      "1"
+      "0")))
+
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  ;: Prediction knows the input prefix and rechecks the recorded sources.
+  ;: Replay knows the whole fingerprint and may publish matching warnings.
+  (define (build-package-lib-fingerprint-matches?
+    [request : (& BuildPackageEmitRequest)]
+    [expected : (& str)]
+    [replay : bool])
+    (:cold) : bool
+    (let
+      [path (build-package-runtime-fingerprint-path (& request.artifact-path))]
+      [validation (build-package-lib-validation request.validate-tests)]
+      [size (string.string-length expected)]
+      [total (+ size (string.string-length (& validation)))]
+      (unless
+        (and
+          (build-package-file-regular? (& path))
+          (or (not replay) (= (fs.file-size (& path)) total)))
+        (return false))
+      (match (io.try-read-file (& path))
+        [(ErrIoBytes _) false]
+        [(OkIoBytes bytes)
+          (let
+            [text (byte_buf.to-string bytes)]
+            [length (string.string-length (& text))]
+            (unless
+              (and
+                (>= length total)
+                (string.is-string-prefix-at (& text) expected 0)
+                (if replay
+                  (= length total)
+                  (build-package-transcript-sources-unchanged? (& text) size)))
+              (return false))
             (let
-              [members (archive.inventory archive-bytes windows?)]
-              [expected
-                (str_cat.str-cat
-                  prefix
-                  (build-package-lib-member-transcript (& members)))]
-              (if (and
-                (> (cli_svec.len (& members)) 0)
-                (=
-                  (fs.file-size fingerprint-path)
-                  (string.string-length (& expected)))
-                (build-package-file-text-eq? fingerprint-path (& expected)))
-                (Fresh digest members)
-                (Stale)))]))]))
+              [at (- length (string.string-length (& validation)))]
+              [same (string.is-string-prefix-at (& text) (& validation) at)]
+              (match (build-package-lint-stamp
+                (& request.artifact-path)
+                (& request.lint-stamp))
+                [(Unreplayable) false]
+                [(Clean)
+                  (or
+                    same
+                    (and
+                      (not request.validate-tests)
+                      (string.is-string-prefix-at
+                        (& text)
+                        (& (build-package-lib-validation true))
+                        at)))]
+                [(Warnings rendered)
+                  ;; A consumer must not replay warnings from tests it skips.
+                  (when
+                    (and replay same)
+                    (check_cli_core.selfhost-check-print-lint rendered))
+                  same])))]))))
+
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (define (build-package-lib-fresh-archive
+    [request : (& BuildPackageEmitRequest)]
+    [input-transcript : String])
+    (:cold) : BuildPackageArchiveFreshness
+    (unless
+      (and
+        (build-package-file-regular? (& request.tli-path))
+        (build-package-file-regular? (& request.asm-path))
+        (build-package-file-regular? (& request.artifact-path))
+        (<= (fs.file-size (& request.artifact-path)) archive.max-archive-bytes))
+      (return (Stale)))
+    (match (io.try-read-file (& request.artifact-path))
+      [(ErrIoBytes _) (Stale)]
+      [(OkIoBytes contents)
+        (let
+          [archive-bytes (byte_buf.as-bytes (& contents))]
+          [digest (build-package-content-digest archive-bytes)]
+          (match (build-package-lib-output-fingerprint
+            input-transcript
+            (& request.tli-path)
+            (& request.asm-path)
+            digest
+            (& request.tlci-path))
+            [(Err _) (Stale)]
+            [(Ok prefix digest)
+              (let
+                [members
+                  (archive.inventory
+                    archive-bytes
+                    (match (& request.target)
+                      [(Windows) true]
+                      [(Linux) false]))]
+                [expected
+                  (str_cat.str-cat
+                    prefix
+                    (build-package-lib-member-transcript (& members)))]
+                (if (and
+                  (> (cli_svec.len (& members)) 0)
+                  (build-package-lib-fingerprint-matches?
+                    request
+                    (& expected)
+                    true))
+                  (Fresh digest members)
+                  (Stale)))]))])))
 
 (define (build-package-runtime-output-fingerprint
   [input-transcript : (& str)]
@@ -8482,7 +8536,8 @@
               (&
                 (str_cat.str-cat
                   text
-                  (build-package-lib-member-transcript members)))
+                  (build-package-lib-member-transcript members)
+                  (build-package-lib-validation request.validate-tests)))
               "build: failed to stage package runtime fingerprint")
               [(Err message) (Err message)]
               [(Ok)
@@ -9510,34 +9565,16 @@
   (define (build-package-lib-predicted-fresh?
     [request : (& BuildPackageEmitRequest)])
     (:cold) : bool
-    (let
-      [fingerprint-path : String
-        (build-package-runtime-fingerprint-path (& request.artifact-path))]
-      (unless
-        (and
-          (build-package-kind-lib?
-            (load.clone-compiler-pkg-kind (& request.kind)))
-          (not request.interface-only)
-          (build-package-file-regular? (& request.tli-path))
-          (build-package-file-regular? (& request.asm-path))
-          (build-package-file-regular? (& request.artifact-path))
-          (match (build-package-lint-stamp
-            (& request.artifact-path)
-            (& request.lint-stamp))
-            [(Unreplayable) false]
-            [(or (Clean) (Warnings _)) true]))
-        (return false))
-      (match (load.compiler-load-try-read-file-text (& fingerprint-path))
-        [(ErrIoString _) false]
-        [(OkIoString text)
-          (let
-            [base : i64 (string.string-length (& request.lib-input-transcript))]
-            (and
-              (>= (string.string-length (& text)) base)
-              (string.eq
-                (string.substring-view (& text) 0 base)
-                (& request.lib-input-transcript))
-              (build-package-transcript-sources-unchanged? (& text) base)))]))))
+    (and
+      (build-package-kind-lib? (load.clone-compiler-pkg-kind (& request.kind)))
+      (not request.interface-only)
+      (build-package-file-regular? (& request.tli-path))
+      (build-package-file-regular? (& request.asm-path))
+      (build-package-file-regular? (& request.artifact-path))
+      (build-package-lib-fingerprint-matches?
+        request
+        (& request.lib-input-transcript)
+        false))))
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
@@ -9644,13 +9681,15 @@
               (source_overlay.compiler-source-overlay-empty
                 (string.copy (& request.invocation.cwd)))))]
         [loaded : load.ResultCompilerLoadWithPaths
-          (compiler_driver_core.compiler-driver-package-runtime-load
-            (owned_view.compiler-owned-shared-view scope)
-            (string.copy (& request.entry-path))
-            (cli_svec.clone-vec (& request.resolved.stdlib-bindings))
-            (string.copy (& request.manifest-dir))
-            (load.clone-compiler-pkg-deps (& request.manifest.deps))
+          (compiler_driver_core.compiler-driver-package-runtime-load-entry
+            (&mut scope)
+            (& request.entry-path)
+            load.CompilerLoadMaybeString.CompilerLoadNoString
+            (& request.resolved.stdlib-bindings)
+            (& request.manifest-dir)
+            (& request.manifest.deps)
             request.emit-entry
+            (not session.pending)
             (compiler_check_core.compiler-check-observer-cfgs
               (& session.state)
               cfgs))]
@@ -9698,25 +9737,9 @@
               ;; publishes; another lint rebuilds and gates it.
               [archive : BuildPackageArchiveFreshness
                 (if archived
-                  (match (build-package-lib-fresh-archive
-                    (string.copy (& input-transcript))
-                    (& request.tli-path)
-                    (& request.asm-path)
-                    (& request.artifact-path)
-                    (& request.tlci-path)
-                    (&
-                      (build-package-runtime-fingerprint-path
-                        (& request.artifact-path)))
-                    (match (& request.target)
-                      [(Windows) true]
-                      [(Linux) false]))
-                    [(Fresh digest members)
-                      (if (build-package-lint-stamp-replayed!
-                        (& request.artifact-path)
-                        (& request.lint-stamp))
-                        (Fresh digest members)
-                        (Stale))]
-                    [(Stale) (Stale)])
+                  (build-package-lib-fresh-archive
+                    request
+                    (string.copy (& input-transcript)))
                   (Stale))]
               [fresh : bool
                 (match (& archive)
@@ -9967,8 +9990,8 @@
             (& (load.compiler-pkg-deps-from-list catalog-deps))
             (package_dep_core.PackageDepContext.NormalContext)
             (target_cfg.clone-compiler-target-cfg (& resolved.values.target))))]
-      ;; Emission, archives, public TLCI, link inputs, and freshness see only
-      ;; the production view.
+      ;; Emission, archives, public TLCI and link inputs see only the
+      ;; production view. Freshness also needs the validation performed.
       [manifest : load.CompilerPkgManifest
         (build-package-manifest-with-deps manifest production-deps)]
       [target : be_state.CompilerBackendTarget

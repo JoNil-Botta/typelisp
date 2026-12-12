@@ -1130,6 +1130,7 @@
       (& package-run.manifest-dir)
       (& package-run.deps)
       true
+      true
       cfgs)
       [(Err diag) (doc-test-diagnostic-err path code (deref diag))]
       [(Ok decls paths _ _)
@@ -1888,6 +1889,10 @@
     [home : arena.Arena (arena.current)]
     (with-scratch
       (let
+        [previous
+          (unsafe
+            ;; unsafe: both selectors are restored before scratch ends
+            (compiler_load.compiler-command-session-enter-preflight))]
         [scope : driver.CompilerDriverPackageRuntimeScope
           (unsafe
             ;; unsafe: keep example resets in a child session until release
@@ -1921,7 +1926,19 @@
         (unsafe
           ;; unsafe: restore the enclosing load session before scratch ends
           (driver.compiler-driver-package-runtime-scope-release! scope))
-        report))))
+        (in-arena
+          home
+          (match (unsafe
+            ;; unsafe: restore the caller and retire only validation mappings
+            (compiler_load.compiler-command-session-release! previous))
+            [(Ok) report]
+            [(Err message)
+              (match report
+                [(Report count failures advisories)
+                  (doc_run_failure_vec.push-ref!
+                    (&mut failures)
+                    (Failure manifest-dir 1 -1 message))
+                  (Report count failures advisories)])]))))))
 
 ;; Exit status for a report: 0 when every example passed (or there were none),
 ;; 1 otherwise. Callers turn this directly into a process exit code.

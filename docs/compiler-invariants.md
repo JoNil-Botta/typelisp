@@ -1307,8 +1307,12 @@ Package `check` and `build` find their preflights in the one production load:
 `compiler-load-package-reachable-paths` copies its path strings, so they outlive
 that load's frontend. The doctests then typecheck in a child package runtime
 scope, which owns its pools, interner, caches and dependency surfaces and
-restores the enclosing session when it is released. The caller retains the
-manifest, root and dependency strings.
+restores the enclosing session when it is released. Each preflight installs
+a private validation session as both the active and default loader. Inline
+resets select that session, and the doctest runtime borrows its catalog.
+Each source releases its derived TLI surfaces. The preflight releases the
+validation mappings and reports any release error before returning. The
+caller retains its production catalog, manifest, root and dependency strings.
 
 Package doctest file reading and fence extraction use another
 scratch lifetime. Only live example/error rows, including runnable output
@@ -2536,7 +2540,10 @@ Source builds and package binaries assemble the final backend text with the
 target's in-process assembler. Package binaries stage that same text as their
 `.s` artifact. The runtime fingerprint includes target and toolchain identity,
 assembly, object and linked output. Partitioned libraries assemble each module
-in manifest order before creating the deterministic archive. Windows COFF
+in manifest order before creating the deterministic archive. Prediction and
+replay both require the library fingerprint to cover the requested test
+validation. A speculative load drains its diagnostics silently on retry.
+Only the final attempt reports them in traversal order. Windows COFF
 batch rows keep assembly and object encoding in the row's allocation scope.
 Forced assembly and no-entry rows publish assembly. The plan records which
 rows used the prebuilt stdlib archive.

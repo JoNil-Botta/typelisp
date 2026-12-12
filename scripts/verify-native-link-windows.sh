@@ -934,7 +934,8 @@ EOF
 # #10385: a build forcibly terminated while its host linker runs takes the
 # linker with it through the contained Job; nothing is published and the
 # retry links the same image. TerminateProcess runs no handler, so the
-# killed build's own stage may remain; the retry must not add another.
+# killed build's own stage may remain. The retry must reclaim it under
+# the profile lock and clean up its own stage.
 run_windows_link_termination() {
     echo "[windows-native-link] terminate a package build during its host link"
     mkdir -p "$ROOT/target/exp/package-link-cancellation"
@@ -1009,10 +1010,11 @@ TL
         attempt=$((attempt + 1))
     done
     [ ! -e "$out/link_cancel.exe" ] || fail "terminated build published an image ($work)"
-    stages=$(find "$out" -maxdepth 1 -name '.t[0-9]*' | wc -l)
+    [ "$(find "$out" -maxdepth 1 -name '.t[0-9]*' | wc -l)" -le 1 ] ||
+        fail "terminated build left multiple stages ($work)"
     link_build "$LLD_LINK_COMMAND" > "$work/retry.log"
     cmp "$work/reference.exe" "$out/link_cancel.exe" || fail "retry linked a different image ($work)"
-    [ "$(find "$out" -maxdepth 1 -name '.t[0-9]*' | wc -l)" = "$stages" ] ||
+    [ -z "$(find "$out" -maxdepth 1 -name '.t[0-9]*')" ] ||
         fail "retry left a stage ($work)"
 }
 

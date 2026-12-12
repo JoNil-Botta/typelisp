@@ -22,6 +22,10 @@
 (import tlci_loader)
 (import tlci_core_tests)
 (import tlci_loader_tests)
+(import compiler_check_core as check)
+(import doc_test)
+(import test_cli_core as test_cli)
+(cfg test (import tlci_pages as pages))
 
 (define (runtime-owner-smoke-for-route-and-entry
   [source : String]
@@ -243,13 +247,15 @@
             home
             (match (unsafe
               ;; unsafe: publishes global surface facts; cleared before this arena ends
-              (driver.compiler-driver-package-runtime-load
-                (owned_view.compiler-owned-shared-view scope)
-                path
-                (roots_vec.new)
+              (driver.compiler-driver-package-runtime-load-entry
+                (&mut scope)
+                (& path)
+                load.CompilerLoadMaybeString.CompilerLoadNoString
+                (& (roots_vec.new))
                 "target/exp/package-runtime-lifetime"
-                (load.compiler-pkg-deps-empty)
+                (& (load.compiler-pkg-deps-empty))
                 false
+                true
                 (cfg_core.compiler-cfg-empty)))
               [(Ok _ _ _ _) "loaded"]
               [(Err diag)
@@ -627,3 +633,96 @@
     (match (load.compiler-load-session-state-dependency-catalog-release! state)
       [(Ok) unit]
       [(Err _) (io.panic "enclosing catalog must retain sole mapping release")])))
+
+(test
+  package-preflights-preserve-admitted-native-mapping
+  (driver.compiler-driver-reset-file-state!)
+  (load.compiler-load-test-mkdir "target/exp")
+  (load.compiler-load-test-mkdir "target/exp/package-runtime-lifetime")
+  (let
+    [root : String "target/exp/package-runtime-lifetime"]
+    [path : String "target/exp/package-runtime-lifetime/preflight.tl"]
+    [state : load.CompilerLoadSessionState
+      (load.compiler-load-active-session-state-shared-view)]
+    [owner : i64
+      (load.compiler-load-dependency-catalog-owner-arena-ensure!
+        (owned_view.compiler-owned-shared-view state))]
+    (load_tests.compiler-load-write-file-text
+      (string.copy (& path))
+      ";# ```typelisp\n;# (define (probe) : i64 42)\n;# ```\n(define (value) : i64 42)\n(test probe (value) unit)\n")
+    (unless
+      (runtime-test-admit-native!
+        (owned_view.compiler-owned-shared-view state)
+        owner)
+      (io.panic "preflight fixture must admit its host mapping"))
+    ;; A prior replacement's deferred error belongs to the same owner.
+    (set!
+      (array-ref state.dependency-catalog.deferred-release-error 0)
+      "deferred parent error")
+    (let
+      [generation : i64 (array-ref state.dependency-catalog.generation 0)]
+      [report : doc_test.DocTestRunReport
+        (doc_test.doc-test-typecheck-package-paths-with-roots-and-cfg
+          (ast.ast-decl-root-path-cons
+            (string.copy (& path))
+            (ast.ast-decl-path-list-new))
+          (roots_vec.new)
+          (string.copy (& root))
+          (load.compiler-pkg-deps-empty)
+          (check.compiler-check-package-config
+            (check.compiler-check-language-cfgs)
+            (check.compiler-check-language-cfgs)
+            (roots_vec.new)))]
+      [sources
+        (__tl_make-array
+          (test_cli.TlTestInlineSource
+            path
+            check.CompilerCheckObserver.Unobserved
+            false
+            (__tl_make-array ast.AstSourceSpan 0)))]
+      (unless
+        (and
+          (doc_test.doc-test-run-report-ok? (& report))
+          (= (doc_test.doc-test-run-report-count-ref (& report)) 1))
+        (io.panic "the package doctest must run"))
+      (unless
+        (= generation (array-ref state.dependency-catalog.generation 0))
+        (io.panic "doctest changed the parent catalog"))
+      (unless
+        (=
+          (test_cli.tltest-inline-typecheck-package-sources-with-cfg
+            (&mut sources)
+            (roots_vec.new)
+            root
+            "preflight"
+            (load.compiler-pkg-deps-empty)
+            (check.compiler-check-language-cfgs)
+            (check.compiler-check-language-cfgs)
+            (& (roots_vec.new))
+            "typecheck-prefix-inline-build-package")
+          0)
+        (io.panic "the inline package test must typecheck"))
+      (unless
+        (= generation (array-ref state.dependency-catalog.generation 0))
+        (io.panic "inline check changed the parent catalog")))
+    (runtime-owner-reuse-scratch!)
+    (match (load.compiler-load-dependency-catalog-admitted-image state 0)
+      [(TrustedCode _ loaded)
+        (unless
+          (=
+            (tlci_loader.tlci-loader-read-mapped-i64 loaded.registration-addr)
+            tlci.tlci-image-registration-magic)
+          (io.panic "the parent mapping must remain readable"))]
+      [_ (io.panic "missing parent mapping after preflight")])
+    (let
+      [before : i64 pages.tlci-pages-test-release-attempts]
+      (match (load.compiler-load-session-state-dependency-catalog-release!
+        state)
+        [(Ok) (io.panic "preflight consumed the owner's deferred error")]
+        [(Err message)
+          (unless
+            (string.eq message "deferred parent error")
+            (io.panic "owner release lost its first error"))])
+      (unless
+        (= pages.tlci-pages-test-release-attempts (+ before 1))
+        (io.panic "the owner must release exactly one mapping")))))

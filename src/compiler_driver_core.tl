@@ -5536,6 +5536,7 @@
   [manifest-dir : (& str)]
   [deps : (& compiler_load.CompilerPkgDeps)]
   [emit-entry : bool]
+  [report-errors : bool]
   [cfgs : sym_i64_env.SymI64Env]) : compiler_load.ResultCompilerLoadWithPaths
   (let
     [loaded : compiler_load.ResultCompilerLoadWithPaths
@@ -5556,30 +5557,17 @@
     (compiler-driver-package-runtime-capture-frontend! scope)
     (match loaded
       [(Err diag)
-        (compiler-driver-load-failed
-          (compiler_load.compiler-load-session-take-load-diagnostics
-            (& compiler_load.compiler-load-active-session-state)
-            (__tl-box-place diag))
-          diag)]
+        ;; Drain every attempt. Only the final load reports the prefix
+        ;; before its caller reports the last diagnostic.
+        (let
+          [taken
+            (compiler_load.compiler-load-session-take-load-diagnostics
+              (& scope.state.load-session)
+              (__tl-box-place diag))]
+          (if report-errors
+            (compiler-driver-load-failed taken diag)
+            (Err diag)))]
       [(Ok decls paths modules seen) (Ok decls paths modules seen)])))
-
-(define (compiler-driver-package-runtime-load
-  [scope : CompilerDriverPackageRuntimeScope]
-  [path : String]
-  [roots : svec.Vec]
-  [manifest-dir : String]
-  [deps : compiler_load.CompilerPkgDeps]
-  [emit-entry : bool]
-  [cfgs : sym_i64_env.SymI64Env]) : compiler_load.ResultCompilerLoadWithPaths
-  (compiler-driver-package-runtime-load-entry
-    (&mut scope)
-    (& path)
-    compiler_load.CompilerLoadMaybeString.CompilerLoadNoString
-    (& roots)
-    (& manifest-dir)
-    (& deps)
-    emit-entry
-    cfgs))
 
 (define (compiler-driver-package-runtime-lower
   [scope : (&mut CompilerDriverPackageRuntimeScope)]

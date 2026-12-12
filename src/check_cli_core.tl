@@ -1026,17 +1026,25 @@
             (cdiag.compiler-diagnostic-list-box-shared-view diag))])
       (SelfhostCheckPackageProduction passed reachable sources))))
 
+(defenum SelfhostCheckInlineSources
+  (:must-use)
+  (Readable svec.Vec)
+  (Unreadable (Box cdiag.CompilerDiagnostic)))
+
 (define (selfhost-check-package-inline-sources [sources : (& svec.Vec)])
-  (:cold) : svec.Vec
+  (:cold) : SelfhostCheckInlineSources
   (let
     [out : svec.Vec (svec.new)]
     (for [index (iterator.range 0 (svec.len sources))]
       (let
         [source : String (svec.get sources index "")]
-        (when
-          (test_cli_core.tltest-source-has-inline-tests? (& source))
-          (svec.push-ref! (&mut out) source))))
-    out))
+        (match (test_cli_core.tltest-discover-inline-tests (& source))
+          [(Readable found) (when found (svec.push-ref! (&mut out) source))]
+          [(Unreadable)
+            (return
+              (Unreadable
+                (compiler_load.compiler-load-source-read-diagnostic (& source))))])))
+    (Readable out)))
 
 (define (selfhost-check-package
   [manifest-path : String]
@@ -1166,7 +1174,12 @@
           ;; Each test-bearing source's test-phase check adds its own
           ;; findings, as lint's does.
           [inline-sources : svec.Vec
-            (selfhost-check-package-inline-sources (& sources))]
+            (match (selfhost-check-package-inline-sources (& sources))
+              [(Readable files) files]
+              [(Unreadable diag)
+                (compiler_driver_core.compiler-driver-report-source-diagnostic
+                  (deref diag))
+                (return 1)])]
           [inline-status : i64
             (if (> (svec.len (& inline-sources)) 0)
               (selfhost-check-package-test-phase!

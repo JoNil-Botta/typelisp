@@ -2727,11 +2727,7 @@
         (compiler_load.compiler-load-serial-test-session-state)
         "runtime-finished"
         -1))
-    (compiler_load.compiler-load-tli-release!)
-    (match (compiler_load.compiler-load-session-state-dependency-catalog-release!
-      load-state)
-      [(Ok) unit]
-      [(Err _) unit])))
+    (compiler_check_core.compiler-check-release-package-source! load-state)))
 
 (define (tltest-inline-typecheck-package-source-with-cfg
   [source : (& str)]
@@ -2946,6 +2942,7 @@
   (let
     [count : i64 (array-length sources)]
     [cursor : i64 0]
+    [previous (compiler_load.compiler-command-session-enter-preflight)]
     [invocation : TestInvocation (tltest-invocation)]
     [status : i64 0]
     [cfg-names : cfg_core.CompilerCfgSnapshot
@@ -2979,7 +2976,11 @@
       (+= cursor 1))
     (tltest-inline-clear-load-only-caches!)
     (driver.compiler-driver-reset-file-state!)
-    status))
+    (match (compiler_load.compiler-command-session-release! previous)
+      [(Ok) status]
+      [(Err message)
+        (events.report-error message)
+        1])))
 
 (define (tltest-graph-cfgs
   [target : target_cfg.CompilerTargetCfg]

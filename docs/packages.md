@@ -445,7 +445,11 @@ Import a test-only dependency from test material under `cfg test`, for example
 it fails to resolve the alias. A `staticlib` may declare test-only
 dependencies for its own `test`, `check`, and `build` validation. When an
 application acquires that library, its test-only declarations are ignored and
-its inline tests are validated only when the library is itself the root.
+its inline tests and doctests are validated only when the library is itself
+the root. The library fingerprint records whether those checks ran. A later
+root build validates an archive acquired without them. A consumer can reuse
+a clean, fully validated archive without reading the test-only dependencies.
+Stored warnings replay only for the same validation coverage.
 
 `typelisp.lock` (version 2) records every declared remote dependency with its
 `context` and `targets`, so one lock serves every command and target. An

@@ -794,11 +794,20 @@
         -1))
     (compiler_dependency_tlci.compiler-dependency-tlci-verification-finish!
       (owned_view.compiler-owned-shared-view load-state))
-    (compiler_load.compiler-load-tli-release!)
+    (compiler-check-release-package-source! load-state)))
+
+;; Derived TLI surfaces end with each source. A validation session owns
+;; the native mappings across its sources and reports release errors once.
+(define (compiler-check-release-package-source!
+  [state : compiler_load.CompilerLoadSessionState])
+  (:cold) : unit
+  (compiler_load.compiler-load-session-state-tli-release! (& state))
+  (unless
+    state.dependency-catalog.command-owned
     (match (compiler_load.compiler-load-session-state-dependency-catalog-release!
-      load-state)
+      state)
       [(Ok) unit]
-      [(Err _) unit])))
+      [(Err message) (events.report-error message)])))
 
 (defstruct CompilerCheckPackageGraph
   (disable-debug bool)

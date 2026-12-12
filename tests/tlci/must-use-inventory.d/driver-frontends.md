@@ -1,6 +1,6 @@
 ## Compiler driver and command frontends (#7457)
 
-Mark 30 declarations in the driver, check, compile, clean, option, header,
+Mark 31 declarations in the driver, check, compile, clean, option, header,
 package-fetch and test cores.
 Each carries a driver diagnostic, a command configuration error or a test
 outcome, so a discard would drop a diagnostic or run an incomplete command. Every existing consumer
@@ -21,7 +21,7 @@ holds these decisions and shares the object gate's checks.
 | `cli_option_core` | 1 | `ResultCliBackendMode` | Preserve an invalid `--backend` value. |
 | `test_cli_core` | 9 | `ResultTestConfig`, `ResultTestBatchPaths`, `ResultTestSeed`, `ResultTestPackageTotals`, `ResultTestFileCheck`, `ResultTlTestPackageLinkInputs`, `ResultTlTestInlineCheck`, `TlTestChildOutcome`, `InlineCombinedLoad` | Preserve argument, `--batch` list and `--seed` errors, a failed link-input provider, inline typecheck diagnostics and the `--combined` load error, which is now reported before the single-file fallback. The mixed `ResultTestPackageTotals` and `ResultTestFileCheck` are marked: their `Failed`/`Err` states set the aggregate counts and the command exit status. `TlTestChildOutcome` is marked because its `InfrastructureFailed` carries the harness launch diagnostic. |
 | `compiler_check_core` | 4 | `ResultCompilerCheck`, `ResultCompilerCheckWithPaths`, `ResultCompilerCheckOverlay`, `ResultCompilerCheckOverlayPackage` | Preserve the check diagnostics and advisory lists of single-file, path-carrying, overlay and package checks. |
-| `check_cli_core` | 1 | `ResultSelfhostCheckConfig` | Preserve argument errors. |
+| `check_cli_core` | 2 | `ResultSelfhostCheckConfig`, `SelfhostCheckInlineSources` | Preserve argument errors and the read diagnostic when a source becomes unavailable during inline discovery. |
 | `header_cli_core` | 1 | `ResultHeaderConfig` | Preserve argument errors. |
 | `package_fetch_cli_core` | 1 | `ResultFetchConfig` | Preserve argument errors. |
 | `repl_cli_core` | 3 | `ReplLineResult`, `ResultReplString`, `ResultReplDeclList` | Marked earlier; listed so the gate covers the module. |

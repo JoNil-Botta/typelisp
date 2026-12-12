@@ -883,6 +883,9 @@
   (len i64))
 
 (defstruct CompilerLoadDependencyCatalogRegistry
+  ;; Preflight checks share one private catalog across sources. The
+  ;; enclosing command owns its release, including any cleanup error.
+  (command-owned bool)
   ;; The registry owns parsed image/key storage. Native mappings must be
   ;; released before this arena is destroyed.
   (owner-arena (__tl_dyn-array i64))
@@ -969,6 +972,7 @@
 
 (define (compiler-load-dependency-catalog-registry-new) : CompilerLoadDependencyCatalogRegistry
   (CompilerLoadDependencyCatalogRegistry
+    false
     (__tl_make-array 0)
     (__tl_make-array (compiler-load-dependency-catalog-empty-list))
     (__tl_make-array 0)
@@ -1309,25 +1313,42 @@
 (define (compiler-command-session-enter-with-manifests
   [paths : (& cli_option.CompilerInvocationPaths)]
   [manifests : (__tl_dyn-array CompilerPackageManifestInput)]) : CompilerCommandSession
+  (compiler-command-session-install!
+    (compiler-load-session-state-new-with-reset-safety-and-catalog
+      true
+      (compiler-load-dependency-catalog-registry-new)
+      (pkg_profile.package-default-profile)
+      (cli_option.clone-compiler-invocation-paths paths)
+      manifests)))
+
+;; Inline checks reset to the default session. Doctests install a runtime
+;; child borrowing its catalog. Give both selectors the validation view,
+;; without admitting test dependencies into the production catalog.
+(define (compiler-command-session-enter-preflight) : CompilerCommandSession
+  (let
+    [parent (compiler-load-serial-test-session-state)]
+    [catalog (compiler-load-dependency-catalog-registry-new)]
+    (set! catalog.command-owned true)
+    (compiler-command-session-install!
+      (compiler-load-session-state-new-with-reset-safety-and-catalog
+        true
+        catalog
+        (compiler-load-session-package-profile (& parent))
+        (cli_option.clone-compiler-invocation-paths (& parent.invocation-paths))
+        (compiler-load-clone-manifest-inputs (& parent.manifests))))))
+
+(define (compiler-command-session-install! [session : CompilerLoadSessionState]) : CompilerCommandSession
   (let
     [active : CompilerLoadSessionState
       (compiler-load-serial-test-session-state)]
     [_default-installed : unit (compiler-load-default-session-use!)]
     [previous-default : CompilerLoadSessionState
       (compiler-load-serial-test-session-state)]
-    (compiler-load-default-session-state-set!
-      (compiler-load-session-state-new-with-reset-safety-and-catalog
-        true
-        (compiler-load-dependency-catalog-registry-new)
-        (pkg_profile.package-default-profile)
-        (cli_option.clone-compiler-invocation-paths paths)
-        manifests))
+    (compiler-load-default-session-state-set! session)
     (compiler-load-default-session-use!)
     (CompilerCommandSession active previous-default)))
 
-(define (compiler-command-session-finish
-  [previous : CompilerCommandSession]
-  [status : i64]) : i64
+(define (compiler-command-session-release! [previous : CompilerCommandSession]) : ResultCompilerLoadDependencyCatalogUnit
   (compiler-load-default-session-use!)
   (compiler-load-tli-release!)
   (let
@@ -1340,11 +1361,16 @@
     (compiler-load-session-state-dotted-path-cache-reset! child)
     (compiler-load-default-session-state-set! previous.previous-default)
     (compiler-load-session-state-restore! previous.active)
-    (match released
-      [(Ok) status]
-      [(Err message)
-        (io.print-error message)
-        1])))
+    released))
+
+(define (compiler-command-session-finish
+  [previous : CompilerCommandSession]
+  [status : i64]) : i64
+  (match (compiler-command-session-release! previous)
+    [(Ok) status]
+    [(Err message)
+      (io.print-error message)
+      1]))
 
 (define (compiler-load-clone-manifest-inputs
   [source : (& (__tl_dyn-array CompilerPackageManifestInput))]) : (__tl_dyn-array

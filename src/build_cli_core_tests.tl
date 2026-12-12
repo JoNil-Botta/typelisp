@@ -22,6 +22,7 @@
   (import (vector.vector doc_test.DocTestExample core) as doc_example_vec))
 (cfg test (import (vector.vector doc_test.DocTestError core) as doc_error_vec))
 (cfg test (import test_cli_core))
+(cfg test (import check_cli_core))
 (cfg test (import stdlib.byte_buf))
 (import stdlib.io)
 (import stdlib.process)
@@ -1930,6 +1931,46 @@
               0
               5))]
         [_ 5]))))
+
+(test
+  check-package-inline-discovery-lost-source
+  (let
+    [first "target/exp/check-inline-discovery/first.tl"]
+    [later "target/exp/check-inline-discovery/later.tl"]
+    [sources (cli_svec.new)]
+    (load.compiler-load-test-mkdir "target/exp")
+    (load.compiler-load-test-mkdir "target/exp/check-inline-discovery")
+    (io.write-file
+      (string.copy (& first))
+      (byte_buf.str-as-bytes "(test first unit)"))
+    (io.write-file
+      (string.copy (& later))
+      (byte_buf.str-as-bytes "(define value : i64 42)"))
+    (cli_svec.push-ref! (&mut sources) first)
+    (cli_svec.push-ref! (&mut sources) (string.copy (& later)))
+    (match (check_cli_core.selfhost-check-package-inline-sources (& sources))
+      [(Readable files)
+        (unless
+          (= (cli_svec.len (& files)) 1)
+          (io.panic "expected one test source"))]
+      [(Unreadable _) (io.panic "both sources must start readable")])
+    (match (fs.try-remove-file (& later))
+      [(OkIoUnit) unit]
+      [(ErrIoUnit _) (io.panic "failed to remove the later source")])
+    (match (check_cli_core.selfhost-check-package-inline-sources (& sources))
+      [(Readable _) (io.panic "discovery skipped an unreadable source")]
+      [(Unreadable boxed)
+        (let
+          [diag (& (__tl-box-place boxed))]
+          (unless
+            (and
+              (string.eq
+                (compiler_diagnostic.compiler-diagnostic-path diag)
+                (& later))
+              (string.eq
+                (compiler_diagnostic.compiler-diagnostic-code-or-empty diag)
+                "E0301"))
+            (io.panic "expected the later source's read diagnostic")))])))
 
 (test
   build-package-source-snapshot

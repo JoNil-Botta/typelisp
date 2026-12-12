@@ -60,7 +60,7 @@
   [pools : ast.AstNodePoolContext]) : load.ResultCompilerLoadWithPaths
   (match (load.compiler-load-stdlib-prelude-file-with-roots-cfg-with-pools
     (load.compiler-load-session-state-shared-view (& load-state))
-    (& (load.compiler-load-runtime-prelude-path-shared-view))
+    (& load.compiler-load-runtime-prelude-path)
     (cfg_env.sym-i64-empty)
     (& roots)
     (cfg_env.sym-i64-shared-view (& cfgs))

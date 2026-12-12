@@ -4910,7 +4910,7 @@
       (ast.ast-decl-module-list-prepend-builder-id right-a-id right-tail)]
     [right-address : i64 (compiler-load-module-list-slots-address right)]
     [reused : ast.AstDeclModuleList
-      (load.compiler-load-decl-module-list-append-onto (& left) (& right))]
+      (load.compiler-load-decl-module-list-append-onto (& left) right)]
     [shared : (__tl_dyn-array i64) (__tl_make-array i64 8)]
     [_shared : unit
       (begin
@@ -4926,7 +4926,7 @@
     [copied : ast.AstDeclModuleList
       (load.compiler-load-decl-module-list-append-onto
         (& alias-left)
-        (& alias-right))]
+        alias-right)]
     (and
       (= (compiler-load-module-list-slots-address reused) right-address)
       (= (ast.ast-decl-module-list-len (& reused)) 4)
@@ -5283,14 +5283,9 @@
     [state : load.CompilerLoadSessionState
       (load.compiler-load-session-state-new)]
     [_use : unit (load.compiler-load-session-state-use! state)]
-    [io-id : i64
-      (load.compiler-load-session-state-intern
-        (owned_view.compiler-owned-shared-view state)
-        "io.tl")]
+    [io-id : i64 (load.compiler-load-session-state-intern (&mut state) "io.tl")]
     [string-id : i64
-      (load.compiler-load-session-state-intern
-        (owned_view.compiler-owned-shared-view state)
-        "string.tl")]
+      (load.compiler-load-session-state-intern (&mut state) "string.tl")]
     [unmapped-empty : bool
       (string.eq
         (load.compiler-load-canonical-stdlib-path "/roots/a/io.tl")
@@ -6564,7 +6559,7 @@
             (and
               (array-ref checks 0)
               (load.compiler-load-dependency-catalog-capability-current?
-                (load.compiler-load-global-shared-view capability))))
+                (& capability))))
           (load.compiler-load-dependency-catalog-record-owned!
             (load.compiler-load-global-shared-view state)
             replacement-entry)
@@ -6574,7 +6569,7 @@
               (array-ref checks 0)
               (not
                 (load.compiler-load-dependency-catalog-capability-current?
-                  capability)))))))
+                  (& capability))))))))
     (let
       [release-ok : bool
         (match (load.compiler-load-session-state-dependency-catalog-release!

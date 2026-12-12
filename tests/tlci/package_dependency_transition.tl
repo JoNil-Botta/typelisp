@@ -165,7 +165,7 @@
           (package-dependency-transition-stale-observation? stale-observed)
           (not
             (load.compiler-load-dependency-catalog-capability-current?
-              (owned_view.compiler-owned-shared-view old-capability))))
+              (& old-capability))))
         "package tlci transition: stale image retained its mapped capability")
       (package-dependency-transition-copy-file
         new-image-path

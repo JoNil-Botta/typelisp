@@ -42799,7 +42799,7 @@ exit:
     false))
 
 ;; Sixteen instructions plus the definition of %17 and any extra slots.
-(define (opt-unroll-large-merge-stores [extra : String]) : i64
+(define (opt-unroll-large-merge-stores [bound : String] [extra : String]) : i64
   (let
     [input
       (irt.func
@@ -42827,7 +42827,9 @@ body:
   %18 = add %17, %6 : f64
   store_ptr %5, %18 : f64
   %19 = add %4, 1 : i64
-  %20 = lt %19, %0 : i64
+  %20 = lt %19, "
+          bound
+          " : i64
   branch %20, body, exit
 exit:
   return %0
@@ -42860,24 +42862,34 @@ exit:
         (str_cat.str-cat aliases "%" (string.int->string i) " = mov %4 : i64\n")))
     (opt.opt-unroll-set-icache-scale! 0)
     (test.assert-i64-eq
-      (opt-unroll-large-merge-stores (string.copy (& mul)))
+      (opt-unroll-large-merge-stores "%0" (string.copy (& mul)))
       4
       "17-slot f64 merge")
     (test.assert-i64-eq
-      (opt-unroll-large-merge-stores "%17 = mov %16 : f64")
+      (opt-unroll-large-merge-stores "8" (string.copy (& mul)))
+      -1
+      "keep the ordinary size limit for at most two groups of trips")
+    (test.assert-i64-eq
+      (opt-unroll-large-merge-stores "9" (string.copy (& mul)))
+      4
+      "a larger merge past the short-trip cutoff keeps K=4")
+    (test.assert-i64-eq
+      (opt-unroll-large-merge-stores "%0" "%17 = mov %16 : f64")
       -1
       "a small body padded by a move waits for cleanup")
     (test.assert-i64-eq
-      (opt-unroll-large-merge-stores (string.copy (& aliases)))
+      (opt-unroll-large-merge-stores "%0" (string.copy (& aliases)))
       4
       "32 slots fit")
     (test.assert-i64-eq
       (opt-unroll-large-merge-stores
+        "%0"
         (str_cat.str-cat aliases "store_ptr %5, %17 : f64"))
       -1
       "33 raw slots exceed the clone budget even with aliases")
     (test.assert-i64-eq
       (opt-unroll-large-merge-stores
+        "%0"
         (str_cat.str-cat
           (& mul)
           "bounds_check %4, %0 message \"merge__bounds_ok.0\""))
@@ -42885,17 +42897,19 @@ exit:
       "never duplicate a check")
     (test.assert-i64-eq
       (opt-unroll-large-merge-stores
+        "%0"
         (str_cat.str-cat (& mul) "copy_bytes %5, %7, 8"))
       -1
       "unsafe copy")
     (test.assert-i64-eq
       (opt-unroll-large-merge-stores
+        "%0"
         (str_cat.str-cat (& mul) "%21 = load %7 : u8"))
       -1
       "mixed-width load/store stays capped at 16")
     (opt.opt-unroll-set-icache-scale! 4)
     (test.assert-i64-eq
-      (opt-unroll-large-merge-stores mul)
+      (opt-unroll-large-merge-stores "%0" mul)
       -1
       "small instruction cache budget")
     (opt.opt-unroll-set-icache-scale! saved)))

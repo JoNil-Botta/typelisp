@@ -4317,12 +4317,12 @@
         -1)]
     [(No) -1]))
 
-(define (abort-sites
+(define (abort-sites!
   [spans : (& ir.CompilerSourceSpans)]
   [ispans : (& ir.CompilerSourceSpansInstrEntryList)]
   [fname : i64]
   [seq : (& ir.CompilerIrBlockSeq)]
-  [scan : (& ScanInfo)]
+  [scan : (&mut ScanInfo)]
   [sb : (& (__tl_dyn-array i64))]
   [win? : bool]) : lmap.Map
   (let
@@ -4337,7 +4337,7 @@
             [ins (& (array-ref instrs.slots ii))]
             [key (abort-site-key ins)]
             (when (< key 0) (continue))
-            ;; Include plain calls (-1) for Win64 alignment. Proven shifts
+            ;; Include plain calls (-1) for Win64 frame planning. Proven shifts
             ;; and strength-reduced divides do not emit a guard.
             (when
               win?
@@ -4363,6 +4363,11 @@
                 [_ unit]))
             (let
               [v (abort-site-val spans ispans fname ins)]
+              ;; The located lookup reserves its own home area. A plain
+              ;; symbol can bind outside this object, so honor Platform.
+              (when
+                (and win? (< v 0) (< scan.max-out-bytes 32))
+                (set! scan.max-out-bytes 32))
               (when (or win? (>= v 0)) (lmap.insert-ref! (&mut m) key v)))))))
     m))
 
@@ -4371,48 +4376,44 @@
 ;; records its row; an unlocated one calls the plain handler with no args.
 (define (emit-abort-call!
   [b : (&mut mo.MirFnBuilder)]
-  [plan : bs.CompilerBackendRuntimePlan]
   [pi : bs.CompilerBackendProgramIndex]
   [site : i64]
   [kind : i64]) : unit
-  (let
-    [handler : String
-      (cond
-        [(= kind 1) "tl_oob_abort_at"]
-        [(= kind 2) "tl_div_abort_at"]
-        [else "tl_shift_abort_at"])]
-    (if (< site 0)
-      (let
-        [sym : String
-          (bo.compiler-backend-call-symbol-index
-            (cond
-              [(= kind 1) cbi.compiler-builtin-id-tl-oob-abort]
-              [(= kind 2) cbi.compiler-builtin-id-tl-div-abort]
-              [else cbi.compiler-builtin-id-tl-shift-abort])
-            plan
-            pi)]
-        (br! b mo.mir-op-call-sym 0 (mo.mir-fn-builder-intern-sym! b (& sym))))
-      (let
-        [st : bs.CompilerBackendState pi.backend-state]
-        [path : String
-          (bs.compiler-backend-remap-debug-path
-            st
-            (ci.intern-compat-state-str
-              (bs.compiler-backend-state-intern st)
-              (shr site 32)))]
-        [entry : String (str.concat ".L_tl_abort_" (& handler))]
-        (br! b mo.mir-op-call-sym 0 (mo.mir-fn-builder-intern-sym! b (& entry)))
-        (mo.mir-fn-builder-add-abort-row!
-          b
-          kind
-          (bit-and site 0xffffffff)
-          (&
-            (str.concat
-              ".L_tl_abort_path_"
-              (& (bo.compiler-backend-string-label-suffix (& path)))))
-          (& path))
-        (mo.mir-fn-builder-intern-sym! b (& handler))
-        unit))))
+  (if (< site 0)
+    (let
+      [sym : String
+        (cond
+          [(= kind 1) "tl_oob_abort"]
+          [(= kind 2) "tl_div_abort"]
+          [else "tl_shift_abort"])]
+      (br! b mo.mir-op-call-sym 0 (mo.mir-fn-builder-intern-sym! b (& sym)))
+      (br! b mo.mir-op-ud2 0 0))
+    (let
+      [handler : String
+        (cond
+          [(= kind 1) "tl_oob_abort_at"]
+          [(= kind 2) "tl_div_abort_at"]
+          [else "tl_shift_abort_at"])]
+      [st : bs.CompilerBackendState pi.backend-state]
+      [path : String
+        (bs.compiler-backend-remap-debug-path
+          st
+          (ci.intern-compat-state-str
+            (bs.compiler-backend-state-intern st)
+            (shr site 32)))]
+      [entry : String (str.concat ".L_tl_abort_" (& handler))]
+      (br! b mo.mir-op-call-sym 0 (mo.mir-fn-builder-intern-sym! b (& entry)))
+      (mo.mir-fn-builder-add-abort-row!
+        b
+        kind
+        (bit-and site 0xffffffff)
+        (&
+          (str.concat
+            ".L_tl_abort_path_"
+            (& (bo.compiler-backend-string-label-suffix (& path)))))
+        (& path))
+      (mo.mir-fn-builder-intern-sym! b (& handler))
+      unit)))
 
 ;; Bounds stubs pass (index, length); div stubs pass the staged dividend
 ;; (%rax) and divisor register (`aux & 0xff`), normalized from type `aux >> 8`;
@@ -4422,7 +4423,6 @@
   [b : (&mut mo.MirFnBuilder)]
   [ctx : (& c LeafCtx)]
   [fa : abi.CompilerRegTargetAbi]
-  [plan : bs.CompilerBackendRuntimePlan]
   [pi : bs.CompilerBackendProgramIndex]
   [seq : (& c ir.CompilerIrBlockSeq)]
   [tr : PhiTramp]) : bool
@@ -4469,7 +4469,7 @@
                     0
                     (* (ty-w (cty ctx pi ty)) 8))
                   (mov! b mo.mir-op-mov-ri 8 r3 0 0 (pick (= (ty-s ct) 0) 1 0))
-                  (emit-abort-call! b plan pi site kind)
+                  (emit-abort-call! b pi site kind)
                   (return true)))]
             [_ unit])
           (match ins
@@ -4533,7 +4533,7 @@
             (= kind 2)
             (extend! b r1 r1 (shr tr.aux 8))
             (extend! b r2 r2 (shr tr.aux 8))))
-        (emit-abort-call! b plan pi site kind)
+        (emit-abort-call! b pi site kind)
         true)]))
 
 ;; Jump to a new cold abort stub for instruction `ii` when `cc` fails.
@@ -7183,7 +7183,7 @@
         (let
           [tstart : i64 b.instrs.len]
           (if tr.abort?
-            (unless (emit-abort-stub! b ctx fa plan pi seq tr) (return (None)))
+            (unless (emit-abort-stub! b ctx fa pi seq tr) (return (None)))
             (begin
               (unless
                 (emit-phi-edge! b ctx pi seq tr.from-lbl tr.dst-bi)
@@ -7404,10 +7404,6 @@
                   (not scan.has-calls?)
                   (> local-bytes 0)
                   (<= local-bytes 128))]
-              [loc-bias : i64
-                (if red-zone?
-                  (- 0 local-bytes)
-                  scan.max-out-bytes)]
               [sb : (__tl_dyn-array i64)
                 (if scan.var-shift?
                   (shift-bounds-for use-vars params use-blocks)
@@ -7432,12 +7428,20 @@
                   (ir.compiler-source-spans-instr-entry-list-empty false))]
               [drec : mir_dbg.MirDebugFn
                 (dbg-record st pi fname (& fsrc) (and dbg? fp))]
-              ;; Win64's fixed fault handlers never use caller home slots.
-              ;; The located lookup reserves its own. Only alignment belongs
-              ;; in this frame, before SEH closes the prologue.
               [win? : bool (and tp.windows framed?)]
               [sites
-                (abort-sites spans (& ispans) fname seq (& scan) (& sb) win?)]
+                (abort-sites!
+                  spans
+                  (& ispans)
+                  fname
+                  seq
+                  (&mut scan)
+                  (& sb)
+                  win?)]
+              [loc-bias : i64
+                (if red-zone?
+                  (- 0 local-bytes)
+                  scan.max-out-bytes)]
               [raw-sub : i64 (+ scan.max-out-bytes local-bytes)]
               [sub-bytes : i64
                 (if (or

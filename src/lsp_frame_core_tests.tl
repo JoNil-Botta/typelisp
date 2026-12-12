@@ -93,11 +93,12 @@
   (lsp.lsp-diagnostic-uris-add (lsp.lsp-diagnostic-uris-empty) uri))
 
 (define (lsp-documents-smoke-add [docs : lsp_document_vec.Vec] [uri : String]) : lsp_document_vec.Vec
-  (lsp.lsp-documents-set
+  (lsp.lsp-documents-set-versioned
     docs
     (owned_view.compiler-owned-shared-view uri)
     (owned_view.compiler-owned-shared-view uri)
     uri
+    -1
     (lsp.lsp-diagnostic-uris-empty)))
 
 (define (lsp-documents-smoke-missing?
@@ -146,30 +147,33 @@
   (let
     [uri : String "file:///cached.tl"]
     [docs : lsp_document_vec.Vec
-      (lsp.lsp-documents-set
+      (lsp.lsp-documents-set-versioned
         (lsp_document_vec.new)
         (owned_view.compiler-owned-shared-view uri)
         "cached.tl"
         "same"
+        -1
         (lsp.lsp-diagnostic-uris-empty))]
     (lsp.lsp-documents-set-check-cache! (&mut docs) uri LspCheckCacheOk)
     (let
       [preserved-docs : lsp_document_vec.Vec
-        (lsp.lsp-documents-set
+        (lsp.lsp-documents-set-versioned
           docs
           (owned_view.compiler-owned-shared-view uri)
           "cached.tl"
           "same"
+          -1
           (lsp.lsp-diagnostic-uris-empty))]
       (if (not (lsp-documents-smoke-check-cache-ok? preserved-docs uri))
         false
         (let
           [invalidated-docs : lsp_document_vec.Vec
-            (lsp.lsp-documents-set
+            (lsp.lsp-documents-set-versioned
               preserved-docs
               (owned_view.compiler-owned-shared-view uri)
               "cached.tl"
               "changed"
+              -1
               (lsp.lsp-diagnostic-uris-empty))]
           (lsp-documents-smoke-check-cache-invalid? invalidated-docs uri))))))
 
@@ -198,11 +202,12 @@
     (set! docs (lsp-documents-smoke-add docs "file:///doc15.tl"))
     (set!
       docs
-      (lsp.lsp-documents-set
+      (lsp.lsp-documents-set-versioned
         docs
         "file:///doc10.tl"
         "doc10.tl"
         "updated"
+        -1
         (lsp-diagnostic-uris-single "diag10")))
     (set! docs (lsp-documents-smoke-add docs "file:///doc16.tl"))
     (and

@@ -1583,14 +1583,6 @@
     representations
     (compiler-reg-profile-metrics-new)))
 
-(define (compiler-reg-function-var-types-with-metrics
-  [func : (& ir.CompilerIrFunction)]
-  [metrics : profile_state.CompilerProfileMetrics]) : CompilerRegVarTypes
-  (compiler-reg-function-var-types-with-representations-and-metrics
-    func
-    (& (ir.compiler-ir-representation-index-empty))
-    metrics))
-
 (define (compiler-reg-function-var-types
   [func : (& func ir.CompilerIrFunction)]) : CompilerRegVarTypes
   (let
@@ -9409,29 +9401,6 @@
           (&mut parents))
         parents)]))
 
-(define (compiler-reg-same-value-eligible-vars
-  [interval-index : (& interval-index CompilerRegIntervalIndex)]
-  [clobber-points : (& clobber-points live.CompilerLiveI64Set)]) : (__tl_dyn-array
-    i64)
-  (let
-    [starts : (__tl_dyn-array i64) interval-index.starts]
-    [ends : (__tl_dyn-array i64) interval-index.ends]
-    [eligible : (__tl_dyn-array i64)
-      (__tl_make-array i64 (array-length starts))]
-    [var : i64 0]
-    (while (< var (array-length starts))
-      (if (and
-        (>= (array-ref starts var) 0)
-        (not
-          (compiler-reg-call-set-in-range?
-            clobber-points
-            (array-ref starts var)
-            (array-ref ends var))))
-        (set! (array-ref eligible var) 1)
-        unit)
-      (set! var (+ var 1)))
-    eligible))
-
 (define (compiler-reg-same-value-eligible-vars-excluding
   [interval-index : (& interval-index CompilerRegIntervalIndex)]
   [clobber-points : (& clobber-points live.CompilerLiveI64Set)]
@@ -9749,7 +9718,7 @@
 ;;
 ;; The hull (not the segments) is the right granularity here because the hull is
 ;; what the clobber-span exclusion itself tests
-;; (compiler-reg-same-value-eligible-vars): nesting on hulls means the class's
+;; (compiler-reg-same-value-eligible-vars-excluding): nesting on hulls means the class's
 ;; answer to that exact question is unchanged.
 (define (compiler-reg-sv-hull-nested?
   [ctx : (& ctx CompilerRegSvMultiCtx)]
@@ -9969,20 +9938,6 @@
                 int-ok)]
             (compiler-reg-sv-multi-blocks! blocks (& ctx) (&mut copy-vars))
             (CompilerRegSvParentsResult ctx.parents copy-vars))))]))
-
-(define (compiler-reg-function-same-value-parents-multi
-  [func : (& ir.CompilerIrFunction)]
-  [eligible : (__tl_dyn-array i64)]
-  [hull-eligible : (__tl_dyn-array i64)]
-  [type-info : CompilerRegVarTypes]
-  [interval-index : CompilerRegIntervalIndex]) : (__tl_dyn-array i64)
-  (compiler-reg-function-same-value-parents-multi-with-copy-vars
-    func
-    eligible
-    hull-eligible
-    type-info
-    interval-index
-    false).parents)
 
 (define (compiler-reg-same-value-class?
   [parents : (&mut parents (__tl_dyn-array i64))]
@@ -15230,15 +15185,6 @@
       in-loop
       raw-info.has-loop?)))
 
-(define (compiler-reg-function-spill-weights-combined
-  [func : (& ir.CompilerIrFunction)]
-  [coalesce : (& coalesce CompilerRegCoalesceMap)]
-  [vars : i64]) : CompilerRegSpillWeights
-  (let
-    [raw-info : CompilerRegSpillWeightsRaw
-      (compiler-reg-function-spill-weights-raw func)]
-    (compiler-reg-spill-weights-from-raw (& raw-info) coalesce vars)))
-
 (define (compiler-reg-interval-index-var-has-segments?
   [index : (& index CompilerRegIntervalIndex)]
   [var : i64]) : bool
@@ -19822,35 +19768,6 @@
             (compiler-reg-call-evict-seq-empty)
             false
             (compiler-reg-greedy-occupancy-empty))))]))
-
-(define (compiler-reg-call-hole-split-occupancy!
-  [tsb : i64]
-  [abi : cabi.CompilerRegTargetAbi]
-  [func : (& ir.CompilerIrFunction)]
-  [ti : CompilerRegVarTypes]
-  [plan : (& CompilerRegPlan)]
-  [temp-start : i64]
-  [lv : (& lv live.CompilerFunctionLiveness)]
-  [b : (& b CompilerRegScalarBase)]
-  [parents : (& (__tl_dyn-array i64))]
-  [def-p? : bool]
-  [def-a : CompilerRegAssignmentTable]
-  [deff : (&mut deff CompilerRegIntervalIndex)]
-  [no-ev : (&mut (__tl_dyn-array bool))]) : CompilerRegCallEvictSeq
-  (compiler-reg-call-hole-split-occupancy-with-occ!
-    tsb
-    abi
-    func
-    ti
-    plan
-    temp-start
-    lv
-    b
-    parents
-    def-p?
-    def-a
-    deff
-    no-ev).evicts)
 
 ;; ---------------------------------------------------------------------------
 ;; P3c -- loop-boundary parking: a region split for the values a hot loop never
@@ -30116,6 +30033,9 @@
                 record?
                 log)])))]))
 
+;; Build the per-root physical-register preference array: each outgoing call-arg
+;; var biased toward the ABI register it is marshalled into. Indexed by coalesce
+;; root (like copy hints); -1 = no preference.
 (define (compiler-reg-function-arg-prefs-cached
   [target-abi : cabi.CompilerRegTargetAbi]
   [type-segment-bases : i64]
@@ -30171,27 +30091,6 @@
               (&mut lazy.arg-pref-pairs))])
         (set! lazy.arg-prefs-ready? true)))
     prefs))
-
-;; Build the per-root physical-register preference array: each outgoing call-arg
-;; var biased toward the ABI register it is marshalled into. Indexed by coalesce
-;; root (like copy hints); -1 = no preference.
-(define (compiler-reg-function-arg-prefs
-  [target-abi : cabi.CompilerRegTargetAbi]
-  [type-segment-bases : i64]
-  [types : CompilerRegVarTypes]
-  [func : (& ir.CompilerIrFunction)]
-  [coalesce : (& coalesce CompilerRegCoalesceMap)]
-  [n : i64]) : (__tl_dyn-array i64)
-  (let
-    [lazy : CompilerRegPlanLazyCache (compiler-reg-plan-lazy-cache-empty)]
-    (compiler-reg-function-arg-prefs-cached
-      target-abi
-      type-segment-bases
-      types
-      func
-      coalesce
-      n
-      (&mut lazy))))
 
 ;; Float call arguments use independent XMM ordinals on SysV and shared argument
 ;; positions on Win64. Record only preferences that exist in the allocator's XMM
@@ -40127,38 +40026,6 @@
       share-slots?
       has-ep-live?
       cached-ep-live)))
-
-(define (compiler-reg-color-stack-slots-with-stack-only
-  [type-segment-bases : i64]
-  [plan : (& CompilerRegPlan)]
-  [group-vars : (& live.CompilerLiveI64Set)]
-  [params : (& ir.CompilerIrParamSeq)]
-  [blocks : (& ir.CompilerIrBlockList)]
-  [vars : i64]
-  [slot-candidate-vars : i64]
-  [identity-pinned : (& live.CompilerLiveI64Set)]
-  [direct-stack-params : (& (__tl_dyn-array i64))]
-  [expanded-params? : bool]
-  [stack-only? : bool]
-  [share-slots? : bool]) : CompilerRegColoring
-  (let
-    [empty-live : live.CompilerFunctionLiveness
-      (live.compiler-live-function-empty)]
-    (compiler-reg-color-stack-slots-with-stack-only-with-ep-live
-      type-segment-bases
-      plan
-      group-vars
-      params
-      blocks
-      vars
-      slot-candidate-vars
-      identity-pinned
-      direct-stack-params
-      expanded-params?
-      stack-only?
-      share-slots?
-      false
-      (& empty-live))))
 
 ;; Allocate contiguous 16-byte pairs ONLY for addressable group vars, extending
 ;; each addressable group's lifetime through all derived pointers (AddrOf/Gep/

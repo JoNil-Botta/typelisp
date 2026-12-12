@@ -77,7 +77,7 @@ rows and the 15,000,000-byte limit from
   `Utf8`, `Limit`, `StringIdOutOfRange`, `UnknownTag`, `DigestMismatch`,
   `CfgFingerprintMismatch`, `CompilerBuildMismatch`, `TargetMismatch`,
   `TrailingBytes`). Nothing is left partially decoded into a useable state.
-  `schema_version` is `10` and there is no compatibility reader, so a newer
+  `schema_version` is `11` and there is no compatibility reader, so a newer
   reader rejects an older version instead of guessing.
 - **Lazy, job-scoped decoding.** The Module Directory alone answers
   `inspect`-style summaries. A record decodes on first use into the current
@@ -87,7 +87,7 @@ rows and the 15,000,000-byte limit from
   `scripts/verify-compile-profile.sh` keeps its `<= 1 MiB` post-emission pool
   release and `<= 4 MiB` batch-live drift bounds.
 
-## `.tli` v8 wire format
+## `.tli` v11 wire format
 
 Bytes are packed in this order with no padding and no gaps: header, string
 pool, module directory, module records, compact IR. Offsets and lengths are
@@ -98,7 +98,7 @@ absolute from byte `0`.
 | Bytes | Field | Meaning |
 | --- | --- | --- |
 | `[0..4]` | `magic` | `"TLI\0"` (`0x00494C54`, little-endian) |
-| `[4..8]` | `schema_version: u32` | `10` |
+| `[4..8]` | `schema_version: u32` | `11` |
 | `[8..12]` | `flags: u32` | bit0 `IS_STDLIB_BUNDLE`, bit1 `HAS_COMPACT_IR`, bit2 `HAS_TLCI_COMPANION`; other bits `0` |
 | `[12..16]` | `module_count: u32` | directory entries |
 | `[16..24]` | `total_byte_len: u64` | must equal the file length |
@@ -415,8 +415,8 @@ The section layout is:
    - When `HAS_IR` is set: `u8 ir_flags` (bit 0 `CALL_FREE`), `u32 instr_count`
      (enabling O(1) header peeks), `list<(s:name, t:type,
      u32 var_id)> params`, `t:ret_type`, `u32 next_var`, optional
-     `TliCompactReturnStorage`, `list<TliCompactBlock>` (the 27 inliner-admitted
-     IR instructions over dense block labels and archive link symbols), and
+     `TliCompactReturnStorage`, `list<TliCompactBlock>` (30 instruction tags over
+     dense block labels and archive link symbols), and
      `list<TliCompactExternRef>` for every referenced non-builtin function or
      global so transitive callees hydrate with no stdlib-only symbol
      assumptions.
@@ -424,6 +424,15 @@ The section layout is:
      depth `<= 64`, module-local unqualified references pre-qualified) hydrated
      on demand into `AstImportedSpmdMetadata.Inline` during `foreach` typecheck
      and lowering at all optimization levels.
+
+Direct compiler guards have dedicated instruction tags and no arguments.
+Tag 27 encodes `GuardCall(u32 dst, u8 shift)` and tag 28 encodes
+`GuardTailCall(u8 shift)`, both returning `never`. Tag 29 encodes
+`UnitBoundsGuard(u32 dst)` for the total-enum switch trap. The reader
+accepts only 0 for bounds and 1 for shift and resolves the private callee
+in the consumer's active builtin table. Explicit calls retain their ordinary
+symbol even when the spelling and signature match a guard. Schema 10 lost
+that distinction when writing a guard as a named call.
 
 Consumers hydrate `compact_ir` lazily into available-externally IR definitions
 (`body_available = true` on `CompilerIrExtern`) right before retiring the TLI

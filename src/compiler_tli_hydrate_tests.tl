@@ -1763,6 +1763,132 @@
         (__tl_make-array tli.TliCompactBodyEntry 0))]
     (codec.tli-encode-bundle (& bundle))))
 
+(define (tli-test-guard-callee [index : i64]) : i64
+  (match index
+    [0 cbi.compiler-builtin-id-tl-oob-abort]
+    [1 cbi.compiler-builtin-id-tl-shift-abort]
+    [2 (intern.intern "tl_oob_abort")]
+    [_ (intern.intern "tl_shift_abort")]))
+
+(define (tli-test-guard-bundle [instrs : ir.CompilerIrInstrSeq]) : tli.TliBundle
+  (let
+    [func : ir.CompilerIrFunction
+      (ir.CompilerIrFunction.Function
+        (intern.intern "helper")
+        (ir.compiler-ir-param-seq-empty)
+        (ast.AstType.I64)
+        2
+        (ir.compiler-ir-blocks
+          (ir.CompilerIrBlock.Block (ir.compiler-ir-label "entry") instrs))
+        (ir.CompilerIrFunctionAbi.Ordinary)
+        false)]
+    [initial : (__tl_dyn-array u8)
+      (tli-test-make-simple-bundle
+        "guard"
+        "guard.tl"
+        (make-array u8 32)
+        (__tl_make-array tli.TliImport 0)
+        false
+        "helper")]
+    [bundle : tli.TliBundle
+      (match (codec.tli-decode-bundle (& initial))
+        [(Err error) (io.panic (& error.message))]
+        [(Ok b) b])]
+    (compact.tli-attach-compact-ir!
+      (&mut bundle)
+      (ast.ast-node-pool-context-capture-active)
+      (& (intern.intern-compat-state-capture-active))
+      (& (ir.compiler-ir-global-seq-empty))
+      (&
+        (ir.compiler-ir-function-seq-prepend
+          (& func)
+          (& (ir.compiler-ir-function-seq-empty))))
+      (& (ir.compiler-ir-extern-seq-empty))
+      (& (__tl_make-array false))
+      (& (__tl_make-array "helper"))
+      (& (__tl_make-array String 0))
+      (& (__tl_make-array bool 0)))
+    bundle))
+
+;; The producer and consumer own different intern tables. Exercise the real
+;; body admission and wire codec with identical guard and extern signatures.
+(test
+  tli-compact-ir-guard-identity
+  (for [i (iterator.range 0 4)]
+    (intern.intern-reset!)
+    (cbi.compiler-builtin-initialize-for-parse!)
+    (let
+      [callee : i64 (tli-test-guard-callee i)]
+      [bundle : tli.TliBundle
+        (tli-test-guard-bundle
+          (ir.compiler-ir-instr-seq3
+            (ir.CompilerIrInstr.Call 0 callee (Nil) (Never))
+            (ir.CompilerIrInstr.Call
+              1
+              cbi.compiler-builtin-id-tl-oob-abort
+              (Nil)
+              (Unit))
+            (ir.CompilerIrInstr.TailCall callee (Nil) (Never))))]
+      [wire : (__tl_dyn-array u8) (codec.tli-encode-bundle (& bundle))]
+      (intern.intern-reset!)
+      ;; Displace ordinary and generated IDs independently of their spellings.
+      (intern.intern-generated-name "tl_oob_abort")
+      (intern.intern "unrelated-consumer-name")
+      (cbi.compiler-builtin-initialize-for-parse!)
+      (match (codec.tli-decode-bundle (& wire))
+        [(Err error) (io.panic (& error.message))]
+        [(Ok decoded)
+          (test.assert-i64-eq
+            (array-length decoded.compact-bodies)
+            1
+            "admitted body")
+          (let
+            [body (& (array-ref decoded.compact-bodies 0).body.ir-body)]
+            [instrs (& (array-ref body.blocks 0).instrs)]
+            [pools : ast.AstNodePoolContext
+              (ast.ast-node-pool-context-capture-active)]
+            [expected : i64 (tli-test-guard-callee i)]
+            (test.assert-true (!= callee expected) "different consumer ID")
+            (match (compact.tli-compact-dec-instr
+              pools
+              (& (array-ref instrs 0)))
+              [(Call 0 id (Nil) (Never))
+                (test.assert-i64-eq id expected "direct callee")]
+              [_ (test.assert-true false "lost guard call")])
+            (match (compact.tli-compact-dec-instr
+              pools
+              (& (array-ref instrs 1)))
+              [(Call 1 id (Nil) (Unit))
+                (test.assert-i64-eq
+                  id
+                  cbi.compiler-builtin-id-tl-oob-abort
+                  "switch trap")]
+              [_ (test.assert-true false "lost Unit bounds guard")])
+            (match (compact.tli-compact-dec-instr
+              pools
+              (& (array-ref instrs 2)))
+              [(TailCall id (Nil) (Never))
+                (test.assert-i64-eq id expected "tail callee")]
+              [_ (test.assert-true false "lost guard tail call")]))]))))
+
+(test
+  tli-compact-ir-guard-rejects-invalid-shapes
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [id : i64 cbi.compiler-builtin-id-tl-shift-abort]
+    [argument
+      (tli-test-guard-bundle
+        (ir.compiler-ir-instr-seq1
+          (ir.CompilerIrInstr.TailCall id (One (I64 0)) (Never))))]
+    [result
+      (tli-test-guard-bundle
+        (ir.compiler-ir-instr-seq1 (ir.CompilerIrInstr.Call 0 id (Nil) (I64))))]
+    (test.assert-i64-eq
+      (array-length argument.compact-bodies)
+      0
+      "guard argument")
+    (test.assert-i64-eq (array-length result.compact-bodies) 0 "guard result")))
+
 ;; Two package bundles plus a duplicate and a digest-mismatched one. Every
 ;; bundle and the catalog root live in the caller's scoped job arena, so the
 ;; decoded records are released with it.

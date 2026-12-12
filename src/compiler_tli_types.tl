@@ -7,7 +7,7 @@
 (define tli-magic : i64
   0x00494c54)
 (define tli-schema-version : i64
-  10)
+  11)
 (define tli-header-size : i64
   144)
 
@@ -478,6 +478,10 @@
   (CallIndirect i64 TliCompactValue TliCompactCallArgs TliType)
   (CallIndirectC i64 TliCompactValue TliCompactCallArgs TliType)
   (TailCall String TliCompactCallArgs TliType)
+  ;; Private, argument-free runtime calls. The bit selects shift over bounds.
+  (GuardCall i64 bool)
+  (GuardTailCall bool)
+  (UnitBoundsGuard i64)
   (Store String TliCompactValue TliType)
   (Jump i64)
   (Branch TliCompactValue i64 i64)

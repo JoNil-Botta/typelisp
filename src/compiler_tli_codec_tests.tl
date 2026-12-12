@@ -694,6 +694,8 @@
     (le.set-u32! (&mut bytes) 0 tli.tli-magic)
     (le.set-u32! (&mut bytes) 4 1)
     (tli-test-invalid-bundle! (& bytes) (tli.TliDecodeError.SchemaVersion))
+    (le.set-u32! (&mut bytes) 4 10)
+    (tli-test-invalid-bundle! (& bytes) (tli.TliDecodeError.SchemaVersion))
     (le.set-u32! (&mut bytes) 4 tli.tli-schema-version)
     (le.set-u32! (&mut bytes) 8 8)
     (tli-test-invalid-bundle! (& bytes) (tli.TliDecodeError.Flags))
@@ -963,7 +965,7 @@
     (tli-test-invalid-bundle! (& bytes) (tli.TliDecodeError.UnknownTag))))
 
 (test
-  tli-v10-wire-tags-and-digests
+  tli-v11-wire-tags-and-digests
   (let
     [wire : (__tl_dyn-array u8) (tli-test-encode-plain (tli.TliType.I64))]
     [bundle : tli.TliBundle (tli-test-bundle false)]
@@ -973,7 +975,7 @@
         (codec.tli-collect-pool (& bundle))
         (__tl_make-array codec.TliCompactBodyMeta 0))]
     (test.assert-i64-eq (array-length wire) 423 "runtime-only exemplar length")
-    (test.assert-i64-eq (le.read-u32 (& wire) 4) 10 "wire schema")
+    (test.assert-i64-eq (le.read-u32 (& wire) 4) 11 "wire schema")
     (test.assert-i64-eq
       (tli-test-record (& wire))
       284
@@ -986,7 +988,7 @@
           [entry (& (array-ref directory.entries 0))]
           (test.assert-owned-string-eq
             (sha256.to-hex (& (sha256.Sha256Digest directory.content-sha256)))
-            "68a9245dd8d7f1a3a9e8cc06a3551d05b31b594b1e602cbfc7e6ee0852f937bf"
+            "18062a87846f86a13f95f2a55ec2b451217422305d26e6a701a065b9ecac5294"
             "independently computed content digest")
           (let
             [index : (Array u8 32) (make-array u8 32)]
@@ -996,7 +998,7 @@
                 (array-ref wire (+ tli.tli-index-digest-offset byte))))
             (test.assert-owned-string-eq
               (sha256.to-hex (& (sha256.Sha256Digest index)))
-              "3964b07f190425545c2a3cd491528bdb7b742c399ec1abdbe968c5c53af1d36b"
+              "f7d63330889caaba7fe66414d61d1b5a8e49be8994a06e4c71a81d784f0651b1"
               "independently computed index digest"))
           (test.assert-owned-string-eq
             (sha256.to-hex (& (sha256.Sha256Digest entry.module-sha256)))
@@ -1510,6 +1512,51 @@
         [bad-bytes : (__tl_dyn-array u8) (codec.tli-encode-bundle (& deep-bad))]
         [_decoded : tli.TliBundle (tli-test-round-trip (& ok-bytes))]
         (tli-test-invalid-bundle! (& bad-bytes) (tli.TliDecodeError.Limit))))))
+
+(test
+  tli-compact-ir-guard-tags
+  (let
+    [bundle : tli.TliBundle (tli-test-compact-bundle)]
+    ;; End the IR-only body with a guard so its two wire bytes are last.
+    (set!
+      (array-ref
+        (array-ref (array-ref bundle.compact-bodies 1).body.ir-body.blocks 0).instrs
+        3)
+      (tli.TliCompactInstr.GuardTailCall true))
+    (let
+      [bytes : (__tl_dyn-array u8) (codec.tli-encode-bundle (& bundle))]
+      [decoded : tli.TliBundle (tli-test-round-trip (& bytes))]
+      [summary
+        (& (array-ref (array-ref decoded.modules 0).functions 1).summary)]
+      [start : i64 (+ (le.read-u64 (& bytes) 56) summary.inline-ir-offset)]
+      [end : i64 (+ start summary.inline-ir-len)]
+      (test.assert-i64-eq
+        (cast (array-ref bytes (- end 2)) : i64)
+        28
+        "guard tail tag")
+      (test.assert-i64-eq
+        (cast (array-ref bytes (- end 1)) : i64)
+        1
+        "shift kind")
+      (set! (array-ref bytes (- end 1)) (cast 2 : u8))
+      (tli-test-refresh-content! (&mut bytes))
+      (tli-test-invalid-bundle! (& bytes) (tli.TliDecodeError.DigestMismatch))
+      ;; Supply the mutated digest to reach the guard kind check itself.
+      (match (codec.tli-decode-directory-for
+        (& bytes)
+        "test-build"
+        "linux-x86_64"
+        codec.TliTrust.Lazy)
+        [(Err error) (io.panic (& error.message))]
+        [(Ok directory)
+          (match (codec.tli-decode-compact-body-at
+            (& directory)
+            summary.inline-ir-offset
+            summary.inline-ir-len
+            (& (codec.tli-module-digest (& bytes) start summary.inline-ir-len)))
+            [(Err error)
+              (tli-test-error! (& error) (tli.TliDecodeError.UnknownTag))]
+            [_ (test.assert-true false "accepted invalid guard kind")])]))))
 
 (test
   tli-compact-ir-rotr-round-trip

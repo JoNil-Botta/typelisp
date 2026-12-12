@@ -1757,7 +1757,10 @@
             u64
             cases
             u32
-            u64))
+            u64)
+          (r 27 "GuardCall" tli.TliCompactInstr.GuardCall u32 bool)
+          (r 28 "GuardTailCall" tli.TliCompactInstr.GuardTailCall bool)
+          (r 29 "UnitBoundsGuard" tli.TliCompactInstr.UnitBoundsGuard u32))
         (if is-spmd?
           `(rows
             (r 0 "Literal" tli.TliSpmdExpr.Literal lit)
@@ -1947,7 +1950,7 @@
             [rd : (&mut rd binary.CompilerIncrementalBinaryReader)]
             [pool : (& pool TliPool)]) : tli.TliCompactInstr
             (let
-              [tag : i64 (tli-read-tag! rd 26)]
+              [tag : i64 (tli-read-tag! rd 29)]
               ,r-match)))
         (if is-spmd?
           `(begin

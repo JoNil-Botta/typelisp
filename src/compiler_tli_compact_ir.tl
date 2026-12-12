@@ -3,6 +3,7 @@
 ;; `tli-attach-compact-ir!` helper shared by stdlib sysroot and package `.tli`
 ;; builders. Free of stdlib-only symbol assumptions.
 (import compiler_ast_types as ast)
+(import compiler_builtin_ids as cbi)
 (import compiler_intern as intern)
 (import compiler_ir_types as ir)
 (import compiler_optimize as opt)
@@ -561,6 +562,8 @@
       (tli.TliCompactValue.GlobalAddr
         (tli-ir-enc-global-symbol! tables interns st whole-externs g))]
     [(ir.CompilerIrValue.Function f)
+      ;; Private guards only have direct call forms on the wire.
+      (when (cbi.compiler-builtin-guard-callee? f) (set! st.ok? false))
       (tli.TliCompactValue.Function
         (tli-ir-enc-fn-symbol! tables interns st whole-externs f))]
     [(ir.CompilerIrValue.I64 n) (tli.TliCompactValue.I64 n)]
@@ -697,6 +700,34 @@
     [(ir.CompilerIrUnOp.Sqrt) (tli.TliCompactUnOp.Sqrt)]
     [(ir.CompilerIrUnOp.BitLength) (tli.TliCompactUnOp.BitLength)]))
 
+(define (tli-ir-enc-guard!
+  [st : (&mut TliIrBodyEncodeState)]
+  [tail? : bool]
+  [dst : i64]
+  [callee : i64]
+  [args : (& ir.CompilerIrCallArgs)]
+  [ty : (& ast.AstType)]) : tli.TliCompactInstr
+  (let
+    [shift? : bool (= callee cbi.compiler-builtin-id-tl-shift-abort)]
+    (match args
+      [(Nil)
+        (match ty
+          [(Never)
+            (return
+              (if tail?
+                (tli.TliCompactInstr.GuardTailCall shift?)
+                (tli.TliCompactInstr.GuardCall dst shift?)))]
+          ;; The total-enum switch trap pairs a Unit call with a self jump.
+          [(Unit)
+            (unless
+              (or tail? shift?)
+              (return (tli.TliCompactInstr.UnitBoundsGuard dst)))]
+          [_ unit])]
+      [_ unit]))
+  ;; No named-call fallback can preserve a private guard's identity.
+  (set! st.ok? false)
+  (tli.TliCompactInstr.Jump 0))
+
 (define (tli-ir-enc-instr!
   [pools : ast.AstNodePoolContext]
   [tables : (& TliIrEncodeTables)]
@@ -774,6 +805,9 @@
         (tli-compact-type-from-ast pools interns ty))]
     [(ir.CompilerIrInstr.Call dst callee args ty)
       (set! st.has-call? true)
+      (when
+        (cbi.compiler-builtin-guard-callee? callee)
+        (return (tli-ir-enc-guard! st false dst callee args ty)))
       (tli.TliCompactInstr.Call
         dst
         (tli-ir-enc-fn-symbol! tables interns st whole-externs callee)
@@ -795,6 +829,9 @@
         (tli-compact-type-from-ast pools interns (& payload.ty)))]
     [(ir.CompilerIrInstr.TailCall callee args ty)
       (set! st.has-call? true)
+      (when
+        (cbi.compiler-builtin-guard-callee? callee)
+        (return (tli-ir-enc-guard! st true 0 callee args ty)))
       (tli.TliCompactInstr.TailCall
         (tli-ir-enc-fn-symbol! tables interns st whole-externs callee)
         (tli-ir-enc-call-args! tables interns st whole-externs args)
@@ -938,6 +975,7 @@
   [whole-functions : (& ir.CompilerIrFunctionSeq)]
   [whole-externs : (& ir.CompilerIrExternSeq)]
   [fn-idx : i64]) : TliEncodeCompactIrBodyResult
+  (cbi.compiler-builtin-refresh!)
   (if (not
     (opt.opt-inline-compact-ir-eligible?
       (ir.compiler-ir-function-seq-borrow whole-functions fn-idx)))
@@ -1766,6 +1804,9 @@
       (CallIndirectC d (tli-cv c) (tli-clone-compact-call-args a) (tli-ct t))]
     [(TailCall s a t)
       (TailCall (string.copy s) (tli-clone-compact-call-args a) (tli-ct t))]
+    [(GuardCall d shift?) (GuardCall d shift?)]
+    [(GuardTailCall shift?) (GuardTailCall shift?)]
+    [(UnitBoundsGuard d) (UnitBoundsGuard d)]
     [(Store g v t) (Store (string.copy g) (tli-cv v) (tli-ct t))]
     [(Jump l) (Jump l)]
     [(Branch c t f) (Branch (tli-cv c) t f)]
@@ -2048,6 +2089,12 @@
     [(tli.TliCompactUnOp.Sqrt) (ir.CompilerIrUnOp.Sqrt)]
     [(tli.TliCompactUnOp.BitLength) (ir.CompilerIrUnOp.BitLength)]))
 
+(define (tli-compact-dec-guard [shift? : bool]) : i64
+  (cbi.compiler-builtin-refresh!)
+  (if shift?
+    cbi.compiler-builtin-id-tl-shift-abort
+    cbi.compiler-builtin-id-tl-oob-abort))
+
 (define (tli-compact-dec-instr
   [pools : ast.AstNodePoolContext]
   [ins : (& tli.TliCompactInstr)]) : ir.CompilerIrInstr
@@ -2116,6 +2163,12 @@
         (tli-compact-dec-unop op)
         (tli-compact-dec-value v)
         (tli-compact-type-to-ast pools t))]
+    [(tli.TliCompactInstr.GuardCall d shift?)
+      (ir.CompilerIrInstr.Call d (tli-compact-dec-guard shift?) (Nil) (Never))]
+    [(tli.TliCompactInstr.GuardTailCall shift?)
+      (ir.CompilerIrInstr.TailCall (tli-compact-dec-guard shift?) (Nil) (Never))]
+    [(tli.TliCompactInstr.UnitBoundsGuard d)
+      (ir.CompilerIrInstr.Call d (tli-compact-dec-guard false) (Nil) (Unit))]
     [(tli.TliCompactInstr.Call d s a t)
       (ir.CompilerIrInstr.Call
         d

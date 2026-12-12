@@ -1261,20 +1261,6 @@
 ;; the no-push `subq $(frame+8)`. The rebase pass ran in push mode with the
 ;; SAME regs/count, so the body's frame refs, deleted mov saves/restores, and
 ;; rewritten epilogues all agree with this layout.
-(define (compiler-backend-emit-function-entry-fpo-push
-  [backend-state : be_state.CompilerBackendState]
-  [symbol : String]
-  [frame : i64]
-  [push-regs : (& (__tl_dyn-array String))]
-  [push-count : i64]) : String
-  (compiler-backend-emit-function-entry-fpo-push-anchored
-    backend-state
-    symbol
-    frame
-    push-regs
-    push-count
-    -1))
-
 (define (compiler-backend-emit-function-entry-fpo-push-anchored
   [backend-state : be_state.CompilerBackendState]
   [symbol : String]
@@ -1315,26 +1301,6 @@
       (str_cat.str-cat
         acc
         (compiler-backend-emit-rbp-anchor-setup rbp-anchor false)))))
-
-(define (compiler-backend-emit-function-entry-fpo-windows
-  [target-policy : be_state.CompilerBackendTargetPolicy]
-  [backend-state : be_state.CompilerBackendState]
-  [symbol : String]
-  [frame : i64]
-  [assignments : compiler_regalloc.CompilerRegAssignmentTable]
-  [vars : i64]
-  [push-regs : (& (__tl_dyn-array String))]
-  [push-count : i64]) : String
-  (compiler-backend-emit-function-entry-fpo-windows-anchored
-    target-policy
-    backend-state
-    symbol
-    frame
-    assignments
-    vars
-    push-regs
-    push-count
-    -1))
 
 (define (compiler-backend-emit-function-entry-fpo-windows-anchored
   [target-policy : be_state.CompilerBackendTargetPolicy]
@@ -5042,13 +5008,6 @@
         (be_operand.compiler-backend-float-label ty bits)
         "(%rip)")]
     [_ ""]))
-
-(define (compiler-backend-float-value-memory-operand
-  [assignments : compiler_regalloc.CompilerRegAssignmentTable]
-  [value : compiler_ir_types.CompilerIrValue]
-  [ty : (& ty compiler_ast_types.AstType)]
-  [backend-state : be_state.CompilerBackendState]) : String
-  (compiler-backend-float-memory-operand assignments value ty backend-state))
 
 (define (compiler-backend-float-bits-gp-reg
   [type-segment-bases : i64]

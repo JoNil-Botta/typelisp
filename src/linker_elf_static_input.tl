@@ -1042,18 +1042,23 @@
     (unsafe
       (let
         [p : (Ptr u8) (ptr-offset (string-data text) start)]
-        ;; The final word may overlap the preceding one.
+        ;; Both the start and the overlapping tail can be unaligned. Copy
+        ;; eight bytes at a time into a local word, as in byte_le.read-u64.
         (if (>= n 8)
           (let
             [last (- n 8)]
+            [word : i64 0]
+            [dst (ptr-cast (ptr-addr-of word) : (MutPtr (Array u8 8)))]
             (while (< i last)
-              (let
-                [w (ptr-read (ptr-cast (ptr-offset p i) : (Ptr i64)))]
-                (set! h (* (bit-xor h w) -4658895280553007687)))
+              (ptr-write!
+                dst
+                (ptr-read (ptr-cast (ptr-offset p i) : (Ptr (Array u8 8)))))
+              (set! h (* (bit-xor h word) -4658895280553007687))
               (+= i 8))
-            (set!
-              h
-              (bit-xor h (ptr-read (ptr-cast (ptr-offset p last) : (Ptr i64))))))
+            (ptr-write!
+              dst
+              (ptr-read (ptr-cast (ptr-offset p last) : (Ptr (Array u8 8)))))
+            (set! h (bit-xor h word)))
           (while (< i n)
             (set! h (bit-or (shl h 8) (cast (ptr-read (ptr-offset p i)) : i64)))
             (+= i 1)))))

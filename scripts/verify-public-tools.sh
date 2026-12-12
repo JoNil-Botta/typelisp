@@ -144,7 +144,8 @@ cli_transcripts_files() {
                 tests/cli/public-lint-concurrency-outcomes.cases \
                 tests/cli/public-help.cases \
                 tests/cli/public-lsp.cases \
-                tests/cli/public-lsp-configured-lint.cases
+                tests/cli/public-lsp-configured-lint.cases \
+                tests/cli/public-lsp-max-errors.cases
             ;;
         *) usage ;;
     esac

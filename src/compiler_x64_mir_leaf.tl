@@ -8481,7 +8481,8 @@
           (str.copy (& (array-ref b.thunk-keys.slots i)))
           (str.copy (& (array-ref b.thunk-bodies.slots i)))
           st)))
-    (when o2? (coalesce-copies! b dse (&mut tails)))
+    ;; Unwinding needs the frame pointer even when the body never reads it.
+    (when (and o2? (not dbg?)) (coalesce-copies! b dse (&mut tails)))
     ;; Dead stores go before merging: copies of one return may store to slots
     ;; of their own.
     (drop-dead-spill-stores! b dse (&mut tails))

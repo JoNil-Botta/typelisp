@@ -654,6 +654,22 @@ f2:
               (string.int->string (row-word obj (+ map-base at) 56)))))))
     facts))
 
+;; Every debug MIR frame starts with push %rbp and mov %rsp, %rbp. After
+;; the push the CFA is rsp+16 and saved rbp is at CFA-16. Three bytes later
+;; DW_CFA_def_cfa_register must switch to rbp before any stack adjustment.
+(define (check-frame-setup! [code : (& str)] [obj : (& str)] [fde : i64]) : unit
+  (test.assert-i64-eq
+    (layout.compiler-object-layout-u32-at code 0)
+    0xe5894855
+    "push rbp and establish the frame pointer")
+  (let
+    [cfi : (Array i64 8) (array 0x41 0x0e 16 0x86 2 0x43 0x0d 6)]
+    (for [i (iterator.range 0 (length cfi))]
+      (test.assert-i64-eq
+        (layout.compiler-object-layout-u8-at obj (+ (+ fde 17) i))
+        (array-ref cfi i)
+        "CFA follows the frame pointer after the prologue"))))
+
 ;; ELF: each of `fns` has exactly one `.eh_frame` FDE over its code, and that
 ;; FDE covers exactly [sym, sym + size).
 (define (elf-check-fn-frames! [obj : (& str)] [fns : (& names.Vec)]) : unit
@@ -699,7 +715,11 @@ f2:
                     (> (+ begin range) start))
                   (+= covering 1)
                   (test.assert-i64-eq begin start "FDE starts at the function")
-                  (test.assert-i64-eq range len "FDE ends at the function end"))))
+                  (test.assert-i64-eq range len "FDE ends at the function end")
+                  (check-frame-setup!
+                    (& (elf-text obj (& view) start 4))
+                    obj
+                    (+ base at)))))
             (+= at (+ 4 record))))
         (test.assert-i64-eq covering 1 "one FDE covers each MIR function")))))
 
@@ -1133,6 +1153,14 @@ f2:
 (define (main) : i64
   (caller 3))
 "]
+    ;; The seventh argument forces outgoing stack space. Only the caller
+    ;; uses MIR, and its frame pointer has no ordinary register uses.
+    [stack-src
+      "(define (pick [n : i64] [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [f : i64]) (:cold) : i64
+  (if (= n 0) (+ a (+ b (+ c (+ d (+ e f))))) (+ n (pick (- n 1) b c d e f n))))
+(define (caller [x : i64]) (:cold) : i64 (+ (pick x x x x x x x) x))
+(define (main) : i64 (caller 3))
+"]
     ;; -O1: all but main lower through MIR; `checked` ends in a noreturn call.
     ;; `shifted` guards both counts with a cold abort stub; a COFF object gives
     ;; each function its own section, where one with an abort row stays legacy.
@@ -1215,6 +1243,16 @@ f2:
       1)
     (emit-debug-source-parity!
       (& o2-src)
+      (be_state.CompilerBackendTarget.Windows)
+      2
+      1)
+    (emit-debug-source-parity!
+      (& stack-src)
+      (be_state.CompilerBackendTarget.Linux)
+      2
+      1)
+    (emit-debug-source-parity!
+      (& stack-src)
       (be_state.CompilerBackendTarget.Windows)
       2
       1)))

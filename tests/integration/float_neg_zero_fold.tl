@@ -1,27 +1,27 @@
 ;; #9924: Float `neg` constant folding and comptime evaluation must flip the
 ;; IEEE-754 sign bit at the bit level, preserving -0.0 for f32 and f64.
-(import stdlib.io)
+(import stdlib.math)
 
 (define (is-neg-zero-f64 [x : f64]) : bool
   (and
     (= x 0.0)
     (< (/ 1.0 x) 0.0)
-    (= (io.float-f64-bits x) (shl (cast 1 : u64) 63))))
+    (= (math.f64-to-bits x) (shl (cast 1 : u64) 63))))
 
 (define (is-pos-zero-f64 [x : f64]) : bool
-  (and (= x 0.0) (> (/ 1.0 x) 0.0) (= (io.float-f64-bits x) (cast 0 : u64))))
+  (and (= x 0.0) (> (/ 1.0 x) 0.0) (= (math.f64-to-bits x) (cast 0 : u64))))
 
 (define (is-neg-zero-f32 [x : f32]) : bool
   (and
     (= x (cast 0.0 : f32))
     (< (/ (cast 1.0 : f32) x) (cast 0.0 : f32))
-    (= (io.float-f32-bits x) (cast 0x80000000 : u32))))
+    (= (math.f32-to-bits x) (cast 0x80000000 : u32))))
 
 (define (is-pos-zero-f32 [x : f32]) : bool
   (and
     (= x (cast 0.0 : f32))
     (> (/ (cast 1.0 : f32) x) (cast 0.0 : f32))
-    (= (io.float-f32-bits x) (cast 0 : u32))))
+    (= (math.f32-to-bits x) (cast 0 : u32))))
 
 (define (case-const-fold) : bool
   (let

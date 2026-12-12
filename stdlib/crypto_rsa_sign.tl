@@ -62,30 +62,6 @@
   (OkEncoded buf.ByteBuf)
   (ErrEncoded RsaSignError))
 
-;: SHA-512 DigestInfo DER prefix with the explicit NULL (RFC 8017 section 9.2
-;: note 1). The SHA-256 prefix is `crypto_rsa_verify`'s.
-(define rsa-sha512-digest-info-prefix : (Array u8 19)
-  (array
-    0x30
-    0x51
-    0x30
-    0x0d
-    0x06
-    0x09
-    0x60
-    0x86
-    0x48
-    0x01
-    0x65
-    0x03
-    0x04
-    0x02
-    0x03
-    0x05
-    0x00
-    0x04
-    0x40))
-
 ;: Inline tests observe that the last call wiped its scratch.
 (cfg
   test
@@ -140,8 +116,8 @@
   (let
     [prefix : (Array u8 19)
       (match algorithm
-        [(RsaSha2With256) verify.rsa-sha256-digest-info-prefix]
-        [(RsaSha2With512) rsa-sha512-digest-info-prefix])]
+        [(RsaSha2With256) (verify.digest-info-prefix (& (verify.RsaSha256)))]
+        [(RsaSha2With512) (verify.digest-info-prefix (& (verify.RsaSha512)))])]
     [encoded : buf.ByteBuf (buf.with-capacity width)]
     (set! encoded (buf.push encoded (cast 0 : u8)))
     (set! encoded (buf.push encoded (cast 1 : u8)))
@@ -514,7 +490,8 @@
                 "s^e mod n is the EMSA-PKCS1-v1_5 block")])
           (match algorithm
             [(RsaSha2With256)
-              (match (verify.verify-pkcs1-sha256
+              (match (verify.verify-pkcs1
+                (& (verify.RsaSha256))
                 (private.crt-key-public key)
                 (buf.as-bytes (& message))
                 (buf.as-bytes (& signature)))
@@ -635,9 +612,13 @@
                   (cast
                     (match algorithm
                       [(RsaSha2With256)
-                        (array-ref verify.rsa-sha256-digest-info-prefix i)]
+                        (array-ref
+                          (verify.digest-info-prefix (& (verify.RsaSha256)))
+                          i)]
                       [(RsaSha2With512)
-                        (array-ref rsa-sha512-digest-info-prefix i)])
+                        (array-ref
+                          (verify.digest-info-prefix (& (verify.RsaSha512)))
+                          i)])
                     : i64)
                   "DigestInfo prefix"))
               (for [i (iterator.range 0 h-length)]

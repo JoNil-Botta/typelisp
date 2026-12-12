@@ -1520,7 +1520,10 @@
   [backend-state : be_state.CompilerBackendState]) : unit
   (when
     (> (array-length compiler-driver-last-hydrated-archive-paths-state) 0)
-    (be_state.compiler-backend-state-set-archive-runtime! backend-state true)
+    (be_state.compiler-backend-state-set-archive-runtime!
+      backend-state
+      true
+      compiler-driver-last-hydrated-stdlib-state)
     (be_state.compiler-backend-state-set-startup-init-symbols!
       backend-state
       (compiler-driver-copy-string-array
@@ -1536,7 +1539,6 @@
       [startup : (__tl_dyn-array String)
         (compiler_load.compiler-load-session-state-tli-startup-symbols
           load-state)]
-      (be_state.compiler-backend-state-set-archive-runtime! backend-state true)
       (be_state.compiler-backend-state-set-startup-init-symbols!
         backend-state
         (compiler-driver-copy-string-array (& startup)))
@@ -1550,11 +1552,18 @@
       (set!
         compiler-driver-last-hydrated-stdlib-state
         (compiler_load.compiler-load-session-state-tli-stdlib-hydrated?
-          load-state)))
+          load-state))
+      (be_state.compiler-backend-state-set-archive-runtime!
+        backend-state
+        true
+        compiler-driver-last-hydrated-stdlib-state))
     (begin
       ;; A batch reuses one backend state, so a source-stdlib entry must not
       ;; inherit the archive runtime of a prebuilt-stdlib entry before it.
-      (be_state.compiler-backend-state-set-archive-runtime! backend-state false)
+      (be_state.compiler-backend-state-set-archive-runtime!
+        backend-state
+        false
+        false)
       (be_state.compiler-backend-state-set-startup-init-symbols!
         backend-state
         (__tl_make-array String 0))
@@ -2978,12 +2987,16 @@
 (define compiler-driver-lowered-ir-chunk-bytes : i64
   4194304)
 
-;; The lowering request's chunk policy, set on the owner before each lowering:
-;; full optimization retires lowered IR progressively and escapes bodies
-;; into chunks. Levels 0 and 1 keep the whole-owner arena.
+;; The lowering request's chunk and rewrite policy, set on the owner before
+;; each lowering: full optimization retires lowered IR progressively and
+;; escapes bodies into chunks. Levels 0 and 1 keep the whole-owner arena, and
+;; level 0 lowers the source's own loops.
 (define (compiler-driver-lower-state-configure-input!
   [lower-state : compiler_lower.CompilerLowerState]
   [opt-level : i64]) : unit
+  (compiler_lower.compiler-lower-state-set-zero-fill?!
+    lower-state
+    (> opt-level 0))
   (compiler_lower.compiler-lower-arena-state-set-ir-chunk-budget!
     (& (compiler_lower.compiler-lower-state-arenas lower-state))
     (if (opt_level.opt-level-full? opt-level)
@@ -3542,7 +3555,8 @@
     [(Ok _ _ _ _ backend-state _ _)
       (be_state.compiler-backend-state-set-archive-runtime!
         backend-state
-        enabled)]
+        enabled
+        compiler-driver-last-hydrated-stdlib-state)]
     [_ unit]))
 
 (define (compiler-driver-emit-lowered-result
@@ -4267,6 +4281,7 @@
             compile-startup-profile
             (startup_profile.compiler-startup-profile-mark-user-entry-start!)
             unit)
+          (compiler_load.compiler-load-plan-entry-projection! load-state)
           (match (compiler_load.compiler-load-entry-file-with-paths-and-roots-cfg-with-pools
             load-state
             input-path

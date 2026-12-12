@@ -1,0 +1,13 @@
+{
+  "exit": 0,
+  "stderr_exact": "",
+  "message_count": 8,
+  "message_checks": [
+    {"raw_contains": "\"uri\":\"${{TMP_URI}}/main.tl\"", "raw_contains": "\"code\":\"E0900\"", "raw_contains": "aborting after 3 errors; 2 later declarations were not checked"},
+    {"jsonpath_id": 2, "raw_contains": "prefix_val : i64"},
+    {"jsonpath_id": 3, "jsonpath_result": null},
+    {"jsonpath_id": 4, "raw_contains": "\"label\":\"prefix_arg\"", "raw_not_contains": "after_stop", "raw_not_contains": "after_arg"},
+    {"jsonpath_id": 5, "raw_not_contains": "after_stop", "raw_not_contains": "after_arg"},
+    {"jsonpath_id": 6, "raw_contains": "\"result\":{\"data\":[", "raw_not_contains": "\"data\":[]"}
+  ]
+}

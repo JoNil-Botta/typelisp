@@ -1131,6 +1131,8 @@ f2:
     (sum-pair (Pair 10 25) (& leaf))))
 "]
     ;; -O1: all but main lower through MIR; `checked` ends in a noreturn call.
+    ;; `shifted` guards both counts with a cold abort stub; a COFF object gives
+    ;; each function its own section, where one with an abort row stays legacy.
     [o1-src
       "(import stdlib.core_macros)
 (defstruct Pair
@@ -1169,13 +1171,19 @@ f2:
       (+ (clamp a b x)
         (* y b))
       (die (* a b)))))
+(define (shifted [x : i64] [n : i64]) : i64
+  (let
+    [hi : i64 (shl x n)]
+    (bit-xor hi
+      (shr x (+ n 1)))))
 (define (main) : i64
   (let
     [leaf (Node 7 (unsafe (int->ptr (cast 0 : u64) : (Ptr Node))))]
     (+
       (sum-pair (Pair 10 25) (& leaf))
       (count-up 9 3)
-      (checked 4 5))))
+      (checked 4 5)
+      (shifted 6 3))))
 "]
     (emit-debug-source-parity!
       (& src)
@@ -1191,7 +1199,7 @@ f2:
       (& o1-src)
       (be_state.CompilerBackendTarget.Linux)
       false
-      5)
+      6)
     (emit-debug-source-parity!
       (& o1-src)
       (be_state.CompilerBackendTarget.Windows)
@@ -1256,7 +1264,7 @@ f2:
       (mir_dbg.mir-debug-sink-push-fn!
         dbg-sink
         (& (mir_dbg.MirDebugFn 0 "f" "a.tl" 7 3 (not coff) 0 0))))
-    (mir_obj.mir-fn-builder-commit! sink "f" false 1 (& b))
+    (mir_obj.mir-fn-builder-commit! sink "f" false false 1 (& b))
     (mir_obj.mir-data-sink-finish sink (text_buf.empty))))
 
 (define (assert-line-row!
@@ -1433,7 +1441,7 @@ f:
       (mir_dbg.mir-debug-sink-push-fn!
         dbg-sink
         (& (mir_dbg.MirDebugFn 0 "f" "a.tl" 7 3 true 0 0))))
-    (mir_obj.mir-fn-builder-commit! sink "f" false 1 (& b))
+    (mir_obj.mir-fn-builder-commit! sink "f" false false 1 (& b))
     (mir_obj.mir-data-sink-finish sink (text_buf.empty))))
 
 (test
@@ -1601,7 +1609,7 @@ f:
       (mir_dbg.mir-debug-sink-push-fn!
         dbg-sink
         (& (mir_dbg.MirDebugFn 0 "f" "a.tl" 7 3 true 0 0))))
-    (mir_obj.mir-fn-builder-commit! sink "f" false 1 (& b))
+    (mir_obj.mir-fn-builder-commit! sink "f" false false 1 (& b))
     (mir_obj.mir-data-sink-finish sink (text_buf.empty))))
 
 (test

@@ -921,9 +921,6 @@
     [(F32) "f32"]
     [_ "f64"]))
 
-(define (compiler-backend-float-type-name [ty : compiler_ast_types.AstType]) : String
-  (compiler-backend-float-type-name-ref (& ty)))
-
 (define (compiler-backend-function-forwarded-addr-of-src
   [function-state : be_state.CompilerBackendFunctionState]
   [var-id : i64]) : i64
@@ -1188,20 +1185,6 @@
           (if load?
             (str_cat.str-cat "    " mov " " slot ", " reg "\n")
             (str_cat.str-cat "    " mov " " reg ", " slot "\n")))])))
-
-(define (compiler-backend-emit-load-float-var
-  [assignments : compiler_regalloc.CompilerRegAssignmentTable]
-  [var-id : i64]
-  [ty : compiler_ast_types.AstType]
-  [reg : String]
-  [backend-state : be_state.CompilerBackendState]) : String
-  (compiler-backend-emit-float-var-transfer
-    true
-    assignments
-    var-id
-    reg
-    (& ty)
-    backend-state))
 
 (define (compiler-backend-emit-store-float-var
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]

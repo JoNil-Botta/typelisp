@@ -1,4 +1,5 @@
 (import stdlib.byte_buf)
+(import stdlib.crypto_rsa_verify as rsa_verify)
 (import stdlib.iterator)
 (import stdlib.str_cat)
 (import stdlib.string)
@@ -14,6 +15,7 @@
 
 (include-str chains-text "stdlib/tests/fixtures/x509_path/chains.in")
 (include-str limbo-text "stdlib/tests/fixtures/x509_path/limbo.in")
+(include-str github-text "stdlib/tests/fixtures/x509_path/github.in")
 
 ;; 2027-01-01T00:00:00Z, inside every generated certificate's validity.
 (define now : i64
@@ -55,9 +57,13 @@
       (string-length text)
       end)))
 
-;; DER of the named generated certificate (`name hex` lines).
+;; DER of the named generated or captured certificate (`name hex` lines).
 (define (fixture-der [name : (& str)]) : byte_buf.ByteBuf
-  (find-fixture (& chains-text) name))
+  (if (and
+    (> (string-length name) 7)
+    (string.eq (string.slice-view name 0 7) "github_"))
+    (find-fixture (& github-text) name)
+    (find-fixture (& chains-text) name)))
 
 (define (find-fixture [text : (& t str)] [name : (& n str)]) : byte_buf.ByteBuf
   (let
@@ -199,7 +205,6 @@
     ;; Valid baseline chains.
     (expect "r_leaf" "r_int" "r_root" limits now "ok" 1)
     (expect "e_leaf" "e_int" "e_root" limits now "ok" 1)
-    (expect "p_leaf" "p_int" "r_root" limits now "ok" 1)
     (expect "cp_leaf" "r_int" "r_root" limits now "ok" 1)
     (expect "nc_ok" "nc_int" "r_root" limits now "ok" 1)
     (expect "d_leaf" "d1 d2 d3 d4 d5 d6" "r_root" limits now "ok" 6)
@@ -267,7 +272,6 @@
       "unsupported-policy-constraint"
       1)
     ;; Unsupported signature algorithms are never verified.
-    (expect "sha384_leaf" "r_int" "r_root" limits now "unsupported-algorithm" 0)
     (expect "ed_leaf" "ed_int" "r_root" limits now "unsupported-algorithm" 0)
     ;; Name constraints.
     (expect "nc_dns" "nc_int" "r_root" limits now "name-not-permitted" 0)
@@ -408,6 +412,253 @@
         "too-many-peers"
         "4001 peers over the hard cap"))
     unit))
+
+;; Check the matcher directly too, including malformed inputs the certificate
+;; parser would reject before reaching signature policy.
+(define (reject-pss [hex : (& str)] [label : String]) : unit
+  (let
+    [der (hex-bytes hex 0 (string-length hex))]
+    [parameters (byte_buf.as-bytes (& der))]
+    (test.assert-true
+      (not
+        (or
+          (path.pss-parameters? parameters (& (rsa_verify.RsaSha256)))
+          (path.pss-parameters? parameters (& (rsa_verify.RsaSha384)))))
+      label)))
+
+(define (pss-tests) : unit
+  (let
+    [limits (path.default-limits)]
+    ;; Hash and MGF1 hash parameters, respectively: absent (a) or NULL (n).
+    ;; p_leaf and q_leaf carry two NULLs.
+    (expect "p_leaf" "p_int" "r_root" limits now "ok" 1)
+    (expect "pss256_aa" "q_int" "q_root" limits now "ok" 1)
+    (expect "pss256_an" "q_int" "q_root" limits now "ok" 1)
+    (expect "pss256_na" "q_int" "q_root" limits now "ok" 1)
+    (expect "q_leaf" "q_int" "q_root" limits now "ok" 1)
+    (expect "pss384_aa" "q_int" "q_root" limits now "ok" 1)
+    (expect "pss384_an" "q_int" "q_root" limits now "ok" 1)
+    (expect "pss384_na" "q_int" "q_root" limits now "ok" 1)
+    (expect "qsalt_leaf" "q_int" "q_root" limits now "unsupported-algorithm" 0)
+    (expect "qmgf_leaf" "q_int" "q_root" limits now "unsupported-algorithm" 0)
+    (reject-pss
+      "302ca00b30090609608648016503040201a118301606092a864886f70d01010830090609608648016503040201a203020120"
+      "incorrect outer and nested lengths")
+    (reject-pss
+      "3030a00d300b0609608648016503040202a11a301806092a864886f70d01010830090609608648016503040202a203020130"
+      "short nested MGF1 hash length")
+    (reject-pss
+      "3030a00d300b0609608648016503040201a11a301806092a864886f70d010108300b0609608648016503040201a2030201200500"
+      "trailing NULL after parameters")
+    (reject-pss
+      "3032a00f300d06096086480165030402010400a11a301806092a864886f70d010108300b0609608648016503040201a203020120"
+      "OCTET STRING instead of NULL")
+    (reject-pss
+      "3030a00d300b0609608648016503040201a11a301806092a864886f70d010108300b0609608648016503040202a203020120"
+      "SHA-256 with MGF1-SHA-384")
+    (reject-pss
+      "3030a00d300b0609608648016503040201a11a301806092a864886f70d010108300b0609608648016503040201a203020130"
+      "SHA-256 with salt length 48")
+    (reject-pss
+      "3035a00d300b0609608648016503040201a11a301806092a864886f70d010108300b0609608648016503040201a203020120a303020102"
+      "unsupported trailer field")))
+
+;; SHA-384 and P-384: every curve/hash pair X.509 allows, then algorithms that
+;; must be reported as unsupported or mismatched rather than as untrusted.
+(define (sha384-tests) : unit
+  (let
+    [limits : path.Limits (path.default-limits)]
+    (expect "sha384_leaf" "r_int" "r_root" limits now "ok" 1)
+    (expect "k_leaf" "k_int" "k_root" limits now "ok" 1)
+    (expect "k256_leaf" "k_int" "k_root" limits now "ok" 1)
+    (expect "m_leaf" "m_int" "k_root" limits now "ok" 1)
+    ;; SHA-512 with RSA and with P-384, and a P-521 issuer.
+    (expect "q512_leaf" "q_int" "q_root" limits now "unsupported-algorithm" 0)
+    (expect "k512_leaf" "k_int" "k_root" limits now "unsupported-algorithm" 0)
+    (expect "w_leaf" "" "w_root" limits now "unsupported-algorithm" 0)
+    ;; An RSA signature offered an EC issuer of the same name, and the reverse.
+    (expect "z_leaf" "k_int" "k_root" limits now "algorithm-key-mismatch" 0)
+    (expect "y_leaf" "q_int" "q_root" limits now "algorithm-key-mismatch" 0)
+    ;; The trust failure keeps its own reason.
+    (expect "k_leaf" "k_int" "e_root" limits now "no-trusted-issuer" -1)
+    ;; Both signature AlgorithmIdentifiers changed: SHA-384 to SHA-256, then
+    ;; the RSA NULL parameters to an empty OCTET STRING.
+    (expect-changed
+      "k_leaf"
+      "k_int"
+      "k_root"
+      "2a8648ce3d040303"
+      "2a8648ce3d040302"
+      "bad-signature")
+    (expect-changed
+      "sha384_leaf"
+      "r_int"
+      "r_root"
+      "2a864886f70d01010c0500"
+      "2a864886f70d01010c0400"
+      "unsupported-algorithm")))
+
+;; Replace every occurrence of the bytes `from` with the equally long `to`.
+(define (replace-bytes
+  [der : (& byte_buf.ByteBuf)]
+  [from : (& str)]
+  [to : (& str)]) : byte_buf.ByteBuf
+  (let
+    [out (byte_buf.from-bytes (byte_buf.as-bytes der))]
+    [old (hex-bytes from 0 (string-length from))]
+    [new (hex-bytes to 0 (string-length to))]
+    [width : i64 (byte_buf.len (& old))]
+    [changes : i64 0]
+    (for [at (iterator.range 0 (+ 1 (- (byte_buf.len der) width)))]
+      (when
+        (trust.bytes-equal?
+          (byte_buf.bytes-slice-view (byte_buf.as-bytes der) at width)
+          (byte_buf.as-bytes (& old)))
+        (set! changes (+ changes 1))
+        (for [i (iterator.range 0 width)]
+          (set! out (byte_buf.set! out (+ at i) (byte_buf.ref (& new) i))))))
+    (test.assert-true (> changes 0) "fixture bytes to replace")
+    out))
+
+;; Validate `leaf` after replacing bytes in it, under one unchanged peer.
+(define (expect-changed
+  [leaf : (& str)]
+  [peer : (& str)]
+  [anchor : (& str)]
+  [from : (& str)]
+  [to : (& str)]
+  [expected : (& str)]) : unit
+  (let
+    [certificate (parse (& (replace-bytes (& (fixture-der leaf)) from to)))]
+    [set : trust.Anchors (anchors-of anchor)]
+    [items : certificates.Vec (peers-of peer)]
+    [result (run (& certificate) (& items) (& set) (path.default-limits) now)]
+    (test.assert-string-eq (& (outcome (& result))) expected (string.copy leaf))))
+
+;; Validate the captured chain `github_<kind>_*` after flipping one bit of its
+;; intermediate at `offset`.
+(define (github-intermediate-changed
+  [leaf-name : (& str)]
+  [peer-name : (& str)]
+  [anchor-name : (& str)]
+  [offset : i64]) : String
+  (let
+    [leaf : x509.Certificate (fixture leaf-name)]
+    [set : trust.Anchors (anchors-of anchor-name)]
+    [original (fixture-der peer-name)]
+    [changed
+      (byte_buf.set!
+        (byte_buf.from-bytes (byte_buf.as-bytes (& original)))
+        offset
+        (bit-xor (byte_buf.ref (& original) offset) (cast 1 : u8)))]
+    [items : certificates.Vec (certificates.with-capacity 0)]
+    (certificates.push-ref! (&mut items) (parse (& changed)))
+    (outcome (& (run (& leaf) (& items) (& set) (path.default-limits) now)))))
+
+;; github.com's two chains as served on 2026-12-11, under the roots of the
+;; system store: directly under the Sectigo root, and through the cross-signed
+;; copy the server sends under the older USERTrust root.
+(define (github-tests) : unit
+  (let
+    [limits : path.Limits (path.default-limits)]
+    (expect
+      "github_ec_leaf"
+      "github_ec_int github_ec_cross"
+      "github_ec_root"
+      limits
+      now
+      "ok"
+      1)
+    (expect
+      "github_ec_leaf"
+      "github_ec_int github_ec_cross"
+      "github_ec_top"
+      limits
+      now
+      "ok"
+      2)
+    (expect
+      "github_rsa_leaf"
+      "github_rsa_int github_rsa_cross"
+      "github_rsa_root"
+      limits
+      now
+      "ok"
+      1)
+    (expect
+      "github_rsa_leaf"
+      "github_rsa_int github_rsa_cross"
+      "github_rsa_top"
+      limits
+      now
+      "ok"
+      2)
+    (expect
+      "github_ec_leaf"
+      "github_ec_int github_ec_cross"
+      "github_rsa_root"
+      limits
+      now
+      "no-trusted-issuer"
+      -1)
+    ;; The last signature octet, and one inside the signed serial number.
+    (let
+      [ec : x509.Certificate (fixture "github_ec_int")]
+      [rsa : x509.Certificate (fixture "github_rsa_int")]
+      (for [offset
+        (iterator.range
+          (- (+ ec.signature.start ec.signature.length) 8)
+          (+ ec.signature.start ec.signature.length))]
+        (test.assert-string-eq
+          (&
+            (github-intermediate-changed
+              "github_ec_leaf"
+              "github_ec_int"
+              "github_ec_root"
+              offset))
+          "bad-signature"
+          "altered ECDSA intermediate signature"))
+      (for [offset
+        (iterator.range
+          (- (+ rsa.signature.start rsa.signature.length) 8)
+          (+ rsa.signature.start rsa.signature.length))]
+        (test.assert-string-eq
+          (&
+            (github-intermediate-changed
+              "github_rsa_leaf"
+              "github_rsa_int"
+              "github_rsa_root"
+              offset))
+          "bad-signature"
+          "altered RSA intermediate signature"))
+      (test.assert-string-eq
+        (&
+          (github-intermediate-changed
+            "github_ec_leaf"
+            "github_ec_int"
+            "github_ec_root"
+            (+ ec.serial.start 4)))
+        "bad-signature"
+        "altered ECDSA intermediate contents")
+      (test.assert-string-eq
+        (&
+          (github-intermediate-changed
+            "github_rsa_leaf"
+            "github_rsa_int"
+            "github_rsa_root"
+            (+ rsa.serial.start 4)))
+        "bad-signature"
+        "altered RSA intermediate contents")
+      ;; The P-256 key of the ECDSA intermediate, moved off its curve.
+      (test.assert-string-eq
+        (&
+          (github-intermediate-changed
+            "github_ec_leaf"
+            "github_ec_int"
+            "github_ec_root"
+            (- (+ ec.public-key.start ec.public-key.length) 1)))
+        "invalid-issuer-key"
+        "off-curve issuer point"))))
 
 ;; A one-byte change to the leaf signature must fail verification, never parse
 ;; as something else.
@@ -749,11 +1000,9 @@
       [_ (test.assert-true false "clock category")])
     unit))
 
-;; Expected outcome for each pinned x509-limbo case. apple.com differs from
-;; limbo: its intermediate is ECDSA P-384/SHA-384, which is unsupported here.
+;; Expected outcome for each pinned x509-limbo case.
 (define (limbo-expected [id : (& str)] [limbo : (& str)]) : String
   (cond
-    [(string.eq id "online::apple.com") "unsupported-algorithm"]
     [(string.eq id "pathlen::intermediate-violates-pathlen-0")
       "path-length-exceeded"]
     [(string.eq id "pathological::intermediate-cycle-distinct-cas") "cycle"]
@@ -854,6 +1103,9 @@
   (chain-tests)
   (many-peers-tests)
   (signature-tests)
+  (sha384-tests)
+  (pss-tests)
+  (github-tests)
   (restriction-tests)
   (result-tests)
   (limbo-tests)

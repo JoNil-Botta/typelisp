@@ -1707,30 +1707,6 @@
         (compiler_check_core.compiler-check-error-limit job-state)
         compiler_check_core.CompilerCheckPreparation.Unchanged)]))
 
-;; Source-text typed findings: one check that parses `source` itself.
-(define (selfhost-lint-typed-findings
-  [path : String]
-  [source : String]
-  [stdlib-roots : lint_svec.Vec]
-  [context : (& SelfhostLintCheckContext)]
-  [cfgs : sym_i64_env.SymI64Env]
-  [track-unsafe? : bool]
-  [track-must-use? : bool]) : lint_core.LintFindings
-  (selfhost-lint-typed-findings-for-baseline
-    (& path)
-    (& source)
-    (compiler_check_core.CompilerCheckEntry.Text (string.copy (& source)))
-    (& stdlib-roots)
-    context
-    cfgs
-    track-unsafe?
-    track-must-use?
-    0
-    false
-    (lint_manual_result.manual-result-scan-disabled)
-    (lint_match_coverage.coverage-scan-disabled)
-    (lint_reborrow.reborrow-scan-disabled)))
-
 ;; Must-use findings of a check another surface runs (`check`, LSP), collected
 ;; with lint's own recorder and conversion, one batch per collected source.
 ;; Findings land in the arena that is current when the collector is made.
@@ -3155,22 +3131,6 @@
     ;; caller's request arena after returning its findings.
     (selfhost-lint-unsafe-surface-cache-release!)
     findings))
-
-(define (selfhost-lint-source-with-roots-and-cfg
-  [path : String]
-  [source : String]
-  [stdlib-roots : lint_svec.Vec]
-  [cfgs : sym_i64_env.SymI64Env]) : lint_core.LintFindings
-  (selfhost-lint-source-with-roots-and-all-options-with-cfg
-    path
-    source
-    stdlib-roots
-    cfgs
-    false
-    false
-    false
-    false
-    false))
 
 ;; Package-level dead-code linting records top-level declarations as graph nodes.
 ;; Library packages expose every top-level declaration as API roots. Binary

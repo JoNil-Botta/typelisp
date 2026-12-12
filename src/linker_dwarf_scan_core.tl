@@ -1404,61 +1404,42 @@
 (define (linker-dwarf-field-fail) : LinkerDwarfField
   (LinkerDwarfField -1 0))
 
-;: A fixed-width reference field of `width` bytes at `at`.
-(define (linker-dwarf-fixed-reference!
-  [scan : (&mut scan LinkerDwarfScan)]
-  [ctx : (& ctx LinkerDwarfUnitContext)]
-  [at : i64]
-  [width : i64]
-  [attribute : i64]
-  [form : i64]
-  [class : i64]
-  [target-kind : i64]) : LinkerDwarfField
-  (if (linker-dwarf-need! scan ctx.view ctx.offset at width ctx.end)
-    (let
-      [value : i64
-        (linker-dwarf-read (& (array-ref scan.views ctx.view).bytes) at width)]
-      (if (linker-dwarf-reference!
-        scan
-        ctx
-        at
-        width
-        attribute
-        form
-        -1
-        class
-        target-kind
-        value)
-        (LinkerDwarfField (+ at width) value)
-        (linker-dwarf-field-fail)))
-    (linker-dwarf-field-fail)))
+;; Reference forms encode an unsigned value in a fixed number of bytes or
+;; as ULEB128 (width zero). Record the actual span, including all LEB bytes.
+(defstruct ReferenceForm
+  (width i64)
+  (class i64)
+  (target i64))
 
-;: A LEB128-coded reference field at `at`.
-(define (linker-dwarf-leb-reference!
+(define (reference-field!
   [scan : (&mut scan LinkerDwarfScan)]
   [ctx : (& ctx LinkerDwarfUnitContext)]
   [at : i64]
   [attribute : i64]
   [form : i64]
-  [class : i64]
-  [target-kind : i64]) : LinkerDwarfField
+  [spec : ReferenceForm]) : LinkerDwarfField
   (let
-    [decoded : leb128.Decoded
-      (linker-dwarf-leb! scan ctx.view ctx.offset at ctx.end false)]
+    [field
+      (if (= spec.width 0)
+        (let
+          [decoded
+            (linker-dwarf-leb! scan ctx.view ctx.offset at ctx.end false)]
+          (LinkerDwarfField decoded.next decoded.value))
+        (linker-dwarf-fixed-value! scan ctx at spec.width))]
     (if (and
       scan.ok
       (linker-dwarf-reference!
         scan
         ctx
         at
-        (- decoded.next at)
+        (- field.next at)
         attribute
         form
         -1
-        class
-        target-kind
-        decoded.value))
-      (LinkerDwarfField decoded.next decoded.value)
+        spec.class
+        spec.target
+        field.value))
+      field
       (linker-dwarf-field-fail))))
 
 ;: A plain fixed-width value at `at`.
@@ -1515,6 +1496,89 @@
         (linker-dwarf-field-fail))]
     [else (LinkerDwarfField (+ at length) 0)]))
 
+;; Attribute-dependent section offsets are resolved by linker-dwarf-form!.
+;; The remaining reference forms determine their own width and target.
+(define (ordinary-reference!
+  [scan : (&mut scan LinkerDwarfScan)]
+  [ctx : (& ctx LinkerDwarfUnitContext)]
+  [at : i64]
+  [attribute : i64]
+  [form : i64]) : LinkerDwarfField
+  (let
+    [string-uleb? (or (= form 0x1a) (= form 0x1f02))]
+    [address-uleb? (or (= form 0x1b) (= form 0x1f01))]
+    [spec : ReferenceForm
+      (cond
+        [(= form 0x01)
+          (ReferenceForm ctx.address-size linker-dwarf-ref-address -1)]
+        [(= form 0x0e)
+          (ReferenceForm
+            4
+            linker-dwarf-ref-string
+            (if ctx.split?
+              linker-dwarf-section-str-dwo
+              linker-dwarf-section-str))]
+        [(= form 0x1f)
+          (ReferenceForm
+            4
+            linker-dwarf-ref-line-string
+            linker-dwarf-section-line-str)]
+        [(= form 0x10) (ReferenceForm 4 linker-dwarf-ref-info ctx.kind)]
+        [(and (>= form 0x11) (<= form 0x15))
+          (ReferenceForm
+            (cond
+              [(= form 0x11) 1]
+              [(= form 0x12) 2]
+              [(= form 0x13) 4]
+              [(= form 0x14) 8]
+              [else 0])
+            linker-dwarf-ref-unit
+            ctx.kind)]
+        [(= form 0x20) (ReferenceForm 8 linker-dwarf-ref-signature -1)]
+        [(or string-uleb? (and (>= form 0x25) (<= form 0x28)))
+          (ReferenceForm
+            (if string-uleb?
+              0
+              (- form 0x24))
+            linker-dwarf-ref-string-index
+            (if ctx.split?
+              linker-dwarf-section-str-offsets-dwo
+              linker-dwarf-section-str-offsets))]
+        [(or address-uleb? (and (>= form 0x29) (<= form 0x2c)))
+          (ReferenceForm
+            (if address-uleb?
+              0
+              (- form 0x28))
+            linker-dwarf-ref-address-index
+            linker-dwarf-section-addr)]
+        [(= form 0x22)
+          (ReferenceForm
+            0
+            linker-dwarf-ref-loclist-index
+            (if ctx.split?
+              linker-dwarf-section-loclists-dwo
+              linker-dwarf-section-loclists))]
+        [(= form 0x23)
+          (ReferenceForm
+            0
+            linker-dwarf-ref-rnglist-index
+            (if ctx.split?
+              linker-dwarf-section-rnglists-dwo
+              linker-dwarf-section-rnglists))]
+        [else
+          ;; DW_FORM_ref_sup4/8, DW_FORM_strp_sup and the GNU alt forms
+          ;; name a supplementary file this layer does not take.
+          (linker-dwarf-fail-detail!
+            scan
+            linker-dwarf-error-form
+            ctx.view
+            ctx.offset
+            at
+            form
+            "dwarf: supplementary-file form not admitted")
+          (return (linker-dwarf-field-fail))])]
+    (reference-field! scan ctx at attribute form spec)))
+
 ;: Decode the value of `attribute` in `form` at `at`, recording the
 ;: references it holds. `constant` is an implicit_const value; `indirect?`
 ;: is true under DW_FORM_indirect.
@@ -1527,16 +1591,6 @@
   [constant : i64]
   [indirect? : bool]) : LinkerDwarfField
   (cond
-    [(= form 0x01)
-      (linker-dwarf-fixed-reference!
-        scan
-        ctx
-        at
-        ctx.address-size
-        attribute
-        form
-        linker-dwarf-ref-address
-        -1)]
     [(or (= form 0x0b) (= form 0x05) (= form 0x06) (= form 0x07) (= form 0x1e))
       (let
         [width : i64
@@ -1558,15 +1612,13 @@
             (linker-dwarf-offset-target attribute ctx.version ctx.split?)
             -1)]
         (if (>= target 0)
-          (linker-dwarf-fixed-reference!
+          (reference-field!
             scan
             ctx
             at
-            width
             attribute
             form
-            linker-dwarf-ref-section-offset
-            target)
+            (ReferenceForm width linker-dwarf-ref-section-offset target))
           (linker-dwarf-fixed-value! scan ctx at width)))]
     [(or (= form 0x0a) (= form 0x03) (= form 0x04) (= form 0x09))
       (let
@@ -1653,67 +1705,6 @@
         (if scan.ok
           (LinkerDwarfField decoded.next decoded.value)
           (linker-dwarf-field-fail)))]
-    [(= form 0x0e)
-      (linker-dwarf-fixed-reference!
-        scan
-        ctx
-        at
-        4
-        attribute
-        form
-        linker-dwarf-ref-string
-        (if ctx.split?
-          linker-dwarf-section-str-dwo
-          linker-dwarf-section-str))]
-    [(= form 0x1f)
-      (linker-dwarf-fixed-reference!
-        scan
-        ctx
-        at
-        4
-        attribute
-        form
-        linker-dwarf-ref-line-string
-        linker-dwarf-section-line-str)]
-    [(= form 0x10)
-      (linker-dwarf-fixed-reference!
-        scan
-        ctx
-        at
-        4
-        attribute
-        form
-        linker-dwarf-ref-info
-        ctx.kind)]
-    [(or (= form 0x11) (= form 0x12) (= form 0x13) (= form 0x14))
-      (linker-dwarf-fixed-reference!
-        scan
-        ctx
-        at
-        (cond [(= form 0x11) 1] [(= form 0x12) 2] [(= form 0x13) 4] [else 8])
-        attribute
-        form
-        linker-dwarf-ref-unit
-        ctx.kind)]
-    [(= form 0x15)
-      (linker-dwarf-leb-reference!
-        scan
-        ctx
-        at
-        attribute
-        form
-        linker-dwarf-ref-unit
-        ctx.kind)]
-    [(= form 0x20)
-      (linker-dwarf-fixed-reference!
-        scan
-        ctx
-        at
-        8
-        attribute
-        form
-        linker-dwarf-ref-signature
-        -1)]
     [(= form 0x17)
       (let
         [target : i64
@@ -1729,79 +1720,13 @@
               attribute
               "dwarf: section offset on an attribute with no known target section")
             (linker-dwarf-field-fail))
-          (linker-dwarf-fixed-reference!
+          (reference-field!
             scan
             ctx
             at
-            4
             attribute
             form
-            linker-dwarf-ref-section-offset
-            target)))]
-    [(or (= form 0x1a) (= form 0x1f02))
-      (linker-dwarf-leb-reference!
-        scan
-        ctx
-        at
-        attribute
-        form
-        linker-dwarf-ref-string-index
-        (if ctx.split?
-          linker-dwarf-section-str-offsets-dwo
-          linker-dwarf-section-str-offsets))]
-    [(and (>= form 0x25) (<= form 0x28))
-      (linker-dwarf-fixed-reference!
-        scan
-        ctx
-        at
-        (- form 0x24)
-        attribute
-        form
-        linker-dwarf-ref-string-index
-        (if ctx.split?
-          linker-dwarf-section-str-offsets-dwo
-          linker-dwarf-section-str-offsets))]
-    [(or (= form 0x1b) (= form 0x1f01))
-      (linker-dwarf-leb-reference!
-        scan
-        ctx
-        at
-        attribute
-        form
-        linker-dwarf-ref-address-index
-        linker-dwarf-section-addr)]
-    [(and (>= form 0x29) (<= form 0x2c))
-      (linker-dwarf-fixed-reference!
-        scan
-        ctx
-        at
-        (- form 0x28)
-        attribute
-        form
-        linker-dwarf-ref-address-index
-        linker-dwarf-section-addr)]
-    [(= form 0x22)
-      (linker-dwarf-leb-reference!
-        scan
-        ctx
-        at
-        attribute
-        form
-        linker-dwarf-ref-loclist-index
-        (if ctx.split?
-          linker-dwarf-section-loclists-dwo
-          linker-dwarf-section-loclists))]
-    [(= form 0x23)
-      (linker-dwarf-leb-reference!
-        scan
-        ctx
-        at
-        attribute
-        form
-        linker-dwarf-ref-rnglist-index
-        (if ctx.split?
-          linker-dwarf-section-rnglists-dwo
-          linker-dwarf-section-rnglists))]
+            (ReferenceForm 4 linker-dwarf-ref-section-offset target))))]
     [(= form 0x21)
       (if indirect?
         (begin
@@ -1850,18 +1775,7 @@
               actual.value
               0
               true)]))]
-    [else
-      ;; DW_FORM_ref_sup4/8, DW_FORM_strp_sup and the GNU alt forms name a
-      ;; supplementary file this layer does not take.
-      (linker-dwarf-fail-detail!
-        scan
-        linker-dwarf-error-form
-        ctx.view
-        ctx.offset
-        at
-        form
-        "dwarf: supplementary-file form not admitted")
-      (linker-dwarf-field-fail)]))
+    [else (ordinary-reference! scan ctx at attribute form)]))
 
 ;; --- units ---------------------------------------------------------------------------------
 ;: Whether unit version `version` is admitted in a section of `kind`.

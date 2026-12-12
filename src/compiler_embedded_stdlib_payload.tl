@@ -321,7 +321,7 @@
 
 (include-str-lzss payload-crypto-p256-ecdh "../stdlib/crypto_p256_ecdh.tl")
 
-(include-str-lzss payload-crypto-p256-ecdsa "../stdlib/crypto_p256_ecdsa.tl")
+(include-str-lzss payload-crypto-ecdsa "../stdlib/crypto_ecdsa.tl")
 
 (include-str-lzss payload-crypto-rsa-core "../stdlib/crypto_rsa_core.tl")
 
@@ -372,6 +372,10 @@
 (include-str-lzss payload-x509-trust-system "../stdlib/x509_trust_system.tl")
 
 (include-str-lzss payload-net-tls-stream "../stdlib/net/tls_stream.tl")
+
+(include-str-lzss payload-crypto-p384 "../stdlib/crypto_p384.tl")
+
+(include-str-lzss payload-crypto-prime-curve "../stdlib/crypto_prime_curve.tl")
 
 (include-str-lzss
   payload-git-checkout-unicode17
@@ -565,11 +569,6 @@
             query)]
         ["net/ip.tl"
           (,consume (& compiler_embedded_stdlib_payload.payload-net-ip) query)]
-        ["git_checkout_unicode_key.tl"
-          (,consume
-            (&
-              compiler_embedded_stdlib_payload.payload-git-checkout-unicode-key)
-            query)]
         [_ (compiler-embedded-stdlib-payload-query-3 suffix query)]))
     (define (compiler-embedded-stdlib-payload-query-3
       [suffix : (& str)]
@@ -906,9 +905,9 @@
           (,consume
             (& compiler_embedded_stdlib_payload.payload-crypto-p256-ecdh)
             query)]
-        ["crypto_p256_ecdsa.tl"
+        ["crypto_ecdsa.tl"
           (,consume
-            (& compiler_embedded_stdlib_payload.payload-crypto-p256-ecdsa)
+            (& compiler_embedded_stdlib_payload.payload-crypto-ecdsa)
             query)]
         ["crypto_rsa_core.tl"
           (,consume
@@ -993,6 +992,19 @@
           (,consume
             (& compiler_embedded_stdlib_payload.payload-net-tls-stream)
             query)]
+        ["crypto_p384.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-crypto-p384)
+            query)]
+        ["crypto_prime_curve.tl"
+          (,consume
+            (& compiler_embedded_stdlib_payload.payload-crypto-prime-curve)
+            query)]
+        [_ (compiler-embedded-stdlib-payload-query-10 suffix query)]))
+    (define (compiler-embedded-stdlib-payload-query-10
+      [suffix : (& str)]
+      [query : ,query-type]) : ,answer-type
+      (match suffix
         ["git_checkout_unicode17.tl"
           (,consume
             (& compiler_embedded_stdlib_payload.payload-git-checkout-unicode17)
@@ -1002,6 +1014,11 @@
             (&
               compiler_embedded_stdlib_payload.payload-git-checkout-unicode17-data)
             query)]
+        ["git_checkout_unicode_key.tl"
+          (,consume
+            (&
+              compiler_embedded_stdlib_payload.payload-git-checkout-unicode-key)
+            query)]
         [_ ,missing]))))
 
 ;; Hand `consume` a borrow of the shared dictionary frame.
@@ -1009,7 +1026,7 @@
   `(,consume (& compiler_embedded_stdlib_payload_dictionary.payload-dictionary)))
 
 (define (compiler-embedded-stdlib-payload-suffix-count) : i64
-  160)
+  162)
 
 (define (compiler-embedded-stdlib-payload-suffix-at [index : i64]) : String
   (match index
@@ -1149,7 +1166,7 @@
     [133 "crypto_p256.tl"]
     [134 "crypto_p256_secret.tl"]
     [135 "crypto_p256_ecdh.tl"]
-    [136 "crypto_p256_ecdsa.tl"]
+    [136 "crypto_ecdsa.tl"]
     [137 "crypto_rsa_core.tl"]
     [138 "crypto_rsa_verify.tl"]
     [139 "x509_trust.tl"]
@@ -1170,7 +1187,9 @@
     [154 "crypto_x25519.tl"]
     [155 "x509_trust_system.tl"]
     [156 "net/tls_stream.tl"]
-    [157 "git_checkout_unicode17.tl"]
-    [158 "git_checkout_unicode17_data.tl"]
-    [159 "git_checkout_unicode_key.tl"]
+    [157 "crypto_p384.tl"]
+    [158 "crypto_prime_curve.tl"]
+    [159 "git_checkout_unicode17.tl"]
+    [160 "git_checkout_unicode17_data.tl"]
+    [161 "git_checkout_unicode_key.tl"]
     [_ ""]))

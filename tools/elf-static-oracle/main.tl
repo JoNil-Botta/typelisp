@@ -9,6 +9,7 @@
 (import linker_elf_static_layout as layout)
 (import linker_elf_static_image as image)
 (import linker_elf_static_verify as verify)
+(import linker_elf_image_validate as validate)
 (import linker_elf_static_input as input)
 (import linker_static_graph as graph)
 (import native_link_manifest_types as native)
@@ -100,6 +101,35 @@
       (le.set-u64! bytes field saved)
       rejected)))
 
+;; A stripped image no longer has the writer's tables. Check the actual
+;; loader-facing image with the same independent executable policy.
+(define (validate-image [path : String]) : graph.Status
+  (let
+    [bytes (byte_buf.to-array (io.read-file path))]
+    [policy
+      (validate.Policy
+        (Exec)
+        ""
+        (__tl_make-array String 0)
+        (NoRunpath)
+        false
+        false)]
+    [report (validate.validate (& bytes) (& policy))]
+    (if (validate.accepted? (& report))
+      (Ok)
+      (Err (validate.failure-text (& report))))))
+
+(define (load-header [bytes : (& (__tl_dyn-array u8))] [flags : i64]) : i64
+  (for [i (iterator.range 0 (le.read-u16 bytes 56))]
+    (let
+      [at (+ (le.read-u64 bytes 32) (* 56 i))]
+      (when
+        (and
+          (= (le.read-u32 bytes at) 1)
+          (= (le.read-u32 bytes (+ at 4)) flags))
+        (return at))))
+  -1)
+
 (define (mutations [object : String]) : graph.Status
   (let
     [frames (try (canonical-frames "" false (cli-origins)))]
@@ -118,8 +148,14 @@
             (byte_buf.as-bytes (& frames.profile))))]
       [p : layout.Plan
         (try (layout.plan! (&mut g) (graph.global (& g) "_tl_start")))]
-      [rw-file : i64 (+ 96 (* 3 56))]
+      [rw (load-header (& bytes) 6)]
+      [rx (load-header (& bytes) 5)]
+      [rw-file : i64 (+ rw 32)]
       [end : i64 (+ (le.read-u64 (& bytes) rw-file) 1)]
+      (when (or (< rw 0) (< rx 0)) (return (Err "missing static load")))
+      (unless
+        (rejects-field? (&mut bytes) (& p) (+ rw 8) 0)
+        (return (Err "wrong RW file offset accepted")))
       (unless
         (rejects-field? (&mut bytes) (& p) rw-file end)
         (return (Err "file-backed BSS accepted")))
@@ -130,7 +166,7 @@
         (rejects-field? (&mut bytes) (& p) 40 0)
         (return (Err "overlapping header tables accepted")))
       (unless
-        (rejects-field? (&mut bytes) (& p) (+ 64 (* 2 56)) 30064771073)
+        (rejects-field? (&mut bytes) (& p) rx 30064771073)
         (return (Err "RWX accepted")))
       (Ok))))
 
@@ -189,6 +225,8 @@
         (io.read-file (string.copy (io.arg 2)))
         (io.read-file (string.copy (io.arg 3))))]
     [(string.eq (io.arg 1) "--mutations") (mutations (string.copy (io.arg 2)))]
+    [(string.eq (io.arg 1) "--validate-image")
+      (validate-image (string.copy (io.arg 2)))]
     [(string.eq (io.arg 1) "--compiler-frames")
       (compiler-frames (io.arg 2) false (io.arg 3) (io.arg 4))]
     [(string.eq (io.arg 1) "--compiler-debug-frames")

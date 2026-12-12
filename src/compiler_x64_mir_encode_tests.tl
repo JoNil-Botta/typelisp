@@ -45,6 +45,20 @@
   (cond [(= width 1) "b"] [(= width 2) "w"] [(= width 4) "l"] [else "q"]))
 
 (define (mem-text [base : i64] [idx : i64] [scale : i64] [disp : i64]) : String
+  (when
+    (= base mir_obj.mir-rip-reg)
+    (let
+      [off : i64 (cast (cast disp : i32) : i64)]
+      (return
+        (str_cat.str-cat
+          "sym"
+          (if (< off 0)
+            ""
+            "+")
+          (string.int->string off)
+          (if (= idx mir_obj.mir-no-reg)
+            "(%rip)"
+            "(%rip,%rax,1)")))))
   (if (= idx mir_obj.mir-no-reg)
     (str_cat.str-cat (string.int->string disp) "(" (reg-name base 8) ")")
     (str_cat.str-cat
@@ -140,13 +154,13 @@
     [flags : i64 (cast ins.flags : i64)]
     [imm : i64 ins.imm]
     [disp : i64
-      (if (!= flags 0)
+      (if (and (!= src1 mir_obj.mir-rip-reg) (!= flags 0))
         (mir_obj.mir-unpack-disp imm)
         0)]
     [val : i64
-      (if (!= flags 0)
-        (mir_obj.mir-unpack-imm imm width)
-        imm)]
+      (if (and (= flags 0) (!= src1 mir_obj.mir-rip-reg))
+        imm
+        (mir_obj.mir-unpack-imm imm width))]
     [rip : String "sym(%rip)"]
     [sw : i64 (store-width width)]
     (cond
@@ -291,7 +305,13 @@
         (line2
           (alu-name cc width)
           (imm-text (mir_obj.mir-unpack-imm imm width))
-          (mem-text src1 src2 scale (mir_obj.mir-unpack-disp imm)))]
+          (mem-text
+            src1
+            src2
+            scale
+            (if (= src1 mir_obj.mir-rip-reg)
+              0
+              (mir_obj.mir-unpack-disp imm))))]
       [(= opcode mir_obj.mir-op-alu-mr)
         (line2
           (alu-name cc width)
@@ -416,14 +436,16 @@
   (let
     [scratch (arena.make)]
     [widths : (Array i64 4) (array 1 2 4 8)]
-    [regs : (Array (Array i64 3) 6)
+    [regs : (Array (Array i64 3) 8)
       (array
         (array 0 1 2)
         (array 4 5 6)
         (array 7 12 13)
         (array 8 4 5)
         (array 13 0 12)
-        (array 15 7 255))]
+        (array 15 7 255)
+        (array 1 mir_obj.mir-rip-reg 255)
+        (array 255 mir_obj.mir-rip-reg 9))]
     [imms : (Array i64 18)
       (array
         0
@@ -474,7 +496,7 @@
               [else 1])]
           (for [w (iterator.range 0 4)]
             (for [cc (iterator.range 0 cc-count)]
-              (for [r (iterator.range 0 6)]
+              (for [r (iterator.range 0 (array-length regs))]
                 (for [k (iterator.range 0 18)]
                   (for [variant (iterator.range 0 4)]
                     (let

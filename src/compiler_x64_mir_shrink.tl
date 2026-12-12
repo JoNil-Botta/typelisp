@@ -78,12 +78,14 @@
   (let
     [op : i64 (cast ins.op : i64)]
     (cond
-      [(mir_obj.mir-op-sym-ref? op)
+      [(>= (mir_obj.mir-instr-sym ins) 0)
         (let
-          [name (& (array-ref syms.slots ins.imm))]
-          (if (string.eq name (& fu.symbol))
-            0
-            (sym-hash name)))]
+          [name (& (array-ref syms.slots (mir_obj.mir-instr-sym ins)))]
+          (bit-xor
+            (mir_obj.mir-sym-payload ins)
+            (if (string.eq name (& fu.symbol))
+              0
+              (sym-hash name))))]
       [(local-op? op) (- ins.imm lbase)]
       [else ins.imm])))
 
@@ -144,13 +146,16 @@
   (let
     [op : i64 (cast x.op : i64)]
     (cond
-      [(mir_obj.mir-op-sym-ref? op)
+      [(>= (mir_obj.mir-instr-sym x) 0)
         (let
-          [xn (& (array-ref view.syms.slots x.imm))]
-          [yn (& (array-ref view.syms.slots y.imm))]
+          [xn (& (array-ref view.syms.slots (mir_obj.mir-instr-sym x)))]
+          [yn (& (array-ref view.syms.slots (mir_obj.mir-instr-sym y)))]
           [xself : bool (string.eq xn (& a.symbol))]
           [yself : bool (string.eq yn (& b.symbol))]
-          (and (= xself yself) (or xself (string.eq xn yn))))]
+          (and
+            (= (mir_obj.mir-sym-payload x) (mir_obj.mir-sym-payload y))
+            (= xself yself)
+            (or xself (string.eq xn yn))))]
       [(local-op? op) (= (- x.imm abase) (- y.imm bbase))]
       [else (= x.imm y.imm)])))
 
@@ -205,12 +210,13 @@
         [op : i64 (cast ins.op : i64)]
         (when
           (and
-            (mir_obj.mir-op-sym-ref? op)
+            (>= (mir_obj.mir-instr-sym ins) 0)
             (!= op mir_obj.mir-op-call-sym)
             (!= op mir_obj.mir-op-jmp-sym))
           (shrink_map.insert-ref!
             (&mut taken)
-            (sym-hash (& (array-ref view.syms.slots ins.imm)))
+            (sym-hash
+              (& (array-ref view.syms.slots (mir_obj.mir-instr-sym ins))))
             1))))
     (for [i (iterator.range 0 items.len)]
       (match (& (array-ref items.slots i))
@@ -332,21 +338,17 @@
 (define (token-hash [syms : (& mir_strings.Vec)] [ins : mir_obj.MirInstr]) : i64
   (mix
     (instr-key ins)
-    (if (mir_obj.mir-op-sym-ref? (cast ins.op : i64))
-      (sym-hash (& (array-ref syms.slots ins.imm)))
+    (if (>= (mir_obj.mir-instr-sym ins) 0)
+      (bit-xor
+        (sym-hash (& (array-ref syms.slots (mir_obj.mir-instr-sym ins))))
+        (mir_obj.mir-sym-payload ins))
       ins.imm)))
 
 (define (same-token?
   [syms : (& mir_strings.Vec)]
   [x : mir_obj.MirInstr]
   [y : mir_obj.MirInstr]) : bool
-  (and
-    (= (instr-key x) (instr-key y))
-    (if (mir_obj.mir-op-sym-ref? (cast x.op : i64))
-      (string.eq
-        (& (array-ref syms.slots x.imm))
-        (& (array-ref syms.slots y.imm)))
-      (= x.imm y.imm))))
+  (and (= (instr-key x) (instr-key y)) (mir_obj.mir-same-imm? syms x y)))
 
 ;; The token of instruction `k`: equal instructions (their symbols by name)
 ;; share one; a hash collision with another instruction stops the tail (-1).

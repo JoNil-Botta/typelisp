@@ -233,6 +233,11 @@
 (define mir-no-reg : i64
   255)
 
+;; For sym+off(%rip), mir-pack-disp-imm holds the symbol slot in the high
+;; half and signed off in the low half. An immediate replaces off (then 0).
+(define mir-rip-reg : i64
+  254)
+
 (defstruct MirInstr
   (op u8)
   (width u8)
@@ -828,6 +833,10 @@
 
 (define (mir-instr-disp [ins : MirInstr]) : i64
   (cond
+    [(= (cast ins.src1 : i64) mir-rip-reg)
+      (if (mir-op-imm-mem? (cast ins.op : i64))
+        0
+        (mir-unpack-imm ins.imm 8))]
     [(not (mir-op-imm-mem? (cast ins.op : i64))) ins.imm]
     [(or (= (cast ins.op : i64) mir-op-alu-mi) (!= (cast ins.flags : i64) 0))
       (mir-unpack-disp ins.imm)]
@@ -930,6 +939,34 @@
     (= op mir-op-load-sym-idx)
     (= op mir-op-imul-rm-sym)))
 
+;; The symbol slot, or -1. Only a RIP operand carries a separate payload
+;; (the addend or immediate) alongside the slot.
+(define (mir-instr-sym [ins : MirInstr]) : i64
+  (cond
+    [(= (cast ins.src1 : i64) mir-rip-reg) (mir-unpack-disp ins.imm)]
+    [(mir-op-sym-ref? (cast ins.op : i64)) ins.imm]
+    [else -1]))
+
+(define (mir-sym-payload [ins : MirInstr]) : i64
+  (if (= (cast ins.src1 : i64) mir-rip-reg)
+    (bit-and ins.imm 0xffffffff)
+    0))
+
+;; The instruction fields other than imm already match. Each use can have
+;; its own symbol slot, even within a function.
+(define (mir-same-imm?
+  [syms : (& mir_strings.Vec)]
+  [x : MirInstr]
+  [y : MirInstr]) : bool
+  (or
+    (= x.imm y.imm)
+    (and
+      (>= (mir-instr-sym x) 0)
+      (= (mir-sym-payload x) (mir-sym-payload y))
+      (string.eq
+        (& (array-ref syms.slots (mir-instr-sym x)))
+        (& (array-ref syms.slots (mir-instr-sym y)))))))
+
 (define (mir-fn-builder-commit!
   [handle : MirDataSinkHandle]
   [symbol : (& str)]
@@ -970,6 +1007,9 @@
               (when
                 (mir-op-sym-ref? (cast ins.op : i64))
                 (set! ins.imm (+ sym-base ins.imm)))
+              (when
+                (= (cast ins.src1 : i64) mir-rip-reg)
+                (set! ins.imm (+ (shl sym-base 32) ins.imm)))
               (when
                 (= (cast ins.op : i64) mir-op-blk-label)
                 (set! ins.imm (+ (shl sym-base 20) ins.imm)))
@@ -1292,7 +1332,7 @@
 
 ;; Direct x86-64 machine code for one MIR instruction, encoded from its typed
 ;; fields without mnemonic text or operand structs. `fixup-at` is the offset
-;; of a trailing 32-bit field for symbol `fn-syms[imm]`, or -1: RIP-relative
+;; of a 32-bit field for `mir-instr-sym`, or -1: RIP-relative
 ;; when `fixup-pc`, else a sign-extended absolute address. Labels, direct
 ;; branches and calls stay on the layout's label, branch and rel32 APIs.
 ;; `compiler_x64_mir_encode_tests` checks every form against the AT&T text
@@ -1403,7 +1443,7 @@
   (mir-code-byte! c (+ 0xc0 (+ (* (bit-and reg 7) 8) (bit-and rm 7)))))
 
 ;; Memory ModRM for `disp(base,idx,1<<scale)`. `idx` = `mir-no-reg` has no
-;; index (%rsp cannot be one). Base -1 selects `sym(%rip)` and base -2 the
+;; index (%rsp cannot be one). Base -1 or mir-rip-reg selects RIP and -2 the
 ;; absolute `sym(,idx,1<<scale)`, each with a 32-bit symbol field. Register
 ;; numbers above 15 have no legacy encoding.
 (define (mir-code-mem!
@@ -1423,7 +1463,8 @@
     [byte-rex : bool (and reg-byte (>= reg 4))]
     [reg-field : i64 (* (bit-and reg 7) 8)]
     (cond
-      [(= base -1)
+      [(or (= base -1) (= base mir-rip-reg))
+        (when (!= idx mir-no-reg) (set! c.valid false))
         (mir-code-op! c width rex-r byte-rex map opcode)
         (mir-code-byte! c (+ reg-field 5))
         (set! c.fixup-at c.len)
@@ -1673,7 +1714,7 @@
         (mir-unpack-disp imm)
         0)]
     [val : i64
-      (if (!= flags 0)
+      (if (or (!= flags 0) (= src1 mir-rip-reg))
         (mir-unpack-imm imm width)
         imm)]
     (cond
@@ -2026,7 +2067,10 @@
               -1
               (sym.named!
                 (&mut image.table)
-                (& (array-ref fn-syms.slots ins.imm))))))])))
+                (& (array-ref fn-syms.slots (mir-instr-sym (deref ins))))))
+            (if (= (cast ins.src1 : i64) mir-rip-reg)
+              (mir-instr-disp (deref ins))
+              0)))])))
 
 (define (mir-select-function-section!
   [image : (&mut asm.Image)]

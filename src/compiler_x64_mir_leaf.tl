@@ -242,6 +242,13 @@
 (define (rsp-store-r! [b : (&mut mo.MirFnBuilder)] [r : i64] [off : i64]) : unit
   (mem! b mo.mir-op-store-r 8 no-reg r-rsp r 0 0 off))
 
+;; With an immediate, the other half holds either a disp32 or a symbol
+;; slot. A nonzero RIP addend therefore needs the register form.
+(define (packed-disp-ok? [base : i64] [disp : i64]) : bool
+  (if (= base mo.mir-rip-reg)
+    (= (bit-and disp 0xffffffff) 0)
+    (imm32? disp)))
+
 (define (mem-imm!
   [b : (&mut mo.MirFnBuilder)]
   [op : i64]
@@ -254,9 +261,19 @@
   (let
     [d : i64 (pick (= op mo.mir-op-cmp-mi) 0 idx)]
     [s2 : i64 (pick (= op mo.mir-op-cmp-mi) idx 0)]
-    (if (= disp 0)
+    [rip? : bool (= base mo.mir-rip-reg)]
+    (if (and (= disp 0) (not rip?))
       (mem! b op w d base s2 sc 0 imm)
-      (mem! b op w d base s2 sc 1 (mo.mir-pack-disp-imm disp imm)))))
+      (mem!
+        b
+        op
+        w
+        d
+        base
+        s2
+        sc
+        1
+        (mo.mir-pack-disp-imm (pick rip? (mo.mir-unpack-disp disp) disp) imm)))))
 
 (define (rsp-store-i! [b : (&mut mo.MirFnBuilder)] [imm : i64] [off : i64]) : unit
   (mem-imm! b mo.mir-op-store-i 8 r-rsp no-reg 0 off imm))
@@ -836,9 +853,8 @@
       [(Some k) (< k 32)]
       [(None) false])))
 
-;; Framed and calling functions route through MIR at -O1 only. At -O2 the MIR
-;; lowering still lacks legacy patterns (rip-relative global operands, push vs
-;; frame), so -O2 keeps the frameless C260 leaf scope until a parity change.
+;; Framed and calling functions route through MIR at -O1 only. At -O2 the
+;; frame lowering still lacks parity, so keep the frameless C260 leaf scope.
 (define (framed-mir-enabled? [st : bs.CompilerBackendState]) : bool
   (not
     (or
@@ -2732,6 +2748,32 @@
               (cmp! b orr w lr scr 0)
               cc]))]
       [_
+        (match rhs
+          [(Global g)
+            (when
+              (and
+                (not bt?)
+                (bs.compiler-backend-state-scalar-registers-enabled?
+                  pi.backend-state)
+                (not
+                  (bs.compiler-backend-inline-aggregate-global?
+                    pi.backend-state
+                    g)))
+              (let
+                [sym : String (bo.compiler-backend-global-symbol-index pi g)]
+                [sid : i64 (mo.mir-fn-builder-intern-sym! b (& sym))]
+                (mem!
+                  b
+                  mo.mir-op-cmp-mr
+                  w
+                  lr
+                  mo.mir-rip-reg
+                  no-reg
+                  0
+                  0
+                  (shl sid 32))
+                (return (swap-cc cc))))]
+          [_ unit])
         (match (const-val rhs)
           [(Some raw)
             (let
@@ -3319,18 +3361,56 @@
               true)))]
       [_ false])))
 
+;; GlobalAddr and inline aggregate globals denote storage. A scalar Global
+;; used as a pointer instead needs its value loaded first.
+(define (rip-addr!
+  [b : (&mut mo.MirFnBuilder)]
+  [pi : bs.CompilerBackendProgramIndex]
+  [v : (& ir.CompilerIrValue)]
+  [off : i64]) : MirAddr
+  (unless
+    (and
+      (bs.compiler-backend-state-scalar-registers-enabled? pi.backend-state)
+      (imm32? off))
+    (return (no-addr)))
+  (let
+    [sym : String
+      (match v
+        [(GlobalAddr g)
+          (bo.compiler-backend-function-or-global-addr-symbol pi g)]
+        [(Global g)
+          (unless
+            (bs.compiler-backend-inline-aggregate-global? pi.backend-state g)
+            (return (no-addr)))
+          (bo.compiler-backend-global-symbol-index pi g)]
+        [_ (return (no-addr))])]
+    (MirAddr
+      true
+      mo.mir-rip-reg
+      no-reg
+      0
+      (mo.mir-pack-disp-imm (mo.mir-fn-builder-intern-sym! b (& sym)) off))))
+
 (define (try-gep-addr
+  [b : (&mut mo.MirFnBuilder)]
   [ctx : (& c LeafCtx)]
+  [pi : bs.CompilerBackendProgramIndex]
   [rb : (& c ir.CompilerIrValue)]
   [ro : (& c ir.CompilerIrValue)]
   [ety : (& ast.AstType)]) : MirAddr
   (let
     [off : (& c ir.CompilerIrValue) (resolve-val ctx ro)]
-    (compose-gep
-      (var-addr ctx (resolve-val ctx rb))
-      off
-      (var-addr ctx off)
-      (bo.compiler-backend-type-size ctx.bases ety))))
+    [base (resolve-val ctx rb)]
+    [esz : i64 (bo.compiler-backend-type-size ctx.bases ety)]
+    (match base
+      [(Var _) (compose-gep (var-addr ctx base) off (var-addr ctx off) esz)]
+      [_
+        (match off
+          [(I64 n)
+            (if (and (imm32? n) (>= (scale-shift esz) 0))
+              (rip-addr! b pi base (* n esz))
+              (no-addr))]
+          [_ (no-addr)])])))
 
 ;; Load a 16-byte group from `addr` into group var `dst`'s home. A register
 ;; pair whose first register addresses memory loads word1 first.
@@ -3448,45 +3528,21 @@
                       (+ addr.disp (* k 8)))))
                 true)]
             [_ false])))
-      (match val
-        [(Var vid)
-          (let
-            [vr : i64 (array-ref ctx.regs vid)]
-            (if (>= vr 0)
-              (begin
-                (mem!
-                  b
-                  mo.mir-op-store-r
-                  w
-                  addr.idx
-                  addr.base
-                  vr
-                  addr.scale
-                  0
-                  addr.disp)
-                true)
-              (begin
-                (when
-                  (or (< vscr 0) (not (load! b ctx pi val t vscr)))
-                  (return false))
-                (mem!
-                  b
-                  mo.mir-op-store-r
-                  w
-                  addr.idx
-                  addr.base
-                  vscr
-                  addr.scale
-                  0
-                  addr.disp)
-                true)))]
-        [_
+      (let
+        [r : i64
+          (match val
+            [(Var vid) (array-ref ctx.regs vid)]
+            [_ -1])]
+        (when
+          (< r 0)
           (match (const-val val)
             [(Some raw)
               (let
                 [imm : i64 (mask-w raw w)]
                 (when
-                  (and (or (< w 8) (imm32? imm)) (imm32? addr.disp))
+                  (and
+                    (or (< w 8) (imm32? imm))
+                    (packed-disp-ok? addr.base addr.disp))
                   (mem-imm!
                     b
                     mo.mir-op-store-i
@@ -3501,17 +3557,9 @@
           (when
             (or (< vscr 0) (not (load! b ctx pi val t vscr)))
             (return false))
-          (mem!
-            b
-            mo.mir-op-store-r
-            w
-            addr.idx
-            addr.base
-            vscr
-            addr.scale
-            0
-            addr.disp)
-          true]))))
+          (set! r vscr))
+        (mem! b mo.mir-op-store-r w addr.idx addr.base r addr.scale 0 addr.disp)
+        true))))
 
 (define (emit-store!
   [b : (&mut mo.MirFnBuilder)]
@@ -3526,6 +3574,9 @@
         (deferred? ctx pid)
         (return (emit-store-addr! b ctx pi (array-ref ctx.daddr pid) rv ty)))]
     [_ unit])
+  (let
+    [ga : MirAddr (rip-addr! b pi (resolve-val ctx rp) 0)]
+    (when ga.ok (return (emit-store-addr! b ctx pi ga rv ty))))
   (let
     [breg : i64 (load-ptr! b ctx pi rp ctx.s1)]
     (if (< breg 0)
@@ -3781,7 +3832,7 @@
                               (when
                                 (and
                                   (or (< w 8) (imm32? imm))
-                                  (imm32? addr.disp))
+                                  (packed-disp-ok? addr.base addr.disp))
                                 (mem-imm!
                                   b
                                   mo.mir-op-cmp-mi
@@ -4009,7 +4060,7 @@
           [(Var oid) (when (!= oid dst) (return -2))]
           [_ (return -2)])
         (let
-          [addr : MirAddr (try-gep-addr ctx base (& x) ety)]
+          [addr : MirAddr (try-gep-addr b ctx pi base (& x) ety)]
           [disp : i64 (* c (bo.compiler-backend-type-size ctx.bases ety))]
           (when
             (or (not addr.ok) (not (imm32? (+ addr.disp disp))))
@@ -5593,27 +5644,28 @@
             (return -1))
           (ok-next (store-var! b ctx sp.dst treg) ii)))]
     [(Load dst ptr ty)
-      (match (resolve-val ctx ptr)
-        [(Var _)
-          (let
-            [pa : MirAddr (var-addr ctx ptr)]
-            (when
-              pa.ok
-              (return
-                (lower-load-from-addr!
-                  b
-                  ctx
-                  pi
-                  seq
-                  tramps
-                  from-lbl
-                  instrs
-                  ii
-                  cur
-                  dst
-                  ty
-                  pa))))]
-        [_ unit])
+      (let
+        [v (resolve-val ctx ptr)]
+        [pa : MirAddr
+          (match v
+            [(Var _) (var-addr ctx ptr)]
+            [_ (rip-addr! b pi v 0)])]
+        (when
+          pa.ok
+          (return
+            (lower-load-from-addr!
+              b
+              ctx
+              pi
+              seq
+              tramps
+              from-lbl
+              instrs
+              ii
+              cur
+              dst
+              ty
+              pa))))
       (let
         [dr : i64 (array-ref ctx.regs dst)]
         [t : i64 (cty ctx pi ty)]
@@ -5648,7 +5700,7 @@
             ii
             cur
             dst
-            (try-gep-addr ctx base off ety))]
+            (try-gep-addr b ctx pi base off ety))]
         (when (!= fused -2) (return fused)))
       (let
         [dr : i64 (array-ref ctx.regs dst)]
@@ -6136,6 +6188,7 @@
   (and
     (= (cast ins.op : i64) mo.mir-op-store-i)
     (= (cast ins.dst : i64) mo.mir-no-reg)
+    (!= (cast ins.src1 : i64) mo.mir-rip-reg)
     (if (!= (cast ins.flags : i64) 0)
       (= (mo.mir-unpack-imm ins.imm (cast ins.width : i64)) 0)
       (= ins.imm 0))))
@@ -6591,8 +6644,10 @@
         (bit-or (cast ins.op : i64) (shl (cast ins.dst : i64) 8))
         (shl (cast ins.src1 : i64) 16))
       (shl
-        (if (mo.mir-op-sym-ref? (cast ins.op : i64))
-          (sym-key (& (array-ref b.syms.slots ins.imm)))
+        (if (>= (mo.mir-instr-sym ins) 0)
+          (bit-xor
+            (sym-key (& (array-ref b.syms.slots (mo.mir-instr-sym ins))))
+            (mo.mir-sym-payload ins))
           ins.imm)
         24))))
 
@@ -6610,13 +6665,7 @@
       (= x.src2 y.src2)
       (= x.scale y.scale)
       (= x.flags y.flags)
-      (or
-        (= x.imm y.imm)
-        (and
-          (mo.mir-op-sym-ref? (cast x.op : i64))
-          (str.string=?
-            (& (array-ref b.syms.slots x.imm))
-            (& (array-ref b.syms.slots y.imm))))))))
+      (mo.mir-same-imm? (& b.syms) (deref x) (deref y)))))
 
 ;; Open-addressed table slot for `key` in a table of `mask + 1` slots.
 (define (hash-slot [key : i64] [mask : i64]) : i64

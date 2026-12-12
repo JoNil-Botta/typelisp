@@ -3218,6 +3218,172 @@
   -1)
 
 (test
+  mir-rip-disp32-limits-and-packed-store-identity
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [cell (ir.CompilerIrValue.GlobalAddr (ir.compiler-ir-test-symbol "cell"))]
+    [state
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    [b (mir_obj.mir-fn-builder-new)]
+    [limits : (Array i64 4)
+      (array -2147483648 2147483647 -2147483649 2147483648)]
+    (be_state.compiler-backend-state-set-opt-level! state 2)
+    (let
+      [pi
+        (facts.compiler-backend-program-index-build-with-backend-state-and-profile-state
+          state
+          (ast.ast-node-pool-reader-type-segment-bases)
+          (ir.compiler-ir-function-seq-empty)
+          (ir.compiler-ir-extern-seq-empty)
+          (profile_state.compiler-profile-state-new))]
+      (for [i (iterator.range 0 4)]
+        (let
+          [off (array-ref limits i)]
+          [a (mir_leaf.rip-addr! (&mut b) pi (& cell) off)]
+          (test.assert-true (= a.ok (< i 2)) "check disp32 before packing")
+          (when
+            a.ok
+            (test.assert-i64-eq
+              (mir_obj.mir-unpack-disp a.disp)
+              i
+              "independent symbol slot")
+            (test.assert-i64-eq
+              (mir_obj.mir-unpack-imm a.disp 8)
+              off
+              "signed displacement")
+            (test.assert-false
+              (mir_leaf.packed-disp-ok? a.base a.disp)
+              "addend needs its half")))))
+    (mir_leaf.rsp-store-i! (&mut b) -1 8)
+    (mir_leaf.rsp-store-i! (&mut b) -1 16)
+    (test.assert-false
+      (mir_leaf.ins=? (& b) 0 1)
+      "preserve both halves of a stack store")
+    (for [i (iterator.range 0 3)]
+      (mir_leaf.mem-imm!
+        (&mut b)
+        mir_obj.mir-op-store-i
+        8
+        mir_obj.mir-rip-reg
+        mir_obj.mir-no-reg
+        0
+        (shl (bit-and i 1) 32)
+        (if (= i 2)
+          0
+          -1)))
+    (test.assert-true
+      (mir_leaf.ins=? (& b) 2 3)
+      "equal symbols in separate slots")
+    (test.assert-false (mir_leaf.ins=? (& b) 2 4) "different immediates")
+    (test.assert-false
+      (mir_leaf.zero-store-ok? (array-ref b.instrs.slots 4))
+      "symbol slots are not consecutive addresses")
+    (backend.compiler-backend-state-release-final-arenas! state)))
+
+(test
+  mir-rip-global-addresses-and-fallbacks
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (for [level (iterator.range 1 3)]
+    (let
+      [prog
+        (irt.program
+          "global @cell : i64 = 7
+global @buf : (Array i64 4) = 0 inline 32 8
+function @fixed() -> i64 vars 2 {
+entry:
+  store_ptr &@cell, -1 : i64
+  %0 = gep @buf, 2 : i64
+  %1 = load %0 : i64
+  return %1
+}
+function @indexed(i=%0:i64) -> i64 vars 3 {
+entry:
+  %1 = gep @buf, %0 : i64
+  %2 = load %1 : i64
+  return %2
+}
+function @indirect() -> i64 vars 1 {
+entry:
+  %0 = load @cell : i64
+  return %0
+}
+function @wide() -> i64 vars 1 {
+entry:
+  %0 = gep &@cell, -1 : i64
+  store_ptr %0, -1 : i64
+  store_ptr &@cell, 2147483648 : i64
+  return 0
+}
+function @compare(x=%0:i64) -> bool vars 2 {
+entry:
+  %1 = lt %0, @cell : i64
+  return %1
+}")]
+      [state
+        (be_state.compiler-backend-state-new
+          (ci.intern-compat-state-capture-active))]
+      (be_state.compiler-backend-state-set-opt-level! state level)
+      (let
+        [u
+          (match (backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
+            state
+            (ast.ast-node-pool-reader-context-current)
+            prog
+            (be_state.CompilerBackendTarget.Linux)
+            (be_state.CompilerBackendMode.Scalar)
+            (ir.compiler-source-spans-empty)
+            false
+            false
+            (profile_state.compiler-profile-state-new))
+            [(Ok u) u]
+            [(Err diag) (io.panic (deref diag).message)])]
+        [n : i64 0]
+        (for [i (iterator.range 0 u.fn-instrs.len)]
+          (let
+            [ins (array-ref u.fn-instrs.slots i)]
+            (when
+              (= (cast ins.src1 : i64) mir_obj.mir-rip-reg)
+              (+= n 1)
+              (when
+                (= (cast ins.op : i64) mir_obj.mir-op-load)
+                (test.assert-i64-eq
+                  (mir_obj.mir-instr-disp ins)
+                  16
+                  "scaled global offset"))
+              (when
+                (= (cast ins.op : i64) mir_obj.mir-op-cmp-mr)
+                (test.assert-i64-eq
+                  (cast (array-ref u.fn-instrs.slots (+ i 1)).cc : i64)
+                  15
+                  "register < memory reverses to memory > register")))))
+        (test.assert-i64-eq
+          n
+          (if (= level 1)
+            0
+            5)
+          "only full optimization uses RIP operands")
+        (when
+          (= level 2)
+          (test.assert-i64-eq
+            (unit-fn-op-count (& u) "fixed" mir_obj.mir-op-store-i)
+            1
+            "a signed imm32 fits at zero offset")
+          (test.assert-i64-eq
+            (unit-fn-op-count (& u) "wide" mir_obj.mir-op-store-r)
+            2
+            "nonzero addend and non-sign-extending qword need a register")
+          (test.assert-i64-eq
+            (unit-fn-op-count (& u) "indexed" mir_obj.mir-op-lea-sym)
+            1
+            "RIP cannot carry an index")
+          (test.assert-i64-eq
+            (unit-fn-op-count (& u) "indirect" mir_obj.mir-op-load-sym)
+            1
+            "read the pointer stored in a scalar global")))
+      (backend.compiler-backend-state-release-final-arenas! state))))
+
+(test
   mir-noreturn-global-gep-fast-alloc-o1-parity
   (let
     [src (noreturn-gep-alloc-program-source false)]

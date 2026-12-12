@@ -13,6 +13,7 @@
 (import compiler_linux_asm_layout as asm_layout)
 (import compiler_linux_asm_reader as reader)
 (import compiler_linux_asm_symbols as sym)
+(import compiler_x64_mir_leaf as mir_leaf)
 (import compiler_x64_mir_object as mir_obj)
 (import compiler_x64_mir_shrink as mir_shrink)
 (import linker_elf_object_reader as elf_reader)
@@ -20,6 +21,7 @@
 (import stdlib.byte_buf_core as buf_core)
 (import stdlib.io)
 (import stdlib.iterator)
+(import stdlib.str_cat_runtime as str_cat)
 (import stdlib.string)
 (import stdlib.test)
 (import stdlib.text_buf)
@@ -874,6 +876,168 @@ entry_fn:
     (test.assert-true
       (string.eq (& win-big-obj.bytes) (& win-big-ref.bytes))
       "Windows COFF64 __chkstk SEH MIR must match reference assembly byte-for-byte")))
+
+;; Compare the whole object, including ELF addends and COFF REL32 fields.
+;; The displacement of a memory-immediate instruction precedes its immediate.
+(test
+  mir-rip-memory-relocations-match-elf-and-coff
+  (for [i (iterator.range 0 2)]
+    (let
+      [win? : bool (= i 1)]
+      [sink (mir_obj.mir-data-sink-new win? false)]
+      [b (mir_obj.mir-fn-builder-new)]
+      [x (mir_obj.mir-fn-builder-intern-sym! (&mut b) "ext_x")]
+      [y (mir_obj.mir-fn-builder-intern-sym! (&mut b) "ext_y")]
+      [rip : i64 mir_obj.mir-rip-reg]
+      [nr : i64 mir_obj.mir-no-reg]
+      (mir_obj.mir-fn-builder-begin-block! (&mut b))
+      (mir_leaf.mem!
+        (&mut b)
+        mir_obj.mir-op-load
+        1
+        0
+        rip
+        nr
+        0
+        1
+        (mir_obj.mir-pack-disp-imm x -7))
+      (mir_leaf.mem!
+        (&mut b)
+        mir_obj.mir-op-store-r
+        8
+        nr
+        rip
+        9
+        0
+        0
+        (mir_obj.mir-pack-disp-imm y 16))
+      (mir_leaf.mem-imm!
+        (&mut b)
+        mir_obj.mir-op-cmp-mi
+        8
+        rip
+        nr
+        0
+        (shl x 32)
+        -1)
+      (mir_leaf.mem-imm!
+        (&mut b)
+        mir_obj.mir-op-store-i
+        4
+        rip
+        nr
+        0
+        (shl y 32)
+        4294967295)
+      (mir_leaf.br! (&mut b) mir_obj.mir-op-ret 0 0)
+      (mir_obj.mir-fn-builder-commit! sink "probe" false false 1 (& b))
+      (let
+        [u (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
+        [obj (unwrap-object (mir_obj.mir-object-unit-assemble (& u) false))]
+        [body
+          ".text\n.globl probe\nprobe:\n    movsbq ext_x-7(%rip), %rax\n    movq %r9, ext_y+16(%rip)\n    cmpq $-1, ext_x(%rip)\n    movl $4294967295, ext_y(%rip)\n    ret\n"]
+        [reference
+          (unwrap-object
+            (if win?
+              (windows_asm.assemble-windows-x64-object (& body) false)
+              (linux_asm.assemble-linux-x64-object
+                (&
+                  (str_cat.str-cat
+                    (& body)
+                    ".type probe,@function\n.size probe, .-probe\n"))
+                false)))]
+        (test.assert-true
+          (string.eq (& obj.bytes) (& reference.bytes))
+          (if win?
+            "COFF RIP relocations"
+            "ELF RIP relocations"))))))
+
+(test
+  mir-rip-folds-and-tails-compare-symbol-addend-and-immediate
+  (let
+    [sink (mir_obj.mir-data-sink-new false false)]
+    [names : (Array String 5) (array "fa" "fb" "fc" "fd" "fe")]
+    [rip : i64 mir_obj.mir-rip-reg]
+    [nr : i64 mir_obj.mir-no-reg]
+    (for [i (iterator.range 0 5)]
+      (let
+        [b (mir_obj.mir-fn-builder-new)]
+        [x
+          (mir_obj.mir-fn-builder-intern-sym!
+            (&mut b)
+            (if (= i 2)
+              "y"
+              "x"))]
+        [z (mir_obj.mir-fn-builder-intern-sym! (&mut b) "z")]
+        (mir_obj.mir-fn-builder-begin-block! (&mut b))
+        (mir_leaf.mem!
+          (&mut b)
+          mir_obj.mir-op-load
+          8
+          0
+          rip
+          nr
+          0
+          0
+          (mir_obj.mir-pack-disp-imm
+            x
+            (if (= i 3)
+              8
+              -8)))
+        (mir_leaf.mem-imm!
+          (&mut b)
+          mir_obj.mir-op-store-i
+          8
+          rip
+          nr
+          0
+          (shl z 32)
+          (if (= i 4)
+            1
+            -1))
+        (mir_leaf.br! (&mut b) mir_obj.mir-op-ret 0 0)
+        (mir_obj.mir-fn-builder-commit!
+          sink
+          (& (array-ref names i))
+          false
+          false
+          1
+          (& b))))
+    (mir_shrink.fold-identical-functions!
+      sink.address
+      (& (__tl_make-array i64 0)))
+    (mir_shrink.merge-tails! sink.address true)
+    (let
+      [u (mir_obj.mir-data-sink-finish sink (text_buf.empty))]
+      (test.assert-i64-eq u.fn-fold.len 5 "a pair folded")
+      (test.assert-i64-eq
+        (array-ref u.fn-fold.slots 1)
+        0
+        "equal after symbol rebasing")
+      (test.assert-i64-eq u.fn-tail.len 15 "partial match")
+      (for [i (iterator.range 2 5)]
+        (test.assert-i64-eq
+          (array-ref u.fn-fold.slots i)
+          -1
+          "distinct operands")
+        (test.assert-i64-eq
+          (array-ref u.fn-tail.slots (* 3 i))
+          0
+          "keep distinct load")
+        (test.assert-i64-eq
+          (array-ref u.fn-tail.slots (+ (* 3 i) 1))
+          (if (= i 4)
+            0
+            -3)
+          "share only matching stores"))
+      (test.assert-i64-eq
+        (mir_obj.mir-instr-sym (array-ref u.fn-instrs.slots 12))
+        8
+        "negative addend leaves the high half intact")
+      (test.assert-i64-eq
+        (mir_obj.mir-instr-disp (array-ref u.fn-instrs.slots 12))
+        -8
+        "sign-extended addend"))))
 
 ;; `head`, then a 10-byte tail: addq $9, %rax; call ext; ret. An `abort?`
 ;; call carries an abort row.

@@ -1117,8 +1117,8 @@
       [(Ok root)
         (test.assert-i64-eq
           (hydrate.tli-catalog-ready-count (& catalog))
-          13
-          "stdlib.io has twelve transitive dependencies")
+          12
+          "stdlib.io has eleven transitive dependencies")
         (match (hydrate.tli-catalog-record (& catalog) root)
           [(Some row) (tli-test-io-facts row)]
           [(None) (io.panic "stdlib.io did not hydrate")])]

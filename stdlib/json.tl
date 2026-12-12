@@ -10,7 +10,7 @@
 ;#
 ;# Primitives required from the compiler/runtime: `string-length`,
 ;# `string-ref`, `substring`, `comptime.string-append`, and the imported
-;# `stdlib/string.tl`, `stdlib/io.tl`, and `stdlib/text_buf.tl` helpers.
+;# `stdlib/string.tl`, `stdlib/io.tl`, `stdlib/math.tl`, and `stdlib/text_buf.tl` helpers.
 ;#
 ;# Usage: `(import stdlib.json)`
 ;#
@@ -34,6 +34,7 @@
 (import stdlib.string)
 (import stdlib.string_utf8)
 (import stdlib.io)
+(import stdlib.math)
 (import stdlib.text_buf)
 (import stdlib.vector)
 
@@ -1214,7 +1215,7 @@
       [else
         (match (io.float-parse-f64 owned)
           [(IoFloatSomeF64 value)
-            (if (and nonzero (io.float-f64-zero-magnitude? value))
+            (if (and nonzero (math.f64-signed-zero? value))
               (ErrJsonNumberF64 "json: number underflows f64")
               (OkJsonNumberF64 value))]
           [(IoFloatNoF64)
@@ -1241,11 +1242,11 @@
   (let
     [wide (try (stdlib.json.number->f64 text))]
     [narrow : f32 (cast wide : f32)]
-    (if (not (io.float-f32-finite? narrow))
+    (if (not (math.f32-finite? narrow))
       (ErrJsonNumberF32 "json: number outside finite f32 range")
       (if (and
-        (io.float-f32-zero-magnitude? narrow)
-        (not (io.float-f64-zero-magnitude? wide)))
+        (math.f32-signed-zero? narrow)
+        (not (math.f64-signed-zero? wide)))
         (ErrJsonNumberF32 "json: number underflows f32")
         (OkJsonNumberF32 narrow)))))
 
@@ -1253,7 +1254,7 @@
 ;:
 ;: NaN and infinity are rejected; negative zero renders as `-0`.
 (define (f64->number-text [value : f64]) : JsonNumberTextResult
-  (if (io.float-f64-finite? value)
+  (if (math.f64-finite? value)
     (OkJsonNumberText (format.format-float-core value))
     (ErrJsonNumberText "json: non-finite f64 cannot be rendered as a number")))
 
@@ -1261,7 +1262,7 @@
 ;:
 ;: Uses source-width shortest Display before wrapping the result as JSON text.
 (define (f32->number-text [value : f32]) : JsonNumberTextResult
-  (if (io.float-f32-finite? value)
+  (if (math.f32-finite? value)
     (OkJsonNumberText (format.format-f32-core value))
     (ErrJsonNumberText "json: non-finite f32 cannot be rendered as a number")))
 

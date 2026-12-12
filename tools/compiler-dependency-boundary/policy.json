@@ -125,11 +125,6 @@
     "Scalar range iteration used by the shared IR and AST representations."
   ],
   [
-    "stdlib/math.tl",
-    "support",
-    "Standard-library implementation or implicit runtime/macro prelude reached by the core IR closure."
-  ],
-  [
     "stdlib/runtime.tl",
     "support",
     "Standard-library implementation or implicit runtime/macro prelude reached by the core IR closure."

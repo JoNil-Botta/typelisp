@@ -31,6 +31,7 @@
 ;#         (byte_le.read-u32 (& bytes) 0)))))
 ;# ```
 (import stdlib.byte_buf_core)
+(import stdlib.string)
 (cfg test (import stdlib.test))
 
 ;: The byte of `value` at bit position `shift` (a multiple of 8).
@@ -103,13 +104,30 @@
   (bit-or (byte-le-at bytes offset) (shl (byte-le-at bytes (+ offset 1)) 8)))
 
 ;: Read the zero-extended 32-bit value stored at `bytes[offset..offset+4)`.
+;: Like `read-u64`, check the physical array before the unaligned x86-64
+;: load. A nonnegative i64 offset plus either width always fits in u64.
 (define (read-u32 [bytes : (& bytes (__tl_dyn-array u8))] [offset : i64]) : i64
-  (bit-or (read-u16 bytes offset) (shl (read-u16 bytes (+ offset 2)) 16)))
+  (if (or
+    (< offset 0)
+    (> (+ (cast offset : u64) 4) (cast (array-length bytes) : u64)))
+    ;; Preserve the first bad index and its normal array diagnostic.
+    (bit-or (read-u16 bytes offset) (shl (read-u16 bytes (+ offset 2)) 16))
+    (unsafe
+      (cast
+        (ptr-read
+          (ptr-cast
+            (ptr-offset (__tl_array-data (deref bytes)) offset)
+            : (Ptr u32)))
+        : i64))))
 
 ;: Read the 64-bit pattern stored at `bytes[offset..offset+8)` as an `i64`: one
 ;: range check, then one unaligned little-endian load (see `set-u64!`).
 (define (read-u64 [bytes : (& bytes (__tl_dyn-array u8))] [offset : i64]) : i64
-  (byte_buf_core.byte-buf-builder-check-range (array-length bytes) offset 8)
+  (when
+    (or
+      (< offset 0)
+      (> (+ (cast offset : u64) 8) (cast (array-length bytes) : u64)))
+    (string.tl_oob_abort))
   (unsafe
     (ptr-read
       (ptr-cast (ptr-offset (__tl_array-data (deref bytes)) offset) : (Ptr i64)))))

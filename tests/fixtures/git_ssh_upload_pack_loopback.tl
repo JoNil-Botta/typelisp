@@ -76,7 +76,7 @@
     (__tl_array-push! prefixes "HEAD")
     (__tl_array-push! prefixes "refs/heads/")
     (proto.git-session-new-ls-refs
-      (proto.GitLsRefsOptions prefixes true 65536)
+      (proto.GitLsRefsOptions prefixes true 65536 true)
       (proto.GitFetchOptions false true true)
       (proto.git-protocol-default-limits))))
 

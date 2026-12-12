@@ -288,25 +288,30 @@ version field. Explicit build flags retain precedence over project defaults.
 
 GitHub `rev` pins must be full lowercase hexadecimal object IDs (40 digits for
 SHA-1, or 64 for SHA-256). Use `tag` or `branch` for a named ref. Lock commits
-use the same format. Dependencies are fetched natively over smart HTTPS; no
-Git process runs. A fetch verifies every received object and checks out only
-the pinned commit's tree into a private staging directory, which is published
-into the package cache atomically or removed, so an interrupted fetch leaves no
-cache entry. A killed fetch can leave its staging directory behind; the next
-fetch into that cache removes it, and skips every directory whose fetch is
-still running. Valid complete cache hits require no network access. Before reading package
-inputs, TypeLisp checks the stored commit object and inventory against the
-locked ID, then verifies the checkout's names, file contents, and Git mode
-intent. Git line-ending or filter conversions that change committed bytes are
-rejected.
+use the same format. TypeLisp fetches dependencies over native smart HTTPS
+without running Git. It requests a single object and asks for depth one
+when the server supports shallow fetches. Other servers can send full
+history within the same limits. The pack must contain every delta base it
+uses.
 
-Native fetch sends no credentials and reads no Git configuration. It does not
-consult credential helpers or `.netrc`, so private repositories are not
-supported: a remote that asks for authentication fails the fetch. It also
-ignores `https_proxy` and `http.proxy`, does not apply `url.<base>.insteadOf`
-rewrites, and does not follow redirects. To fetch through a proxy, from a
-private network, or from a rewritten location, set `github-origin` to a mirror
-that serves the repositories without authentication.
+TypeLisp verifies every object and checks out only the pinned commit's tree,
+rejecting symlinks, submodules and colliding paths. It writes the tree into
+a private staging directory and publishes the verified result atomically.
+A killed fetch can leave a staging directory behind. The next fetch into
+that cache removes abandoned stages and skips those still in use.
+
+Valid complete cache hits require no network access. Before reading package
+inputs, TypeLisp checks the stored commit object and inventory against the
+locked ID, then verifies the checkout's names, file contents and Git modes.
+Line-ending conversions and filters that change committed bytes cause
+verification to fail.
+
+Native fetch sends no credentials and reads no Git configuration. It ignores
+credential helpers and `.netrc`. Private repositories that require
+authentication are unsupported. The client also ignores `https_proxy`,
+`http.proxy` and `url.<base>.insteadOf` rewrites, and does not follow
+redirects. To use a mirror, set `github-origin` to an origin that serves
+the repositories without authentication.
 
 A fetch holds the pinned commit in memory and stops at these limits. The error
 names the limit that was reached, and no setting raises them.
@@ -337,17 +342,16 @@ files under the root `target/` directory are derived outputs. Tracked files
 there can serve as the manifest entry or as imported sources. The compiler
 checks the path and blob of every source or include it loads from the fetched
 checkout, including transitive imports. Only exact tracked file names qualify.
-A nested `target/` elsewhere receives no exclusion. Version 1 and older alias-keyed checkouts are ignored. A corrupt entry is quarantined after a complete replacement is
-fetched and verified. If the remote is unavailable, verification failure stops
-the build and reports the corruption.
+A nested `target/` elsewhere receives no exclusion. Version 1 and older
+alias-keyed checkouts are ignored. A corrupt entry is quarantined after a
+complete replacement is fetched and verified. If the remote is unavailable,
+verification failure stops the build and reports the corruption.
 
 On Windows the cache, its proof files and the dependency build outputs use
-extended-length paths, so they are not limited to `MAX_PATH`. Git for Windows
-cannot check out into a staging directory whose full path is 247 or more UTF-16
-units. A stage is the cache directory plus at most 27 units, so a build that needs
-a checkout rejects a cache directory longer than 219 units before it creates any
-cache directory or runs Git. With the default cache location that admits project
-directories of up to 185 units. A deeper project can set a shorter `cache-dir`.
+extended-length paths. For new checkouts the compiler still enforces the
+former Git for Windows staging path limit of 246 UTF-16 units. This allows
+219 units for the cache directory or 185 for a project using the default
+cache location. A deeper project can set a shorter `cache-dir`.
 
 ### Inspecting the package cache
 

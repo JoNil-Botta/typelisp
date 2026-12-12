@@ -4689,14 +4689,18 @@ Example:
   records its `rev` pin directly or resolves its tag or branch from the
   remote's ref listing alone, never creating a checkout or cache entry.
 - Remote dependencies are fetched natively over smart HTTPS (Git protocol v2,
-  or v0/v1 when that is all the server offers); no Git process runs. A fetch
-  requests exactly the pinned commit, verifies every object of the received
-  pack, and checks out only that commit's tree into an exclusive staging
-  directory, which is admitted and published into the cache atomically or
-  discarded. An interrupted fetch leaves no cache entry. The user setting
-  `github-origin` redirects where GitHub fetches connect (an `https` origin,
-  or `http` to `127.0.0.1` or `[::1]`); it is never read from a manifest, and
-  lock entries and cache keys keep the canonical GitHub remote.
+  or v0/v1 when that is all the server offers). No Git process runs. A fetch
+  requests one selected object, with depth one if the server advertises
+  shallow support. It sends no local object IDs as bases and requires a
+  self-contained pack. The same limits apply when the server sends full
+  history. The client verifies every received object and resolves the
+  selected object to a commit before checking out only its tree into an
+  exclusive staging directory. The cache transaction either admits and
+  atomically publishes that directory or discards it. An interruption cannot
+  publish a partial checkout. The user setting `github-origin` changes the
+  connection origin to `https` or to `http` on `127.0.0.1` or `[::1]`.
+  Manifests cannot set it. Lock entries and cache keys keep the canonical
+  GitHub remote.
 - Native fetch sends no credentials and reads no Git configuration: it
   does not consult credential helpers or `.netrc`, so private repositories are
   unsupported (a remote demanding authentication fails the fetch), and it
@@ -4752,13 +4756,12 @@ Example:
   `test`, `targets` `all`, `linux-x86_64`, or `windows-x86_64`; both always
   spelled), and exact resolved commit. An annotated tag records its peeled
   commit. Other versions, including v1, are rejected; `--update-lock`
-  regenerates them. A lock
-  commit must use the same full lowercase object-ID format; invalid commits
-  are rejected before cache lookup or Git execution. Staged checkouts must
-  report that exact canonical HEAD before cache metadata or completion is
-  published. Tag/branch HEAD output is validated before lock construction. Duplicate
+  regenerates them. A lock commit must use the same full lowercase object-ID
+  format. Invalid commits are rejected before cache lookup or network access.
+  The verified commit must match the locked ID before publication. Active
+  tag and branch pins record the verified commit in the lock. Duplicate
   aliases, duplicate fields, missing required fields, malformed entries,
-  non-string values, and unknown versions are rejected; emitters write stable,
+  non-string values and unknown versions are rejected. Emitters write stable,
   human-readable entries sorted by alias. Package builds load `typelisp.lock`
   from the declaring package root and replay an entry only when its alias, URL,
   pin kind, and pin value match the manifest dependency (a changed activation
@@ -4796,7 +4799,7 @@ Example:
   that root. Regular file bytes and lengths must match their recorded Git blob
   identities. Linux also checks the owner executable bit. Windows retains
   executable mode intent in the verified Git tree.
-  The excluded root entries are `.git`,
+  The excluded root entries are
   `typelisp-cache-entry.txt`, `.typelisp-cache-complete`,
   `.typelisp-cache-commit`, and `.typelisp-cache-inventory`.
   Additional entries under the root `target/` directory are
@@ -5002,8 +5005,8 @@ Example:
   segment is a dependency alias declared in the manifest resolves from that
   dependency's package root, as specified in §4.4.1.
 - Out of scope by design:
-  - Registries. The model is explicit local paths plus git/GitHub sources
-    fetched by the host `git` CLI and pinned by `typelisp.lock`. A future
+  - Registries. The model is explicit local paths plus GitHub sources
+    fetched over native smart HTTPS and pinned by `typelisp.lock`. A future
     registry must be optional for building checked-in packages, TypeLisp-owned,
     and compatible with the zero third-party dependency policy.
   - Semantic-version solving. Manifests name exact `rev`, `tag`, or `branch`

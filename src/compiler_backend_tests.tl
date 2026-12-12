@@ -51184,7 +51184,7 @@ entry:
   (match (irt.func body)
     [(ir.CompilerIrFunction.Function _ params _ vars blocks _ _)
       (irt.blocks-text
-        (backend.compiler-backend-sret-reuse-blocks
+        (be_calls.compiler-backend-sret-reuse-blocks
           (compiler-backend-program-index-build
             (ast.ast-node-pool-reader-type-segment-bases)
             (ir.compiler-ir-function-seq-empty)

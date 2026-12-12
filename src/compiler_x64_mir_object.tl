@@ -955,7 +955,7 @@
           (set! (deref ptr).fn-syms dst-syms)
           (set! (deref ptr).fn-units dst-units))))))
 
-;; Abort handler kinds (bit 1 bounds, 2 div) whose rows MIR functions record;
+;; Abort handler kinds (1 bounds, 2 div, 4 shift) whose rows MIR functions record;
 ;; the legacy abort trailer defines their entry stubs.
 (define (mir-data-sink-abort-kinds [address : i64]) : i64
   (if (= address 0)

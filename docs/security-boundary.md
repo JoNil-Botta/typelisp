@@ -4932,8 +4932,7 @@ A stage can use the installed set, use its loop-taint closure, invalidate the se
       [(string.eq pass "gep_split") (Shared)]
       [(string.eq pass "cmp_sink") (NotObservable "sinks compares")]
       [(string.eq pass "successor_sink") (Shared)]
-      [(string.eq pass "bool_branch_late")
-        (NotObservable "rewrites branch conditions")]
+      [(string.eq pass "bool_branch_late") (Shared)]
       [(string.eq pass "bitfold")
         (NotObservable "rewrites bitwise trees, never an addr_of")]
       [(string.eq pass "dce") (Effect)]

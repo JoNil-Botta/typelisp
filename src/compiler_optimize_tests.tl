@@ -34452,6 +34452,167 @@
       (& func))
       [(Result next _ changed?) (Result next changed?)])))
 
+;; A store between a comparison and its repeated use must not change the
+;; value tested. A second reader forces the clone path instead of a move.
+(define (opt-bool-branch-chain-capture [body : String]) : ir.CompilerIrFunction
+  (irt.func
+    (str_cat.str-cat
+      "function @capture(arg=%0:i64) -> i64 vars 6 {\nentry:\n"
+      body
+      "\nbranch %4, yes, no\nyes:\nreturn 1\nno:\nreturn 0\n}")))
+
+(define (opt-bool-branch-chain-check [body : String] [branch : i64]) : unit
+  (let
+    [func (opt-bool-branch-chain-capture (string.copy body))]
+    [types (ast.ast-node-pool-reader-type-segment-bases)]
+    [ctx (opt.opt-cfg-context-build (opt.opt-function-blocks func))]
+    (test.assert-true
+      (opt.opt-verify-ok? (& (opt.opt-verify-function func)))
+      "valid input")
+    (match (opt-bool-branch-chain-function-with-context-result
+      types
+      (& ctx)
+      false
+      (& func))
+      [(Result next _ changed?)
+        (test.assert-true
+          (opt.opt-verify-ok? (& (opt.opt-verify-function next)))
+          "valid output")
+        (test.assert-true (= changed? (!= branch 4)) (string.copy body))
+        (test.assert-true
+          (=
+            (opt-ph1-branch-cond-var (& (opt.opt-function-blocks next)) "entry")
+            branch)
+          "branch tests the original And, moved comparison or fresh clone")
+        (if changed?
+          (test.assert-true
+            (=
+              (opt.opt-function-frame next)
+              (if (= branch 6)
+                7
+                6))
+            "only a clone extends the frame")
+          (test.assert-true
+            (opt.opt-function-eq
+              types
+              next
+              (& (opt-bool-branch-chain-capture body)))
+            "refusal preserves the whole input"))])))
+
+(test
+  bool-branch-chain-taken-left
+  (opt-bool-branch-chain-check
+    "%1 = mov 0 : i64
+     %2 = addr_of %1
+     %3 = eq %1, 0 : i64
+     store_ptr %2, 1 : i64
+     %4 = and %3, %3 : bool"
+    4))
+
+(test
+  bool-branch-chain-taken-right-clone
+  (opt-bool-branch-chain-check
+    "%1 = mov 0 : i64
+     %2 = addr_of %1
+     %3 = eq 0, %1 : i64
+     %5 = mov %3 : bool
+     store_ptr %2, 1 : i64
+     %4 = and %3, %3 : bool"
+    4))
+
+(test
+  bool-branch-chain-taken-comparison
+  (opt-bool-branch-chain-check
+    "%3 = eq %0, 0 : i64
+     %2 = addr_of %3
+     store_ptr %2, false : bool
+     %4 = and %3, %3 : bool"
+    4))
+
+(test
+  bool-branch-chain-taken-and
+  (opt-bool-branch-chain-check
+    "%3 = eq %0, 0 : i64
+     %4 = and %3, %3 : bool
+     %2 = addr_of %4
+     store_ptr %2, false : bool"
+    4))
+
+(test
+  bool-branch-chain-mutable-global
+  (opt-bool-branch-chain-check
+    "%3 = eq @g, 0 : i64
+     store @g, 1 : i64
+     %4 = and %3, %3 : bool"
+    4))
+
+(test
+  bool-branch-chain-runtime-global
+  ;; Full verification rejects this initializer marker as an operand.
+  ;; Exercise the rewrite itself as on the single-definition fast path.
+  (let
+    [func
+      (opt-bool-branch-chain-capture
+        "%3 = eq 0, runtime-init@g : i64
+       %5 = mov %3 : bool
+       store @g, 1 : i64
+       %4 = and %3, %3 : bool")]
+    [blocks (opt.opt-function-blocks func)]
+    [frame (opt.opt-function-frame func)]
+    (test.assert-true
+      (opt.opt-function-single-defs? func)
+      "passes production entry check")
+    (test.assert-true
+      (not (opt.opt-verify-ok? (& (opt.opt-verify-function func))))
+      "invalid marker")
+    (opt.opt-function-addr-taken-install! frame blocks)
+    (match (opt.opt-bool-branch-chain-blocks-raw
+      (ast.ast-node-pool-reader-type-segment-bases)
+      blocks
+      frame
+      64
+      (&mut (opt.opt-use-cache-new)))
+      [(Result _ _ changed?)
+        (test.assert-true (not changed?) "never clone a runtime global")])))
+
+(test
+  bool-branch-chain-redefined
+  (let
+    [func
+      (opt-bool-branch-chain-capture
+        "%1 = mov 0 : i64
+       %3 = eq %1, 0 : i64
+       %1 = mov 1 : i64
+       %4 = and %3, %3 : bool")]
+    [ctx (opt.opt-cfg-context-build (opt.opt-function-blocks func))]
+    (test.assert-true
+      (not (opt.opt-function-single-defs? func))
+      "duplicate definition")
+    (match (opt-bool-branch-chain-function-with-context-result
+      (ast.ast-node-pool-reader-type-segment-bases)
+      (& ctx)
+      false
+      (& func))
+      [(Result _ _ changed?)
+        (test.assert-true (not changed?) "SSA entry gate refuses")])))
+
+(test
+  bool-branch-chain-stable-controls
+  (opt-bool-branch-chain-check
+    "%1 = mov 0 : i64
+     %2 = addr_of %1
+     %3 = eq %0, 0 : i64
+     store_ptr %2, 1 : i64
+     %4 = and %3, %3 : bool"
+    3)
+  (opt-bool-branch-chain-check
+    "%1 = mov @g : i64
+     %3 = eq 0, %1 : i64
+     %5 = mov %3 : bool
+     store @g, 1 : i64
+     %4 = and %3, %3 : bool"
+    6))
+
 (define (opt-bool-branch-chain-compare-branch-block?
   [blocks : (& blocks ir.CompilerIrBlockList)]
   [label : i64]) : bool
@@ -103029,6 +103190,7 @@ i0.cont:
   [context : (& opt.OptCfgContext)]
   [verified? : bool]
   [func : (& ir.CompilerIrFunction)]) : opt.OptFunctionRewriteResult
+  (opt.opt-function-addr-taken-invalidate!)
   (opt.opt-bool-branch-chain-function-with-context-result-cached
     type-segment-bases
     context

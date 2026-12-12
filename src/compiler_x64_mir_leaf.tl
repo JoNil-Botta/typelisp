@@ -400,11 +400,12 @@
     [(or (I64 _) (Bool _) (Char _) (Unit) (GlobalAddr _) (Global _)) true]
     [_ false]))
 
-;; `val-ok?` plus literal addresses (`leaq label(%rip)`), for operands that
-;; reach `load!` directly (moves, Pack words, call args, stores, Phi, Return).
+;; `val-ok?` plus literal and function descriptor addresses (`leaq
+;; label(%rip)`), for operands that reach `load!` directly (moves, Pack words,
+;; call args, stores, Phi, Return).
 (define (sval-ok? [v : (& ir.CompilerIrValue)] [vars : i64]) : bool
   (match v
-    [(or (StrDesc _) (String _) (Bytes _)) true]
+    [(or (StrDesc _) (String _) (Bytes _) (Function _)) true]
     [_ (val-ok? v vars)]))
 
 (define (ptr-ok? [v : (& ir.CompilerIrValue)] [vars : i64]) : bool
@@ -538,7 +539,7 @@
 
 ;; Word code (see `word-step!`) of each direct-call arg into `pos` (when long
 ;; enough). Returns the word count (stack slots = excess over the register
-;; count), or -1 for a group passed to a non-Internal callee.
+;; count).
 (define (call-words
   [bases : i64]
   [fa : abi.CompilerRegTargetAbi]
@@ -569,7 +570,6 @@
                     (array-ref ptypes.slots i)))
                 false)))]
         [c : i64 (word-step! sysv? rcnt g (&mut cur))]
-        (when (and g (not (abi.compiler-abi-internal? conv))) (return -1))
         (when (< i (array-length pos)) (set! (array-ref pos i) c))))
     (step-words rcnt (& cur))))
 
@@ -618,7 +618,6 @@
   (let
     [rt : i64 (ty-of bases pi ty true)]
     [ac : i64 (ir.compiler-ir-call-args-count args)]
-    [none : (__tl_dyn-array i64) (__tl_make-array i64 0)]
     (when
       (or
         (= rt 0)
@@ -626,8 +625,7 @@
           (grp? rt)
           (not
             (abi.compiler-abi-internal?
-              (regalloc.compiler-reg-direct-call-convention name))))
-        (< (call-words bases tp.abi pi name ac (&mut none)) 0))
+              (regalloc.compiler-reg-direct-call-convention name)))))
       (return false))
     (for [i (it.range 0 ac)]
       (let
@@ -863,10 +861,10 @@
       (not (ast.ast-type-segment-bases-fat-referent? bases inner))]
     [_ true]))
 
-;; String/descriptor/bytes literal addresses are framed-MIR operands only.
+;; Literal and function descriptor addresses are framed-MIR operands only.
 (define (lit-val? [v : (& ir.CompilerIrValue)]) : bool
   (match v
-    [(or (StrDesc _) (String _) (Bytes _)) true]
+    [(or (StrDesc _) (String _) (Bytes _) (Function _)) true]
     [_ false]))
 
 ;; The instructions a frameless leaf lowers: no call, phi, local slot or global
@@ -1190,7 +1188,15 @@
               [(or (UnOp _ _ v _) (Cast _ v _ _) (Bitcast _ v _ _)
                    (Branch v _ _) (TotalEnumBranch v _ _))
                 (not (vgrp? tys v))]
-              [(BinOp _ _ l r _) (and (not (vgrp? tys l)) (not (vgrp? tys r)))]
+              ;; A compare of a whole group reads its first word (an enum tag).
+              [(BinOp _ op l r ty)
+                (or
+                  (and (not (vgrp? tys l)) (not (vgrp? tys r)))
+                  (and
+                    (ir.compiler-ir-binop-compare? op)
+                    (let
+                      [t : i64 (ty-of bases pi ty false)]
+                      (and (= (ty-w t) 8) (not (grp? t))))))]
               [(Gep _ base off _)
                 (and (not (vgrp? tys base)) (not (vgrp? tys off)))]
               [(Select sp)
@@ -1330,7 +1336,6 @@
                     [ac : i64 (ir.compiler-ir-call-args-count args)]
                     [aw : i64 (call-words bases tp.abi pi name ac (&mut none))]
                     [ob : i64 (call-out-bytes tp.abi name aw)]
-                    (when (< aw 0) (set! ok false))
                     (when (> ob max-out) (set! max-out ob))
                     (for [k (it.range 0 ac)]
                       (let
@@ -1347,7 +1352,6 @@
                   (let
                     [ac : i64 (ir.compiler-ir-call-args-count args)]
                     [aw : i64 (call-words bases tp.abi pi name ac (&mut none))]
-                    (when (< aw 0) (set! ok false))
                     (for [k (it.range 0 ac)]
                       (let
                         [av : ir.CompilerIrValue (call-arg-at args k)]
@@ -1397,7 +1401,7 @@
                     (and
                       (ir.compiler-ir-binop-shift? op)
                       (match r
-                        [(Var _) true]
+                        [(or (Var _) (Global _)) true]
                         [_ false]))
                     (set! var-sh true))
                   (unless
@@ -1828,10 +1832,13 @@
             (mov! b mo.mir-op-lea-sym 8 d 0 0 sid)
             (mov! b mo.mir-op-load-sym (ty-w t) d 0 (ty-s t) sid))
           true)]
-      [(or (StrDesc _) (String _) (Bytes _))
+      [(or (StrDesc _) (String _) (Bytes _) (Function _))
         (let
           [lbl : String
             (match (& v)
+              [(Function f)
+                (bo.compiler-backend-closure-descriptor-label
+                  (bs.compiler-backend-symbol-text-index pi f))]
               [(StrDesc id)
                 (bo.compiler-backend-string-desc-label
                   (& (ir.compiler-ir-payload-text id)))]
@@ -2204,7 +2211,7 @@
 (define (remat-word? [v : (& ir.CompilerIrValue)]) : bool
   (match v
     [(or (I64 _) (Bool _) (Char _) (Unit) (StrDesc _) (String _) (Bytes _)
-         (GlobalAddr _))
+         (GlobalAddr _) (Function _))
       true]
     [_ false]))
 
@@ -3076,10 +3083,17 @@
         (alu! b orr w cc dr scr 0)
         true])))
 
+;; A variable count shifts through %rcx. Unless `ctx.sb` proves it below the
+;; operand width, one unsigned compare at the count's own width sends it to a
+;; cold abort stub (a negative count is above every width), the legacy guard.
 (define (emit-shift!
   [b : (&mut mo.MirFnBuilder)]
   [ctx : (& c LeafCtx)]
   [pi : bs.CompilerBackendProgramIndex]
+  [seq : (& c ir.CompilerIrBlockSeq)]
+  [tramps : (&mut phi_tramps.Vec)]
+  [cur : i64]
+  [ii : i64]
   [op : (& ir.CompilerIrBinOp)]
   [ty : (& ast.AstType)]
   [t : i64]
@@ -3111,23 +3125,37 @@
         (unless (load! b ctx pi lhs t dr) (return false))
         (when (or (!= c 0) (= w 4)) (alu! b mo.mir-op-shift-imm w kind dr 0 c))
         true]
-      [(Var cid)
+      [(or (Var _) (Global _))
         (let
+          [cid : i64
+            (match rhs
+              [(Var id) id]
+              [_ -1])]
           [bnd : i64
-            (if (< cid (array-length ctx.sb))
+            (if (and (>= cid 0) (< cid (array-length ctx.sb)))
               (array-ref ctx.sb cid)
               0)]
-          [cr : i64 (array-ref ctx.regs cid)]
+          [proven? : bool (and (> bnd 0) (< (- bnd 1) (* w 8)))]
+          [cr : i64
+            (if (>= cid 0)
+              (array-ref ctx.regs cid)
+              no-reg)]
           [rcx : i64 abi.compiler-reg-id-rcx]
+          [cnt-ty : ast.AstType (ir.compiler-ir-binop-shift-count-type op)]
+          [ct : i64 (ty-of ctx.bases pi (& cnt-ty) false)]
           (when
             (or
               (= kind mo.mir-shift-ror)
-              (<= bnd 0)
-              (>= (- bnd 1) (* w 8))
+              (= ct 0)
+              (not (or proven? ctx.framed?))
               (= dr rcx)
               (and (!= cr rcx) (!= (bit-and ctx.used (shl 1 rcx)) 0)))
             (return false))
-          (unless (load! b ctx pi rhs 8 rcx) (return false))
+          (unless (load! b ctx pi rhs ct rcx) (return false))
+          (unless
+            proven?
+            (cmp! b mo.mir-op-cmp-ri (ty-w ct) rcx 0 (* w 8))
+            (jcc-abort! b ctx seq tramps 3 cur ii 0))
           (unless (load! b ctx pi lhs t dr) (return false))
           (alu! b mo.mir-op-shift-cl w kind dr 0 0)
           true)]
@@ -4087,7 +4115,7 @@
           caller-gp-mask))]
     [pm : ParMoves (par-new (* ac 2))]
     [pos : (__tl_dyn-array i64) (__tl_make-array i64 ac)]
-    (when (< (call-words ctx.bases fa pi name ac (&mut pos)) 0) (return false))
+    (call-words ctx.bases fa pi name ac (&mut pos))
     (for [i (it.range 0 ac)]
       (let
         [p : i64 (array-ref pos i)]
@@ -4168,7 +4196,6 @@
     [csym : String (bo.compiler-backend-call-symbol-index name plan pi)]
     [sid : i64 (mo.mir-fn-builder-intern-sym! b (& csym))]
     (note-callee-ipra! ctx clob (& csym))
-    (when (< aw 0) (return false))
     ;; Same word-count decision as `scan-fn` (groups take two positions).
     (when
       (and
@@ -4246,15 +4273,23 @@
               (+= n 1)))]))
     n))
 
-;; Located abort sites of `seq`: BoundsCheck label `l` -> key `2l`, Div/Mod
-;; dst `d` -> `2d+1`; value `path-id << 32 | row location`.
+;; Located abort sites of `seq`: BoundsCheck label `l` -> key `2l`, Div/Mod or
+;; variable shift dst `d` -> `2d+1`; value `path-id << 32 | row location`.
 (define (abort-site-key [ins : (& ir.CompilerIrInstr)]) : i64
   (match ins
     [(BoundsCheck _ _ l) (* l 2)]
-    [(BinOp d op _ _ _)
-      (match op
-        [(or (Div) (Mod)) (+ (* d 2) 1)]
-        [_ -1])]
+    [(BinOp d op _ r _)
+      (if (or
+        (match op
+          [(or (Div) (Mod)) true]
+          [_ false])
+        (and
+          (ir.compiler-ir-binop-shift? op)
+          (match r
+            [(I64 _) false]
+            [_ true])))
+        (+ (* d 2) 1)
+        -1)]
     [_ -1]))
 
 (define (abort-site-val
@@ -4320,18 +4355,19 @@
   [kind : i64]) : unit
   (let
     [handler : String
-      (if (= kind 1)
-        "tl_oob_abort_at"
-        "tl_div_abort_at")]
+      (cond
+        [(= kind 1) "tl_oob_abort_at"]
+        [(= kind 2) "tl_div_abort_at"]
+        [else "tl_shift_abort_at"])]
     (when ctx.win? (rsp-sub-i! b 32))
     (if (< site 0)
       (let
         [sym : String
           (bo.compiler-backend-call-symbol-index
-            (pick
-              (= kind 1)
-              cbi.compiler-builtin-id-tl-oob-abort
-              cbi.compiler-builtin-id-tl-div-abort)
+            (cond
+              [(= kind 1) cbi.compiler-builtin-id-tl-oob-abort]
+              [(= kind 2) cbi.compiler-builtin-id-tl-div-abort]
+              [else cbi.compiler-builtin-id-tl-shift-abort])
             plan
             pi)]
         (br! b mo.mir-op-call-sym 0 (mo.mir-fn-builder-intern-sym! b (& sym))))
@@ -4358,7 +4394,9 @@
         unit))))
 
 ;; Bounds stubs pass (index, length); div stubs pass the staged dividend
-;; (%rax) and divisor register (`aux & 0xff`), normalized from type `aux >> 8`.
+;; (%rax) and divisor register (`aux & 0xff`), normalized from type `aux >> 8`;
+;; shift stubs pass the count staged in %rcx, the operand width in bits and
+;; whether the count is unsigned.
 (define (emit-abort-stub!
   [b : (&mut mo.MirFnBuilder)]
   [ctx : (& c LeafCtx)]
@@ -4375,6 +4413,10 @@
         [kind : i64
           (match ins
             [(BoundsCheck _ _ _) 1]
+            [(BinOp _ op _ _ _)
+              (if (ir.compiler-ir-binop-shift? op)
+                4
+                2)]
             [_ 2])]
         [site : i64
           (lmap.lookup-value-or (lmap.get-borrowed (& ctx.sites) key) -1)]
@@ -4385,6 +4427,30 @@
         (when
           (>= site 0)
           (when ctx.fsec? (return false))
+          (match ins
+            [(BinOp _ op _ _ ty)
+              (when
+                (= kind 4)
+                (let
+                  [cnt-ty : ast.AstType
+                    (ir.compiler-ir-binop-shift-count-type op)]
+                  [ct : i64 (ty-of ctx.bases pi (& cnt-ty) false)]
+                  [r3 : i64
+                    (abi.compiler-abi-gp-arg-register-id fa (Platform) 3)]
+                  ;; On SysV the flag's register is %rcx: it is written last.
+                  (extend! b abi.compiler-reg-id-rcx r1 ct)
+                  (mov!
+                    b
+                    mo.mir-op-mov-ri
+                    8
+                    r2
+                    0
+                    0
+                    (* (ty-w (cty ctx pi ty)) 8))
+                  (mov! b mo.mir-op-mov-ri 8 r3 0 0 (pick (= (ty-s ct) 0) 1 0))
+                  (emit-abort-call! b ctx plan pi site kind)
+                  (return true)))]
+            [_ unit])
           (match ins
             [(BoundsCheck idx len _)
               (if (= (bit-and tr.aux 1) 0)
@@ -4688,23 +4754,52 @@
     (when
       (or
         (not sa.ok)
-        (and (!= (% size 16) 0) (< gp 0))
+        (and (!= (% size 16) 0) (< gp 0) (< size 16))
         (not (imm32? (+ da.disp size)))
         (not (imm32? (+ sa.disp size))))
       (return false))
     (while (>= (- size off) 16)
       (mem! b mo.mir-op-load-xmm 16 2 sa.base sa.idx sa.scale 0 (+ sa.disp off))
-      (mem!
-        b
-        mo.mir-op-store-xmm
-        16
-        da.idx
-        da.base
-        2
-        da.scale
-        0
-        (+ da.disp off))
-      (+= off 16))
+      (let
+        ;; With no GP register free, the tail is a chunk that overlaps this last
+        ;; one. Load it first: this store may overwrite its source bytes.
+        [tail? : bool (and (< gp 0) (> (- size off) 16) (< (- size off) 32))]
+        (when
+          tail?
+          (mem!
+            b
+            mo.mir-op-load-xmm
+            16
+            3
+            sa.base
+            sa.idx
+            sa.scale
+            0
+            (+ sa.disp (- size 16))))
+        (mem!
+          b
+          mo.mir-op-store-xmm
+          16
+          da.idx
+          da.base
+          2
+          da.scale
+          0
+          (+ da.disp off))
+        (+= off 16)
+        (when
+          tail?
+          (mem!
+            b
+            mo.mir-op-store-xmm
+            16
+            da.idx
+            da.base
+            3
+            da.scale
+            0
+            (+ da.disp (- size 16)))
+          (set! off size))))
     (while (< off size)
       (let
         [c : i64 (bsc.compiler-backend-copy-chunk-size (- size off))]
@@ -5426,7 +5521,9 @@
                     ctx.s1
                     ctx.s2))]
               (when (or (< treg 0) (= t 0)) (return -1))
-              (unless (emit-shift! b ctx pi op ty t treg lhs rhs) (return -1))
+              (unless
+                (emit-shift! b ctx pi seq tramps cur ii op ty t treg lhs rhs)
+                (return -1))
               (ok-next (store-var! b ctx dst treg) ii))]
           [else
             (let
@@ -5608,6 +5705,15 @@
                     (or (< ctx.s1 0) (not (load! b ctx pi rc 24 ctx.s1)))
                     (return -1))
                   (cmp! b mo.mir-op-test-rr (var-w ctx cid) ctx.s1 ctx.s1 0))
+                (ok-next
+                  (emit-phi-br! b ctx pi seq tramps from-lbl 5 tb fb cur)
+                  ii)]
+              ;; A global flag read in place.
+              [(Global _)
+                (when
+                  (or (< ctx.s1 0) (not (load! b ctx pi rc 65 ctx.s1)))
+                  (return -1))
+                (cmp! b mo.mir-op-test-rr 1 ctx.s1 ctx.s1 0)
                 (ok-next
                   (emit-phi-br! b ctx pi seq tramps from-lbl 5 tb fb cur)
                   ii)]
@@ -7585,6 +7691,8 @@
                     (< lo hi)
                     (for [k (it.range (shr lo 3) (+ (shr (- hi 1) 3) 1))]
                       (set! (array-ref read k) true))))]
+              ;; The prologue's page-probe loop bound.
+              [(= op mo.mir-op-cmp-rr) unit]
               [else (return unit)]))))
       (when (= dead 0) (return unit))
       (let

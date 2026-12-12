@@ -368,6 +368,14 @@
                 (if (= at 0)
                   ""
                   (in-arena scratch (op.range (& line) at n)))]
+              (when
+                (and reader.debug.rbp? (= reader.debug.cfa-offset 16))
+                (dbg.instruction-boundary!
+                  (&mut reader.debug)
+                  (& reader.image)
+                  (& line)
+                  at
+                  word-end))
               (try
                 (asm.instruction!
                   (&mut
@@ -376,15 +384,7 @@
                   (if (= at 0)
                     (& line)
                     (& tail))
-                  encoder-scratch))
-              (when
-                reader.debug.in-function
-                (dbg.instruction-boundary!
-                  (&mut reader.debug)
-                  (& reader.image)
-                  (and
-                    (= (- word-end at) 5)
-                    (string.is-string-prefix-at (& line) "leave" at)))))])
+                  encoder-scratch)))])
         (break)))
     (Ok unit)))
 

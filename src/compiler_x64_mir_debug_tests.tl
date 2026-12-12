@@ -1532,6 +1532,54 @@ f:
           (string.copy name)
           " across ret tails, re-framed blocks, a tail call and a noreturn end must match reference assembly")))))
 
+(define (scalar-exit-frames [restore : (& str)] [resume : (& str)]) : String
+  (let
+    [body
+      (str_cat.str-cat
+        ".text
+f:
+    .cfi_startproc
+    pushq %rbp
+    .cfi_def_cfa_offset 16
+    .cfi_offset %rbp, -16
+    movq %rsp, %rbp
+    .cfi_def_cfa_register %rbp
+    pushq %rbx
+    .cfi_offset %rbx, -24
+    testq %rdi, %rdi
+    jle .Lslow
+    popq %rbx
+"
+        (string.copy restore)
+        "    ret\n.Lslow:\n"
+        (string.copy resume)
+        "    je .Lzero\n    popq %rbx\n"
+        (string.copy restore)
+        "    jmp g\n.Lzero:\n"
+        (string.copy resume)
+        "    movq %rbx, %rax\n    popq %rbx\n"
+        (string.copy restore)
+        "    ret
+    .cfi_endproc
+g:
+    .cfi_startproc
+    ret
+    .cfi_endproc
+")]
+    [obj (unwrap-object (linux_asm.assemble-linux-x64-object (& body) false))]
+    (elf-section-bytes (& obj.bytes) ".eh_frame")))
+
+(test
+  linux-debug-leave-ret-and-tail-frames
+  ;; After popping %rbx, %rsp == %rbp. The one-byte pop in the reference
+  ;; has the same effect and instruction boundaries as the scalar leave.
+  (test.assert-owned-string-eq
+    (scalar-exit-frames "    leave\n" "")
+    (scalar-exit-frames
+      "    popq %rbp\n    .cfi_def_cfa_register %rsp\n    .cfi_def_cfa_offset 8\n"
+      "    .cfi_def_cfa_register %rbp\n    .cfi_def_cfa_offset 16\n")
+    "leave must switch CFA for each exit and resume only in the next framed block"))
+
 ;; `f` (a.tl:7:3) on Linux, its %rbp frame and %rbx saved: three copies of
 ;; one return, each behind the `jcc` that skips it, then a noreturn end.
 ;; `merge-tails!` folds the first two into the third.

@@ -67,7 +67,10 @@
   (ReflectedDeclaration)
   ;; A compiler-private intrinsic head minted strictly under admitted stdlib
   ;; provenance during macro hygiene (#11186).
-  (RuntimePrivateIntrinsic))
+  (RuntimePrivateIntrinsic)
+  ;; A bare template reference. Its definition-site binding is the fallback
+  ;; until the expected type of the expanded expression selects a variant.
+  (Contextual))
 
 (defstruct InternTemplateSourceRecord
   (source-name-id i64))
@@ -942,7 +945,8 @@
     [(Context) 1]
     [(Reflected) 2]
     [(ReflectedDeclaration) 3]
-    [(RuntimePrivateIntrinsic) 4]))
+    [(RuntimePrivateIntrinsic) 4]
+    [(Contextual) 5]))
 
 ;; Set once any macro-global identity names the runtime module, at the one place
 ;; such records are created. It lets builtin classification skip the record read
@@ -1075,6 +1079,12 @@
                         RuntimePrivateIntrinsic
                         definition-module-id
                         source-name-id))]
+                  [(= role 5)
+                    (Some
+                      (InternMacroGlobalRecord
+                        Contextual
+                        definition-module-id
+                        source-name-id))]
                   [else No]))))
           (match (intern-structural-session-record-for-raw handle raw)
             [(No) No]
@@ -1110,6 +1120,12 @@
                     (Some
                       (InternMacroGlobalRecord
                         RuntimePrivateIntrinsic
+                        record.middle-id
+                        record.right-id))]
+                  [(= record.left-id 5)
+                    (Some
+                      (InternMacroGlobalRecord
+                        Contextual
                         record.middle-id
                         record.right-id))]
                   [else No]))]))))))
@@ -1456,7 +1472,7 @@
                   record.right-id
                   fallback)]
               [(= record.kind (ci.intern-structural-kind-macro-global))
-                (if (and (>= record.left-id 0) (<= record.left-id 4))
+                (if (ci.intern-macro-global-role-valid? record.left-id)
                   record.right-id
                   fallback)]
               [(= record.kind (ci.intern-structural-kind-macro-local))

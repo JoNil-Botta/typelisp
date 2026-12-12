@@ -1200,9 +1200,8 @@
 
 ;; Bind a declaration's KEY-ID to HANDLE in one namespace MAP, or report false
 ;; when the key is already taken. A root-module declaration takes over a key
-;; held by another module's declaration (an imported bare alias): unqualified
-;; lookup in the entry module never searches imports (SPEC 4.4.3), so the two
-;; cannot meet. Any other existing binding is a duplicate.
+;; held by an imported declaration, e.g. a flat generated import that
+;; precedes a local declaration. Other existing bindings are duplicates.
 (define (compiler-symbols-bind-declaration!
   [symbols : (& symbols CompilerSymbols)]
   [map : (&mut map CompilerSymbolMap)]
@@ -1339,18 +1338,14 @@
   [module-id : i64]
   [name-id : i64]
   [handle : i64]) : ResultCompilerSymbols
-  (let
-    [key-id : i64 (compiler-symbol-module-key-id-by-id module-id name-id)]
-    [next
-      (try
-        (compiler-symbols-add-value-id symbols key-id module-id name-id handle))]
-    (if (compiler-symbols-comptime-module-id? module-id)
-      (Ok next)
-      (Ok
-        (compiler-symbols-add-value-alias-key-id
-          (& next)
-          (compiler-symbol-name-id-key name-id)
-          handle)))))
+  ;; Only an unqualified import can publish this binding in another module.
+  ;; The bare key belongs to the entry module, just as it does for types.
+  (compiler-symbols-add-value-id
+    symbols
+    (compiler-symbol-module-key-id-by-id module-id name-id)
+    module-id
+    name-id
+    handle))
 
 (define (compiler-symbols-comptime-module-id? [module-id : i64]) : bool
   (and
@@ -1457,21 +1452,12 @@
             module-id
             qualified-name-id
             handle))]
-      [with-flat
-        (try
-          (compiler-symbols-add-variant-flat-value-alias-key-in-module-id
-            (& next)
-            flat-key-id
-            module-id
-            name-id
-            handle))]
-      (if (compiler-symbols-comptime-module-id? module-id)
-        (Ok with-flat)
-        (Ok
-          (compiler-symbols-add-value-alias-key-id
-            (& with-flat)
-            (compiler-symbol-name-id-key name-id)
-            handle))))))
+      (compiler-symbols-add-variant-flat-value-alias-key-in-module-id
+        (& next)
+        flat-key-id
+        module-id
+        name-id
+        handle))))
 
 (define (compiler-symbols-add-variant-values-in-module-id
   [symbols : CompilerSymbols]
@@ -2450,9 +2436,8 @@
         symbols
         target-module-id
         item-id)]
-    ;; A selected binding takes precedence over tentative bare aliases from
-    ;; other modules, including the target module's own name for the alias.
-    ;; The loader diagnoses actual name collisions.
+    ;; Apply explicit selections after module aliases. The loader diagnoses
+    ;; actual name collisions.
     (match (compiler-symbols-shared-view symbols)
       [(CompilerSymbols values types macros decls owner-names decl-count)
         (match value-handle

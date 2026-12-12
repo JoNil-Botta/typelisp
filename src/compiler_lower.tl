@@ -9442,15 +9442,6 @@
     func-id
     (lower-spmd-inline-helper-name-id ctx type-env shadowed func)))
 
-(define (lower-spmd-helper-symbol-callable? [handle : i64]) : bool
-  (and
-    (csym.compiler-symbols-handle-found? handle)
-    (let
-      [kind : i64 (csym.compiler-symbol-handle-kind handle)]
-      (or
-        (= kind (csym.compiler-symbol-kind-function-define))
-        (= kind (csym.compiler-symbol-kind-extern))))))
-
 (define (lower-spmd-helper-type-env
   [helper-ctx : tc_core.TcContext]
   [type-env : tc_core.TcTypeEnv]) : tc_core.TcTypeEnv
@@ -9474,13 +9465,9 @@
         (and skip-bitcast-public (lower-float-bitcast-public-target? (& name))))
         (No)
         (let
-          [handle : i64
-            (csym.compiler-symbols-lookup-value-id-or
-              (tc_core.tc-context-symbols ctx)
-              lookup-id
-              (csym.compiler-symbols-missing-handle))]
+          [handle : i64 (tc_core.tc-selected-value-symbol-handle ctx lookup-id)]
           (if (or
-            (not (lower-spmd-helper-symbol-callable? handle))
+            (not (tc_core.tc-spmd-helper-symbol-callable? ctx handle))
             (lower-id-set-contains? blocked handle))
             (No)
             (match (csym.compiler-symbols-decl-at-index
@@ -9587,38 +9574,12 @@
   [type-env : tc_core.TcTypeEnv]
   [shadowed : (& LowerIdSet)]
   [func : (& ast.AstExpr)]) : tc_core.TcNameLookup
-  (let
-    [pools : ast.AstNodePoolContext (tc_core.tc-context-pools ctx)]
-    (match (ast.ast-expr-unspan-with-pools (& pools) func)
-      [(Var raw-name)
-        (let
-          [source-id : i64
-            (tc_core.macro-hygiene-global-source-name-id-or
-              (tc_core.tc-context-structural-session ctx)
-              raw-name
-              raw-name)]
-          [raw-text : String (lower-context-intern-str ctx source-id)]
-          (cond
-            [(lower-id-set-contains? shadowed raw-name) (Err "")]
-            [(tc_core.macro-hygiene-global-id?
-                (tc_core.tc-context-structural-session ctx)
-                raw-name)
-              (Ok raw-text source-id)]
-            [(tc_core.tc-hygiene-global-name? raw-text)
-              (Ok (tc_core.tc-hygiene-global-call-name raw-text) source-id)]
-            [(tc_core.tc-source-slash-qualified-id?
-                (tc_core.tc-context-structural-session ctx)
-                (& raw-text)
-                source-id)
-              (Ok raw-text source-id)]
-            [else
-              (tc_core.tc-source-name-lookup-key-with-field-check-lookup
-                ctx
-                type-env
-                raw-text
-                source-id
-                true)]))]
-      [_ (Err "")])))
+  (match (lower-context-unspan (& ctx) func)
+    [(Var raw-name)
+      (if (lower-id-set-contains? shadowed raw-name)
+        (Err "")
+        (tc_core.tc-spmd-helper-name ctx type-env raw-name))]
+    [_ (Err "")]))
 
 (define (lower-spmd-inline-helper-lookup-resolved
   [ctx : tc_core.TcContext]
@@ -9631,13 +9592,10 @@
       (if (string.eq name "")
         (Ok (No))
         (let
-          [handle : i64
-            (csym.compiler-symbols-lookup-value-id-or
-              (tc_core.tc-context-symbols ctx)
-              lookup-id
-              (csym.compiler-symbols-missing-handle))]
+          [handle : i64 (tc_core.tc-selected-value-symbol-handle ctx lookup-id)]
           (cond
-            [(not (lower-spmd-helper-symbol-callable? handle)) (Ok (No))]
+            [(not (tc_core.tc-spmd-helper-symbol-callable? ctx handle))
+              (Ok (No))]
             [(let
               [helper-stack
                 (compiler-lower-function-state-inline-helper-stack
@@ -9757,7 +9715,8 @@
 (defstruct LowerSpmdInlineChildren
   (ids ast.AstExprList)
   (structural ast.AstExprChildList)
-  (bitcast-mode i64))
+  (bitcast-mode i64)
+  (in-helper? bool))
 
 (define (lower-spmd-inline-expr-list
   [ctx : tc_core.TcContext]
@@ -9861,7 +9820,7 @@
       [(Binding name maybe-ty init-box)
         (let
           [init : ast.AstExpr (lower-context-expr-get ctx init-box)]
-          [renamed : bool (or (> subst.len 0) (= children.bitcast-mode 2))]
+          [renamed : bool children.in-helper?]
           [bind-id : i64
             (if renamed
               (lower-spmd-inline-fresh-local-id function-state name)
@@ -9903,7 +9862,6 @@
 (define (lower-spmd-inline-helper-body
   [ctx : tc_core.TcContext]
   [function-state : CompilerLowerFunctionState]
-  [env : sym_i64_env.SymI64Env]
   [type-env : tc_core.TcTypeEnv]
   [handle : i64]
   [params : ast.AstParamList]
@@ -9925,6 +9883,12 @@
           (&mut staged)
           origin
           (= children.bitcast-mode 2)))]
+    ;; Actuals above belong to the caller. Only the body and its nested
+    ;; callees see the helper's imports and module-level bindings.
+    [helper-ctx : tc_core.TcContext (lower-spmd-helper-context ctx handle)]
+    [helper-env : tc_core.TcTypeEnv
+      (lower-spmd-helper-type-env helper-ctx type-env)]
+    [outer-helper? : bool children.in-helper?]
     [previous : LowerIdSet
       (compiler-lower-function-state-inline-helper-stack function-state)]
     [result : ResultLowerAstExpr
@@ -9941,19 +9905,26 @@
     (compiler-lower-function-state-inline-helper-stack-set!
       function-state
       (lower-id-set-insert-ref (& previous) handle))
+    (set! children.in-helper? true)
     (set!
       result
       (let
-        [shadowed (lower-id-set-empty)]
+        [shadowed (LowerIdSet (__tl_make-array i64 helper-subst.len) 0)]
+        ;; Parameter names are distinct and also shadow callable declarations.
+        (for [index (iterator.range 0 helper-subst.len)]
+          (set!
+            shadowed
+            (lower-id-set-push shadowed (array-ref helper-subst.names index))))
         (lower-spmd-inline-expr-with-children
-          ctx
+          helper-ctx
           function-state
-          env
-          type-env
+          (sym_i64_env.sym-i64-empty)
+          helper-env
           body
           helper-subst
           shadowed
           children)))
+    (set! children.in-helper? outer-helper?)
     (compiler-lower-function-state-inline-helper-stack-set!
       function-state
       previous)
@@ -10259,10 +10230,7 @@
               false
               (let
                 [handle : i64
-                  (csym.compiler-symbols-lookup-value-id-or
-                    (tc_core.tc-context-symbols ctx)
-                    lookup-id
-                    (csym.compiler-symbols-missing-handle))]
+                  (tc_core.tc-selected-value-symbol-handle ctx lookup-id)]
                 (if (csym.compiler-symbols-handle-found? handle)
                   (match (csym.compiler-symbols-decl-at-index
                     (tc_core.tc-context-symbols ctx)
@@ -10644,19 +10612,14 @@
           (& shadowed)
           (& func))
           [(Some name params ret body)
-            (let
-              [helper-ctx : tc_core.TcContext
-                (lower-spmd-helper-context ctx name)]
-              [helper-env : tc_core.TcTypeEnv
-                (lower-spmd-helper-type-env helper-ctx type-env)]
+            (begin
               (set! children.bitcast-mode 2)
               (let
                 [res : ResultLowerAstExpr
                   (lower-spmd-inline-helper-body
-                    helper-ctx
+                    ctx
                     function-state
-                    env
-                    helper-env
+                    type-env
                     name
                     params
                     rewritten-args
@@ -10684,41 +10647,35 @@
             (& func)))]
       (match helper
         [(Some name params _ body)
-          (if (lower-spmd-helper-out-of-line?-ref ctx (& body))
-            (lower-spmd-preserve-call ctx func rewritten-args)
-            (lower-spmd-inline-helper-body
-              ctx
-              function-state
-              env
-              type-env
-              name
-              params
-              rewritten-args
-              body
-              origin
-              children))]
-        [(or (Scalar) (Imported _ _ _ _ _))
-          (lower-spmd-preserve-call ctx func rewritten-args)]
-        [(No)
-          (let
-            [rewritten-func : ast.AstExpr
-              (try
-                (lower-spmd-inline-expr-with-children
-                  ctx
-                  function-state
-                  env
-                  type-env
-                  func
-                  subst
-                  shadowed
-                  children))]
-            (Ok
-              (lower-context-expr-get
+          (unless
+            (lower-spmd-helper-out-of-line?-ref ctx (& body))
+            (return
+              (lower-spmd-inline-helper-body
                 ctx
-                (ast.ast-expr-call-with-pools
-                  (tc_core.tc-context-pools ctx)
-                  (lower-context-expr-push ctx rewritten-func)
-                  rewritten-args))))]))))
+                function-state
+                type-env
+                name
+                params
+                rewritten-args
+                body
+                origin
+                children)))]
+        [_ unit])
+      ;; Even a call that stays out of line must retain its definition-site
+      ;; binding when the surrounding helper is spliced into another scope.
+      (lower-spmd-preserve-call
+        ctx
+        (try
+          (lower-spmd-inline-expr-with-children
+            ctx
+            function-state
+            env
+            type-env
+            func
+            subst
+            shadowed
+            children))
+        rewritten-args))))
 
 ;; The nodes `lower-spmd-inline-expr` rebuilds from their inlined expression
 ;; children. It hands every other node it has no rule for back as it is.
@@ -10759,7 +10716,8 @@
       (LowerSpmdInlineChildren
         (ast.ast-expr-list-empty-shared)
         (ast.ast-expr-child-list-with-capacity 0)
-        0)]
+        0
+        false)]
     (lower-spmd-inline-expr-with-children
       ctx
       function-state
@@ -10782,7 +10740,8 @@
       (LowerSpmdInlineChildren
         (ast.ast-expr-list-empty-shared)
         (ast.ast-expr-child-list-with-capacity 0)
-        1)]
+        1
+        false)]
     (lower-spmd-inline-expr-with-children
       ctx
       function-state
@@ -10792,6 +10751,32 @@
       (& (lower-spmd-inline-subst-empty))
       shadowed
       (&mut children))))
+
+;; A free name in a helper will next be read in the caller's environment.
+;; Pin it to the declaration behind the alias, using the same structural
+;; identity as a hygienic global. Substituted caller expressions bypass this.
+(define (lower-spmd-helper-reference [ctx : tc_core.TcContext] [name : i64]) : ast.AstExpr
+  (let
+    [session (tc_core.tc-context-structural-session ctx)]
+    (when (tc_core.macro-hygiene-global-id? session name) (return (Var name)))
+    (let
+      [handle : i64 (tc_core.tc-selected-value-symbol-handle ctx name)]
+      (if (or
+        (tc_core.tc-global-function-symbol? ctx handle)
+        (tc_core.tc-global-data-symbol? ctx handle))
+        (let
+          [symbols (tc_core.tc-context-symbols ctx)]
+          [index : i64 (csym.compiler-symbol-handle-index handle)]
+          (Var
+            (tc_core.macro-hygiene-global-id
+              session
+              (csym.compiler-symbols-owner-module-id-at-index-or
+                symbols
+                index
+                (tc_core.tc-context-module-id ctx))
+              (csym.compiler-symbols-decl-name-id-at-index symbols index)
+              false)))
+        (Var name)))))
 
 (define (lower-spmd-inline-expr-with-children
   [ctx : tc_core.TcContext]
@@ -10811,7 +10796,12 @@
       [(Var name)
         (match (lower-spmd-inline-subst-lookup subst name)
           [(Some value) (Ok value)]
-          [(No) (Ok expr)])]
+          [(No)
+            (if (and
+              children.in-helper?
+              (not (lower-id-set-contains? (& shadowed) name)))
+              (Ok (lower-spmd-helper-reference ctx name))
+              (Ok expr))])]
       [(ForeachActive _ _) (Ok expr)]
       [(Call func-box args)
         (let
@@ -18391,18 +18381,11 @@
   [ty : (& ast.AstType)]) : bool
   (or (lower-string-handle-type? ctx ty) (lower-bytes-handle-type? ctx ty)))
 
-;; A deprecated bare concat spelling (`string-append`, `string-concat`) lowers
-;; to the runtime concat ABI wherever it is not shadowed: as a plain builtin,
-;; or as the stdlib.string helper that typecheck gave the two-String-handle
-;; type (`tc-string-copy-helper-call-id?`, asked through the visibility test it
-;; shares, as for the eq family). The runtime prelude's own `string-concat`
-;; definition does not count as a shadow (see
-;; `lower-stdlib-string-helper-unshadowed-id?`). The spelling is tested by id
-;; first, so other calls pay only two comparisons.
+;; Keep the spelling check cheap, then share typecheck's wrapper and
+;; shadowing policy with the other implicit string helpers.
 (define (lower-string-concat-legacy-call-id?
   [ctx : tc_core.TcContext]
   [env : sym_i64_env.SymI64Env]
-  [state : LowerState]
   [type-env : tc_core.TcTypeEnv]
   [source-id : i64]
   [name-id : i64]) : bool
@@ -18425,7 +18408,7 @@
           (if (= source-id cbi.compiler-builtin-id-string-append)
             "string-append"
             "string-concat"))
-        (lower-stdlib-string-helper-unshadowed-id? ctx env state name-id)))))
+        (not (sym_i64_env.sym-i64-contains-id env name-id))))))
 
 (define (lower-string-concat-public-target? [name : (& name str)]) : bool
   ;; Dotted imports resolve to module-key names before direct-call lowering.
@@ -18502,7 +18485,6 @@
 (define (lower-string-concat-call-source?
   [ctx : tc_core.TcContext]
   [env : sym_i64_env.SymI64Env]
-  [state : LowerState]
   [type-env : tc_core.TcTypeEnv]
   [name-id : i64]) : bool
   (let
@@ -18514,13 +18496,7 @@
     (and
       (not (tc_core.tc-dotted-local-field-name-id? ctx type-env source-id))
       (or
-        (lower-string-concat-legacy-call-id?
-          ctx
-          env
-          state
-          type-env
-          source-id
-          name-id)
+        (lower-string-concat-legacy-call-id? ctx env type-env source-id name-id)
         (match (lower-source-name-lookup-key-id ctx type-env source-id)
           [(Ok lookup-name) (lower-string-concat-public-target? lookup-name)]
           [(Err _) false])))))
@@ -18528,7 +18504,6 @@
 (define (lower-string-concat-call-parts
   [ctx : tc_core.TcContext]
   [env : sym_i64_env.SymI64Env]
-  [state : LowerState]
   [type-env : tc_core.TcTypeEnv]
   [expr : ast.AstExpr]) : LowerMaybeStringConcatCall
   (let
@@ -18560,7 +18535,6 @@
                   (lower-string-concat-legacy-call-id?
                     ctx
                     env
-                    state
                     type-env
                     raw-name-id
                     name)
@@ -18593,7 +18567,6 @@
 (define (lower-string-concat-exprs-all
   [ctx : tc_core.TcContext]
   [env : sym_i64_env.SymI64Env]
-  [state : LowerState]
   [type-env : tc_core.TcTypeEnv]
   [exprs : (& exprs ast.AstExprList)]) : ast.AstExprList
   (let
@@ -18609,7 +18582,7 @@
       (let
         [expr-id : i64 (lower-string-concat-work-pop (&mut pending))]
         [expr : ast.AstExpr (tc_core.tc-context-expr-get ctx expr-id)]
-        (match (lower-string-concat-call-parts ctx env state type-env expr)
+        (match (lower-string-concat-call-parts ctx env type-env expr)
           [(Some nested-left nested-right)
             (ast.ast-expr-list-push (&mut pending) nested-right)
             (ast.ast-expr-list-push (&mut pending) nested-left)]
@@ -22179,19 +22152,6 @@
       [(Err _) ""])
     ""))
 
-(define (lower-atomic-extern-symbol-lookup-id
-  [symbols : (& symbols csym.CompilerSymbols)]
-  [lookup-id : i64]) : String
-  (let
-    [handle : i64
-      (csym.compiler-symbols-lookup-value-id-or
-        symbols
-        lookup-id
-        (csym.compiler-symbols-missing-handle))]
-    (if (csym.compiler-symbols-handle-found? handle)
-      (lower-atomic-extern-symbol-from-handle symbols handle)
-      "")))
-
 (define (lower-atomic-extern-symbol-for-name-id
   [ctx : tc_core.TcContext]
   [name : String]
@@ -22200,17 +22160,12 @@
     ""
     (let
       [symbols : (& ctx csym.CompilerSymbols) (tc_core.tc-context-symbols ctx)]
-      [handle : i64 (lower-top-level-value-handle-id ctx name-id)]
+      [handle : i64 (tc_core.tc-selected-value-symbol-handle ctx name-id)]
       (if (csym.compiler-symbols-handle-found? handle)
         (lower-atomic-extern-symbol-from-handle symbols handle)
-        (let
-          [direct : String
-            (lower-atomic-extern-symbol-lookup-id symbols name-id)]
-          (if (> (string.string-length direct) 0)
-            direct
-            (lower-atomic-imported-symbol-for-name
-              ctx
-              (tc_core.tc-hygiene-global-symbol-name name))))))))
+        (lower-atomic-imported-symbol-for-name
+          ctx
+          (tc_core.tc-hygiene-global-symbol-name name))))))
 
 (define (lower-atomic-extern-symbol-for-func
   [lower-state : CompilerLowerState]
@@ -22258,47 +22213,22 @@
           [(Err _) ""]))]
     [_ ""]))
 
-;; The symbol table is keyed by the module key (module/name) and the bare source
-;; name alias, never by the `::` logical/mangled name returned by
-;; lower-resolve-name. Look up the bare source name so a function used as a value
-;; lowers to CompilerIrValue.Function (its closure-descriptor address) instead of falling
-;; through to CompilerIrValue.Global (which would load the function's code bytes and
-;; miscompile an indirect call through it).
+;; A declaration decides whether a symbol names storage or code. Its emitted
+;; name can include a source path, which is not a symbol-table lookup key.
 (define (lower-symbol-function-value-id?
   [ctx : tc_core.TcContext]
   [name-id : i64]) : bool
   (tc_core.tc-global-function-symbol?
     ctx
-    (csym.compiler-symbols-lookup-value-id-or
-      (tc_core.tc-context-symbols ctx)
-      name-id
-      (csym.compiler-symbols-missing-handle))))
+    (tc_core.tc-selected-value-symbol-handle ctx name-id)))
 
-(define (lower-extern-value-decl-id? [ctx : tc_core.TcContext] [name-id : i64]) : bool
-  (let
-    [symbols : (& ctx csym.CompilerSymbols) (tc_core.tc-context-symbols ctx)]
-    [handle : i64
-      (csym.compiler-symbols-lookup-value-id-or
-        symbols
-        name-id
-        (csym.compiler-symbols-missing-handle))]
-    (if (and
-      (csym.compiler-symbols-handle-found? handle)
-      (=
-        (csym.compiler-symbol-handle-kind handle)
-        (csym.compiler-symbol-kind-extern)))
-      (match (csym.compiler-symbols-decl-at-index
-        symbols
-        (csym.compiler-symbol-handle-index handle))
-        [(Ok decl)
-          (match decl
-            [(Extern decl-meta _ extern-kind _ _)
-              (match extern-kind
-                [(Function) false]
-                [(Value) true])]
-            [_ false])]
-        [(Err _) false])
-      false)))
+(define (lower-extern-data? [ctx : tc_core.TcContext] [handle : i64]) : bool
+  (and
+    (csym.compiler-symbols-handle-found? handle)
+    (=
+      (csym.compiler-symbol-handle-kind handle)
+      (csym.compiler-symbol-kind-extern))
+    (tc_core.tc-global-data-symbol? ctx handle)))
 
 (define (lower-function-value-or-var-id
   [ctx : tc_core.TcContext]
@@ -22312,37 +22242,28 @@
         env
         name-id
         (csym.compiler-symbols-missing-handle))]
-    (cond
-      [(csym.compiler-symbols-handle-found? local-id)
-        (Ok (Expr state (Var local-id) ty))]
-      [(lower-extern-value-decl-id?
-          ctx
-          (lower-hygiene-root-source-id ctx name-id))
-        (match (lower-state-alloc-var state)
-          [(Alloc allocated var-id)
-            (Ok
-              (Expr
-                (lower-state-emit
-                  allocated
-                  (Mov
-                    var-id
-                    (Global (lower-resolve-name-symbol-id allocated name-id))
-                    (deref (& ty))))
-                (Var var-id)
-                ty))])]
-      [(and
-          (lower-function-type? ty)
-          (lower-symbol-function-value-id?
-            ctx
-            (lower-hygiene-root-source-id ctx name-id)))
-        (Ok
-          (Expr
-            state
-            (Function (lower-resolve-name-symbol-id state name-id))
-            ty))]
-      [else
-        (Ok
-          (Expr state (Global (lower-resolve-name-symbol-id state name-id)) ty))])))
+    (when
+      (csym.compiler-symbols-handle-found? local-id)
+      (return (Ok (Expr state (Var local-id) ty))))
+    (let
+      [handle : i64 (tc_core.tc-selected-value-symbol-handle ctx name-id)]
+      [symbol : i64 (lower-resolve-name-symbol-id state name-id)]
+      (cond
+        [(lower-extern-data? ctx handle)
+          (match (lower-state-alloc-var state)
+            [(Alloc allocated var-id)
+              (Ok
+                (Expr
+                  (lower-state-emit
+                    allocated
+                    (Mov var-id (Global symbol) (deref (& ty))))
+                  (Var var-id)
+                  ty))])]
+        [(and
+            (lower-function-type? ty)
+            (tc_core.tc-global-function-symbol? ctx handle))
+          (Ok (Expr state (Function symbol) ty))]
+        [else (Ok (Expr state (Global symbol) ty))]))))
 
 (define (lower-lambda-captures-env?
   [expr-bases : i64]
@@ -24937,166 +24858,18 @@
               origin
               "typecheck: try requires enclosing Result-like function"))])]))
 
-(define (lower-top-level-value-handle-id
-  [ctx : tc_core.TcContext]
-  [name-id : i64]) : i64
-  (let
-    [symbols : (& ctx csym.CompilerSymbols) (tc_core.tc-context-symbols ctx)]
-    [module : String (tc_core.tc-context-module ctx)]
-    [module-id : i64 (tc_core.tc-context-module-id ctx)]
-    (if (and
-      (> (string.string-length module) 0)
-      (not
-        (tc_core.tc-name-qualified-id?
-          (tc_core.tc-context-structural-session ctx)
-          name-id)))
-      (csym.compiler-symbols-lookup-value-in-module-id-or
-        symbols
-        module-id
-        name-id
-        (csym.compiler-symbols-missing-handle))
-      (csym.compiler-symbols-lookup-value-id-or
-        symbols
-        name-id
-        (csym.compiler-symbols-missing-handle)))))
-
 (define (lower-top-level-value-defined-id?
   [ctx : tc_core.TcContext]
   [name-id : i64]) : bool
   (csym.compiler-symbols-handle-found?
-    (lower-top-level-value-handle-id ctx name-id)))
-
-;; A bare `stdlib.string` helper spelling (`string-concat`, `string-eq`, ...)
-;; is shadowed only by a local or by the definition an ordinary call of that
-;; spelling reaches through the lowering name cache: one the current module
-;; declares, or one it imports unqualified (`m.*`, `m.item`), which resolves to
-;; that module's key.
-;; The runtime prelude's private helpers (its `string-concat` implements the
-;; `tl_string_concat` ABI) and stdlib.string's own definitions are what the
-;; spelling names, not shadows of it. An unresolved bare name in the root file
-;; also reaches other modules' bare alias keys; the root can name those
-;; definitions only qualified, so they do not shadow either.
-(define (lower-stdlib-string-helper-unshadowed-id?
-  [ctx : tc_core.TcContext]
-  [env : sym_i64_env.SymI64Env]
-  [state : LowerState]
-  [name-id : i64]) : bool
-  (and
-    (not (sym_i64_env.sym-i64-contains-id env name-id))
-    (let
-      [data : (Box LowerStateData) (lower-state-box state)]
-      [names (& (__tl-project-field (__tl-box-place data) names))]
-      [resolved-id : i64
-        (lower-name-cache-resolve-logical-id names name-id name-id)]
-      [handle : i64 (lower-top-level-value-handle-id ctx resolved-id)]
-      (or
-        (not (csym.compiler-symbols-handle-found? handle))
-        (let
-          [owner : i64
-            (csym.compiler-symbols-owner-module-id-at-index-or
-              (tc_core.tc-context-symbols ctx)
-              (csym.compiler-symbol-handle-index handle)
-              -1)]
-          [module : String (tc_core.tc-context-module ctx)]
-          (or
-            (= owner cbi.compiler-builtin-id-runtime-module)
-            (= owner cbi.compiler-builtin-id-fix-stdlib_dot_string)
-            (and
-              (= (string.string-length module) 0)
-              (not (csym.compiler-symbol-root-module-id? owner))
-              (not
-                (tc_core.tc-name-qualified-id?
-                  (tc_core.tc-context-structural-session ctx)
-                  resolved-id)))))))))
-
-(define (lower-top-level-callable-defined-id?
-  [ctx : tc_core.TcContext]
-  [name-id : i64]) : bool
-  (let
-    [symbols : (& ctx csym.CompilerSymbols) (tc_core.tc-context-symbols ctx)]
-    [module : String (tc_core.tc-context-module ctx)]
-    [module-id : i64 (tc_core.tc-context-module-id ctx)]
-    [handle : i64
-      (if (and
-        (> (string.string-length module) 0)
-        (not
-          (tc_core.tc-name-qualified-id?
-            (tc_core.tc-context-structural-session ctx)
-            name-id)))
-        (csym.compiler-symbols-lookup-value-in-module-id-or
-          symbols
-          module-id
-          name-id
-          (csym.compiler-symbols-missing-handle))
-        (csym.compiler-symbols-lookup-value-id-or
-          symbols
-          name-id
-          (csym.compiler-symbols-missing-handle)))]
-    (if (csym.compiler-symbols-handle-found? handle)
-      (let
-        [kind : i64 (csym.compiler-symbol-handle-kind handle)]
-        (or
-          (= kind (csym.compiler-symbol-kind-function-define))
-          (= kind (csym.compiler-symbol-kind-extern))
-          (= kind (csym.compiler-symbol-kind-defdispatch))))
-      false)))
-
-(define (lower-top-level-callable-lookup-id?
-  [ctx : tc_core.TcContext]
-  [lookup-id : i64]) : bool
-  (let
-    [handle : i64
-      (csym.compiler-symbols-lookup-value-id-or
-        (tc_core.tc-context-symbols ctx)
-        (lower-hygiene-root-source-id ctx lookup-id)
-        (csym.compiler-symbols-missing-handle))]
-    (if (csym.compiler-symbols-handle-found? handle)
-      (let
-        [kind : i64 (csym.compiler-symbol-handle-kind handle)]
-        (or
-          (= kind (csym.compiler-symbol-kind-function-define))
-          (= kind (csym.compiler-symbol-kind-extern))
-          (= kind (csym.compiler-symbol-kind-defdispatch))))
-      false)))
-
-(define (lower-top-level-value-define-lookup-id?
-  [ctx : tc_core.TcContext]
-  [lookup-id : i64]) : bool
-  (let
-    [handle : i64
-      (csym.compiler-symbols-lookup-value-id-or
-        (tc_core.tc-context-symbols ctx)
-        (lower-hygiene-root-source-id ctx lookup-id)
-        (csym.compiler-symbols-missing-handle))]
-    (and
-      (csym.compiler-symbols-handle-found? handle)
-      (=
-        (csym.compiler-symbol-handle-kind handle)
-        (csym.compiler-symbol-kind-value-define)))))
-
-(define (lower-callable-lookup-id
-  [ctx : tc_core.TcContext]
-  [source-id : i64]
-  [lookup-id : i64]) : i64
-  (let
-    [module : String (tc_core.tc-context-module ctx)]
-    [module-id : i64 (tc_core.tc-context-module-id ctx)]
-    (if (and
-      (> (string.string-length module) 0)
-      (not
-        (tc_core.tc-name-qualified-id?
-          (tc_core.tc-context-structural-session ctx)
-          source-id))
-      (lower-top-level-callable-defined-id? ctx source-id))
-      (csym.compiler-symbol-module-key-id-by-id module-id source-id)
-      lookup-id)))
+    (tc_core.tc-selected-value-symbol-handle ctx name-id)))
 
 (define (lower-top-level-builtin-shadowed-id?
   [ctx : tc_core.TcContext]
   [type-env : tc_core.TcTypeEnv]
   [name-id : i64]) : bool
   (let
-    [handle : i64 (lower-top-level-value-handle-id ctx name-id)]
+    [handle : i64 (tc_core.tc-selected-value-symbol-handle ctx name-id)]
     (if (not (csym.compiler-symbols-handle-found? handle))
       false
       (let
@@ -34508,12 +34281,7 @@
   [origin : i64]) : ResultLowerExpr
   (let
     [exprs : ast.AstExprList
-      (lower-string-concat-exprs-all
-        scope.ctx
-        scope.env
-        state
-        scope.type-env
-        args)]
+      (lower-string-concat-exprs-all scope.ctx scope.env scope.type-env args)]
     ;; A single public stdlib wrapper call already has compact, stable codegen.
     ;; Keep it on the ordinary direct-call path; only a nested public tree needs
     ;; the fused runtime batches. Legacy intrinsics have always used the runtime
@@ -34538,33 +34306,9 @@
     [(sym_i64_env.sym-i64-contains-id env name-id) false]
     [(lower-c-abi-runtime-handle-extern? name) false]
     [else
-      (let
-        [handle : i64
-          (csym.compiler-symbols-lookup-value-id-or
-            (tc_core.tc-context-symbols ctx)
-            name-id
-            (csym.compiler-symbols-missing-handle))]
-        (and
-          (csym.compiler-symbols-handle-found? handle)
-          (=
-            (csym.compiler-symbol-handle-kind handle)
-            (csym.compiler-symbol-kind-extern))
-          (lower-symbol-function-value-id? ctx name-id)
-          (match (tc_core.tc-call-extern-abi-for-name-id ctx name-id)
-            [(Some abi) (ast.ast-extern-abi-c? (& abi))]
-            [(No) false])))]))
-
-(define (lower-c-abi-extern-value-call?
-  [ctx : tc_core.TcContext]
-  [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [name-id : i64]
-  [name : (& str)]) : bool
-  (cond
-    [(not (lower-mode-c-abi? (lower-state-mode state))) false]
-    [(sym_i64_env.sym-i64-contains-id env name-id) false]
-    [(lower-c-abi-runtime-handle-extern? name) false]
-    [else (lower-extern-value-decl-id? ctx name-id)]))
+      (match (tc_core.tc-call-extern-abi-for-name-id ctx name-id)
+        [(Some abi) (ast.ast-extern-abi-c? (& abi))]
+        [(No) false])]))
 
 (define (lower-c-abi-integer-field-type?
   [ctx : tc_core.TcContext]
@@ -37309,37 +37053,6 @@
                   (Sret size)
                   origin))])])]))
 
-(define (lower-extern-value-c-abi-call
-  [scope : LowerExprScope]
-  [state : LowerState]
-  [name-id : i64]
-  [args : ast.AstExprList]
-  [param-types : ast.AstTypeList]
-  [fn-ty : ast.AstType]
-  [result-ty : ast.AstType]
-  [origin : i64]) : ResultLowerExpr
-  (match (try (lower-var-id state scope.env name-id (& fn-ty)))
-    [(Expr func-state func-value _)
-      (match (lower-state-alloc-var func-state)
-        [(Alloc allocated func-var)
-          (let
-            [loaded-state : LowerState
-              (lower-state-emit-at-id
-                scope.ctx
-                allocated
-                (Mov func-var func-value fn-ty)
-                origin)]
-            (match (lower-c-abi-args-as scope loaded-state args param-types)
-              [(Ok args-state values)
-                (lower-c-abi-call-values
-                  scope.ctx
-                  args-state
-                  (Indirect (Var func-var))
-                  values
-                  result-ty
-                  origin)]
-              [(Err message) (Err message)]))])]))
-
 ;; A memory-class result, nominal or structural: reserve the result slot in
 ;; the caller's frame and pass its pointer as the leading hidden argument with
 ;; the call-scoped sret role. The callee returns that pointer as `u64`; the
@@ -37793,22 +37506,6 @@
     [(ast.AstType.Never) (ast.AstType.Never)]
     [_ contextual]))
 
-;; The symbol-table spelling of a root-defined global. Root rows are bare.
-(define (lower-hygiene-root-source-id [ctx : tc_core.TcContext] [name-id : i64]) : i64
-  (if (or
-    (not cis.intern-root-macro-global-issued)
-    (< name-id (ci.intern-structural-key-base)))
-    name-id
-    (let
-      [source : i64
-        (cis.intern-macro-global-source-id-or-neg
-          (tc_core.tc-context-structural-session ctx)
-          name-id
-          4)]
-      (if (< source 0)
-        name-id
-        source))))
-
 ;; Whether a call names a constructor. A root identity naming an entry value is
 ;; never one, whichever struct elsewhere shares its spelling.
 (define (lower-constructor-callee-id?
@@ -37930,46 +37627,20 @@
                       call-param-types
                       call-result-ty
                       origin)
-                    (if (lower-c-abi-extern-value-call?
+                    (lower-direct-call-from-call-args
                       scope.ctx
-                      state
-                      scope.env
-                      (if (>= names.lookup-id 0)
-                        names.lookup-id
-                        names.source-id)
-                      (& name))
-                      (lower-extern-value-c-abi-call
+                      (lower-call-args-as-needed
                         scope
                         state
-                        (if (>= names.lookup-id 0)
-                          names.lookup-id
-                          names.source-id)
                         args
-                        call-param-types
-                        (match (lower-scope-lookup-type-id
-                          scope
-                          state
-                          names.lookup-id)
-                          [(Ok ext-fn-ty)
-                            (tc_core.tc-type-strip-region
-                              (tc_core.tc-resolve-type scope.ctx ext-fn-ty))]
-                          [(Err _) (ast.AstType.U64)])
-                        call-result-ty
-                        origin)
-                      (lower-direct-call-from-call-args
-                        scope.ctx
-                        (lower-call-args-as-needed
-                          scope
-                          state
-                          args
-                          (& call-param-types))
-                        scope.env
-                        names.source-id
-                        names.lookup-id
-                        name
-                        call-param-types
-                        call-result-ty
-                        origin)))]
+                        (& call-param-types))
+                      scope.env
+                      names.source-id
+                      names.lookup-id
+                      name
+                      call-param-types
+                      call-result-ty
+                      origin))]
                 [(Err message) (Err (lower-err-at-id scope.ctx origin message))]))]
           [_
             (lower-direct-call-from-args
@@ -38814,10 +38485,8 @@
   [args : ast.AstExprList]
   [result-ty : ast.AstType]
   [origin : i64]) : ResultLowerExpr
-  (if (lower-string-eq-helper-call-id?
+  (if (tc_core.tc-string-eq-helper-call-id?
     scope.ctx
-    scope.env
-    state
     scope.type-env
     source-id
     source-id)
@@ -38828,55 +38497,6 @@
       source-id)
       (lower-string-to-int-call scope state args result-ty origin)
       (lower-direct-call-id scope state source-id name args result-ty origin))))
-
-;; The spellings typecheck types as the `__tl_string_eq` builtin
-;; (`tc-string-eq-helper-call-id?`, asked through the visibility test it is
-;; built from): the private intrinsic where it is available, and bare `eq`,
-;; `string-eq` and `string=?` where stdlib.string's helpers are visible and
-;; user code does not shadow them. A qualified `string.eq` stays an ordinary
-;; call of stdlib.string's `eq`.
-(define (lower-string-eq-helper-call-id?
-  [ctx : tc_core.TcContext]
-  [env : sym_i64_env.SymI64Env]
-  [state : LowerState]
-  [type-env : tc_core.TcTypeEnv]
-  [source-id : i64]
-  [name-id : i64]) : bool
-  (or
-    (and
-      (cbi.compiler-builtin-typecheck-string-eq-id? name-id)
-      (lower-top-level-builtin-available-id? ctx type-env name-id))
-    (and
-      (cond
-        [(= source-id cbi.compiler-builtin-id-eq)
-          (tc_core.tc-stdlib-string-helper-visible-or-wrapper-id?
-            ctx
-            type-env
-            source-id
-            true
-            name-id
-            cbi.compiler-builtin-id-eq
-            "eq")]
-        [(= source-id cbi.compiler-builtin-id-string-eq-question)
-          (tc_core.tc-stdlib-string-helper-visible-or-wrapper-id?
-            ctx
-            type-env
-            source-id
-            true
-            name-id
-            cbi.compiler-builtin-id-string-eq-question
-            "string=?")]
-        [(= source-id cbi.compiler-builtin-id-string-eq)
-          (tc_core.tc-stdlib-string-helper-visible-or-wrapper-id?
-            ctx
-            type-env
-            source-id
-            true
-            name-id
-            cbi.compiler-builtin-id-string-eq
-            "string-eq")]
-        [else false])
-      (lower-stdlib-string-helper-unshadowed-id? ctx env state name-id))))
 
 (define (lower-private-string-to-int-helper-call-id?
   [ctx : tc_core.TcContext]
@@ -39111,19 +38731,19 @@
             fallback))]
       [else fallback])))
 
-(define (lower-value-define-or-direct-call-id
+(define (lower-value-or-direct-call-id
   [scope : LowerExprScope]
   [state : LowerState]
   [name : String]
   [names : LowerCallNames]
+  [handle : i64]
   [args : ast.AstExprList]
   [result-ty : ast.AstType]
   [origin : i64]) : ResultLowerExpr
-  (if (lower-top-level-value-define-lookup-id? scope.ctx names.lookup-id)
-    ;; A top-level value cell remains mutable through `set!`. Even when its
-    ;; declared type is callable, the symbol names DATA holding the current
-    ;; callable value. Lower the variable read first so calls observe the latest
-    ;; stored value; indirect dispatch selects C code or a closure from its type.
+  (if (tc_core.tc-global-data-symbol? scope.ctx handle)
+    ;; Both a mutable define and a hydrated extern value name a cell.
+    ;; Load it before evaluating the arguments. The type selects the closure
+    ;; or C function pointer ABI, regardless of where storage was declared.
     (match (lower-scope-lookup-type-id scope state names.lookup-id)
       [(Ok fn-ty)
         (let
@@ -39180,10 +38800,10 @@
       (let
         [source-name : String
           (lower-hygiene-source-name (lower-global-shared-view name))]
-        [callable-lookup-id : i64
-          (lower-callable-lookup-id scope.ctx names.source-id names.lookup-id)]
+        [handle : i64
+          (tc_core.tc-selected-value-symbol-handle scope.ctx names.lookup-id)]
         [function-value : bool
-          (lower-top-level-callable-lookup-id? scope.ctx callable-lookup-id)]
+          (tc_core.tc-global-function-symbol? scope.ctx handle)]
         [variant-name : String
           (lower-variant-constructor-lookup-name
             scope.ctx
@@ -39217,7 +38837,7 @@
             scope.ctx
             state
             names.source-id
-            callable-lookup-id
+            names.lookup-id
             result-ty
             (csym.compiler-symbols-missing-handle))]
         (if (and
@@ -39233,7 +38853,7 @@
           (if (lower-constructor-callee-id?
             scope.ctx
             names.source-id
-            callable-lookup-id
+            names.lookup-id
             struct-handle)
             (lower-construct-struct
               scope
@@ -39242,11 +38862,12 @@
               struct-handle
               args
               result-ty)
-            (lower-value-define-or-direct-call-id
+            (lower-value-or-direct-call-id
               scope
               state
               name
-              (LowerCallNames names.source-id callable-lookup-id)
+              names
+              handle
               args
               result-ty
               origin)))))))
@@ -39314,9 +38935,13 @@
           [(Ok _ resolved-id) resolved-id]
           [(Err _) raw-name-id])]
       [callable-lookup-id : i64
-        (lower-callable-lookup-id scope.ctx raw-name-id lookup-name-id)]
+        (lower-hygiene-root-lookup-id
+          scope.ctx
+          scope.env
+          raw-name-id
+          lookup-name-id)]
       [function-value : bool
-        (lower-top-level-callable-lookup-id? scope.ctx callable-lookup-id)]
+        (lower-symbol-function-value-id? scope.ctx callable-lookup-id)]
       [variant-name : String
         (lower-variant-constructor-lookup-name
           scope.ctx
@@ -39395,9 +39020,7 @@
       [symbols : (& scope csym.CompilerSymbols)
         (tc_core.tc-context-symbols scope.ctx)]
       [function-value : bool
-        (or
-          (lower-top-level-callable-defined-id? scope.ctx raw-name-id)
-          (lower-symbol-function-value-id? scope.ctx raw-name-id))]
+        (lower-symbol-function-value-id? scope.ctx raw-name-id)]
       [variant-name : String
         (lower-variant-constructor-lookup-name
           scope.ctx
@@ -40299,10 +39922,8 @@
                           result-ty
                           origin)]
                       [(and
-                          (lower-string-eq-helper-call-id?
+                          (tc_core.tc-string-eq-helper-call-id?
                             scope.ctx
-                            scope.env
-                            state
                             scope.type-env
                             source-id
                             name-id)
@@ -40325,7 +39946,6 @@
                             (lower-string-concat-legacy-call-id?
                               scope.ctx
                               scope.env
-                              state
                               scope.type-env
                               source-id
                               name-id))
@@ -58610,8 +58230,16 @@
           (& (lower-mctx-env m))
           name
           (csym.compiler-symbols-missing-handle))]
-      (when
-        (not (csym.compiler-symbols-handle-found? var-id))
+      [local? : bool (csym.compiler-symbols-handle-found? var-id)]
+      [scope (LowerExprScope ctx (lower-mctx-env m) (lower-mctx-type-env m))]
+      (unless
+        (or
+          local?
+          (and
+            (not lane-local?)
+            (tc_core.tc-global-data-symbol?
+              ctx
+              (tc_core.tc-selected-value-symbol-handle ctx name))))
         (return
           (lower-avx512-masked-unsupported
             ctx
@@ -58619,12 +58247,27 @@
             (if lane-local?
               "unknown lane-local binding"
               "unbound values inside masked vector expressions"))))
-      (match (tc_core.tc-lookup-id (lower-mctx-type-env m) name)
+      (match (lower-scope-lookup-type-id scope state name)
         [(Err message) (Err (lower-err-at-id (& ctx) expr-id message))]
         [(Ok ty)
           (let
             [lane-ty : ast.AstType (tc_core.tc-type-without-regions ty)]
             (when lane-local? (return (Ok (Expr state (Var var-id) lane-ty))))
+            ;; A helper can read a global even when the caller has a local
+            ;; of that name. Keep the read and its splat at the use site.
+            (unless
+              local?
+              (match (try
+                (lower-var-or-nullary-variant-id
+                  scope
+                  state
+                  name
+                  (deref (& lane-ty))))
+                [(Expr loaded value _)
+                  (match (lower-spmd-ensure-ir-var loaded value (& lane-ty))
+                    [(Alloc next id)
+                      (set! state next)
+                      (set! var-id id)])]))
             (when
               (lower-type-bool? (& lane-ty))
               (let
@@ -58662,11 +58305,13 @@
                 (& lane-ty))
               0)
               (Ok
-                (lower-emit-masked-preheader-splat
-                  state
-                  (Var var-id)
-                  lanes
-                  lane-ty))
+                (if local?
+                  (lower-emit-masked-preheader-splat
+                    state
+                    (Var var-id)
+                    lanes
+                    lane-ty)
+                  (lower-emit-splat state (& (Var var-id)) lanes (& lane-ty))))
               (lower-avx512-masked-unsupported
                 ctx
                 expr-id
@@ -69713,39 +69358,18 @@
 (define (lower-symbol-function-define-id?
   [ctx : tc_core.TcContext]
   [name-id : i64]) : bool
-  (let
-    [handle : i64
-      (csym.compiler-symbols-lookup-value-id-or
-        (tc_core.tc-context-symbols ctx)
-        name-id
-        (csym.compiler-symbols-missing-handle))]
-    (and
-      (csym.compiler-symbols-handle-found? handle)
-      (=
-        (csym.compiler-symbol-handle-kind handle)
-        (csym.compiler-symbol-kind-function-define)))))
+  (tc_core.tc-selected-symbol-kind?
+    ctx
+    name-id
+    (csym.compiler-symbol-kind-function-define)))
 
-;; Prebuilt `.tli` TypeLisp-ABI extern functions share the exact TypeLisp
-;; internal return-storage ABI with local `define` functions.
+;; Hydrated TypeLisp functions use the internal return-storage ABI too.
 (define (lower-symbol-typelisp-extern-function-id?
   [ctx : tc_core.TcContext]
   [name-id : i64]) : bool
-  (let
-    [handle : i64
-      (csym.compiler-symbols-lookup-value-id-or
-        (tc_core.tc-context-symbols ctx)
-        name-id
-        (csym.compiler-symbols-missing-handle))]
-    (and
-      (csym.compiler-symbols-handle-found? handle)
-      (=
-        (csym.compiler-symbol-handle-kind handle)
-        (csym.compiler-symbol-kind-extern))
-      (lower-symbol-function-value-id? ctx name-id)
-      (not (lower-extern-value-decl-id? ctx name-id))
-      (match (tc_core.tc-call-extern-abi-for-name-id ctx name-id)
-        [(Some (ast.AstExternAbi.TypeLisp)) true]
-        [_ false]))))
+  (match (tc_core.tc-call-extern-abi-for-name-id ctx name-id)
+    [(Some (ast.AstExternAbi.TypeLisp)) true]
+    [_ false]))
 
 (define (lower-type-layout-needs-head-unwrap? [ty : (& ast.AstType)]) : bool
   (match ty
@@ -70288,19 +69912,13 @@
   [origin : i64]) : LowerSlotStore
   (if (or
     (not (lower-type-memory-sret-target? scope.ctx (& ret-ty)))
-    ;; Require a genuine top-level function-define so a direct `CompilerIrInstr.Call` to
-    ;; this symbol is the correct lowering. This excludes builtins, C-ABI/extern
-    ;; declarations, and -- critically -- top-level function-VALUE globals /
-    ;; closures, whose call must go through an INDIRECT load of the variable
-    ;; (emitting a direct symbol call there would call into data). Same eligibility
-    ;; rule `lower-tail-call-direct-supported?` uses for direct TCO.
+    ;; Only a direct TypeLisp function takes the caller's result slot here.
+    ;; A function-valued cell uses the indirect-call path, including in a TLI.
     (not
       (or
         (lower-symbol-function-define-id? scope.ctx name-id)
         (lower-symbol-typelisp-extern-function-id? scope.ctx name-id)))
-    (lower-bytes-view-from-parts-name? (& name))
-    (lower-c-abi-extern-call? scope.ctx state scope.env name-id (& name))
-    (lower-c-abi-extern-value-call? scope.ctx state scope.env name-id (& name)))
+    (lower-bytes-view-from-parts-name? (& name)))
     (LowerSlotStore.No state)
     (match (lower-scope-lookup-type-id scope state name-id)
       [(tc_core.ResultTcType.Ok fn-ty)
@@ -71234,7 +70852,6 @@
               (lower-string-concat-call-source?
                 scope.ctx
                 scope.env
-                state
                 scope.type-env
                 name))
             (lower-return-expr scope state origin-id ret-ty sret-var)]
@@ -72201,16 +71818,10 @@
                   Unsupported)]
               [else
                 (let
-                  [data : (Box LowerStateData) (lower-state-box state)]
-                  [names (& (__tl-project-field (__tl-box-place data) names))]
-                  [lookup : i64
-                    (lower-name-cache-resolve-logical-id names name name)]
                   [callable : bool
                     (and
                       (not (sym_i64_env.sym-i64-contains-id scope.env name))
-                      (lower-top-level-callable-lookup-id?
-                        scope.ctx
-                        (lower-callable-lookup-id scope.ctx name lookup)))]
+                      (lower-symbol-function-value-id? scope.ctx name))]
                   (if callable
                     (DirectCall
                       (ir.compiler-ir-symbol-typed-id
@@ -73067,7 +72678,7 @@
     [(Var name)
       (let
         [logical-id : i64 (lower-name-cache-resolve-logical-id names name name)]
-        (if (lower-symbol-function-value-id? ctx logical-id)
+        (if (lower-symbol-function-value-id? ctx name)
           (let
             [display-name : String
               (match (lower-name-cache-resolve-id-display-ref names name)
@@ -73409,7 +73020,7 @@
     (unless
       (and
         (csym.compiler-symbols-handle-found? handle)
-        (not (lower-top-level-callable-lookup-id? ctx name-id)))
+        (not (lower-symbol-function-value-id? ctx name-id)))
       (return false))
     (match (csym.compiler-registries-variant-fields-indexed symbols handle)
       [(Ok fields)
@@ -77267,13 +76878,9 @@
                                       (owned_view.compiler-owned-shared-view
                                         cur-module))
                                     (lower-name-id-text lower-state name))
-                                  (csym.compiler-symbols-lookup-value-id-or
-                                    (tc_core.tc-context-symbols decl-ctx)
-                                    logical-id
-                                    (csym.compiler-symbols-lookup-value-id-or
-                                      (tc_core.tc-context-symbols decl-ctx)
-                                      name
-                                      (csym.compiler-symbols-missing-handle)))
+                                  (tc_core.tc-selected-value-symbol-handle
+                                    decl-ctx
+                                    name)
                                   (& params)
                                   (& ret)
                                   body

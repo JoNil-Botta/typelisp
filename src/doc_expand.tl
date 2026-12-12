@@ -117,8 +117,7 @@
       (cond
         [(and
             (= record.kind (ci.intern-structural-kind-macro-global))
-            (>= record.left-id 0)
-            (<= record.left-id 4))
+            (ci.intern-macro-global-role-valid? record.left-id))
           (doc-expand-source-name ctx record.right-id)]
         [(and
             (= record.kind (ci.intern-structural-kind-macro-local))

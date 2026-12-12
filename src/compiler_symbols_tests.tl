@@ -520,10 +520,8 @@
         [(Err _) -4])]
     [(Err _) -5]))
 
-;; #8582: an imported enum's variants register bare-name aliases before the
-;; entry module's declarations. A root struct, function or value named like one
-;; of them replaces the alias, because the variant is owned by its enum's
-;; (non-root) module; a root enum's own variant still collides (above).
+;; #8582: an imported enum's variants leave the entry module's names free.
+;; A root enum's own variant still collides (above).
 (define (compiler-symbols-root-shadows-imported-variant-ok?) : bool
   (and
     (=
@@ -845,10 +843,8 @@
                   0)
                 1)
               (=
-                (compiler-symbol-lookup-score
-                  (csym.compiler-symbols-lookup-value-id symbols same-id)
-                  (csym.compiler-symbol-kind-value-define)
-                  1)
+                (compiler-symbols-miss-score
+                  (csym.compiler-symbols-lookup-value-id symbols same-id))
                 1)
               (=
                 (compiler-symbol-lookup-score
@@ -1927,8 +1923,15 @@
                           get-id)))
                     1)
                   (=
+                    (compiler-symbols-miss-score
+                      (csym.compiler-symbols-lookup-value-id symbols get-id))
+                    1)
+                  (=
                     (compiler-symbol-lookup-score
-                      (csym.compiler-symbols-lookup-value-id symbols get-id)
+                      (csym.compiler-symbols-lookup-value-in-module-id
+                        symbols
+                        (compiler-symbols-owner-module-id-at-index symbols 1)
+                        get-id)
                       (csym.compiler-symbol-kind-function-define)
                       1)
                     1)
@@ -2097,9 +2100,16 @@
                     (cbi.compiler-builtin-ctfe "string-concat")))
                 1)
               (=
-                (compiler-symbol-lookup-score
+                (compiler-symbols-miss-score
                   (csym.compiler-symbols-lookup-value-id
                     symbols
+                    main-expr-bool-id))
+                1)
+              (=
+                (compiler-symbol-lookup-score
+                  (csym.compiler-symbols-lookup-value-in-module-id
+                    symbols
+                    (compiler-symbols-owner-module-id-at-index symbols 6)
                     main-expr-bool-id)
                   (csym.compiler-symbol-kind-function-define)
                   6)
@@ -2120,9 +2130,16 @@
                   5)
                 1)
               (=
-                (compiler-registry-lookup-score
+                (compiler-symbols-miss-score
                   (csym.compiler-symbols-lookup-value-id
                     symbols
+                    main-expr-bool-variant-id))
+                1)
+              (=
+                (compiler-registry-lookup-score
+                  (csym.compiler-symbols-lookup-value-in-module-id
+                    symbols
+                    (compiler-symbols-owner-module-id-at-index symbols 5)
                     main-expr-bool-variant-id)
                   (csym.compiler-symbol-kind-enum-variant)
                   5

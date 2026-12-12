@@ -499,6 +499,9 @@
 (define (intern-structural-kind-fresh-local) : i64
   4)
 
+(define (intern-macro-global-role-valid? [role : i64]) : bool
+  (and (>= role 0) (<= role 5)))
+
 (define (intern-structural-kind-macro-global) : i64
   5)
 
@@ -1397,9 +1400,8 @@
             (>= (intern-composite-left-id-unchecked raw) 0)
             (= (intern-composite-middle-id-unchecked raw) 0))]
         [(and macro-names? (= kind (intern-structural-kind-macro-global)))
-          (let
-            [role : i64 (intern-composite-left-id-unchecked raw)]
-            (and (>= role 0) (<= role 4)))]
+          (intern-macro-global-role-valid?
+            (intern-composite-left-id-unchecked raw))]
         [(and macro-names? (= kind (intern-structural-kind-macro-local)))
           (=
             (intern-active-structural-record-kind-or

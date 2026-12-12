@@ -1,0 +1,15 @@
+# #11529. The decoy is always qualified. Both orders must bind the same declaration.
+binding_owner_qualified_first|all|0,1,2|tests/integration/binding_owner/qualified_first.tl|42|-|-|decoy.tl ops.tl|-
+binding_owner_qualified_last|all|0,1,2|tests/integration/binding_owner/qualified_last.tl|42|-|-|decoy.tl ops.tl|-
+binding_owner_wildcard_first|all|0,1,2|tests/integration/binding_owner/wildcard_first.tl|42|-|-|decoy.tl ops.tl|-
+binding_owner_wildcard_last|all|0,1,2|tests/integration/binding_owner/wildcard_last.tl|42|-|-|decoy.tl ops.tl|-
+binding_owner_foreign_first|all|0,1,2|tests/integration/binding_owner/foreign_first.tl|42|-|-|decoy.tl foreign.tl benchmarks/extern_data_memory/baseline.c|stage-stdlib
+binding_owner_foreign_last|all|0,1,2|tests/integration/binding_owner/foreign_last.tl|42|-|-|decoy.tl foreign.tl benchmarks/extern_data_memory/baseline.c|stage-stdlib
+binding_owner_flat_first|all|0,1,2|tests/integration/binding_owner/flat_first.tl|42|-|-|decoy.tl generator.tl|-
+binding_owner_flat_last|all|0,1,2|tests/integration/binding_owner/flat_last.tl|42|-|-|decoy.tl generator.tl|-
+binding_owner_foreach_first|all|0,1,2|tests/integration/binding_owner/foreach_first.tl|42|-|-|decoy.tl loop.tl helpers.tl math_ops.tl|-
+binding_owner_foreach_last|all|0,1,2|tests/integration/binding_owner/foreach_last.tl|42|-|-|decoy.tl loop.tl helpers.tl math_ops.tl|-
+binding_owner_enum_first|all|0,1,2|tests/integration/binding_owner/enum_first.tl|2|-|-|decoy.tl colors.tl|-
+binding_owner_enum_last|all|0,1,2|tests/integration/binding_owner/enum_last.tl|2|-|-|decoy.tl colors.tl|-
+binding_owner_transitive|all|0,1,2|tests/integration/binding_owner/transitive.tl|42|-|-|transit.tl decoy.tl|-
+binding_owner_context|all|0,1,2|tests/integration/binding_owner/context.tl|42|-|-|-|-

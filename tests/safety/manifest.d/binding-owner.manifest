@@ -1,0 +1,5 @@
+# #11529. The wildcard import's clear invalidates the borrowed payload.
+binding_owner_first_reject|check-fail|tests/safety/binding_owner_first_reject.tl|-|error[E0222]: typecheck: cannot call `clear` while global `current` is borrowed: it may assign `current` (via clear)
+binding_owner_last_reject|check-fail|tests/safety/binding_owner_last_reject.tl|-|error[E0222]: typecheck: cannot call `clear` while global `current` is borrowed: it may assign `current` (via clear)
+binding_owner_ambiguous_reject|check-fail|tests/safety/binding_owner_ambiguous_reject.tl|-|error[E0201]: typecheck: ambiguous `Green`
+binding_owner_splice_reject|check-fail|tests/safety/binding_owner_splice_reject.tl|-|error[E0206]: typecheck: call `score` argument 1

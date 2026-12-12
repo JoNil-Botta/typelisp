@@ -3970,7 +3970,13 @@
           9
           source
           source)
-        (__tl_make-array (ci.intern-structural-kind-macro-global) 5 9 source -1)
+        (__tl_make-array
+          (ci.intern-structural-kind-macro-global)
+          5
+          9
+          source
+          source)
+        (__tl_make-array (ci.intern-structural-kind-macro-global) 6 9 source -1)
         (__tl_make-array
           (ci.intern-structural-kind-template-source)
           1

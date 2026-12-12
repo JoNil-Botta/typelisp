@@ -64774,27 +64774,35 @@
       [last : i64 (- (ir.compiler-ir-instr-seq-count ctx.instrs) 1)]
       [body : i64 (- last ctx.phi-count)]
       [k : i64 (/ (opt-unroll-group-copies) 2)]
-      [load-pos : i64 -1]
-      [store-src : i64 -1]
-      ;; The mixed class already requires at least one of each.
+      [chain : i64 -1]
+      [computed? : bool false]
+      [stored? : bool false]
+      ;; Follow one path from the load to the store in this bounded body.
+      ;; Moves carry the dependency but do not turn a copy into an update.
+      ;; When uses fork we may miss a path and keep the smaller group.
       (for [pos (iterator.range ctx.phi-count last)]
-        (match (ir.compiler-ir-instr-seq-borrow ctx.instrs pos)
-          [(Load _ _ _)
-            (when (>= load-pos 0) (return ctx.copies))
-            (set! load-pos pos)]
-          [(or (StorePtr _ value _) (StoreOwned _ value _))
-            (when (>= store-src 0) (return ctx.copies))
-            (match value
-              [(Var id) (set! store-src id)]
-              [_ (return ctx.copies)])]
-          [_ unit]))
-      ;; Widen updates with work between the load and store. A plain copy
-      ;; mainly duplicates indexed memory operands, even through Mov aliases.
-      (when
-        (<=
-          (opt-unroll-body-def-index ctx.instrs ctx.phi-count last store-src)
-          load-pos)
-        (return ctx.copies))
+        (let
+          [instr (ir.compiler-ir-instr-seq-borrow ctx.instrs pos)]
+          (match instr
+            [(Load dst _ _)
+              (when (>= chain 0) (return ctx.copies))
+              (set! chain dst)]
+            [(Mov dst (Var src) _) (when (= src chain) (set! chain dst))]
+            [(or (BinOp dst _ _ _ _) (UnOp dst _ _ _))
+              (when
+                (and (>= chain 0) (opt-cmp-sink-instr-uses-var? instr chain))
+                (set! chain dst)
+                (set! computed? true))]
+            [(or (StorePtr _ value _) (StoreOwned _ value _))
+              (when
+                (or
+                  stored?
+                  (not computed?)
+                  (not (opt-value-is-var? value chain)))
+                (return ctx.copies))
+              (set! stored? true)]
+            [_ unit])))
+      (unless stored? (return ctx.copies))
       (while (>= k (* 2 ctx.copies))
         (when
           (and
@@ -66397,13 +66405,13 @@
               (and (= copy (- plan.count 1)) (not full-rename?))]
             [_ false])]
         [partial : i64 (bit-and copy (- opt-unroll-sum-partial-count 1))]
-        (opt-unroll-remap-set remap plan.body.iphi counter-seed)
         (if (= copy 0)
           (opt-unroll-write-phi-seeds remap others inits)
           (opt-unroll-write-phi-seeds
             remap
             others
             (& (opt-unroll-phi-chain-values remap others))))
+        (opt-unroll-remap-set remap plan.body.iphi counter-seed)
         (when
           keep?
           (opt-unroll-const-reseed-body-defs

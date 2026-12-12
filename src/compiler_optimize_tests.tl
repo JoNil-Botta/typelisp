@@ -19623,6 +19623,90 @@
       (+ cap 1)
       "only the busiest caller's excess is discounted")))
 
+(test
+  inline-short-predicate-high-fanout
+  ;; A cheaper second group would move ahead of the entire first group
+  ;; during ranking, before the per-caller selection limits take effect.
+  (let
+    [refs : opt.OptInlineRefs (opt.OptInlineRefs 4096 4096 0 4096 4096)]
+    [sizes : (Array i64 2) (array 48 32)]
+    (for [instrs sizes]
+      (let
+        [summary (opt-inline-large-test-summary 0 instrs 8 0 false)]
+        [credit (opt.opt-inline-literal-credit-limit instrs)]
+        [copies
+          (opt.opt-inline-predicate-copies (& refs) (+ summary.block-count 1))]
+        (test.assert-true
+          (not
+            (opt.opt-inline-static-site-budget-ok?
+              (& summary)
+              copies
+              0
+              64
+              credit
+              (- instrs credit)))
+          "a high-fanout predicate must fail the copy budget before ranking")
+        (test.assert-i64-eq copies refs.total "charge every reference")))))
+
+(test
+  inline-short-predicate-caller-budget
+  (let
+    [base (ast.ast-node-pool-reader-type-segment-bases)]
+    [callee
+      (irt.func
+        "function @fits(text=%0:(& a str), n=%1:i64) -> bool vars 8 {
+         entry:
+           %2 = gep %0, 1 : i64
+           %3 = load %2 : i64
+           %4 = eq %3, %1 : i64
+           branch %4, scan, miss
+         scan:
+           %5 = phi [%1, entry], [%6, scan] : i64
+           %6 = sub %5, 1 : i64
+           %7 = gt %6, 0 : i64
+           branch %7, scan, done
+         miss:
+           return false
+         done:
+           return true
+         }")]
+    [summary (opt.opt-inline-callee-summary-compute (& callee) false 0)]
+    [small (irt.blocks "entry:\n%1 = call fits(%0, 3) : bool\nreturn %1")]
+    [buf (byte_buf.append-string (byte_buf.new) "entry:\n")]
+    (opt.opt-inline-checked-record-literals!
+      (&
+        (ir.compiler-ir-call-args-two
+          (StrDesc (ir.compiler-ir-payload "tag"))
+          (I64 3))))
+    (opt-inline-pos-install! (& small))
+    (test.assert-true
+      (opt.opt-inline-short-predicate? base (& callee) (& summary))
+      "a small caller can specialize a length-guarded loop")
+    ;; Each group fits separately. Together they exceed the ranking bound.
+    (for [i (iterator.range 0 (+ (opt.opt-inline-checked-max-body) 1))]
+      (let
+        [id (string.int->string (+ i 1))]
+        (set!
+          buf
+          (byte_buf.append-string
+            buf
+            (str_cat.str-cat
+              "%"
+              (string.copy (& id))
+              " = call group"
+              id
+              "(%0, 3) : bool\n")))))
+    (let
+      [large
+        (irt.blocks
+          (byte_buf.to-string (byte_buf.append-string buf "return %1")))]
+      (opt-inline-pos-install! (& large))
+      (test.assert-true
+        (not (opt.opt-inline-short-predicate? base (& callee) (& summary)))
+        "many small groups cannot flood candidate ranking")
+      (opt.opt-inline-caller-walk-unpublish!))
+    (opt.opt-inline-checked-record-literals! (& (ir.CompilerIrCallArgs.Nil)))))
+
 ;; --- INL-18: literal-argument specialization --------------------------------
 ;;
 ;; A FORWARDER: a body whose every exit is a direct tail call and which carries

@@ -118683,11 +118683,16 @@
       [(Function _ params (Bool) _ (Array seq) _ _)
         (match (ir.compiler-ir-block-seq-borrow seq 0)
           [(Block _ body) (opt-inline-short-length-guard? bases params body)])]
-      [_ false])))
+      [_ false])
+    ;; Every call costs an instruction. Bound the whole candidate pool across
+    ;; callee groups before ranking, including sites exposed on a rescan.
+    (<= (opt-inline-caller-facts-instr-count) (opt-inline-checked-max-body))))
 
 ;; Bound the busiest caller by the raw blocks it can actually import, even
-;; with literal credit. Keep charging all other references at full count.
+;; with literal credit. Groups larger than the site budget pay full price:
+;; ranking visits every candidate before selection enforces that budget.
 (define (opt-inline-predicate-copies [refs : (& OptInlineRefs)] [blocks : i64]) : i64
+  (when (> refs.peak (opt-inline-static-max-caller-sites)) (return refs.total))
   (+
     (- refs.total refs.peak)
     (opt-inline-cost-min
@@ -119026,7 +119031,7 @@
                                   (< st.caller-instrs 0)
                                   (set!
                                     st.caller-instrs
-                                    (opt-inline-multiblock-cost-instrs blocks))
+                                    (opt-inline-caller-facts-instr-count))
                                   (when
                                     (= opt-inline-checked-generation 1)
                                     (set!

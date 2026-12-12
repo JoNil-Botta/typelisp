@@ -1969,9 +1969,12 @@ copies. Its result includes every matching definition and the last integer
 or string literal kind, even after a duplicate makes specialization ineligible.
 Each site records scalar tags only. A static string descriptor shorter than one
 word has a distinct tag used to price a length comparison in a predicate's
-entry branch. No literal text or payload handle escapes the scan. The caller
-still pays the raw block and variable charges for the full body. Only the
-ordinary optimizer can remove comparisons or loads after inlining.
+entry branch. No literal text or payload handle escapes the scan. This price
+applies only when the current caller fits the checked body limit, which bounds
+the number of sites across all callees before ranking. If the busiest caller
+exceeds the site limit for a predicate, every reference counts toward its copy
+budget. The caller still pays the raw block and variable charges for the full
+body. Only the ordinary optimizer can remove comparisons or loads after inlining.
 
 Level 2 can rematerialize a single-definition, unescaped global capture within
 its block while the global still has the captured value. A direct store,

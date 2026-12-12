@@ -14544,17 +14544,40 @@
     (+= opt-verify-test-pass-count 1)
     (set! opt-verify-test-active? true)))
 
+;; The return-storage facts a body rewrite can break: storage extents, marked
+;; call arguments and the returned address. Type ids are read only for a callee's
+;; declaration, and the empty catalog has none, so this needs no type pool (the
+;; 0 bases). A rewrite keeps the function's parameters, result and ABI, whose
+;; types `opt-return-storage-declaration-valid?` checks in their own pool.
 (define (opt-verify-function-return-storage
   [func : (& func ir.CompilerIrFunction)]) : ResultCompilerOptimizeVerify
   (let
     [catalog : ir.CompilerIrReturnStorageIndex
       (ir.compiler-ir-return-storage-index-empty)]
-    (opt-verify-return-storage-function-with-bases
-      (ast.ast-node-pool-reader-type-segment-bases)
-      (ir.compiler-ir-type-pool-count
-        (ast.ast-node-pool-reader-context-current))
+    [globals : return_storage.GlobalCells (return_storage.global-cells-none)]
+    (opt-verify-return-storage-function-with-globals
+      0
       func
-      (& catalog))))
+      (& catalog)
+      (& globals))))
+
+;; Whether `func`'s return-storage ABI is well formed and agrees with its
+;; parameters and result, read in `pools`, the pool that owns `func`.
+(define (opt-return-storage-declaration-valid?
+  [pools : ast.AstNodePoolContext]
+  [func : (& func ir.CompilerIrFunction)]) : bool
+  (match func
+    [(Function _ params result _ _ (ReturnStorage declaration) _)
+      (=
+        (string.string-length
+          (ir.compiler-ir-return-storage-function-error
+            (ast.ast-node-pool-context-type-segment-bases pools)
+            (ir.compiler-ir-type-pool-count pools)
+            params
+            result
+            (& (deref declaration))))
+        0)]
+    [_ true]))
 
 (define (opt-verify-function-with-context
   [func : (& func ir.CompilerIrFunction)]
@@ -14745,7 +14768,6 @@
               (ir.compiler-ir-function-seq-ref functions i)]
             (match (opt-verify-return-storage-function-with-globals
               bases
-              catalog.type-count
               func
               catalog
               (& global-cells))
@@ -14910,50 +14932,26 @@
         [_ false])]
     [_ false]))
 
-(define (opt-verify-return-storage-function-with-bases
-  [bases : i64]
-  [type-count : i64]
-  [func : (& func ir.CompilerIrFunction)]
-  [catalog : (& catalog ir.CompilerIrReturnStorageIndex)]) : ResultCompilerOptimizeVerify
-  (let
-    [empty-globals : return_storage.GlobalCells
-      (return_storage.global-cells-none)]
-    (opt-verify-return-storage-function-with-globals
-      bases
-      type-count
-      func
-      catalog
-      (& empty-globals))))
-
+;; The catalog build already checked the declaration's types in the owner pool.
 (define (opt-verify-return-storage-function-with-globals
   [bases : i64]
-  [type-count : i64]
   [func : (& func ir.CompilerIrFunction)]
   [catalog : (& catalog ir.CompilerIrReturnStorageIndex)]
   [globals : (& globals return_storage.GlobalCells)]) : ResultCompilerOptimizeVerify
   (match (owned_view.compiler-owned-reference-shared-view func)
-    [(ir.CompilerIrFunction.Function name params result vars blocks abi _)
+    [(ir.CompilerIrFunction.Function name params _ vars blocks abi _)
       (let
         [hidden : i64 -1]
         [b : i64 0]
         (match (compiler-opt-global-shared-view abi)
           [(ir.CompilerIrFunctionAbi.ReturnStorage boxed)
-            (let
-              [declaration : ir.CompilerIrReturnStorageAbi
-                (ir.compiler-ir-box-shared-view boxed)]
-              [problem : String
-                (ir.compiler-ir-return-storage-function-error
-                  bases
-                  type-count
-                  params
-                  result
-                  declaration)]
-              (unless
-                (= (string.string-length problem) 0)
-                (return
-                  (ResultCompilerOptimizeVerify.Err
-                    (str_cat.str-cat "optimizer verify: " problem))))
-              (match (ir.compiler-ir-param-seq-ref params declaration.index)
+            (when
+              (and
+                (>= (deref boxed).index 0)
+                (< (deref boxed).index params.len))
+              (match (ir.compiler-ir-param-seq-borrow
+                (& params)
+                (deref boxed).index)
                 [(ir.CompilerIrParam.Param _ _ var) (set! hidden var)]))]
           [_ unit])
         ;; Most scalar functions have neither an asserted allocation extent
@@ -53572,10 +53570,10 @@
 ;; dominator's exit state (opt-dom-load-source) when no block on a path from
 ;; the dominator to it may write memory past what the walk replays
 ;; (opt-dom-load-region); the dominator itself is excluded, since its exit
-;; state already accounts for its own instructions. A block that reads memory
-;; may take the state across a loop it is not in: replay only kills, so one
-;; pass covers every trip. Otherwise the block starts from the empty state. Only a function the verifier
-;; accepts carries anything across blocks: there every var has one definition,
+;; state already accounts for its own instructions. A block that loads or writes
+;; memory may take the state across a loop it is not in: replay only kills, so
+;; one pass covers every trip. Otherwise the block starts from the empty state.
+;; Only verified functions carry facts across blocks: every var has one definition,
 ;; which dominates its uses, so a fact about a var (a table key or value, or
 ;; the alias kind of an address) holds wherever the state is inherited. In a
 ;; function SSA construction left with a var defined twice, a fact one
@@ -53701,8 +53699,8 @@
 
 ;; The dominator `id` inherits from, or -1: the idom, or past a memory-free loop
 ;; header the preheader. Its region to `id` (`reg-size`, or with loops for a
-;; block that reads memory) is clean and leaves `id` out: a block in a loop
-;; never takes a state from outside it.
+;; block that loads or writes memory) is clean and leaves `id` out: a block
+;; in a loop never takes a state from outside it.
 (define (opt-dom-load-source
   [index : (& index OptCfgIndex)]
   [idoms : (& idoms (__tl_dyn-array i64))]
@@ -53800,11 +53798,15 @@
   [index : (& index OptCfgIndex)]
   [region : (& region (__tl_dyn-array i64))]
   [size : i64]
+  [vars : i64]
   [marks : (&mut marks (__tl_dyn-array i64))]
   [kinds : (& kinds OptLoadPtrKinds)]
   [stamp : i64]
   [table : (&mut OptLoadTable)]) : unit
   (when (= table.len 0) (return unit))
+  (when
+    (= (array-length marks) 0)
+    (set! (deref marks) (__tl_make-array i64 (+ vars 1))))
   (for [at (iterator.range 0 size)]
     (match (opt-cfg-index-block index (array-ref region at))
       [(Some (Block _ instrs))
@@ -54542,7 +54544,7 @@
       [region : (__tl_dyn-array i64) (__tl_make-array i64 count)]
       [inherit : (__tl_dyn-array i64) (__tl_make-array i64 count)]
       [state-sources : (__tl_dyn-array i64) (__tl_make-array i64 count)]
-      [marks : (__tl_dyn-array i64) (__tl_make-array i64 (+ size 1))]
+      [marks : (__tl_dyn-array i64) (__tl_make-array i64 0)]
       [remaining : (__tl_dyn-array i64) (__tl_make-array i64 count)]
       [facts : OptGlobalFactTable
         (OptGlobalFactTable
@@ -54703,6 +54705,7 @@
                         index
                         (& region)
                         replay-size
+                        size
                         (&mut marks)
                         (& state.kinds)
                         (+ slot 1)
@@ -64191,15 +64194,24 @@
             (> ctx.mode 0))
             [(Some max-trips)
               (let
+                [last : i64 (- (ir.compiler-ir-instr-seq-count ctx.instrs) 1)]
                 [min-copies : i64
                   (if (and
                     (> (opt-unroll-cascade-count copies) 0)
                     (opt-unroll-cascade-body-ok?
                       (& ctx.instrs.slots)
                       ctx.phi-count
-                      (- (ir.compiler-ir-instr-seq-count ctx.instrs) 1)))
+                      last))
                     (opt-unroll-cascade-copies)
                     copies)]
+                ;; Keep the normal size limit when the entire loop fits
+                ;; in two groups: little latch work can be recovered.
+                (when
+                  (and
+                    (opt-unroll-large-body? (- last ctx.phi-count))
+                    (<= max-trips (* 2 copies)))
+                  (return
+                    (opt-unroll-trace-refuse (opt-unroll-reason-short-trip))))
                 (<= max-trips min-copies))]
             [(No) false])
           (opt-unroll-reason-dead-clone)]
@@ -64730,6 +64742,9 @@
         (opt-unroll-load-store-group-copies))
       0)))
 
+(define (opt-unroll-large-body? [size : i64]) : bool
+  (> size 16))
+
 ;; The body clauses of the shape, as the code of the FIRST one that refuses
 ;; (`ok` when the body is admitted), so the tracer names exactly the clause the
 ;; pass decided on and there is no second copy of the list to drift from. The
@@ -64743,21 +64758,37 @@
   (let
     [last : i64 (- count 1)]
     [phi-count : i64 (opt-unroll-phi-prefix-count instrs 0)]
-    ;; Asked only once the size clauses have passed, exactly where the old
-    ;; short-circuiting `or` asked it.
+    [size : i64 (- last phi-count)]
+    ;; Charge raw slots against the clone budget before scanning. Only
+    ;; extend the limit for genuinely larger merges: let DCE strip copies
+    ;; from small versioned bodies before the normal unroller sees them.
+    [scan? : bool
+      (and
+        (>= phi-count 1)
+        (>= size 2)
+        (or
+          (not (opt-unroll-large-body? size))
+          (and
+            (<=
+              (* size (opt-unroll-word-merge-group-copies))
+              (opt-unroll-const-max-instrs))
+            (opt-unroll-body-word-merge-scan
+              (& instrs.slots)
+              phi-count
+              last
+              0
+              0)
+            (opt-unroll-large-body?
+              (opt-unroll-body-effective-instrs (& instrs.slots) phi-count last)))))]
     [copies : i64
-      (if (or
-        (< phi-count 1)
-        (< (- last phi-count) 2)
-        (> (- last phi-count) 16))
-        0
-        (opt-unroll-body-copies (& instrs.slots) phi-count last))]
+      (if scan?
+        (opt-unroll-body-copies (& instrs.slots) phi-count last)
+        0)]
     [_k : unit (opt-unroll-trace-k! copies)]
     [reason : i64
       (cond
         [(< phi-count 1) (opt-unroll-reason-phi-prefix)]
-        [(< (- last phi-count) 2) (opt-unroll-reason-body-size)]
-        [(> (- last phi-count) 16) (opt-unroll-reason-body-size)]
+        [(not scan?) (opt-unroll-reason-body-size)]
         [(not (opt-unroll-no-phi-from? instrs phi-count))
           (opt-unroll-reason-phi-prefix)]
         [(< copies 2) (opt-unroll-reason-body-class)]
@@ -105682,6 +105713,11 @@
   [pools : ast.AstNodePoolContext]
   [state : OptPassState]
   [summaries : OptProgramSummaries]) : OptPassState
+  ;; Standalone rounds have no program catalog. Decline before any rewrite
+  ;; or pass that depends on the CFG established by SSA construction.
+  (unless
+    (opt-return-storage-declaration-valid? pools (& state.func))
+    (return (opt-pass-note-refused state)))
   (let
     [type-segment-bases : i64 state.type-segment-bases]
     [load-cse-profile : profile_state.CompilerProfileMetrics
@@ -105694,9 +105730,8 @@
     ;; folds below see literals: a mask global otherwise keeps its `and`
     ;; alive into the loop cluster, pushing an otherwise-unrollable body
     ;; past the unroll size gate (the opt_crc32 shape). Use positions
-    ;; are covered wholesale (BinOp/UnOp/Cast/Bitcast/Mov plus Store and
-    ;; StorePtr values and BoundsCheck operands -- see
-    ;; opt-const-divisor-rewrite-instr-with-size), so a literal global bound also
+    ;; include arithmetic, moves, stores, Pack words and BoundsCheck
+    ;; operands (opt-const-divisor-rewrite-instr-with-size). A literal bound
     ;; constant-enables induction, bce_version, and unrolling below, and
     ;; a descriptor-stored length global forwards as the SAME literal the
     ;; compares see (mixed symbolic/literal state would defeat the
@@ -125393,25 +125428,23 @@
         (opt-const-global-subst-value const-divisors index)
         (opt-const-global-subst-value const-divisors length)
         label)]
+    [(Pack dst values ty)
+      (if (opt-const-divisor-value-seq-has-subst? const-divisors (& values))
+        (let
+          [n : i64 (ir.compiler-ir-value-seq-count (& values))]
+          [slots : (__tl_dyn-array ir.CompilerIrValue)
+            (__tl_make-array ir.CompilerIrValue n)]
+          (for [i (iterator.range 0 n)]
+            (set!
+              (array-ref slots i)
+              (opt-const-global-subst-value
+                const-divisors
+                (ir.compiler-ir-value-seq-borrow (& values) i))))
+          (Pack dst (ir.CompilerIrValueSeq slots n) ty))
+        (Pack dst values ty))]
     [_
       (if size-opt?
         (match instr
-          [(Pack dst values ty)
-            (if (opt-const-divisor-value-seq-has-subst?
-              const-divisors
-              (& values))
-              (let
-                [n : i64 (ir.compiler-ir-value-seq-count (& values))]
-                [slots : (__tl_dyn-array ir.CompilerIrValue)
-                  (__tl_make-array ir.CompilerIrValue n)]
-                (for [i (iterator.range 0 n)]
-                  (set!
-                    (array-ref slots i)
-                    (opt-const-global-subst-value
-                      const-divisors
-                      (ir.compiler-ir-value-seq-borrow (& values) i))))
-                (Pack dst (ir.CompilerIrValueSeq slots n) ty))
-              (Pack dst values ty))]
           [(Call dst callee args ty)
             (if (opt-const-divisor-call-args-has-subst? const-divisors (& args))
               (Call
@@ -131566,6 +131599,29 @@
   [input-retirement : OptInputRetirement]
   [input-chunk-bounds : (__tl_dyn-array i64)]
   [external-summaries : OptExternalSummaries]) : CompilerOptimizedProgram
+  ;; Both index routes have checked the input declarations. Preserve failures
+  ;; before even level-0 pruning or the inliner's trial SSA can erase evidence.
+  ;; IR dumps read the diagnostic and the backend checks the returned authority.
+  (set! compiler-opt-owned-state.debug-state.verify-error "")
+  (when
+    (> (string.string-length representations.return-storage.problem) 0)
+    (let
+      [problem : String
+        (string.copy (& representations.return-storage.problem))]
+      (set!
+        compiler-opt-owned-state.debug-state.verify-error
+        (str_cat.str-cat
+          "optimizer verify: "
+          representations.return-storage.problem))
+      (opt-retire-input! level input-retirement)
+      (return
+        (Program
+          (Program
+            (ir.compiler-ir-global-seq-empty)
+            (ir.compiler-ir-function-seq-empty)
+            (ir.compiler-ir-extern-seq-empty)
+            (ir.CompilerIrReturnStorageAuthority.Invalid problem))
+          (ir.compiler-source-spans-empty)))))
   (match (owned_view.compiler-owned-reference-shared-view program)
     [(Program globals functions externs authority)
       (if (= level 0)
@@ -131677,14 +131733,7 @@
             ;; survivor that is not a placed body is then an internal error. The
             ;; synchronous authority and its owner must themselves remain
             ;; outside the retired storage.
-            [source-retired? : bool
-              (and
-                (opt_level.opt-level-full? level)
-                (match input-retirement
-                  [(Retain) false]
-                  [(Retire owner release-input _)
-                    (release-input owner)
-                    true]))]
+            [source-retired? : bool (opt-retire-input! level input-retirement)]
             (match inlined
               [(Program reachable-functions inline-arena-spans)
                 (begin
@@ -131916,6 +131965,17 @@
 (defenum OptInputRetirement
   (Retain)
   (Retire i64 (-> i64 unit) (-> i64 i64 unit)))
+
+;; Whole-owner retirement also releases all remaining chunks when admission
+;; fails before the inline walk. No output may still refer to the source.
+(define (opt-retire-input! [level : i64] [retirement : OptInputRetirement]) : bool
+  (and
+    (opt_level.opt-level-full? level)
+    (match retirement
+      [(Retain) false]
+      [(Retire owner release-input _)
+        (release-input owner)
+        true])))
 
 ;; Progressive level-2 retirement (#9059). The request's chunk bounds are plain
 ;; lower-sequence positions: chunk K holds input functions [bounds[K],

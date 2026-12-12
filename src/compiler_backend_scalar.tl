@@ -4024,6 +4024,90 @@
       (shl (cond [(< line 0) 0] [(> line line-max) line-max] [else line]) 12)
       (cond [(< column 0) 0] [(> column column-max) column-max] [else column]))))
 
+;; The private labels enclose complete branch fragments. The assembler drops
+;; this block before relaxing the lookup unless it commits packed rows.
+;; The descriptor temporarily holds path, PC, packed location + remaining
+;; count, and the continuation. Save SysV's fourth (shift flag) argument in
+;; the unused first argument register while %cl supplies the SLEB shift.
+(define (compiler-backend-abort-delta-reader [windows? : bool] [site : (& str)]) : String
+  (let
+    [base
+      (if windows?
+        "32(%rsp)"
+        "(%rsp)")]
+    [pc
+      (if windows?
+        "40(%rsp)"
+        "8(%rsp)")]
+    [loc
+      (if windows?
+        "48(%rsp)"
+        "16(%rsp)")]
+    [left
+      (if windows?
+        "52(%rsp)"
+        "20(%rsp)")]
+    [saved
+      (if windows?
+        "56(%rsp)"
+        "24(%rsp)")]
+    [restore
+      (str_cat.str-cat
+        (if windows?
+          ""
+          "    movq %rdi, %rcx\n")
+        "    movq "
+        saved
+        ", %r11\n")]
+    ;; Negating the bit count gives the left shift modulo 64 that brings
+    ;; the terminal sign bit to bit 63. Both deltas fit in five groups.
+    [delta
+      "    xorl %eax, %eax\n    xorl %ecx, %ecx\n9:\n    movzbq (%r10), %r11\n    incq %r10\n    andl $127, %r11d\n    shlq %cl, %r11\n    orq %r11, %rax\n    addl $7, %ecx\n    cmpb $0, -1(%r10)\n    js 9b\n    negl %ecx\n    shlq %cl, %rax\n    sarq %cl, %rax\n"]
+    (str_cat.str-cat
+      ".L_tl_abort_delta_v1:\n    cmpq $3, "
+      site
+      "\n    jne .L_tl_abort_delta_end\n"
+      (if windows?
+        ""
+        "    movq %rcx, %rdi\n")
+      "    movq %r11, "
+      saved
+      "\n    movslq (%r10), %rax\n    addq %r10, %rax\n    movq %rax, "
+      base
+      "\n    movslq 4(%r10), %rax\n    leaq 4(%r10,%rax), %rax\n    movq %rax, "
+      pc
+      "\n    movq 8(%r10), %rax\n    movq %rax, "
+      loc
+      "\n    addq $16, %r10\n.L_tl_abort_match:\n    movq 8(%rbp), %rax\n    cmpq %rax, "
+      pc
+      "\n    je .L_tl_abort_hit\n    subl $1, "
+      left
+      "\n    jb .L_tl_abort_next\n"
+      delta
+      "    addq %rax, "
+      pc
+      "\n"
+      delta
+      "    addl %eax, "
+      loc
+      "\n    jmp .L_tl_abort_match\n.L_tl_abort_next:\n"
+      restore
+      "    addq $3, %r10\n    andq $-4, %r10\n    jmp 2b\n.L_tl_abort_hit:\n"
+      restore
+      "    leaq "
+      base
+      ", "
+      site
+      "\n    movl 16("
+      site
+      "), %eax\n    andl $127, %eax\n    movq %rax, 24("
+      site
+      ")\n    movl 16("
+      site
+      "), %eax\n    shrl $7, %eax\n    movq %rax, 16("
+      site
+      ")\n    jmp .L_tl_abort_length\n.L_tl_abort_delta_end:\n")))
+
 ;; Each object that assembled a row defines the entry stub of every kind it
 ;; used and the lookup, all as deduplicated COMDATs: one copy of each reaches
 ;; the image, and none roots anything a surviving abort call does not (an
@@ -4046,7 +4130,8 @@
   [local-table? : bool]
   [site-count : i64]
   [mir-kinds : i64]
-  [debug? : bool]) : String
+  [debug? : bool]
+  [compact? : bool]) : String
   (when (and (= site-count 0) (= mir-kinds 0)) (return ""))
   (let
     [windows? : bool (be_state.compiler-backend-target-coff? target)]
@@ -4130,7 +4215,11 @@
       ;; descriptor's first word) and 2 a row with its own path.
       "\n    jb 2b\n    je 5f\n    cmpq $2, "
       site-reg
-      "\n    je 8f\n    leaq -4(%r10,"
+      "\n    je 8f\n"
+      (if compact?
+        (compiler-backend-abort-delta-reader windows? (& site-reg))
+        "")
+      "    leaq -4(%r10,"
       site-reg
       "), "
       site-reg
@@ -4144,7 +4233,11 @@
       site-reg
       ")\n    movl -4(%r10), %eax\n    andl $4095, %eax\n    movq %rax, 24("
       site-reg
-      ")\n    movq ("
+      ")\n"
+      (if compact?
+        ".L_tl_abort_length:\n"
+        "")
+      "    movq ("
       site-reg
       ;; The path's byte length, counted up to its NUL.
       "), %rax\n    movq %rax, %r10\n6:\n    cmpb $0, (%r10)\n    je 7f\n    incq %r10\n    jmp 6b\n7:\n    subq %rax, %r10\n    movq %r10, 8("
@@ -5219,16 +5312,6 @@
     ""
     true
     backend-state))
-
-(define (compiler-backend-emit-load-memory
-  [type-segment-bases : i64]
-  [addr : String]
-  [ty : compiler_ast_types.AstType]) : String
-  (compiler-backend-emit-load-memory-to-reg
-    type-segment-bases
-    addr
-    (& ty)
-    "%rax"))
 
 (define (compiler-backend-emit-load-float-memory
   [addr : (& addr str)]

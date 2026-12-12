@@ -29218,6 +29218,37 @@ tl_shared_object_init:
           (return true))]))
   false)
 
+;; Source builds already exclude command-line and declared link inputs from
+;; closed links. The compile-to-assembly route can opt into a closed image
+;; independently, so also check the extern declarations and hydrated archives.
+(define (compiler-backend-compact-abort-candidate?
+  [state : be_state.CompilerBackendState]
+  [policy : be_state.CompilerBackendTargetPolicy]
+  [externs : (& compiler_ir_types.CompilerIrExternSeq)]) : bool
+  (unless
+    (and
+      (be_state.compiler-backend-state-closed-executable? state)
+      (not policy.shared-object)
+      (not (be_state.compiler-backend-state-archive-runtime? state))
+      (not
+        (be_state.compiler-backend-state-function-sections? state policy.target))
+      (>=
+        (+
+          (be_state.compiler-backend-state-abort-site-counter state)
+          (mir_obj.mir-data-sink-abort-count
+            (be_state.compiler-backend-state-mir-data-sink-address state)))
+        (if (be_state.compiler-backend-target-coff? policy.target)
+          128
+          512)))
+    (return false))
+  (for [i (iterator.range 0 externs.len)]
+    (match (compiler_ir_types.compiler-ir-extern-seq-borrow externs i)
+      [(Extern _ _ _ _ _ _ links _ _ _ _ _)
+        (when
+          (> (compiler_ast_types.ast-extern-link-input-list-len links) 0)
+          (return false))]))
+  true)
+
 (define (compiler-backend-emit-program-buffer-after-index
   [type-segment-bases : i64]
   [_program : compiler_ir_types.CompilerIrProgram]
@@ -29478,7 +29509,15 @@ tl_shared_object_init:
                         (mir_obj.mir-data-sink-abort-kinds
                           (be_state.compiler-backend-state-mir-data-sink-address
                             program-index.backend-state))
-                        debug?)
+                        debug?
+                        (and
+                          emit-entry
+                          (not crt-entry)
+                          (not debug?)
+                          (compiler-backend-compact-abort-candidate?
+                            program-index.backend-state
+                            target-policy
+                            (& externs))))
                       (be_scalar.compiler-backend-backtrace-map-trailer
                         target
                         (be_state.compiler-backend-state-library-object?
@@ -30578,7 +30617,8 @@ tl_shared_object_init:
                   backend-state)
                 (compiler-backend-fold-mir-functions!
                   backend-state
-                  (& export-hashes))
+                  (& export-hashes)
+                  (be_state.compiler-backend-target-elf? target))
                 (cond
                   [(be_state.compiler-backend-state-emission-target-policy
                     backend-state).shared-object
@@ -30763,12 +30803,24 @@ tl_shared_object_init:
 ;; every complete native link without debug info, -O1 included.
 (define (compiler-backend-fold-mir-functions!
   [backend-state : be_state.CompilerBackendState]
-  [export-hashes : (& (__tl_dyn-array i64))]) : unit
+  [export-hashes : (& (__tl_dyn-array i64))]
+  [elf? : bool]) : unit
   (when
     (be_state.compiler-backend-state-closed-link? backend-state)
-    (mir_shrink.fold-identical-functions!
-      (be_state.compiler-backend-state-mir-data-sink-address backend-state)
-      export-hashes)))
+    (let
+      [sink
+        (be_state.compiler-backend-state-mir-data-sink-address backend-state)]
+      (mir_shrink.fold-identical-functions! sink export-hashes)
+      (when
+        (and
+          elf?
+          (be_state.compiler-backend-state-closed-executable? backend-state)
+          (be_state.compiler-backend-state-scalar-registers-enabled?
+            backend-state)
+          (not
+            (be_state.compiler-backend-state-optimize-for-size? backend-state)))
+        (mir_shrink.outline-runs! sink)
+        (mir_shrink.merge-tails! sink false)))))
 
 (define (compiler-backend-fold-closed-image
   [backend-state : be_state.CompilerBackendState]
@@ -30837,11 +30889,12 @@ tl_shared_object_init:
             (&mut compiler-backend-cold-outline-ends)
             (& mir-roots))))]
     ;; Typed MIR functions share identical tails as the ELF size-mode text
-    ;; does below; at -O2 the extra jumps cost more than the bytes they save.
+    ;; does below. At -O2, warm tails have a higher threshold.
     (when
       (and opt-size? (not coff?))
       (mir_shrink.merge-tails!
-        (be_state.compiler-backend-state-mir-data-sink-address backend-state)))
+        (be_state.compiler-backend-state-mir-data-sink-address backend-state)
+        true))
     (cond
       [cold-outline?
         (let

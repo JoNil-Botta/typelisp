@@ -5205,22 +5205,6 @@
       (compiler_diagnostic.compiler-diagnostic-from-ast-span "" span "")]
     [(No) (compiler_diagnostic.compiler-diagnostic-at-start "" "")]))
 
-(define (compiler-backend-instr-diagnostic
-  [spans : compiler_ir_types.CompilerSourceSpans]
-  [function : i64]
-  [instr : compiler_ir_types.CompilerIrInstr]
-  [fallback : compiler_diagnostic.CompilerDiagnostic]) : compiler_diagnostic.CompilerDiagnostic
-  (match (compiler_ir_types.compiler-source-spans-lookup-instr
-    (& spans)
-    (compiler_ir_types.compiler-ir-symbol-typed-id function)
-    (& instr))
-    [(Some span)
-      (compiler_diagnostic.compiler-diagnostic-from-ast-span "" span "")]
-    ;; The function diagnostic already carries the empty message (see
-    ;; compiler-backend-function-diagnostic-index), so it is the answer as it
-    ;; stands; restating it with "" would copy it for every instruction.
-    [(No) fallback]))
-
 ;; Instruction spans use the destination variable as their provenance key.
 ;; Stack-slot coloring may renumber that variable, so keep every keyed value
 ;; out of shared slots and rebuild those keys with the resulting bijection.

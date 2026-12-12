@@ -3888,6 +3888,9 @@
 (define (copy-slot [dst : (MutPtr Slot)] [src : (Ptr Slot)]) : unit
   (unsafe
     (ptr-write! dst (ptr-read src))))
+(define (fresh-slot [dst : (MutPtr Slot)]) : unit
+  (unsafe
+    (ptr-write! dst (Occupied 1 2 3))))
 (define (copy-pair [dst : (MutPtr Pair)] [src : (Ptr Pair)]) : unit
   (unsafe
     (ptr-write! dst (ptr-read src))))
@@ -13259,8 +13262,15 @@
       (compiler-lower-raw-pointer-aggregate-copy-source)))
     [(Some functions)
       (and
-        (= (lower-test-count functions "copy-slot" (CopyBytes)) 1)
+        ;; The two pointers can overlap. A freshly constructed Slot cannot.
+        (= (lower-test-function-call-count functions "copy-slot" "tl_memcpy") 1)
+        (= (lower-test-count functions "copy-slot" (CopyBytes)) 0)
         (= (lower-test-count functions "copy-slot" (StorePtr)) 0)
+        (=
+          (lower-test-function-call-count functions "fresh-slot" "tl_memcpy")
+          0)
+        (= (lower-test-count functions "fresh-slot" (CopyBytes)) 1)
+        (= (lower-test-function-call-count functions "copy-pair" "tl_memcpy") 0)
         (= (lower-test-count functions "copy-pair" (CopyBytes)) 0)
         (= (lower-test-count functions "copy-pair" (StorePtr)) 2))]
     [_ false]))

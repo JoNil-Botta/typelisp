@@ -559,16 +559,6 @@
         (backend_i64_i64_map.insert-ref! (&mut out) name-id index)
         out))))
 
-(define (compiler-backend-program-index-bind-extern-ids
-  [ids : backend_i64_i64_map.Map]
-  [name-id : i64]
-  [source-name-id : i64]
-  [index : i64]) : backend_i64_i64_map.Map
-  (compiler-backend-program-index-bind-extern-id
-    (compiler-backend-program-index-bind-extern-id ids name-id index)
-    source-name-id
-    index))
-
 (define (compiler-backend-program-index-function-seq-into
   [backend-state : be_state.CompilerBackendState]
   [functions : (& compiler_ir_types.CompilerIrFunctionSeq)]
@@ -662,7 +652,6 @@
   [externs : (& compiler_ir_types.CompilerIrExternSeq)]
   [function-ids : (& backend_i64_i64_map.Map)]
   [signature-ids : backend_i64_i64_map.Map]
-  [names : (&mut (__tl_dyn-array String))]
   [signatures : (&mut (__tl_dyn-array be_state.CompilerBackendMaybeSignature))]
   [call-infos : (&mut (__tl_dyn-array i64))]
   [out-index : i64]
@@ -673,7 +662,7 @@
       [(Extern
           extern-name-id
           source-name-id
-          extern-name
+          _
           ty
           abi
           link-symbol-id
@@ -689,7 +678,6 @@
               type-segment-bases
               (& ty)
               abi)]
-          (set! (array-ref names out-index) extern-name)
           (set!
             (array-ref signatures out-index)
             (compiler-backend-program-index-extern-signature
@@ -727,12 +715,10 @@
             type-segment-bases
             externs
             function-ids
-            (compiler-backend-program-index-bind-extern-ids
+            (compiler-backend-program-index-bind-extern-id
               signature-ids
               extern-name-id
-              source-name-id
               out-index)
-            names
             signatures
             call-infos
             (+ out-index 1)
@@ -766,25 +752,21 @@
             (+ out-index 1)
             (+ seq-index 1)))])))
 
-;; Logical extern names carry parser/generated identities.
-(define (compiler-backend-program-index-extern-reference-name-seq-into
+;; Seed parser spellings before binding any resolved declaration IDs. An
+;; imported extern's short name must never overwrite a bare declaration.
+(define (compiler-backend-program-index-extern-source-ids
   [externs : (& compiler_ir_types.CompilerIrExternSeq)]
-  [reference-ids : backend_i64_i64_map.Map]
-  [out-index : i64]
-  [seq-index : i64]) : backend_i64_i64_map.Map
-  (if (>= seq-index (compiler_ir_types.compiler-ir-extern-seq-count externs))
-    reference-ids
-    (match (compiler_ir_types.compiler-ir-extern-seq-borrow externs seq-index)
-      [(Extern extern-name-id source-name-id _ _ _ _ _ _ _ _ _ _)
-        (compiler-backend-program-index-extern-reference-name-seq-into
-          externs
-          (compiler-backend-program-index-bind-extern-ids
-            reference-ids
-            extern-name-id
-            source-name-id
-            out-index)
-          (+ out-index 1)
-          (+ seq-index 1))])))
+  [count : i64]) : backend_i64_i64_map.Map
+  (let
+    [ids : backend_i64_i64_map.Map
+      (backend_i64_i64_map.with-capacity (+ (* count 2) 1))]
+    (for [i (iterator.range 0 count)]
+      (match (compiler_ir_types.compiler-ir-extern-seq-borrow externs i)
+        [(Extern _ source-name-id _ _ _ _ _ _ _ _ _ _)
+          (set!
+            ids
+            (compiler-backend-program-index-bind-extern-id ids source-name-id i))]))
+    ids))
 
 ;; The aggregate type name a register-group value carries (for the
 ;; type-name -> word-count map). Empty for non-aggregate types.
@@ -1031,8 +1013,6 @@
     [function-signatures : (__tl_dyn-array
       be_state.CompilerBackendMaybeSignature)
       (__tl_make-array be_state.CompilerBackendMaybeSignature function-count)]
-    [extern-names : (__tl_dyn-array String)
-      (__tl_make-array String extern-count)]
     [extern-signatures : (__tl_dyn-array be_state.CompilerBackendMaybeSignature)
       (__tl_make-array be_state.CompilerBackendMaybeSignature extern-count)]
     [extern-call-infos : (__tl_dyn-array i64)
@@ -1059,21 +1039,16 @@
         0)]
     [_seed-runtime-platform-calls : unit
       (compiler-backend-seed-runtime-platform-call-names (& function-ids))]
-    [extern-signature-ids : backend_i64_i64_map.Map
+    [extern-reference-ids : backend_i64_i64_map.Map
       (compiler-backend-program-index-extern-signature-seq-into
         type-segment-bases
         (& externs)
         (& function-ids)
-        (backend_i64_i64_map.with-capacity (+ (* extern-count 2) 1))
-        (&mut extern-names)
+        (compiler-backend-program-index-extern-source-ids
+          (& externs)
+          extern-count)
         (&mut extern-signatures)
         (&mut extern-call-infos)
-        0
-        0)]
-    [extern-reference-ids : backend_i64_i64_map.Map
-      (compiler-backend-program-index-extern-reference-name-seq-into
-        (& externs)
-        (backend_i64_i64_map.with-capacity (+ (* extern-count 2) 1))
         0
         0)]
     [extern-link-references : backend_i64_i64_map.Map
@@ -1100,7 +1075,6 @@
           (__tl_make-array String function-count)
           function-signatures
           function-leading-sret
-          extern-signature-ids
           extern-signatures
           extern-call-infos
           extern-reference-ids

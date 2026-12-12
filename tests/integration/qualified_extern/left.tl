@@ -1,0 +1,1 @@
+(extern (fetch) : (CFunc non-null (-> (Ptr u8) i64)) (:symbol "tl_callee_first"))

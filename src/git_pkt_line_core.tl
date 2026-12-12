@@ -153,7 +153,7 @@
 ;: the input is split.
 (define (git-pkt-reader-compact! [reader : (&mut reader GitPktReader)]) : unit
   (let
-    [rest : i64 (git-pkt-reader-available (& reader))]
+    [rest : i64 (git-pkt-reader-available reader)]
     [offset : i64 reader.offset]
     (when
       (and (> offset 0) (>= offset rest))

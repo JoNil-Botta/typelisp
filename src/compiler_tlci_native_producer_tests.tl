@@ -7,6 +7,7 @@
 (import stdlib.byte_le)
 (import compiler_tlci_native_producer as producer)
 (import compiler_tlci_native_image as native_image)
+(import compiler_x64_mir_object as mir_obj)
 (import compiler_ast_types as ast)
 (import compiler_builtin_ids as cbi)
 (import compiler_intern as ci)
@@ -234,6 +235,67 @@
       3
       "each nested loop charges fuel on its own iterations")))
 
+(define (producer-object! [source : String] [windows-target : bool]) : mir_obj.MirObjectUnit
+  (match (producer.embedded-native-compile-source source windows-target)
+    [(Err message) (io.panic message)]
+    [(Ok object-unit) object-unit]))
+
+(define (native-export-data! [windows-target : bool]) : unit
+  (let
+    [source
+      (producer-native-source!
+        "(defmacro (probe [item : Expr]) : Expr `(typed-witness ,item))"
+        1)]
+    [obj (producer-object! source windows-target)]
+    [assembly
+      (match (native_image.compiler-tlci-native-assemble (& obj))
+        [(Err message) (io.panic message)]
+        [(Ok result) result])]
+    [layout
+      (match (native_image.compiler-tlci-native-layout-image
+        (&mut assembly.image)
+        (&mut assembly.values))
+        [(Err message) (io.panic message)]
+        [(Ok result) result])]
+    (test.assert-true
+      (and
+        (> obj.units.len 0)
+        (> obj.raw-bytes.len 0)
+        (string.contains
+          (tlci_core.tlci-bytes->string
+            (& obj.raw-bytes.slots)
+            0
+            obj.raw-bytes.len)
+          "typed-witness"))
+      "the generated macro's literal belongs to the typed data sink")
+    ;; Win64 unwind records still use .byte. Check the literal directives
+    ;; and the actual payload independently of those records.
+    (test.assert-true
+      (and
+        (not (string.contains (& obj.legacy-asm) ".ascii"))
+        (not (string.contains (& obj.legacy-asm) ".string"))
+        (not (string.contains (& obj.legacy-asm) "typed-witness")))
+      "the export does not serialize literal bytes into residual assembly")
+    (test.assert-true
+      (and
+        (>=
+          (native_image.compiler-tlci-native-entry-offset
+            (& assembly)
+            (& layout)
+            "tlci_macro_entry_0")
+          0)
+        (> layout.import-count 0)
+        (string.contains
+          (tlci_core.tlci-bytes->string (& layout.bytes) 0 layout.size)
+          "typed-witness"))
+      "the Platform entry, callbacks and literal survive backend scratch release")))
+
+(test
+  native-export-typed-literals
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (native-export-data! false)
+  (native-export-data! true))
+
 (define (platform-entry-source [live-results : i64]) : String
   (let
     [source
@@ -263,12 +325,14 @@
     (text_buf.render (text_buf.append source " 0)))"))))
 
 (define (platform-entry! [windows-target : bool]) : unit
-  (match (producer.embedded-native-compile-source
-    (platform-entry-source
-      (if windows-target
-        520
-        0))
-    windows-target)
+  (match (native_image.compiler-tlci-native-assemble
+    (&
+      (producer-object!
+        (platform-entry-source
+          (if windows-target
+            520
+            0))
+        windows-target)))
     [(Err message) (test.assert-true false message)]
     [(Ok assembly)
       (match (native_image.compiler-tlci-native-layout-image

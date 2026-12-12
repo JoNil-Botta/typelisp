@@ -59,11 +59,15 @@ acyclic and rooted at it. `compiler_backend_state` holds shared state and
 `compiler_backend_div_magic` plans constant division, without backend imports.
 `compiler_backend_operands` builds on state, `compiler_backend_program_facts`
 on operands, `compiler_backend_program_data` owns program literals,
-globals and runtime plans. The target pipeline is typed MIR, then the binary
-encoder, then the object, with no assembly text in between. Today the backend
-still renders final assembly text that `compiler_linux_asm_reader`
-(`parse-final!`) reads back into the assembler; that legacy path is retiring
-under #7055 and #11277. The target assemblers share x86-64 instruction encoding,
+globals and runtime plans. ELF, COFF and native TLCI image assembly share
+[`mir-object-populate-reader!`](../src/compiler_x64_mir_object.tl).
+It installs target debug records, parses any residual assembly, emits typed
+functions, completes Windows CodeView records and then emits static data
+directly. This order makes references from both code paths visible to literal
+pruning. Generated TLCI entries are C exports and still require the residual
+parser (`compiler_linux_asm_reader.parse-final!`) until the backend can emit
+those entries and their ABI adapters directly (#7055, #11277).
+The target assemblers share x86-64 instruction encoding,
 section layout and symbol resolution, then serialize ELF or COFF. PIC and
 native TLCI images consume the resolved section and relocation facts from
 the same assembler. `compiler_backend_peephole` owns post-emission
@@ -350,7 +354,10 @@ with explicit macro-spelling policy; see the [rendering invariants](compiler-inv
 captured nodes and names through `TlciNativeSourceContext`. Its source owners
 remain live until canonical transformer text is captured; the
 [package capture boundary](compiler-invariants.md#package-assembly-routing)
-defines what may cross their retirement.
+defines what may cross their retirement. The producer lowers that text in
+the current session and passes the generated program's pools to the MIR
+object emitter. The emission arena keeps the object live through image
+assembly after the backend releases its private scratch tables.
 
 The [detailed invariants](../docs/compiler-invariants.md) retain the stage-specific
 contracts, canonical APIs and regression witnesses. The

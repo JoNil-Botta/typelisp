@@ -2555,65 +2555,59 @@
               (&mut anchors))))))
     (Ok unit)))
 
-(define (mir-object-unit-assemble-linux
-  [object-unit : (& MirObjectUnit)]
-  [archive? : bool]) : archive.ResultObject
-  (let
-    [parser (reader.new-reader)]
-    (try
-      (mir_dbg.apply-pre-parse-linux! (&mut parser.debug) (& object-unit.debug)))
-    (when
-      (> (string.string-length (& object-unit.legacy-asm)) 0)
-      (try (reader.parse-final! (&mut parser) (& object-unit.legacy-asm))))
-    (try
-      (mir-emit-all-functions!
-        (&mut parser.image)
-        (&mut parser.unwind)
-        (&mut parser.debug)
-        (&mut parser.codeview)
-        object-unit))
-    (try (mir-emit-all-data! (&mut parser.image) object-unit))
-    (try
-      (asm.select-section! (&mut parser.image) ".note.GNU-stack" 0 0 0 -1 ""))
-    (linux_asm.assemble-image (&mut parser.image) (& parser.debug) archive?)))
+(define (mir-object-new-reader [object-unit : (& MirObjectUnit)]) : reader.Reader
+  (if object-unit.coff
+    (reader.new-windows-reader)
+    (reader.new-reader)))
 
-(define (mir-object-unit-assemble-windows
-  [object-unit : (& MirObjectUnit)]
-  [archive? : bool]) : archive.ResultObject
-  (let
-    [parser (reader.new-windows-reader)]
+;; Object writers and mapped images need the same symbol table before
+;; optional data is pruned. Finish both sources of code references first.
+(define (mir-object-populate-reader!
+  [parser : (&mut reader.Reader)]
+  [object-unit : (& MirObjectUnit)]) : asm.Status
+  (if parser.image.coff
     (try
       (mir_dbg.apply-pre-parse-windows!
         (&mut parser.image)
         (&mut parser.codeview)
         (& object-unit.debug)))
-    (when
-      (> (string.string-length (& object-unit.legacy-asm)) 0)
-      (try (reader.parse-final! (&mut parser) (& object-unit.legacy-asm))))
     (try
-      (mir-emit-all-functions!
-        (&mut parser.image)
-        (&mut parser.unwind)
-        (&mut parser.debug)
-        (&mut parser.codeview)
-        object-unit))
+      (mir_dbg.apply-pre-parse-linux! (&mut parser.debug) (& object-unit.debug))))
+  (when
+    (> (string.string-length (& object-unit.legacy-asm)) 0)
+    (try (reader.parse-final! parser (& object-unit.legacy-asm))))
+  (try
+    (mir-emit-all-functions!
+      (&mut parser.image)
+      (&mut parser.unwind)
+      (&mut parser.debug)
+      (&mut parser.codeview)
+      object-unit))
+  (when
+    parser.image.coff
     (try
       (mir_dbg.apply-post-parse-windows!
         (&mut parser.codeview)
-        (& object-unit.debug)))
-    (try (mir-emit-all-data! (&mut parser.image) object-unit))
-    (windows_asm.assemble-windows-image
-      (&mut parser.image)
-      (& parser.unwind)
-      (& parser.codeview)
-      archive?)))
+        (& object-unit.debug))))
+  (mir-emit-all-data! (&mut parser.image) object-unit))
 
 (define (mir-object-unit-assemble
   [object-unit : (& MirObjectUnit)]
   [archive? : bool]) : archive.ResultObject
-  (if object-unit.coff
-    (mir-object-unit-assemble-windows object-unit archive?)
-    (mir-object-unit-assemble-linux object-unit archive?)))
+  (let
+    [parser (mir-object-new-reader object-unit)]
+    (try (mir-object-populate-reader! (&mut parser) object-unit))
+    (when
+      object-unit.coff
+      (return
+        (windows_asm.assemble-windows-image
+          (&mut parser.image)
+          (& parser.unwind)
+          (& parser.codeview)
+          archive?)))
+    (try
+      (asm.select-section! (&mut parser.image) ".note.GNU-stack" 0 0 0 -1 ""))
+    (linux_asm.assemble-image (&mut parser.image) (& parser.debug) archive?)))
 
 (define (emit-obj
   [object-unit : (& MirObjectUnit)]

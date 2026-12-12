@@ -129,6 +129,7 @@ generate_success_source() {
     dispatches=$2
     cat > "$output" <<'FIXTURE'
 (import stdlib.hash)
+(import stdlib.math)
 (import stdlib.text_buf)
 (import stdlib.vector)
 (import (hash.hash i64) as stress_hash_i64)
@@ -151,6 +152,7 @@ generate_success_source() {
       (set! (array-ref items 0) 7)
       (text_buf.append! buf "x")
       (__tl-box-place (box 7))
+      (math.f64-to-bits 0.0)
       (and true true)
       (or false true)
       (unless false unit)
@@ -442,8 +444,9 @@ assert_macro_profile_counts \
 assert_macro_profile_counts \
     "$NATIVE_STDERR" stdlib.core_macros/__tl-box-place 1 1 1 "$ROW_COUNT"
 # The generation-checked formatter writer registry contributes one shared
-# two-operand conjunction to every stress entry. The exact fused multiply-add
-# in stdlib.math, which stdlib.io imports, adds eight more two-operand
+# two-operand conjunction to every stress entry. The fixture calls
+# math.f64-to-bits so lazy loading cannot skip the direct stdlib.math import.
+# The exact fused multiply-add in stdlib.math contributes eight two-operand
 # conjunctions and four two-operand disjunctions. The decimal parser adds three
 # two-operand conjunctions and one disjunction; the short-string byte
 # comparison that `string.eq` and `string.is-string-prefix-at` both expand adds

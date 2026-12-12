@@ -33431,6 +33431,54 @@ entry:
         [(Err _) false])]
     [(Err _) false]))
 
+(define (compiler-backend-load-pair-consumer-asm [consumer : (& str)]) : be_state.ResultCompilerBackend
+  (compiler-backend-emit-test-instrs
+    (irt.instrs
+      (str_cat.str-cat
+        "%3 = gep %0, %1 : i64
+         %4 = load %3 : i64
+         %5 = gep %0, %2 : i64
+         %6 = load %5 : i64
+         %7 = add %4, %6 : i64
+         %8 = "
+        consumer
+        " : i64"))
+    (reg-homes "%0=%r12 %1=%r13 %2=%r14 %7=%rdx %8=%r10")
+    9))
+
+(test
+  backend-load-pair-divmod-admission
+  (test.assert-true
+    (asm-ok?
+      (compiler-backend-load-pair-consumer-asm "eq %7, 0")
+      (has
+        "    movq (%r12,%r13,8), %rdx\n    addq (%r12,%r14,8), %rdx\n"
+        "    testq %r10, %r10\n    sete %r10b\n")
+      (lacks "tl_div_abort" "idivq"))
+    "equality against zero follows the folded load pair")
+  (test.assert-true
+    (asm-ok?
+      (compiler-backend-load-pair-consumer-asm "div %7, 3")
+      (has
+        "    addq (%r12,%r14,8), %r10\n"
+        "    imulq %r8\n"
+        "    movq %rdx, %r10\n")
+      (lacks "tl_div_abort" "idivq"))
+    "signed division still steers the load pair into the dividend register")
+  (test.assert-true
+    (asm-ok?
+      (compiler-backend-load-pair-consumer-asm "mod %7, 3")
+      (has
+        "    addq (%r12,%r14,8), %r10\n"
+        "    imulq $3, %rdx, %rax\n    subq %rax, %r10\n")
+      (lacks "tl_div_abort" "idivq"))
+    "signed remainder keeps the folded dividend for subtraction")
+  (test.assert-true
+    (asm-ok?
+      (compiler-backend-load-pair-consumer-asm "div %7, 0")
+      (has "    testq %r8, %r8\n    jne 1f\n    call tl_div_abort\n"))
+    "division by zero keeps its runtime guard"))
+
 ;; C22 regression: Gep/Load pairs feed an ALU, then constant modulo, then a
 ;; same-array store.  The explicit homes reproduce the saturated Win64 choice:
 ;; %r9 carries the magic and divmod SRC must emergency-borrow the live array base

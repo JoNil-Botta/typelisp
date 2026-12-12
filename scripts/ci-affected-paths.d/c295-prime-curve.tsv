@@ -1,0 +1,5 @@
+path	required	advisory	reason
+stdlib/crypto_prime_curve.tl	stage2-crypto-stack-residue,stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@stdlib	The P-256 residue probe runs its public peer parser, and the ECDSA and secret-kernel vectors run it natively at O0/O1/O2.
+stdlib/crypto_p384.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@stdlib	P-384 vectors run in the native O0/O1/O2 fixture matrix on both hosts.
+stdlib/crypto_ecdsa.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels,stage2-safety-corpus	@stdlib	ECDSA vectors and the digest-as-message rejection.
+stdlib/tests/fixtures/ecdsa/*	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@stdlib	NIST CAVP rows read by the ECDSA test.

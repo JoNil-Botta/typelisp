@@ -457,6 +457,7 @@
   (IdleUnexpectedData)
   (TlsTrustUnavailable)
   (TlsUntrusted)
+  (TlsUnsupportedCertificate)
   (TlsIdentityMismatch)
   (TlsCertificateInvalid)
   (TlsHandshakeFailed)
@@ -1015,6 +1016,8 @@
     [(CertificateRejected rejection)
       (match rejection
         [(UntrustedChain) (TlsUntrusted)]
+        [(or (UnsupportedAlgorithm) (UnsupportedKey))
+          (TlsUnsupportedCertificate)]
         [(IdentityMismatch) (TlsIdentityMismatch)]
         [_ (TlsCertificateInvalid)])]
     [(InvalidServerName _) (InvalidConfig)]

@@ -2474,16 +2474,12 @@
       [(BoundsCheck index length ok-label)
         (compiler-backend-with-instr-diagnostic
           (be_scalar.compiler-backend-emit-bounds-check
-            ctx.target-policy.target
             ctx.function
             ctx.assignments
             index
             length
             ok-label
-            ctx.plan
-            ctx.functions
-            ctx.externs
-            ctx.program-index)
+            ctx.backend-state)
           (compiler-backend-emission-instr-diagnostic ctx source-instr))]
       [(Cast dst src from-ty to-ty)
         (compiler-backend-with-instr-diagnostic
@@ -6467,18 +6463,10 @@
         ""
         length-operand
         index-operand
-        (let
-          [args (compiler_ir_types.CompilerIrCallArgs.Nil)]
-          [types (compiler_ast_types.ast-type-list-new)]
-          (be_operand.compiler-backend-call-arg-space
-            ctx.target-policy.target
-            args
-            types
-            false
-            ctx.program-index))
-        (be_operand.compiler-backend-asm-label ctx.function ok-label)
-        ctx.plan
-        ctx.program-index))))
+        false
+        ctx.function
+        ok-label
+        ctx.backend-state))))
 
 ;; `cmp`/`test` with one memory operand, at an explicit width. `src` is the
 ;; AT&T source operand and `dst` the destination one: exactly one of them is
@@ -24921,7 +24909,7 @@
                 function-state
                 be_state.compiler-backend-function-bool-has-returning-call
                 has-returning-call)]
-            [outgoing-frame-space : i64
+            [planned-outgoing-space : i64
               (if has-outgoing-candidate
                 (be_calls.compiler-backend-outgoing-frame-space
                   type-segment-bases
@@ -25093,7 +25081,7 @@
             [pred-frame : i64
               (if (or
                 (> const-hoist-count 0)
-                (> outgoing-frame-space 0)
+                (> planned-outgoing-space 0)
                 has-returning-call
                 (and
                   target-policy.windows
@@ -25105,7 +25093,7 @@
                   (or (not scalar-registers-enabled) (> emit-params.len 0))))
                 (+
                   (be_facts.compiler-backend-frame-size pred-base-slots)
-                  outgoing-frame-space)
+                  planned-outgoing-space)
                 0)]
             [pred-rz : bool
               (and
@@ -25114,7 +25102,7 @@
                   (be_state.compiler-backend-current-fn-win64? backend-state))
                 (> pred-frame 0)
                 (<= pred-frame 128)
-                (= outgoing-frame-space 0)
+                (= planned-outgoing-space 0)
                 (not has-returning-call))]
             [pred-bare : bool (and (= pred-frame 0) (not has-returning-call))]
             [pred-sub-s : i64
@@ -25164,12 +25152,12 @@
                   (and
                     (or
                       (> const-hoist-count 0)
-                      (> outgoing-frame-space 0)
+                      (> planned-outgoing-space 0)
                       has-returning-call)
                     (> pred-frame 0)
                     (or
                       (> pred-frame 128)
-                      (> outgoing-frame-space 0)
+                      (> planned-outgoing-space 0)
                       (not target-policy.red-zone)
                       (be_state.compiler-backend-current-fn-win64?
                         backend-state))))
@@ -25329,6 +25317,18 @@
                 (if shrinkwrap-active?
                   shrinkwrap-bare-label
                   ""))]
+            ;; Frame and shrink-wrap retries share the function state. Only
+            ;; guards emitted by this attempt need a home area.
+            [_plain-abort-reset : unit
+              (begin
+                (be_state.compiler-backend-function-state-set-bool!
+                  function-state
+                  be_state.compiler-backend-function-bool-plain-abort
+                  false)
+                (be_state.compiler-backend-function-state-set-bool!
+                  function-state
+                  be_state.compiler-backend-function-bool-plain-bounds
+                  false))]
             [blocks-result : be_state.ResultCompilerBackend
               (compiler-backend-emit-blocks
                 type-segment-bases
@@ -25391,6 +25391,30 @@
                         program-index
                         name)))
                   (let
+                    [bounds-tail : String
+                      (if (be_state.compiler-backend-function-state-bool?
+                        function-state
+                        be_state.compiler-backend-function-bool-plain-bounds)
+                        (str_cat.str-cat
+                          ".L"
+                          label-scope
+                          "_tl_bounds_fail:\n"
+                          (be_scalar.compiler-backend-plain-abort-call
+                            backend-state
+                            "tl_oob_abort"))
+                        "")]
+                    ;; Abort calls share the outgoing area, but their home
+                    ;; space does not make otherwise unused local slots live.
+                    [outgoing-frame-space : i64
+                      (if (and
+                        (<
+                          planned-outgoing-space
+                          target-policy.outgoing-shadow-space)
+                        (be_state.compiler-backend-function-state-bool?
+                          function-state
+                          be_state.compiler-backend-function-bool-plain-abort))
+                        target-policy.outgoing-shadow-space
+                        planned-outgoing-space)]
                     [dynamic-frame-extra : i64
                       (+
                         simd-scratch-bytes
@@ -25452,7 +25476,7 @@
                                   (be_state.compiler-backend-function-state-bool?
                                     function-state
                                     be_state.compiler-backend-function-bool-frame-slot-referenced)
-                                  (> outgoing-frame-space 0)
+                                  (> planned-outgoing-space 0)
                                   has-returning-call
                                   (and
                                     target-policy.windows
@@ -25569,26 +25593,34 @@
                           (= (string.string-length (& saving-prologue-body)) 0))
                           (owned_view.compiler-owned-shared-view body)
                           (str_cat.str-cat saving-prologue-body body "")))]
+                    ;; Include the shared failure target before shrink-wrap
+                    ;; analysis. An unresolved jump would veto placement even
+                    ;; when only the slow path needs a frame.
                     [post-prologue : String
-                      (if direct-rsp-eligible?
-                        framed-body
-                        (let
-                          [ret-epi : String
+                      (let
+                        [ret-epi : String
+                          (if direct-rsp-eligible?
+                            ""
                             (be_calls.compiler-backend-return-epilogue
                               program-index.backend-state
                               name
                               assignments
                               slot-vars
-                              emit-blocks-list)]
-                          [bare-tail : String
-                            (if shrinkwrap-active?
-                              shrinkwrap-bare-tail
-                              "")]
-                          (if (and
-                            (= (string.string-length (& ret-epi)) 0)
-                            (= (string.string-length (& bare-tail)) 0))
+                              emit-blocks-list))]
+                        [bare-tail : String
+                          (if shrinkwrap-active?
+                            shrinkwrap-bare-tail
+                            "")]
+                        (if (and
+                          (= (string.string-length (& ret-epi)) 0)
+                          (= (string.string-length (& bare-tail)) 0)
+                          (= (string.string-length (& bounds-tail)) 0))
+                          framed-body
+                          (str_cat.str-cat
                             framed-body
-                            (str_cat.str-cat framed-body ret-epi bare-tail))))]
+                            ret-epi
+                            bare-tail
+                            bounds-tail)))]
                     ;; RG-1: the callee-saved summary line, emitted where
                     ;; the save set is final.
                     [_trace-csr : unit

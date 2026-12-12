@@ -3500,7 +3500,7 @@
         [id : (& store typed.TypedOccurrenceId)
           (& (array-ref store.children (+ start child)))]
         (when
-          (< (normalize-retained-node (& state) id) 0)
+          (< (normalize-retained-node state id) 0)
           (return
             (Err
               (normalize-err-structural
@@ -9292,7 +9292,7 @@
   (match (& node.operation)
     [(NormalizeOperation.Primitive (typed.TypedPrimitive.PtrWrite))
       (let
-        [offset : typed.TypedOccurrenceId (normalize-child-id (& store) node 0)]
+        [offset : typed.TypedOccurrenceId (normalize-child-id store node 0)]
         (if (try (normalize-primitive-occurrence? store lease offset 193))
           (match (typed.typed-child-get! store lease offset 0)
             [(typed.TypedChildResult.Ok data)

@@ -7293,6 +7293,36 @@
     (compiler-backend-emit-load-i64-immediate n reg)
     (asm2 "    movabsq $" (& (string.int->string n)) reg)))
 
+;; Implicit guards name the runtime entry directly. Trap if a provider
+;; returns instead of falling through to the unchecked operation.
+(define (compiler-backend-plain-abort-call
+  [backend-state : be_state.CompilerBackendState]
+  [symbol : (& str)]) : String
+  (be_state.compiler-backend-function-state-set-bool!
+    (be_state.compiler-backend-state-function-state backend-state)
+    be_state.compiler-backend-function-bool-plain-abort
+    true)
+  (str_cat.str-cat "    call " symbol "\n    ud2\n"))
+
+(define (compiler-backend-div-abort-asm
+  [type-segment-bases : i64]
+  [ty : (& compiler_ast_types.AstType)]
+  [divisor-reg : (& str)]
+  [suffix : String]
+  [backend-state : be_state.CompilerBackendState]) : String
+  (if (compiler-backend-abort-site-active? backend-state)
+    (compiler-backend-abort-call-three-asm
+      "tl_div_abort_at"
+      suffix
+      (compiler-backend-abort-normalized-push-asm
+        type-segment-bases
+        ty
+        divisor-reg)
+      (compiler-backend-abort-normalized-push-asm type-segment-bases ty "%rax")
+      0
+      backend-state)
+    (compiler-backend-plain-abort-call backend-state "tl_div_abort")))
+
 (define (compiler-backend-div-zero-guard-asm
   [type-segment-bases : i64]
   [ty : (& compiler_ast_types.AstType)]
@@ -7307,24 +7337,14 @@
       (compiler-backend-test-self
         (be_operand.compiler-backend-type-size type-segment-bases ty)
         rhs)
-      (if (compiler-backend-abort-site-active? backend-state)
-        (str_cat.str-cat
-          "    jne 1f\n"
-          (compiler-backend-abort-call-three-asm
-            "tl_div_abort_at"
-            "div_zero"
-            (compiler-backend-abort-normalized-push-asm
-              type-segment-bases
-              ty
-              divisor-reg)
-            (compiler-backend-abort-normalized-push-asm
-              type-segment-bases
-              ty
-              "%rax")
-            0
-            backend-state)
-          "1:\n")
-        "    jne 1f\n    call tl_div_abort\n1:\n"))))
+      "    jne 1f\n"
+      (compiler-backend-div-abort-asm
+        type-segment-bases
+        ty
+        divisor-reg
+        "div_zero"
+        backend-state)
+      "1:\n")))
 
 (define (compiler-backend-div-overflow-guard-asm
   [type-segment-bases : i64]
@@ -7361,24 +7381,14 @@
         suffix
         " $-1, "
         rhs
-        (if (compiler-backend-abort-site-active? backend-state)
-          (str_cat.str-cat
-            "\n    jne 1f\n"
-            (compiler-backend-abort-call-three-asm
-              "tl_div_abort_at"
-              "div_overflow"
-              (compiler-backend-abort-normalized-push-asm
-                type-segment-bases
-                ty
-                divisor-reg)
-              (compiler-backend-abort-normalized-push-asm
-                type-segment-bases
-                ty
-                "%rax")
-              0
-              backend-state)
-            "1:\n")
-          "\n    jne 1f\n    call tl_div_abort\n1:\n")))
+        "\n    jne 1f\n"
+        (compiler-backend-div-abort-asm
+          type-segment-bases
+          ty
+          divisor-reg
+          "div_overflow"
+          backend-state)
+        "1:\n"))
     ""))
 
 (define (compiler-backend-divmod-guard-asm
@@ -10577,8 +10587,9 @@
         (be_operand.compiler-backend-type-size type-segment-bases count-ty))]
     [count-signed? : bool
       (be_facts.compiler-backend-type-signed? type-segment-bases count-ty)]
-    [negative-abort : String
-      (if (compiler-backend-abort-site-active? backend-state)
+    [located? : bool (compiler-backend-abort-site-active? backend-state)]
+    [located-negative-abort : String
+      (if located?
         (compiler-backend-abort-call-shift-asm
           "tl_shift_abort_at"
           "shift_negative"
@@ -10590,9 +10601,9 @@
           false
           0
           backend-state)
-        "    call tl_shift_abort\n")]
+        "")]
     [large-abort : String
-      (if (compiler-backend-abort-site-active? backend-state)
+      (if located?
         (compiler-backend-abort-call-shift-asm
           "tl_shift_abort_at"
           "shift_large"
@@ -10604,7 +10615,7 @@
           (not count-signed?)
           0
           backend-state)
-        "    call tl_shift_abort\n")]
+        (compiler-backend-plain-abort-call backend-state "tl_shift_abort"))]
     [negative-check : String
       (if count-signed?
         (str_cat.str-cat
@@ -10616,7 +10627,9 @@
           ", "
           count-sized
           "\n    jge 1f\n"
-          negative-abort
+          (if located?
+            (& located-negative-abort)
+            (& large-abort))
           "1:\n")
         "")]
     (str_cat.str-cat
@@ -16712,103 +16725,61 @@
             length
             backend-state)))]))
 
-(define (compiler-backend-bounds-check-tail
-  [call-space : i64]
-  [ok-symbol : String]
-  [index-operand : String]
-  [length-operand : String]
-  [plan : be_state.CompilerBackendRuntimePlan]
-  [program-index : be_state.CompilerBackendProgramIndex]) : String
-  (if (compiler-backend-abort-site-active? program-index.backend-state)
-    (str_cat.str-cat
-      (compiler-backend-abort-call-three-asm
-        "tl_oob_abort_at"
-        "bounds"
-        (str_cat.str-cat "    pushq " length-operand "\n")
-        (str_cat.str-cat "    pushq " index-operand "\n")
-        call-space
-        program-index.backend-state)
-      ok-symbol
-      ":\n")
-    (begin
-      (be_state.compiler-backend-direct-rsp-taint-if-nonzero!
-        program-index.backend-state
-        call-space)
-      (str_cat.str-cat
-        (be_operand.compiler-backend-emit-call-space-sub call-space)
-        "    call "
-        (be_operand.compiler-backend-call-symbol-index
-          cbi.compiler-builtin-id-tl-oob-abort
-          plan
-          program-index)
-        "\n"
-        (be_operand.compiler-backend-emit-call-space-add call-space)
-        ok-symbol
-        ":\n"))))
-
+;; Fold an imm32 index into the compare by reversing the operands (len > K
+;; unsigned). The abort still receives index then length in either spelling.
 (define (compiler-backend-bounds-check-asm
   [index-asm : String]
   [length-asm : String]
   [length-operand : String]
   [index-operand : String]
-  [call-space : i64]
-  [ok-symbol : String]
-  [plan : be_state.CompilerBackendRuntimePlan]
-  [program-index : be_state.CompilerBackendProgramIndex]) : String
+  [constant-index? : bool]
+  [function : (& str)]
+  [ok-label : i64]
+  [backend-state : be_state.CompilerBackendState]) : String
   (str_cat.str-cat
-    (str_cat.str-cat index-asm length-asm "    cmpq " length-operand ", ")
-    (str_cat.str-cat
-      index-operand
-      "\n    jb "
-      ok-symbol
-      "\n"
-      (compiler-backend-bounds-check-tail
-        call-space
-        ok-symbol
-        index-operand
-        length-operand
-        plan
-        program-index))))
-
-;; GAP6d: constant-index bounds check. The normal path materialises the index
-;; (`movl $K, %r`) then `cmpq len, %r; jb ok`. When the index is an imm32
-;; constant K and the length is a register/memory operand, the compare folds to
-;; `cmpq $K, len; ja ok`: the check `K < len` <=> `len > K` (both non-negative;
-;; and a negative K sign-extends to a huge unsigned value so `len > K` is false
-;; -> abort, exactly as materialising K and taking `jb` did). This drops the
-;; index materialisation mov. length-operand MUST be a register or memory (never
-;; an immediate) -- `cmpq $K, $L` is illegal; the caller guarantees it.
-(define (compiler-backend-bounds-check-const-index-asm
-  [length-asm : String]
-  [length-operand : String]
-  [index-imm : String]
-  [call-space : i64]
-  [ok-symbol : String]
-  [plan : be_state.CompilerBackendRuntimePlan]
-  [program-index : be_state.CompilerBackendProgramIndex]) : String
-  (str_cat.str-cat
+    index-asm
     length-asm
-    (if (and
-      (string.eq index-imm "$0")
-      (be_operand.compiler-backend-string-prefix-at? length-operand "%" 0))
-      (str_cat.str-cat
+    (cond
+      [(not constant-index?)
+        (str_cat.str-cat "    cmpq " length-operand ", " index-operand)]
+      [(and
+          (string.eq index-operand "$0")
+          (be_operand.compiler-backend-string-prefix-at? length-operand "%" 0))
+        (str_cat.str-cat "    testq " length-operand ", " length-operand)]
+      [else (str_cat.str-cat "    cmpq " index-operand ", " length-operand)])
+    (if (compiler-backend-abort-site-active? backend-state)
+      (let
+        [ok (be_operand.compiler-backend-asm-label function ok-label)]
         (str_cat.str-cat
-          "    testq "
-          length-operand
-          ", "
-          length-operand
-          "\n    ja ")
-        (str_cat.str-cat ok-symbol "\n"))
-      (str_cat.str-cat
-        (str_cat.str-cat "    cmpq " index-imm ", " length-operand "\n    ja ")
-        (str_cat.str-cat ok-symbol "\n")))
-    (compiler-backend-bounds-check-tail
-      call-space
-      ok-symbol
-      index-imm
-      length-operand
-      plan
-      program-index)))
+          (if constant-index?
+            "\n    ja "
+            "\n    jb ")
+          ok
+          "\n"
+          (compiler-backend-abort-call-three-asm
+            "tl_oob_abort_at"
+            "bounds"
+            (str_cat.str-cat "    pushq " length-operand "\n")
+            (str_cat.str-cat "    pushq " index-operand "\n")
+            0
+            backend-state)
+          ok
+          ":\n"))
+      ;; Plain checks need no operands on failure. Branch to one cold call
+      ;; inside this function's unwind range, leaving the success path straight
+      ;; through so a trap instruction cannot break register forwarding.
+      (begin
+        (be_state.compiler-backend-function-state-set-bool!
+          (be_state.compiler-backend-state-function-state backend-state)
+          be_state.compiler-backend-function-bool-plain-bounds
+          true)
+        (str_cat.str-cat
+          (if constant-index?
+            "\n    jbe "
+            "\n    jae ")
+          ".L_tl_bounds_fail_"
+          function
+          "\n")))))
 
 ;; "$K" when the index is an imm32-fitting constant, else "". imm32 is required
 ;; so `cmpq $K, len` is encodable.
@@ -16822,39 +16793,20 @@
     [(None) ""]))
 
 (define (compiler-backend-emit-bounds-check
-  [target : be_state.CompilerBackendTarget]
   [function : String]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [index : compiler_ir_types.CompilerIrValue]
   [length : compiler_ir_types.CompilerIrValue]
   [ok-label : i64]
-  [plan : be_state.CompilerBackendRuntimePlan]
-  [_functions : compiler_ir_types.CompilerIrFunctionSeq]
-  [_externs : compiler_ir_types.CompilerIrExternSeq]
-  [program-index : be_state.CompilerBackendProgramIndex]) : be_state.ResultCompilerBackend
+  [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (let
-    [call-space : i64
-      (let
-        [args (compiler_ir_types.CompilerIrCallArgs.Nil)]
-        [types (compiler_ast_types.ast-type-list-new)]
-        (be_operand.compiler-backend-call-arg-space
-          target
-          args
-          types
-          false
-          program-index))]
-    [ok-symbol : String
-      (be_operand.compiler-backend-asm-label function ok-label)]
     [index-reg : String
       (be_operand.compiler-backend-value-scalar-register-home
-        program-index.backend-state
+        backend-state
         assignments
         index)]
     [direct-length-operand : String
-      (compiler-backend-bounds-length-operand
-        assignments
-        length
-        program-index.backend-state)]
+      (compiler-backend-bounds-length-operand assignments length backend-state)]
     ;; Length-load scratch: exclude the index home because the cmp reads index
     ;; vs length. The cfg-gated path supplies a short-lived allocator-owned
     ;; pseudo-var when length staging is required; otherwise retain the proven
@@ -16865,144 +16817,64 @@
           (compiler-backend-scavenge-exclude-with index-reg)
           6
           "%r9"
-          program-index.backend-state)
+          backend-state)
         "")]
-    ;; A constant index materializes into a reserved-set-aware scavenged register
-    ;; distinct from the length scratch -- NOT a hardcoded %rax, which (now that
-    ;; %rax is pooled) collided with a length loaded into %rax: `movq 8(%r10),%rax`
-    ;; then `xorl %eax,%eax` clobbered the length, so `cmpq %rax,%rax` always
-    ;; tripped the bounds check (false OOB abort).
-    [load-index-reg? : bool (string.eq index-reg "")]
+    ;; An immediate index folds only against a register or memory length.
+    [const-imm : String
+      (if (and
+        (string.eq index-reg "")
+        (not
+          (be_operand.compiler-backend-string-prefix-at?
+            direct-length-operand
+            "$"
+            0)))
+        (compiler-backend-bounds-const-index-imm index)
+        "")]
+    [constant-index? : bool (not (string.eq const-imm ""))]
+    [load-index? : bool (and (string.eq index-reg "") (not constant-index?))]
+    ;; A materialized index must not overwrite the length or its scratch.
     [index-operand : String
-      (if load-index-reg?
-        (be_operand.compiler-backend-scavenge-reg-here
-          (compiler-backend-scavenge-exclude-with scav-len)
-          6
-          "%r10"
-          program-index.backend-state)
-        index-reg)]
-    (if load-index-reg?
-      (let
-        [const-imm : String (compiler-backend-bounds-const-index-imm index)]
-        [fold-length-operand : String
-          (compiler-backend-bounds-length-operand
+      (cond
+        [constant-index? const-imm]
+        [load-index?
+          (be_operand.compiler-backend-scavenge-reg-here
+            (compiler-backend-scavenge-exclude-with scav-len)
+            6
+            "%r10"
+            backend-state)]
+        [else index-reg])]
+    [index-asm
+      (try
+        (if load-index?
+          (be_operand.compiler-backend-emit-load-value
+            assignments
+            index
+            (compiler-backend-register-spelling index-operand)
+            backend-state)
+          (be_state.ResultCompilerBackend.Ok "")))]
+    [length-asm
+      (try
+        (if (string.eq direct-length-operand "")
+          (be_operand.compiler-backend-emit-load-value
             assignments
             length
-            program-index.backend-state)]
-        (if (and
-          (not (string.eq const-imm ""))
-          ;; length must be a register/memory operand (never immediate:
-          ;; `cmpq $K, $L` is illegal). A "" operand is loaded into scav-len.
-          (not
-            (be_operand.compiler-backend-string-prefix-at?
-              fold-length-operand
-              "$"
-              0)))
-          ;; GAP6d: constant index -- `cmpq $K, len; ja ok`, no index mov.
-          (if (not (string.eq fold-length-operand ""))
-            (Ok
-              (compiler-backend-bounds-check-const-index-asm
-                ""
-                fold-length-operand
-                const-imm
-                call-space
-                ok-symbol
-                plan
-                program-index))
-            (let
-              [length-asm
-                (try
-                  (be_operand.compiler-backend-emit-load-value
-                    assignments
-                    length
-                    (compiler-backend-register-spelling scav-len)
-                    program-index.backend-state))]
-              (Ok
-                (compiler-backend-bounds-check-const-index-asm
-                  length-asm
-                  scav-len
-                  const-imm
-                  call-space
-                  ok-symbol
-                  plan
-                  program-index))))
-          (let
-            [index-asm
-              (try
-                (be_operand.compiler-backend-emit-load-value
-                  assignments
-                  index
-                  (compiler-backend-register-spelling index-operand)
-                  program-index.backend-state))]
-            [length-operand : String
-              (compiler-backend-bounds-length-operand
-                assignments
-                length
-                program-index.backend-state)]
-            (if (not (string.eq length-operand ""))
-              (Ok
-                (compiler-backend-bounds-check-asm
-                  index-asm
-                  ""
-                  length-operand
-                  index-operand
-                  call-space
-                  ok-symbol
-                  plan
-                  program-index))
-              (let
-                [length-asm
-                  (try
-                    (be_operand.compiler-backend-emit-load-value
-                      assignments
-                      length
-                      (compiler-backend-register-spelling scav-len)
-                      program-index.backend-state))]
-                (Ok
-                  (compiler-backend-bounds-check-asm
-                    index-asm
-                    length-asm
-                    scav-len
-                    index-operand
-                    call-space
-                    ok-symbol
-                    plan
-                    program-index)))))))
-      (let
-        [length-operand : String
-          (compiler-backend-bounds-length-operand
-            assignments
-            length
-            program-index.backend-state)]
-        (if (not (string.eq length-operand ""))
-          (Ok
-            (compiler-backend-bounds-check-asm
-              ""
-              ""
-              length-operand
-              index-operand
-              call-space
-              ok-symbol
-              plan
-              program-index))
-          (let
-            [length-asm
-              (try
-                (be_operand.compiler-backend-emit-load-value
-                  assignments
-                  length
-                  (compiler-backend-register-spelling scav-len)
-                  program-index.backend-state))]
-            (Ok
-              (compiler-backend-bounds-check-asm
-                ""
-                length-asm
-                scav-len
-                index-operand
-                call-space
-                ok-symbol
-                plan
-                program-index))))))))
+            (compiler-backend-register-spelling scav-len)
+            backend-state)
+          (be_state.ResultCompilerBackend.Ok "")))]
+    [length-operand : String
+      (if (string.eq direct-length-operand "")
+        scav-len
+        direct-length-operand)]
+    (Ok
+      (compiler-backend-bounds-check-asm
+        index-asm
+        length-asm
+        length-operand
+        index-operand
+        constant-index?
+        function
+        ok-label
+        backend-state))))
 
 (define (compiler-backend-cast-scratch
   [dst : i64]

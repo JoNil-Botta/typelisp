@@ -9581,7 +9581,7 @@
               (be_state.compiler-backend-asm-append2 (&mut key) part "\n")))))
       (be_state.compiler-backend-asm-buf-finish (& key)))))
 
-;; The share key for a complete located stub or a lone argument-free abort.
+;; Keep a bare call, a call followed by ud2, and a located row distinct.
 (define (compiler-backend-cold-shared-body
   [v : (& v be_state.CompilerBackendPeepholeLineVec)]
   [j : i64]
@@ -9591,31 +9591,30 @@
   (when
     (and (< (+ call 2) t) (not debug?))
     (return (compiler-backend-cold-located-body v j call t)))
+  (unless (= (compiler-backend-compact-step-live v j t 1) call) (return ""))
   (let
-    [recs : (__tl_dyn-array be_state.CompilerBackendPeepholeLineRecord) v.lines]
-    [live : (__tl_dyn-array i64) v.live]
-    [found : i64 (- 0 1)]
-    [count : i64 0]
-    [k : i64 (+ j 1)]
-    (while (< k t)
-      (when (= (array-ref live k) 1) (set! count (+ count 1)) (set! found k))
-      (set! k (+ k 1)))
-    (if (not (= count 1))
-      ""
-      (let
-        [rec : (& recs be_state.CompilerBackendPeepholeLineRecord)
-          (& (array-ref recs found))]
-        [span : AsmSpan (record-span rec)]
-        [first : i64 (span-first span)]
-        [last : i64 (compiler-backend-cold-line-last span.data first span.end)]
-        (if (and
-          (instruction-record? rec)
-          (>=
-            (compiler-backend-cold-argless-abort-kind
-              (AsmSpan span.data first last))
-            0))
-          (string.substring rec.src first (- last first))
-          "")))))
+    [rec (& (array-ref v.lines call))]
+    [span (record-span rec)]
+    (unless
+      (and
+        (instruction-record? rec)
+        (>= (compiler-backend-cold-argless-abort-kind span) 0))
+      (return ""))
+    (let
+      [first (span-first span)]
+      [last (compiler-backend-cold-line-last span.data first span.end)]
+      [key (string.substring rec.src first (- last first))]
+      [next (compiler-backend-compact-step-live v call t 1)]
+      (cond
+        [(< next 0) key]
+        [(and
+            (not debug?)
+            (= next (- t 1))
+            (compiler-backend-compact-record-eq?
+              (& (array-ref v.lines next))
+              "    ud2"))
+          (str_cat.str-cat key "\nud2")]
+        [else ""]))))
 
 ;; Plan COLD-1 for one group (see above) from the walk's candidates alone: each
 ;; abort call locates its stub by a short walk back to the opening jump and a

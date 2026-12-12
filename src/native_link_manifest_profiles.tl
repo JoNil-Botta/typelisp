@@ -146,6 +146,114 @@
         (ReservedProfile (n.ContentIdentity (cast 1 : u32) sha256)))
       (CustomProfile))))
 
+(define (freestanding-capability [kind : n.CapabilityKind] [windows : bool]) : n.CapabilityRow
+  (let
+    [support : n.CapabilitySupport
+      (match (& kind)
+        [(or (n.ObjectInputs) (n.ArchiveInputs) (n.WholeArchive) (n.Relocations)
+             (n.RuntimeHelpers) (n.OutputRelocatable)
+             (n.OutputFreestandingStatic) (n.OutputArchive))
+          (n.Supported (n.Implemented))]
+        [(or (n.Groups) (n.StaticDynamicPreference))
+          (if windows
+            (n.Unsupported (n.TargetMismatch))
+            (n.Supported (n.Implemented)))]
+        [(n.SystemImports)
+          (if windows
+            (n.Supported (n.Implemented))
+            (n.Unsupported (n.TargetMismatch)))]
+        [_ (n.Unsupported (n.RequiresTargetConsumer))])]
+    [helper : String
+      (match (& support)
+        [(n.Unsupported _) ""]
+        [(n.Supported _)
+          (match (& kind)
+            [(n.SystemImports) "typelisp.windows-system-imports.v1"]
+            [_ "typelisp.runtime.v1"])])]
+    (n.CapabilityRow kind support "typelisp.native-link.capability.v1" helper)))
+
+;; Profile row order is independent of the validation bit indices.
+(define (freestanding-capabilities [windows : bool]) : (__tl_dyn-array
+    n.CapabilityRow)
+  (let
+    [kinds : (Array n.CapabilityKind 35)
+      (array
+        (n.ObjectInputs)
+        (n.ArchiveInputs)
+        (n.SharedInputs)
+        (n.ImportLibraryInputs)
+        (n.LibrarySearch)
+        (n.Groups)
+        (n.WholeArchive)
+        (n.StaticDynamicPreference)
+        (n.DefaultLibraries)
+        (n.Directives)
+        (n.Exports)
+        (n.DefinitionFiles)
+        (n.VersionMaps)
+        (n.Resources)
+        (n.Tls)
+        (n.Ifunc)
+        (n.Constructors)
+        (n.Unwind)
+        (n.Dwarf)
+        (n.CodeView)
+        (n.Relocations)
+        (n.DelayLoad)
+        (n.ExternalArguments)
+        (n.RuntimeHelpers)
+        (n.SystemImports)
+        (n.OutputRelocatable)
+        (n.OutputFreestandingStatic)
+        (n.OutputStatic)
+        (n.OutputStaticPie)
+        (n.OutputPie)
+        (n.OutputArchive)
+        (n.OutputElfDso)
+        (n.OutputPeDll)
+        (n.OutputImportLibrary)
+        (n.OutputDynamic))]
+    [rows (__tl_make-array n.CapabilityRow (array-length kinds))]
+    (for [i (iterator.range 0 (array-length kinds))]
+      (set!
+        (array-ref rows i)
+        (freestanding-capability (array-ref kinds i) windows)))
+    rows))
+
+(define (freestanding-hardening [windows : bool]) : (__tl_dyn-array
+    n.HardeningRow)
+  (let
+    [features : (Array n.HardeningFeature 9)
+      (array
+        (n.PositionIndependent)
+        (n.AddressRandomization)
+        (n.NoExecute)
+        (n.NonExecutableStack)
+        (n.Relro)
+        (n.ControlFlowGuard)
+        (n.Cet)
+        (n.EhContinuation)
+        (n.StackProtector))]
+    [rows (__tl_make-array n.HardeningRow (array-length features))]
+    (for [i (iterator.range 0 (array-length features))]
+      (let
+        [feature (array-ref features i)]
+        [requirement
+          (match (& feature)
+            [(n.AddressRandomization)
+              (if windows
+                (n.Forbidden)
+                (n.Off))]
+            [_ (n.Off)])]
+        (set!
+          (array-ref rows i)
+          (n.HardeningRow
+            feature
+            requirement
+            "typelisp.native-link.hardening.v1"
+            ""))))
+    rows))
+
 (define (freestanding-profile [target : n.NativeTarget]) : n.NativeToolchainProfile
   (let
     [windows : bool
@@ -155,10 +263,6 @@
     [outputs : (__tl_dyn-array n.NativeOutputKind)
       (__tl_make-array n.NativeOutputKind 3)]
     [runtime-identities : (__tl_dyn-array String) (__tl_make-array String 3)]
-    [capabilities : (__tl_dyn-array n.CapabilityRow)
-      (__tl_make-array n.CapabilityRow 35)]
-    [hardening : (__tl_dyn-array n.HardeningRow)
-      (__tl_make-array n.HardeningRow 9)]
     (set! (array-ref outputs 0) (n.Relocatable))
     (set! (array-ref outputs 1) (n.StaticArchive))
     (set! (array-ref outputs 2) (n.FreestandingStaticExecutable))
@@ -169,320 +273,6 @@
       (if windows
         "typelisp.windows-system-imports.v1"
         "typelisp.linux-syscalls.v1"))
-    (set!
-      (array-ref capabilities 0)
-      (n.CapabilityRow
-        (n.ObjectInputs)
-        (n.Supported (n.Implemented))
-        "typelisp.native-link.capability.v1"
-        "typelisp.runtime.v1"))
-    (set!
-      (array-ref capabilities 1)
-      (n.CapabilityRow
-        (n.ArchiveInputs)
-        (n.Supported (n.Implemented))
-        "typelisp.native-link.capability.v1"
-        "typelisp.runtime.v1"))
-    (set!
-      (array-ref capabilities 2)
-      (n.CapabilityRow
-        (n.SharedInputs)
-        (n.Unsupported (n.RequiresTargetConsumer))
-        "typelisp.native-link.capability.v1"
-        ""))
-    (set!
-      (array-ref capabilities 3)
-      (n.CapabilityRow
-        (n.ImportLibraryInputs)
-        (n.Unsupported (n.RequiresTargetConsumer))
-        "typelisp.native-link.capability.v1"
-        ""))
-    (set!
-      (array-ref capabilities 4)
-      (n.CapabilityRow
-        (n.LibrarySearch)
-        (n.Unsupported (n.RequiresTargetConsumer))
-        "typelisp.native-link.capability.v1"
-        ""))
-    (set!
-      (array-ref capabilities 5)
-      (n.CapabilityRow
-        (n.Groups)
-        (if windows
-          (n.Unsupported (n.TargetMismatch))
-          (n.Supported (n.Implemented)))
-        "typelisp.native-link.capability.v1"
-        (if windows
-          ""
-          "typelisp.runtime.v1")))
-    (set!
-      (array-ref capabilities 6)
-      (n.CapabilityRow
-        (n.WholeArchive)
-        (n.Supported (n.Implemented))
-        "typelisp.native-link.capability.v1"
-        "typelisp.runtime.v1"))
-    (set!
-      (array-ref capabilities 7)
-      (n.CapabilityRow
-        (n.StaticDynamicPreference)
-        (if windows
-          (n.Unsupported (n.TargetMismatch))
-          (n.Supported (n.Implemented)))
-        "typelisp.native-link.capability.v1"
-        (if windows
-          ""
-          "typelisp.runtime.v1")))
-    (set!
-      (array-ref capabilities 8)
-      (n.CapabilityRow
-        (n.DefaultLibraries)
-        (n.Unsupported (n.RequiresTargetConsumer))
-        "typelisp.native-link.capability.v1"
-        ""))
-    (set!
-      (array-ref capabilities 9)
-      (n.CapabilityRow
-        (n.Directives)
-        (n.Unsupported (n.RequiresTargetConsumer))
-        "typelisp.native-link.capability.v1"
-        ""))
-    (set!
-      (array-ref capabilities 10)
-      (n.CapabilityRow
-        (n.Exports)
-        (n.Unsupported (n.RequiresTargetConsumer))
-        "typelisp.native-link.capability.v1"
-        ""))
-    (set!
-      (array-ref capabilities 11)
-      (n.CapabilityRow
-        (n.DefinitionFiles)
-        (n.Unsupported (n.RequiresTargetConsumer))
-        "typelisp.native-link.capability.v1"
-        ""))
-    (set!
-      (array-ref capabilities 12)
-      (n.CapabilityRow
-        (n.VersionMaps)
-        (n.Unsupported (n.RequiresTargetConsumer))
-        "typelisp.native-link.capability.v1"
-        ""))
-    (set!
-      (array-ref capabilities 13)
-      (n.CapabilityRow
-        (n.Resources)
-        (n.Unsupported (n.RequiresTargetConsumer))
-        "typelisp.native-link.capability.v1"
-        ""))
-    (set!
-      (array-ref capabilities 14)
-      (n.CapabilityRow
-        (n.Tls)
-        (n.Unsupported (n.RequiresTargetConsumer))
-        "typelisp.native-link.capability.v1"
-        ""))
-    (set!
-      (array-ref capabilities 15)
-      (n.CapabilityRow
-        (n.Ifunc)
-        (n.Unsupported (n.RequiresTargetConsumer))
-        "typelisp.native-link.capability.v1"
-        ""))
-    (set!
-      (array-ref capabilities 16)
-      (n.CapabilityRow
-        (n.Constructors)
-        (n.Unsupported (n.RequiresTargetConsumer))
-        "typelisp.native-link.capability.v1"
-        ""))
-    (set!
-      (array-ref capabilities 17)
-      (n.CapabilityRow
-        (n.Unwind)
-        (n.Unsupported (n.RequiresTargetConsumer))
-        "typelisp.native-link.capability.v1"
-        ""))
-    (set!
-      (array-ref capabilities 18)
-      (n.CapabilityRow
-        (n.Dwarf)
-        (n.Unsupported (n.RequiresTargetConsumer))
-        "typelisp.native-link.capability.v1"
-        ""))
-    (set!
-      (array-ref capabilities 19)
-      (n.CapabilityRow
-        (n.CodeView)
-        (n.Unsupported (n.RequiresTargetConsumer))
-        "typelisp.native-link.capability.v1"
-        ""))
-    (set!
-      (array-ref capabilities 20)
-      (n.CapabilityRow
-        (n.Relocations)
-        (n.Supported (n.Implemented))
-        "typelisp.native-link.capability.v1"
-        "typelisp.runtime.v1"))
-    (set!
-      (array-ref capabilities 21)
-      (n.CapabilityRow
-        (n.DelayLoad)
-        (n.Unsupported (n.RequiresTargetConsumer))
-        "typelisp.native-link.capability.v1"
-        ""))
-    (set!
-      (array-ref capabilities 22)
-      (n.CapabilityRow
-        (n.ExternalArguments)
-        (n.Unsupported (n.RequiresTargetConsumer))
-        "typelisp.native-link.capability.v1"
-        ""))
-    (set!
-      (array-ref capabilities 23)
-      (n.CapabilityRow
-        (n.RuntimeHelpers)
-        (n.Supported (n.Implemented))
-        "typelisp.native-link.capability.v1"
-        "typelisp.runtime.v1"))
-    (set!
-      (array-ref capabilities 24)
-      (n.CapabilityRow
-        (n.SystemImports)
-        (if windows
-          (n.Supported (n.Implemented))
-          (n.Unsupported (n.TargetMismatch)))
-        "typelisp.native-link.capability.v1"
-        (if windows
-          "typelisp.windows-system-imports.v1"
-          "")))
-    (set!
-      (array-ref capabilities 25)
-      (n.CapabilityRow
-        (n.OutputRelocatable)
-        (n.Supported (n.Implemented))
-        "typelisp.native-link.capability.v1"
-        "typelisp.runtime.v1"))
-    (set!
-      (array-ref capabilities 26)
-      (n.CapabilityRow
-        (n.OutputFreestandingStatic)
-        (n.Supported (n.Implemented))
-        "typelisp.native-link.capability.v1"
-        "typelisp.runtime.v1"))
-    (set!
-      (array-ref capabilities 27)
-      (n.CapabilityRow
-        (n.OutputStatic)
-        (n.Unsupported (n.RequiresTargetConsumer))
-        "typelisp.native-link.capability.v1"
-        ""))
-    (set!
-      (array-ref capabilities 28)
-      (n.CapabilityRow
-        (n.OutputStaticPie)
-        (n.Unsupported (n.RequiresTargetConsumer))
-        "typelisp.native-link.capability.v1"
-        ""))
-    (set!
-      (array-ref capabilities 29)
-      (n.CapabilityRow
-        (n.OutputPie)
-        (n.Unsupported (n.RequiresTargetConsumer))
-        "typelisp.native-link.capability.v1"
-        ""))
-    (set!
-      (array-ref capabilities 30)
-      (n.CapabilityRow
-        (n.OutputArchive)
-        (n.Supported (n.Implemented))
-        "typelisp.native-link.capability.v1"
-        "typelisp.runtime.v1"))
-    (set!
-      (array-ref capabilities 31)
-      (n.CapabilityRow
-        (n.OutputElfDso)
-        (n.Unsupported (n.RequiresTargetConsumer))
-        "typelisp.native-link.capability.v1"
-        ""))
-    (set!
-      (array-ref capabilities 32)
-      (n.CapabilityRow
-        (n.OutputPeDll)
-        (n.Unsupported (n.RequiresTargetConsumer))
-        "typelisp.native-link.capability.v1"
-        ""))
-    (set!
-      (array-ref capabilities 33)
-      (n.CapabilityRow
-        (n.OutputImportLibrary)
-        (n.Unsupported (n.RequiresTargetConsumer))
-        "typelisp.native-link.capability.v1"
-        ""))
-    (set!
-      (array-ref capabilities 34)
-      (n.CapabilityRow
-        (n.OutputDynamic)
-        (n.Unsupported (n.RequiresTargetConsumer))
-        "typelisp.native-link.capability.v1"
-        ""))
-    (set!
-      (array-ref hardening 0)
-      (n.HardeningRow
-        (n.PositionIndependent)
-        (n.Off)
-        "typelisp.native-link.hardening.v1"
-        ""))
-    (set!
-      (array-ref hardening 1)
-      (n.HardeningRow
-        (n.AddressRandomization)
-        (if windows
-          (n.Forbidden)
-          (n.Off))
-        "typelisp.native-link.hardening.v1"
-        ""))
-    (set!
-      (array-ref hardening 2)
-      (n.HardeningRow
-        (n.NoExecute)
-        (n.Off)
-        "typelisp.native-link.hardening.v1"
-        ""))
-    (set!
-      (array-ref hardening 3)
-      (n.HardeningRow
-        (n.NonExecutableStack)
-        (n.Off)
-        "typelisp.native-link.hardening.v1"
-        ""))
-    (set!
-      (array-ref hardening 4)
-      (n.HardeningRow (n.Relro) (n.Off) "typelisp.native-link.hardening.v1" ""))
-    (set!
-      (array-ref hardening 5)
-      (n.HardeningRow
-        (n.ControlFlowGuard)
-        (n.Off)
-        "typelisp.native-link.hardening.v1"
-        ""))
-    (set!
-      (array-ref hardening 6)
-      (n.HardeningRow (n.Cet) (n.Off) "typelisp.native-link.hardening.v1" ""))
-    (set!
-      (array-ref hardening 7)
-      (n.HardeningRow
-        (n.EhContinuation)
-        (n.Off)
-        "typelisp.native-link.hardening.v1"
-        ""))
-    (set!
-      (array-ref hardening 8)
-      (n.HardeningRow
-        (n.StackProtector)
-        (n.Off)
-        "typelisp.native-link.hardening.v1"
-        ""))
     (n.NativeToolchainProfile
       n.profile-schema-version
       (cast 0 : u32)
@@ -538,5 +328,5 @@
           (n.ContentBuildId))
         (n.NoPdb)
         true)
-      capabilities
-      hardening)))
+      (freestanding-capabilities windows)
+      (freestanding-hardening windows))))

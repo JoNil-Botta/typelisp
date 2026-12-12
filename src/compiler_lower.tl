@@ -9309,15 +9309,6 @@
       [(MacroExpansion inner _ _) (lower-context-expr-get ctx inner)]
       [_ expr])))
 
-;; `lower-context-expr-get` through a segment-bases token hoisted by a
-;; read-only walk over one pool.
-(define (lower-expr-row [bases : i64] [id : i64]) : ast.AstExpr
-  (let
-    [expr : ast.AstExpr (ast.ast-expr-segment-bases-get bases id)]
-    (match (& expr)
-      [(MacroExpansion inner _ _) (lower-expr-row bases inner)]
-      [_ expr])))
-
 ;; The node `lower-context-expr-get` reads for ID: ID itself, or the generated
 ;; node under its expansion wrappers.
 (define (lower-context-expr-transparent-id [ctx : tc_core.TcContext] [id : i64]) : i64

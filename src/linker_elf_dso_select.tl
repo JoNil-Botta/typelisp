@@ -1268,11 +1268,3 @@
 
 (define (add-member! [members : (&mut object_views.Vec)] [member : ObjectView]) : unit
   (object_views.push-ref! members member))
-
-;: The binding row of `reference` as written, or -1.
-(define (binding-row [selection : (& DsoSelection)] [reference : (& str)]) : i64
-  (for [i (iterator.range 0 selection.bindings.len)]
-    (when
-      (string.eq (& (array-ref selection.bindings.slots i).reference) reference)
-      (return i)))
-  -1)

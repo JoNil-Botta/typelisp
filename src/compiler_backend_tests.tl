@@ -51640,8 +51640,14 @@ entry:
         (ci.intern-compat-state-capture-active))]
     [startup-syms : (__tl_dyn-array String) (__tl_make-array String 1)]
     (set! (array-ref startup-syms 0) "_tl___tl_mod_init_stdlib_format")
-    (be_state.compiler-backend-state-set-archive-runtime! state-archive true)
-    (be_state.compiler-backend-state-set-archive-runtime! state-startup true)
+    (be_state.compiler-backend-state-set-archive-runtime!
+      state-archive
+      true
+      false)
+    (be_state.compiler-backend-state-set-archive-runtime!
+      state-startup
+      true
+      false)
     (be_state.compiler-backend-state-set-startup-init-symbols!
       state-startup
       startup-syms)

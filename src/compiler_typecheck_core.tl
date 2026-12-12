@@ -83635,22 +83635,6 @@
         bound)
       (+ index 1))))
 
-(define (tc-let-binding-list-add-bound-names-at
-  [bindings : (& bindings ast.AstLetBindingList)]
-  [bound : TcStringList]
-  [index : i64]) : TcStringList
-  (if (>= index (ast.ast-let-binding-list-len bindings))
-    bound
-    (match (ast.ast-let-binding-list-get
-      bindings
-      index
-      (ast.ast-let-binding-fallback))
-      [(Binding name _ _)
-        (tc-let-binding-list-add-bound-names-at
-          bindings
-          (tc-string-list-add bound (tc-env-key-name-text name))
-          (+ index 1))])))
-
 (define (tc-let-binding-list-add-bound-name-ids-at
   [bindings : (& bindings ast.AstLetBindingList)]
   [bound : TcNameIdList]
@@ -83685,22 +83669,6 @@
           (tc-name-id-list-add
             bound
             (tc-lookup-binder-storage-lifetime-alias env name))
-          (+ index 1))])))
-
-(define (tc-resource-binding-list-add-bound-names-at
-  [bindings : (& bindings ast.AstResourceBindingList)]
-  [bound : TcStringList]
-  [index : i64]) : TcStringList
-  (if (>= index (ast.ast-resource-binding-list-len bindings))
-    bound
-    (match (ast.ast-resource-binding-list-get
-      bindings
-      index
-      (ast.ast-resource-binding-fallback))
-      [(Binding name _ _ _)
-        (tc-resource-binding-list-add-bound-names-at
-          bindings
-          (tc-string-list-add bound (tc-env-key-name-text name))
           (+ index 1))])))
 
 (define (tc-resource-binding-list-add-bound-name-ids-at

@@ -5220,16 +5220,6 @@
     true
     backend-state))
 
-(define (compiler-backend-emit-load-memory
-  [type-segment-bases : i64]
-  [addr : String]
-  [ty : compiler_ast_types.AstType]) : String
-  (compiler-backend-emit-load-memory-to-reg
-    type-segment-bases
-    addr
-    (& ty)
-    "%rax"))
-
 (define (compiler-backend-emit-load-float-memory
   [addr : (& addr str)]
   [reg : (& reg str)]

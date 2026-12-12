@@ -16506,17 +16506,6 @@
         (load_i64_i64_map.insert-ref! cache path-id owned-id)
         owned-id)]))
 
-(define (compiler-load-param-type-list-into
-  [params : (& params ast.AstParamList)]
-  [index : i64]
-  [out : (&mut out ast.AstTypeList)]) : unit
-  (unless
-    (>= index (ast.ast-param-list-len params))
-    (match (ast.ast-param-list-get params index (ast.ast-param-fallback))
-      [(Param _ ty _)
-        (ast.ast-type-list-push out (ast.ast-node-pool-reader-type-push (& ty)))])
-    (compiler-load-param-type-list-into params (+ index 1) out)))
-
 (define (compiler-load-package-tlci-path
   [profile : pkg_profile.PackageProfile]
   [manifest-dir : String]

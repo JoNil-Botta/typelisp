@@ -645,6 +645,11 @@
 (define (linux-stdlib-archive
   [cfg : (& cfg RunnerConfig)]
   [asm-text : (& asm-text str)]) : String
+  (unless
+    (and
+      (string.contains asm-text " tl_oom_abort\n")
+      (not (string.contains asm-text "\ntl_oom_abort:\n")))
+    (return ""))
   (let
     [sysroot : String
       (match (env.get "TYPELISP_SYSROOT")
@@ -654,29 +659,14 @@
     [from-sysroot : String (fs.path-join (& sysroot) (& rel))]
     [from-compiler : String
       (fs.path-join (& (util.path-dirname (& cfg.compiler))) (& rel))]
-    [archive : String
-      (cond
-        [(string.eq (& sysroot) "none") ""]
-        [(and
-            (> (string.string-length (& sysroot)) 0)
-            (util.is-regular-file? (& from-sysroot)))
-          from-sysroot]
-        [(util.is-regular-file? (& from-compiler)) from-compiler]
-        [else ""])]
-    (if (or
-      (= (string.string-length (& archive)) 0)
-      (string.contains asm-text "\ntl_oom_abort:\n"))
-      ""
-      (if (or
-        (string.contains asm-text "tl_oom_abort")
-        (string.contains asm-text "tl_region_abort")
-        (string.contains asm-text "tl_oob_abort")
-        (string.contains asm-text "tl_c_fn_null_abort")
-        (string.contains asm-text "tl_panic_at")
-        (string.contains asm-text "_tl_stdlib_")
-        (string.contains asm-text "_tl___tl_mod_init_stdlib_"))
-        archive
-        ""))))
+    (cond
+      [(string.eq (& sysroot) "none") ""]
+      [(and
+          (not (string.eq (& sysroot) ""))
+          (util.is-regular-file? (& from-sysroot)))
+        from-sysroot]
+      [(util.is-regular-file? (& from-compiler)) from-compiler]
+      [else ""])))
 
 (define (do-assemble!
   [cfg : (& cfg RunnerConfig)]

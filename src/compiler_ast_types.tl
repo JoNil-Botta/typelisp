@@ -10141,12 +10141,6 @@
 (define (ast-expr-return [inner : i64]) : i64
   (ast-node-push (Return inner)))
 
-(define (ast-expr-ptr-to-int [ptr : i64]) : i64
-  (ast-node-push (PtrToInt ptr)))
-
-(define (ast-expr-string-data [value : i64]) : i64
-  (ast-node-push (StringData value)))
-
 ;; Show SPAN as the source view of NODE in the pool at CELL and return the row
 ;; that carries it. NODE keeps the view when it already shows SPAN, or when it
 ;; is the newest row and has no provenance of its own yet (SPAN becomes its own

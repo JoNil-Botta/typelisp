@@ -31935,11 +31935,25 @@
   [label : String]
   [bound : String]
   [body : String]) : i64
+  (opt-gvn-loop-loads
+    label
+    bound
+    body
+    "cond=%0:bool, array=%1:(__tl_dyn-array i64), n=%2:i64"
+    (opt_i64_i64_map.with-capacity 1)))
+
+(define (opt-gvn-loop-loads
+  [label : String]
+  [bound : String]
+  [body : String]
+  [params : String]
+  [calls : opt_i64_i64_map.Map]) : i64
   (let
     [out : ir.CompilerIrBlockList
-      (opt-gvn-blocks
-        (ast.ast-node-pool-reader-type-segment-bases)
-        (irt.params "cond=%0:bool, array=%1:(__tl_dyn-array i64), n=%2:i64")
+      (opt-t22-run
+        (irt.params params)
+        calls
+        (opt.opt-global-cell-summary-empty)
         (irt.blocks
           (str_cat.str-cat
             "entry:
@@ -32011,6 +32025,55 @@
     (opt-gvn-loop-exit-loads "exit" "%4" "%7 = call grow(%1) : i64")
     1
     "a call in the loop that may reallocate the array keeps the exit's read"))
+
+(test
+  gvn-loop-exit-summarized-header-write
+  (let
+    [params "cond=%0:bool, array=%1:(&mut a (__tl_dyn-array i64)), n=%2:i64"]
+    [functions
+      (match (irt.program
+        "function @resize(array=%0:(&mut a (__tl_dyn-array i64))) -> i64 vars 2 {
+         entry:
+           %1 = gep %0, 1 : i64
+           store_ptr %1, 0 : i64
+           return 0
+         }
+         function @length_of(array=%0:(&mut a (__tl_dyn-array i64))) -> i64 vars 3 {
+         entry:
+           %1 = gep %0, 1 : i64
+           %2 = load %1 : i64
+           return %2
+         }")
+        [(Program _ functions _ _) functions])]
+    [calls
+      (opt-call-memory-build
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (& functions)
+        8)]
+    (test.assert-true
+      (opt-call-memory-summary-is? (& calls) (opt-test-symbol "resize") 1)
+      "resize writes only its first argument")
+    (test.assert-true
+      (opt-call-memory-summary-is? (& calls) (opt-test-symbol "length_of") 0)
+      "length_of writes nothing")
+    (test.assert-i64-eq
+      (opt-gvn-loop-loads
+        "exit"
+        "%4"
+        "%7 = call resize(%1) : i64"
+        (string.copy (& params))
+        (opt_i64_i64_map.clone-map (& calls)))
+      1
+      "a summarized length write invalidates the entry load")
+    (test.assert-i64-eq
+      (opt-gvn-loop-loads
+        "exit"
+        "%4"
+        "%7 = call length_of(%1) : i64"
+        params
+        calls)
+      0
+      "a summarized read preserves the entry load")))
 
 (test
   gvn-loop-body-does-not-inherit-across-back-edge

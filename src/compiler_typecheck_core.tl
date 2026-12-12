@@ -142069,6 +142069,14 @@
             ast.ty-node-pool-segment-bases))]
       [replay : bool
         (and enabled (= (array-ref sidecar revision-slot) revision))]
+      ;; Replay skips the recursive predicate that normally binds the job's
+      ;; cache. The next layer classifies new signatures using that binding.
+      (when
+        replay
+        (tc-type-resolution-cache-bind!
+          state
+          revision
+          ast.ty-node-pool-segment-bases))
       (while (< read-index count)
         (let
           [name-id : i64 (array-ref sidecar (+ capacity 1 read-index))]

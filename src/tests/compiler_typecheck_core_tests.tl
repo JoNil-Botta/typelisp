@@ -11938,6 +11938,88 @@
 (cfg
   test
   (test
+    splice-resolution-rebinds-before-new-layer
+    (let
+      [saved : ast.AstPoolSelection (ast.ast-pool-selection-save)]
+      [a : ast.AstNodePoolContext
+        (ast.ast-node-pool-context-new-with-capacities 16 16)]
+      [b : ast.AstNodePoolContext
+        (ast.ast-node-pool-context-new-with-capacities 16 16)]
+      [_install : unit
+        (unsafe
+          (ast.ast-node-pool-context-install! a))]
+      [job : tc_core.TcJobState (tc_core.tc-job-state-new)]
+      [ctx : tc_core.TcContext
+        (tc_core.tc-context-new-with-source-names-and-job-state
+          (ast.ast-program (ast.ast-decl-list-new))
+          (csym.compiler-symbols-empty)
+          (csym.compiler-registries-empty)
+          ""
+          cbi.compiler-builtin-id-fix-empty
+          a
+          (ci.intern-source-name-session-capture-active-handle)
+          job)]
+      [child : i64 (ast.ty-node-push (& (Var (ci.intern "Later"))))]
+      [peer : i64 (ast.ast-node-pool-context-type-push b (I64))]
+      [splice : ast.AstDeclList
+        (tc-module-carry-test-decls
+          a
+          "(define (next-binding) : Later (Later 1))")]
+      [name : i64 (ci.intern "next-binding")]
+      [env : tc_core.TcTypeEnv
+        (tc_core.tc-env-with-cache
+          (tc_core.tc-bind-id
+            (tc_core.tc-empty-env-with-job-state job)
+            (ci.intern "prior-binding")
+            (tc_core.tc-fn0 (Var (ci.intern "Waiting")))))]
+      (test.assert-i64-eq child peer "overlap numeric ids")
+      (tc_core.tc-top-env-resolution-inputs-changed!)
+      (tc_core.tc-top-env-reresolve-caches! ctx env)
+      (unsafe
+        (ast.ast-node-pool-context-install! b))
+      (test.assert-true
+        (match (tc_core.tc-resolve-type ctx (Array peer 3))
+          [(Array id _) (= id peer)]
+          [_ false])
+        "concrete in temporary pool")
+      (unsafe
+        (ast.ast-node-pool-context-install! a))
+      (tc_core.tc-top-env-resolution-inputs-changed!)
+      (let
+        [next : tc_core.TcTypeEnv
+          (match (tc_core.tc-extend-top-env-for-splice
+            ctx
+            env
+            (& splice)
+            ""
+            cbi.compiler-builtin-id-fix-empty)
+            [(Ok value) value]
+            [(Err message) (io.panic message)])]
+        [_check : unit
+          (test.assert-true
+            (match (tc_core.tc-lookup-unsafe-key-id next name)
+              [(Ok (Func _ id) _) (= id child)]
+              [_ false])
+            "new function initially uses the shared numeric id")]
+        [known : tc_core.TcContext
+          (tc-checked-nominal-test-context a job "(defstruct Later (x i64))")]
+        (tc_core.tc-nominal-owner-cache-reset-for-job! job)
+        (tc_core.tc-top-env-resolution-inputs-changed!)
+        (tc_core.tc-top-env-reresolve-caches! known next)
+        (test.assert-true
+          (match (tc_core.tc-lookup-unsafe-key-id next name)
+            [(Ok (Func _ id) _)
+              (match (ast.ty-node-get id)
+                [(Struct _) true]
+                [_ false])]
+            [_ false])
+          "new function must resolve Later after restoring A"))
+      (unsafe
+        (ast.ast-pool-selection-restore! saved)))))
+
+(cfg
+  test
+  (test
     splice-resolution-reissued-leaf
     (let
       [saved : ast.AstNodePoolContext

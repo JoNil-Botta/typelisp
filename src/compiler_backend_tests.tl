@@ -26534,7 +26534,7 @@ entry:
       "    movsbq -48(%rbp), %r8\n")
     (compiler-backend-instr-contains?
       (irt.instr "bounds_check %1, %2 message \"bounds_ok\"")
-      "    jae .L_tl_bounds_fail__tl_test\n")))
+      "    jae .L_tl_test_tl_bounds_fail\n")))
 
 (define (compiler-backend-scalar-load-scratch-ok?) : bool
   (and
@@ -29214,7 +29214,7 @@ entry:
 (define (compiler-backend-cmp-mem-bounds-fold-shape-ok?) : bool
   (asm-ok?
     (compiler-backend-cmp-mem-bounds-asm (ir.compiler-ir-instr-seq-empty))
-    (has "    cmpq 8(%r12), %r14\n    jae .L_tl_bounds_fail__tl_test\n")
+    (has "    cmpq 8(%r12), %r14\n    jae .L_tl_test_tl_bounds_fail\n")
     (lacks "    movq 8(%r12)")))
 
 ;; A second use of the loaded length keeps the load: the home register is read
@@ -29240,7 +29240,7 @@ entry:
          bounds_check %7, %6 message \"ok\"")
       (compiler-backend-cmp-mem-fold-assignments)
       8)
-    (has "    cmpq 8(%r12), %r14\n    jae .L_tl_bounds_fail__tl_test\n")
+    (has "    cmpq 8(%r12), %r14\n    jae .L_tl_test_tl_bounds_fail\n")
     (lacks "    movq 8(%r12)")))
 
 ;; M6-B tail: `compare ; branch`. `mem-on-rhs?` puts the loaded value on the
@@ -44084,9 +44084,9 @@ b_keep:
         (not bounds?)
         (asm-has?
           body
-          "    jae .L_tl_bounds_fail_f0\n"
-          "    jbe .L_tl_bounds_fail_f0\n"
-          ".L_tl_bounds_fail_f0:\n    call tl_oob_abort\n"))
+          "    jae .Lf0_tl_bounds_fail\n"
+          "    jbe .Lf0_tl_bounds_fail\n"
+          ".Lf0_tl_bounds_fail:\n    call tl_oob_abort\n"))
       (or
         (not windows?)
         (and

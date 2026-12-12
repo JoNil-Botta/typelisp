@@ -16777,9 +16777,9 @@
           (if constant-index?
             "\n    jbe "
             "\n    jae ")
-          ".L_tl_bounds_fail_"
+          ".L"
           function
-          "\n")))))
+          "_tl_bounds_fail\n")))))
 
 ;; "$K" when the index is an imm32-fitting constant, else "". imm32 is required
 ;; so `cmpq $K, len` is encodable.

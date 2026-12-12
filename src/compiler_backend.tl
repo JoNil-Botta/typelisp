@@ -25396,9 +25396,9 @@
                         function-state
                         be_state.compiler-backend-function-bool-plain-bounds)
                         (str_cat.str-cat
-                          ".L_tl_bounds_fail_"
+                          ".L"
                           label-scope
-                          ":\n"
+                          "_tl_bounds_fail:\n"
                           (be_scalar.compiler-backend-plain-abort-call
                             backend-state
                             "tl_oob_abort"))

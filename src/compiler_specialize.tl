@@ -285,7 +285,7 @@
   (set! records.len 0))
 
 (define (spec-owner-pools [owner : (& owner SpecOwnerContext)]) : ast.AstNodePoolContext
-  (owned_view.compiler-owned-array-element-shared-view owner.pools 0))
+  (array-ref owner.pools 0))
 
 (define (spec-owner-intern-state [owner : (& owner SpecOwnerContext)]) : spec_ci.InternCompatState
   (owned_view.compiler-owned-array-element-shared-view owner.intern-state 0))
@@ -322,16 +322,14 @@
 (define (spec-owner-expr-push
   [owner : (& owner SpecOwnerContext)]
   [node : (& ast.AstExpr)]) : i64
-  (ast.ast-node-pool-context-expr-push
-    (owned_view.compiler-owned-array-element-shared-view owner.pools 0)
-    (owned_view.compiler-owned-reference-shared-view node)))
+  (ast.ast-node-pool-context-expr-push-borrowed
+    (& (array-ref owner.pools 0))
+    node))
 
 (define (spec-owner-type-push
   [owner : (& owner SpecOwnerContext)]
   [node : (& ast.AstType)]) : i64
-  (ast.ast-node-pool-context-type-push
-    (owned_view.compiler-owned-array-element-shared-view owner.pools 0)
-    (deref node)))
+  (ast.ast-type-pool-cell-push! (array-ref owner.pools 0).type-pool node))
 
 (define (spec-owner-ctfe-env
   [owner : (& owner SpecOwnerContext)]
@@ -475,9 +473,7 @@
   [len : i64]) : SpecValueSubst
   (SpecValueSubst
     (unsafe
-      (ptr->int
-        (__tl_array-data
-          (owned_view.compiler-owned-reference-shared-view slots))))
+      (ptr->int (__tl_array-data (deref slots))))
     len))
 
 (define (spec-type-subst-from-slots
@@ -485,9 +481,7 @@
   [len : i64]) : SpecTypeSubst
   (SpecTypeSubst
     (unsafe
-      (ptr->int
-        (__tl_array-data
-          (owned_view.compiler-owned-reference-shared-view slots))))
+      (ptr->int (__tl_array-data (deref slots))))
     len))
 
 (define (spec-value-subst-at [subs : (& subs SpecValueSubst)] [index : i64]) : SpecValueBinding
@@ -1116,7 +1110,7 @@
     index
     (let
       [template : SpecTemplate (spec-array-shared-view templates.slots at)]
-      (match (spec-place-shared-view template)
+      (match (& template)
         [(Item _ module name _ _ _ _)
           (if (>= (spec-template-slot (& index) values next module name) 0)
             (spec-template-index-build
@@ -1776,7 +1770,7 @@
 
 (define (spec-specialized-name-with-owner
   [owner : (& owner SpecOwnerContext)]
-  [name : String]
+  [name : (& str)]
   [values : (& values SpecValueList)]) : String
   (str_cat.str-cat
     (spec-specialized-name-prefix)
@@ -2303,7 +2297,7 @@
 (define (spec-render-specialized-name-with-owner
   [owner : (& owner SpecOwnerContext)]
   [key : SpecStructuralKey]
-  [template-name : String]
+  [template-name : (& str)]
   [values : (& SpecValueList)]) : String
   (let
     [intern-state : spec_ci.InternCompatState (spec-owner-intern-state owner)]
@@ -2344,13 +2338,8 @@
     [intern-state : spec_ci.InternCompatState (spec-owner-intern-state owner)]
     [handle : i64
       (spec_ci.intern-compat-state-generated-symbol-handle (&mut intern-state))]
-    ;; The owner context is shared; its record cell is explicit interior
-    ;; mutability.
-    [records : (__tl_dyn-array SpecGeneratedSymbolRecords)
-      (owned_view.compiler-owned-reference-shared-view
-        (& owner.generated-symbol-records))]
     (spec-generated-symbol-records-push!
-      (&mut (array-ref records 0))
+      (&mut (array-ref owner.generated-symbol-records 0))
       (SpecGeneratedSymbolRecord
         (spec-structural-key-raw key)
         handle
@@ -2366,8 +2355,7 @@
     [intern-state : spec_ci.InternCompatState (spec-owner-intern-state owner)]
     (for [index (iterator.range 0 records.len)]
       (let
-        [record : SpecGeneratedSymbolRecord
-          (spec-array-shared-view records.slots index)]
+        [record (& (array-ref records.slots index))]
         (spec_ci.intern-compat-state-generated-symbol-materialize!
           (&mut intern-state)
           record.handle
@@ -2380,17 +2368,11 @@
 
 (define (spec-materialize-owner-generated-symbols!
   [owner : (&mut owner SpecOwnerContext)]) : unit
-  (let
-    ;; The owner context is shared; its record cell is explicit interior
-    ;; mutability.
-    [records : (__tl_dyn-array SpecGeneratedSymbolRecords)
-      (owned_view.compiler-owned-reference-shared-view
-        (& owner.generated-symbol-records))]
-    (spec-materialize-generated-symbol-records-with-owner!
-      owner
-      (& (array-ref records 0)))
-    (spec-generated-symbol-records-clear! (&mut (array-ref records 0)))
-    unit))
+  (spec-materialize-generated-symbol-records-with-owner!
+    owner
+    (& (array-ref owner.generated-symbol-records 0)))
+  (spec-generated-symbol-records-clear!
+    (&mut (array-ref owner.generated-symbol-records 0))))
 
 (define (gen-registry-empty) : GenRegistry
   (let
@@ -3087,7 +3069,7 @@
           ""
           (str_cat.str-cat
             "generated-decl: duplicate generated key for "
-            (spec-place-shared-view item)
+            (& item)
             " has incompatible payload")))
       (str_cat.str-cat "conflicting generated item: " item))
     (str_cat.str-cat "generated identity: " key)))
@@ -3492,7 +3474,7 @@
 (define (gen-normalize-program-with-paths-and-pools-and-intern-state
   [program : (& ast.AstProgram)]
   [paths : (& ast.AstDeclPathList)]
-  [fallback-path : String]
+  [fallback-path : (& str)]
   [owner : (& owner SpecOwnerContext)]) : ResultGenProgramWithPaths
   (match (owned_view.compiler-owned-reference-shared-view program)
     [(Program decls-box)
@@ -3503,7 +3485,7 @@
           owner
           decls
           (owned_view.compiler-owned-reference-shared-view paths)
-          (& fallback-path)
+          fallback-path
           -1
           (gen-registry-empty)
           (&mut env)
@@ -5830,7 +5812,7 @@
   [owner : (& owner SpecOwnerContext)]
   [decls : ast.AstDeclList]
   [paths : (& ast.AstDeclPathList)]
-  [fallback-path : String]
+  [fallback-path : (& str)]
   [templates : (& templates SpecTemplateEnv)]
   [state : (&mut state SpecState)]) : ResultSpecDeclsWithPaths
   (let
@@ -5885,14 +5867,14 @@
                 (spec-splice-instance-paths
                   (& out-paths)
                   paths
-                  (& fallback-path)
+                  fallback-path
                   (& drop-sources)
                   (& placement)))))
           (set! done true)]
         [(Cons decl rest)
           (let
             [decl-path : String
-              (gen-path-list-head-or (& path-cursor) (& fallback-path))]
+              (gen-path-list-head-or (& path-cursor) fallback-path)]
             [owner-id : i64
               (ast.ast-decl-path-list-owner-id
                 (& path-cursor)
@@ -5971,8 +5953,7 @@
       (spec_id_i64_map.with-capacity (+ (* records.len 2) 16))]
     (for [index (iterator.range 0 records.len)]
       (let
-        [record : SpecGeneratedSymbolRecord
-          (spec-array-shared-view records.slots index)]
+        [record (& (array-ref records.slots index))]
         (spec_id_i64_map.insert-ref!
           (&mut orders)
           record.handle
@@ -6130,7 +6111,7 @@
 (define (compiler-specialize-program-with-paths-and-pools-and-intern-state-and-profile-state
   [program : (& ast.AstProgram)]
   [paths : (& ast.AstDeclPathList)]
-  [fallback-path : String]
+  [fallback-path : (& str)]
   [pools : ast.AstNodePoolContext]
   [intern-state : (& spec_ci.InternCompatState)]
   [profile-state : profile_state.CompilerProfileState]) : ResultSpecProgramWithPaths
@@ -6143,7 +6124,7 @@
     (match (gen-normalize-program-with-paths-and-pools-and-intern-state
       program
       paths
-      (string.copy (& fallback-path))
+      fallback-path
       owner)
       [(Ok normalized normalized-paths)
         (match (& normalized)
@@ -6188,7 +6169,7 @@
 (define (compiler-specialize-program-with-paths-and-pools-and-intern-state
   [program : (& ast.AstProgram)]
   [paths : (& ast.AstDeclPathList)]
-  [fallback-path : String]
+  [fallback-path : (& str)]
   [pools : ast.AstNodePoolContext]
   [intern-state : (& spec_ci.InternCompatState)]) : ResultSpecProgramWithPaths
   (compiler-specialize-program-with-paths-and-pools-and-intern-state-and-profile-state

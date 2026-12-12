@@ -1,24 +1,24 @@
 # Safety corpus cases: #11304 atomic arena with-escape across helpers, containers, transitive/mutual recursion, defdispatch, indirect calls, closures, ambient in-arena, global owners, channels, and with-cleanups.
 # Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
 
-c284_11304_direct_branded_reject|check-fail|tests/safety/c284_11304_direct_branded_reject.tl|-|requires atomic arena user `w` to be joined or released
-c284_11304_direct_bare_reject|check-fail|tests/safety/c284_11304_direct_bare_reject.tl|-|requires atomic arena user `w` to be joined or released
-c284_11304_container_ref_reject|check-fail|tests/safety/c284_11304_container_ref_reject.tl|-|requires atomic arena user `w` to be joined or released
-c284_11304_bare_container_reject|check-fail|tests/safety/c284_11304_bare_container_reject.tl|-|requires atomic arena user `w` to be joined or released
-c284_11304_nested_enum_ref_reject|check-fail|tests/safety/c284_11304_nested_enum_ref_reject.tl|-|requires atomic arena user `w` to be joined or released
-c284_11304_transitive_mutual_rec_reject|check-fail|tests/safety/c284_11304_transitive_mutual_rec_reject.tl|-|requires atomic arena user `w` to be joined or released
-c284_11304_defdispatch_reject|check-fail|tests/safety/c284_11304_defdispatch_reject.tl|-|requires atomic arena user `w` to be joined or released
-c284_11304_indirect_fn_ptr_reject|check-fail|tests/safety/c284_11304_indirect_fn_ptr_reject.tl|-|requires atomic arena user `w` to be joined or released
-c284_11304_closure_capture_reject|check-fail|tests/safety/c284_11304_closure_capture_reject.tl|-|requires atomic arena user `w` to be joined or released
-c284_11304_ambient_in_arena_reject|check-fail|tests/safety/c284_11304_ambient_in_arena_reject.tl|-|requires atomic arena user `w` to be joined or released
-c284_11304_global_owner_reject|check-fail|tests/safety/c284_11304_global_owner_reject.tl|-|requires atomic arena user `w` to be joined or released
-c284_11304_channel_live_reject|check-fail|tests/safety/c284_11304_channel_live_reject.tl|-|cannot prove atomic arena `owner` is released after an owner-tagged value was sent to a channel
-c284_11304_with_cleanup_reject|check-fail|tests/safety/c284_11304_with_cleanup_reject.tl|-|requires atomic arena user `w` to be joined or released
+c284_11304_direct_branded_ok|run-exit|tests/safety/c284_11304_direct_branded_ok.tl|42|-
+c284_11304_direct_bare_ok|run-exit|tests/safety/c284_11304_direct_bare_ok.tl|42|-
+c284_11304_container_ref_ok|run-exit|tests/safety/c284_11304_container_ref_ok.tl|42|-
+c284_11304_bare_container_ok|run-exit|tests/safety/c284_11304_bare_container_ok.tl|42|-
+c284_11304_nested_enum_ref_ok|run-exit|tests/safety/c284_11304_nested_enum_ref_ok.tl|42|-
+c284_11304_transitive_mutual_rec_ok|run-exit|tests/safety/c284_11304_transitive_mutual_rec_ok.tl|42|-
+c284_11304_defdispatch_ok|run-exit|tests/safety/c284_11304_defdispatch_ok.tl|42|-
+c284_11304_indirect_fn_ptr_ok|run-exit|tests/safety/c284_11304_indirect_fn_ptr_ok.tl|42|-
+c284_11304_closure_capture_ok|run-exit|tests/safety/c284_11304_closure_capture_ok.tl|42|-
+c284_11304_ambient_in_arena_ok|run-exit|tests/safety/c284_11304_ambient_in_arena_ok.tl|42|-
+c284_11304_global_owner_ok|run-exit|tests/safety/c284_11304_global_owner_ok.tl|42|-
+c284_11304_channel_live_ok|run-exit|tests/safety/c284_11304_channel_live_ok.tl|42|-
+c284_11304_with_cleanup_ok|run-exit|tests/safety/c284_11304_with_cleanup_ok.tl|42|-
 c284_11304_after_join_ok|run-exit|tests/safety/c284_11304_after_join_ok.tl|42|-
 c284_11304_non_rewinding_live_ok|run-exit|tests/safety/c284_11304_non_rewinding_live_ok.tl|42|-
 c284_11304_lambda_phase_reject|check-fail|tests/safety/c284_11304_lambda_phase_reject.tl|-|the ownership checker does not support a construct
-c284_11304_lambda_immediate_reject|check-fail|tests/safety/c284_11304_lambda_immediate_reject.tl|-|requires atomic arena user `w` to be joined or released
+c284_11304_lambda_immediate_ok|run-exit|tests/safety/c284_11304_lambda_immediate_ok.tl|42|-
 c284_11304_local_scratch_ok|run-exit|tests/safety/c284_11304_local_scratch_ok.tl|42|-
 c284_11304_extern_in_arena_ok|check-ok|tests/safety/c284_11304_extern_in_arena_ok.tl|-|-
-c284_11304_spawn_task_rewind_reject|check-fail|tests/safety/c284_11304_spawn_task_rewind_reject.tl|-|the ownership checker does not support a construct
+c284_11304_spawn_task_rewind_live_ok|run-exit|tests/safety/c284_11304_spawn_task_rewind_live_ok.tl|42|-
 c284_11304_spawn_task_rewind_ok|run-exit|tests/safety/c284_11304_spawn_task_rewind_ok.tl|42|-

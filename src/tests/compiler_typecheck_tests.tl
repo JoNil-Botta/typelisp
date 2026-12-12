@@ -2313,21 +2313,21 @@
                         (set! ok false))
                       (if (=
                         (tc_core.tc-inline-aggregate-layout-field-offset-id
-                          (tc_core.tc-global-shared-view layout)
+                          layout
                           cbi.compiler-builtin-id-fix-tag)
                         0)
                         unit
                         (set! ok false))
                       (if (=
                         (tc_core.tc-inline-aggregate-layout-field-offset-id
-                          (tc_core.tc-global-shared-view layout)
+                          layout
                           cbi.compiler-builtin-id-fix-count)
                         8)
                         unit
                         (set! ok false))
                       (if (=
                         (tc_core.tc-inline-aggregate-layout-field-offset-id
-                          (tc_core.tc-global-shared-view layout)
+                          layout
                           cbi.compiler-builtin-id-fix-flag)
                         16)
                         unit
@@ -2398,7 +2398,7 @@
                         (set! ok false))
                       (if (=
                         (tc_core.tc-inline-aggregate-layout-variant-payload-offset-id
-                          (tc_core.tc-global-shared-view layout)
+                          layout
                           wide-id
                           0)
                         8)
@@ -2406,7 +2406,7 @@
                         (set! ok false))
                       (if (=
                         (tc_core.tc-inline-aggregate-layout-variant-payload-offset-id
-                          (tc_core.tc-global-shared-view layout)
+                          layout
                           wide-id
                           1)
                         16)
@@ -2447,12 +2447,12 @@
                               "f11")
                             (=
                               (tc_core.tc-inline-aggregate-layout-field-offset-id
-                                (tc_core.tc-global-shared-view layout)
+                                layout
                                 first-id)
                               0)
                             (=
                               (tc_core.tc-inline-aggregate-layout-field-offset-id
-                                (tc_core.tc-global-shared-view layout)
+                                layout
                                 (compiler-typecheck-inline-field-id-at fields 8))
                               24)
                             (=

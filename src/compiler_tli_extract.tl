@@ -732,7 +732,6 @@
   ;; indirect union (`count`) or any signature bucket (`count + 2 ..`).
   (routed-indirect (__tl_dyn-array i64))
   (indirect (__tl_dyn-array i64))
-  (with-escape (__tl_dyn-array i64))
   (global-arena (__tl_dyn-array i64))
   (param-arena (__tl_dyn-array i64))
   (impure (__tl_dyn-array i64))
@@ -929,7 +928,6 @@
             spawn-callbacks
             routed-indirect
             indirect
-            (effects.summary! (&mut graph) (tc.tc-escape-rewind-key))
             (effects.summary!
               (&mut arena-graph)
               (tc.tc-arena-store-global-key count))
@@ -1509,10 +1507,7 @@
           tli.tli-fn-spawn-callback)
         (tli-extract-flag
           (tli-extract-spawn-calls-any? (& (array-ref facts.spawn-calls index)))
-          tli.tli-fn-spawn-calls-any)
-        (tli-extract-flag
-          (!= (array-ref facts.with-escape index) 0)
-          tli.tli-fn-with-escape))
+          tli.tli-fn-spawn-calls-any))
       mask
       (tli-extract-finish-vector i64 extra)
       call-set
@@ -1596,10 +1591,7 @@
         (tli-extract-flag
           (or (not known) (!= (array-ref facts.arena-any node) 0))
           tli.tli-fn-arena-calls-any)
-        (tli-extract-flag spawn-calls-any? tli.tli-fn-spawn-calls-any)
-        (tli-extract-flag
-          (tli-extract-node-fact? facts.with-escape indirect)
-          tli.tli-fn-with-escape))
+        (tli-extract-flag spawn-calls-any? tli.tli-fn-spawn-calls-any))
       0
       (__tl_make-array i64 0)
       (if known
@@ -1853,9 +1845,7 @@
                 any-flags
                 (bit-or
                   tli.tli-fn-has-indirect-effects
-                  (bit-or
-                    tli.tli-fn-arena-calls-any
-                    (bit-or tli.tli-fn-spawn-calls-any tli.tli-fn-with-escape))))))
+                  (bit-or tli.tli-fn-arena-calls-any tli.tli-fn-spawn-calls-any)))))
           (let
             [row : tli.TliFnSummary
               (tli-extract-summary
@@ -4322,7 +4312,7 @@
                         generated
                         generated-paths
                         pools
-                        (strings.clone-vec (& stdlib-roots))
+                        (& stdlib-roots)
                         (& source-root)
                         cfgs
                         (intern.intern-compat-state-capture-active))]

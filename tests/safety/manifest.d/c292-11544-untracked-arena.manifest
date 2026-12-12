@@ -1,0 +1,54 @@
+# Safety corpus cases: #11544 only an atomic arena bound by the spawning function can cross to a worker; `with-escape` keeps an atomic arena under any alias; a tracked owner keeps its arena.
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+c292_11544_helper_reject|check-fail|tests/safety/c292_11544_helper_reject.tl|-|ti.spawn cannot capture `s` of type stdlib.arena/Arena; it holds an arena of unknown origin, which may be ordinary or in use here; bind `(arena.make-atomic)` in the function that spawns and capture that binding
+c292_11544_helper_ordinary_alloc_reject|check-fail|tests/safety/c292_11544_helper_ordinary_alloc_reject.tl|-|ti.spawn cannot capture `s` of type stdlib.arena/Arena; it holds an arena of unknown origin, which may be ordinary or in use here; bind `(arena.make-atomic)` in the function that spawns and capture that binding
+c292_11544_field_reject|check-fail|tests/safety/c292_11544_field_reject.tl|-|ti.spawn cannot capture `s` of type Own; it holds an arena of unknown origin, which may be ordinary or in use here; bind `(arena.make-atomic)` in the function that spawns and capture that binding
+c292_11544_nested_field_reject|check-fail|tests/safety/c292_11544_nested_field_reject.tl|-|ti.spawn cannot capture `s` of type Outer; it holds an arena of unknown origin, which may be ordinary or in use here; bind `(arena.make-atomic)` in the function that spawns and capture that binding
+c292_11544_tuple_reject|check-fail|tests/safety/c292_11544_tuple_reject.tl|-|ti.spawn cannot capture `s` of type (Tuple stdlib.arena/Arena i64); it holds an arena of unknown origin, which may be ordinary or in use here; bind `(arena.make-atomic)` in the function that spawns and capture that binding
+c292_11544_enum_payload_reject|check-fail|tests/safety/c292_11544_enum_payload_reject.tl|-|ti.spawn cannot capture `s` of type stdlib.arena/Arena; it holds an arena of unknown origin, which may be ordinary or in use here; bind `(arena.make-atomic)` in the function that spawns and capture that binding
+c292_11544_box_reject|check-fail|tests/safety/c292_11544_box_reject.tl|-|ti.spawn cannot capture `s` of type stdlib.arena/Arena; it holds an arena of unknown origin, which may be ordinary or in use here; bind `(arena.make-atomic)` in the function that spawns and capture that binding
+c292_11544_array_reject|check-fail|tests/safety/c292_11544_array_reject.tl|-|ti.spawn cannot capture `s` of type (Array stdlib.arena/Arena 2); it holds an arena of unknown origin, which may be ordinary or in use here; bind `(arena.make-atomic)` in the function that spawns and capture that binding
+c292_11544_if_result_reject|check-fail|tests/safety/c292_11544_if_result_reject.tl|-|ti.spawn cannot capture `s` of type stdlib.arena/Arena; it holds an arena of unknown origin, which may be ordinary or in use here; bind `(arena.make-atomic)` in the function that spawns and capture that binding
+c292_11544_match_result_reject|check-fail|tests/safety/c292_11544_match_result_reject.tl|-|ti.spawn cannot capture `s` of type stdlib.arena/Arena; it holds an arena of unknown origin, which may be ordinary or in use here; bind `(arena.make-atomic)` in the function that spawns and capture that binding
+c292_11544_reference_param_reject|check-fail|tests/safety/c292_11544_reference_param_reject.tl|-|ti.spawn cannot capture `s` of type stdlib.arena/Arena; it holds an arena of unknown origin, which may be ordinary or in use here; bind `(arena.make-atomic)` in the function that spawns and capture that binding
+c292_11544_struct_param_reject|check-fail|tests/safety/c292_11544_struct_param_reject.tl|-|ti.spawn cannot capture `s` of type Own; it holds an arena of unknown origin, which may be ordinary or in use here; bind `(arena.make-atomic)` in the function that spawns and capture that binding
+c292_11544_erased_rebind_reject|check-fail|tests/safety/c292_11544_erased_rebind_reject.tl|-|ti.spawn cannot capture `s` of type stdlib.arena/Arena; it holds an arena of unknown origin, which may be ordinary or in use here; bind `(arena.make-atomic)` in the function that spawns and capture that binding
+c292_11544_current_reject|check-fail|tests/safety/c292_11544_current_reject.tl|-|ti.spawn cannot capture `s` of type stdlib.arena/Arena; it holds an arena of unknown origin, which may be ordinary or in use here; bind `(arena.make-atomic)` in the function that spawns and capture that binding
+c292_11544_set_local_reject|check-fail|tests/safety/c292_11544_set_local_reject.tl|-|ti.spawn cannot capture `s` of type stdlib.arena/Arena; it holds an arena of unknown origin, which may be ordinary or in use here; bind `(arena.make-atomic)` in the function that spawns and capture that binding
+c292_11544_shadowed_owner_reject|check-fail|tests/safety/c292_11544_shadowed_owner_reject.tl|-|ti.spawn cannot capture `s` of type stdlib.arena/Arena; it holds an arena of unknown origin, which may be ordinary or in use here; bind `(arena.make-atomic)` in the function that spawns and capture that binding
+c292_11544_nested_spawn_reject|check-fail|tests/safety/c292_11544_nested_spawn_reject.tl|-|ti.spawn cannot capture `s` of type stdlib.arena/Arena; it holds an arena of unknown origin, which may be ordinary or in use here; bind `(arena.make-atomic)` in the function that spawns and capture that binding
+c292_11544_generic_struct_reject|check-fail|tests/safety/c292_11544_generic_struct_reject.tl|-|it holds an arena of unknown origin
+c292_11544_spawner_rewind_reject|check-fail|tests/safety/c292_11544_spawner_rewind_reject.tl|-|ti.spawn cannot capture `s` of type Own; it holds an arena of unknown origin, which may be ordinary or in use here; bind `(arena.make-atomic)` in the function that spawns and capture that binding
+c292_11544_worker_alias_rewind_ok|run-exit|tests/safety/c292_11544_worker_alias_rewind_ok.tl|42|-
+c292_11544_worker_struct_alias_rewind_ok|run-exit|tests/safety/c292_11544_worker_struct_alias_rewind_ok.tl|42|-
+c292_11544_spawner_alias_rewind_ok|run-exit|tests/safety/c292_11544_spawner_alias_rewind_ok.tl|42|-
+c292_11544_owner_set_reject|check-fail|tests/safety/c292_11544_owner_set_reject.tl|-|an arena owner can only be assigned a direct `(arena.make)` or `(arena.make-atomic)` call of its own kind
+c292_11544_ordinary_owner_set_reject|check-fail|tests/safety/c292_11544_ordinary_owner_set_reject.tl|-|an arena owner can only be assigned a direct `(arena.make)` or `(arena.make-atomic)` call of its own kind
+c292_11544_owner_mut_borrow_reject|check-fail|tests/safety/c292_11544_owner_mut_borrow_reject.tl|-|cannot borrow a bare-annotated arena owner mutably
+c292_11544_use_after_join_ok|run-exit|tests/safety/c292_11544_use_after_join_ok.tl|42|-
+c292_11544_alloc_only_ok|run-exit|tests/safety/c292_11544_alloc_only_ok.tl|42|-
+c292_11544_worker_own_arena_ok|run-exit|tests/safety/c292_11544_worker_own_arena_ok.tl|42|-
+c292_11544_nested_spawn_ok|run-exit|tests/safety/c292_11544_nested_spawn_ok.tl|42|-
+c292_11544_owner_set_ok|run-exit|tests/safety/c292_11544_owner_set_ok.tl|42|-
+c292_11544_region_alias_ok|run-exit|tests/safety/c292_11544_region_alias_ok.tl|42|-
+c292_11544_returned_owner_ok|run-exit|tests/safety/c292_11544_returned_owner_ok.tl|42|-
+c292_11544_two_workers_ok|run-exit|tests/safety/c292_11544_two_workers_ok.tl|42|-
+c292_11544_global_alias_ok|run-exit|tests/safety/c292_11544_global_alias_ok.tl|42|-
+c292_11544_ambient_alias_ok|run-exit|tests/safety/c292_11544_ambient_alias_ok.tl|42|-
+c292_11544_forged_brand_reject|check-fail|tests/safety/c292_11544_forged_brand_reject.tl|-|scoped-region and lifetime-parameterized values cannot cross thread boundaries
+c292_11544_forged_brand_value_reject|check-fail|tests/safety/c292_11544_forged_brand_value_reject.tl|-|scoped-region and lifetime-parameterized values cannot cross thread boundaries
+c292_11544_phase_before_spawn_reject|check-fail|tests/safety/c292_11544_phase_before_spawn_reject.tl|-|it holds an arena of unknown origin
+c292_11544_phase_helper_reject|check-fail|tests/safety/c292_11544_phase_helper_reject.tl|-|error[E0212]: typecheck: arena.rewind-safe! requires a direct arena phase token
+c292_11544_phase_struct_reject|check-fail|tests/safety/c292_11544_phase_struct_reject.tl|-|error[E0212]: typecheck: arena.rewind-safe! requires a direct arena phase token
+c292_11544_phase_closure_reject|check-fail|tests/safety/c292_11544_phase_closure_reject.tl|-|cannot end an arena reached through `ph`, which the closure captures
+c292_11544_task_lambda_phase_reject|check-fail|tests/safety/c292_11544_task_lambda_phase_reject.tl|-|a spawned worker cannot rewind an arena it captures
+c292_11544_task_own_phase_ok|run-exit|tests/safety/c292_11544_task_own_phase_ok.tl|42|-
+c292_11544_spawner_rewind_second_live_reject|check-fail|tests/safety/c292_11544_spawner_rewind_second_live_reject.tl|-|requires atomic arena user `w2` to be joined or released before invalidating `owner`
+c292_11544_spawner_rewind_boxed_handle_reject|check-fail|tests/safety/c292_11544_spawner_rewind_boxed_handle_reject.tl|-|is released while an unjoined thread handle may still use it
+c292_11544_spawner_destroy_second_live_reject|check-fail|tests/safety/c292_11544_spawner_destroy_second_live_reject.tl|-|requires atomic arena user `w2` to be joined or released before invalidating `owner`
+c292_11544_spawner_destroy_boxed_handle_reject|check-fail|tests/safety/c292_11544_spawner_destroy_boxed_handle_reject.tl|-|is released while an unjoined thread handle may still use it
+c292_11544_both_threads_ok|run-exit|tests/safety/c292_11544_both_threads_ok.tl|42|-
+c292_11544_nested_ok|run-exit|tests/safety/c292_11544_nested_ok.tl|42|-
+c292_11544_rewind_marks_ok|run-exit|tests/safety/c292_11544_rewind_marks_ok.tl|42|-
+c292_11544_atomic_rewind_comparison_ok|run-exit|tests/safety/c292_11544_atomic_rewind_comparison_ok.tl|42|-

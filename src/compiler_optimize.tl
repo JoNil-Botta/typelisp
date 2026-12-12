@@ -12929,7 +12929,7 @@
 (define (opt-def-counts-blocks!
   [defs : (&mut defs (__tl_dyn-array i64))]
   [blocks : (& ir.CompilerIrBlockList)]) : unit
-  (opt-blocks-visit blocks opt-def-counts-instr! defs))
+  (opt-blocks-walk borrowed-instr visit _ blocks opt-def-counts-instr! defs))
 
 (define (opt-def-counts-instr!
   [defs : (&mut defs (__tl_dyn-array i64))]
@@ -92893,33 +92893,6 @@
 ;; operand. Non-address uses, non-SIB element scales, and multi-source
 ;; bases/indices stay untouched. Verifier-gated with fallback like the other
 ;; whole-function rewrites.
-;; One defining instruction per var (instruction destinations only; the
-;; caller seeds params): a var with exactly one source has a single,
-;; unchanging value wherever its def dominates, so an address derived from it
-;; is the same at every use.
-;; Def counts per var.
-(define (opt-gep-split-defs-blocks!
-  [blocks : (& blocks (Slice ir.CompilerIrBlock))]
-  [counts : (&mut counts (__tl_dyn-array i64))]) : unit
-  (for [bi (iterator.range 0 (array-length blocks))]
-    (match (& (array-ref blocks bi))
-      [(Block _ instrs)
-        (for [index
-          (iterator.range 0 (ir.compiler-ir-instr-seq-count (& instrs)))]
-          (match (opt-instr-def-var
-            (ir.compiler-ir-instr-seq-borrow instrs index))
-            [(Some dst)
-              (set! (array-ref counts dst) (+ (array-ref counts dst) 1))]
-            [(None) unit]))])))
-
-(define (opt-gep-split-seed-params!
-  [params : (& ir.CompilerIrParamSeq)]
-  [counts : (&mut counts (__tl_dyn-array i64))]) : unit
-  (for [position (iterator.range 0 params.len)]
-    (match (ir.compiler-ir-param-seq-borrow params position)
-      [(Param _ _ var)
-        (set! (array-ref counts var) (+ (array-ref counts var) 1))])))
-
 (define (opt-gep-const-bytes
   [type-segment-bases : i64]
   [count : i64]
@@ -93431,8 +93404,8 @@
             (&mut chainuses))]
         [_defs : unit
           (begin
-            (opt-gep-split-seed-params! (& params) (&mut defs))
-            (opt-gep-split-defs-blocks! block-view (&mut defs)))]
+            (opt-def-counts-params! (&mut defs) (& params))
+            (opt-def-counts-blocks! (&mut defs) (& blocks)))]
         [any? : bool
           (opt-gep-split-candidates!
             (&mut cands)
@@ -93485,6 +93458,229 @@
             (match (opt-verify-post "gep_split" (opt-verify-function (& next)))
               [(Ok) next]
               [(Err _) func]))))]))
+
+;; Split indexed records after the last GVN and DCE, once only live
+;; uses remain and GVN cannot merge the addresses again. For a common
+;; SIB scale S dividing the stride K and every field displacement D,
+;;   base + i*K + D = base + (i*(K/S) + D/S)*S   (mod 2^64).
+;; This holds even when D reaches into another record. Only the address
+;; changes form, so each original access stays behind its bounds checks.
+;; Keep the product at its definition. A fresh Add/Gep at the access lets
+;; displacement folding and single-use memory fusion absorb both operations.
+(defstruct OptGepField
+  ;; Indexed GEPs save base/index, fields save base/disp, and a product
+  ;; saves its input/stride. Only a selected root and its product get scale.
+  (base i64)
+  (index i64)
+  (stride i64)
+  (disp i64)
+  (direct i64)
+  (fields i64)
+  (alignment i64)
+  (scale i64)
+  (exposed? bool))
+
+(define (opt-gep-field-candidate? [ins : ir.CompilerIrInstrSeq]) : bool
+  (for [i (iterator.range 1 ins.len)]
+    (match (& (array-ref ins.slots i))
+      [(Gep _ (Var _) (Var off) (U8))
+        (match (& (array-ref ins.slots (- i 1)))
+          [(BinOp d (Mul) (Var _) (I64 k) (I64))
+            (when (and (= d off) (> k 1)) (return true))]
+          [_ unit])]
+      [_ unit]))
+  false)
+
+(define (opt-gep-field-note!
+  [type-segment-bases : i64]
+  [plan : (&mut plan (__tl_dyn-array OptGepField))]
+  [ins : ir.CompilerIrInstrSeq]) : unit
+  (for [i (iterator.range 0 ins.len)]
+    (match (& (array-ref ins.slots i))
+      [(AddrOf d src _)
+        (set! (array-ref plan src).exposed? true)
+        (set! (array-ref plan d).exposed? true)]
+      [(BinOp d (Mul) (Var x) (I64 k) (I64))
+        (set! (array-ref plan d).stride k)
+        (set! (array-ref plan d).base x)]
+      [(Gep d (Var base) (Var idx) (U8))
+        (set! (array-ref plan d).base base)
+        (set! (array-ref plan d).index idx)
+        (set! (array-ref plan d).alignment 8)]
+      [(Gep d (Var base) (I64 n) ty)
+        (when
+          (and (> n 0) (> (opt-aggregate-split-gep-stride ty) 0))
+          (match (opt-gep-const-bytes type-segment-bases n ty)
+            [(Some bytes)
+              ;; Foldable element and byte displacements must both be < 2^24.
+              (when
+                (< bytes 16777216)
+                (set! (array-ref plan d).base base)
+                (set! (array-ref plan d).disp bytes))]
+            [(No) unit]))]
+      [(or (Load _ (Var a) ty) (StorePtr (Var a) _ ty))
+        (when
+          (opt-global-obj-scalar-type? ty)
+          (set! (array-ref plan a).direct (+ (array-ref plan a).direct 1)))]
+      [_ unit])))
+
+(define (opt-gep-field-plan!
+  [plan : (&mut plan (__tl_dyn-array OptGepField))]
+  [uses : (& (__tl_dyn-array i64))]
+  [defs : (& (__tl_dyn-array i64))]) : bool
+  (let
+    [found false]
+    ;; Each field pointer must die at one ordinary scalar access. Count only
+    ;; address operands, so even storing a pointer through itself vetoes it.
+    (for [v (iterator.range 0 (array-length plan))]
+      (let
+        [p (& (array-ref plan v))]
+        (when
+          (and
+            (> p.disp 0)
+            (= p.direct 1)
+            (= (array-ref uses v) 1)
+            (not p.exposed?)
+            (> (array-ref plan p.base).alignment 0))
+          (let
+            [base p.base]
+            [disp p.disp]
+            [root (&mut (array-ref plan base))]
+            (set! root.fields (+ root.fields 1))
+            (set! root.alignment (bit-or root.alignment disp))))))
+    (for [v (iterator.range 0 (array-length plan))]
+      (let
+        [p (& (array-ref plan v))]
+        ;; A direct access anchors the split. Fields alone can extend two
+        ;; live ranges over a long region of unrelated operations.
+        (when
+          (and
+            (> p.fields 0)
+            (> p.direct 0)
+            ;; Keep a dying base dead for a lone pair of accesses. Otherwise
+            ;; both base and index would replace one live record pointer.
+            (or (> (array-ref uses p.base) 1) (> (array-ref uses v) 2))
+            (= (+ p.direct p.fields) (array-ref uses v))
+            (= (array-ref uses p.index) 1)
+            (= (array-ref defs p.base) 1)
+            (not p.exposed?)
+            (not (array-ref plan p.base).exposed?))
+          (let
+            [m (& (array-ref plan p.index))]
+            (when
+              (and
+                (> m.stride 1)
+                (= (array-ref defs m.base) 1)
+                (not m.exposed?)
+                (not (array-ref plan m.base).exposed?))
+              ;; Low bit of (8 | K | D...) is the largest common SIB scale.
+              (let
+                [idx p.index]
+                [bits (bit-or p.alignment m.stride)]
+                [scale (bit-and bits (neg bits))]
+                ;; A byte scale leaves the entire multiply in the index.
+                (when
+                  (> scale 1)
+                  (set! (array-ref plan idx).scale scale)
+                  (set! (array-ref plan v).scale scale)
+                  (set! found true))))))))
+    found))
+
+(define (opt-gep-field-seq
+  [plan : (& (__tl_dyn-array OptGepField))]
+  [cell : (&mut (__tl_dyn-array i64))]
+  [ins : ir.CompilerIrInstrSeq]) : ir.CompilerIrInstrSeq
+  (let
+    [out (ir.compiler-ir-instr-builder-with-capacity ins.len)]
+    (for [i (iterator.range 0 ins.len)]
+      (let
+        [instr (ir.compiler-ir-instr-seq-ref ins i)]
+        (match (& instr)
+          [(BinOp d (Mul) x (I64 k) (I64))
+            (let
+              [s (array-ref plan d).scale]
+              (when
+                (> s 0)
+                (ir.compiler-ir-instr-builder-push!
+                  (&mut out)
+                  (BinOp d (Mul) x (I64 (/ k s)) (I64)))
+                (continue)))]
+          [(Gep d _ _ _)
+            (let
+              [p (& (array-ref plan d))]
+              (when
+                (or
+                  (> p.scale 0)
+                  (and (> p.disp 0) (> (array-ref plan p.base).scale 0)))
+                (continue)))]
+          [(or (Load _ (Var a) _) (StorePtr (Var a) _ _))
+            (let
+              [p (& (array-ref plan a))]
+              [r
+                (&
+                  (array-ref
+                    plan
+                    (if (> p.disp 0)
+                      p.base
+                      a)))]
+              [s r.scale]
+              (when
+                (> s 0)
+                (let
+                  [ptr (opt-bce-version-alloc-var cell)]
+                  [idx r.index]
+                  [ty : ast.AstType
+                    (cond [(= s 8) (I64)] [(= s 4) (I32)] [else (I16)])]
+                  (when
+                    (> p.disp 0)
+                    (set! idx (opt-bce-version-alloc-var cell))
+                    (ir.compiler-ir-instr-builder-push!
+                      (&mut out)
+                      (BinOp idx (Add) (Var r.index) (I64 (/ p.disp s)) (I64))))
+                  (ir.compiler-ir-instr-builder-push!
+                    (&mut out)
+                    (Gep ptr (Var r.base) (Var idx) ty))
+                  (ir.compiler-ir-instr-builder-push!
+                    (&mut out)
+                    (match (& instr)
+                      [(Load dst _ t) (ir.CompilerIrInstr.Load dst (Var ptr) t)]
+                      [(StorePtr _ value t)
+                        (ir.CompilerIrInstr.StorePtr (Var ptr) value t)]
+                      [_ instr]))
+                  (continue))))]
+          [_ unit])
+        (ir.compiler-ir-instr-builder-push! (&mut out) instr)))
+    (ir.compiler-ir-instr-builder-to-seq out)))
+
+(define (opt-gep-field-rewrite [bases : i64] [func : ir.CompilerIrFunction]) : OptLateRewriteResult
+  (match (& func)
+    [(Function _ params _ frame blocks _ _)
+      (unless
+        (opt-blocks-any-seq? blocks opt-gep-field-candidate?)
+        (return (Result func false)))
+      (let
+        [defs (__tl_make-array i64 frame)]
+        (opt-def-counts-params! (&mut defs) params)
+        (opt-def-counts-blocks! (&mut defs) blocks)
+        (for [d (& defs)]
+          (when (> (deref d) 1) (return (Result func false))))
+        (let
+          [plan (__tl_make-array OptGepField frame)]
+          [uses (opt-collect-blocks-uses-array frame blocks)]
+          (opt-blocks-visit-seq blocks opt-gep-field-note! bases (&mut plan))
+          (unless
+            (opt-gep-field-plan! (&mut plan) (& uses) (& defs))
+            (return (Result func false)))
+          (let
+            [cell (__tl_make-array i64 1)]
+            [_init (set! (array-ref cell 0) frame)]
+            [out
+              (opt-blocks-map-seq blocks opt-gep-field-seq (& plan) (&mut cell))]
+            [next
+              (opt-function-with-frame-blocks (& func) (array-ref cell 0) out)]
+            (Result
+              (compiler-opt-debug-observe-function bases "gep_fields" next)
+              true))))]))
 
 ;; Sink a compare whose only block-local use is the block's final Branch to
 ;; the instruction right before that Branch. The backend fuses a
@@ -94975,7 +95171,7 @@
           ;; copied compare can read; the seeding walk is shared with gep-split.
           [_defs : unit
             (begin
-              (opt-gep-split-seed-params! (& params) (&mut defs))
+              (opt-def-counts-params! (&mut defs) (& params))
               (opt-cmp-dup-scan-blocks!
                 blocks
                 (&mut defs)
@@ -108376,14 +108572,18 @@
   (offsets (__tl_dyn-array i64))
   (targets opt_dense_i64_vec.Vec))
 
+;; Sites of one caller are contiguous in the census walk. Keep the largest
+;; group so duplicate pricing can account for the per-caller block budget.
+(defstruct OptInlineRefs
+  (total i64)
+  (weighted i64)
+  (caller i64)
+  (here i64)
+  (peak i64))
+
 (defstruct OptInlineCensus
-  ;; All three maps are keyed by OptFunctionIndex dense slots. IR spellings are
-  ;; resolved once at the index boundary and never retained as census keys.
-  (refcount opt_i64_i64_map.Map)
+  (refs (__tl_dyn-array OptInlineRefs))
   (addrtaken opt_i64_i64_map.Map)
-  ;; The same references as `refcount`, each weighted by the loop nesting depth
-  ;; of the block that holds it. See opt-inline-census-depth-weight.
-  (hotcount opt_i64_i64_map.Map)
   (optimize-for-size bool))
 
 (defstruct OptSccResult
@@ -108982,13 +109182,25 @@
     (array-ref opt-inline-census-depth-slots position)
     0))
 
+(define (opt-inline-census-note-ref!
+  [row : (&mut OptInlineRefs)]
+  [caller : i64]
+  [block-index : i64]) : unit
+  (unless (= row.caller caller) (set! row.caller caller) (set! row.here 0))
+  (+= row.here 1)
+  (when (> row.here row.peak) (set! row.peak row.here))
+  (+= row.total 1)
+  (+=
+    row.weighted
+    (opt-inline-census-depth-weight (opt-inline-census-depth-at block-index))))
+
 (define (opt-inline-census-note-instr!
   [index : (& OptFunctionIndex)]
   [blocks : (& ir.CompilerIrBlockList)]
   [block-index : i64]
   [depths-built? : (&mut bool)]
-  [refcounts : (&mut (__tl_dyn-array i64))]
-  [hotcounts : (&mut (__tl_dyn-array i64))]
+  [caller : i64]
+  [refs : (&mut (__tl_dyn-array OptInlineRefs))]
   [addrtakens : (&mut (__tl_dyn-array bool))]
   [uses : (&mut ir.CompilerIrUseList)]
   [instr : (& ir.CompilerIrInstr)]) : unit
@@ -109018,13 +109230,10 @@
             (deref depths-built?)
             (opt-inline-census-depths-build! blocks)
             (set! (deref depths-built?) true))
-          (set! (array-ref refcounts slot) (+ (array-ref refcounts slot) 1))
-          (set!
-            (array-ref hotcounts slot)
-            (+
-              (array-ref hotcounts slot)
-              (opt-inline-census-depth-weight
-                (opt-inline-census-depth-at block-index))))]
+          (opt-inline-census-note-ref!
+            (&mut (array-ref refs slot))
+            caller
+            block-index)]
         [(None) unit]))))
 
 ;; `position` is the block's index in this function's block order, the same
@@ -109038,12 +109247,9 @@
     [capacity : i64 (opt-function-index-capacity count)]
     [census : OptInlineCensus
       (OptInlineCensus
-        (opt_i64_i64_map.with-capacity capacity)
-        (opt_i64_i64_map.with-capacity capacity)
+        (__tl_make-array OptInlineRefs count)
         (opt_i64_i64_map.with-capacity capacity)
         false)]
-    [refcounts : (__tl_dyn-array i64) (__tl_make-array i64 count)]
-    [hotcounts : (__tl_dyn-array i64) (__tl_make-array i64 count)]
     [addrtakens : (__tl_dyn-array bool) (__tl_make-array bool count)]
     [uses : ir.CompilerIrUseList (ir.compiler-ir-use-list-new)]
     (for [i (iterator.range 0 functions.len)]
@@ -109062,21 +109268,12 @@
                           blocks
                           b
                           (&mut depths-built?)
-                          (&mut refcounts)
-                          (&mut hotcounts)
+                          i
+                          (&mut census.refs)
                           (&mut addrtakens)
                           (&mut uses)
                           (ir.compiler-ir-instr-seq-borrow instrs ii)))]))]))]))
     (for [slot (iterator.range 0 count)]
-      (let
-        [rc : i64 (array-ref refcounts slot)]
-        (when
-          (> rc 0)
-          (opt_i64_i64_map.insert-ref! (&mut census.refcount) slot rc)
-          (opt_i64_i64_map.insert-ref!
-            (&mut census.hotcount)
-            slot
-            (array-ref hotcounts slot))))
       (when
         (array-ref addrtakens slot)
         (opt_i64_i64_map.insert-ref! (&mut census.addrtaken) slot 1)))
@@ -109085,7 +109282,7 @@
 (define (opt-inline-census-refcount-slot
   [census : (& census OptInlineCensus)]
   [slot : i64]) : i64
-  (opt_i64_i64_map.get-value-or (& census.refcount) slot 0))
+  (array-ref census.refs slot).total)
 
 (define (opt-inline-census-refcount
   [index : (& index OptFunctionIndex)]
@@ -109100,7 +109297,7 @@
 (define (opt-inline-census-hot-refcount-slot
   [census : (& census OptInlineCensus)]
   [slot : i64]) : i64
-  (opt_i64_i64_map.get-value-or (& census.hotcount) slot 0))
+  (array-ref census.refs slot).weighted)
 
 (define (opt-inline-census-hot-refcount
   [index : (& index OptFunctionIndex)]
@@ -113013,7 +113210,6 @@
 ;; rewrite storage once that storage is released. The next walk reinstalls
 ;; them (opt-inline-caller-facts-install!) before reading any of them.
 (define (opt-inline-caller-walk-unpublish!) : unit
-  (opt-inline-checked-unpublish-strings!)
   (opt-inline-checked-literal-table-reset!)
   (set!
     (array-ref opt-inline-caller-facts-blocks 0)
@@ -116351,26 +116547,12 @@
 (define (opt-inline-checked-literal-max) : i64
   32)
 
-(define opt-inline-checked-current-literal-strings : (__tl_dyn-array String)
-  (__tl_make-array String 32))
-(define opt-inline-checked-literal-scan-string : (__tl_dyn-array String)
-  (__tl_make-array String 1))
 (define opt-inline-checked-current-literals : (__tl_dyn-array i64)
-  (__tl_make-array i64 64))
+  (__tl_make-array i64 (opt-inline-checked-literal-max)))
 (define opt-inline-checked-current-literal-count : i64
   0)
 (define opt-inline-checked-literal-scan : (__tl_dyn-array i64)
   (__tl_make-array i64 3))
-
-(define (opt-inline-checked-unpublish-strings!) : unit
-  ;; Literal payloads are copied in the caller's scratch phase. Clear every
-  ;; published String before that phase is rewound, including the scan lane.
-  (for [slot (iterator.range 0 (opt-inline-checked-literal-max))]
-    (set! (array-ref opt-inline-checked-current-literal-strings slot) "")
-    (when
-      (= (array-ref opt-inline-checked-current-literals (* 2 slot)) 2)
-      (set! (array-ref opt-inline-checked-current-literals (* 2 slot)) 0)))
-  (set! (array-ref opt-inline-checked-literal-scan-string 0) ""))
 
 ;; Set the definition count, literal flag and value cells. Only this module
 ;; writes them; tests isolate one scan by saving and restoring them here.
@@ -116562,11 +116744,7 @@
   [budget : i64]) : bool
   (when (<= budget 0) (return false))
   (match value
-    [(or (String text) (StrDesc text))
-      (set!
-        (array-ref opt-inline-checked-literal-scan-string 0)
-        (string.copy (& (ir.compiler-ir-payload-text text))))
-      true]
+    [(or (String _) (StrDesc _)) true]
     [(Var target)
       (if (or (< target 0) (>= target table.dense-cap))
         false
@@ -116648,6 +116826,28 @@
             false)]
         [else false]))))
 
+;; Store only scalar cost facts. A sub-word StrDesc (3) carries an immutable
+;; length. Ordinary strings and address-derived literals keep credit kind 2.
+(define (opt-inline-literal-kind [value : (& ir.CompilerIrValue)]) : i64
+  (match value
+    [(I64 _) 1]
+    [(String _) 2]
+    [(StrDesc text)
+      (if (<
+        (ir.compiler-ir-payload-length text)
+        (comptime (size-of (type i64))))
+        3
+        2)]
+    [_ 0]))
+
+(define (opt-inline-checked-scan-move! [value : (& ir.CompilerIrValue)]) : unit
+  (let
+    [kind : i64 (opt-inline-literal-kind value)]
+    (when (> kind 0) (set! (array-ref opt-inline-checked-literal-scan 1) kind))
+    (match value
+      [(I64 k) (set! (array-ref opt-inline-checked-literal-scan 2) k)]
+      [_ unit])))
+
 (define (opt-inline-checked-literal-lookup-indexed!
   [table : (& table OptInlineLiteralTable)]
   [blocks : (& blocks ir.CompilerIrBlockList)]
@@ -116666,17 +116866,7 @@
             (match (ir.compiler-ir-block-seq-borrow seq bi)
               [(Block _ instrs)
                 (match (ir.compiler-ir-instr-seq-borrow instrs ii)
-                  [(Mov _ value _)
-                    (match value
-                      [(I64 k)
-                        (set! (array-ref opt-inline-checked-literal-scan 1) 1)
-                        (set! (array-ref opt-inline-checked-literal-scan 2) k)]
-                      [(or (String text) (StrDesc text))
-                        (set! (array-ref opt-inline-checked-literal-scan 1) 2)
-                        (set!
-                          (array-ref opt-inline-checked-literal-scan-string 0)
-                          (string.copy (& (ir.compiler-ir-payload-text text))))]
-                      [_ unit])]
+                  [(Mov _ value _) (opt-inline-checked-scan-move! (& value))]
                   [(AddrOf _ storage words)
                     (when
                       (opt-inline-checked-addr-of-string-literal-indexed?
@@ -116710,17 +116900,7 @@
                     (array-ref opt-inline-checked-literal-scan 0)
                     (+ (array-ref opt-inline-checked-literal-scan 0) 1))
                   (match (ir.compiler-ir-instr-seq-borrow instrs i)
-                    [(Mov _ value _)
-                      (match value
-                        [(I64 k)
-                          (set! (array-ref opt-inline-checked-literal-scan 1) 1)
-                          (set! (array-ref opt-inline-checked-literal-scan 2) k)]
-                        [(or (String text) (StrDesc text))
-                          (set! (array-ref opt-inline-checked-literal-scan 1) 2)
-                          (set!
-                            (array-ref opt-inline-checked-literal-scan-string 0)
-                            (string.copy (& (ir.compiler-ir-payload-text text))))]
-                        [_ unit])]
+                    [(Mov _ value _) (opt-inline-checked-scan-move! (& value))]
                     [(AddrOf _ storage words)
                       (when
                         (match (& table)
@@ -116745,70 +116925,45 @@
                         [_ unit])]
                     [_ unit])))]))])))
 
-(define (opt-inline-checked-literal-set! [slot : i64] [k : i64]) : i64
-  (set! (array-ref opt-inline-checked-current-literals (* 2 slot)) 1)
-  (set! (array-ref opt-inline-checked-current-literals (+ (* 2 slot) 1)) k)
-  1)
-
-(define (opt-inline-checked-literal-string-set! [slot : i64] [text : String]) : i64
-  (set! (array-ref opt-inline-checked-current-literals (* 2 slot)) 2)
-  (set! (array-ref opt-inline-checked-current-literal-strings slot) text)
-  1)
-
 (define (opt-inline-checked-literal-note!
   [slot : i64]
   [value : (& ir.CompilerIrValue)]) : i64
-  (when
-    (< slot (opt-inline-checked-literal-max))
-    (set! (array-ref opt-inline-checked-current-literals (* 2 slot)) 0))
-  (if (>= slot (opt-inline-checked-literal-max))
-    0
-    (match value
-      [(I64 k) (opt-inline-checked-literal-set! slot k)]
-      [(or (String text) (StrDesc text))
-        (opt-inline-checked-literal-string-set!
-          slot
-          (string.copy (& (ir.compiler-ir-payload-text text))))]
-      [(Var var)
-        (opt-inline-checked-literal-scan-set! 0 0 0)
-        ;; The index and the fallback scan read the same caller body.
-        (opt-inline-checked-literal-table-ensure!
-          (& (array-ref opt-inline-caller-facts-blocks 0)))
-        (match (& (array-ref opt-inline-checked-literal-table 0))
-          [(OptMaybeInlineLiteralTable.Some table)
-            (if (and (>= var 0) (< var table.dense-cap))
-              (opt-inline-checked-literal-lookup-indexed!
-                table
-                (& (array-ref opt-inline-caller-facts-blocks 0))
-                var)
+  (when (>= slot (opt-inline-checked-literal-max)) (return 0))
+  (let
+    [kind : i64
+      (match value
+        [(Var var)
+          (opt-inline-checked-literal-scan-set! 0 0 0)
+          ;; The index and the fallback scan read the same caller body.
+          (opt-inline-checked-literal-table-ensure!
+            (& (array-ref opt-inline-caller-facts-blocks 0)))
+          (match (& (array-ref opt-inline-checked-literal-table 0))
+            [(OptMaybeInlineLiteralTable.Some table)
+              (if (and (>= var 0) (< var table.dense-cap))
+                (opt-inline-checked-literal-lookup-indexed!
+                  table
+                  (& (array-ref opt-inline-caller-facts-blocks 0))
+                  var)
+                (opt-inline-checked-literal-scan-blocks!
+                  (& (array-ref opt-inline-caller-facts-blocks 0))
+                  var))]
+            [_
               (opt-inline-checked-literal-scan-blocks!
                 (& (array-ref opt-inline-caller-facts-blocks 0))
-                var))]
-          [_
-            (opt-inline-checked-literal-scan-blocks!
-              (& (array-ref opt-inline-caller-facts-blocks 0))
-              var)])
-        (cond
-          [(not (= (array-ref opt-inline-checked-literal-scan 0) 1)) 0]
-          [(= (array-ref opt-inline-checked-literal-scan 1) 1)
-            (opt-inline-checked-literal-set!
-              slot
-              (array-ref opt-inline-checked-literal-scan 2))]
-          [(= (array-ref opt-inline-checked-literal-scan 1) 2)
-            (opt-inline-checked-literal-string-set!
-              slot
-              (string.copy
-                (& (array-ref opt-inline-checked-literal-scan-string 0))))]
-          [else 0])]
-      [_ 0])))
-
-(define (opt-inline-checked-clear-literals-from! [index : i64]) : unit
-  (for [i (iterator.range index 64)]
-    (set! (array-ref opt-inline-checked-current-literals i) 0)))
+                var)])
+          (if (= (array-ref opt-inline-checked-literal-scan 0) 1)
+            (array-ref opt-inline-checked-literal-scan 1)
+            0)]
+        [_ (opt-inline-literal-kind value)])]
+    (set! (array-ref opt-inline-checked-current-literals slot) kind)
+    (if (= kind 0)
+      0
+      1)))
 
 (define (opt-inline-checked-record-literals!
   [args : (& args ir.CompilerIrCallArgs)]) : unit
-  (opt-inline-checked-clear-literals-from! 0)
+  (for [i (iterator.range 0 (opt-inline-checked-literal-max))]
+    (set! (array-ref opt-inline-checked-current-literals i) 0))
   (set!
     opt-inline-checked-current-literal-count
     (match args
@@ -116954,6 +117109,9 @@
   (call-carrying? bool)
   (has-alloc? bool))
 
+(define (opt-inline-literal-credit-limit [instrs : i64]) : i64
+  (opt-inline-cost-min 32 (/ instrs 2)))
+
 ;; Bounded local literal-fold credit: uses the callee's frozen parameter-use
 ;; masks and the site's recorded constant arguments. Never runs O2/SCCP.
 (define (opt-inline-static-literal-fold-credit
@@ -116968,8 +117126,7 @@
       [credit : i64 0]
       (for [slot (iterator.range 0 limit)]
         (let
-          [kind : i64
-            (array-ref opt-inline-checked-current-literals (* 2 slot))]
+          [kind : i64 (array-ref opt-inline-checked-current-literals slot)]
           [bit : i64 (shl 1 slot)]
           (cond
             [(= kind 1)
@@ -116979,7 +117136,7 @@
                 [(not (= (bit-and summary.param-arith-mask bit) 0))
                   (+= credit 2)]
                 [else unit])]
-            [(= kind 2)
+            [(>= kind 2)
               (cond
                 [(not (= (bit-and summary.param-str-mask bit) 0))
                   (+= credit 10)]
@@ -116992,7 +117149,7 @@
         (set! credit 2))
       (opt-inline-cost-min
         credit
-        (opt-inline-cost-min 32 (/ summary.instr-count 2))))))
+        (opt-inline-literal-credit-limit summary.instr-count)))))
 
 ;; Static pressure/frame penalty in the same per-execution currency as the ABI
 ;; boundary + literal-fold credit.
@@ -118160,7 +118317,7 @@
   (for [slot
     (iterator.range 0 (opt-inline-cost-min np (opt-inline-checked-literal-max)))]
     (when
-      (= (array-ref opt-inline-checked-current-literals (* 2 slot)) 2)
+      (>= (array-ref opt-inline-checked-current-literals slot) 2)
       (return true)))
   false)
 
@@ -118596,6 +118753,7 @@
     added2))
 
 (defstruct OptInlineStaticPlanState
+  (type-segment-bases i64)
   (func-name i64)
   (caller-blocks i64)
   (caller-np i64)
@@ -118646,6 +118804,108 @@
     c.depth-relaxed?
     c.call-carrying?
     c.has-alloc?))
+
+(define (opt-inline-short-descriptor?
+  [bases : i64]
+  [params : (& ir.CompilerIrParamSeq)]
+  [slot : i64]) : bool
+  (and
+    (>= slot 0)
+    (< slot params.len)
+    (< slot (opt-inline-checked-literal-max))
+    (= (array-ref opt-inline-checked-current-literals slot) 3)
+    (match (ir.compiler-ir-param-seq-borrow params slot)
+      [(Param _ (Ref _ inner) id)
+        (and
+          (= id slot)
+          (match (ast.ast-type-segment-bases-get bases inner)
+            [(Str) true]
+            [_ false]))]
+      [_ false])))
+
+;; Follow the entry branch back to a length comparison. The matching edge
+;; can expose a constant short length and fold a leaf's word loop. This is
+;; only a price estimate. The normal pipeline proves every fold.
+(define (opt-inline-short-length-guard?
+  [bases : i64]
+  [params : (& ir.CompilerIrParamSeq)]
+  [body : (& ir.CompilerIrInstrSeq)]) : bool
+  (when (or (= bases 0) (< body.len 4)) (return false))
+  (let
+    [i : i64 (- body.len 1)]
+    [cond-var : i64
+      (match (ir.compiler-ir-instr-seq-borrow body i)
+        [(Branch (Var v) _ _) v]
+        [_ (return false)])]
+    [a : i64 -1]
+    [b : i64 -1]
+    (while (> i 1)
+      (-= i 1)
+      (let
+        [ins (ir.compiler-ir-instr-seq-borrow body i)]
+        [d : i64 (ir.compiler-ir-instr-dst-or ins -1)]
+        (when (< d 0) (continue))
+        (when
+          (= d cond-var)
+          (match ins
+            [(UnOp _ (Not) (Var v) (Bool)) (set! cond-var v)]
+            [(BinOp _ (or (Eq) (Ne)) lhs rhs (I64))
+              (set! a (opt-reverse-value-var (& lhs)))
+              (set! b (opt-reverse-value-var (& rhs)))
+              (set! cond-var -1)]
+            [_ (return false)])
+          (continue))
+        (unless (or (= d a) (= d b)) (continue))
+        (let
+          [src : i64
+            (match ins
+              [(Mov _ (Var v) (I64)) v]
+              [(Load _ (Var p) (I64))
+                (match (ir.compiler-ir-instr-seq-borrow body (- i 1))
+                  [(Gep ptr (Var v) (I64 1) (I64))
+                    (when
+                      (and
+                        (= p ptr)
+                        (opt-inline-short-descriptor? bases params v))
+                      (return true))]
+                  [_ unit])
+                -1]
+              [_ -1])]
+          (when (= a d) (set! a src))
+          (when (= b d) (set! b src)))))
+    false))
+
+(define (opt-inline-short-predicate?
+  [bases : i64]
+  [callee : (& ir.CompilerIrFunction)]
+  [s : (& OptInlineCalleeSummary)]) : bool
+  (and
+    (< (opt-inline-static-icache-scale) 4)
+    (= s.call-count 0)
+    (= s.max-loop-depth 1)
+    (< s.block-count (opt-inline-cost-block-fuel))
+    (not s.has-alloc?)
+    (not s.has-bounds?)
+    (not s.mutates-param?)
+    (match callee
+      [(Function _ params (Bool) _ (Array seq) _ _)
+        (match (ir.compiler-ir-block-seq-borrow seq 0)
+          [(Block _ body) (opt-inline-short-length-guard? bases params body)])]
+      [_ false])
+    ;; Every call costs an instruction. Bound the whole candidate pool across
+    ;; callee groups before ranking, including sites exposed on a rescan.
+    (<= (opt-inline-caller-facts-instr-count) (opt-inline-checked-max-body))))
+
+;; Bound the busiest caller by the raw blocks it can actually import, even
+;; with literal credit. Groups larger than the site budget pay full price:
+;; ranking visits every candidate before selection enforces that budget.
+(define (opt-inline-predicate-copies [refs : (& OptInlineRefs)] [blocks : i64]) : i64
+  (when (> refs.peak (opt-inline-static-max-caller-sites)) (return refs.total))
+  (+
+    (- refs.total refs.peak)
+    (opt-inline-cost-min
+      refs.peak
+      (/ (opt-inline-static-max-caller-blocks true) blocks))))
 
 (define (opt-inline-static-plan-call!
   [st : (&mut OptInlineStaticPlanState)]
@@ -118864,8 +119124,20 @@
                                   (not summary.acyclic?))
                                   (opt-inline-checked-pos-none)
                                   raw-pos-class)]
+                              [short-guard? : bool
+                                (and
+                                  (> lit-count 0)
+                                  (not tail-site?)
+                                  (= site-depth 0)
+                                  (>=
+                                    frequency
+                                    (opt-inline-census-depth-weight 2))
+                                  (opt-inline-short-predicate?
+                                    st.type-segment-bases
+                                    callee
+                                    (& summary)))]
                               [eff-min-depth : i64
-                                (if hot-d0-admit?
+                                (if (or hot-d0-admit? short-guard?)
                                   0
                                   (opt-inline-checked-effective-min-site-depth
                                     frequency
@@ -118873,8 +119145,11 @@
                                       pos-class)
                                     callee-leaf?))]
                               [lit-credit : i64
-                                (opt-inline-static-literal-fold-credit
-                                  (& summary))]
+                                (if short-guard?
+                                  (opt-inline-literal-credit-limit
+                                    summary.instr-count)
+                                  (opt-inline-static-literal-fold-credit
+                                    (& summary)))]
                               [rescan-cold-large? : bool
                                 (and
                                   (> opt-inline-checked-generation 1)
@@ -118937,7 +119212,11 @@
                                   (not rescan-cold-large?)
                                   (opt-inline-static-site-budget-ok?
                                     (& summary)
-                                    refs
+                                    (if short-guard?
+                                      (opt-inline-predicate-copies
+                                        (& (array-ref inputs.census.refs slot))
+                                        added-blocks)
+                                      refs)
                                     site-depth
                                     frequency
                                     lit-credit
@@ -118960,7 +119239,7 @@
                                   (< st.caller-instrs 0)
                                   (set!
                                     st.caller-instrs
-                                    (opt-inline-multiblock-cost-instrs blocks))
+                                    (opt-inline-caller-facts-instr-count))
                                   (when
                                     (= opt-inline-checked-generation 1)
                                     (set!
@@ -119120,6 +119399,7 @@
 ;; residual eligible sites by static benefit / added-instruction, ranks
 ;; canonically, and selects all sites fitting per-caller budgets.
 (define (opt-inline-static-plan-caller!
+  [type-segment-bases : i64]
   [func-name : i64]
   [caller-params : (& ir.CompilerIrParamSeq)]
   [caller-vars : i64]
@@ -119161,6 +119441,7 @@
     [caller-blocks : i64 (ir.compiler-ir-block-list-count blocks)]
     [st : OptInlineStaticPlanState
       (OptInlineStaticPlanState
+        type-segment-bases
         func-name
         caller-blocks
         (opt-inline-param-count caller-params)
@@ -119931,6 +120212,7 @@
 ;; without running SSA reconstruction yet, so SSA reconstruction runs at most
 ;; once per caller after all generations complete.
 (define (opt-inline-run-static-pass
+  [type-segment-bases : i64]
   [name : i64]
   [params : (& ir.CompilerIrParamSeq)]
   [vars : i64]
@@ -119965,6 +120247,7 @@
       [block-mb : (__tl_dyn-array bool) (__tl_make-array bool caller-blocks)]
       [selected : i64
         (opt-inline-static-plan-caller!
+          type-segment-bases
           name
           params
           vars
@@ -120030,6 +120313,7 @@
         [total-extra : i64 0]
         [rewrote? : bool false]
         (match (opt-inline-run-static-pass
+          type-segment-bases
           name
           (& params)
           cur-vars
@@ -120060,6 +120344,7 @@
               (opt-inline-checked-shape-changed-sites?)))
           (opt-inline-static-generation-begin!)
           (match (opt-inline-run-static-pass
+            type-segment-bases
             name
             (& params)
             cur-vars
@@ -132856,20 +133141,33 @@
                 (opt-merge-apply-globals (& current-globals) (& renames)))))))
       (Merged current-globals current))))
 
-;; --- late (post-prune) function pass ---------------------------------------
-;;
-;; The post-prune total-switch rewrite is a per-function map: it reads no other
-;; function, keeps no state between functions, and observes no intermediate
-;; whole program list. Run as a whole-program traversal it left a complete
-;; generation of rewritten functions, plus its CFG/verify analysis, in the
-;; compiler-entry arena.
-;;
-;; So run it per function instead, inside one reusable scratch arena that is
-;; rewound after every function. Only a function the rewrite actually changed
-;; is deep-cloned back into the enclosing arena; an untouched function is
-;; already owned there, so it is returned as-is and costs nothing. That keeps
-;; the enclosing arena's growth at "the functions this stage rewrote" rather
-;; than "a copy of the whole program".
+;; --- late (post-prune) function passes --------------------------------------
+;; Both rewrites share a per-function scratch region. Skip switch planning
+;; entirely on bodies without a pending terminator, and clone back only once.
+(define (opt-late-switch-pending? [ins : ir.CompilerIrInstrSeq]) : bool
+  (and
+    (> ins.len 0)
+    (match (& (array-ref ins.slots (- ins.len 1)))
+      [(TotalEnumSwitch _ 0 _ _ trap) (= trap (ir.compiler-ir-label-none))]
+      [_ false])))
+
+(define (opt-late-rewrite
+  [type-segment-bases : i64]
+  [func : ir.CompilerIrFunction]) : OptLateRewriteResult
+  (let
+    [blocks (opt-function-blocks (& func))]
+    (match (if (opt-blocks-any-seq? blocks opt-late-switch-pending?)
+      (opt-late-total-switch-function-rewrite type-segment-bases func)
+      (OptLateRewriteResult.Result
+        (compiler-opt-debug-observe-function
+          type-segment-bases
+          "total_switch"
+          func)
+        false))
+      [(Result switched changed?)
+        (match (opt-gep-field-rewrite type-segment-bases switched)
+          [(Result next split?) (Result next (or changed? split?))])])))
+
 (define (opt-late-function-escaping
   [pools : ast.AstNodePoolContext]
   [type-segment-bases : i64]
@@ -132881,10 +133179,10 @@
       (arena.tl_arena_set scratch))
     (let
       [mark : i64 (arena.tl_region_mark)]
-      (match (opt-late-total-switch-function-rewrite
+      (match (opt-late-rewrite
         type-segment-bases
         (owned_view.compiler-owned-reference-shared-view func))
-        [(Result switched-func changed)
+        [(Result rewritten changed)
           (unsafe
             (arena.tl_arena_set enclosing))
           (let
@@ -132893,7 +133191,7 @@
             ;; An unchanged function never entered the scratch generation.
             [escaped : ir.CompilerIrFunction
               (if changed
-                (ir.compiler-ir-clone-function pools (& switched-func))
+                (ir.compiler-ir-clone-function pools (& rewritten))
                 (owned_view.compiler-owned-reference-shared-view func))]
             [_restore : unit
               (unsafe

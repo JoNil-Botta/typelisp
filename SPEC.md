@@ -7676,7 +7676,11 @@ with `with-arena`. A raw `i64` does not satisfy this requirement.
 The body is a non-empty expression sequence evaluated with that arena as the
 active allocation target. On exit the active arena is switched back, the
 result is copied out, the scratch arena is rewound to its entry mark, and the
-active arena is restored.
+active arena is restored. An atomic arena is not rewound, since other threads
+may allocate in it: what the body allocates there stays until the arena is
+destroyed or explicitly rewound, so a loop over one `arena.make-atomic` arena
+grows it on every pass. Use an `arena.make` arena or `with-scratch` where the
+memory must be reclaimed.
 
 **Clone-out:** the result of `with-escape` and `with-scratch` is copied out by
 ordinary code. When the body's type is Copy and not a function type, the
@@ -7702,12 +7706,12 @@ clone-out is `with-escape`'s. `with-arena` continues to reject region-tagged esc
 clone-out is explicit through `with-escape` for reusable first-class scratch
 arenas and `with-scratch` for one-shot scratch work.
 
-**Scratch body region:** the scratch arena is rewound (`with-escape`) or
-destroyed (`with-scratch`) when the form exits, so the checker checks the body
-under a fresh anonymous region scoped to the form, as it does a `with-arena`
-body. That region is an arena of its own in the sense of arena identity
-above: it ends at every exit of the form, after the clone-out has read the
-body's value, and a body allocation used after that is rejected.
+**Scratch body region:** the checker assigns the body a fresh anonymous
+region scoped to the form, as it does for `with-arena`. This region has its own
+arena identity and ends on every exit after clone-out reads the body's value.
+The checker rejects subsequent use of a body allocation even when
+`with-escape` leaves an atomic arena's storage intact. On exit, `with-escape`
+rewinds an ordinary arena and `with-scratch` destroys its fresh arena.
 Body allocations carry that region, and the region checks reject (E0205)
 a body allocation that would outlive the form: stored into a binding, field or
 container declared outside the body or into a global, captured by a lambda,
@@ -7860,6 +7864,10 @@ Two cases do not move the owner:
 - A closure that captures an atomic owner becomes one of the owner's
   checker-visible users, which its destroy or rewind must see joined or
   released.
+
+A tracked owner keeps its proof only while it holds the arena it was made
+with: `set!` accepts only another direct `arena.make` or `arena.make-atomic`
+call of the same kind, and a bare-annotated owner cannot be borrowed mutably.
 
 **Invalidation effects:** a helper that destroys a branded owner it receives
 declares `(:invalidate r)` on that parameter (section 3.3):
@@ -9933,6 +9941,16 @@ The accepted safe spawn shape is closure based:
   `(& r T)` / `(&mut r T)` values, scoped-region values, ordinary
   first-class arena values, raw pointer-derived ownership claims, mutable
   aliases still live in the parent, and lock/channel guard values.
+- A captured arena must be an atomic owner the spawning function itself binds
+  with `arena.make-atomic` (a branded `(arena.Arena fresh)`, or the
+  bare-annotated local). Any other `arena.Arena` handle is rejected, also
+  inside a struct, enum, tuple, array or `Box`: one a helper, parameter,
+  field, payload or `arena.current` provides may be an ordinary arena. A
+  lifetime of an enclosing signature is no such proof, even when a local
+  atomic owner has its name.
+- A task cannot end an arena it captures: `arena.phase` and
+  `arena.destroy-safe!` on a captured owner are rejected, and a phase token
+  cannot be captured.
 - A worker starts with its own per-thread default arena. It may allocate
   temporary data there, but aggregate results that leave the worker through
   join must already live in a spanning owner or be explicitly cloned/moved
@@ -10424,8 +10442,8 @@ result. The safe source form for this pattern is:
 `with-escape` evaluates the arena expression in the current arena, records
 the enclosing active arena, switches to the scratch arena, marks it,
 evaluates the body, switches back to the enclosing arena, copies the result
-out (clone-out, section 5.16), rewinds the scratch arena to the entry mark, and
-restores the enclosing active arena. The form is intended for
+out (clone-out, section 5.16), rewinds the scratch arena to the entry mark
+unless it is atomic, and restores the enclosing active arena. The form is intended for
 first-class scratch arenas; it is not a lexical lifetime binder, and lexical
 region cleanup remains the job of `with-arena`.
 
@@ -10564,7 +10582,9 @@ shape is "join all users before reset/destroy": `arena.rewind-safe!` and
 `arena.destroy-safe!` accept direct or branded local-place atomic owners only
 after every checker-visible thread user carrying that owner has been consumed by join or
 an equivalent release point, and no live owner-tagged value or borrow
-remains usable after invalidation. The lower-level `arena.rewind` and
+remains usable after invalidation. `with-escape` is no such reset, as it never
+rewinds an atomic arena (section 5.16), so any thread may use it on one under
+any name. The lower-level `arena.rewind` and
 `arena.destroy` helpers remain unsafe-only manual operations. The runtime
 does not make use-after-reset deterministic for unsafe misuse; the no-UB
 guarantee is enforced by rejecting the safe program before lowering.

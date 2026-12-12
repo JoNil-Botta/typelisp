@@ -409,10 +409,12 @@
     (retried-flight "p256_wrong_scheme")
     wire.alert-illegal-parameter))
 
-(define (code-list-is? [data : (& bytes)] [expected : (& str)]) : bool
-  (let
-    [bytes (schedule.hex-bytes expected)]
-    (trust.bytes-equal? data (buf.as-bytes (& bytes)))))
+(cfg
+  test
+  (define (code-list-is? [data : (& bytes)] [expected : (& str)]) : bool
+    (let
+      [bytes (schedule.hex-bytes expected)]
+      (trust.bytes-equal? data (buf.as-bytes (& bytes))))))
 
 ;; The offer names exactly the schemes `tls_client_verify` and `x509_path`
 ;; implement.

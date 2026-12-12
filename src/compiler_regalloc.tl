@@ -38128,26 +38128,6 @@
 ;;     where a value is genuinely live and only redefines register-homed
 ;;     values, so the plan hulls remain valid order witnesses for the
 ;;     unassigned vars admitted here.
-(define (compiler-reg-color-hull-bounds
-  [intervals : CompilerRegIntervalSeq]
-  [starts : (&mut starts (__tl_dyn-array i64))]
-  [ends : (&mut ends (__tl_dyn-array i64))]) : unit
-  (for [index (iterator.range 0 (compiler-reg-interval-seq-count intervals))]
-    (let
-      [interval : CompilerRegInterval
-        (compiler-reg-interval-seq-ref intervals index)]
-      [var : i64 interval.var]
-      [start : i64 interval.start]
-      [end : i64 interval.end]
-      (when
-        (and (>= var 0) (< var (array-length starts)))
-        (if (or (< (array-ref starts var) 0) (< start (array-ref starts var)))
-          (set! (array-ref starts var) start)
-          unit)
-        (if (> end (array-ref ends var))
-          (set! (array-ref ends var) end)
-          unit)))))
-
 (define (compiler-reg-color-group-mov-alias-instr!
   [instr : (& ir.CompilerIrInstr)]
   [alias : (&mut alias (__tl_dyn-array i64))]
@@ -40470,8 +40450,8 @@
             (or (not stack-only?) has-group-vars?)
             (compiler-reg-fill-i64-array (&mut hull-starts) (- 0 1))
             (compiler-reg-fill-i64-array (&mut hull-ends) (- 0 1))
-            (compiler-reg-color-hull-bounds
-              (compiler-reg-global-shared-view intervals)
+            (compiler-reg-color-fill-interval-bounds
+              (& intervals)
               (&mut hull-starts)
               (&mut hull-ends)))]
         [group-eligible : (__tl_dyn-array bool)

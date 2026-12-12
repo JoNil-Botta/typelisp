@@ -229,13 +229,12 @@ g_arr:
     .quad 0
 "]
     [direct
-      (unwrap-object
-        (mir_obj.mir-object-unit-assemble-linux (& unit-out) false))]
+      (unwrap-object (mir_obj.mir-object-unit-assemble (& unit-out) false))]
     [legacy
       (unwrap-object
         (linux_asm.assemble-linux-x64-object (& legacy-text) false))]
     [direct-ar
-      (unwrap-object (mir_obj.mir-object-unit-assemble-linux (& unit-out) true))]
+      (unwrap-object (mir_obj.mir-object-unit-assemble (& unit-out) true))]
     [legacy-ar
       (unwrap-object (linux_asm.assemble-linux-x64-object (& legacy-text) true))]
     (test.assert-true
@@ -317,14 +316,12 @@ g_arr:
     .quad 0
 "]
     [direct
-      (unwrap-object
-        (mir_obj.mir-object-unit-assemble-windows (& unit-out) false))]
+      (unwrap-object (mir_obj.mir-object-unit-assemble (& unit-out) false))]
     [legacy
       (unwrap-object
         (windows_asm.assemble-windows-x64-object (& legacy-text) false))]
     [direct-ar
-      (unwrap-object
-        (mir_obj.mir-object-unit-assemble-windows (& unit-out) true))]
+      (unwrap-object (mir_obj.mir-object-unit-assemble (& unit-out) true))]
     [legacy-ar
       (unwrap-object
         (windows_asm.assemble-windows-x64-object (& legacy-text) true))]
@@ -391,8 +388,7 @@ pub_bss:
     .zero 32
 "]
       [direct
-        (unwrap-object
-          (mir_obj.mir-object-unit-assemble-linux (& elf-unit) true))]
+        (unwrap-object (mir_obj.mir-object-unit-assemble (& elf-unit) true))]
       [legacy
         (unwrap-object
           (linux_asm.assemble-linux-x64-object (& elf-legacy) true))]
@@ -447,8 +443,7 @@ pub_bss:
     .zero 32
 "]
       [direct
-        (unwrap-object
-          (mir_obj.mir-object-unit-assemble-windows (& coff-unit) true))]
+        (unwrap-object (mir_obj.mir-object-unit-assemble (& coff-unit) true))]
       [legacy
         (unwrap-object
           (windows_asm.assemble-windows-x64-object (& coff-legacy) true))]
@@ -544,11 +539,9 @@ entry_fn:
     [pruned-unit (build-prune-test-unit true)]
     [kept-unit (build-prune-test-unit false)]
     [pruned-obj
-      (unwrap-object
-        (mir_obj.mir-object-unit-assemble-linux (& pruned-unit) false))]
+      (unwrap-object (mir_obj.mir-object-unit-assemble (& pruned-unit) false))]
     [kept-obj
-      (unwrap-object
-        (mir_obj.mir-object-unit-assemble-linux (& kept-unit) false))]
+      (unwrap-object (mir_obj.mir-object-unit-assemble (& kept-unit) false))]
     [elf-bytes
       (buf.to-array (buf.from-string (string.copy (& pruned-obj.bytes))))]
     [req
@@ -841,7 +834,7 @@ entry_fn:
           (mir_obj.mir-data-sink-finish sink (text_buf.empty))))]
     [lin-mir (build-fn false false)]
     [lin-obj
-      (unwrap-object (mir_obj.mir-object-unit-assemble-linux (& lin-mir) false))]
+      (unwrap-object (mir_obj.mir-object-unit-assemble (& lin-mir) false))]
     [lin-ref-asm
       ".text\n.globl mir_caller\n.type mir_caller,@function\nmir_caller:\n    pushq %rbx\n    subq $40, %rsp\n    call ext_callee\n    incq %rax\n    decq %rax\n    addq $40, %rsp\n    popq %rbx\n    jmp ext_tail\n.size mir_caller, .-mir_caller\n"]
     [lin-ref
@@ -849,8 +842,7 @@ entry_fn:
         (linux_asm.assemble-linux-x64-object (& lin-ref-asm) false))]
     [win-sm (build-fn true false)]
     [win-sm-obj
-      (unwrap-object
-        (mir_obj.mir-object-unit-assemble-windows (& win-sm) false))]
+      (unwrap-object (mir_obj.mir-object-unit-assemble (& win-sm) false))]
     [win-sm-ref-asm
       ".text\n.globl mir_caller\n.seh_proc mir_caller\nmir_caller:\n    pushq %rbx\n    .seh_pushreg %rbx\n    subq $40, %rsp\n    .seh_stackalloc 40\n    .seh_endprologue\n    call ext_callee\n    incq %rax\n    decq %rax\n    addq $40, %rsp\n    popq %rbx\n    jmp ext_tail\n    .seh_endproc\n"]
     [win-sm-ref
@@ -858,8 +850,7 @@ entry_fn:
         (windows_asm.assemble-windows-x64-object (& win-sm-ref-asm) false))]
     [win-big (build-fn true true)]
     [win-big-obj
-      (unwrap-object
-        (mir_obj.mir-object-unit-assemble-windows (& win-big) false))]
+      (unwrap-object (mir_obj.mir-object-unit-assemble (& win-big) false))]
     [win-big-ref-asm
       ".text\n.globl mir_caller\n.seh_proc mir_caller\nmir_caller:\n    pushq %rbx\n    .seh_pushreg %rbx\n    movl $4104, %eax\n    call __chkstk\n    subq %rax, %rsp\n    .seh_stackalloc 4104\n    .seh_endprologue\n    call ext_callee\n    incq %rax\n    decq %rax\n    addq $4104, %rsp\n    popq %rbx\n    jmp ext_tail\n    .seh_endproc\n"]
     [win-big-ref
@@ -1023,8 +1014,9 @@ entry_fn:
           (shrink-test-position (& parser.image) "fa")
           (shrink-test-position (& parser.image) "fb"))
         "the folded symbol is defined at its twin's body")
-      (unwrap-object (mir_obj.mir-object-unit-assemble-linux (& ou) false))
-      (unwrap-object (mir_obj.mir-object-unit-assemble-windows (& ou) false))
+      (unwrap-object (mir_obj.mir-object-unit-assemble (& ou) false))
+      (set! ou.coff true)
+      (unwrap-object (mir_obj.mir-object-unit-assemble (& ou) false))
       unit)))
 
 (test
@@ -1100,7 +1092,7 @@ entry_fn:
         ou.fn-tail.len
         0
         "a call with an abort row ends a shared tail")
-      (unwrap-object (mir_obj.mir-object-unit-assemble-linux (& ou) false))
+      (unwrap-object (mir_obj.mir-object-unit-assemble (& ou) false))
       unit)))
 
 ;; `movq %rbx, %rdi`, three `movq off(%rsp), %rax`-style loads from `base`,
@@ -1201,8 +1193,9 @@ entry_fn:
               (+ (array-ref ou.fn-units.slots 3).instr-start 1)).imm
             24
             "the helper reads 8 bytes past the caller's offset"))
-        (unwrap-object (mir_obj.mir-object-unit-assemble-linux (& ou) false))
-        (unwrap-object (mir_obj.mir-object-unit-assemble-windows (& ou) false))
+        (unwrap-object (mir_obj.mir-object-unit-assemble (& ou) false))
+        (set! ou.coff true)
+        (unwrap-object (mir_obj.mir-object-unit-assemble (& ou) false))
         unit))))
 
 (test
@@ -1272,7 +1265,7 @@ entry_fn:
             (array-ref ou.fn-tail.slots 8)
             -3
             "cold and size-mode tails still share"))
-        (unwrap-object (mir_obj.mir-object-unit-assemble-linux (& ou) false))
+        (unwrap-object (mir_obj.mir-object-unit-assemble (& ou) false))
         unit))))
 
 (test
@@ -1327,5 +1320,5 @@ entry_fn:
         (array-ref ou.fn-tail.slots long)
         (- -2 (array-ref ou.fn-units.slots 2).instr-start)
         "fb's 24-byte body jumps into fa's")
-      (unwrap-object (mir_obj.mir-object-unit-assemble-linux (& ou) false))
+      (unwrap-object (mir_obj.mir-object-unit-assemble (& ou) false))
       unit)))

@@ -10,6 +10,7 @@
 (import compiler_linux_asm_resolve as resolve)
 (import compiler_linux_asm_symbols as sym)
 (import compiler_object_layout as layout)
+(import compiler_x64_mir_object as mir_obj)
 (import tlci_core)
 
 (defstruct CompilerTlciNativeLayout
@@ -77,19 +78,15 @@
     [else -1]))
 
 (define (compiler-tlci-native-assemble
-  [source : (& str)]
-  [windows-target : bool]) : ResultCompilerTlciNativeAssembly
+  [object-unit : (& mir_obj.MirObjectUnit)]) : ResultCompilerTlciNativeAssembly
   (let
-    [parser
-      (if windows-target
-        (reader.new-windows-reader)
-        (reader.new-reader))]
-    (try (reader.parse-final! (&mut parser) source))
+    [parser (mir_obj.mir-object-new-reader object-unit)]
+    (try (mir_obj.mir-object-populate-reader! (&mut parser) object-unit))
     ;; Win64 prologues call the runtime stack probe. In a mapped image the
     ;; probe lives in text so it needs no host callback slot.
     (when
       (and
-        windows-target
+        object-unit.coff
         (>= (sym.lookup (& parser.image.table) "__chkstk") 0)
         (not (reader.defined? (& parser) "__chkstk")))
       (try

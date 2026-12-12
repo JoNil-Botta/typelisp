@@ -20,7 +20,7 @@
 (import compiler_lower)
 (import compiler_optimize)
 (import compiler_profile_state as profile_state)
-(import stdlib.text_buf)
+(import compiler_x64_mir_object as mir_obj)
 (import compiler_tlci_native_image)
 (import tlci_core)
 (import compiler_intern as ci)
@@ -7568,12 +7568,12 @@
             (Ok optimized optimized-spans lower-state)])]
       [(Err diag) (Err diag)])))
 
-;; Additive lowering and final-dialect emission share the caller's compiler
-;; session. No process startup or runtime is emitted for a transformer image.
+;; In-session lowering leaves the generated source's pools installed. The
+;; object owns its data and residual assembly past backend scratch release.
 (define (embedded-native-compile-source
   [source : String]
   [windows-target : bool])
-  (:cold) : compiler_tlci_native_image.ResultCompilerTlciNativeAssembly
+  (:cold) : mir_obj.ResultMirObjectEmit
   (let
     [target : be_state.CompilerBackendTarget
       (if windows-target
@@ -7591,9 +7591,9 @@
             (be_state.compiler-backend-state-new
               (ci.intern-compat-state-capture-active))]
           [emitted
-            (compiler_backend.compiler-backend-emit-program-target-with-mode-final-buffer-with-type-segment-bases-and-crt-and-profile-state-backend-state
+            (compiler_backend.compiler-backend-emit-program-mir-object-with-pools-and-crt-and-profile-state-backend-state
               backend-state
-              (ast.ast-node-pool-reader-type-segment-bases)
+              (ast.ast-node-pool-context-capture-active)
               program
               target
               (Scalar)
@@ -7609,12 +7609,7 @@
                 (str_cat.str-cat
                   "assembly emission failed: "
                   (compiler_diagnostic.compiler-diagnostic-render (deref diag))))]
-            [(Ok text)
-              (let
-                [source (text_buf.render text)]
-                (compiler_tlci_native_image.compiler-tlci-native-assemble
-                  (& source)
-                  windows-target))]))])))
+            [(Ok object-unit) (Ok object-unit)]))])))
 
 ;; The source string is the complete transformer input. Callers may capture it
 ;; while source AST pools are live and compile it after those pools are retired.
@@ -7627,7 +7622,11 @@
   [source : String])
   (:cold) : ResultProducerBytes
   (let
-    [assembly (try (embedded-native-compile-source source windows-target))]
+    [object-unit (try (embedded-native-compile-source source windows-target))]
+    [assembly
+      (try
+        (compiler_tlci_native_image.compiler-tlci-native-assemble
+          (& object-unit)))]
     [layout
       (try
         (compiler_tlci_native_image.compiler-tlci-native-layout-image

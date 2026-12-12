@@ -16,6 +16,23 @@ WORK="$ROOT/target/exp/dwarf-params/gate"
 FIXTURES="$ROOT/tests/fixtures/dwarf-parameters"
 mkdir -p "$WORK/sections"
 
+check_return_cfa() {
+    readelf --debug-dump=frames-interp "$1" > "$1.frames"
+    awk -v after="$2" -v ret="$3" -v start="${4-}" '
+        / FDE / {
+            split($NF, bounds, /\.\./)
+            active = ((start == "" || bounds[1] == "pc=" start) &&
+                      bounds[1] <= "pc=" after && "x" ret < "x" bounds[2])
+        }
+        active && $1 ~ /^[0-9a-f]+$/ && length($1) == length(after) {
+            if ("x" $1 <= "x" after) call_ok = ($2 == "rbp+16" && $NF == "c-8")
+            if ("x" $1 > "x" after && "x" $1 < "x" ret && $2 != "rbp+16") early = 1
+            if ($1 == ret) ret_ok = ($2 == "rsp+8" && $NF == "c-8")
+        }
+        END { exit !(call_ok && !early && ret_ok) }
+    ' "$1.frames" || fail "$1 wrong CFA at call return 0x$2 or ret 0x$3"
+}
+
 # The seventh argument lives on the stack. The caller needs its frame pointer
 # through the call and until leave (or the MIR pop), then the entry CFA at ret.
 for level in 1 2; do
@@ -35,19 +52,7 @@ for level in 1 2; do
         }
     ' "$exe.dis" > "$exe.pcs"
     read -r start after ret < "$exe.pcs" || fail "O$level missing framed pick call and return"
-    readelf --debug-dump=frames-interp "$exe" > "$exe.frames"
-    awk -v start="$start" -v after="$after" -v ret="$ret" '
-        / FDE / {
-            split($NF, bounds, /\.\./)
-            active = (bounds[1] == "pc=" start && "x" ret < "x" bounds[2])
-        }
-        active && $1 ~ /^[0-9a-f]+$/ && length($1) == length(start) {
-            if ("x" $1 <= "x" after) call_ok = ($2 == "rbp+16" && $NF == "c-8")
-            if ("x" $1 > "x" after && "x" $1 < "x" ret && $2 != "rbp+16") early = 1
-            if ($1 == ret) ret_ok = ($2 == "rsp+8" && $NF == "c-8")
-        }
-        END { exit !(call_ok && !early && ret_ok) }
-    ' "$exe.frames" || fail "O$level wrong CFA at pick return 0x$after or caller ret 0x$ret"
+    check_return_cfa "$exe" "$after" "$ret" "$start"
     # Stop at entry before recursion, then at the caller's actual ret.
     gdb -nx -q -batch -ex 'tbreak *_tl_retstack_pick' -ex "tbreak *0x$ret" \
         -ex run -ex 'bt 3' -ex continue -ex 'bt 2' "$exe" > "$exe.gdb" 2>&1
@@ -165,7 +170,10 @@ awk '
     env && /DW_AT_location/ { located++ }
     END { exit !(names == 2 && artificial == 1 && located == 1) }
 ' "$WORK/guards.info" || fail "expected one artificial environment and one located source __tl_env parameter"
+# Finish the noncapturing lambda into its unlabelled adapter. Step over
+# mov and pop to inspect the actual ret before it consumes main's address.
 gdb -nx -q -batch \
+    -ex 'set backtrace past-main on' \
     -ex "break 'guards.tl::constant'" \
     -ex 'break __tl_lambda_main_0' \
     -ex 'break __tl_lambda_main_1' \
@@ -173,9 +181,17 @@ gdb -nx -q -batch \
     -ex run -ex 'info args' \
     -ex continue -ex 'info args' \
     -ex continue -ex 'info args' \
+    -ex finish -ex 'set $after = $pc' -ex 'stepi 2' -ex 'x/i $pc' \
+    -ex 'printf "adapter %016lx %016lx\n", $after, $pc' -ex 'bt 3' \
     -ex continue -ex 'info args' -ex next -ex 'info args' \
     -ex continue \
     --args "$WORK/guards" > "$WORK/guards.txt" 2>&1
+grep -Eq '^=> .*:[[:space:]]+retq?[[:space:]]*$' "$WORK/guards.txt" || fail "missing adapter ret"
+awk '/^adapter / { print $2, $3 }' "$WORK/guards.txt" > "$WORK/guards.pcs"
+read -r after ret < "$WORK/guards.pcs" || fail "missing adapter PCs"
+check_return_cfa "$WORK/guards" "$after" "$ret"
+grep -Eq '^#1 .* main \(' "$WORK/guards.txt" || fail "lost main at adapter ret"
+grep -Eq '^#2 .* _tl_start \(' "$WORK/guards.txt" || fail "lost _tl_start at adapter ret"
 grep -Fx '_unused = 712345' "$WORK/guards.txt"
 grep -Fx 'delta = 10' "$WORK/guards.txt"
 grep -Fx '__tl_env = <optimized out>' "$WORK/guards.txt"

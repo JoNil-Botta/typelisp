@@ -28220,13 +28220,8 @@
           vars
           false
           program-index.backend-state)
-        ""
-        ""
-        ;; M-G3 stage 1: adapters go through the same rsp rebase as
-        ;; user functions (their `movq %rbp,%rsp` epilogue ends rsp
-        ;; validity; no frame refs follow it). Stage 2: adapters keep
-        ;; the rbp prologue (fpo=false) -- their raw epilogue resets
-        ;; rsp from rbp and they never home values in %rbp.
+        ;; Adapters rebase frame references but keep the rbp prologue.
+        ;; After the pop, rbp belongs to the caller again.
         (be_peephole.compiler-backend-rsp-rebase
           (str_cat.str-cat
             spills
@@ -28244,19 +28239,18 @@
               program-index)
             "\n"
             (be_operand.compiler-backend-emit-call-space-add call-space)
-            "    movq %rbp, %rsp\n    popq %rbp\n    ret\n"
+            "    movq %rbp, %rsp\n    popq %rbp\n"
             (if (and
               (be_state.compiler-backend-state-debug-info?
                 program-index.backend-state)
               (be_state.compiler-backend-target-elf? target))
-              "    .cfi_endproc\n"
-              "")
+              "    .cfi_def_cfa_register %rsp\n    .cfi_def_cfa_offset 8\n    ret\n    .cfi_endproc\n"
+              "    ret\n")
             (compiler-backend-emit-windows-seh-endproc target)
             "\n")
           frame
           false
-          program-index.backend-state)
-        ""))))
+          program-index.backend-state)))))
 
 ;; Closure entry adapters are emitted functions too: their argument shuffles can
 ;; scavenge and therefore must finish emergency wrapping before their scratch

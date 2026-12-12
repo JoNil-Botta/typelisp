@@ -45,8 +45,7 @@
       (ci.intern-compat-state-intern (&mut b) "driver-state-b/name.two")
       (ci.intern-compat-state-intern (&mut b) "driver-state-b/name.two.five")
       (ci.intern-compat-state-intern (&mut b) "driver-state-b/name.two.nine")
-      (load.compiler-load-session-state-note-persistent-interns!
-        (owned_view.compiler-owned-shared-view session-b))
+      (load.compiler-load-session-state-note-persistent-interns! (& session-b))
       (and
         (= (driver-state-smoke-global-floor-mark) mark-a)
         (= (ci.intern-compat-state-table-id a) (ci.intern-active-table-id))
@@ -62,8 +61,7 @@
       (load.compiler-load-session-state-new)]
     (load.compiler-load-session-state-use-with-intern-state! session-a a)
     (ci.intern "driver-state-a/name.three")
-    (load.compiler-load-session-state-note-persistent-interns!
-      (owned_view.compiler-owned-shared-view session-a))
+    (load.compiler-load-session-state-note-persistent-interns! (& session-a))
     (=
       (load.compiler-load-session-state-intern-floor-value session-a)
       (ci.intern-pool-len))))

@@ -3919,7 +3919,7 @@
   [profile-state : profile_state.CompilerProfileState]) : compiler_load.ResultCompilerLoadWithPaths
   (compiler-driver-profile-note-prelude-source-pipeline! profile-state)
   (match (compiler_load.compiler-load-stdlib-prelude-file-with-roots-cfg
-    (& (compiler_load.compiler-load-runtime-prelude-path-shared-view))
+    (& compiler_load.compiler-load-runtime-prelude-path)
     (sym_i64_env.sym-i64-empty)
     (& stdlib-roots)
     cfgs)
@@ -4146,7 +4146,7 @@
     (let
       [key : compiler_load.CompilerLoadPreludeCacheKey
         (compiler_load.compiler-load-session-state-runtime-prelude-cache-key
-          (owned_view.compiler-owned-reference-shared-view load-state)
+          load-state
           stdlib-roots
           cfgs)]
       (match (compiler-driver-runtime-prelude-cache-lookup-with-state

@@ -1691,31 +1691,30 @@ A by-value memory-class `Struct` or `Enum` parameter arrives as the address of
 the caller's storage, yet SPEC 4.7.2 makes it private callee storage (#7901).
 Only a Copy aggregate's caller can still read its argument after the call: a
 move-only argument's source is moved, so writes to that storage during or
-after the call are unobservable to safe code. `tc-param-storage-resolved?`
-(memory-class and Copy, memoized per nominal name) therefore gates everything
-below. Two copies keep the rule true without copying every parameter:
-- **Callee side.** The move checker seeds each such parameter as the origin of
-  its own storage. `tc-param-storage-note-write` notes the parameter when a
-  field, element or `replace!` write, or a `&mut` borrow, reaches its storage,
-  including through a local that aliases part of it. Each checked body (named
-  function or lambda) records the mask of written parameter positions
-  (`tc-body-param-write-fact`). `lower-bind-source-params` copies exactly those
-  parameters into frame storage on entry; a body with no recorded fact (a
-  synthesized clone helper) copies every one if it writes anything in place
-  (`lower-expr-writes?`). The copy's fresh var lies outside the source
+after the call are unobservable to safe code. Two copies keep the rule true
+without copying every parameter:
+- **Callee side.** Lowering decides from its own walk of the body, not from a
+  checker fact. `lower-function-facts-scan!` collects the written roots: every
+  name mentioned in the place of a writing form (`set!`, a field or element
+  store, `replace!`, an array push or take, `&mut`), or anywhere in a form not
+  known to be write-free. `lower-bind-internal-params-at` asks
+  `lower-param-needs-private-storage?`, which holds for a parameter whose name
+  is a written root and whose type is memory-class and Copy
+  (`tc-param-storage-type?`, memoized per nominal name) or an inline dynamic
+  array; `lower-internal-param-storage` then copies it into frame storage on
+  entry. An incomplete walk (an exhausted budget, an unresolvable dotted name)
+  counts every name as written. The copy's fresh var lies outside the source
   parameter range, so tail calls stop forwarding that parameter; read-only
   callees keep reading, and forwarding, the caller's storage.
 - **Caller side.** An argument is copied before the call when its storage
-  could change while the callee reads it (`lower-call-arg-copy?`, as each
-  argument is lowered): its place is a global value's storage, or
-  `lower-call-args-snapshot-mask` finds that another argument of the same
-  call borrows its local root `&mut` or passes it as a mutable reference. The
-  move check records the local roots each body borrows `&mut`
-  (`tc-body-mut-borrow-scope`), so only those are candidates, and a body that
-  borrows none skips the scan.
-`ptr-addr-of` is not a write here: the compiler's shared-view idiom reads
-through it. Raw-pointer writes into an argument stay the unsafe code's
-obligation.
+  could change while the callee reads it. `lower-argument-snapshot-needed?`
+  covers a later operand that may write it. `lower-call-argument-unstable?`
+  covers the call itself: storage without a root in this activation (a global,
+  a heap place, a dereference, a closure environment, a control-flow join), a
+  body whose raw addresses escape, or a raw view of a written name.
+`ptr-addr-of` writes the names in its place, except inside the pointer operand
+of a `ptr-read`: the compiler's shared-view idiom only reads through it.
+Raw-pointer writes into an argument stay the unsafe code's obligation.
 
 Tail-call selection proves that each effective argument's storage survives
 release of the current frame. Direct and indirect calls use the callee's

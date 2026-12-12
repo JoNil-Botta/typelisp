@@ -1,8 +1,10 @@
 ;; Count LZSS source frames and TLCH catalog envelopes in a linked binary. A
 ;; source frame marked `+` is coded after the embedded stdlib source
 ;; dictionary: the binary's only unmarked frame or, beside other unmarked
-;; compiler payloads such as the explain catalog, the one whose bytes are this
-;; tree's dictionary frame.
+;; compiler payloads such as the explain catalog, the one that decodes to this
+;; tree's dictionary. Compressed bytes cannot identify it, since the compiler
+;; that built this scanner may parse differently from the one that wrote the
+;; binary.
 (import compiler_embedded_stdlib_payload_dictionary as tree_dictionary)
 (import compiler_lzss as lzss)
 (import compiler_embedded_stdlib_tlci_frames as frames)
@@ -356,6 +358,51 @@
           (Invalid error)
           (Valid raw stream (+ start index-size stream)))))))
 
+;; The decoded dictionary among the binary's `unmarked` frames, whose raw
+;; lengths and token starts are `rows`: the only frame, or the only one that
+;; decodes to this tree's dictionary.
+(define (find-dictionary
+  [data : (& (__tl_dyn-array u8))]
+  [rows : (& (__tl_dyn-array u8))]
+  [unmarked : i64]
+  [after-count : i64]) : Tokens
+  (let
+    [none : (__tl_dyn-array u8) (__tl_make-array u8 0)]
+    [dictionary : (__tl_dyn-array u8) (__tl_make-array u8 0)]
+    [found : i64 0]
+    [tree : (__tl_dyn-array u8)
+      (match (lzss.compiler-lzss-decode
+        (& tree_dictionary.payload-dictionary)
+        (& none)
+        1048576)
+        [(lzss.CompilerLzssBytes.Ok bytes) bytes]
+        [(lzss.CompilerLzssBytes.Err message) (return (Invalid message))])]
+    (for [index (iterator.range 0 unmarked)]
+      (match (decode-tokens
+        data
+        (byte_le.read-u64 rows (+ (* index 16) 8))
+        (byte_le.read-u64 rows (* index 16))
+        (& none))
+        [(Invalid error) (return (Invalid error))]
+        [(Valid _ bytes)
+          (when
+            (or
+              (= unmarked 1)
+              (and
+                (= (array-length (& bytes)) (array-length (& tree)))
+                (all? [k (iterator.range 0 (array-length (& tree)))]
+                  (= (array-ref bytes k) (array-ref tree k)))))
+            (+= found 1)
+            (set! dictionary bytes))]))
+    (if (= found 1)
+      (Valid 0 dictionary)
+      (Invalid
+        (format.format
+          "{} frames coded after a dictionary need one dictionary frame, found {} among {} unmarked frames"
+          after-count
+          found
+          unmarked)))))
+
 (define (scan
   [data : (& (__tl_dyn-array u8))]
   [source : bool]
@@ -370,13 +417,11 @@
         (string.string-length (& magic))
         (codec.compiler-embedded-stdlib-tlci-codec-model-start))]
     [cursor : i64 0]
-    ;; The start, end, raw length and token start of every unmarked frame, and
-    ;; the frame start, raw length and token start of every frame coded after
-    ;; the dictionary.
+    ;; The raw length and token start of every unmarked frame, and the frame
+    ;; start, raw length and token start of every frame coded after the
+    ;; dictionary.
     [unmarked : i64 0]
     [plain : byte_buf_core.ByteBufBuilder (byte_buf_core.byte-buf-builder-new)]
-    [dictionary-raw : i64 0]
-    [dictionary-start : i64 -1]
     [after : byte_buf_core.ByteBufBuilder (byte_buf_core.byte-buf-builder-new)]
     [after-count : i64 0]
     (while true
@@ -407,50 +452,17 @@
             (+= totals.tokens tokens)
             (+= totals.static-bytes (- end start))
             (+= unmarked 1)
-            (byte_le.push-u64! (&mut plain) start)
-            (byte_le.push-u64! (&mut plain) end)
             (byte_le.push-u64! (&mut plain) raw)
             (byte_le.push-u64! (&mut plain) (- end tokens))
             (set! cursor end)])))
     (when (= after-count 0) (return ""))
-    (let
-      [rows : (__tl_dyn-array u8)
-        (byte_buf_core.byte-buf-builder-to-array (& plain))]
-      (for [index (iterator.range 0 unmarked)]
-        (let
-          [start : i64 (byte_le.read-u64 (& rows) (* index 32))]
-          [end : i64 (byte_le.read-u64 (& rows) (+ (* index 32) 8))]
-          (when
-            (or
-              (= unmarked 1)
-              (and
-                (=
-                  (- end start)
-                  (array-length tree_dictionary.payload-dictionary))
-                (all? [k (iterator.range 0 (- end start))]
-                  (=
-                    (array-ref data (+ start k))
-                    (array-ref tree_dictionary.payload-dictionary k)))))
-            (set!
-              dictionary-raw
-              (byte_le.read-u64 (& rows) (+ (* index 32) 16)))
-            (set!
-              dictionary-start
-              (byte_le.read-u64 (& rows) (+ (* index 32) 24)))))))
-    (when
-      (< dictionary-start 0)
-      (return
-        (format.format
-          "embedded stdlib LZSS: {} frames coded after a dictionary need one dictionary frame, found {}"
-          after-count
-          unmarked)))
-    (match (decode-tokens
+    (match (find-dictionary
       data
-      dictionary-start
-      dictionary-raw
-      (& (__tl_make-array u8 0)))
+      (& (byte_buf_core.byte-buf-builder-to-array (& plain)))
+      unmarked
+      after-count)
       [(Invalid error)
-        (format.format "embedded stdlib LZSS dictionary: {}" error)]
+        (return (format.format "embedded stdlib LZSS: {}" error))]
       [(Valid _ dictionary)
         (let
           [rows : (__tl_dyn-array u8)
@@ -740,9 +752,38 @@
     [(lzss.CompilerLzssFrame.Ok _ start _) start]
     [(lzss.CompilerLzssFrame.Err message) (fixture-fail message)]))
 
+;; `text` as a frame of literals alone: valid bytes no encoder here writes, as
+;; from a compiler whose parse differs from the one that built this scanner.
+(define (fixture-literal-frame [text : (& str)]) : (__tl_dyn-array u8)
+  (let
+    [size : i64 (string.string-length text)]
+    [tokens : (__tl_dyn-array lzss.CompilerLzssToken)
+      (__tl_make-array lzss.CompilerLzssToken size)]
+    [writer : lzss.CompilerLzssWriter (lzss.compiler-lzss-writer)]
+    (for [k (iterator.range 0 size)]
+      (set!
+        (array-ref tokens k)
+        (lzss.CompilerLzssToken (cast (string.string-ref text k) : i64) 1 0)))
+    (lzss.compiler-lzss-fixed-model-ensure!)
+    (lzss.compiler-lzss-emit
+      text
+      0
+      (& tokens)
+      (& (array-ref lzss.compiler-lzss-fixed-model-cell 0))
+      (&mut writer))
+    (let
+      [header : String
+        (format.format
+          "{}{}\n"
+          (lzss.compiler-lzss-envelope-prefix)
+          (string.int->string size))]
+      (fixture-concat
+        (& (fixture-bytes (& header)))
+        (& (fixture-bytes (& (lzss.compiler-lzss-finish-writer (&mut writer)))))))))
+
 ;; A frame coded after a dictionary decodes after the binary's one unmarked
 ;; frame, wherever that frame lies, and is rejected without exactly one unless
-;; one of several unmarked frames is this tree's dictionary frame.
+;; one of several unmarked frames decodes to this tree's dictionary.
 (define (fixture-dictionary [first : (& (__tl_dyn-array u8))]) : unit
   (let
     [window : String (string.copy "(define (dictionary-window) : i64 42)\n")]
@@ -779,13 +820,10 @@
       true
       (& "need one dictionary frame"))
     (let
-      [own : (__tl_dyn-array u8)
-        (fixture-concat
-          (& tree_dictionary.payload-dictionary)
-          (& (__tl_make-array u8 0)))]
+      [own (& tree_dictionary.payload-dictionary)]
       [own-window : String
         (match (lzss.compiler-lzss-decode
-          (& own)
+          own
           (& (__tl_make-array u8 0))
           1048576)
           [(lzss.CompilerLzssBytes.Ok bytes)
@@ -793,28 +831,66 @@
           [(lzss.CompilerLzssBytes.Err message) (fixture-fail message)])]
       [own-after : (__tl_dyn-array u8)
         (fixture-bytes (& (lzss.compiler-lzss-encode (& own-window) (& text))))]
-      [frames : (__tl_dyn-array u8)
-        (fixture-concat
-          (& (fixture-concat (& dictionary) (& own)))
-          (& own-after))]
-      [own-header : i64
-        (+
-          (fixture-token-start (& dictionary))
-          (fixture-token-start (& own))
-          (fixture-token-start (& own-after)))]
-      (fixture-counts
+      [literal : (__tl_dyn-array u8) (fixture-literal-frame (& own-window))]
+      (fixture-tree-dictionary
         (& "dictionary-tree")
-        (& frames)
+        (& dictionary)
+        own
+        (& own-after)
+        (+ raw (string.string-length (& own-window))))
+      ;; The scanner's own compiler need not parse as the binary's did.
+      (fixture-tree-dictionary
+        (& "dictionary-tree-other-parse")
+        (& dictionary)
+        (& literal)
+        (& own-after)
+        (+ raw (string.string-length (& own-window))))
+      ;; Beside another unmarked frame, a duplicated dictionary and one with a
+      ;; single changed byte are both rejected.
+      (fixture-reject
+        (& "dictionary-duplicated")
+        (& (fixture-concat (& (fixture-concat own (& literal))) (& own-after)))
         true
-        (&
-          (format.format
-            "3 {} {} 3 {}"
-            (- (array-length (& frames)) own-header)
-            (array-length (& frames))
-            (+
-              (string.string-length (& window))
-              (string.string-length (& own-window))
-              (string.string-length (& text)))))))))
+        (& "need one dictionary frame, found 2 among 2"))
+      (let
+        [altered : (__tl_dyn-array u8)
+          (fixture-literal-frame
+            (&
+              (string.append
+                (string.substring
+                  (& own-window)
+                  0
+                  (- (string.string-length (& own-window)) 1))
+                "~")))]
+        (fixture-reject
+          (& "dictionary-altered")
+          (&
+            (fixture-concat
+              (& (fixture-concat (& dictionary) (& altered)))
+              (& own-after)))
+          true
+          (& "need one dictionary frame, found 0 among 2"))))))
+
+(define (fixture-tree-dictionary
+  [label : (& str)]
+  [other : (& (__tl_dyn-array u8))]
+  [own : (& (__tl_dyn-array u8))]
+  [after : (& (__tl_dyn-array u8))]
+  [raw : i64]) : unit
+  (let
+    [frames : (__tl_dyn-array u8)
+      (fixture-concat (& (fixture-concat other own)) after)]
+    [header : i64
+      (+
+        (fixture-token-start other)
+        (fixture-token-start own)
+        (fixture-token-start after))]
+    [size : i64 (array-length (& frames))]
+    (fixture-counts
+      label
+      (& frames)
+      true
+      (& (format.format "3 {} {} 3 {}" (- size header) size raw)))))
 
 ;; Hand-write a minimal stored model, group table, directory, names and stream.
 ;; The scanner must accept all tested group widths and their final partial group.

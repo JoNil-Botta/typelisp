@@ -11859,6 +11859,85 @@
 (cfg
   test
   (test
+    splice-resolution-partial-layer-fallback
+    (let
+      [saved : ast.AstNodePoolContext
+        (ast.ast-node-pool-context-capture-active)]
+      [pools : ast.AstNodePoolContext
+        (ast.ast-node-pool-context-new-with-capacities 16 16)]
+      [_install : unit
+        (unsafe
+          (ast.ast-node-pool-context-install! pools))]
+      [job : tc_core.TcJobState (tc_core.tc-job-state-new)]
+      [ctx : tc_core.TcContext
+        (tc_core.tc-context-new-with-source-names-and-job-state
+          (ast.ast-program (ast.ast-decl-list-new))
+          (csym.compiler-symbols-empty)
+          (csym.compiler-registries-empty)
+          ""
+          cbi.compiler-builtin-id-fix-empty
+          pools
+          (ci.intern-source-name-session-capture-active-handle)
+          job)]
+      [a : ast.AstType (Var (ci.intern "WaitingA"))]
+      [b : ast.AstType (Var (ci.intern "WaitingB"))]
+      [lifetimes : ast.AstLifetimeList (ast.ast-lifetime-list-new)]
+      [_add-lifetime : unit
+        (ast.ast-lifetime-list-push (&mut lifetimes) (ci.intern "r"))]
+      [explicit : ast.AstType
+        (ast.ast-ty-var-args (ci.intern "WithLifetime") lifetimes)]
+      [triple : ast.AstType (tc_core.tc-fn2 a b a)]
+      [wide : ast.AstType (tc_core.tc-fn2 triple triple triple)]
+      [oversize : ast.AstType (tc_core.tc-fn2 wide wide wide)]
+      [waiting-id : i64 (ci.intern "waiting-function")]
+      [wide-id : i64 (ci.intern "overflow-function")]
+      [explicit-id : i64 (ci.intern "lifetime-function")]
+      [concrete-id : i64 (ci.intern "concrete-function")]
+      [base : tc_core.TcTypeEnv
+        (tc_core.tc-env-with-cache
+          (tc_core.tc-bind-id
+            (tc_core.tc-empty-env-with-job-state job)
+            waiting-id
+            triple))]
+      [top : tc_core.TcTypeEnv
+        (tc_core.tc-env-with-cache-layer-over-explicit
+          (tc_core.tc-bind-id
+            (tc_core.tc-bind-id
+              (tc_core.tc-bind-id base wide-id oversize)
+              explicit-id
+              (tc_core.tc-fn2 a explicit b))
+            concrete-id
+            (tc_core.tc-fn2 a (Var (ci.intern "Expr")) b)))]
+      (for [_round (iterator.range 0 4)]
+        (tc_core.tc-top-env-resolution-inputs-changed!)
+        (tc_core.tc-top-env-reresolve-caches! ctx top)
+        (tc_core.tc-top-env-reresolve-caches! ctx top)
+        (test.assert-true
+          (match (tc_core.tc-lookup-unsafe-key-id top waiting-id)
+            [(Ok ty _) (tc_core.tc-type-eq ty triple)]
+            [_ false])
+          "unchanged base layer")
+        (test.assert-true
+          (match (tc_core.tc-lookup-unsafe-key-id top wide-id)
+            [(Ok ty _) (tc_core.tc-type-eq ty oversize)]
+            [_ false])
+          "overflow fallback")
+        (test.assert-true
+          (match (tc_core.tc-lookup-unsafe-key-id top explicit-id)
+            [(Ok ty _) (tc_core.tc-type-eq ty (tc_core.tc-fn2 a explicit b))]
+            [_ false])
+          "explicit lifetime fallback")
+        (test.assert-true
+          (match (tc_core.tc-lookup-unsafe-key-id top concrete-id)
+            [(Ok ty _) (tc_core.tc-type-eq ty (tc_core.tc-fn2 a (Expr) b))]
+            [_ false])
+          "middle leaf resolved in partial layer"))
+      (unsafe
+        (ast.ast-node-pool-context-install! saved)))))
+
+(cfg
+  test
+  (test
     splice-resolution-reissued-leaf
     (let
       [saved : ast.AstNodePoolContext

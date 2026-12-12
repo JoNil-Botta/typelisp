@@ -55573,6 +55573,7 @@
                   (and
                     (opt-compare-op? op)
                     (opt-integer-type? ty)
+                    (opt-gvn-stable-var? env.sources var)
                     (opt-gvn-value-stable? env.sources clhs)
                     (opt-gvn-value-stable? env.sources crhs))
                   (opt-dom-cmp-facts-push!
@@ -55584,6 +55585,7 @@
 ;; Phi/Cast/Select definitions by destination.
 (define (opt-bounds-dom-phi-defs
   [frame : i64]
+  [sources : (& OptValueSources)]
   [blocks : (& blocks ir.CompilerIrBlockList)]) : (__tl_dyn-array
     OptBoolBranchDef)
   (let
@@ -55599,7 +55601,10 @@
               (match (& instr)
                 [(or (Phi dst _ _) (Cast dst _ _ _))
                   (when
-                    (and (>= dst 0) (< dst (array-length defs)))
+                    (and
+                      (>= dst 0)
+                      (< dst (array-length defs))
+                      (opt-gvn-stable-var? sources dst))
                     (set!
                       (array-ref defs dst)
                       (OptBoolBranchDef.Some instr label)))]
@@ -55808,7 +55813,7 @@
           env.var-facts
           var
           (opt-bounds-dom-var-fact-nonneg))
-        (opt-bounds-dom-checked-any? env at-id value)
+        (opt-bounds-dom-checked-any? env at-id value false)
         (and
           (> fuel 0)
           (opt-bounds-dom-nonneg-def? env cmp-facts phis at-id var (- fuel 1)))
@@ -56066,7 +56071,8 @@
 (define (opt-bounds-dom-checked-any?
   [env : (& env (OptBoundsDomEnv cfg))]
   [at-id : i64]
-  [value : (& value ir.CompilerIrValue)]) : bool
+  [value : (& value ir.CompilerIrValue)]
+  [index-at-end? : bool]) : bool
   (match value
     [(Var var)
       (let
@@ -56083,7 +56089,13 @@
                 [block : i64 (array-ref rows row)]
                 (when
                   (and
-                    (!= block at-id)
+                    (if index-at-end?
+                      (let
+                        [len (& (array-ref env.checks.lens row))]
+                        (or
+                          (opt-nonneg-literal-value? len)
+                          (opt-bounds-dom-length-value? env.var-facts len)))
+                      (!= block at-id))
                     (opt-dom-info-dominates-id? env.context.doms block at-id))
                   (return true))))
             false)))]
@@ -56314,6 +56326,15 @@
           bound
           (opt-bounds-dom-nonneg-fuel)))]))
 
+;; A chained proof needs the same bound throughout the group, including
+;; sibling inputs already visited when the chain is found. A strictly
+;; dominating use of the bound puts its SSA definition outside that phi.
+;; Unlike the cycle stack, these two flags are never rolled back.
+(defstruct OptBoundsInductGroup
+  (stack OptNonnegPhis)
+  (anchored? bool)
+  (chained? bool))
+
 (defstruct OptBoundsInductCtx
   (at-id i64)
   (end? bool)
@@ -56326,7 +56347,7 @@
 (define (opt-bounds-dom-induct-in-range?
   [env : (& env (OptBoundsDomEnv cfg))]
   [cmp-facts : (&mut OptDomCmpFacts)]
-  [phis : (&mut phis OptNonnegPhis)]
+  [phis : (&mut phis OptBoundsInductGroup)]
   [ctx : OptBoundsInductCtx]
   [value : (& ir.CompilerIrValue)]
   [bound : (& ir.CompilerIrValue)]) : bool
@@ -56354,7 +56375,7 @@
               (opt-bounds-dom-bound-positive? env cmp-facts ctx.at-id bound 2)))))]
     [(Var var)
       (or
-        (opt-nonneg-phis-member? phis var)
+        (opt-nonneg-phis-member? (& phis.stack) var)
         (opt-bounds-dom-checked-in-range? env ctx.at-id ctx.end? value bound 2)
         (and
           (or
@@ -56400,10 +56421,11 @@
 (define (opt-bounds-dom-induct-def?
   [env : (& env (OptBoundsDomEnv cfg))]
   [cmp-facts : (&mut OptDomCmpFacts)]
-  [phis : (&mut phis OptNonnegPhis)]
+  [phis : (&mut phis OptBoundsInductGroup)]
   [ctx : OptBoundsInductCtx]
   [var : i64]
   [bound : (& ir.CompilerIrValue)]) : bool
+  (unless (opt-gvn-stable-var? env.sources var) (return false))
   (match (opt-bool-branch-def env.phi-defs var)
     [(Some instr label)
       (match instr
@@ -56412,8 +56434,15 @@
             (= dst var)
             (opt-integer-type? ty)
             (let
-              [mark : i64 phis.len]
-              (opt-nonneg-phis-push! phis var)
+              [mark : i64 phis.stack.len]
+              (when
+                (and phis.anchored? (opt-value-var? bound))
+                (set!
+                  phis.anchored?
+                  (match (opt-cfg-index-id env.context.index label)
+                    [(Some id) (opt-bounds-dom-checked-any? env id bound false)]
+                    [(None) false])))
+              (opt-nonneg-phis-push! (&mut phis.stack) var)
               (let
                 [ok? : bool
                   (opt-bounds-dom-induct-inputs?
@@ -56424,8 +56453,8 @@
                     label
                     inputs
                     bound)]
-                (set! phis.len mark)
-                ok?)))]
+                (set! phis.stack.len mark)
+                (and ok? (or (not phis.chained?) phis.anchored?)))))]
         [_ false])]
     [(No)
       (match (opt-bool-branch-def env.defs var)
@@ -56510,12 +56539,40 @@
                                   2))))]))]))]
             [_ false])])]))
 
+;; A check against a different, nonnegative length proves only the sign.
+;; Use the signed order on the selected value itself, even if its arithmetic
+;; wrapped. Neither the edge nor its checked limit needs another induction.
+(define (opt-bounds-dom-checked-edge-chain?
+  [env : (& env (OptBoundsDomEnv cfg))]
+  [cmp-facts : (&mut OptDomCmpFacts)]
+  [from-id : i64]
+  [home-label : i64]
+  [value : (& ir.CompilerIrValue)]
+  [bound : (& ir.CompilerIrValue)]) : bool
+  (and
+    (opt-bounds-dom-checked-any? env from-id value true)
+    (or
+      (opt-nonneg-literal-value? bound)
+      (opt-bounds-dom-length-value? env.var-facts bound))
+    (match (opt-bounds-dom-edge-cmp-verdict
+      env
+      cmp-facts
+      from-id
+      home-label
+      (opt-dom-cmp-op-mask (& (Lt)))
+      value
+      bound
+      (& (I64))
+      true)
+      [(Some decided) decided]
+      [(No) false])))
+
 ;; One phi input, discharged at the block its edge leaves. An edge no execution
 ;; takes carries nothing.
 (define (opt-bounds-dom-induct-edge?
   [env : (& env (OptBoundsDomEnv cfg))]
   [cmp-facts : (&mut OptDomCmpFacts)]
-  [phis : (&mut phis OptNonnegPhis)]
+  [phis : (&mut phis OptBoundsInductGroup)]
   [ctx : OptBoundsInductCtx]
   [home-label : i64]
   [raw-value : (& ir.CompilerIrValue)]
@@ -56569,19 +56626,32 @@
                         bound
                         2))]
                   (set! cmp-facts.len edge-mark)
-                  (opt-bounds-dom-induct-in-range?
-                    env
-                    cmp-facts
-                    phis
-                    (OptBoundsInductCtx
-                      from-id
-                      true
-                      edge-nonneg?
-                      edge-below?
-                      ctx.strict?
-                      ctx.fuel)
-                    (& value)
-                    bound)))))))]))
+                  (or
+                    (opt-bounds-dom-induct-in-range?
+                      env
+                      cmp-facts
+                      phis
+                      (OptBoundsInductCtx
+                        from-id
+                        true
+                        edge-nonneg?
+                        edge-below?
+                        ctx.strict?
+                        ctx.fuel)
+                      (& value)
+                      bound)
+                    (and
+                      phis.anchored?
+                      (opt-bounds-dom-checked-edge-chain?
+                        env
+                        cmp-facts
+                        from-id
+                        home-label
+                        (& value)
+                        bound)
+                      (begin
+                        (set! phis.chained? true)
+                        true)))))))))]))
 
 (define (opt-bounds-dom-induct-edge-facts!
   [env : (& env (OptBoundsDomEnv cfg))]
@@ -56617,7 +56687,7 @@
 (define (opt-bounds-dom-induct-inputs?
   [env : (& env (OptBoundsDomEnv cfg))]
   [cmp-facts : (&mut OptDomCmpFacts)]
-  [phis : (&mut OptNonnegPhis)]
+  [phis : (&mut OptBoundsInductGroup)]
   [ctx : OptBoundsInductCtx]
   [home-label : i64]
   [inputs : (& inputs ir.CompilerIrPhiInputSeq)]
@@ -56654,6 +56724,7 @@
           (if (not
             (and
               (opt-binop-eq (& op) (& (Sub)))
+              (opt-gvn-stable-var? env.sources var)
               (opt-type-eq env.type-segment-bases ty (& (I64)))))
             false
             (let
@@ -56681,6 +56752,7 @@
                 [(No) false]
                 [(Some base offset)
                   (and
+                    (opt-gvn-value-stable? env.sources (& minuend))
                     (<= offset 0)
                     (>= offset -1)
                     (let
@@ -56700,7 +56772,11 @@
                       subtrahend
                       (& base))
                     (let
-                      [phis (opt-nonneg-phis-empty)]
+                      [phis
+                        (OptBoundsInductGroup
+                          (opt-nonneg-phis-empty)
+                          true
+                          false)]
                       (opt-bounds-dom-induct-in-range?
                         env
                         cmp-facts
@@ -56728,7 +56804,7 @@
     (opt-bounds-dom-induct-candidate? env idx)
     (or
       (let
-        [phis (opt-nonneg-phis-empty)]
+        [phis (OptBoundsInductGroup (opt-nonneg-phis-empty) true false)]
         (opt-bounds-dom-induct-in-range?
           env
           cmp-facts
@@ -58399,6 +58475,9 @@
               [else (return -1)])))
         only))))
 
+;; Both phi queries use the same four-edge lookback. The ordinary query
+;; asks the edge directly. For a checked index, ask whether the edge
+;; supplies v <= limit and a dominating fact supplies limit < bound.
 (define (opt-bounds-dom-edge-cmp-verdict
   [env : (& env (OptBoundsDomEnv cfg))]
   [cmp-facts : (&mut OptDomCmpFacts)]
@@ -58408,64 +58487,48 @@
   [lhs : (& ir.CompilerIrValue)]
   [rhs : (& ir.CompilerIrValue)]
   [ty : (& ast.AstType)]
-  [fuel : i64]) : OptDomCmpLookup
-  (if (or (<= fuel 0) (< pred-id 0))
-    (No)
-    (let
-      [direct : OptDomCmpLookup
-        (match (opt-cfg-index-block env.context.index pred-id)
-          [(Some (Block _ instrs))
-            (let
-              [n : i64 (ir.compiler-ir-instr-seq-count (& instrs))]
-              (if (< n 1)
-                (No)
-                (match (ir.compiler-ir-instr-seq-borrow instrs (- n 1))
-                  [(Branch cond true-label false-label)
-                    (if (or
-                      (= true-label false-label)
-                      (and (!= true-label to-label) (!= false-label to-label)))
-                      (No)
-                      (let
-                        [mark : i64 cmp-facts.len]
-                        (opt-dom-cmp-edge-fact!
-                          env
-                          cond
-                          (= true-label to-label)
-                          pred-id
-                          cmp-facts)
-                        (let
-                          [res : OptDomCmpLookup
-                            (if (> cmp-facts.len mark)
-                              (opt-dom-cmp-fact-verdict
-                                env.type-segment-bases
-                                (& (array-ref cmp-facts.slots mark).fact)
-                                query
-                                lhs
-                                rhs
-                                (opt-dom-cmp-var-lit lhs rhs)
-                                ty)
-                              (No))]
-                          (set! cmp-facts.len mark)
-                          res)))]
-                  [_ (No)])))]
-          [_ (No)])]
-      (match direct
-        [(Some decided) (Some decided)]
-        [(No)
-          (let
-            [up : i64 (opt-bounds-dom-sole-entry-pred env pred-id)]
-            (if (< up 0)
-              (No)
-              (opt-bounds-dom-edge-cmp-verdict
-                env
-                cmp-facts
-                up
-                (array-ref env.context.index.labels pred-id)
-                query
-                lhs
-                rhs
-                ty
-                (- fuel 1))))]))))
+  [through-limit? : bool]) : OptDomCmpLookup
+  (let
+    [pred : i64 pred-id]
+    [to : i64 to-label]
+    [mark : i64 cmp-facts.len]
+    (for [_ (iterator.range 0 4)]
+      (when (< pred 0) (break))
+      (opt-bounds-dom-induct-edge-facts! env cmp-facts pred to)
+      (when
+        (> cmp-facts.len mark)
+        ;; Pop before the second lookup so the edge cannot justify itself.
+        (set! cmp-facts.len mark)
+        (if through-limit?
+          (match (opt-dom-cmp-fact-below
+            env.type-segment-bases
+            (& (array-ref cmp-facts.slots mark).fact)
+            lhs
+            ty)
+            [(Some limit _)
+              (when
+                (opt-dom-cmp-decided-at?
+                  env
+                  pred
+                  cmp-facts
+                  (& (Lt))
+                  (& limit)
+                  rhs)
+                (return (opt-dom-cmp-mask-verdict 1 query)))]
+            [(No) unit])
+          (match (opt-dom-cmp-fact-verdict
+            env.type-segment-bases
+            (& (array-ref cmp-facts.slots mark).fact)
+            query
+            lhs
+            rhs
+            (opt-dom-cmp-var-lit lhs rhs)
+            ty)
+            [(Some decided) (return (Some decided))]
+            [(No) unit])))
+      (set! to (array-ref env.context.index.labels pred))
+      (set! pred (opt-bounds-dom-sole-entry-pred env pred)))
+    (No)))
 
 (define (opt-bounds-dom-phi-carried-verdict
   [env : (& env (OptBoundsDomEnv cfg))]
@@ -58557,7 +58620,7 @@
                                     (& clhs)
                                     (& crhs)
                                     ty
-                                    4)
+                                    false)
                                     [(No) (return (No))]
                                     [(Some decided)
                                       (let
@@ -59744,7 +59807,7 @@
     [defs : (__tl_dyn-array OptBoolBranchDef)
       (opt-bool-branch-defs frame blocks)]
     [phi-defs : (__tl_dyn-array OptBoolBranchDef)
-      (opt-bounds-dom-phi-defs frame blocks)]
+      (opt-bounds-dom-phi-defs frame (& sources) blocks)]
     [var-facts : (__tl_dyn-array i64)
       (opt-bounds-dom-var-facts
         type-segment-bases

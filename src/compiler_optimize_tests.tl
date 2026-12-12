@@ -84406,6 +84406,147 @@ done:
         (opt-nn-branch 48 "inner_body" "mid_latch")))))
 
 ;; Returns 42 only when every proof and every refusal holds.
+;; The incoming index may wrap. Its sign comes only from the check on
+;; the selected path. The limit was checked against a different length.
+(define (opt-abcd-selected [before : String] [after : String]) : ir.CompilerIrBlockList
+  (let
+    [text
+      "entry:
+         bounds_check %1, 8 message \"limit\"
+         jump header
+       header:
+         %10 = phi [0, entry], [%16, latch] : i64
+         %11 = add %2, 1 : i64
+         %12 = lt %11, %1 : i64
+         branch %12, check, skip
+       check:
+         bounds_check %11, 64 message \"sign\"
+         branch %0, forward, skip
+       forward:
+         jump take
+       take:
+         jump merge
+       skip:
+         jump merge
+       merge:
+         %13 = phi [%10, skip], [%11, take] : i64
+         branch %0, keep, other
+       keep:
+         jump use
+       other:
+         jump use
+       use:
+         %14 = phi [%13, keep], [0, other] : i64
+         bounds_check %14, 8 message \"selected\"
+         %15 = eq %14, %3 : i64
+         branch %15, done, latch
+       latch:
+         %16 = phi [%14, use] : i64
+         jump header
+       done:
+         return %14"]
+    [blocks (irt.blocks (string.replace text before after))]
+    [input
+      (ir.CompilerIrFunction.Function
+        (opt-test-symbol "selected")
+        (opt-nn-params)
+        (I64)
+        64
+        blocks
+        Ordinary
+        false)]
+    (test.assert-true
+      (opt.opt-verify-ok? (& (opt.opt-verify-function (& input))))
+      "selected index fixture satisfies SSA")
+    (opt-nn-run (opt.opt-function-blocks input))))
+
+(test
+  bounds-dom-selected-index
+  (let
+    [out (opt-abcd-selected "lt" "lt")]
+    (test.assert-true
+      (and
+        (opt-inline-blocks-has-bounds-label? (& out) "limit")
+        (opt-inline-blocks-has-bounds-label? (& out) "sign")
+        (not (opt-inline-blocks-has-bounds-label? (& out) "selected")))
+      "only the selected index check is redundant across the rotated loop")))
+
+(define (opt-abcd-refuse [before : String] [after : String]) : unit
+  (let
+    [out (opt-abcd-selected (string.copy (& before)) after)]
+    (test.assert-true
+      (opt-inline-blocks-has-bounds-label? (& out) "selected")
+      (str_cat.str-cat "selected check must survive replacing " before))))
+
+(test
+  bounds-dom-selected-index-refusals
+  (opt-abcd-refuse "bounds_check %11, 64 message \"sign\"" "")
+  (opt-abcd-refuse "bounds_check %11, 64" "bounds_check %10, 64")
+  (opt-abcd-refuse "bounds_check %11, 64" "bounds_check %11, -1")
+  (opt-abcd-refuse "lt %11, %1" "lt %11, %3")
+  (opt-abcd-refuse "lt %11, %1 : i64" "lt %11, %1 : u64")
+  (opt-abcd-refuse "branch %12, check, skip" "branch %12, skip, check")
+  (opt-abcd-refuse "bounds_check %1, 8" "bounds_check %1, 64")
+  (opt-abcd-refuse "[0, entry]" "[-1, entry]")
+  (opt-abcd-refuse "[%14, use]" "[%3, use]")
+  (opt-abcd-refuse
+    "branch %12"
+    "%20 = addr_of %12\nstore_ptr %20, true : bool\nbranch %12")
+  (opt-abcd-refuse
+    "jump take"
+    "%20 = addr_of %11\nstore_ptr %20, -1 : i64\njump take")
+  (opt-abcd-refuse
+    "bounds_check %14"
+    "%20 = addr_of %14\nstore_ptr %20, -1 : i64\nbounds_check %14")
+  (opt-abcd-refuse
+    "bounds_check %14"
+    "%21 = add %14, 0 : i64\n%20 = addr_of %21\nstore_ptr %20, -1 : i64\nbounds_check %21"))
+
+;; A load in the header is a new length on each visit. With an initial
+;; limit of 4 and length 8, the first selection is 1. The next limit is
+;; zero and the length is now 1, so carrying 1 forward must trap.
+(test
+  bounds-dom-selected-index-reloaded-length
+  (let
+    [blocks
+      (irt.blocks
+        "entry:
+           %3 = gep %0, 1 : i64
+           jump header
+         header:
+           %10 = phi [0, entry], [%14, latch] : i64
+           %11 = phi [%1, entry], [0, latch] : i64
+           %6 = load %3 : i64
+           bounds_check %11, %6 message \"limit\"
+           %12 = add %10, 1 : i64
+           %13 = lt %12, %11 : i64
+           branch %13, take, skip
+         take:
+           bounds_check %12, 64 message \"sign\"
+           jump merge
+         skip:
+           jump merge
+         merge:
+           %14 = phi [%12, take], [%10, skip] : i64
+           bounds_check %14, %6 message \"selected\"
+           %15 = gt %11, 0 : i64
+           branch %15, latch, done
+         latch:
+           store_ptr %3, 1 : i64
+           jump header
+         done:
+           return %14")]
+    [out
+      (opt.opt-bounds-dom-blocks-with-context
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (& (opt.opt-cfg-context-build-borrowed (& blocks)))
+        (& (opt-unr-params))
+        32
+        (& blocks))]
+    (test.assert-true
+      (opt-inline-blocks-has-bounds-label? (& out) "selected")
+      "the selection in the previous iteration used a different length")))
+
 (define (compiler-optimize-bounds-dom-inductive-self-test) : i64
   (let
     [stack : ir.CompilerIrBlockList

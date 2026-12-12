@@ -348,28 +348,58 @@
   "2a8648ce3d0201")
 
 ;: The RSASSA-PSS parameters supported for `hash`: that hash, MGF1 over it, a
-;: salt of its length and trailer 1, with NULL or absent hash parameters.
+;: salt of its length and the default trailer 1. Each hash identifier may
+;: independently omit its NULL parameters (RFC 4055 section 2.1).
 (define (pss-parameters?
   [parameters : (& bytes)]
   [hash : (& rsa_verify.RsaHash)]) : bool
-  (match hash
-    [(rsa_verify.RsaSha256)
-      (or
-        (content-is?
-          parameters
-          "3034a00f300d06096086480165030402010500a11c301a06092a864886f70d010108300d06096086480165030402010500a203020120")
-        (content-is?
-          parameters
-          "302ca00b30090609608648016503040201a118301606092a864886f70d01010830090609608648016503040201a203020120"))]
-    [(rsa_verify.RsaSha384)
-      (or
-        (content-is?
-          parameters
-          "3034a00f300d06096086480165030402020500a11c301a06092a864886f70d010108300d06096086480165030402020500a203020130")
-        (content-is?
-          parameters
-          "302ca00b30090609608648016503040202a118301606092a864886f70d01010830090609608648016503040202a203020130"))]
-    [(rsa_verify.RsaSha512) false]))
+  (let
+    [outer (der.cursor 0 (byte_buf.bytes-length parameters))]
+    [sequence (der.expect! parameters (&mut outer) 0 16 true)]
+    [fields (der.cursor sequence.content sequence.end)]
+    [digest (der.expect! parameters (&mut fields) 2 0 true)]
+    [mask (der.expect! parameters (&mut fields) 2 1 true)]
+    [salt (der.expect! parameters (&mut fields) 2 2 true)]
+    [position mask.content]
+    [mgf
+      (x509.next-algorithm! parameters (&mut fields) (&mut position) mask.end)]
+    [identifiers (array (der.contents digest) mgf.parameters)]
+    (der.finish! (&mut outer))
+    (der.finish! (&mut fields))
+    (x509.complete! (&mut fields) position mask.end)
+    (unless
+      (and
+        (not outer.failed)
+        (not fields.failed)
+        (x509.oid-is? parameters mgf.oid "2a864886f70d010108"))
+      (return false))
+    (for [identifier (& identifiers)]
+      (let
+        [start identifier.start]
+        [end (+ start identifier.length)]
+        [algorithm
+          (x509.next-algorithm! parameters (&mut fields) (&mut start) end)]
+        [oid : String
+          (match hash
+            [(rsa_verify.RsaSha256) "608648016503040201"]
+            [(rsa_verify.RsaSha384) "608648016503040202"]
+            [(rsa_verify.RsaSha512) (return false)])]
+        (unless
+          (and
+            (not fields.failed)
+            (= start end)
+            (x509.oid-is? parameters algorithm.oid oid)
+            (or
+              (= algorithm.parameters.length 0)
+              (x509.oid-is? parameters algorithm.parameters "0500")))
+          (return false))))
+    (set! position salt.content)
+    (and
+      (=
+        (x509.next-small! parameters (&mut fields) (&mut position) salt.end)
+        (rsa_verify.hash-length hash))
+      (not fields.failed)
+      (= position salt.end))))
 
 ;: A supported certificate signature: the algorithm family and its hash.
 (defenum Scheme

@@ -720,7 +720,7 @@
           "signature outside RSAVP1 domain")]
       [_ (test.assert-true false "fixture RSA key")])))
 
-;: Parse a 2048-bit fixture modulus with exponent 65537.
+;: Parse a fixture modulus with exponent 65537.
 (define (fixture-key [modulus-hex : String]) : rsa.RsaPublicKey
   (let
     [modulus (hex-bytes modulus-hex)]
@@ -729,7 +729,25 @@
       (byte_buf.as-bytes (& modulus))
       (byte_buf.as-bytes (& exponent)))
       [(OkRsaPublicKey key) key]
-      [(ErrRsaPublicKey _) (io.panic "SHA-384 fixture key")])))
+      [(ErrRsaPublicKey _) (io.panic "RSA fixture key")])))
+
+;; Wycheproof rsa_pss_4096_sha512_mgf1_64_test.json, tcId 1 at the pin above.
+;; Valid for the empty message, but SHA-512 is supported only with PKCS#1 v1.5.
+(define (reject-pss-sha512) : unit
+  (let
+    [key
+      (fixture-key
+        "c9a765c2661b4674cff3480e9a5e462ad0ad2fc9bc6fbef62847b3113d20991f653967971c28252753f5fbacce012c2a8ab592914d269efafa724fa4b920e340930c106f7b36f79cebf0e62e88e0e476888e9f0e22186acdb6c4523a232b65b4ff2cc22dc44f8a559527d79d7cd7dcf3773212f7bb9aa133c31165cc663690bf123d73923c838929ccafee59d6c7095b8d4a74baf2d192c9a4e87c4e12bc58013078b28a7789e82e9f31de1f4d6a2aa6e80632be8e4bdf263e8d49b09416fb19c488c07ad8af722ab79182b23028a71e065d02412a9eebc46d7d8f4e03d79238d8c0cb4a97a9a1200ebb6ec64042ebeccad9567526eeef12c17d94c1049c889970b96e94cc353172a268a49c5e8bee13c15b39dec44f2c7a1aa37a7a0b6f72290acada32b1d8af1fc3dc8a89487ba81347cbeb1350925d30f923958106b49959c871e7c1dba55da0772e362cf8621d78610868b894e16e5dfec96874a93a4cf379b47e7e318ce315066d70ee3938140a60148f205085cef8a7700ca3c53d52a5756a63b3b16f153062b61262a68496210c8be4ef3f9029ca0ea0e3b3a0d5d6d226edbbf44daf8f045dc286ded3c4ec4db6b45347079f33eaf98e3c95b4b60e79ef4a3093feec543703422ba74a118511c2193b54fe8b633866ed2c705ccbc6e7d9d3656809ec3d3356e7400a9648ec37505041e3e31af1c02eefe924a67047d3")]
+    [signature
+      (hex-bytes
+        "bbb7dab2ab26bb86660f02822cac2ce6317872ed07b83022e693c9ad38ca746437cb3601e26a39ed4ee528e023a9f418d16c88bf0096e5e83aae2365ea8aae415f7012f5a303ad2bc37f9749d307ef9a1e4b6a48e49770f46dec1b3a29c96d14bad91a441413012cc4a032f8b31d110fc1df22d0ad173be06ab6b81f557d85115b62cc5c557744048771d10ba187f39b28b6166c7560145192ad1e9f3b61a6bf9bbfc61ea567ed5c95a807716644ecce8f33de35cccc7813a57605d5754db66a38c744ca7a468bba3a0dac4046e472bcd98757383c5fe1c227763b3b1597f17e69f11599c16e7175d70cca60b719c008e0629288679644015352c169cac298259cf5724671e316f4c914b522bb507d7f5afb3e9599901aa77ce431102a925cf3a66bd1708a8ed1f3428aa9aafe41fc433ea3ea0e5326efa65b42ffe1bc3b7eafd1c52302ecf7d3aa326067b6ed892af9ccb0ca0ca8dc1fa111bae768fed2213de448f8aef2497de83a2d046b7d9a4c1c487bf3892022a243dff3e3c3ba713032c5f6bc63d1f206d1831aaab55129787ffcb18b164edecc6fbfb90284b3dfa6a28557b72864b1b8a63d8ad406339badab7b724dec46e4cfaac2b545537aeb3ec2b72d6266172eabd22dc276a626663940201bb08a6c91d59fcee8205667a54cb7be5770cf6eb5fdbf4a6b76fcc5a7b34b6a56f1bf89ea8ff25ec364dbdfd5159e")]
+    (expect-invalid
+      (verify.verify-pss
+        (& (verify.RsaSha512))
+        (& key)
+        (byte_buf.str-as-bytes "")
+        (byte_buf.as-bytes (& signature)))
+      "valid SHA-512 PSS signature outside the supported profile")))
 
 ;: SHA-384 encodings an otherwise valid block must not match: each altered
 ;: octet, a digest cut short, another hash's digest cut to the same length and
@@ -885,6 +903,7 @@
 
 (define (main) : i64
   (assert-sha512-vector)
+  (reject-pss-sha512)
   (assert-sha384-vectors)
   (assert-vector
     2048

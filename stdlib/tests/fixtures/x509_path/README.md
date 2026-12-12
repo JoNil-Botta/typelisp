@@ -6,7 +6,7 @@ engine. No file contains private keys.
 
 | File | SHA-256 |
 |---|---|
-| chains.in | 50e5e208f5f5467c36a21218545120b40c1ca2094bd982f0034024e29ee4222c |
+| chains.in | 3b470eb8c5fb5cfb582e079f4ffc4f3c922b8425169f3a30d8ed8840441acf7a |
 | github.in | 01f5e7904f10023b12b588daeaa421103dd578ac668cfb38fcca3ee4044f7be1 |
 | limbo.in | e2636511d190cb21c45a784bc30734fc22caaf04f80d44cd198c692f96838b88 |
 
@@ -38,6 +38,17 @@ them; DNS/IP/dirName name constraints, including names and bases with
 a trailing root dot; a two-certificate cycle; a
 six-deep chain; and five mutually issued "Fan CA" certificates for the
 candidate budget.
+
+The six `pss256_*` and `pss384_*` leaves added on 2026-12-12 use the
+`q_leaf` template and serials 501–506. The two suffix letters describe the
+message and MGF1 hash parameters in order (`a` absent, `n` NULL). The
+original `p_leaf` and `q_leaf` cover `nn`. For each remaining combination,
+OpenSSL 4.1.1 `asn1parse -genconf` encoded an RSASSA-PSS AlgorithmIdentifier
+with explicit fields 0, 1 and 2, the same hash in both positions and a
+digest-sized salt. Both signature identifiers were replaced, the enclosing
+DER lengths recomputed and the new TBSCertificate signed with `openssl dgst`
+using the `q_int` key, PSS padding, matching MGF1 digest and salt length.
+All eight paths passed the strict OpenSSL check below.
 
 Independent check: `openssl verify -x509_strict -purpose sslserver -attime`
 (at 2027-01-01) over the PEM copies in the work directory agreed with every

@@ -360,13 +360,17 @@
             (RsaVerifyOk)
             (RsaVerifyInvalidSignature))])]))
 
-;: Verify an exact message and modulus-width RSASSA-PSS signature with MGF1
-;: over `hash`, a salt as long as its digest, and trailer field 1 only.
+;: Verify an exact message and modulus-width RSASSA-PSS signature with SHA-256
+;: or SHA-384, MGF1 over the same hash, a digest-sized salt and trailer 1.
 (define (verify-pss
   [hash : (& RsaHash)]
   [key : (& rsa.RsaPublicKey)]
   [message : (& message bytes)]
   [signature : (& signature bytes)]) : RsaVerifyResult
+  (match hash
+    [(RsaSha256) unit]
+    [(RsaSha384) unit]
+    [(RsaSha512) (return (RsaVerifyInvalidSignature))])
   (match (rsa.public-exponentiate key signature)
     [(ErrRsaPublicBytes error) (RsaVerifyCoreFailure error)]
     [(OkRsaPublicBytes encoded)

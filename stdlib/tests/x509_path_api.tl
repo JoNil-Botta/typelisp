@@ -1,4 +1,5 @@
 (import stdlib.byte_buf)
+(import stdlib.crypto_rsa_verify as rsa_verify)
 (import stdlib.iterator)
 (import stdlib.str_cat)
 (import stdlib.string)
@@ -204,7 +205,6 @@
     ;; Valid baseline chains.
     (expect "r_leaf" "r_int" "r_root" limits now "ok" 1)
     (expect "e_leaf" "e_int" "e_root" limits now "ok" 1)
-    (expect "p_leaf" "p_int" "r_root" limits now "ok" 1)
     (expect "cp_leaf" "r_int" "r_root" limits now "ok" 1)
     (expect "nc_ok" "nc_int" "r_root" limits now "ok" 1)
     (expect "d_leaf" "d1 d2 d3 d4 d5 d6" "r_root" limits now "ok" 6)
@@ -413,6 +413,56 @@
         "4001 peers over the hard cap"))
     unit))
 
+;; Check the matcher directly too, including malformed inputs the certificate
+;; parser would reject before reaching signature policy.
+(define (reject-pss [hex : (& str)] [label : String]) : unit
+  (let
+    [der (hex-bytes hex 0 (string-length hex))]
+    [parameters (byte_buf.as-bytes (& der))]
+    (test.assert-true
+      (not
+        (or
+          (path.pss-parameters? parameters (& (rsa_verify.RsaSha256)))
+          (path.pss-parameters? parameters (& (rsa_verify.RsaSha384)))))
+      label)))
+
+(define (pss-tests) : unit
+  (let
+    [limits (path.default-limits)]
+    ;; Hash and MGF1 hash parameters, respectively: absent (a) or NULL (n).
+    ;; p_leaf and q_leaf carry two NULLs.
+    (expect "p_leaf" "p_int" "r_root" limits now "ok" 1)
+    (expect "pss256_aa" "q_int" "q_root" limits now "ok" 1)
+    (expect "pss256_an" "q_int" "q_root" limits now "ok" 1)
+    (expect "pss256_na" "q_int" "q_root" limits now "ok" 1)
+    (expect "q_leaf" "q_int" "q_root" limits now "ok" 1)
+    (expect "pss384_aa" "q_int" "q_root" limits now "ok" 1)
+    (expect "pss384_an" "q_int" "q_root" limits now "ok" 1)
+    (expect "pss384_na" "q_int" "q_root" limits now "ok" 1)
+    (expect "qsalt_leaf" "q_int" "q_root" limits now "unsupported-algorithm" 0)
+    (expect "qmgf_leaf" "q_int" "q_root" limits now "unsupported-algorithm" 0)
+    (reject-pss
+      "302ca00b30090609608648016503040201a118301606092a864886f70d01010830090609608648016503040201a203020120"
+      "incorrect outer and nested lengths")
+    (reject-pss
+      "3030a00d300b0609608648016503040202a11a301806092a864886f70d01010830090609608648016503040202a203020130"
+      "short nested MGF1 hash length")
+    (reject-pss
+      "3030a00d300b0609608648016503040201a11a301806092a864886f70d010108300b0609608648016503040201a2030201200500"
+      "trailing NULL after parameters")
+    (reject-pss
+      "3032a00f300d06096086480165030402010400a11a301806092a864886f70d010108300b0609608648016503040201a203020120"
+      "OCTET STRING instead of NULL")
+    (reject-pss
+      "3030a00d300b0609608648016503040201a11a301806092a864886f70d010108300b0609608648016503040202a203020120"
+      "SHA-256 with MGF1-SHA-384")
+    (reject-pss
+      "3030a00d300b0609608648016503040201a11a301806092a864886f70d010108300b0609608648016503040201a203020130"
+      "SHA-256 with salt length 48")
+    (reject-pss
+      "3035a00d300b0609608648016503040201a11a301806092a864886f70d010108300b0609608648016503040201a203020120a303020102"
+      "unsupported trailer field")))
+
 ;; SHA-384 and P-384: every curve/hash pair X.509 allows, then algorithms that
 ;; must be reported as unsupported or mismatched rather than as untrusted.
 (define (sha384-tests) : unit
@@ -422,10 +472,6 @@
     (expect "k_leaf" "k_int" "k_root" limits now "ok" 1)
     (expect "k256_leaf" "k_int" "k_root" limits now "ok" 1)
     (expect "m_leaf" "m_int" "k_root" limits now "ok" 1)
-    (expect "q_leaf" "q_int" "q_root" limits now "ok" 1)
-    ;; PSS salt 32 with SHA-384, and MGF1-SHA-256 under SHA-384.
-    (expect "qsalt_leaf" "q_int" "q_root" limits now "unsupported-algorithm" 0)
-    (expect "qmgf_leaf" "q_int" "q_root" limits now "unsupported-algorithm" 0)
     ;; SHA-512 with RSA and with P-384, and a P-521 issuer.
     (expect "q512_leaf" "q_int" "q_root" limits now "unsupported-algorithm" 0)
     (expect "k512_leaf" "k_int" "k_root" limits now "unsupported-algorithm" 0)
@@ -1058,6 +1104,7 @@
   (many-peers-tests)
   (signature-tests)
   (sha384-tests)
+  (pss-tests)
   (github-tests)
   (restriction-tests)
   (result-tests)

@@ -2334,6 +2334,9 @@
   (storage-root-names lower_i64_i64_map.Map)
   ;; Vars holding a `ptr-read` view of memory-class storage.
   (storage-raw-views lower_i64_i64_map.Map)
+  ;; Expression-join `Phi` vars whose every input is unnamed fresh storage:
+  ;; maps `var-id` -> minimum fresh root var id across all inputs.
+  (storage-fresh-joins lower_i64_i64_map.Map)
   ;; Binding var -> how many store places captured into its home are pending
   ;; while their values are lowered (`lower-state-home-pinned?`).
   (pinned-homes lower_i64_i64_map.Map)
@@ -2423,6 +2426,7 @@
           (lower_i64_i64_map.with-capacity 8)
           (lower_i64_i64_map.with-capacity 8)
           (lower_i64_i64_map.with-capacity 4)
+          (lower_i64_i64_map.with-capacity 0)
           (lower_i64_i64_map.with-capacity 4)
           (No)
           -1
@@ -14406,6 +14410,66 @@
       (& (__tl-project-field (__tl-box-place data) storage-raw-views))
       var-id)))
 
+(define (lower-state-storage-fresh-join [state : LowerState] [var-id : i64]) : i64
+  (let
+    [data : (Box LowerStateData) (lower-state-box state)]
+    (lower_i64_i64_map.get-value-or
+      (& (__tl-project-field (__tl-box-place data) storage-fresh-joins))
+      var-id
+      -1)))
+
+;; Minimum fresh root var id for an unnamed fresh storage value (or an
+;; expression-join `Phi` whose every input is unnamed fresh storage), or -1.
+(define (lower-unnamed-fresh-root-min
+  [state : LowerState]
+  [value : (& ir.CompilerIrValue)]) : i64
+  (match value
+    [(ir.CompilerIrValue.Var id)
+      (if (lower-state-storage-raw-view? state id)
+        -1
+        (let
+          [root : i64 (lower-state-storage-root state id)]
+          (if (and
+            (>= root 0)
+            (=
+              (lower-state-storage-root-kind state root)
+              lower-storage-kind-fresh)
+            (< (lower-state-storage-root-name state root) 0))
+            root
+            (lower-state-storage-fresh-join state id))))]
+    [_ -1]))
+
+;; If `inputs` is non-empty and every `Phi` input has an unnamed fresh root
+;; minimum >= 0, record their minimum in `storage-fresh-joins` for `var-id`.
+(define (lower-state-storage-fresh-join-note-phi!
+  [state : LowerState]
+  [var-id : i64]
+  [inputs : (& ir.CompilerIrPhiInputSeq)]) : unit
+  (when
+    (> inputs.len 0)
+    (let
+      [min-root : i64 -1]
+      [index : i64 0]
+      (while (< index inputs.len)
+        (let
+          [input : ir.CompilerIrPhiInput
+            (array-ref inputs.slots (+ inputs.start index))]
+          [root : i64 (lower-unnamed-fresh-root-min state (& input.value))]
+          (when (< root 0) (return unit))
+          (if (or (< min-root 0) (< root min-root))
+            (set! min-root root)
+            unit))
+        (set! index (+ index 1)))
+      (when
+        (>= min-root 0)
+        (let
+          [data : (Box LowerStateData) (lower-state-box state)]
+          (lower_i64_i64_map.insert-ref!
+            (&mut
+              (__tl-project-field (__tl-box-place data) storage-fresh-joins))
+            var-id
+            min-root))))))
+
 ;; True when `var-id` is bound to `name` as the owner of its own storage: the
 ;; var points into a root whose owning binding is exactly `name`.
 (define (lower-state-storage-owned-by?
@@ -18069,9 +18133,11 @@
 
 ;; Materialize a scope's result before exit cleanups or arena teardown run.
 ;; When `arena-only?` is true, only arena memory is reclaimed, so frame-backed
-;; aggregates (`storage-root >= 0`) and non-memory values already survive.
-;; Otherwise, arbitrary cleanup code may run, so only a fresh body-local slot
-;; in a raw-address-free function is exempt, and bare globals are snapshotted.
+;; aggregates (`storage-root >= 0`, or joins of unnamed fresh slots) and
+;; non-memory values already survive. Otherwise, arbitrary cleanup code may
+;; run, so only unnamed fresh body-local slots (or joins of them) or a fresh
+;; body-local slot in a raw-address-free function is exempt, and bare globals
+;; are snapshotted.
 (define (lower-snapshot-before-scope-exit
   [ctx : (& tc_core.TcContext)]
   [state : LowerState]
@@ -18091,14 +18157,18 @@
         (let
           [survives? : bool
             (if arena-only?
-              (match (& value)
-                [(ir.CompilerIrValue.Var var-id)
-                  (>= (lower-state-storage-root state var-id) 0)]
-                [_ false])
-              (and
-                (compiler-lower-function-state-raw-address-free?
-                  (lower-state-function-state state))
-                (lower-fresh-rhs-storage? state (& value) scope-mark)))]
+              (or
+                (match (& value)
+                  [(ir.CompilerIrValue.Var var-id)
+                    (>= (lower-state-storage-root state var-id) 0)]
+                  [_ false])
+                (>= (lower-unnamed-fresh-root-min state (& value)) 0))
+              (or
+                (>= (lower-unnamed-fresh-root-min state (& value)) scope-mark)
+                (and
+                  (compiler-lower-function-state-raw-address-free?
+                    (lower-state-function-state state))
+                  (lower-fresh-rhs-storage? state (& value) scope-mark))))]
           (if survives?
             (ResultLowerExpr.Ok (LowerExpr.Expr state value (deref ty)))
             (lower-copy-inline-aggregate-to-inline (deref ctx) state value ty)))
@@ -18128,6 +18198,7 @@
       (<= size (lower-copy-chunk-size size))
       (= size 16)
       (lower-fresh-rhs-storage? state (& src) rhs-mark)
+      (>= (lower-unnamed-fresh-root-min state (& src)) rhs-mark)
       (lower-operand-storage-immutable? ctx state (& src) ty))
       (lower-copy-bytes state (& dst) 0 src 0 size)
       ;; Pass an address even when the source has an aggregate ABI type.
@@ -48153,23 +48224,27 @@
         merge-label)]
     (match (lower-state-alloc-var merge-start)
       [(Alloc allocated var-id)
-        (Ok
-          (Expr
-            (lower-state-emit
-              allocated
-              (Phi
-                var-id
+        (let
+          [phi-inputs : ir.CompilerIrPhiInputSeq
+            (ir.compiler-ir-phi-input-seq-prepend
+              then-value
+              then-end-label
+              (&
                 (ir.compiler-ir-phi-input-seq-prepend
-                  then-value
-                  then-end-label
-                  (&
-                    (ir.compiler-ir-phi-input-seq-prepend
-                      else-value
-                      else-end-label
-                      (& (ir.compiler-ir-phi-input-seq-empty)))))
-                expr-ir-ty))
-            (Var var-id)
-            expr-ty))])))
+                  else-value
+                  else-end-label
+                  (& (ir.compiler-ir-phi-input-seq-empty)))))]
+          (when
+            (lower-inline-aggregate-abi-copy-needed? ctx (& expr-ty))
+            (lower-state-storage-fresh-join-note-phi!
+              allocated
+              var-id
+              (& phi-inputs)))
+          (Ok
+            (Expr
+              (lower-state-emit allocated (Phi var-id phi-inputs expr-ir-ty))
+              (Var var-id)
+              expr-ty)))])))
 
 (define (lower-if-single-merge
   [state : LowerState]
@@ -67607,6 +67682,12 @@
         [_
           (match (lower-state-alloc-var merge-start)
             [(Alloc allocated var-id)
+              (when
+                (lower-inline-aggregate-abi-copy-needed? ctx (& expr-ty))
+                (lower-state-storage-fresh-join-note-phi!
+                  allocated
+                  var-id
+                  (& phi-inputs)))
               (Ok
                 (Expr
                   (lower-state-emit

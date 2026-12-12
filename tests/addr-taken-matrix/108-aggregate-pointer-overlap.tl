@@ -209,6 +209,35 @@
       (= (array-ref got 3) 14)
       (= (array-ref got 4) 15))))
 
+(define (with-cleanup-mixed-if [choose-read : bool]) : bool
+  (let
+    [words : (Array i32 5) (array 1 2 3 4 5)]
+    [src : (MutPtr i32)
+      (unsafe
+        (ptr-cast (ptr-addr-of words) : (MutPtr i32)))]
+    [got : (Array i32 5)
+      (with
+        ([_guard src clobber-ptr])
+        (if choose-read
+          (unsafe
+            (ptr-read (ptr-cast src : (Ptr (Array i32 5)))))
+          (array 10 20 30 40 50)))]
+    (and
+      (= (array-ref words 0) 77)
+      (if choose-read
+        (and
+          (= (array-ref got 0) 1)
+          (= (array-ref got 1) 2)
+          (= (array-ref got 2) 3)
+          (= (array-ref got 3) 4)
+          (= (array-ref got 4) 5))
+        (and
+          (= (array-ref got 0) 10)
+          (= (array-ref got 1) 20)
+          (= (array-ref got 2) 30)
+          (= (array-ref got 3) 40)
+          (= (array-ref got 4) 50))))))
+
 (define (with-arena-ptr-read-call) : bool
   (=
     (take-array-first
@@ -241,4 +270,7 @@
     (unless (with-cleanup-ptr-write) (return 7))
     (unless (with-arena-ptr-read) (return 8))
     (unless (with-arena-ptr-read-call) (return 9))
+    (unless
+      (and (with-cleanup-mixed-if true) (with-cleanup-mixed-if false))
+      (return 10))
     42))

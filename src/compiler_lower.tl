@@ -733,6 +733,8 @@
     : ir.CompilerSourceSpans
     (unobserved (ir.compiler-source-spans-empty))]
   [current-decl-generated : bool false]
+  ;; Whether lowering applies ZERO-FILL; the driver sets it per request.
+  [zero-fill? : bool false]
   [active-symbols : csym.CompilerSymbols (csym.compiler-symbols-empty)]
   [active-symbols-ready : bool false]
   [active-module-name-caches
@@ -30865,12 +30867,16 @@
                 (ir.CompilerDebugScopeKind.Let)
                 origin)]
             [bound-result : ResultLowerExpr
-              (match (lower-let-bindings scope state bindings body-box)
+              (match (lower-let-bindings-at scope state (& bindings) 0 body-box)
                 [(Ok binding-state body-env body-type-env)
                   (lower-expr-id
                     (LowerExprScope scope.ctx body-env body-type-env)
                     binding-state
-                    body-box)]
+                    (lower-let-body
+                      (LowerExprScope scope.ctx body-env body-type-env)
+                      binding-state
+                      (& bindings)
+                      body-box))]
                 [(Err message) (Err message)])]
             (match (& bound-result)
               [(ResultLowerExpr.Ok (LowerExpr.Expr final-state _ _))
@@ -31889,12 +31895,16 @@
                 (ir.CompilerDebugScopeKind.Let)
                 origin)]
             [bound-result : ResultLowerExpr
-              (match (lower-let-bindings scope state bindings body-box)
+              (match (lower-let-bindings-at scope state (& bindings) 0 body-box)
                 [(Ok binding-state body-env body-type-env)
                   (lower-expr-expected-id
                     (LowerExprScope scope.ctx body-env body-type-env)
                     binding-state
-                    body-box
+                    (lower-let-body
+                      (LowerExprScope scope.ctx body-env body-type-env)
+                      binding-state
+                      (& bindings)
+                      body-box)
                     (& expr-ty)
                     body-box)]
                 [(Err message) (Err message)])]
@@ -43880,7 +43890,7 @@
                   (ir.CompilerDebugScopeKind.Let)
                   origin)]
               [bound-result
-                (match (lower-let-bindings scope state bindings body)
+                (match (lower-let-bindings-at scope state (& bindings) 0 body)
                   [(ResultLowerEnv.Ok bound body-env body-type-env)
                     ;; A by-value local keeps its own storage home. Do not replace
                     ;; this binding with its initializer's source-place metadata.
@@ -46429,12 +46439,192 @@
                 (lower-local-storage-value ctx init-state init-value init-ty)])]
           [_ (lower-local-storage-value ctx init-state init-value init-ty)])])))
 
-(define (lower-let-bindings
+;; ZERO-FILL, from -O1 up. In `(let [v (with-capacity n)] [i 0] ...
+;; (while (< i n) (push-ref! (&mut v) 0) (set! i (+ i 1))) ...)` on a stdlib
+;; vector the backing already holds max(n, 1) zero slots, and nothing can name
+;; or alias `v` and `i` before the loop, so the loop is
+;; `(if (< i n) (begin (set! v.len n) (set! i n)))`. `lower-let-body` is the
+;; let body with that form first, or BODY.
+(define (lower-let-body
   [scope : LowerExprScope]
   [state : LowerState]
-  [bindings : ast.AstLetBindingList]
-  [body-id : i64]) : ResultLowerEnv
-  (lower-let-bindings-at scope state (& bindings) 0 body-id))
+  [bindings : (& ast.AstLetBindingList)]
+  [body : i64]) : i64
+  ;; Rebuild only a bare Begin. Expansion wrappers supply the source path
+  ;; for later instructions in a macro body and must reach normal lowering.
+  (when (< body 0) (return body))
+  (match (tc_core.tc-context-expr-get scope.ctx body)
+    [(Begin items)
+      (match (lower-zero-fill-node scope (ast.ast-expr-list-get (& items) 0 -1))
+        [(While test steps)
+          (let
+            [filled : i64
+              (if (and
+                (= steps.len 2)
+                (compiler-lower-state-zero-fill? (lower-state-owner state)))
+                (lower-zero-fill-loop
+                  scope
+                  bindings
+                  test
+                  (ast.ast-expr-list-get (& steps) 0 -1)
+                  (ast.ast-expr-list-get (& steps) 1 -1))
+                -1)]
+            (if (< filled 0)
+              body
+              (ast.ast-node-pool-context-expr-push
+                (tc_core.tc-context-pools scope.ctx)
+                (Begin
+                  (ast.ast-expr-cons
+                    filled
+                    (& (ast.ast-expr-list-tail (& items))))))))]
+        [_ body])]
+    [_ body]))
+
+;; Expression `id`, or a unit literal, which no ZERO-FILL shape accepts, for the
+;; -1 of a missing one: 0 is an ordinary id, and the pool read is unchecked.
+(define (lower-zero-fill-node [scope : LowerExprScope] [id : i64]) : ast.AstExpr
+  (if (< id 0)
+    (Literal (Unit))
+    (lower-context-unspan
+      (& scope.ctx)
+      (& (tc_core.tc-context-expr-get scope.ctx id)))))
+
+;; The name expression `id` reads, or -1.
+(define (lower-zero-fill-var [scope : LowerExprScope] [id : i64]) : i64
+  (match (lower-zero-fill-node scope id)
+    [(Var name) name]
+    [_ -1]))
+
+;; The integer a literal under annotations and casts holds, 0 for `0.0`, 2 for
+;; any other literal, or a negative number.
+(define (lower-zero-fill-literal [scope : LowerExprScope] [id : i64]) : i64
+  (match (lower-zero-fill-node scope id)
+    [(Literal (Int value _)) value]
+    [(Literal (Float text))
+      (if (string.eq text "0.0")
+        0
+        2)]
+    [(Literal _) 2]
+    [(or (Ann inner _) (Cast inner _)) (lower-zero-fill-literal scope inner)]
+    [_ -1]))
+
+;; The arguments of `call` if it calls function `item` of a stdlib vector.
+(define (lower-zero-fill-args
+  [scope : LowerExprScope]
+  [call : i64]
+  [item : String]) : ast.AstExprList
+  (match (lower-zero-fill-node scope call)
+    [(Call callee args)
+      (if (tc_core.tc-stdlib-vector-call?
+        scope.ctx
+        scope.type-env
+        (lower-zero-fill-var scope callee)
+        item)
+        args
+        (ast.ast-expr-list-new))]
+    [_ (ast.ast-expr-list-new)]))
+
+(define (lower-zero-fill-i64-local? [scope : LowerExprScope] [name : i64]) : bool
+  (and
+    (sym_i64_env.sym-i64-contains-id scope.env name)
+    (match (tc_core.tc-lookup-id scope.type-env name)
+      [(Ok (I64)) true]
+      [_ false])))
+
+;; The ZERO-FILL form of the loop `(while TEST PUSH STEP)`, or -1. SCOPE is the
+;; let body's, where a name bound by BINDINGS hides an outer one.
+(define (lower-zero-fill-loop
+  [scope : LowerExprScope]
+  [bindings : (& ast.AstLetBindingList)]
+  [test : i64]
+  [push : i64]
+  [step : i64]) : i64
+  (match (lower-zero-fill-node scope test)
+    [(Binary (Lt) left bound-node)
+      (let
+        [counter : i64 (lower-zero-fill-var scope left)]
+        [bound : i64 (lower-zero-fill-var scope bound-node)]
+        [args : ast.AstExprList (lower-zero-fill-args scope push "push-ref!")]
+        [vector-node : i64
+          (match (lower-zero-fill-node
+            scope
+            (ast.ast-expr-list-get (& args) 0 -1))
+            [(Borrow _ _ place) place]
+            [_ -1])]
+        [vector : i64 (lower-zero-fill-var scope vector-node)]
+        [value : i64 (ast.ast-expr-list-get (& args) 1 -1)]
+        [element : i64 (lower-zero-fill-var scope value)]
+        [zero? : bool (= (lower-zero-fill-literal scope value) 0)]
+        [started? : bool false]
+        [ok : bool
+          (and
+            (= args.len 2)
+            (lower-zero-fill-i64-local? scope counter)
+            (lower-zero-fill-i64-local? scope bound)
+            (match (lower-zero-fill-node scope step)
+              [(Set name next)
+                (match (lower-zero-fill-node scope next)
+                  [(Binary (Add) base one)
+                    (and
+                      (= name counter)
+                      (= (lower-zero-fill-var scope base) counter)
+                      (= (lower-zero-fill-literal scope one) 1))]
+                  [_ false])]
+              [_ false]))]
+        (for [at (iterator.range 0 (ast.ast-let-binding-list-len bindings))]
+          (match (ast.ast-let-binding-list-get
+            bindings
+            at
+            (ast.ast-let-binding-fallback))
+            [(ast.AstLetBinding.Binding name _ init)
+              (let
+                [literal : i64 (lower-zero-fill-literal scope init)]
+                (cond
+                  [(= at 0)
+                    (let
+                      [size : ast.AstExprList
+                        (lower-zero-fill-args scope init "with-capacity")]
+                      (set!
+                        ok
+                        (and
+                          ok
+                          (= size.len 1)
+                          (= name vector)
+                          (=
+                            (lower-zero-fill-var
+                              scope
+                              (ast.ast-expr-list-get (& size) 0 -1))
+                            bound))))]
+                  [(or (< literal 0) (= name vector) (= name bound))
+                    (set! ok false)]
+                  ;; The loop reads the last binding of a name.
+                  [(= name counter) (set! started? (= literal 0))]
+                  [(= name element) (set! zero? (= literal 0))]
+                  [else unit]))]))
+        (if (and ok started? zero?)
+          (let
+            [pools : ast.AstNodePoolContext
+              (tc_core.tc-context-pools scope.ctx)]
+            [fill : i64
+              (ast.ast-expr-struct-set-id-with-pools
+                pools
+                vector-node
+                (ci.intern "len")
+                bound-node)]
+            [finish : i64
+              (ast.ast-expr-set-id-with-pools pools counter bound-node)]
+            (ast.ast-expr-if-with-pools
+              pools
+              test
+              (ast.ast-node-pool-context-expr-push
+                pools
+                (Begin
+                  (ast.ast-expr-cons
+                    fill
+                    (& (ast.ast-expr-cons finish (& (ast.ast-expr-list-new)))))))
+              (ast.ast-node-pool-context-expr-push pools (Literal (Unit)))))
+          -1))]
+    [_ -1]))
 
 (define (lower-let-bindings-at
   [scope : LowerExprScope]
@@ -71765,12 +71955,21 @@
                   (ir.CompilerDebugScopeKind.Let)
                   expr-id)]
               [bound-result : ResultLowerState
-                (match (lower-let-bindings scope state bindings body-box)
+                (match (lower-let-bindings-at
+                  scope
+                  state
+                  (& bindings)
+                  0
+                  body-box)
                   [(Ok binding-state body-env body-type-env)
                     (lower-tail-expr
                       (LowerExprScope scope.ctx body-env body-type-env)
                       binding-state
-                      body-box
+                      (lower-let-body
+                        (LowerExprScope scope.ctx body-env body-type-env)
+                        binding-state
+                        (& bindings)
+                        body-box)
                       ret-ty
                       sret-var)]
                   [(Err message) (Err message)])]

@@ -2987,12 +2987,16 @@
 (define compiler-driver-lowered-ir-chunk-bytes : i64
   4194304)
 
-;; The lowering request's chunk policy, set on the owner before each lowering:
-;; full optimization retires lowered IR progressively and escapes bodies
-;; into chunks. Levels 0 and 1 keep the whole-owner arena.
+;; The lowering request's chunk and rewrite policy, set on the owner before
+;; each lowering: full optimization retires lowered IR progressively and
+;; escapes bodies into chunks. Levels 0 and 1 keep the whole-owner arena, and
+;; level 0 lowers the source's own loops.
 (define (compiler-driver-lower-state-configure-input!
   [lower-state : compiler_lower.CompilerLowerState]
   [opt-level : i64]) : unit
+  (compiler_lower.compiler-lower-state-set-zero-fill?!
+    lower-state
+    (> opt-level 0))
   (compiler_lower.compiler-lower-arena-state-set-ir-chunk-budget!
     (& (compiler_lower.compiler-lower-state-arenas lower-state))
     (if (opt_level.opt-level-full? opt-level)

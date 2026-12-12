@@ -72703,19 +72703,48 @@
       [(CompilerSomeString name) (string.eq name qualified)]
       [_ false])))
 
-(define (tc-sync-stdlib-generator? [ctx : TcContext] [item : i64]) : bool
+(define (tc-stdlib-generator?
+  [ctx : TcContext]
+  [module : String]
+  [item : String]) : bool
   (let
     [handle : i64
       (csym.compiler-symbols-lookup-macro-in-module-id-or
         (tc-context-symbols ctx)
-        (ci.intern "stdlib.sync")
-        item
+        (ci.intern module)
+        (ci.intern item)
         -1)]
     (and
       (>= handle 0)
       (tc-sync-stdlib-declaration?
         ctx
         (csym.compiler-symbol-handle-index handle)))))
+
+;; Whether a call of `name` calls function `item` of a module the stdlib
+;; `vector` macro generated: its provenance, never the module's name.
+(define (tc-stdlib-vector-call?
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [name : i64]
+  [item : String]) : bool
+  (let
+    [declared : i64
+      (if (< name 0)
+        -1
+        (tc-selected-call-declared-function ctx env name))]
+    (and
+      (>= declared 0)
+      (match (csym.compiler-symbols-decl-at-index
+        (tc-context-symbols ctx)
+        declared)
+        [(Ok decl)
+          (match (ast.ast-decl-generated-meta (& decl))
+            [(Some "stdlib.vector/vector" function _ _)
+              (and
+                (string.eq function item)
+                (tc-stdlib-generator? ctx "stdlib.vector" "vector"))]
+            [_ false])]
+        [_ false]))))
 
 (define tc-sync-macros-owner : u64
   (cast 0 : u64))
@@ -72742,8 +72771,8 @@
       (set!
         tc-sync-generators-present
         (or
-          (tc-sync-stdlib-generator? ctx (ci.intern "channel"))
-          (tc-sync-stdlib-generator? ctx (ci.intern "mutex"))))
+          (tc-stdlib-generator? ctx "stdlib.sync" "channel")
+          (tc-stdlib-generator? ctx "stdlib.sync" "mutex")))
       (set! tc-sync-macros-owner stamp.owner)
       (set! tc-sync-macros-revision stamp.revision))
     (not tc-sync-generators-present)))
@@ -72783,12 +72812,12 @@
                 [else 0])]
             (if (and
               (> operation 0)
-              (tc-sync-stdlib-generator?
+              (tc-stdlib-generator?
                 ctx
-                (ci.intern
-                  (if (< operation 3)
-                    "channel"
-                    "mutex"))))
+                "stdlib.sync"
+                (if (< operation 3)
+                  "channel"
+                  "mutex")))
               operation
               0))]
         [_ 0]))))
@@ -112405,11 +112434,11 @@
                       (and
                         (string.eq generator "stdlib.sync/mutex")
                         (string.eq item "Mutex")
-                        (tc-sync-stdlib-generator? ctx (ci.intern "mutex")))
+                        (tc-stdlib-generator? ctx "stdlib.sync" "mutex"))
                       (and
                         (string.eq generator "stdlib.sync/channel")
                         (string.eq item "Channel")
-                        (tc-sync-stdlib-generator? ctx (ci.intern "channel"))))]
+                        (tc-stdlib-generator? ctx "stdlib.sync" "channel")))]
                   [_ false])]
               [_ false]))
           (return true))))

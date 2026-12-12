@@ -92,6 +92,29 @@
             (return false)))))
     true))
 
+(define (check-writes) : bool
+  (unless
+    (and
+      (= (comptime (align-of (type (Array u8 4)))) 1)
+      (= (comptime (align-of (type (Array u8 8)))) 1))
+    (return false))
+  (for [start (iterator.range 1 9)]
+    (let
+      [r : br.ByteReader (br.new (__tl_make-array u8 17) 8)]
+      [value : i64 -8613303242770686516] ;; 0x88776655ffeeddcc
+      (set! r.offset start)
+      (le.set-u64! (&mut r.bytes) start value)
+      (unless
+        (and
+          (= (array-ref r.bytes (- start 1)) 0)
+          (= (array-ref r.bytes (+ start 8)) 0)
+          (= (reference (& r) 8) value)
+          (= (le.read-u32 (& r.bytes) start) 4293844428)
+          (= (le.read-u32 (& r.bytes) (+ start 4)) 2289526357)
+          (= (br.read-u64! (&mut r)) value))
+        (return false))))
+  true)
+
 (define (check-forged) : bool
   (let
     [max : i64 br.unlimited-work]
@@ -155,6 +178,7 @@
           (check-width 2)
           (check-width 4)
           (check-width 8)
+          (check-writes)
           (check-forged))
           42
           1)]

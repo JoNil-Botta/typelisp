@@ -83,10 +83,10 @@
   (set-u16! bytes offset value)
   (set-u16! bytes (+ offset 2) (shr value 16)))
 
-;: Overwrite `bytes[offset..offset+8)` with all 64 bits of `value`. The whole
-;: field is range-checked once and written with one unaligned store; every
-;: supported target (x86-64 Linux and Windows) stores least significant byte
-;: first.
+;; Both x86-64 targets store integers least significant byte first. Copy
+;; their representations as fixed byte arrays (alignment 1). Only the
+;; integer locals have natural word alignment, even at offset zero.
+;: Overwrite `bytes[offset..offset+8)` with all 64 bits of `value`.
 (define (set-u64!
   [bytes : (&mut bytes (__tl_dyn-array u8))]
   [offset : i64]
@@ -96,41 +96,49 @@
     (ptr-write!
       (ptr-cast
         (ptr-offset (__tl_array-data (deref bytes)) offset)
-        : (MutPtr i64))
-      value)))
+        : (MutPtr (Array u8 8)))
+      (ptr-read (ptr-cast (ptr-addr-of value) : (Ptr (Array u8 8)))))))
 
 ;: Read the zero-extended 16-bit value stored at `bytes[offset..offset+2)`.
 (define (read-u16 [bytes : (& bytes (__tl_dyn-array u8))] [offset : i64]) : i64
   (bit-or (byte-le-at bytes offset) (shl (byte-le-at bytes (+ offset 1)) 8)))
 
 ;: Read the zero-extended 32-bit value stored at `bytes[offset..offset+4)`.
-;: Like `read-u64`, check the physical array before the unaligned x86-64
-;: load. A nonnegative i64 offset plus either width always fits in u64.
+;: A nonnegative i64 offset plus either field width always fits in u64.
 (define (read-u32 [bytes : (& bytes (__tl_dyn-array u8))] [offset : i64]) : i64
   (if (or
     (< offset 0)
     (> (+ (cast offset : u64) 4) (cast (array-length bytes) : u64)))
     ;; Preserve the first bad index and its normal array diagnostic.
     (bit-or (read-u16 bytes offset) (shl (read-u16 bytes (+ offset 2)) 16))
-    (unsafe
-      (cast
-        (ptr-read
-          (ptr-cast
-            (ptr-offset (__tl_array-data (deref bytes)) offset)
-            : (Ptr u32)))
-        : i64))))
+    (let
+      [value : u32 0]
+      (unsafe
+        (ptr-write!
+          (ptr-cast (ptr-addr-of value) : (MutPtr (Array u8 4)))
+          (ptr-read
+            (ptr-cast
+              (ptr-offset (__tl_array-data (deref bytes)) offset)
+              : (Ptr (Array u8 4))))))
+      (cast value : i64))))
 
-;: Read the 64-bit pattern stored at `bytes[offset..offset+8)` as an `i64`: one
-;: range check, then one unaligned little-endian load (see `set-u64!`).
+;: Read the 64-bit pattern stored at `bytes[offset..offset+8)` as an `i64`.
 (define (read-u64 [bytes : (& bytes (__tl_dyn-array u8))] [offset : i64]) : i64
   (when
     (or
       (< offset 0)
       (> (+ (cast offset : u64) 8) (cast (array-length bytes) : u64)))
     (string.tl_oob_abort))
-  (unsafe
-    (ptr-read
-      (ptr-cast (ptr-offset (__tl_array-data (deref bytes)) offset) : (Ptr i64)))))
+  (let
+    [value : i64 0]
+    (unsafe
+      (ptr-write!
+        (ptr-cast (ptr-addr-of value) : (MutPtr (Array u8 8)))
+        (ptr-read
+          (ptr-cast
+            (ptr-offset (__tl_array-data (deref bytes)) offset)
+            : (Ptr (Array u8 8))))))
+    value))
 
 (test
   byte-le-push-read-round-trip

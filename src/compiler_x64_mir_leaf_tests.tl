@@ -3404,7 +3404,7 @@
           (and
             (or (= op mir_obj.mir-op-store-r) (= op mir_obj.mir-op-store-i))
             (= (cast ins.src1 : i64) mir_leaf.r-rsp)
-            (= (mir_leaf.rsp-mem-disp ins) disp))
+            (= (mir_obj.mir-instr-disp ins) disp))
           (+= n 1))))
     n))
 

@@ -349,6 +349,7 @@
     (= opcode mir_obj.mir-op-jmp)
     (= opcode mir_obj.mir-op-jcc)
     (= opcode mir_obj.mir-op-call-sym)
+    (= opcode mir_obj.mir-op-call-helper)
     (= opcode mir_obj.mir-op-jmp-sym)
     (= opcode mir_obj.mir-op-label)
     (= opcode mir_obj.mir-op-blk-label)

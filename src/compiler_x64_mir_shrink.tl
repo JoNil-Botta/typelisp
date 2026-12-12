@@ -300,7 +300,10 @@
   (let
     [op : i64 (cast ins.op : i64)]
     (cond
-      [(or (= op mir_obj.mir-op-call-sym) (= op mir_obj.mir-op-jmp-sym))
+      [(or
+          (= op mir_obj.mir-op-call-sym)
+          (= op mir_obj.mir-op-jmp-sym)
+          (= op mir_obj.mir-op-call-helper))
         (if (= (cast ins.flags : i64) 0)
           5
           -1)]
@@ -376,8 +379,8 @@
 ;; instruction is always emitted: a block cuts only at nodes it found, and all
 ;; nodes it created lie deeper. `fn-tail` marks anchors (1) and cuts
 ;; (-2 - anchor instruction). At -O2 (not `size?`) a warm function shares only
-;; suffixes of 19 or more bytes, as the text pass: shorter ones are hot
-;; epilogues.
+;; long suffixes containing a call or tail call. Sharing a call-free return
+;; adds a taken branch to every execution of a warm leaf.
 (define (merge-tails! [sink-address : i64] [size? : bool]) : unit
   (when (= sink-address 0) (return unit))
   (let
@@ -414,6 +417,11 @@
               [node : i64 0]
               [depth : i64 0]
               [bytes : i64 0]
+              [share? : bool (or size? fu.cold?)]
+              [minimum : i64
+                (if share?
+                  tail-min-bytes
+                  19)]
               [best-at : i64 -1]
               [best-anchor : i64 -1]
               [k : i64 (- hi 1)]
@@ -421,11 +429,17 @@
                 (and (> hi lo) (tail-end? (array-ref view.instrs.slots k)))
                 (while (and (>= k lo) (< depth tail-max-depth))
                   (let
+                    [ins (array-ref view.instrs.slots k)]
+                    [op : i64 (cast ins.op : i64)]
                     [tok : i64
                       (tail-token! (& view) (&mut reps) (&mut tokens) k)]
-                    [size : i64
-                      (tail-bytes (&mut code) (array-ref view.instrs.slots k))]
+                    [size : i64 (tail-bytes (&mut code) ins)]
                     (when (or (< tok 0) (< size 0)) (break))
+                    (when
+                      (or
+                        (= op mir_obj.mir-op-call-sym)
+                        (= op mir_obj.mir-op-jmp-sym))
+                      (set! share? true))
                     (let
                       [key : i64 (bit-or (shl node 32) tok)]
                       [child : i64 (shrink_map.get-value-or (& trie) key 0)]
@@ -439,11 +453,7 @@
                         (begin
                           (set! node child)
                           (when
-                            (>=
-                              bytes
-                              (if (or size? fu.cold?)
-                                tail-min-bytes
-                                19))
+                            (and share? (>= bytes minimum))
                             (set! best-at k)
                             (set!
                               best-anchor
@@ -474,15 +484,16 @@
 (define rsp : i64
   4)
 
-;; Whether `ins` can run inside a helper: straight-line, no call or stack
-;; move, %rsp only as a memory base at or above the stack pointer (a `call`
-;; overwrites the red zone).
+;; A private helper uses no ABI entry, spills or nested calls. The call/ret
+;; pair preserves flags and registers, and rebasing restores the original
+;; memory alignment. Only the original instructions may clobber live state.
 (define (outlinable? [ins : mir_obj.MirInstr]) : bool
   (let
     [op : i64 (cast ins.op : i64)]
     (not
       (or
         (= op mir_obj.mir-op-call-sym)
+        (= op mir_obj.mir-op-call-helper)
         (= op mir_obj.mir-op-jmp-sym)
         (= op mir_obj.mir-op-ret)
         (= op mir_obj.mir-op-push-r)
@@ -505,30 +516,51 @@
 ;; A function whose frame is the red zone cannot call.
 (define (outline-unit?
   [instrs : (& mir_instrs.Vec)]
-  [fu : (& mir_obj.MirFunctionUnit)]
-  [coff? : bool]) : bool
+  [fu : (& mir_obj.MirFunctionUnit)]) : bool
   (and
     (not fu.function-section)
-    (or (not coff?) (> fu.seh-prolog-end 0))
+    (< fu.debug-fn 0)
+    (< fu.seh-push-count 0)
     (not
       (any? [k (iterator.range fu.instr-start (+ fu.instr-start fu.instr-len))]
         (let
           [ins : mir_obj.MirInstr (array-ref instrs.slots k)]
+          [op : i64 (cast ins.op : i64)]
           (and
             (= (cast ins.src1 : i64) rsp)
-            (mir_obj.mir-op-mem? (cast ins.op : i64))
+            (mir_obj.mir-op-mem? op)
             (or
+              ;; A dynamic index can reach below %rsp even with positive disp.
+              (!=
+                (cast
+                  (if (or
+                    (= op mir_obj.mir-op-store-r)
+                    (= op mir_obj.mir-op-store-i)
+                    (= op mir_obj.mir-op-test-mi)
+                    (= op mir_obj.mir-op-store-xmm))
+                    ins.dst
+                    ins.src2)
+                  : i64)
+                mir_obj.mir-no-reg)
               (< (mir_obj.mir-instr-disp ins) 0)
               (> (mir_obj.mir-instr-disp ins) 2147483639))))))))
 
 ;; Outline repeated straight-line runs of cold functions. Each helper is a MIR function
 ;; (its run, then `ret`), each occurrence a `call` to it.
-(define (outline-runs! [sink-address : i64] [coff? : bool]) : unit
+(define (outline-runs! [sink-address : i64]) : unit
   (when (= sink-address 0) (return unit))
   (let
     [ptr
       (mir_obj.mir-data-sink-ptr
         (mir_obj.mir-data-sink-from-address sink-address))]
+    (when
+      (unsafe
+        (deref ptr).coff)
+      (return unit))
+    (outline-elf-runs! ptr)))
+
+(define (outline-elf-runs! [ptr : (MutPtr mir_obj.MirDataSinkData)]) : unit
+  (let
     [view : MirShrinkView (shrink-view ptr)]
     [units : mir_fn_units.Vec
       (unsafe
@@ -550,23 +582,15 @@
           (and
             (or (= fold.len 0) (< (array-ref fold.slots f) 0))
             fu.cold?
-            (outline-unit? (& view.instrs) fu coff?))
+            (outline-unit? (& view.instrs) fu))
           (let
             [b : i64 0]
-            [lo : i64
-              (+
-                fu.instr-start
-                (if (> fu.seh-prolog-end 0)
-                  fu.seh-prolog-end
-                  0))]
+            [lo : i64 fu.instr-start]
             [hi : i64 (+ fu.instr-start fu.instr-len)]
             ;; Leave the final straight-line return sequence to ELF tail
             ;; sharing. Otherwise its one surviving copy calls a helper.
             (when
-              (and
-                (not coff?)
-                (> hi lo)
-                (tail-end? (array-ref view.instrs.slots (- hi 1))))
+              (and (> hi lo) (tail-end? (array-ref view.instrs.slots (- hi 1))))
               (-= hi 1)
               (while (> hi lo)
                 (let
@@ -623,16 +647,12 @@
     [blocks : mir_i64s.Vec
       (unsafe
         (deref ptr).fn-block-starts)]
-    [syms : mir_strings.Vec
-      (unsafe
-        (deref ptr).fn-syms)]
     [units : mir_fn_units.Vec
       (unsafe
         (deref ptr).fn-units)]
     [fold : mir_i64s.Vec
       (unsafe
         (deref ptr).fn-fold)]
-    [sym-base : i64 syms.len]
     [helpers : i64 st.helper-pos.len]
     ;; The helper bodies, read before their occurrences go.
     [bodies : mir_instrs.Vec (mir_instrs.with-capacity 1024)]
@@ -659,9 +679,9 @@
             (set!
               (array-ref instrs.slots (array-ref at.slots e))
               (mir_obj.mir-branch
-                mir_obj.mir-op-call-sym
+                mir_obj.mir-op-call-helper
                 0
-                (+ sym-base (- (/ (- edit 3) 4) 1))))])))
+                (- (/ (- edit 3) 4) 1)))])))
     (drop-instrs! (&mut instrs) (&mut blocks) (&mut units) (& gone))
     (in-arena
       (mir_obj.mir-data-sink-home-arena ptr)
@@ -670,15 +690,13 @@
         (for [h (iterator.range 0 helpers)]
           (let
             [len : i64 (array-ref st.helper-len.slots h)]
-            [name : String
-              (string.concat "_tl_mir_outline_" (& (string.int->string h)))]
-            (mir_strings.push-ref! (&mut syms) (string.copy (& name)))
             (mir_i64s.push-ref! (&mut blocks) instrs.len)
             (when (> fold.len 0) (mir_i64s.push-ref! (&mut fold) -1))
             (mir_fn_units.push-ref!
               (&mut units)
               (mir_obj.MirFunctionUnit
-                name
+                ""
+                h
                 false
                 true
                 1
@@ -701,7 +719,6 @@
     (unsafe
       (set! (deref ptr).fn-instrs instrs)
       (set! (deref ptr).fn-block-starts blocks)
-      (set! (deref ptr).fn-syms syms)
       (set! (deref ptr).fn-units units)
       (set! (deref ptr).fn-fold fold))))
 

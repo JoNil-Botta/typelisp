@@ -30569,7 +30569,7 @@ tl_shared_object_init:
                 (compiler-backend-fold-mir-functions!
                   backend-state
                   (& export-hashes)
-                  (be_state.compiler-backend-target-coff? target))
+                  (be_state.compiler-backend-target-elf? target))
                 (cond
                   [(be_state.compiler-backend-state-emission-target-policy
                     backend-state).shared-object
@@ -30755,28 +30755,23 @@ tl_shared_object_init:
 (define (compiler-backend-fold-mir-functions!
   [backend-state : be_state.CompilerBackendState]
   [export-hashes : (& (__tl_dyn-array i64))]
-  [coff? : bool]) : unit
+  [elf? : bool]) : unit
   (when
     (be_state.compiler-backend-state-closed-link? backend-state)
-    (mir_shrink.fold-identical-functions!
-      (be_state.compiler-backend-state-mir-data-sink-address backend-state)
-      export-hashes)
-    ;; At -O2, as the text passes do for their own functions: outlined runs,
-    ;; then shared tails.
-    (when
-      (and
-        (be_state.compiler-backend-state-closed-executable? backend-state)
-        (be_state.compiler-backend-state-scalar-registers-enabled?
-          backend-state)
-        (not (be_state.compiler-backend-state-optimize-for-size? backend-state)))
-      (mir_shrink.outline-runs!
-        (be_state.compiler-backend-state-mir-data-sink-address backend-state)
-        coff?)
-      (unless
-        coff?
-        (mir_shrink.merge-tails!
-          (be_state.compiler-backend-state-mir-data-sink-address backend-state)
-          false)))))
+    (let
+      [sink
+        (be_state.compiler-backend-state-mir-data-sink-address backend-state)]
+      (mir_shrink.fold-identical-functions! sink export-hashes)
+      (when
+        (and
+          elf?
+          (be_state.compiler-backend-state-closed-executable? backend-state)
+          (be_state.compiler-backend-state-scalar-registers-enabled?
+            backend-state)
+          (not
+            (be_state.compiler-backend-state-optimize-for-size? backend-state)))
+        (mir_shrink.outline-runs! sink)
+        (mir_shrink.merge-tails! sink false)))))
 
 (define (compiler-backend-fold-closed-image
   [backend-state : be_state.CompilerBackendState]

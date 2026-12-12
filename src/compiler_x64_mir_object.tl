@@ -202,9 +202,14 @@
 (define mir-op-ud2 : i64
   54)
 
+;; Private, post-lowering call. Its immediate indexes anonymous assembler
+;; labels, separate from every named function, extern and relocation.
+(define mir-op-call-helper : i64
+  55)
+
 ;; One past the last opcode.
 (define mir-op-count : i64
-  55)
+  56)
 (define mir-alu-add : i64
   0)
 (define mir-alu-sub : i64
@@ -256,6 +261,7 @@
 
 (defstruct MirFunctionUnit
   (symbol String)
+  (helper i64)
   (function-section bool)
   (cold? bool)
   (align i64)
@@ -802,20 +808,23 @@
 ;; packed displacement when `flags` is set.
 (define (mir-op-imm-mem? [op : i64]) : bool
   (or
-    (or (= op mir-op-store-i) (= op mir-op-cmp-mi))
-    (or (= op mir-op-test-mi) (= op mir-op-alu-mi))))
+    (= op mir-op-store-i)
+    (= op mir-op-cmp-mi)
+    (= op mir-op-test-mi)
+    (= op mir-op-alu-mi)))
 
 ;; Opcodes with a memory operand based on `src1`.
 (define (mir-op-mem? [op : i64]) : bool
   (or
     (mir-op-imm-mem? op)
-    (or
-      (or (= op mir-op-load) (or (= op mir-op-store-r) (= op mir-op-lea-idx)))
-      (or
-        (or (= op mir-op-alu-rm) (= op mir-op-alu-mr))
-        (or
-          (= op mir-op-cmp-mr)
-          (or (= op mir-op-load-xmm) (= op mir-op-store-xmm)))))))
+    (= op mir-op-load)
+    (= op mir-op-store-r)
+    (= op mir-op-lea-idx)
+    (= op mir-op-alu-rm)
+    (= op mir-op-alu-mr)
+    (= op mir-op-cmp-mr)
+    (= op mir-op-load-xmm)
+    (= op mir-op-store-xmm)))
 
 (define (mir-instr-disp [ins : MirInstr]) : i64
   (cond
@@ -864,6 +873,7 @@
           (= opcode mir-op-alu-mr)
           (= opcode mir-op-push-r)
           (= opcode mir-op-call-sym)
+          (= opcode mir-op-call-helper)
           (= opcode mir-op-jmp-sym)
           (= opcode mir-op-jmp)
           (= opcode mir-op-jcc)
@@ -982,6 +992,7 @@
             (&mut dst-units)
             (MirFunctionUnit
               fn-sym
+              -1
               function-section
               cold?
               align
@@ -1925,7 +1936,11 @@
   (let
     [opcode : i64 (cast ins.op : i64)]
     (cond
-      [(or (= opcode mir-op-call-sym) (= opcode mir-op-jmp-sym)) 5]
+      [(or
+          (= opcode mir-op-call-sym)
+          (= opcode mir-op-jmp-sym)
+          (= opcode mir-op-call-helper))
+        5]
       [(or
           (= opcode mir-op-jmp)
           (= opcode mir-op-jcc)
@@ -1948,6 +1963,7 @@
   [image : (&mut asm.Image)]
   [ins : (& MirInstr)]
   [block-labels : (& (__tl_dyn-array i64))]
+  [helpers : (& (__tl_dyn-array i64))]
   [fn-syms : (& mir_strings.Vec)]) : asm.Status
   (let
     [opcode : i64 (cast ins.op : i64)]
@@ -1973,6 +1989,8 @@
           image
           (+ 0x70 (cast ins.cc : i64))
           (array-ref block-labels ins.imm))]
+      [(= opcode mir-op-call-helper)
+        (asm.emit-call-direct! image (array-ref helpers ins.imm))]
       [(= opcode mir-op-call-sym)
         (asm.emit-call-direct!
           image
@@ -2134,11 +2152,15 @@
   [codeview : (&mut cv.Debug)]
   [object-unit : (& u MirObjectUnit)]
   [fn-unit : (& MirFunctionUnit)]
+  [helpers : (& (__tl_dyn-array i64))]
   [anchors : (&mut (__tl_dyn-array i64))]) : asm.Status
   (try (mir-select-function-section! image fn-unit))
   (when (> fn-unit.align 1) (try (asm.emit-align! image fn-unit.align)))
   (let
-    [fn-id : i64 (sym.named! (&mut image.table) (& fn-unit.symbol))]
+    [fn-id : i64
+      (if (< fn-unit.helper 0)
+        (sym.named! (&mut image.table) (& fn-unit.symbol))
+        (array-ref helpers fn-unit.helper))]
     [dbg? : bool (>= fn-unit.debug-fn 0)]
     [dst : mir_dbg.MirDebugEmit (mir_dbg.mir-debug-emit-none)]
     [seh? : bool (and image.coff (>= fn-unit.seh-push-count 0))]
@@ -2146,7 +2168,9 @@
     [row-end : i64 (+ fn-unit.row-start fn-unit.row-count)]
     [row-labels : (__tl_dyn-array i64) (__tl_make-array i64 fn-unit.row-count)]
     (when (< fn-id 0) (return (Err "invalid function symbol")))
-    (sym.set-symbol-global! (&mut image.table) fn-id)
+    (when
+      (< fn-unit.helper 0)
+      (sym.set-symbol-global! (&mut image.table) fn-id))
     (unless image.coff (sym.set-symbol-type! (&mut image.table) fn-id 2))
     (try (asm.define-label-id! image fn-id))
     (when
@@ -2292,6 +2316,7 @@
                   image
                   (& ins)
                   (& block-labels)
+                  helpers
                   (& object-unit.fn-syms)))
               (when
                 dbg?
@@ -2480,6 +2505,16 @@
         (__tl_make-array bool 0))]
     [anchors : (__tl_dyn-array i64)
       (__tl_make-array i64 object-unit.fn-tail.len)]
+    ;; The outliner appends consecutive helpers after all named functions.
+    [n : i64 object-unit.fn-units.len]
+    [helpers : (__tl_dyn-array i64)
+      (__tl_make-array
+        i64
+        (if (= n 0)
+          0
+          (+ 1 (array-ref object-unit.fn-units.slots (- n 1)).helper)))]
+    (for [h (iterator.range 0 (array-length helpers))]
+      (set! (array-ref helpers h) (sym.temporary! (&mut image.table))))
     (for [k (iterator.range 0 object-unit.fn-tail.len)]
       (set! (array-ref anchors k) -1))
     (for [i (iterator.range 0 object-unit.fn-units.len)]
@@ -2510,6 +2545,7 @@
               codeview
               object-unit
               fn-unit
+              (& helpers)
               (&mut anchors))))))
     (Ok unit)))
 

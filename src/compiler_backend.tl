@@ -29594,6 +29594,37 @@ tl_shared_object_init:
           (return true))]))
   false)
 
+;; Source builds already exclude command-line and declared link inputs from
+;; closed links. The compile-to-assembly route can opt into a closed image
+;; independently, so also check the extern declarations and hydrated archives.
+(define (compiler-backend-compact-abort-candidate?
+  [state : be_state.CompilerBackendState]
+  [policy : be_state.CompilerBackendTargetPolicy]
+  [externs : (& compiler_ir_types.CompilerIrExternSeq)]) : bool
+  (unless
+    (and
+      (be_state.compiler-backend-state-closed-executable? state)
+      (not policy.shared-object)
+      (not (be_state.compiler-backend-state-archive-runtime? state))
+      (not
+        (be_state.compiler-backend-state-function-sections? state policy.target))
+      (>=
+        (+
+          (be_state.compiler-backend-state-abort-site-counter state)
+          (mir_obj.mir-data-sink-abort-count
+            (be_state.compiler-backend-state-mir-data-sink-address state)))
+        (if (be_state.compiler-backend-target-coff? policy.target)
+          128
+          512)))
+    (return false))
+  (for [i (iterator.range 0 externs.len)]
+    (match (compiler_ir_types.compiler-ir-extern-seq-borrow externs i)
+      [(Extern _ _ _ _ _ _ links _ _ _ _ _)
+        (when
+          (> (compiler_ast_types.ast-extern-link-input-list-len links) 0)
+          (return false))]))
+  true)
+
 (define (compiler-backend-emit-program-buffer-after-index
   [type-segment-bases : i64]
   [_program : compiler_ir_types.CompilerIrProgram]
@@ -29844,7 +29875,15 @@ tl_shared_object_init:
                         (mir_obj.mir-data-sink-abort-kinds
                           (be_state.compiler-backend-state-mir-data-sink-address
                             program-index.backend-state))
-                        debug?)
+                        debug?
+                        (and
+                          emit-entry
+                          (not crt-entry)
+                          (not debug?)
+                          (compiler-backend-compact-abort-candidate?
+                            program-index.backend-state
+                            target-policy
+                            (& externs))))
                       (be_scalar.compiler-backend-backtrace-map-trailer
                         target
                         (be_state.compiler-backend-state-library-object?

@@ -5504,17 +5504,12 @@
       [(Sha256FinalizeOk digest) (sha256.to-hex (& digest))]
       [(Sha256FinalizeErr _) ""])))
 
-;; Authenticate the validation reads together with the production inputs
-;; (including every root source) and the resolved dependency graph. A stamp
-;; restored from a different root build must not attest to this one.
-(define (build-package-validation-key
-  [root : (& str)]
-  [graph : (& str)]
-  [reads : (& str)])
+;; Authenticate preflight reads together with the root and resolved graph.
+(define (build-package-validation-key [identity : (& str)] [reads : (& str)])
   (:cold) : String
-  (when (or (string.eq root "") (string.eq graph "")) (return ""))
+  (when (string.eq identity "") (return ""))
   (let
-    [inputs (str_cat.str-cat-scoped root graph reads)]
+    [inputs (str_cat.str-cat-scoped identity reads)]
     (match (sha256.digest (byte_buf.str-as-bytes (& inputs)))
       [(Sha256FinalizeOk digest) (sha256.to-hex (& digest))]
       [(Sha256FinalizeErr _) ""])))
@@ -5613,8 +5608,7 @@
     true))
 
 (define (build-package-validation-matches?
-  [root : (& str)]
-  [graph : (& str)]
+  [identity : (& str)]
   [proof : (& str)])
   (:cold) : bool
   (let
@@ -5625,7 +5619,7 @@
       (and
         (string.eq
           (string.substring-view proof 0 64)
-          (& (build-package-validation-key root graph reads)))
+          (& (build-package-validation-key identity reads)))
         (build-package-transcript-sources-unchanged? reads 0 true)))))
 
 ;; What the lint stamp beside a library archive holds for the lint header
@@ -5640,7 +5634,6 @@
   [artifact-path : (& str)]
   [header : (& str)]
   [validate-tests : bool]
-  [root : (& str)]
   [validation-id : (& str)])
   (:cold) : BuildPackageLintStamp
   (let
@@ -5668,7 +5661,6 @@
                   validate-tests
                   (not
                     (build-package-validation-matches?
-                      root
                       validation-id
                       (string.substring-view
                         (& text)
@@ -6154,20 +6146,30 @@
       (sha256.Sha256Digest (build-package-bytes-sha256 bytes))]
     (sha256.to-hex (& d))))
 
-(define (build-package-file-sha256-hex [path : (& str)])
+(define (build-package-source-sha256-hex
+  [path : (& str)]
+  [test-free : (&mut bool)])
   (:cold) : ResultBuildPackageFileDigest
-  (match (io.try-read-file path)
-    [(ErrIoBytes error)
+  (match (load.compiler-load-try-read-disk-text path)
+    [(ErrIoString error)
       (Err
         (str_cat.str-cat
           "build: cannot hash file "
           (string.copy path)
           ": "
           (io.error-message error)))]
-    [(OkIoBytes contents)
-      (let
-        [bytes : (__tl_dyn-array u8) (byte_buf.to-array contents)]
-        (Ok (build-package-bytes-sha256-hex (& bytes))))]))
+    [(OkIoString text)
+      ;; Only rule tests out. Discovery still decides what to typecheck.
+      (when
+        (and
+          (deref test-free)
+          (or
+            (string.contains (& text) "(test")
+            (string.contains (& text) "```")))
+        (set! (deref test-free) false))
+      (match (source_overlay.compiler-source-content-identity path (& text))
+        [(Ok content) (Ok content.sha256)]
+        [(Err error) (Err error.message)])]))
 
 (define (build-package-collect-dep-tli-fields!
   [manifest-dir : (& str)]
@@ -6221,9 +6223,11 @@
                         (& dep-manifest.name)
                         profile)]
                     [digest : String
-                      (match (build-package-file-sha256-hex (& tli-path))
-                        [(Ok hex) hex]
-                        [(Err _) "missing"])]
+                      (match (io.try-read-file (& tli-path))
+                        [(OkIoBytes bytes)
+                          (build-package-bytes-sha256-hex
+                            (& (byte_buf.to-array bytes)))]
+                        [(ErrIoBytes _) "missing"])]
                     (set!
                       buf
                       (text_buf.append
@@ -6266,7 +6270,8 @@
   [profile : pkg_profile.PackageProfile]
   [cfg-digest : String]
   [stdlib-roots : (& cli_svec.Vec)]
-  [sources : (& cli_svec.Vec)])
+  [sources : (& cli_svec.Vec)]
+  [test-free : (&mut bool)])
   (:cold) : ResultBuildString
   (let
     [out : text_buf.TextBuf (text_buf.empty)]
@@ -6310,7 +6315,8 @@
     (for [i (iterator.range 0 (cli_svec.len sources))]
       (let
         [src : String (cli_svec.get sources i "")]
-        [src-digest : String (try (build-package-file-sha256-hex (& src)))]
+        [src-digest : String
+          (try (build-package-source-sha256-hex (& src) test-free))]
         (set!
           out
           (text_buf.append
@@ -7955,6 +7961,7 @@
         (build_run_core.source-tool-link-inputs-with-hydrated-archives
           link-inputs)]
       [_release : unit (build-package-runtime-scope-release! scope)]
+      [test-free : bool false]
       [extra-v3 : String
         (match (package_source_core.package-source-scan-manifest-for
           "build"
@@ -7970,7 +7977,8 @@
               profile
               cfg-digest
               stdlib-roots
-              (& sources))
+              (& sources)
+              (&mut test-free))
               [(Ok text) (str_cat.str-cat text stdlib-inputs)]
               [(Err _) ""])])]
       (match prepared
@@ -9218,7 +9226,6 @@
     (let
       [key
         (build-package-validation-key
-          (& request.lib-input-transcript)
           (& request.validation.id)
           (& request.validation.inputs))]
       (build-package-transcript-field
@@ -9239,7 +9246,6 @@
       (& request.artifact-path)
       (& request.lint-stamp)
       request.validate-tests
-      (& request.lib-input-transcript)
       (& request.validation.id))
       [(Unreplayable) false]
       [(Clean) true]
@@ -10151,6 +10157,7 @@
                   (return 1)]
                 [(Ok sources) sources])
               (cli_svec.new))]
+          [test-free (string.eq (& validation-id) "validated")]
           [lib-input-transcript : String
             (if (and (build-package-kind-lib? kind) (not interface-only))
               (match (build-package-v3-extra-inputs
@@ -10160,7 +10167,8 @@
                 profile
                 (build-package-runtime-cfg-digest compile-cfgs)
                 (& resolved.stdlib-bindings)
-                (& lib-sources))
+                (& lib-sources)
+                (&mut test-free))
                 [(Err message)
                   (events.report-error message)
                   (return 1)]
@@ -10186,6 +10194,12 @@
                       (return 1)]
                     [(Ok transcript) transcript])])
               "")]
+          ;; Only an alias-free, test-free library has no preflight inputs
+          ;; beyond the production fingerprint. Skipped checks stay empty.
+          [proof-id
+            (if (or test-free (string.eq (& validation-id) ""))
+              validation-id
+              (str_cat.str-cat-scoped lib-input-transcript validation-id))]
           (let
             [manifest-link-inputs : build_run_core.SourceToolLinkInputs
               (build_run_core.build-package-manifest-link-inputs
@@ -10236,7 +10250,7 @@
                   interface-only
                   validation-deps
                   validate-tests
-                  (BuildPackageValidationProof validation-id "")
+                  (BuildPackageValidationProof proof-id "")
                   check-lint
                   (if (string.eq (& lint-identity) "")
                     ""

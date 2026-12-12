@@ -60095,6 +60095,10 @@
   (No)
   ;; var == base + k
   (AddC i64 i64)
+  ;; var == lhs + rhs, with the add's index in this block
+  (Sum i64 i64 i64)
+  ;; A bit-preserving i64/u64 cast of a sum.
+  (SumCast i64)
   ;; var == base * c, defined at instruction index idx of the current block
   (MulC i64 i64 i64))
 
@@ -60112,6 +60116,8 @@
   (match rec
     [(No) (No)]
     [(AddC base k) (AddC base k)]
+    [(Sum a b at) (Sum a b at)]
+    [(SumCast src) (SumCast src)]
     [(MulC base c idx) (MulC base c idx)]))
 
 (define (clone-opt-affine-binding [item : (& OptAffineBinding)]) : OptAffineBinding
@@ -60121,22 +60127,31 @@
 
 (defstruct OptAffineEnv
   (indices (__tl_dyn-array i64))
-  (bindings opt_affine_binding_vec.Vec))
+  (bindings opt_affine_binding_vec.Vec)
+  (sum-start i64)
+  ;; Last shifted sum that didn't fold. Validate through the normal table.
+  (pending i64))
 
 ;; Address-taken vars can be redefined by a store. Keep no record keyed by or
 ;; based on them.
 (define (opt-affine-env-new [frame : i64]) : OptAffineEnv
-  (OptAffineEnv (__tl_make-array i64 frame) (opt_affine_binding_vec.new)))
+  (OptAffineEnv (__tl_make-array i64 frame) (opt_affine_binding_vec.new) 0 -1))
 
 (define (opt-affine-env-opaque? [rec : OptAffineRec] [dst : i64]) : bool
   (or
     (opt-addr-taken-var? (& opt-function-addr-taken.marks) dst)
     (match rec
       [(No) false]
-      [(or (AddC base _) (MulC base _ _))
+      [(Sum a b _)
+        (or
+          (opt-addr-taken-var? (& opt-function-addr-taken.marks) a)
+          (opt-addr-taken-var? (& opt-function-addr-taken.marks) b))]
+      [(or (AddC base _) (MulC base _ _) (SumCast base))
         (opt-addr-taken-var? (& opt-function-addr-taken.marks) base)])))
 
 (define (opt-affine-env-clear! [env : (&mut OptAffineEnv)]) : unit
+  (set! env.sum-start 0)
+  (set! env.pending -1)
   (for [index (iterator.range 0 env.bindings.len)]
     (let
       [dst : i64 (array-ref env.bindings.slots index).dst]
@@ -60179,26 +60194,33 @@
 (define (opt-affine-rec-mentions? [rec : OptAffineRec] [var : i64]) : bool
   (match rec
     [(No) true]
-    [(or (AddC base _) (MulC base _ _)) (= base var)]))
+    [(Sum a b _) (or (= a var) (= b var))]
+    [(or (AddC base _) (MulC base _ _) (SumCast base)) (= base var)]))
 
 ;; Drop every record keyed by or derived from the old value of `var`.
 (define (opt-affine-env-purge! [env : (&mut OptAffineEnv)] [var : i64]) : unit
+  (when (= var env.pending) (set! env.pending -1))
   (let
     [write : i64 0]
     (for [read (iterator.range 0 env.bindings.len)]
       (let
-        [binding : OptAffineBinding
-          (clone-opt-affine-binding (& (array-ref env.bindings.slots read)))]
-        (if (or (= binding.dst var) (opt-affine-rec-mentions? binding.rec var))
-          (set! (array-ref env.indices binding.dst) 0)
+        [dst : i64 (array-ref env.bindings.slots read).dst]
+        (if (or
+          (= dst var)
+          (opt-affine-rec-mentions? (array-ref env.bindings.slots read).rec var))
+          (set! (array-ref env.indices dst) 0)
           (begin
             (when
               (!= write read)
-              (opt_affine_binding_vec.set-ref!
-                (&mut env.bindings)
-                write
-                binding)
-              (set! (array-ref env.indices binding.dst) (+ write 1)))
+              (let
+                [binding
+                  (clone-opt-affine-binding
+                    (& (array-ref env.bindings.slots read)))]
+                (opt_affine_binding_vec.set-ref!
+                  (&mut env.bindings)
+                  write
+                  binding))
+              (set! (array-ref env.indices dst) (+ write 1)))
             (+= write 1)))))
     (set! env.bindings.len write)))
 
@@ -60338,7 +60360,210 @@
                 (AddC src (+ (* k1 c) k))))
             (opt-affine-env-bind-def! env binds dst (AddC src k)))]
         [_ (opt-affine-env-bind-def! env binds dst (AddC src k))])]
-    [(No) (opt-affine-env-bind-def! env binds dst (AddC src k))]))
+    [_ (opt-affine-env-bind-def! env binds dst (AddC src k))]))
+
+;; Orient a private sum x+y with the addend shared with z first.
+;; Looking both sums up at the second consumer also proves the operands
+;; have not been redefined since their respective adds.
+(define (opt-affine-private-sum
+  [env : (& OptAffineEnv)]
+  [uses : (& (__tl_dyn-array i64))]
+  [s : i64]
+  [z : i64]) : OptAffineRec
+  (let
+    [raw : i64
+      (match (opt-affine-env-lookup env s)
+        [(SumCast v) v]
+        [_ s])]
+    (unless
+      (and
+        (= (opt-affine-use-count uses s) 1)
+        (= (opt-affine-use-count uses raw) 1))
+      (return (No)))
+    (match (opt-affine-env-lookup env raw)
+      [(Sum a b at)
+        (match (opt-affine-env-lookup env z)
+          [(Sum p q earlier)
+            (cond
+              [(or (< earlier env.sum-start) (>= earlier at)) (No)]
+              [(or (= a p) (= a q)) (Sum a b at)]
+              [(or (= b p) (= b q)) (Sum b a at)]
+              [else (No)])]
+          [_ (No)])]
+      [_ (No)])))
+
+;; Two consumers (x+w)+(z+k) and (x+y)+(z+m) can share r=x+z.
+;; The shifted-sum fold can leave a dead offset between x+w and z+k.
+;; Use its slot to compute both independent offsets before either consumer:
+;;   r=x+z; spare=r+k; prev-t=r+m; first=w+spare; second=y+prev-t.
+;; No instruction moves. The first Sum record proves prev-t still holds
+;; its original value. A lone consumer keeps its parallel adds.
+(define (opt-affine-share-pair!
+  [instrs : (&mut ir.CompilerIrInstrSeq)]
+  [uses : (&mut (__tl_dyn-array i64))]
+  [index : i64]
+  [env : (&mut OptAffineEnv)]
+  [dst : i64]
+  [s : i64]
+  [t : i64]
+  [z : i64]
+  [m : i64]
+  [ty : ast.AstType]) : bool
+  (let
+    [first : i64 env.pending]
+    [prev-s : i64 -1]
+    [prev-t : i64 -1]
+    [end : i64 -1]
+    (match (opt-affine-env-lookup env first)
+      [(Sum u v i)
+        (set! prev-s u)
+        (set! prev-t v)
+        (set! end i)]
+      [_ (return false)])
+    (unless
+      (and
+        (>= end (+ env.sum-start 3))
+        (= (opt-affine-use-count uses prev-t) 1)
+        (= (opt-affine-use-count uses t) 1))
+      (return false))
+    (let
+      [k : i64 0]
+      [spare : i64 -1]
+      [base : i64 -1]
+      (match (ir.compiler-ir-instr-seq-borrow instrs (- end 1))
+        [(BinOp v (Add) (Var src) (I64 n) offset-ty)
+          (unless
+            (and (= v prev-t) (= src z) (opt-affine-64bit-type? offset-ty))
+            (return false))
+          (set! k n)]
+        [_ (return false)])
+      (match (ir.compiler-ir-instr-seq-borrow instrs (- end 2))
+        [(BinOp v (Add) (Var src) (I64 _) spare-ty)
+          (unless
+            (and
+              (opt-affine-64bit-type? spare-ty)
+              (>= v 0)
+              (< v (array-length uses))
+              (= (opt-affine-use-count uses v) 0)
+              (not (opt-addr-taken-var? (& opt-function-addr-taken.marks) v)))
+            (return false))
+          (set! spare v)
+          (set! base src)]
+        [_ (return false)])
+      (match (opt-affine-private-sum env uses prev-s z)
+        [(Sum x w pos)
+          (match (opt-affine-private-sum env uses s z)
+            [(Sum other y at)
+              (unless
+                (and (= x other) (< pos (- end 2)) (< end at))
+                (return false))
+              (let
+                [r
+                  (ir.compiler-ir-instr-dst
+                    (ir.compiler-ir-instr-seq-borrow instrs pos))]
+                [sum-ty (opt-affine-instr-ty instrs pos)]
+                [spare-ty (opt-affine-instr-ty instrs (- end 2))]
+                [offset-ty (opt-affine-instr-ty instrs (- end 1))]
+                [out-ty (opt-affine-instr-ty instrs end)]
+                (ir.compiler-ir-instr-seq-set!
+                  instrs
+                  pos
+                  (BinOp r (Add) (Var x) (Var z) sum-ty))
+                (ir.compiler-ir-instr-seq-set!
+                  instrs
+                  (- end 2)
+                  (BinOp spare (Add) (Var r) (I64 k) spare-ty))
+                (ir.compiler-ir-instr-seq-set!
+                  instrs
+                  (- end 1)
+                  (BinOp prev-t (Add) (Var r) (I64 m) offset-ty))
+                (ir.compiler-ir-instr-seq-set!
+                  instrs
+                  end
+                  (BinOp first (Add) (Var w) (Var spare) out-ty))
+                (ir.compiler-ir-instr-seq-set!
+                  instrs
+                  index
+                  (BinOp dst (Add) (Var y) (Var prev-t) ty))
+                ;; w, z and prev-t each trade one use for one use.
+                (opt-affine-use-retarget! uses prev-s r)
+                (opt-affine-use-retarget! uses base r)
+                (opt-affine-use-retarget! uses s y)
+                (opt-affine-use-retarget! uses t spare)
+                (opt-affine-env-purge! env r)
+                (opt-affine-env-purge! env spare)
+                (opt-affine-env-purge! env prev-t)
+                true)]
+            [_ false])]
+        [_ false]))))
+
+;; (a + k) + (b + m) = (a + b) + (k + m) modulo 2^64. Only regroup
+;; when the unshifted sum already dominates here. All three facts expire
+;; on redefinition and exclude address-taken values. The replacement has
+;; a literal operand, so it cannot re-enter this rule.
+(define (opt-affine-sum-step
+  [instrs : (&mut ir.CompilerIrInstrSeq)]
+  [uses : (&mut (__tl_dyn-array i64))]
+  [index : i64]
+  [env : (&mut OptAffineEnv)]
+  [binds : i64]
+  [dst : i64]
+  [lhs : i64]
+  [rhs : i64]
+  [ty : ast.AstType]) : i64
+  (let
+    [a : i64 lhs]
+    [b : i64 rhs]
+    [offset : i64 0]
+    (match (opt-affine-env-lookup env lhs)
+      [(AddC base k)
+        (set! a base)
+        (set! offset k)]
+      [_ unit])
+    (match (opt-affine-env-lookup env rhs)
+      [(AddC base k)
+        (set! b base)
+        (+= offset k)]
+      [_ unit])
+    (when
+      (or (!= a lhs) (!= b rhs))
+      (when
+        (if (!= a lhs)
+          (opt-affine-share-pair! instrs uses index env dst rhs lhs a offset ty)
+          (opt-affine-share-pair! instrs uses index env dst lhs rhs b offset ty))
+        (return (opt-affine-env-bind-def! env binds dst (No))))
+      (for [slot (iterator.range 0 env.bindings.len)]
+        (match (& (array-ref env.bindings.slots slot).rec)
+          [(Sum x y at)
+            (when
+              (and
+                (>= at env.sum-start)
+                (or (and (= x a) (= y b)) (and (= x b) (= y a))))
+              (let
+                [sum : i64 (array-ref env.bindings.slots slot).dst]
+                (ir.compiler-ir-instr-seq-set!
+                  instrs
+                  index
+                  (BinOp dst (Add) (Var sum) (I64 offset) ty))
+                (opt-affine-use-retarget! uses lhs sum)
+                (opt-affine-use-retarget! uses rhs -1)
+                (return
+                  (opt-affine-env-bind-def! env binds dst (AddC sum offset)))))]
+          [_ unit]))
+      ;; Keep just the latest opportunity, with the shifted operand last.
+      ;; Its normal Sum binding expires on redefinition of either input.
+      (let
+        [next
+          (opt-affine-env-bind-def!
+            env
+            binds
+            dst
+            (if (!= a lhs)
+              (OptAffineRec.Sum rhs lhs index)
+              (OptAffineRec.Sum lhs rhs index)))]
+        (set! env.pending dst)
+        (return next)))
+    (opt-affine-env-bind-def! env binds dst (Sum lhs rhs index))))
 
 ;; `dst = src * c`.
 (define (opt-affine-mul-step
@@ -60371,6 +60596,10 @@
   (let
     [instr (ir.compiler-ir-instr-seq-ref instrs index)]
     (match (& instr)
+      [(BinOp dst (Add) (Var lhs) (Var rhs) ty)
+        (if (opt-affine-64bit-type? ty)
+          (opt-affine-sum-step instrs uses index env binds dst lhs rhs ty)
+          (opt-affine-env-bind-def! env binds dst (No)))]
       [(BinOp dst op lhs rhs ty)
         (if (opt-affine-64bit-type? ty)
           (match op
@@ -60404,6 +60633,14 @@
                 [(No) (opt-affine-env-bind-def! env binds dst (No))])]
             [_ (opt-affine-env-bind-def! env binds dst (No))])
           (opt-affine-env-bind-def! env binds dst (No)))]
+      [(Cast dst (Var v) (or (I64) (U64)) (or (I64) (U64)))
+        (opt-affine-env-bind-def!
+          env
+          binds
+          dst
+          (match (opt-affine-env-lookup env v)
+            [(Sum _ _ _) (SumCast v)]
+            [_ (No)]))]
       [(Mov dst src ty)
         ;; A register copy is a zero-offset affine link: tracking it (resolved
         ;; through the source's own additive record, exactly like an add binds)
@@ -60422,6 +60659,12 @@
       [_
         (let
           [dst : i64 (ir.compiler-ir-instr-dst instr)]
+          ;; Extending a register lifetime across a call can cost a save
+          ;; and restore even when the shifted sum loses an instruction.
+          (when
+            (opt-inline-instr-call? (& instr))
+            (set! env.pending -1)
+            (set! env.sum-start (+ index 1)))
           (if (< dst 0)
             binds
             (opt-affine-env-bind-def! env binds dst (No))))])))
@@ -60435,52 +60678,34 @@
     (for [index (iterator.range 0 instrs.len)]
       (set! binds (opt-affine-instr-step instrs uses index env binds)))))
 
-;; Cheap prescan: the pass only pays for blocks with at least two foldable
-;; affine candidates (the minimum for any chain).
-(define (opt-affine-instr-candidate? [instr : (& ir.CompilerIrInstr)]) : bool
-  (match instr
-    [(BinOp _ op lhs rhs ty)
-      (if (opt-affine-64bit-type? ty)
-        (match op
-          [(or (Add) (Sub) (Mul))
-            (match (opt-affine-var-const lhs rhs)
-              [(Some _ _) true]
-              [(No) false])]
-          [_ false])
-        false)]
-    [_ false]))
-
-(define (opt-affine-seq-candidate-from?
-  [slots : (& (__tl_dyn-array ir.CompilerIrInstr))]
-  [count : i64]
-  [seen : i64]) : bool
-  (for [index (iterator.range 0 count)]
-    (if (opt-affine-instr-candidate? (& (array-ref slots index)))
-      (if (>= (+ seen 1) 2)
-        (return true)
-        (set! seen (+ seen 1)))
-      unit))
-  false)
-
-(define (opt-affine-block-candidate? [block : (& ir.CompilerIrBlock)]) : bool
-  (match block
-    [(Block _ instrs)
-      (opt-affine-seq-candidate-from?
-        (& instrs.slots)
-        (ir.compiler-ir-instr-seq-count instrs)
-        0)]))
+;; An affine chain needs two constant operations, or a constant offset
+;; and two variable sums. Skip blocks made up solely of variable adds.
+(define (opt-affine-seq-candidate? [instrs : (& ir.CompilerIrInstrSeq)]) : bool
+  (let
+    [constants : i64 0]
+    [sums : i64 0]
+    (for [index (iterator.range 0 instrs.len)]
+      (match (ir.compiler-ir-instr-seq-borrow instrs index)
+        [(BinOp _ (Add) (Var _) (Var _) (or (I64) (U64))) (+= sums 1)]
+        [(BinOp _ (or (Add) (Sub) (Mul)) lhs rhs (or (I64) (U64)))
+          (match (opt-affine-var-const lhs rhs)
+            [(Some _ _) (+= constants 1)]
+            [(No) (continue)])]
+        [_ (continue)])
+      (when
+        (or (>= constants 2) (and (> constants 0) (>= sums 2)))
+        (return true)))
+    false))
 
 (define (opt-affine-blocks-have-candidate?
   [blocks : (& blocks (Slice ir.CompilerIrBlock))]) : bool
   (for [block blocks]
-    (when (opt-affine-block-candidate? block) (return true)))
+    (match block
+      [(Block _ instrs) (when (opt-affine-seq-candidate? instrs) (return true))]))
   false)
 
 ;; This stage owns the fold output and can update its instruction slots.
 (define (opt-affine-fold-blocks [frame : i64] [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrBlockList
-  (unless
-    (opt-affine-blocks-have-candidate? (ir.compiler-ir-block-list-view blocks))
-    (return blocks))
   (opt-addr-taken-refresh! frame (& blocks))
   (let
     [uses : (__tl_dyn-array i64)
@@ -60495,7 +60720,7 @@
             (match block
               [(Block label instrs)
                 (when
-                  (opt-affine-seq-candidate-from? (& instrs.slots) instrs.len 0)
+                  (opt-affine-seq-candidate? (& instrs))
                   (opt-affine-env-clear! (&mut env))
                   (opt-affine-fold-step! (&mut instrs) (&mut uses) (&mut env))
                   (set! (array-ref seq.slots index) (Block label instrs)))])))

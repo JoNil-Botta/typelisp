@@ -56434,6 +56434,14 @@ exit:
         [(AddC other-base other-value)
           (and (= base other-base) (= value other-value))]
         [_ false])]
+    [(Sum a b at)
+      (match right
+        [(Sum x y index) (and (= x a) (= y b) (= index at))]
+        [_ false])]
+    [(SumCast v)
+      (match right
+        [(SumCast w) (= v w)]
+        [_ false])]
     [(MulC base value index)
       (match right
         [(MulC other-base other-value other-index)
@@ -56443,7 +56451,8 @@ exit:
 (define (opt-affine-test-record-base? [rec : opt.OptAffineRec] [var : i64]) : bool
   (match rec
     [(No) false]
-    [(or (AddC base _) (MulC base _ _)) (= base var)]))
+    [(Sum a b _) (or (= a var) (= b var))]
+    [(or (AddC base _) (MulC base _ _) (SumCast base)) (= base var)]))
 
 (define (compiler-optimize-affine-env-reference-self-test) : i64
   (let
@@ -56466,6 +56475,8 @@ exit:
         [rec : opt.OptAffineRec
           (cond
             [(= (bit-and seed 7) 0) (No)]
+            [(= (bit-and seed 7) 3) (Sum base (% (shr seed 12) frame) step)]
+            [(= (bit-and seed 7) 5) (SumCast base)]
             [(= (bit-and seed 1) 0) (AddC base (- seed 1073741824))]
             [else (MulC base (- seed 1073741824) step)])]
         (match (opt.opt-affine-env-bind-def (& env) binds dst rec)
@@ -56677,6 +56688,304 @@ exit:
   (test.assert-true
     (= (compiler-optimize-affine-storage-integration-self-test) 42)
     "signed/unsigned wrapping, base redefinition and candidate-block isolation"))
+
+(define (opt-affine-sums [input : String]) : String
+  (irt.blocks-text
+    (opt.opt-affine-fold-blocks
+      16
+      (opt-test-addr-taken-blocks 16 (irt.blocks input)))))
+
+(test
+  affine-reuse-sum
+  (let
+    [expected : String
+      "entry:
+         %2 = add %0, %1 : i64
+         %3 = add 9223372036854775807, %0 : i64
+         %4 = sub %1, -1 : i64
+         %5 = div %2, %1 : i64
+         %6 = add %2, -9223372036854775808 : i64
+         %7 = add %6, %5 : i64
+         return %7"]
+    [folded : String
+      (opt-affine-sums
+        "entry:
+           %2 = add %0, %1 : i64
+           %3 = add 9223372036854775807, %0 : i64
+           %4 = sub %1, -1 : i64
+           %5 = div %2, %1 : i64
+           %6 = add %4, %3 : i64
+           %7 = add %6, %5 : i64
+           return %7")]
+    (test.assert-true
+      (string.eq folded (irt.blocks-text (irt.blocks expected)))
+      "commuted sums combine wrapping offsets without moving a trapping division")
+    (test.assert-true
+      (string.eq folded (opt-affine-sums (string.copy (& folded))))
+      "stable on a second pass"))
+  (test.assert-true
+    (string.eq
+      (opt-affine-sums
+        "entry:
+           %2 = add %1, %0 : u64
+           %3 = add %0, 9 : u64
+           %4 = add %1, %3 : u64
+           return %4")
+      (irt.blocks-text
+        (irt.blocks
+          "entry:
+             %2 = add %1, %0 : u64
+             %3 = add %0, 9 : u64
+             %4 = add %2, 9 : u64
+             return %4")))
+    "one offset and two variable adds qualify"))
+
+(test
+  affine-group-sums
+  (test.assert-true
+    (string.eq
+      (opt-affine-sums
+        "entry:
+           %3 = add %2, %0 : i64
+           %4 = add %1, %0 : i64
+           %5 = cast %4 : i64 to u64
+           %6 = add %2, 5 : i64
+           %7 = add %6, %0 : i64
+           %8 = add %7, %5 : i64
+           %9 = add %0, %8 : i64
+           %10 = cast %9 : i64 to u64
+           %11 = add %3, -9 : i64
+           %12 = add %10, %11 : i64
+           return %12")
+      (irt.blocks-text
+        (irt.blocks
+          "entry:
+             %3 = add %2, %0 : i64
+             %4 = add %0, %3 : i64
+             %5 = cast %4 : i64 to u64
+             %6 = add %4, 5 : i64
+             %7 = add %4, -9 : i64
+             %8 = add %1, %6 : i64
+             %9 = add %0, %8 : i64
+             %10 = cast %9 : i64 to u64
+             %11 = add %3, -9 : i64
+             %12 = add %8, %7 : i64
+             return %12")))
+    "two consumers share the sum through bit-preserving casts and both offsets precede the first use"))
+
+(define (opt-affine-sums-unchanged [input : (& str)]) : unit
+  (test.assert-true
+    (string.eq
+      (opt-affine-sums (string.copy input))
+      (irt.blocks-text (irt.blocks (string.copy input))))
+    (string.copy input)))
+
+(test
+  affine-group-sums-refusals
+  (let
+    [tails
+      (array
+        "%13 = add %12, %4 : i64"
+        "%13 = add %12, %5 : i64"
+        "%13 = add %12, %6 : i64"
+        "%13 = add %12, %7 : i64"
+        "%13 = add %12, %9 : i64"
+        "%13 = add %12, %10 : i64"
+        "%13 = add %12, %11 : i64"
+        "%13 = addr_of %4"
+        "%13 = addr_of %5"
+        "%13 = addr_of %6"
+        "%13 = addr_of %7"
+        "%13 = addr_of %9"
+        "%13 = addr_of %10"
+        "%13 = addr_of %11")]
+    (for [i (iterator.range 0 (array-length tails))]
+      (let
+        [input
+          (str_cat.str-cat
+            "entry:
+               %3 = add %2, %0 : i64
+               %4 = add %1, %0 : i64
+               %5 = cast %4 : i64 to u64
+               %6 = add %2, 5 : i64
+               %7 = add %3, 5 : i64
+               %8 = add %7, %5 : i64
+               %9 = add %0, %8 : i64
+               %10 = cast %9 : i64 to u64
+               %11 = add %3, -9 : i64
+               %12 = add %10, %11 : i64\n"
+            (string.copy (& (array-ref tails i)))
+            "\nreturn %13")]
+        (opt-affine-sums-unchanged input))))
+  (let
+    [between
+      (array
+        "%13 = call observe(%8) : unit"
+        "%0 = mov 37 : i64"
+        "%3 = mov 37 : i64"
+        "%4 = mov 37 : i64"
+        "%5 = mov 37 : u64"
+        "%7 = mov 37 : i64"
+        "%8 = mov 37 : i64")]
+    (for [i (iterator.range 0 (array-length between))]
+      (let
+        [input
+          (str_cat.str-cat
+            "entry:
+               %3 = add %2, %0 : i64
+               %4 = add %1, %0 : i64
+               %5 = cast %4 : i64 to u64
+               %6 = add %2, 5 : i64
+               %7 = add %3, 5 : i64
+               %8 = add %7, %5 : i64\n"
+            (string.copy (& (array-ref between i)))
+            "\n%9 = add %0, %8 : i64
+               %10 = cast %9 : i64 to u64
+               %11 = add %3, -9 : i64
+               %12 = add %10, %11 : i64
+               return %12")]
+        (opt-affine-sums-unchanged input)))))
+
+(test
+  affine-reuse-sum-refusals
+  (let
+    [cases
+      (array
+        ;; Independent x+y and z+k stay parallel without a second consumer.
+        "entry:
+           %3 = add %2, %0 : i64
+           %4 = add %1, %0 : i64
+           %6 = add %3, 5 : i64
+           %7 = add %4, %6 : i64
+           return %7"
+        "entry:
+           %3 = add %2, %0 : i64
+           %4 = add %1, %0 : i64
+           %5 = cast %4 : i64 to u64
+           %6 = add %3, 5 : i64
+           %7 = add %6, %5 : i64
+           return %7"
+        "entry:
+           %3 = add %2, %0 : i64
+           %4 = add %1, %0 : i64
+           %6 = add %2, 5 : i64
+           %7 = add %3, 5 : i64
+           %8 = add %7, %4 : i64
+           return %8"
+        ;; A spare slot alone is insufficient if the two sums don't share x.
+        "entry:
+           %3 = add %2, %0 : i64
+           %4 = add %1, %0 : i64
+           %6 = add %2, 5 : i64
+           %7 = add %3, 5 : i64
+           %8 = add %7, %4 : i64
+           %9 = add %2, %8 : i64
+           %11 = add %3, -9 : i64
+           %12 = add %9, %11 : i64
+           return %12"
+        "entry:
+           %3 = add %2, %0 : i64
+           %4 = add %1, %0 : i64
+           %5 = cast %4 : i64 to u64
+           %4 = add %2, %0 : i64
+           %6 = add %2, 5 : i64
+           %7 = add %3, 5 : i64
+           %8 = add %7, %5 : i64
+           %9 = add %0, %8 : i64
+           %11 = add %3, -9 : i64
+           %12 = add %9, %11 : i64
+           return %12"
+        "entry:
+           %3 = add %2, %0 : i64
+           %4 = add %1, %0 : i64
+           %5 = cast %4 : i64 to u32
+           %6 = add %2, 5 : i64
+           %7 = add %3, 5 : i64
+           %8 = add %7, %5 : i64
+           %9 = add %0, %8 : i64
+           %11 = add %3, -9 : i64
+           %12 = add %9, %11 : i64
+           return %12"
+        "entry:
+           %2 = add %0, %1 : i64
+           %5 = call observe(%2) : unit
+           %3 = add %0, 9 : i64
+           %4 = add %3, %1 : i64
+           return %4"
+        "entry:
+           %4 = add %1, %0 : i64
+           %3 = add %2, %0 : i64
+           %6 = add %2, 5 : i64
+           %7 = add %3, 5 : i64
+           %8 = add %7, %4 : i64
+           %9 = add %0, %8 : i64
+           %11 = add %3, -9 : i64
+           %12 = add %9, %11 : i64
+           return %12"
+        "entry:
+           %3 = add %2, %0 : i64
+           %4 = add %1, %0 : i64
+           %1 = mov 33 : i64
+           %6 = add %2, 5 : i64
+           %7 = add %3, 5 : i64
+           %8 = add %7, %4 : i64
+           %9 = add %0, %8 : i64
+           %11 = add %3, -9 : i64
+           %12 = add %9, %11 : i64
+           return %12"
+        "entry:
+             %2 = add %0, %1 : i64
+             %3 = add %0, 9 : i64
+             %1 = mov 17 : i64
+             %4 = add %3, %1 : i64
+             return %4"
+        "entry:
+             %2 = add %0, %1 : i64
+             %3 = add %0, 9 : i64
+             %5 = addr_of %1
+             store_ptr %5, 23 : i64
+             %4 = add %3, %1 : i64
+             return %4"
+        "entry:
+             %2 = add %0, %1 : i64
+             %3 = add %0, 9 : i64
+             %5 = addr_of %2
+             store_ptr %5, 23 : i64
+             %4 = add %3, %1 : i64
+             return %4"
+        "entry:
+             %2 = add %0, %1 : i64
+             %3 = add %0, 9 : i32
+           %5 = add %1, 21 : i64
+           %6 = add %0, 11 : i64
+             %4 = add %3, %1 : i64
+             return %4"
+        "entry:
+           %2 = add %0, %1 : i64
+             %3 = add %0, 9 : i64
+           %5 = add %1, 21 : i64
+             %4 = add %3, %1 : f64
+             return %4"
+        "entry:
+           %2 = add %0, %1 : (Ptr u8)
+           %3 = add %0, 9 : i64
+           %5 = add %1, 21 : i64
+           %4 = add %3, %1 : i64
+           return %4"
+        "entry:
+             branch %7, left, right
+           left:
+             %2 = add %0, %1 : i64
+             %8 = add %1, 1 : i64
+             %9 = add %2, %8 : i64
+             return %9
+           right:
+             %3 = add %0, 9 : i64
+             %4 = add %3, %1 : i64
+             %5 = add %4, %0 : i64
+             return %5")]
+    (for [i (iterator.range 0 (array-length cases))]
+      (opt-affine-sums-unchanged (& (array-ref cases i))))))
 
 (define (compiler-optimize-affine-self-test) : i64
   (let

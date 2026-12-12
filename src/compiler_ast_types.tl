@@ -3262,9 +3262,9 @@
 ;; interned beside the segments, so a node holds a list id instead of a boxed
 ;; list and copies as plain words. A list is `[len, item...]` at word offset
 ;; `id` of one append-only buffer of the pool; id 0 is the empty list and is
-;; never stored, so word 0 holds the words in use, which lets a reader validate
-;; an untrusted list id (`ast-type-list-store-valid?`; the optimizer's
-;; return-storage verify still reads the installed reader pool, #11430). The buffer's address sits in the slot after the segment bases, so a `bases` reader resolves a list id exactly
+;; never stored. Word 0 holds the number of words in use so readers can check
+;; list bounds before following a type in its owner's pool. The buffer's address
+;; sits after the segment bases, so a `bases` reader resolves a list id exactly
 ;; as it resolves a node id, in the same pool. Interning is hash-consed: equal
 ;; contents get one id, so list equality is id equality within a pool.
 ;;
@@ -3290,19 +3290,21 @@
     (unsafe
       (ptr-read (ptr-offset (ast-type-list-store-words bases) list)))))
 
-;: Whether `list` names a stored list of the type pool whose segment bases are
-;: `bases`: the empty list, or an id inside the words in use.
+;: Whether the list header and all its items fit in the used words of the pool.
 (define (ast-type-list-store-valid? [bases : i64] [list : i64]) : bool
   (when (= list 0) (return true))
+  (when (or (= bases 0) (< list 0)) (return false))
   (unsafe
     (let
       [words : (MutPtr i64) (ast-type-list-store-words bases)]
-      (when (or (< list 0) (= (cast (ptr->int words) : i64) 0)) (return false))
+      (when (= (cast (ptr->int words) : i64) 0) (return false))
       (let
         [used : i64 (ptr-read words)]
         (and
           (< list used)
-          (<= (+ list (+ (ptr-read (ptr-offset words list)) 1)) used))))))
+          (let
+            [len : i64 (ptr-read (ptr-offset words list))]
+            (and (> len 0) (< len (- used list)))))))))
 
 ;: Item `index` of list `list`; `index` must be below the list's length.
 (define (ast-type-list-store-get [bases : i64] [list : i64] [index : i64]) : i64
@@ -11676,13 +11678,15 @@
 ;; span sidecar. Only the consuming caller retires that sidecar before walking.
 ;; Every slot segment is a whole, aligned allocation, so its unused tail is also
 ;; writable. Clear it unconditionally: fresh-allocation zeroing can skip reused
-;; live storage while the current arena is still virgin.
+;; live storage while the current arena is still virgin. Another pool view can
+;; grow the shared table beyond the segment count cached in the source cell.
 (define (ast-compaction-forwarding-slots-clear!
   [source-pools : (& AstNodePoolContext)]) : unit
   (let
     [source : AstExprNodePoolState
       (ast-expr-pool-cell-read source-pools.expr-pool)]
-    (for [segment (iterator.range 0 source.segment-count)]
+    (for [segment
+      (iterator.range 0 (ast-expr-pool-cursor-segments source.segment-bases))]
       (let
         [first : i64 (* segment ast-expr-node-pool-segment-size)]
         [base : i64
@@ -12777,9 +12781,7 @@
               (for [segment
                 (iterator.range
                   0
-                  (__tl-project-field
-                    (ast-expr-pool-cell-read source-pools.expr-pool)
-                    segment-count))]
+                  (ast-node-pool-context-expr-segment-count source-pools))]
                 (unsafe
                   (ptr-write!
                     (ptr-offset

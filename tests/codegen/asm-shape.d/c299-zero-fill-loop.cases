@@ -1,0 +1,109 @@
+# ZERO-FILL (gate stage2-regalloc-backend-asm-shape-gates): from -O1 up, a
+# counted loop that only pushes zero into a fresh `with-capacity` vector leaves
+# no loop and no push, and a near-miss keeps both. -O0 lowers the source's own
+# loop. See lower-let-body in src/compiler_lower.tl.
+
+args --stdlib-root {{root}}/stdlib
+
+file zf_shape.tl
+(import stdlib.vector)
+(import (vector.vector i64 core) as i64v)
+(import (vector.vector f32 core) as f32v)
+
+;; The benchmarks/spmd_* helper.
+(define (make-zeroed [capacity : i64]) : i64v.Vec
+  (let
+    [out : i64v.Vec (i64v.with-capacity capacity)]
+    [i : i64 0]
+    (while (< i capacity)
+      (i64v.push! out 0)
+      (set! i (+ i 1)))
+    out))
+
+;; The zero comes from a let binding, as in benchmarks/spmd_image_conv.
+(define (make-plane [n : i64]) : f32v.Vec
+  (let
+    [v : f32v.Vec (f32v.with-capacity n)]
+    [z : f32 (ann 0.0 : f32)]
+    [i : i64 0]
+    (while (< i n)
+      (f32v.push! v z)
+      (set! i (+ i 1)))
+    v))
+
+;; A near-miss: the pushed element is the counter.
+(define (make-iota [n : i64]) : i64v.Vec
+  (let
+    [v : i64v.Vec (i64v.with-capacity n)]
+    [i : i64 0]
+    (while (< i n)
+      (i64v.push! v i)
+      (set! i (+ i 1)))
+    v))
+
+(define (main) : i64
+  (+
+    (i64v.len (& (make-zeroed 20)))
+    (i64v.len (& (make-zeroed 0)))
+    (f32v.len (& (make-plane 10)))
+    (f32v.len (& (make-plane 0)))
+    (i64v.get (& (make-iota 13)) 12 0)
+    (i64v.len (& (make-iota 0)))))
+end-file
+
+case c299-zero-fill-helper
+source {{work}}/zf_shape.tl
+target linux-x86_64 windows-x86_64
+opt s 1 2
+in fn _tl_zf_shape_make_zeroed
+count = 0 while_header|push_ref
+count >= 1 ^[[:space:]]+mov.* 16[(]%
+
+case c299-zero-fill-bound-zero
+source {{work}}/zf_shape.tl
+target linux-x86_64 windows-x86_64
+opt s 1 2
+in fn _tl_zf_shape_make_plane
+count = 0 while_header|push_ref
+
+case c299-zero-fill-near-miss
+source {{work}}/zf_shape.tl
+target linux-x86_64 windows-x86_64
+opt s 1 2
+in fn _tl_zf_shape_make_iota
+count >= 1 while_(header|body)
+
+case c299-zero-fill-opt0
+source {{work}}/zf_shape.tl
+opt 0
+in fn _tl_zf_shape_make_zeroed
+count >= 1 while_header
+
+case c299-zero-fill-run
+source {{work}}/zf_shape.tl
+target linux-x86_64
+opt 0 1 2 s
+do build-run
+exit 42
+
+# The integration manifest has no -Os rows.
+case c299-zero-fill-checks-size
+source tests/integration/vector_zero_fill.tl
+target linux-x86_64
+opt s
+do build-run
+exit 42
+
+case c299-zero-fill-addr-size
+source tests/integration/vector_zero_fill_addr.tl
+target linux-x86_64
+opt s
+do build-run
+exit 11
+
+case c299-zero-fill-spoof-size
+source tests/integration/vector_zero_fill_spoof.tl
+target linux-x86_64
+opt s
+do build-run
+exit 8

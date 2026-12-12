@@ -1685,7 +1685,10 @@
           (tc_core.tc-kind-message (TypeMismatch) "typecheck: operand mismatch"))
         (tc_core.tc-rich-error-one-secondary
           primary
-          (tc_core.tc-kind-message (TypeMismatch) "typecheck: operand mismatch")
+          (&
+            (tc_core.tc-kind-message
+              (TypeMismatch)
+              "typecheck: operand mismatch"))
           "keep the original brand"
           secondary
           "brand introduced here"))]
@@ -9630,7 +9633,10 @@
     [(Some functions)
       (and
         (> (lower-test-functions-call-count functions "tl_region_mark") 0)
-        (> (lower-test-functions-call-count functions "tl_region_reset") 0))]
+        (> (lower-test-functions-call-count functions "tl_region_reset") 0)
+        (=
+          (lower-test-functions-call-count functions "tl_region_escape_reset")
+          0))]
     [_ false]))
 
 (define (compiler-lower-with-arena-source [src : String]) : String
@@ -9724,7 +9730,8 @@
     (>= (lower-test-functions-call-count functions "tl_arena_current") 3)
     (>= (lower-test-functions-call-count functions "tl_arena_set") 4)
     (> (lower-test-functions-call-count functions "tl_region_mark") 0)
-    (> (lower-test-functions-call-count functions "tl_region_reset") 0)))
+    (= (lower-test-functions-call-count functions "tl_region_escape_reset") 1)
+    (= (lower-test-functions-call-count functions "tl_region_reset") 0)))
 
 (define (compiler-lower-with-escape-arena-shape-ok? [src : String]) : bool
   (match (lower-test-functions (lower.lower-compiler-source src))
@@ -9890,6 +9897,7 @@
     (>= (lower-test-functions-call-count functions "tl_arena_make") 1)
     (>= (lower-test-functions-call-count functions "tl_arena_destroy") 1)
     (= (lower-test-functions-call-count functions "tl_region_mark") 0)
+    (= (lower-test-functions-call-count functions "tl_region_escape_reset") 0)
     (= (lower-test-functions-call-count functions "tl_region_reset") 0)))
 
 (define (compiler-lower-with-scratch-arena-shape-ok? [src : String]) : bool
@@ -14576,16 +14584,10 @@
           (lower.lower-name-env-lookup-symbol-id base source-id -1)
           base-symbol-id)
         (=
-          (lower.lower-name-env-lookup-symbol-id
-            (lower.lower-global-shared-view child)
-            source-id
-            -1)
+          (lower.lower-name-env-lookup-symbol-id child source-id -1)
           child-symbol-id)
         (=
-          (lower.lower-name-env-lookup-symbol-id
-            (lower.lower-global-shared-view sibling)
-            source-id
-            -1)
+          (lower.lower-name-env-lookup-symbol-id sibling source-id -1)
           base-symbol-id)
         (=
           (lower.lower-name-env-lookup-symbol-id grown source-id -1)
@@ -14594,10 +14596,7 @@
           (lower.lower-name-env-lookup-symbol-id sibling sibling-id -1)
           sibling-symbol-id)
         (=
-          (lower.lower-name-env-lookup-symbol-id
-            (lower.lower-global-shared-view copied)
-            source-id
-            -1)
+          (lower.lower-name-env-lookup-symbol-id copied source-id -1)
           child-symbol-id)
         (=
           (lower.lower-name-env-lookup-symbol-id copy-branch source-id -1)
@@ -14666,7 +14665,9 @@
             (ptr->int (ptr-cast (__tl_array-data before.slots) : (Ptr i64))))
           : i64)]
       (lower.lower-alias-overlay-reset! state)
-      (lower.lower-alias-overlay-seed-from-env! state Nil)
+      (lower.lower-alias-overlay-seed-from-env!
+        state
+        (& lower.LowerNameEnv.Nil))
       (let
         [after : lower_i64_i64_map.Map
           (lower.compiler-lower-state-alias-overlay-ids state)]
@@ -14706,9 +14707,7 @@
         source-id
         symbol-id
         (lower.lower-name-env-bind-logical-symbol-id -1 -1 symbol-id Nil))]
-    (lower.lower-alias-overlay-seed-from-env!
-      state
-      (lower.lower-global-shared-view names))
+    (lower.lower-alias-overlay-seed-from-env! state names)
     (let
       [degraded : bool
         (not (lower.compiler-lower-state-alias-overlay-valid state))]
@@ -16743,16 +16742,10 @@
           alias)]
       (and
         (=
-          (lower.lower-name-env-lookup-logical-id
-            (lower.lower-global-shared-view aliased)
-            alias-key
-            -1)
+          (lower.lower-name-env-lookup-logical-id aliased alias-key -1)
           target-key)
         (=
-          (lower.lower-name-env-lookup-symbol-id
-            (lower.lower-global-shared-view aliased)
-            alias-key
-            -1)
+          (lower.lower-name-env-lookup-symbol-id aliased alias-key -1)
           symbol-id)
         (=
           (lower.lower-name-env-lookup-symbol-id aliased target-key -1)
@@ -17527,11 +17520,7 @@
             left-names)))
       (let
         [_left-env-hit : i64
-          (lower.lower-name-env-lookup-symbol-id-profile
-            left
-            (lower.lower-global-shared-view left-names)
-            0
-            -1)]
+          (lower.lower-name-env-lookup-symbol-id-profile left left-names 0 -1)]
         [_copy : lower.LowerNameEnv
           (lower.lower-name-env-materialize-two-profile
             left
@@ -17561,11 +17550,7 @@
         [right-names : lower.LowerNameEnv
           (lower.lower-name-env-bind-ids-profile right 0 0 0 Nil)]
         [_right-env-hit : i64
-          (lower.lower-name-env-lookup-symbol-id-profile
-            right
-            (lower.lower-global-shared-view right-names)
-            0
-            -1)]
+          (lower.lower-name-env-lookup-symbol-id-profile right right-names 0 -1)]
         [right-cache : lower.LowerNameCache
           (lower.lower-name-cache-from-env right right-names)]
         [_right-name-miss : i64
@@ -22995,3 +22980,480 @@
         (test.assert-true
           (= (bit-and 134221824 req) req)
           "defdispatch accepts OSXSAVE with FMA3")))))
+
+(define (lower-test-tli-exported-fn-decl
+  [name : String]
+  [mod-name : String]
+  [link-symbol : String]
+  [export-symbol : String]) : tli.TliFnDecl
+  (tli.TliFnDecl
+    name
+    mod-name
+    link-symbol
+    0
+    1
+    export-symbol
+    false
+    0
+    (__tl_make-array tli.TliExternLinkInput 0)
+    (__tl_make-array tli.TliParam 0)
+    (tli.TliType.I64)
+    (tli.TliFnSummary
+      0
+      0
+      (__tl_make-array i64 0)
+      -1
+      -1
+      -1
+      -1
+      -1
+      -1
+      (cast 0 : u8)
+      0
+      0
+      0
+      (make-array u8 32))))
+
+(define (lower-test-externs-count-link-symbol
+  [externs : (& ir.CompilerIrExternSeq)]
+  [wanted : (& str)]
+  [want-provided? : bool]) : i64
+  (let
+    [count : i64 0]
+    (for [i (iterator.range 0 externs.len)]
+      (match (ir.compiler-ir-extern-seq-borrow externs i)
+        [(ir.CompilerIrExtern.Extern _ _ _ _ _ link-id _ provided _ _ _ _)
+          (when
+            (and
+              (= provided want-provided?)
+              (string.eq (ci.intern-str link-id) wanted))
+            (+= count 1))]))
+    count))
+
+(define (lower-test-hydrated-export-ownership-record
+  [cfg-digest : (Array u8 32)]
+  [mod-name : String]
+  [source-path : String]
+  [export-fn-name : String]
+  [export-symbol : String]
+  [unused-fn-name : String]) : tli.TliModuleRecord
+  (tli.TliModuleRecord
+    (string.copy (& mod-name))
+    source-path
+    (make-array u8 32)
+    cfg-digest
+    0
+    (__tl_make-array tli.TliImport 0)
+    (__tl_make-array String 0)
+    (__tl_make-array tli.TliTypeDecl 0)
+    (__tl_make-array
+      (lower-test-tli-exported-fn-decl
+        (string.copy (& export-fn-name))
+        (string.copy (& mod-name))
+        export-fn-name
+        export-symbol)
+      (lower-test-tli-fn-decl
+        (string.copy (& unused-fn-name))
+        (string.copy (& mod-name))
+        unused-fn-name
+        0
+        false
+        (__tl_make-array tli.TliExternLinkInput 0)
+        (__tl_make-array tli.TliParam 0)
+        (tli.TliType.I64)
+        0))
+    (__tl_make-array tli.TliValueDecl 0)
+    (__tl_make-array tli.TliMacroHandle 0)
+    (__tl_make-array tli.TliDispatchDecl 0)
+    (__tl_make-array tli.TliType 0)
+    (__tl_make-array (__tl_dyn-array i64) 0)
+    (__tl_make-array (__tl_dyn-array tli.TliGlobalWrite) 0)
+    (tli.tli-template-payload-empty)))
+
+(define (lower-test-hydrated-export-ownership-wire
+  [cfg-digest : (Array u8 32)]
+  [include-second? : bool]) : (__tl_dyn-array u8)
+  (let
+    [rec-a : tli.TliModuleRecord
+      (lower-test-hydrated-export-ownership-record
+        cfg-digest
+        "hyd_own_a"
+        "hyd_own_a.tl"
+        "exp-a"
+        "hyd_owned_export"
+        "unused-a")]
+    [records : (__tl_dyn-array tli.TliModuleRecord)
+      (if include-second?
+        (let
+          [arr : (__tl_dyn-array tli.TliModuleRecord)
+            (__tl_make-array tli.TliModuleRecord 2)]
+          (set! (array-ref arr 0) rec-a)
+          (set!
+            (array-ref arr 1)
+            (lower-test-hydrated-export-ownership-record
+              cfg-digest
+              "hyd_own_b"
+              "hyd_own_b.tl"
+              "exp-b"
+              "hyd_owned_export"
+              "unused-b"))
+          arr)
+        (__tl_make-array rec-a))]
+    [bundle : tli.TliBundle
+      (tli.TliBundle
+        tli.tli-is-stdlib-bundle
+        "test-build"
+        "x86_64-unknown-linux-gnu"
+        records
+        (__tl_make-array tli.TliCompactGlobal 0)
+        (__tl_make-array tli.TliCompactBodyEntry 0))]
+    (tli_codec.tli-encode-bundle (& bundle))))
+
+(define (lower-test-hydrated-export-ownership-counts
+  [src : (& str)]
+  [attach-second? : bool]
+  [wanted-link : (& str)]
+  [unused-link : (& str)]) : (Tuple i64 i64)
+  (load.compiler-load-default-session-use!)
+  (load.compiler-load-tli-release!)
+  (load.compiler-load-session-reset-pools!)
+  (load.compiler-load-session-reset-interns!)
+  (tc_core.compiler-typecheck-reset-intern-owned-state!)
+  (cbi.compiler-builtin-reset!)
+  (ctfe.ctfe-builtin-reset!)
+  (tc_core.compiler-typecheck-reset-file-state!)
+  (lower.lower-reset-file-state!)
+  (let
+    [cfg-digest : (Array u8 32) (make-array u8 32)]
+    [wire : (__tl_dyn-array u8)
+      (lower-test-hydrated-export-ownership-wire cfg-digest attach-second?)]
+    [cat : tli_hydrate.TliCatalog
+      (match (tli_hydrate.tli-catalog-open-lazy
+        (& wire)
+        "test-build"
+        "x86_64-unknown-linux-gnu"
+        (& cfg-digest))
+        [(Ok c) c]
+        [(Err f) (io.panic f.message)])]
+    [lower-owner : lower.CompilerLowerState (lower.compiler-lower-state-new)]
+    [pools : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
+    [cfgs : sym_i64_env.SymI64Env (lower.lower-source-language-cfgs)]
+    (match (load.compiler-load-session-state-tli-attach-bundle!
+      (& (load.compiler-load-serial-test-session-state))
+      0
+      true
+      ""
+      ""
+      ""
+      "libhyd_own.a"
+      (tlci.tlci-spmd-callables-empty)
+      cat.directory
+      (& cfg-digest)
+      (sym_i64_env.sym-i64-empty))
+      [(Ok _) unit]
+      [(Err m) (io.panic m)])
+    (match (load.compiler-load-source-with-paths-and-roots-expect-cfg-with-pools
+      (load.compiler-load-serial-test-session-state)
+      "<hydrated-ownership-test>"
+      src
+      (sym_i64_env.sym-i64-empty)
+      (& (svec.new))
+      (ast.AstMaybeModuleName.No)
+      cfgs
+      pools)
+      [(Err message)
+        (load.compiler-load-tli-release!)
+        (lower.compiler-lower-arena-state-release!
+          (lower.compiler-lower-state-arenas lower-owner))
+        (io.panic (cdiag.compiler-diagnostic-message (deref message)))]
+      [(Ok decls paths _modules _seen)
+        (let
+          [interns : ci.InternCompatState
+            (ci.intern-compat-state-capture-active)]
+          [tc-job : tc_core.TcJobState (tc_core.tc-job-state-new)]
+          [result : lower.ResultCompilerLower
+            (lower.lower-compiler-program-with-decl-paths-mode-cache-and-pools-and-source-names-and-load-state-and-intern-state
+              lower-owner
+              (load.compiler-load-serial-test-session-state)
+              (tc_core.tc-prefix-snapshot-cache-state-new)
+              tc-job
+              ""
+              "<hydrated-ownership-test>"
+              (ast.ast-program decls)
+              paths
+              (lower.CompilerLowerMode.Scalar)
+              (svec.new)
+              (lower.lower-source-language-cfgs)
+              (tc_core.tc-prefix-default-cache-scope)
+              pools
+              (ci.intern-source-name-session-capture-active-handle)
+              interns
+              (cbi.state-capture))]
+          (match result
+            [(Err message)
+              (load.compiler-load-tli-release!)
+              (lower.compiler-lower-arena-state-release!
+                (lower.compiler-lower-state-arenas lower-owner))
+              (io.panic (cdiag.compiler-diagnostic-message (deref message)))]
+            [(Ok program _ owner-out)
+              (let
+                [counts : (Tuple i64 i64)
+                  (match (& program)
+                    [(ir.CompilerIrProgram.Program _ _ exs _)
+                      (tuple
+                        (lower-test-externs-count-link-symbol
+                          exs
+                          wanted-link
+                          false)
+                        (lower-test-externs-count-link-symbol
+                          exs
+                          unused-link
+                          false))])]
+                (load.compiler-load-tli-release!)
+                (lower.compiler-lower-arena-state-release!
+                  (lower.compiler-lower-state-arenas owner-out))
+                counts)]))])))
+
+(test
+  compiler-lower-deferred-hydrated-export-body-and-duplicate-modules
+  (let
+    [unused-sym : String
+      (tli_hydrate.tli-hydrate-archive-qualified-symbol
+        "hyd_own_a.tl"
+        "hyd_own_a"
+        "unused-a")]
+    [colliding : (Tuple i64 i64)
+      (lower-test-hydrated-export-ownership-counts
+        "(import hyd_own_a)
+(define (override) (:export-symbol \"hyd_owned_export\") : i64 7)
+(define (main) : i64 (override))"
+        false
+        "hyd_owned_export$typelisp"
+        (& unused-sym))]
+    [valid-control : (Tuple i64 i64)
+      (lower-test-hydrated-export-ownership-counts
+        "(import hyd_own_a)
+(define (custom) (:export-symbol \"custom_safe_export\") : i64 7)
+(define (main) : i64 (custom))"
+        false
+        "hyd_owned_export$typelisp"
+        (& unused-sym))]
+    [dup-modules : (Tuple i64 i64)
+      (lower-test-hydrated-export-ownership-counts
+        "(import hyd_own_a)
+(import hyd_own_b)
+(define (main) : i64 0)"
+        true
+        "hyd_owned_export$typelisp"
+        (& unused-sym))]
+    (test.assert-i64-eq
+      (tuple-ref colliding 0)
+      1
+      "provided export must materialize colliding hydrated $typelisp body extern")
+    (test.assert-i64-eq
+      (tuple-ref colliding 1)
+      0
+      "unrelated hydrated extern stays deferred on provided export collision")
+    (test.assert-i64-eq
+      (tuple-ref valid-control 0)
+      0
+      "unrelated provided export keeps hydrated $typelisp extern deferred")
+    (test.assert-i64-eq
+      (tuple-ref valid-control 1)
+      0
+      "unrelated hydrated extern stays deferred on valid control")
+    (test.assert-i64-eq
+      (tuple-ref dup-modules 0)
+      2
+      "duplicate symbol-id across two distinct hydrated modules materializes both externs")
+    (test.assert-i64-eq
+      (tuple-ref dup-modules 1)
+      0
+      "non-colliding hydrated extern stays deferred across multi-module builds")))
+
+(define (lower-test-hydrated-package-export-wire
+  [cfg-digest : (Array u8 32)]
+  [pkg-export-symbol : String]) : (__tl_dyn-array u8)
+  (let
+    [rec-pkg : tli.TliModuleRecord
+      (lower-test-hydrated-export-ownership-record
+        cfg-digest
+        "hyd_pkg_b"
+        "hyd_pkg_b.tl"
+        "exp-pkg"
+        pkg-export-symbol
+        "unused-pkg")]
+    [bundle : tli.TliBundle
+      (tli.TliBundle
+        0
+        "test-build"
+        "x86_64-unknown-linux-gnu"
+        (__tl_make-array rec-pkg)
+        (__tl_make-array tli.TliCompactGlobal 0)
+        (__tl_make-array tli.TliCompactBodyEntry 0))]
+    (tli_codec.tli-encode-bundle (& bundle))))
+
+(define (lower-test-hydrated-eager-package-vs-deferred-stdlib-counts
+  [pkg-export-symbol : String]
+  [wanted-link : (& str)]
+  [unused-link : (& str)]) : (Tuple i64 i64)
+  (load.compiler-load-default-session-use!)
+  (load.compiler-load-tli-release!)
+  (load.compiler-load-session-reset-pools!)
+  (load.compiler-load-session-reset-interns!)
+  (tc_core.compiler-typecheck-reset-intern-owned-state!)
+  (cbi.compiler-builtin-reset!)
+  (ctfe.ctfe-builtin-reset!)
+  (tc_core.compiler-typecheck-reset-file-state!)
+  (lower.lower-reset-file-state!)
+  (let
+    [cfg-digest : (Array u8 32) (make-array u8 32)]
+    [std-wire : (__tl_dyn-array u8)
+      (lower-test-hydrated-export-ownership-wire cfg-digest false)]
+    [pkg-wire : (__tl_dyn-array u8)
+      (lower-test-hydrated-package-export-wire cfg-digest pkg-export-symbol)]
+    [std-cat : tli_hydrate.TliCatalog
+      (match (tli_hydrate.tli-catalog-open-lazy
+        (& std-wire)
+        "test-build"
+        "x86_64-unknown-linux-gnu"
+        (& cfg-digest))
+        [(Ok c) c]
+        [(Err f) (io.panic f.message)])]
+    [pkg-cat : tli_hydrate.TliCatalog
+      (match (tli_hydrate.tli-catalog-open-lazy
+        (& pkg-wire)
+        "test-build"
+        "x86_64-unknown-linux-gnu"
+        (& cfg-digest))
+        [(Ok c) c]
+        [(Err f) (io.panic f.message)])]
+    [lower-owner : lower.CompilerLowerState (lower.compiler-lower-state-new)]
+    [pools : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
+    [cfgs : sym_i64_env.SymI64Env (lower.lower-source-language-cfgs)]
+    (match (load.compiler-load-session-state-tli-attach-bundle!
+      (& (load.compiler-load-serial-test-session-state))
+      0
+      true
+      ""
+      ""
+      ""
+      "libhyd_std.a"
+      (tlci.tlci-spmd-callables-empty)
+      std-cat.directory
+      (& cfg-digest)
+      (sym_i64_env.sym-i64-empty))
+      [(Ok _) unit]
+      [(Err m) (io.panic m)])
+    (match (load.compiler-load-session-state-tli-attach-bundle!
+      (& (load.compiler-load-serial-test-session-state))
+      0
+      false
+      "hyd_pkg"
+      "0.1.0"
+      ""
+      "libhyd_pkg.a"
+      (tlci.tlci-spmd-callables-empty)
+      pkg-cat.directory
+      (& cfg-digest)
+      (sym_i64_env.sym-i64-empty))
+      [(Ok _) unit]
+      [(Err m) (io.panic m)])
+    (match (load.compiler-load-source-with-paths-and-roots-expect-cfg-with-pools
+      (load.compiler-load-serial-test-session-state)
+      "<hydrated-eager-pkg-vs-deferred-stdlib-test>"
+      "(import hyd_own_a)
+(import hyd_pkg_b)
+(define (main) : i64 0)"
+      (sym_i64_env.sym-i64-empty)
+      (& (svec.new))
+      (ast.AstMaybeModuleName.No)
+      cfgs
+      pools)
+      [(Err message)
+        (load.compiler-load-tli-release!)
+        (lower.compiler-lower-arena-state-release!
+          (lower.compiler-lower-state-arenas lower-owner))
+        (io.panic (cdiag.compiler-diagnostic-message (deref message)))]
+      [(Ok decls paths _modules _seen)
+        (let
+          [interns : ci.InternCompatState
+            (ci.intern-compat-state-capture-active)]
+          [tc-job : tc_core.TcJobState (tc_core.tc-job-state-new)]
+          [result : lower.ResultCompilerLower
+            (lower.lower-compiler-program-with-decl-paths-mode-cache-and-pools-and-source-names-and-load-state-and-intern-state
+              lower-owner
+              (load.compiler-load-serial-test-session-state)
+              (tc_core.tc-prefix-snapshot-cache-state-new)
+              tc-job
+              ""
+              "<hydrated-eager-pkg-vs-deferred-stdlib-test>"
+              (ast.ast-program decls)
+              paths
+              (lower.CompilerLowerMode.Scalar)
+              (svec.new)
+              (lower.lower-source-language-cfgs)
+              (tc_core.tc-prefix-default-cache-scope)
+              pools
+              (ci.intern-source-name-session-capture-active-handle)
+              interns
+              (cbi.state-capture))]
+          (match result
+            [(Err message)
+              (load.compiler-load-tli-release!)
+              (lower.compiler-lower-arena-state-release!
+                (lower.compiler-lower-state-arenas lower-owner))
+              (io.panic (cdiag.compiler-diagnostic-message (deref message)))]
+            [(Ok program _ owner-out)
+              (let
+                [counts : (Tuple i64 i64)
+                  (match (& program)
+                    [(ir.CompilerIrProgram.Program _ _ exs _)
+                      (tuple
+                        (lower-test-externs-count-link-symbol
+                          exs
+                          wanted-link
+                          false)
+                        (lower-test-externs-count-link-symbol
+                          exs
+                          unused-link
+                          false))])]
+                (load.compiler-load-tli-release!)
+                (lower.compiler-lower-arena-state-release!
+                  (lower.compiler-lower-state-arenas owner-out))
+                counts)]))])))
+
+(test
+  compiler-lower-eager-package-extern-materializes-deferred-stdlib-export
+  (let
+    [unused-sym : String
+      (tli_hydrate.tli-hydrate-archive-qualified-symbol
+        "hyd_own_a.tl"
+        "hyd_own_a"
+        "unused-a")]
+    [colliding : (Tuple i64 i64)
+      (lower-test-hydrated-eager-package-vs-deferred-stdlib-counts
+        "hyd_owned_export"
+        "hyd_owned_export$typelisp"
+        (& unused-sym))]
+    [control : (Tuple i64 i64)
+      (lower-test-hydrated-eager-package-vs-deferred-stdlib-counts
+        "other_pkg_export"
+        "hyd_owned_export$typelisp"
+        (& unused-sym))]
+    (test.assert-i64-eq
+      (tuple-ref colliding 0)
+      2
+      "eager TypeLisp-ABI $typelisp package extern must materialize colliding deferred stdlib extern")
+    (test.assert-i64-eq
+      (tuple-ref colliding 1)
+      0
+      "unrelated deferred stdlib extern stays deferred on eager package export collision")
+    (test.assert-i64-eq
+      (tuple-ref control 0)
+      0
+      "non-colliding eager package export keeps deferred stdlib $typelisp extern deferred")
+    (test.assert-i64-eq
+      (tuple-ref control 1)
+      0
+      "unrelated deferred stdlib extern stays deferred on non-colliding package export")))

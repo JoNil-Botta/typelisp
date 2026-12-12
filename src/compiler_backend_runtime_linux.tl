@@ -617,11 +617,22 @@ tl_arena_destroy:
 ;; Rewinding a non-atomic arena marks it as reused with flags bit 2 (bit 0 is
 ;; the atomic flag, which runs a 1/3 lock protocol and is left untouched);
 ;; tl_array_zero consults that bit to skip its fill only for virgin arenas.
+;; `with-escape` rewinds through tl_region_escape_reset, which keeps an atomic
+;; arena: other threads may hold what they allocated after the mark.
 (define (compiler-backend-runtime-region-reset-functions
   [profile : bool]
   [arena-debug : bool]) : String
   (str_cat.str-cat
-    "    .globl tl_region_reset
+    "    .globl tl_region_escape_reset
+    .type tl_region_escape_reset,@function
+tl_region_escape_reset:
+    movq %fs:tl_current_arena@tpoff, %r8
+    testb $1, 48(%r8)
+    jz tl_region_reset
+    ret
+    .size tl_region_escape_reset, . - tl_region_escape_reset
+
+    .globl tl_region_reset
     .type tl_region_reset,@function
 tl_region_reset:
     push %rbx

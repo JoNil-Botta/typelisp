@@ -73,6 +73,14 @@ scalar, frame-slot and cast, and `compiler_backend_calls`
 call and switch emission; all four use operands and program facts, scalar
 adds division planning, calls adds peephole, SIMD and scalar.
 
+The peephole producer feeds surviving instructions to
+[`compiler_backend_frame`](../src/compiler_backend_frame.tl) after pair and
+register forwarding. Only a label matching the next committed frame starts
+collection. The batch owns candidate indices and read facts. Each function
+boundary and the end of the batch finalize the live mask before RMW folding.
+Only the metadata cursor crosses a batch rewind. IPRA still uses the function
+boundaries and surviving records.
+
 At `-O1`, executable emission with a MIR sink flushes outstanding fallback
 functions and closure adapters through the record passes before appending
 the final buffer directly. This includes debug and CRT builds. Shared objects,

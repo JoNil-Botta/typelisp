@@ -11,6 +11,7 @@
 (import stdlib.fs)
 (import stdlib.io)
 (import stdlib.iterator)
+(import stdlib.process)
 (import stdlib.profile)
 (import stdlib.str_cat)
 (import stdlib.string)
@@ -149,7 +150,7 @@
           (string.int->string repeated)
           " over a repeated one")))))
 
-(define (main) : i64
+(define (payload-smoke-measure [path : (& str)]) : i64
   (let
     [target : be_state.CompilerBackendTarget
       (cfg
@@ -161,28 +162,60 @@
     (compiler_load.compiler-load-session-cache-enable!)
     (compiler_load.compiler-load-session-program-cache-disable!)
     (driver.compiler-driver-reset-file-state!)
-    (match (fs.try-create-temp-dir "typelisp-ir-payload-memory")
-      [(OkIoString dir)
-        (let
-          [path : String (fs.path-join (& dir) "literal.tl")]
-          (payload-smoke-route
-            false
-            0
-            (& path)
-            target
-            (& roots)
-            (&mut invocation))
-          (payload-smoke-route
-            true
-            100
-            (& path)
-            target
-            (& roots)
-            (&mut invocation))
-          (unless
-            (and
-              (= (fs.remove-file-status (& path)) 0)
-              (= (fs.remove-dir-status (& dir)) 0))
-            (io.panic "ir payload memory: cleanup failed")))]
-      [(ErrIoString error) (io.panic (io.error-message error))])
+    (payload-smoke-route false 0 path target (& roots) (&mut invocation))
+    (payload-smoke-route true 100 path target (& roots) (&mut invocation))
     42))
+
+;; The batch runner prints one report per entry, including the unique temp
+;; path. Check both streams outside the process that measures live bytes.
+(define (payload-smoke-reports? [stream : (& str)] [report : (& str)]) : bool
+  (let
+    [count : i64 (* 2 (+ payload-smoke-warmup payload-smoke-measured))]
+    [size : i64 (string.string-length report)]
+    (and
+      (= (string.string-length stream) (* count size))
+      (all? [i (iterator.range 0 count)]
+        (string.is-string-prefix-at stream report (* i size))))))
+
+(define (payload-smoke-check [path : (& str)]) : unit
+  (match (process.output
+    (process.command
+      (io.arg 0)
+      (process.args-cons "--measure" (process.args-single (string.copy path)))))
+    [(ErrProcessOutput error) (io.panic (process.error-message error))]
+    [(OkProcessOutput output)
+      (unless
+        (and
+          (= output.status 42)
+          (payload-smoke-reports?
+            (& output.stdout)
+            (& (str_cat.str-cat "TypeLisp test file: " path " (1 test(s))\n")))
+          (payload-smoke-reports?
+            (& output.stderr)
+            (&
+              (str_cat.str-cat
+                "test literal "
+                path
+                ":4\nok literal\n"
+                "TypeLisp tests: 1 passed; 0 failed; 0 ignored; 0 slow-skipped; 1 total\n"
+                "TypeLisp test outcomes: 0 expected-failed; 0 timed-out; 0 not-run\n"))))
+        (io.print-error (& output.stdout))
+        (io.print-error (& output.stderr))
+        (io.panic "ir payload memory: unexpected measurement result"))]))
+
+(define (main) : i64
+  (when
+    (and (= (io.arg-count) 3) (string.eq (io.arg 1) "--measure"))
+    (return (payload-smoke-measure (& (io.arg 2)))))
+  (match (fs.try-create-temp-dir "typelisp-ir-payload-memory")
+    [(OkIoString dir)
+      (let
+        [path : String (fs.path-join (& dir) "literal.tl")]
+        (payload-smoke-check (& path))
+        (unless
+          (and
+            (= (fs.remove-file-status (& path)) 0)
+            (= (fs.remove-dir-status (& dir)) 0))
+          (io.panic "ir payload memory: cleanup failed")))]
+    [(ErrIoString error) (io.panic (io.error-message error))])
+  42)

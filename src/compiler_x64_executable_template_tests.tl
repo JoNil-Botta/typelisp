@@ -58,6 +58,11 @@
         (test.assert-true
           (string.contains (& windows) "rep stosb")
           "Windows poisons in-segment rewind ranges")
+        (test.assert-true
+          (and
+            (string.contains (& windows) "jz .L_tl_arena_destroy_win_oom\n")
+            (string.contains (& windows) "jz .L_tl_region_reset_win_oom\n"))
+          "VirtualFree failures share an abort call within each function")
         (set! mode (+ mode 1))))))
 
 (define (compiler-x64-template-test-kind-eq?
@@ -129,11 +134,24 @@
     [windows : String
       (runtime_windows.compiler-backend-runtime-functions (& features))]
     (test.assert-true
-      (> (string.string-length (& linux)) 0)
-      "Linux runtime variant passes its registered payload ratchet")
+      (and
+        (string.contains
+          (& linux)
+          "jnz .L_tl_region_reset_find\n.L_tl_region_reset_invalid:\n    jmp tl_region_abort\n")
+        (string.contains
+          (& linux)
+          "syscall\n    movq %r10, %r9\n    jmp .L_tl_region_reset_drop_newer\n"))
+      "Linux reset branches directly after a failed search or unmap")
     (test.assert-true
-      (> (string.string-length (& windows)) 0)
-      "Windows runtime variant passes its registered payload ratchet")))
+      (and
+        (string.contains
+          (& windows)
+          "call tl_windows_allocation_abort\n.L_tl_alloc_abort:")
+        (string.contains
+          (& windows)
+          "jnz .L_tl_region_reset_win_find\n.L_tl_region_reset_win_invalid:")
+        (string.contains (& windows) "incq %rbx\n.L_tl_argv_copy:"))
+      "Windows emits allocation, reset and argv fallthroughs directly")))
 
 (define (compiler-x64-template-tests-main) : i64
   (let
@@ -142,6 +160,7 @@
     [at : i64 0]
     [event-count : i64 0]
     [event-bytes : i64 0]
+    [reset-variants : i64 0]
     [pinned-payloads : i64 0]
     [unpinned-assembly : i64 0]
     [events-valid : bool true]
@@ -191,6 +210,14 @@
             "emission gate hash matches detailed evidence")
           (+= event-count row.event-count)
           (+= event-bytes (string.string-length (& row.events)))
+          (when
+            (string.eq row.end-anchor "tl_region_reset:end")
+            (+= reset-variants 1)
+            (test.assert-true
+              (and
+                (string.eq row.entry-anchor "tl_region_escape_reset")
+                (string.eq row.interior-anchors "tl_region_reset"))
+              "both implicit and explicit reset entries are anchored"))
           (if (>= row.expected-rendered-size 0)
             (begin
               (+= pinned-payloads 1)
@@ -210,12 +237,18 @@
         71
         "bounded all-row construction capacity")
       (test.assert-i64-eq
+        reset-variants
+        16
+        "all Linux and Windows region reset variants")
+      ;; Each reset variant starts with the atomic guard's branch and return
+      ;; (B and R), adding two events and four transcript bytes per variant.
+      (test.assert-i64-eq
         event-count
-        4515
+        4507
         "reviewed ordered control/frame event count")
       (test.assert-i64-eq
         event-bytes
-        26295
+        26071
         "reviewed event-transcript byte count")
       (test.assert-i64-eq
         pinned-payloads
@@ -297,6 +330,7 @@
           (compiler-x64-template-test-runtime-variants false false false false)
           (compiler-x64-template-test-runtime-variants false true false false)
           (compiler-x64-template-test-runtime-variants true false false false)
+          (compiler-x64-template-test-runtime-variants true false true false)
           (compiler-x64-template-test-runtime-variants true true true true))
         (begin
           (compiler-x64-template-test-runtime-variants false false false false)

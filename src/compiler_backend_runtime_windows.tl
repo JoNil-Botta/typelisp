@@ -203,14 +203,6 @@ tl_setup_argv:
     cmpb $34, 1(%rbx)
     jne .L_tl_argv_toggle
     incq %rbx
-    jmp .L_tl_argv_copy
-.L_tl_argv_program:
-    cmpb $34, %al
-    jne .L_tl_argv_copy
-.L_tl_argv_toggle:
-    xorl $1, %r9d
-    incq %rbx
-    jmp .L_tl_argv_tok
 .L_tl_argv_copy:
     movb %al, (%r13)
     incq %r13
@@ -238,6 +230,13 @@ tl_setup_argv:
     addq %rcx, tl_boot_off(%rip)
     ret
 
+.L_tl_argv_program:
+    cmpb $34, %al
+    jne .L_tl_argv_copy
+.L_tl_argv_toggle:
+    xorl $1, %r9d
+    incq %rbx
+    jmp .L_tl_argv_tok
     .globl _tl_start
     .seh_proc _tl_start
 _tl_start:
@@ -740,9 +739,9 @@ UNLOCK    movq $1, %rdx
           "    movq RSLOT, %r9
     call tl_windows_allocation_abort
 "
-          (if (and aligned? (not atomic?))
-            ""
-            "    jmp ABORT\n"))
+          (if atomic?
+            "    jmp ABORT\n"
+            ""))
         "PREFIX"
         (& (win-alloc-pfx aligned? atomic?))
         "ABORT"
@@ -1334,11 +1333,19 @@ tl_alloc_aligned:
 ;; Rewinding a non-atomic arena marks it as reused with flags bit 2 (bit 0 is
 ;; the atomic flag, which runs a 1/3 lock protocol and is left untouched);
 ;; tl_array_zero consults that bit to skip its fill only for virgin arenas.
+;; tl_region_escape_reset is `with-escape`'s rewind, as on Linux.
 (define (compiler-backend-runtime-windows-region-reset-functions
   [profile : bool]
   [arena-debug : bool]) : String
   (str_cat.str-cat
-    "    .globl tl_region_reset
+    "    .globl tl_region_escape_reset
+tl_region_escape_reset:
+    movq %gs:0x28, %rax
+    testb $1, 48(%rax)
+    jz tl_region_reset
+    ret
+
+    .globl tl_region_reset
 tl_region_reset:
     push %rbp
     mov %rsp, %rbp
@@ -1374,7 +1381,6 @@ tl_region_reset:
     movq 0(%r13), %r13
     testq %r13, %r13
     jnz .L_tl_region_reset_win_find
-    jmp .L_tl_region_reset_win_invalid
 .L_tl_region_reset_win_invalid:
     sub $32, %rsp
     call tl_region_abort

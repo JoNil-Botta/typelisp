@@ -19534,6 +19534,179 @@
     (compiler-optimize-inline-literal-dense-scan-self-test)
     "dense literal scans preserve all definition/literal counters, order, and retained inputs across linked, dense, and mixed block storage"))
 
+(test
+  inline-short-length-guard
+  (let
+    [base : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    [params (irt.params "count=%0:i64, text=%1:(& a str)")]
+    [guard
+      (irt.instrs
+        "%2 = gep %1, 1 : i64
+                        %3 = load %2 : i64
+                        %4 = mov %3 : i64
+                        %5 = eq %4, %0 : i64
+                        %6 = not %5 : bool
+                        branch %6, miss, scan")]
+    [short : ir.CompilerIrValue (StrDesc (ir.compiler-ir-payload "å🙂x"))]
+    [long : ir.CompilerIrValue (StrDesc (ir.compiler-ir-payload "🙂🙂"))]
+    (opt.opt-inline-checked-record-literals!
+      (& (ir.compiler-ir-call-args-two (I64 7) short)))
+    (test.assert-true
+      (opt.opt-inline-short-length-guard? base (& params) (& guard))
+      "the copied length is tested through a negated comparison")
+    (test.assert-true
+      (not
+        (opt.opt-inline-short-length-guard?
+          base
+          (& params)
+          (&
+            (irt.instrs
+              "%2 = gep %1, 1 : i64
+                        %3 = load %2 : i64
+                        %4 = eq %3, 0 : i64
+                        %5 = ne %0, 0 : i64
+                        branch %5, scan, miss"))))
+      "a dead length comparison earns no credit")
+    (test.assert-true
+      (not
+        (opt.opt-inline-short-length-guard?
+          base
+          (& params)
+          (&
+            (irt.instrs
+              "%2 = gep %1, 0 : i64
+                        %3 = load %2 : i64
+                        %4 = eq %3, 0 : i64
+                        branch %4, scan, miss"))))
+      "descriptor data is not the length")
+    (for [signature
+      (array
+        "n=%0:i64, t=%1:(&mut a str)"
+        "n=%0:i64, t=%1:(& a bytes)"
+        "n=%0:i64, t=%9:(& a str)"
+        "n=%0:i64")]
+      (test.assert-true
+        (not
+          (opt.opt-inline-short-length-guard?
+            base
+            (& (irt.params signature))
+            (& guard)))
+        "only a resolved shared str parameter in the same slot qualifies"))
+    (opt.opt-inline-checked-record-literals!
+      (& (ir.compiler-ir-call-args-two short long)))
+    (test.assert-true
+      (not (opt.opt-inline-short-length-guard? base (& params) (& guard)))
+      "an unrelated short literal cannot qualify a full word of UTF-8 bytes")
+    (opt.opt-inline-checked-record-literals!
+      (&
+        (ir.compiler-ir-call-args-two
+          (I64 7)
+          (String (ir.compiler-ir-payload "x")))))
+    (test.assert-true
+      (not (opt.opt-inline-short-length-guard? base (& params) (& guard)))
+      "literal data alone provides no descriptor length")
+    (opt.opt-inline-checked-record-literals! (& (ir.CompilerIrCallArgs.Nil)))))
+
+(test
+  inline-short-predicate-copy-budget
+  (let
+    [refs : opt.OptInlineRefs (opt.OptInlineRefs 0 0 0 0 0)]
+    [blocks : i64 (opt.opt-inline-cost-block-fuel)]
+    [cap : i64 (/ (opt.opt-inline-static-max-caller-blocks true) blocks)]
+    (for [i (iterator.range 0 (+ cap 2))]
+      (opt.opt-inline-census-note-ref! (&mut refs) 0 0))
+    (opt.opt-inline-census-note-ref! (&mut refs) 1 0)
+    (test.assert-i64-eq refs.total (+ cap 3) "the full census is preserved")
+    (test.assert-i64-eq refs.peak (+ cap 2) "the largest caller group survives")
+    (test.assert-i64-eq
+      (opt.opt-inline-predicate-copies (& refs) blocks)
+      (+ cap 1)
+      "only the busiest caller's excess is discounted")))
+
+(test
+  inline-short-predicate-high-fanout
+  ;; A cheaper second group would move ahead of the entire first group
+  ;; during ranking, before the per-caller selection limits take effect.
+  (let
+    [refs : opt.OptInlineRefs (opt.OptInlineRefs 4096 4096 0 4096 4096)]
+    [sizes : (Array i64 2) (array 48 32)]
+    (for [instrs sizes]
+      (let
+        [summary (opt-inline-large-test-summary 0 instrs 8 0 false)]
+        [credit (opt.opt-inline-literal-credit-limit instrs)]
+        [copies
+          (opt.opt-inline-predicate-copies (& refs) (+ summary.block-count 1))]
+        (test.assert-true
+          (not
+            (opt.opt-inline-static-site-budget-ok?
+              (& summary)
+              copies
+              0
+              64
+              credit
+              (- instrs credit)))
+          "a high-fanout predicate must fail the copy budget before ranking")
+        (test.assert-i64-eq copies refs.total "charge every reference")))))
+
+(test
+  inline-short-predicate-caller-budget
+  (let
+    [base (ast.ast-node-pool-reader-type-segment-bases)]
+    [callee
+      (irt.func
+        "function @fits(text=%0:(& a str), n=%1:i64) -> bool vars 8 {
+         entry:
+           %2 = gep %0, 1 : i64
+           %3 = load %2 : i64
+           %4 = eq %3, %1 : i64
+           branch %4, scan, miss
+         scan:
+           %5 = phi [%1, entry], [%6, scan] : i64
+           %6 = sub %5, 1 : i64
+           %7 = gt %6, 0 : i64
+           branch %7, scan, done
+         miss:
+           return false
+         done:
+           return true
+         }")]
+    [summary (opt.opt-inline-callee-summary-compute (& callee) false 0)]
+    [small (irt.blocks "entry:\n%1 = call fits(%0, 3) : bool\nreturn %1")]
+    [buf (byte_buf.append-string (byte_buf.new) "entry:\n")]
+    (opt.opt-inline-checked-record-literals!
+      (&
+        (ir.compiler-ir-call-args-two
+          (StrDesc (ir.compiler-ir-payload "tag"))
+          (I64 3))))
+    (opt-inline-pos-install! (& small))
+    (test.assert-true
+      (opt.opt-inline-short-predicate? base (& callee) (& summary))
+      "a small caller can specialize a length-guarded loop")
+    ;; Each group fits separately. Together they exceed the ranking bound.
+    (for [i (iterator.range 0 (+ (opt.opt-inline-checked-max-body) 1))]
+      (let
+        [id (string.int->string (+ i 1))]
+        (set!
+          buf
+          (byte_buf.append-string
+            buf
+            (str_cat.str-cat
+              "%"
+              (string.copy (& id))
+              " = call group"
+              id
+              "(%0, 3) : bool\n")))))
+    (let
+      [large
+        (irt.blocks
+          (byte_buf.to-string (byte_buf.append-string buf "return %1")))]
+      (opt-inline-pos-install! (& large))
+      (test.assert-true
+        (not (opt.opt-inline-short-predicate? base (& callee) (& summary)))
+        "many small groups cannot flood candidate ranking")
+      (opt.opt-inline-caller-walk-unpublish!))
+    (opt.opt-inline-checked-record-literals! (& (ir.CompilerIrCallArgs.Nil)))))
+
 ;; --- INL-18: literal-argument specialization --------------------------------
 ;;
 ;; A FORWARDER: a body whose every exit is a direct tail call and which carries
@@ -33905,6 +34078,7 @@
     [affine : ir.CompilerIrBlockList
       (opt.opt-affine-fold-blocks
         16
+        (&mut (opt.opt-use-cache-new))
         (opt-test-addr-taken-blocks 16 (opt-addr-taken-affine-blocks)))]
     [fold : ir.CompilerIrBlockList
       (opt.opt-blocks-build
@@ -52621,6 +52795,217 @@ exit:
           "gep split re-evaluates an index only when its address is not taken, case "
           (string.int->string taken))))))
 
+;; Compare the whole block list, including access order, fresh operands and
+;; widths. An empty expectation means the original function must survive.
+(define (opt-check-gep-fields [body : String] [expected : String]) : unit
+  (let
+    [bases (ast.ast-node-pool-reader-type-segment-bases)]
+    [func
+      (irt.func
+        (str_cat.str-cat
+          "function @fields(base=%0:u64, i=%1:i64) -> unit vars 12 {\nentry:\n"
+          (string.copy body)
+          "\nreturn\n}"))]
+    [change? (not (string.eq expected ""))]
+    [want
+      (if change?
+        (irt.blocks (str_cat.str-cat "entry:\n" expected "\nreturn"))
+        (opt.opt-function-blocks (& func)))]
+    (match (opt.opt-gep-field-rewrite bases func)
+      [(Result next changed?)
+        (test.assert-true
+          (and
+            (= changed? change?)
+            (opt.opt-block-list-eq
+              bases
+              (& want)
+              (& (opt.opt-function-blocks (& next))))
+            (if change?
+              (opt.opt-verify-ok? (& (opt.opt-verify-function (& next))))
+              (= (opt.opt-function-frame (& next)) 12)))
+          body)])))
+
+(test
+  gep-fields-cross-block
+  (opt-check-gep-fields
+    "%2 = mul %1, 24 : i64
+     %3 = gep %0, %2 : u8
+     %4 = load %3 : u64
+     %5 = gep %3, 8 : u8
+     jump more
+     more:
+     store_ptr %3, %4 : u64
+     %6 = load %5 : i32
+     %7 = gep %3, 2 : i64
+     store_ptr %7, %6 : i32"
+    "%2 = mul %1, 3 : i64
+     %12 = gep %0, %2 : i64
+     %4 = load %12 : u64
+     jump more
+     more:
+     %13 = gep %0, %2 : i64
+     store_ptr %13, %4 : u64
+     %15 = add %2, 1 : i64
+     %14 = gep %0, %15 : i64
+     %6 = load %14 : i32
+     %17 = add %2, 2 : i64
+     %16 = gep %0, %17 : i64
+     store_ptr %16, %6 : i32"))
+
+(test
+  gep-fields-overlapping-roots
+  ;; The outer pointer feeds a dynamic child and cannot itself be split.
+  ;; The independent child uses the original pointer and a common 4-byte scale.
+  (opt-check-gep-fields
+    "%2 = mul %1, 32 : i64
+     %3 = gep %0, %2 : u8
+     %4 = load %3 : i64
+     %5 = gep %3, 8 : u8
+     store_ptr %5, %4 : i64
+     %6 = mul %1, 16 : i64
+     %7 = gep %3, %6 : u8
+     %8 = load %7 : f32
+     %9 = gep %7, 12 : u8
+     store_ptr %9, %8 : f32"
+    "%2 = mul %1, 32 : i64
+     %3 = gep %0, %2 : u8
+     %4 = load %3 : i64
+     %5 = gep %3, 8 : u8
+     store_ptr %5, %4 : i64
+     %6 = mul %1, 4 : i64
+     %12 = gep %3, %6 : i32
+     %8 = load %12 : f32
+     %14 = add %6, 3 : i64
+     %13 = gep %3, %14 : i32
+     store_ptr %13, %8 : f32"))
+
+(test
+  gep-fields-closed-uses
+  (let
+    [extras
+      (array
+        "store_ptr %3, %3 : u64"
+        "store_ptr %5, %5 : u64"
+        "store_ptr %0, %3 : u64"
+        "store_ptr %0, %2 : i64"
+        "copy_bytes %5, %0, 8"
+        "store_owned %4 -> %3 : i64"
+        "%6 = load %5 : i64"
+        "%6 = mov %3 : u64"
+        "%6 = addr_of %0\nstore_ptr %6, 9 : u64"
+        "%6 = addr_of %0\n%7 = call mutate(%6) : unit"
+        "%6 = addr_of %1\nstore_ptr %6, 9 : i64"
+        "%6 = addr_of %2\nstore_ptr %6, 9 : i64"
+        "%6 = addr_of %3\nstore_ptr %6, 9 : u64"
+        "%6 = addr_of %5\nstore_ptr %6, 9 : u64"
+        "%2 = mov 0 : i64"
+        "%0 = mov 0 : u64"
+        "%3 = mov 0 : u64"
+        "%5 = mov 0 : u64")]
+    (for [extra (& extras)]
+      (opt-check-gep-fields
+        (str_cat.str-cat
+          "%10 = load %0 : i64\n%2 = mul %1, 24 : i64\n%3 = gep %0, %2 : u8\n%4 = load %3 : i64\n%5 = gep %3, 8 : u8\n"
+          (string.copy extra)
+          "\nstore_ptr %5, %4 : i64")
+        "")))
+  (let
+    [bases (array "@g" "%9" "%8")]
+    (for [base (& bases)]
+      (opt-check-gep-fields
+        (str_cat.str-cat
+          "%8 = addr_of %0\n%2 = mul %1, 24 : i64\n%3 = gep "
+          (string.copy base)
+          ", %2 : u8\n%4 = load %3 : i64\nstore @g, 9 : u64\n%5 = gep %3, 8 : u8\nstore_ptr %5, %4 : i64")
+        ""))))
+
+(test
+  gep-fields-pressure
+  ;; A single-use base dies at a two-access record. A byte-packed record
+  ;; cannot transfer any factor of the stride to the memory operand.
+  (opt-check-gep-fields
+    "%2 = mul %1, 24 : i64
+     %3 = gep %0, %2 : u8
+     %4 = load %3 : i64
+     %5 = gep %3, 8 : u8
+     store_ptr %5, %4 : i64"
+    "")
+  (opt-check-gep-fields
+    "%2 = mul %1, 16 : i64
+     %3 = gep %0, %2 : u8
+     %4 = load %3 : u8
+     %5 = gep %3, 1 : u8
+     store_ptr %5, %4 : u8
+     %6 = gep %3, 4 : u8
+     store_ptr %6, %4 : u8"
+    ""))
+
+(test
+  gep-fields-equal-stride
+  (opt-check-gep-fields
+    "%10 = load %0 : i64
+     %2 = mul %1, 24 : i64
+     %3 = gep %0, %2 : u8
+     %4 = load %3 : i64
+     %5 = gep %3, 3 : i64
+     store_ptr %5, %4 : i64"
+    "%10 = load %0 : i64
+     %2 = mul %1, 3 : i64
+     %12 = gep %0, %2 : i64
+     %4 = load %12 : i64
+     %14 = add %2, 3 : i64
+     %13 = gep %0, %14 : i64
+     store_ptr %13, %4 : i64"))
+
+(test
+  gep-fields-guarded-next-record
+  (opt-check-gep-fields
+    "%10 = load %0 : i64
+     %2 = mul %1, 32 : i64
+     %3 = gep %0, %2 : u8
+     %4 = load %3 : f32
+     %5 = gep %3, 40 : u8
+     %6 = add %1, 1 : i64
+     bounds_check %6, %10 message \"next_ok\"
+     %7 = load %5 : f32"
+    "%10 = load %0 : i64
+     %2 = mul %1, 4 : i64
+     %12 = gep %0, %2 : i64
+     %4 = load %12 : f32
+     %6 = add %1, 1 : i64
+     bounds_check %6, %10 message \"next_ok\"
+     %14 = add %2, 5 : i64
+     %13 = gep %0, %14 : i64
+     %7 = load %13 : f32"))
+
+(test
+  gep-fields-refuse-invalid-offset
+  (let
+    [offsets
+      (array "0 : u8" "-1 : u8" "17 : u8" "1152921504606846977 : i64" "%1 : u8")]
+    (for [offset (& offsets)]
+      (opt-check-gep-fields
+        (str_cat.str-cat
+          "%10 = load %0 : i64\n%2 = mul %1, 24 : i64\n%3 = gep %0, %2 : u8\n%4 = load %3 : i64\n%5 = gep %3, "
+          (string.copy offset)
+          "\nstore_ptr %5, %4 : i64")
+        "")))
+  (opt-check-gep-fields
+    "%2 = mul %1, 24 : i64
+     %3 = gep %0, %2 : u8
+     %4 = gep %3, 8 : u8
+     %5 = gep %3, 16 : u8
+     %6 = load %4 : i64
+     store_ptr %5, %6 : i64"
+    "")
+  (opt-check-gep-fields
+    "%2 = mul %1, 24 : i32
+     %3 = gep %0, %2 : u8
+     %4 = load %3 : i64
+     %5 = gep %3, 8 : u8
+     store_ptr %5, %4 : i64"
+    ""))
+
 (define (compiler-optimize-gep-split-self-test) : i64
   (let
     [split : ir.CompilerIrFunction
@@ -57258,6 +57643,7 @@ exit:
     [blocks : ir.CompilerIrBlockList
       (opt.opt-affine-fold-blocks
         10
+        (&mut (opt.opt-use-cache-new))
         (ir.compiler-ir-blocks
           (ir.CompilerIrBlock.Block
             (ir.compiler-ir-label "first")
@@ -57320,10 +57706,50 @@ exit:
     "signed/unsigned wrapping, base redefinition and candidate-block isolation"))
 
 (define (opt-affine-sums [input : String]) : String
-  (irt.blocks-text
-    (opt.opt-affine-fold-blocks
-      16
-      (opt-test-addr-taken-blocks 16 (irt.blocks input)))))
+  (let
+    [func
+      (opt-cfg-test-function (opt-test-addr-taken-blocks 16 (irt.blocks input)))]
+    [before (irt.blocks-text (opt.opt-function-blocks (& func)))]
+    [cache (opt.opt-use-cache-new)]
+    [blocks (opt.opt-function-blocks (& func))]
+    (opt.opt-use-cache-counts (&mut cache) 16 (& blocks))
+    (let
+      [folded (opt.opt-affine-fold-blocks 16 (&mut cache) blocks)]
+      [fresh (opt.opt-collect-blocks-uses-array 16 (& folded))]
+      [counts (opt.opt-use-cache-counts (&mut cache) 16 (& folded))]
+      (test.assert-true
+        (string.eq before (irt.blocks-text (opt.opt-function-blocks (& func))))
+        "the round input is intact for rollback")
+      (for [i (iterator.range 0 16)]
+        (test.assert-true
+          (= (array-ref counts i) (array-ref fresh i))
+          "the next reader sees every retargeted use"))
+      (irt.blocks-text folded))))
+
+(test
+  affine-retarget-before-single-use
+  (test.assert-true
+    (string.eq
+      (opt-affine-sums
+        "entry:
+           %1 = add %0, 3 : i64
+           %2 = mul %1, 5 : i64
+           %3 = mul %2, 7 : i64
+           %4 = add %2, 11 : i64
+           %0 = mov 9 : i64
+           %5 = add %1, 2 : i64
+           return %5")
+      (irt.blocks-text
+        (irt.blocks
+          "entry:
+             %1 = add %0, 3 : i64
+             %2 = mul %0, 5 : i64
+             %3 = mul %1, 35 : i64
+             %4 = add %2, 26 : i64
+             %0 = mov 9 : i64
+             %5 = add %1, 2 : i64
+             return %5")))
+    "folding %3 leaves %2 private to %4, then redefining %0 expires %1"))
 
 (test
   affine-reuse-sum
@@ -57409,6 +57835,30 @@ exit:
       (opt-affine-sums (string.copy input))
       (irt.blocks-text (irt.blocks (string.copy input))))
     (string.copy input)))
+
+(test
+  affine-copy-link
+  (opt-affine-sums-unchanged
+    "entry:
+       %1 = mov %0 : i64
+       %2 = add %1, 5 : i64
+       return %2")
+  (test.assert-true
+    (string.eq
+      (opt-affine-sums
+        "entry:
+           %1 = mov %0 : i64
+           %2 = add %1, 5 : i64
+           %3 = add %0, 7 : i64
+           return %2")
+      (irt.blocks-text
+        (irt.blocks
+          "entry:
+             %1 = mov %0 : i64
+             %2 = add %0, 5 : i64
+             %3 = add %0, 7 : i64
+             return %2")))
+    "a register copy can supply the only link in a qualifying block"))
 
 (test
   affine-group-sums-refusals
@@ -57622,16 +58072,19 @@ exit:
     [lcg : ir.CompilerIrBlockList
       (opt.opt-affine-fold-blocks
         16
+        (&mut (opt.opt-use-cache-new))
         (opt-test-addr-taken-blocks 16 (opt-affine-lcg-test-blocks)))]
     [lcg-block : ir.CompilerIrBlock (opt-affine-test-first-block lcg)]
     [counter : ir.CompilerIrBlockList
       (opt.opt-affine-fold-blocks
         16
+        (&mut (opt.opt-use-cache-new))
         (opt-test-addr-taken-blocks 16 (opt-affine-counter-test-blocks)))]
     [counter-block : ir.CompilerIrBlock (opt-affine-test-first-block counter)]
     [two-use : ir.CompilerIrBlockList
       (opt.opt-affine-fold-blocks
         16
+        (&mut (opt.opt-use-cache-new))
         (opt-test-addr-taken-blocks 16 (opt-affine-two-use-test-blocks)))]
     [two-use-block : ir.CompilerIrBlock (opt-affine-test-first-block two-use)]
     (cond
@@ -69903,24 +70356,33 @@ done:
       (set! index (+ index 1)))
     found))
 
-(define (opt-sl-test-unpublish) : i64
-  ;; A later scan can overwrite a String flag without overwriting its text.
-  (opt.opt-inline-checked-literal-string-set! 0 "old")
-  (opt.opt-inline-checked-literal-string-set! 1 "integer")
-  (opt.opt-inline-checked-literal-set! 1 7)
-  (opt.opt-inline-checked-literal-string-set! 31 "last")
-  (opt.opt-inline-checked-literal-scan-set! 0 0 0)
-  (opt.opt-inline-checked-literal-scan-blocks! (& (opt-sl-test-blocks)) 23)
-  (opt.opt-inline-checked-unpublish-strings!)
-  (if (and
-    (string.eq (array-ref opt.opt-inline-checked-current-literal-strings 0) "")
-    (string.eq (array-ref opt.opt-inline-checked-current-literal-strings 1) "")
-    (string.eq (array-ref opt.opt-inline-checked-current-literal-strings 31) "")
-    (string.eq (array-ref opt.opt-inline-checked-literal-scan-string 0) "")
-    (= (array-ref opt.opt-inline-checked-current-literals 62) 0)
-    (= (array-ref opt.opt-inline-checked-current-literals 2) 1))
-    42
-    160))
+(define (opt-sl-test-literal-reset) : i64
+  ;; Only scalar tags survive a scan. Cover the last slot and an integer
+  ;; overwriting a short descriptor, then record a shorter argument list.
+  (let
+    [short : ir.CompilerIrValue (StrDesc (ir.compiler-ir-payload "å🙂"))]
+    [slots : (__tl_dyn-array ir.CompilerIrValue)
+      (__tl_make-array ir.CompilerIrValue 32)]
+    (for [i (iterator.range 0 32)]
+      (set! (array-ref slots i) short))
+    (opt.opt-inline-checked-record-literals!
+      (& (ir.CompilerIrCallArgs.Array slots)))
+    (unless
+      (and
+        (= (opt.opt-inline-checked-literal-count-now) 32)
+        (= (array-ref opt.opt-inline-checked-current-literals 31) 3))
+      (return 160))
+    (opt.opt-inline-checked-literal-scan-set! 0 0 0)
+    (opt.opt-inline-checked-literal-scan-blocks! (& (opt-sl-test-blocks)) 23)
+    (opt.opt-inline-checked-record-literals!
+      (& (ir.compiler-ir-call-args-two (Bool true) (I64 7))))
+    (if (and
+      (= (array-ref opt.opt-inline-checked-literal-scan 1) 2)
+      (= (array-ref opt.opt-inline-checked-current-literals 0) 0)
+      (= (array-ref opt.opt-inline-checked-current-literals 1) 1)
+      (= (array-ref opt.opt-inline-checked-current-literals 31) 0))
+      42
+      161)))
 
 (define (compiler-optimize-string-literal-length-self-test) : i64
   (let
@@ -69950,7 +70412,7 @@ done:
       [(not (= (opt-sl-test-folded (& rewritten) 31) -1)) 130]
       [(not (= (opt-sl-test-folded (& rewritten) 34) -1)) 140]
       [(not (= (opt-sl-test-folded (& rewritten) 37) -1)) 150]
-      [else (opt-sl-test-unpublish)])))
+      [else (opt-sl-test-literal-reset)])))
 
 (defstruct OptSlDataCase
   (label String)

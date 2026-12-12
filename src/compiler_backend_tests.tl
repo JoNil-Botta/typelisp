@@ -2,6 +2,7 @@
 (import compiler_backend_operands as be_operand)
 (import compiler_backend_program_facts as be_facts)
 (import compiler_backend_state as be_state)
+(import compiler_backend_frame as frame)
 (import stdlib.iterator)
 (import stdlib.test)
 (import stdlib.io)
@@ -11256,7 +11257,7 @@ high:
       (compiler-backend-peephole-test-win64-asm "main" 48 5 -512 2 0 input)]
     (string.eq got want)))
 
-;; Pass-1 fast paths: an inert record following a candidate must still poison
+;; An inert record following a candidate must still poison
 ;; a Win64 epilogue tail, so nothing in the region is swept.
 (define (compiler-backend-deadstore-sweep-win64-inert-tail-poison-ok?) : bool
   (let
@@ -11282,9 +11283,8 @@ high:
         (string.copy (& input)))]
     (string.eq got input)))
 
-;; Pass-1 fast paths: a candidate as the region's last record is swept by the
-;; candidate hoist, and a candidate inside a Win64 epilogue tail still poisons
-;; the region through that same hoist.
+;; A final store is resolved when the producer closes the function.
+;; A store inside a Win64 epilogue tail still poisons the region.
 (define (compiler-backend-deadstore-sweep-candidate-last-ok?) : bool
   (let
     [last-input : String
@@ -25223,6 +25223,9 @@ entry:
         "tl_arena_make"))
     (compiler-backend-runtime-helper-inventory-core-symbol-ok?
       plan
+      "tl_region_escape_reset")
+    (compiler-backend-runtime-helper-inventory-core-symbol-ok?
+      plan
       "tl_arena_make_small")
     (be_state.backend-and4
       (compiler-backend-runtime-helper-inventory-core-symbol-ok?
@@ -25830,6 +25833,7 @@ entry:
       (compiler-backend-runtime-global-symbol-ok? asm "tl_alloc")
       (compiler-backend-runtime-global-symbol-ok? asm "tl_region_mark")
       (compiler-backend-runtime-global-symbol-ok? asm "tl_region_reset"))
+    (compiler-backend-runtime-global-symbol-ok? asm "tl_region_escape_reset")
     (compiler-backend-runtime-global-symbol-ok? asm "tl_alloc_aligned")
     (compiler-backend-runtime-global-symbol-ok? asm "tl_mem_fill8")
     (compiler-backend-runtime-global-symbol-ok? asm "tl_mem_copy_fwd")
@@ -25842,7 +25846,7 @@ entry:
 
 (define (compiler-backend-runtime-linux-global-symbols-ok? [asm : String]) : bool
   (and
-    (= (backend.compiler-backend-string-count asm "    .globl ") 30)
+    (= (backend.compiler-backend-string-count asm "    .globl ") 31)
     (compiler-backend-runtime-common-global-symbols-ok? asm)
     (compiler-backend-runtime-global-symbol-ok? asm "tl_thread_init")
     (compiler-backend-runtime-global-symbol-ok? asm "tl_thread_local_word_addr")
@@ -25853,7 +25857,7 @@ entry:
 
 (define (compiler-backend-runtime-windows-global-symbols-ok? [asm : String]) : bool
   (and
-    (= (backend.compiler-backend-string-count asm "    .globl ") 31)
+    (= (backend.compiler-backend-string-count asm "    .globl ") 32)
     (compiler-backend-runtime-common-global-symbols-ok? asm)
     (compiler-backend-runtime-global-symbol-ok? asm "tl_thread_entry_ptr")
     (compiler-backend-runtime-global-symbol-ok? asm "__chkstk")
@@ -25873,25 +25877,33 @@ entry:
       (if (be_facts.compiler-backend-target-windows? target)
         15
         11))
+    ;; tl_region_escape_reset reads the current arena once, then skips the
+    ;; ordinary reset when the atomic flag is set.
     (if (be_facts.compiler-backend-target-windows? target)
       (and
+        (asm-has?
+          asm
+          "tl_region_escape_reset:\n    movq %gs:0x28, %rax\n    testb $1, 48(%rax)\n    jz tl_region_reset\n    ret\n")
         ;; tl_array_zero, tl_alloc_zeroed's bump and tl_alloc_tail each read
         ;; the current arena once; the remaining reads are the allocator/region
         ;; paths.
-        (= (backend.compiler-backend-string-count asm "%gs:0x28") 25)
+        (= (backend.compiler-backend-string-count asm "%gs:0x28") 26)
         (=
           (backend.compiler-backend-string-count
             asm
             "%fs:tl_current_arena@tpoff")
           0))
       (and
+        (asm-has?
+          asm
+          "tl_region_escape_reset:\n    movq %fs:tl_current_arena@tpoff, %r8\n    testb $1, 48(%r8)\n    jz tl_region_reset\n    ret\n")
         (=
           (backend.compiler-backend-string-count
             asm
             "%fs:tl_current_arena@tpoff")
           ;; tl_alloc_zeroed reads it for its bump and again after the CAS path,
           ;; and tl_alloc_tail once.
-          23)
+          24)
         (= (backend.compiler-backend-string-count asm "%gs:0x28") 0)))))
 
 (define (compiler-backend-test-runtime-functions-for-target
@@ -33418,6 +33430,54 @@ entry:
             (asm-has? r12-asm "    leaq 62(%r12), %r9\n"))]
         [(Err _) false])]
     [(Err _) false]))
+
+(define (compiler-backend-load-pair-consumer-asm [consumer : (& str)]) : be_state.ResultCompilerBackend
+  (compiler-backend-emit-test-instrs
+    (irt.instrs
+      (str_cat.str-cat
+        "%3 = gep %0, %1 : i64
+         %4 = load %3 : i64
+         %5 = gep %0, %2 : i64
+         %6 = load %5 : i64
+         %7 = add %4, %6 : i64
+         %8 = "
+        consumer
+        " : i64"))
+    (reg-homes "%0=%r12 %1=%r13 %2=%r14 %7=%rdx %8=%r10")
+    9))
+
+(test
+  backend-load-pair-divmod-admission
+  (test.assert-true
+    (asm-ok?
+      (compiler-backend-load-pair-consumer-asm "eq %7, 0")
+      (has
+        "    movq (%r12,%r13,8), %rdx\n    addq (%r12,%r14,8), %rdx\n"
+        "    testq %r10, %r10\n    sete %r10b\n")
+      (lacks "tl_div_abort" "idivq"))
+    "equality against zero follows the folded load pair")
+  (test.assert-true
+    (asm-ok?
+      (compiler-backend-load-pair-consumer-asm "div %7, 3")
+      (has
+        "    addq (%r12,%r14,8), %r10\n"
+        "    imulq %r8\n"
+        "    movq %rdx, %r10\n")
+      (lacks "tl_div_abort" "idivq"))
+    "signed division still steers the load pair into the dividend register")
+  (test.assert-true
+    (asm-ok?
+      (compiler-backend-load-pair-consumer-asm "mod %7, 3")
+      (has
+        "    addq (%r12,%r14,8), %r10\n"
+        "    imulq $3, %rdx, %rax\n    subq %rax, %r10\n")
+      (lacks "tl_div_abort" "idivq"))
+    "signed remainder keeps the folded dividend for subtraction")
+  (test.assert-true
+    (asm-ok?
+      (compiler-backend-load-pair-consumer-asm "div %7, 0")
+      (has "    testq %r8, %r8\n    jne 1f\n    call tl_div_abort\n"))
+    "division by zero keeps its runtime guard"))
 
 ;; C22 regression: Gep/Load pairs feed an ALU, then constant modulo, then a
 ;; same-array store.  The explicit homes reproduce the saturated Win64 choice:
@@ -47007,8 +47067,7 @@ b_keep:
         backend-state
         stream
         (+ be_peephole.compiler-backend-sweep-initial-bytes-capacity 1))]
-    [sweep-coverage-grew? : bool
-      (backend.compiler-backend-sweep-coverage-ensure! backend-state stream 65)]
+    [sweep-coverage-grew? (frame.coverage-ensure! backend-state stream 65)]
     [sweep-restored-caller? : bool (arena.eq? (arena.current) scratch)]
     [slot-render : String
       (be_operand.compiler-backend-slot-with-backend-state backend-state 0)]
@@ -56387,3 +56446,308 @@ entry:
             (asm-lacks? asm "%rbx, %xmm2\n" "%xmm2, %xmm2, %xmm3"))
           "b's scratch register stays off c's register")]
       [(Err _) (test.assert-true false "staged b emit failed")])))
+
+(define (compiler-backend-test-i64-fn-type) : ast.AstType
+  (ast.ast-ty-func (ast.ast-type-list-new) (& (ast.AstType.I64))))
+
+(define (compiler-backend-test-extern-row
+  [name : String]
+  [abi : ast.AstExternAbi]
+  [link-symbol : String]
+  [provided : bool]
+  [ty : ast.AstType]) : ir.CompilerIrExtern
+  (let
+    [name-id : i64 (ci.intern (string.copy (& name)))]
+    [link-id : i64 (ci.intern link-symbol)]
+    (ir.CompilerIrExtern.Extern
+      name-id
+      name-id
+      name
+      ty
+      abi
+      link-id
+      (ast.ast-extern-link-input-list-new)
+      provided
+      (ir.CompilerIrReturnStorage.None)
+      false
+      (ir.CompilerIrGlobalStorage.Word)
+      false)))
+
+(define (compiler-backend-test-exported-fn [name : String]) : ir.CompilerIrFunction
+  (Function
+    (ci.intern name)
+    (ir.compiler-ir-param-seq-empty)
+    (I64)
+    0
+    (ir.compiler-ir-blocks
+      (ir.CompilerIrBlock.Block
+        (ir.compiler-ir-label "entry")
+        (compiler-backend-test-instr-seq-prepend
+          (Return (Some (I64 123)))
+          (ir.compiler-ir-instr-seq-empty))))
+    Ordinary
+    false))
+
+(define (compiler-backend-test-native-symbol-error-contains?
+  [res : be_state.ResultCompilerBackend]
+  [needle : (& str)]) : bool
+  (match res
+    [(Err diag)
+      (and
+        (string.eq
+          (cdiag.compiler-diagnostic-code-or-empty (__tl-box-place diag))
+          "E0720")
+        (string.contains
+          (cdiag.compiler-diagnostic-message (__tl-box-place diag))
+          needle))]
+    [(Ok _) false]))
+
+(define (compiler-backend-test-override-archive-program) : ir.CompilerIrProgram
+  (let
+    [fn-ty : ast.AstType (compiler-backend-test-i64-fn-type)]
+    (Program
+      (ir.compiler-ir-global-seq-empty)
+      (ir.compiler-ir-function-seq-prepend
+        (& (compiler-backend-test-main-function))
+        (&
+          (ir.compiler-ir-function-seq1
+            (& (compiler-backend-test-exported-fn "replace")))))
+      (ir.compiler-ir-extern-seq2
+        (compiler-backend-test-extern-row
+          "replace"
+          (ast.AstExternAbi.C)
+          "tl_oob_abort"
+          true
+          fn-ty)
+        (compiler-backend-test-extern-row
+          "stdlib.runtime/oob-abort"
+          (ast.AstExternAbi.TypeLisp)
+          "tl_oob_abort$typelisp"
+          false
+          fn-ty))
+      (ir.CompilerIrReturnStorageAuthority.None))))
+
+(define (compiler-backend-test-dup-archive-program) : ir.CompilerIrProgram
+  (let
+    [fn-ty : ast.AstType (compiler-backend-test-i64-fn-type)]
+    (Program
+      (ir.compiler-ir-global-seq-empty)
+      (ir.compiler-ir-function-seq1 (& (compiler-backend-test-main-function)))
+      (ir.compiler-ir-extern-seq2
+        (compiler-backend-test-extern-row
+          "pkg_a/exp"
+          (ast.AstExternAbi.TypeLisp)
+          "dup_pkg_sym$typelisp"
+          false
+          fn-ty)
+        (compiler-backend-test-extern-row
+          "pkg_b/exp"
+          (ast.AstExternAbi.TypeLisp)
+          "dup_pkg_sym$typelisp"
+          false
+          fn-ty))
+      (ir.CompilerIrReturnStorageAuthority.None))))
+
+(define (compiler-backend-test-same-archive-program) : ir.CompilerIrProgram
+  (let
+    [fn-ty : ast.AstType (compiler-backend-test-i64-fn-type)]
+    (Program
+      (ir.compiler-ir-global-seq-empty)
+      (ir.compiler-ir-function-seq1 (& (compiler-backend-test-main-function)))
+      (ir.compiler-ir-extern-seq2
+        (compiler-backend-test-extern-row
+          "pkg_a/exp"
+          (ast.AstExternAbi.TypeLisp)
+          "same_pkg_sym$typelisp"
+          false
+          fn-ty)
+        (compiler-backend-test-extern-row
+          "pkg_a/exp"
+          (ast.AstExternAbi.TypeLisp)
+          "same_pkg_sym$typelisp"
+          false
+          fn-ty))
+      (ir.CompilerIrReturnStorageAuthority.None))))
+
+(define (compiler-backend-test-c-abi-extern-ok-program) : ir.CompilerIrProgram
+  (let
+    [fn-ty : ast.AstType (compiler-backend-test-i64-fn-type)]
+    (Program
+      (ir.compiler-ir-global-seq-empty)
+      (ir.compiler-ir-function-seq-prepend
+        (& (compiler-backend-test-main-function))
+        (&
+          (ir.compiler-ir-function-seq1
+            (& (compiler-backend-test-exported-fn "exported_entry")))))
+      (ir.compiler-ir-extern-seq4
+        (compiler-backend-test-extern-row
+          "exported_entry"
+          (ast.AstExternAbi.C)
+          "c_export_addr_take"
+          true
+          fn-ty)
+        (compiler-backend-test-extern-row
+          "exported_entry_ptr"
+          (ast.AstExternAbi.C)
+          "c_export_addr_take"
+          false
+          (ast.AstType.I64))
+        (compiler-backend-test-extern-row
+          "pkg_a/shared_c"
+          (ast.AstExternAbi.TypeLisp)
+          "archive_c_alias$typelisp"
+          false
+          fn-ty)
+        (compiler-backend-test-extern-row
+          "user_c_alias"
+          (ast.AstExternAbi.C)
+          "archive_c_alias"
+          false
+          fn-ty))
+      (ir.CompilerIrReturnStorageAuthority.None))))
+
+(define (compiler-backend-test-shared-non-export-archive-program) : ir.CompilerIrProgram
+  (let
+    [fn-ty : ast.AstType (compiler-backend-test-i64-fn-type)]
+    (Program
+      (ir.compiler-ir-global-seq-empty)
+      (ir.compiler-ir-function-seq1 (& (compiler-backend-test-main-function)))
+      (ir.compiler-ir-extern-seq2
+        (compiler-backend-test-extern-row
+          "stdlib.crypto_secret/close-fixed"
+          (ast.AstExternAbi.TypeLisp)
+          "_tl_stdlib_crypto_secret_stdlib_crypto_secret_close_fixed"
+          false
+          fn-ty)
+        (compiler-backend-test-extern-row
+          "stdlib.crypto_secret/close-fixed-cleanup"
+          (ast.AstExternAbi.TypeLisp)
+          "_tl_stdlib_crypto_secret_stdlib_crypto_secret_close_fixed"
+          false
+          fn-ty))
+      (ir.CompilerIrReturnStorageAuthority.None))))
+
+(define (compiler-backend-test-c-abi-alias-ok-program) : ir.CompilerIrProgram
+  (let
+    [fn-ty : ast.AstType (compiler-backend-test-i64-fn-type)]
+    (Program
+      (ir.compiler-ir-global-seq-empty)
+      (ir.compiler-ir-function-seq1 (& (compiler-backend-test-main-function)))
+      (ir.compiler-ir-extern-seq2
+        (compiler-backend-test-extern-row
+          "c_alias_a"
+          (ast.AstExternAbi.C)
+          "shared_c_extern"
+          false
+          fn-ty)
+        (compiler-backend-test-extern-row
+          "c_alias_b"
+          (ast.AstExternAbi.C)
+          "shared_c_extern"
+          false
+          fn-ty))
+      (ir.CompilerIrReturnStorageAuthority.None))))
+
+(test
+  compiler-backend-archive-extern-symbol-ownership
+  (cbi.compiler-builtin-reset!)
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (test.assert-true
+    (and
+      (cabi.compiler-abi-c-export-body-symbol? "tl_oob_abort$typelisp")
+      (not (cabi.compiler-abi-c-export-body-symbol? "$typelisp"))
+      (not
+        (cabi.compiler-abi-c-export-body-symbol?
+          "_tl_stdlib_crypto_secret_stdlib_crypto_secret_close_fixed"))
+      (not (cabi.compiler-abi-c-export-body-symbol? "entry$typelisp_more")))
+    "compiler-abi-c-export-body-symbol? matches non-empty $typelisp export body symbols only")
+  (test.assert-true
+    (compiler-backend-test-native-symbol-error-contains?
+      (backend.compiler-backend-emit-program-for-target
+        (compiler-backend-test-override-archive-program)
+        (be_state.CompilerBackendTarget.Linux))
+      "backend: extern symbol collides with emitted symbol tl_oob_abort")
+    "Linux rejects provided export colliding with hydrated TypeLisp-ABI archive extern")
+  (test.assert-true
+    (compiler-backend-test-native-symbol-error-contains?
+      (backend.compiler-backend-emit-program-for-target
+        (compiler-backend-test-override-archive-program)
+        (be_state.CompilerBackendTarget.Windows))
+      "backend: extern symbol collides with emitted symbol tl_oob_abort$typelisp")
+    "Windows rejects provided export colliding with hydrated TypeLisp-ABI archive extern")
+  (test.assert-true
+    (compiler-backend-test-native-symbol-error-contains?
+      (backend.compiler-backend-emit-program-for-target
+        (compiler-backend-test-dup-archive-program)
+        (be_state.CompilerBackendTarget.Linux))
+      "backend: duplicate extern symbol dup_pkg_sym")
+    "Linux rejects distinct TypeLisp-ABI archive externs sharing a resolved $typelisp link symbol")
+  (test.assert-true
+    (compiler-backend-test-native-symbol-error-contains?
+      (backend.compiler-backend-emit-program-for-target
+        (compiler-backend-test-dup-archive-program)
+        (be_state.CompilerBackendTarget.Windows))
+      "backend: duplicate extern symbol dup_pkg_sym$typelisp")
+    "Windows rejects distinct TypeLisp-ABI archive externs sharing a resolved $typelisp link symbol")
+  (test.assert-true
+    (match (backend.compiler-backend-emit-program-for-target
+      (compiler-backend-test-shared-non-export-archive-program)
+      (be_state.CompilerBackendTarget.Linux))
+      [(Ok _) true]
+      [(Err _) false])
+    "Linux allows distinct TypeLisp-ABI externs sharing a non-$typelisp module-qualified archive symbol")
+  (test.assert-true
+    (match (backend.compiler-backend-emit-program-for-target
+      (compiler-backend-test-shared-non-export-archive-program)
+      (be_state.CompilerBackendTarget.Windows))
+      [(Ok _) true]
+      [(Err _) false])
+    "Windows allows distinct TypeLisp-ABI externs sharing a non-$typelisp module-qualified archive symbol")
+  (test.assert-true
+    (match (backend.compiler-backend-emit-program-for-target
+      (compiler-backend-test-same-archive-program)
+      (be_state.CompilerBackendTarget.Linux))
+      [(Ok _) true]
+      [(Err _) false])
+    "Linux allows repeated TypeLisp-ABI archive extern with identical name-id")
+  (test.assert-true
+    (match (backend.compiler-backend-emit-program-for-target
+      (compiler-backend-test-same-archive-program)
+      (be_state.CompilerBackendTarget.Windows))
+      [(Ok _) true]
+      [(Err _) false])
+    "Windows allows repeated TypeLisp-ABI archive extern with identical name-id")
+  (test.assert-true
+    (match (backend.compiler-backend-emit-program-for-target
+      (compiler-backend-test-c-abi-extern-ok-program)
+      (be_state.CompilerBackendTarget.Linux))
+      [(Ok _) true]
+      [(Err _) false])
+    "Linux preserves C-ABI externs and data-extern C-export address takes")
+  (test.assert-true
+    (match (backend.compiler-backend-emit-program-for-target
+      (compiler-backend-test-c-abi-extern-ok-program)
+      (be_state.CompilerBackendTarget.Windows))
+      [(Ok _) true]
+      [(Err _) false])
+    "Windows preserves C-ABI externs and data-extern C-export address takes")
+  (test.assert-true
+    (match (backend.compiler-backend-emit-program-for-target
+      (compiler-backend-test-c-abi-alias-ok-program)
+      (be_state.CompilerBackendTarget.Linux))
+      [(Ok _) true]
+      [(Err _) false])
+    "Linux preserves distinct C-ABI extern aliases sharing a link symbol")
+  (test.assert-true
+    (match (backend.compiler-backend-emit-program-for-target
+      (compiler-backend-test-c-abi-alias-ok-program)
+      (be_state.CompilerBackendTarget.Windows))
+      [(Ok _) true]
+      [(Err _) false])
+    "Windows preserves distinct C-ABI extern aliases sharing a link symbol")
+  (test.assert-true
+    (compiler-backend-export-symbol-fixed-fault-ok?)
+    "standalone fixed-fault export-symbol test stays valid")
+  (test.assert-true
+    (compiler-backend-export-symbol-abort-string-ok?)
+    "standalone abort-string export-symbol test stays valid"))

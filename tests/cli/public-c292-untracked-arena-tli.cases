@@ -1,0 +1,332 @@
+# Prebuilt (--extra-tli) and source parity for #11544: a worker cannot capture
+# an arena from an imported helper, struct or enum, whose owner is unknown; a
+# worker or spawner may `with-escape` a captured owner through an imported
+# helper, a bare alias, a struct or a second helper, as that never rewinds an
+# atomic arena. Run by scripts/verify-public-tools.sh.
+do none
+target -
+opt -
+
+case untracked-arena-extra-tli
+file lib/ua.tl
+(import stdlib.arena)
+(import stdlib.string)
+
+(defstruct Own
+  (a arena.Arena))
+
+(defenum Maybe
+  (Some arena.Arena)
+  (None))
+
+(define (mk) : arena.Arena
+  (arena.make-atomic))
+
+(define (mk-own) : Own
+  (Own (arena.make-atomic)))
+
+(define (mk-maybe) : Maybe
+  (Maybe.Some (arena.make-atomic)))
+
+(define (rewind-it [a : arena.Arena]) : i64
+  (with-escape a (string.string-length (string.append "xx" "yy"))))
+
+(define (rewind-outer [a : arena.Arena]) : i64
+  (+ (rewind-it a) 1))
+
+(define (rewind-own [h : (& Own)]) : i64
+  (with-escape h.a (string.string-length (string.append "xx" "yy"))))
+
+(define (alloc-it [a : arena.Arena]) : i64
+  (string.string-length (in-arena a (string.append "xx" "yy"))))
+
+(define (alloc-own [h : (& Own)]) : i64
+  (string.string-length (in-arena h.a (string.append "xx" "yy"))))
+end-file
+file lib/root.tl
+(import ua)
+
+(define (main) : i64 0)
+end-file
+file use/helper.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import stdlib.thread)
+(import (thread.handle i64) as ti)
+(import ua)
+
+(define (main) : i64
+  (let
+    [s (ua.mk)]
+    (match (ti.spawn
+      (lambda () : i64
+        (with-escape s (string.string-length (string.append "a" "b")))))
+      [(ti.I64SpawnErr _) 1]
+      [(ti.I64SpawnOk w)
+        (let
+          [n (string.string-length (in-arena s (string.append "main" "-alloc")))]
+          (+ n (ti.join-value-or (ti.join w) -1)))])))
+end-file
+file use/struct.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import stdlib.thread)
+(import (thread.handle i64) as ti)
+(import ua)
+
+(define (main) : i64
+  (let
+    [s (ua.Own (arena.make-atomic))]
+    (match (ti.spawn
+      (lambda () : i64
+        (with-escape s.a (string.string-length (string.append "a" "b")))))
+      [(ti.I64SpawnErr _) 1]
+      [(ti.I64SpawnOk w)
+        (let
+          [n (string.string-length (in-arena s.a (string.append "main" "-alloc")))]
+          (+ n (ti.join-value-or (ti.join w) -1)))])))
+end-file
+file use/struct_alloc.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import stdlib.thread)
+(import (thread.handle i64) as ti)
+(import ua)
+
+(define (main) : i64
+  (let
+    [s (ua.mk-own)]
+    (match (ti.spawn
+      (lambda () : i64
+        (ua.alloc-own (& s))))
+      [(ti.I64SpawnErr _) 1]
+      [(ti.I64SpawnOk w)
+        (let
+          [n (ua.rewind-own (& s))]
+          (+ n (ti.join-value-or (ti.join w) -1)))])))
+end-file
+file use/enum.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import stdlib.thread)
+(import (thread.handle i64) as ti)
+(import ua)
+
+(define (main) : i64
+  (match (ua.mk-maybe)
+    [(ua.None) 3]
+    [(ua.Some s)
+      (match (ti.spawn
+        (lambda () : i64
+          (ua.rewind-it s)))
+        [(ti.I64SpawnErr _) 1]
+        [(ti.I64SpawnOk w)
+          (let
+            [n (ua.alloc-it s)]
+            (+ n (ti.join-value-or (ti.join w) -1)))])]))
+end-file
+file use/alias_helper.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import stdlib.thread)
+(import (thread.handle i64) as ti)
+(import ua)
+
+(define (main) : i64
+  (let
+    [owner (arena.make-atomic)]
+    (match (ti.spawn
+      (lambda () : i64
+        (let
+          [c : arena.Arena owner]
+          (ua.rewind-it c))))
+      [(ti.I64SpawnErr _) 1]
+      [(ti.I64SpawnOk w)
+        (let
+          [n (string.string-length (in-arena owner (string.append "main" "-alloc")))]
+          (+ n (ti.join-value-or (ti.join w) -1)))])))
+end-file
+file use/struct_helper.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import stdlib.thread)
+(import (thread.handle i64) as ti)
+(import ua)
+
+(define (main) : i64
+  (let
+    [owner (arena.make-atomic)]
+    (match (ti.spawn
+      (lambda () : i64
+        (let
+          [c (ua.Own owner)]
+          (ua.rewind-own (& c)))))
+      [(ti.I64SpawnErr _) 1]
+      [(ti.I64SpawnOk w)
+        (let
+          [n (string.string-length (in-arena owner (string.append "main" "-alloc")))]
+          (+ n (ti.join-value-or (ti.join w) -1)))])))
+end-file
+file use/outer_helper.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import stdlib.thread)
+(import (thread.handle i64) as ti)
+(import ua)
+
+(define (main) : i64
+  (let
+    [owner (arena.make-atomic)]
+    (match (ti.spawn
+      (lambda () : i64
+        (ua.rewind-outer owner)))
+      [(ti.I64SpawnErr _) 1]
+      [(ti.I64SpawnOk w)
+        (let
+          [n (string.string-length (in-arena owner (string.append "main" "-alloc")))]
+          (+ n (ti.join-value-or (ti.join w) -1)))])))
+end-file
+file use/spawner_helper.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import stdlib.thread)
+(import (thread.handle i64) as ti)
+(import ua)
+
+(define (main) : i64
+  (let
+    [owner (arena.make-atomic)]
+    (match (ti.spawn
+      (lambda () : i64
+        (ua.alloc-it owner)))
+      [(ti.I64SpawnErr _) 1]
+      [(ti.I64SpawnOk w)
+        (let
+          [n (let
+              [c : arena.Arena owner]
+              (ua.rewind-it c))]
+          (+ n (ti.join-value-or (ti.join w) -1)))])))
+end-file
+file use/alloc_ok.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import stdlib.thread)
+(import (thread.handle i64) as ti)
+(import ua)
+
+(define (main) : i64
+  (let
+    [owner (arena.make-atomic)]
+    (match (ti.spawn
+      (lambda () : i64
+        (ua.alloc-it owner)))
+      [(ti.I64SpawnErr _) 1]
+      [(ti.I64SpawnOk w)
+        (let
+          [n (ua.alloc-it owner)]
+          (+ n (ti.join-value-or (ti.join w) -1)))])))
+end-file
+file use/join_ok.tl
+(import stdlib.arena)
+(import stdlib.string)
+(import stdlib.thread)
+(import (thread.handle i64) as ti)
+(import ua)
+
+(define (main) : i64
+  (let
+    [owner (arena.make-atomic)]
+    (match (ti.spawn
+      (lambda () : i64
+        (ua.rewind-outer owner)))
+      [(ti.I64SpawnErr _) 1]
+      [(ti.I64SpawnOk w)
+        (let
+          [n (ti.join-value-or (ti.join w) -1)]
+          (+ n (ua.alloc-it owner)))])))
+end-file
+step emit-ua-tli
+run compile "{{dir}}/lib/root.tl" --emit-tli --target {{host-target}} -o "{{dir}}/ua.tli"
+exit 0
+stderr empty
+step prebuilt-helper
+run compile "{{dir}}/use/helper.tl" --extra-tli "{{dir}}/ua.tli" --target {{host-target}} -o "{{dir}}/helper.s"
+exit nonzero
+stderr contains it holds an arena of unknown origin, which may be ordinary or in use here; bind `(arena.make-atomic)` in the function that spawns and capture that binding
+step prebuilt-struct
+run compile "{{dir}}/use/struct.tl" --extra-tli "{{dir}}/ua.tli" --target {{host-target}} -o "{{dir}}/struct.s"
+exit nonzero
+stderr contains it holds an arena of unknown origin, which may be ordinary or in use here; bind `(arena.make-atomic)` in the function that spawns and capture that binding
+step prebuilt-struct-alloc
+run compile "{{dir}}/use/struct_alloc.tl" --extra-tli "{{dir}}/ua.tli" --target {{host-target}} -o "{{dir}}/struct_alloc.s"
+exit nonzero
+stderr contains it holds an arena of unknown origin, which may be ordinary or in use here; bind `(arena.make-atomic)` in the function that spawns and capture that binding
+step prebuilt-enum
+run compile "{{dir}}/use/enum.tl" --extra-tli "{{dir}}/ua.tli" --target {{host-target}} -o "{{dir}}/enum.s"
+exit nonzero
+stderr contains it holds an arena of unknown origin, which may be ordinary or in use here; bind `(arena.make-atomic)` in the function that spawns and capture that binding
+step prebuilt-alias-helper
+run compile "{{dir}}/use/alias_helper.tl" --extra-tli "{{dir}}/ua.tli" --target {{host-target}} -o "{{dir}}/alias_helper.s"
+exit 0
+stderr empty
+step prebuilt-struct-helper
+run compile "{{dir}}/use/struct_helper.tl" --extra-tli "{{dir}}/ua.tli" --target {{host-target}} -o "{{dir}}/struct_helper.s"
+exit 0
+stderr empty
+step prebuilt-outer-helper
+run compile "{{dir}}/use/outer_helper.tl" --extra-tli "{{dir}}/ua.tli" --target {{host-target}} -o "{{dir}}/outer_helper.s"
+exit 0
+stderr empty
+step prebuilt-spawner-helper
+run compile "{{dir}}/use/spawner_helper.tl" --extra-tli "{{dir}}/ua.tli" --target {{host-target}} -o "{{dir}}/spawner_helper.s"
+exit 0
+stderr empty
+step prebuilt-alloc-ok
+run compile "{{dir}}/use/alloc_ok.tl" --extra-tli "{{dir}}/ua.tli" --target {{host-target}} -o "{{dir}}/alloc_ok.s"
+exit 0
+stderr empty
+step prebuilt-join-ok
+run compile "{{dir}}/use/join_ok.tl" --extra-tli "{{dir}}/ua.tli" --target {{host-target}} -o "{{dir}}/join_ok.s"
+exit 0
+stderr empty
+step source-helper
+sh cp "{{dir}}/lib/ua.tl" "{{dir}}/use/"
+run compile "{{dir}}/use/helper.tl" --target {{host-target}} -o "{{dir}}/helper.s"
+exit nonzero
+stderr contains it holds an arena of unknown origin, which may be ordinary or in use here; bind `(arena.make-atomic)` in the function that spawns and capture that binding
+step source-struct
+run compile "{{dir}}/use/struct.tl" --target {{host-target}} -o "{{dir}}/struct.s"
+exit nonzero
+stderr contains it holds an arena of unknown origin, which may be ordinary or in use here; bind `(arena.make-atomic)` in the function that spawns and capture that binding
+step source-struct-alloc
+run compile "{{dir}}/use/struct_alloc.tl" --target {{host-target}} -o "{{dir}}/struct_alloc.s"
+exit nonzero
+stderr contains it holds an arena of unknown origin, which may be ordinary or in use here; bind `(arena.make-atomic)` in the function that spawns and capture that binding
+step source-enum
+run compile "{{dir}}/use/enum.tl" --target {{host-target}} -o "{{dir}}/enum.s"
+exit nonzero
+stderr contains it holds an arena of unknown origin, which may be ordinary or in use here; bind `(arena.make-atomic)` in the function that spawns and capture that binding
+step source-alias-helper
+run compile "{{dir}}/use/alias_helper.tl" --target {{host-target}} -o "{{dir}}/alias_helper.s"
+exit 0
+stderr empty
+step source-struct-helper
+run compile "{{dir}}/use/struct_helper.tl" --target {{host-target}} -o "{{dir}}/struct_helper.s"
+exit 0
+stderr empty
+step source-outer-helper
+run compile "{{dir}}/use/outer_helper.tl" --target {{host-target}} -o "{{dir}}/outer_helper.s"
+exit 0
+stderr empty
+step source-spawner-helper
+run compile "{{dir}}/use/spawner_helper.tl" --target {{host-target}} -o "{{dir}}/spawner_helper.s"
+exit 0
+stderr empty
+step source-alloc-ok
+run compile "{{dir}}/use/alloc_ok.tl" --target {{host-target}} -o "{{dir}}/alloc_ok.s"
+exit 0
+stderr empty
+step source-join-ok
+run compile "{{dir}}/use/join_ok.tl" --target {{host-target}} -o "{{dir}}/join_ok.s"
+exit 0
+stderr empty

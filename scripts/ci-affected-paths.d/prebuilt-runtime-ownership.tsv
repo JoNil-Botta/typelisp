@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/cli/public-prebuilt-runtime-ownership.cases	stage2-public-tool-cli-transcripts-4	@corpus	Prebuilt stdlib and package runtime/export symbol ownership parity (#11608).

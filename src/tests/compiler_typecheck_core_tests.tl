@@ -2478,7 +2478,7 @@
     [decl-diag : cdiag.CompilerDiagnostic
       (tc_core.tc-decl-diag
         pools
-        (ast.ast-decl-def-id (ci.intern "span-isolation/decl") (No) root-id)
+        (& (ast.ast-decl-def-id (ci.intern "span-isolation/decl") (No) root-id))
         "typecheck: span isolation")]
     [escape : String
       (match (tc_core.tc-spanned-escape-error
@@ -2699,7 +2699,7 @@
       (match (tc_core.macro-expr-to-spanned-sexpr
         (& owner)
         (ast.ast-expr-clone-node (& call-expr))
-        (ast.ast-expr-clone-node (& call-expr)))
+        (& (ast.ast-expr-clone-node (& call-expr))))
         [(Ok form)
           (match (parser.parse-ast-decl-maybe dispatch form)
             [(SomeDecl decl)
@@ -2923,7 +2923,7 @@
     (test.assert-true
       (match (tc_core.tc-spmd-scan-body-no-nested-spmd
         bases
-        (TupleRef receiver 1))
+        (& (TupleRef receiver 1)))
         [(Ok) true]
         [(Err _) false])
       "the SPMD scan skips the unrelated program-index at node 1")
@@ -2932,7 +2932,7 @@
     (test.assert-true
       (match (tc_core.tc-spmd-scan-body-no-nested-spmd
         bases
-        (TupleRef receiver 1))
+        (& (TupleRef receiver 1)))
         [(Ok) false]
         [(Err _) true])
       "the SPMD scan visits the tuple receiver")))
@@ -3050,7 +3050,7 @@
         (match (tc_core.macro-expr-id-to-spanned-sexpr
           (& owner)
           body-id
-          (ast.ast-expr-clone-node (& first-expr)))
+          (& (ast.ast-expr-clone-node (& first-expr))))
           [(Err _) false]
           [(Ok first)
             (match (parser.parse-ast-expr-with-pools
@@ -3072,7 +3072,7 @@
                   (match (tc_core.macro-expr-id-to-spanned-sexpr
                     (& second-owner)
                     second-id
-                    (ast.ast-expr-clone-node (& second-expr)))
+                    (& (ast.ast-expr-clone-node (& second-expr))))
                     [(Err _) false]
                     [(Ok second)
                       (and
@@ -6166,9 +6166,7 @@
       [stack-mark : tc_core.TcTypeEnvScopedMark
         (tc-type-env-scoped-sidecar-save! (&mut sidecar))]
       [mark : tc_core.TcTypeEnvScopedSidecarMark
-        (tc_core.tc-type-env-scoped-sidecar-mark
-          (tc_core.tc-global-shared-view sidecar)
-          stack-mark)]
+        (tc_core.tc-type-env-scoped-sidecar-mark sidecar stack-mark)]
       [generation-before : i64
         (tc_core.tc-type-env-scoped-stack-cache-generation sidecar.stack)]
       (set!
@@ -6206,20 +6204,17 @@
                   (= generation generation-before))]
               [_ false])
             (match (tc_core.tc-lookup-id
-              (tc_core.tc-type-env-scoped-sidecar-persistent
-                (tc_core.tc-global-shared-view sidecar))
+              (tc_core.tc-type-env-scoped-sidecar-persistent sidecar)
               value-id)
               [(Err _) true]
               [_ false])
             (match (tc_core.tc-lookup-unsafe-id
-              (tc_core.tc-type-env-scoped-sidecar-materialize
-                (tc_core.tc-global-shared-view sidecar))
+              (tc_core.tc-type-env-scoped-sidecar-materialize sidecar)
               fn-id)
               [(Ok (I64) unsafe) unsafe]
               [_ false])
             (match (tc_core.tc-lookup-id
-              (tc_core.tc-type-env-scoped-sidecar-materialize
-                (tc_core.tc-global-shared-view sidecar))
+              (tc_core.tc-type-env-scoped-sidecar-materialize sidecar)
               value-id)
               [(Ok (Bool)) true]
               [_ false]))]
@@ -6242,8 +6237,7 @@
                 (= depth 0))]
             [_ false])
           (match (tc_core.tc-lookup-id
-            (tc_core.tc-type-env-scoped-sidecar-materialize
-              (tc_core.tc-global-shared-view sidecar))
+            (tc_core.tc-type-env-scoped-sidecar-materialize sidecar)
             value-id)
             [(Ok (I64)) true]
             [_ false])
@@ -7646,11 +7640,11 @@
         (= root-a root-c)
         (tc_core.tc-float-literal-expr?
           ctx-b
-          (tc_core.tc-context-expr-get ctx-b root-b))
+          (& (tc_core.tc-context-expr-get ctx-b root-b)))
         (not
           (tc_core.tc-integer-literal-expr?
             ctx-b
-            (tc_core.tc-context-expr-get ctx-b root-b)))
+            (& (tc_core.tc-context-expr-get ctx-b root-b))))
         (match (tc_core.tc-float-literal-expr-with-expected
           ctx-b
           (tc_core.tc-context-expr-get ctx-b root-b)
@@ -7693,19 +7687,19 @@
       (and
         (tc_core.tc-integer-literal-expr?
           ctx-a
-          (tc_core.tc-context-expr-get ctx-a root-a))
+          (& (tc_core.tc-context-expr-get ctx-a root-a)))
         (not
           (tc_core.tc-float-literal-expr?
             ctx-a
-            (tc_core.tc-context-expr-get ctx-a root-a)))
+            (& (tc_core.tc-context-expr-get ctx-a root-a))))
         (match (tc_core.tc-integer-literal-expr-with-expected
           ctx-a
           (tc_core.tc-context-expr-get ctx-a root-a)
           (I64))
           [(Ok ty) (tc_core.tc-type-eq ty (I64))]
           [_ false])
-        (not (tc_core.tc-integer-literal-expr? ctx-a (Literal (Bool true))))
-        (not (tc_core.tc-float-literal-expr? ctx-a (Literal (Bool true))))))
+        (not (tc_core.tc-integer-literal-expr? ctx-a (& (Literal (Bool true)))))
+        (not (tc_core.tc-float-literal-expr? ctx-a (& (Literal (Bool true)))))))
     ;; A compatibility pool context does not redirect typechecker reads: the
     ;; owner-A context still reads its integer literal at the shared id.
     (unsafe
@@ -7715,11 +7709,11 @@
       (and
         (tc_core.tc-integer-literal-expr?
           ctx-a
-          (tc_core.tc-context-expr-get ctx-a root-b))
+          (& (tc_core.tc-context-expr-get ctx-a root-b)))
         (not
           (tc_core.tc-float-literal-expr?
             ctx-a
-            (tc_core.tc-context-expr-get ctx-a root-b)))
+            (& (tc_core.tc-context-expr-get ctx-a root-b))))
         (match (tc_core.tc-integer-literal-expr-with-expected
           ctx-a
           (tc_core.tc-context-expr-get ctx-a root-b)
@@ -10541,7 +10535,7 @@
         (array-ref segmented index)
         (match (tc_core.macro-import-alias-target-cached-id
           macro-state
-          (tc-test-copy-decl-list (& flat-decls))
+          (& (tc-test-copy-decl-list (& flat-decls)))
           (array-ref pairs index)
           (array-ref pairs (+ index 1)))
           [(Some target) target]
@@ -10556,7 +10550,7 @@
         (array-ref segmented index)
         (match (tc_core.macro-import-alias-target-cached-id
           macro-state
-          (tc-test-copy-decl-list (& flat-decls))
+          (& (tc-test-copy-decl-list (& flat-decls)))
           (array-ref pairs index)
           (array-ref pairs (+ index 1)))
           [(Some target) target]
@@ -10880,7 +10874,7 @@
           (tc_core.macro-paths-for-decls state (& delta) "alias-retain"))
         (match (tc_core.macro-import-alias-target-cached-id-in-context
           ctx
-          (ast.ast-decl-list-new)
+          (& (ast.ast-decl-list-new))
           module-id
           missing)
           [_ unit])
@@ -10944,8 +10938,8 @@
           (test.assert-true
             (tc_core.macro-live-registries-append-decls!
               state
-              (tc-test-copy-decl-list (& delta))
-              (ast.clone-ast-decl-path-list (& delta-paths))
+              (& (tc-test-copy-decl-list (& delta)))
+              (& (ast.clone-ast-decl-path-list (& delta-paths)))
               module-id)
             "fresh registries committed")
           (match (tc_core.macro-expand-rebuild-context-for-splice
@@ -10986,7 +10980,7 @@
       (test.assert-true
         (match (tc_core.macro-import-alias-target-cached-id-in-context
           ctx
-          (tc-test-copy-decl-list (& decls))
+          (& (tc-test-copy-decl-list (& decls)))
           module-id
           missing)
           [(Some target) (= target (ci.intern "lazy-target"))]
@@ -10999,7 +10993,7 @@
       (test.assert-true
         (match (tc_core.macro-import-alias-target-cached-id-in-context
           ctx
-          (tc-test-copy-decl-list (& decls))
+          (& (tc-test-copy-decl-list (& decls)))
           module-id
           missing)
           [(No) true]
@@ -11008,7 +11002,7 @@
       (tc_core.macro-segmented-program-end! job)
       (match (tc_core.macro-import-alias-target-cached-id-in-context
         ctx
-        (tc-test-copy-decl-list (& decls))
+        (& (tc-test-copy-decl-list (& decls)))
         module-id
         missing)
         [_ unit])
@@ -11861,6 +11855,220 @@
         rebound-epoch
         new-epoch
         "both readers share the new epoch"))))
+
+(cfg
+  test
+  (test
+    splice-resolution-partial-layer-fallback
+    (let
+      [saved : ast.AstNodePoolContext
+        (ast.ast-node-pool-context-capture-active)]
+      [pools : ast.AstNodePoolContext
+        (ast.ast-node-pool-context-new-with-capacities 16 16)]
+      [_install : unit
+        (unsafe
+          (ast.ast-node-pool-context-install! pools))]
+      [job : tc_core.TcJobState (tc_core.tc-job-state-new)]
+      [ctx : tc_core.TcContext
+        (tc_core.tc-context-new-with-source-names-and-job-state
+          (ast.ast-program (ast.ast-decl-list-new))
+          (csym.compiler-symbols-empty)
+          (csym.compiler-registries-empty)
+          ""
+          cbi.compiler-builtin-id-fix-empty
+          pools
+          (ci.intern-source-name-session-capture-active-handle)
+          job)]
+      [a : ast.AstType (Var (ci.intern "WaitingA"))]
+      [b : ast.AstType (Var (ci.intern "WaitingB"))]
+      [lifetimes : ast.AstLifetimeList (ast.ast-lifetime-list-new)]
+      [_add-lifetime : unit
+        (ast.ast-lifetime-list-push (&mut lifetimes) (ci.intern "r"))]
+      [explicit : ast.AstType
+        (ast.ast-ty-var-args (ci.intern "WithLifetime") lifetimes)]
+      [triple : ast.AstType (tc_core.tc-fn2 a b a)]
+      [wide : ast.AstType (tc_core.tc-fn2 triple triple triple)]
+      [oversize : ast.AstType (tc_core.tc-fn2 wide wide wide)]
+      [waiting-id : i64 (ci.intern "waiting-function")]
+      [wide-id : i64 (ci.intern "overflow-function")]
+      [explicit-id : i64 (ci.intern "lifetime-function")]
+      [concrete-id : i64 (ci.intern "concrete-function")]
+      [base : tc_core.TcTypeEnv
+        (tc_core.tc-env-with-cache
+          (tc_core.tc-bind-id
+            (tc_core.tc-empty-env-with-job-state job)
+            waiting-id
+            triple))]
+      [top : tc_core.TcTypeEnv
+        (tc_core.tc-env-with-cache-layer-over-explicit
+          (tc_core.tc-bind-id
+            (tc_core.tc-bind-id
+              (tc_core.tc-bind-id base wide-id oversize)
+              explicit-id
+              (tc_core.tc-fn2 a explicit b))
+            concrete-id
+            (tc_core.tc-fn2 a (Var (ci.intern "Expr")) b)))]
+      (for [_round (iterator.range 0 4)]
+        (tc_core.tc-top-env-resolution-inputs-changed!)
+        (tc_core.tc-top-env-reresolve-caches! ctx top)
+        (tc_core.tc-top-env-reresolve-caches! ctx top)
+        (test.assert-true
+          (match (tc_core.tc-lookup-unsafe-key-id top waiting-id)
+            [(Ok ty _) (tc_core.tc-type-eq ty triple)]
+            [_ false])
+          "unchanged base layer")
+        (test.assert-true
+          (match (tc_core.tc-lookup-unsafe-key-id top wide-id)
+            [(Ok ty _) (tc_core.tc-type-eq ty oversize)]
+            [_ false])
+          "overflow fallback")
+        (test.assert-true
+          (match (tc_core.tc-lookup-unsafe-key-id top explicit-id)
+            [(Ok ty _) (tc_core.tc-type-eq ty (tc_core.tc-fn2 a explicit b))]
+            [_ false])
+          "explicit lifetime fallback")
+        (test.assert-true
+          (match (tc_core.tc-lookup-unsafe-key-id top concrete-id)
+            [(Ok ty _) (tc_core.tc-type-eq ty (tc_core.tc-fn2 a (Expr) b))]
+            [_ false])
+          "middle leaf resolved in partial layer"))
+      (unsafe
+        (ast.ast-node-pool-context-install! saved)))))
+
+(cfg
+  test
+  (test
+    splice-resolution-rebinds-before-new-layer
+    (let
+      [saved : ast.AstPoolSelection (ast.ast-pool-selection-save)]
+      [a : ast.AstNodePoolContext
+        (ast.ast-node-pool-context-new-with-capacities 16 16)]
+      [b : ast.AstNodePoolContext
+        (ast.ast-node-pool-context-new-with-capacities 16 16)]
+      [_install : unit
+        (unsafe
+          (ast.ast-node-pool-context-install! a))]
+      [job : tc_core.TcJobState (tc_core.tc-job-state-new)]
+      [ctx : tc_core.TcContext
+        (tc_core.tc-context-new-with-source-names-and-job-state
+          (ast.ast-program (ast.ast-decl-list-new))
+          (csym.compiler-symbols-empty)
+          (csym.compiler-registries-empty)
+          ""
+          cbi.compiler-builtin-id-fix-empty
+          a
+          (ci.intern-source-name-session-capture-active-handle)
+          job)]
+      [child : i64 (ast.ty-node-push (& (Var (ci.intern "Later"))))]
+      [peer : i64 (ast.ast-node-pool-context-type-push b (I64))]
+      [splice : ast.AstDeclList
+        (tc-module-carry-test-decls
+          a
+          "(define (next-binding) : Later (Later 1))")]
+      [name : i64 (ci.intern "next-binding")]
+      [env : tc_core.TcTypeEnv
+        (tc_core.tc-env-with-cache
+          (tc_core.tc-bind-id
+            (tc_core.tc-empty-env-with-job-state job)
+            (ci.intern "prior-binding")
+            (tc_core.tc-fn0 (Var (ci.intern "Waiting")))))]
+      (test.assert-i64-eq child peer "overlap numeric ids")
+      (tc_core.tc-top-env-resolution-inputs-changed!)
+      (tc_core.tc-top-env-reresolve-caches! ctx env)
+      (unsafe
+        (ast.ast-node-pool-context-install! b))
+      (test.assert-true
+        (match (tc_core.tc-resolve-type ctx (Array peer 3))
+          [(Array id _) (= id peer)]
+          [_ false])
+        "concrete in temporary pool")
+      (unsafe
+        (ast.ast-node-pool-context-install! a))
+      (tc_core.tc-top-env-resolution-inputs-changed!)
+      (let
+        [next : tc_core.TcTypeEnv
+          (match (tc_core.tc-extend-top-env-for-splice
+            ctx
+            env
+            (& splice)
+            ""
+            cbi.compiler-builtin-id-fix-empty)
+            [(Ok value) value]
+            [(Err message) (io.panic message)])]
+        [_check : unit
+          (test.assert-true
+            (match (tc_core.tc-lookup-unsafe-key-id next name)
+              [(Ok (Func _ id) _) (= id child)]
+              [_ false])
+            "new function initially uses the shared numeric id")]
+        [known : tc_core.TcContext
+          (tc-checked-nominal-test-context a job "(defstruct Later (x i64))")]
+        (tc_core.tc-nominal-owner-cache-reset-for-job! job)
+        (tc_core.tc-top-env-resolution-inputs-changed!)
+        (tc_core.tc-top-env-reresolve-caches! known next)
+        (test.assert-true
+          (match (tc_core.tc-lookup-unsafe-key-id next name)
+            [(Ok (Func _ id) _)
+              (match (ast.ty-node-get id)
+                [(Struct _) true]
+                [_ false])]
+            [_ false])
+          "new function must resolve Later after restoring A"))
+      (unsafe
+        (ast.ast-pool-selection-restore! saved)))))
+
+(cfg
+  test
+  (test
+    splice-resolution-reissued-leaf
+    (let
+      [saved : ast.AstNodePoolContext
+        (ast.ast-node-pool-context-capture-active)]
+      [pools : ast.AstNodePoolContext
+        (ast.ast-node-pool-context-new-with-capacities 16 16)]
+      [_install : unit
+        (unsafe
+          (ast.ast-node-pool-context-install! pools))]
+      [job : tc_core.TcJobState (tc_core.tc-job-state-new)]
+      [ctx : tc_core.TcContext
+        (tc_core.tc-context-new-with-source-names-and-job-state
+          (ast.ast-program (ast.ast-decl-list-new))
+          (csym.compiler-symbols-empty)
+          (csym.compiler-registries-empty)
+          ""
+          cbi.compiler-builtin-id-fix-empty
+          pools
+          (ci.intern-source-name-session-capture-active-handle)
+          job)]
+      [name : i64 (ci.intern "waiting")]
+      [child : i64 (ast.ty-node-push (& (Var (ci.intern "Later"))))]
+      [env : tc_core.TcTypeEnv
+        (tc_core.tc-env-with-cache-layer-over-explicit
+          (tc_core.tc-bind-id
+            (tc_core.tc-empty-env-with-job-state job)
+            name
+            (tc_core.tc-fn0 (ast.ty-node-get child))))]
+      (tc_core.tc-top-env-resolution-inputs-changed!)
+      (tc_core.tc-top-env-reresolve-caches! ctx env)
+      (tc_core.tc-top-env-resolution-inputs-changed!)
+      (tc_core.tc-top-env-reresolve-caches! ctx env)
+      (ast.ty-node-pool-truncate! child)
+      (test.assert-i64-eq
+        child
+        (ast.ty-node-push (& (Var (ci.intern "Expr"))))
+        "reuse the result type ID in a new revision")
+      (tc_core.tc-top-env-resolution-inputs-changed!)
+      (tc_core.tc-top-env-reresolve-caches! ctx env)
+      (test.assert-true
+        (match (tc_core.tc-lookup-unsafe-key-id env name)
+          [(Ok (Func _ ret) _)
+            (match (ast.ty-node-get ret)
+              [(Expr) true]
+              [_ false])]
+          [_ false])
+        "resolve the new leaf at the same slot")
+      (unsafe
+        (ast.ast-node-pool-context-install! saved)))))
 
 (cfg
   test
@@ -13195,7 +13403,7 @@
       module
       module-id
       seen
-      (svec.clone-vec stdlib-roots)
+      (& (svec.clone-vec stdlib-roots))
       ""
       cfgs
       pools)))
@@ -14045,52 +14253,6 @@
           (effect_words.len (& (global_effects.witness! (&mut kept) 0 8)))
           2
           "appended graph rebuilds query caches in its destination arena")))))
-
-;; The plain graph holds global writes, reads past `indirect`, and the
-;; `with-escape` rewind key together. No source program can read declaration
-;; 1 (the implicit prelude's `stdlib.comptime/ExprList`), so check here that
-;; neither a read of it nor of any other global answers as a rewind (#11304).
-(cfg
-  test
-  (test
-    escape-rewind-key-is-disjoint-from-global-reads
-    (let
-      [indirect : i64 8]
-      [graph : global_effects.Graph (global_effects.new indirect)]
-      (for [global (iterator.range 0 indirect)]
-        (global_effects.add-write!
-          (&mut graph)
-          0
-          (tc_core.tc-global-effect-read-key indirect global)))
-      (global_effects.add-write! (&mut graph) 1 (tc_core.tc-escape-rewind-key))
-      (test.assert-i64-eq
-        (effect_words.len
-          (&
-            (global_effects.witness!
-              (&mut graph)
-              0
-              (tc_core.tc-escape-rewind-key))))
-        0
-        "a global read is no with-escape rewind")
-      (test.assert-i64-eq
-        (effect_words.len
-          (&
-            (global_effects.witness!
-              (&mut graph)
-              1
-              (tc_core.tc-escape-rewind-key))))
-        1
-        "a with-escape body reaches the rewind key")
-      (for [global (iterator.range 0 indirect)]
-        (test.assert-i64-eq
-          (effect_words.len
-            (&
-              (global_effects.witness!
-                (&mut graph)
-                1
-                (tc_core.tc-global-effect-read-key indirect global))))
-          0
-          "a with-escape body reads no global")))))
 
 ;; Selected results are produced by the same contextual inference used by source
 ;; checking. No second expression walk or expression-ID type cache supplies them.

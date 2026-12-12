@@ -4970,6 +4970,19 @@
           [after-div : i64 (+ index 1)]
           (match (& div-instr)
             [(BinOp div-dst div-op div-lhs div-rhs div-ty)
+              ;; Magic planning assumes a valid nonzero divisor.
+              (unless
+                (and
+                  (be_simd.compiler-backend-var-single-use?
+                    ctx.use-counts
+                    alu-dst)
+                  (be_operand.compiler-backend-branch-uses-var? div-lhs alu-dst)
+                  (be_scalar.compiler-backend-signed-literal-divmod-src-shape?
+                    ctx.type-segment-bases
+                    div-op
+                    div-rhs
+                    div-ty))
+                (return (No)))
               (let
                 [magic : String
                   (compiler-backend-divmod-polish-magic-ahead
@@ -5024,15 +5037,6 @@
                     assignments
                     offset1)]
                 (if (and
-                  (be_simd.compiler-backend-var-single-use?
-                    ctx.use-counts
-                    alu-dst)
-                  (be_operand.compiler-backend-branch-uses-var? div-lhs alu-dst)
-                  (be_scalar.compiler-backend-signed-literal-divmod-src-shape?
-                    ctx.type-segment-bases
-                    div-op
-                    div-rhs
-                    div-ty)
                   (be_scalar.compiler-backend-divmod-src-register? src)
                   (or
                     (not (string.eq div-dst-home ""))
@@ -17669,9 +17673,6 @@
 (define compiler-backend-sweep-capacity : i64
   131072)
 
-(define (compiler-backend-sweep-line-flag? [flags : i64] [flag : i64]) : bool
-  (not (= (bit-and flags flag) 0)))
-
 ;; Initial capacity of the address-extent tables. They are allocated on the
 ;; first recorded frame address, not with the per-function table, so a program
 ;; that never takes a frame address pays nothing for them.
@@ -17804,7 +17805,7 @@
         (set! (deref data).sweep-sym-bytes-count 0)
         (set! (deref data).sweep-addr-count 0)
         (set! (deref data).sweep-addr-flushed 0)
-        ;; Reclaim the address-extent tables and the poison bitmap with the
+        ;; Reclaim the address-extent tables with the
         ;; program's emission, then drop every handle into them so no later
         ;; read can touch the rewound pages.
         (if (> (deref data).sweep-addr-arena 0)
@@ -17824,8 +17825,7 @@
         (set!
           (deref data).sweep-addr-start-arr
           (deref data).sweep-scratch-empty)
-        (set! (deref data).sweep-addr-len-arr (deref data).sweep-scratch-empty)
-        (set! (deref data).sweep-poison-bits (deref data).sweep-scratch-empty))
+        (set! (deref data).sweep-addr-len-arr (deref data).sweep-scratch-empty))
       (cfg
         test
         (profile_state.compiler-profile-metrics-reset-range!
@@ -18229,132 +18229,7 @@
         outgoing)]
     [else unit]))
 
-;; Append `v` at `count` into a growable i64 scratch array; returns the
-;; (possibly reallocated) array. The caller advances its own count.
-(define (compiler-backend-sweep-i64-push
-  [arr : (__tl_dyn-array i64)]
-  [count : i64]
-  [v : i64]) : (__tl_dyn-array i64)
-  (if (< count (array-length arr))
-    (begin
-      (set! (array-ref arr count) v)
-      arr)
-    (let
-      [old : i64 (array-length arr)]
-      [ncap : i64
-        (if (< old 32)
-          32
-          (* old 2))]
-      [na : (__tl_dyn-array i64) (__tl_make-array i64 ncap)]
-      (for [k (iterator.range 0 count)]
-        (set! (array-ref na k) (array-ref arr k)))
-      (set! (array-ref na count) v)
-      na)))
-
-;; True iff the line [ls,le) is exactly "<sym>:" for metadata entry `idx`.
-(define (compiler-backend-sweep-label-matches?
-  [stream : be_state.CompilerBackendStreamState]
-  [data : (Ptr u8)]
-  [ls : i64]
-  [le : i64]
-  [idx : i64]) : bool
-  (unsafe
-    (let
-      [state-data : (Ptr be_state.CompilerBackendStreamStateData)
-        (be_state.compiler-backend-stream-state-view stream)]
-      [off : i64 (array-ref (deref state-data).sweep-sym-off idx)]
-      [len : i64 (array-ref (deref state-data).sweep-sym-len idx)]
-      (if (not (= (- le ls) (+ len 1)))
-        false
-        (if (not
-          (= (be_state.compiler-backend-peephole-byte-at data (- le 1)) 58))
-          false
-          (let
-            [j : i64 0]
-            [ok : bool true]
-            (while (and ok (< j len))
-              (if (=
-                (be_state.compiler-backend-peephole-byte-at data (+ ls j))
-                (cast
-                  (array-ref (deref state-data).sweep-sym-bytes (+ off j))
-                  : i64))
-                unit
-                (set! ok false))
-              (+= j 1))
-            ok))))))
-
-;; Set every bit of [a, b) in one byte bitmap. Callers clip [a, b) to the
-;; coverage window; every mark is slot-aligned.
-(define (compiler-backend-sweep-bitmap-mark!
-  [bits : (&mut bits (__tl_dyn-array i64))]
-  [wlo : i64]
-  [a : i64]
-  [b : i64]) : unit
-  (if (< a b)
-    (let
-      [x : i64 (- a wlo)]
-      [y : i64 (- (- b wlo) 1)]
-      [aw : i64 (shr x 6)]
-      [bw : i64 (shr y 6)]
-      ;; Bits [x&63, 63] of the first word and [0, y&63] of the last one.
-      [lo-mask : i64 (shl -1 (bit-and x 63))]
-      [hi-bit : i64 (bit-and y 63)]
-      [hi-mask : i64
-        (if (= hi-bit 63)
-          -1
-          (- (shl 1 (+ hi-bit 1)) 1))]
-      (if (= aw bw)
-        (set!
-          (array-ref bits aw)
-          (bit-or (array-ref bits aw) (bit-and lo-mask hi-mask)))
-        (begin
-          (set! (array-ref bits aw) (bit-or (array-ref bits aw) lo-mask))
-          (for [w (iterator.range (+ aw 1) bw)]
-            (set! (array-ref bits w) -1))
-          (set! (array-ref bits bw) (bit-or (array-ref bits bw) hi-mask)))))
-    unit))
-
-;; True when any bit of the eight bytes at canonical `c` is set: bits
-;; [a&63, a&63+7] of word a>>6, spilling the top (a&63)-56 bits into the next
-;; word when the byte run crosses a word boundary.
-(define (compiler-backend-sweep-bitmap-hit?
-  [bits : (& bits (__tl_dyn-array i64))]
-  [wlo : i64]
-  [c : i64]) : bool
-  (let
-    [a : i64 (- c wlo)]
-    [aw : i64 (shr a 6)]
-    [lo-bit : i64 (bit-and a 63)]
-    (or
-      (not (= (bit-and (array-ref bits aw) (shl 255 lo-bit)) 0))
-      (and
-        (> lo-bit 56)
-        (not (= (bit-and (array-ref bits (+ aw 1)) (shr 255 (- 64 lo-bit))) 0))))))
-
-;; Sweep one function region [rstart,rend) of the record array: collect
-;; reads/candidates/poison state in pass 1, then mark every dead candidate
-;; store's record deleted. The line bytes are never re-read -- the per-record
-;; summary already carries everything the byte walk derived, with the
-;; delta-dependent offsets kept raw and rebased here.
-;; Fixed-size scratch bitmap for the region sweep's pass 2: one bit per byte
-;; of the eligibility coverage window, reused across regions (only the used
-;; prefix is zeroed per region). Pass 2's per-candidate decisions are
-;; mutually independent given the reads, watermark and windows, so the
-;; overlap test runs against this bitmap when the window fits the cap:
-;; candidate at c is swept iff no bit is set in [c-wlo, c+8-wlo). A set bit at
-;; x means some read covers byte x, and eligibility forces c into a window
-;; (hence [c,c+8) into the coverage window), so the query is literally the
-;; per-read predicate it replaces: any bit in [c,c+8) iff exists r with
-;; lo_r < c+8 and hi_r > c. Byte granularity keeps unaligned reads and
-;; 16/32/64-byte widths exact.
-;;
-;; Largest coverage window served by the bitmap, in i64 words (64 bytes per
-;; word). Wider frames keep the exact per-candidate read scan; the choice
-;; depends only on region metadata, never on results.
-(define compiler-backend-sweep-coverage-max-words : i64
-  4096)
-
-;; Arena for the address-extent tables and the poison bitmap. It is created on
+;; Arena for the address-extent tables. It is created on
 ;; first use and rewound by `sweep-reset!` at the end of every program's sweep,
 ;; so the tables never survive the emission that built them.
 (define (compiler-backend-sweep-addr-arena-ensure!
@@ -18378,616 +18253,6 @@
           owner)
         (unsafe
           (arena.from-raw-handle (deref data).sweep-addr-arena))))))
-
-(define (compiler-backend-sweep-coverage-ensure!
-  [backend-state : be_state.CompilerBackendState]
-  [stream : be_state.CompilerBackendStreamState]
-  [required : i64]) : bool
-  (let
-    [data : (MutPtr be_state.CompilerBackendStreamStateData)
-      (be_state.compiler-backend-stream-state-ptr stream)]
-    [old : (__tl_dyn-array i64)
-      (unsafe
-        (deref data).sweep-coverage-bits)]
-    [new-cap : i64
-      (if (= (array-length old) 0)
-        64
-        (array-length old))]
-    (while (and
-      (< new-cap required)
-      (< new-cap compiler-backend-sweep-coverage-max-words))
-      (set!
-        new-cap
-        (if (> (* new-cap 2) compiler-backend-sweep-coverage-max-words)
-          compiler-backend-sweep-coverage-max-words
-          (* new-cap 2))))
-    (if (< new-cap required)
-      false
-      (begin
-        (unless
-          (>=
-            (array-length
-              (unsafe
-                (deref data).sweep-poison-bits))
-            new-cap)
-          (in-arena
-            (compiler-backend-sweep-addr-arena-ensure! backend-state stream)
-            (unsafe
-              (set!
-                (deref data).sweep-poison-bits
-                (__tl_make-array i64 new-cap)))))
-        (if (= new-cap (array-length old))
-          true
-          (let
-            [owner : arena.Arena
-              (be_state.compiler-backend-state-lazy-table-arena-ensure!
-                backend-state)]
-            (in-arena
-              owner
-              (unsafe
-                (set!
-                  (deref data).sweep-coverage-bits
-                  (__tl_make-array i64 new-cap)))
-              true)))))))
-
-(define (sweep-scratch-or [arr : (__tl_dyn-array i64)] [cap : i64]) : (__tl_dyn-array
-    i64)
-  (if (> (array-length arr) 0)
-    arr
-    (__tl_make-array i64 cap)))
-
-(define (compiler-backend-sweep-region-records!
-  [backend-state : be_state.CompilerBackendState]
-  [stream : be_state.CompilerBackendStreamState]
-  [recs : (& recs (__tl_dyn-array be_state.CompilerBackendPeepholeLineRecord))]
-  [recs-ptr : (Ptr be_state.CompilerBackendPeepholeLineRecord)]
-  [live : (&mut live (__tl_dyn-array i64))]
-  [rstart : i64]
-  [rend : i64]
-  [lo : i64]
-  [hi : i64]
-  [disp : i64]
-  [em-lo : i64]
-  [em-hi : i64]
-  [win64 : bool]
-  [addr-start : i64]
-  [addr-len : i64]) : unit
-  (let
-    [stream : be_state.CompilerBackendStreamState stream]
-    [sdata : (MutPtr be_state.CompilerBackendStreamStateData)
-      (be_state.compiler-backend-stream-state-ptr stream)]
-    [delta : i64 (- 0 disp)]
-    [sweepable : bool true]
-    [win64-tail : bool false]
-    [watermark : i64 4611686018427387904]
-    [leaqs : (__tl_dyn-array i64)
-      (unsafe
-        (sweep-scratch-or (deref sdata).sweep-scratch-leaqs 16))]
-    [leaq-count : i64 0]
-    [none : i64 be_peephole.compiler-backend-sweep-no-candidate]
-    [reads-lo : (__tl_dyn-array i64)
-      (unsafe
-        (sweep-scratch-or (deref sdata).sweep-scratch-reads-lo 64))]
-    [reads-hi : (__tl_dyn-array i64)
-      (unsafe
-        (sweep-scratch-or (deref sdata).sweep-scratch-reads-hi 64))]
-    [read-count : i64 0]
-    [cand-pos : (__tl_dyn-array i64)
-      (unsafe
-        (sweep-scratch-or (deref sdata).sweep-scratch-cand-pos 64))]
-    [cand-off : (__tl_dyn-array i64)
-      (unsafe
-        (sweep-scratch-or (deref sdata).sweep-scratch-cand-off 64))]
-    [cand-count : i64 0]
-    [i : i64 rstart]
-    ;; ---- pass 1 ----
-    (while (and sweepable (< i rend))
-      (let
-        [rp : (Ptr be_state.CompilerBackendPeepholeLineRecord)
-          (unsafe
-            (ptr-offset recs-ptr i))]
-        [meta : i64
-          (unsafe
-            (deref rp).meta)]
-        [kind : i64
-          (bit-and meta be_peephole.compiler-backend-peephole-record-kind-mask)]
-        (cond
-          [(= kind be_peephole.compiler-backend-sweep-line-kind-skip) unit]
-          [(= kind be_peephole.compiler-backend-sweep-line-kind-label)
-            ;; label: only reachable at delta 0 (the audit proved it).
-            (if win64-tail
-              (set! sweepable false)
-              (set! delta 0))]
-          [else
-            (if (not
-              (=
-                (bit-and
-                  meta
-                  be_peephole.compiler-backend-peephole-record-sweep-inert-bit)
-                0))
-              ;; Sweep-inert record: no rsp motion, read, candidate or
-              ;; epilogue effect by construction (the bit's comment at
-              ;; the record packing gives the exact invariant); only
-              ;; Win64-tail poisoning remains.
-              (when win64-tail (set! sweepable false))
-              (let
-                [cand-raw : i64
-                  (unsafe
-                    (deref rp).cand)]
-                (if (not (= cand-raw none))
-                  ;; Verified candidate store: flags, mem-count and
-                  ;; epilogue are empty by construction, so only
-                  ;; Win64-tail poisoning and the candidate pushes
-                  ;; remain.
-                  (begin
-                    (when win64-tail (set! sweepable false))
-                    (set!
-                      cand-pos
-                      (if (< cand-count (array-length cand-pos))
-                        (begin
-                          (set! (array-ref cand-pos cand-count) i)
-                          cand-pos)
-                        (compiler-backend-sweep-i64-push cand-pos cand-count i)))
-                    (set!
-                      cand-off
-                      (if (< cand-count (array-length cand-off))
-                        (begin
-                          (set!
-                            (array-ref cand-off cand-count)
-                            (- cand-raw delta))
-                          cand-off)
-                        (compiler-backend-sweep-i64-push
-                          cand-off
-                          cand-count
-                          (- cand-raw delta))))
-                    (+= cand-count 1))
-                  (let
-                    [line (& (array-ref recs i))]
-                    [flags : i64
-                      (be_peephole.compiler-backend-peephole-record-flags line)]
-                    [mem-count : i64
-                      (be_peephole.compiler-backend-peephole-record-mem-count
-                        line)]
-                    (if (and (= flags 0) (= mem-count 1) (not win64-tail))
-                      ;; Hot common case: single-memory non-leaq %rsp read with
-                      ;; no rsp-motion/epilogue/Win64 flags.
-                      (let
-                        [c : i64 (- line.value delta)]
-                        [w : i64
-                          (be_peephole.compiler-backend-peephole-record-width
-                            line)]
-                        (set!
-                          reads-lo
-                          (if (< read-count (array-length reads-lo))
-                            (begin
-                              (set! (array-ref reads-lo read-count) c)
-                              reads-lo)
-                            (compiler-backend-sweep-i64-push
-                              reads-lo
-                              read-count
-                              c)))
-                        (set!
-                          reads-hi
-                          (if (< read-count (array-length reads-hi))
-                            (begin
-                              (set! (array-ref reads-hi read-count) (+ c w))
-                              reads-hi)
-                            (compiler-backend-sweep-i64-push
-                              reads-hi
-                              read-count
-                              (+ c w))))
-                        (+= read-count 1))
-                      (let
-                        [push? : bool
-                          (compiler-backend-sweep-line-flag?
-                            flags
-                            be_peephole.compiler-backend-sweep-line-flag-push)]
-                        [pop? : bool
-                          (compiler-backend-sweep-line-flag?
-                            flags
-                            be_peephole.compiler-backend-sweep-line-flag-pop)]
-                        [leaq? : bool
-                          (compiler-backend-sweep-line-flag?
-                            flags
-                            be_peephole.compiler-backend-sweep-line-flag-leaq)]
-                        [leave? : bool
-                          (compiler-backend-sweep-line-flag?
-                            flags
-                            be_peephole.compiler-backend-sweep-line-flag-leave)]
-                        [subq? : bool
-                          (compiler-backend-sweep-line-flag?
-                            flags
-                            be_peephole.compiler-backend-sweep-line-flag-subq)]
-                        [rsp-dst? : bool
-                          (compiler-backend-sweep-line-flag?
-                            flags
-                            be_peephole.compiler-backend-sweep-line-flag-rsp-dst)]
-                        [tracked-rsp-write? : bool
-                          (compiler-backend-sweep-line-flag?
-                            flags
-                            be_peephole.compiler-backend-sweep-line-flag-tracked-rsp-write)]
-                        [win64-rbp-set? : bool
-                          (and
-                            win64
-                            (compiler-backend-sweep-line-flag?
-                              flags
-                              be_peephole.compiler-backend-sweep-line-flag-win64-rbp-set))]
-                        [epilogue-raw : i64 line.epilogue]
-                        [win64-epilogue-c : i64
-                          (if (or (not win64) (= epilogue-raw none))
-                            none
-                            (- epilogue-raw delta))]
-                        [win64-epilogue-leaq? : bool
-                          (and
-                            (!= win64-epilogue-c none)
-                            (< win64-epilogue-c lo))]
-                        [win64-tail-ok? : bool
-                          (or
-                            pop?
-                            leave?
-                            (compiler-backend-sweep-line-flag?
-                              flags
-                              be_peephole.compiler-backend-sweep-line-flag-ret)
-                            (compiler-backend-sweep-line-flag?
-                              flags
-                              be_peephole.compiler-backend-sweep-line-flag-jmp))]
-                        (if (and win64-tail (not win64-tail-ok?))
-                          (set! sweepable false)
-                          unit)
-                        (if (and leave? (not win64))
-                          (set! sweepable false)
-                          unit)
-                        ;; general line: replay the recorded %rsp classification.
-                        (let
-                          [w : i64
-                            (be_peephole.compiler-backend-peephole-record-width
-                              line)]
-                          ;; "(%rsp," indexed / truncated.
-                          (when
-                            (compiler-backend-sweep-line-flag?
-                              flags
-                              be_peephole.compiler-backend-sweep-line-flag-fatal-mem)
-                            (set! sweepable false))
-                          ;; bare %rsp: only the tracked subq/addq $imm dst and
-                          ;; proven Win64 prologue/epilogue shapes are allowed.
-                          (when
-                            (and
-                              (compiler-backend-sweep-line-flag?
-                                flags
-                                be_peephole.compiler-backend-sweep-line-flag-bare-rsp)
-                              (not win64-rbp-set?))
-                            (set! sweepable false))
-                          (when
-                            (and
-                              (compiler-backend-sweep-line-flag?
-                                flags
-                                be_peephole.compiler-backend-sweep-line-flag-bare-rsp-tail)
-                              (not win64-rbp-set?)
-                              (not win64-epilogue-leaq?)
-                              (not tracked-rsp-write?))
-                            (set! sweepable false))
-                          (for [k (iterator.range 0 mem-count)]
-                            (let
-                              ;; `popq MEM` increments %rsp BEFORE computing
-                              ;; its destination address, so its frame
-                              ;; operand is canonical at delta-8 -- the same
-                              ;; bias the FPO rebase pass applies (it lowers
-                              ;; delta before rewriting a pop's refs). Every
-                              ;; other line, push included (`push m` reads its
-                              ;; operand at the ORIGINAL %rsp), is canonical
-                              ;; at delta.
-                              [c : i64
-                                (-
-                                  (if (= k 0)
-                                    line.value
-                                    (be_peephole.compiler-backend-sweep-line-mem-off-nth
-                                      (be_peephole.compiler-backend-peephole-record-data
-                                        line)
-                                      (be_peephole.compiler-backend-peephole-record-mnemonic-start
-                                        line)
-                                      (be_peephole.compiler-backend-peephole-record-end
-                                        line)
-                                      k))
-                                  (if pop?
-                                    (- delta 8)
-                                    delta))]
-                              (if leaq?
-                                ;; A frame address: remember its canonical offset;
-                                ;; pass 2 resolves the addressed object's extent
-                                ;; for it and poisons only that span.
-                                (if win64-epilogue-leaq?
-                                  unit
-                                  (begin
-                                    (set!
-                                      leaqs
-                                      (compiler-backend-sweep-i64-push
-                                        leaqs
-                                        leaq-count
-                                        c))
-                                    (+= leaq-count 1)
-                                    (if (< c watermark)
-                                      (set! watermark c)
-                                      unit)))
-                                (begin
-                                  (set!
-                                    reads-lo
-                                    (if (< read-count (array-length reads-lo))
-                                      (begin
-                                        (set! (array-ref reads-lo read-count) c)
-                                        reads-lo)
-                                      (compiler-backend-sweep-i64-push
-                                        reads-lo
-                                        read-count
-                                        c)))
-                                  (set!
-                                    reads-hi
-                                    (if (< read-count (array-length reads-hi))
-                                      (begin
-                                        (set!
-                                          (array-ref reads-hi read-count)
-                                          (+ c w))
-                                        reads-hi)
-                                      (compiler-backend-sweep-i64-push
-                                        reads-hi
-                                        read-count
-                                        (+ c w))))
-                                  (+= read-count 1))))))
-                        ;; rsp motion
-                        (if (and rsp-dst? (not pop?))
-                          (if win64-epilogue-leaq?
-                            (begin
-                              (set! delta (- 0 win64-epilogue-c))
-                              (set! win64-tail true))
-                            (if tracked-rsp-write?
-                              (if subq?
-                                (+= delta line.value)
-                                (-= delta line.value))
-                              (set! sweepable false)))
-                          unit)
-                        (if push?
-                          (+= delta 8)
-                          unit)
-                        (if pop?
-                          (-= delta 8)
-                          unit)))))))])
-        (+= i 1)))
-    ;; ---- pass 2 ----
-    ;; Coverage window over the eligibility windows (the em window's
-    ;; emptiness convention is em-lo=8 > em-hi=0; the var window is empty
-    ;; when slot-vars=0, i.e. lo > hi). whi gets +8 so a candidate at
-    ;; exactly c == hi has its whole [hi, hi+8) store covered. Both windows
-    ;; empty means no candidate can be eligible; a window wider than the
-    ;; cap keeps the exact per-candidate read scan.
-    (if (or (not sweepable) (= cand-count 0))
-      unit
-      (let
-        [em-nonempty? : bool (<= em-lo em-hi)]
-        [var-nonempty? : bool (<= lo hi)]
-        [wlo : i64
-          (if (and em-nonempty? (< em-lo lo))
-            em-lo
-            lo)]
-        [whi : i64
-          (+
-            (if (> hi em-hi)
-              hi
-              em-hi)
-            8)]
-        [words : i64 (/ (+ (- whi wlo) 63) 64)]
-        [use-bitmap? : bool
-          (and
-            (or em-nonempty? var-nonempty?)
-            (<= words compiler-backend-sweep-coverage-max-words)
-            (compiler-backend-sweep-coverage-ensure! backend-state stream words))]
-        [coverage-data : (Ptr be_state.CompilerBackendStreamStateData)
-          (be_state.compiler-backend-stream-state-view stream)]
-        [coverage-bits : (__tl_dyn-array i64)
-          (unsafe
-            (deref coverage-data).sweep-coverage-bits)]
-        [poison-bits : (__tl_dyn-array i64)
-          (unsafe
-            (deref coverage-data).sweep-poison-bits)]
-        [addr-rbp : (__tl_dyn-array i64)
-          (unsafe
-            (deref coverage-data).sweep-addr-rbp)]
-        [addr-ext : (__tl_dyn-array i64)
-          (unsafe
-            (deref coverage-data).sweep-addr-ext)]
-        (when
-          use-bitmap?
-          (for [w (iterator.range 0 words)]
-            (set! (array-ref coverage-bits w) 0)
-            (set! (array-ref poison-bits w) 0))
-          (for [r (iterator.range 0 read-count)]
-            (compiler-backend-sweep-bitmap-mark!
-              (&mut coverage-bits)
-              wlo
-              (if (> (array-ref reads-lo r) wlo)
-                (array-ref reads-lo r)
-                wlo)
-              (if (< (array-ref reads-hi r) whi)
-                (array-ref reads-hi r)
-                whi)))
-          ;; Poison: an addressing leaq protects the recorded object whose span
-          ;; contains it (so a field/element leaq at B+k is covered by the
-          ;; whole object), and a leaq with no recorded span at its offset
-          ;; keeps the old poison-everything watermark from that offset.
-          (for [k (iterator.range 0 leaq-count)]
-            (let
-              [l : i64 (array-ref leaqs k)]
-              [found : bool false]
-              [j : i64 0]
-              (while (< j addr-len)
-                (let
-                  [span-lo : i64
-                    (+ (+ hi 8) (array-ref addr-rbp (+ addr-start j)))]
-                  [span-hi : i64
-                    (+ span-lo (array-ref addr-ext (+ addr-start j)))]
-                  (if (and (<= span-lo l) (< l span-hi))
-                    (begin
-                      (set! found true)
-                      (compiler-backend-sweep-bitmap-mark!
-                        (&mut poison-bits)
-                        wlo
-                        (if (> span-lo wlo)
-                          span-lo
-                          wlo)
-                        (if (< span-hi whi)
-                          span-hi
-                          whi)))
-                    unit))
-                (+= j 1))
-              (if found
-                unit
-                (compiler-backend-sweep-bitmap-mark!
-                  (&mut poison-bits)
-                  wlo
-                  (if (> l wlo)
-                    l
-                    wlo)
-                  whi)))))
-        (let
-          [swept : i64 0]
-          (for [k (iterator.range 0 cand-count)]
-            (let
-              [c : i64 (array-ref cand-off k)]
-              [pos : i64 (array-ref cand-pos k)]
-              (if (and
-                (or
-                  (and (>= c lo) (<= c hi) (= (bit-and (- c lo) 7) 0))
-                  (and (>= c em-lo) (<= c em-hi) (= (bit-and (- c em-lo) 7) 0)))
-                (if use-bitmap?
-                  (not
-                    (compiler-backend-sweep-bitmap-hit? (& poison-bits) wlo c))
-                  (< c watermark)))
-                (let
-                  [read : bool
-                    (if use-bitmap?
-                      (compiler-backend-sweep-bitmap-hit?
-                        (& coverage-bits)
-                        wlo
-                        c)
-                      (let
-                        [r : i64 0]
-                        [hit : bool false]
-                        (while (and (not hit) (< r read-count))
-                          (if (and
-                            (< (array-ref reads-lo r) (+ c 8))
-                            (< c (array-ref reads-hi r)))
-                            (set! hit true)
-                            unit)
-                          (+= r 1))
-                        hit))]
-                  (unless read (set! (array-ref live pos) 0) (+= swept 1)))
-                unit)))
-          (if (> swept 0)
-            (cfg
-              test
-              (begin
-                (be_state.compiler-backend-metric-add!
-                  backend-state
-                  be_state.compiler-backend-sweep-swept-stores-metric
-                  swept)
-                (be_state.compiler-backend-metric-add!
-                  backend-state
-                  be_state.compiler-backend-sweep-swept-funcs-metric
-                  1))
-              unit)
-            unit))))
-    (unsafe
-      (set! (deref sdata).sweep-scratch-leaqs leaqs)
-      (set! (deref sdata).sweep-scratch-reads-lo reads-lo)
-      (set! (deref sdata).sweep-scratch-reads-hi reads-hi)
-      (set! (deref sdata).sweep-scratch-cand-pos cand-pos)
-      (set! (deref sdata).sweep-scratch-cand-off cand-off))))
-
-;; Sweep one group's line records, resuming at the next metadata entry from an
-;; earlier group. The caller owns the cursor and resets the job's sweep metrics
-;; only after the final group. Dead stores are marked in the record array's
-;; `live` mask; nothing is copied or rebuilt.
-(define (compiler-backend-deadstore-sweep-records!
-  [backend-state : be_state.CompilerBackendState]
-  [stream : be_state.CompilerBackendStreamState]
-  [v : (& v be_state.CompilerBackendPeepholeLineVec)]
-  [start-cursor : i64]) : i64
-  (let
-    [data : (Ptr be_state.CompilerBackendStreamStateData)
-      (be_state.compiler-backend-stream-state-view stream)]
-    (unsafe
-      (if (>= start-cursor (deref data).sweep-count)
-        start-cursor
-        (let
-          [recs : (__tl_dyn-array be_state.CompilerBackendPeepholeLineRecord)
-            v.lines]
-          [recs-ptr : (Ptr be_state.CompilerBackendPeepholeLineRecord)
-            (ptr-cast
-              (__tl_array-data recs)
-              : (Ptr be_state.CompilerBackendPeepholeLineRecord))]
-          [live : (__tl_dyn-array i64)
-            (owned_view.compiler-owned-reference-shared-view (& v.live))]
-          [count : i64 v.len]
-          [cursor : i64 start-cursor]
-          [g-len : i64 v.sweep-global-label-len]
-          [b-len : i64 v.sweep-boundary-len]
-          [g-idx : i64 0]
-          [b-idx : i64 0]
-          (while (and (< g-idx g-len) (< cursor (deref data).sweep-count))
-            (let
-              [i : i64 (array-ref v.sweep-global-labels g-idx)]
-              [line (& (array-ref recs i))]
-              (if (compiler-backend-sweep-label-matches?
-                stream
-                (be_peephole.compiler-backend-peephole-record-data line)
-                (be_peephole.compiler-backend-peephole-record-start line)
-                (be_peephole.compiler-backend-peephole-record-end line)
-                cursor)
-                (let
-                  [rstart : i64 (+ i 1)]
-                  [_adv : unit
-                    (while (and
-                      (< b-idx b-len)
-                      (< (array-ref v.sweep-boundaries b-idx) rstart))
-                      (+= b-idx 1))]
-                  [rend : i64
-                    (if (< b-idx b-len)
-                      (array-ref v.sweep-boundaries b-idx)
-                      count)]
-                  [cands-end : i64
-                    (if (< b-idx b-len)
-                      (array-ref v.sweep-boundary-cands b-idx)
-                      v.sweep-cand-total)]
-                  [cands-start : i64
-                    (array-ref v.sweep-global-label-cands g-idx)]
-                  (when
-                    (> (- cands-end cands-start) 0)
-                    (compiler-backend-sweep-region-records!
-                      backend-state
-                      stream
-                      (& recs)
-                      recs-ptr
-                      (&mut live)
-                      rstart
-                      rend
-                      (array-ref (deref data).sweep-lo-arr cursor)
-                      (array-ref (deref data).sweep-hi-arr cursor)
-                      (array-ref (deref data).sweep-disp-arr cursor)
-                      (array-ref (deref data).sweep-em-lo-arr cursor)
-                      (array-ref (deref data).sweep-em-hi-arr cursor)
-                      (= (array-ref (deref data).sweep-win64-arr cursor) 1)
-                      (if (> (array-length (deref data).sweep-addr-start-arr) 0)
-                        (array-ref (deref data).sweep-addr-start-arr cursor)
-                        0)
-                      (if (> (array-length (deref data).sweep-addr-len-arr) 0)
-                        (array-ref (deref data).sweep-addr-len-arr cursor)
-                        0)))
-                  (+= cursor 1)
-                  (+= g-idx 1)
-                  (while (and
-                    (< g-idx g-len)
-                    (< (array-ref v.sweep-global-labels g-idx) rend))
-                    (+= g-idx 1)))
-                (+= g-idx 1))))
-          cursor)))))
 
 ;; ============================================================================
 ;; GAP9: gep displacement folding (codegen phase 9 / P7a).
@@ -24822,7 +24087,7 @@
               (& split-reg-plan))
             (Rewrite
               split-blocks
-              split-vars
+              (compiler_regalloc.compiler-reg-color-origins split-vars 0)
               split-vars
               (compiler_regalloc.compiler-reg-assignment-table-empty)
               (compiler_regalloc.compiler-reg-var-types-empty)))]
@@ -24971,21 +24236,24 @@
           ;; vector and mask homes need this layout even when sharing is off.
           (if (not (or full-width-homes? share-stack-slots?))
             None
-            (compiler_regalloc.compiler-reg-color-stack-slots-with-stack-only-with-ep-live
-              type-segment-bases
-              (& rewritten-reg-plan)
-              (& fn-group-vars)
-              (& params)
-              (& rewritten-blocks)
-              scratch-vars
-              rewritten-vars
-              (& coloring-pinned-vars)
-              (& direct-stack-offsets)
-              (> params.len source-param-count)
-              (and scalar-pipeline? (not scalar-registers-enabled))
-              share-stack-slots?
-              shared-ep-live-valid?
-              (& shared-ep-live)))]
+            (match (& call-save-rewrite)
+              [(Rewrite _ origins _ _ _)
+                (compiler_regalloc.compiler-reg-color-stack-slots-with-stack-only-with-ep-live
+                  origins
+                  type-segment-bases
+                  (& rewritten-reg-plan)
+                  (& fn-group-vars)
+                  (& params)
+                  (& rewritten-blocks)
+                  scratch-vars
+                  rewritten-vars
+                  (& coloring-pinned-vars)
+                  (& direct-stack-offsets)
+                  (> params.len source-param-count)
+                  (and scalar-pipeline? (not scalar-registers-enabled))
+                  share-stack-slots?
+                  shared-ep-live-valid?
+                  (& shared-ep-live))]))]
         [slot-vars : i64
           (match (& coloring)
             ;; Synthetic scratch ids are register-only and are not referenced
@@ -29265,8 +28533,13 @@ tl_shared_object_init:
     (return (Err (be_operand.compiler-backend-shared-object-thread-diagnostic))))
   (let
     [target : be_state.CompilerBackendTarget target-policy.target]
-    [debug? : bool
-      (be_state.compiler-backend-state-debug-info? program-index.backend-state)]
+    [backend-state program-index.backend-state]
+    [stream (be_state.compiler-backend-state-stream-state backend-state)]
+    [streaming? (be_facts.compiler-backend-assembly-stream-active? stream)]
+    [sink (be_state.compiler-backend-state-mir-data-sink-address backend-state)]
+    [archive-runtime?
+      (be_state.compiler-backend-state-archive-runtime? backend-state)]
+    [debug? : bool (be_state.compiler-backend-state-debug-info? backend-state)]
     [_arg-entries : unit
       (be_peephole.compiler-backend-arg-entry-prepare!
         program-index
@@ -29277,7 +28550,7 @@ tl_shared_object_init:
       (if (and
         (not debug?)
         (be_state.compiler-backend-state-scalar-registers-enabled?
-          program-index.backend-state))
+          backend-state))
         (compiler_regalloc.compiler-reg-nocapture-build-program! (& functions))
         (compiler_regalloc.compiler-reg-nocapture-clear!))]
     [closure-names : be_state.BackendSymbolSeq collections.functions.items]
@@ -29291,7 +28564,7 @@ tl_shared_object_init:
     [uses-f32-neg : bool collections.uses-f32-neg]
     [span-index : be_state.CompilerBackendSourceSpanIndex
       (be_state.compiler-backend-source-span-index-build-with-backend-state
-        program-index.backend-state
+        backend-state
         (be_state.compiler-backend-global-shared-view spans))]
     [global-types : be_state.CompilerBackendGlobalTypeTable
       (be_facts.compiler-backend-global-types globals)]
@@ -29299,20 +28572,29 @@ tl_shared_object_init:
       (be_data.compiler-backend-runtime-features-for-emission
         target
         plan
-        program-index.backend-state
+        backend-state
         runtime-index
         (& collections.references)
         externs
         emit-entry)]
     [runtime-member? : bool
       (be_state.compiler-backend-state-select-runtime-member!
-        program-index.backend-state
+        backend-state
         (and
           emit-entry
           target-policy.linux
           (not (or crt-entry target-policy.shared-object))
           (runtime_common.compiler-backend-runtime-default?
             (& runtime-features))))]
+    [inline-runtime? : bool (and emit-entry (not runtime-member?))]
+    [direct-tail? : bool
+      (and
+        inline-runtime?
+        (!= sink 0)
+        (not target-policy.shared-object)
+        (not archive-runtime?)
+        (unsafe
+          (deref (be_state.compiler-backend-state-view backend-state)).opt1))]
     (begin
       (cfg
         compile-profile
@@ -29334,13 +28616,12 @@ tl_shared_object_init:
         ;; otherwise the compatibility getter installs one in the backend
         ;; state's process-lived owner on every batch entry.
         [prefix-previous-function-state-address : i64
-          (be_state.compiler-backend-state-function-state-address
-            program-index.backend-state)]
+          (be_state.compiler-backend-state-function-state-address backend-state)]
         [prefix-function-state : be_state.CompilerBackendFunctionState
           (be_state.compiler-backend-function-state-new)]
         [_prefix-function-state-install : unit
           (be_state.compiler-backend-state-install-function-state!
-            program-index.backend-state
+            backend-state
             prefix-function-state)]
         ;; Preserve the carrier across the prefix rewind; everything allocated
         ;; after this mark is pure prefix output and may be released once the
@@ -29386,33 +28667,31 @@ tl_shared_object_init:
                 (& spans))
               (be_scalar.compiler-backend-backtrace-map-prefix
                 target
-                (be_state.compiler-backend-state-library-object?
-                  program-index.backend-state)
+                (be_state.compiler-backend-state-library-object? backend-state)
                 target-policy.shared-object
                 debug?)
               (be_scalar.compiler-backend-abort-table-prefix
                 target
                 (be_state.compiler-backend-state-function-sections?
-                  program-index.backend-state
+                  backend-state
                   target)
                 target-policy.shared-object)))]
         [function-input : text_buf.TextBuf
-          (if (be_facts.compiler-backend-assembly-stream-active?
-            (be_state.compiler-backend-state-stream-state
-              program-index.backend-state))
+          (if streaming?
             (begin
-              (compiler-backend-assembly-stream-append-passthrough-buffer!
+              (compiler-backend-assembly-stream-append-buffer!
                 prefix-buf
-                program-index.backend-state
-                (be_state.compiler-backend-state-stream-state
-                  program-index.backend-state))
+                backend-state
+                stream
+                true
+                false)
               ;; The prefix bytes now live in the flushed output stream, and the
               ;; per-function caches that could still name region-owned strings
               ;; are cleared before the region goes away.
               (be_state.compiler-backend-state-user-symbol-cache-reset!
-                program-index.backend-state)
+                backend-state)
               (be_facts.compiler-backend-state-slot-cache-epoch-bump!
-                program-index.backend-state)
+                backend-state)
               (unsafe
                 (arena.rewind prefix-mark))
               (text_buf.empty))
@@ -29420,9 +28699,9 @@ tl_shared_object_init:
         [_prefix-function-state-retire : unit
           (begin
             (be_facts.compiler-backend-clear-function-owned-state!
-              program-index.backend-state)
+              backend-state)
             (be_state.compiler-backend-state-set-function-state-address!
-              program-index.backend-state
+              backend-state
               prefix-previous-function-state-address))]
         (begin
           ;; Report the prefix-composition window before the next start
@@ -29438,12 +28717,11 @@ tl_shared_object_init:
               program-index.profile-state))
           (compiler-backend-copy-thunk-size-counts-collect!
             (& functions)
-            program-index.backend-state)
+            backend-state)
           (unsafe
             (in-arena
               (arena.from-raw-handle
-                (be_state.compiler-backend-state-emission-arena
-                  program-index.backend-state))
+                (be_state.compiler-backend-state-emission-arena backend-state))
               (compiler-backend-cold-outline-reset!)))
           (compiler-backend-cold-callees-install! (& functions) (& externs))
           (match (compiler-backend-emit-functions-buffer-into
@@ -29491,29 +28769,27 @@ tl_shared_object_init:
                         target
                         target-policy.shared-object
                         (be_state.compiler-backend-state-abort-site-counter
-                          program-index.backend-state)
-                        (mir_obj.mir-data-sink-abort-kinds
-                          (be_state.compiler-backend-state-mir-data-sink-address
-                            program-index.backend-state))
+                          backend-state)
+                        (mir_obj.mir-data-sink-abort-kinds sink)
                         debug?
                         (and
                           emit-entry
                           (not crt-entry)
                           (not debug?)
                           (compiler-backend-compact-abort-candidate?
-                            program-index.backend-state
+                            backend-state
                             target-policy
                             (& externs))))
                       (be_scalar.compiler-backend-backtrace-map-trailer
                         target
                         (be_state.compiler-backend-state-library-object?
-                          program-index.backend-state)
+                          backend-state)
                         target-policy.shared-object
                         debug?)
                       (be_scalar.compiler-backend-debug-trailer
                         target
                         debug?
-                        program-index.backend-state))))
+                        backend-state))))
                   [(Ok with-adapters)
                     (begin
                       (cfg
@@ -29533,7 +28809,7 @@ tl_shared_object_init:
                               (str_cat.str-cat
                                 (be_scalar.compiler-backend-copy-thunk-text
                                   program-index)
-                                (if (and emit-entry (not runtime-member?))
+                                (if inline-runtime?
                                   (be_data.compiler-backend-runtime-functions-for-target
                                     target
                                     runtime-features
@@ -29541,7 +28817,7 @@ tl_shared_object_init:
                                       (be_state.compiler-backend-target-elf?
                                         target)
                                       (be_state.compiler-backend-state-closed-executable?
-                                        program-index.backend-state))
+                                        backend-state))
                                     ;; COFF skips the assembly-level runtime
                                     ;; prune, so each helper gets its own
                                     ;; COMDAT (with associative `.pdata`) for
@@ -29549,8 +28825,7 @@ tl_shared_object_init:
                                     (or
                                       (be_state.compiler-backend-target-coff?
                                         target)
-                                      (be_state.compiler-backend-state-archive-runtime?
-                                        program-index.backend-state))
+                                      archive-runtime?)
                                     (not
                                       (or crt-entry target-policy.shared-object)))
                                   "")))
@@ -29578,18 +28853,15 @@ tl_shared_object_init:
                               program-index.profile-state
                               "compose_tail"))
                           (Ok
-                            (if (be_facts.compiler-backend-assembly-stream-active?
-                              (be_state.compiler-backend-state-stream-state
-                                program-index.backend-state))
+                            (if streaming?
                               (begin
-                                (compiler-backend-assembly-stream-process-buffer!
+                                (compiler-backend-assembly-stream-append-buffer!
                                   buf
-                                  program-index.backend-state
-                                  (be_state.compiler-backend-state-stream-state
-                                    program-index.backend-state))
-                                (compiler-backend-assembly-stream-output
-                                  (be_state.compiler-backend-state-stream-state
-                                    program-index.backend-state)))
+                                  backend-state
+                                  stream
+                                  direct-tail?
+                                  target-policy.seh-unwind)
+                                (compiler-backend-assembly-stream-output stream))
                               buf)))))]
                   [(Err message)
                     (begin
@@ -29597,7 +28869,7 @@ tl_shared_object_init:
                         (in-arena
                           (arena.from-raw-handle
                             (be_state.compiler-backend-state-emission-arena
-                              program-index.backend-state))
+                              backend-state))
                           (compiler-backend-cold-outline-reset!)))
                       (cfg
                         compile-profile
@@ -29612,7 +28884,7 @@ tl_shared_object_init:
                   (in-arena
                     (arena.from-raw-handle
                       (be_state.compiler-backend-state-emission-arena
-                        program-index.backend-state))
+                        backend-state))
                     (compiler-backend-cold-outline-reset!)))
                 (cfg
                   compile-profile
@@ -29724,9 +28996,7 @@ tl_shared_object_init:
         be_state.compiler-backend-phi-xmm-cycle-register-metric
         be_state.compiler-backend-census-metric-end)
       unit)
-    ;; GAP5: clear the post-emission dead-frame-store sweep metadata before
-    ;; recording this program's FPO functions (a stale entry from a prior
-    ;; program emit in the same process must not leak into the sweep).
+    ;; Only frame metadata committed by this emission may match a label.
     (compiler-backend-sweep-reset!
       backend-state
       (be_state.compiler-backend-state-stream-state backend-state))
@@ -29905,20 +29175,7 @@ tl_shared_object_init:
         (deref data).records-lines
         (__tl_make-array be_state.CompilerBackendPeepholeLineRecord 0))
       (set! (deref data).records-live (__tl_make-array i64 0))
-      (set! (deref data).records-len 0)
-      (set!
-        (deref data).sweep-scratch-cand-pos
-        (deref data).sweep-scratch-empty)
-      (set!
-        (deref data).sweep-scratch-cand-off
-        (deref data).sweep-scratch-empty)
-      (set!
-        (deref data).sweep-scratch-reads-lo
-        (deref data).sweep-scratch-empty)
-      (set!
-        (deref data).sweep-scratch-reads-hi
-        (deref data).sweep-scratch-empty)
-      (set! (deref data).sweep-scratch-leaqs (deref data).sweep-scratch-empty))))
+      (set! (deref data).records-len 0))))
 
 ;; SCAV2: true iff the pending line (owned String or asm byte range) is a
 ;; noreturn abort call. Threaded as `prev-abort?` so the guard-ok label emitted
@@ -29979,15 +29236,7 @@ tl_shared_object_init:
           stream
           chunks
           true)]
-      [cursor : i64
-        (compiler-backend-deadstore-sweep-records!
-          backend-state
-          stream
-          records
-          state.sweep-cursor)]
-      ;; AFTER the dead-frame-store sweep: a triple whose store the sweep proved
-      ;; dead is not a triple any more, and folding first would hide the store
-      ;; the sweep is looking for behind a mnemonic it does not recognize.
+      ;; Frame deaths are final before RMW can hide a store in a folded op.
       [_folded : unit
         (be_peephole.compiler-backend-peephole-rmw-fold-candidates!
           backend-state
@@ -30103,8 +29352,7 @@ tl_shared_object_init:
                     backend-state))]
               (be_state.CompilerBackendPeepholeSweepChunkState
                 (text_buf.append state.out kept)
-                (text_buf.empty)
-                cursor))))]
+                (text_buf.empty)))))]
       [_carry-home : unit
         (compiler-backend-assembly-stream-carry-home-current! stream home-arena)]
       (compiler-backend-peephole-records-retire! stream)
@@ -30158,25 +29406,42 @@ tl_shared_object_init:
       (set! (deref data).assembly-raw-ready false)
       (set! (deref data).assembly-active true))))
 
-(define (compiler-backend-assembly-stream-append-passthrough-buffer!
+;; The prefix and -O1 MIR executable tail have no probe-sized decrements or
+;; entry markers. Flush pending functions/adapters before reading the home
+;; handle. Win64 plans tail unwind edits in emission scratch and writes home.
+(define (compiler-backend-assembly-stream-append-buffer!
   [raw : text_buf.TextBuf]
   [backend-state : be_state.CompilerBackendState]
-  [stream : be_state.CompilerBackendStreamState]) : unit
-  (unless
-    (or
-      (not (be_facts.compiler-backend-assembly-stream-active? stream))
-      (text_buf.empty? (& raw)))
-    (compiler-backend-assembly-stream-flush-batch! backend-state stream)
-    (let
-      [data : (MutPtr be_state.CompilerBackendStreamStateData)
-        (be_state.compiler-backend-stream-state-ptr stream)]
+  [stream : be_state.CompilerBackendStreamState]
+  [passthrough? : bool]
+  [unwind? : bool]) : unit
+  (compiler-backend-assembly-stream-flush-batch! backend-state stream)
+  (when (text_buf.empty? (& raw)) (return unit))
+  (let
+    [data (be_state.compiler-backend-stream-state-ptr stream)]
+    (unless
+      passthrough?
+      ;; Keep all chunks for the record pipeline, which also handles unwind.
       (unsafe
+        (set! (deref data).assembly-batch raw)
+        (set! (deref data).assembly-batch-count 1))
+      (return
+        (compiler-backend-assembly-stream-flush-batch! backend-state stream)))
+    (unsafe
+      (let
+        [home (arena.raw-handle (deref data).assembly-home-arena)]
+        [kept
+          (if unwind?
+            (be_peephole.compiler-backend-win64-lower-unwind
+              stream
+              (text_buf.render raw)
+              (arena.from-raw-handle home))
+            (in-arena (arena.from-raw-handle home) (text_buf.render raw)))]
         (in-arena
-          (arena.from-raw-handle
-            (arena.raw-handle (deref data).assembly-home-arena))
+          (arena.from-raw-handle home)
           (set!
             (deref data).assembly-out
-            (text_buf.append (deref data).assembly-out (text_buf.render raw))))))))
+            (text_buf.append (deref data).assembly-out kept)))))))
 
 (define (compiler-backend-assembly-stream-begin-raw!
   [backend-state : be_state.CompilerBackendState]
@@ -30202,8 +29467,7 @@ tl_shared_object_init:
   unit)
 
 ;; Flush the current bounded raw batch, then reclaim its arena before the next
-;; batch. The emitted output and sweep cursor are copied into the home-owned
-;; stream state, so no references into the rewound raw arena remain.
+;; batch. The output and metadata cursor survive in the home-owned stream.
 (define (compiler-backend-assembly-stream-flush-batch!
   [backend-state : be_state.CompilerBackendState]
   [stream : be_state.CompilerBackendStreamState]) : unit
@@ -30217,8 +29481,7 @@ tl_shared_object_init:
         [state : be_state.CompilerBackendPeepholeSweepChunkState
           (be_state.CompilerBackendPeepholeSweepChunkState
             data.assembly-out
-            data.assembly-batch
-            data.assembly-sweep-cursor)]
+            data.assembly-batch)]
         (unsafe
           (arena.set! data.assembly-peephole-arena))
         (let
@@ -30238,7 +29501,6 @@ tl_shared_object_init:
           [current : be_state.CompilerBackendStreamStateData
             (be_state.compiler-backend-stream-state-data stream)]
           (set! current.assembly-out flushed.out)
-          (set! current.assembly-sweep-cursor flushed.sweep-cursor)
           (set! current.assembly-batch-count 0)
           (unsafe
             (arena.set! current.assembly-raw-arena))
@@ -30277,28 +29539,6 @@ tl_shared_object_init:
           data.assembly-batch-count
           be_state.compiler-backend-assembly-stream-batch-function-limit)
         (compiler-backend-assembly-stream-flush-batch! backend-state stream)))))
-
-(define (compiler-backend-assembly-stream-process-buffer!
-  [raw : text_buf.TextBuf]
-  [backend-state : be_state.CompilerBackendState]
-  [stream : be_state.CompilerBackendStreamState]) : unit
-  (unless
-    (or
-      (not (be_facts.compiler-backend-assembly-stream-active? stream))
-      (text_buf.empty? (& raw)))
-    (compiler-backend-assembly-stream-flush-batch! backend-state stream)
-    ;; Preserve the chunked representation for oversized functions. Flattening
-    ;; RAW here can require one allocation larger than an arena segment before
-    ;; the peephole pipeline has a chance to consume its chunks.
-    (let
-      [data : (MutPtr be_state.CompilerBackendStreamStateData)
-        (be_state.compiler-backend-stream-state-ptr stream)]
-      (unsafe
-        ;; The flush above leaves the batch empty, so moving RAW into it is
-        ;; the chunk-preserving equivalent of appending to that empty batch.
-        (set! (deref data).assembly-batch raw)
-        (set! (deref data).assembly-batch-count 1)))
-    (compiler-backend-assembly-stream-flush-batch! backend-state stream)))
 
 (define (compiler-backend-assembly-stream-output
   [stream : be_state.CompilerBackendStreamState]) : text_buf.TextBuf
@@ -30373,8 +29613,7 @@ tl_shared_object_init:
   ;; again to remove only a small fraction of what the first pass removes. Keep
   ;; that marginal reapplication out of the compile path; the missed cascades
   ;; are optional code-size rewrites.
-  ;; GAP5 then sweeps never-read local frame stores recorded during emission --
-  ;; over the same records, so the text is rendered exactly once.
+  ;; The same producer resolves dead frame stores before handing records to RMW.
   ;; #block-layout: the whole-text mirror of the streaming pipeline. The
   ;; streamed path lays out each emitted text as its own chunk of the walk; this
   ;; entry hands the walk the SAME texts concatenated as one chunk, and the
@@ -30390,8 +29629,6 @@ tl_shared_object_init:
         stream
         (be_state.compiler-backend-global-shared-view asm)
         drop-fallthrough?)]
-    [_swept : i64
-      (compiler-backend-deadstore-sweep-records! backend-state stream records 0)]
     [_folded : unit
       (be_peephole.compiler-backend-peephole-rmw-fold-candidates!
         backend-state
@@ -30486,7 +29723,7 @@ tl_shared_object_init:
   [emit-entry : bool]
   [crt-entry : bool]
   [profile-state : profile_state.CompilerProfileState]) : be_state.ResultCompilerBackendBuffer
-  ;; Stream prefix/function/adapter/tail emission through peephole and sweep.
+  ;; Stream functions and adapters through peephole and sweep in bounded batches.
   ;; Each function's raw arena is rewound as soon as its final output chunk is
   ;; copied home, so the backend never retains the program's raw function text.
   (let
@@ -30520,31 +29757,18 @@ tl_shared_object_init:
           home-arena)
         (let
           [emitted : be_state.ResultCompilerBackendBuffer
-            (if crt-entry
-              (compiler-backend-emit-program-target-with-mode-buffer-with-type-segment-bases-and-crt-and-profile-state-backend-state
-                backend-state
-                type-segment-bases
-                program
-                target
-                mode
-                spans
-                emit-entry
-                crt-entry
-                false
-                (&mut export-hashes)
-                profile-state)
-              (compiler-backend-emit-program-target-with-mode-buffer-with-type-segment-bases-and-crt-and-profile-state-backend-state
-                backend-state
-                type-segment-bases
-                program
-                target
-                mode
-                spans
-                emit-entry
-                false
-                false
-                (&mut export-hashes)
-                profile-state))]
+            (compiler-backend-emit-program-target-with-mode-buffer-with-type-segment-bases-and-crt-and-profile-state-backend-state
+              backend-state
+              type-segment-bases
+              program
+              target
+              mode
+              spans
+              emit-entry
+              crt-entry
+              false
+              (&mut export-hashes)
+              profile-state)]
           [stream-data : (MutPtr be_state.CompilerBackendStreamStateData)
             (be_state.compiler-backend-stream-state-ptr stream)]
           [arg-entries : i64

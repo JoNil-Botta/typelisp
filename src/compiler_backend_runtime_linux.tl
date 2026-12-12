@@ -617,11 +617,22 @@ tl_arena_destroy:
 ;; Rewinding a non-atomic arena marks it as reused with flags bit 2 (bit 0 is
 ;; the atomic flag, which runs a 1/3 lock protocol and is left untouched);
 ;; tl_array_zero consults that bit to skip its fill only for virgin arenas.
+;; `with-escape` rewinds through tl_region_escape_reset, which keeps an atomic
+;; arena: other threads may hold what they allocated after the mark.
 (define (compiler-backend-runtime-region-reset-functions
   [profile : bool]
   [arena-debug : bool]) : String
   (str_cat.str-cat
-    "    .globl tl_region_reset
+    "    .globl tl_region_escape_reset
+    .type tl_region_escape_reset,@function
+tl_region_escape_reset:
+    movq %fs:tl_current_arena@tpoff, %r8
+    testb $1, 48(%r8)
+    jz tl_region_reset
+    ret
+    .size tl_region_escape_reset, . - tl_region_escape_reset
+
+    .globl tl_region_reset
     .type tl_region_reset,@function
 tl_region_reset:
     push %rbx
@@ -651,7 +662,8 @@ tl_region_reset:
     movq 0(%r8), %r8
     testq %r8, %r8
     jnz .L_tl_region_reset_find
-    jmp .L_tl_region_reset_invalid
+.L_tl_region_reset_invalid:
+    jmp tl_region_abort
 .L_tl_region_reset_found:
     movq %r12, %r9
     movq 56(%r9), %r9
@@ -671,7 +683,8 @@ tl_region_reset:
     movq %r9, %rdi
     movq $11, %rax
     syscall
-    jmp .L_tl_region_reset_drop_newer_next
+    movq %r10, %r9
+    jmp .L_tl_region_reset_drop_newer
 .L_tl_region_reset_drop_newer_poison:
     movq 8(%r9), %rdi
     movq 24(%r9), %rcx
@@ -684,7 +697,6 @@ tl_region_reset:
     movq %r11, 32(%r9)
     movq $0, 0(%r9)
     movq %r9, 32(%r12)
-.L_tl_region_reset_drop_newer_next:
     movq %r10, %r9
     jmp .L_tl_region_reset_drop_newer
 .L_tl_region_reset_restore:
@@ -756,8 +768,6 @@ tl_region_reset:
     pop %r12
     pop %rbx
     ret
-.L_tl_region_reset_invalid:
-    jmp tl_region_abort
     .size tl_region_reset, . - tl_region_reset
 
 "))

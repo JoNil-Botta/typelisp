@@ -123,11 +123,11 @@ call	function:stdlib.json/escape-string	function:stdlib.text_buf/render
 call	function:stdlib.json/f32->number	function:stdlib.json/f32->number-text
 call	function:stdlib.json/f32->number	function:stdlib.json/number-text-result->json
 call	function:stdlib.json/f32->number-text	function:stdlib.format/format-f32-core
-call	function:stdlib.json/f32->number-text	function:stdlib.io/float-f32-finite?
+call	function:stdlib.json/f32->number-text	function:stdlib.math/f32-finite?
 call	function:stdlib.json/f64->number	function:stdlib.json/f64->number-text
 call	function:stdlib.json/f64->number	function:stdlib.json/number-text-result->json
 call	function:stdlib.json/f64->number-text	function:stdlib.format/format-float-core
-call	function:stdlib.json/f64->number-text	function:stdlib.io/float-f64-finite?
+call	function:stdlib.json/f64->number-text	function:stdlib.math/f64-finite?
 call	function:stdlib.json/hex-value	function:stdlib.json/char-code
 call	function:stdlib.json/i64->number	function:stdlib.string/int->string
 call	function:stdlib.json/list-concat	function:stdlib.checked_size/add
@@ -164,10 +164,10 @@ call	function:stdlib.json/member-vec-to-list	extern:stdlib.checked_size/size-abo
 call	function:stdlib.json/member-vec-to-list	function:stdlib.json/clone-json-member
 call	function:stdlib.json/member-vec-to-list	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/capacity
 call	function:stdlib.json/member-vec-to-list	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/len
-call	function:stdlib.json/number->f32	function:stdlib.io/float-f32-finite?
-call	function:stdlib.json/number->f32	function:stdlib.io/float-f32-zero-magnitude?
-call	function:stdlib.json/number->f32	function:stdlib.io/float-f64-zero-magnitude?
 call	function:stdlib.json/number->f32	function:stdlib.json/number->f64
+call	function:stdlib.json/number->f32	function:stdlib.math/f32-finite?
+call	function:stdlib.json/number->f32	function:stdlib.math/f32-signed-zero?
+call	function:stdlib.json/number->f32	function:stdlib.math/f64-signed-zero?
 call	function:stdlib.json/number->f64	function:stdlib.json/number-decimal-f64-result
 call	function:stdlib.json/number->f64	function:stdlib.json/number-shape
 call	function:stdlib.json/number->f64	function:stdlib.json/number-validated-text
@@ -175,8 +175,8 @@ call	function:stdlib.json/number->i64	function:stdlib.json/number-owned->i64
 call	function:stdlib.json/number->i64	function:stdlib.json/number-validated-text
 call	function:stdlib.json/number->u64	function:stdlib.json/number-owned->u64
 call	function:stdlib.json/number->u64	function:stdlib.json/number-validated-text
-call	function:stdlib.json/number-decimal-f64-result	function:stdlib.io/float-f64-zero-magnitude?
 call	function:stdlib.json/number-decimal-f64-result	function:stdlib.io/float-parse-f64
+call	function:stdlib.json/number-decimal-f64-result	function:stdlib.math/f64-signed-zero?
 call	function:stdlib.json/number-digit-value	function:stdlib.json/char-code
 call	function:stdlib.json/number-digits-gt-limit?	function:stdlib.json/char-code
 call	function:stdlib.json/number-i64-range?	function:stdlib.json/number-digits-gt-limit?
@@ -390,204 +390,204 @@ call	macro:stdlib.json/decode-float	function:stdlib.comptime/comptime-error
 call	macro:stdlib.json/decode-float	function:stdlib.comptime/string-append
 call	macro:stdlib.json/encode-float	function:stdlib.comptime/comptime-error
 call	macro:stdlib.json/encode-float	function:stdlib.comptime/string-append
-decl	enum:stdlib.json/Json	enum	stdlib/json.tl	41	1	ordinary	-	-	-
-decl	enum:stdlib.json/JsonCodepointStringResult	enum	stdlib/json.tl	224	1	ordinary	-	-	-
-decl	enum:stdlib.json/JsonLookup	enum	stdlib/json.tl	266	1	ordinary	-	-	-
-decl	enum:stdlib.json/JsonNumberF32Result	enum	stdlib/json.tl	236	1	ordinary	-	-	-
-decl	enum:stdlib.json/JsonNumberF64Result	enum	stdlib/json.tl	230	1	ordinary	-	-	-
-decl	enum:stdlib.json/JsonNumberI64Result	enum	stdlib/json.tl	242	1	ordinary	-	-	-
-decl	enum:stdlib.json/JsonNumberShapeResult	enum	stdlib/json.tl	260	1	ordinary	-	-	-
-decl	enum:stdlib.json/JsonNumberTextResult	enum	stdlib/json.tl	254	1	ordinary	-	-	-
-decl	enum:stdlib.json/JsonNumberU64Result	enum	stdlib/json.tl	248	1	ordinary	-	-	-
-decl	enum:stdlib.json/JsonParseEscapeResult	enum	stdlib/json.tl	218	1	ordinary	-	-	-
-decl	enum:stdlib.json/JsonParseResult	enum	stdlib/json.tl	200	1	ordinary	-	-	-
-decl	enum:stdlib.json/JsonParseStringResult	enum	stdlib/json.tl	212	1	ordinary	-	-	-
-decl	enum:stdlib.json/JsonParseValueResult	enum	stdlib/json.tl	206	1	ordinary	-	-	-
-decl	enum:stdlib.json/Value	enum	stdlib/json.tl	50	1	ordinary	-	-	-
-decl	function:stdlib.json/char-code	function	stdlib/json.tl	271	1	ordinary	-	-	-
-decl	function:stdlib.json/char-code-at	function	stdlib/json.tl	275	1	ordinary	-	-	-
-decl	function:stdlib.json/char-code-eq-at	function	stdlib/json.tl	279	1	ordinary	-	-	-
-decl	function:stdlib.json/clone-json	function	stdlib/json.tl	86	1	ordinary	-	-	-
-decl	function:stdlib.json/clone-json-member	function	stdlib/json.tl	96	1	ordinary	-	-	-
-decl	function:stdlib.json/clone-json-member-seq	function	stdlib/json.tl	113	1	ordinary	-	-	-
-decl	function:stdlib.json/clone-json-seq	function	stdlib/json.tl	100	1	ordinary	-	-	-
-decl	function:stdlib.json/codepoint-string	function	stdlib/json.tl	743	1	ordinary	-	-	-
-decl	function:stdlib.json/composite-item-count	function	stdlib/json.tl	321	1	ordinary	-	-	-
-decl	function:stdlib.json/consume-digits	function	stdlib/json.tl	895	1	ordinary	-	-	-
-decl	function:stdlib.json/control-escape	function	stdlib/json.tl	572	1	ordinary	-	-	-
-decl	function:stdlib.json/digit-at?	function	stdlib/json.tl	293	1	ordinary	-	-	-
-decl	function:stdlib.json/digit-code?	function	stdlib/json.tl	289	1	ordinary	-	-	-
-decl	function:stdlib.json/escape-char	function	stdlib/json.tl	586	1	ordinary	-	-	-
-decl	function:stdlib.json/escape-string	function	stdlib/json.tl	596	1	ordinary	-	-	-
-decl	function:stdlib.json/f32->number	function	stdlib/json.tl	1280	1	ordinary	-	-	-
-decl	function:stdlib.json/f32->number-text	function	stdlib/json.tl	1263	1	ordinary	-	-	-
-decl	function:stdlib.json/f64->number	function	stdlib/json.tl	1276	1	ordinary	-	-	-
-decl	function:stdlib.json/f64->number-text	function	stdlib/json.tl	1255	1	ordinary	-	-	-
-decl	function:stdlib.json/hex-digit	function	stdlib/json.tl	552	1	ordinary	-	-	-
-decl	function:stdlib.json/hex-value	function	stdlib/json.tl	542	1	ordinary	-	-	-
-decl	function:stdlib.json/i64->number	function	stdlib/json.tl	733	1	ordinary	-	-	-
-decl	function:stdlib.json/list-concat	function	stdlib/json.tl	444	1	ordinary	-	-	-
-decl	function:stdlib.json/list-cons	function	stdlib/json.tl	130	1	ordinary	-	-	-
-decl	function:stdlib.json/list-count	function	stdlib/json.tl	405	1	ordinary	-	-	-
-decl	function:stdlib.json/list-count-ref	function	stdlib/json.tl	409	1	ordinary	-	-	-
-decl	function:stdlib.json/list-empty	function	stdlib/json.tl	126	1	ordinary	-	-	-
-decl	function:stdlib.json/list-get-index	function	stdlib/json.tl	413	1	ordinary	-	-	-
-decl	function:stdlib.json/list-get-index-owned	function	stdlib/json.tl	419	1	ordinary	-	-	-
-decl	function:stdlib.json/list-rest	function	stdlib/json.tl	427	1	ordinary	-	-	-
-decl	function:stdlib.json/list-reverse	function	stdlib/json.tl	379	1	ordinary	-	-	-
-decl	function:stdlib.json/member-cons	function	stdlib/json.tl	152	1	ordinary	-	-	-
-decl	function:stdlib.json/member-list-count	function	stdlib/json.tl	466	1	ordinary	-	-	-
-decl	function:stdlib.json/member-list-count-ref	function	stdlib/json.tl	470	1	ordinary	-	-	-
-decl	function:stdlib.json/member-list-empty	function	stdlib/json.tl	148	1	ordinary	-	-	-
-decl	function:stdlib.json/member-list-get	function	stdlib/json.tl	474	1	ordinary	-	-	-
-decl	function:stdlib.json/member-list-get-owned	function	stdlib/json.tl	478	1	ordinary	-	-	-
-decl	function:stdlib.json/member-list-get-value-owned	function	stdlib/json.tl	484	1	ordinary	-	-	-
-decl	function:stdlib.json/member-list-reverse	function	stdlib/json.tl	392	1	ordinary	-	-	-
-decl	function:stdlib.json/member-vec-to-list	function	stdlib/json.tl	184	1	ordinary	-	-	-
-decl	function:stdlib.json/number->f32	function	stdlib/json.tl	1240	1	ordinary	-	-	-
-decl	function:stdlib.json/number->f64	function	stdlib/json.tl	1226	1	ordinary	-	-	-
-decl	function:stdlib.json/number->i64	function	stdlib/json.tl	1152	1	ordinary	-	-	-
-decl	function:stdlib.json/number->u64	function	stdlib/json.tl	1191	1	ordinary	-	-	-
-decl	function:stdlib.json/number-decimal-f64-result	function	stdlib/json.tl	1197	1	ordinary	-	-	-
-decl	function:stdlib.json/number-digit-value	function	stdlib/json.tl	967	1	ordinary	-	-	-
-decl	function:stdlib.json/number-digits-gt-limit?	function	stdlib/json.tl	1096	1	ordinary	-	-	-
-decl	function:stdlib.json/number-exponent-code?	function	stdlib/json.tl	971	1	ordinary	-	-	-
-decl	function:stdlib.json/number-i64-range?	function	stdlib/json.tl	1126	1	ordinary	-	-	-
-decl	function:stdlib.json/number-integer-text?	function	stdlib/json.tl	1071	1	ordinary	-	-	-
-decl	function:stdlib.json/number-owned->i64	function	stdlib/json.tl	1141	1	ordinary	-	-	-
-decl	function:stdlib.json/number-owned->u64	function	stdlib/json.tl	1161	1	ordinary	-	-	-
-decl	function:stdlib.json/number-shape	function	stdlib/json.tl	975	1	ordinary	-	-	-
-decl	function:stdlib.json/number-text-result->json	function	stdlib/json.tl	1270	1	ordinary	-	-	-
-decl	function:stdlib.json/number-validated-text	function	stdlib/json.tl	1060	1	ordinary	-	-	-
-decl	function:stdlib.json/object-get	function	stdlib/json.tl	519	1	ordinary	-	-	-
-decl	function:stdlib.json/object-get-owned	function	stdlib/json.tl	525	1	ordinary	-	-	-
-decl	function:stdlib.json/object-get-value-owned	function	stdlib/json.tl	538	1	ordinary	-	-	-
-decl	function:stdlib.json/object-get-value-owned-ref	function	stdlib/json.tl	530	1	ordinary	-	-	-
-decl	function:stdlib.json/parse	function	stdlib/json.tl	1649	1	ordinary	-	-	-
-decl	function:stdlib.json/parse-array	function	stdlib/json.tl	1526	1	ordinary	-	-	-
-decl	function:stdlib.json/parse-escape	function	stdlib/json.tl	815	1	ordinary	-	-	-
-decl	function:stdlib.json/parse-keyword	function	stdlib/json.tl	1511	1	ordinary	-	-	-
-decl	function:stdlib.json/parse-number	function	stdlib/json.tl	908	1	ordinary	-	-	-
-decl	function:stdlib.json/parse-object	function	stdlib/json.tl	1563	1	ordinary	-	-	-
-decl	function:stdlib.json/parse-string	function	stdlib/json.tl	842	1	ordinary	-	-	-
-decl	function:stdlib.json/parse-unicode-escape	function	stdlib/json.tl	769	1	ordinary	-	-	-
-decl	function:stdlib.json/parse-value	function	stdlib/json.tl	1612	1	ordinary	-	-	-
-decl	function:stdlib.json/skip-ws	function	stdlib/json.tl	303	1	ordinary	-	-	-
-decl	function:stdlib.json/space-code?	function	stdlib/json.tl	285	1	ordinary	-	-	-
-decl	function:stdlib.json/stdlib-inline-test-array	function	stdlib/json.tl	1720	1	ordinary	-	-	-
-decl	function:stdlib.json/stdlib-inline-test-assert-bool-eq	function	stdlib/json.tl	1666	1	ordinary	-	-	-
-decl	function:stdlib.json/stdlib-inline-test-assert-codepoint	function	stdlib/json.tl	1758	1	ordinary	-	-	-
-decl	function:stdlib.json/stdlib-inline-test-assert-f64-eq	function	stdlib/json.tl	1680	1	ordinary	-	-	-
-decl	function:stdlib.json/stdlib-inline-test-assert-found-number	function	stdlib/json.tl	1696	1	ordinary	-	-	-
-decl	function:stdlib.json/stdlib-inline-test-assert-i64-eq	function	stdlib/json.tl	1673	1	ordinary	-	-	-
-decl	function:stdlib.json/stdlib-inline-test-assert-json-f32-as-f64	function	stdlib/json.tl	1781	1	ordinary	-	-	-
-decl	function:stdlib.json/stdlib-inline-test-assert-json-f32-error	function	stdlib/json.tl	1802	1	ordinary	-	-	-
-decl	function:stdlib.json/stdlib-inline-test-assert-json-f64	function	stdlib/json.tl	1771	1	ordinary	-	-	-
-decl	function:stdlib.json/stdlib-inline-test-assert-json-f64-error	function	stdlib/json.tl	1794	1	ordinary	-	-	-
-decl	function:stdlib.json/stdlib-inline-test-assert-json-number-text	function	stdlib/json.tl	1810	1	ordinary	-	-	-
-decl	function:stdlib.json/stdlib-inline-test-assert-missing	function	stdlib/json.tl	1712	1	ordinary	-	-	-
-decl	function:stdlib.json/stdlib-inline-test-assert-owned-string-eq	function	stdlib/json.tl	1687	1	ordinary	-	-	-
-decl	function:stdlib.json/stdlib-inline-test-assert-parse-array-count	function	stdlib/json.tl	1859	1	ordinary	-	-	-
-decl	function:stdlib.json/stdlib-inline-test-assert-parse-error	function	stdlib/json.tl	2061	1	ordinary	-	-	-
-decl	function:stdlib.json/stdlib-inline-test-assert-parse-escape	function	stdlib/json.tl	1743	1	ordinary	-	-	-
-decl	function:stdlib.json/stdlib-inline-test-assert-parse-object-count	function	stdlib/json.tl	1877	1	ordinary	-	-	-
-decl	function:stdlib.json/stdlib-inline-test-assert-parse-string	function	stdlib/json.tl	1728	1	ordinary	-	-	-
-decl	function:stdlib.json/stdlib-inline-test-assert-parse-value-bool	function	stdlib/json.tl	1841	1	ordinary	-	-	-
-decl	function:stdlib.json/stdlib-inline-test-assert-parse-value-number	function	stdlib/json.tl	1823	1	ordinary	-	-	-
-decl	function:stdlib.json/stdlib-inline-test-assert-true	function	stdlib/json.tl	1660	1	ordinary	-	-	-
-decl	function:stdlib.json/stdlib-inline-test-char-code-at	function	stdlib/json.tl	1895	1	ordinary	-	-	-
-decl	function:stdlib.json/stdlib-inline-test-char-code-eq-at	function	stdlib/json.tl	1899	1	ordinary	-	-	-
-decl	function:stdlib.json/stdlib-inline-test-consume-digits	function	stdlib/json.tl	1947	1	ordinary	-	-	-
-decl	function:stdlib.json/stdlib-inline-test-digit-at?	function	stdlib/json.tl	1906	1	ordinary	-	-	-
-decl	function:stdlib.json/stdlib-inline-test-escape-string	function	stdlib/json.tl	1931	1	ordinary	-	-	-
-decl	function:stdlib.json/stdlib-inline-test-escaped	function	stdlib/json.tl	2046	1	ordinary	-	-	-
-decl	function:stdlib.json/stdlib-inline-test-member-list-get	function	stdlib/json.tl	1921	1	ordinary	-	-	-
-decl	function:stdlib.json/stdlib-inline-test-name	function	stdlib/json.tl	1983	1	ordinary	-	-	-
-decl	function:stdlib.json/stdlib-inline-test-nested	function	stdlib/json.tl	2018	1	ordinary	-	-	-
-decl	function:stdlib.json/stdlib-inline-test-number-f32	function	stdlib/json.tl	1959	1	ordinary	-	-	-
-decl	function:stdlib.json/stdlib-inline-test-number-f64	function	stdlib/json.tl	1955	1	ordinary	-	-	-
-decl	function:stdlib.json/stdlib-inline-test-numbers	function	stdlib/json.tl	1998	1	ordinary	-	-	-
-decl	function:stdlib.json/stdlib-inline-test-object	function	stdlib/json.tl	1724	1	ordinary	-	-	-
-decl	function:stdlib.json/stdlib-inline-test-object-get	function	stdlib/json.tl	1927	1	ordinary	-	-	-
-decl	function:stdlib.json/stdlib-inline-test-parse-array	function	stdlib/json.tl	1971	1	ordinary	-	-	-
-decl	function:stdlib.json/stdlib-inline-test-parse-escape	function	stdlib/json.tl	1939	1	ordinary	-	-	-
-decl	function:stdlib.json/stdlib-inline-test-parse-keyword	function	stdlib/json.tl	1963	1	ordinary	-	-	-
-decl	function:stdlib.json/stdlib-inline-test-parse-number	function	stdlib/json.tl	1951	1	ordinary	-	-	-
-decl	function:stdlib.json/stdlib-inline-test-parse-object	function	stdlib/json.tl	1975	1	ordinary	-	-	-
-decl	function:stdlib.json/stdlib-inline-test-parse-string	function	stdlib/json.tl	1943	1	ordinary	-	-	-
-decl	function:stdlib.json/stdlib-inline-test-parse-unicode-escape	function	stdlib/json.tl	1935	1	ordinary	-	-	-
-decl	function:stdlib.json/stdlib-inline-test-parse-value	function	stdlib/json.tl	1979	1	ordinary	-	-	-
-decl	function:stdlib.json/stdlib-inline-test-prefix-at?	function	stdlib/json.tl	1914	1	ordinary	-	-	-
-decl	function:stdlib.json/stdlib-inline-test-skip-ws	function	stdlib/json.tl	1910	1	ordinary	-	-	-
-decl	function:stdlib.json/string-prefix-at?	function	stdlib/json.tl	355	1	ordinary	-	-	-
-decl	function:stdlib.json/stringify	function	stdlib/json.tl	729	1	ordinary	-	-	-
-decl	function:stdlib.json/stringify-list	function	stdlib/json.tl	655	1	ordinary	-	-	-
-decl	function:stdlib.json/stringify-list-into	function	stdlib/json.tl	644	1	ordinary	-	-	-
-decl	function:stdlib.json/stringify-list-into-ref	function	stdlib/json.tl	624	1	ordinary	-	-	-
-decl	function:stdlib.json/stringify-list-ref	function	stdlib/json.tl	648	1	ordinary	-	-	-
-decl	function:stdlib.json/stringify-members	function	stdlib/json.tl	699	1	ordinary	-	-	-
-decl	function:stdlib.json/stringify-members-into	function	stdlib/json.tl	685	1	ordinary	-	-	-
-decl	function:stdlib.json/stringify-members-into-ref	function	stdlib/json.tl	659	1	ordinary	-	-	-
-decl	function:stdlib.json/stringify-members-ref	function	stdlib/json.tl	691	1	ordinary	-	-	-
-decl	function:stdlib.json/stringify-ref	function	stdlib/json.tl	703	1	ordinary	-	-	-
-decl	function:stdlib.json/u64->number	function	stdlib/json.tl	737	1	ordinary	-	-	-
-decl	function:stdlib.json/unicode-code-unit	function	stdlib/json.tl	749	1	ordinary	-	-	-
-decl	function:stdlib.json/unicode-escape-error	function	stdlib/json.tl	764	1	ordinary	-	-	-
-decl	function:stdlib.json/vec-to-list	function	stdlib/json.tl	170	1	ordinary	-	-	-
-decl	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/allocate-slots	function	stdlib/json.tl	71	1	ordinary	stdlib.vector/vector	allocate-slots	stdlib.vector:stdlib.vector/vector(type_enum_13_stdlibZ2ejson4_Json;syntax:sym:string_4_99_111_114_101)
-decl	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/capacity	function	stdlib/json.tl	71	1	ordinary	stdlib.vector/vector	capacity	stdlib.vector:stdlib.vector/vector(type_enum_13_stdlibZ2ejson4_Json;syntax:sym:string_4_99_111_114_101)
-decl	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/copy-range!	function	stdlib/json.tl	71	1	unsafe	stdlib.vector/vector	copy-range!	stdlib.vector:stdlib.vector/vector(type_enum_13_stdlibZ2ejson4_Json;syntax:sym:string_4_99_111_114_101)
-decl	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/grow	function	stdlib/json.tl	71	1	ordinary	stdlib.vector/vector	grow	stdlib.vector:stdlib.vector/vector(type_enum_13_stdlibZ2ejson4_Json;syntax:sym:string_4_99_111_114_101)
-decl	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/len	function	stdlib/json.tl	71	1	ordinary	stdlib.vector/vector	len	stdlib.vector:stdlib.vector/vector(type_enum_13_stdlibZ2ejson4_Json;syntax:sym:string_4_99_111_114_101)
-decl	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/new	function	stdlib/json.tl	71	1	ordinary	stdlib.vector/vector	new	stdlib.vector:stdlib.vector/vector(type_enum_13_stdlibZ2ejson4_Json;syntax:sym:string_4_99_111_114_101)
-decl	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/push-ref!	function	stdlib/json.tl	71	1	ordinary	stdlib.vector/vector	push-ref!	stdlib.vector:stdlib.vector/vector(type_enum_13_stdlibZ2ejson4_Json;syntax:sym:string_4_99_111_114_101)
-decl	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/set-ref!	function	stdlib/json.tl	71	1	ordinary	stdlib.vector/vector	set-ref!	stdlib.vector:stdlib.vector/vector(type_enum_13_stdlibZ2ejson4_Json;syntax:sym:string_4_99_111_114_101)
-decl	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/slots	function	stdlib/json.tl	71	1	ordinary	stdlib.vector/vector	slots	stdlib.vector:stdlib.vector/vector(type_enum_13_stdlibZ2ejson4_Json;syntax:sym:string_4_99_111_114_101)
-decl	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/view	function	stdlib/json.tl	71	1	ordinary	stdlib.vector/vector	view	stdlib.vector:stdlib.vector/vector(type_enum_13_stdlibZ2ejson4_Json;syntax:sym:string_4_99_111_114_101)
-decl	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/view-mut	function	stdlib/json.tl	71	1	ordinary	stdlib.vector/vector	view-mut	stdlib.vector:stdlib.vector/vector(type_enum_13_stdlibZ2ejson4_Json;syntax:sym:string_4_99_111_114_101)
-decl	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/with-capacity	function	stdlib/json.tl	71	1	ordinary	stdlib.vector/vector	with-capacity	stdlib.vector:stdlib.vector/vector(type_enum_13_stdlibZ2ejson4_Json;syntax:sym:string_4_99_111_114_101)
-decl	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/allocate-slots	function	stdlib/json.tl	72	1	ordinary	stdlib.vector/vector	allocate-slots	stdlib.vector:stdlib.vector/vector(type_struct_13_stdlibZ2ejson10_JsonMember;syntax:sym:string_4_99_111_114_101)
-decl	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/capacity	function	stdlib/json.tl	72	1	ordinary	stdlib.vector/vector	capacity	stdlib.vector:stdlib.vector/vector(type_struct_13_stdlibZ2ejson10_JsonMember;syntax:sym:string_4_99_111_114_101)
-decl	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/copy-range!	function	stdlib/json.tl	72	1	unsafe	stdlib.vector/vector	copy-range!	stdlib.vector:stdlib.vector/vector(type_struct_13_stdlibZ2ejson10_JsonMember;syntax:sym:string_4_99_111_114_101)
-decl	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/grow	function	stdlib/json.tl	72	1	ordinary	stdlib.vector/vector	grow	stdlib.vector:stdlib.vector/vector(type_struct_13_stdlibZ2ejson10_JsonMember;syntax:sym:string_4_99_111_114_101)
-decl	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/len	function	stdlib/json.tl	72	1	ordinary	stdlib.vector/vector	len	stdlib.vector:stdlib.vector/vector(type_struct_13_stdlibZ2ejson10_JsonMember;syntax:sym:string_4_99_111_114_101)
-decl	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/new	function	stdlib/json.tl	72	1	ordinary	stdlib.vector/vector	new	stdlib.vector:stdlib.vector/vector(type_struct_13_stdlibZ2ejson10_JsonMember;syntax:sym:string_4_99_111_114_101)
-decl	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/push-ref!	function	stdlib/json.tl	72	1	ordinary	stdlib.vector/vector	push-ref!	stdlib.vector:stdlib.vector/vector(type_struct_13_stdlibZ2ejson10_JsonMember;syntax:sym:string_4_99_111_114_101)
-decl	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/set-ref!	function	stdlib/json.tl	72	1	ordinary	stdlib.vector/vector	set-ref!	stdlib.vector:stdlib.vector/vector(type_struct_13_stdlibZ2ejson10_JsonMember;syntax:sym:string_4_99_111_114_101)
-decl	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/slots	function	stdlib/json.tl	72	1	ordinary	stdlib.vector/vector	slots	stdlib.vector:stdlib.vector/vector(type_struct_13_stdlibZ2ejson10_JsonMember;syntax:sym:string_4_99_111_114_101)
-decl	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/view	function	stdlib/json.tl	72	1	ordinary	stdlib.vector/vector	view	stdlib.vector:stdlib.vector/vector(type_struct_13_stdlibZ2ejson10_JsonMember;syntax:sym:string_4_99_111_114_101)
-decl	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/view-mut	function	stdlib/json.tl	72	1	ordinary	stdlib.vector/vector	view-mut	stdlib.vector:stdlib.vector/vector(type_struct_13_stdlibZ2ejson10_JsonMember;syntax:sym:string_4_99_111_114_101)
-decl	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/with-capacity	function	stdlib/json.tl	72	1	ordinary	stdlib.vector/vector	with-capacity	stdlib.vector:stdlib.vector/vector(type_struct_13_stdlibZ2ejson10_JsonMember;syntax:sym:string_4_99_111_114_101)
-decl	macro:stdlib.json/checked-live-prefix-length	macro	stdlib/json.tl	77	1	ordinary	-	-	-
-decl	macro:stdlib.json/decode-bool	macro	stdlib/json.tl	1288	1	ordinary	-	-	-
-decl	macro:stdlib.json/decode-float	macro	stdlib/json.tl	1371	1	ordinary	-	-	-
-decl	macro:stdlib.json/decode-int	macro	stdlib/json.tl	1302	1	ordinary	-	-	-
-decl	macro:stdlib.json/decode-string	macro	stdlib/json.tl	1407	1	ordinary	-	-	-
-decl	macro:stdlib.json/encode-bool	macro	stdlib/json.tl	1284	1	ordinary	-	-	-
-decl	macro:stdlib.json/encode-float	macro	stdlib/json.tl	1360	1	ordinary	-	-	-
-decl	macro:stdlib.json/encode-int	macro	stdlib/json.tl	1296	1	ordinary	-	-	-
-decl	macro:stdlib.json/encode-string	macro	stdlib/json.tl	1403	1	ordinary	-	-	-
-decl	macro:stdlib.json/expect-object	macro	stdlib/json.tl	1435	1	ordinary	-	-	-
-decl	macro:stdlib.json/extra-decls	macro	stdlib/json.tl	1502	1	ordinary	-	-	-
-decl	macro:stdlib.json/field-value	macro	stdlib/json.tl	1448	1	ordinary	-	-	-
-decl	macro:stdlib.json/object-empty	macro	stdlib/json.tl	1415	1	ordinary	-	-	-
-decl	macro:stdlib.json/object-field	macro	stdlib/json.tl	1419	1	ordinary	-	-	-
-decl	macro:stdlib.json/object-finish	macro	stdlib/json.tl	1428	1	ordinary	-	-	-
-decl	macro:stdlib.json/sequence-element	macro	stdlib/json.tl	1463	1	ordinary	-	-	-
-decl	macro:stdlib.json/sequence-element-value	macro	stdlib/json.tl	1487	1	ordinary	-	-	-
-decl	macro:stdlib.json/sequence-empty	macro	stdlib/json.tl	1459	1	ordinary	-	-	-
-decl	macro:stdlib.json/sequence-finish	macro	stdlib/json.tl	1472	1	ordinary	-	-	-
-decl	macro:stdlib.json/sequence-length	macro	stdlib/json.tl	1479	1	ordinary	-	-	-
-decl	macro:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/push!	macro	stdlib/json.tl	71	1	ordinary	stdlib.vector/vector	push!	stdlib.vector:stdlib.vector/vector(type_enum_13_stdlibZ2ejson4_Json;syntax:sym:string_4_99_111_114_101)
-decl	macro:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/set!	macro	stdlib/json.tl	71	1	ordinary	stdlib.vector/vector	set!	stdlib.vector:stdlib.vector/vector(type_enum_13_stdlibZ2ejson4_Json;syntax:sym:string_4_99_111_114_101)
-decl	macro:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/push!	macro	stdlib/json.tl	72	1	ordinary	stdlib.vector/vector	push!	stdlib.vector:stdlib.vector/vector(type_struct_13_stdlibZ2ejson10_JsonMember;syntax:sym:string_4_99_111_114_101)
-decl	macro:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/set!	macro	stdlib/json.tl	72	1	ordinary	stdlib.vector/vector	set!	stdlib.vector:stdlib.vector/vector(type_struct_13_stdlibZ2ejson10_JsonMember;syntax:sym:string_4_99_111_114_101)
-decl	struct:stdlib.json/JsonMember	struct	stdlib/json.tl	61	1	ordinary	-	-	-
-decl	struct:stdlib.json/JsonMemberSeq	struct	stdlib/json.tl	67	1	ordinary	-	-	-
-decl	struct:stdlib.json/JsonSeq	struct	stdlib/json.tl	56	1	ordinary	-	-	-
+decl	enum:stdlib.json/Json	enum	stdlib/json.tl	42	1	ordinary	-	-	-
+decl	enum:stdlib.json/JsonCodepointStringResult	enum	stdlib/json.tl	225	1	ordinary	-	-	-
+decl	enum:stdlib.json/JsonLookup	enum	stdlib/json.tl	267	1	ordinary	-	-	-
+decl	enum:stdlib.json/JsonNumberF32Result	enum	stdlib/json.tl	237	1	ordinary	-	-	-
+decl	enum:stdlib.json/JsonNumberF64Result	enum	stdlib/json.tl	231	1	ordinary	-	-	-
+decl	enum:stdlib.json/JsonNumberI64Result	enum	stdlib/json.tl	243	1	ordinary	-	-	-
+decl	enum:stdlib.json/JsonNumberShapeResult	enum	stdlib/json.tl	261	1	ordinary	-	-	-
+decl	enum:stdlib.json/JsonNumberTextResult	enum	stdlib/json.tl	255	1	ordinary	-	-	-
+decl	enum:stdlib.json/JsonNumberU64Result	enum	stdlib/json.tl	249	1	ordinary	-	-	-
+decl	enum:stdlib.json/JsonParseEscapeResult	enum	stdlib/json.tl	219	1	ordinary	-	-	-
+decl	enum:stdlib.json/JsonParseResult	enum	stdlib/json.tl	201	1	ordinary	-	-	-
+decl	enum:stdlib.json/JsonParseStringResult	enum	stdlib/json.tl	213	1	ordinary	-	-	-
+decl	enum:stdlib.json/JsonParseValueResult	enum	stdlib/json.tl	207	1	ordinary	-	-	-
+decl	enum:stdlib.json/Value	enum	stdlib/json.tl	51	1	ordinary	-	-	-
+decl	function:stdlib.json/char-code	function	stdlib/json.tl	272	1	ordinary	-	-	-
+decl	function:stdlib.json/char-code-at	function	stdlib/json.tl	276	1	ordinary	-	-	-
+decl	function:stdlib.json/char-code-eq-at	function	stdlib/json.tl	280	1	ordinary	-	-	-
+decl	function:stdlib.json/clone-json	function	stdlib/json.tl	87	1	ordinary	-	-	-
+decl	function:stdlib.json/clone-json-member	function	stdlib/json.tl	97	1	ordinary	-	-	-
+decl	function:stdlib.json/clone-json-member-seq	function	stdlib/json.tl	114	1	ordinary	-	-	-
+decl	function:stdlib.json/clone-json-seq	function	stdlib/json.tl	101	1	ordinary	-	-	-
+decl	function:stdlib.json/codepoint-string	function	stdlib/json.tl	744	1	ordinary	-	-	-
+decl	function:stdlib.json/composite-item-count	function	stdlib/json.tl	322	1	ordinary	-	-	-
+decl	function:stdlib.json/consume-digits	function	stdlib/json.tl	896	1	ordinary	-	-	-
+decl	function:stdlib.json/control-escape	function	stdlib/json.tl	573	1	ordinary	-	-	-
+decl	function:stdlib.json/digit-at?	function	stdlib/json.tl	294	1	ordinary	-	-	-
+decl	function:stdlib.json/digit-code?	function	stdlib/json.tl	290	1	ordinary	-	-	-
+decl	function:stdlib.json/escape-char	function	stdlib/json.tl	587	1	ordinary	-	-	-
+decl	function:stdlib.json/escape-string	function	stdlib/json.tl	597	1	ordinary	-	-	-
+decl	function:stdlib.json/f32->number	function	stdlib/json.tl	1281	1	ordinary	-	-	-
+decl	function:stdlib.json/f32->number-text	function	stdlib/json.tl	1264	1	ordinary	-	-	-
+decl	function:stdlib.json/f64->number	function	stdlib/json.tl	1277	1	ordinary	-	-	-
+decl	function:stdlib.json/f64->number-text	function	stdlib/json.tl	1256	1	ordinary	-	-	-
+decl	function:stdlib.json/hex-digit	function	stdlib/json.tl	553	1	ordinary	-	-	-
+decl	function:stdlib.json/hex-value	function	stdlib/json.tl	543	1	ordinary	-	-	-
+decl	function:stdlib.json/i64->number	function	stdlib/json.tl	734	1	ordinary	-	-	-
+decl	function:stdlib.json/list-concat	function	stdlib/json.tl	445	1	ordinary	-	-	-
+decl	function:stdlib.json/list-cons	function	stdlib/json.tl	131	1	ordinary	-	-	-
+decl	function:stdlib.json/list-count	function	stdlib/json.tl	406	1	ordinary	-	-	-
+decl	function:stdlib.json/list-count-ref	function	stdlib/json.tl	410	1	ordinary	-	-	-
+decl	function:stdlib.json/list-empty	function	stdlib/json.tl	127	1	ordinary	-	-	-
+decl	function:stdlib.json/list-get-index	function	stdlib/json.tl	414	1	ordinary	-	-	-
+decl	function:stdlib.json/list-get-index-owned	function	stdlib/json.tl	420	1	ordinary	-	-	-
+decl	function:stdlib.json/list-rest	function	stdlib/json.tl	428	1	ordinary	-	-	-
+decl	function:stdlib.json/list-reverse	function	stdlib/json.tl	380	1	ordinary	-	-	-
+decl	function:stdlib.json/member-cons	function	stdlib/json.tl	153	1	ordinary	-	-	-
+decl	function:stdlib.json/member-list-count	function	stdlib/json.tl	467	1	ordinary	-	-	-
+decl	function:stdlib.json/member-list-count-ref	function	stdlib/json.tl	471	1	ordinary	-	-	-
+decl	function:stdlib.json/member-list-empty	function	stdlib/json.tl	149	1	ordinary	-	-	-
+decl	function:stdlib.json/member-list-get	function	stdlib/json.tl	475	1	ordinary	-	-	-
+decl	function:stdlib.json/member-list-get-owned	function	stdlib/json.tl	479	1	ordinary	-	-	-
+decl	function:stdlib.json/member-list-get-value-owned	function	stdlib/json.tl	485	1	ordinary	-	-	-
+decl	function:stdlib.json/member-list-reverse	function	stdlib/json.tl	393	1	ordinary	-	-	-
+decl	function:stdlib.json/member-vec-to-list	function	stdlib/json.tl	185	1	ordinary	-	-	-
+decl	function:stdlib.json/number->f32	function	stdlib/json.tl	1241	1	ordinary	-	-	-
+decl	function:stdlib.json/number->f64	function	stdlib/json.tl	1227	1	ordinary	-	-	-
+decl	function:stdlib.json/number->i64	function	stdlib/json.tl	1153	1	ordinary	-	-	-
+decl	function:stdlib.json/number->u64	function	stdlib/json.tl	1192	1	ordinary	-	-	-
+decl	function:stdlib.json/number-decimal-f64-result	function	stdlib/json.tl	1198	1	ordinary	-	-	-
+decl	function:stdlib.json/number-digit-value	function	stdlib/json.tl	968	1	ordinary	-	-	-
+decl	function:stdlib.json/number-digits-gt-limit?	function	stdlib/json.tl	1097	1	ordinary	-	-	-
+decl	function:stdlib.json/number-exponent-code?	function	stdlib/json.tl	972	1	ordinary	-	-	-
+decl	function:stdlib.json/number-i64-range?	function	stdlib/json.tl	1127	1	ordinary	-	-	-
+decl	function:stdlib.json/number-integer-text?	function	stdlib/json.tl	1072	1	ordinary	-	-	-
+decl	function:stdlib.json/number-owned->i64	function	stdlib/json.tl	1142	1	ordinary	-	-	-
+decl	function:stdlib.json/number-owned->u64	function	stdlib/json.tl	1162	1	ordinary	-	-	-
+decl	function:stdlib.json/number-shape	function	stdlib/json.tl	976	1	ordinary	-	-	-
+decl	function:stdlib.json/number-text-result->json	function	stdlib/json.tl	1271	1	ordinary	-	-	-
+decl	function:stdlib.json/number-validated-text	function	stdlib/json.tl	1061	1	ordinary	-	-	-
+decl	function:stdlib.json/object-get	function	stdlib/json.tl	520	1	ordinary	-	-	-
+decl	function:stdlib.json/object-get-owned	function	stdlib/json.tl	526	1	ordinary	-	-	-
+decl	function:stdlib.json/object-get-value-owned	function	stdlib/json.tl	539	1	ordinary	-	-	-
+decl	function:stdlib.json/object-get-value-owned-ref	function	stdlib/json.tl	531	1	ordinary	-	-	-
+decl	function:stdlib.json/parse	function	stdlib/json.tl	1650	1	ordinary	-	-	-
+decl	function:stdlib.json/parse-array	function	stdlib/json.tl	1527	1	ordinary	-	-	-
+decl	function:stdlib.json/parse-escape	function	stdlib/json.tl	816	1	ordinary	-	-	-
+decl	function:stdlib.json/parse-keyword	function	stdlib/json.tl	1512	1	ordinary	-	-	-
+decl	function:stdlib.json/parse-number	function	stdlib/json.tl	909	1	ordinary	-	-	-
+decl	function:stdlib.json/parse-object	function	stdlib/json.tl	1564	1	ordinary	-	-	-
+decl	function:stdlib.json/parse-string	function	stdlib/json.tl	843	1	ordinary	-	-	-
+decl	function:stdlib.json/parse-unicode-escape	function	stdlib/json.tl	770	1	ordinary	-	-	-
+decl	function:stdlib.json/parse-value	function	stdlib/json.tl	1613	1	ordinary	-	-	-
+decl	function:stdlib.json/skip-ws	function	stdlib/json.tl	304	1	ordinary	-	-	-
+decl	function:stdlib.json/space-code?	function	stdlib/json.tl	286	1	ordinary	-	-	-
+decl	function:stdlib.json/stdlib-inline-test-array	function	stdlib/json.tl	1721	1	ordinary	-	-	-
+decl	function:stdlib.json/stdlib-inline-test-assert-bool-eq	function	stdlib/json.tl	1667	1	ordinary	-	-	-
+decl	function:stdlib.json/stdlib-inline-test-assert-codepoint	function	stdlib/json.tl	1759	1	ordinary	-	-	-
+decl	function:stdlib.json/stdlib-inline-test-assert-f64-eq	function	stdlib/json.tl	1681	1	ordinary	-	-	-
+decl	function:stdlib.json/stdlib-inline-test-assert-found-number	function	stdlib/json.tl	1697	1	ordinary	-	-	-
+decl	function:stdlib.json/stdlib-inline-test-assert-i64-eq	function	stdlib/json.tl	1674	1	ordinary	-	-	-
+decl	function:stdlib.json/stdlib-inline-test-assert-json-f32-as-f64	function	stdlib/json.tl	1782	1	ordinary	-	-	-
+decl	function:stdlib.json/stdlib-inline-test-assert-json-f32-error	function	stdlib/json.tl	1803	1	ordinary	-	-	-
+decl	function:stdlib.json/stdlib-inline-test-assert-json-f64	function	stdlib/json.tl	1772	1	ordinary	-	-	-
+decl	function:stdlib.json/stdlib-inline-test-assert-json-f64-error	function	stdlib/json.tl	1795	1	ordinary	-	-	-
+decl	function:stdlib.json/stdlib-inline-test-assert-json-number-text	function	stdlib/json.tl	1811	1	ordinary	-	-	-
+decl	function:stdlib.json/stdlib-inline-test-assert-missing	function	stdlib/json.tl	1713	1	ordinary	-	-	-
+decl	function:stdlib.json/stdlib-inline-test-assert-owned-string-eq	function	stdlib/json.tl	1688	1	ordinary	-	-	-
+decl	function:stdlib.json/stdlib-inline-test-assert-parse-array-count	function	stdlib/json.tl	1860	1	ordinary	-	-	-
+decl	function:stdlib.json/stdlib-inline-test-assert-parse-error	function	stdlib/json.tl	2062	1	ordinary	-	-	-
+decl	function:stdlib.json/stdlib-inline-test-assert-parse-escape	function	stdlib/json.tl	1744	1	ordinary	-	-	-
+decl	function:stdlib.json/stdlib-inline-test-assert-parse-object-count	function	stdlib/json.tl	1878	1	ordinary	-	-	-
+decl	function:stdlib.json/stdlib-inline-test-assert-parse-string	function	stdlib/json.tl	1729	1	ordinary	-	-	-
+decl	function:stdlib.json/stdlib-inline-test-assert-parse-value-bool	function	stdlib/json.tl	1842	1	ordinary	-	-	-
+decl	function:stdlib.json/stdlib-inline-test-assert-parse-value-number	function	stdlib/json.tl	1824	1	ordinary	-	-	-
+decl	function:stdlib.json/stdlib-inline-test-assert-true	function	stdlib/json.tl	1661	1	ordinary	-	-	-
+decl	function:stdlib.json/stdlib-inline-test-char-code-at	function	stdlib/json.tl	1896	1	ordinary	-	-	-
+decl	function:stdlib.json/stdlib-inline-test-char-code-eq-at	function	stdlib/json.tl	1900	1	ordinary	-	-	-
+decl	function:stdlib.json/stdlib-inline-test-consume-digits	function	stdlib/json.tl	1948	1	ordinary	-	-	-
+decl	function:stdlib.json/stdlib-inline-test-digit-at?	function	stdlib/json.tl	1907	1	ordinary	-	-	-
+decl	function:stdlib.json/stdlib-inline-test-escape-string	function	stdlib/json.tl	1932	1	ordinary	-	-	-
+decl	function:stdlib.json/stdlib-inline-test-escaped	function	stdlib/json.tl	2047	1	ordinary	-	-	-
+decl	function:stdlib.json/stdlib-inline-test-member-list-get	function	stdlib/json.tl	1922	1	ordinary	-	-	-
+decl	function:stdlib.json/stdlib-inline-test-name	function	stdlib/json.tl	1984	1	ordinary	-	-	-
+decl	function:stdlib.json/stdlib-inline-test-nested	function	stdlib/json.tl	2019	1	ordinary	-	-	-
+decl	function:stdlib.json/stdlib-inline-test-number-f32	function	stdlib/json.tl	1960	1	ordinary	-	-	-
+decl	function:stdlib.json/stdlib-inline-test-number-f64	function	stdlib/json.tl	1956	1	ordinary	-	-	-
+decl	function:stdlib.json/stdlib-inline-test-numbers	function	stdlib/json.tl	1999	1	ordinary	-	-	-
+decl	function:stdlib.json/stdlib-inline-test-object	function	stdlib/json.tl	1725	1	ordinary	-	-	-
+decl	function:stdlib.json/stdlib-inline-test-object-get	function	stdlib/json.tl	1928	1	ordinary	-	-	-
+decl	function:stdlib.json/stdlib-inline-test-parse-array	function	stdlib/json.tl	1972	1	ordinary	-	-	-
+decl	function:stdlib.json/stdlib-inline-test-parse-escape	function	stdlib/json.tl	1940	1	ordinary	-	-	-
+decl	function:stdlib.json/stdlib-inline-test-parse-keyword	function	stdlib/json.tl	1964	1	ordinary	-	-	-
+decl	function:stdlib.json/stdlib-inline-test-parse-number	function	stdlib/json.tl	1952	1	ordinary	-	-	-
+decl	function:stdlib.json/stdlib-inline-test-parse-object	function	stdlib/json.tl	1976	1	ordinary	-	-	-
+decl	function:stdlib.json/stdlib-inline-test-parse-string	function	stdlib/json.tl	1944	1	ordinary	-	-	-
+decl	function:stdlib.json/stdlib-inline-test-parse-unicode-escape	function	stdlib/json.tl	1936	1	ordinary	-	-	-
+decl	function:stdlib.json/stdlib-inline-test-parse-value	function	stdlib/json.tl	1980	1	ordinary	-	-	-
+decl	function:stdlib.json/stdlib-inline-test-prefix-at?	function	stdlib/json.tl	1915	1	ordinary	-	-	-
+decl	function:stdlib.json/stdlib-inline-test-skip-ws	function	stdlib/json.tl	1911	1	ordinary	-	-	-
+decl	function:stdlib.json/string-prefix-at?	function	stdlib/json.tl	356	1	ordinary	-	-	-
+decl	function:stdlib.json/stringify	function	stdlib/json.tl	730	1	ordinary	-	-	-
+decl	function:stdlib.json/stringify-list	function	stdlib/json.tl	656	1	ordinary	-	-	-
+decl	function:stdlib.json/stringify-list-into	function	stdlib/json.tl	645	1	ordinary	-	-	-
+decl	function:stdlib.json/stringify-list-into-ref	function	stdlib/json.tl	625	1	ordinary	-	-	-
+decl	function:stdlib.json/stringify-list-ref	function	stdlib/json.tl	649	1	ordinary	-	-	-
+decl	function:stdlib.json/stringify-members	function	stdlib/json.tl	700	1	ordinary	-	-	-
+decl	function:stdlib.json/stringify-members-into	function	stdlib/json.tl	686	1	ordinary	-	-	-
+decl	function:stdlib.json/stringify-members-into-ref	function	stdlib/json.tl	660	1	ordinary	-	-	-
+decl	function:stdlib.json/stringify-members-ref	function	stdlib/json.tl	692	1	ordinary	-	-	-
+decl	function:stdlib.json/stringify-ref	function	stdlib/json.tl	704	1	ordinary	-	-	-
+decl	function:stdlib.json/u64->number	function	stdlib/json.tl	738	1	ordinary	-	-	-
+decl	function:stdlib.json/unicode-code-unit	function	stdlib/json.tl	750	1	ordinary	-	-	-
+decl	function:stdlib.json/unicode-escape-error	function	stdlib/json.tl	765	1	ordinary	-	-	-
+decl	function:stdlib.json/vec-to-list	function	stdlib/json.tl	171	1	ordinary	-	-	-
+decl	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/allocate-slots	function	stdlib/json.tl	72	1	ordinary	stdlib.vector/vector	allocate-slots	stdlib.vector:stdlib.vector/vector(type_enum_13_stdlibZ2ejson4_Json;syntax:sym:string_4_99_111_114_101)
+decl	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/capacity	function	stdlib/json.tl	72	1	ordinary	stdlib.vector/vector	capacity	stdlib.vector:stdlib.vector/vector(type_enum_13_stdlibZ2ejson4_Json;syntax:sym:string_4_99_111_114_101)
+decl	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/copy-range!	function	stdlib/json.tl	72	1	unsafe	stdlib.vector/vector	copy-range!	stdlib.vector:stdlib.vector/vector(type_enum_13_stdlibZ2ejson4_Json;syntax:sym:string_4_99_111_114_101)
+decl	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/grow	function	stdlib/json.tl	72	1	ordinary	stdlib.vector/vector	grow	stdlib.vector:stdlib.vector/vector(type_enum_13_stdlibZ2ejson4_Json;syntax:sym:string_4_99_111_114_101)
+decl	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/len	function	stdlib/json.tl	72	1	ordinary	stdlib.vector/vector	len	stdlib.vector:stdlib.vector/vector(type_enum_13_stdlibZ2ejson4_Json;syntax:sym:string_4_99_111_114_101)
+decl	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/new	function	stdlib/json.tl	72	1	ordinary	stdlib.vector/vector	new	stdlib.vector:stdlib.vector/vector(type_enum_13_stdlibZ2ejson4_Json;syntax:sym:string_4_99_111_114_101)
+decl	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/push-ref!	function	stdlib/json.tl	72	1	ordinary	stdlib.vector/vector	push-ref!	stdlib.vector:stdlib.vector/vector(type_enum_13_stdlibZ2ejson4_Json;syntax:sym:string_4_99_111_114_101)
+decl	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/set-ref!	function	stdlib/json.tl	72	1	ordinary	stdlib.vector/vector	set-ref!	stdlib.vector:stdlib.vector/vector(type_enum_13_stdlibZ2ejson4_Json;syntax:sym:string_4_99_111_114_101)
+decl	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/slots	function	stdlib/json.tl	72	1	ordinary	stdlib.vector/vector	slots	stdlib.vector:stdlib.vector/vector(type_enum_13_stdlibZ2ejson4_Json;syntax:sym:string_4_99_111_114_101)
+decl	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/view	function	stdlib/json.tl	72	1	ordinary	stdlib.vector/vector	view	stdlib.vector:stdlib.vector/vector(type_enum_13_stdlibZ2ejson4_Json;syntax:sym:string_4_99_111_114_101)
+decl	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/view-mut	function	stdlib/json.tl	72	1	ordinary	stdlib.vector/vector	view-mut	stdlib.vector:stdlib.vector/vector(type_enum_13_stdlibZ2ejson4_Json;syntax:sym:string_4_99_111_114_101)
+decl	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/with-capacity	function	stdlib/json.tl	72	1	ordinary	stdlib.vector/vector	with-capacity	stdlib.vector:stdlib.vector/vector(type_enum_13_stdlibZ2ejson4_Json;syntax:sym:string_4_99_111_114_101)
+decl	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/allocate-slots	function	stdlib/json.tl	73	1	ordinary	stdlib.vector/vector	allocate-slots	stdlib.vector:stdlib.vector/vector(type_struct_13_stdlibZ2ejson10_JsonMember;syntax:sym:string_4_99_111_114_101)
+decl	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/capacity	function	stdlib/json.tl	73	1	ordinary	stdlib.vector/vector	capacity	stdlib.vector:stdlib.vector/vector(type_struct_13_stdlibZ2ejson10_JsonMember;syntax:sym:string_4_99_111_114_101)
+decl	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/copy-range!	function	stdlib/json.tl	73	1	unsafe	stdlib.vector/vector	copy-range!	stdlib.vector:stdlib.vector/vector(type_struct_13_stdlibZ2ejson10_JsonMember;syntax:sym:string_4_99_111_114_101)
+decl	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/grow	function	stdlib/json.tl	73	1	ordinary	stdlib.vector/vector	grow	stdlib.vector:stdlib.vector/vector(type_struct_13_stdlibZ2ejson10_JsonMember;syntax:sym:string_4_99_111_114_101)
+decl	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/len	function	stdlib/json.tl	73	1	ordinary	stdlib.vector/vector	len	stdlib.vector:stdlib.vector/vector(type_struct_13_stdlibZ2ejson10_JsonMember;syntax:sym:string_4_99_111_114_101)
+decl	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/new	function	stdlib/json.tl	73	1	ordinary	stdlib.vector/vector	new	stdlib.vector:stdlib.vector/vector(type_struct_13_stdlibZ2ejson10_JsonMember;syntax:sym:string_4_99_111_114_101)
+decl	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/push-ref!	function	stdlib/json.tl	73	1	ordinary	stdlib.vector/vector	push-ref!	stdlib.vector:stdlib.vector/vector(type_struct_13_stdlibZ2ejson10_JsonMember;syntax:sym:string_4_99_111_114_101)
+decl	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/set-ref!	function	stdlib/json.tl	73	1	ordinary	stdlib.vector/vector	set-ref!	stdlib.vector:stdlib.vector/vector(type_struct_13_stdlibZ2ejson10_JsonMember;syntax:sym:string_4_99_111_114_101)
+decl	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/slots	function	stdlib/json.tl	73	1	ordinary	stdlib.vector/vector	slots	stdlib.vector:stdlib.vector/vector(type_struct_13_stdlibZ2ejson10_JsonMember;syntax:sym:string_4_99_111_114_101)
+decl	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/view	function	stdlib/json.tl	73	1	ordinary	stdlib.vector/vector	view	stdlib.vector:stdlib.vector/vector(type_struct_13_stdlibZ2ejson10_JsonMember;syntax:sym:string_4_99_111_114_101)
+decl	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/view-mut	function	stdlib/json.tl	73	1	ordinary	stdlib.vector/vector	view-mut	stdlib.vector:stdlib.vector/vector(type_struct_13_stdlibZ2ejson10_JsonMember;syntax:sym:string_4_99_111_114_101)
+decl	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/with-capacity	function	stdlib/json.tl	73	1	ordinary	stdlib.vector/vector	with-capacity	stdlib.vector:stdlib.vector/vector(type_struct_13_stdlibZ2ejson10_JsonMember;syntax:sym:string_4_99_111_114_101)
+decl	macro:stdlib.json/checked-live-prefix-length	macro	stdlib/json.tl	78	1	ordinary	-	-	-
+decl	macro:stdlib.json/decode-bool	macro	stdlib/json.tl	1289	1	ordinary	-	-	-
+decl	macro:stdlib.json/decode-float	macro	stdlib/json.tl	1372	1	ordinary	-	-	-
+decl	macro:stdlib.json/decode-int	macro	stdlib/json.tl	1303	1	ordinary	-	-	-
+decl	macro:stdlib.json/decode-string	macro	stdlib/json.tl	1408	1	ordinary	-	-	-
+decl	macro:stdlib.json/encode-bool	macro	stdlib/json.tl	1285	1	ordinary	-	-	-
+decl	macro:stdlib.json/encode-float	macro	stdlib/json.tl	1361	1	ordinary	-	-	-
+decl	macro:stdlib.json/encode-int	macro	stdlib/json.tl	1297	1	ordinary	-	-	-
+decl	macro:stdlib.json/encode-string	macro	stdlib/json.tl	1404	1	ordinary	-	-	-
+decl	macro:stdlib.json/expect-object	macro	stdlib/json.tl	1436	1	ordinary	-	-	-
+decl	macro:stdlib.json/extra-decls	macro	stdlib/json.tl	1503	1	ordinary	-	-	-
+decl	macro:stdlib.json/field-value	macro	stdlib/json.tl	1449	1	ordinary	-	-	-
+decl	macro:stdlib.json/object-empty	macro	stdlib/json.tl	1416	1	ordinary	-	-	-
+decl	macro:stdlib.json/object-field	macro	stdlib/json.tl	1420	1	ordinary	-	-	-
+decl	macro:stdlib.json/object-finish	macro	stdlib/json.tl	1429	1	ordinary	-	-	-
+decl	macro:stdlib.json/sequence-element	macro	stdlib/json.tl	1464	1	ordinary	-	-	-
+decl	macro:stdlib.json/sequence-element-value	macro	stdlib/json.tl	1488	1	ordinary	-	-	-
+decl	macro:stdlib.json/sequence-empty	macro	stdlib/json.tl	1460	1	ordinary	-	-	-
+decl	macro:stdlib.json/sequence-finish	macro	stdlib/json.tl	1473	1	ordinary	-	-	-
+decl	macro:stdlib.json/sequence-length	macro	stdlib/json.tl	1480	1	ordinary	-	-	-
+decl	macro:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/push!	macro	stdlib/json.tl	72	1	ordinary	stdlib.vector/vector	push!	stdlib.vector:stdlib.vector/vector(type_enum_13_stdlibZ2ejson4_Json;syntax:sym:string_4_99_111_114_101)
+decl	macro:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/set!	macro	stdlib/json.tl	72	1	ordinary	stdlib.vector/vector	set!	stdlib.vector:stdlib.vector/vector(type_enum_13_stdlibZ2ejson4_Json;syntax:sym:string_4_99_111_114_101)
+decl	macro:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/push!	macro	stdlib/json.tl	73	1	ordinary	stdlib.vector/vector	push!	stdlib.vector:stdlib.vector/vector(type_struct_13_stdlibZ2ejson10_JsonMember;syntax:sym:string_4_99_111_114_101)
+decl	macro:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/set!	macro	stdlib/json.tl	73	1	ordinary	stdlib.vector/vector	set!	stdlib.vector:stdlib.vector/vector(type_struct_13_stdlibZ2ejson10_JsonMember;syntax:sym:string_4_99_111_114_101)
+decl	struct:stdlib.json/JsonMember	struct	stdlib/json.tl	62	1	ordinary	-	-	-
+decl	struct:stdlib.json/JsonMemberSeq	struct	stdlib/json.tl	68	1	ordinary	-	-	-
+decl	struct:stdlib.json/JsonSeq	struct	stdlib/json.tl	57	1	ordinary	-	-	-
 decl	struct:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/Vec	struct	stdlib/json.tl	0	0	ordinary	stdlib.vector/vector	Vec	stdlib.vector:stdlib.vector/vector(type_enum_13_stdlibZ2ejson4_Json;syntax:sym:string_4_99_111_114_101)
 decl	struct:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/Vec	struct	stdlib/json.tl	0	0	ordinary	stdlib.vector/vector	Vec	stdlib.vector:stdlib.vector/vector(type_struct_13_stdlibZ2ejson10_JsonMember;syntax:sym:string_4_99_111_114_101)
-decl	value:stdlib.json/number-max-significant-digits	value	stdlib/json.tl	299	1	ordinary	-	-	-
+decl	value:stdlib.json/number-max-significant-digits	value	stdlib/json.tl	300	1	ordinary	-	-	-
 operation	function:stdlib.json/char-code	surface:cast
 operation	function:stdlib.json/char-code-at	surface:string-ref
 operation	function:stdlib.json/char-code-eq-at	surface:<
@@ -4376,11 +4376,11 @@ call	function:stdlib.json/escape-string	function:stdlib.text_buf/render
 call	function:stdlib.json/f32->number	function:stdlib.json/f32->number-text
 call	function:stdlib.json/f32->number	function:stdlib.json/number-text-result->json
 call	function:stdlib.json/f32->number-text	function:stdlib.format/format-f32-core
-call	function:stdlib.json/f32->number-text	function:stdlib.io/float-f32-finite?
+call	function:stdlib.json/f32->number-text	function:stdlib.math/f32-finite?
 call	function:stdlib.json/f64->number	function:stdlib.json/f64->number-text
 call	function:stdlib.json/f64->number	function:stdlib.json/number-text-result->json
 call	function:stdlib.json/f64->number-text	function:stdlib.format/format-float-core
-call	function:stdlib.json/f64->number-text	function:stdlib.io/float-f64-finite?
+call	function:stdlib.json/f64->number-text	function:stdlib.math/f64-finite?
 call	function:stdlib.json/hex-value	function:stdlib.json/char-code
 call	function:stdlib.json/i64->number	function:stdlib.string/int->string
 call	function:stdlib.json/list-concat	function:stdlib.checked_size/add
@@ -4417,10 +4417,10 @@ call	function:stdlib.json/member-vec-to-list	extern:stdlib.checked_size/size-abo
 call	function:stdlib.json/member-vec-to-list	function:stdlib.json/clone-json-member
 call	function:stdlib.json/member-vec-to-list	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/capacity
 call	function:stdlib.json/member-vec-to-list	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/len
-call	function:stdlib.json/number->f32	function:stdlib.io/float-f32-finite?
-call	function:stdlib.json/number->f32	function:stdlib.io/float-f32-zero-magnitude?
-call	function:stdlib.json/number->f32	function:stdlib.io/float-f64-zero-magnitude?
 call	function:stdlib.json/number->f32	function:stdlib.json/number->f64
+call	function:stdlib.json/number->f32	function:stdlib.math/f32-finite?
+call	function:stdlib.json/number->f32	function:stdlib.math/f32-signed-zero?
+call	function:stdlib.json/number->f32	function:stdlib.math/f64-signed-zero?
 call	function:stdlib.json/number->f64	function:stdlib.json/number-decimal-f64-result
 call	function:stdlib.json/number->f64	function:stdlib.json/number-shape
 call	function:stdlib.json/number->f64	function:stdlib.json/number-validated-text
@@ -4428,8 +4428,8 @@ call	function:stdlib.json/number->i64	function:stdlib.json/number-owned->i64
 call	function:stdlib.json/number->i64	function:stdlib.json/number-validated-text
 call	function:stdlib.json/number->u64	function:stdlib.json/number-owned->u64
 call	function:stdlib.json/number->u64	function:stdlib.json/number-validated-text
-call	function:stdlib.json/number-decimal-f64-result	function:stdlib.io/float-f64-zero-magnitude?
 call	function:stdlib.json/number-decimal-f64-result	function:stdlib.io/float-parse-f64
+call	function:stdlib.json/number-decimal-f64-result	function:stdlib.math/f64-signed-zero?
 call	function:stdlib.json/number-digit-value	function:stdlib.json/char-code
 call	function:stdlib.json/number-digits-gt-limit?	function:stdlib.json/char-code
 call	function:stdlib.json/number-i64-range?	function:stdlib.json/number-digits-gt-limit?
@@ -4643,204 +4643,204 @@ call	macro:stdlib.json/decode-float	function:stdlib.comptime/comptime-error
 call	macro:stdlib.json/decode-float	function:stdlib.comptime/string-append
 call	macro:stdlib.json/encode-float	function:stdlib.comptime/comptime-error
 call	macro:stdlib.json/encode-float	function:stdlib.comptime/string-append
-decl	enum:stdlib.json/Json	enum	stdlib/json.tl	41	1	ordinary	-	-	-
-decl	enum:stdlib.json/JsonCodepointStringResult	enum	stdlib/json.tl	224	1	ordinary	-	-	-
-decl	enum:stdlib.json/JsonLookup	enum	stdlib/json.tl	266	1	ordinary	-	-	-
-decl	enum:stdlib.json/JsonNumberF32Result	enum	stdlib/json.tl	236	1	ordinary	-	-	-
-decl	enum:stdlib.json/JsonNumberF64Result	enum	stdlib/json.tl	230	1	ordinary	-	-	-
-decl	enum:stdlib.json/JsonNumberI64Result	enum	stdlib/json.tl	242	1	ordinary	-	-	-
-decl	enum:stdlib.json/JsonNumberShapeResult	enum	stdlib/json.tl	260	1	ordinary	-	-	-
-decl	enum:stdlib.json/JsonNumberTextResult	enum	stdlib/json.tl	254	1	ordinary	-	-	-
-decl	enum:stdlib.json/JsonNumberU64Result	enum	stdlib/json.tl	248	1	ordinary	-	-	-
-decl	enum:stdlib.json/JsonParseEscapeResult	enum	stdlib/json.tl	218	1	ordinary	-	-	-
-decl	enum:stdlib.json/JsonParseResult	enum	stdlib/json.tl	200	1	ordinary	-	-	-
-decl	enum:stdlib.json/JsonParseStringResult	enum	stdlib/json.tl	212	1	ordinary	-	-	-
-decl	enum:stdlib.json/JsonParseValueResult	enum	stdlib/json.tl	206	1	ordinary	-	-	-
-decl	enum:stdlib.json/Value	enum	stdlib/json.tl	50	1	ordinary	-	-	-
-decl	function:stdlib.json/char-code	function	stdlib/json.tl	271	1	ordinary	-	-	-
-decl	function:stdlib.json/char-code-at	function	stdlib/json.tl	275	1	ordinary	-	-	-
-decl	function:stdlib.json/char-code-eq-at	function	stdlib/json.tl	279	1	ordinary	-	-	-
-decl	function:stdlib.json/clone-json	function	stdlib/json.tl	86	1	ordinary	-	-	-
-decl	function:stdlib.json/clone-json-member	function	stdlib/json.tl	96	1	ordinary	-	-	-
-decl	function:stdlib.json/clone-json-member-seq	function	stdlib/json.tl	113	1	ordinary	-	-	-
-decl	function:stdlib.json/clone-json-seq	function	stdlib/json.tl	100	1	ordinary	-	-	-
-decl	function:stdlib.json/codepoint-string	function	stdlib/json.tl	743	1	ordinary	-	-	-
-decl	function:stdlib.json/composite-item-count	function	stdlib/json.tl	321	1	ordinary	-	-	-
-decl	function:stdlib.json/consume-digits	function	stdlib/json.tl	895	1	ordinary	-	-	-
-decl	function:stdlib.json/control-escape	function	stdlib/json.tl	572	1	ordinary	-	-	-
-decl	function:stdlib.json/digit-at?	function	stdlib/json.tl	293	1	ordinary	-	-	-
-decl	function:stdlib.json/digit-code?	function	stdlib/json.tl	289	1	ordinary	-	-	-
-decl	function:stdlib.json/escape-char	function	stdlib/json.tl	586	1	ordinary	-	-	-
-decl	function:stdlib.json/escape-string	function	stdlib/json.tl	596	1	ordinary	-	-	-
-decl	function:stdlib.json/f32->number	function	stdlib/json.tl	1280	1	ordinary	-	-	-
-decl	function:stdlib.json/f32->number-text	function	stdlib/json.tl	1263	1	ordinary	-	-	-
-decl	function:stdlib.json/f64->number	function	stdlib/json.tl	1276	1	ordinary	-	-	-
-decl	function:stdlib.json/f64->number-text	function	stdlib/json.tl	1255	1	ordinary	-	-	-
-decl	function:stdlib.json/hex-digit	function	stdlib/json.tl	552	1	ordinary	-	-	-
-decl	function:stdlib.json/hex-value	function	stdlib/json.tl	542	1	ordinary	-	-	-
-decl	function:stdlib.json/i64->number	function	stdlib/json.tl	733	1	ordinary	-	-	-
-decl	function:stdlib.json/list-concat	function	stdlib/json.tl	444	1	ordinary	-	-	-
-decl	function:stdlib.json/list-cons	function	stdlib/json.tl	130	1	ordinary	-	-	-
-decl	function:stdlib.json/list-count	function	stdlib/json.tl	405	1	ordinary	-	-	-
-decl	function:stdlib.json/list-count-ref	function	stdlib/json.tl	409	1	ordinary	-	-	-
-decl	function:stdlib.json/list-empty	function	stdlib/json.tl	126	1	ordinary	-	-	-
-decl	function:stdlib.json/list-get-index	function	stdlib/json.tl	413	1	ordinary	-	-	-
-decl	function:stdlib.json/list-get-index-owned	function	stdlib/json.tl	419	1	ordinary	-	-	-
-decl	function:stdlib.json/list-rest	function	stdlib/json.tl	427	1	ordinary	-	-	-
-decl	function:stdlib.json/list-reverse	function	stdlib/json.tl	379	1	ordinary	-	-	-
-decl	function:stdlib.json/member-cons	function	stdlib/json.tl	152	1	ordinary	-	-	-
-decl	function:stdlib.json/member-list-count	function	stdlib/json.tl	466	1	ordinary	-	-	-
-decl	function:stdlib.json/member-list-count-ref	function	stdlib/json.tl	470	1	ordinary	-	-	-
-decl	function:stdlib.json/member-list-empty	function	stdlib/json.tl	148	1	ordinary	-	-	-
-decl	function:stdlib.json/member-list-get	function	stdlib/json.tl	474	1	ordinary	-	-	-
-decl	function:stdlib.json/member-list-get-owned	function	stdlib/json.tl	478	1	ordinary	-	-	-
-decl	function:stdlib.json/member-list-get-value-owned	function	stdlib/json.tl	484	1	ordinary	-	-	-
-decl	function:stdlib.json/member-list-reverse	function	stdlib/json.tl	392	1	ordinary	-	-	-
-decl	function:stdlib.json/member-vec-to-list	function	stdlib/json.tl	184	1	ordinary	-	-	-
-decl	function:stdlib.json/number->f32	function	stdlib/json.tl	1240	1	ordinary	-	-	-
-decl	function:stdlib.json/number->f64	function	stdlib/json.tl	1226	1	ordinary	-	-	-
-decl	function:stdlib.json/number->i64	function	stdlib/json.tl	1152	1	ordinary	-	-	-
-decl	function:stdlib.json/number->u64	function	stdlib/json.tl	1191	1	ordinary	-	-	-
-decl	function:stdlib.json/number-decimal-f64-result	function	stdlib/json.tl	1197	1	ordinary	-	-	-
-decl	function:stdlib.json/number-digit-value	function	stdlib/json.tl	967	1	ordinary	-	-	-
-decl	function:stdlib.json/number-digits-gt-limit?	function	stdlib/json.tl	1096	1	ordinary	-	-	-
-decl	function:stdlib.json/number-exponent-code?	function	stdlib/json.tl	971	1	ordinary	-	-	-
-decl	function:stdlib.json/number-i64-range?	function	stdlib/json.tl	1126	1	ordinary	-	-	-
-decl	function:stdlib.json/number-integer-text?	function	stdlib/json.tl	1071	1	ordinary	-	-	-
-decl	function:stdlib.json/number-owned->i64	function	stdlib/json.tl	1141	1	ordinary	-	-	-
-decl	function:stdlib.json/number-owned->u64	function	stdlib/json.tl	1161	1	ordinary	-	-	-
-decl	function:stdlib.json/number-shape	function	stdlib/json.tl	975	1	ordinary	-	-	-
-decl	function:stdlib.json/number-text-result->json	function	stdlib/json.tl	1270	1	ordinary	-	-	-
-decl	function:stdlib.json/number-validated-text	function	stdlib/json.tl	1060	1	ordinary	-	-	-
-decl	function:stdlib.json/object-get	function	stdlib/json.tl	519	1	ordinary	-	-	-
-decl	function:stdlib.json/object-get-owned	function	stdlib/json.tl	525	1	ordinary	-	-	-
-decl	function:stdlib.json/object-get-value-owned	function	stdlib/json.tl	538	1	ordinary	-	-	-
-decl	function:stdlib.json/object-get-value-owned-ref	function	stdlib/json.tl	530	1	ordinary	-	-	-
-decl	function:stdlib.json/parse	function	stdlib/json.tl	1649	1	ordinary	-	-	-
-decl	function:stdlib.json/parse-array	function	stdlib/json.tl	1526	1	ordinary	-	-	-
-decl	function:stdlib.json/parse-escape	function	stdlib/json.tl	815	1	ordinary	-	-	-
-decl	function:stdlib.json/parse-keyword	function	stdlib/json.tl	1511	1	ordinary	-	-	-
-decl	function:stdlib.json/parse-number	function	stdlib/json.tl	908	1	ordinary	-	-	-
-decl	function:stdlib.json/parse-object	function	stdlib/json.tl	1563	1	ordinary	-	-	-
-decl	function:stdlib.json/parse-string	function	stdlib/json.tl	842	1	ordinary	-	-	-
-decl	function:stdlib.json/parse-unicode-escape	function	stdlib/json.tl	769	1	ordinary	-	-	-
-decl	function:stdlib.json/parse-value	function	stdlib/json.tl	1612	1	ordinary	-	-	-
-decl	function:stdlib.json/skip-ws	function	stdlib/json.tl	303	1	ordinary	-	-	-
-decl	function:stdlib.json/space-code?	function	stdlib/json.tl	285	1	ordinary	-	-	-
-decl	function:stdlib.json/stdlib-inline-test-array	function	stdlib/json.tl	1720	1	ordinary	-	-	-
-decl	function:stdlib.json/stdlib-inline-test-assert-bool-eq	function	stdlib/json.tl	1666	1	ordinary	-	-	-
-decl	function:stdlib.json/stdlib-inline-test-assert-codepoint	function	stdlib/json.tl	1758	1	ordinary	-	-	-
-decl	function:stdlib.json/stdlib-inline-test-assert-f64-eq	function	stdlib/json.tl	1680	1	ordinary	-	-	-
-decl	function:stdlib.json/stdlib-inline-test-assert-found-number	function	stdlib/json.tl	1696	1	ordinary	-	-	-
-decl	function:stdlib.json/stdlib-inline-test-assert-i64-eq	function	stdlib/json.tl	1673	1	ordinary	-	-	-
-decl	function:stdlib.json/stdlib-inline-test-assert-json-f32-as-f64	function	stdlib/json.tl	1781	1	ordinary	-	-	-
-decl	function:stdlib.json/stdlib-inline-test-assert-json-f32-error	function	stdlib/json.tl	1802	1	ordinary	-	-	-
-decl	function:stdlib.json/stdlib-inline-test-assert-json-f64	function	stdlib/json.tl	1771	1	ordinary	-	-	-
-decl	function:stdlib.json/stdlib-inline-test-assert-json-f64-error	function	stdlib/json.tl	1794	1	ordinary	-	-	-
-decl	function:stdlib.json/stdlib-inline-test-assert-json-number-text	function	stdlib/json.tl	1810	1	ordinary	-	-	-
-decl	function:stdlib.json/stdlib-inline-test-assert-missing	function	stdlib/json.tl	1712	1	ordinary	-	-	-
-decl	function:stdlib.json/stdlib-inline-test-assert-owned-string-eq	function	stdlib/json.tl	1687	1	ordinary	-	-	-
-decl	function:stdlib.json/stdlib-inline-test-assert-parse-array-count	function	stdlib/json.tl	1859	1	ordinary	-	-	-
-decl	function:stdlib.json/stdlib-inline-test-assert-parse-error	function	stdlib/json.tl	2061	1	ordinary	-	-	-
-decl	function:stdlib.json/stdlib-inline-test-assert-parse-escape	function	stdlib/json.tl	1743	1	ordinary	-	-	-
-decl	function:stdlib.json/stdlib-inline-test-assert-parse-object-count	function	stdlib/json.tl	1877	1	ordinary	-	-	-
-decl	function:stdlib.json/stdlib-inline-test-assert-parse-string	function	stdlib/json.tl	1728	1	ordinary	-	-	-
-decl	function:stdlib.json/stdlib-inline-test-assert-parse-value-bool	function	stdlib/json.tl	1841	1	ordinary	-	-	-
-decl	function:stdlib.json/stdlib-inline-test-assert-parse-value-number	function	stdlib/json.tl	1823	1	ordinary	-	-	-
-decl	function:stdlib.json/stdlib-inline-test-assert-true	function	stdlib/json.tl	1660	1	ordinary	-	-	-
-decl	function:stdlib.json/stdlib-inline-test-char-code-at	function	stdlib/json.tl	1895	1	ordinary	-	-	-
-decl	function:stdlib.json/stdlib-inline-test-char-code-eq-at	function	stdlib/json.tl	1899	1	ordinary	-	-	-
-decl	function:stdlib.json/stdlib-inline-test-consume-digits	function	stdlib/json.tl	1947	1	ordinary	-	-	-
-decl	function:stdlib.json/stdlib-inline-test-digit-at?	function	stdlib/json.tl	1906	1	ordinary	-	-	-
-decl	function:stdlib.json/stdlib-inline-test-escape-string	function	stdlib/json.tl	1931	1	ordinary	-	-	-
-decl	function:stdlib.json/stdlib-inline-test-escaped	function	stdlib/json.tl	2046	1	ordinary	-	-	-
-decl	function:stdlib.json/stdlib-inline-test-member-list-get	function	stdlib/json.tl	1921	1	ordinary	-	-	-
-decl	function:stdlib.json/stdlib-inline-test-name	function	stdlib/json.tl	1983	1	ordinary	-	-	-
-decl	function:stdlib.json/stdlib-inline-test-nested	function	stdlib/json.tl	2018	1	ordinary	-	-	-
-decl	function:stdlib.json/stdlib-inline-test-number-f32	function	stdlib/json.tl	1959	1	ordinary	-	-	-
-decl	function:stdlib.json/stdlib-inline-test-number-f64	function	stdlib/json.tl	1955	1	ordinary	-	-	-
-decl	function:stdlib.json/stdlib-inline-test-numbers	function	stdlib/json.tl	1998	1	ordinary	-	-	-
-decl	function:stdlib.json/stdlib-inline-test-object	function	stdlib/json.tl	1724	1	ordinary	-	-	-
-decl	function:stdlib.json/stdlib-inline-test-object-get	function	stdlib/json.tl	1927	1	ordinary	-	-	-
-decl	function:stdlib.json/stdlib-inline-test-parse-array	function	stdlib/json.tl	1971	1	ordinary	-	-	-
-decl	function:stdlib.json/stdlib-inline-test-parse-escape	function	stdlib/json.tl	1939	1	ordinary	-	-	-
-decl	function:stdlib.json/stdlib-inline-test-parse-keyword	function	stdlib/json.tl	1963	1	ordinary	-	-	-
-decl	function:stdlib.json/stdlib-inline-test-parse-number	function	stdlib/json.tl	1951	1	ordinary	-	-	-
-decl	function:stdlib.json/stdlib-inline-test-parse-object	function	stdlib/json.tl	1975	1	ordinary	-	-	-
-decl	function:stdlib.json/stdlib-inline-test-parse-string	function	stdlib/json.tl	1943	1	ordinary	-	-	-
-decl	function:stdlib.json/stdlib-inline-test-parse-unicode-escape	function	stdlib/json.tl	1935	1	ordinary	-	-	-
-decl	function:stdlib.json/stdlib-inline-test-parse-value	function	stdlib/json.tl	1979	1	ordinary	-	-	-
-decl	function:stdlib.json/stdlib-inline-test-prefix-at?	function	stdlib/json.tl	1914	1	ordinary	-	-	-
-decl	function:stdlib.json/stdlib-inline-test-skip-ws	function	stdlib/json.tl	1910	1	ordinary	-	-	-
-decl	function:stdlib.json/string-prefix-at?	function	stdlib/json.tl	355	1	ordinary	-	-	-
-decl	function:stdlib.json/stringify	function	stdlib/json.tl	729	1	ordinary	-	-	-
-decl	function:stdlib.json/stringify-list	function	stdlib/json.tl	655	1	ordinary	-	-	-
-decl	function:stdlib.json/stringify-list-into	function	stdlib/json.tl	644	1	ordinary	-	-	-
-decl	function:stdlib.json/stringify-list-into-ref	function	stdlib/json.tl	624	1	ordinary	-	-	-
-decl	function:stdlib.json/stringify-list-ref	function	stdlib/json.tl	648	1	ordinary	-	-	-
-decl	function:stdlib.json/stringify-members	function	stdlib/json.tl	699	1	ordinary	-	-	-
-decl	function:stdlib.json/stringify-members-into	function	stdlib/json.tl	685	1	ordinary	-	-	-
-decl	function:stdlib.json/stringify-members-into-ref	function	stdlib/json.tl	659	1	ordinary	-	-	-
-decl	function:stdlib.json/stringify-members-ref	function	stdlib/json.tl	691	1	ordinary	-	-	-
-decl	function:stdlib.json/stringify-ref	function	stdlib/json.tl	703	1	ordinary	-	-	-
-decl	function:stdlib.json/u64->number	function	stdlib/json.tl	737	1	ordinary	-	-	-
-decl	function:stdlib.json/unicode-code-unit	function	stdlib/json.tl	749	1	ordinary	-	-	-
-decl	function:stdlib.json/unicode-escape-error	function	stdlib/json.tl	764	1	ordinary	-	-	-
-decl	function:stdlib.json/vec-to-list	function	stdlib/json.tl	170	1	ordinary	-	-	-
-decl	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/allocate-slots	function	stdlib/json.tl	71	1	ordinary	stdlib.vector/vector	allocate-slots	stdlib.vector:stdlib.vector/vector(type_enum_13_stdlibZ2ejson4_Json;syntax:sym:string_4_99_111_114_101)
-decl	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/capacity	function	stdlib/json.tl	71	1	ordinary	stdlib.vector/vector	capacity	stdlib.vector:stdlib.vector/vector(type_enum_13_stdlibZ2ejson4_Json;syntax:sym:string_4_99_111_114_101)
-decl	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/copy-range!	function	stdlib/json.tl	71	1	unsafe	stdlib.vector/vector	copy-range!	stdlib.vector:stdlib.vector/vector(type_enum_13_stdlibZ2ejson4_Json;syntax:sym:string_4_99_111_114_101)
-decl	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/grow	function	stdlib/json.tl	71	1	ordinary	stdlib.vector/vector	grow	stdlib.vector:stdlib.vector/vector(type_enum_13_stdlibZ2ejson4_Json;syntax:sym:string_4_99_111_114_101)
-decl	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/len	function	stdlib/json.tl	71	1	ordinary	stdlib.vector/vector	len	stdlib.vector:stdlib.vector/vector(type_enum_13_stdlibZ2ejson4_Json;syntax:sym:string_4_99_111_114_101)
-decl	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/new	function	stdlib/json.tl	71	1	ordinary	stdlib.vector/vector	new	stdlib.vector:stdlib.vector/vector(type_enum_13_stdlibZ2ejson4_Json;syntax:sym:string_4_99_111_114_101)
-decl	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/push-ref!	function	stdlib/json.tl	71	1	ordinary	stdlib.vector/vector	push-ref!	stdlib.vector:stdlib.vector/vector(type_enum_13_stdlibZ2ejson4_Json;syntax:sym:string_4_99_111_114_101)
-decl	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/set-ref!	function	stdlib/json.tl	71	1	ordinary	stdlib.vector/vector	set-ref!	stdlib.vector:stdlib.vector/vector(type_enum_13_stdlibZ2ejson4_Json;syntax:sym:string_4_99_111_114_101)
-decl	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/slots	function	stdlib/json.tl	71	1	ordinary	stdlib.vector/vector	slots	stdlib.vector:stdlib.vector/vector(type_enum_13_stdlibZ2ejson4_Json;syntax:sym:string_4_99_111_114_101)
-decl	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/view	function	stdlib/json.tl	71	1	ordinary	stdlib.vector/vector	view	stdlib.vector:stdlib.vector/vector(type_enum_13_stdlibZ2ejson4_Json;syntax:sym:string_4_99_111_114_101)
-decl	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/view-mut	function	stdlib/json.tl	71	1	ordinary	stdlib.vector/vector	view-mut	stdlib.vector:stdlib.vector/vector(type_enum_13_stdlibZ2ejson4_Json;syntax:sym:string_4_99_111_114_101)
-decl	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/with-capacity	function	stdlib/json.tl	71	1	ordinary	stdlib.vector/vector	with-capacity	stdlib.vector:stdlib.vector/vector(type_enum_13_stdlibZ2ejson4_Json;syntax:sym:string_4_99_111_114_101)
-decl	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/allocate-slots	function	stdlib/json.tl	72	1	ordinary	stdlib.vector/vector	allocate-slots	stdlib.vector:stdlib.vector/vector(type_struct_13_stdlibZ2ejson10_JsonMember;syntax:sym:string_4_99_111_114_101)
-decl	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/capacity	function	stdlib/json.tl	72	1	ordinary	stdlib.vector/vector	capacity	stdlib.vector:stdlib.vector/vector(type_struct_13_stdlibZ2ejson10_JsonMember;syntax:sym:string_4_99_111_114_101)
-decl	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/copy-range!	function	stdlib/json.tl	72	1	unsafe	stdlib.vector/vector	copy-range!	stdlib.vector:stdlib.vector/vector(type_struct_13_stdlibZ2ejson10_JsonMember;syntax:sym:string_4_99_111_114_101)
-decl	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/grow	function	stdlib/json.tl	72	1	ordinary	stdlib.vector/vector	grow	stdlib.vector:stdlib.vector/vector(type_struct_13_stdlibZ2ejson10_JsonMember;syntax:sym:string_4_99_111_114_101)
-decl	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/len	function	stdlib/json.tl	72	1	ordinary	stdlib.vector/vector	len	stdlib.vector:stdlib.vector/vector(type_struct_13_stdlibZ2ejson10_JsonMember;syntax:sym:string_4_99_111_114_101)
-decl	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/new	function	stdlib/json.tl	72	1	ordinary	stdlib.vector/vector	new	stdlib.vector:stdlib.vector/vector(type_struct_13_stdlibZ2ejson10_JsonMember;syntax:sym:string_4_99_111_114_101)
-decl	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/push-ref!	function	stdlib/json.tl	72	1	ordinary	stdlib.vector/vector	push-ref!	stdlib.vector:stdlib.vector/vector(type_struct_13_stdlibZ2ejson10_JsonMember;syntax:sym:string_4_99_111_114_101)
-decl	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/set-ref!	function	stdlib/json.tl	72	1	ordinary	stdlib.vector/vector	set-ref!	stdlib.vector:stdlib.vector/vector(type_struct_13_stdlibZ2ejson10_JsonMember;syntax:sym:string_4_99_111_114_101)
-decl	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/slots	function	stdlib/json.tl	72	1	ordinary	stdlib.vector/vector	slots	stdlib.vector:stdlib.vector/vector(type_struct_13_stdlibZ2ejson10_JsonMember;syntax:sym:string_4_99_111_114_101)
-decl	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/view	function	stdlib/json.tl	72	1	ordinary	stdlib.vector/vector	view	stdlib.vector:stdlib.vector/vector(type_struct_13_stdlibZ2ejson10_JsonMember;syntax:sym:string_4_99_111_114_101)
-decl	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/view-mut	function	stdlib/json.tl	72	1	ordinary	stdlib.vector/vector	view-mut	stdlib.vector:stdlib.vector/vector(type_struct_13_stdlibZ2ejson10_JsonMember;syntax:sym:string_4_99_111_114_101)
-decl	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/with-capacity	function	stdlib/json.tl	72	1	ordinary	stdlib.vector/vector	with-capacity	stdlib.vector:stdlib.vector/vector(type_struct_13_stdlibZ2ejson10_JsonMember;syntax:sym:string_4_99_111_114_101)
-decl	macro:stdlib.json/checked-live-prefix-length	macro	stdlib/json.tl	77	1	ordinary	-	-	-
-decl	macro:stdlib.json/decode-bool	macro	stdlib/json.tl	1288	1	ordinary	-	-	-
-decl	macro:stdlib.json/decode-float	macro	stdlib/json.tl	1371	1	ordinary	-	-	-
-decl	macro:stdlib.json/decode-int	macro	stdlib/json.tl	1302	1	ordinary	-	-	-
-decl	macro:stdlib.json/decode-string	macro	stdlib/json.tl	1407	1	ordinary	-	-	-
-decl	macro:stdlib.json/encode-bool	macro	stdlib/json.tl	1284	1	ordinary	-	-	-
-decl	macro:stdlib.json/encode-float	macro	stdlib/json.tl	1360	1	ordinary	-	-	-
-decl	macro:stdlib.json/encode-int	macro	stdlib/json.tl	1296	1	ordinary	-	-	-
-decl	macro:stdlib.json/encode-string	macro	stdlib/json.tl	1403	1	ordinary	-	-	-
-decl	macro:stdlib.json/expect-object	macro	stdlib/json.tl	1435	1	ordinary	-	-	-
-decl	macro:stdlib.json/extra-decls	macro	stdlib/json.tl	1502	1	ordinary	-	-	-
-decl	macro:stdlib.json/field-value	macro	stdlib/json.tl	1448	1	ordinary	-	-	-
-decl	macro:stdlib.json/object-empty	macro	stdlib/json.tl	1415	1	ordinary	-	-	-
-decl	macro:stdlib.json/object-field	macro	stdlib/json.tl	1419	1	ordinary	-	-	-
-decl	macro:stdlib.json/object-finish	macro	stdlib/json.tl	1428	1	ordinary	-	-	-
-decl	macro:stdlib.json/sequence-element	macro	stdlib/json.tl	1463	1	ordinary	-	-	-
-decl	macro:stdlib.json/sequence-element-value	macro	stdlib/json.tl	1487	1	ordinary	-	-	-
-decl	macro:stdlib.json/sequence-empty	macro	stdlib/json.tl	1459	1	ordinary	-	-	-
-decl	macro:stdlib.json/sequence-finish	macro	stdlib/json.tl	1472	1	ordinary	-	-	-
-decl	macro:stdlib.json/sequence-length	macro	stdlib/json.tl	1479	1	ordinary	-	-	-
-decl	macro:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/push!	macro	stdlib/json.tl	71	1	ordinary	stdlib.vector/vector	push!	stdlib.vector:stdlib.vector/vector(type_enum_13_stdlibZ2ejson4_Json;syntax:sym:string_4_99_111_114_101)
-decl	macro:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/set!	macro	stdlib/json.tl	71	1	ordinary	stdlib.vector/vector	set!	stdlib.vector:stdlib.vector/vector(type_enum_13_stdlibZ2ejson4_Json;syntax:sym:string_4_99_111_114_101)
-decl	macro:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/push!	macro	stdlib/json.tl	72	1	ordinary	stdlib.vector/vector	push!	stdlib.vector:stdlib.vector/vector(type_struct_13_stdlibZ2ejson10_JsonMember;syntax:sym:string_4_99_111_114_101)
-decl	macro:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/set!	macro	stdlib/json.tl	72	1	ordinary	stdlib.vector/vector	set!	stdlib.vector:stdlib.vector/vector(type_struct_13_stdlibZ2ejson10_JsonMember;syntax:sym:string_4_99_111_114_101)
-decl	struct:stdlib.json/JsonMember	struct	stdlib/json.tl	61	1	ordinary	-	-	-
-decl	struct:stdlib.json/JsonMemberSeq	struct	stdlib/json.tl	67	1	ordinary	-	-	-
-decl	struct:stdlib.json/JsonSeq	struct	stdlib/json.tl	56	1	ordinary	-	-	-
+decl	enum:stdlib.json/Json	enum	stdlib/json.tl	42	1	ordinary	-	-	-
+decl	enum:stdlib.json/JsonCodepointStringResult	enum	stdlib/json.tl	225	1	ordinary	-	-	-
+decl	enum:stdlib.json/JsonLookup	enum	stdlib/json.tl	267	1	ordinary	-	-	-
+decl	enum:stdlib.json/JsonNumberF32Result	enum	stdlib/json.tl	237	1	ordinary	-	-	-
+decl	enum:stdlib.json/JsonNumberF64Result	enum	stdlib/json.tl	231	1	ordinary	-	-	-
+decl	enum:stdlib.json/JsonNumberI64Result	enum	stdlib/json.tl	243	1	ordinary	-	-	-
+decl	enum:stdlib.json/JsonNumberShapeResult	enum	stdlib/json.tl	261	1	ordinary	-	-	-
+decl	enum:stdlib.json/JsonNumberTextResult	enum	stdlib/json.tl	255	1	ordinary	-	-	-
+decl	enum:stdlib.json/JsonNumberU64Result	enum	stdlib/json.tl	249	1	ordinary	-	-	-
+decl	enum:stdlib.json/JsonParseEscapeResult	enum	stdlib/json.tl	219	1	ordinary	-	-	-
+decl	enum:stdlib.json/JsonParseResult	enum	stdlib/json.tl	201	1	ordinary	-	-	-
+decl	enum:stdlib.json/JsonParseStringResult	enum	stdlib/json.tl	213	1	ordinary	-	-	-
+decl	enum:stdlib.json/JsonParseValueResult	enum	stdlib/json.tl	207	1	ordinary	-	-	-
+decl	enum:stdlib.json/Value	enum	stdlib/json.tl	51	1	ordinary	-	-	-
+decl	function:stdlib.json/char-code	function	stdlib/json.tl	272	1	ordinary	-	-	-
+decl	function:stdlib.json/char-code-at	function	stdlib/json.tl	276	1	ordinary	-	-	-
+decl	function:stdlib.json/char-code-eq-at	function	stdlib/json.tl	280	1	ordinary	-	-	-
+decl	function:stdlib.json/clone-json	function	stdlib/json.tl	87	1	ordinary	-	-	-
+decl	function:stdlib.json/clone-json-member	function	stdlib/json.tl	97	1	ordinary	-	-	-
+decl	function:stdlib.json/clone-json-member-seq	function	stdlib/json.tl	114	1	ordinary	-	-	-
+decl	function:stdlib.json/clone-json-seq	function	stdlib/json.tl	101	1	ordinary	-	-	-
+decl	function:stdlib.json/codepoint-string	function	stdlib/json.tl	744	1	ordinary	-	-	-
+decl	function:stdlib.json/composite-item-count	function	stdlib/json.tl	322	1	ordinary	-	-	-
+decl	function:stdlib.json/consume-digits	function	stdlib/json.tl	896	1	ordinary	-	-	-
+decl	function:stdlib.json/control-escape	function	stdlib/json.tl	573	1	ordinary	-	-	-
+decl	function:stdlib.json/digit-at?	function	stdlib/json.tl	294	1	ordinary	-	-	-
+decl	function:stdlib.json/digit-code?	function	stdlib/json.tl	290	1	ordinary	-	-	-
+decl	function:stdlib.json/escape-char	function	stdlib/json.tl	587	1	ordinary	-	-	-
+decl	function:stdlib.json/escape-string	function	stdlib/json.tl	597	1	ordinary	-	-	-
+decl	function:stdlib.json/f32->number	function	stdlib/json.tl	1281	1	ordinary	-	-	-
+decl	function:stdlib.json/f32->number-text	function	stdlib/json.tl	1264	1	ordinary	-	-	-
+decl	function:stdlib.json/f64->number	function	stdlib/json.tl	1277	1	ordinary	-	-	-
+decl	function:stdlib.json/f64->number-text	function	stdlib/json.tl	1256	1	ordinary	-	-	-
+decl	function:stdlib.json/hex-digit	function	stdlib/json.tl	553	1	ordinary	-	-	-
+decl	function:stdlib.json/hex-value	function	stdlib/json.tl	543	1	ordinary	-	-	-
+decl	function:stdlib.json/i64->number	function	stdlib/json.tl	734	1	ordinary	-	-	-
+decl	function:stdlib.json/list-concat	function	stdlib/json.tl	445	1	ordinary	-	-	-
+decl	function:stdlib.json/list-cons	function	stdlib/json.tl	131	1	ordinary	-	-	-
+decl	function:stdlib.json/list-count	function	stdlib/json.tl	406	1	ordinary	-	-	-
+decl	function:stdlib.json/list-count-ref	function	stdlib/json.tl	410	1	ordinary	-	-	-
+decl	function:stdlib.json/list-empty	function	stdlib/json.tl	127	1	ordinary	-	-	-
+decl	function:stdlib.json/list-get-index	function	stdlib/json.tl	414	1	ordinary	-	-	-
+decl	function:stdlib.json/list-get-index-owned	function	stdlib/json.tl	420	1	ordinary	-	-	-
+decl	function:stdlib.json/list-rest	function	stdlib/json.tl	428	1	ordinary	-	-	-
+decl	function:stdlib.json/list-reverse	function	stdlib/json.tl	380	1	ordinary	-	-	-
+decl	function:stdlib.json/member-cons	function	stdlib/json.tl	153	1	ordinary	-	-	-
+decl	function:stdlib.json/member-list-count	function	stdlib/json.tl	467	1	ordinary	-	-	-
+decl	function:stdlib.json/member-list-count-ref	function	stdlib/json.tl	471	1	ordinary	-	-	-
+decl	function:stdlib.json/member-list-empty	function	stdlib/json.tl	149	1	ordinary	-	-	-
+decl	function:stdlib.json/member-list-get	function	stdlib/json.tl	475	1	ordinary	-	-	-
+decl	function:stdlib.json/member-list-get-owned	function	stdlib/json.tl	479	1	ordinary	-	-	-
+decl	function:stdlib.json/member-list-get-value-owned	function	stdlib/json.tl	485	1	ordinary	-	-	-
+decl	function:stdlib.json/member-list-reverse	function	stdlib/json.tl	393	1	ordinary	-	-	-
+decl	function:stdlib.json/member-vec-to-list	function	stdlib/json.tl	185	1	ordinary	-	-	-
+decl	function:stdlib.json/number->f32	function	stdlib/json.tl	1241	1	ordinary	-	-	-
+decl	function:stdlib.json/number->f64	function	stdlib/json.tl	1227	1	ordinary	-	-	-
+decl	function:stdlib.json/number->i64	function	stdlib/json.tl	1153	1	ordinary	-	-	-
+decl	function:stdlib.json/number->u64	function	stdlib/json.tl	1192	1	ordinary	-	-	-
+decl	function:stdlib.json/number-decimal-f64-result	function	stdlib/json.tl	1198	1	ordinary	-	-	-
+decl	function:stdlib.json/number-digit-value	function	stdlib/json.tl	968	1	ordinary	-	-	-
+decl	function:stdlib.json/number-digits-gt-limit?	function	stdlib/json.tl	1097	1	ordinary	-	-	-
+decl	function:stdlib.json/number-exponent-code?	function	stdlib/json.tl	972	1	ordinary	-	-	-
+decl	function:stdlib.json/number-i64-range?	function	stdlib/json.tl	1127	1	ordinary	-	-	-
+decl	function:stdlib.json/number-integer-text?	function	stdlib/json.tl	1072	1	ordinary	-	-	-
+decl	function:stdlib.json/number-owned->i64	function	stdlib/json.tl	1142	1	ordinary	-	-	-
+decl	function:stdlib.json/number-owned->u64	function	stdlib/json.tl	1162	1	ordinary	-	-	-
+decl	function:stdlib.json/number-shape	function	stdlib/json.tl	976	1	ordinary	-	-	-
+decl	function:stdlib.json/number-text-result->json	function	stdlib/json.tl	1271	1	ordinary	-	-	-
+decl	function:stdlib.json/number-validated-text	function	stdlib/json.tl	1061	1	ordinary	-	-	-
+decl	function:stdlib.json/object-get	function	stdlib/json.tl	520	1	ordinary	-	-	-
+decl	function:stdlib.json/object-get-owned	function	stdlib/json.tl	526	1	ordinary	-	-	-
+decl	function:stdlib.json/object-get-value-owned	function	stdlib/json.tl	539	1	ordinary	-	-	-
+decl	function:stdlib.json/object-get-value-owned-ref	function	stdlib/json.tl	531	1	ordinary	-	-	-
+decl	function:stdlib.json/parse	function	stdlib/json.tl	1650	1	ordinary	-	-	-
+decl	function:stdlib.json/parse-array	function	stdlib/json.tl	1527	1	ordinary	-	-	-
+decl	function:stdlib.json/parse-escape	function	stdlib/json.tl	816	1	ordinary	-	-	-
+decl	function:stdlib.json/parse-keyword	function	stdlib/json.tl	1512	1	ordinary	-	-	-
+decl	function:stdlib.json/parse-number	function	stdlib/json.tl	909	1	ordinary	-	-	-
+decl	function:stdlib.json/parse-object	function	stdlib/json.tl	1564	1	ordinary	-	-	-
+decl	function:stdlib.json/parse-string	function	stdlib/json.tl	843	1	ordinary	-	-	-
+decl	function:stdlib.json/parse-unicode-escape	function	stdlib/json.tl	770	1	ordinary	-	-	-
+decl	function:stdlib.json/parse-value	function	stdlib/json.tl	1613	1	ordinary	-	-	-
+decl	function:stdlib.json/skip-ws	function	stdlib/json.tl	304	1	ordinary	-	-	-
+decl	function:stdlib.json/space-code?	function	stdlib/json.tl	286	1	ordinary	-	-	-
+decl	function:stdlib.json/stdlib-inline-test-array	function	stdlib/json.tl	1721	1	ordinary	-	-	-
+decl	function:stdlib.json/stdlib-inline-test-assert-bool-eq	function	stdlib/json.tl	1667	1	ordinary	-	-	-
+decl	function:stdlib.json/stdlib-inline-test-assert-codepoint	function	stdlib/json.tl	1759	1	ordinary	-	-	-
+decl	function:stdlib.json/stdlib-inline-test-assert-f64-eq	function	stdlib/json.tl	1681	1	ordinary	-	-	-
+decl	function:stdlib.json/stdlib-inline-test-assert-found-number	function	stdlib/json.tl	1697	1	ordinary	-	-	-
+decl	function:stdlib.json/stdlib-inline-test-assert-i64-eq	function	stdlib/json.tl	1674	1	ordinary	-	-	-
+decl	function:stdlib.json/stdlib-inline-test-assert-json-f32-as-f64	function	stdlib/json.tl	1782	1	ordinary	-	-	-
+decl	function:stdlib.json/stdlib-inline-test-assert-json-f32-error	function	stdlib/json.tl	1803	1	ordinary	-	-	-
+decl	function:stdlib.json/stdlib-inline-test-assert-json-f64	function	stdlib/json.tl	1772	1	ordinary	-	-	-
+decl	function:stdlib.json/stdlib-inline-test-assert-json-f64-error	function	stdlib/json.tl	1795	1	ordinary	-	-	-
+decl	function:stdlib.json/stdlib-inline-test-assert-json-number-text	function	stdlib/json.tl	1811	1	ordinary	-	-	-
+decl	function:stdlib.json/stdlib-inline-test-assert-missing	function	stdlib/json.tl	1713	1	ordinary	-	-	-
+decl	function:stdlib.json/stdlib-inline-test-assert-owned-string-eq	function	stdlib/json.tl	1688	1	ordinary	-	-	-
+decl	function:stdlib.json/stdlib-inline-test-assert-parse-array-count	function	stdlib/json.tl	1860	1	ordinary	-	-	-
+decl	function:stdlib.json/stdlib-inline-test-assert-parse-error	function	stdlib/json.tl	2062	1	ordinary	-	-	-
+decl	function:stdlib.json/stdlib-inline-test-assert-parse-escape	function	stdlib/json.tl	1744	1	ordinary	-	-	-
+decl	function:stdlib.json/stdlib-inline-test-assert-parse-object-count	function	stdlib/json.tl	1878	1	ordinary	-	-	-
+decl	function:stdlib.json/stdlib-inline-test-assert-parse-string	function	stdlib/json.tl	1729	1	ordinary	-	-	-
+decl	function:stdlib.json/stdlib-inline-test-assert-parse-value-bool	function	stdlib/json.tl	1842	1	ordinary	-	-	-
+decl	function:stdlib.json/stdlib-inline-test-assert-parse-value-number	function	stdlib/json.tl	1824	1	ordinary	-	-	-
+decl	function:stdlib.json/stdlib-inline-test-assert-true	function	stdlib/json.tl	1661	1	ordinary	-	-	-
+decl	function:stdlib.json/stdlib-inline-test-char-code-at	function	stdlib/json.tl	1896	1	ordinary	-	-	-
+decl	function:stdlib.json/stdlib-inline-test-char-code-eq-at	function	stdlib/json.tl	1900	1	ordinary	-	-	-
+decl	function:stdlib.json/stdlib-inline-test-consume-digits	function	stdlib/json.tl	1948	1	ordinary	-	-	-
+decl	function:stdlib.json/stdlib-inline-test-digit-at?	function	stdlib/json.tl	1907	1	ordinary	-	-	-
+decl	function:stdlib.json/stdlib-inline-test-escape-string	function	stdlib/json.tl	1932	1	ordinary	-	-	-
+decl	function:stdlib.json/stdlib-inline-test-escaped	function	stdlib/json.tl	2047	1	ordinary	-	-	-
+decl	function:stdlib.json/stdlib-inline-test-member-list-get	function	stdlib/json.tl	1922	1	ordinary	-	-	-
+decl	function:stdlib.json/stdlib-inline-test-name	function	stdlib/json.tl	1984	1	ordinary	-	-	-
+decl	function:stdlib.json/stdlib-inline-test-nested	function	stdlib/json.tl	2019	1	ordinary	-	-	-
+decl	function:stdlib.json/stdlib-inline-test-number-f32	function	stdlib/json.tl	1960	1	ordinary	-	-	-
+decl	function:stdlib.json/stdlib-inline-test-number-f64	function	stdlib/json.tl	1956	1	ordinary	-	-	-
+decl	function:stdlib.json/stdlib-inline-test-numbers	function	stdlib/json.tl	1999	1	ordinary	-	-	-
+decl	function:stdlib.json/stdlib-inline-test-object	function	stdlib/json.tl	1725	1	ordinary	-	-	-
+decl	function:stdlib.json/stdlib-inline-test-object-get	function	stdlib/json.tl	1928	1	ordinary	-	-	-
+decl	function:stdlib.json/stdlib-inline-test-parse-array	function	stdlib/json.tl	1972	1	ordinary	-	-	-
+decl	function:stdlib.json/stdlib-inline-test-parse-escape	function	stdlib/json.tl	1940	1	ordinary	-	-	-
+decl	function:stdlib.json/stdlib-inline-test-parse-keyword	function	stdlib/json.tl	1964	1	ordinary	-	-	-
+decl	function:stdlib.json/stdlib-inline-test-parse-number	function	stdlib/json.tl	1952	1	ordinary	-	-	-
+decl	function:stdlib.json/stdlib-inline-test-parse-object	function	stdlib/json.tl	1976	1	ordinary	-	-	-
+decl	function:stdlib.json/stdlib-inline-test-parse-string	function	stdlib/json.tl	1944	1	ordinary	-	-	-
+decl	function:stdlib.json/stdlib-inline-test-parse-unicode-escape	function	stdlib/json.tl	1936	1	ordinary	-	-	-
+decl	function:stdlib.json/stdlib-inline-test-parse-value	function	stdlib/json.tl	1980	1	ordinary	-	-	-
+decl	function:stdlib.json/stdlib-inline-test-prefix-at?	function	stdlib/json.tl	1915	1	ordinary	-	-	-
+decl	function:stdlib.json/stdlib-inline-test-skip-ws	function	stdlib/json.tl	1911	1	ordinary	-	-	-
+decl	function:stdlib.json/string-prefix-at?	function	stdlib/json.tl	356	1	ordinary	-	-	-
+decl	function:stdlib.json/stringify	function	stdlib/json.tl	730	1	ordinary	-	-	-
+decl	function:stdlib.json/stringify-list	function	stdlib/json.tl	656	1	ordinary	-	-	-
+decl	function:stdlib.json/stringify-list-into	function	stdlib/json.tl	645	1	ordinary	-	-	-
+decl	function:stdlib.json/stringify-list-into-ref	function	stdlib/json.tl	625	1	ordinary	-	-	-
+decl	function:stdlib.json/stringify-list-ref	function	stdlib/json.tl	649	1	ordinary	-	-	-
+decl	function:stdlib.json/stringify-members	function	stdlib/json.tl	700	1	ordinary	-	-	-
+decl	function:stdlib.json/stringify-members-into	function	stdlib/json.tl	686	1	ordinary	-	-	-
+decl	function:stdlib.json/stringify-members-into-ref	function	stdlib/json.tl	660	1	ordinary	-	-	-
+decl	function:stdlib.json/stringify-members-ref	function	stdlib/json.tl	692	1	ordinary	-	-	-
+decl	function:stdlib.json/stringify-ref	function	stdlib/json.tl	704	1	ordinary	-	-	-
+decl	function:stdlib.json/u64->number	function	stdlib/json.tl	738	1	ordinary	-	-	-
+decl	function:stdlib.json/unicode-code-unit	function	stdlib/json.tl	750	1	ordinary	-	-	-
+decl	function:stdlib.json/unicode-escape-error	function	stdlib/json.tl	765	1	ordinary	-	-	-
+decl	function:stdlib.json/vec-to-list	function	stdlib/json.tl	171	1	ordinary	-	-	-
+decl	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/allocate-slots	function	stdlib/json.tl	72	1	ordinary	stdlib.vector/vector	allocate-slots	stdlib.vector:stdlib.vector/vector(type_enum_13_stdlibZ2ejson4_Json;syntax:sym:string_4_99_111_114_101)
+decl	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/capacity	function	stdlib/json.tl	72	1	ordinary	stdlib.vector/vector	capacity	stdlib.vector:stdlib.vector/vector(type_enum_13_stdlibZ2ejson4_Json;syntax:sym:string_4_99_111_114_101)
+decl	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/copy-range!	function	stdlib/json.tl	72	1	unsafe	stdlib.vector/vector	copy-range!	stdlib.vector:stdlib.vector/vector(type_enum_13_stdlibZ2ejson4_Json;syntax:sym:string_4_99_111_114_101)
+decl	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/grow	function	stdlib/json.tl	72	1	ordinary	stdlib.vector/vector	grow	stdlib.vector:stdlib.vector/vector(type_enum_13_stdlibZ2ejson4_Json;syntax:sym:string_4_99_111_114_101)
+decl	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/len	function	stdlib/json.tl	72	1	ordinary	stdlib.vector/vector	len	stdlib.vector:stdlib.vector/vector(type_enum_13_stdlibZ2ejson4_Json;syntax:sym:string_4_99_111_114_101)
+decl	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/new	function	stdlib/json.tl	72	1	ordinary	stdlib.vector/vector	new	stdlib.vector:stdlib.vector/vector(type_enum_13_stdlibZ2ejson4_Json;syntax:sym:string_4_99_111_114_101)
+decl	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/push-ref!	function	stdlib/json.tl	72	1	ordinary	stdlib.vector/vector	push-ref!	stdlib.vector:stdlib.vector/vector(type_enum_13_stdlibZ2ejson4_Json;syntax:sym:string_4_99_111_114_101)
+decl	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/set-ref!	function	stdlib/json.tl	72	1	ordinary	stdlib.vector/vector	set-ref!	stdlib.vector:stdlib.vector/vector(type_enum_13_stdlibZ2ejson4_Json;syntax:sym:string_4_99_111_114_101)
+decl	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/slots	function	stdlib/json.tl	72	1	ordinary	stdlib.vector/vector	slots	stdlib.vector:stdlib.vector/vector(type_enum_13_stdlibZ2ejson4_Json;syntax:sym:string_4_99_111_114_101)
+decl	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/view	function	stdlib/json.tl	72	1	ordinary	stdlib.vector/vector	view	stdlib.vector:stdlib.vector/vector(type_enum_13_stdlibZ2ejson4_Json;syntax:sym:string_4_99_111_114_101)
+decl	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/view-mut	function	stdlib/json.tl	72	1	ordinary	stdlib.vector/vector	view-mut	stdlib.vector:stdlib.vector/vector(type_enum_13_stdlibZ2ejson4_Json;syntax:sym:string_4_99_111_114_101)
+decl	function:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/with-capacity	function	stdlib/json.tl	72	1	ordinary	stdlib.vector/vector	with-capacity	stdlib.vector:stdlib.vector/vector(type_enum_13_stdlibZ2ejson4_Json;syntax:sym:string_4_99_111_114_101)
+decl	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/allocate-slots	function	stdlib/json.tl	73	1	ordinary	stdlib.vector/vector	allocate-slots	stdlib.vector:stdlib.vector/vector(type_struct_13_stdlibZ2ejson10_JsonMember;syntax:sym:string_4_99_111_114_101)
+decl	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/capacity	function	stdlib/json.tl	73	1	ordinary	stdlib.vector/vector	capacity	stdlib.vector:stdlib.vector/vector(type_struct_13_stdlibZ2ejson10_JsonMember;syntax:sym:string_4_99_111_114_101)
+decl	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/copy-range!	function	stdlib/json.tl	73	1	unsafe	stdlib.vector/vector	copy-range!	stdlib.vector:stdlib.vector/vector(type_struct_13_stdlibZ2ejson10_JsonMember;syntax:sym:string_4_99_111_114_101)
+decl	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/grow	function	stdlib/json.tl	73	1	ordinary	stdlib.vector/vector	grow	stdlib.vector:stdlib.vector/vector(type_struct_13_stdlibZ2ejson10_JsonMember;syntax:sym:string_4_99_111_114_101)
+decl	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/len	function	stdlib/json.tl	73	1	ordinary	stdlib.vector/vector	len	stdlib.vector:stdlib.vector/vector(type_struct_13_stdlibZ2ejson10_JsonMember;syntax:sym:string_4_99_111_114_101)
+decl	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/new	function	stdlib/json.tl	73	1	ordinary	stdlib.vector/vector	new	stdlib.vector:stdlib.vector/vector(type_struct_13_stdlibZ2ejson10_JsonMember;syntax:sym:string_4_99_111_114_101)
+decl	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/push-ref!	function	stdlib/json.tl	73	1	ordinary	stdlib.vector/vector	push-ref!	stdlib.vector:stdlib.vector/vector(type_struct_13_stdlibZ2ejson10_JsonMember;syntax:sym:string_4_99_111_114_101)
+decl	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/set-ref!	function	stdlib/json.tl	73	1	ordinary	stdlib.vector/vector	set-ref!	stdlib.vector:stdlib.vector/vector(type_struct_13_stdlibZ2ejson10_JsonMember;syntax:sym:string_4_99_111_114_101)
+decl	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/slots	function	stdlib/json.tl	73	1	ordinary	stdlib.vector/vector	slots	stdlib.vector:stdlib.vector/vector(type_struct_13_stdlibZ2ejson10_JsonMember;syntax:sym:string_4_99_111_114_101)
+decl	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/view	function	stdlib/json.tl	73	1	ordinary	stdlib.vector/vector	view	stdlib.vector:stdlib.vector/vector(type_struct_13_stdlibZ2ejson10_JsonMember;syntax:sym:string_4_99_111_114_101)
+decl	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/view-mut	function	stdlib/json.tl	73	1	ordinary	stdlib.vector/vector	view-mut	stdlib.vector:stdlib.vector/vector(type_struct_13_stdlibZ2ejson10_JsonMember;syntax:sym:string_4_99_111_114_101)
+decl	function:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/with-capacity	function	stdlib/json.tl	73	1	ordinary	stdlib.vector/vector	with-capacity	stdlib.vector:stdlib.vector/vector(type_struct_13_stdlibZ2ejson10_JsonMember;syntax:sym:string_4_99_111_114_101)
+decl	macro:stdlib.json/checked-live-prefix-length	macro	stdlib/json.tl	78	1	ordinary	-	-	-
+decl	macro:stdlib.json/decode-bool	macro	stdlib/json.tl	1289	1	ordinary	-	-	-
+decl	macro:stdlib.json/decode-float	macro	stdlib/json.tl	1372	1	ordinary	-	-	-
+decl	macro:stdlib.json/decode-int	macro	stdlib/json.tl	1303	1	ordinary	-	-	-
+decl	macro:stdlib.json/decode-string	macro	stdlib/json.tl	1408	1	ordinary	-	-	-
+decl	macro:stdlib.json/encode-bool	macro	stdlib/json.tl	1285	1	ordinary	-	-	-
+decl	macro:stdlib.json/encode-float	macro	stdlib/json.tl	1361	1	ordinary	-	-	-
+decl	macro:stdlib.json/encode-int	macro	stdlib/json.tl	1297	1	ordinary	-	-	-
+decl	macro:stdlib.json/encode-string	macro	stdlib/json.tl	1404	1	ordinary	-	-	-
+decl	macro:stdlib.json/expect-object	macro	stdlib/json.tl	1436	1	ordinary	-	-	-
+decl	macro:stdlib.json/extra-decls	macro	stdlib/json.tl	1503	1	ordinary	-	-	-
+decl	macro:stdlib.json/field-value	macro	stdlib/json.tl	1449	1	ordinary	-	-	-
+decl	macro:stdlib.json/object-empty	macro	stdlib/json.tl	1416	1	ordinary	-	-	-
+decl	macro:stdlib.json/object-field	macro	stdlib/json.tl	1420	1	ordinary	-	-	-
+decl	macro:stdlib.json/object-finish	macro	stdlib/json.tl	1429	1	ordinary	-	-	-
+decl	macro:stdlib.json/sequence-element	macro	stdlib/json.tl	1464	1	ordinary	-	-	-
+decl	macro:stdlib.json/sequence-element-value	macro	stdlib/json.tl	1488	1	ordinary	-	-	-
+decl	macro:stdlib.json/sequence-empty	macro	stdlib/json.tl	1460	1	ordinary	-	-	-
+decl	macro:stdlib.json/sequence-finish	macro	stdlib/json.tl	1473	1	ordinary	-	-	-
+decl	macro:stdlib.json/sequence-length	macro	stdlib/json.tl	1480	1	ordinary	-	-	-
+decl	macro:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/push!	macro	stdlib/json.tl	72	1	ordinary	stdlib.vector/vector	push!	stdlib.vector:stdlib.vector/vector(type_enum_13_stdlibZ2ejson4_Json;syntax:sym:string_4_99_111_114_101)
+decl	macro:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/set!	macro	stdlib/json.tl	72	1	ordinary	stdlib.vector/vector	set!	stdlib.vector:stdlib.vector/vector(type_enum_13_stdlibZ2ejson4_Json;syntax:sym:string_4_99_111_114_101)
+decl	macro:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/push!	macro	stdlib/json.tl	73	1	ordinary	stdlib.vector/vector	push!	stdlib.vector:stdlib.vector/vector(type_struct_13_stdlibZ2ejson10_JsonMember;syntax:sym:string_4_99_111_114_101)
+decl	macro:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/set!	macro	stdlib/json.tl	73	1	ordinary	stdlib.vector/vector	set!	stdlib.vector:stdlib.vector/vector(type_struct_13_stdlibZ2ejson10_JsonMember;syntax:sym:string_4_99_111_114_101)
+decl	struct:stdlib.json/JsonMember	struct	stdlib/json.tl	62	1	ordinary	-	-	-
+decl	struct:stdlib.json/JsonMemberSeq	struct	stdlib/json.tl	68	1	ordinary	-	-	-
+decl	struct:stdlib.json/JsonSeq	struct	stdlib/json.tl	57	1	ordinary	-	-	-
 decl	struct:stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json/Vec	struct	stdlib/json.tl	0	0	ordinary	stdlib.vector/vector	Vec	stdlib.vector:stdlib.vector/vector(type_enum_13_stdlibZ2ejson4_Json;syntax:sym:string_4_99_111_114_101)
 decl	struct:stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember/Vec	struct	stdlib/json.tl	0	0	ordinary	stdlib.vector/vector	Vec	stdlib.vector:stdlib.vector/vector(type_struct_13_stdlibZ2ejson10_JsonMember;syntax:sym:string_4_99_111_114_101)
-decl	value:stdlib.json/number-max-significant-digits	value	stdlib/json.tl	299	1	ordinary	-	-	-
+decl	value:stdlib.json/number-max-significant-digits	value	stdlib/json.tl	300	1	ordinary	-	-	-
 operation	function:stdlib.json/char-code	surface:cast
 operation	function:stdlib.json/char-code-at	surface:string-ref
 operation	function:stdlib.json/char-code-eq-at	surface:<

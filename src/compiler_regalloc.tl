@@ -645,10 +645,20 @@
 (defenum CompilerRegAssignState
   (State CompilerRegActiveSeq CompilerRegAssignmentTable))
 
+;; The register plan numbers values before caller-save rewriting. Only storage
+;; coloring needs the old identity of a new carrier. Slots start at the first
+;; minted ID and hold source + 1, so a missing entry never claims variable 0.
+(defstruct CompilerRegColorOrigins
+  (first i64)
+  (sources (__tl_dyn-array i64)))
+
+(define (compiler-reg-color-origins [first : i64] [capacity : i64]) : CompilerRegColorOrigins
+  (CompilerRegColorOrigins first (__tl_make-array i64 capacity)))
+
 (defenum CompilerRegCallSaveRewrite
   (Rewrite
     ir.CompilerIrBlockList
-    i64
+    CompilerRegColorOrigins
     i64
     CompilerRegAssignmentTable
     CompilerRegVarTypes))
@@ -37573,30 +37583,66 @@
                   (set! i (+ i 1)))))])
         (set! b (+ b 1))))))
 
+;; The escape scan sees the rewritten blocks, but the intervals belong to
+;; the original plan. A loop or call-region shadow can replace even the
+;; definition of a projected pointer. Recover its root on the original ID
+;; before taking the union of that ID's live segments. Several carriers can
+;; name one original, so merge their roots and reject conflicts as usual.
 (define (compiler-reg-color-range-liveness!
-  [roots : (& (__tl_dyn-array i64))]
+  [origins : (& CompilerRegColorOrigins)]
+  [invalid : (&mut (__tl_dyn-array bool))]
+  [roots : (&mut (__tl_dyn-array i64))]
   [starts : (& (__tl_dyn-array i64))]
   [ends : (& (__tl_dyn-array i64))]
   [range-starts : (&mut range-starts (__tl_dyn-array i64))]
   [range-ends : (&mut range-ends (__tl_dyn-array i64))]) : unit
   (let
-    [_max-start : i64 9223372036854775807]
-    (for [i (iterator.range 0 (array-length roots))]
+    [first
+      (if (< origins.first (array-length roots))
+        origins.first
+        (array-length roots))]
+    (for [i (iterator.range first (array-length roots))]
       (let
-        [root : i64 (array-ref roots i)]
-        (if (and (>= root 0) (< root (array-length range-starts)))
+        [root (array-ref roots i)]
+        (when
+          (!= root -1)
           (let
-            [start : i64 (array-ref starts i)]
-            [end : i64 (array-ref ends i)]
-            (when
-              (>= start 0)
-              (if (< start (array-ref range-starts root))
-                (set! (array-ref range-starts root) start)
-                unit)
-              (if (> end (array-ref range-ends root))
-                (set! (array-ref range-ends root) end)
-                unit)))
-          unit)))))
+            [at (- i first)]
+            [source
+              (if (< at (array-length origins.sources))
+                (- (array-ref origins.sources at) 1)
+                -1)]
+            (cond
+              [(or
+                  (< source 0)
+                  (>= source first)
+                  (= (array-ref roots source) -2))
+                (compiler-reg-color-invalidate-root! invalid root)]
+              [(= root -2)
+                (compiler-reg-color-invalidate-root!
+                  invalid
+                  (array-ref roots source))
+                (set! (array-ref roots source) -2)]
+              [else
+                (compiler-reg-color-set-root! roots invalid source root)
+                unit])))))
+    (for [i (iterator.range 0 first)]
+      (let
+        [root (array-ref roots i)]
+        (when
+          (>= root 0)
+          (let
+            [start (array-ref starts i)]
+            [end (array-ref ends i)]
+            (if (or (< start 0) (< end start))
+              (set! (array-ref invalid root) true)
+              (begin
+                (when
+                  (< start (array-ref range-starts root))
+                  (set! (array-ref range-starts root) start))
+                (when
+                  (> end (array-ref range-ends root))
+                  (set! (array-ref range-ends root) end))))))))))
 
 (define (compiler-reg-color-range-free?
   [slot-ends : (& slot-ends (__tl_dyn-array i64))]
@@ -37729,6 +37775,7 @@
 ;; scalar stack prefix to avoid giving a real scalar value and an aggregate
 ;; storage word the same global type-table key.
 (define (compiler-reg-color-inline-storage
+  [origins : (& CompilerRegColorOrigins)]
   [type-segment-bases : i64]
   [params : ir.CompilerIrParamSeq]
   [representations : ir.CompilerIrRepresentationIndex]
@@ -37820,19 +37867,28 @@
           (& roots)
           (&mut invalid))
         (compiler-reg-color-range-liveness!
-          (& roots)
+          origins
+          (&mut invalid)
+          (&mut roots)
           (& starts)
           (& ends)
           (&mut range-starts)
           (&mut range-ends))
-        (compiler-reg-color-extend-multi-addr-of-ranges!
-          blocks
-          (& range-alloc-pos)
-          (& range-addr-of-count)
-          (&mut range-starts)
-          (&mut range-ends)
-          (&mut invalid)
-          range-count)
+        ;; Backedge and Alloc positions here come from the final blocks.
+        ;; After a rewrite they cannot extend a plan-coordinate interval.
+        (if (> (array-length origins.sources) 0)
+          (for [r (iterator.range 0 range-count)]
+            (when
+              (> (array-ref range-addr-of-count r) 1)
+              (set! (array-ref invalid r) true)))
+          (compiler-reg-color-extend-multi-addr-of-ranges!
+            blocks
+            (& range-alloc-pos)
+            (& range-addr-of-count)
+            (&mut range-starts)
+            (&mut range-ends)
+            (&mut invalid)
+            range-count))
         (compiler-reg-color-storage-ranges
           slot-ends
           remap
@@ -38072,26 +38128,6 @@
 ;;     where a value is genuinely live and only redefines register-homed
 ;;     values, so the plan hulls remain valid order witnesses for the
 ;;     unassigned vars admitted here.
-(define (compiler-reg-color-hull-bounds
-  [intervals : CompilerRegIntervalSeq]
-  [starts : (&mut starts (__tl_dyn-array i64))]
-  [ends : (&mut ends (__tl_dyn-array i64))]) : unit
-  (for [index (iterator.range 0 (compiler-reg-interval-seq-count intervals))]
-    (let
-      [interval : CompilerRegInterval
-        (compiler-reg-interval-seq-ref intervals index)]
-      [var : i64 interval.var]
-      [start : i64 interval.start]
-      [end : i64 interval.end]
-      (when
-        (and (>= var 0) (< var (array-length starts)))
-        (if (or (< (array-ref starts var) 0) (< start (array-ref starts var)))
-          (set! (array-ref starts var) start)
-          unit)
-        (if (> end (array-ref ends var))
-          (set! (array-ref ends var) end)
-          unit)))))
-
 (define (compiler-reg-color-group-mov-alias-instr!
   [instr : (& ir.CompilerIrInstr)]
   [alias : (&mut alias (__tl_dyn-array i64))]
@@ -39978,6 +40014,7 @@
 ;; and register group from the sharing walks the way a pinned var is, so each
 ;; still lands in a private range of its full width.
 (define (compiler-reg-color-stack-slots-with-stack-only-with-ep-live
+  [origins : (& CompilerRegColorOrigins)]
   [type-segment-bases : i64]
   [plan : (& CompilerRegPlan)]
   [group-vars : (& live.CompilerLiveI64Set)]
@@ -39997,6 +40034,7 @@
       (unsafe
         ;; unsafe: grows the global liveness id buffer here; reset before this arena ends
         (compiler-reg-color-stack-slots-with-stack-only-in-current-arena
+          origins
           type-segment-bases
           plan
           group-vars
@@ -40012,6 +40050,7 @@
           has-ep-live?
           cached-ep-live)))
     (compiler-reg-color-stack-slots-with-stack-only-in-current-arena
+      origins
       type-segment-bases
       plan
       group-vars
@@ -40033,6 +40072,7 @@
 ;; contiguous pairs. word0 sits at the lower address (slot+1 -> -8*(slot+2))
 ;; and word1 sits at word0+8 (slot -> -8*(slot+1)).
 (define (compiler-reg-color-addressable-groups!
+  [origins : (& CompilerRegColorOrigins)]
   [blocks : (& ir.CompilerIrBlockList)]
   [params : (& ir.CompilerIrParamSeq)]
   [addr-groups : (& live.CompilerLiveI64Set)]
@@ -40100,7 +40140,9 @@
             (&mut invalid)
             false)
           (compiler-reg-color-range-liveness!
-            (& roots)
+            origins
+            (&mut invalid)
+            (&mut roots)
             hull-starts
             hull-ends
             (&mut range-starts)
@@ -40135,6 +40177,7 @@
 ;; receive non-slot ids. Explicit SpillPair offsets for all spilled groups are
 ;; returned alongside the remap.
 (define (compiler-reg-color-stack-slots-with-stack-only-in-current-arena
+  [origins : (& CompilerRegColorOrigins)]
   [type-segment-bases : i64]
   [plan : (& CompilerRegPlan)]
   [group-vars : (& live.CompilerLiveI64Set)]
@@ -40407,8 +40450,8 @@
             (or (not stack-only?) has-group-vars?)
             (compiler-reg-fill-i64-array (&mut hull-starts) (- 0 1))
             (compiler-reg-fill-i64-array (&mut hull-ends) (- 0 1))
-            (compiler-reg-color-hull-bounds
-              (compiler-reg-global-shared-view intervals)
+            (compiler-reg-color-fill-interval-bounds
+              (& intervals)
               (&mut hull-starts)
               (&mut hull-ends)))]
         [group-eligible : (__tl_dyn-array bool)
@@ -40572,6 +40615,7 @@
             (&mut group-slot1))]
         [storage-prefix : i64
           (compiler-reg-color-inline-storage
+            origins
             type-segment-bases
             (owned_view.compiler-owned-reference-shared-view params)
             (compiler-reg-var-types-representations
@@ -40585,6 +40629,7 @@
         [addr-group-prefix : i64
           (if color-groups?
             (compiler-reg-color-addressable-groups!
+              origins
               blocks
               params
               (& addr-groups)
@@ -42582,11 +42627,12 @@
     (if (and (= count 0) (= e-count 0) (= l-count 0))
       (Rewrite
         blocks
-        vars
+        (compiler-reg-color-origins vars 0)
         vars
         (compiler-reg-assignment-table-empty)
         (compiler-reg-var-types-empty))
       (let
+        [origins (compiler-reg-color-origins vars (+ e-count l-count count))]
         [shadow-regs : (__tl_dyn-array i64)
           (compiler-reg-plan-caller-save-regs plan)]
         [e-var : (__tl_dyn-array i64) (__tl_make-array i64 (+ e-count 1))]
@@ -42695,6 +42741,7 @@
                   [w : i64 next-var]
                   (+= next-var 1)
                   (set! (array-ref evict-w victim) w)
+                  (set! (array-ref origins.sources (- w vars)) (+ victim 1))
                   (set!
                     extra-assignments
                     (compiler-reg-assignments-prepend
@@ -42729,6 +42776,7 @@
                         (Spill (compiler-reg-stack-slot-offset w)))]
                     (+= next-var 1)
                     (set! (array-ref loop-w slot) w)
+                    (set! (array-ref origins.sources (- w vars)) (+ var 1))
                     (set!
                       extra-assignments
                       (compiler-reg-assignments-prepend
@@ -42913,6 +42961,9 @@
                                   unit)
                                 (set! (array-ref act-w root) w)
                                 (set!
+                                  (array-ref origins.sources (- w vars))
+                                  (+ root 1))
+                                (set!
                                   (array-ref act-hi root)
                                   (array-ref r-hi cursor))
                                 (set!
@@ -43091,7 +43142,7 @@
                       (ir.compiler-ir-instr-builder-to-seq sb)))))))
           (Rewrite
             (ir.compiler-ir-block-builder-to-list out)
-            vars
+            origins
             next-var
             extra-assignments
             extra-types))))))

@@ -5,6 +5,9 @@
 (import compiler_assemble_linux_x64 as linux_asm)
 (import compiler_ast_types as ast)
 (import compiler_backend as backend)
+(import compiler_backend_program_data as data)
+(import compiler_backend_program_facts as facts)
+(import compiler_backend_scalar as scalar)
 (import compiler_backend_state as be_state)
 (import compiler_builtin_ids as cbi)
 (import compiler_intern as ci)
@@ -18,8 +21,10 @@
 (import compiler_x64_mir_ipra as mir_ipra)
 (import compiler_x64_mir_leaf as mir_leaf)
 (import compiler_x64_mir_object as mir_obj)
+(import linker_coff_object_reader as coff)
 (import linker_elf_object_reader as elf_reader)
 (import linker_elf_static as elf_link)
+(import stdlib.arena)
 (import stdlib.byte_buf as buf)
 (import stdlib.fs)
 (import stdlib.hashmap)
@@ -4178,3 +4183,368 @@
               (lower.compiler-lower-arena-state-release!
                 (lower.compiler-lower-state-arenas owner))))])]
     [(Err diag) (io.panic (deref diag).message)]))
+
+;; Small COFF programs admit plain guards in function sections. Located
+;; ones use MIR above the section limit. Pass the count directly to the
+;; production policy so both cases need only one fixture function.
+(define (win64-abort-unit [check : (& str)] [caller? : bool] [located? : bool]) : mir_obj.MirObjectUnit
+  (let
+    [target (be_state.CompilerBackendTarget.Windows)]
+    [prog
+      (irt.program
+        (str_cat.str-cat
+          "extern @tl_oob_abort symbol \"six\" : (-> u64 u64 u64 u64 u64 u64 u64) abi c
+extern @tl_div_abort symbol \"wrong_div\" : (-> u64) abi c
+extern @tl_shift_abort symbol \"wrong_shift\" : (-> u64) abi c
+function @probe(x=%0:u64, n=%1:u64) -> u64 vars 4 {
+entry:
+  "
+          (if caller?
+            "%2 = call tl_oob_abort(%0, %1, 3, 4, 5, 6) : u64\n  "
+            "")
+          (string.copy check)
+          "\n  return %0\n}"))]
+    [spans (ir.compiler-source-spans-empty)]
+    [st
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    [bases (ast.ast-node-pool-reader-type-segment-bases)]
+    [scratch (arena.make)]
+    [sink (mir_obj.mir-data-sink-attach! st target)]
+    (be_state.compiler-backend-state-set-opt-level! st 1)
+    (be_state.compiler-backend-state-set-emission-target-policy!
+      st
+      (be_state.compiler-backend-target-policy-new target))
+    (be_state.compiler-backend-state-set-function-sections!
+      st
+      (if located?
+        (+ 1 be_state.compiler-backend-coff-function-section-limit)
+        1))
+    (when
+      located?
+      (set!
+        spans
+        (ir.compiler-source-spans-insert-instr-located
+          spans
+          (ir.compiler-ir-symbol-typed-id (ir.compiler-ir-test-symbol "probe"))
+          (& (irt.instr (string.copy check)))
+          (ci.intern "probe.tl")
+          (ast.ast-source-span 2 3 2 4))))
+    (match (ir.compiler-ir-clone-program-shell
+      (ast.ast-node-pool-reader-context-current)
+      (& prog))
+      [(Program _ fns exts _)
+        ;; IR text gives both identities IR symbols. Source lowering keeps
+        ;; the parsed spelling as the source id, where the alias can collide
+        ;; with a fixed fault builtin.
+        (for [i (iterator.range 0 exts.len)]
+          (match (ir.compiler-ir-extern-seq-ref (& exts) i)
+            [(Extern
+                id
+                _
+                name
+                ty
+                abi
+                link
+                inputs
+                provided
+                storage
+                data?
+                global
+                cold?)
+              (set!
+                (array-ref exts.slots i)
+                (ir.CompilerIrExtern.Extern
+                  id
+                  (ci.intern (ir.compiler-ir-symbol-text id))
+                  name
+                  ty
+                  abi
+                  link
+                  inputs
+                  provided
+                  storage
+                  data?
+                  global
+                  cold?))]))
+        (let
+          [func (ir.compiler-ir-function-seq-ref (& fns) 0)]
+          [plan
+            (match (data.compiler-backend-runtime-plan-with-backend-state
+              st
+              prog)
+              [(Ok p) p]
+              [(Err _) (io.panic "abort plan")])]
+          [pi
+            (facts.compiler-backend-program-index-build-with-backend-state-and-profile-state
+              st
+              bases
+              fns
+              exts
+              (profile_state.compiler-profile-state-new))]
+          [idx
+            (be_state.compiler-backend-source-span-index-build-with-backend-state
+              st
+              (ir.compiler-source-spans-empty))]
+          (match (mir_leaf.mir-try-emit-leaf-function!
+            bases
+            target
+            plan
+            pi
+            (& func)
+            (arena.raw-handle scratch)
+            0
+            -1
+            (& spans)
+            (& idx))
+            [(Some _) unit]
+            [(None) (io.panic "Win64 abort probe missed MIR")]))])
+    (arena.destroy-safe! scratch)
+    (mir_obj.mir-data-sink-finish
+      sink
+      (text_buf.append
+        (text_buf.empty)
+        (scalar.compiler-backend-abort-table-trailer
+          target
+          false
+          0
+          (mir_obj.mir-data-sink-abort-kinds sink.address)
+          false
+          false)))))
+
+;; Follow the guard's taken edge. The successful return's stack restores
+;; precede the cold stub in layout but never execute on this path.
+(define (abort-call-depth [u : (& mir_obj.MirObjectUnit)] [caller? : bool]) : i64
+  (let
+    [depth : i64 0]
+    [args : i64 0]
+    [cold? false]
+    [i : i64 0]
+    (while (< i u.fn-instrs.len)
+      (let
+        [ins (array-ref u.fn-instrs.slots i)]
+        [op (cast ins.op : i64)]
+        (+= i 1)
+        (cond
+          [(= op mir_obj.mir-op-jcc)
+            (set! cold? true)
+            (set! i (array-ref u.fn-block-starts.slots ins.imm))]
+          [(= op mir_obj.mir-op-push-r) (+= depth 8)]
+          [(= (mir_obj.mir-instr-written-reg ins) mir_leaf.r-rsp)
+            (test.assert-true
+              (and
+                (= op mir_obj.mir-op-alu-ri)
+                (= (cast ins.cc : i64) mir_obj.mir-alu-sub))
+              "unexpected stack adjustment")
+            (+= depth ins.imm)]
+          [(and
+              (= op mir_obj.mir-op-store-i)
+              (= (cast ins.src1 : i64) mir_leaf.r-rsp))
+            (let
+              [off (mir_obj.mir-instr-disp ins)]
+              (when (= off 32) (set! args (bit-or args 1)))
+              (when (= off 40) (set! args (bit-or args 2))))]
+          [(= op mir_obj.mir-op-call-sym)
+            (if (not cold?)
+              (begin
+                (test.assert-true
+                  (string.eq (& (array-ref u.fn-syms.slots ins.imm)) "six")
+                  "explicit calls retain the extern alias")
+                (test.assert-i64-eq
+                  args
+                  3
+                  "Win64 arguments 5 and 6 follow the home area"))
+              (begin
+                (test.assert-i64-eq
+                  args
+                  (if caller?
+                    3
+                    0)
+                  "outgoing stack arguments")
+                (return depth)))]
+          [else unit])))
+    (io.panic "missing MIR abort call")))
+
+;; The probe ends in call + ud2. Resolve its own .text and unwind record
+;; since the lookup stub also has a .text COMDAT and a .pdata record.
+(define (abort-unwind-depth
+  [bytes : (& str)]
+  [located? : bool]
+  [handler : (& str)]) : i64
+  (let
+    [raw (buf.to-array (buf.from-string (string.copy bytes)))]
+    [o
+      (match (coff.read (& raw) (& (coff.default-limits)))
+        [(Object obj) obj]
+        [_ (io.panic "invalid abort COFF")])]
+    [section : i64 0]
+    (for [i (iterator.range 0 o.symbols.len)]
+      (let
+        [s (& (array-ref o.symbols.slots i))]
+        (when (string.eq (& s.name) "_tl_probe") (set! section s.section))))
+    (when (= section 0) (io.panic "missing probe symbol"))
+    (let
+      [code (& (array-ref o.sections.slots (- section 1)))]
+      [pc (- code.size 2)]
+      [at (+ code.offset pc)]
+      [depth : i64 0]
+      [row? : bool false]
+      [target : String ""]
+      ;; The located call reaches a local jump at .text+0. Plain calls
+      ;; relocate the call operand itself, even with a same-named extern.
+      (for [r
+        (iterator.range
+          code.first-relocation
+          (+ code.first-relocation code.relocation-count))]
+        (let
+          [rel (& (array-ref o.relocations.slots r))]
+          (when
+            (=
+              rel.offset
+              (if located?
+                1
+                (- pc 4)))
+            (set!
+              target
+              (let
+                [sym (coff.slot-symbol (& o) rel.symbol)]
+                (string.copy (& sym.name)))))))
+      (test.assert-owned-string-eq
+        target
+        (if located?
+          (str_cat.str-cat "tl_site_" (string.copy handler) "_at")
+          (string.copy handler))
+        "implicit guard relocation must name the runtime")
+      (test.assert-i64-eq
+        (layout.compiler-object-layout-u8-at bytes (- at 5))
+        0xe8
+        "abort call")
+      (test.assert-i64-eq
+        (layout.compiler-object-layout-u16-at bytes at)
+        0x0b0f
+        "abort return PC")
+      (for [i (iterator.range 0 o.sections.len)]
+        (let
+          [s (& (array-ref o.sections.slots i))]
+          (when
+            (string.is-string-prefix-at (& s.name) ".rdata$TLAS" 0)
+            ;; REL32's base is four bytes beyond the row field.
+            (test.assert-i64-eq
+              (layout.compiler-object-layout-u32-at bytes (+ s.offset 8))
+              (+ pc 4)
+              "abort row PC")
+            (set! row? true))
+          (when
+            (string.eq (& s.name) ".pdata")
+            (let
+              [r s.first-relocation]
+              [fn
+                (coff.slot-symbol
+                  (& o)
+                  (array-ref o.relocations.slots r).symbol)]
+              (when
+                (= fn.section section)
+                (let
+                  [x
+                    (coff.slot-symbol
+                      (& o)
+                      (array-ref o.relocations.slots (+ r 2)).symbol)]
+                  [base
+                    (+
+                      (array-ref o.sections.slots (- x.section 1)).offset
+                      (layout.compiler-object-layout-u32-at
+                        bytes
+                        (+ s.offset 8)))]
+                  [start (layout.compiler-object-layout-u32-at bytes s.offset)]
+                  [end
+                    (layout.compiler-object-layout-u32-at bytes (+ s.offset 4))]
+                  (test.assert-true
+                    (and (<= start pc) (< pc end))
+                    "SEH must cover the abort return PC")
+                  (for [k
+                    (iterator.range
+                      0
+                      (layout.compiler-object-layout-u8-at bytes (+ base 2)))]
+                    (let
+                      [op
+                        (layout.compiler-object-layout-u8-at
+                          bytes
+                          (+ base (+ 5 (* k 2))))]
+                      (match (bit-and op 15)
+                        [0 (+= depth 8)] ;; PUSH_NONVOL
+                        [2 (+= depth (* 8 (+ 1 (shr op 4))))] ;; ALLOC_SMALL
+                        [_ (io.panic "unexpected probe unwind opcode")])))))))))
+      (test.assert-true (= row? located?) "only located calls have packed rows")
+      depth)))
+
+(test
+  mir-win64-abort-unwind
+  (cbi.compiler-builtin-initialize-for-parse!)
+  ;; A trap only at the end of the function lets a returning provider
+  ;; fall through from the first guard into the next one.
+  (let
+    [u
+      (win64-abort-unit
+        "bounds_check %0, %1 message \"ok\"\n  %3 = div %0, %1 : u64"
+        false
+        false)]
+    [calls : i64 0]
+    (for [i (iterator.range 0 u.fn-instrs.len)]
+      (when
+        (=
+          (cast (array-ref u.fn-instrs.slots i).op : i64)
+          mir_obj.mir-op-call-sym)
+        (+= calls 1)
+        (test.assert-i64-eq
+          (cast (array-ref u.fn-instrs.slots (+ i 1)).op : i64)
+          mir_obj.mir-op-ud2
+          "every plain abort call must trap on return")))
+    (test.assert-i64-eq calls 2 "both implicit abort stubs must be present"))
+  (let
+    [safe
+      (array
+        "%3 = div %0, 7 : u64"
+        "%3 = div %0, -9223372036854775808 : u64"
+        "%2 = bit_and %1, 63 : u64\n  %3 = shl %0, %2 : u64")]
+    (for [check (& safe)]
+      (let
+        [u (win64-abort-unit check false false)]
+        (test.assert-i64-eq
+          (array-ref u.fn-units.slots 0).seh-push-count
+          -1
+          "guard-free leaves stay frameless"))))
+  (let
+    [cases
+      (array
+        "bounds_check %0, %1 message \"ok\""
+        "%3 = div %0, %1 : u64"
+        "%3 = div %0, -9223372036854775807 : u64"
+        "%3 = shl %0, %1 : u64")]
+    [handlers
+      (array "tl_oob_abort" "tl_div_abort" "tl_div_abort" "tl_shift_abort")]
+    (for [i (iterator.range 0 (array-length cases))]
+      (for [mode (iterator.range 0 4)]
+        (let
+          [caller? (< mode 2)]
+          [located? (= (% mode 2) 1)]
+          [u (win64-abort-unit (& (array-ref cases i)) caller? located?)]
+          [live (abort-call-depth (& u) caller?)]
+          [obj
+            (unwrap-object
+              (mir_obj.mir-object-unit-assemble-windows (& u) false))]
+          (test.assert-i64-eq
+            live
+            (abort-unwind-depth
+              (& obj.bytes)
+              located?
+              (& (array-ref handlers i)))
+            "abort stack vs SEH")
+          (test.assert-i64-eq (% live 16) 8 "aligned Win64 abort call")
+          (unless
+            caller?
+            (test.assert-i64-eq
+              live
+              (if located?
+                8
+                40)
+              "only the plain external call also needs caller home space")))))))

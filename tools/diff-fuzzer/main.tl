@@ -1864,7 +1864,7 @@
     [miss : i64
       (if (= (gen-range! g 0 2) 0)
         -1
-        (gen-range! g 0 12))]
+        (gen-range! g 0 13))]
     [type-name : String
       (cond
         [(= ty 0) "u8"]

@@ -5465,7 +5465,8 @@
     (when
       (= (load.compiler-pkg-dep-list-count (& deps.ordered)) 0)
       (return "validated"))
-    (when (= nodes.len 0) (return ""))
+    ;; Self aliases have a binding but no separate node. The stamp also
+    ;; authenticates the root inputs below.
     (for [i
       (iterator.range 0 (load.compiler-pkg-dep-list-count (& deps.ordered)))]
       (let
@@ -5503,8 +5504,23 @@
       [(Sha256FinalizeOk digest) (sha256.to-hex (& digest))]
       [(Sha256FinalizeErr _) ""])))
 
-;; A library archive's stamp holds its lint header, one validation identity
-;; line (empty if skipped or unprovable), then the check's findings.
+;; Authenticate the validation reads together with the production inputs
+;; (including every root source) and the resolved dependency graph. A stamp
+;; restored from a different root build must not attest to this one.
+(define (build-package-validation-key
+  [root : (& str)]
+  [graph : (& str)]
+  [reads : (& str)])
+  (:cold) : String
+  (when (or (string.eq root "") (string.eq graph "")) (return ""))
+  (let
+    [inputs (str_cat.str-cat-scoped root graph reads)]
+    (match (sha256.digest (byte_buf.str-as-bytes (& inputs)))
+      [(Sha256FinalizeOk digest) (sha256.to-hex (& digest))]
+      [(Sha256FinalizeErr _) ""])))
+
+;; The lint header, one length-delimited validation field (empty if
+;; skipped or unprovable), then the check's findings.
 (define (build-package-lint-stamp-path [artifact-path : (& str)])
   (:cold) : String
   (str_cat.str-cat-scoped artifact-path ".lint"))
@@ -5521,11 +5537,44 @@
     [(events.machine?) "\nevents\n"]
     [else (str_cat.str-cat "\nwarnings\n" (string.copy (& report.rendered)))]))
 
-;: Whether every `resolved-source-sha256:` field of `transcript` after
-;: `start` names a file whose bytes still have that digest.
+;; Return the position of the final newline of a length-prefixed field.
+(define (build-package-transcript-field-end
+  [text : (& str)]
+  [space : i64]
+  [colon : i64])
+  (:cold) : i64
+  (when (or (< space 0) (<= colon (+ space 1))) (return -1))
+  (let
+    [size
+      (match (string.parse-i64
+        (string.substring-view text (+ space 1) (- (- colon space) 1)))
+        [(OkParseI64 value) value]
+        [(ErrParseI64 _) -1])]
+    (when
+      (or (< size 0) (>= size (- (string.string-length text) (+ colon 1))))
+      (return -1))
+    (let
+      [end (+ (+ colon 1) size)]
+      (if (= (string.string-ref text end) '\n')
+        end
+        -1))))
+
+(define (build-package-matching-source? [path : (& str)] [expected : (& str)])
+  (:cold) : bool
+  (with-scratch
+    (match (load.compiler-load-try-read-file-text path)
+      [(ErrIoString _) false]
+      [(OkIoString text)
+        (match (source_overlay.compiler-source-content-identity path (& text))
+          [(Ok content) (string.eq (& content.sha256) expected)]
+          [(Err _) false])])))
+
+;; Production records the path in the field name. Validation records put
+;; paths in the length-delimited value, so they can contain whitespace.
 (define (build-package-transcript-sources-unchanged?
   [transcript : (& str)]
-  [start : i64])
+  [start : i64]
+  [validation : bool])
   (:cold) : bool
   (let
     [prefix : String "resolved-source-sha256:"]
@@ -5539,45 +5588,45 @@
         [space : i64 (string.index-of-byte transcript at (cast 32 : u8))]
         [colon : i64
           (string.index-of-byte transcript (+ space 1) (cast 58 : u8))]
-        (when (or (< space 0) (< colon 0)) (return false))
+        [end (build-package-transcript-field-end transcript space colon)]
+        (when (< end 0) (return false))
         (let
-          [name : String (string.substring transcript at (- space at))]
-          [size : i64
-            (match (string.parse-i64
-              (string.substring-view
-                transcript
-                (+ space 1)
-                (- (- colon space) 1)))
-              [(OkParseI64 value) value]
-              [(ErrParseI64 _) -1])]
-          [value-start : i64 (+ colon 1)]
-          (when (or (< size 0) (> (+ value-start size 1) total)) (return false))
-          (when
-            (and
-              (> (string.string-length (& name)) prefix-size)
-              (string.eq
-                (string.substring-view (& name) 0 prefix-size)
-                (& prefix)))
-            (match (load.compiler-load-try-read-file-text
-              (&
-                (string.substring
-                  (& name)
-                  prefix-size
-                  (- (string.string-length (& name)) prefix-size))))
-              [(ErrIoString _) (return false)]
-              [(OkIoString text)
-                (match (source_overlay.compiler-source-content-identity
-                  (& name)
-                  (& text))
-                  [(Ok content)
-                    (unless
-                      (string.eq
-                        (& content.sha256)
-                        (string.substring-view transcript value-start size))
-                      (return false))]
-                  [(Err _) (return false)])]))
-          (set! at (+ value-start size 1)))))
+          [name (string.substring-view transcript at (- space at))]
+          [value
+            (string.substring-view transcript (+ colon 1) (- end (+ colon 1)))]
+          (cond
+            [validation
+              (unless
+                (build-package-matching-source? value name)
+                (return false))]
+            [(string.is-string-prefix-at name (& prefix) 0)
+              (unless
+                (build-package-matching-source?
+                  (string.substring-view
+                    name
+                    prefix-size
+                    (- (string.string-length name) prefix-size))
+                  value)
+                (return false))]
+            [else unit])
+          (set! at (+ end 1)))))
     true))
+
+(define (build-package-validation-matches?
+  [root : (& str)]
+  [graph : (& str)]
+  [proof : (& str)])
+  (:cold) : bool
+  (let
+    [size (string.string-length proof)]
+    (when (< size 64) (return false))
+    (let
+      [reads (string.substring-view proof 64 (- size 64))]
+      (and
+        (string.eq
+          (string.substring-view proof 0 64)
+          (& (build-package-validation-key root graph reads)))
+        (build-package-transcript-sources-unchanged? reads 0 true)))))
 
 ;; What the lint stamp beside a library archive holds for the lint header
 ;; a build publishes: nothing it can replay, no findings, or warnings to
@@ -5591,6 +5640,7 @@
   [artifact-path : (& str)]
   [header : (& str)]
   [validate-tests : bool]
+  [root : (& str)]
   [validation-id : (& str)])
   (:cold) : BuildPackageLintStamp
   (let
@@ -5603,22 +5653,27 @@
       [(OkIoString text)
         (let
           [total : i64 (string.string-length (& text))]
-          [end : i64 (string.index-of-byte (& text) start (cast 10 : u8))]
+          [space (+ start (string.string-length "validation"))]
+          [colon (string.index-of-byte (& text) space (cast ':' : u8))]
+          [end (build-package-transcript-field-end (& text) space colon)]
           [size : i64 (+ end 1)]
           ;; An acquired library that skips validation can reuse a root's
           ;; stamp without resolving any of that library's test dependencies.
           (cond
             [(or
-                (< end start)
+                (< end 0)
                 (not (string.is-string-prefix-at (& text) header 0))
+                (not (string.is-string-prefix-at (& text) "validation " start))
                 (and
                   validate-tests
-                  (or
-                    (= end start)
-                    (not
-                      (string.eq
-                        (string.substring-view (& text) start (- end start))
-                        validation-id)))))
+                  (not
+                    (build-package-validation-matches?
+                      root
+                      validation-id
+                      (string.substring-view
+                        (& text)
+                        (+ colon 1)
+                        (- end (+ colon 1)))))))
               Unreplayable]
             [(= total size) Clean]
             [(and
@@ -6402,7 +6457,8 @@
 ;; paths from an old fingerprint cannot reveal new, higher-priority matches.
 (define (build-package-lib-source-transcript
   [base : (& str)]
-  [ledger : (& source_overlay.CompilerSourceLedger)]) : String
+  [ledger : (& source_overlay.CompilerSourceLedger)]
+  [validation : bool]) : String
   (if (source_overlay.compiler-source-ledger-failed? ledger)
     ""
     (let
@@ -6419,9 +6475,13 @@
                 buf
                 (text_buf.append
                   buf
-                  (build-package-transcript-field
-                    (str_cat.str-cat "resolved-source-sha256:" entry.path)
-                    entry.content.sha256)))]
+                  (if validation
+                    (build-package-transcript-field
+                      entry.content.sha256
+                      entry.path)
+                    (build-package-transcript-field
+                      (str_cat.str-cat "resolved-source-sha256:" entry.path)
+                      entry.content.sha256))))]
             [_ unit])))
       (text_buf.render buf))))
 
@@ -8778,8 +8838,7 @@
                 (&
                   (str_cat.str-cat-scoped
                     request.lint-stamp
-                    request.validation-id
-                    "\n"
+                    (build-package-validation-field request)
                     session.rendered))
                 "build: failed to stage package lint stamp")
                 [(Ok) unit]
@@ -9028,6 +9087,10 @@
               provenance-id
               tail)))])))
 
+(defstruct BuildPackageValidationProof
+  (id String)
+  (inputs String))
+
 (define (build-package-closure-doctest-status
   [owner : String]
   [entry-path : String]
@@ -9063,19 +9126,51 @@
           (deref diag)))
       1]
     [(Ok paths)
-      (doc_test.doc-test-report-status
-        (doc_test.doc-test-typecheck-package-paths-with-roots-and-cfg
-          (build-package-doctest-paths (& owner) paths)
-          stdlib-roots
-          manifest-dir
-          deps
-          (compiler_check_core.compiler-check-package-config
-            (compiler_driver_core.compiler-driver-target-cfgs-with-debug
-              target
-              (target_cfg.compiler-target-user-cfgs cfg-names)
-              debug?)
-            (cfg_core.compiler-cfg-snapshot-to-env graph-cfgs)
-            (cli_svec.clone-vec graph-roots))))]))
+      (let
+        [state (load.compiler-load-serial-test-session-state)]
+        [_
+          (unless
+            emit-entry
+            (load.compiler-load-session-record-disk-inputs! (&mut state)))]
+        [status
+          (doc_test.doc-test-report-status
+            (doc_test.doc-test-typecheck-package-paths-with-roots-and-cfg
+              (build-package-doctest-paths (& owner) paths)
+              stdlib-roots
+              manifest-dir
+              deps
+              (compiler_check_core.compiler-check-package-config
+                (compiler_driver_core.compiler-driver-target-cfgs-with-debug
+                  target
+                  (target_cfg.compiler-target-user-cfgs cfg-names)
+                  debug?)
+                (cfg_core.compiler-cfg-snapshot-to-env graph-cfgs)
+                (cli_svec.clone-vec graph-roots))))]
+        ;; The private library worker appends its reads after all public
+        ;; events. NUL cannot occur in NDJSON or in a filesystem path.
+        (unless
+          emit-entry
+          (let
+            [ledger
+              (load.compiler-load-session-state-source-provider-finish!
+                (&mut state))]
+            (when
+              (and
+                (= status 0)
+                (not (source_overlay.compiler-source-ledger-failed? (& ledger))))
+              (let
+                [separator
+                  (byte_buf.to-string
+                    (byte_buf.push (byte_buf.new) (cast 0 : u8)))]
+                [rows (build-package-lib-source-transcript "" (& ledger) true)]
+                (when
+                  (!=
+                    (events.write-guarded
+                      1
+                      (& (str_cat.str-cat-scoped separator rows separator)))
+                    0)
+                  (return 1))))))
+        status)]))
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
@@ -9108,12 +9203,29 @@
     (interface-only bool)
     (validation-deps load.CompilerPkgDeps)
     (validate-tests bool)
-    (validation-id String)
+    (validation BuildPackageValidationProof)
     ;; The configured lint this artifact publishes from its production check.
     (lint check_cli_core.SelfhostCheckLint)
     ;; A library's lint stamp header, or none when its build publishes no
     ;; lint; the stamp beside the archive must start with it to be replayed.
     (lint-stamp String)))
+
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (define (build-package-validation-field
+    [request : (& BuildPackageEmitRequest)])
+    (:cold) : String
+    (let
+      [key
+        (build-package-validation-key
+          (& request.lib-input-transcript)
+          (& request.validation.id)
+          (& request.validation.inputs))]
+      (build-package-transcript-field
+        "validation"
+        (if (string.eq (& key) "")
+          ""
+          (str_cat.str-cat-scoped key request.validation.inputs))))))
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
@@ -9127,7 +9239,8 @@
       (& request.artifact-path)
       (& request.lint-stamp)
       request.validate-tests
-      (& request.validation-id))
+      (& request.lib-input-transcript)
+      (& request.validation.id))
       [(Unreplayable) false]
       [(Clean) true]
       [(Warnings rendered)
@@ -9312,12 +9425,18 @@
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (define (build-package-emit-one-with-surface
-    [request : (& BuildPackageEmitRequest)])
+    [request : (&mut BuildPackageEmitRequest)])
     (:cold) : i64
     (match (build-package-emit-attempt request request.validate-tests)
       [(Finished status) status]
       [(Preflight inline-sources doctests)
         (let
+          [record (not (string.eq (& request.lib-input-transcript) ""))]
+          [state (load.compiler-load-serial-test-session-state)]
+          [_
+            (when
+              record
+              (load.compiler-load-session-record-disk-inputs! (&mut state)))]
           [inline-status : i64
             (test_cli_core.tltest-inline-typecheck-package-sources-with-cfg
               inline-sources
@@ -9330,24 +9449,40 @@
               (& request.graph-roots)
               "typecheck-prefix-inline-build-package"
               test_cli_core.TlTestInlineObserve.Unobserved)]
+          (when
+            record
+            (let
+              [ledger
+                (load.compiler-load-session-state-source-provider-finish!
+                  (&mut state))]
+              (if (source_overlay.compiler-source-ledger-failed? (& ledger))
+                (set! request.validation.id "")
+                (set!
+                  request.validation.inputs
+                  (build-package-lib-source-transcript "" (& ledger) true)))))
           (when (not (= inline-status 0)) (return inline-status))
           (compiler_driver_core.compiler-driver-reset-file-state!)
           (ci.intern-persistent-arena-reset!)
           (when
             doctests
             (let
+              ;; Only the dependency view changes for the worker. Cloning
+              ;; the whole manifest here would follow lint declarations
+              ;; whose intern storage the inline preflight has retired.
+              [production
+                (replace!
+                  request.manifest.deps
+                  (load.clone-compiler-pkg-deps (& request.validation-deps)))]
               [status : i64
                 (build-package-run-doctest-worker
                   (& request.resolved)
                   (string.copy (& request.manifest-path))
-                  ;; The worker receives the exact validation view.
-                  (&
-                    (build-package-manifest-with-deps
-                      (load.clone-compiler-pkg-manifest (& request.manifest))
-                      (load.clone-compiler-pkg-deps (& request.validation-deps))))
+                  (& request.manifest)
                   (& request.graph-cfgs)
                   (& request.graph-roots)
-                  (& request.invocation))]
+                  (& request.invocation)
+                  (&mut request.validation))]
+              (set! request.manifest.deps production)
               (when (not (= status 0)) (return status))
               (compiler_driver_core.compiler-driver-reset-file-state!)
               (ci.intern-persistent-arena-reset!)))
@@ -9498,7 +9633,7 @@
               (string.eq
                 (string.substring-view (& text) 0 base)
                 (& request.lib-input-transcript))
-              (build-package-transcript-sources-unchanged? (& text) base)))]))))
+              (build-package-transcript-sources-unchanged? (& text) base false)))]))))
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
@@ -9583,7 +9718,8 @@
                     (string.copy (& request.lib-input-transcript))
                     (build-package-stdlib-transcript
                       (& scope.state.load-session))))
-                (& ledger)))
+                (& ledger)
+                false))
             "")]
         [verify-lib-deps? : bool
           (cfg
@@ -10066,7 +10202,7 @@
                 (& graph-options.paths)
                 resolved.values.debug)]
             (build-package-emit-one-with-surface
-              (&
+              (&mut
                 (BuildPackageEmitRequest
                   (native_tools.clone-source-tool-bindings tools)
                   manifest-path
@@ -10100,7 +10236,7 @@
                   interface-only
                   validation-deps
                   validate-tests
-                  validation-id
+                  (BuildPackageValidationProof validation-id "")
                   check-lint
                   (if (string.eq (& lint-identity) "")
                     ""
@@ -10418,7 +10554,8 @@
   [manifest : (& load.CompilerPkgManifest)]
   [graph-cfgs : (& cfg_core.CompilerCfgSnapshot)]
   [graph-roots : (& cli_svec.Vec)]
-  [paths : (& cli_option.CompilerInvocationPaths)])
+  [paths : (& cli_option.CompilerInvocationPaths)]
+  [validation : (&mut BuildPackageValidationProof)])
   (:cold) : i64
   (let
     [command : process.ProcessCommand
@@ -10435,6 +10572,27 @@
           (return 1)])]
     (match (process.output command)
       [(OkProcessOutput output)
+        (when
+          (build-package-kind-lib?
+            (load.clone-compiler-pkg-kind (& manifest.kind)))
+          (let
+            [at (string.index-of-byte (& output.stdout) 0 (cast 0 : u8))]
+            [end (- (string.string-length (& output.stdout)) 1)]
+            (if (and
+              (>= at 0)
+              (> end at)
+              (=
+                (string.index-of-byte (& output.stdout) (+ at 1) (cast 0 : u8))
+                end))
+              (set!
+                validation.inputs
+                (str_cat.str-cat-scoped
+                  validation.inputs
+                  (string.substring (& output.stdout) (+ at 1) (- end (+ at 1)))))
+              (set! validation.id ""))
+            (when
+              (>= at 0)
+              (set! output.stdout (string.substring (& output.stdout) 0 at)))))
         (if (events.machine?)
           (begin
             (events.relay! (& (process.output-stdout (& output))))
@@ -11567,6 +11725,10 @@
                   (package_dep_core.PackageDepContext.NormalContext)
                   (target_cfg.clone-compiler-target-cfg
                     (& resolved.values.target)))]
+              [validation
+                (BuildPackageValidation.ValidateRoot
+                  (load.clone-compiler-pkg-deps (& resolved-manifest.deps))
+                  validation-id)]
               ;; The root artifact publishes the root package's configured
               ;; lint, with the root-only CLI controls.
               [artifact : BuildPackageNodeConfig
@@ -11579,7 +11741,7 @@
               (build-package-emit-one-mode
                 tools
                 normalized-path
-                (owned_view.compiler-owned-shared-view resolved-manifest)
+                resolved-manifest
                 artifact
                 graph-options
                 dep-link-inputs
@@ -11590,9 +11752,7 @@
                 producer-identity
                 announce
                 false
-                (ValidateRoot
-                  (load.clone-compiler-pkg-deps (& resolved-manifest.deps))
-                  validation-id)))])])))
+                validation))])])))
 
 (define (build-package-emit
   [manifest-path : String]

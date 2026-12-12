@@ -100,6 +100,120 @@ stdout count-fixed = 2 Fresh
 stdout not-contains Built
 sh mv "{{dir}}/kit-away" "{{dir}}/kit"
 
+# Stamps are tied to the root as well as the test graph. Reinstall just
+# the old stamp over a consumer's newer archive with an invalid test.
+step save-validation
+file lib/src/main.tl
+(define (f) : i64 1)
+(test works unit)
+end-file
+run build --manifest-path lib/typelisp.pkg
+sh cp "{{archive}}.lint" "{{dir}}/old-stamp"
+step restore-stale-validation
+file lib/src/main.tl
+(define (f) : i64 1)
+(test works (missing) unit)
+end-file
+run build --manifest-path app/typelisp.pkg
+sh cp "{{dir}}/old-stamp" "{{archive}}.lint"
+exec "{{compiler}}" build --manifest-path lib/typelisp.pkg --message-format json-telemetry > "{{dir}}/stale"
+exit 1
+sh jq -es '[.[] | select(.cache == "package-library") | .result] == ["hit","miss"]' "{{dir}}/stale" >/dev/null
+exec "{{compiler}}" build --manifest-path lib/typelisp.pkg 2> "{{dir}}/warm"
+exit 1
+in file {{dir}}/warm
+contains error[E0201]
+contains unbound name missing
+same "{{archive}}.lint" "{{dir}}/old-stamp"
+sh mv "{{dir}}/lib/target" "{{dir}}/restored"
+exec "{{compiler}}" build --manifest-path lib/typelisp.pkg 2> "{{dir}}/cold"
+exit 1
+same "{{dir}}/warm" "{{dir}}/cold"
+
+# Neither file belongs to kit's production load. The example runs in a
+# worker, and its reads have to survive alongside those of the inline test.
+step test-only-reads
+file lib/src/main.tl
+;: ```tl
+;: (include-str example "pkg:dep/doc data.txt")
+;: (define (main) : i64 0)
+;: ```
+(define (f) : i64 1)
+(cfg test (include-str payload "pkg:dep/data.txt"))
+(test works unit)
+end-file
+file kit/data.txt
+first
+end-file
+sh cp "{{dir}}/kit/data.txt" "{{dir}}/kit/doc data.txt"
+run build --manifest-path app/typelisp.pkg
+exec "{{compiler}}" build --manifest-path lib/typelisp.pkg --message-format json-telemetry > "{{dir}}/events"
+sh jq -es '.[-1].exit_code == 0' "{{dir}}/events" >/dev/null
+in file {{dir}}/events
+not-contains /kit/doc data.txt
+run build --manifest-path lib/typelisp.pkg
+stdout count-fixed = 2 Fresh
+sh cp "{{archive}}.runtime-inputs" "{{dir}}/before"
+step edit-include
+file kit/data.txt
+later
+end-file
+run build --manifest-path lib/typelisp.pkg
+stdout contains Fresh kit/
+stdout contains Built lib/
+same "{{archive}}.runtime-inputs" "{{dir}}/before"
+run build --manifest-path lib/typelisp.pkg
+stdout count-fixed = 2 Fresh
+sh cp "{{archive}}.lint" "{{dir}}/proof"
+step missing-include
+sh rm "{{dir}}/kit/data.txt"
+exec "{{compiler}}" build --manifest-path lib/typelisp.pkg --message-format json-telemetry > "{{dir}}/deleted"
+exit 1
+sh jq -es '[.[] | select(.cache == "package-library") | .result] == ["hit","miss"]' "{{dir}}/deleted" >/dev/null
+exec "{{compiler}}" build --manifest-path lib/typelisp.pkg 2> "{{dir}}/warm"
+exit 1
+in file {{dir}}/warm
+contains error[E0302]
+contains pkg:dep/data.txt
+same "{{archive}}.lint" "{{dir}}/proof"
+run build --manifest-path app/typelisp.pkg
+stdout count-fixed = 2 Fresh
+sh mv "{{dir}}/lib/target" "{{dir}}/deleted-target"
+exec "{{compiler}}" build --manifest-path lib/typelisp.pkg 2> "{{dir}}/cold"
+exit 1
+same "{{dir}}/warm" "{{dir}}/cold"
+sh rm -rf "{{dir}}/lib/target" && mv "{{dir}}/deleted-target" "{{dir}}/lib/target"
+step repair-include
+file kit/data.txt
+fixed
+end-file
+run build --manifest-path lib/typelisp.pkg
+run build --manifest-path lib/typelisp.pkg
+stdout count-fixed = 2 Fresh
+step missing-doctest-include
+sh mv "{{dir}}/kit/doc data.txt" "{{dir}}/doc-away"
+exec "{{compiler}}" build --manifest-path lib/typelisp.pkg 2> "{{dir}}/warm"
+exit 1
+in file {{dir}}/warm
+contains error[E0302]
+contains pkg:dep/doc data.txt
+run build --manifest-path lib/typelisp.pkg
+exit 1
+stderr contains error[E0302]
+sh mv "{{dir}}/lib/target" "{{dir}}/doc-target"
+exec "{{compiler}}" build --manifest-path lib/typelisp.pkg 2> "{{dir}}/cold"
+exit 1
+same "{{dir}}/warm" "{{dir}}/cold"
+sh rm -rf "{{dir}}/lib/target" && mv "{{dir}}/doc-target" "{{dir}}/lib/target" && mv "{{dir}}/doc-away" "{{dir}}/kit/doc data.txt"
+run build --manifest-path lib/typelisp.pkg
+stdout count-fixed = 2 Fresh
+step missing-evidence
+sh rm "{{archive}}.lint"
+run build --manifest-path lib/typelisp.pkg
+stdout contains Built lib/
+run build --manifest-path lib/typelisp.pkg
+stdout count-fixed = 2 Fresh
+
 step transitive-source
 file lib/src/main.tl
 (define (f) : i64 1)
@@ -152,3 +266,16 @@ run build --manifest-path lib/typelisp.pkg
 exit 1
 stderr contains error[E0201]
 stderr contains unbound name missing
+
+# The graph has no separate node for the root itself.
+step self-alias
+file -x lib/typelisp.pkg
+(package (name "lib") (version "1") (kind lib) (entry "src/main.tl")
+  {{lint}} (dependencies (self "." (context test))))
+end-file
+file lib/src/main.tl
+(define (f) : i64 1)
+end-file
+run build --manifest-path lib/typelisp.pkg
+run build --manifest-path lib/typelisp.pkg
+stdout contains Fresh lib/

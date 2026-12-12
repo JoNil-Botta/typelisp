@@ -980,6 +980,9 @@
 ;; which allocates in `owner-arena` so it outlives per-file scratch arenas.
 (defstruct CompilerLoadSourceProvider
   (active bool)
+  ;; A build preflight observes ordinary disk reads across package children.
+  ;; Unlike an editor overlay it never changes catalog or cache selection.
+  (record-only bool)
   (overlay source_overlay.CompilerSourceOverlay)
   (ledger source_overlay.CompilerSourceLedger)
   (owner-arena i64))
@@ -1183,6 +1186,7 @@
 (define (compiler-load-source-provider-inactive) : CompilerLoadSourceProvider
   (CompilerLoadSourceProvider
     false
+    false
     (source_overlay.compiler-source-overlay-empty "")
     (source_overlay.compiler-source-ledger-new
       (source_overlay.compiler-source-overlay-default-limits))
@@ -1208,6 +1212,7 @@
 (define (compiler-load-session-state-new-with-reset-safety-and-catalog
   [standalone-reset-safe : bool]
   [catalog : CompilerLoadDependencyCatalogRegistry]
+  [provider : (__tl_dyn-array CompilerLoadSourceProvider)]
   [profile : pkg_profile.PackageProfile]
   [invocation-paths : cli_option.CompilerInvocationPaths]
   [manifests : (__tl_dyn-array CompilerPackageManifestInput)]) : CompilerLoadSessionState
@@ -1259,7 +1264,7 @@
         0
         (compiler-load-session-state-i64-cell 0)
         (compiler-load-session-state-i64-cell 0)
-        (compiler-load-source-provider-cell)
+        provider
         (compiler-load-tli-ptr-cell)
         (__tl_make-array CompilerLoadPackageGraphInputs.Absent)
         (__tl_make-array (cdiag.compiler-diagnostic-list-empty))
@@ -1280,6 +1285,7 @@
   (compiler-load-session-state-new-with-reset-safety-and-catalog
     standalone-reset-safe
     (compiler-load-dependency-catalog-registry-new)
+    (compiler-load-source-provider-cell)
     (pkg_profile.package-default-profile)
     (cli_option.compiler-invocation-paths)
     (__tl_make-array CompilerPackageManifestInput 0)))
@@ -1290,6 +1296,7 @@
   (compiler-load-session-state-new-with-reset-safety-and-catalog
     standalone
     (compiler-load-dependency-catalog-registry-new)
+    (compiler-load-source-provider-cell)
     (pkg_profile.package-default-profile)
     (cli_option.clone-compiler-invocation-paths paths)
     (__tl_make-array CompilerPackageManifestInput 0)))
@@ -1319,6 +1326,7 @@
       (compiler-load-session-state-new-with-reset-safety-and-catalog
         true
         (compiler-load-dependency-catalog-registry-new)
+        (compiler-load-source-provider-cell)
         (pkg_profile.package-default-profile)
         (cli_option.clone-compiler-invocation-paths paths)
         manifests))
@@ -1363,6 +1371,7 @@
   (compiler-load-session-state-new-with-reset-safety-and-catalog
     true
     (compiler-load-dependency-catalog-registry-new)
+    (compiler-load-source-provider-cell)
     (compiler-load-session-package-profile parent)
     (cli_option.clone-compiler-invocation-paths (& parent.invocation-paths))
     (compiler-load-clone-manifest-inputs (& parent.manifests))))
@@ -1384,6 +1393,10 @@
         true
         (owned_view.compiler-owned-reference-shared-view
           (& parent.dependency-catalog))
+        (if (array-ref parent.source-provider 0).record-only
+          (owned_view.compiler-owned-reference-shared-view
+            (& parent.source-provider))
+          (compiler-load-source-provider-cell))
         profile
         (cli_option.clone-compiler-invocation-paths paths)
         (compiler-load-clone-manifest-inputs (& parent.manifests)))]
@@ -3062,7 +3075,7 @@
   (let
     [provider : CompilerLoadSourceProvider
       (compiler-load-session-state-source-provider state)]
-    provider.active))
+    (and provider.active (not provider.record-only))))
 
 ;; Start answering `state`'s source reads from `overlay`. The ledger allocates
 ;; in the caller's current arena, which must outlive the provider.
@@ -3074,7 +3087,22 @@
       (source_overlay.compiler-source-ledger-new overlay.limits)]
     (set!
       (array-ref state.source-provider 0)
-      (CompilerLoadSourceProvider true overlay ledger (arena.tl_arena_current)))))
+      (CompilerLoadSourceProvider
+        true
+        false
+        overlay
+        ledger
+        (arena.tl_arena_current)))))
+
+;; The command session owns the ledger across inline source scratch resets
+;; and doctest child sessions. Only the installing caller finishes it.
+(define (compiler-load-session-record-disk-inputs!
+  [state : (&mut CompilerLoadSessionState)]) : unit
+  (compiler-load-session-state-source-provider-install!
+    state
+    (source_overlay.compiler-source-overlay-empty
+      (string.copy (& state.invocation-paths.cwd))))
+  (set! (array-ref state.source-provider 0).record-only true))
 
 ;; Stop the provider and return its ledger.
 (define (compiler-load-session-state-source-provider-finish!

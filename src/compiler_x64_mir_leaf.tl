@@ -3093,6 +3093,13 @@
         (alu! b orr w cc dr scr 0)
         true])))
 
+(define (shift-proven? [sb : (& (__tl_dyn-array i64))] [id : i64] [w : i64]) : bool
+  (and
+    (>= id 0)
+    (< id (array-length (deref sb)))
+    (> (array-ref (deref sb) id) 0)
+    (<= (array-ref (deref sb) id) (* w 8))))
+
 ;; A variable count shifts through %rcx. Unless `ctx.sb` proves it below the
 ;; operand width, one unsigned compare at the count's own width sends it to a
 ;; cold abort stub (a negative count is above every width), the legacy guard.
@@ -3141,11 +3148,7 @@
             (match rhs
               [(Var id) id]
               [_ -1])]
-          [bnd : i64
-            (if (and (>= cid 0) (< cid (array-length ctx.sb)))
-              (array-ref ctx.sb cid)
-              0)]
-          [proven? : bool (and (> bnd 0) (< (- bnd 1) (* w 8)))]
+          [proven? : bool (shift-proven? (& ctx.sb) cid w)]
           [cr : i64
             (if (>= cid 0)
               (array-ref ctx.regs cid)
@@ -4279,23 +4282,15 @@
               (+= n 1)))]))
     n))
 
-;; Located abort sites of `seq`: BoundsCheck label `l` -> key `2l`, Div/Mod or
+;; Abort sites of `seq`: BoundsCheck label `l` -> key `2l`, Div/Mod or
 ;; variable shift dst `d` -> `2d+1`; value `path-id << 32 | row location`.
 (define (abort-site-key [ins : (& ir.CompilerIrInstr)]) : i64
   (match ins
     [(BoundsCheck _ _ l) (* l 2)]
-    [(BinOp d op _ r _)
-      (if (or
-        (match op
-          [(or (Div) (Mod)) true]
-          [_ false])
-        (and
-          (ir.compiler-ir-binop-shift? op)
-          (match r
-            [(I64 _) false]
-            [_ true])))
-        (+ (* d 2) 1)
-        -1)]
+    [(BinOp d (or (Div) (Mod)) _ _ _) (+ (* d 2) 1)]
+    [(BinOp _ _ _ (I64 _) _) -1]
+    [(BinOp d op _ _ _)
+      (pick (ir.compiler-ir-binop-shift? op) (+ (* d 2) 1) -1)]
     [_ -1]))
 
 (define (abort-site-val
@@ -4326,27 +4321,49 @@
   [spans : (& ir.CompilerSourceSpans)]
   [ispans : (& ir.CompilerSourceSpansInstrEntryList)]
   [fname : i64]
-  [seq : (& ir.CompilerIrBlockSeq)]) : lmap.Map
+  [seq : (& ir.CompilerIrBlockSeq)]
+  [scan : (& ScanInfo)]
+  [sb : (& (__tl_dyn-array i64))]
+  [win? : bool]) : lmap.Map
   (let
     [m : lmap.Map (lmap.with-capacity 4)]
-    (when
-      (> (ir.compiler-source-spans-instr-count spans) 0)
-      (for [bi (it.range 0 seq.len)]
-        (match (& (array-ref seq.slots bi))
-          [(Block _ instrs)
-            (for [ii (it.range 0 instrs.len)]
-              (let
-                [key : i64 (abort-site-key (& (array-ref instrs.slots ii)))]
-                (when
-                  (>= key 0)
+    [located? (> (ir.compiler-source-spans-instr-count spans) 0)]
+    (unless (or win? located?) (return m))
+    (for [bi (it.range 0 seq.len)]
+      (let
+        [instrs (blk-instrs seq bi)]
+        (for [ii (it.range 0 instrs.len)]
+          (let
+            [ins (& (array-ref instrs.slots ii))]
+            [key (abort-site-key ins)]
+            (when (< key 0) (continue))
+            ;; Include plain calls (-1) for Win64 alignment. Proven shifts
+            ;; and strength-reduced divides do not emit a guard.
+            (when
+              win?
+              (match ins
+                [(BinOp d op _ (Var v) _)
+                  (when
+                    (and
+                      (ir.compiler-ir-binop-shift? op)
+                      (shift-proven? sb v (ty-w (array-ref scan.var-tys d))))
+                    (continue))]
+                [(BinOp d _ _ (I64 n) _)
                   (let
-                    [v : i64
-                      (abort-site-val
-                        spans
-                        ispans
-                        fname
-                        (& (array-ref instrs.slots ii)))]
-                    (when (>= v 0) (lmap.insert-ref! (&mut m) key v))))))])))
+                    [t (array-ref scan.var-tys d)]
+                    [v (norm-imm n t)]
+                    ;; Of the high-bit unsigned divisors only 2^63 takes
+                    ;; the shift path before emit-const-divmod!'s fallback.
+                    (when
+                      (or
+                        (> v 0)
+                        (= v (shl 1 63))
+                        (and (= (ty-s t) 1) (< v -1)))
+                      (continue)))]
+                [_ unit]))
+            (let
+              [v (abort-site-val spans ispans fname ins)]
+              (when (or win? (>= v 0)) (lmap.insert-ref! (&mut m) key v)))))))
     m))
 
 ;; Cold abort stub tail: a located site calls the object's
@@ -4354,7 +4371,6 @@
 ;; records its row; an unlocated one calls the plain handler with no args.
 (define (emit-abort-call!
   [b : (&mut mo.MirFnBuilder)]
-  [ctx : (& LeafCtx)]
   [plan : bs.CompilerBackendRuntimePlan]
   [pi : bs.CompilerBackendProgramIndex]
   [site : i64]
@@ -4365,7 +4381,6 @@
         [(= kind 1) "tl_oob_abort_at"]
         [(= kind 2) "tl_div_abort_at"]
         [else "tl_shift_abort_at"])]
-    (when ctx.win? (rsp-sub-i! b 32))
     (if (< site 0)
       (let
         [sym : String
@@ -4454,7 +4469,7 @@
                     0
                     (* (ty-w (cty ctx pi ty)) 8))
                   (mov! b mo.mir-op-mov-ri 8 r3 0 0 (pick (= (ty-s ct) 0) 1 0))
-                  (emit-abort-call! b ctx plan pi site kind)
+                  (emit-abort-call! b plan pi site kind)
                   (return true)))]
             [_ unit])
           (match ins
@@ -4518,7 +4533,7 @@
             (= kind 2)
             (extend! b r1 r1 (shr tr.aux 8))
             (extend! b r2 r2 (shr tr.aux 8))))
-        (emit-abort-call! b ctx plan pi site kind)
+        (emit-abort-call! b plan pi site kind)
         true)]))
 
 ;; Jump to a new cold abort stub for instruction `ii` when `cc` fails.
@@ -7389,17 +7404,6 @@
                   (not scan.has-calls?)
                   (> local-bytes 0)
                   (<= local-bytes 128))]
-              [raw-sub : i64 (+ scan.max-out-bytes local-bytes)]
-              [sub-bytes : i64
-                (if (and (not scan.has-calls?) (or (= local-bytes 0) red-zone?))
-                  0
-                  (let
-                    [need-mod : i64 (pick (= (% saved-cnt 2) 0) 8 0)]
-                    [rem : i64 (% raw-sub 16)]
-                    (if (= rem need-mod)
-                      raw-sub
-                      (+ raw-sub (% (- (+ need-mod 16) rem) 16)))))]
-              [in-base : i64 (+ (+ 8 (* saved-cnt 8)) sub-bytes)]
               [loc-bias : i64
                 (if red-zone?
                   (- 0 local-bytes)
@@ -7428,6 +7432,23 @@
                   (ir.compiler-source-spans-instr-entry-list-empty false))]
               [drec : mir_dbg.MirDebugFn
                 (dbg-record st pi fname (& fsrc) (and dbg? fp))]
+              ;; Win64's fixed fault handlers never use caller home slots.
+              ;; The located lookup reserves its own. Only alignment belongs
+              ;; in this frame, before SEH closes the prologue.
+              [win? : bool (and tp.windows framed?)]
+              [sites
+                (abort-sites spans (& ispans) fname seq (& scan) (& sb) win?)]
+              [raw-sub : i64 (+ scan.max-out-bytes local-bytes)]
+              [sub-bytes : i64
+                (if (or
+                  red-zone?
+                  (and
+                    (= raw-sub 0)
+                    (not scan.has-calls?)
+                    (or (not win?) (= (lmap.len (& sites)) 0))))
+                  0
+                  (+ raw-sub (bit-and (- (- 8 (* saved-cnt 8)) raw-sub) 15)))]
+              [in-base : i64 (+ (+ 8 (* saved-cnt 8)) sub-bytes)]
               (when (> sub-bytes 2147483640) (return (None)))
               (for [v (it.range 0 use-vars)]
                 (if (>= (array-ref dparam v) 0)
@@ -7517,7 +7538,7 @@
                       scan.has-alloc?
                       ipra-ctx
                       cur-scc
-                      (abort-sites spans (& ispans) fname seq)
+                      sites
                       (bs.compiler-backend-state-function-sections? st target)
                       fname
                       compact?

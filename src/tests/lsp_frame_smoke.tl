@@ -881,11 +881,12 @@
     [path : String "/tmp/cache.tl"]
     [docs0 : lsp_document_vec.Vec (lsp_document_vec.new)]
     [docs1 : lsp_document_vec.Vec
-      (lsp.lsp-documents-set
+      (lsp.lsp-documents-set-versioned
         docs0
         (string.copy (& uri))
         (string.copy (& path))
         ""
+        -1
         (lsp_tests.lsp-diagnostic-uris-single (string.copy (& uri))))]
     [empty-decls-len : i64
       (lsp_decl_vec.len (lsp.lsp-document-decls! (&mut docs1) 0))]
@@ -893,19 +894,21 @@
     [cached-empty-decls-len : i64
       (lsp_decl_vec.len (& (array-ref docs1.slots 0).decls))]
     [docs2 : lsp_document_vec.Vec
-      (lsp.lsp-documents-set
+      (lsp.lsp-documents-set-versioned
         docs1
         (string.copy (& uri))
         (string.copy (& path))
         ""
+        -1
         (lsp_tests.lsp-diagnostic-uris-single "diag"))]
     [same-text-valid : bool (array-ref docs2.slots 0).decls-valid]
     [docs3 : lsp_document_vec.Vec
-      (lsp.lsp-documents-set
+      (lsp.lsp-documents-set-versioned
         docs2
         uri
         path
         "(define cached : i64 1)"
+        -1
         (lsp_tests.lsp-diagnostic-uris-single "diag"))]
     [changed-doc : lvf.LspDocument
       (lsp.lsp-document-copy (& (array-ref docs3.slots 0)))]
@@ -942,11 +945,12 @@
     (lsp-smoke-write-text path disk-text)
     (set!
       docs
-      (lsp.lsp-documents-set
+      (lsp.lsp-documents-set-versioned
         docs
         (string.copy (& uri))
         (string.copy (& path))
         stale-text
+        -1
         (lsp_tests.lsp-diagnostic-uris-single (string.copy (& uri)))))
     (let
       [lookup-ok : bool
@@ -1011,11 +1015,12 @@
     [initial : String "(define (main) : i64 1)"]
     [updated : String "(define (main) : i64 42)"]
     [docs : lsp_document_vec.Vec
-      (lsp.lsp-documents-set
+      (lsp.lsp-documents-set-versioned
         (lsp_document_vec.new)
         (string.copy (& uri))
         (string.copy (& path))
         initial
+        -1
         (lsp_tests.lsp-diagnostic-uris-single (string.copy (& uri))))]
     (match (fs.try-mkdir-if-missing (& dir))
       [(OkIoUnit) unit]
@@ -1885,11 +1890,12 @@
       [two-a-edits : String
         "\"edits\":[{\"range\":{\"start\":{\"line\":1,\"character\":0},\"end\":{\"line\":1,\"character\":1}},\"newText\":\"y\"},{\"range\":{\"start\":{\"line\":0,\"character\":1},\"end\":{\"line\":0,\"character\":4}},\"newText\":\"bar\"}]"]
       [unversioned : lsp_document_vec.Vec
-        (lsp.lsp-documents-set
+        (lsp.lsp-documents-set-versioned
           (lsp_document_vec.new)
           (string.copy (& uri-a))
           (string.copy (& path-a))
           "λfoo\nx"
+          -1
           (lsp.lsp-diagnostic-uris-empty))]
       (and
         (lsp.lsp-code-action-all-edits-open?
@@ -2008,45 +2014,45 @@
       [result : lint_result.LintResult
         (lsp-lint-smoke-result (lint_core.LintFindings slots 2))]
       (and
-        (match (lsp.lsp-code-action-find-diagnostic-from
-          (json.clone-json-seq (& diagnostics))
-          (json.clone-json (& request-range))
+        (match (lsp.lsp-code-action-find-diagnostic-from-ref
+          (& (json.clone-json-seq (& diagnostics)))
+          (& (json.clone-json (& request-range)))
           3
           "lint"
           0
           0)
           [(Found _) true]
           [(Missing) false])
-        (match (lsp.lsp-code-action-find-diagnostic-from
-          (json.clone-json-seq (& diagnostics))
-          cursor-range
+        (match (lsp.lsp-code-action-find-diagnostic-from-ref
+          (& (json.clone-json-seq (& diagnostics)))
+          (& cursor-range)
           3
           "lint"
           0
           0)
           [(Found _) true]
           [(Missing) false])
-        (match (lsp.lsp-code-action-find-diagnostic-from
-          (json.clone-json-seq (& diagnostics))
-          adjacent-range
+        (match (lsp.lsp-code-action-find-diagnostic-from-ref
+          (& (json.clone-json-seq (& diagnostics)))
+          (& adjacent-range)
           3
           "lint"
           0
           0)
           [(Found _) false]
           [(Missing) true])
-        (match (lsp.lsp-code-action-find-diagnostic-from
-          (json.clone-json-seq (& diagnostics))
-          request-range
+        (match (lsp.lsp-code-action-find-diagnostic-from-ref
+          (& (json.clone-json-seq (& diagnostics)))
+          (& request-range)
           4
           "lint"
           0
           0)
           [(Found _) false]
           [(Missing) true])
-        (match (lsp.lsp-code-action-find-diagnostic-from
-          diagnostics
-          far-range
+        (match (lsp.lsp-code-action-find-diagnostic-from-ref
+          (& diagnostics)
+          (& far-range)
           3
           "lint"
           0

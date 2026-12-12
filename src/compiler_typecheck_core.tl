@@ -108766,7 +108766,8 @@
   [collector : (&mut collector TcGlobalEffectCollector)]
   [index : i64]
   [module-id : i64]
-  [name : i64]) : bool
+  [name : i64]
+  [package? : bool]) : bool
   (tc-with-tli-facts
     [facts owner]
     false
@@ -108783,6 +108784,31 @@
           (let
             [row : (& facts tli_hydrate.TliHydratedFnSummaryRow)
               (tli_hydrate.tli-hydrated-facts-fn-summary-at (& facts) slot)]
+            (for [wi (iterator.range 0 (array-length row.global-writes))]
+              (let
+                [w : tli_hydrate.TliHydratedGlobalWrite
+                  (array-ref row.global-writes wi)]
+                [handle : i64 (tc-global-effect-handle owner Nil w.symbol-id)]
+                (when
+                  (csym.compiler-symbols-handle-found? handle)
+                  (let
+                    [kind : i64 (csym.compiler-symbol-handle-kind handle)]
+                    (when
+                      (or
+                        (= kind (csym.compiler-symbol-kind-value-define))
+                        (= kind (csym.compiler-symbol-kind-extern)))
+                      (let
+                        [global : i64
+                          (csym.compiler-symbol-handle-index handle)]
+                        (tc-global-effect-record! collector index 1 global)
+                        (unless
+                          collector.address-only
+                          (global_effects.add-write!
+                            (&mut collector.graph)
+                            index
+                            global))))))))
+            ;; The package path already connected the whole callable union.
+            (when package? (return true))
             ;; The arena graph reaches the union only through what the
             ;; interface names: all of it, or the call buckets by type.
             (when
@@ -108897,29 +108923,6 @@
                   (set! collector.contributes true)
                   (tc-global-effect-record! collector bucket 0 index)
                   (tc-global-effect-insert-call! collector bucket index))))
-            (for [wi (iterator.range 0 (array-length row.global-writes))]
-              (let
-                [w : tli_hydrate.TliHydratedGlobalWrite
-                  (array-ref row.global-writes wi)]
-                [handle : i64 (tc-global-effect-handle owner Nil w.symbol-id)]
-                (when
-                  (csym.compiler-symbols-handle-found? handle)
-                  (let
-                    [kind : i64 (csym.compiler-symbol-handle-kind handle)]
-                    (when
-                      (or
-                        (= kind (csym.compiler-symbol-kind-value-define))
-                        (= kind (csym.compiler-symbol-kind-extern)))
-                      (let
-                        [global : i64
-                          (csym.compiler-symbol-handle-index handle)]
-                        (tc-global-effect-record! collector index 1 global)
-                        (unless
-                          collector.address-only
-                          (global_effects.add-write!
-                            (&mut collector.graph)
-                            index
-                            global))))))))
             (when
               collector.arena
               (when
@@ -109089,19 +109092,30 @@
                         (& ty)))
                     (match (& meta)
                       [(ast.AstExternMetadata.Metadata
-                          _
-                          _
-                          _
-                          _
-                          (Package _ _ _ _))
-                        ;; Dependency interfaces export functions and types,
-                        ;; never global places. Their hidden bodies can still
-                        ;; invoke a consumer callback, including one retained
-                        ;; by an earlier call: use the whole callable union.
+                        _
+                        _
+                        _
+                        _
+                        (Package _ _ _ _))
+                        ;; Package bodies may invoke a consumer callback retained
+                        ;; by an earlier call. Keep the whole callable union in
+                        ;; addition to the summary's writes to exported globals.
                         (tc-global-effect-add-call!
                           collector
                           index
-                          collector.graph.indirect)]
+                          collector.graph.indirect)
+                        (unless
+                          (or collector.arena (!= collector.spawn-state 0))
+                          (let
+                            [_ : bool
+                              (tc-tli-hydrated-seed-global-effects!
+                                owner
+                                collector
+                                index
+                                module-id
+                                name
+                                true)]
+                            unit))]
                       [_
                         (unless
                           (and
@@ -109111,7 +109125,8 @@
                               collector
                               index
                               module-id
-                              name))
+                              name
+                              false))
                           ;; A foreign C/FFI function that accepts a callback
                           ;; pointer (such as Windows `CreateThread`) can invoke
                           ;; TypeLisp code indirectly via that callback.

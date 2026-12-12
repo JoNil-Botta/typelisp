@@ -129,7 +129,7 @@
   [job-state : tc_core.TcJobState]
   [program : (& ast.AstProgram)]
   [paths : (& ast.AstDeclPathList)]
-  [stdlib-roots : svec.Vec]
+  [stdlib-roots : (& svec.Vec)]
   [source-root : (& str)]
   [cfgs : sym_i64_env.SymI64Env]
   [pools : ast.AstNodePoolContext]
@@ -318,7 +318,7 @@
                 job-state
                 (& program)
                 (& paths)
-                (owned_view.compiler-owned-shared-view stdlib-roots)
+                stdlib-roots
                 (& source-root)
                 cfgs
                 pools

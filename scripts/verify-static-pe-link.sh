@@ -177,6 +177,9 @@ done < "$PE_QUEUE"
 
 cmp "$RUN/main.exe" "$RUN/again.exe"
 execute "$RUN/main.exe"
+"$TL" build tools/pe-static-oracle/resource-pair.tl --opt-level 2 --no-prebuilt-stdlib \
+    --stdlib-root stdlib --stdlib-root src -o "$RUN/resource-pair.exe"
+"$RUN/resource-pair.exe"
 scripts/verify-pe-debug-build.sh "$ROOT/$RUN"
 # The PDB is replaced first. When the image cannot follow, the previous PDB
 # returns, or the new one goes when there was none.
@@ -208,6 +211,7 @@ execute "$RUN/debug-o2/app.exe"
 execute "$RUN/pkgd/target/release/pe_app.exe"
 llvm-readobj --file-headers --unwind --coff-imports --coff-resources "$RUN/main.exe" > "$RUN/readobj"
 for expected in 'RuntimeFunction {' 'Name: kernel32.dll' 'Symbol: ExitProcess' 'Total Number of Resources: 1' \
+    'Type: MANIFEST (ID 24)' 'Name: (ID 1)' 'Language: (ID 1033)' \
     IMAGE_DLL_CHARACTERISTICS_NX_COMPAT; do
     grep -F "$expected" "$RUN/readobj" >/dev/null || { echo "main.exe lacks '$expected' in llvm-readobj" >&2; exit 1; }
 done

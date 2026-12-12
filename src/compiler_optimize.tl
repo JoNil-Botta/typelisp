@@ -64194,15 +64194,24 @@
             (> ctx.mode 0))
             [(Some max-trips)
               (let
+                [last : i64 (- (ir.compiler-ir-instr-seq-count ctx.instrs) 1)]
                 [min-copies : i64
                   (if (and
                     (> (opt-unroll-cascade-count copies) 0)
                     (opt-unroll-cascade-body-ok?
                       (& ctx.instrs.slots)
                       ctx.phi-count
-                      (- (ir.compiler-ir-instr-seq-count ctx.instrs) 1)))
+                      last))
                     (opt-unroll-cascade-copies)
                     copies)]
+                ;; Keep the normal size limit when the entire loop fits
+                ;; in two groups: little latch work can be recovered.
+                (when
+                  (and
+                    (opt-unroll-large-body? (- last ctx.phi-count))
+                    (<= max-trips (* 2 copies)))
+                  (return
+                    (opt-unroll-trace-refuse (opt-unroll-reason-short-trip))))
                 (<= max-trips min-copies))]
             [(No) false])
           (opt-unroll-reason-dead-clone)]
@@ -64733,6 +64742,9 @@
         (opt-unroll-load-store-group-copies))
       0)))
 
+(define (opt-unroll-large-body? [size : i64]) : bool
+  (> size 16))
+
 ;; The body clauses of the shape, as the code of the FIRST one that refuses
 ;; (`ok` when the body is admitted), so the tracer names exactly the clause the
 ;; pass decided on and there is no second copy of the list to drift from. The
@@ -64746,21 +64758,37 @@
   (let
     [last : i64 (- count 1)]
     [phi-count : i64 (opt-unroll-phi-prefix-count instrs 0)]
-    ;; Asked only once the size clauses have passed, exactly where the old
-    ;; short-circuiting `or` asked it.
+    [size : i64 (- last phi-count)]
+    ;; Charge raw slots against the clone budget before scanning. Only
+    ;; extend the limit for genuinely larger merges: let DCE strip copies
+    ;; from small versioned bodies before the normal unroller sees them.
+    [scan? : bool
+      (and
+        (>= phi-count 1)
+        (>= size 2)
+        (or
+          (not (opt-unroll-large-body? size))
+          (and
+            (<=
+              (* size (opt-unroll-word-merge-group-copies))
+              (opt-unroll-const-max-instrs))
+            (opt-unroll-body-word-merge-scan
+              (& instrs.slots)
+              phi-count
+              last
+              0
+              0)
+            (opt-unroll-large-body?
+              (opt-unroll-body-effective-instrs (& instrs.slots) phi-count last)))))]
     [copies : i64
-      (if (or
-        (< phi-count 1)
-        (< (- last phi-count) 2)
-        (> (- last phi-count) 16))
-        0
-        (opt-unroll-body-copies (& instrs.slots) phi-count last))]
+      (if scan?
+        (opt-unroll-body-copies (& instrs.slots) phi-count last)
+        0)]
     [_k : unit (opt-unroll-trace-k! copies)]
     [reason : i64
       (cond
         [(< phi-count 1) (opt-unroll-reason-phi-prefix)]
-        [(< (- last phi-count) 2) (opt-unroll-reason-body-size)]
-        [(> (- last phi-count) 16) (opt-unroll-reason-body-size)]
+        [(not scan?) (opt-unroll-reason-body-size)]
         [(not (opt-unroll-no-phi-from? instrs phi-count))
           (opt-unroll-reason-phi-prefix)]
         [(< copies 2) (opt-unroll-reason-body-class)]

@@ -43217,6 +43217,122 @@ exit:
     Ordinary
     false))
 
+;; Sixteen instructions plus the definition of %17 and any extra slots.
+(define (opt-unroll-large-merge-stores [bound : String] [extra : String]) : i64
+  (let
+    [input
+      (irt.func
+        (str_cat.str-cat
+          "function @large_merge(n=%0:i64, dst=%1:u64, src=%2:u64, a=%3:f64) -> i64 vars 36 {
+entry:
+  jump body
+body:
+  %4 = phi [0, entry], [%19, body] : i64
+  %5 = gep %1, %4 : f64
+  %6 = load %5 : f64
+  %7 = gep %2, %4 : f64
+  %8 = load %7 : f64
+  %9 = mul %3, %8 : f64
+  %10 = add %9, %6 : f64
+  %11 = mul %10, %8 : f64
+  %12 = add %11, %6 : f64
+  %13 = mul %12, %8 : f64
+  %14 = add %13, %6 : f64
+  %15 = mul %14, %8 : f64
+  %16 = add %15, %6 : f64
+"
+          extra
+          "
+  %18 = add %17, %6 : f64
+  store_ptr %5, %18 : f64
+  %19 = add %4, 1 : i64
+  %20 = lt %19, "
+          bound
+          " : i64
+  branch %20, body, exit
+exit:
+  return %0
+}"))]
+    [output
+      (opt.opt-unroll-function
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (& input))]
+    (test.assert-true
+      (opt.opt-verify-ok? (& (opt.opt-verify-function (& input))))
+      "valid large merge fixture")
+    (test.assert-true
+      (opt.opt-verify-ok? (& (opt.opt-verify-function (& output))))
+      "valid large merge result")
+    (match (& output)
+      [(Function _ _ _ _ blocks _ _)
+        (opt-unroll-test-count-store-ptr-in-block
+          blocks
+          (ir.compiler-ir-label "body__unroll_body"))])))
+
+(test
+  unroll-large-word-merge
+  (let
+    [saved : i64 opt.opt-unroll-icache-scale]
+    [mul : String "%17 = mul %16, %8 : f64\n"]
+    [aliases : String (string.copy (& mul))]
+    (for [i (iterator.range 21 36)]
+      (set!
+        aliases
+        (str_cat.str-cat aliases "%" (string.int->string i) " = mov %4 : i64\n")))
+    (opt.opt-unroll-set-icache-scale! 0)
+    (test.assert-i64-eq
+      (opt-unroll-large-merge-stores "%0" (string.copy (& mul)))
+      4
+      "17-slot f64 merge")
+    (test.assert-i64-eq
+      (opt-unroll-large-merge-stores "8" (string.copy (& mul)))
+      -1
+      "keep the ordinary size limit for at most two groups of trips")
+    (test.assert-i64-eq
+      (opt-unroll-large-merge-stores "9" (string.copy (& mul)))
+      4
+      "a larger merge past the short-trip cutoff keeps K=4")
+    (test.assert-i64-eq
+      (opt-unroll-large-merge-stores "%0" "%17 = mov %16 : f64")
+      -1
+      "a small body padded by a move waits for cleanup")
+    (test.assert-i64-eq
+      (opt-unroll-large-merge-stores "%0" (string.copy (& aliases)))
+      4
+      "32 slots fit")
+    (test.assert-i64-eq
+      (opt-unroll-large-merge-stores
+        "%0"
+        (str_cat.str-cat aliases "store_ptr %5, %17 : f64"))
+      -1
+      "33 raw slots exceed the clone budget even with aliases")
+    (test.assert-i64-eq
+      (opt-unroll-large-merge-stores
+        "%0"
+        (str_cat.str-cat
+          (& mul)
+          "bounds_check %4, %0 message \"merge__bounds_ok.0\""))
+      -1
+      "never duplicate a check")
+    (test.assert-i64-eq
+      (opt-unroll-large-merge-stores
+        "%0"
+        (str_cat.str-cat (& mul) "copy_bytes %5, %7, 8"))
+      -1
+      "unsafe copy")
+    (test.assert-i64-eq
+      (opt-unroll-large-merge-stores
+        "%0"
+        (str_cat.str-cat (& mul) "%21 = load %7 : u8"))
+      -1
+      "mixed-width load/store stays capped at 16")
+    (opt.opt-unroll-set-icache-scale! 4)
+    (test.assert-i64-eq
+      (opt-unroll-large-merge-stores "%0" mul)
+      -1
+      "small instruction cache budget")
+    (opt.opt-unroll-set-icache-scale! saved)))
+
 (define (opt-unroll-nested-inner-test-function [checked? : bool]) : ir.CompilerIrFunction
   (Function
     (opt-test-symbol "unroll_nested_inner_fixture")

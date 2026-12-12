@@ -4,6 +4,7 @@
 (import compiler_linux_asm_reader as reader)
 (import compiler_linux_asm_layout as asm)
 (import compiler_linux_asm_resolve as resolve)
+(import compiler_asm_abort_rows as rows)
 (import compiler_object_coff as coff)
 (import compiler_object_archive as archive)
 (import stdlib.byte_buf_core as buf)
@@ -28,7 +29,8 @@
         (unless (= s.ty 8) (+= size s.size))
         (when
           (> size coff.compiler-object-coff-max-output-size)
-          (return (Err "COFF object exceeds size limit")))))
+          (return (Err "COFF object exceeds size limit"))))
+      (when (= i 0) (rows.after-text! image archive?)))
     (let
       [values (try (resolve.resolve-all image))]
       (for [i (iterator.range 0 n)]

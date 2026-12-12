@@ -1,0 +1,3 @@
+path	required	advisory	reason
+tests/addr-taken-matrix/*.tl	stage2-native-integration-corpus	@corpus	The native integration manifest catalogs address-taken programs for cross-host coverage.
+tests/addr-taken-matrix/108-aggregate-pointer-overlap.tl	stage2-native-integration-corpus-opt-levels	@corpus	The Windows integration manifest runs the aggregate pointer copy matrix at opt0/1/2.

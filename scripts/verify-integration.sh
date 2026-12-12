@@ -1309,7 +1309,7 @@ validate_manifest() {
     _catalog="$WORKDIR/repository-files.txt"
     : > "$_known" || return 1
 
-    find benchmarks examples src stdlib tests/fixtures tests/integration tests/safety -type f -print \
+    find benchmarks examples src stdlib tests/addr-taken-matrix tests/fixtures tests/integration tests/safety -type f -print \
         > "$_catalog" || return 1
     awk -v root="$ROOT" -v catalog="$_catalog" -v known_out="$_known" \
         -f "$ROOT/scripts/validate-integration-manifest.awk" \

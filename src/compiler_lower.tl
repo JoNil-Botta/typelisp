@@ -16850,8 +16850,8 @@
 ;; word copies (`movq ...,%r10 ; movq off(%r10),%rax ; movq %rax,SLOT`); one
 ;; call collapses each run to a few
 ;; instructions. tl_memcpy takes (dst, src, len) and is emitted unconditionally in
-;; the runtime. Only used for copies large enough that the call beats the inline
-;; chunks (see lower-copy-bytes threshold).
+;; the runtime. It also handles overlap when an inline store could overwrite
+;; bytes that a later chunk still needs to read.
 (define (lower-emit-memcpy
   [state : LowerState]
   [dst : ir.CompilerIrValue]
@@ -18009,6 +18009,44 @@
     (lower-copy-inline-aggregate-to-inline ctx state value ty)
     (ResultLowerExpr.Ok (LowerExpr.Expr state value (deref ty)))))
 
+(define (lower-fresh-rhs-storage?
+  [state : LowerState]
+  [value : (& ir.CompilerIrValue)]
+  [rhs-mark : i64]) : bool
+  (match value
+    [(ir.CompilerIrValue.Var var-id)
+      (let
+        [root : i64 (lower-state-storage-root state var-id)]
+        (and
+          (>= root rhs-mark)
+          (=
+            (lower-state-storage-root-kind state root)
+            lower-storage-kind-fresh)))]
+    [_ false]))
+
+;; A single scalar or 16-byte transfer reads the whole value before writing.
+;; Multi-chunk stores are safe if the source cannot be written in this body
+;; or its storage was created after the raw destination was captured.
+(define (lower-ptr-write-aggregate
+  [ctx : tc_core.TcContext]
+  [state : LowerState]
+  [dst : ir.CompilerIrValue]
+  [src : ir.CompilerIrValue]
+  [ty : (& ast.AstType)]
+  [rhs-mark : i64]) : LowerState
+  (let
+    [size : i64 (lower-type-size ctx ty)]
+    (if (or
+      (> size lower-inline-copy-threshold)
+      (<= size (lower-copy-chunk-size size))
+      (= size 16)
+      (lower-fresh-rhs-storage? state (& src) rhs-mark)
+      (lower-operand-storage-immutable? ctx state (& src) ty))
+      (lower-copy-bytes state (& dst) 0 src 0 size)
+      ;; Pass an address even when the source has an aggregate ABI type.
+      (match (lower-gep-byte state (& src) 0)
+        [(Expr addressed ptr _) (lower-emit-memcpy addressed dst 0 ptr 0 size)]))))
+
 ;; A memory-class `set!` of a local whose value sits in fresh storage that
 ;; this assignment's right-hand side produced may make that storage the
 ;; binding's new home (the binding var takes its address) instead of copying.
@@ -18031,16 +18069,7 @@
     (and
       (compiler-lower-function-state-raw-address-free? function-state)
       (not (compiler-lower-function-state-set-in-loop? function-state value-id))
-      (match value
-        [(ir.CompilerIrValue.Var var-id)
-          (let
-            [root : i64 (lower-state-storage-root state var-id)]
-            (and
-              (>= root rhs-mark)
-              (=
-                (lower-state-storage-root-kind state root)
-                lower-storage-kind-fresh)))]
-        [_ false]))))
+      (lower-fresh-rhs-storage? state value rhs-mark))))
 
 ;; A memory-class `set!` of a local may copy its value straight into the
 ;; binding's home when the value cannot partially overlap it: any complete value
@@ -32393,6 +32422,7 @@
                       ptr-var
                       ptr-value
                       (lower-raw-pointer-ir-type (& ptr-ty))))]
+                [rhs-mark : i64 (lower-state-next-var ptr-home-state)]
                 (match (tc_core.tc-mut-pointer-elem
                   (tc_core.tc-resolve-type scope.ctx ptr-ty)
                   "lower: ptr-write! requires MutPtr pointer operand")
@@ -32407,27 +32437,17 @@
                       [(Expr value-state value-ir value-ty)
                         (Ok
                           (Expr
-                            ;; Raw-pointer writes use the same storage
-                            ;; contract as array element writes.
-                            ;; Memory aggregates are represented by
-                            ;; an address and must copy their complete
-                            ;; inline representation; StorePtr would
-                            ;; otherwise write that address into only
-                            ;; the first word. Two-word register
-                            ;; groups likewise need both words.
-                            (if (and
-                              (lower-type-inline-storage? scope.ctx value-ty)
-                              (not
-                                (lower-type-register-resident?
-                                  scope.ctx
-                                  value-ty)))
-                              (lower-copy-bytes
+                            ;; Copy the pointee's bytes, not its address.
+                            (if (lower-inline-aggregate-abi-copy-needed?
+                              scope.ctx
+                              value-ty)
+                              (lower-ptr-write-aggregate
+                                scope.ctx
                                 value-state
-                                (& (Var ptr-var))
-                                0
+                                (Var ptr-var)
                                 value-ir
-                                0
-                                (lower-type-size scope.ctx value-ty))
+                                value-ty
+                                rhs-mark)
                               (if (lower-type-register-group?
                                 scope.ctx
                                 value-ty)

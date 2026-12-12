@@ -340,7 +340,7 @@
             (if (= count 0)
               (Literal (ast.ast-lit-int 42))
               (Var first)))
-          (Known -1 0)
+          -1
           (ir.compiler-source-spans-empty)
           (lower.lower-name-cache-from-env owner Nil)
           (lower.CompilerLowerMode.Scalar))
@@ -381,7 +381,7 @@
       (ast.ast-node-pool-context-expr-push
         (tc_core.tc-context-pools ctx)
         (Var missing))
-      (Known -1 0)
+      -1
       (ir.compiler-source-spans-empty)
       names
       (lower.CompilerLowerMode.Scalar))

@@ -23512,7 +23512,6 @@
   [ret : ast.AstType]
   [body : ast.AstExpr]
   [body-id : i64]
-  [_written : tc_core.TcBodyParamWriteFact]
   [captures : LowerCaptureList]
   [spans : ir.CompilerSourceSpans]
   [names : LowerNameCache]
@@ -23711,7 +23710,6 @@
   [maybe-ret : ast.AstMaybeType]
   [body : ast.AstExpr]
   [body-id : i64]
-  [written : tc_core.TcBodyParamWriteFact]
   [origin : i64]
   [expr-ty : ast.AstType]) : ResultLowerExpr
   (match (lower-lambda-ret-type
@@ -23744,7 +23742,7 @@
             ret-ty
             body
             body-id
-            written
+            body-id
             (lower-state-spans named-state)
             (lower-state-names named-state)
             (lower-state-mode named-state))
@@ -23766,7 +23764,6 @@
   [maybe-ret : ast.AstMaybeType]
   [body : ast.AstExpr]
   [body-id : i64]
-  [written : tc_core.TcBodyParamWriteFact]
   [origin : i64]
   [expr-ty : ast.AstType]) : ResultLowerExpr
   (match (lower-lambda-ret-type
@@ -23807,7 +23804,6 @@
                 ret-ty
                 body
                 body-id
-                written
                 (lower-global-shared-view captures)
                 (lower-state-spans named-state)
                 (lower-state-names named-state)
@@ -23837,37 +23833,30 @@
   [body-box : i64]
   [origin : i64]
   [expr-ty : (& ast.AstType)]) : ResultLowerExpr
-  (let
-    [written : tc_core.TcBodyParamWriteFact
-      (tc_core.tc-body-param-write-fact
-        (tc_core.tc-context-body-state scope.ctx)
-        body-box)]
-    (if (lower-lambda-captures-env?
-      (tc_core.tc-context-expr-bases scope.ctx)
-      scope.env
-      (lower-global-shared-view body)
-      (tc_core.tc-param-bound-names (lower-global-shared-view params)))
-      (lower-lambda-capturing
-        scope
-        state
-        params
-        maybe-ret
-        body
-        body-box
-        written
-        origin
-        (deref expr-ty))
-      (lower-lambda-noncapturing
-        scope.ctx
-        state
-        scope.type-env
-        params
-        maybe-ret
-        body
-        body-box
-        written
-        origin
-        (deref expr-ty)))))
+  (if (lower-lambda-captures-env?
+    (tc_core.tc-context-expr-bases scope.ctx)
+    scope.env
+    (lower-global-shared-view body)
+    (tc_core.tc-param-bound-names (lower-global-shared-view params)))
+    (lower-lambda-capturing
+      scope
+      state
+      params
+      maybe-ret
+      body
+      body-box
+      origin
+      (deref expr-ty))
+    (lower-lambda-noncapturing
+      scope.ctx
+      state
+      scope.type-env
+      params
+      maybe-ret
+      body
+      body-box
+      origin
+      (deref expr-ty))))
 
 (define (lower-return-maybe [value : ir.CompilerIrValue] [ty : (& ast.AstType)]) : ir.CompilerIrMaybeValue
   (match ty
@@ -28576,8 +28565,8 @@
 ;;      A memory-class argument travels across the ABI as the address of the
 ;;      caller's storage. The callee copies it on entry only when its body
 ;;      writes it in place, and the caller copies it only when the call itself
-;;      could change that storage (`lower-bind-source-params`,
-;;      `lower-call-args-snapshot-mask`, #7901). A read-only callee reads the
+;;      could change that storage (`lower-internal-param-storage`,
+;;      `lower-call-argument-unstable?`, #7901). A read-only callee reads the
 ;;      caller's place directly, and no copy is taken while the argument
 ;;      expressions themselves are lowered;
 ;;   3. a hidden sret is caller-owned and may be forwarded unchanged through a
@@ -72820,6 +72809,9 @@
       symbol
       (ci.intern-generated-symbol-role-global-initializer))))
 
+;; `shadow-body-id` is the body whose shadowed-binder note applies
+;; (`tc-body-shadowed-binder?`), or -1 for none: a generated cleanup body or a
+;; global initializer.
 (define (lower-function
   [ctx : tc_core.TcContext]
   [top-env : tc_core.TcTypeEnv]
@@ -72833,15 +72825,11 @@
   [ret : ast.AstType]
   [body : ast.AstExpr]
   [body-id : i64]
-  [written : tc_core.TcBodyParamWriteFact]
+  [shadow-body-id : i64]
   [spans : ir.CompilerSourceSpans]
   [names : LowerNameCache]
   [mode : CompilerLowerMode]) : ResultLowerFunction
   (let
-    [shadow-body-id : i64
-      (match (& written)
-        [(tc_core.TcBodyParamWriteFact.Known id _) id]
-        [(tc_core.TcBodyParamWriteFact.Unknown id) id])]
     [shadow-active? : bool
       (or
         (tc_core.tc-persistent-shadow-tracking-enabled?)
@@ -72864,7 +72852,6 @@
         ret
         body
         body-id
-        written
         spans
         names
         mode)]
@@ -72884,7 +72871,6 @@
   [ret : ast.AstType]
   [body : ast.AstExpr]
   [body-id : i64]
-  [_written : tc_core.TcBodyParamWriteFact]
   [spans : ir.CompilerSourceSpans]
   [names : LowerNameCache]
   [mode : CompilerLowerMode]) : ResultLowerFunction
@@ -73955,7 +73941,7 @@
   [ret : (& ast.AstType)]
   [body : ast.AstExpr]
   [body-id : i64]
-  [written : tc_core.TcBodyParamWriteFact]
+  [shadow-body-id : i64]
   [spans : ir.CompilerSourceSpans]
   [names : LowerNameCache]) : ResultLowerFunction
   (let
@@ -73991,7 +73977,7 @@
         (deref ret)
         body
         body-id
-        written
+        shadow-body-id
         (lower-global-shared-view spans)
         names
         pass.mode)
@@ -74045,7 +74031,7 @@
   [ret : ast.AstType]
   [body : ast.AstExpr]
   [body-id : i64]
-  [written : tc_core.TcBodyParamWriteFact]
+  [shadow-body-id : i64]
   [spans : ir.CompilerSourceSpans]
   [names : LowerNameCache]
   [mode : CompilerLowerMode]) : ResultLowerFunction
@@ -74058,7 +74044,7 @@
     (& ret)
     body
     body-id
-    written
+    shadow-body-id
     spans
     names))
 
@@ -74359,8 +74345,8 @@
             (& (Unit))
             body
             body-id
-            ;; The cleanup body only reads the value and moves its fields out.
-            (tc_core.TcBodyParamWriteFact.Known -1 0)
+            ;; A generated body never uses a shadowed binder's lifetime.
+            -1
             spans
             names))]
       [(Err message) (Err (lower-err message))])))
@@ -74682,8 +74668,8 @@
             (& (Unit))
             (ast.ast-node-pool-context-expr-get pools match-id)
             match-id
-            ;; The cleanup arms only read the value and move payloads out.
-            (tc_core.TcBodyParamWriteFact.Known -1 0)
+            ;; A generated body never uses a shadowed binder's lifetime.
+            -1
             spans
             names))]
       [(Err message) (Err (lower-err message))])))
@@ -75724,9 +75710,7 @@
               (& ret)
               body
               body-box
-              (tc_core.tc-body-param-write-fact
-                (tc_core.tc-context-body-state ctx)
-                body-box)
+              body-box
               spans
               names))]
         [(Unsafe inner-box)
@@ -77200,9 +77184,7 @@
                                         (& global-ty)
                                         expr
                                         expr-box
-                                        (tc_core.TcBodyParamWriteFact.Known
-                                          -1
-                                          0)
+                                        -1
                                         (lower-global-shared-view cur-spans)
                                         decl-name-cache)
                                         [(Ok init-funcs init-spans)
@@ -77302,9 +77284,7 @@
                               (& ret)
                               (lower-global-shared-view body)
                               body-box
-                              (tc_core.tc-body-param-write-fact
-                                (tc_core.tc-context-body-state decl-ctx)
-                                body-box)
+                              body-box
                               (lower-global-shared-view cur-spans)
                               decl-name-cache)
                               [(Ok lowered-functions function-spans)

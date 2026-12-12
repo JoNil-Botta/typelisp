@@ -6444,20 +6444,23 @@ high:
   [locals? : bool]) : unit
   (let
     [code (final_tests.coff-symbol-section obj (& name))]
-    [label (str_cat.str-cat (string.copy (& name)) ":")]
     [data (be_state.compiler-backend-stream-state-view stream)]
+    [bytes
+      (unsafe
+        (deref data).sweep-sym-bytes)]
     [idx : i64 0]
     (when (< code 0) (io.panic "missing caller"))
     (unsafe
       (while (and
         (< idx (deref data).sweep-count)
         (not
-          (backend.compiler-backend-sweep-label-matches?
-            stream
-            (string-data (& label))
+          (be_state.compiler-backend-peephole-carry-safe-bytes-eq?
+            (& bytes)
+            (array-ref (deref data).sweep-sym-off idx)
+            (array-ref (deref data).sweep-sym-len idx)
+            (string-data (& name))
             0
-            (string.string-length (& label))
-            idx)))
+            (string.string-length (& name)))))
         (+= idx 1))
       (when (= idx (deref data).sweep-count) (io.panic "missing sweep record"))
       (test.assert-true

@@ -259,9 +259,7 @@
       [root-env : lower.LowerNameEnv
         (lower.lower-name-env-add-module-binding-id
           Nil
-          ""
           (compiler_symbols.compiler-symbol-root-module-id)
-          "same-name"
           source-id
           "same-name"
           source-id
@@ -314,7 +312,7 @@
               source-id
               "same-name"
               source-id
-              (lower-symbol-smoke-extern-metadata source-id true))
+              (& (lower-symbol-smoke-extern-metadata source-id true)))
             source-id)
           (=
             (lower.lower-extern-logical-symbol-id
@@ -322,7 +320,7 @@
               source-id
               "same-name"
               source-id
-              (lower-symbol-smoke-extern-metadata link-id true))
+              (& (lower-symbol-smoke-extern-metadata link-id true)))
             link-id)
           (=
             (lower.lower-extern-logical-symbol-id
@@ -330,7 +328,7 @@
               source-id
               "same-name"
               source-id
-              (lower-symbol-smoke-extern-metadata link-id false))
+              (& (lower-symbol-smoke-extern-metadata link-id false)))
             source-id)))
       (let
         [module-symbol : i64
@@ -339,7 +337,7 @@
             module-logical-id
             (owned_view.compiler-owned-shared-view module-name)
             source-id
-            (lower-symbol-smoke-extern-metadata link-id true))]
+            (& (lower-symbol-smoke-extern-metadata link-id true)))]
         (unless (not (= module-symbol link-id)) (set! ok false))
         (unless
           (string.eq
@@ -401,7 +399,7 @@
             source-id
             "other-name"
             source-id
-            (lower-symbol-smoke-extern-metadata link-id true))
+            (& (lower-symbol-smoke-extern-metadata link-id true)))
           link-id)
         (set! ok false)))
     (ci.intern-compat-state-install! home)

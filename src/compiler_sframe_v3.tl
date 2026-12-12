@@ -1452,7 +1452,7 @@
     (let
       [out : byte_buf_core.ByteBufBuilder
         (byte_buf_core.byte-buf-builder-with-capacity plan.total-bytes)]
-      [fre-cursor : i64 0]
+      [fre-start (- plan.total-bytes plan.fre-bytes)]
       (byte_le.push-u16! (&mut out) compiler-sframe-v3-magic)
       (compiler-sframe-v3-push-u8! (&mut out) compiler-sframe-v3-version)
       (compiler-sframe-v3-push-u8!
@@ -1473,16 +1473,12 @@
       (byte_le.push-u32!
         (&mut out)
         (* plan.function-count compiler-sframe-v3-index-size))
-      ;; Index entries.  Planning each row again is bounded by max-work
-      ;; and avoids mutable layout metadata in the caller's records.
+      ;; Reserve the FRE offsets until the corresponding attributes are emitted.
       (for [function-index (iterator.range 0 plan.function-count)]
         (let
           [function : (& image CompilerSframeV3Function)
             (& (array-ref image.functions function-index))]
-          [index-offset : i64
-            (+
-              compiler-sframe-v3-header-size
-              (* function-index compiler-sframe-v3-index-size))]
+          [index-offset : i64 out.len]
           (when
             (not (compiler-sframe-v3-safe-add? section-address index-offset))
             (return
@@ -1504,34 +1500,23 @@
                     "sframe v3: field-PC-relative start does not fit i64"))))
             (byte_le.push-u64! (&mut out) raw-start))
           (byte_le.push-u32! (&mut out) function.size)
-          (byte_le.push-u32! (&mut out) fre-cursor)
-          (let
-            [start-width : i64
-              (compiler-sframe-v3-row-start-width function.size)]
-            (+= fre-cursor compiler-sframe-v3-attribute-size)
-            (for [row-index (iterator.range 0 function.row-count)]
-              (let
-                [row : (& image CompilerSframeV3Row)
-                  (& (array-ref image.rows (+ function.row-start row-index)))]
-                [row-plan
-                  (try
-                    (compiler-sframe-v3-row-plan
-                      row
-                      function.flex?
-                      image.fixed-fp-offset
-                      image.fixed-ra-offset
-                      start-width))]
-                (+= fre-cursor row-plan.encoded-size))))))
+          (byte_le.push-u32! (&mut out) 0)))
       ;; Function attributes and rows.
       (for [function-index (iterator.range 0 plan.function-count)]
         (let
           [function : (& image CompilerSframeV3Function)
             (& (array-ref image.functions function-index))]
           [start-width : i64 (compiler-sframe-v3-row-start-width function.size)]
-          [fre-type : i64
-            (compiler-sframe-v3-type-for-width
-              (compiler-sframe-v3-row-start-width function.size))]
+          [fre-type : i64 (compiler-sframe-v3-type-for-width start-width)]
           [row-index : i64 0]
+          ;; Each index entry ends in a u32 offset relative to the FRE subsection.
+          (byte_le.set-u32!
+            (&mut out.slots)
+            (+
+              compiler-sframe-v3-header-size
+              (* function-index compiler-sframe-v3-index-size)
+              12)
+            (- out.len fre-start))
           (byte_le.push-u16! (&mut out) function.row-count)
           (compiler-sframe-v3-push-u8!
             (&mut out)

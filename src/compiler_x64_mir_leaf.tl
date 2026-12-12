@@ -960,7 +960,18 @@
       (when
         (or
           (< vars 0)
-          (and (not framed?) (or cold? (> params.len 6)))
+          (and
+            (not framed?)
+            (or
+              (> params.len 6)
+              ;; Closed ELF -O2 now shares cold runs and tails in MIR.
+              (and
+                cold?
+                (or
+                  tp.windows
+                  (not (bs.compiler-backend-state-closed-executable? st))
+                  (not (bs.compiler-backend-state-scalar-registers-enabled? st))
+                  (bs.compiler-backend-state-optimize-for-size? st)))))
           (not (ir.compiler-ir-function-abi-ordinary? fn-abi))
           (bc.compiler-backend-tls-current-arena-call-id? name)
           (cbi.compiler-builtin-backend-tl-alloc-id? name)
@@ -6114,11 +6125,6 @@
       (= (mo.mir-unpack-imm ins.imm (cast ins.width : i64)) 0)
       (= ins.imm 0))))
 
-(define (zero-store-disp [ins : mo.MirInstr]) : i64
-  (if (!= (cast ins.flags : i64) 0)
-    (mo.mir-unpack-disp ins.imm)
-    0))
-
 (define (zero-tail-count [bytes : i64]) : i64
   (let
     [n8 : i64 (/ bytes 8)]
@@ -6295,7 +6301,7 @@
         (if (zero-store-ok? ins)
           (let
             [base : i64 (cast ins.src1 : i64)]
-            [sdisp : i64 (zero-store-disp ins)]
+            [sdisp : i64 (mo.mir-instr-disp ins)]
             [edisp : i64 (+ sdisp (cast ins.width : i64))]
             [j : i64 (+ i 1)]
             (while (< j end)
@@ -6304,7 +6310,7 @@
                 (if (and
                   (zero-store-ok? nxt)
                   (= (cast nxt.src1 : i64) base)
-                  (= (zero-store-disp nxt) edisp))
+                  (= (mo.mir-instr-disp nxt) edisp))
                   (begin
                     (+= edisp (cast nxt.width : i64))
                     (+= j 1))
@@ -7216,6 +7222,7 @@
         (bs.compiler-backend-state-mir-data-sink-address st))
       sym
       (bs.compiler-backend-state-function-sections? st target)
+      cold?
       (if (and (not cold?) (bs.compiler-backend-state-loop-align-enabled? st))
         16
         1)
@@ -7563,23 +7570,6 @@
         (set! (array-ref cand (shr (- (array-ref slots v) bias) 3)) true)))
     (DseSlots bias cand)))
 
-;; A memory operand's displacement, as the encoder reads it: `alu-mi` always
-;; packs `disp:imm`, store-i / cmp-mi / test-mi only with flags set (else 0),
-;; and every other memory form holds it in `imm`.
-(define (rsp-mem-disp [ins : mo.MirInstr]) : i64
-  (let
-    [op : i64 (cast ins.op : i64)]
-    (cond
-      [(= op mo.mir-op-alu-mi) (mo.mir-unpack-disp ins.imm)]
-      [(or
-          (= op mo.mir-op-store-i)
-          (= op mo.mir-op-cmp-mi)
-          (= op mo.mir-op-test-mi))
-        (if (!= (cast ins.flags : i64) 0)
-          (mo.mir-unpack-disp ins.imm)
-          0)]
-      [else ins.imm])))
-
 ;; The candidate spill word holding all of [d, d + w), or -1.
 (define (dse-word [ds : (& DseSlots)] [d : i64] [w : i64]) : i64
   (let
@@ -7601,7 +7591,7 @@
       (or (= op mo.mir-op-store-r) (= op mo.mir-op-store-i))
       (= (cast ins.src1 : i64) r-rsp)
       (= (cast ins.dst : i64) no-reg))
-      (dse-word ds (rsp-mem-disp ins) (cast ins.width : i64))
+      (dse-word ds (mo.mir-instr-disp ins) (cast ins.width : i64))
       -1)))
 
 ;; Subtract `by` from the ascending positions `v[from]`, `v[from + step]`, ...
@@ -7657,20 +7647,10 @@
                 (when
                   (and (= d no-reg) (>= (dse-store-word ds ins) 0))
                   (+= dead 1))]
-              [(or
-                  (= op mo.mir-op-load)
-                  (= op mo.mir-op-lea-idx)
-                  (= op mo.mir-op-alu-rm)
-                  (= op mo.mir-op-cmp-mr)
-                  (= op mo.mir-op-cmp-mi)
-                  (= op mo.mir-op-test-mi)
-                  (= op mo.mir-op-alu-mi)
-                  (= op mo.mir-op-alu-mr)
-                  (= op mo.mir-op-load-xmm)
-                  (= op mo.mir-op-store-xmm))
+              [(mo.mir-op-mem? op)
                 ;; A read (or a partial or wide write: kept, and its word too).
                 (let
-                  [d0 : i64 (- (rsp-mem-disp ins) ds.bias)]
+                  [d0 : i64 (- (mo.mir-instr-disp ins) ds.bias)]
                   [d1 : i64
                     (+
                       d0

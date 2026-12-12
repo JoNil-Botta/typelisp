@@ -1,0 +1,7 @@
+byte_reader_checked|all|0,1,2|tests/integration/byte_reader_checked.tl|42|-|0|-|stage-stdlib
+byte_reader_u8_storage|all|0,1,2|tests/integration/byte_reader_checked.tl|134|-|1|-|stage-stdlib+expected-stderr:tl: @loc{stdlib/byte_reader.tl;35;    (cast (array-ref reader.bytes offset) : i64)))}: array index out of bounds: index=8 length=8\n
+byte_reader_u16_storage|all|0,1,2|tests/integration/byte_reader_checked.tl|134|-|2|-|stage-stdlib+expected-stderr:tl: @loc{stdlib/byte_le.tl;26;  (cast (array-ref bytes offset) : i64))}: array index out of bounds: index=8 length=8\n
+byte_reader_u32_storage|all|0,1,2|tests/integration/byte_reader_checked.tl|134|-|4|-|stage-stdlib+expected-stderr:tl: @loc{stdlib/byte_le.tl;26;  (cast (array-ref bytes offset) : i64))}: array index out of bounds: index=8 length=8\n
+byte_reader_u64_storage|all|0,1,2|tests/integration/byte_reader_checked.tl|134|-|8|-|stage-stdlib+expected-stderr:tl: array index out of bounds\n
+byte_reader_u32_negative|all|0,1,2|tests/integration/byte_reader_checked.tl|134|-|-1|-|stage-stdlib+expected-stderr:tl: @loc{stdlib/byte_le.tl;26;  (cast (array-ref bytes offset) : i64))}: array index out of bounds: index=-1 length=8\n
+byte_reader_u32_max|all|0,1,2|tests/integration/byte_reader_checked.tl|134|-|-2|-|stage-stdlib+expected-stderr:tl: @loc{stdlib/byte_le.tl;26;  (cast (array-ref bytes offset) : i64))}: array index out of bounds: index=9223372036854775807 length=8\n

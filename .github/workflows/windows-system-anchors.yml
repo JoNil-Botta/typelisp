@@ -45,6 +45,47 @@ jobs:
             --target windows-x86_64 --cfg windows --cfg target-windows --cfg os-windows --cfg require-system-anchors \
             --stdlib-root stdlib --no-prebuilt-stdlib -o target/anchor-test/host.exe
 
+      - name: Ensure the Windows Docker daemon is ready
+        shell: pwsh
+        timeout-minutes: 2
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # Bound each native call, including the service start. A running
+          # service alone does not mean the Docker API is accepting requests.
+          function Invoke-BoundedProcess([string]$FileName, [string]$Arguments) {
+            $process = [System.Diagnostics.Process]::Start($FileName, $Arguments)
+            try {
+              if ($process.WaitForExit(5000)) { return $process.ExitCode }
+              $process.Kill($true)
+              return 'timeout'
+            } finally {
+              $process.Dispose()
+            }
+          }
+
+          $probe = 'info --format "{{.ServerVersion}}"'
+          $result = Invoke-BoundedProcess docker.exe $probe
+          if ($result -eq 0) { exit 0 }
+          try {
+            $service = Get-Service -Name docker -ErrorAction Stop
+          } catch {
+            throw "docker info failed ($result). Docker service absent or unavailable: $_"
+          }
+          if ($service.Status -eq 'Stopped') {
+            $startResult = Invoke-BoundedProcess sc.exe 'start docker'
+            if ($startResult -ne 0) {
+              $service.Refresh()
+              throw "sc.exe start docker failed ($startResult). Service status: $($service.Status)"
+            }
+          }
+          for ($attempt = 1; $attempt -le 12; $attempt++) {
+            Start-Sleep -Seconds 2
+            $result = Invoke-BoundedProcess docker.exe $probe
+            if ($result -eq 0) { exit 0 }
+          }
+          $service.Refresh()
+          throw "Docker daemon unavailable (docker info: $result). Service status: $($service.Status)"
+
       - name: Pull the pinned Server Core image
         shell: pwsh
         run: docker pull $env:SERVERCORE_IMAGE

@@ -84,11 +84,13 @@
 ;# are always verified; there is no switch that disables verification.
 ;# Connections are pooled per origin and TLS configuration, a redirect from
 ;# `https` to `http` is rejected as a downgrade, and nothing falls back to
-;# plaintext. A TLS failure names the `tls-handshake` phase; a body cut off
-;# without close_notify is incomplete and never pooled. A client whose `tls`
-;# is `connector.HttpTlsOff` returns `ClientUnsupportedTransport` for `https`
-;# without opening a connection. Errors carry categories and canonical
-;# origins only.
+;# plaintext. A TLS failure names the `tls-handshake` phase, or
+;# `tls-unsupported-certificate` when the server's chain needs an algorithm
+;# this client does not implement; a body cut off without close_notify is
+;# incomplete and never pooled. A client whose `tls` is
+;# `connector.HttpTlsOff` returns `ClientUnsupportedTransport` for `https`
+;# without opening a connection. Errors carry categories and canonical origins
+;# only.
 ;#
 ;# ```typelisp
 ;# (import stdlib.net.http_client as client)
@@ -371,7 +373,10 @@
             [(HttpPhasePolicy) "policy"]
             [(HttpPhaseDns) "dns"]
             [(HttpPhaseConnect) "connect"]
-            [(HttpPhaseTlsHandshake) "tls-handshake"]
+            [(HttpPhaseTlsHandshake)
+              (match transport.kind
+                [(TlsUnsupportedCertificate) "tls-unsupported-certificate"]
+                [_ "tls-handshake"])]
             [(HttpPhaseRequestWrite) "request-write"]
             [(HttpPhaseResponseHeader) "response-head"]
             [(HttpPhaseResponseBody) "response-body"]

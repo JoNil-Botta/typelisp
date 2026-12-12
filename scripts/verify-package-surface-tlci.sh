@@ -917,6 +917,104 @@ EOF
     done
 )
 
+verify_package_global_borrows() (
+    echo "[package-surface-tlci] #11594 exported global writes across live borrows"
+    mkdir -p "$WORKDIR/global/borrow/src" "$WORKDIR/global/app/src"
+    cd "$WORKDIR/global"
+    cat > borrow/typelisp.pkg <<'EOF'
+(package (name "borrow") (version "1.0.0") (kind "staticlib"))
+EOF
+    cat > borrow/src/lib.tl <<'EOF'
+(module borrow.src.lib)
+(import stdlib.string)
+
+(defenum Slot (Empty) (Full String) (Num i64))
+(define cell : Slot (Empty))
+(define (setup) : unit (set! cell (Full (string.append "hello" "-there"))))
+(define (reset) : unit (set! cell (Num 1234567)))
+EOF
+    cat > app/typelisp.pkg <<'EOF'
+(package (name "consumer") (version "1.0.0") (kind "bin") (dependencies (borrow "../borrow")))
+EOF
+    for route in source prebuilt; do
+        if [ "$route" = source ]; then
+            export TYPELISP_DEPENDENCY_TLCI_FORCE_SOURCE=1
+            set -- --no-prebuilt-stdlib --stdlib-root "$ROOT/stdlib"
+            stdlib=miss
+        else
+            unset TYPELISP_DEPENDENCY_TLCI_FORCE_SOURCE || true
+            set -- --sysroot "${TYPELISP_BOOTSTRAP_WORKDIR:-"$ROOT/target/bootstrap-fixpoint"}"
+            stdlib=hit
+        fi
+        for opt in 0 1 2 s; do
+            rm -rf borrow/target
+            for form in qualified wildcard; do
+                case "$form" in
+                    qualified) import=' as o'; prefix=o. ;;
+                    wildcard) import='.*'; prefix='' ;;
+                esac
+                for loan in live ended; do
+                    log="$route-$opt-$form-$loan"
+                    cat > app/src/main.tl <<EOF
+(import borrow.src.lib$import)
+(import stdlib.string)
+
+(define (main) : i64
+  (${prefix}setup)
+EOF
+                    if [ "$loan" = live ]; then
+                        cat >> app/src/main.tl <<EOF
+  (match (& ${prefix}cell)
+    [(${prefix}Full v)
+      (begin
+        (${prefix}reset)
+        (string-length v))]
+    [_ 1]))
+EOF
+                    else
+                        cat >> app/src/main.tl <<EOF
+  (let [n (match (& ${prefix}cell)
+            [(${prefix}Full v) (string-length v)]
+            [_ 1])]
+    (${prefix}reset)
+    n))
+EOF
+                    fi
+                    rm -rf app/target
+                    # Compile only, even if the invalid program unexpectedly builds.
+                    status=0
+                    "$COMPILER" build --manifest-path app/typelisp.pkg --opt-level "$opt" \
+                        "$@" --message-format json-telemetry > "$log.out" 2> "$log.err" || status=$?
+                    # A dependency can finish first with no catalog entries, just
+                    # like a consumer whose macro catalog was deferred.
+                    grep -F 'dependency-tlci-verification|phase=runtime-finished|' "$log.err" |
+                        tail -n 1 > "$log.route"
+                    if [ "$route" = source ]; then
+                        assert_tli_route "$log" "$log.route" 0 0 0 0 1 1
+                    else
+                        assert_tli_route "$log" "$log.route" 1 1 1 1 0 0
+                    fi
+                    grep -F '"cache":"prebuilt-stdlib","path":"app/src/main.tl","result":"'"$stdlib"'"' "$log.out" >/dev/null ||
+                        fail "$log missing consumer stdlib $stdlib"
+                    if [ "$loan" = ended ]; then
+                        [ "$status" -eq 0 ] || fail "$log rejected an ended borrow"
+                        grep -F '"artifact_kind":"executable"' "$log.out" | grep -F '"state":"rebuilt"' >/dev/null ||
+                            fail "$log did not rebuild the consumer"
+                    else
+                        [ "$status" -eq 1 ] || fail "$log expected rejection, got status $status"
+                        grep -F '"kind":"diagnostic","severity":"error"' "$log.out" |
+                            grep -F '"code":"E0222"' |
+                            grep -F "cannot call \`reset\` while global \`${prefix}cell\` is borrowed: it may assign \`${prefix}cell\`" |
+                            grep -F '"primary":{"path":"app/src/main.tl","start":{"line":9,"column":9,' |
+                            grep -F '"secondary":[{"span":{"path":"app/src/main.tl","start":{"line":6,"column":10,' >/dev/null ||
+                            fail "$log missing E0222 at reset (9:9) with loan at 6:10"
+                    fi
+                done
+            done
+        done
+    done
+)
+
 verify_lifetime_surfaces() (
     echo "[package-surface-tlci] #9083 lifetime-bearing public package exports"
     VIEWS="$WORKDIR/views"
@@ -1051,6 +1149,7 @@ EOF
         done
     done
     unset TYPELISP_DEPENDENCY_TLCI_FORCE_SOURCE || true
+    verify_package_global_borrows
 )
 
 verify_package_cases() (

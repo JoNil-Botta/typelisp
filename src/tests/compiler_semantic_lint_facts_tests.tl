@@ -18,6 +18,10 @@
 (import compiler_parse_core as parser)
 (import lint_core)
 (import lint_driver_core as lint_driver)
+(import compiler_check_core)
+(import lint_manual_result)
+(import lint_match_coverage)
+(import lint_reborrow)
 
 (define semantic-facts-test-calls : i64
   0)
@@ -1522,24 +1526,36 @@
         "test")]
     [before : i64 tc_api.compiler-typecheck-pipeline-runs]
     [with-fallback : lint_core.LintFindings
-      (lint_driver.selfhost-lint-typed-findings
-        "combined_inline_check.tl"
-        (string.copy (& source))
-        (roots.new)
+      (lint_driver.selfhost-lint-typed-findings-for-baseline
+        (& "combined_inline_check.tl")
+        (& source)
+        (compiler_check_core.CompilerCheckEntry.Text (string.copy (& source)))
+        (& (roots.new))
         (& (lint_driver.SelfhostLintCheckContext.FileContext))
         cfgs
         true
-        true)]
+        true
+        0
+        false
+        (lint_manual_result.manual-result-scan-disabled)
+        (lint_match_coverage.coverage-scan-disabled)
+        (lint_reborrow.reborrow-scan-disabled))]
     [combined-runs : i64 (- tc_api.compiler-typecheck-pipeline-runs before)]
     [without-fallback : lint_core.LintFindings
-      (lint_driver.selfhost-lint-typed-findings
-        "combined_inline_check.tl"
-        source
-        (roots.new)
+      (lint_driver.selfhost-lint-typed-findings-for-baseline
+        (& "combined_inline_check.tl")
+        (& source)
+        (compiler_check_core.CompilerCheckEntry.Text (string.copy (& source)))
+        (& (roots.new))
         (& (lint_driver.SelfhostLintCheckContext.FileContext))
         cfgs
         false
-        true)]
+        true
+        0
+        false
+        (lint_manual_result.manual-result-scan-disabled)
+        (lint_match_coverage.coverage-scan-disabled)
+        (lint_reborrow.reborrow-scan-disabled))]
     (test.assert-i64-eq combined-runs 1 "one shared pipeline")
     (test.assert-i64-eq
       (- tc_api.compiler-typecheck-pipeline-runs before)

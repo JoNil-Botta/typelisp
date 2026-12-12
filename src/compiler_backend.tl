@@ -18200,9 +18200,13 @@
       (compiler-backend-sweep-record-fpo!
         (be_state.compiler-backend-state-stream-state backend-state)
         symbol
-        (- frame squeeze)
+        frame
         push-count
-        slot-vars
+        ;; The committed frame already includes any squeeze. Never let
+        ;; dropped variable slots make outgoing stores sweep candidates.
+        (if (= frame outgoing)
+          0
+          slot-vars)
         (+
           (be_state.compiler-backend-function-scratch-i64
             (be_state.compiler-backend-state-function-state backend-state)
@@ -25598,10 +25602,10 @@
                           csr-body-mask
                           push-count)
                         unit)]
-                    ;; GAP1 corollary: in PUSH mode the callee-save slot
-                    ;; region is never written -- the rebase deletes the
-                    ;; mov save/restore pairs and rewrites the pop-run
-                    ;; leaq, so the pushes carry those registers instead.
+                    ;; Push rebase deletes the save/restore pairs. With no
+                    ;; other slots, keep just the outgoing area. Dynamic
+                    ;; extras include SIMD staging, cycle temps and emergency
+                    ;; spills. Direct %rsp emission requires zero pushes.
                     [fpo-frame-full : i64
                       (if (and
                         fpo-attempt
@@ -25610,24 +25614,21 @@
                           (be_state.compiler-backend-function-state-bool?
                             function-state
                             be_state.compiler-backend-function-bool-nonsave-frame-slot-referenced))
-                        (= outgoing-frame-space 0)
+                        (or
+                          (= outgoing-frame-space 0)
+                          (and
+                            (not wrap-active?)
+                            (not
+                              (be_state.compiler-backend-state-debug-info?
+                                backend-state))))
                         (= dynamic-frame-extra 0)
                         (= const-hoist-count 0)
-                        (not
-                          (be_state.compiler-backend-function-scratch-bool?
-                            function-state
-                            be_state.compiler-backend-scratch-bool-emergency-used))
-                        (=
-                          (be_state.compiler-backend-function-scratch-i64
-                            function-state
-                            be_state.compiler-backend-scratch-i64-cycle-temp-used-count)
-                          0)
                         (<
                           (be_operand.compiler-backend-win64-xmm-callee-highest
                             assignments
                             program-index.backend-state)
                           0))
-                        0
+                        outgoing-frame-space
                         frame)]
                     ;; The alignment duty is only consulted for zero frames
                     ;; (`fpo-bare-frame` / `rsp-rebase-push-sub`) and SysV
@@ -25677,13 +25678,12 @@
                         fpo-frame-full
                         outgoing-frame-space
                         wrap-active?)]
-                    ;; Push mode leaves the callee-save slot band between the
-                    ;; var slots and the bottom-of-frame regions unwritten.
+                    ;; Squeeze the save band only if the slot region remains.
                     [squeeze-slots : i64
                       (if (and
                         fpo-attempt
                         (> push-count 0)
-                        (> fpo-frame-full 0)
+                        (> fpo-frame-full outgoing-frame-space)
                         (not wrap-active?)
                         (<
                           (be_operand.compiler-backend-win64-xmm-callee-highest
@@ -26076,6 +26076,10 @@
                           swb-bare
                           false))
                       (let
+                        [final-frame : i64
+                          (if fpo-ok
+                            fpo-frame
+                            frame)]
                         [final-body : String
                           (cond
                             [direct-rsp-verified? post-prologue]
@@ -26118,13 +26122,7 @@
                               (be_state.compiler-backend-function-state-bool?
                                 function-state
                                 be_state.compiler-backend-function-bool-red-zone))
-                            (or
-                              (> final-push-count 0)
-                              (>
-                                (if fpo-ok
-                                  fpo-frame
-                                  frame)
-                                0))
+                            (or (> final-push-count 0) (> final-frame 0))
                             (not
                               (string.eq
                                 (be_state.compiler-backend-symbol-text-index
@@ -26199,7 +26197,7 @@
                                 target-policy
                                 backend-state
                                 entry-symbol
-                                fpo-frame
+                                final-frame
                                 assignments
                                 slot-vars
                                 (& final-push-regs)
@@ -26209,18 +26207,18 @@
                                 (be_scalar.compiler-backend-emit-function-entry-fpo-push-anchored
                                   backend-state
                                   entry-symbol
-                                  fpo-frame
+                                  final-frame
                                   (& final-push-regs)
                                   final-push-count
                                   rbp-anchor)
                                 (be_scalar.compiler-backend-emit-function-entry-fpo
                                   backend-state
                                   entry-symbol
-                                  fpo-frame)))
+                                  final-frame)))
                             (be_scalar.compiler-backend-emit-function-entry
                               target-policy
                               entry-symbol
-                              frame
+                              final-frame
                               assignments
                               slot-vars
                               windows-describe?
@@ -26329,7 +26327,7 @@
                                   target
                                   assignments
                                   symbol
-                                  frame
+                                  final-frame
                                   final-push-count
                                   slot-vars
                                   outgoing-frame-space

@@ -166,8 +166,8 @@
 ;; while `build` emits it.
 (defenum BuildPackageValidation
   ;; The command root checks test material against its resolved
-  ;; test-validation view.
-  (ValidateRoot load.CompilerPkgDeps)
+  ;; test-validation view and its identity under the graph guards.
+  (ValidateRoot load.CompilerPkgDeps String)
   ;; An acquired library checks test material against its production view.
   ;; Its test-only declarations belong to its own validation as a command
   ;; root, so a library that declares any skips that check here.
@@ -5445,13 +5445,71 @@
   (:cold) : String
   (str_cat.str-cat-scoped artifact-path ".runtime-inputs"))
 
-;; A library archive's lint stamp: the lint identity its build published
-;; under, then that check's findings (see `build-package-lint-stamp-findings`).
+(define build-package-runtime-header : String
+  "typelisp-package-runtime-inputs-v3\n")
+
+;; A library root's graph contains exactly the active test dependencies.
+;; Bind every alias, even when several share a node, and the fingerprints
+;; just verified or published under the graph guards. They cover resolved
+;; sources, TLI/TLCI, profile, target and force-source. An incomplete source
+;; ledger has no input header and cannot support replay. Empty evidence
+;; still permits a full preflight.
+(define (build-package-validation-id
+  [deps : (& load.CompilerPkgDeps)]
+  [nodes : (& BuildPackageGraphNodeVec)]
+  [profile : pkg_profile.PackageProfile]
+  [target : be_state.CompilerBackendTarget])
+  (:cold) : String
+  (let
+    [state (sha256.new)]
+    (when
+      (= (load.compiler-pkg-dep-list-count (& deps.ordered)) 0)
+      (return "validated"))
+    (when (= nodes.len 0) (return ""))
+    (for [i
+      (iterator.range 0 (load.compiler-pkg-dep-list-count (& deps.ordered)))]
+      (let
+        [dep (load.compiler-pkg-dep-list-at (& deps.ordered) i)]
+        [binding
+          (str_cat.str-cat
+            (build-package-transcript-field "alias" dep.alias)
+            (build-package-transcript-field "path" dep.path))]
+        (match (sha256.update! (&mut state) (byte_buf.str-as-bytes (& binding)))
+          [(Sha256UpdateOk) unit]
+          [_ (return "")])))
+    (for [i (iterator.range 0 (build-package-graph-node-vec-len nodes))]
+      (with-scratch
+        (let
+          [node (& (array-ref nodes.slots i))]
+          [paths (build-package-graph-node-artifact-paths node profile target)]
+          [path (build-package-runtime-fingerprint-path (& paths.runtime))]
+          (match (load.compiler-load-try-read-disk-text (& path))
+            [(ErrIoString _) (return "")]
+            [(OkIoString text)
+              (unless
+                (string.is-string-prefix-at
+                  (& text)
+                  (& build-package-runtime-header)
+                  0)
+                (return ""))
+              (let
+                [input (build-package-transcript-field "inputs" text)]
+                (match (sha256.update!
+                  (&mut state)
+                  (byte_buf.str-as-bytes (& input)))
+                  [(Sha256UpdateOk) unit]
+                  [_ (return "")]))]))))
+    (match (sha256.finalize! (&mut state))
+      [(Sha256FinalizeOk digest) (sha256.to-hex (& digest))]
+      [(Sha256FinalizeErr _) ""])))
+
+;; A library archive's stamp holds its lint header, one validation identity
+;; line (empty if skipped or unprovable), then the check's findings.
 (define (build-package-lint-stamp-path [artifact-path : (& str)])
   (:cold) : String
   (str_cat.str-cat-scoped artifact-path ".lint"))
 
-;: The stamp text after the lint identity for `report`: none for a clean
+;: The stamp text after the identities for `report`: none for a clean
 ;: check, which replays the same in either output mode; otherwise the
 ;: rendered warnings, or a marker that no fresh build can replay events.
 (define (build-package-lint-stamp-findings
@@ -5529,23 +5587,38 @@
   (Clean)
   (Warnings String))
 
-(define (build-package-lint-stamp [artifact-path : (& str)] [header : (& str)])
+(define (build-package-lint-stamp
+  [artifact-path : (& str)]
+  [header : (& str)]
+  [validate-tests : bool]
+  [validation-id : (& str)])
   (:cold) : BuildPackageLintStamp
   (let
-    [size : i64 (string.string-length header)]
+    [start : i64 (string.string-length header)]
     [marker : i64 (string.string-length "\nwarnings\n")]
-    (when (= size 0) (return Clean))
+    (when (= start 0) (return Clean))
     (match (load.compiler-load-try-read-file-text
       (& (build-package-lint-stamp-path artifact-path)))
       [(ErrIoString _) Unreplayable]
       [(OkIoString text)
         (let
           [total : i64 (string.string-length (& text))]
+          [end : i64 (string.index-of-byte (& text) start (cast 10 : u8))]
+          [size : i64 (+ end 1)]
+          ;; An acquired library that skips validation can reuse a root's
+          ;; stamp without resolving any of that library's test dependencies.
           (cond
-            [(not
+            [(or
+                (< end start)
+                (not (string.is-string-prefix-at (& text) header 0))
                 (and
-                  (>= total size)
-                  (string.eq (string.substring-view (& text) 0 size) header)))
+                  validate-tests
+                  (or
+                    (= end start)
+                    (not
+                      (string.eq
+                        (string.substring-view (& text) start (- end start))
+                        validation-id)))))
               Unreplayable]
             [(= total size) Clean]
             [(and
@@ -5560,21 +5633,6 @@
                   (+ size marker)
                   (- total (+ size marker))))]
             [else Unreplayable]))])))
-
-;: Whether a fresh library archive's stamp holds `header`, the lint its
-;: build publishes under, with findings this output mode can replay; its
-;: stored warnings then print as the check would. An empty header is a
-;: build that publishes no lint and reads no stamp.
-(define (build-package-lint-stamp-replayed!
-  [artifact-path : (& str)]
-  [header : (& str)])
-  (:cold) : bool
-  (match (build-package-lint-stamp artifact-path header)
-    [(Unreplayable) false]
-    [(Clean) true]
-    [(Warnings rendered)
-      (check_cli_core.selfhost-check-print-lint rendered)
-      true]))
 
 (define (build-package-file-regular? [path : (& str)])
   (:cold) : bool
@@ -6229,7 +6287,7 @@
   [extra-v3 : String])
   (:cold) : String
   (str_cat.str-cat
-    "typelisp-package-runtime-inputs-v3\n"
+    (string.copy (& build-package-runtime-header))
     (build-package-transcript-field "producer" producer-identity)
     (build-package-transcript-field
       "target"
@@ -8709,15 +8767,20 @@
               (build-package-lib-clean-mods-dir! (& mods-dir))
               (build-package-clean-stage (& stage))
               (return 1))
-            ;; The archive commits with the warnings it published, so a
-            ;; fresh archive under the same lint replays them.
+            ;; Preflight has succeeded or found no test material. Commit
+            ;; its proof and the warnings with the archive they belong to.
             (when
               (and
                 (not request.interface-only)
                 (> (string.string-length (& request.lint-stamp)) 0))
               (match (build_run_core.source-tool-write-file
                 (& stage.lint)
-                (& (str_cat.str-cat-scoped request.lint-stamp session.rendered))
+                (&
+                  (str_cat.str-cat-scoped
+                    request.lint-stamp
+                    request.validation-id
+                    "\n"
+                    session.rendered))
                 "build: failed to stage package lint stamp")
                 [(Ok) unit]
                 [(Err message)
@@ -9045,11 +9108,31 @@
     (interface-only bool)
     (validation-deps load.CompilerPkgDeps)
     (validate-tests bool)
+    (validation-id String)
     ;; The configured lint this artifact publishes from its production check.
     (lint check_cli_core.SelfhostCheckLint)
     ;; A library's lint stamp header, or none when its build publishes no
     ;; lint; the stamp beside the archive must start with it to be replayed.
     (lint-stamp String)))
+
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  ;; Prediction and archive reuse require the same validation and lint
+  ;; evidence. Only a confirmed hit may print the stored warnings.
+  (define (build-package-lib-accept-stamp!
+    [request : (& BuildPackageEmitRequest)]
+    [replay : bool])
+    (:cold) : bool
+    (match (build-package-lint-stamp
+      (& request.artifact-path)
+      (& request.lint-stamp)
+      request.validate-tests
+      (& request.validation-id))
+      [(Unreplayable) false]
+      [(Clean) true]
+      [(Warnings rendered)
+        (when replay (check_cli_core.selfhost-check-print-lint rendered))
+        true])))
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
@@ -9386,8 +9469,8 @@
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   ;: Whether the library archive `request` publishes is fresh before its load:
   ;: its outputs exist, its stored fingerprint opens with `request`'s inputs,
-  ;: every source its build read has the bytes it read, and its lint stamp
-  ;: holds `request`'s lint. The load's own freshness check stays the
+  ;: every source its build read has the bytes it read, and its stamp
+  ;: proves the requested checks. The load's own freshness check stays the
   ;: authority; this only lets a configured lint skip its scan.
   (define (build-package-lib-predicted-fresh?
     [request : (& BuildPackageEmitRequest)])
@@ -9403,11 +9486,7 @@
           (build-package-file-regular? (& request.tli-path))
           (build-package-file-regular? (& request.asm-path))
           (build-package-file-regular? (& request.artifact-path))
-          (match (build-package-lint-stamp
-            (& request.artifact-path)
-            (& request.lint-stamp))
-            [(Unreplayable) false]
-            [(or (Clean) (Warnings _)) true]))
+          (build-package-lib-accept-stamp! request false))
         (return false))
       (match (load.compiler-load-try-read-file-text (& fingerprint-path))
         [(ErrIoString _) false]
@@ -9553,9 +9632,7 @@
                           [(Windows) true]
                           [(Linux) false]))
                         [(Fresh digest members)
-                          (if (build-package-lint-stamp-replayed!
-                            (& request.artifact-path)
-                            (& request.lint-stamp))
+                          (if (build-package-lib-accept-stamp! request true)
                             (Fresh digest members)
                             (Stale))]
                         [(Stale) (Stale)])]
@@ -9821,12 +9898,19 @@
           (target_cfg.clone-compiler-target-cfg (& resolved.values.target)))]
       [validate-tests : bool
         (match (& validation)
-          [(ValidateRoot _) true]
+          [(ValidateRoot _ _) true]
           [(ValidateAcquired)
             (not (build-package-declares-test-only? (& manifest.deps)))])]
+      [validation-id : String
+        (match (& validation)
+          [(ValidateRoot _ id) (string.copy id)]
+          [(ValidateAcquired)
+            (if validate-tests
+              "validated"
+              "")])]
       [validation-deps : load.CompilerPkgDeps
         (match validation
-          [(ValidateRoot deps) deps]
+          [(ValidateRoot deps _) deps]
           [(ValidateAcquired)
             (load.clone-compiler-pkg-deps (& production-deps))])]
       [catalog-deps : load.CompilerPkgDepList
@@ -10016,6 +10100,7 @@
                   interface-only
                   validation-deps
                   validate-tests
+                  validation-id
                   check-lint
                   (if (string.eq (& lint-identity) "")
                     ""
@@ -11467,6 +11552,15 @@
             (let
               [manifest-dir : String
                 (load.compiler-load-dirname (& normalized-path))]
+              [validation-id : String
+                (if (build-package-kind-lib? resolved-manifest.kind)
+                  (build-package-validation-id
+                    (& resolved-manifest.deps)
+                    (& nodes)
+                    (pkg_profile.clone-package-profile
+                      (& resolved.values.profile))
+                    target)
+                  "")]
               [production-deps : load.CompilerPkgDeps
                 (build_run_core.source-tool-package-deps-view
                   (& resolved-manifest.deps)
@@ -11497,7 +11591,8 @@
                 announce
                 false
                 (ValidateRoot
-                  (load.clone-compiler-pkg-deps (& resolved-manifest.deps)))))])])))
+                  (load.clone-compiler-pkg-deps (& resolved-manifest.deps))
+                  validation-id)))])])))
 
 (define (build-package-emit
   [manifest-path : String]

@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/cli/public-package-root-validation.cases	stage2-public-tool-cli-transcripts-2	-	Library root validation and production archive reuse through the public CLI.

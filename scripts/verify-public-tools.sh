@@ -67,6 +67,7 @@ cli_transcripts_files() {
                 tests/cli/public-package.cases \
                 tests/cli/public-package-profiles.cases \
                 tests/cli/public-package-dep-contexts.cases \
+                tests/cli/public-package-root-validation.cases \
                 tests/cli/public-package-manifest-settings.cases \
                 tests/cli/public-package-diagnostic-codes.cases \
                 tests/cli/public-package-archive-settings.cases \

@@ -1,0 +1,154 @@
+# Only a root validates a library that declares test dependencies. Keep the
+# working directory fixed so the production archive and lint header match.
+do none
+target -
+opt -
+
+case package-root-validation
+each plain deny
+sh CCV_lint=; if [ "{{each}}" = deny ]; then CCV_lint='(lint (rule redundant-begin deny))'; fi
+file app/typelisp.pkg
+(package (name "app") (version "1") (kind bin) (dependencies (lib "../lib")))
+end-file
+file app/src/main.tl
+(import lib.src.main as lib)
+(define (main) : i64 (lib.f))
+end-file
+file kit/typelisp.pkg
+(package (name "kit") (version "1") (kind lib) (entry "src/main.tl"))
+end-file
+file kit/src/main.tl
+(define (k) : i64 1)
+end-file
+file -x lib/typelisp.pkg
+(package (name "lib") (version "1") (kind lib) (entry "src/main.tl")
+  {{lint}} (dependencies (dep "../kit" (context test))))
+end-file
+file lib/src/main.tl
+(define (f) : i64 1)
+(test works (missing) unit)
+end-file
+cwd .
+step acquire-without-validating
+run build --manifest-path app/typelisp.pkg
+test ! -d "{{dir}}/kit/target"
+step acquired-is-not-validated
+exec "{{compiler}}" build --manifest-path lib/typelisp.pkg --message-format json-telemetry > "{{dir}}/acquire-misses"
+exit 1
+sh jq -es '[.[] | select(.cache == "package-library") | .result] == ["miss","miss"]' "{{dir}}/acquire-misses" >/dev/null
+exec "{{compiler}}" build --manifest-path lib/typelisp.pkg 2> "{{dir}}/warm"
+exit 1
+in file {{dir}}/warm
+contains error[E0201]
+contains unbound name missing
+step acquired-cold-control
+sh mv "{{dir}}/lib/target" "{{dir}}/acquired"
+exec "{{compiler}}" build --manifest-path lib/typelisp.pkg 2> "{{dir}}/cold"
+exit 1
+same "{{dir}}/warm" "{{dir}}/cold"
+
+step validate
+file lib/src/main.tl
+(define (f) : i64 1)
+(cfg test (import dep.src.main as kit))
+(test works (kit.k) unit)
+end-file
+run build --manifest-path app/typelisp.pkg
+run build --manifest-path lib/typelisp.pkg
+step unchanged
+run build --manifest-path lib/typelisp.pkg
+stdout count-fixed = 2 Fresh
+stdout not-contains Built
+exec "{{compiler}}" build --manifest-path lib/typelisp.pkg --message-format json-telemetry > "{{dir}}/hits"
+sh jq -es '[.[] | select(.cache == "package-library") | .result] == ["hit","hit"] and all(.[]; .phase != "lint-scan")' "{{dir}}/hits" >/dev/null
+sh CCV_archive="{{dir}}/lib/target/dev/{{lib-prefix}}lib{{lib-suffix}}"
+sh cp "{{archive}}.lint" "{{dir}}/proof" && cp "{{archive}}.runtime-inputs" "{{dir}}/production"
+
+# A stale prediction followed by a rescan would emit two root misses.
+step change-only-kit
+file kit/src/main.tl
+(define (other) : i64 1)
+end-file
+exec "{{compiler}}" build --manifest-path lib/typelisp.pkg --message-format json-telemetry > "{{dir}}/misses"
+exit 1
+sh jq -es --arg policy "{{each}}" '[.[] | select(.cache == "package-library") | .result] == ["miss","miss"] and (any(.[]; .phase == "lint-scan") == ($policy == "deny"))' "{{dir}}/misses" >/dev/null
+step failed-validation-retry
+exec "{{compiler}}" build --manifest-path lib/typelisp.pkg 2> "{{dir}}/warm"
+exit 1
+in file {{dir}}/warm
+contains error[E0201]
+contains unbound name kit.k
+same "{{archive}}.lint" "{{dir}}/proof"
+step changed-cold-control
+sh mv "{{dir}}/lib/target" "{{dir}}/validated"
+exec "{{compiler}}" build --manifest-path lib/typelisp.pkg 2> "{{dir}}/cold"
+exit 1
+same "{{dir}}/warm" "{{dir}}/cold"
+sh rm -rf "{{dir}}/lib/target" && mv "{{dir}}/validated" "{{dir}}/lib/target"
+step repair
+file kit/src/main.tl
+(define (k) : i64 2)
+end-file
+run build --manifest-path lib/typelisp.pkg
+same "{{archive}}.runtime-inputs" "{{dir}}/production"
+run build --manifest-path lib/typelisp.pkg
+stdout count-fixed = 2 Fresh
+step consumer-does-not-need-kit
+sh mv "{{dir}}/kit" "{{dir}}/kit-away"
+run build --manifest-path app/typelisp.pkg
+stdout count-fixed = 2 Fresh
+stdout not-contains Built
+sh mv "{{dir}}/kit-away" "{{dir}}/kit"
+
+step transitive-source
+file lib/src/main.tl
+(define (f) : i64 1)
+(cfg test (import src.bridge as bridge))
+(test works (bridge.b) unit)
+end-file
+file lib/src/bridge.tl
+(import dep.src.helper as kit)
+(define (b) : i64 (kit.k))
+end-file
+file kit/src/main.tl
+(import src.helper as h)
+(define (k) : i64 1)
+end-file
+file kit/src/helper.tl
+(define (k) : i64 1)
+end-file
+run build --manifest-path lib/typelisp.pkg
+run build --manifest-path lib/typelisp.pkg
+stdout count-fixed = 2 Fresh
+step changed-helper
+file kit/src/helper.tl
+(define (other) : i64 1)
+end-file
+exec "{{compiler}}" build --manifest-path lib/typelisp.pkg 2> "{{dir}}/warm"
+exit 1
+in file {{dir}}/warm
+contains error[E0201]
+contains unbound name kit.k
+step changed-helper-cold-control
+sh mv "{{dir}}/lib/target" "{{dir}}/transitive"
+exec "{{compiler}}" build --manifest-path lib/typelisp.pkg 2> "{{dir}}/cold"
+exit 1
+same "{{dir}}/warm" "{{dir}}/cold"
+
+# Acquisition skips a declaration for any target. Its empty active view
+# still requires root validation and must never resolve the absent path.
+step inactive-test-binding
+sh case "{{host-target}}" in linux-x86_64) CCV_other=windows-x86_64 ;; *) CCV_other=linux-x86_64 ;; esac
+file -x lib/typelisp.pkg
+(package (name "lib") (version "1") (kind lib) (entry "src/main.tl")
+  {{lint}} (dependencies (dep "../absent" (context test) (targets {{other}}))))
+end-file
+file lib/src/main.tl
+(define (f) : i64 1)
+(test works (missing) unit)
+end-file
+run build --manifest-path app/typelisp.pkg
+run build --manifest-path lib/typelisp.pkg
+exit 1
+stderr contains error[E0201]
+stderr contains unbound name missing

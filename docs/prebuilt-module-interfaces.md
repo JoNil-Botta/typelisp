@@ -446,6 +446,33 @@ bundle carries `compact_ir`; package bundles leave `HAS_COMPACT_IR` clear and
 skip the decode. Startup-init pruning applies to stdlib inits only: a package
 module's inits, and the inits it imports, always run.
 
+### Projecting ordinary stdlib functions
+
+The executable driver can defer ordinary function declarations for a file
+containing only ordinary runtime functions and one named import from the
+compiler's own stdlib bundle. The loader checks the declarations after applying
+any implicit module identity. Functions with `:export-symbol` require all
+externs for backend collision checks, even those the program never calls.
+SPMD callables, comptime functions, templates, declaration generators and
+other top-level forms also keep the full declaration path.
+
+The imported closure must have no templates, selected imports, wildcard
+imports or pending source modules. Packages and explicit external interfaces
+always use full projection. Both paths admit records and retain every callee
+summary, archive identity and startup dependency before expansion.
+
+The deferred entries record catalog coordinates and declaration positions.
+Macro expansion builds the full callable surface in its own symbol table and
+type environment so reflection and hygiene can see every provider. Before
+lowering, the driver restores all providers of names in expanded expressions
+and implicit cleanup hooks, in their original module order. SPMD expressions
+in the expanded pool require the full surface because typechecking and
+lowering can load compact bodies that call additional functions. This also
+covers macro-generated loops. Remaining comptime or resource expressions
+and names without recoverable spellings require the full surface too.
+Diagnostics consider every visible name, breaking equal-distance ties by
+member spelling before adding the caller's module qualifier.
+
 ## Sysroot discovery
 
 `typelisp inspect sysroot` discovers the stdlib interface for the selected

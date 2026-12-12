@@ -5641,14 +5641,29 @@
   [result : ast.AstType]
   [abi : (& abi CompilerIrReturnStorageAbi)]) : String
   (let
+    [problem (compiler-ir-return-storage-shape-error bases type-count abi)]
+    (if (> (string.string-length problem) 0)
+      problem
+      (compiler-ir-return-storage-definition-error
+        bases
+        type-count
+        params
+        result
+        abi))))
+
+;; Compare a shape-checked declaration with the function that implements it.
+(define (compiler-ir-return-storage-definition-error
+  [bases : i64]
+  [type-count : i64]
+  [params : (& params CompilerIrParamSeq)]
+  [result : ast.AstType]
+  [abi : (& abi CompilerIrReturnStorageAbi)]) : String
+  (let
     [abi : CompilerIrReturnStorageAbi
       (owned_view.compiler-owned-reference-shared-view abi)]
-    [problem : String
-      (compiler-ir-return-storage-shape-error bases type-count abi)]
     [budget : i64 4096]
     [i : i64 0]
     (cond
-      [(> (string.string-length problem) 0) problem]
       [(compiler-ir-return-storage-c? abi)
         "internal function declares a foreign return-storage convention"]
       [(or (< params.len 0) (> params.len (array-length params.slots)))
@@ -5661,7 +5676,7 @@
             (&mut budget)
             64))
         "invalid return-storage definition result type"]
-      [(not (= params.len (ast.ast-type-list-len abi.physical-params)))
+      [(!= params.len (ast.ast-type-list-len abi.physical-params))
         "return-storage physical parameter count differs from definition"]
       [(not (ast.ast-type-eq-with-seg-bases? bases result abi.physical-result))
         "return-storage physical result differs from definition"]
@@ -5895,16 +5910,28 @@
                 (let
                   [declaration : CompilerIrReturnStorageAbi
                     (compiler-ir-box-shared-view storage)]
-                  [problem : String
-                    (compiler-ir-return-storage-function-error
+                  ;; Reconciliation compares nested types. Never publish an
+                  ;; invalid shape, even in a catalog that records the error.
+                  [shape
+                    (compiler-ir-return-storage-shape-error
                       bases
                       type-count
-                      params
-                      result
                       declaration)]
                   (unless
-                    (= (string.string-length problem) 0)
-                    (set! index.problem problem))
+                    (= (string.string-length shape) 0)
+                    (set! index.problem shape)
+                    (return index))
+                  (let
+                    [problem : String
+                      (compiler-ir-return-storage-definition-error
+                        bases
+                        type-count
+                        params
+                        result
+                        declaration)]
+                    (unless
+                      (= (string.string-length problem) 0)
+                      (set! index.problem problem)))
                   (compiler-ir-return-storage-index-add!
                     bases
                     (&mut index)
@@ -5969,7 +5996,8 @@
                           decl)]
                       (cond
                         [(> (string.string-length problem) 0)
-                          (set! index.problem problem)]
+                          (set! index.problem problem)
+                          (return index)]
                         [(ast.ast-extern-abi-c? (& abi))
                           (when
                             (or

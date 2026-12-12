@@ -21,7 +21,7 @@ Options:
   --verify-ir         Enable --verify-ir checks (default)
   --no-verify-ir      Disable --verify-ir checks
   --out-dir DIR       Disposable output directory (default: target/exp/diff-fuzzer)
-  --campaign NAME     classic|valid|neg|all (default: all)
+  --campaign NAME     classic|valid|fill|neg|all (default: all)
   -h, --help          Show this help
 EOF
 }
@@ -211,6 +211,19 @@ if [ "${1:-}" = "--_worker" ]; then
         done
     fi
 
+    # An exact zero fill of a fresh vector keeps its loop at opt0 only.
+    if [ "$KIND" = fill.hit ] && [ "$VERIFY_IR" -eq 1 ]; then
+        for opt in 0 1; do
+            loops=$(awk '/^_tl_.*_fill:$/ { on = 1 }
+                on && /while_header/ { loop = 1 }
+                /[.]size _tl_.*_fill,/ { on = 0; seen = 1 }
+                END { print seen + 0, loop + 0 }' "$WORK/v$opt.s")
+            if [ "$loops" != "1 $((1 - opt))" ]; then
+                save_failure "zero-fill-not-rewritten" "opt$opt=$loops"
+            fi
+        done
+    fi
+
     # 3. Run opt0, opt1, opt2, opts and verify no crash + exact exit/stdout
     # parity. Trap seeds must trap (exit >= 128) with the runtime's trap line
     # on stderr and the same status, stdout and trap message at every level.
@@ -369,7 +382,7 @@ done
 case "$SEEDS" in '' | 0 | *[!0-9]*) echo "diff-fuzzer: --seeds must be a positive integer" >&2; exit 2 ;; esac
 case "$SEED_START" in '' | *[!0-9]*) echo "diff-fuzzer: --seed-start must be a non-negative integer" >&2; exit 2 ;; esac
 case "$JOBS" in '' | 0 | *[!0-9]*) echo "diff-fuzzer: --jobs must be a positive integer" >&2; exit 2 ;; esac
-case "$CAMPAIGN" in classic | valid | neg | all) ;; *) echo "diff-fuzzer: --campaign must be classic, valid, neg or all" >&2; exit 2 ;; esac
+case "$CAMPAIGN" in classic | valid | fill | neg | all) ;; *) echo "diff-fuzzer: --campaign must be classic, valid, fill, neg or all" >&2; exit 2 ;; esac
 
 case "$COMPILER" in
     /*) ;;
@@ -424,6 +437,8 @@ BEGIN {
     if (mutant) mutants++
     if ($3 == "1") arena_total++
     if ($4 == "1") spmd_total++
+    if ($2 == "fill.miss") fill_misses++
+    if ($2 == "fill.hit" && status == "pass" && verify_ir) fill_hits++
     if (status == "pass") pass++
     else if (status == "invalid") invalid++
     else if (status == "rejected") rejected++
@@ -448,6 +463,7 @@ END {
     printf "diff-fuzzer: mutants=%d rejected=%d accepted=%d mutant-fail=%d\n",
         mutants, rejected, accepted, mutant_fail
     printf "diff-fuzzer: arena-seeds=%d spmd-seeds=%d\n", arena_total, spmd_total
+    printf "diff-fuzzer: zero-fills rewritten=%d near-misses=%d\n", fill_hits, fill_misses
     if (fail > 0) {
         printf "diff-fuzzer: failure-breakdown:\n"
         for (r in reasons) {

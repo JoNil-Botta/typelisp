@@ -430,6 +430,54 @@ diff -u "$WORK/exec-typelisp.lld.view" "$WORK/exec-typelisp.view" >&2 \
 exec_view exec-typelisp
 expect "$WORK/exec-typelisp.view" '^R R_X86_64_JUMP_SLOT cos@GLIBC_2\.2\.5$'
 
+# A regular definition of a libc symbol must reach .dynsym exactly once
+# (#11560). An archive supplies it only while the reference is unresolved.
+# Link the public build's same ordered inputs with GNU ld as a control.
+libc_binding() {
+    symbol=$1; exe="$WORK/$1-$2"; expected=$3; binding=$4; shift 4
+    TYPELISP_TEST_LINK_INPUTS="$exe" TYPELISP_SYSROOT="$sysroot" "$TL" build \
+        "$WORK/$symbol.tl" -o "$exe" "$@" --message-format json > "$exe.events"
+    expect "$exe.events" '"role":"linker","target":"linux-x86_64","tool":"typelisp-dynamic-elf-v1","exit_code":0'
+    ld -no-pie --dynamic-linker /lib64/ld-linux-x86-64.so.2 -o "$exe.gnu" @"$exe.link-inputs"
+    for image in "$exe" "$exe.gnu"; do
+        status=0
+        "$image" || status=$?
+        [ "$status" -eq "$expected" ] || fail "$image exited with $status, expected $expected"
+        loader_view "$image" > "$image.view"
+        actual=$(grep -E "^S .* $symbol(@|$)" "$image.view" || :)
+        [ "$actual" = "$binding" ] || fail "$image: expected '$binding', got '$actual'"
+    done
+}
+printf '%s\n' '(extern optind : i32)' '(define (main) : i64 (cast optind : i64))' > "$WORK/optind.tl"
+printf '%s\n' '(extern (labs [n : i64]) : i64)' '(define (main) : i64 (labs 7))' > "$WORK/labs.tl"
+printf '%s\n' 'int optind = 23;' > "$WORK/optind.c"
+printf '%s\n' 'long labs(long n) { return n + 32; }' > "$WORK/labs.c"
+for sym in optind labs; do
+    gcc -fno-builtin -c "$WORK/$sym.c" -o "$WORK/$sym.o"
+    ar rcs "$WORK/lib$sym.a" "$WORK/$sym.o"
+done
+optind_def='S OBJECT GLOBAL DEFAULT DEF optind'
+labs_def='S FUNC GLOBAL DEFAULT DEF labs'
+optind_import='S OBJECT COPY DEFAULT DEF optind@GLIBC_2.2.5'
+labs_import='S FUNC GLOBAL DEFAULT UND labs@GLIBC_2.2.5'
+libc_binding optind object 23 "$optind_def" --link-arg "$WORK/optind.o"
+libc_binding labs object 39 "$labs_def" --link-arg "$WORK/labs.o"
+libc_binding optind archive 23 "$optind_def" --link-search "$WORK" --link-lib optind
+libc_binding labs archive 39 "$labs_def" --link-search "$WORK" --link-lib labs
+libc_binding optind libc 1 "$optind_import" --link-lib c
+libc_binding labs libc 7 "$labs_import" --link-lib c
+libc_binding optind libc-first 1 "$optind_import" --link-search "$WORK" --link-lib c --link-lib optind
+libc_binding labs libc-first 7 "$labs_import" --link-search "$WORK" --link-lib c --link-lib labs
+
+printf '%s\n' 'int optind = 1;' | gcc -x c -c - -o "$WORK/other.o"
+libc_binding optind original 1 "$optind_def" --link-arg "$WORK/other.o"
+status=0
+TYPELISP_SYSROOT="$sysroot" "$TL" build "$WORK/optind.tl" -o "$WORK/duplicate" \
+    --link-arg "$WORK/optind.o" --link-arg "$WORK/other.o" 2> "$WORK/duplicate.err" || status=$?
+[ "$status" -eq 1 ] || fail "duplicate definitions returned $status, expected 1"
+expect "$WORK/duplicate.err" 'duplicate symbol: optind'
+[ ! -e "$WORK/duplicate" ] || fail "duplicate definitions published an image"
+
 # The build reuses the sealed dyn-nonpie profile stored for the C driver's
 # identity (#11469): no probe runs until the driver's bytes or a file its
 # profile seals change. A copied clang driver, with copies of as, ld and ar

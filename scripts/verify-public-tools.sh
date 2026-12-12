@@ -102,6 +102,8 @@ cli_transcripts_files() {
                 tests/cli/public-check-lint-sessions.cases \
                 tests/cli/public-lint-cross-command.cases \
                 tests/cli/public-prebuilt-stdlib.cases \
+                tests/cli/public-prebuilt-function-demand.cases \
+                tests/cli/public-prebuilt-function-validation.cases \
                 tests/cli/public-prebuilt-module-id-policy.cases \
                 tests/cli/public-prebuilt-spmd-10962.cases \
                 tests/cli/public-prebuilt-lambda-callback.cases \

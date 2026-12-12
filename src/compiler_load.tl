@@ -1786,6 +1786,63 @@
                 (cast (ptr->int (ptr-addr-of holder)) : i64)))
             0))))))
 
+;; Only the executable file driver runs the matching post-expansion projection.
+;; Arm the next parsed file after the implicit prelude, never a dependency.
+(define (compiler-load-plan-entry-projection!
+  [state : (& CompilerLoadSessionState)]) : unit
+  (let
+    [addr : i64 (compiler-load-session-state-tli-facts-ptr state)]
+    (when
+      (!= addr 0)
+      (unsafe
+        (set!
+          (deref
+            (int->ptr (cast addr : u64) : (MutPtr tli_hydrate.TliHydratedFacts))).projection-root
+          -2)))))
+
+;; A closed entry has only named module access. Keep the ordinary full
+;; declaration route for open imports, generators and source dependencies.
+;; Exports need even unused externs for linker symbol collision checks, and
+;; SPMD callables and templates can introduce new references after expansion.
+(define (compiler-load-entry-projection!
+  [state : (& CompilerLoadSessionState)]
+  [decls : (& ast.AstDeclList)]) : unit
+  (let
+    [addr : i64 (array-ref state.tli-catalog-ptr 0)]
+    (when (= addr 0) (return unit))
+    (unsafe
+      (let
+        [holder : (MutPtr CompilerLoadTliCatalogBox)
+          (int->ptr (cast addr : u64) : (MutPtr CompilerLoadTliCatalogBox))]
+        [root : i64 -1]
+        (unless (= (deref holder).facts.projection-root -2) (return unit))
+        (set! (deref holder).facts.projection-root -1)
+        (for [i (iterator.range 0 decls.len)]
+          (match (ast.ast-decl-list-ref-borrowed decls i)
+            [(Import _ (Spec (Module) path _ _ _))
+              (when (>= root 0) (return unit))
+              (let
+                [catalog : CompilerLoadTliCatalogBox
+                  (ptr-read
+                    (int->ptr
+                      (cast addr : u64)
+                      : (Ptr CompilerLoadTliCatalogBox)))]
+                (set!
+                  root
+                  (tli_hydrate.tli-multi-catalog-find-module
+                    (& catalog.multi)
+                    path)))
+              (when (< root 0) (return unit))]
+            [(DefFn _ _ params _ _ (No))
+              (when
+                (or
+                  (ast.ast-decl-comptime-only?
+                    (ast.ast-decl-list-ref-borrowed decls i))
+                  (parser.ast-param-list-has-comptime? params))
+                (return unit))]
+            [_ (return unit)]))
+        (set! (deref holder).facts.projection-root root)))))
+
 (define (compiler-load-session-state-tli-catalog-ptr
   [state : (& CompilerLoadSessionState)]) : i64
   (let
@@ -14662,6 +14719,7 @@
                 (ast.ast-place-shared-view decls)
                 (& (string.copy source-module))
                 source-module-id)]
+            (compiler-load-entry-projection! load-state (& load-decls))
             (match (compiler-load-decls-module-id-with-fallback
               (string.copy source-path)
               (& decls)

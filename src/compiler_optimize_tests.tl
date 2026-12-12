@@ -30131,6 +30131,130 @@
     (unsafe
       (ast.ast-node-pool-context-install! saved))))
 
+;; The bad alignment belongs to an unreachable function. Pruning it would
+;; leave a well-formed program and hide the input error.
+(define (opt-invalid-storage-program) : ir.CompilerIrProgram
+  (irt.program
+    "function @unused(out=%0:u64) -> u64 vars 2 abi return-storage internal-leading arg 0 bytes 24 align 3 output SretValue result u64 params (u64) source (-> SretValue) {
+     entry:
+       %1 = mov 1 : i64
+       %1 = mov 2 : i64
+       store_ptr %0, %1 : i64
+       return %0
+     }
+     function @main() -> i64 vars 0 {
+     entry:
+       return 0
+     }"))
+
+(test
+  return-storage-invalid-size-round
+  (match (opt-invalid-storage-program)
+    [(Program _ functions _ _)
+      (let
+        [pools (ast.ast-node-pool-reader-context-current)]
+        [bases (ast.ast-node-pool-context-type-segment-bases pools)]
+        [func (ir.compiler-ir-function-seq-borrow (& functions) 0)]
+        [summaries (opt.opt-program-summaries-empty)]
+        (set! summaries.optimize-for-size true)
+        (let
+          [next
+            (opt.optimize-function-once-with-summaries
+              pools
+              bases
+              func
+              summaries)]
+          (test.assert-i64-eq
+            (ir.compiler-ir-block-list-count
+              (& (opt.opt-function-blocks (& next))))
+            1
+            "size mode keeps the entry block")
+          (test.assert-true
+            (opt.opt-function-eq bases func (& next))
+            "size mode preserves the entire straight-line block")
+          (test.assert-false
+            (opt.opt-function-single-defs? (& next))
+            "malformed declarations never reach SSA")))]))
+
+(test
+  return-storage-invalid-before-prune
+  (let
+    [pools (ast.ast-node-pool-reader-context-current)]
+    [session (cis.InternStructuralSessionHandle 0)]
+    [raw (opt-invalid-storage-program)]
+    (for [level (iterator.range 0 4)]
+      (for [supplied? (array false true)]
+        (let
+          [prev (opt.compiler-opt-debug-enter! session false "" supplied?)]
+          [source (arena.tl_arena_make)]
+          [state
+            (OptInputRetirementTestState
+              (__tl_make-array source)
+              (__tl_make-array 0))]
+          [program
+            (in-arena
+              (unsafe
+                (arena.from-raw-handle source))
+              (ir.clone-compiler-ir-program (& raw)))]
+          [request (opt.optimize-request pools level)]
+          (when
+            supplied?
+            (set! request.representations? true)
+            (set!
+              request.representations
+              (ir.compiler-ir-representation-index-with-authority
+                pools
+                request.interns
+                -1
+                (& program)
+                (ir.compiler-ir-representation-index-empty))))
+          (set!
+            request.input-retirement
+            (opt.OptInputRetirement.Retire
+              (unsafe
+                (cast (ptr->int (ptr-addr-of state)) : i64))
+              opt-test-retire-input!
+              opt-test-release-no-chunk!))
+          (match (with-test-inline-mode
+            (opt.optimize-program
+              program
+              (ir.compiler-source-spans-empty)
+              request))
+            [(Program result _)
+              (test.assert-i64-eq
+                (array-ref state.calls 0)
+                (if (opt_level.opt-level-full? level)
+                  1
+                  0)
+                "rejection honors the input retirement contract")
+              (when
+                (= level 1)
+                (unsafe
+                  (arena.tl_arena_destroy source)))
+              (test.assert-true
+                (match (& result)
+                  [(Program _ _ _ (Invalid _)) true]
+                  [_ false])
+                "all levels reject the input before pruning")
+              (match (opt-verify-program (& result))
+                [(Ok)
+                  (test.assert-true false "pruning hid the invalid declaration")]
+                [(Err message)
+                  (test.assert-true
+                    (and
+                      (string.eq
+                        message
+                        "optimizer verify: return-storage alignment must be a positive power of two")
+                      (string.eq
+                        message
+                        (opt.compiler-opt-debug-verification-error)))
+                    "the result and diagnostic preserve the input error after retirement")])
+              (when
+                (= level 0)
+                (unsafe
+                  (arena.tl_arena_destroy source)))])
+          (opt.compiler-opt-debug-leave! prev))))))
+
 (define (opt-return-storage-pool-program [len : i64]) : ir.CompilerIrProgram
   (irt.program
     (str_cat.str-cat

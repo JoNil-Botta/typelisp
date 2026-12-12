@@ -3262,9 +3262,10 @@
 ;; interned beside the segments, so a node holds a list id instead of a boxed
 ;; list and copies as plain words. A list is `[len, item...]` at word offset
 ;; `id` of one append-only buffer of the pool; id 0 is the empty list and is
-;; never stored; word 0 is unused. The buffer's address sits in the slot after
-;; the segment bases, so a `bases` reader resolves a list id exactly as it
-;; resolves a node id, in the same pool. Interning is hash-consed: equal
+;; never stored. Word 0 holds the number of words in use so readers can check
+;; list bounds before following a type in its owner's pool. The buffer's address
+;; sits after the segment bases, so a `bases` reader resolves a list id exactly
+;; as it resolves a node id, in the same pool. Interning is hash-consed: equal
 ;; contents get one id, so list equality is id equality within a pool.
 ;;
 ;; The store is never truncated. A node only names lists interned before it was
@@ -3288,6 +3289,22 @@
     0
     (unsafe
       (ptr-read (ptr-offset (ast-type-list-store-words bases) list)))))
+
+;: Whether the list header and all its items fit in the used words of the pool.
+(define (ast-type-list-store-valid? [bases : i64] [list : i64]) : bool
+  (when (= list 0) (return true))
+  (when (or (= bases 0) (< list 0)) (return false))
+  (unsafe
+    (let
+      [words : (MutPtr i64) (ast-type-list-store-words bases)]
+      (when (= (cast (ptr->int words) : i64) 0) (return false))
+      (let
+        [used : i64 (ptr-read words)]
+        (and
+          (< list used)
+          (let
+            [len : i64 (ptr-read (ptr-offset words list))]
+            (and (> len 0) (< len (- used list)))))))))
 
 ;: Item `index` of list `list`; `index` must be below the list's length.
 (define (ast-type-list-store-get [bases : i64] [list : i64] [index : i64]) : i64
@@ -3422,6 +3439,7 @@
                     (ptr-offset words (+ fresh (+ i 1)))
                     (ptr-read (ptr-offset source i))))
                 (set! (deref cursor).list-len (+ fresh (+ len 1)))
+                (ptr-write! words (deref cursor).list-len)
                 (ptr-write! (ptr-offset index at) fresh)
                 (set!
                   (deref cursor).list-index-count

@@ -106293,6 +106293,11 @@
   [pools : ast.AstNodePoolContext]
   [state : OptPassState]
   [summaries : OptProgramSummaries]) : OptPassState
+  ;; Standalone rounds have no program catalog. Decline before any rewrite
+  ;; or pass that depends on the CFG established by SSA construction.
+  (unless
+    (opt-return-storage-declaration-valid? pools (& state.func))
+    (return (opt-pass-note-refused state)))
   (let
     [type-segment-bases : i64 state.type-segment-bases]
     [load-cse-profile : profile_state.CompilerProfileMetrics
@@ -106425,16 +106430,14 @@
     [s
       (opt-stage
         "ssa"
-        (if (opt-return-storage-declaration-valid? pools (& s.func))
-          (opt-pass-with-ssa-result
-            (opt-ssa-construct-function-from-context-and-representations-result
-              type-segment-bases
-              (& summaries.representations)
-              (opt-pass-func s)
-              (& (opt-pass-ctx (& s)))
-              (opt-pass-context-valid? (& s)))
-            s)
-          (opt-pass-note-refused s)))]
+        (opt-pass-with-ssa-result
+          (opt-ssa-construct-function-from-context-and-representations-result
+            type-segment-bases
+            (& summaries.representations)
+            (opt-pass-func s)
+            (& (opt-pass-ctx (& s)))
+            (opt-pass-context-valid? (& s)))
+          s))]
     [ssa : ir.CompilerIrFunction (opt-pass-func s)]
     [ssa-verdict : OptSsaVerdict (opt-pass-ssa-verdict (& s))]
     ;; Global-capture rewrite runs on the SSA form so what it leaves is
@@ -132179,6 +132182,29 @@
   [input-retirement : OptInputRetirement]
   [input-chunk-bounds : (__tl_dyn-array i64)]
   [external-summaries : OptExternalSummaries]) : CompilerOptimizedProgram
+  ;; Both index routes have checked the input declarations. Preserve failures
+  ;; before even level-0 pruning or the inliner's trial SSA can erase evidence.
+  ;; IR dumps read the diagnostic and the backend checks the returned authority.
+  (set! compiler-opt-owned-state.debug-state.verify-error "")
+  (when
+    (> (string.string-length representations.return-storage.problem) 0)
+    (let
+      [problem : String
+        (string.copy (& representations.return-storage.problem))]
+      (set!
+        compiler-opt-owned-state.debug-state.verify-error
+        (str_cat.str-cat
+          "optimizer verify: "
+          representations.return-storage.problem))
+      (opt-retire-input! level input-retirement)
+      (return
+        (Program
+          (Program
+            (ir.compiler-ir-global-seq-empty)
+            (ir.compiler-ir-function-seq-empty)
+            (ir.compiler-ir-extern-seq-empty)
+            (ir.CompilerIrReturnStorageAuthority.Invalid problem))
+          (ir.compiler-source-spans-empty)))))
   (match (owned_view.compiler-owned-reference-shared-view program)
     [(Program globals functions externs authority)
       (if (= level 0)
@@ -132290,14 +132316,7 @@
             ;; survivor that is not a placed body is then an internal error. The
             ;; synchronous authority and its owner must themselves remain
             ;; outside the retired storage.
-            [source-retired? : bool
-              (and
-                (opt_level.opt-level-full? level)
-                (match input-retirement
-                  [(Retain) false]
-                  [(Retire owner release-input _)
-                    (release-input owner)
-                    true]))]
+            [source-retired? : bool (opt-retire-input! level input-retirement)]
             (match inlined
               [(Program reachable-functions inline-arena-spans)
                 (begin
@@ -132529,6 +132548,17 @@
 (defenum OptInputRetirement
   (Retain)
   (Retire i64 (-> i64 unit) (-> i64 i64 unit)))
+
+;; Whole-owner retirement also releases all remaining chunks when admission
+;; fails before the inline walk. No output may still refer to the source.
+(define (opt-retire-input! [level : i64] [retirement : OptInputRetirement]) : bool
+  (and
+    (opt_level.opt-level-full? level)
+    (match retirement
+      [(Retain) false]
+      [(Retire owner release-input _)
+        (release-input owner)
+        true])))
 
 ;; Progressive level-2 retirement (#9059). The request's chunk bounds are plain
 ;; lower-sequence positions: chunk K holds input functions [bounds[K],

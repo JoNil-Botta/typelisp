@@ -34,7 +34,7 @@ different rendered variant.
 
 Each row records its producer and schema, target and ABI, feature gate,
 entry/interior/end anchors, related data, terminal behavior, and an ordered
-event transcript. The transcript contains 4,515 reviewed events in 26,295
+event transcript. The transcript contains 4,475 reviewed events in 26,007
 bytes. Its closed event codes are:
 
 | Code | Meaning |

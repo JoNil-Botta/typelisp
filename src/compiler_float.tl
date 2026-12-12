@@ -39,16 +39,16 @@
     [(IoFloatNoF64) (CompilerFloatNoF64)]))
 
 (define (compiler-float-f64-from-bits [bits : u64]) : f64
-  (io.float-f64-from-bits bits))
+  (math.f64-from-bits bits))
 
 (define (compiler-float-f64-bits [value : f64]) : u64
-  (io.float-f64-bits value))
+  (math.f64-to-bits value))
 
 (define (compiler-float-f32-from-bits [bits : u32]) : f32
-  (io.float-f32-from-bits bits))
+  (math.f32-from-bits bits))
 
 (define (compiler-float-f32-bits [value : f32]) : u32
-  (io.float-f32-bits value))
+  (math.f32-to-bits value))
 
 (define (compiler-float-f32-bits-from-f64 [value : f64]) : u32
   (compiler-float-f32-bits (cast value : f32)))
@@ -57,7 +57,7 @@
   (cast (compiler-float-f32-from-bits (cast bits : u32)) : f64))
 
 (define (compiler-float-f64-finite? [value : f64]) : bool
-  (io.float-f64-finite? value))
+  (math.f64-finite? value))
 
 (define (compiler-float-round-f32-as-f64 [value : f64]) : f64
   (io.float-round-f32-as-f64 value))

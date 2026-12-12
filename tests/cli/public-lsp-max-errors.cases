@@ -1,0 +1,80 @@
+# CLI contract for `typelisp lsp --max-errors <n>` and option precedence (#7898).
+do none
+target -
+opt -
+
+case lsp-help-max-errors
+run lsp --help
+exit 0
+stdout empty
+stderr contains --max-errors <n>
+stderr contains default 100
+stderr contains maxErrors
+
+case lsp-max-errors-cli-and-precedence
+file lsp-frames.sh
+set -eu
+root=$1
+init_opts=$2
+frame() {
+  printf 'Content-Length: %s\r\n\r\n%s' "$(printf %s "$1" | wc -c | tr -d ' ')" "$1"
+}
+body=$(awk 'BEGIN { for (i = 0; i < 10; i++) printf "(define (f%d) : i64 missing_%d)\\n", i, i }')
+frame "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"capabilities\":{}$init_opts}}"
+frame "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"$root/main.tl\",\"languageId\":\"typelisp\",\"version\":1,\"text\":\"$body\"}}}"
+frame "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tl/check\",\"params\":{\"textDocument\":{\"uri\":\"$root/disk.tl\"}}}"
+frame '{"jsonrpc":"2.0","id":3,"method":"shutdown","params":null}'
+frame '{"jsonrpc":"2.0","method":"exit"}'
+end-file
+sh awk 'BEGIN { for (i = 0; i < 10; i++) printf "(define (d%d) : i64 disk_missing_%d)\n", i, i }' > "{{dir}}/disk.tl"
+sh CCV_root_uri="file:///$(printf %s "{{native-dir}}" | sed 's|^/||')"
+step cli-flag
+sh sh "{{dir}}/lsp-frames.sh" "{{root-uri}}" "" > "{{dir}}/cli.in"
+run lsp --max-errors 4 < "{{dir}}/cli.in"
+exit 0
+stderr empty
+stdout contains "index":3}
+stdout not-contains "index":4}
+stdout contains aborting after 4 errors; 6 later declarations were not checked
+stdout contains disk_missing_0
+stdout not-contains aborting after 4 errors; 6 later declarations were not checked","id":2
+step init-overrides-cli
+sh sh "{{dir}}/lsp-frames.sh" "{{root-uri}}" ',"initializationOptions":{"maxErrors":7}' > "{{dir}}/override.in"
+run lsp --max-errors 4 < "{{dir}}/override.in"
+exit 0
+stderr empty
+stdout contains "index":6}
+stdout not-contains "index":7}
+stdout contains aborting after 7 errors; 3 later declarations were not checked
+step invalid-init-keeps-cli
+sh sh "{{dir}}/lsp-frames.sh" "{{root-uri}}" ',"initializationOptions":{"maxErrors":0}' > "{{dir}}/invalid-init.in"
+run lsp --max-errors 4 < "{{dir}}/invalid-init.in"
+exit 0
+stderr empty
+stdout contains "method":"window/logMessage"
+stdout contains "type":2
+stdout contains "index":3}
+stdout not-contains "index":4}
+stdout contains aborting after 4 errors; 6 later declarations were not checked
+
+case lsp-max-errors-invalid-cli
+step zero
+run lsp --max-errors 0
+exit 2
+stderr contains lsp: --max-errors expects an integer from 1 to 1000000
+step negative
+run lsp --max-errors -1
+exit 2
+stderr contains lsp: --max-errors expects an integer from 1 to 1000000
+step over-max
+run lsp --max-errors 1000001
+exit 2
+stderr contains lsp: --max-errors expects an integer from 1 to 1000000
+step non-numeric
+run lsp --max-errors abc
+exit 2
+stderr contains lsp: --max-errors expects an integer from 1 to 1000000
+step duplicate
+run lsp --max-errors 2 --max-errors 3
+exit 2
+stderr contains lsp: --max-errors was provided more than once

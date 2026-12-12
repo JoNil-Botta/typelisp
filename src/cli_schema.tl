@@ -557,13 +557,14 @@ Summary:
     "Start stdio LSP diagnostics server"
     ""
     "Usage:
-    typelisp lsp [--stdlib-root <dir>...] [--prefix-cache-stats]
-    typelisp lsp --transcript-batch <manifest> [--stdlib-root <dir>...] [--prefix-cache-stats]
+    typelisp lsp [--stdlib-root <dir>...] [--max-errors <n>] [--prefix-cache-stats]
+    typelisp lsp --transcript-batch <manifest> [--stdlib-root <dir>...] [--max-errors <n>] [--prefix-cache-stats]
 
 Summary:
     Start the stdio LSP diagnostics server.
 "
     "    --stdlib-root <dir>\t            Search root for stdlib/... imports
+    --max-errors <n>\t               Errors reported per analyzed document before stopping (1 to 1000000; default 100)
     --prefix-cache-stats\t           Print typecheck prefix-cache stats on stderr when the server exits
     --transcript-batch <file>\t      Run file-bounded transcript sessions serially (test tooling)
 "
@@ -571,6 +572,7 @@ Summary:
 Initialization options:
     target                         linux-x86_64 or windows-x86_64 (default: server host)
     cfg                            Array of compile-time cfg predicate names
+    maxErrors                      Errors reported per analyzed document (1 to 1000000; overrides --max-errors, default 100)
     Fields may be direct or nested under initializationOptions.typelisp.
 "))
 

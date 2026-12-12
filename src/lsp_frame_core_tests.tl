@@ -32,6 +32,7 @@
 (cfg test (import stdlib.byte_buf))
 (cfg test (import compiler_typecheck_api as tc_api))
 (cfg test (import lint_baseline_core as lint_baseline))
+(import cli_option_core as cli_option)
 
 (cfg
   test
@@ -3449,7 +3450,8 @@
           (match (sem.compiler-check-source-index-parse
             "lsp-lint-policy.tl"
             source
-            (lsp-test-default-cfgs))
+            (lsp-test-default-cfgs)
+            sem.compiler-semantic-index-parse-error-limit)
             [(Parsed program _)
               (lsp.lsp-lint-syntax
                 "lsp-lint-policy.tl"
@@ -4215,3 +4217,76 @@
     (lsp.lsp-frame-memory-reset!)
     (arena.destroy-safe! transport)
     (lsp.lsp-frame-fresh-session-reset!)))
+
+(test
+  lsp-max-errors-options-and-context-key
+  (let
+    [defaults : cli_option.CliCompileOptions (lsp.lsp-default-compiler-options)]
+    (unless
+      (= defaults.paths.max-errors 100)
+      (io.panic "lsp default max-errors should be 100"))
+    (match (json.parse "{\"maxErrors\":10}")
+      [(OkJson direct-json)
+        (match (lsp.lsp-read-typelisp-options direct-json (& defaults))
+          [(Ok direct-opts warning)
+            (unless
+              (and
+                (= direct-opts.paths.max-errors 10)
+                (string.eq (& warning) "")
+                (not
+                  (lsp.lsp-compiler-options-equal? (& defaults) (& direct-opts))))
+              (io.panic "direct maxErrors: 10 should update options cleanly"))
+            (let
+              [ws-a : lvf.LspWorkspaceIndex
+                (lvf.LspWorkspaceIndex
+                  (lsp.lsp-workspace-roots-new)
+                  (lsp.lsp-workspace-sources-new)
+                  (cli_option.clone-cli-compile-options (& defaults)))]
+              [ws-b : lvf.LspWorkspaceIndex
+                (lvf.LspWorkspaceIndex
+                  (lsp.lsp-workspace-roots-new)
+                  (lsp.lsp-workspace-sources-new)
+                  (cli_option.clone-cli-compile-options (& direct-opts)))]
+              [roots : lsp_svec.Vec (lsp_svec.new)]
+              (when
+                (string.eq
+                  (lsp.lsp-workspace-semantic-context-key (& ws-a) (& roots))
+                  (lsp.lsp-workspace-semantic-context-key (& ws-b) (& roots)))
+                (io.panic
+                  "workspace semantic context key must distinguish max-errors")))]
+          [(Err _) (io.panic "valid maxErrors must not fail")])]
+      [(ErrJson _) (io.panic "valid json failed to parse")])
+    (match (json.parse "{\"typelisp\":{\"maxErrors\":25}}")
+      [(OkJson nested-json)
+        (match (lsp.lsp-read-typelisp-options nested-json (& defaults))
+          [(Ok nested-opts warning)
+            (unless
+              (and
+                (= nested-opts.paths.max-errors 25)
+                (string.eq (& warning) ""))
+              (io.panic "nested typelisp.maxErrors should update options"))]
+          [(Err _) (io.panic "valid nested maxErrors must not fail")])]
+      [(ErrJson _) (io.panic "valid nested json failed to parse")])
+    (let
+      [invalid-inputs : (Array String 7)
+        (array
+          "{\"maxErrors\":0}"
+          "{\"maxErrors\":-5}"
+          "{\"maxErrors\":1000001}"
+          "{\"maxErrors\":1.5}"
+          "{\"maxErrors\":\"10\"}"
+          "{\"maxErrors\":true}"
+          "{\"maxErrors\":null}")]
+      (for [index (iterator.range 0 7)]
+        (match (json.parse (& (array-ref invalid-inputs index)))
+          [(OkJson bad-json)
+            (match (lsp.lsp-read-typelisp-options bad-json (& defaults))
+              [(Ok kept warning)
+                (unless
+                  (and
+                    (= kept.paths.max-errors 100)
+                    (not (string.eq (& warning) ""))
+                    (lsp.lsp-compiler-options-equal? (& defaults) (& kept)))
+                  (io.panic "invalid maxErrors must be ignored with a warning"))]
+              [(Err _) (io.panic "invalid maxErrors must never return Err")])]
+          [(ErrJson _) (io.panic "invalid maxErrors fixture json failed")])))))

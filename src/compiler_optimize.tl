@@ -12929,7 +12929,7 @@
 (define (opt-def-counts-blocks!
   [defs : (&mut defs (__tl_dyn-array i64))]
   [blocks : (& ir.CompilerIrBlockList)]) : unit
-  (opt-blocks-visit blocks opt-def-counts-instr! defs))
+  (opt-blocks-walk borrowed-instr visit _ blocks opt-def-counts-instr! defs))
 
 (define (opt-def-counts-instr!
   [defs : (&mut defs (__tl_dyn-array i64))]
@@ -93463,6 +93463,8 @@
 ;; uses remain and GVN cannot merge the addresses again. For a common
 ;; SIB scale S dividing the stride K and every field displacement D,
 ;;   base + i*K + D = base + (i*(K/S) + D/S)*S   (mod 2^64).
+;; This holds even when D reaches into another record. Only the address
+;; changes form, so each original access stays behind its bounds checks.
 ;; Keep the product at its definition. A fresh Add/Gep at the access lets
 ;; displacement folding and single-use memory fusion absorb both operations.
 (defstruct OptGepField
@@ -93472,7 +93474,6 @@
   (index i64)
   (stride i64)
   (disp i64)
-  (extent i64)
   (direct i64)
   (fields i64)
   (alignment i64)
@@ -93520,12 +93521,7 @@
       [(or (Load _ (Var a) ty) (StorePtr (Var a) _ ty))
         (when
           (opt-global-obj-scalar-type? ty)
-          (set! (array-ref plan a).direct (+ (array-ref plan a).direct 1))
-          (let
-            [w (opt-slot-fwd-scalar-width ty)]
-            (when
-              (> w (array-ref plan a).extent)
-              (set! (array-ref plan a).extent w))))]
+          (set! (array-ref plan a).direct (+ (array-ref plan a).direct 1)))]
       [_ unit])))
 
 (define (opt-gep-field-plan!
@@ -93549,11 +93545,9 @@
           (let
             [base p.base]
             [disp p.disp]
-            [end (+ disp p.extent)]
             [root (&mut (array-ref plan base))]
             (set! root.fields (+ root.fields 1))
-            (set! root.alignment (bit-or root.alignment disp))
-            (when (> end root.extent) (set! root.extent end))))))
+            (set! root.alignment (bit-or root.alignment disp))))))
     (for [v (iterator.range 0 (array-length plan))]
       (let
         [p (& (array-ref plan v))]
@@ -93575,7 +93569,7 @@
             [m (& (array-ref plan p.index))]
             (when
               (and
-                (>= m.stride p.extent)
+                (> m.stride 1)
                 (= (array-ref defs m.base) 1)
                 (not m.exposed?)
                 (not (array-ref plan m.base).exposed?))

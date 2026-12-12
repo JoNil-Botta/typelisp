@@ -52768,16 +52768,48 @@ exit:
     ""))
 
 (test
+  gep-fields-equal-stride
+  (opt-check-gep-fields
+    "%10 = load %0 : i64
+     %2 = mul %1, 24 : i64
+     %3 = gep %0, %2 : u8
+     %4 = load %3 : i64
+     %5 = gep %3, 3 : i64
+     store_ptr %5, %4 : i64"
+    "%10 = load %0 : i64
+     %2 = mul %1, 3 : i64
+     %12 = gep %0, %2 : i64
+     %4 = load %12 : i64
+     %14 = add %2, 3 : i64
+     %13 = gep %0, %14 : i64
+     store_ptr %13, %4 : i64"))
+
+(test
+  gep-fields-guarded-next-record
+  (opt-check-gep-fields
+    "%10 = load %0 : i64
+     %2 = mul %1, 32 : i64
+     %3 = gep %0, %2 : u8
+     %4 = load %3 : f32
+     %5 = gep %3, 40 : u8
+     %6 = add %1, 1 : i64
+     bounds_check %6, %10 message \"next_ok\"
+     %7 = load %5 : f32"
+    "%10 = load %0 : i64
+     %2 = mul %1, 4 : i64
+     %12 = gep %0, %2 : i64
+     %4 = load %12 : f32
+     %6 = add %1, 1 : i64
+     bounds_check %6, %10 message \"next_ok\"
+     %14 = add %2, 5 : i64
+     %13 = gep %0, %14 : i64
+     %7 = load %13 : f32"))
+
+(test
   gep-fields-refuse-invalid-offset
   (let
     [offsets
-      (array
-        "0 : u8"
-        "-1 : u8"
-        "17 : u8"
-        "3 : i64"
-        "1152921504606846977 : i64"
-        "%1 : u8")]
+      (array "0 : u8" "-1 : u8" "17 : u8" "1152921504606846977 : i64" "%1 : u8")]
     (for [offset (& offsets)]
       (opt-check-gep-fields
         (str_cat.str-cat

@@ -1,9 +1,7 @@
-# Prebuilt (--extra-tli) and source parity for #11467: a spawned worker that
-# calls a helper whose summary says it may with-escape its arena parameter
-# conflicts with the spawner's allocation into the captured atomic arena until
-# join, as does passing it a struct holding a borrow of that arena; a worker
-# calling a helper that only allocates does not. Run by
-# scripts/verify-public-tools.sh.
+# Prebuilt (--extra-tli) and source parity for #11467: while a spawned worker
+# runs a helper that `with-escape`s a captured atomic arena, which never rewinds
+# it, the spawner may allocate in that arena, also through a struct holding a
+# borrow of it. Run by scripts/verify-public-tools.sh.
 do none
 target -
 opt -
@@ -31,7 +29,7 @@ file lib/root.tl
 
 (define (main) : i64 0)
 end-file
-file use/neg.tl
+file use/rewind.tl
 (import stdlib.arena)
 (import stdlib.string)
 (import stdlib.thread)
@@ -93,27 +91,27 @@ step emit-wr-tli
 run compile "{{dir}}/lib/root.tl" --emit-tli --target {{host-target}} -o "{{dir}}/wr.tli"
 exit 0
 stderr empty
-step prebuilt-worker-rewind-reject
-run compile "{{dir}}/use/neg.tl" --extra-tli "{{dir}}/wr.tli" --target {{host-target}} -o "{{dir}}/neg.s"
-exit nonzero
-stderr contains error[E0212]: typecheck: cannot use atomic arena `owner` while spawned worker `w` may rewind it; join `w` first
-step prebuilt-worker-holder-reject
+step prebuilt-worker-rewind-accept
+run compile "{{dir}}/use/rewind.tl" --extra-tli "{{dir}}/wr.tli" --target {{host-target}} -o "{{dir}}/rewind.s"
+exit 0
+stderr empty
+step prebuilt-worker-holder-accept
 run compile "{{dir}}/use/holder.tl" --extra-tli "{{dir}}/wr.tli" --target {{host-target}} -o "{{dir}}/holder.s"
-exit nonzero
-stderr contains error[E0212]: typecheck: cannot use atomic arena `owner` while spawned worker `w` may rewind it; join `w` first
+exit 0
+stderr empty
 step prebuilt-worker-alloc-accept
 run compile "{{dir}}/use/ok.tl" --extra-tli "{{dir}}/wr.tli" --target {{host-target}} -o "{{dir}}/ok.s"
 exit 0
 stderr empty
-step source-worker-rewind-reject
+step source-worker-rewind-accept
 sh cp "{{dir}}/lib/wr.tl" "{{dir}}/use/"
-run compile "{{dir}}/use/neg.tl" --target {{host-target}} -o "{{dir}}/neg.s"
-exit nonzero
-stderr contains error[E0212]: typecheck: cannot use atomic arena `owner` while spawned worker `w` may rewind it; join `w` first
-step source-worker-holder-reject
+run compile "{{dir}}/use/rewind.tl" --target {{host-target}} -o "{{dir}}/rewind.s"
+exit 0
+stderr empty
+step source-worker-holder-accept
 run compile "{{dir}}/use/holder.tl" --target {{host-target}} -o "{{dir}}/holder.s"
-exit nonzero
-stderr contains error[E0212]: typecheck: cannot use atomic arena `owner` while spawned worker `w` may rewind it; join `w` first
+exit 0
+stderr empty
 step source-worker-alloc-accept
 run compile "{{dir}}/use/ok.tl" --target {{host-target}} -o "{{dir}}/ok.s"
 exit 0

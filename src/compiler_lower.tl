@@ -6815,6 +6815,11 @@
   (cbi.compiler-builtin-refresh!)
   cbi.compiler-builtin-id-tl-region-reset)
 
+;; Rewinds the current arena unless it is atomic, which `with-escape` keeps.
+(define (lower-tl-region-escape-reset-symbol) : i64
+  (cbi.compiler-builtin-refresh!)
+  cbi.compiler-builtin-id-tl-region-escape-reset)
+
 (define (lower-tl-region-mark-symbol) : i64
   (cbi.compiler-builtin-refresh!)
   cbi.compiler-builtin-id-tl-region-mark)
@@ -24128,7 +24133,8 @@
 (define (lower-emit-region-reset
   [state : LowerState]
   [env : sym_i64_env.SymI64Env]
-  [hidden-name-id : i64]) : ResultLowerState
+  [hidden-name-id : i64]
+  [symbol : i64]) : ResultLowerState
   (let
     [mark-var : i64
       (sym_i64_env.sym-i64-lookup-id-or
@@ -24141,11 +24147,7 @@
           (Ok
             (lower-state-emit
               allocated
-              (Call
-                reset-var
-                (lower-tl-region-reset-symbol)
-                (One (Var mark-var))
-                (Unit))))])
+              (Call reset-var symbol (One (Var mark-var)) (Unit))))])
       (Err (lower-err "lower: missing region reset binding")))))
 
 (define (lower-emit-arena-restore
@@ -24363,7 +24365,12 @@
                         (lower-state-emit alias-done (Jump done-label))
                         normal-label)]
                     [normal-rewound : LowerState
-                      (try (lower-emit-region-reset normal-entry env mark-name))]
+                      (try
+                        (lower-emit-region-reset
+                          normal-entry
+                          env
+                          mark-name
+                          (lower-tl-region-escape-reset-symbol)))]
                     [normal-done : LowerState
                       (try
                         (lower-emit-arena-restore normal-rewound env saved-name))]
@@ -24459,7 +24466,11 @@
               (if (= key region-reset-marker-id)
                 (match ty
                   [(Var hidden-name)
-                    (match (lower-emit-region-reset cur-state env hidden-name)
+                    (match (lower-emit-region-reset
+                      cur-state
+                      env
+                      hidden-name
+                      (lower-tl-region-reset-symbol))
                       [(Ok next-state) (set! cur-state next-state)]
                       [(Err message)
                         (set! result (Err message))
@@ -47726,7 +47737,7 @@
                                   (match (try
                                     (lower-runtime-call-values
                                       restore-scratch-state
-                                      (lower-tl-region-reset-symbol)
+                                      (lower-tl-region-escape-reset-symbol)
                                       (ir.compiler-ir-value-seq1 (Var mark-var))
                                       (& (Unit))))
                                     [(Expr rewind-state _ _) rewind-state])])]
@@ -47744,7 +47755,7 @@
                   (match (try
                     (lower-runtime-call-values
                       restore-scratch-state
-                      (lower-tl-region-reset-symbol)
+                      (lower-tl-region-escape-reset-symbol)
                       (ir.compiler-ir-value-seq1 (Var mark-var))
                       (& (Unit))))
                     [(Expr rewind-state _ _) rewind-state])])])]

@@ -9633,7 +9633,10 @@
     [(Some functions)
       (and
         (> (lower-test-functions-call-count functions "tl_region_mark") 0)
-        (> (lower-test-functions-call-count functions "tl_region_reset") 0))]
+        (> (lower-test-functions-call-count functions "tl_region_reset") 0)
+        (=
+          (lower-test-functions-call-count functions "tl_region_escape_reset")
+          0))]
     [_ false]))
 
 (define (compiler-lower-with-arena-source [src : String]) : String
@@ -9727,7 +9730,8 @@
     (>= (lower-test-functions-call-count functions "tl_arena_current") 3)
     (>= (lower-test-functions-call-count functions "tl_arena_set") 4)
     (> (lower-test-functions-call-count functions "tl_region_mark") 0)
-    (> (lower-test-functions-call-count functions "tl_region_reset") 0)))
+    (= (lower-test-functions-call-count functions "tl_region_escape_reset") 1)
+    (= (lower-test-functions-call-count functions "tl_region_reset") 0)))
 
 (define (compiler-lower-with-escape-arena-shape-ok? [src : String]) : bool
   (match (lower-test-functions (lower.lower-compiler-source src))
@@ -9893,6 +9897,7 @@
     (>= (lower-test-functions-call-count functions "tl_arena_make") 1)
     (>= (lower-test-functions-call-count functions "tl_arena_destroy") 1)
     (= (lower-test-functions-call-count functions "tl_region_mark") 0)
+    (= (lower-test-functions-call-count functions "tl_region_escape_reset") 0)
     (= (lower-test-functions-call-count functions "tl_region_reset") 0)))
 
 (define (compiler-lower-with-scratch-arena-shape-ok? [src : String]) : bool

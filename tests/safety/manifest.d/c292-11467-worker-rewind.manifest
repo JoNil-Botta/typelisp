@@ -1,17 +1,17 @@
-# Safety corpus cases: #11467 a spawned worker that may rewind (with-escape, a rewinding helper, rewind-safe!) a captured atomic arena conflicts with the spawner's uses of that arena until join.
+# Safety corpus cases: #11467 a spawned worker's `with-escape` on a captured atomic arena keeps what other threads allocate in it; the worker cannot `rewind-safe!` it.
 # Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
 
-c292_11467_direct_rewind_reject|check-fail|tests/safety/c292_11467_direct_rewind_reject.tl|-|cannot use atomic arena `owner` while spawned worker `w` may rewind it; join `w` first
-c292_11467_helper_rewind_reject|check-fail|tests/safety/c292_11467_helper_rewind_reject.tl|-|cannot use atomic arena `owner` while spawned worker `w` may rewind it; join `w` first
-c292_11467_bare_owner_reject|check-fail|tests/safety/c292_11467_bare_owner_reject.tl|-|cannot use atomic arena `owner` while spawned worker `w` may rewind it; join `w` first
-c292_11467_arena_arg_reject|check-fail|tests/safety/c292_11467_arena_arg_reject.tl|-|cannot use atomic arena `owner` while spawned worker `w` may rewind it; join `w` first
-c292_11467_borrowed_arena_arg_reject|check-fail|tests/safety/c292_11467_borrowed_arena_arg_reject.tl|-|cannot use atomic arena `owner` while spawned worker `w` may rewind it; join `w` first
-c292_11467_rewind_safe_reject|check-fail|tests/safety/c292_11467_rewind_safe_reject.tl|-|cannot use atomic arena `owner` while spawned worker `w` may rewind it; join `w` first
-c292_11467_dropped_handle_reject|check-fail|tests/safety/c292_11467_dropped_handle_reject.tl|-|cannot use atomic arena `owner` while an unjoined spawned worker may rewind it
-c292_11467_ambient_in_arena_reject|check-fail|tests/safety/c292_11467_ambient_in_arena_reject.tl|-|cannot spawn a worker that may rewind atomic arena `owner` while this thread allocates in it
-c292_11467_lambda_use_reject|check-fail|tests/safety/c292_11467_lambda_use_reject.tl|-|the ownership checker does not support a construct
-c292_11467_second_worker_reject|check-fail|tests/safety/c292_11467_second_worker_reject.tl|-|the ownership checker does not support a construct
+c292_11467_direct_rewind_ok|run-exit|tests/safety/c292_11467_direct_rewind_ok.tl|42|-
+c292_11467_helper_rewind_ok|run-exit|tests/safety/c292_11467_helper_rewind_ok.tl|42|-
+c292_11467_bare_owner_ok|run-exit|tests/safety/c292_11467_bare_owner_ok.tl|42|-
+c292_11467_arena_arg_ok|run-exit|tests/safety/c292_11467_arena_arg_ok.tl|42|-
+c292_11467_borrowed_arena_arg_ok|run-exit|tests/safety/c292_11467_borrowed_arena_arg_ok.tl|42|-
+c292_11467_rewind_safe_reject|check-fail|tests/safety/c292_11467_rewind_safe_reject.tl|-|a spawned worker cannot rewind an arena it captures
+c292_11467_dropped_handle_ok|run-exit|tests/safety/c292_11467_dropped_handle_ok.tl|42|-
+c292_11467_ambient_in_arena_reject|check-fail|tests/safety/c292_11467_ambient_in_arena_reject.tl|-|cannot call `spawn` here: it allocates in the active arena
+c292_11467_lambda_use_ok|run-exit|tests/safety/c292_11467_lambda_use_ok.tl|42|-
+c292_11467_second_worker_ok|run-exit|tests/safety/c292_11467_second_worker_ok.tl|42|-
 c292_11467_after_join_ok|run-exit|tests/safety/c292_11467_after_join_ok.tl|42|-
 c292_11467_no_rewind_ok|run-exit|tests/safety/c292_11467_no_rewind_ok.tl|42|-
 c292_11467_local_arena_ok|run-exit|tests/safety/c292_11467_local_arena_ok.tl|42|-
-c292_11467_holder_alloc_reject|check-fail|tests/safety/c292_11467_holder_alloc_reject.tl|-|cannot use atomic arena `owner` while spawned worker `w` may rewind it; join `w` first
+c292_11467_holder_alloc_ok|run-exit|tests/safety/c292_11467_holder_alloc_ok.tl|42|-

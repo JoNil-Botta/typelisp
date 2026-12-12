@@ -110,6 +110,7 @@ cli_transcripts_files() {
                 tests/cli/public-prebuilt-cfunc-scratch.cases \
                 tests/cli/public-prebuilt-global-spawn-soundness.cases \
                 tests/cli/public-prebuilt-array-lifetime-join.cases \
+                tests/cli/public-c292-untracked-arena-tli.cases \
                 tests/cli/public-c292-worker-rewind-tli.cases \
                 tests/cli/public-cross-sysroot.cases \
                 tests/cli/public-run-events.cases \

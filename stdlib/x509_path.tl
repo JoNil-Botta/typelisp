@@ -43,8 +43,7 @@
 ;# ```
 (import stdlib.asn1_der as der)
 (import stdlib.byte_buf)
-(import stdlib.crypto_p256 as p256)
-(import stdlib.crypto_p256_ecdsa as ecdsa)
+(import stdlib.crypto_ecdsa as ecdsa)
 (import stdlib.crypto_rsa_core as rsa)
 (import stdlib.crypto_rsa_verify as rsa_verify)
 (import stdlib.iterator)
@@ -336,46 +335,125 @@
 (define (rsa-encryption-oid) : String
   "2a864886f70d010101")
 
+;: Whether `content` is exactly the bytes spelled by lowercase `hex`.
+(define (content-is? [content : (& bytes)] [hex : String]) : bool
+  (x509.oid-is? content (der.Range 0 (byte_buf.bytes-length content)) hex))
+
 ;: RSASSA-PSS OID content.
 (define (rsa-pss-oid) : String
   "2a864886f70d01010a")
-
-;: sha256WithRSAEncryption OID content.
-(define (sha256-rsa-oid) : String
-  "2a864886f70d01010b")
 
 ;: id-ecPublicKey OID content.
 (define (ec-public-key-oid) : String
   "2a8648ce3d0201")
 
-;: ecdsa-with-SHA256 OID content.
-(define (ecdsa-sha256-oid) : String
-  "2a8648ce3d040302")
+;: The RSASSA-PSS parameters supported for `hash`: that hash, MGF1 over it, a
+;: salt of its length and the default trailer 1. Each hash identifier may
+;: independently omit its NULL parameters (RFC 4055 section 2.1).
+(define (pss-parameters?
+  [parameters : (& bytes)]
+  [hash : (& rsa_verify.RsaHash)]) : bool
+  (let
+    [outer (der.cursor 0 (byte_buf.bytes-length parameters))]
+    [sequence (der.expect! parameters (&mut outer) 0 16 true)]
+    [fields (der.cursor sequence.content sequence.end)]
+    [digest (der.expect! parameters (&mut fields) 2 0 true)]
+    [mask (der.expect! parameters (&mut fields) 2 1 true)]
+    [salt (der.expect! parameters (&mut fields) 2 2 true)]
+    [position mask.content]
+    [mgf
+      (x509.next-algorithm! parameters (&mut fields) (&mut position) mask.end)]
+    [identifiers (array (der.contents digest) mgf.parameters)]
+    (der.finish! (&mut outer))
+    (der.finish! (&mut fields))
+    (x509.complete! (&mut fields) position mask.end)
+    (unless
+      (and
+        (not outer.failed)
+        (not fields.failed)
+        (x509.oid-is? parameters mgf.oid "2a864886f70d010108"))
+      (return false))
+    (for [identifier (& identifiers)]
+      (let
+        [start identifier.start]
+        [end (+ start identifier.length)]
+        [algorithm
+          (x509.next-algorithm! parameters (&mut fields) (&mut start) end)]
+        [oid : String
+          (match hash
+            [(rsa_verify.RsaSha256) "608648016503040201"]
+            [(rsa_verify.RsaSha384) "608648016503040202"]
+            [(rsa_verify.RsaSha512) (return false)])]
+        (unless
+          (and
+            (not fields.failed)
+            (= start end)
+            (x509.oid-is? parameters algorithm.oid oid)
+            (or
+              (= algorithm.parameters.length 0)
+              (x509.oid-is? parameters algorithm.parameters "0500")))
+          (return false))))
+    (set! position salt.content)
+    (and
+      (=
+        (x509.next-small! parameters (&mut fields) (&mut position) salt.end)
+        (rsa_verify.hash-length hash))
+      (not fields.failed)
+      (= position salt.end))))
 
-;: The supported PSS parameters: SHA-256, MGF1-SHA-256, salt 32, trailer 1,
-;: with or without NULL hash parameters.
-(define (pss-sha256-null) : String
-  "3034a00f300d06096086480165030402010500a11c301a06092a864886f70d010108300d06096086480165030402010500a203020120")
+;: A supported certificate signature: the algorithm family and its hash.
+(defenum Scheme
+  (RsaPkcs1 rsa_verify.RsaHash)
+  (RsaPss rsa_verify.RsaHash)
+  (Ecdsa ecdsa.EcdsaHash)
+  (UnsupportedScheme))
 
-;: The same PSS parameters with absent hash parameters.
-(define (pss-sha256-absent) : String
-  "302ca00b30090609608648016503040201a118301606092a864886f70d01010830090609608648016503040201a203020120")
-
-;: True when encoded PSS parameters are exactly the supported profile.
-(define (pss-sha256?
+;: The certificate's exact bytes in a parsed range.
+(define (range-view
   [certificate : (& c x509.Certificate)]
-  [parameters : der.Range]) : bool
-  (or
-    (x509.oid-is? (der-bytes certificate) parameters (pss-sha256-null))
-    (x509.oid-is? (der-bytes certificate) parameters (pss-sha256-absent))))
+  [range : (& der.Range)]) : (& c bytes)
+  (x509.view certificate (der.Range range.start range.length)))
+
+;: The scheme of `child`'s signature. The parameters must be exactly what the
+;: algorithm's specification requires: an encoded NULL for RSA PKCS#1 v1.5
+;: (RFC 4055), absent for ECDSA (RFC 5758), one supported profile for RSA-PSS.
+(define (signature-scheme [child : (& x509.Certificate)]) : Scheme
+  (let
+    [oid (range-view child (& child.signature-algorithm.oid))]
+    [parameters (range-view child (& child.signature-algorithm.parameters))]
+    [null-parameters? : bool (content-is? parameters "0500")]
+    [absent? : bool (= (byte_buf.bytes-length parameters) 0)]
+    (cond
+      ;; sha256WithRSAEncryption, sha384WithRSAEncryption.
+      [(and null-parameters? (content-is? oid "2a864886f70d01010b"))
+        (RsaPkcs1 (rsa_verify.RsaSha256))]
+      [(and null-parameters? (content-is? oid "2a864886f70d01010c"))
+        (RsaPkcs1 (rsa_verify.RsaSha384))]
+      ;; ecdsa-with-SHA256, ecdsa-with-SHA384.
+      [(and absent? (content-is? oid "2a8648ce3d040302"))
+        (Ecdsa (ecdsa.EcdsaSha256))]
+      [(and absent? (content-is? oid "2a8648ce3d040303"))
+        (Ecdsa (ecdsa.EcdsaSha384))]
+      [(content-is? oid (rsa-pss-oid))
+        (cond
+          [(pss-parameters? parameters (& (rsa_verify.RsaSha256)))
+            (RsaPss (rsa_verify.RsaSha256))]
+          [(pss-parameters? parameters (& (rsa_verify.RsaSha384)))
+            (RsaPss (rsa_verify.RsaSha384))]
+          [else (UnsupportedScheme)])]
+      [else (UnsupportedScheme)])))
+
+;: Whether the certificate's subject key is an rsaEncryption key.
+(define (rsa-encryption-key? [certificate : (& x509.Certificate)]) : bool
+  (content-is?
+    (range-view certificate (& certificate.public-key-algorithm.oid))
+    (rsa-encryption-oid)))
 
 ;: Parse the issuer's RSAPublicKey; the strict certificate parser has already
 ;: validated its two canonical nonnegative INTEGERs.
 (define (rsa-key [issuer : (& i x509.Certificate)]) : rsa.ResultRsaPublicKey
   (let
-    [key-range : der.Range
-      (der.Range issuer.public-key.start issuer.public-key.length)]
-    [key : (& i bytes) (x509.view issuer key-range)]
+    [key (range-view issuer (& issuer.public-key))]
     [state : der.Cursor (der.cursor 0 (byte_buf.bytes-length key))]
     [outer : der.Tlv (der.read! key (&mut state))]
     [inner : der.Cursor (der.cursor outer.content outer.end)]
@@ -400,97 +478,87 @@
     [(rsa_verify.RsaVerifyOk) (Pass)]
     [_ (Fail (BadSignature))]))
 
-;: Verify `child`'s signature with `issuer`'s public key. Only RSA PKCS#1 v1.5
-;: SHA-256, RSA-PSS SHA-256 and ECDSA P-256 SHA-256 are attempted; anything
-;: else is `UnsupportedAlgorithm` and is never treated as verified.
+;: A certificate's ECDSA public key.
+(defenum EcKeyResult
+  (EcKeyOk ecdsa.PublicKey)
+  ;; The subject key is not an id-ecPublicKey.
+  (EcKeyOtherAlgorithm)
+  (EcKeyUnsupportedCurve)
+  ;; The point is malformed, off the curve or at infinity.
+  (EcKeyInvalid))
+
+;: The certificate's subject key as a validated point on `curve`.
+(define (ec-point
+  [certificate : (& x509.Certificate)]
+  [curve : ecdsa.NamedCurve]) : EcKeyResult
+  (match (ecdsa.public-key-parse
+    curve
+    (range-view certificate (& certificate.public-key)))
+    [(PublicKeyErr _) (EcKeyInvalid)]
+    [(PublicKeyOk key) (EcKeyOk key)]))
+
+;: The validated P-256 or P-384 subject public key of a certificate. The
+;: parameters must name the curve.
+(define (ec-key [certificate : (& x509.Certificate)]) : EcKeyResult
+  (let
+    [oid (range-view certificate (& certificate.public-key-algorithm.oid))]
+    [parameters
+      (range-view certificate (& certificate.public-key-algorithm.parameters))]
+    (cond
+      [(not (content-is? oid (ec-public-key-oid))) (EcKeyOtherAlgorithm)]
+      [(content-is? parameters "06082a8648ce3d030107")
+        (ec-point certificate (ecdsa.Secp256r1))]
+      [(content-is? parameters "06052b81040022")
+        (ec-point certificate (ecdsa.Secp384r1))]
+      [else (EcKeyUnsupportedCurve)])))
+
+;: Verify `child`'s signature with `issuer`'s public key: RSA PKCS#1 v1.5,
+;: RSA-PSS and ECDSA on P-256 or P-384, each with SHA-256 or SHA-384. X.509
+;: names the ECDSA hash independently of the curve (RFC 5758 section 3.2), so
+;: either hash is accepted under either curve. Anything else is `UnsupportedAlgorithm` and is never treated as verified.
 (define (verify-signature
   [child : (& c x509.Certificate)]
   [issuer : (& i x509.Certificate)]) : Check
   (let
-    [algorithm : x509.Algorithm child.signature-algorithm]
-    [key-algorithm : x509.Algorithm issuer.public-key-algorithm]
-    [input : (& c bytes) (der-bytes child)]
-    [key-input : (& i bytes) (der-bytes issuer)]
-    [message : (& c bytes)
-      (x509.view child (der.Range child.tbs.start child.tbs.length))]
-    [signature : (& c bytes)
-      (x509.view child (der.Range child.signature.start child.signature.length))]
-    (cond
-      [(x509.oid-is?
-          input
-          (der.Range algorithm.oid.start algorithm.oid.length)
-          (sha256-rsa-oid))
-        (if (x509.oid-is?
-          key-input
-          (der.Range key-algorithm.oid.start key-algorithm.oid.length)
-          (rsa-encryption-oid))
+    [message (range-view child (& child.tbs))]
+    [signature (range-view child (& child.signature))]
+    [key-oid (range-view issuer (& issuer.public-key-algorithm.oid))]
+    [key-parameters
+      (range-view issuer (& issuer.public-key-algorithm.parameters))]
+    [rsa-encryption? : bool (rsa-encryption-key? issuer)]
+    (match (signature-scheme child)
+      [(UnsupportedScheme) (Fail (UnsupportedAlgorithm))]
+      [(RsaPkcs1 hash)
+        (if rsa-encryption?
           (match (rsa-key issuer)
             [(rsa.ErrRsaPublicKey _) (Fail (InvalidIssuerKey))]
             [(rsa.OkRsaPublicKey key)
               (rsa-check
-                (rsa_verify.verify-pkcs1-sha256 (& key) message signature))])
+                (rsa_verify.verify-pkcs1 (& hash) (& key) message signature))])
           (Fail (AlgorithmKeyMismatch)))]
-      [(x509.oid-is?
-          input
-          (der.Range algorithm.oid.start algorithm.oid.length)
-          (rsa-pss-oid))
-        (cond
-          [(not
-              (pss-sha256?
-                child
-                (der.Range
-                  algorithm.parameters.start
-                  algorithm.parameters.length)))
-            (Fail (UnsupportedAlgorithm))]
-          [(or
-              (x509.oid-is?
-                key-input
-                (der.Range key-algorithm.oid.start key-algorithm.oid.length)
-                (rsa-encryption-oid))
-              (and
-                (x509.oid-is?
-                  key-input
-                  (der.Range key-algorithm.oid.start key-algorithm.oid.length)
-                  (rsa-pss-oid))
-                (or
-                  (= key-algorithm.parameters.length 0)
-                  (pss-sha256?
-                    issuer
-                    (der.Range
-                      key-algorithm.parameters.start
-                      key-algorithm.parameters.length)))))
-            (match (rsa-key issuer)
-              [(rsa.ErrRsaPublicKey _) (Fail (InvalidIssuerKey))]
-              [(rsa.OkRsaPublicKey key)
-                (rsa-check
-                  (rsa_verify.verify-pss-sha256 (& key) message signature))])]
-          [else (Fail (AlgorithmKeyMismatch))])]
-      [(x509.oid-is?
-          input
-          (der.Range algorithm.oid.start algorithm.oid.length)
-          (ecdsa-sha256-oid))
-        (if (and
-          (x509.oid-is?
-            key-input
-            (der.Range key-algorithm.oid.start key-algorithm.oid.length)
-            (ec-public-key-oid))
-          (x509.oid-is?
-            key-input
-            (der.Range
-              key-algorithm.parameters.start
-              key-algorithm.parameters.length)
-            "06082a8648ce3d030107"))
-          (match (p256.public-point-parse
-            (x509.view
-              issuer
-              (der.Range issuer.public-key.start issuer.public-key.length)))
-            [(p256.ErrP256PublicPoint _) (Fail (InvalidIssuerKey))]
-            [(p256.OkP256PublicPoint point)
-              (match (ecdsa.verify-sha256 point message signature)
-                [(ecdsa.P256EcdsaValid) (Pass)]
-                [_ (Fail (BadSignature))])])
+      [(RsaPss hash)
+        (if (or
+          rsa-encryption?
+          (and
+            (content-is? key-oid (rsa-pss-oid))
+            (or
+              (= (byte_buf.bytes-length key-parameters) 0)
+              (pss-parameters? key-parameters (& hash)))))
+          (match (rsa-key issuer)
+            [(rsa.ErrRsaPublicKey _) (Fail (InvalidIssuerKey))]
+            [(rsa.OkRsaPublicKey key)
+              (rsa-check
+                (rsa_verify.verify-pss (& hash) (& key) message signature))])
           (Fail (AlgorithmKeyMismatch)))]
-      [else (Fail (UnsupportedAlgorithm))])))
+      [(Ecdsa hash)
+        (match (ec-key issuer)
+          [(EcKeyOtherAlgorithm) (Fail (AlgorithmKeyMismatch))]
+          [(EcKeyUnsupportedCurve) (Fail (UnsupportedAlgorithm))]
+          [(EcKeyInvalid) (Fail (InvalidIssuerKey))]
+          [(EcKeyOk key)
+            (match (ecdsa.verify (& key) hash message signature)
+              [(ecdsa.EcdsaValid) (Pass)]
+              [_ (Fail (BadSignature))])])])))
 
 ;; ---------------------------------------------------------------------------
 ;; Extensions

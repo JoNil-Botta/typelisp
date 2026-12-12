@@ -1,0 +1,11 @@
+[
+  {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{},"initializationOptions":{"maxErrors":3}}},
+  {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"${{TMP_URI}}/main.tl","languageId":"typelisp","version":1,"text":"(define prefix_val : i64 42)\n(define (use_prefix [prefix_arg : i64]) : i64 (+ prefix_val prefix_arg))\n(define (bad0) : i64 missing_0)\n(define (bad1) : i64 missing_1)\n(define (bad2) : i64 missing_2)\n(define after_stop : i64 99)\n(define (use_after [after_arg : i64]) : i64 (+ after_stop after_arg))\n"}}},
+  {"jsonrpc":"2.0","id":2,"method":"textDocument/hover","params":{"textDocument":{"uri":"${{TMP_URI}}/main.tl"},"position":{"line":1,"character":50}}},
+  {"jsonrpc":"2.0","id":3,"method":"textDocument/hover","params":{"textDocument":{"uri":"${{TMP_URI}}/main.tl"},"position":{"line":6,"character":48}}},
+  {"jsonrpc":"2.0","id":4,"method":"textDocument/completion","params":{"textDocument":{"uri":"${{TMP_URI}}/main.tl"},"position":{"line":1,"character":64}}},
+  {"jsonrpc":"2.0","id":5,"method":"textDocument/completion","params":{"textDocument":{"uri":"${{TMP_URI}}/main.tl"},"position":{"line":6,"character":62}}},
+  {"jsonrpc":"2.0","id":6,"method":"textDocument/semanticTokens/full","params":{"textDocument":{"uri":"${{TMP_URI}}/main.tl"}}},
+  {"jsonrpc":"2.0","id":7,"method":"shutdown","params":null},
+  {"jsonrpc":"2.0","method":"exit"}
+]

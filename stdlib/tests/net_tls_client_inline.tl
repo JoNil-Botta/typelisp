@@ -376,6 +376,73 @@
       31)
     wire.alert-illegal-parameter))
 
+;; The retry capture's handshake again, with the server flight named `flight`.
+(cfg
+  test
+  (define (retried-flight [flight : (& str)]) : tls.Client
+    (received
+      (received (after-retry) (& (retry-data "server")) 4096)
+      (& (retry-data flight))
+      4096)))
+
+(test
+  c295-tls-sha384-schemes
+  ;; ecdsa_secp384r1_sha384 from a P-384 leaf, itself signed with
+  ;; ecdsa-with-SHA384 by the P-256 root.
+  (let
+    [c (retried-flight "p384")]
+    (test.assert-true (tls.authenticated? (& c)) "P-384 CertificateVerify")
+    (set! c (sent c (& (retry-data "p384_client")) 4096))
+    (tls.close c))
+  ;; rsa_pss_rsae_sha384 from the RSA leaf.
+  (let
+    [c (received (after-hello "localhost" now) (& (data "rsa_sha384")) 4096)]
+    (test.assert-true (tls.authenticated? (& c)) "RSA-PSS-SHA384")
+    (tls.close c))
+  (expect-alert (retried-flight "p384_bad_signature") wire.alert-decrypt-error)
+  ;; TLS 1.3 fixes the curve with the hash: valid ECDSA signatures over the
+  ;; other pairs are still an illegal choice for the key.
+  (expect-alert
+    (retried-flight "p384_wrong_scheme")
+    wire.alert-illegal-parameter)
+  (expect-alert
+    (retried-flight "p256_wrong_scheme")
+    wire.alert-illegal-parameter))
+
+(cfg
+  test
+  (define (code-list-is? [data : (& bytes)] [expected : (& str)]) : bool
+    (let
+      [bytes (schedule.hex-bytes expected)]
+      (trust.bytes-equal? data (buf.as-bytes (& bytes))))))
+
+;; The offer names exactly the schemes `tls_client_verify` and `x509_path`
+;; implement.
+(test
+  c295-tls-offered-signatures
+  (let
+    [h (production-hello)]
+    [signatures
+      (wire.find-extension (& h.extensions) wire.extension-signature-algorithms)]
+    [certificate
+      (wire.find-extension
+        (& h.extensions)
+        wire.extension-signature-algorithms-cert)]
+    (test.assert-true
+      (and
+        (>= signatures 0)
+        (code-list-is?
+          (wire.extension-data (& h.extensions) signatures)
+          "00080804040308050503"))
+      "signature_algorithms")
+    (test.assert-true
+      (and
+        (>= certificate 0)
+        (code-list-is?
+          (wire.extension-data (& h.extensions) certificate)
+          "000c080404030805050304010501"))
+      "signature_algorithms_cert")))
+
 (define (failed-draw [_out : (&mut out bytes)]) : random.ResultFillRandom
   (random.ErrFillRandom (random.CryptoRandomInterruptionExhausted 128)))
 

@@ -1,0 +1,11 @@
+{
+  "exit": 0,
+  "stderr_exact": "",
+  "message_count": 6,
+  "message_checks": [
+    {"raw_contains": "\"uri\":\"${{TMP_URI}}/over.tl\"", "raw_contains": "\"version\":1,\"kind\":\"compiler\",\"index\":9}", "raw_not_contains": "\"index\":10}", "raw_contains": "\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":0}},\"severity\":3,\"source\":\"typelisp\",\"code\":\"E0900\"", "raw_contains": "aborting after 10 errors; 5 later declarations were not checked"},
+    {"raw_contains": "\"uri\":\"${{TMP_URI}}/exact-clean.tl\"", "raw_contains": "\"version\":1,\"kind\":\"compiler\",\"index\":9}", "raw_not_contains": "\"index\":10}", "raw_not_contains": "\"code\":\"E0900\""},
+    {"raw_contains": "\"uri\":\"${{TMP_URI}}/exact-trailing.tl\"", "raw_contains": "\"version\":1,\"kind\":\"compiler\",\"index\":9}", "raw_not_contains": "\"index\":10}", "raw_contains": "\"code\":\"E0900\"", "raw_contains": "aborting after 10 errors; 1 later declarations were not checked"},
+    {"raw_contains": "\"uri\":\"${{TMP_URI}}/mixed.tl\"", "raw_contains": "\"code\":\"E0103\"", "raw_contains": "\"index\":9}", "raw_not_contains": "\"index\":10}", "raw_contains": "missing_6", "raw_not_contains": "missing_7", "raw_contains": "\"code\":\"E0900\"", "raw_contains": "aborting after 10 errors; 3 later declarations were not checked"}
+  ]
+}

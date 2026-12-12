@@ -89,7 +89,9 @@
 
 ;: True when `[start, start + count)` lies inside a sequence of `length` bytes.
 (define (range-present? [length : i64] [start : i64] [count : i64]) : bool
-  (and (>= start 0) (>= count 0) (<= start length) (<= count (- length start))))
+  ;; Check all three sign bits before subtracting. A start past length
+  ;; leaves a negative remainder, smaller than every valid count.
+  (and (>= (bit-or (bit-or start count) length) 0) (<= count (- length start))))
 
 ;: True while the reader has not failed and at least `count` bytes remain.
 (define (available? [reader : (& reader ByteReader)] [count : i64]) : bool
@@ -99,30 +101,41 @@
 (define (at-end? [reader : (& reader ByteReader)]) : bool
   (and reader.ok? (= reader.offset reader.end)))
 
+;: Record a failed consume and return its invalid offset.
+(define (fail-consume! [reader : (&mut ByteReader)] [over-budget? : bool]) : i64
+  (if over-budget?
+    (fail!
+      reader
+      error-work-limit
+      reader.offset
+      "byte reader: work limit exceeded")
+    (fail!
+      reader
+      error-truncated
+      reader.offset
+      "byte reader: input is truncated"))
+  -1)
+
+;: Charge a logical range without advancing. Return its start, or -1 on
+;: failure. The byte access must still check the actual array extent.
+(define (charge! [reader : (&mut ByteReader)] [count : i64]) : i64
+  (unless reader.ok? (return -1))
+  (let
+    [start : i64 reader.offset]
+    (cond
+      [(not (range-present? reader.end start count))
+        (fail-consume! reader false)]
+      [(> count (- reader.max-work reader.work)) (fail-consume! reader true)]
+      [else
+        (set! reader.work (+ reader.work count))
+        start])))
+
 ;: Check that the next `count` bytes are present and charge them to the work
 ;: limit, without moving the cursor. Returns false, recording
 ;: `error-truncated` or `error-work-limit` at the cursor, when either check
 ;: fails, and false without recording anything after an earlier failure.
 (define (consume! [reader : (&mut reader ByteReader)] [count : i64]) : bool
-  (cond
-    [(not reader.ok?) false]
-    [(not (range-present? reader.end reader.offset count))
-      (fail!
-        reader
-        error-truncated
-        reader.offset
-        "byte reader: input is truncated")
-      false]
-    [(> count (- reader.max-work reader.work))
-      (fail!
-        reader
-        error-work-limit
-        reader.offset
-        "byte reader: work limit exceeded")
-      false]
-    [else
-      (set! reader.work (+ reader.work count))
-      true]))
+  (>= (charge! reader count) 0))
 
 ;: Move the cursor past `count` bytes that a successful `consume!` covered.
 (define (skip! [reader : (&mut reader ByteReader)] [count : i64]) : unit
@@ -130,42 +143,38 @@
 
 ;: Consume and return the next byte, or `0` after a failure.
 (define (read-u8! [reader : (&mut reader ByteReader)]) : i64
-  (if (consume! reader 1)
-    (let
-      [offset : i64 reader.offset]
-      (skip! reader 1)
-      (cast (array-ref reader.bytes offset) : i64))
-    0))
+  (let
+    [offset : i64 (charge! reader 1)]
+    (when (< offset 0) (return 0))
+    (set! reader.offset (+ offset 1))
+    (cast (array-ref reader.bytes offset) : i64)))
 
 ;: Consume and return the next zero-extended 16-bit value, or `0` after a
 ;: failure.
 (define (read-u16! [reader : (&mut reader ByteReader)]) : i64
-  (if (consume! reader 2)
-    (let
-      [offset : i64 reader.offset]
-      (skip! reader 2)
-      (byte_le.read-u16 (& reader.bytes) offset))
-    0))
+  (let
+    [offset : i64 (charge! reader 2)]
+    (when (< offset 0) (return 0))
+    (set! reader.offset (+ offset 2))
+    (byte_le.read-u16 (& reader.bytes) offset)))
 
 ;: Consume and return the next zero-extended 32-bit value, or `0` after a
 ;: failure.
 (define (read-u32! [reader : (&mut reader ByteReader)]) : i64
-  (if (consume! reader 4)
-    (let
-      [offset : i64 reader.offset]
-      (skip! reader 4)
-      (byte_le.read-u32 (& reader.bytes) offset))
-    0))
+  (let
+    [offset : i64 (charge! reader 4)]
+    (when (< offset 0) (return 0))
+    (set! reader.offset (+ offset 4))
+    (byte_le.read-u32 (& reader.bytes) offset)))
 
 ;: Consume and return the next 64-bit pattern as an `i64`, or `0` after a
 ;: failure.
 (define (read-u64! [reader : (&mut reader ByteReader)]) : i64
-  (if (consume! reader 8)
-    (let
-      [offset : i64 reader.offset]
-      (skip! reader 8)
-      (byte_le.read-u64 (& reader.bytes) offset))
-    0))
+  (let
+    [offset : i64 (charge! reader 8)]
+    (when (< offset 0) (return 0))
+    (set! reader.offset (+ offset 8))
+    (byte_le.read-u64 (& reader.bytes) offset)))
 
 (cfg
   test

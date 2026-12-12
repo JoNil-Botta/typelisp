@@ -149,6 +149,7 @@ crypto_aes256_ctr.tl
 crypto_bcrypt_pbkdf.tl
 crypto_curve25519_field.tl
 crypto_x25519.tl
+crypto_ecdsa.tl
 crypto_ed25519.tl
 crypto_ghash_core.tl
 crypto_hkdf_sha256.tl
@@ -157,8 +158,9 @@ crypto_known_hosts_hmac_sha1.tl
 crypto_operation_poll.tl
 crypto_p256.tl
 crypto_p256_ecdh.tl
-crypto_p256_ecdsa.tl
 crypto_p256_secret.tl
+crypto_p384.tl
+crypto_prime_curve.tl
 crypto_rsa_core.tl
 crypto_rsa_arith.tl
 crypto_rsa_private.tl
@@ -362,8 +364,8 @@ stdlib/tests/x509_trust_api.tl|42|-|-|-
 stdlib/tests/x509_path_api.tl|42|-|-|-
 stdlib/tests/deflate_api.tl|42|-|-|-
 stdlib/tests/zlib_api.tl|42|-|-|-
-stdlib/tests/crypto_p256_api.tl|42|-|-|-
-stdlib/tests/crypto_p256_ecdsa_api.tl|42|-|-|-
+stdlib/tests/crypto_prime_curve_api.tl|42|-|-|-
+stdlib/tests/crypto_ecdsa_api.tl|42|-|-|-
 stdlib/tests/crypto_ed25519_api.tl|42|-|-|-
 stdlib/tests/crypto_aes_api.tl|42|-|-|-
 stdlib/tests/crypto_aes128_gcm_api.tl|42|-|-|-

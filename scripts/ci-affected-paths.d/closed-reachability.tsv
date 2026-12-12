@@ -1,0 +1,3 @@
+path	required	advisory	reason
+src/compiler_driver_smoke_tests.tl	stage2-inline-typelisp-tests	@compiler	Inline driver tests include IR queries across closed executable emission.
+tests/integration/closed_reachability.tl	stage2-regalloc-backend-asm-shape-gates,stage2-inline-typelisp-tests	@corpus	PE assembly checks and the driver state reuse test use the packed worker and its address-taken variant.

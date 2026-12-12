@@ -1,0 +1,39 @@
+source tests/integration/closed_reachability.tl
+target windows-x86_64
+opt 2
+
+case closed-pe-prunes-replaced-original
+args --no-prebuilt-stdlib --cfg closed-executable-image --cfg direct-only
+assemble
+in asm
+contains call _tl_closed_reachability_worker__ipa_pack
+contains _tl_closed_reachability_worker__ipa_pack:
+not-contains _tl_closed_reachability_worker:
+contains tl_reach_export:
+contains tl_reach_export$typelisp:
+contains call _tl___global_init_closed_reachability_seed
+contains tl_windows_allocation_abort:
+
+case closed-pe-keeps-callback-and-packed-clone
+args --no-prebuilt-stdlib --cfg closed-executable-image
+assemble
+in asm
+contains call _tl_closed_reachability_worker__ipa_pack
+contains _tl_closed_reachability_worker:
+count = 1 ^[[:space:]]+call _tl_closed_reachability_worker$
+
+case open-coff-keeps-original
+args --no-prebuilt-stdlib --cfg direct-only
+in asm
+contains _tl_closed_reachability_worker:
+contains _tl_closed_reachability_worker__ipa_pack:
+
+case debug-coff-keeps-original
+args --no-prebuilt-stdlib --cfg closed-executable-image --cfg direct-only --debug
+in asm
+contains _tl_closed_reachability_worker:
+
+case no-entry-coff-keeps-original
+args --no-prebuilt-stdlib --cfg closed-executable-image --cfg direct-only --no-entry
+in asm
+contains _tl_closed_reachability_worker:

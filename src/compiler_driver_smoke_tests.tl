@@ -1201,6 +1201,101 @@
                   "state A lower failed: "
                   (cdiag.compiler-diagnostic-render (deref diag))))]))))))
 
+(cfg
+  test
+  (define (compiler-driver-reachability-cfgs
+    [state : (& driver.CompilerDriverState)]) : sym_i64_env.SymI64Env
+    (compiler-driver-reader-context-smoke-prepare-state! state)
+    (let
+      [cells (driver.compiler-driver-state-intern-cells state)]
+      [cfgs
+        (compiler_cfg_core.compiler-cfg-enable-with-intern-state
+          (compiler_cfg_core.compiler-cfg-empty)
+          "direct-only"
+          (&mut (array-ref cells 0)))]
+      (compiler_cfg_core.compiler-cfg-enable-with-intern-state
+        cfgs
+        "closed-executable-image"
+        (&mut (array-ref cells 0))))))
+
+(cfg
+  test
+  (define (compiler-driver-reachability-ir
+    [state : (& driver.CompilerDriverState)]
+    [summary? : bool]) : String
+    (let
+      [cfgs (compiler-driver-reachability-cfgs state)]
+      [path : String "tests/integration/closed_reachability.tl"]
+      [roots (compiler-driver-pic-smoke-roots)]
+      (match (if summary?
+        (driver.compiler-driver-state-emit-ir-summary-file-with-target-roots-level-mode-and-cfg
+          state
+          path
+          Windows
+          roots
+          2
+          Scalar
+          cfgs)
+        (driver.compiler-driver-state-emit-ir-text-file-with-target-roots-level-mode-and-cfg
+          state
+          path
+          Windows
+          roots
+          2
+          Scalar
+          cfgs
+          ""))
+        [(Ok output _) output]
+        [(Err diag _)
+          (io.panic (cdiag.compiler-diagnostic-render (deref diag)))]))))
+
+;; A closed entry can remove the original worker. IR queries on the same
+;; driver must still report the optimizer's complete result.
+(cfg
+  test
+  (test
+    compiler-driver-ir-after-closed-emission
+    (cbi.compiler-builtin-reset!)
+    (cbi.compiler-builtin-initialize-for-parse!)
+    (let
+      [state (driver.compiler-driver-state-new-for-compile)]
+      [text (compiler-driver-reachability-ir (& state) false)]
+      [summary (compiler-driver-reachability-ir (& state) true)]
+      [cfgs (compiler-driver-reachability-cfgs (& state))]
+      (match (driver.compiler-driver-state-emit-file-buffer-with-target-roots-level-mode-and-cfg
+        (& state)
+        "tests/integration/closed_reachability.tl"
+        Windows
+        true
+        (compiler-driver-pic-smoke-roots)
+        2
+        Scalar
+        cfgs
+        true)
+        [(Ok buffer _)
+          (let
+            [asm (text_buf.render buffer)]
+            (test.assert-true
+              (and
+                (string.contains
+                  (& asm)
+                  "_tl_closed_reachability_worker__ipa_pack:")
+                (not
+                  (string.contains (& asm) "_tl_closed_reachability_worker:")))
+              "only the packed worker reaches assembly"))]
+        [(Err diag _)
+          (io.panic (cdiag.compiler-diagnostic-render (deref diag)))])
+      (test.assert-true
+        (string.eq
+          (& text)
+          (& (compiler-driver-reachability-ir (& state) false)))
+        "IR text survives a closed entry")
+      (test.assert-true
+        (string.eq
+          (& summary)
+          (& (compiler-driver-reachability-ir (& state) true)))
+        "IR summary survives a closed entry"))))
+
 ;; Reuse two real compile states with different target/custom cfg sets. Main's
 ;; source cfg selects names that exist only in the matching generated branch,
 ;; so successful compilation proves selection rather than just parsing syntax.

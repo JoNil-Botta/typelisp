@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/integration/arena_sanitizer.tl	stage2-static-elf-link	@corpus	The ELF oracle checks that the sanitizer retains the inline allocator across a mixed batch.

@@ -40,6 +40,7 @@
       (str_cat.str-cat
         (runtime_common.compiler-backend-runtime-common-data
           features
+          false
           (runtime_common.compiler-backend-runtime-arena-poison-data
             (runtime_common.compiler-backend-runtime-arena-debug-text?
               features.arena-debug)))

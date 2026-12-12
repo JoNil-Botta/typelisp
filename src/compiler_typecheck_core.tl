@@ -67272,22 +67272,17 @@
                       (< distance best-distance)
                       (and
                         (= distance best-distance)
-                        (or
-                          (string.eq best "")
-                          (tc-unbound-string-less? candidate best)))))]
+                        (tc-unbound-string-less? candidate best))))]
                 (when
                   better
                   (set! best-distance distance)
-                  (set!
-                    best
-                    (if wanted-qualified
-                      (tc-name-slashes-to-dots
-                        (csym.compiler-symbol-module-key
-                          (tc-global-shared-view wanted-qualifier)
-                          candidate))
-                      (string.copy candidate))))))
+                  (set! best (string.copy candidate)))))
             unit)))
-      best)))
+      ;; Compare member spellings alone, independent of provider iteration order.
+      (if (and wanted-qualified (<= best-distance max-distance))
+        (tc-name-slashes-to-dots
+          (csym.compiler-symbol-module-key wanted-qualifier best))
+        best))))
 
 (defenum TcUnboundSuggestion
   (No)
@@ -145437,9 +145432,6 @@
             (Err
               (box (macro-materialize-import-diagnostic decl-path span message)))]))]))
 
-;; Validate once after the fixed-point walk, when every generated import has
-;; become a canonical alias marker and each declaration has its physical path.
-;; Source and generated declarations therefore obey the same loader policy.
 ;; Observe syntax, including the actual output of nested native transformers.
 ;; Taking every provider of a leaf is conservative under local shadowing.
 ;; A remaining comptime expression can compute a name after this phase.
@@ -145502,12 +145494,16 @@
             [input : ast.AstDeclList (deref boxed)]
             [multi : tli_hydrate.TliMultiCatalog
               (tli_hydrate.tli-facts-catalog (& facts))]
+            ;; Compact SPMD bodies can introduce transitive calls during
+            ;; typechecking. Include macro-generated loops in this decision.
             [closed : bool
-              (macro-collect-interface-demand!
-                (&mut facts)
-                (tc-macro-state-structural-session
-                  (tc-job-state-macro-state job))
-                (ast.ast-node-pool-context-expr-segment-bases pools))]
+              (and
+                (not (ast.ast-node-pool-context-has-spmd? (& pools)))
+                (macro-collect-interface-demand!
+                  (&mut facts)
+                  (tc-macro-state-structural-session
+                    (tc-job-state-macro-state job))
+                  (ast.ast-node-pool-context-expr-segment-bases pools)))]
             [out : ast.AstDeclList
               (ast.ast-decl-list-with-capacity (+ input.len n))]
             [out-paths : ast.AstDeclPathList
@@ -145594,6 +145590,9 @@
                 16))
             (Ok (ast.ast-program out) out-paths))]))))
 
+;; Validate once after the fixed-point walk, when every generated import has
+;; become a canonical alias marker and each declaration has its physical path.
+;; Source and generated declarations therefore obey the same loader policy.
 (define (macro-check-expanded-imports [result : ResultMacroExpand]) : ResultMacroExpand
   (match result
     [(Ok program paths)

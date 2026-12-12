@@ -1810,8 +1810,9 @@
           -2)))))
 
 ;; A closed entry has only named module access. Keep the ordinary full
-;; declaration route for selection, wildcard imports, generators, source
-;; dependencies and any declaration that can introduce another namespace.
+;; declaration route for open imports, generators and source dependencies.
+;; Exports need even unused externs for linker symbol collision checks, and
+;; SPMD callables and templates can introduce new references after expansion.
 (define (compiler-load-entry-projection!
   [state : (& CompilerLoadSessionState)]
   [decls : (& ast.AstDeclList)]) : unit
@@ -1841,7 +1842,13 @@
                     (& catalog.multi)
                     path)))
               (when (< root 0) (return unit))]
-            [(DefFn _ _ _ _ _ _) unit]
+            [(DefFn _ _ params _ _ (No))
+              (when
+                (or
+                  (ast.ast-decl-comptime-only?
+                    (ast.ast-decl-list-ref-borrowed decls i))
+                  (parser.ast-param-list-has-comptime? params))
+                (return unit))]
             [_ (return unit)]))
         (set! (deref holder).facts.projection-root root)))))
 
@@ -14732,8 +14739,6 @@
         [(Program decls-box)
           (let
             [decls : ast.AstDeclList (deref decls-box)]
-            [_projection : unit
-              (compiler-load-entry-projection! load-state (& decls))]
             [effective-source-module-fallback : String
               (if (> (string.string-length source-module-fallback) 0)
                 (owned_view.compiler-owned-shared-view source-module-fallback)
@@ -14759,6 +14764,7 @@
                 (ast.ast-place-shared-view decls)
                 (& (string.copy source-module))
                 source-module-id)]
+            (compiler-load-entry-projection! load-state (& load-decls))
             (match (compiler-load-decls-module-id-with-fallback
               (string.copy source-path)
               (& decls)

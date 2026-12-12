@@ -11388,12 +11388,6 @@
     [(Spans entries _ _ spmd)
       (compiler-source-spans-entry-list-lookup (& entries) name)]))
 
-(define (compiler-source-spans-insert-instr-entry
-  [spans : CompilerSourceSpans]
-  [key : CompilerSourceSpansInstrKey]
-  [span : ast.AstSourceSpan]) : CompilerSourceSpans
-  (compiler-source-spans-insert-instr-entry-located spans key 0 span))
-
 (define (compiler-source-spans-insert-instr-entry-located
   [spans : CompilerSourceSpans]
   [key : CompilerSourceSpansInstrKey]

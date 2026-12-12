@@ -12929,7 +12929,7 @@
 (define (opt-def-counts-blocks!
   [defs : (&mut defs (__tl_dyn-array i64))]
   [blocks : (& ir.CompilerIrBlockList)]) : unit
-  (opt-blocks-visit blocks opt-def-counts-instr! defs))
+  (opt-blocks-walk borrowed-instr visit _ blocks opt-def-counts-instr! defs))
 
 (define (opt-def-counts-instr!
   [defs : (&mut defs (__tl_dyn-array i64))]
@@ -92893,33 +92893,6 @@
 ;; operand. Non-address uses, non-SIB element scales, and multi-source
 ;; bases/indices stay untouched. Verifier-gated with fallback like the other
 ;; whole-function rewrites.
-;; One defining instruction per var (instruction destinations only; the
-;; caller seeds params): a var with exactly one source has a single,
-;; unchanging value wherever its def dominates, so an address derived from it
-;; is the same at every use.
-;; Def counts per var.
-(define (opt-gep-split-defs-blocks!
-  [blocks : (& blocks (Slice ir.CompilerIrBlock))]
-  [counts : (&mut counts (__tl_dyn-array i64))]) : unit
-  (for [bi (iterator.range 0 (array-length blocks))]
-    (match (& (array-ref blocks bi))
-      [(Block _ instrs)
-        (for [index
-          (iterator.range 0 (ir.compiler-ir-instr-seq-count (& instrs)))]
-          (match (opt-instr-def-var
-            (ir.compiler-ir-instr-seq-borrow instrs index))
-            [(Some dst)
-              (set! (array-ref counts dst) (+ (array-ref counts dst) 1))]
-            [(None) unit]))])))
-
-(define (opt-gep-split-seed-params!
-  [params : (& ir.CompilerIrParamSeq)]
-  [counts : (&mut counts (__tl_dyn-array i64))]) : unit
-  (for [position (iterator.range 0 params.len)]
-    (match (ir.compiler-ir-param-seq-borrow params position)
-      [(Param _ _ var)
-        (set! (array-ref counts var) (+ (array-ref counts var) 1))])))
-
 (define (opt-gep-const-bytes
   [type-segment-bases : i64]
   [count : i64]
@@ -93431,8 +93404,8 @@
             (&mut chainuses))]
         [_defs : unit
           (begin
-            (opt-gep-split-seed-params! (& params) (&mut defs))
-            (opt-gep-split-defs-blocks! block-view (&mut defs)))]
+            (opt-def-counts-params! (&mut defs) (& params))
+            (opt-def-counts-blocks! (&mut defs) (& blocks)))]
         [any? : bool
           (opt-gep-split-candidates!
             (&mut cands)
@@ -93485,6 +93458,229 @@
             (match (opt-verify-post "gep_split" (opt-verify-function (& next)))
               [(Ok) next]
               [(Err _) func]))))]))
+
+;; Split indexed records after the last GVN and DCE, once only live
+;; uses remain and GVN cannot merge the addresses again. For a common
+;; SIB scale S dividing the stride K and every field displacement D,
+;;   base + i*K + D = base + (i*(K/S) + D/S)*S   (mod 2^64).
+;; This holds even when D reaches into another record. Only the address
+;; changes form, so each original access stays behind its bounds checks.
+;; Keep the product at its definition. A fresh Add/Gep at the access lets
+;; displacement folding and single-use memory fusion absorb both operations.
+(defstruct OptGepField
+  ;; Indexed GEPs save base/index, fields save base/disp, and a product
+  ;; saves its input/stride. Only a selected root and its product get scale.
+  (base i64)
+  (index i64)
+  (stride i64)
+  (disp i64)
+  (direct i64)
+  (fields i64)
+  (alignment i64)
+  (scale i64)
+  (exposed? bool))
+
+(define (opt-gep-field-candidate? [ins : ir.CompilerIrInstrSeq]) : bool
+  (for [i (iterator.range 1 ins.len)]
+    (match (& (array-ref ins.slots i))
+      [(Gep _ (Var _) (Var off) (U8))
+        (match (& (array-ref ins.slots (- i 1)))
+          [(BinOp d (Mul) (Var _) (I64 k) (I64))
+            (when (and (= d off) (> k 1)) (return true))]
+          [_ unit])]
+      [_ unit]))
+  false)
+
+(define (opt-gep-field-note!
+  [type-segment-bases : i64]
+  [plan : (&mut plan (__tl_dyn-array OptGepField))]
+  [ins : ir.CompilerIrInstrSeq]) : unit
+  (for [i (iterator.range 0 ins.len)]
+    (match (& (array-ref ins.slots i))
+      [(AddrOf d src _)
+        (set! (array-ref plan src).exposed? true)
+        (set! (array-ref plan d).exposed? true)]
+      [(BinOp d (Mul) (Var x) (I64 k) (I64))
+        (set! (array-ref plan d).stride k)
+        (set! (array-ref plan d).base x)]
+      [(Gep d (Var base) (Var idx) (U8))
+        (set! (array-ref plan d).base base)
+        (set! (array-ref plan d).index idx)
+        (set! (array-ref plan d).alignment 8)]
+      [(Gep d (Var base) (I64 n) ty)
+        (when
+          (and (> n 0) (> (opt-aggregate-split-gep-stride ty) 0))
+          (match (opt-gep-const-bytes type-segment-bases n ty)
+            [(Some bytes)
+              ;; Foldable element and byte displacements must both be < 2^24.
+              (when
+                (< bytes 16777216)
+                (set! (array-ref plan d).base base)
+                (set! (array-ref plan d).disp bytes))]
+            [(No) unit]))]
+      [(or (Load _ (Var a) ty) (StorePtr (Var a) _ ty))
+        (when
+          (opt-global-obj-scalar-type? ty)
+          (set! (array-ref plan a).direct (+ (array-ref plan a).direct 1)))]
+      [_ unit])))
+
+(define (opt-gep-field-plan!
+  [plan : (&mut plan (__tl_dyn-array OptGepField))]
+  [uses : (& (__tl_dyn-array i64))]
+  [defs : (& (__tl_dyn-array i64))]) : bool
+  (let
+    [found false]
+    ;; Each field pointer must die at one ordinary scalar access. Count only
+    ;; address operands, so even storing a pointer through itself vetoes it.
+    (for [v (iterator.range 0 (array-length plan))]
+      (let
+        [p (& (array-ref plan v))]
+        (when
+          (and
+            (> p.disp 0)
+            (= p.direct 1)
+            (= (array-ref uses v) 1)
+            (not p.exposed?)
+            (> (array-ref plan p.base).alignment 0))
+          (let
+            [base p.base]
+            [disp p.disp]
+            [root (&mut (array-ref plan base))]
+            (set! root.fields (+ root.fields 1))
+            (set! root.alignment (bit-or root.alignment disp))))))
+    (for [v (iterator.range 0 (array-length plan))]
+      (let
+        [p (& (array-ref plan v))]
+        ;; A direct access anchors the split. Fields alone can extend two
+        ;; live ranges over a long region of unrelated operations.
+        (when
+          (and
+            (> p.fields 0)
+            (> p.direct 0)
+            ;; Keep a dying base dead for a lone pair of accesses. Otherwise
+            ;; both base and index would replace one live record pointer.
+            (or (> (array-ref uses p.base) 1) (> (array-ref uses v) 2))
+            (= (+ p.direct p.fields) (array-ref uses v))
+            (= (array-ref uses p.index) 1)
+            (= (array-ref defs p.base) 1)
+            (not p.exposed?)
+            (not (array-ref plan p.base).exposed?))
+          (let
+            [m (& (array-ref plan p.index))]
+            (when
+              (and
+                (> m.stride 1)
+                (= (array-ref defs m.base) 1)
+                (not m.exposed?)
+                (not (array-ref plan m.base).exposed?))
+              ;; Low bit of (8 | K | D...) is the largest common SIB scale.
+              (let
+                [idx p.index]
+                [bits (bit-or p.alignment m.stride)]
+                [scale (bit-and bits (neg bits))]
+                ;; A byte scale leaves the entire multiply in the index.
+                (when
+                  (> scale 1)
+                  (set! (array-ref plan idx).scale scale)
+                  (set! (array-ref plan v).scale scale)
+                  (set! found true))))))))
+    found))
+
+(define (opt-gep-field-seq
+  [plan : (& (__tl_dyn-array OptGepField))]
+  [cell : (&mut (__tl_dyn-array i64))]
+  [ins : ir.CompilerIrInstrSeq]) : ir.CompilerIrInstrSeq
+  (let
+    [out (ir.compiler-ir-instr-builder-with-capacity ins.len)]
+    (for [i (iterator.range 0 ins.len)]
+      (let
+        [instr (ir.compiler-ir-instr-seq-ref ins i)]
+        (match (& instr)
+          [(BinOp d (Mul) x (I64 k) (I64))
+            (let
+              [s (array-ref plan d).scale]
+              (when
+                (> s 0)
+                (ir.compiler-ir-instr-builder-push!
+                  (&mut out)
+                  (BinOp d (Mul) x (I64 (/ k s)) (I64)))
+                (continue)))]
+          [(Gep d _ _ _)
+            (let
+              [p (& (array-ref plan d))]
+              (when
+                (or
+                  (> p.scale 0)
+                  (and (> p.disp 0) (> (array-ref plan p.base).scale 0)))
+                (continue)))]
+          [(or (Load _ (Var a) _) (StorePtr (Var a) _ _))
+            (let
+              [p (& (array-ref plan a))]
+              [r
+                (&
+                  (array-ref
+                    plan
+                    (if (> p.disp 0)
+                      p.base
+                      a)))]
+              [s r.scale]
+              (when
+                (> s 0)
+                (let
+                  [ptr (opt-bce-version-alloc-var cell)]
+                  [idx r.index]
+                  [ty : ast.AstType
+                    (cond [(= s 8) (I64)] [(= s 4) (I32)] [else (I16)])]
+                  (when
+                    (> p.disp 0)
+                    (set! idx (opt-bce-version-alloc-var cell))
+                    (ir.compiler-ir-instr-builder-push!
+                      (&mut out)
+                      (BinOp idx (Add) (Var r.index) (I64 (/ p.disp s)) (I64))))
+                  (ir.compiler-ir-instr-builder-push!
+                    (&mut out)
+                    (Gep ptr (Var r.base) (Var idx) ty))
+                  (ir.compiler-ir-instr-builder-push!
+                    (&mut out)
+                    (match (& instr)
+                      [(Load dst _ t) (ir.CompilerIrInstr.Load dst (Var ptr) t)]
+                      [(StorePtr _ value t)
+                        (ir.CompilerIrInstr.StorePtr (Var ptr) value t)]
+                      [_ instr]))
+                  (continue))))]
+          [_ unit])
+        (ir.compiler-ir-instr-builder-push! (&mut out) instr)))
+    (ir.compiler-ir-instr-builder-to-seq out)))
+
+(define (opt-gep-field-rewrite [bases : i64] [func : ir.CompilerIrFunction]) : OptLateRewriteResult
+  (match (& func)
+    [(Function _ params _ frame blocks _ _)
+      (unless
+        (opt-blocks-any-seq? blocks opt-gep-field-candidate?)
+        (return (Result func false)))
+      (let
+        [defs (__tl_make-array i64 frame)]
+        (opt-def-counts-params! (&mut defs) params)
+        (opt-def-counts-blocks! (&mut defs) blocks)
+        (for [d (& defs)]
+          (when (> (deref d) 1) (return (Result func false))))
+        (let
+          [plan (__tl_make-array OptGepField frame)]
+          [uses (opt-collect-blocks-uses-array frame blocks)]
+          (opt-blocks-visit-seq blocks opt-gep-field-note! bases (&mut plan))
+          (unless
+            (opt-gep-field-plan! (&mut plan) (& uses) (& defs))
+            (return (Result func false)))
+          (let
+            [cell (__tl_make-array i64 1)]
+            [_init (set! (array-ref cell 0) frame)]
+            [out
+              (opt-blocks-map-seq blocks opt-gep-field-seq (& plan) (&mut cell))]
+            [next
+              (opt-function-with-frame-blocks (& func) (array-ref cell 0) out)]
+            (Result
+              (compiler-opt-debug-observe-function bases "gep_fields" next)
+              true))))]))
 
 ;; Sink a compare whose only block-local use is the block's final Branch to
 ;; the instruction right before that Branch. The backend fuses a
@@ -94975,7 +95171,7 @@
           ;; copied compare can read; the seeding walk is shared with gep-split.
           [_defs : unit
             (begin
-              (opt-gep-split-seed-params! (& params) (&mut defs))
+              (opt-def-counts-params! (&mut defs) (& params))
               (opt-cmp-dup-scan-blocks!
                 blocks
                 (&mut defs)
@@ -132856,20 +133052,33 @@
                 (opt-merge-apply-globals (& current-globals) (& renames)))))))
       (Merged current-globals current))))
 
-;; --- late (post-prune) function pass ---------------------------------------
-;;
-;; The post-prune total-switch rewrite is a per-function map: it reads no other
-;; function, keeps no state between functions, and observes no intermediate
-;; whole program list. Run as a whole-program traversal it left a complete
-;; generation of rewritten functions, plus its CFG/verify analysis, in the
-;; compiler-entry arena.
-;;
-;; So run it per function instead, inside one reusable scratch arena that is
-;; rewound after every function. Only a function the rewrite actually changed
-;; is deep-cloned back into the enclosing arena; an untouched function is
-;; already owned there, so it is returned as-is and costs nothing. That keeps
-;; the enclosing arena's growth at "the functions this stage rewrote" rather
-;; than "a copy of the whole program".
+;; --- late (post-prune) function passes --------------------------------------
+;; Both rewrites share a per-function scratch region. Skip switch planning
+;; entirely on bodies without a pending terminator, and clone back only once.
+(define (opt-late-switch-pending? [ins : ir.CompilerIrInstrSeq]) : bool
+  (and
+    (> ins.len 0)
+    (match (& (array-ref ins.slots (- ins.len 1)))
+      [(TotalEnumSwitch _ 0 _ _ trap) (= trap (ir.compiler-ir-label-none))]
+      [_ false])))
+
+(define (opt-late-rewrite
+  [type-segment-bases : i64]
+  [func : ir.CompilerIrFunction]) : OptLateRewriteResult
+  (let
+    [blocks (opt-function-blocks (& func))]
+    (match (if (opt-blocks-any-seq? blocks opt-late-switch-pending?)
+      (opt-late-total-switch-function-rewrite type-segment-bases func)
+      (OptLateRewriteResult.Result
+        (compiler-opt-debug-observe-function
+          type-segment-bases
+          "total_switch"
+          func)
+        false))
+      [(Result switched changed?)
+        (match (opt-gep-field-rewrite type-segment-bases switched)
+          [(Result next split?) (Result next (or changed? split?))])])))
+
 (define (opt-late-function-escaping
   [pools : ast.AstNodePoolContext]
   [type-segment-bases : i64]
@@ -132881,10 +133090,10 @@
       (arena.tl_arena_set scratch))
     (let
       [mark : i64 (arena.tl_region_mark)]
-      (match (opt-late-total-switch-function-rewrite
+      (match (opt-late-rewrite
         type-segment-bases
         (owned_view.compiler-owned-reference-shared-view func))
-        [(Result switched-func changed)
+        [(Result rewritten changed)
           (unsafe
             (arena.tl_arena_set enclosing))
           (let
@@ -132893,7 +133102,7 @@
             ;; An unchanged function never entered the scratch generation.
             [escaped : ir.CompilerIrFunction
               (if changed
-                (ir.compiler-ir-clone-function pools (& switched-func))
+                (ir.compiler-ir-clone-function pools (& rewritten))
                 (owned_view.compiler-owned-reference-shared-view func))]
             [_restore : unit
               (unsafe

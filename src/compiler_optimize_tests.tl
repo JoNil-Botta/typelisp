@@ -52622,6 +52622,217 @@ exit:
           "gep split re-evaluates an index only when its address is not taken, case "
           (string.int->string taken))))))
 
+;; Compare the whole block list, including access order, fresh operands and
+;; widths. An empty expectation means the original function must survive.
+(define (opt-check-gep-fields [body : String] [expected : String]) : unit
+  (let
+    [bases (ast.ast-node-pool-reader-type-segment-bases)]
+    [func
+      (irt.func
+        (str_cat.str-cat
+          "function @fields(base=%0:u64, i=%1:i64) -> unit vars 12 {\nentry:\n"
+          (string.copy body)
+          "\nreturn\n}"))]
+    [change? (not (string.eq expected ""))]
+    [want
+      (if change?
+        (irt.blocks (str_cat.str-cat "entry:\n" expected "\nreturn"))
+        (opt.opt-function-blocks (& func)))]
+    (match (opt.opt-gep-field-rewrite bases func)
+      [(Result next changed?)
+        (test.assert-true
+          (and
+            (= changed? change?)
+            (opt.opt-block-list-eq
+              bases
+              (& want)
+              (& (opt.opt-function-blocks (& next))))
+            (if change?
+              (opt.opt-verify-ok? (& (opt.opt-verify-function (& next))))
+              (= (opt.opt-function-frame (& next)) 12)))
+          body)])))
+
+(test
+  gep-fields-cross-block
+  (opt-check-gep-fields
+    "%2 = mul %1, 24 : i64
+     %3 = gep %0, %2 : u8
+     %4 = load %3 : u64
+     %5 = gep %3, 8 : u8
+     jump more
+     more:
+     store_ptr %3, %4 : u64
+     %6 = load %5 : i32
+     %7 = gep %3, 2 : i64
+     store_ptr %7, %6 : i32"
+    "%2 = mul %1, 3 : i64
+     %12 = gep %0, %2 : i64
+     %4 = load %12 : u64
+     jump more
+     more:
+     %13 = gep %0, %2 : i64
+     store_ptr %13, %4 : u64
+     %15 = add %2, 1 : i64
+     %14 = gep %0, %15 : i64
+     %6 = load %14 : i32
+     %17 = add %2, 2 : i64
+     %16 = gep %0, %17 : i64
+     store_ptr %16, %6 : i32"))
+
+(test
+  gep-fields-overlapping-roots
+  ;; The outer pointer feeds a dynamic child and cannot itself be split.
+  ;; The independent child uses the original pointer and a common 4-byte scale.
+  (opt-check-gep-fields
+    "%2 = mul %1, 32 : i64
+     %3 = gep %0, %2 : u8
+     %4 = load %3 : i64
+     %5 = gep %3, 8 : u8
+     store_ptr %5, %4 : i64
+     %6 = mul %1, 16 : i64
+     %7 = gep %3, %6 : u8
+     %8 = load %7 : f32
+     %9 = gep %7, 12 : u8
+     store_ptr %9, %8 : f32"
+    "%2 = mul %1, 32 : i64
+     %3 = gep %0, %2 : u8
+     %4 = load %3 : i64
+     %5 = gep %3, 8 : u8
+     store_ptr %5, %4 : i64
+     %6 = mul %1, 4 : i64
+     %12 = gep %3, %6 : i32
+     %8 = load %12 : f32
+     %14 = add %6, 3 : i64
+     %13 = gep %3, %14 : i32
+     store_ptr %13, %8 : f32"))
+
+(test
+  gep-fields-closed-uses
+  (let
+    [extras
+      (array
+        "store_ptr %3, %3 : u64"
+        "store_ptr %5, %5 : u64"
+        "store_ptr %0, %3 : u64"
+        "store_ptr %0, %2 : i64"
+        "copy_bytes %5, %0, 8"
+        "store_owned %4 -> %3 : i64"
+        "%6 = load %5 : i64"
+        "%6 = mov %3 : u64"
+        "%6 = addr_of %0\nstore_ptr %6, 9 : u64"
+        "%6 = addr_of %0\n%7 = call mutate(%6) : unit"
+        "%6 = addr_of %1\nstore_ptr %6, 9 : i64"
+        "%6 = addr_of %2\nstore_ptr %6, 9 : i64"
+        "%6 = addr_of %3\nstore_ptr %6, 9 : u64"
+        "%6 = addr_of %5\nstore_ptr %6, 9 : u64"
+        "%2 = mov 0 : i64"
+        "%0 = mov 0 : u64"
+        "%3 = mov 0 : u64"
+        "%5 = mov 0 : u64")]
+    (for [extra (& extras)]
+      (opt-check-gep-fields
+        (str_cat.str-cat
+          "%10 = load %0 : i64\n%2 = mul %1, 24 : i64\n%3 = gep %0, %2 : u8\n%4 = load %3 : i64\n%5 = gep %3, 8 : u8\n"
+          (string.copy extra)
+          "\nstore_ptr %5, %4 : i64")
+        "")))
+  (let
+    [bases (array "@g" "%9" "%8")]
+    (for [base (& bases)]
+      (opt-check-gep-fields
+        (str_cat.str-cat
+          "%8 = addr_of %0\n%2 = mul %1, 24 : i64\n%3 = gep "
+          (string.copy base)
+          ", %2 : u8\n%4 = load %3 : i64\nstore @g, 9 : u64\n%5 = gep %3, 8 : u8\nstore_ptr %5, %4 : i64")
+        ""))))
+
+(test
+  gep-fields-pressure
+  ;; A single-use base dies at a two-access record. A byte-packed record
+  ;; cannot transfer any factor of the stride to the memory operand.
+  (opt-check-gep-fields
+    "%2 = mul %1, 24 : i64
+     %3 = gep %0, %2 : u8
+     %4 = load %3 : i64
+     %5 = gep %3, 8 : u8
+     store_ptr %5, %4 : i64"
+    "")
+  (opt-check-gep-fields
+    "%2 = mul %1, 16 : i64
+     %3 = gep %0, %2 : u8
+     %4 = load %3 : u8
+     %5 = gep %3, 1 : u8
+     store_ptr %5, %4 : u8
+     %6 = gep %3, 4 : u8
+     store_ptr %6, %4 : u8"
+    ""))
+
+(test
+  gep-fields-equal-stride
+  (opt-check-gep-fields
+    "%10 = load %0 : i64
+     %2 = mul %1, 24 : i64
+     %3 = gep %0, %2 : u8
+     %4 = load %3 : i64
+     %5 = gep %3, 3 : i64
+     store_ptr %5, %4 : i64"
+    "%10 = load %0 : i64
+     %2 = mul %1, 3 : i64
+     %12 = gep %0, %2 : i64
+     %4 = load %12 : i64
+     %14 = add %2, 3 : i64
+     %13 = gep %0, %14 : i64
+     store_ptr %13, %4 : i64"))
+
+(test
+  gep-fields-guarded-next-record
+  (opt-check-gep-fields
+    "%10 = load %0 : i64
+     %2 = mul %1, 32 : i64
+     %3 = gep %0, %2 : u8
+     %4 = load %3 : f32
+     %5 = gep %3, 40 : u8
+     %6 = add %1, 1 : i64
+     bounds_check %6, %10 message \"next_ok\"
+     %7 = load %5 : f32"
+    "%10 = load %0 : i64
+     %2 = mul %1, 4 : i64
+     %12 = gep %0, %2 : i64
+     %4 = load %12 : f32
+     %6 = add %1, 1 : i64
+     bounds_check %6, %10 message \"next_ok\"
+     %14 = add %2, 5 : i64
+     %13 = gep %0, %14 : i64
+     %7 = load %13 : f32"))
+
+(test
+  gep-fields-refuse-invalid-offset
+  (let
+    [offsets
+      (array "0 : u8" "-1 : u8" "17 : u8" "1152921504606846977 : i64" "%1 : u8")]
+    (for [offset (& offsets)]
+      (opt-check-gep-fields
+        (str_cat.str-cat
+          "%10 = load %0 : i64\n%2 = mul %1, 24 : i64\n%3 = gep %0, %2 : u8\n%4 = load %3 : i64\n%5 = gep %3, "
+          (string.copy offset)
+          "\nstore_ptr %5, %4 : i64")
+        "")))
+  (opt-check-gep-fields
+    "%2 = mul %1, 24 : i64
+     %3 = gep %0, %2 : u8
+     %4 = gep %3, 8 : u8
+     %5 = gep %3, 16 : u8
+     %6 = load %4 : i64
+     store_ptr %5, %6 : i64"
+    "")
+  (opt-check-gep-fields
+    "%2 = mul %1, 24 : i32
+     %3 = gep %0, %2 : u8
+     %4 = load %3 : i64
+     %5 = gep %3, 8 : u8
+     store_ptr %5, %4 : i64"
+    ""))
+
 (define (compiler-optimize-gep-split-self-test) : i64
   (let
     [split : ir.CompilerIrFunction

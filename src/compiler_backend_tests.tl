@@ -6432,7 +6432,7 @@ high:
       (asm-lacks? squeezed-text "(%rbp)")
       (not band-ref.ok))))
 
-;; Each straight-line caller has its own COMDAT and one call relocation.
+;; Each caller has its own COMDAT. Check every relocated call in that section.
 ;; Read its pushes and subq from .text and follow its .pdata relocations to
 ;; the actual unwind codes, which may be shared with another function.
 (define (check-win64-push-frame
@@ -6441,7 +6441,8 @@ high:
   [name : String]
   [pushes : i64]
   [expected : i64]
-  [locals? : bool]) : unit
+  [locals? : bool]
+  [callees : (& (Slice String))]) : unit
   (let
     [code (final_tests.coff-symbol-section obj (& name))]
     [data (be_state.compiler-backend-stream-state-view stream)]
@@ -6473,7 +6474,8 @@ high:
     (let
       [start (layout.compiler-object-layout-u32-at obj (+ code 20))]
       [rel (layout.compiler-object-layout-u32-at obj (+ code 24))]
-      [pc (+ 4 (layout.compiler-object-layout-u32-at obj rel))]
+      [symbols (layout.compiler-object-layout-u32-at obj 8)]
+      [strtab (+ symbols (* 18 (layout.compiler-object-layout-u32-at obj 12)))]
       [sub (+ start (* 2 pushes))]
       [alloc (layout.compiler-object-layout-u8-at obj (+ sub 3))]
       [depth (+ (* pushes 8) alloc)]
@@ -6484,12 +6486,8 @@ high:
         "sweep displacement vs live caller depth")
       (test.assert-i64-eq
         (layout.compiler-object-layout-u16-at obj (+ code 32))
-        1
-        "one call")
-      (test.assert-i64-eq
-        (layout.compiler-object-layout-u8-at obj (+ start (- pc 5)))
-        0xe8
-        "call rel32")
+        (length callees)
+        "call count")
       (test.assert-i64-eq
         (bit-and (layout.compiler-object-layout-u32-at obj sub) 0xffffff)
         0xec8348
@@ -6507,9 +6505,41 @@ high:
                 (final_tests.coff-relocated-offset obj pdata 4 (+ r 10) code)]
               [row (final_tests.coff-relocated-xdata obj pdata 8 (+ r 20))]
               [prologue (+ (* 2 pushes) 4)]
-              (test.assert-true
-                (and (>= row 0) (<= prologue (- pc 5)) (< pc end))
-                "SEH covers return PC")
+              (when (< row 0) (io.panic "missing unwind codes"))
+              (for [j (iterator.range 0 (length callees))]
+                (let
+                  [at (+ rel (* j 10))]
+                  [pc (+ 4 (layout.compiler-object-layout-u32-at obj at))]
+                  [target
+                    (+
+                      symbols
+                      (* 18 (layout.compiler-object-layout-u32-at obj (+ at 4))))]
+                  (test.assert-true
+                    (and (<= prologue (- pc 5)) (< pc end))
+                    "SEH covers return PC")
+                  (test.assert-true
+                    (and
+                      (= (layout.compiler-object-layout-u16-at obj (+ at 8)) 4)
+                      (=
+                        (layout.compiler-object-layout-u8-at
+                          obj
+                          (+ start (- pc 5)))
+                        0xe8)
+                      (final_tests.coff-symbol-name-matches?
+                        obj
+                        target
+                        strtab
+                        (& (array-ref callees j))))
+                    "call rel32 targets the expected symbol")
+                  (when
+                    (string.is-string-prefix-at
+                      (& (array-ref callees j))
+                      "tl_"
+                      0)
+                    (test.assert-i64-eq
+                      (layout.compiler-object-layout-u16-at obj (+ start pc))
+                      0x0b0f
+                      "abort return PC points at ud2"))))
               (test.assert-i64-eq
                 (layout.compiler-object-layout-u8-at obj (+ row 1))
                 prologue
@@ -6618,10 +6648,38 @@ entry:
         [(Ok bytes) bytes]
         [(Err message) (io.panic message)])]
     [stream (be_state.compiler-backend-state-stream-state state)]
-    (check-win64-push-frame stream (& obj) "_tl_keep" 1 40 false)
-    (check-win64-push-frame stream (& obj) "_tl_send" 1 56 false)
-    (check-win64-push-frame stream (& obj) "_tl_stack" 4 72 false)
-    (check-win64-push-frame stream (& obj) "_tl_local" 1 56 true)
+    (check-win64-push-frame
+      stream
+      (& obj)
+      "_tl_keep"
+      1
+      40
+      false
+      (& (array "foreign")))
+    (check-win64-push-frame
+      stream
+      (& obj)
+      "_tl_send"
+      1
+      56
+      false
+      (& (array "many")))
+    (check-win64-push-frame
+      stream
+      (& obj)
+      "_tl_stack"
+      4
+      72
+      false
+      (& (array "foreign")))
+    (check-win64-push-frame
+      stream
+      (& obj)
+      "_tl_local"
+      1
+      56
+      true
+      (& (array "sink")))
     (test.assert-true
       (asm-has?
         (compiler-backend-asm-function-body text "_tl_send")
@@ -12339,6 +12397,56 @@ entry:
       (asm-has?
         out
         "    jae .Lf1_a.cold\n.Lf1_a:\n    ret\n.Lf1_a.cold:\n    call tl_oob_abort\n    .size g, . - g\n"))))
+
+(test
+  peephole-cold-shares-only-identical-trapping-aborts
+  (let
+    [input
+      ".text
+.globl f
+f:
+    jne .Lf0_a
+    call tl_div_abort
+.Lf0_a:
+    jne .Lf0_b
+    call tl_div_abort
+    ud2
+.Lf0_b:
+    jne .Lf0_c
+    call tl_div_abort
+    ud2
+.Lf0_c:
+    jne .Lf0_d
+    call tl_shift_abort
+    ud2
+.Lf0_d:
+    jne .Lf0_e
+    call tl_div_abort
+    nop
+.Lf0_e:
+    ret
+    .size f, . - f
+.globl g
+g:
+    jne .Lf1_a
+    call tl_div_abort
+    ud2
+.Lf1_a:
+    ret
+    .size g, . - g
+"]
+    [out (compiler-backend-tail-test-stream (& input))]
+    (test.assert-true
+      (and
+        (= (backend.compiler-backend-string-count out "    je .Lf0_b.cold\n") 2)
+        (asm-lacks? out ".Lf0_c.cold")
+        (asm-has?
+          out
+          ".Lf0_a.cold:\n    call tl_div_abort\n.Lf0_b.cold:\n    call tl_div_abort\n    ud2\n"
+          ".Lf0_d.cold:\n    call tl_shift_abort\n    ud2\n"
+          ".Lf0_e.cold:\n    call tl_div_abort\n    nop\n"
+          ".Lf1_a.cold:\n    call tl_div_abort\n    ud2\n"))
+      "only identical call and trap pairs in one function share a failure target")))
 
 (test
   peephole-cold-shares-only-equivalent-located-aborts
@@ -26426,7 +26534,7 @@ entry:
       "    movsbq -48(%rbp), %r8\n")
     (compiler-backend-instr-contains?
       (irt.instr "bounds_check %1, %2 message \"bounds_ok\"")
-      "    jb .L_tl_test_bounds_ok\n")))
+      "    jae .L_tl_test_tl_bounds_fail\n")))
 
 (define (compiler-backend-scalar-load-scratch-ok?) : bool
   (and
@@ -29106,7 +29214,7 @@ entry:
 (define (compiler-backend-cmp-mem-bounds-fold-shape-ok?) : bool
   (asm-ok?
     (compiler-backend-cmp-mem-bounds-asm (ir.compiler-ir-instr-seq-empty))
-    (has "    cmpq 8(%r12), %r14\n")
+    (has "    cmpq 8(%r12), %r14\n    jae .L_tl_test_tl_bounds_fail\n")
     (lacks "    movq 8(%r12)")))
 
 ;; A second use of the loaded length keeps the load: the home register is read
@@ -29132,7 +29240,7 @@ entry:
          bounds_check %7, %6 message \"ok\"")
       (compiler-backend-cmp-mem-fold-assignments)
       8)
-    (has "    cmpq 8(%r12), %r14\n")
+    (has "    cmpq 8(%r12), %r14\n    jae .L_tl_test_tl_bounds_fail\n")
     (lacks "    movq 8(%r12)")))
 
 ;; M6-B tail: `compare ; branch`. `mem-on-rhs?` puts the loaded value on the
@@ -43956,6 +44064,284 @@ b_keep:
       (compiler-backend-inline-aggregate-global-source)
       (Windows))))
 
+;; Each caller has two fault sites. Check the actual calls, since a
+;; runtime definition alone says nothing about the symbol they use.
+(define (compiler-backend-plain-abort-caller?
+  [body : String]
+  [symbol : (& str)]
+  [windows? : bool]) : bool
+  (let
+    [trap (str_cat.str-cat "    call " symbol "\n    ud2\n")]
+    [bounds? (string.eq symbol "tl_oob_abort")]
+    [calls : i64
+      (if bounds?
+        1
+        2)]
+    (and
+      (= (backend.compiler-backend-string-count body "    call ") calls)
+      (= (backend.compiler-backend-string-count body trap) calls)
+      (or
+        (not bounds?)
+        (asm-has?
+          body
+          "    jae .Lf0_tl_bounds_fail\n"
+          "    jbe .Lf0_tl_bounds_fail\n"
+          ".Lf0_tl_bounds_fail:\n    call tl_oob_abort\n"))
+      (or
+        (not windows?)
+        (and
+          (= (backend.compiler-backend-string-count body "    subq ") 1)
+          (asm-lacks? body "pushq " "popq ")
+          (asm-has?
+            body
+            "    subq $40, %rsp\n    .seh_stackalloc 40\n    .seh_endprologue\n"
+            "    addq $40, %rsp\n    ret\n"
+            "    .seh_endproc\n"))))))
+
+;; Empty spans exercise the plain guards produced by declaration macros.
+(test
+  backend-plain-scalar-abort-calls
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (for [abi (iterator.range 0 2)]
+    (let
+      [program
+        (irt.program
+          "extern @tl_oob_abort symbol \"other_bounds\" : (-> i64) abi c
+extern @tl_div_abort symbol \"other_div\" : (-> i64) abi c
+extern @tl_shift_abort symbol \"other_shift\" : (-> i64) abi c
+extern @foreign symbol \"OtherEight\" : (-> i64 i64 i64 i64 i64 i64 i64 i64 i64) abi c
+function @idx(i=%0:i64, n=%1:i64) -> i64 vars 2 {
+entry:
+  bounds_check %0, %1 message \"ok\"
+  bounds_check 1, %1 message \"const_ok\"
+  return %0
+}
+function @quot(x=%0:i64, d=%1:i64) -> i64 vars 3 {
+entry:
+  %2 = div %0, %1 : i64
+  return %2
+}
+function @last(a=%0:i64, b=%1:i64, c=%2:i64, d=%3:i64, e=%4:i64, f=%5:i64, g=%6:i64, h=%7:i64) -> i64 vars 15 cold {
+entry:
+  %8 = add %0, %1 : i64
+  %9 = add %8, %2 : i64
+  %10 = add %9, %3 : i64
+  %11 = add %10, %4 : i64
+  %12 = add %11, %5 : i64
+  %13 = mod %6, %7 : i64
+  %14 = add %12, %13 : i64
+  return %14
+}
+function @shift(x=%0:i64, n=%1:i64) -> i64 vars 3 {
+entry:
+  %2 = shl %0, %1 : i64
+  return %2
+}
+function @saved(a=%0:i64, b=%1:i64, c=%2:i64, d=%3:i64, e=%4:i64, f=%5:i64, g=%6:i64, h=%7:i64, i=%8:i64) -> i64 vars 17 cold {
+entry:
+  %9 = shl %0, %1 : i64
+  %10 = add %9, %2 : i64
+  %11 = add %10, %3 : i64
+  %12 = add %11, %4 : i64
+  %13 = add %12, %5 : i64
+  %14 = add %13, %6 : i64
+  %15 = add %14, %7 : i64
+  %16 = add %15, %8 : i64
+  return %16
+}
+function @eight(a=%0:i64, b=%1:i64, c=%2:i64, d=%3:i64, e=%4:i64, f=%5:i64, g=%6:i64, h=%7:i64) -> i64 vars 14 cold {
+entry:
+  %8 = mod %6, %7 : i64
+  %11 = div %6, %7 : i64
+  %12 = call foreign(%0, %1, %2, %3, %4, %5, %6, %7) : i64
+  %13 = add %11, %12 : i64
+  %10 = add %8, %13 : i64
+  return %10
+}
+function @safe(x=%0:i64) -> i64 vars 2 {
+entry:
+  %1 = shl %0, 3 : i64
+  return %1
+}
+function @wrapped(i=%0:i64, n=%1:i64) -> i64 vars 6 {
+entry:
+  %2 = add %0, %1 : i64
+  %3 = lt %2, 0 : i64
+  branch %3, bare, checked
+bare:
+  return 0
+checked:
+  bounds_check %0, %1 message \"ok\"
+  %4 = call tl_oob_abort() : i64
+  %5 = add %4, 1 : i64
+  return %5
+}
+function @explicit() -> i64 vars 3 {
+entry:
+  %0 = call tl_oob_abort() : i64
+  %1 = call tl_div_abort() : i64
+  %2 = call tl_shift_abort() : i64
+  return %2
+}")]
+      [state
+        (be_state.compiler-backend-state-new
+          (ci.intern-compat-state-capture-active))]
+      [target : be_state.CompilerBackendTarget
+        (if (= abi 0)
+          (Windows)
+          (Linux))]
+      (be_state.compiler-backend-state-set-scalar-registers-enabled! state true)
+      (match (compiler-backend-test-emit-program-with-state
+        state
+        target
+        (& program)
+        (& (ir.compiler-source-spans-empty))
+        false)
+        [(Err _) (test.assert-true false "plain guard program must emit")]
+        [(Ok asm)
+          (let
+            [windows? (= abi 0)]
+            [last (compiler-backend-asm-function-body asm "_tl_last")]
+            [safe (compiler-backend-asm-function-body asm "_tl_safe")]
+            [wrapped (compiler-backend-asm-function-body asm "_tl_wrapped")]
+            [explicit (compiler-backend-asm-function-body asm "_tl_explicit")]
+            (when
+              windows?
+              (let
+                [stream (be_state.compiler-backend-state-stream-state state)]
+                [obj
+                  (match (windows_asm.assemble-windows-x64 (& asm))
+                    [(Ok bytes) bytes]
+                    [(Err message) (io.panic message)])]
+                [divs (array "tl_div_abort" "tl_div_abort")]
+                [shifts (array "tl_shift_abort" "tl_shift_abort")]
+                (check-win64-push-frame
+                  stream
+                  (& obj)
+                  "_tl_idx"
+                  0
+                  40
+                  false
+                  (& (array "tl_oob_abort")))
+                (check-win64-push-frame
+                  stream
+                  (& obj)
+                  "_tl_quot"
+                  0
+                  40
+                  false
+                  (& divs))
+                (check-win64-push-frame
+                  stream
+                  (& obj)
+                  "_tl_last"
+                  0
+                  40
+                  false
+                  (& divs))
+                (check-win64-push-frame
+                  stream
+                  (& obj)
+                  "_tl_shift"
+                  0
+                  40
+                  false
+                  (& shifts))
+                (check-win64-push-frame
+                  stream
+                  (& obj)
+                  "_tl_saved"
+                  1
+                  40
+                  false
+                  (& shifts))
+                (check-win64-push-frame
+                  stream
+                  (& obj)
+                  "_tl_eight"
+                  3
+                  88
+                  false
+                  (&
+                    (array
+                      "tl_div_abort"
+                      "tl_div_abort"
+                      "tl_div_abort"
+                      "tl_div_abort"
+                      "OtherEight")))
+                (test.assert-true
+                  (asm-has?
+                    (compiler-backend-asm-function-body asm "_tl_saved")
+                    "movq 48(%rsp),"
+                    "movq 56(%rsp),"
+                    "movq 64(%rsp),"
+                    "addq $32, %rsp\n    popq %r12\n    ret")
+                  "three incoming words follow the R12 push, home area and return address")
+                (test.assert-true
+                  (asm-has?
+                    (compiler-backend-asm-function-body asm "_tl_eight")
+                    "movq 96(%rsp),"
+                    "movq 104(%rsp),"
+                    ", 32(%rsp)"
+                    ", 40(%rsp)"
+                    ", 48(%rsp)"
+                    ", 56(%rsp)")
+                  "guards share the outgoing area with the eight-word C call")))
+            (unless
+              windows?
+              (test.assert-true
+                (and
+                  (compiler-backend-swb-sunk? wrapped)
+                  (asm-lacks? wrapped "__shrinkwrap")
+                  (asm-has?
+                    wrapped
+                    "call other_bounds\n"
+                    "call tl_oob_abort\n    ud2\n"))
+                "a shared failure target must not force a frame on the bare exit"))
+            (test.assert-true
+              (compiler-backend-plain-abort-caller?
+                (compiler-backend-asm-function-body asm "_tl_idx")
+                "tl_oob_abort"
+                windows?)
+              "ordinary and folded bounds checks")
+            (test.assert-true
+              (compiler-backend-plain-abort-caller?
+                (compiler-backend-asm-function-body asm "_tl_quot")
+                "tl_div_abort"
+                windows?)
+              "division by zero and signed overflow")
+            (test.assert-true
+              (and
+                (or
+                  (not windows?)
+                  (asm-has? last "movq 48(%rsp)," "movq 56(%rsp),"))
+                (compiler-backend-plain-abort-caller?
+                  last
+                  "tl_div_abort"
+                  windows?))
+              "stack arguments follow the real guard frame without dead local homes")
+            (test.assert-true
+              (compiler-backend-plain-abort-caller?
+                (compiler-backend-asm-function-body asm "_tl_shift")
+                "tl_shift_abort"
+                windows?)
+              "negative and excessive shifts")
+            (test.assert-true
+              (and
+                (asm-has?
+                  explicit
+                  "call other_bounds\n"
+                  "call other_div\n"
+                  "call other_shift\n")
+                (asm-lacks? explicit "ud2"))
+              "explicit extern calls keep their aliases and can return")
+            (test.assert-true
+              (and
+                (asm-has? safe "    ret")
+                (asm-lacks? safe "call " ".seh_stackalloc"))
+              "a proven-safe shift remains a leaf"))])
+      (backend.compiler-backend-state-release-final-arenas! state))))
+
 (define (compiler-backend-signed-div-guard-shape-ok?
   [ty : ast.AstType]
   [suffix : String]
@@ -43984,7 +44370,7 @@ b_keep:
         suffix
         " $-1, "
         rhs
-        "\n    jne 1f\n    call tl_div_abort\n1:\n"))))
+        "\n    jne 1f\n    call tl_div_abort\n    ud2\n1:\n"))))
 
 (define (compiler-backend-signed-div-guard-shapes-ok?) : bool
   (and

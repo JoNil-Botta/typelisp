@@ -50066,7 +50066,15 @@
             name
             (csym.compiler-symbols-missing-handle))]
         (if (csym.compiler-symbols-handle-found? var-id)
-          (match (tc_core.tc-lookup-id type-env name)
+          ;; Array views bind the exact name id in both local environments,
+          ;; including definition-scoped globals carried out of inlined helpers.
+          (match (tc_core.tc-binding-project
+            (tc_core.tc-lookup-binding-selected-id
+              type-env
+              name
+              name
+              name
+              false))
             [(Ok ty)
               (match (tc_core.tc-type-strip-region ty)
                 [(DynArray elem-ty)

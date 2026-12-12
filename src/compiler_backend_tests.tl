@@ -56447,3 +56447,308 @@ entry:
             (asm-lacks? asm "%rbx, %xmm2\n" "%xmm2, %xmm2, %xmm3"))
           "b's scratch register stays off c's register")]
       [(Err _) (test.assert-true false "staged b emit failed")])))
+
+(define (compiler-backend-test-i64-fn-type) : ast.AstType
+  (ast.ast-ty-func (ast.ast-type-list-new) (& (ast.AstType.I64))))
+
+(define (compiler-backend-test-extern-row
+  [name : String]
+  [abi : ast.AstExternAbi]
+  [link-symbol : String]
+  [provided : bool]
+  [ty : ast.AstType]) : ir.CompilerIrExtern
+  (let
+    [name-id : i64 (ci.intern (string.copy (& name)))]
+    [link-id : i64 (ci.intern link-symbol)]
+    (ir.CompilerIrExtern.Extern
+      name-id
+      name-id
+      name
+      ty
+      abi
+      link-id
+      (ast.ast-extern-link-input-list-new)
+      provided
+      (ir.CompilerIrReturnStorage.None)
+      false
+      (ir.CompilerIrGlobalStorage.Word)
+      false)))
+
+(define (compiler-backend-test-exported-fn [name : String]) : ir.CompilerIrFunction
+  (Function
+    (ci.intern name)
+    (ir.compiler-ir-param-seq-empty)
+    (I64)
+    0
+    (ir.compiler-ir-blocks
+      (ir.CompilerIrBlock.Block
+        (ir.compiler-ir-label "entry")
+        (compiler-backend-test-instr-seq-prepend
+          (Return (Some (I64 123)))
+          (ir.compiler-ir-instr-seq-empty))))
+    Ordinary
+    false))
+
+(define (compiler-backend-test-native-symbol-error-contains?
+  [res : be_state.ResultCompilerBackend]
+  [needle : (& str)]) : bool
+  (match res
+    [(Err diag)
+      (and
+        (string.eq
+          (cdiag.compiler-diagnostic-code-or-empty (__tl-box-place diag))
+          "E0720")
+        (string.contains
+          (cdiag.compiler-diagnostic-message (__tl-box-place diag))
+          needle))]
+    [(Ok _) false]))
+
+(define (compiler-backend-test-override-archive-program) : ir.CompilerIrProgram
+  (let
+    [fn-ty : ast.AstType (compiler-backend-test-i64-fn-type)]
+    (Program
+      (ir.compiler-ir-global-seq-empty)
+      (ir.compiler-ir-function-seq-prepend
+        (& (compiler-backend-test-main-function))
+        (&
+          (ir.compiler-ir-function-seq1
+            (& (compiler-backend-test-exported-fn "replace")))))
+      (ir.compiler-ir-extern-seq2
+        (compiler-backend-test-extern-row
+          "replace"
+          (ast.AstExternAbi.C)
+          "tl_oob_abort"
+          true
+          fn-ty)
+        (compiler-backend-test-extern-row
+          "stdlib.runtime/oob-abort"
+          (ast.AstExternAbi.TypeLisp)
+          "tl_oob_abort$typelisp"
+          false
+          fn-ty))
+      (ir.CompilerIrReturnStorageAuthority.None))))
+
+(define (compiler-backend-test-dup-archive-program) : ir.CompilerIrProgram
+  (let
+    [fn-ty : ast.AstType (compiler-backend-test-i64-fn-type)]
+    (Program
+      (ir.compiler-ir-global-seq-empty)
+      (ir.compiler-ir-function-seq1 (& (compiler-backend-test-main-function)))
+      (ir.compiler-ir-extern-seq2
+        (compiler-backend-test-extern-row
+          "pkg_a/exp"
+          (ast.AstExternAbi.TypeLisp)
+          "dup_pkg_sym$typelisp"
+          false
+          fn-ty)
+        (compiler-backend-test-extern-row
+          "pkg_b/exp"
+          (ast.AstExternAbi.TypeLisp)
+          "dup_pkg_sym$typelisp"
+          false
+          fn-ty))
+      (ir.CompilerIrReturnStorageAuthority.None))))
+
+(define (compiler-backend-test-same-archive-program) : ir.CompilerIrProgram
+  (let
+    [fn-ty : ast.AstType (compiler-backend-test-i64-fn-type)]
+    (Program
+      (ir.compiler-ir-global-seq-empty)
+      (ir.compiler-ir-function-seq1 (& (compiler-backend-test-main-function)))
+      (ir.compiler-ir-extern-seq2
+        (compiler-backend-test-extern-row
+          "pkg_a/exp"
+          (ast.AstExternAbi.TypeLisp)
+          "same_pkg_sym$typelisp"
+          false
+          fn-ty)
+        (compiler-backend-test-extern-row
+          "pkg_a/exp"
+          (ast.AstExternAbi.TypeLisp)
+          "same_pkg_sym$typelisp"
+          false
+          fn-ty))
+      (ir.CompilerIrReturnStorageAuthority.None))))
+
+(define (compiler-backend-test-c-abi-extern-ok-program) : ir.CompilerIrProgram
+  (let
+    [fn-ty : ast.AstType (compiler-backend-test-i64-fn-type)]
+    (Program
+      (ir.compiler-ir-global-seq-empty)
+      (ir.compiler-ir-function-seq-prepend
+        (& (compiler-backend-test-main-function))
+        (&
+          (ir.compiler-ir-function-seq1
+            (& (compiler-backend-test-exported-fn "exported_entry")))))
+      (ir.compiler-ir-extern-seq4
+        (compiler-backend-test-extern-row
+          "exported_entry"
+          (ast.AstExternAbi.C)
+          "c_export_addr_take"
+          true
+          fn-ty)
+        (compiler-backend-test-extern-row
+          "exported_entry_ptr"
+          (ast.AstExternAbi.C)
+          "c_export_addr_take"
+          false
+          (ast.AstType.I64))
+        (compiler-backend-test-extern-row
+          "pkg_a/shared_c"
+          (ast.AstExternAbi.TypeLisp)
+          "archive_c_alias$typelisp"
+          false
+          fn-ty)
+        (compiler-backend-test-extern-row
+          "user_c_alias"
+          (ast.AstExternAbi.C)
+          "archive_c_alias"
+          false
+          fn-ty))
+      (ir.CompilerIrReturnStorageAuthority.None))))
+
+(define (compiler-backend-test-shared-non-export-archive-program) : ir.CompilerIrProgram
+  (let
+    [fn-ty : ast.AstType (compiler-backend-test-i64-fn-type)]
+    (Program
+      (ir.compiler-ir-global-seq-empty)
+      (ir.compiler-ir-function-seq1 (& (compiler-backend-test-main-function)))
+      (ir.compiler-ir-extern-seq2
+        (compiler-backend-test-extern-row
+          "stdlib.crypto_secret/close-fixed"
+          (ast.AstExternAbi.TypeLisp)
+          "_tl_stdlib_crypto_secret_stdlib_crypto_secret_close_fixed"
+          false
+          fn-ty)
+        (compiler-backend-test-extern-row
+          "stdlib.crypto_secret/close-fixed-cleanup"
+          (ast.AstExternAbi.TypeLisp)
+          "_tl_stdlib_crypto_secret_stdlib_crypto_secret_close_fixed"
+          false
+          fn-ty))
+      (ir.CompilerIrReturnStorageAuthority.None))))
+
+(define (compiler-backend-test-c-abi-alias-ok-program) : ir.CompilerIrProgram
+  (let
+    [fn-ty : ast.AstType (compiler-backend-test-i64-fn-type)]
+    (Program
+      (ir.compiler-ir-global-seq-empty)
+      (ir.compiler-ir-function-seq1 (& (compiler-backend-test-main-function)))
+      (ir.compiler-ir-extern-seq2
+        (compiler-backend-test-extern-row
+          "c_alias_a"
+          (ast.AstExternAbi.C)
+          "shared_c_extern"
+          false
+          fn-ty)
+        (compiler-backend-test-extern-row
+          "c_alias_b"
+          (ast.AstExternAbi.C)
+          "shared_c_extern"
+          false
+          fn-ty))
+      (ir.CompilerIrReturnStorageAuthority.None))))
+
+(test
+  compiler-backend-archive-extern-symbol-ownership
+  (cbi.compiler-builtin-reset!)
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (test.assert-true
+    (and
+      (cabi.compiler-abi-c-export-body-symbol? "tl_oob_abort$typelisp")
+      (not (cabi.compiler-abi-c-export-body-symbol? "$typelisp"))
+      (not
+        (cabi.compiler-abi-c-export-body-symbol?
+          "_tl_stdlib_crypto_secret_stdlib_crypto_secret_close_fixed"))
+      (not (cabi.compiler-abi-c-export-body-symbol? "entry$typelisp_more")))
+    "compiler-abi-c-export-body-symbol? matches non-empty $typelisp export body symbols only")
+  (test.assert-true
+    (compiler-backend-test-native-symbol-error-contains?
+      (backend.compiler-backend-emit-program-for-target
+        (compiler-backend-test-override-archive-program)
+        (be_state.CompilerBackendTarget.Linux))
+      "backend: extern symbol collides with emitted symbol tl_oob_abort")
+    "Linux rejects provided export colliding with hydrated TypeLisp-ABI archive extern")
+  (test.assert-true
+    (compiler-backend-test-native-symbol-error-contains?
+      (backend.compiler-backend-emit-program-for-target
+        (compiler-backend-test-override-archive-program)
+        (be_state.CompilerBackendTarget.Windows))
+      "backend: extern symbol collides with emitted symbol tl_oob_abort$typelisp")
+    "Windows rejects provided export colliding with hydrated TypeLisp-ABI archive extern")
+  (test.assert-true
+    (compiler-backend-test-native-symbol-error-contains?
+      (backend.compiler-backend-emit-program-for-target
+        (compiler-backend-test-dup-archive-program)
+        (be_state.CompilerBackendTarget.Linux))
+      "backend: duplicate extern symbol dup_pkg_sym")
+    "Linux rejects distinct TypeLisp-ABI archive externs sharing a resolved $typelisp link symbol")
+  (test.assert-true
+    (compiler-backend-test-native-symbol-error-contains?
+      (backend.compiler-backend-emit-program-for-target
+        (compiler-backend-test-dup-archive-program)
+        (be_state.CompilerBackendTarget.Windows))
+      "backend: duplicate extern symbol dup_pkg_sym$typelisp")
+    "Windows rejects distinct TypeLisp-ABI archive externs sharing a resolved $typelisp link symbol")
+  (test.assert-true
+    (match (backend.compiler-backend-emit-program-for-target
+      (compiler-backend-test-shared-non-export-archive-program)
+      (be_state.CompilerBackendTarget.Linux))
+      [(Ok _) true]
+      [(Err _) false])
+    "Linux allows distinct TypeLisp-ABI externs sharing a non-$typelisp module-qualified archive symbol")
+  (test.assert-true
+    (match (backend.compiler-backend-emit-program-for-target
+      (compiler-backend-test-shared-non-export-archive-program)
+      (be_state.CompilerBackendTarget.Windows))
+      [(Ok _) true]
+      [(Err _) false])
+    "Windows allows distinct TypeLisp-ABI externs sharing a non-$typelisp module-qualified archive symbol")
+  (test.assert-true
+    (match (backend.compiler-backend-emit-program-for-target
+      (compiler-backend-test-same-archive-program)
+      (be_state.CompilerBackendTarget.Linux))
+      [(Ok _) true]
+      [(Err _) false])
+    "Linux allows repeated TypeLisp-ABI archive extern with identical name-id")
+  (test.assert-true
+    (match (backend.compiler-backend-emit-program-for-target
+      (compiler-backend-test-same-archive-program)
+      (be_state.CompilerBackendTarget.Windows))
+      [(Ok _) true]
+      [(Err _) false])
+    "Windows allows repeated TypeLisp-ABI archive extern with identical name-id")
+  (test.assert-true
+    (match (backend.compiler-backend-emit-program-for-target
+      (compiler-backend-test-c-abi-extern-ok-program)
+      (be_state.CompilerBackendTarget.Linux))
+      [(Ok _) true]
+      [(Err _) false])
+    "Linux preserves C-ABI externs and data-extern C-export address takes")
+  (test.assert-true
+    (match (backend.compiler-backend-emit-program-for-target
+      (compiler-backend-test-c-abi-extern-ok-program)
+      (be_state.CompilerBackendTarget.Windows))
+      [(Ok _) true]
+      [(Err _) false])
+    "Windows preserves C-ABI externs and data-extern C-export address takes")
+  (test.assert-true
+    (match (backend.compiler-backend-emit-program-for-target
+      (compiler-backend-test-c-abi-alias-ok-program)
+      (be_state.CompilerBackendTarget.Linux))
+      [(Ok _) true]
+      [(Err _) false])
+    "Linux preserves distinct C-ABI extern aliases sharing a link symbol")
+  (test.assert-true
+    (match (backend.compiler-backend-emit-program-for-target
+      (compiler-backend-test-c-abi-alias-ok-program)
+      (be_state.CompilerBackendTarget.Windows))
+      [(Ok _) true]
+      [(Err _) false])
+    "Windows preserves distinct C-ABI extern aliases sharing a link symbol")
+  (test.assert-true
+    (compiler-backend-export-symbol-fixed-fault-ok?)
+    "standalone fixed-fault export-symbol test stays valid")
+  (test.assert-true
+    (compiler-backend-export-symbol-abort-string-ok?)
+    "standalone abort-string export-symbol test stays valid"))

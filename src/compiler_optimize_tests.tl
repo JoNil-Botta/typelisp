@@ -33905,6 +33905,7 @@
     [affine : ir.CompilerIrBlockList
       (opt.opt-affine-fold-blocks
         16
+        (&mut (opt.opt-use-cache-new))
         (opt-test-addr-taken-blocks 16 (opt-addr-taken-affine-blocks)))]
     [fold : ir.CompilerIrBlockList
       (opt.opt-blocks-build
@@ -57258,6 +57259,7 @@ exit:
     [blocks : ir.CompilerIrBlockList
       (opt.opt-affine-fold-blocks
         10
+        (&mut (opt.opt-use-cache-new))
         (ir.compiler-ir-blocks
           (ir.CompilerIrBlock.Block
             (ir.compiler-ir-label "first")
@@ -57320,10 +57322,50 @@ exit:
     "signed/unsigned wrapping, base redefinition and candidate-block isolation"))
 
 (define (opt-affine-sums [input : String]) : String
-  (irt.blocks-text
-    (opt.opt-affine-fold-blocks
-      16
-      (opt-test-addr-taken-blocks 16 (irt.blocks input)))))
+  (let
+    [func
+      (opt-cfg-test-function (opt-test-addr-taken-blocks 16 (irt.blocks input)))]
+    [before (irt.blocks-text (opt.opt-function-blocks (& func)))]
+    [cache (opt.opt-use-cache-new)]
+    [blocks (opt.opt-function-blocks (& func))]
+    (opt.opt-use-cache-counts (&mut cache) 16 (& blocks))
+    (let
+      [folded (opt.opt-affine-fold-blocks 16 (&mut cache) blocks)]
+      [fresh (opt.opt-collect-blocks-uses-array 16 (& folded))]
+      [counts (opt.opt-use-cache-counts (&mut cache) 16 (& folded))]
+      (test.assert-true
+        (string.eq before (irt.blocks-text (opt.opt-function-blocks (& func))))
+        "the round input is intact for rollback")
+      (for [i (iterator.range 0 16)]
+        (test.assert-true
+          (= (array-ref counts i) (array-ref fresh i))
+          "the next reader sees every retargeted use"))
+      (irt.blocks-text folded))))
+
+(test
+  affine-retarget-before-single-use
+  (test.assert-true
+    (string.eq
+      (opt-affine-sums
+        "entry:
+           %1 = add %0, 3 : i64
+           %2 = mul %1, 5 : i64
+           %3 = mul %2, 7 : i64
+           %4 = add %2, 11 : i64
+           %0 = mov 9 : i64
+           %5 = add %1, 2 : i64
+           return %5")
+      (irt.blocks-text
+        (irt.blocks
+          "entry:
+             %1 = add %0, 3 : i64
+             %2 = mul %0, 5 : i64
+             %3 = mul %1, 35 : i64
+             %4 = add %2, 26 : i64
+             %0 = mov 9 : i64
+             %5 = add %1, 2 : i64
+             return %5")))
+    "folding %3 leaves %2 private to %4, then redefining %0 expires %1"))
 
 (test
   affine-reuse-sum
@@ -57409,6 +57451,30 @@ exit:
       (opt-affine-sums (string.copy input))
       (irt.blocks-text (irt.blocks (string.copy input))))
     (string.copy input)))
+
+(test
+  affine-copy-link
+  (opt-affine-sums-unchanged
+    "entry:
+       %1 = mov %0 : i64
+       %2 = add %1, 5 : i64
+       return %2")
+  (test.assert-true
+    (string.eq
+      (opt-affine-sums
+        "entry:
+           %1 = mov %0 : i64
+           %2 = add %1, 5 : i64
+           %3 = add %0, 7 : i64
+           return %2")
+      (irt.blocks-text
+        (irt.blocks
+          "entry:
+             %1 = mov %0 : i64
+             %2 = add %0, 5 : i64
+             %3 = add %0, 7 : i64
+             return %2")))
+    "a register copy can supply the only link in a qualifying block"))
 
 (test
   affine-group-sums-refusals
@@ -57622,16 +57688,19 @@ exit:
     [lcg : ir.CompilerIrBlockList
       (opt.opt-affine-fold-blocks
         16
+        (&mut (opt.opt-use-cache-new))
         (opt-test-addr-taken-blocks 16 (opt-affine-lcg-test-blocks)))]
     [lcg-block : ir.CompilerIrBlock (opt-affine-test-first-block lcg)]
     [counter : ir.CompilerIrBlockList
       (opt.opt-affine-fold-blocks
         16
+        (&mut (opt.opt-use-cache-new))
         (opt-test-addr-taken-blocks 16 (opt-affine-counter-test-blocks)))]
     [counter-block : ir.CompilerIrBlock (opt-affine-test-first-block counter)]
     [two-use : ir.CompilerIrBlockList
       (opt.opt-affine-fold-blocks
         16
+        (&mut (opt.opt-use-cache-new))
         (opt-test-addr-taken-blocks 16 (opt-affine-two-use-test-blocks)))]
     [two-use-block : ir.CompilerIrBlock (opt-affine-test-first-block two-use)]
     (cond

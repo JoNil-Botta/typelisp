@@ -199,6 +199,8 @@
       (return (CertificateRejected (verify.UntrustedChain)))]
     [(verify.PathRejected category)
       (return (CertificateRejected (verify.PathRejected category)))]
+    [(verify.UnsupportedAlgorithm)
+      (return (CertificateRejected (verify.UnsupportedAlgorithm)))]
     [(verify.IdentityMismatch)
       (return (CertificateRejected (verify.IdentityMismatch)))]
     [(verify.UnsupportedKey)
@@ -664,6 +666,9 @@
         [(verify.UntrustedChain) "certificate chain has no trusted root"]
         [(verify.PathRejected (path.Validity))
           "certificate outside its validity period"]
+        [(verify.UnsupportedAlgorithm)
+          "certificate chain uses an unsupported signature algorithm"]
+        [(verify.UnsupportedKey) "certificate has an unsupported public key"]
         [(verify.IdentityMismatch) "certificate does not match the server name"]
         [_ "certificate rejected"])]
     [(VersionRefused) "peer does not support TLS 1.3"]

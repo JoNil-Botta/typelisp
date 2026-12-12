@@ -203,14 +203,6 @@ tl_setup_argv:
     cmpb $34, 1(%rbx)
     jne .L_tl_argv_toggle
     incq %rbx
-    jmp .L_tl_argv_copy
-.L_tl_argv_program:
-    cmpb $34, %al
-    jne .L_tl_argv_copy
-.L_tl_argv_toggle:
-    xorl $1, %r9d
-    incq %rbx
-    jmp .L_tl_argv_tok
 .L_tl_argv_copy:
     movb %al, (%r13)
     incq %r13
@@ -238,6 +230,13 @@ tl_setup_argv:
     addq %rcx, tl_boot_off(%rip)
     ret
 
+.L_tl_argv_program:
+    cmpb $34, %al
+    jne .L_tl_argv_copy
+.L_tl_argv_toggle:
+    xorl $1, %r9d
+    incq %rbx
+    jmp .L_tl_argv_tok
     .globl _tl_start
     .seh_proc _tl_start
 _tl_start:
@@ -740,9 +739,9 @@ UNLOCK    movq $1, %rdx
           "    movq RSLOT, %r9
     call tl_windows_allocation_abort
 "
-          (if (and aligned? (not atomic?))
-            ""
-            "    jmp ABORT\n"))
+          (if atomic?
+            "    jmp ABORT\n"
+            ""))
         "PREFIX"
         (& (win-alloc-pfx aligned? atomic?))
         "ABORT"
@@ -1374,7 +1373,6 @@ tl_region_reset:
     movq 0(%r13), %r13
     testq %r13, %r13
     jnz .L_tl_region_reset_win_find
-    jmp .L_tl_region_reset_win_invalid
 .L_tl_region_reset_win_invalid:
     sub $32, %rsp
     call tl_region_abort

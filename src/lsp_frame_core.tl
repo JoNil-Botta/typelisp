@@ -1516,15 +1516,6 @@
       diagnostic-uris)
     docs))
 
-(define (lsp-documents-set
-  [docs : lsp_document_vec.Vec]
-  [uri : String]
-  [path : String]
-  [text : String]
-  [diagnostic-uris : lvf.LspDiagnosticUris])
-  (:cold) : lsp_document_vec.Vec
-  (lsp-documents-set-versioned docs uri path text -1 diagnostic-uris))
-
 (define (lsp-documents-set-check-cache!
   [docs : (&mut docs lsp_document_vec.Vec)]
   [uri : (& uri str)]
@@ -3542,22 +3533,6 @@
                   (return true))])])]))
   false)
 
-(define (lsp-code-action-find-diagnostic-from
-  [items : json.JsonSeq]
-  [request-range : json.Json]
-  [version : i64]
-  [kind : String]
-  [wanted-index : i64]
-  [index : i64])
-  (:cold) : LspJsonValue
-  (lsp-code-action-find-diagnostic-from-ref
-    (& items)
-    (& request-range)
-    version
-    kind
-    wanted-index
-    index))
-
 (define (lsp-code-action-find-diagnostic-from-ref
   [items : (& json.JsonSeq)]
   [request-range : (& json.Json)]
@@ -5030,14 +5005,6 @@
     stdlib-roots)
     [(Ok resolved) (compiler_load.compiler-load-normalize-path resolved)]
     [_ module-name]))
-
-(define (lsp-resolve-import-target-at
-  [text : (& text str)]
-  [path : (& str)]
-  [stdlib-roots : lsp_svec.Vec]
-  [operand-start : i64])
-  (:cold) : LspImportTarget
-  (lsp-resolve-import-target-at-ref text path (& stdlib-roots) operand-start))
 
 (define (lsp-resolve-import-target-at-ref
   [text : (& text str)]
@@ -9191,12 +9158,6 @@
 ;; Refresh returns a new arena-swapped state. A cold call checks each missing or
 ;; stale unopened entry once; a warm call performs fingerprint validation but
 ;; reports zero source checks and retains the same bounded owners.
-(define (lsp-server-state-refresh-semantic-cache
-  [state : (& state lvf.LspServerState)]
-  [stdlib-roots : lsp_svec.Vec])
-  (:cold) : lvf.LspServerState
-  (lsp-server-state-refresh-semantic-cache-ref state (& stdlib-roots)))
-
 (define (lsp-server-state-refresh-semantic-cache-ref
   [state : (& state lvf.LspServerState)]
   [stdlib-roots : (& lsp_svec.Vec)])

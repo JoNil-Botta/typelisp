@@ -7,7 +7,7 @@
 ;; back to f32 for the store. TypeLisp's current SIMD IR has no vector numeric
 ;; conversion, so this port loads/stores f32 directly and restricts zeros to
 ;; exactly representable integer values. The observable result is bit-exact.
-(import stdlib.io)
+(import stdlib.math)
 (import stdlib.vector)
 (import (vector.vector f32) as f32v)
 
@@ -22,11 +22,11 @@
 
 (define (stores-detect-width [values : (&mut values (Slice f32))]) : i64
   (let
-    [first-bits : u32 (io.float-f32-bits (array-ref values 0))]
+    [first-bits : u32 (math.f32-to-bits (array-ref values 0))]
     [width : i64 1]
     (while (and
       (< width 32)
-      (!= (io.float-f32-bits (array-ref values width)) first-bits))
+      (!= (math.f32-to-bits (array-ref values width)) first-bits))
       (set! width (+ width 1)))
     width))
 
@@ -70,16 +70,16 @@
     [ok : bool true]
     (while (and ok (< i count))
       (if (=
-        (io.float-f32-bits (array-ref values i))
-        (io.float-f32-bits (stores-zero (% i width))))
+        (math.f32-to-bits (array-ref values i))
+        (math.f32-to-bits (stores-zero (% i width))))
         unit
         (set! ok false))
       (set! i (+ i 1)))
     (and
       ok
       (=
-        (io.float-f32-bits (array-ref values count))
-        (io.float-f32-bits sentinel)))))
+        (math.f32-to-bits (array-ref values count))
+        (math.f32-to-bits sentinel)))))
 
 (define (stores-buffer [capacity : i64]) : f32v.Vec
   (let

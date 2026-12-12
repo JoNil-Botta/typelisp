@@ -3,10 +3,11 @@
 ;; bignum long division behind the exact path (a first quotient-digit estimate
 ;; of 2^32 or more, a second estimate correction, and the add-back step).
 (import stdlib.io)
+(import stdlib.math)
 
 (define (parse-bits-eq? [text : String] [want : u64]) : bool
   (match (io.float-parse-f64 text)
-    [(IoFloatSomeF64 value) (= (io.float-f64-bits value) want)]
+    [(IoFloatSomeF64 value) (= (math.f64-to-bits value) want)]
     [(IoFloatNoF64) false]))
 
 (define (parse-overflows? [text : String]) : bool

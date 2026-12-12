@@ -6138,12 +6138,13 @@ high:
         (&mut push-regs)
         backend-state)]
     [prologue : String
-      (be_scalar.compiler-backend-emit-function-entry-fpo-push
+      (be_scalar.compiler-backend-emit-function-entry-fpo-push-anchored
         backend-state
         "_tl_gap1_push_unit"
         64
         push-regs
-        push-count)]
+        push-count
+        -1)]
     [post-prologue : String
       "    movq %r12, -32(%rbp)
     movq %r13, -40(%rbp)
@@ -6521,12 +6522,13 @@ high:
         0
         backend-state)]
     [prologue : String
-      (be_scalar.compiler-backend-emit-function-entry-fpo-push
+      (be_scalar.compiler-backend-emit-function-entry-fpo-push-anchored
         backend-state
         "_tl_rg1_trim_unit"
         64
         trim-regs
-        trim-count)]
+        trim-count
+        -1)]
     [untrimmed-text : String untrimmed.text]
     [trimmed-text : String trimmed.text]
     [trimmed-slot1 : String (string.copy (& (array-ref trim-regs 1)))]
@@ -6610,12 +6612,13 @@ high:
         (&mut push-regs)
         backend-state)]
     [dead-prologue : String
-      (be_scalar.compiler-backend-emit-function-entry-fpo-push
+      (be_scalar.compiler-backend-emit-function-entry-fpo-push-anchored
         backend-state
         "_tl_qsc_dead_slots"
         0
         push-regs
-        push-count)]
+        push-count
+        -1)]
     [dead-result : be_peephole.CompilerBackendRspRebaseResult
       (be_peephole.compiler-backend-rsp-rebase-full-result
         (compiler-backend-dead-slot-region-push-body)
@@ -6627,12 +6630,13 @@ high:
         backend-state)]
     [dead-rebased : String dead-result.text]
     [live-prologue : String
-      (be_scalar.compiler-backend-emit-function-entry-fpo-push
+      (be_scalar.compiler-backend-emit-function-entry-fpo-push-anchored
         backend-state
         "_tl_qsc_live_slots"
         16
         push-regs
-        push-count)]
+        push-count
+        -1)]
     [live-result : be_peephole.CompilerBackendRspRebaseResult
       (be_peephole.compiler-backend-rsp-rebase-full-result
         (compiler-backend-dead-slot-region-push-body)
@@ -6744,7 +6748,7 @@ high:
       (be_facts.compiler-backend-frame-size
         (be_operand.compiler-backend-frame-slots 1 assignments backend-state))]
     [prologue : String
-      (be_scalar.compiler-backend-emit-function-entry-fpo-windows
+      (be_scalar.compiler-backend-emit-function-entry-fpo-windows-anchored
         (be_state.compiler-backend-target-policy-new
           be_state.CompilerBackendTarget.Windows)
         backend-state
@@ -6753,7 +6757,8 @@ high:
         assignments
         1
         push-regs
-        push-count)]
+        push-count
+        -1)]
     [safe-body : String
       "    movq %r12, -16(%rbp)
     movq -8(%rbp), %rax
@@ -25003,12 +25008,13 @@ entry:
       (backend.compiler-backend-function-use-counts vars blocks)]
     [test-id : i64 (ci.intern "test")]
     [_addr-forward : unit
-      (backend.compiler-backend-addr-of-forwarding-enable!
+      (backend.compiler-backend-addr-of-forwarding-enable-with-remat!
         backend-state
         vars
         (& (ir.compiler-ir-param-seq-empty))
         blocks
-        use-counts)]
+        use-counts
+        (& (__tl_make-array i64 0)))]
     (match (compiler-backend-test-emit-instrs-text
       (be_state.CompilerBackendEmissionContext
         (ast.ast-node-pool-reader-type-segment-bases)
@@ -26411,7 +26417,7 @@ entry:
            %3 = load %2 : i64
            %2 = addr_of %1")]
     [_forward : unit
-      (backend.compiler-backend-addr-of-forwarding-enable!
+      (backend.compiler-backend-addr-of-forwarding-enable-with-remat!
         state
         4
         (& params)
@@ -26423,7 +26429,8 @@ entry:
               (irt.blocks
                 "entry:
                    %3 = load %2 : i64
-                   %2 = addr_of %1")))))]
+                   %2 = addr_of %1"))))
+        (& (__tl_make-array i64 0)))]
     (test.assert-true
       (< (be_operand.compiler-backend-forwarded-addr-of-src state 2) 0)
       "a parameter use cannot become a later address definition")))
@@ -26511,7 +26518,7 @@ entry:
     [blocks (compiler-backend-test-forwarded-address-phi-blocks)]
     [assignments (reg-homes "%2=%rax %3=%rbx %4=%rax %5=%rbx")]
     [_forward : unit
-      (backend.compiler-backend-addr-of-forwarding-enable!
+      (backend.compiler-backend-addr-of-forwarding-enable-with-remat!
         state
         6
         (& (ir.compiler-ir-param-seq-empty))
@@ -26519,7 +26526,8 @@ entry:
         (&
           (backend.compiler-backend-function-use-counts
             6
-            (& (compiler-backend-test-forwarded-address-phi-blocks)))))]
+            (& (compiler-backend-test-forwarded-address-phi-blocks))))
+        (& (__tl_make-array i64 0)))]
     [copies
       (match (be_calls.compiler-backend-leading-phi-copies-seq
         state
@@ -33460,6 +33468,54 @@ entry:
             (asm-has? r12-asm "    leaq 62(%r12), %r9\n"))]
         [(Err _) false])]
     [(Err _) false]))
+
+(define (compiler-backend-load-pair-consumer-asm [consumer : (& str)]) : be_state.ResultCompilerBackend
+  (compiler-backend-emit-test-instrs
+    (irt.instrs
+      (str_cat.str-cat
+        "%3 = gep %0, %1 : i64
+         %4 = load %3 : i64
+         %5 = gep %0, %2 : i64
+         %6 = load %5 : i64
+         %7 = add %4, %6 : i64
+         %8 = "
+        consumer
+        " : i64"))
+    (reg-homes "%0=%r12 %1=%r13 %2=%r14 %7=%rdx %8=%r10")
+    9))
+
+(test
+  backend-load-pair-divmod-admission
+  (test.assert-true
+    (asm-ok?
+      (compiler-backend-load-pair-consumer-asm "eq %7, 0")
+      (has
+        "    movq (%r12,%r13,8), %rdx\n    addq (%r12,%r14,8), %rdx\n"
+        "    testq %r10, %r10\n    sete %r10b\n")
+      (lacks "tl_div_abort" "idivq"))
+    "equality against zero follows the folded load pair")
+  (test.assert-true
+    (asm-ok?
+      (compiler-backend-load-pair-consumer-asm "div %7, 3")
+      (has
+        "    addq (%r12,%r14,8), %r10\n"
+        "    imulq %r8\n"
+        "    movq %rdx, %r10\n")
+      (lacks "tl_div_abort" "idivq"))
+    "signed division still steers the load pair into the dividend register")
+  (test.assert-true
+    (asm-ok?
+      (compiler-backend-load-pair-consumer-asm "mod %7, 3")
+      (has
+        "    addq (%r12,%r14,8), %r10\n"
+        "    imulq $3, %rdx, %rax\n    subq %rax, %r10\n")
+      (lacks "tl_div_abort" "idivq"))
+    "signed remainder keeps the folded dividend for subtraction")
+  (test.assert-true
+    (asm-ok?
+      (compiler-backend-load-pair-consumer-asm "div %7, 0")
+      (has "    testq %r8, %r8\n    jne 1f\n    call tl_div_abort\n"))
+    "division by zero keeps its runtime guard"))
 
 ;; C22 regression: Gep/Load pairs feed an ALU, then constant modulo, then a
 ;; same-array store.  The explicit homes reproduce the saturated Win64 choice:
@@ -44190,9 +44246,9 @@ entry:
           (string.copy (& expected))
           "function cache reset keeps program symbol authority")
         (test.assert-owned-string-eq
-          (be_scalar.compiler-backend-float-value-memory-operand
+          (be_scalar.compiler-backend-float-memory-operand
             (regalloc.compiler-reg-assignment-table-empty)
-            (ir.CompilerIrValue.Global name)
+            (& (ir.CompilerIrValue.Global name))
             (& (ast.AstType.F32))
             state)
           expected
@@ -44793,11 +44849,12 @@ entry:
   [var-id : i64]
   [reg : String]
   [backend-state : be_state.CompilerBackendState]) : String
-  (be_operand.compiler-backend-emit-load-float-var
+  (be_operand.compiler-backend-emit-float-var-transfer
+    true
     assignments
     var-id
-    (F64)
     reg
+    (& (F64))
     backend-state))
 
 (define (compiler-backend-emit-store-f64-var
@@ -49908,11 +49965,12 @@ entry:
       (be_state.compiler-backend-state-new
         (ci.intern-compat-state-capture-active))]
     [load-packed : String
-      (be_operand.compiler-backend-emit-load-float-var
+      (be_operand.compiler-backend-emit-float-var-transfer
+        true
         assignments
         0
-        (F64)
         "%xmm4"
+        (& (F64))
         state)]
     [store-packed : String
       (be_operand.compiler-backend-emit-store-float-var
@@ -49922,18 +49980,20 @@ entry:
         (& (F64))
         state)]
     [load-r13 : String
-      (be_operand.compiler-backend-emit-load-float-var
+      (be_operand.compiler-backend-emit-float-var-transfer
+        true
         assignments
         1
-        (F64)
         "%xmm3"
+        (& (F64))
         state)]
     [load-f32-gp : String
-      (be_operand.compiler-backend-emit-load-float-var
+      (be_operand.compiler-backend-emit-float-var-transfer
+        true
         assignments
         0
-        (F32)
         "%xmm4"
+        (& (F32))
         state)]
     [store-f32-gp : String
       (be_operand.compiler-backend-emit-store-float-var
@@ -49943,11 +50003,12 @@ entry:
         (& (F32))
         state)]
     [load-xmm : String
-      (be_operand.compiler-backend-emit-load-float-var
+      (be_operand.compiler-backend-emit-float-var-transfer
+        true
         assignments
         2
-        (F64)
         "%xmm3"
+        (& (F64))
         state)]
     [group-cross-a : String
       (be_scalar.compiler-backend-emit-group-word-move "%rax" "%xmm4" true)]

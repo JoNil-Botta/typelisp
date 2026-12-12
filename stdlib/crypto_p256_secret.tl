@@ -1,5 +1,6 @@
 ;# Fixed-work P-256 multiplication. Only the generator route declassifies a point.
 (import stdlib.crypto_p256 as p)
+(import stdlib.crypto_prime_curve as prime_curve)
 (import stdlib.crypto_secret as secret)
 (import stdlib.crypto_stack_scrub as scrub)
 (import stdlib.iterator)
@@ -13,7 +14,7 @@
 (defenum ScalarError
   (StorageError secret.SecretError)
   (InvalidScalar)
-  (InvalidPoint p.P256Error)
+  (InvalidPoint prime_curve.CurveError)
   (UnexpectedInfinity))
 
 ;: Owns the scalar on successful construction.
@@ -40,9 +41,7 @@
 (unsafe
   (define (canonical? [data : (Ptr u8)]) : bool
     (let
-      [order : (Ptr p.P256Modulus)
-        (unsafe
-          (ptr-cast (ptr-addr-of p.p256-order-modulus) : (Ptr p.P256Modulus)))]
+      [order (p.order-modulus)]
       [borrow : u64 0]
       [bits : u64 0]
       (for [i (iterator.range 0 32)]
@@ -52,9 +51,7 @@
               (unsafe
                 (ptr-read (ptr-offset data (- 31 i))))
               : u64)]
-          [limb : u32
-            (unsafe
-              (array-ref (deref order).limbs (/ i 4)))]
+          [limb : u32 (array-ref order.limbs (/ i 4))]
           [order-byte : u64 (bit-and (shr (cast limb : u64) (* 8 (% i 4))) 255)]
           (set! bits (bit-or bits byte))
           (set! borrow (shr (- (- byte order-byte) borrow) 63))))
@@ -107,15 +104,12 @@
   (define (reduce! [w : (MutPtr u32)] [out : i64] [top : u64]) : unit
     (unsafe
       (let
+        [prime (p.field-limbs)]
         [borrow : u64 0]
         (for [i (iterator.range 0 8)]
           (let
             [difference : u64
-              (-
-                (-
-                  (word w 18 i)
-                  (cast (array-ref p.p256-field-modulus.limbs i) : u64))
-                borrow)]
+              (- (- (word w 18 i) (cast (array-ref prime i) : u64)) borrow)]
             (put! w 19 i difference)
             (set! borrow (shr difference 63))))
         (let
@@ -139,6 +133,7 @@
   (define (sub! [w : (MutPtr u32)] [out : i64] [a : i64] [b : i64]) : unit
     (unsafe
       (let
+        [prime (p.field-limbs)]
         [borrow : u64 0]
         [carry : u64 0]
         (for [i (iterator.range 0 8)]
@@ -154,9 +149,7 @@
                 (+
                   (+
                     (word w out i)
-                    (bit-and
-                      mask
-                      (cast (array-ref p.p256-field-modulus.limbs i) : u64)))
+                    (bit-and mask (cast (array-ref prime i) : u64)))
                   carry)]
               (put! w out i sum)
               (set! carry (shr sum 32)))))))))
@@ -168,6 +161,7 @@
   (define (mul! [w : (MutPtr u32)] [out : i64] [a : i64] [b : i64]) : unit
     (unsafe
       (let
+        [prime (p.field-limbs)]
         [top : u64 0]
         (for [i (iterator.range 0 8)]
           (put! w 18 i 0))
@@ -189,11 +183,7 @@
                 (let
                   [sum : u64
                     (+
-                      (+
-                        (word w 18 j)
-                        (*
-                          q
-                          (cast (array-ref p.p256-field-modulus.limbs j) : u64)))
+                      (+ (word w 18 j) (* q (cast (array-ref prime j) : u64)))
                       reduction-carry)]
                   (put! w 18 (- j 1) sum)
                   (set! reduction-carry (shr sum 32))))
@@ -351,15 +341,17 @@
     (unsafe
       (for [i (iterator.range 0 8)]
         (put! w 17 i (word w 15 i)))
-      (for [i (iterator.range 0 256)]
-        (let
-          [bit : i64 (- 255 i)]
-          [limb : u32 (array-ref p.p256-field-modulus.limbs (/ bit 32))]
-          (when (< bit 32) (set! limb (- limb (cast 2 : u32))))
-          (mul! w 17 17 17)
-          (when
-            (!= (bit-and (shr limb (% bit 32)) (cast 1 : u32)) (cast 0 : u32))
-            (mul! w 17 17 2)))))))
+      (let
+        [prime (p.field-limbs)]
+        (for [i (iterator.range 0 256)]
+          (let
+            [bit : i64 (- 255 i)]
+            [limb : u32 (array-ref prime (/ bit 32))]
+            (when (< bit 32) (set! limb (- limb (cast 2 : u32))))
+            (mul! w 17 17 17)
+            (when
+              (!= (bit-and (shr limb (% bit 32)) (cast 1 : u32)) (cast 0 : u32))
+              (mul! w 17 17 2))))))))
 
 ;: The caller owns a fresh zeroed workspace. Initialize R0 = O, R1 = Q.
 ;: Check Z only after affine recovery, before writing any result.
@@ -370,13 +362,16 @@
     [point : (& p.P256PublicPoint)]
     [both : bool]) : bool
     (unsafe
-      (for [i (iterator.range 0 8)]
-        (put! w 1 i (array-ref p.p256-field-one-limbs i))
-        (put! w 3 i (array-ref point.x.limbs i))
-        (put! w 4 i (array-ref point.y.limbs i))
-        (put! w 5 i (array-ref p.p256-field-one-limbs i))
-        (put! w 14 i (array-ref p.p256-b-limbs i))
-        (put! w 15 i (array-ref p.p256-field-one-limbs i)))
+      (let
+        [one (p.field-one-limbs)]
+        [b (p.b-limbs)]
+        (for [i (iterator.range 0 8)]
+          (put! w 1 i (array-ref one i))
+          (put! w 3 i (array-ref point.x.limbs i))
+          (put! w 4 i (array-ref point.y.limbs i))
+          (put! w 5 i (array-ref one i))
+          (put! w 14 i (array-ref b i))
+          (put! w 15 i (array-ref one i))))
       (put! w 16 0 1)
       (ladder! w scalar)
       (invert-z! w)
@@ -415,10 +410,7 @@
                         [(SecretWriteOk raw)
                           (unsafe
                             (ptr-cast raw : (MutPtr u32)))])]
-                    [point : p.P256PublicPoint
-                      (p.P256PublicPoint
-                        (p.P256Field p.p256-gx-limbs)
-                        (p.P256Field p.p256-gy-limbs))]
+                    [point (p.point-generator)]
                     (unless
                       (unsafe
                         (multiply! w data (& point) true))

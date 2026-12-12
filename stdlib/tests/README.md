@@ -452,9 +452,16 @@ Inline stdlib coverage:
   plus published PKCS#1 and offline-generated PSS positives at 8192 bits;
   mutates every encoded field, message, and width; checks bounded MGF1 lengths;
   and exercises a 2049-bit PSS modulus with a required zero discarded octet.
+  SHA-384 has a Wycheproof positive for each padding at 2048 bits, with
+  altered, truncated and wrong-hash encodings.
   Fixtures are checked in; normal tests invoke no external crypto provider.
   See `crypto_rsa_verify_vectors.md` for pinned provenance and offline
   generation commands.
+- `crypto_prime_curve_api.tl` checks `crypto_prime_curve` field, scalar, point
+  and SEC1 operations on P-256 and P-384 against independently computed values.
+- `crypto_ecdsa_api.tl` pins RFC 6979 and NIST CAVP SigVer vectors for P-256 and
+  P-384 with SHA-256 and SHA-384, strict DER and range boundaries, and key
+  rejections. See `fixtures/ecdsa/README.md`.
 - `crypto_random.tl` owns inline tests for zero-length no-call behavior,
   bounded chunk completion, partial writes, interruption retry/exhaustion,
   impossible partial results, injected missing-library/missing-symbol/exact
@@ -681,7 +688,7 @@ Inline stdlib coverage:
   cancellation and the key/counter/output wipes. The adjacent rejection
   fixtures pin result clone refusal, consumed-key reuse, opaque storage and the
   `unsafe` counter increment.
-- `crypto_sha512_inline.tl` owns FIPS vectors, streaming/counter/lifecycle
+- `crypto_sha512_inline.tl` owns FIPS vectors for SHA-512 and SHA-384, streaming/counter/lifecycle
   coverage, and public-equivalence tests for the SHA-512 scoped raw
   source/exact sink seam. `crypto_sha512_unsafe_adapter_reject.tl` pins that
   the raw seam cannot be called outside an explicit unsafe context.

@@ -53572,10 +53572,10 @@
 ;; dominator's exit state (opt-dom-load-source) when no block on a path from
 ;; the dominator to it may write memory past what the walk replays
 ;; (opt-dom-load-region); the dominator itself is excluded, since its exit
-;; state already accounts for its own instructions. A block that reads memory
-;; may take the state across a loop it is not in: replay only kills, so one
-;; pass covers every trip. Otherwise the block starts from the empty state. Only a function the verifier
-;; accepts carries anything across blocks: there every var has one definition,
+;; state already accounts for its own instructions. A block that loads or writes
+;; memory may take the state across a loop it is not in: replay only kills, so
+;; one pass covers every trip. Otherwise the block starts from the empty state.
+;; Only verified functions carry facts across blocks: every var has one definition,
 ;; which dominates its uses, so a fact about a var (a table key or value, or
 ;; the alias kind of an address) holds wherever the state is inherited. In a
 ;; function SSA construction left with a var defined twice, a fact one
@@ -53701,8 +53701,8 @@
 
 ;; The dominator `id` inherits from, or -1: the idom, or past a memory-free loop
 ;; header the preheader. Its region to `id` (`reg-size`, or with loops for a
-;; block that reads memory) is clean and leaves `id` out: a block in a loop
-;; never takes a state from outside it.
+;; block that loads or writes memory) is clean and leaves `id` out: a block
+;; in a loop never takes a state from outside it.
 (define (opt-dom-load-source
   [index : (& index OptCfgIndex)]
   [idoms : (& idoms (__tl_dyn-array i64))]
@@ -53800,11 +53800,15 @@
   [index : (& index OptCfgIndex)]
   [region : (& region (__tl_dyn-array i64))]
   [size : i64]
+  [vars : i64]
   [marks : (&mut marks (__tl_dyn-array i64))]
   [kinds : (& kinds OptLoadPtrKinds)]
   [stamp : i64]
   [table : (&mut OptLoadTable)]) : unit
   (when (= table.len 0) (return unit))
+  (when
+    (= (array-length marks) 0)
+    (set! (deref marks) (__tl_make-array i64 (+ vars 1))))
   (for [at (iterator.range 0 size)]
     (match (opt-cfg-index-block index (array-ref region at))
       [(Some (Block _ instrs))
@@ -54542,7 +54546,7 @@
       [region : (__tl_dyn-array i64) (__tl_make-array i64 count)]
       [inherit : (__tl_dyn-array i64) (__tl_make-array i64 count)]
       [state-sources : (__tl_dyn-array i64) (__tl_make-array i64 count)]
-      [marks : (__tl_dyn-array i64) (__tl_make-array i64 (+ size 1))]
+      [marks : (__tl_dyn-array i64) (__tl_make-array i64 0)]
       [remaining : (__tl_dyn-array i64) (__tl_make-array i64 count)]
       [facts : OptGlobalFactTable
         (OptGlobalFactTable
@@ -54703,6 +54707,7 @@
                         index
                         (& region)
                         replay-size
+                        size
                         (&mut marks)
                         (& state.kinds)
                         (+ slot 1)

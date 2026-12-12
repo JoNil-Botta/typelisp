@@ -9,6 +9,10 @@
 (import linker_ar_dialect_reader as ar)
 (import linker_archive_core as archive_core)
 (import compiler_ast_types as ast)
+(import compiler_backend as backend)
+(import compiler_backend_program_data as be_data)
+(import compiler_backend_runtime_common as common)
+(import compiler_backend_runtime_linux as linux)
 (import compiler_backend_state as be_state)
 (import compiler_cfg_core as cfg_core)
 (import compiler_diagnostic as diag)
@@ -280,7 +284,38 @@
                       (lower.compiler-lower-state-arenas lower-owner))]))))
           (cfg
             embedded-stdlib-tlci
-            (tlci.compiler-embedded-stdlib-tlci-session-close!))]))))
+            (tlci.compiler-embedded-stdlib-tlci-session-close!))]))
+    (unless
+      windows?
+      ;; Finalize the registered recipes just as the executable emitter does.
+      ;; In particular this folds the arena reset load and coalesces zero stores.
+      (let
+        [features
+          (common.CompilerBackendRuntimeFeatures
+            true
+            true
+            true
+            false
+            false
+            false
+            false
+            false
+            63)]
+        [path (fs.path-join asm-dir "tl_runtime.s")]
+        [text
+          (backend.compiler-backend-peephole-asm-drop-fallthrough-target
+            (str_cat.str-cat
+              (linux.compiler-backend-runtime-data (& features) true true)
+              (be_data.compiler-backend-runtime-functions-for-target
+                backend-target
+                features
+                false
+                true
+                true))
+            backend-target
+            true)]
+        (io.write-file (& path) (byte_buf.str-as-bytes (& text)))
+        (io.append-file manifest-out (byte_buf.str-as-bytes "tl_runtime.s\n"))))))
 
 (define (archive-target [name : (& str)]) : be_state.CompilerBackendTarget
   (cond

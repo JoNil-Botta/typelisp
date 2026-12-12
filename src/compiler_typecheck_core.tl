@@ -3614,11 +3614,10 @@
   (early-exit-source-expr-limit i64)
   (early-exit-facts (__tl_dyn-array i64))
   (early-exit-known (__tl_dyn-array i64))
-  ;; By-value parameters written in place (#7901). `param-facts` holds what
-  ;; each checked body recorded: under its node id, the mask of written
-  ;; parameter positions that lowering reads (tc-body-param-write-fact); under
-  ;; tc-body-memory-class-key, whether a nominal name needs private parameter
-  ;; storage (tc-body-param-storage-name?).
+  ;; Facts lowering reads back: under a negative key, that a checked body used
+  ;; a shadowed binder's lifetime (tc-body-shadowed-binder?); under a tagged
+  ;; nominal name, whether it needs private parameter storage (#7901,
+  ;; tc-body-param-storage-name?).
   (param-facts tc_i64_i64_map.Map)
   ;; These outlive every function's scratch arena, so they grow in the arena
   ;; the facts started in; 0 until then, when nothing is recorded.
@@ -29723,24 +29722,6 @@
         (set! (deref data).early-exit-current true)
         unit))))
 
-(defenum TcBodyParamWriteFact
-  (Known i64 i64)
-  (Unknown i64))
-
-;; A body's fact, carrying its node id (-1 for none): Known with the mask of
-;; by-value parameter positions a checked body writes in place, or Unknown for
-;; a body no move check recorded (one synthesized after typecheck), which
-;; lowering treats as writing every parameter.
-(define (tc-body-param-write-fact [state : TcBodyState] [body-id : i64]) : TcBodyParamWriteFact
-  (let
-    [view : (Ptr TcBodyStateData) (tc-body-state-view state)]
-    [facts : tc_i64_i64_map.Map
-      (unsafe
-        (deref view).param-facts)]
-    (match (tc_i64_i64_map.get (& facts) body-id)
-      [(LookupFound mask) (Known body-id mask)]
-      [(LookupMissing) (Unknown body-id)])))
-
 (define tc-any-body-shadowed-binder? : bool
   false)
 
@@ -45866,20 +45847,6 @@
         (tc-lifetime-list-contains-after? items item (+ index 1))
         (tc-lifetime-list-duplicates-at? items (+ index 1))))))
 
-(define (tc-lifetime-list-eq
-  [left : (& left ast.AstLifetimeList)]
-  [right : (& right ast.AstLifetimeList)]) : bool
-  (let
-    [len : i64 (ast.ast-lifetime-list-len left)]
-    (unless (= len (ast.ast-lifetime-list-len right)) (return false))
-    (for [index (iterator.range 0 len)]
-      (unless
-        (=
-          (ast.ast-lifetime-list-get left index (ast.ast-lifetime-fallback))
-          (ast.ast-lifetime-list-get right index (ast.ast-lifetime-fallback)))
-        (return false)))
-    true))
-
 (define (tc-lifetime-list-to-name-id-list-into-at
   [items : i64]
   [out : TcNameIdList]
@@ -46071,16 +46038,6 @@
   (match (tc-lifetime-subst-lookup subst name)
     [(Some replacement) replacement]
     [(No) name]))
-
-(define (tc-lifetime-list-copy-ref [items : (& items ast.AstLifetimeList)]) : ast.AstLifetimeList
-  (let
-    [len : i64 (ast.ast-lifetime-list-len items)]
-    [out : ast.AstLifetimeList (ast.ast-lifetime-list-with-capacity len)]
-    (for [pos (iterator.range 0 len)]
-      (ast.ast-lifetime-list-push
-        (&mut out)
-        (ast.ast-lifetime-list-get items pos (ast.ast-lifetime-fallback))))
-    out))
 
 (define (tc-type-list-copy-ref [items : (& items ast.AstTypeList)]) : ast.AstTypeList
   (let
@@ -82215,20 +82172,6 @@
       [(Ok ty) (tc-spmd-expr-id-typed ctx expr-bases env spmd-env expr-id ty)]
       [(Err message) (ResultTcSpmdExprInfo.Err message)])))
 
-(define (tc-spmd-expr-id-with-expected-or-actual
-  [ctx : TcContext]
-  [expr-bases : i64]
-  [env : TcTypeEnv]
-  [spmd-env : TcSpmdEnv]
-  [expr-id : i64]
-  [expected : ast.AstType]) : ResultTcSpmdExprInfo
-  (tc-semantic-spmd
-    ctx
-    env
-    (match (tc-expr-with-expected-or-actual-id ctx env expr-id expected)
-      [(Ok ty) (tc-spmd-expr-id-typed ctx expr-bases env spmd-env expr-id ty)]
-      [(Err message) (ResultTcSpmdExprInfo.Err message)])))
-
 (define (tc-spmd-expr
   [ctx : TcContext]
   [expr-bases : i64]
@@ -83610,22 +83553,6 @@
         bound)
       (+ index 1))))
 
-(define (tc-let-binding-list-add-bound-names-at
-  [bindings : (& bindings ast.AstLetBindingList)]
-  [bound : TcStringList]
-  [index : i64]) : TcStringList
-  (if (>= index (ast.ast-let-binding-list-len bindings))
-    bound
-    (match (ast.ast-let-binding-list-get
-      bindings
-      index
-      (ast.ast-let-binding-fallback))
-      [(Binding name _ _)
-        (tc-let-binding-list-add-bound-names-at
-          bindings
-          (tc-string-list-add bound (tc-env-key-name-text name))
-          (+ index 1))])))
-
 (define (tc-let-binding-list-add-bound-name-ids-at
   [bindings : (& bindings ast.AstLetBindingList)]
   [bound : TcNameIdList]
@@ -83660,22 +83587,6 @@
           (tc-name-id-list-add
             bound
             (tc-lookup-binder-storage-lifetime-alias env name))
-          (+ index 1))])))
-
-(define (tc-resource-binding-list-add-bound-names-at
-  [bindings : (& bindings ast.AstResourceBindingList)]
-  [bound : TcStringList]
-  [index : i64]) : TcStringList
-  (if (>= index (ast.ast-resource-binding-list-len bindings))
-    bound
-    (match (ast.ast-resource-binding-list-get
-      bindings
-      index
-      (ast.ast-resource-binding-fallback))
-      [(Binding name _ _ _)
-        (tc-resource-binding-list-add-bound-names-at
-          bindings
-          (tc-string-list-add bound (tc-env-key-name-text name))
           (+ index 1))])))
 
 (define (tc-resource-binding-list-add-bound-name-ids-at
@@ -116273,22 +116184,6 @@
           (tc-context-pools-ref (& ctx))
           call-id)])))
 
-(define (macro-expansion-site-span
-  [ctx : TcContext]
-  [call-expr : (& ast.AstExpr)]) : TcMaybeAstSourceSpan
-  (let
-    [spanned-inner : i64 (ast.ast-expr-ref-span-wrapper-inner call-expr)]
-    (if (>= spanned-inner 0)
-      (macro-expansion-site-span-id ctx spanned-inner)
-      (match call-expr
-        [(MacroExpansion inner-box _ _)
-          (macro-expansion-site-span-id ctx inner-box)]
-        [(Call func-box _)
-          (tc-expr-id-maybe-span-with-pools
-            (tc-context-pools-ref (& ctx))
-            func-box)]
-        [_ (tc-expr-maybe-span-ref (tc-context-pools-ref (& ctx)) call-expr)]))))
-
 ;; Report the error of the operand a macro asked `expr-type` about, at the
 ;; operand, in place of the generic `expr-type` message (#8871). The transformer
 ;; evaluation notes that operand, with the pools it read it from, in the job's
@@ -141809,14 +141704,6 @@
       (= tag (parser.compiler-parse-tag-decl-define))
       (= tag (parser.compiler-parse-tag-decl-defmacro)))))
 
-(define (macro-declaration-head-id?
-  [state : TcMacroState]
-  [expr-bases : i64]
-  [func-box : i64]) : bool
-  (match (tc-expr-get-unspanned-bases expr-bases func-box)
-    [(Var head-id) (macro-declaration-head-name? state head-id)]
-    [_ false]))
-
 (define (macro-expr-id-might-fire?
   [state : TcMacroState]
   [expr-bases : i64]
@@ -147065,13 +146952,7 @@
       (array-length data.sync-proofs))
       [(TcSelectedScalarBody.Yes parameters returns?)
         (tc-body-sync-proof-open! body-state true)
-        (tc-selected-admit-certified
-          body-state
-          params
-          expression
-          parameters
-          returns?
-          0)]
+        (tc-selected-admit-certified body-state params parameters returns?)]
       [(TcSelectedScalarBody.No)
         (match (tc-selected-normalize-body
           ctx
@@ -147121,78 +147002,23 @@
               (tc-selected-admit-certified
                 body-state
                 params
-                expression
                 parameter-count
-                returns?
-                (tc-selected-written-parameter-mask params (& output))))])])))
-
-;; The parameters a certified body writes in place, as a mask of their
-;; positions (-1 for every one).
-(define (tc-selected-written-parameter-mask
-  [params : (& params ast.AstParamList)]
-  [output : (& output ownership_normalize.OwnershipNormalizedBody)]) : i64
-  (let
-    [names : (__tl_dyn-array i64)
-      (ownership_normalize.ownership-normalized-written-parameters output)]
-    (if (and (= (array-length names) 1) (= (array-ref names 0) -1))
-      -1
-      (let
-        [mask : i64 0]
-        [index : i64 0]
-        (while (< index (ast.ast-param-list-len params))
-          (match (ast.ast-param-list-get params index (ast.ast-param-fallback))
-            [(Param name _ _)
-              (let
-                [at : i64 0]
-                (while (< at (array-length names))
-                  (when
-                    (= (array-ref names at) name)
-                    (set!
-                      mask
-                      (if (> index 62)
-                        -1
-                        (bit-or mask (shl 1 index)))))
-                  (set! at (+ at 1))))])
-          (set! index (+ index 1)))
-        mask))))
+                returns?))])])))
 
 ;; A certified body binds each declared parameter once. Whether it returns
-;; early and the parameters it writes (`mask`) are noted for lowering.
+;; early is noted for lowering.
 (define (tc-selected-admit-certified
   [state : TcBodyState]
   [params : (& params ast.AstParamList)]
-  [body-id : i64]
   [parameter-count : i64]
-  [returns? : bool]
-  [mask : i64]) : TcSelectedAdmission
+  [returns? : bool]) : TcSelectedAdmission
   (unless
     (= parameter-count params.len)
     (return
       (TcSelectedAdmission.Err
         "typecheck: selected signature omitted a declared parameter")))
   (when returns? (tc-body-early-exit-note! state))
-  (let
-    [view : (Ptr TcBodyStateData) (tc-body-state-view state)]
-    [ptr : (MutPtr TcBodyStateData) (tc-body-state-ptr state)]
-    [arena-id : i64
-      (unsafe
-        (deref view).param-write-arena)]
-    (when
-      (and (!= arena-id 0) (>= body-id 0))
-      (in-arena
-        (unsafe
-          (arena.from-raw-handle arena-id))
-        (let
-          [facts : tc_i64_i64_map.Map
-            (unsafe
-              (deref view).param-facts)]
-          (tc_i64_i64_map.insert-ref!
-            (&mut facts)
-            body-id
-            (bit-or mask (tc_i64_i64_map.get-value-or (& facts) body-id 0)))
-          (unsafe
-            (set! (deref ptr).param-facts facts)))))
-    (TcSelectedAdmission.Ok true)))
+  (TcSelectedAdmission.Ok true))
 
 (define (tc-selected-prepare-named-body
   [ctx : TcContext]

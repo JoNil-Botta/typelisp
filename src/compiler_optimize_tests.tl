@@ -31935,11 +31935,25 @@
   [label : String]
   [bound : String]
   [body : String]) : i64
+  (opt-gvn-loop-loads
+    label
+    bound
+    body
+    "cond=%0:bool, array=%1:(__tl_dyn-array i64), n=%2:i64"
+    (opt_i64_i64_map.with-capacity 1)))
+
+(define (opt-gvn-loop-loads
+  [label : String]
+  [bound : String]
+  [body : String]
+  [params : String]
+  [calls : opt_i64_i64_map.Map]) : i64
   (let
     [out : ir.CompilerIrBlockList
-      (opt-gvn-blocks
-        (ast.ast-node-pool-reader-type-segment-bases)
-        (irt.params "cond=%0:bool, array=%1:(__tl_dyn-array i64), n=%2:i64")
+      (opt-t22-run
+        (irt.params params)
+        calls
+        (opt.opt-global-cell-summary-empty)
         (irt.blocks
           (str_cat.str-cat
             "entry:
@@ -32011,6 +32025,55 @@
     (opt-gvn-loop-exit-loads "exit" "%4" "%7 = call grow(%1) : i64")
     1
     "a call in the loop that may reallocate the array keeps the exit's read"))
+
+(test
+  gvn-loop-exit-summarized-header-write
+  (let
+    [params "cond=%0:bool, array=%1:(&mut a (__tl_dyn-array i64)), n=%2:i64"]
+    [functions
+      (match (irt.program
+        "function @resize(array=%0:(&mut a (__tl_dyn-array i64))) -> i64 vars 2 {
+         entry:
+           %1 = gep %0, 1 : i64
+           store_ptr %1, 0 : i64
+           return 0
+         }
+         function @length_of(array=%0:(&mut a (__tl_dyn-array i64))) -> i64 vars 3 {
+         entry:
+           %1 = gep %0, 1 : i64
+           %2 = load %1 : i64
+           return %2
+         }")
+        [(Program _ functions _ _) functions])]
+    [calls
+      (opt-call-memory-build
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (& functions)
+        8)]
+    (test.assert-true
+      (opt-call-memory-summary-is? (& calls) (opt-test-symbol "resize") 1)
+      "resize writes only its first argument")
+    (test.assert-true
+      (opt-call-memory-summary-is? (& calls) (opt-test-symbol "length_of") 0)
+      "length_of writes nothing")
+    (test.assert-i64-eq
+      (opt-gvn-loop-loads
+        "exit"
+        "%4"
+        "%7 = call resize(%1) : i64"
+        (string.copy (& params))
+        (opt_i64_i64_map.clone-map (& calls)))
+      1
+      "a summarized length write invalidates the entry load")
+    (test.assert-i64-eq
+      (opt-gvn-loop-loads
+        "exit"
+        "%4"
+        "%7 = call length_of(%1) : i64"
+        params
+        calls)
+      0
+      "a summarized read preserves the entry load")))
 
 (test
   gvn-loop-body-does-not-inherit-across-back-edge
@@ -34451,6 +34514,167 @@
       false
       (& func))
       [(Result next _ changed?) (Result next changed?)])))
+
+;; A store between a comparison and its repeated use must not change the
+;; value tested. A second reader forces the clone path instead of a move.
+(define (opt-bool-branch-chain-capture [body : String]) : ir.CompilerIrFunction
+  (irt.func
+    (str_cat.str-cat
+      "function @capture(arg=%0:i64) -> i64 vars 6 {\nentry:\n"
+      body
+      "\nbranch %4, yes, no\nyes:\nreturn 1\nno:\nreturn 0\n}")))
+
+(define (opt-bool-branch-chain-check [body : String] [branch : i64]) : unit
+  (let
+    [func (opt-bool-branch-chain-capture (string.copy body))]
+    [types (ast.ast-node-pool-reader-type-segment-bases)]
+    [ctx (opt.opt-cfg-context-build (opt.opt-function-blocks func))]
+    (test.assert-true
+      (opt.opt-verify-ok? (& (opt.opt-verify-function func)))
+      "valid input")
+    (match (opt-bool-branch-chain-function-with-context-result
+      types
+      (& ctx)
+      false
+      (& func))
+      [(Result next _ changed?)
+        (test.assert-true
+          (opt.opt-verify-ok? (& (opt.opt-verify-function next)))
+          "valid output")
+        (test.assert-true (= changed? (!= branch 4)) (string.copy body))
+        (test.assert-true
+          (=
+            (opt-ph1-branch-cond-var (& (opt.opt-function-blocks next)) "entry")
+            branch)
+          "branch tests the original And, moved comparison or fresh clone")
+        (if changed?
+          (test.assert-true
+            (=
+              (opt.opt-function-frame next)
+              (if (= branch 6)
+                7
+                6))
+            "only a clone extends the frame")
+          (test.assert-true
+            (opt.opt-function-eq
+              types
+              next
+              (& (opt-bool-branch-chain-capture body)))
+            "refusal preserves the whole input"))])))
+
+(test
+  bool-branch-chain-taken-left
+  (opt-bool-branch-chain-check
+    "%1 = mov 0 : i64
+     %2 = addr_of %1
+     %3 = eq %1, 0 : i64
+     store_ptr %2, 1 : i64
+     %4 = and %3, %3 : bool"
+    4))
+
+(test
+  bool-branch-chain-taken-right-clone
+  (opt-bool-branch-chain-check
+    "%1 = mov 0 : i64
+     %2 = addr_of %1
+     %3 = eq 0, %1 : i64
+     %5 = mov %3 : bool
+     store_ptr %2, 1 : i64
+     %4 = and %3, %3 : bool"
+    4))
+
+(test
+  bool-branch-chain-taken-comparison
+  (opt-bool-branch-chain-check
+    "%3 = eq %0, 0 : i64
+     %2 = addr_of %3
+     store_ptr %2, false : bool
+     %4 = and %3, %3 : bool"
+    4))
+
+(test
+  bool-branch-chain-taken-and
+  (opt-bool-branch-chain-check
+    "%3 = eq %0, 0 : i64
+     %4 = and %3, %3 : bool
+     %2 = addr_of %4
+     store_ptr %2, false : bool"
+    4))
+
+(test
+  bool-branch-chain-mutable-global
+  (opt-bool-branch-chain-check
+    "%3 = eq @g, 0 : i64
+     store @g, 1 : i64
+     %4 = and %3, %3 : bool"
+    4))
+
+(test
+  bool-branch-chain-runtime-global
+  ;; Full verification rejects this initializer marker as an operand.
+  ;; Exercise the rewrite itself as on the single-definition fast path.
+  (let
+    [func
+      (opt-bool-branch-chain-capture
+        "%3 = eq 0, runtime-init@g : i64
+       %5 = mov %3 : bool
+       store @g, 1 : i64
+       %4 = and %3, %3 : bool")]
+    [blocks (opt.opt-function-blocks func)]
+    [frame (opt.opt-function-frame func)]
+    (test.assert-true
+      (opt.opt-function-single-defs? func)
+      "passes production entry check")
+    (test.assert-true
+      (not (opt.opt-verify-ok? (& (opt.opt-verify-function func))))
+      "invalid marker")
+    (opt.opt-function-addr-taken-install! frame blocks)
+    (match (opt.opt-bool-branch-chain-blocks-raw
+      (ast.ast-node-pool-reader-type-segment-bases)
+      blocks
+      frame
+      64
+      (&mut (opt.opt-use-cache-new)))
+      [(Result _ _ changed?)
+        (test.assert-true (not changed?) "never clone a runtime global")])))
+
+(test
+  bool-branch-chain-redefined
+  (let
+    [func
+      (opt-bool-branch-chain-capture
+        "%1 = mov 0 : i64
+       %3 = eq %1, 0 : i64
+       %1 = mov 1 : i64
+       %4 = and %3, %3 : bool")]
+    [ctx (opt.opt-cfg-context-build (opt.opt-function-blocks func))]
+    (test.assert-true
+      (not (opt.opt-function-single-defs? func))
+      "duplicate definition")
+    (match (opt-bool-branch-chain-function-with-context-result
+      (ast.ast-node-pool-reader-type-segment-bases)
+      (& ctx)
+      false
+      (& func))
+      [(Result _ _ changed?)
+        (test.assert-true (not changed?) "SSA entry gate refuses")])))
+
+(test
+  bool-branch-chain-stable-controls
+  (opt-bool-branch-chain-check
+    "%1 = mov 0 : i64
+     %2 = addr_of %1
+     %3 = eq %0, 0 : i64
+     store_ptr %2, 1 : i64
+     %4 = and %3, %3 : bool"
+    3)
+  (opt-bool-branch-chain-check
+    "%1 = mov @g : i64
+     %3 = eq 0, %1 : i64
+     %5 = mov %3 : bool
+     store @g, 1 : i64
+     %4 = and %3, %3 : bool"
+    6))
 
 (define (opt-bool-branch-chain-compare-branch-block?
   [blocks : (& blocks ir.CompilerIrBlockList)]
@@ -43154,6 +43378,262 @@ exit:
     (compiler-optimize-unroll-done-self-test)
     42
     "the unrolled group falls out into a check that leaves for the exit when no trip remains, with the exit's reads merged"))
+
+(define (opt-unroll-test-trip-group
+  [seed : String]
+  [bound : String]
+  [step : String]
+  [expected : i64]) : unit
+  (let
+    [input
+      (irt.func
+        (str_cat.str-cat
+          "function @increment(n=%0:i64, data=%1:i64) -> i64 vars 8 {
+entry:
+  jump body
+body:
+  %2 = phi ["
+          seed
+          ", entry], [%6, body] : i64
+  %3 = gep %1, %2 : u8
+  %4 = load %3 : u8
+  %5 = add %4, 1 : u8
+  store_ptr %3, %5 : u8
+  %6 = add %2, "
+          step
+          " : i64
+  %7 = lt %6, "
+          bound
+          " : i64
+  branch %7, body, exit
+exit:
+  return %6
+}"))]
+    [out
+      (opt.opt-unroll-function
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (& input))]
+    [blocks (opt.opt-function-blocks out)]
+    (test.assert-true
+      (opt.opt-verify-ok? (& (opt.opt-verify-function (& out))))
+      "valid load/store loop after unroll")
+    (test.assert-i64-eq
+      (opt-unroll-test-count-store-ptr-in-block
+        blocks
+        (ir.compiler-ir-label "body__unroll_body"))
+      expected
+      "one store per copy, or no clone")
+    (test.assert-i64-eq
+      (opt-unroll-done-test-offset (& blocks))
+      (if (< expected 0)
+        -1
+        (- expected 1))
+      "guard admits a complete group with a zero-trip exit")))
+
+(define (opt-unroll-test-store-source [source : String] [copies : i64]) : unit
+  (let
+    [copy
+      (irt.func
+        (str_cat.str-cat
+          "function @copy(src=%0:i64, dst=%1:i64, x=%2:u8) -> i64 vars 11 {
+entry:
+  jump body
+body:
+  %3 = phi [0, entry], [%9, body] : i64
+  %4 = gep %0, %3 : u8
+  %5 = load %4 : u8
+  %6 = mov %5 : u8
+  %7 = "
+          source
+          " : u8
+  %8 = gep %1, %3 : u8
+  store_ptr %8, %7 : u8
+  %9 = add %3, 1 : i64
+  %10 = lt %9, 16 : i64
+  branch %10, body, exit
+exit:
+  return %9
+}"))]
+    [out
+      (opt.opt-unroll-function
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (& copy))]
+    [blocks (opt.opt-function-blocks out)]
+    (test.assert-i64-eq
+      (opt-unroll-test-count-store-ptr-in-block
+        blocks
+        (ir.compiler-ir-label "body__unroll_body"))
+      copies
+      "only arithmetic on the loaded value warrants more copies")))
+
+(test
+  unroll-load-store-plain-copy
+  (opt-unroll-test-store-source "mov %5" 2)
+  (opt-unroll-test-store-source "mov %6" 2)
+  (opt-unroll-test-store-source "mov 7" 2)
+  (opt-unroll-test-store-source "add %2, 1" 2)
+  (opt-unroll-test-store-source "add %2, %6" 8))
+
+(test
+  unroll-counted-previous-counter
+  (let
+    [input
+      (irt.func
+        "function @update() -> i64 vars 15 {
+entry:
+  %0 = alloc (Array u8 8)
+  %1 = addr_of %0
+  %2 = entry_argc
+  jump body
+body:
+  %3 = phi [0, entry], [%4, body] : i64
+  %4 = phi [0, entry], [%10, body] : i64
+  %5 = gep %1, %4 : u8
+  %6 = load %5 : u8
+  %7 = shr %3, 1 : i64
+  %8 = cast %7 : i64 to u8
+  %9 = add %6, %8 : u8
+  store_ptr %5, %9 : u8
+  %10 = add %4, 1 : i64
+  %11 = lt %10, 8 : i64
+  branch %11, body, exit
+exit:
+  %12 = gep %1, %2 : u8
+  %13 = load %12 : u8
+  %14 = cast %13 : u8 to i64
+  return %14
+}")]
+    [out
+      (opt.opt-unroll-function
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (& input))]
+    [expected : (Array i64 8) (array 0 0 0 1 1 2 2 3)]
+    (test.assert-i64-eq
+      (opt-unroll-test-count-store-ptr-in-block
+        (& (opt.opt-function-blocks out))
+        (ir.compiler-ir-label "body__unroll_body"))
+      4
+      "two groups of four updates")
+    (for [i (iterator.range 0 8)]
+      (test.assert-i64-eq
+        (opt-promote-eval (& out) i)
+        (array-ref expected i)
+        "each update adds half the previous iteration's counter"))))
+
+;; Sum the previous counter and alternating 1, 2. The two rotating phis
+;; must also read the same snapshot as the previous-counter phi.
+(define (opt-unroll-test-rotation [bound : String] [exact? : bool]) : unit
+  (let
+    [input
+      (irt.func
+        (str_cat.str-cat
+          "function @carry() -> i64 vars 13 {
+entry:
+  %0 = alloc (Array u8 32)
+  %1 = addr_of %0
+  jump body
+body:
+  %2 = phi [0, entry], [%3, body] : i64
+  %3 = phi [0, entry], [%11, body] : i64
+  %4 = phi [1, entry], [%5, body] : i64
+  %5 = phi [2, entry], [%4, body] : i64
+  %6 = phi [0, entry], [%10, body] : i64
+  %7 = gep %1, %3 : u8
+  %8 = load %7 : u8
+  %9 = add %2, %4 : i64
+  %10 = add %6, %9 : i64
+  %11 = add %3, 1 : i64
+  %12 = lt %11, "
+          bound
+          " : i64
+  branch %12, body, exit
+exit:
+  return %10
+}"))]
+    [out
+      (opt.opt-unroll-function
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (& input))]
+    [blocks (opt.opt-function-blocks out)]
+    (test.assert-true
+      (opt.opt-verify-ok? (& (opt.opt-verify-function (& out))))
+      "counter and rotation remain valid SSA")
+    (if exact?
+      (test.assert-i64-eq
+        (opt-unroll-test-count-load-in-block
+          blocks
+          (ir.compiler-ir-label "body"))
+        8
+        "all eight exact copies, including the last with original destinations")
+      (test.assert-i64-eq
+        (opt-unroll-test-count-load-in-block
+          blocks
+          (ir.compiler-ir-label "body__unroll_body2"))
+        4
+        "sixteen copies, a four-copy cascade and one scalar trip"))
+    (test.assert-i64-eq
+      (opt-promote-eval (& out) 0)
+      (if exact?
+        (+ 21 12)
+        (+ 190 31))
+      "the final sum includes every carried value exactly once")))
+
+(test unroll-exact-previous-counter (opt-unroll-test-rotation "8" true))
+
+(test unroll-cascade-previous-counter (opt-unroll-test-rotation "21" false))
+
+(test
+  unroll-load-store-trip-groups
+  (let
+    [two-loads
+      (irt.func
+        "function @merge(a=%0:i64, b=%1:i64) -> i64 vars 10 {
+entry:
+  jump body
+body:
+  %2 = phi [0, entry], [%8, body] : i64
+  %3 = gep %0, %2 : u32
+  %4 = load %3 : u32
+  %5 = gep %1, %2 : u32
+  %6 = load %5 : u32
+  %7 = add %4, %6 : u32
+  store_ptr %3, %7 : u32
+  %8 = add %2, 1 : i64
+  %9 = lt %8, 16 : i64
+  branch %9, body, exit
+exit:
+  return %8
+}")]
+    [merge
+      (opt.opt-unroll-function
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (& two-loads))]
+    (test.assert-i64-eq
+      (opt-unroll-done-test-offset (& (opt.opt-function-blocks merge)))
+      1
+      "a second load keeps the two-copy group even at sixteen trips")
+    (opt-unroll-test-trip-group "0" "8" "1" 4)
+    (opt-unroll-test-trip-group "3" "15" "1" 6)
+    (opt-unroll-test-trip-group
+      "9223372036854775791"
+      "9223372036854775807"
+      "1"
+      8)
+    (opt-unroll-test-trip-group "0" "7" "1" 2)
+    (opt-unroll-test-trip-group "0" "17" "1" 2)
+    (opt-unroll-test-trip-group "0" "%0" "1" 2)
+    (opt-unroll-test-trip-group "-8" "8" "1" 2)
+    ;; Subtracting these endpoints without checking order would yield 16.
+    (opt-unroll-test-trip-group
+      "9223372036854775807"
+      "-9223372036854775793"
+      "1"
+      2)
+    (opt-unroll-test-trip-group "0" "2" "1" -1)
+    (opt-unroll-test-trip-group "0" "16" "2" -1)
+    (opt.opt-unroll-set-icache-scale! 4)
+    (opt-unroll-test-trip-group "0" "16" "1" 4)
+    (opt.opt-unroll-set-icache-scale! 0)))
 
 (define (opt-unroll-descending-test-body [mode : i64]) : ir.CompilerIrInstrSeq
   (opt-test-instrs
@@ -56273,6 +56753,14 @@ exit:
         [(AddC other-base other-value)
           (and (= base other-base) (= value other-value))]
         [_ false])]
+    [(Sum a b at)
+      (match right
+        [(Sum x y index) (and (= x a) (= y b) (= index at))]
+        [_ false])]
+    [(SumCast v)
+      (match right
+        [(SumCast w) (= v w)]
+        [_ false])]
     [(MulC base value index)
       (match right
         [(MulC other-base other-value other-index)
@@ -56282,7 +56770,8 @@ exit:
 (define (opt-affine-test-record-base? [rec : opt.OptAffineRec] [var : i64]) : bool
   (match rec
     [(No) false]
-    [(or (AddC base _) (MulC base _ _)) (= base var)]))
+    [(Sum a b _) (or (= a var) (= b var))]
+    [(or (AddC base _) (MulC base _ _) (SumCast base)) (= base var)]))
 
 (define (compiler-optimize-affine-env-reference-self-test) : i64
   (let
@@ -56305,6 +56794,8 @@ exit:
         [rec : opt.OptAffineRec
           (cond
             [(= (bit-and seed 7) 0) (No)]
+            [(= (bit-and seed 7) 3) (Sum base (% (shr seed 12) frame) step)]
+            [(= (bit-and seed 7) 5) (SumCast base)]
             [(= (bit-and seed 1) 0) (AddC base (- seed 1073741824))]
             [else (MulC base (- seed 1073741824) step)])]
         (match (opt.opt-affine-env-bind-def (& env) binds dst rec)
@@ -56516,6 +57007,304 @@ exit:
   (test.assert-true
     (= (compiler-optimize-affine-storage-integration-self-test) 42)
     "signed/unsigned wrapping, base redefinition and candidate-block isolation"))
+
+(define (opt-affine-sums [input : String]) : String
+  (irt.blocks-text
+    (opt.opt-affine-fold-blocks
+      16
+      (opt-test-addr-taken-blocks 16 (irt.blocks input)))))
+
+(test
+  affine-reuse-sum
+  (let
+    [expected : String
+      "entry:
+         %2 = add %0, %1 : i64
+         %3 = add 9223372036854775807, %0 : i64
+         %4 = sub %1, -1 : i64
+         %5 = div %2, %1 : i64
+         %6 = add %2, -9223372036854775808 : i64
+         %7 = add %6, %5 : i64
+         return %7"]
+    [folded : String
+      (opt-affine-sums
+        "entry:
+           %2 = add %0, %1 : i64
+           %3 = add 9223372036854775807, %0 : i64
+           %4 = sub %1, -1 : i64
+           %5 = div %2, %1 : i64
+           %6 = add %4, %3 : i64
+           %7 = add %6, %5 : i64
+           return %7")]
+    (test.assert-true
+      (string.eq folded (irt.blocks-text (irt.blocks expected)))
+      "commuted sums combine wrapping offsets without moving a trapping division")
+    (test.assert-true
+      (string.eq folded (opt-affine-sums (string.copy (& folded))))
+      "stable on a second pass"))
+  (test.assert-true
+    (string.eq
+      (opt-affine-sums
+        "entry:
+           %2 = add %1, %0 : u64
+           %3 = add %0, 9 : u64
+           %4 = add %1, %3 : u64
+           return %4")
+      (irt.blocks-text
+        (irt.blocks
+          "entry:
+             %2 = add %1, %0 : u64
+             %3 = add %0, 9 : u64
+             %4 = add %2, 9 : u64
+             return %4")))
+    "one offset and two variable adds qualify"))
+
+(test
+  affine-group-sums
+  (test.assert-true
+    (string.eq
+      (opt-affine-sums
+        "entry:
+           %3 = add %2, %0 : i64
+           %4 = add %1, %0 : i64
+           %5 = cast %4 : i64 to u64
+           %6 = add %2, 5 : i64
+           %7 = add %6, %0 : i64
+           %8 = add %7, %5 : i64
+           %9 = add %0, %8 : i64
+           %10 = cast %9 : i64 to u64
+           %11 = add %3, -9 : i64
+           %12 = add %10, %11 : i64
+           return %12")
+      (irt.blocks-text
+        (irt.blocks
+          "entry:
+             %3 = add %2, %0 : i64
+             %4 = add %0, %3 : i64
+             %5 = cast %4 : i64 to u64
+             %6 = add %4, 5 : i64
+             %7 = add %4, -9 : i64
+             %8 = add %1, %6 : i64
+             %9 = add %0, %8 : i64
+             %10 = cast %9 : i64 to u64
+             %11 = add %3, -9 : i64
+             %12 = add %8, %7 : i64
+             return %12")))
+    "two consumers share the sum through bit-preserving casts and both offsets precede the first use"))
+
+(define (opt-affine-sums-unchanged [input : (& str)]) : unit
+  (test.assert-true
+    (string.eq
+      (opt-affine-sums (string.copy input))
+      (irt.blocks-text (irt.blocks (string.copy input))))
+    (string.copy input)))
+
+(test
+  affine-group-sums-refusals
+  (let
+    [tails
+      (array
+        "%13 = add %12, %4 : i64"
+        "%13 = add %12, %5 : i64"
+        "%13 = add %12, %6 : i64"
+        "%13 = add %12, %7 : i64"
+        "%13 = add %12, %9 : i64"
+        "%13 = add %12, %10 : i64"
+        "%13 = add %12, %11 : i64"
+        "%13 = addr_of %4"
+        "%13 = addr_of %5"
+        "%13 = addr_of %6"
+        "%13 = addr_of %7"
+        "%13 = addr_of %9"
+        "%13 = addr_of %10"
+        "%13 = addr_of %11")]
+    (for [i (iterator.range 0 (array-length tails))]
+      (let
+        [input
+          (str_cat.str-cat
+            "entry:
+               %3 = add %2, %0 : i64
+               %4 = add %1, %0 : i64
+               %5 = cast %4 : i64 to u64
+               %6 = add %2, 5 : i64
+               %7 = add %3, 5 : i64
+               %8 = add %7, %5 : i64
+               %9 = add %0, %8 : i64
+               %10 = cast %9 : i64 to u64
+               %11 = add %3, -9 : i64
+               %12 = add %10, %11 : i64\n"
+            (string.copy (& (array-ref tails i)))
+            "\nreturn %13")]
+        (opt-affine-sums-unchanged input))))
+  (let
+    [between
+      (array
+        "%13 = call observe(%8) : unit"
+        "%0 = mov 37 : i64"
+        "%3 = mov 37 : i64"
+        "%4 = mov 37 : i64"
+        "%5 = mov 37 : u64"
+        "%7 = mov 37 : i64"
+        "%8 = mov 37 : i64")]
+    (for [i (iterator.range 0 (array-length between))]
+      (let
+        [input
+          (str_cat.str-cat
+            "entry:
+               %3 = add %2, %0 : i64
+               %4 = add %1, %0 : i64
+               %5 = cast %4 : i64 to u64
+               %6 = add %2, 5 : i64
+               %7 = add %3, 5 : i64
+               %8 = add %7, %5 : i64\n"
+            (string.copy (& (array-ref between i)))
+            "\n%9 = add %0, %8 : i64
+               %10 = cast %9 : i64 to u64
+               %11 = add %3, -9 : i64
+               %12 = add %10, %11 : i64
+               return %12")]
+        (opt-affine-sums-unchanged input)))))
+
+(test
+  affine-reuse-sum-refusals
+  (let
+    [cases
+      (array
+        ;; Independent x+y and z+k stay parallel without a second consumer.
+        "entry:
+           %3 = add %2, %0 : i64
+           %4 = add %1, %0 : i64
+           %6 = add %3, 5 : i64
+           %7 = add %4, %6 : i64
+           return %7"
+        "entry:
+           %3 = add %2, %0 : i64
+           %4 = add %1, %0 : i64
+           %5 = cast %4 : i64 to u64
+           %6 = add %3, 5 : i64
+           %7 = add %6, %5 : i64
+           return %7"
+        "entry:
+           %3 = add %2, %0 : i64
+           %4 = add %1, %0 : i64
+           %6 = add %2, 5 : i64
+           %7 = add %3, 5 : i64
+           %8 = add %7, %4 : i64
+           return %8"
+        ;; A spare slot alone is insufficient if the two sums don't share x.
+        "entry:
+           %3 = add %2, %0 : i64
+           %4 = add %1, %0 : i64
+           %6 = add %2, 5 : i64
+           %7 = add %3, 5 : i64
+           %8 = add %7, %4 : i64
+           %9 = add %2, %8 : i64
+           %11 = add %3, -9 : i64
+           %12 = add %9, %11 : i64
+           return %12"
+        "entry:
+           %3 = add %2, %0 : i64
+           %4 = add %1, %0 : i64
+           %5 = cast %4 : i64 to u64
+           %4 = add %2, %0 : i64
+           %6 = add %2, 5 : i64
+           %7 = add %3, 5 : i64
+           %8 = add %7, %5 : i64
+           %9 = add %0, %8 : i64
+           %11 = add %3, -9 : i64
+           %12 = add %9, %11 : i64
+           return %12"
+        "entry:
+           %3 = add %2, %0 : i64
+           %4 = add %1, %0 : i64
+           %5 = cast %4 : i64 to u32
+           %6 = add %2, 5 : i64
+           %7 = add %3, 5 : i64
+           %8 = add %7, %5 : i64
+           %9 = add %0, %8 : i64
+           %11 = add %3, -9 : i64
+           %12 = add %9, %11 : i64
+           return %12"
+        "entry:
+           %2 = add %0, %1 : i64
+           %5 = call observe(%2) : unit
+           %3 = add %0, 9 : i64
+           %4 = add %3, %1 : i64
+           return %4"
+        "entry:
+           %4 = add %1, %0 : i64
+           %3 = add %2, %0 : i64
+           %6 = add %2, 5 : i64
+           %7 = add %3, 5 : i64
+           %8 = add %7, %4 : i64
+           %9 = add %0, %8 : i64
+           %11 = add %3, -9 : i64
+           %12 = add %9, %11 : i64
+           return %12"
+        "entry:
+           %3 = add %2, %0 : i64
+           %4 = add %1, %0 : i64
+           %1 = mov 33 : i64
+           %6 = add %2, 5 : i64
+           %7 = add %3, 5 : i64
+           %8 = add %7, %4 : i64
+           %9 = add %0, %8 : i64
+           %11 = add %3, -9 : i64
+           %12 = add %9, %11 : i64
+           return %12"
+        "entry:
+             %2 = add %0, %1 : i64
+             %3 = add %0, 9 : i64
+             %1 = mov 17 : i64
+             %4 = add %3, %1 : i64
+             return %4"
+        "entry:
+             %2 = add %0, %1 : i64
+             %3 = add %0, 9 : i64
+             %5 = addr_of %1
+             store_ptr %5, 23 : i64
+             %4 = add %3, %1 : i64
+             return %4"
+        "entry:
+             %2 = add %0, %1 : i64
+             %3 = add %0, 9 : i64
+             %5 = addr_of %2
+             store_ptr %5, 23 : i64
+             %4 = add %3, %1 : i64
+             return %4"
+        "entry:
+             %2 = add %0, %1 : i64
+             %3 = add %0, 9 : i32
+           %5 = add %1, 21 : i64
+           %6 = add %0, 11 : i64
+             %4 = add %3, %1 : i64
+             return %4"
+        "entry:
+           %2 = add %0, %1 : i64
+             %3 = add %0, 9 : i64
+           %5 = add %1, 21 : i64
+             %4 = add %3, %1 : f64
+             return %4"
+        "entry:
+           %2 = add %0, %1 : (Ptr u8)
+           %3 = add %0, 9 : i64
+           %5 = add %1, 21 : i64
+           %4 = add %3, %1 : i64
+           return %4"
+        "entry:
+             branch %7, left, right
+           left:
+             %2 = add %0, %1 : i64
+             %8 = add %1, 1 : i64
+             %9 = add %2, %8 : i64
+             return %9
+           right:
+             %3 = add %0, 9 : i64
+             %4 = add %3, %1 : i64
+             %5 = add %4, %0 : i64
+             return %5")]
+    (for [i (iterator.range 0 (array-length cases))]
+      (opt-affine-sums-unchanged (& (array-ref cases i))))))
 
 (define (compiler-optimize-affine-self-test) : i64
   (let
@@ -97145,6 +97934,10 @@ i0.cont:
   (match value
     [(Var id) (array-ref vars id)]
     [(I64 literal) literal]
+    [(Bool b)
+      (if b
+        1
+        0)]
     [_ -1]))
 
 (define (opt-promote-elem-size [ty : (& ty ast.AstType)]) : i64
@@ -97155,6 +97948,7 @@ i0.cont:
 
 (define (opt-promote-mask [ty : (& ty ast.AstType)] [value : i64]) : i64
   (match ty
+    [(U8) (bit-and value 255)]
     [(U32) (bit-and value 4294967295)]
     [_ value]))
 
@@ -97218,7 +98012,7 @@ i0.cont:
                             (opt-promote-mask
                               ty
                               (opt-promote-value (& vars) value)))]
-                        [(Mov dst value ty)
+                        [(or (Mov dst value ty) (Cast dst value _ ty))
                           (set!
                             (array-ref vars dst)
                             (opt-promote-mask
@@ -97234,8 +98028,14 @@ i0.cont:
                                 ty
                                 (match op
                                   [(Add) (+ a b)]
+                                  [(Sub) (- a b)]
                                   [(Mul) (* a b)]
+                                  [(ShrI64) (shr a b)]
                                   [(BitAnd) (bit-and a b)]
+                                  [(Gt)
+                                    (if (> a b)
+                                      1
+                                      0)]
                                   [(Lt)
                                     (if (< a b)
                                       1
@@ -99942,140 +100742,106 @@ i0.cont:
       "-O2 pre-cleanup keeps 262144-instr program floor")))
 
 (test
+  opt-const-global-pack-words
+  (match (irt.program
+    "global @width : i64 = 12
+     global @stored : i64 = 12
+     global @taken : i64 = 12
+     global @wide : i64 = 17179869184
+     global @startup : i64 = runtime-init@init
+     global @narrow : i8 = 255
+     function @views(data=%0:u64, len=%1:i64) -> i64 vars 9 {
+     entry:
+       %2 = pack [%0, @width] : (& r (Slice i64))
+       %3 = pack [%0, %1] : (&mut r (Slice i64))
+       %4 = pack [@stored, @taken] : (Tuple i64 i64)
+       %5 = pack [@wide, @startup] : (Tuple i64 i64)
+       %6 = pack [@narrow, @width] : (Tuple i8 i64)
+       %7 = word %3, 1 : i64
+       bounds_check @width, %7 message \"short\"
+       %8 = word %2, 1 : i64
+       return %8
+     }
+     function @init() -> i64 vars 1 {
+     entry:
+       store @stored, 1 : i64
+       %0 = pack [&@taken, @width] : (Tuple (Ptr i64) i64)
+       return 2
+     }")
+    [(Program globals functions _ _)
+      (let
+        [table (opt-test-const-divisors globals (& functions))]
+        [blocks
+          (opt.opt-function-blocks
+            (ir.compiler-ir-function-seq-borrow (& functions) 0))]
+        [text
+          (irt.blocks-text (opt-const-divisor-rewrite-blocks table (& blocks)))]
+        (test.assert-true
+          (and
+            (string.contains (& text) "pack [%0, 12] : (& r (Slice i64))")
+            (string.contains (& text) "pack [-1, 12] : (Tuple i8 i64)"))
+          "O2 substitutes normalized integer globals in typed Pack words")
+        (test.assert-true
+          (and
+            (string.contains (& text) "pack [@stored, @taken]")
+            (string.contains (& text) "pack [@wide, @startup]"))
+          "stores, escaped addresses, wide powers and runtime initializers stay symbolic")
+        (test.assert-true
+          (and
+            (string.contains (& text) "pack [%0, %1] : (&mut r (Slice i64))")
+            (string.contains (& text) "bounds_check 12, %7"))
+          "a known index still needs the other view's runtime length"))]))
+
+(test
   opt-os-const-global-subst-extended-instrs
-  ;; Extended const-global substitution (Pack, Call, TailCall, Return, Select,
-  ;; Phi) fires under size-opt? = true with narrow-type normalization and leaves
-  ;; size-opt? = false (-O2) untouched.
   (let
-    [g-const : i64 (opt-test-symbol "cg_ext_const")]
-    [g-narrow : i64 (opt-test-symbol "cg_ext_narrow")]
-    [g-mut : i64 (opt-test-symbol "cg_ext_mut")]
-    [f-callee : i64 (opt-test-symbol "cg_ext_callee")]
-    [table : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 8)]
+    [blocks
+      (irt.blocks
+        "entry:
+           %10 = pack [@cg_ext_const, @cg_ext_mut] : (Tuple i64 i64)
+           %11 = call cg_ext_callee(@cg_ext_const, @cg_ext_mut) : i64
+           %12 = select true, @cg_ext_narrow, @cg_ext_mut lanes 0 : i8
+           %13 = phi [@cg_ext_narrow, entry], [@cg_ext_mut, join] : i8
+           tailcall cg_ext_callee(@cg_ext_const) : i64
+         join:
+           return @cg_ext_const")]
+    [table (opt_i64_i64_map.with-capacity 8)]
     (opt_i64_i64_map.insert-ref!
       (&mut table)
-      (ir.compiler-ir-symbol-id g-const)
+      (ir.compiler-ir-symbol-id (opt-test-symbol "cg_ext_const"))
       42)
     (opt_i64_i64_map.insert-ref!
       (&mut table)
-      (ir.compiler-ir-symbol-id g-narrow)
+      (ir.compiler-ir-symbol-id (opt-test-symbol "cg_ext_narrow"))
       255)
     (let
-      [lbl-entry : i64 (ir.compiler-ir-label "entry")]
-      [lbl-join : i64 (ir.compiler-ir-label "join")]
-      [pack-slots : (__tl_dyn-array ir.CompilerIrValue)
-        (__tl_make-array ir.CompilerIrValue 2)]
-      [phi-slots : (__tl_dyn-array ir.CompilerIrPhiInput)
-        (__tl_make-array ir.CompilerIrPhiInput 2)]
-      (set! (array-ref pack-slots 0) (Global g-const))
-      (set! (array-ref pack-slots 1) (Global g-mut))
-      (set!
-        (array-ref phi-slots 0)
-        (ir.CompilerIrPhiInput (Global g-narrow) lbl-entry))
-      (set!
-        (array-ref phi-slots 1)
-        (ir.CompilerIrPhiInput (Global g-mut) lbl-join))
-      (let
-        [blocks : ir.CompilerIrBlockList
-          (ir.compiler-ir-blocks
-            (ir.CompilerIrBlock.Block
-              lbl-entry
-              (opt-test-instrs
-                (ir.CompilerIrInstr.Pack
-                  10
-                  (ir.CompilerIrValueSeq pack-slots 2)
-                  (I64))
-                (ir.CompilerIrInstr.Call
-                  11
-                  f-callee
-                  (ir.compiler-ir-call-args-two (Global g-const) (Global g-mut))
-                  (I64))
-                (ir.CompilerIrInstr.Select
-                  (box
-                    (ir.CompilerIrInstrSelectPayload
-                      12
-                      (Bool true)
-                      (Global g-narrow)
-                      (Global g-mut)
-                      0
-                      (I8))))
-                (ir.CompilerIrInstr.Phi
-                  13
-                  (ir.CompilerIrPhiInputSeq phi-slots 0 2)
-                  (I8))
-                (ir.CompilerIrInstr.TailCall
-                  f-callee
-                  (One (Global g-const))
-                  (I64))))
-            (ir.CompilerIrBlock.Block
-              lbl-join
-              (opt-test-instrs
-                (ir.CompilerIrInstr.Return (Some (Global g-const))))))]
-        [ret-i64 : ast.AstType (I64)]
-        [os-blocks : ir.CompilerIrBlockList
+      [os-str
+        (irt.blocks-text
           (opt.opt-const-divisor-rewrite-blocks-for-size
             (& table)
             true
-            (& ret-i64)
-            (& blocks))]
-        [o2-blocks : ir.CompilerIrBlockList
-          (opt.opt-const-divisor-rewrite-blocks-for-size
-            (& table)
-            false
-            (& ret-i64)
-            (& blocks))]
-        [os-str : String
-          (opt-test-render-func
-            (&
-              (ir.CompilerIrFunction.Function
-                (opt-test-symbol "cg_ext_os")
-                (ir.compiler-ir-param-seq-empty)
-                (I64)
-                16
-                os-blocks
-                Ordinary
-                false)))]
-        [o2-str : String
-          (opt-test-render-func
-            (&
-              (ir.CompilerIrFunction.Function
-                (opt-test-symbol "cg_ext_o2")
-                (ir.compiler-ir-param-seq-empty)
-                (I64)
-                16
-                o2-blocks
-                Ordinary
-                false)))]
-        (test.assert-true
-          (string.contains (& os-str) "pack [42, @cg_ext_mut]")
-          "size-opt substitutes const global in Pack and keeps mutable global")
-        (test.assert-true
-          (string.contains (& os-str) "call cg_ext_callee(42, @cg_ext_mut)")
-          "size-opt substitutes const global in Call args")
-        (test.assert-true
-          (string.contains
-            (& os-str)
-            "select true, -1, @cg_ext_mut lanes 0 : i8")
-          "size-opt substitutes and normalizes const global in narrow Select")
-        (test.assert-true
-          (string.contains
-            (& os-str)
-            "phi [-1, entry], [@cg_ext_mut, join] : i8")
-          "size-opt substitutes and normalizes const global in narrow Phi")
-        (test.assert-true
-          (string.contains (& os-str) "tailcall cg_ext_callee(42)")
-          "size-opt substitutes const global in TailCall args")
-        (test.assert-true
-          (string.contains (& os-str) "return 42")
-          "size-opt substitutes const global in Return")
-        (test.assert-true
-          (and
-            (string.contains (& o2-str) "pack [@cg_ext_const, @cg_ext_mut]")
-            (string.contains
-              (& o2-str)
-              "call cg_ext_callee(@cg_ext_const, @cg_ext_mut)")
-            (string.contains (& o2-str) "return @cg_ext_const"))
-          "non-size-opt (-O2) leaves Pack/Call/Return globals untouched")))))
+            (& (ast.AstType.I64))
+            (& blocks)))]
+      [o2-str
+        (irt.blocks-text (opt-const-divisor-rewrite-blocks table (& blocks)))]
+      [input (irt.blocks-text blocks)]
+      (test.assert-owned-string-eq
+        os-str
+        (irt.blocks-text
+          (irt.blocks
+            "entry:
+               %10 = pack [42, @cg_ext_mut] : (Tuple i64 i64)
+               %11 = call cg_ext_callee(42, @cg_ext_mut) : i64
+               %12 = select true, -1, @cg_ext_mut lanes 0 : i8
+               %13 = phi [-1, entry], [@cg_ext_mut, join] : i8
+               tailcall cg_ext_callee(42) : i64
+             join:
+               return 42"))
+        "size-opt substitutes and normalizes Pack, Call, Select, Phi, TailCall and Return operands")
+      (test.assert-owned-string-eq
+        o2-str
+        (string.replace input "pack [@cg_ext_const," "pack [42,")
+        "only Pack changes among these instructions at O2"))))
 
 (test
   opt-os-const-global-narrow-cast-normalization
@@ -103029,6 +103795,7 @@ i0.cont:
   [context : (& opt.OptCfgContext)]
   [verified? : bool]
   [func : (& ir.CompilerIrFunction)]) : opt.OptFunctionRewriteResult
+  (opt.opt-function-addr-taken-invalidate!)
   (opt.opt-bool-branch-chain-function-with-context-result-cached
     type-segment-bases
     context

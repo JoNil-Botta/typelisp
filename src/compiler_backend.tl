@@ -8563,7 +8563,7 @@
             target
             convention
             name
-            (be_state.compiler-backend-state-library-object?
+            (be_state.compiler-backend-state-external-runtime?
               program-index.backend-state)
             instr-diag)
             [(Ok inline-asm)
@@ -29287,6 +29287,15 @@ tl_shared_object_init:
         (& collections.references)
         externs
         emit-entry)]
+    [runtime-member? : bool
+      (be_state.compiler-backend-state-select-runtime-member!
+        program-index.backend-state
+        (and
+          emit-entry
+          target-policy.linux
+          (not (or crt-entry target-policy.shared-object))
+          (runtime_common.compiler-backend-runtime-default?
+            (& runtime-features))))]
     (begin
       (cfg
         compile-profile
@@ -29342,6 +29351,7 @@ tl_shared_object_init:
             uses-f32-neg
             globals-buf
             emit-entry
+            runtime-member?
             crt-entry)]
         [prefix-buf : text_buf.TextBuf
           (text_buf.append
@@ -29498,7 +29508,7 @@ tl_shared_object_init:
                               (str_cat.str-cat
                                 (be_scalar.compiler-backend-copy-thunk-text
                                   program-index)
-                                (if emit-entry
+                                (if (and emit-entry (not runtime-member?))
                                   (be_data.compiler-backend-runtime-functions-for-target
                                     target
                                     runtime-features
@@ -30568,7 +30578,8 @@ tl_shared_object_init:
                   backend-state)
                 (compiler-backend-fold-mir-functions!
                   backend-state
-                  (& export-hashes))
+                  (& export-hashes)
+                  (be_state.compiler-backend-target-elf? target))
                 (cond
                   [(be_state.compiler-backend-state-emission-target-policy
                     backend-state).shared-object
@@ -30753,12 +30764,24 @@ tl_shared_object_init:
 ;; every complete native link without debug info, -O1 included.
 (define (compiler-backend-fold-mir-functions!
   [backend-state : be_state.CompilerBackendState]
-  [export-hashes : (& (__tl_dyn-array i64))]) : unit
+  [export-hashes : (& (__tl_dyn-array i64))]
+  [elf? : bool]) : unit
   (when
     (be_state.compiler-backend-state-closed-link? backend-state)
-    (mir_shrink.fold-identical-functions!
-      (be_state.compiler-backend-state-mir-data-sink-address backend-state)
-      export-hashes)))
+    (let
+      [sink
+        (be_state.compiler-backend-state-mir-data-sink-address backend-state)]
+      (mir_shrink.fold-identical-functions! sink export-hashes)
+      (when
+        (and
+          elf?
+          (be_state.compiler-backend-state-closed-executable? backend-state)
+          (be_state.compiler-backend-state-scalar-registers-enabled?
+            backend-state)
+          (not
+            (be_state.compiler-backend-state-optimize-for-size? backend-state)))
+        (mir_shrink.outline-runs! sink)
+        (mir_shrink.merge-tails! sink false)))))
 
 (define (compiler-backend-fold-closed-image
   [backend-state : be_state.CompilerBackendState]
@@ -30827,11 +30850,12 @@ tl_shared_object_init:
             (&mut compiler-backend-cold-outline-ends)
             (& mir-roots))))]
     ;; Typed MIR functions share identical tails as the ELF size-mode text
-    ;; does below; at -O2 the extra jumps cost more than the bytes they save.
+    ;; does below. At -O2, warm tails have a higher threshold.
     (when
       (and opt-size? (not coff?))
       (mir_shrink.merge-tails!
-        (be_state.compiler-backend-state-mir-data-sink-address backend-state)))
+        (be_state.compiler-backend-state-mir-data-sink-address backend-state)
+        true))
     (cond
       [cold-outline?
         (let

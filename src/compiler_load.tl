@@ -1723,15 +1723,6 @@
             (tli_hydrate.tli-multi-hydrated-archive-paths (& holder.multi))
             (__tl_make-array String 0)))))))
 
-(define (compiler-load-session-state-tli-archive-path
-  [state : (& CompilerLoadSessionState)]) : String
-  (let
-    [paths : (__tl_dyn-array String)
-      (compiler-load-session-state-tli-archive-paths state)]
-    (if (> (array-length paths) 0)
-      (string.copy (& (array-ref paths (- (array-length paths) 1))))
-      "")))
-
 (define (compiler-load-session-state-tli-stdlib-hydrated?
   [state : (& CompilerLoadSessionState)]) : bool
   (let
@@ -2015,20 +2006,6 @@
   (compiler-load-tli-addr-has-module?
     (array-ref state.tli-catalog-ptr 0)
     module-name))
-
-(define (compiler-load-session-state-tli-module-path
-  [state : (& CompilerLoadSessionState)]
-  [module-name : (& str)]) : String
-  (compiler-load-tli-addr-module-path
-    (array-ref state.tli-catalog-ptr 0)
-    module-name))
-
-(define (compiler-load-session-state-tli-contains-path?
-  [state : (& CompilerLoadSessionState)]
-  [path : (& str)]) : bool
-  (compiler-load-tli-addr-contains-path?
-    (array-ref state.tli-catalog-ptr 0)
-    path))
 
 (define compiler-load-tli-hydration-error-prefix : String
   "compiler-load: TLI hydration failed: ")
@@ -5040,18 +5017,6 @@
           path
           (& (compiler-load-embedded-stdlib-provenance-path (& logical)))))]
     [(CompilerLoadNoPath) result]))
-
-(define (compiler-load-stamp-verified-stdlib-disk-result
-  [load-state : (& CompilerLoadSessionState)]
-  [result : ResultCompilerLoadWithPaths]
-  [path : (& str)]
-  [verified-suffix : (& CompilerLoadMaybePath)]) : ResultCompilerLoadWithPaths
-  (compiler-load-stamp-verified-stdlib-disk-result-id
-    load-state
-    result
-    (compiler-load-source-path-id path)
-    path
-    verified-suffix))
 
 ;: Record that the stdlib module SUFFIX, interned as SUFFIX-ID, was read from
 ;: DISK-PATH. Every stdlib module resolution notes its module here, so the
@@ -8276,16 +8241,6 @@
               to-provenance-id
               prov-id))))
       out)))
-
-(define (compiler-load-stamp-paths-provenance
-  [paths : ast.AstDeclPathList]
-  [from-provenance-id : i64]
-  [to-provenance-id : i64]) : ast.AstDeclPathList
-  (compiler-load-stamp-paths-provenance-ids
-    paths
-    from-provenance-id
-    from-provenance-id
-    to-provenance-id))
 
 (define (compiler-load-stamp-seen-provenance-ids
   [seen : sym_i64_env.SymI64Env]
@@ -16307,135 +16262,6 @@
     false
     pools))
 
-(define (compiler-load-package-hex-digit [n : i64]) : String
-  (cond
-    [(= n 0) "0"]
-    [(= n 1) "1"]
-    [(= n 2) "2"]
-    [(= n 3) "3"]
-    [(= n 4) "4"]
-    [(= n 5) "5"]
-    [(= n 6) "6"]
-    [(= n 7) "7"]
-    [(= n 8) "8"]
-    [(= n 9) "9"]
-    [(= n 10) "a"]
-    [(= n 11) "b"]
-    [(= n 12) "c"]
-    [(= n 13) "d"]
-    [(= n 14) "e"]
-    [else "f"]))
-
-(define (compiler-load-package-hex-byte [n : i64]) : String
-  (str_cat.str-cat
-    (compiler-load-package-hex-digit (/ n 16))
-    (compiler-load-package-hex-digit (% n 16))))
-
-(define (compiler-load-package-symbol-char
-  [text : (& text str)]
-  [idx : i64]
-  [c : char]) : String
-  (cond
-    [(or
-        (and (>= c 'A') (<= c 'Z'))
-        (and (>= c 'a') (<= c 'z'))
-        (and (>= c '0') (<= c '9'))
-        (= c '_'))
-      (string.substring text idx 1)]
-    [(= c '-') "_"]
-    [(= c '?') "_question"]
-    [(= c '!') "_bang"]
-    [(= c '+') "_plus"]
-    [(= c '*') "_star"]
-    [(= c '/') "_slash"]
-    [(= c '=') "_eq"]
-    [(= c '<') "_lt"]
-    [(= c '>') "_gt"]
-    [(= c ':') "_colon"]
-    [else
-      (str_cat.str-cat
-        "_u"
-        (compiler-load-package-hex-byte (compiler-load-char-code-at text idx)))]))
-
-(define (compiler-load-package-asm-safe-symbol [name : (& str)]) : String
-  (let
-    [i : i64 0]
-    [n : i64 (string.string-length name)]
-    [out : String ""]
-    [emitted : bool false]
-    [pending-separator : bool false]
-    (while (< i n)
-      (if (compiler-load-package-tl-extension-at? name i)
-        (+= i 3)
-        (let
-          [c : char (string.string-ref name i)]
-          (if (compiler-load-package-symbol-separator? c)
-            (begin
-              (if emitted
-                (set! pending-separator true)
-                unit)
-              (+= i 1))
-            (begin
-              (when
-                pending-separator
-                (set! out (str_cat.str-cat out "_" ""))
-                (set! pending-separator false))
-              (set!
-                out
-                (str_cat.str-cat
-                  out
-                  (compiler-load-package-symbol-char name i c)
-                  ""))
-              (set! emitted true)
-              (+= i 1))))))
-    out))
-
-(define (compiler-load-package-symbol-separator? [c : char]) : bool
-  (or (= c '/') (= c '\\') (= c ':') (= c '.')))
-
-(define (compiler-load-package-tl-extension-at?
-  [name : (& name str)]
-  [idx : i64]) : bool
-  (let
-    [n : i64 (string.string-length name)]
-    [after : i64 (+ idx 3)]
-    (and
-      (<= after n)
-      (= (string.string-ref name idx) '.')
-      (= (string.string-ref name (+ idx 1)) 't')
-      (= (string.string-ref name (+ idx 2)) 'l')
-      (or
-        (= after n)
-        (compiler-load-package-symbol-separator? (string.string-ref name after))))))
-
-(define (compiler-load-package-module-key [module : String] [name : String]) : String
-  (if (= (string.string-length module) 0)
-    name
-    (str_cat.str-cat module "/" name)))
-
-(define (compiler-load-package-module-id-normalized
-  [entry-path : (& str)]
-  [decl-path : String]) : String
-  (let
-    [decl-path : String (compiler-load-canonical-stdlib-path decl-path)]
-    [base : String (compiler-load-dirname entry-path)]
-    [base-len : i64 (string.string-length base)]
-    [decl-len : i64 (string.string-length decl-path)]
-    (if (and (> base-len 0) (compiler-load-string-prefix-at? decl-path base 0))
-      (string.substring decl-path base-len (- decl-len base-len))
-      decl-path)))
-
-(define (compiler-load-package-module-logical-name-normalized
-  [entry-path : String]
-  [decl-path : String]
-  [source-name : String]) : String
-  (if (and (string.eq decl-path entry-path) (string.eq source-name "main"))
-    "main"
-    (str_cat.str-cat
-      (compiler-load-package-module-id-normalized (& entry-path) decl-path)
-      "::"
-      source-name)))
-
 (define (compiler-load-package-entry-main-normalized?
   [entry-path : String]
   [decl-path : String]
@@ -16693,24 +16519,6 @@
         [owned-id : i64 (ci.intern-generated-canonical-name owned)]
         (load_i64_i64_map.insert-ref! cache path-id owned-id)
         owned-id)]))
-
-(define (compiler-load-param-type-list [params : (& ast.AstParamList)]) : ast.AstTypeList
-  (let
-    [out : ast.AstTypeList
-      (ast.ast-type-list-with-capacity (ast.ast-param-list-len params))]
-    (compiler-load-param-type-list-into params 0 (&mut out))
-    out))
-
-(define (compiler-load-param-type-list-into
-  [params : (& params ast.AstParamList)]
-  [index : i64]
-  [out : (&mut out ast.AstTypeList)]) : unit
-  (unless
-    (>= index (ast.ast-param-list-len params))
-    (match (ast.ast-param-list-get params index (ast.ast-param-fallback))
-      [(Param _ ty _)
-        (ast.ast-type-list-push out (ast.ast-node-pool-reader-type-push (& ty)))])
-    (compiler-load-param-type-list-into params (+ index 1) out)))
 
 (define (compiler-load-package-tlci-path
   [profile : pkg_profile.PackageProfile]

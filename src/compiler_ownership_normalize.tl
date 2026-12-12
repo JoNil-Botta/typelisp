@@ -1765,7 +1765,6 @@
   (operation NormalizeOperation)
   (children (__tl_dyn-array typed.TypedOccurrenceId))
   (result-place i64)
-  (operands (__tl_dyn-array i64))
   ;; The occurrence's typed type record (its lifetime names).
   (typed i64)
   ;; Its source expression, -1 for a generated one.
@@ -2479,7 +2478,6 @@
           header.operation
           children
           -1
-          (normalize-no-i64s)
           header.type.handle.index
           header.expression)))))
 
@@ -3526,41 +3524,27 @@
       (+ 1 (array-length node.children))
       (+ 1 (array-length node.children))
       0))
-  ;; One operand per child, after any the node already has (a leaf keeps
-  ;; its operands).
-  (when
-    (> (array-length node.children) 0)
-    (let
-      [child : i64 0]
-      [held : i64 (array-length node.operands)]
-      [operands : (__tl_dyn-array i64)
-        (__tl_make-array i64 (+ held (array-length node.children)))]
-      (while (< child held)
-        (set! (array-ref operands child) (array-ref node.operands child))
-        (set! child (+ child 1)))
-      (set! child 0)
-      (while (< child (array-length node.children))
-        (let
-          [slot : i64 (array-ref node.children child).handle.index]
-          [index : i64
-            (if (and (>= slot 0) (< slot (array-length state.retained-at)))
-              (- (array-ref state.retained-at slot) 1)
-              -1)]
-          (unless
-            (if (< index 0)
-              false
-              (typed.typed-handle-equal?
-                (& (array-ref state.nodes index).handle)
-                (& (array-ref node.children child).handle)))
-            (return
-              (Err
-                (normalize-err-structural
-                  "ownership normalization: missing selected operand"))))
-          (set!
-            (array-ref operands (+ held child))
-            (array-ref state.nodes index).result-place)
-          (set! child (+ child 1))))
-      (set! node.operands operands)))
+  ;; Every child must already be retained under its exact handle.
+  (let
+    [child : i64 0]
+    (while (< child (array-length node.children))
+      (let
+        [slot : i64 (array-ref node.children child).handle.index]
+        [index : i64
+          (if (and (>= slot 0) (< slot (array-length state.retained-at)))
+            (- (array-ref state.retained-at slot) 1)
+            -1)]
+        (unless
+          (if (< index 0)
+            false
+            (typed.typed-handle-equal?
+              (& (array-ref state.nodes index).handle)
+              (& (array-ref node.children child).handle)))
+          (return
+            (Err
+              (normalize-err-structural
+                "ownership normalization: missing selected operand"))))
+        (set! child (+ child 1)))))
   (set! node.result-place result-place)
   ;; The first node retained for an occurrence is the one its parent uses.
   (let
@@ -9563,7 +9547,6 @@
         [_ NormalizeOperation.Sequence])
       children
       -1
-      (normalize-no-i64s)
       node.typed
       node.expression)))
 
@@ -18465,270 +18448,6 @@
          (own.OwnershipTerminator.ReturnOwned _))
       true]
     [_ false]))
-
-;; --- Parameter storage facts for lowering (#7901, #8449) -------------------
-;;
-;; A by-value aggregate parameter arrives as the address of its caller's
-;; storage; lowering gives a parameter private callee storage only when the
-;; body may write that storage in place (`tc-body-param-write-fact`). The
-;; certified body answers it: a write is a `set!` or `replace!` of a place, or
-;; a `(&mut place)` borrow (every store form and two-phase mutable argument
-;; borrows its receiver so), whose root local shares storage with the
-;; parameter. Lowering may elide the copy that initializes or assigns a local
-;; from another binder's non-primitive place, so such locals join the source's
-;; storage class; a pattern binder may be a view of its scrutinee, so it joins
-;; every parameter's class; a raw address (`ptr-addr-of`) escapes the graph, so
-;; it makes every parameter written. The answer over-approximates: a spurious
-;; write only costs a copy.
-;; The names of the parameters whose storage `body` may write, or the single
-;; entry -1 for every parameter.
-(define (ownership-normalized-written-parameters
-  [output : (& output OwnershipNormalizedBody)]) : (__tl_dyn-array i64)
-  (let
-    [locals : i64 (array-length output.body.locals)]
-    [classes : (__tl_dyn-array i64) (__tl_make-array i64 locals)]
-    [written : (__tl_dyn-array bool) (__tl_make-array bool locals)]
-    [by-handle : (__tl_dyn-array i64)
-      (normalize-handle-table (& output.nodes) false)]
-    [by-binder : (__tl_dyn-array i64)
-      (normalize-handle-table (& output.binders) true)]
-    [all : bool false]
-    [index : i64 0]
-    [names : (__tl_dyn-array i64) (normalize-no-i64s)]
-    (while (< index locals)
-      (set! (array-ref classes index) index)
-      (set! index (+ index 1)))
-    (set! index 0)
-    (while (< index (array-length output.nodes))
-      (let
-        [node : (& output NormalizeNode) (& (array-ref output.nodes index))]
-        (match (& node.operation)
-          [(NormalizeOperation.Primitive (typed.TypedPrimitive.PtrAddrOf))
-            (set! all true)]
-          [(or (NormalizeOperation.AssignPlace)
-               (NormalizeOperation.ReplacePlace)
-               (NormalizeOperation.Borrow true))
-            (let
-              [target : i64 (normalize-operand-local (& output.body) node 0)]
-              (when
-                (>= target 0)
-                (set! (array-ref written target) true)
-                (normalize-storage-alias!
-                  output
-                  (& by-handle)
-                  (& by-binder)
-                  node
-                  1
-                  target
-                  (&mut classes))))]
-          [(NormalizeOperation.Initialize binder)
-            (let
-              [target : i64
-                (normalize-binder-local output (& by-binder) (& binder.handle))]
-              (when
-                (>= target 0)
-                (normalize-storage-alias!
-                  output
-                  (& by-handle)
-                  (& by-binder)
-                  node
-                  0
-                  target
-                  (&mut classes))))]
-          [(NormalizeOperation.Pattern (NormalizePattern.Bind binder))
-            (let
-              [target : i64
-                (normalize-binder-local output (& by-binder) (& binder.handle))]
-              [at : i64 0]
-              (when
-                (>= target 0)
-                (while (< at (array-length output.binders))
-                  (when
-                    (array-ref output.binders at).parameter?
-                    (let
-                      [parameter : i64
-                        (normalize-place-local
-                          (& output.body)
-                          (array-ref output.binders at).place)]
-                      (when
-                        (>= parameter 0)
-                        (normalize-class-union! (&mut classes) target parameter))))
-                  (set! at (+ at 1)))))]
-          [_ unit]))
-      (set! index (+ index 1)))
-    (if all
-      (normalize-push! names -1)
-      (let
-        [class-written : (__tl_dyn-array bool) (__tl_make-array bool locals)]
-        [at : i64 0]
-        (while (< at locals)
-          (when
-            (array-ref written at)
-            (set!
-              (array-ref class-written (normalize-class-find (&mut classes) at))
-              true))
-          (set! at (+ at 1)))
-        (set! at 0)
-        (while (< at (array-length output.binders))
-          (let
-            [binder : (& output NormalizeBinder)
-              (& (array-ref output.binders at))]
-            (when
-              binder.parameter?
-              (let
-                [local : i64
-                  (normalize-place-local (& output.body) binder.place)]
-                (when
-                  (and
-                    (>= local 0)
-                    (array-ref
-                      class-written
-                      (normalize-class-find (&mut classes) local)))
-                  (normalize-push! names binder.name)))))
-          (set! at (+ at 1)))))
-    names))
-
-;; `node`'s value operand `slot`, when it reads another binder's
-;; non-primitive place (a place read or a whole binder read), joins `target`'s
-;; storage class: lowering may let the destination alias it.
-(define (normalize-storage-alias!
-  [output : (& output OwnershipNormalizedBody)]
-  [by-handle : (& by-handle (__tl_dyn-array i64))]
-  [by-binder : (& by-binder (__tl_dyn-array i64))]
-  [node : (& node NormalizeNode)]
-  [slot : i64]
-  [target : i64]
-  [classes : (&mut classes (__tl_dyn-array i64))]) : unit
-  (when
-    (< slot (array-length node.children))
-    (let
-      [handle : i64 (array-ref node.children slot).handle.index]
-      [value : i64
-        (if (and (>= handle 0) (< handle (array-length by-handle)))
-          (array-ref by-handle handle)
-          -1)]
-      (when
-        (and
-          (>= value 0)
-          (>= (array-ref output.nodes value).type normalize-first-value-type))
-        (let
-          [source : i64
-            (match (& (array-ref output.nodes value).operation)
-              [(NormalizeOperation.TakePlace)
-                (normalize-operand-local
-                  (& output.body)
-                  (& (array-ref output.nodes value))
-                  0)]
-              [(NormalizeOperation.Read binder)
-                (normalize-binder-local output by-binder (& binder.handle))]
-              [_ -1])]
-          (when (>= source 0) (normalize-class-union! classes target source)))))))
-
-;; Index table by `.handle.index` (-1 where absent); `first?` keeps the first
-;; matching entry, otherwise the last.
-(defmacro (normalize-handle-table [items : Expr] [first? : Expr]) : Expr
-  `(let
-    [limit : i64 0]
-    [index : i64 0]
-    (while (< index (array-length ,items))
-      (when
-        (>= (array-ref ,items index).handle.index limit)
-        (set! limit (+ (array-ref ,items index).handle.index 1)))
-      (set! index (+ index 1)))
-    (let
-      [table : (__tl_dyn-array i64) (normalize-filled-i64s limit -1)]
-      (if ,first?
-        (begin
-          (set! index (array-length ,items))
-          (while (> index 0)
-            (set! index (- index 1))
-            (when
-              (>= (array-ref ,items index).handle.index 0)
-              (set!
-                (array-ref table (array-ref ,items index).handle.index)
-                index))))
-        (begin
-          (set! index 0)
-          (while (< index (array-length ,items))
-            (when
-              (>= (array-ref ,items index).handle.index 0)
-              (set!
-                (array-ref table (array-ref ,items index).handle.index)
-                index))
-            (set! index (+ index 1)))))
-      table)))
-
-;; The root local of `node`'s operand `slot`, or -1.
-(define (normalize-operand-local
-  [body : (& body own.OwnershipBody)]
-  [node : (& node NormalizeNode)]
-  [slot : i64]) : i64
-  (if (< slot (array-length node.operands))
-    (normalize-place-local body (array-ref node.operands slot))
-    -1))
-
-(define (normalize-place-local
-  [body : (& body own.OwnershipBody)]
-  [place : i64]) : i64
-  (if (and (>= place 0) (< place (array-length body.places)))
-    (array-ref body.places place).local.index
-    -1))
-
-;; The root local of the binder with this handle, or -1.
-(define (normalize-binder-local
-  [output : (& output OwnershipNormalizedBody)]
-  [by-binder : (& by-binder (__tl_dyn-array i64))]
-  [handle : (& handle typed.TypedHandle)]) : i64
-  (let
-    [slot : i64
-      (if (and (>= handle.index 0) (< handle.index (array-length by-binder)))
-        (array-ref by-binder handle.index)
-        -1)]
-    [index : i64 0]
-    [found : i64 -1]
-    ;; Equal handles share an index, so only a binder at this one can match;
-    ;; the first such binder answers when it matches with a local.
-    (when (< slot 0) (return -1))
-    (when
-      (typed.typed-handle-equal?
-        (& (array-ref output.binders slot).handle)
-        handle)
-      (set!
-        found
-        (normalize-place-local
-          (& output.body)
-          (array-ref output.binders slot).place)))
-    (while (and (< found 0) (< index (array-length output.binders)))
-      (when
-        (typed.typed-handle-equal?
-          (& (array-ref output.binders index).handle)
-          handle)
-        (set!
-          found
-          (normalize-place-local
-            (& output.body)
-            (array-ref output.binders index).place)))
-      (set! index (+ index 1)))
-    found))
-
-(define (normalize-class-find
-  [classes : (&mut classes (__tl_dyn-array i64))]
-  [local : i64]) : i64
-  (let
-    [at : i64 local]
-    (while (!= (array-ref classes at) at)
-      (set! (array-ref classes at) (array-ref classes (array-ref classes at)))
-      (set! at (array-ref classes at)))
-    at))
-
-(define (normalize-class-union!
-  [classes : (&mut classes (__tl_dyn-array i64))]
-  [left : i64]
-  [right : i64]) : unit
-  (let
-    [a : i64 (normalize-class-find classes left)]
-    [b : i64 (normalize-class-find classes right)]
-    (when (!= a b) (set! (array-ref classes a) b))))
 
 ;; The arena lender lane (#9256 G1): the lenders of a body with a committed
 ;; lender site, the places that may hold each, and the lenders each use

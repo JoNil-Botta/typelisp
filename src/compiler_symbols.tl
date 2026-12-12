@@ -2336,34 +2336,6 @@
     importer-module
     alias))
 
-;; Publish an unaliased import of an already-present module (a generated-import
-;; marker) the way a whole-program alias rebuild would: every declaration the
-;; target owns gains its alias under the importer's key (#10634).
-(define (compiler-symbols-replay-module-import
-  [symbols : CompilerSymbols]
-  [target-module-id : i64]
-  [importer-module-id : i64]) : CompilerSymbols
-  (let
-    [decls : (__tl_dyn-array ast.AstDecl) (compiler-symbols-decls (& symbols))]
-    [count : i64 (compiler-symbols-decl-count (& symbols))]
-    [cur-symbols : CompilerSymbols symbols]
-    (for [index (iterator.range 0 count)]
-      (when
-        (=
-          (compiler-symbols-owner-module-id-at-index-or
-            (& cur-symbols)
-            index
-            -1)
-          target-module-id)
-        (set!
-          cur-symbols
-          (compiler-symbols-add-decl-alias-in-module
-            cur-symbols
-            importer-module-id
-            (& (array-ref decls index))
-            index))))
-    cur-symbols))
-
 ;; Replay a retained module import over just the appended handles. Bare
 ;; cleanup is handle-specific, so it cannot erase a different provider's
 ;; selected binding. Wildcard aliases are installed after bare cleanup.

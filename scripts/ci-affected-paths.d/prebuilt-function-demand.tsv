@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/cli/public-prebuilt-function-demand.cases	stage2-public-tool-cli-transcripts-4	@corpus	Paired prebuilt and source projection, import replay and diagnostics.

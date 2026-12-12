@@ -4281,6 +4281,7 @@
             compile-startup-profile
             (startup_profile.compiler-startup-profile-mark-user-entry-start!)
             unit)
+          (compiler_load.compiler-load-plan-entry-projection! load-state)
           (match (compiler_load.compiler-load-entry-file-with-paths-and-roots-cfg-with-pools
             load-state
             input-path

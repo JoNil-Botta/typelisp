@@ -1,0 +1,93 @@
+# Only executable compilation projects ordinary functions. Exercise the
+# installed interface and the source fallback through that driver.
+do none
+target -
+opt 0 1 2 s
+
+case prebuilt-spmd-transitive-call
+file loop.tl
+(import stdlib.math as m)
+(define (main) : i64
+  (let [out : (Array i64 4) (make-array i64 4)]
+    (foreach ([i : i64 0 4])
+      (set! (array-ref out i) (m.i64-abs (- i 42))))
+    (array-ref out 0)))
+end-file
+step prebuilt
+run run "{{dir}}/loop.tl" --opt-level {{opt}}
+exit 42
+stderr empty
+step source
+run run "{{dir}}/loop.tl" --no-prebuilt-stdlib --opt-level {{opt}}
+exit 42
+stderr empty
+
+case prebuilt-generated-spmd-transitive-call
+file generated.tl
+(import stdlib.math as m)
+(defmacro (loop [f : Expr]) : Expr
+  `(foreach ([i : i64 0 4]) (begin (,f i) unit)))
+(define (main) : i64 (loop m.i64-abs) 42)
+end-file
+step prebuilt
+run run "{{dir}}/generated.tl" --opt-level {{opt}}
+exit 42
+stderr empty
+step source
+run run "{{dir}}/generated.tl" --no-prebuilt-stdlib --opt-level {{opt}}
+exit 42
+stderr empty
+
+case prebuilt-spmd-transitive-rejection
+file unsupported.tl
+(import stdlib.math as m)
+(define (main) : i64
+  (foreach ([i : i64 0 4]) (begin (m.f64-mul-add (cast i : f64) 2.0 1.0) unit))
+  42)
+end-file
+step prebuilt
+run compile "{{dir}}/unsupported.tl" --opt-level {{opt}} -o "{{dir}}/loop.s"
+exit 1
+stderr contains error[E0214]
+stderr not-contains E0201
+step source
+run compile "{{dir}}/unsupported.tl" --no-prebuilt-stdlib --opt-level {{opt}} -o "{{dir}}/source.s"
+exit 1
+stderr contains error[E0214]
+stderr not-contains E0201
+
+# The unused archive extern must participate in validation before linking.
+# Source compilation has no such extern.
+case prebuilt-unused-extern-export-collision
+file export.tl
+(import stdlib.io)
+(define (foo) (:export-symbol "_tl_stdlib_io_stdlib_io_arg_count") : i64 7)
+(define (main) : i64 (foo))
+end-file
+step prebuilt
+run compile "{{dir}}/export.tl" --opt-level {{opt}} -o "{{dir}}/export.s"
+exit 1
+stderr contains error[E0720]
+stderr contains extern symbol collides with emitted symbol _tl_stdlib_io_stdlib_io_arg_count
+step source
+run run "{{dir}}/export.tl" --no-prebuilt-stdlib --opt-level {{opt}}
+exit 7
+stderr empty
+
+case prebuilt-qualified-spelling-tie
+file spelling.tl
+(import stdlib.math as m)
+(define (main) : i64 (m.f34-exp 0.0) 42)
+end-file
+step prebuilt
+run compile "{{dir}}/spelling.tl" --opt-level {{opt}} -o "{{dir}}/spelling.s"
+exit 1
+stderr contains error[E0201]
+stderr contains did you mean m.f32-exp?
+stderr not-contains m.f64-exp
+step source
+run compile "{{dir}}/spelling.tl" --no-prebuilt-stdlib --opt-level {{opt}} -o "{{dir}}/source.s"
+exit 1
+stderr contains error[E0201]
+stderr contains did you mean m.f32-exp?
+stderr not-contains m.f64-exp

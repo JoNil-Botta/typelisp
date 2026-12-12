@@ -1,0 +1,151 @@
+# Exercise the executable driver on the installed interface and the same
+# source modules. In particular a plain reference need not expand a macro.
+do none
+target -
+opt -
+
+case prebuilt-qualified-function-value
+file value.tl
+(import stdlib.string as s)
+
+(define (main) : i64
+  (let [f s.string-length] (+ 40 (f "xx"))))
+end-file
+step prebuilt-asm
+run compile "{{dir}}/value.tl" --opt-level 1 -o "{{dir}}/value.s"
+stderr empty
+in file {{dir}}/value.s
+contains .extern _tl_stdlib_string_stdlib_string_string_length
+not-contains .globl _tl_stdlib_string_stdlib_string_string_length
+step source-asm
+run compile "{{dir}}/value.tl" --opt-level 1 --no-prebuilt-stdlib -o "{{dir}}/source.s"
+stderr empty
+in file {{dir}}/source.s
+contains .globl _tl_stdlib_string_stdlib_string_string_length
+step prebuilt
+run build "{{dir}}/value.tl" --opt-level 1 -o "{{dir}}/value{{exe}}"
+stderr empty
+exec "{{dir}}/value{{exe}}"
+exit 42
+step source
+run build "{{dir}}/value.tl" --opt-level 1 --no-prebuilt-stdlib -o "{{dir}}/source{{exe}}"
+stderr empty
+exec "{{dir}}/source{{exe}}"
+exit 42
+
+case prebuilt-qualified-unsafe-call
+file unsafe.tl
+(import stdlib.io as console)
+
+(define (readlen [p : (Ptr u8)]) : i64
+  (console.c-string-length p))
+
+(define (main) : i64 42)
+end-file
+step prebuilt
+run compile "{{dir}}/unsafe.tl" -o "{{dir}}/unsafe.s"
+exit 1
+stderr contains console/c-string-length requires unsafe context
+stderr contains unsafe.tl:4:3
+step source
+run compile "{{dir}}/unsafe.tl" --no-prebuilt-stdlib -o "{{dir}}/source.s"
+exit 1
+stderr contains console/c-string-length requires unsafe context
+stderr contains unsafe.tl:4:3
+
+case prebuilt-selected-unsafe-call
+file renamed.tl
+(import stdlib.io.c-string-length as readlen)
+(define (test [p : (Ptr u8)]) : i64 (readlen p))
+(define (main) : i64 42)
+end-file
+step prebuilt
+run compile "{{dir}}/renamed.tl" --opt-level 0 -o "{{dir}}/renamed.s"
+exit 1
+stderr contains readlen requires unsafe context
+step source
+run compile "{{dir}}/renamed.tl" --opt-level 0 --no-prebuilt-stdlib -o "{{dir}}/source.s"
+exit 1
+stderr contains readlen requires unsafe context
+
+case prebuilt-qualified-spelling-after-expansion
+file spelling.tl
+(import stdlib.io as console)
+
+(define (main) : i64
+  (console.print "ok\n")
+  (console.c-string-lengt))
+end-file
+step prebuilt
+run compile "{{dir}}/spelling.tl" --opt-level 2 -o "{{dir}}/spelling.s"
+exit 1
+stderr contains did you mean console.c-string-length?
+step source
+run compile "{{dir}}/spelling.tl" --opt-level 2 --no-prebuilt-stdlib -o "{{dir}}/source.s"
+exit 1
+stderr contains did you mean console.c-string-length?
+
+case prebuilt-qualified-function-field-error
+file field.tl
+(import stdlib.io)
+(define (main) : i64 io.arg-count.nope)
+end-file
+step prebuilt
+run compile "{{dir}}/field.tl" --opt-level s -o "{{dir}}/field.s"
+exit 1
+stderr contains field projection .nope requires struct
+step source
+run compile "{{dir}}/field.tl" --opt-level s --no-prebuilt-stdlib -o "{{dir}}/source.s"
+exit 1
+stderr contains field projection .nope requires struct
+
+case prebuilt-late-unqualified-unsafe-call
+file late.tl
+(import stdlib.io)
+(defmacro (generated [_key : String]) : Module
+  `(begin
+     (module generated.reader)
+     (import stdlib.io.*)
+     (define (readlen [p : (Ptr u8)]) : i64
+       (c-string-length p))))
+(import (generated "reader") as reader)
+(define (main) : i64 42)
+end-file
+step prebuilt
+run compile "{{dir}}/late.tl" -o "{{dir}}/late.s"
+exit 1
+stderr contains c-string-length requires unsafe context
+step source
+run compile "{{dir}}/late.tl" --no-prebuilt-stdlib -o "{{dir}}/source.s"
+exit 1
+stderr contains c-string-length requires unsafe context
+
+case prebuilt-late-ambiguous-import-order
+file ambiguous.tl
+(defmacro (provider [_key : String]) : Module
+  `(begin
+     (module generated.provider)
+     (define (answer) : i64 42)))
+(defmacro (other [_key : String]) : Module
+  `(begin
+     (module generated.other)
+     (define (answer) : i64 23)))
+(import (provider "p") as first)
+(import (other "q") as second)
+(defmacro (user [_key : String]) : Module
+  `(begin
+     (module generated.user)
+     (import (provider "p"))
+     (import (other "q"))
+     (define (invoke) : i64 (answer))))
+(import (user "u") as use)
+(define (main) : i64 (use.invoke))
+end-file
+step prebuilt
+run compile "{{dir}}/ambiguous.tl" -o "{{dir}}/ambiguous.s"
+exit 1
+stderr contains ambiguous unqualified import for value answer between modules generated.provider and generated.other
+step source
+run compile "{{dir}}/ambiguous.tl" --no-prebuilt-stdlib -o "{{dir}}/source.s"
+exit 1
+stderr contains ambiguous unqualified import for value answer between modules generated.provider and generated.other

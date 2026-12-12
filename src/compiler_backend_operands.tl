@@ -4197,7 +4197,7 @@
       (if (< name-id 0)
         -1
         (backend_i64_i64_map.get-value-or
-          (& tables.extern-signatures)
+          (& tables.extern-references)
           name-id
           -1))]
     (if (< slot 0)
@@ -4207,22 +4207,15 @@
 (define (compiler-backend-index-extern-reference-slot
   [index : be_state.CompilerBackendProgramIndex]
   [name : i64]) : backend_i64_i64_map.Lookup
-  (let
-    [tables : (& index be_state.CompilerBackendProgramTables)
-      (be_state.compiler-backend-program-tables index)]
-    [name-id : i64 (compiler_ir_types.compiler-ir-symbol-id name)]
-    [logical-slot : i64
-      (if (< name-id 0)
-        -1
-        (backend_i64_i64_map.get-value-or
-          (& tables.extern-references)
-          name-id
-          -1))]
-    (if (>= logical-slot 0)
-      (LookupFound logical-slot)
-      (match (backend_i64_i64_map.get (& tables.extern-link-references) name-id)
-        [(LookupFound slot) (LookupFound slot)]
-        [(LookupMissing) (LookupMissing)]))))
+  (match (compiler-backend-index-extern-signature-slot index name)
+    [(LookupFound slot) (LookupFound slot)]
+    [(LookupMissing)
+      (let
+        [tables : (& index be_state.CompilerBackendProgramTables)
+          (be_state.compiler-backend-program-tables index)]
+        (backend_i64_i64_map.get
+          (& tables.extern-link-references)
+          (compiler_ir_types.compiler-ir-symbol-id name)))]))
 
 (define (compiler-backend-index-extern-call-info
   [index : be_state.CompilerBackendProgramIndex]

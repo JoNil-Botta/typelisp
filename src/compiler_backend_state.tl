@@ -2383,13 +2383,13 @@
   ;; return-storage function, which returns that argument as `u64` on every
   ;; path, or -1.
   (function-leading-sret (__tl_dyn-array i64))
-  (extern-signatures backend_i64_i64_map.Map)
   (extern-signature-values (__tl_dyn-array CompilerBackendMaybeSignature))
   ;; Extern call classification, packed by extern slot: bit 0 is C ABI,
   ;; bit 1 has aggregate parameters, and the remaining bits encode the
-  ;; C-varargs fixed-parameter count plus one. The reference index maps both
-  ;; source names and link symbols to this same slot.
+  ;; C-varargs fixed-parameter count plus one.
   (extern-call-infos (__tl_dyn-array i64))
+  ;; Signatures and link targets share the resolved declaration slot.
+  ;; Raw linker symbols remain a separate fallback for references.
   (extern-references backend_i64_i64_map.Map)
   (extern-link-references backend_i64_i64_map.Map)
   (extern-link-symbols (__tl_dyn-array i64))

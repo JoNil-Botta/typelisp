@@ -45373,7 +45373,7 @@ entry:
     [tables : (& index be_state.CompilerBackendProgramTables)
       (be_state.compiler-backend-program-tables index)]
     [slot : i64
-      (backend_i64_i64_map.get-value-or (& tables.extern-signatures) name-id -1)]
+      (backend_i64_i64_map.get-value-or (& tables.extern-references) name-id -1)]
     (if (>= slot 0)
       (owned_view.compiler-owned-element-view
         (& tables.extern-signature-values)
@@ -45402,7 +45402,7 @@ entry:
   (let
     [tables : (& index be_state.CompilerBackendProgramTables)
       (be_state.compiler-backend-program-tables index)]
-    (match (backend_i64_i64_map.get (& tables.extern-signatures) name-id)
+    (match (backend_i64_i64_map.get (& tables.extern-references) name-id)
       [(LookupFound slot) (array-ref tables.extern-provided slot)]
       [(LookupMissing) false])))
 

@@ -1,0 +1,4 @@
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+qualified_extern_left_first|all|0,1,2|tests/integration/qualified_extern/left_first.tl|42|-|-|left.tl right.tl benchmarks/indirect_callee_snapshot/baseline.c|stage-stdlib
+qualified_extern_right_first|all|0,1,2|tests/integration/qualified_extern/right_first.tl|42|-|-|right.tl left.tl benchmarks/indirect_callee_snapshot/baseline.c|stage-stdlib
+qualified_extern_bare|all|0,1,2|tests/integration/qualified_extern/bare.tl|42|-|-|right.tl benchmarks/indirect_callee_snapshot/baseline.c|stage-stdlib

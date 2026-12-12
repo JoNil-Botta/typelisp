@@ -1082,6 +1082,12 @@
     (unsafe
       (deref (mir-data-sink-ptr (MirDataSinkHandle address))).abort-kinds)))
 
+(define (mir-data-sink-abort-count [address : i64]) : i64
+  (if (= address 0)
+    0
+    (unsafe
+      (deref (mir-data-sink-ptr (MirDataSinkHandle address))).fn-rows.len)))
+
 ;; Every symbol the committed MIR functions of the sink at `address` (0: no
 ;; sink) reference: explicit roots for closed-executable runtime pruning.
 (define (mir-data-sink-fn-syms-at [address : i64]) : mir_strings.Vec

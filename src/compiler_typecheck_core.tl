@@ -130,10 +130,9 @@
   ;; Only top-env signatures that still contain Var/VarArgs can change after
   ;; an additive splice. Explicit layers fuse that shrinking candidate-name
   ;; list into the tail of `unsafe-flags`: [flags x capacity, live count,
-  ;; names x capacity, resolution stamp]. The existing `ids` map recovers each
-  ;; value slot. This avoids a separate candidate-name array in the hot cache
-  ;; record. The stamp is the tc-top-env-resolution-generation at which the
-  ;; candidates were last re-resolved (0: never).
+  ;; names and optional leaf lists/offsets x capacity, resolution stamp].
+  ;; The existing `ids` map recovers each value slot. The stamp is the
+  ;; tc-top-env-resolution-generation of the last scan (0: never).
   (unsafe-flags (__tl_dyn-array i64))
   (shadow-flags (__tl_dyn-array i64))
   (scan-through bool)
@@ -141642,6 +141641,71 @@
         (macro-decl-type-resolution-relevant? decl)
         (macro-decls-type-resolution-relevant? rest))]))
 
+;; The spare words between the candidate names and the resolution stamp
+;; hold ordered Var names, never lookup results. An offset of zero keeps the
+;; recursive test for explicit lifetime arguments or an overfull layer.
+(define (tc-top-env-collect-leaves!
+  [state : TcTypeResolutionCacheState]
+  [words : (&mut (__tl_dyn-array i64))]
+  [limit : i64]
+  [cursor : (&mut i64)]
+  [ty : ast.AstType]) : unit
+  (match ty
+    [(Var name)
+      (if (< (deref cursor) limit)
+        (begin
+          (set! (array-ref words (deref cursor)) name)
+          (set! (deref cursor) (+ (deref cursor) 1)))
+        (set! (deref cursor) -1))]
+    [(VarArgs _ _) (set! (deref cursor) -1)]
+    [_
+      (ast.ast-type-for-each-child
+        ty
+        ast.ty-node-pool-segment-bases
+        tc-top-env-collect-child-leaves!
+        state
+        words
+        limit
+        cursor)]))
+
+(define (tc-top-env-collect-child-leaves!
+  [state : TcTypeResolutionCacheState]
+  [words : (&mut (__tl_dyn-array i64))]
+  [limit : i64]
+  [cursor : (&mut i64)]
+  [id : i64]) : unit
+  ;; Skip concrete subtrees just as the resolver does, including shared DAGs.
+  (when
+    (and
+      (>= (deref cursor) 0)
+      (tc-type-needs-resolution-id-for-state? state id))
+    (tc-top-env-collect-leaves! state words limit cursor (ast.ty-node-get id))))
+
+(define (tc-top-env-record-leaves!
+  [state : TcTypeResolutionCacheState]
+  [words : (&mut (__tl_dyn-array i64))]
+  [start : i64]
+  [limit : i64]
+  [ty : ast.AstType]) : i64
+  (let
+    [cursor : i64 (+ start 1)]
+    (tc-top-env-collect-leaves! state words limit (&mut cursor) ty)
+    (if (> cursor (+ start 1))
+      (begin
+        (set! (array-ref words start) cursor)
+        start)
+      0)))
+
+(define (tc-top-env-leaves-unchanged?
+  [ctx : TcContext]
+  [words : (& (__tl_dyn-array i64))]
+  [start : i64]) : bool
+  (for [i (iterator.range (+ start 1) (array-ref words start))]
+    (unless
+      (tc-type-rebuild-resolves-to-itself? ctx (Var (array-ref words i)))
+      (return false)))
+  true)
+
 ;; A splice updates symbols before it updates the type env. Final
 ;; nominal/scalar bindings cannot change; only signatures that still contain
 ;; Var/VarArgs nodes are candidates. Every cache records that candidate set at
@@ -141653,6 +141717,7 @@
 ;; re-resolved at every splice before it.
 (define (tc-top-env-reresolve-cache-node!
   [ctx : TcContext]
+  [env : (& TcTypeEnv)]
   [cache-ptr : (Ptr TcTypeEnvCache)]) : i64
   (let
     [cache : TcTypeEnvCache
@@ -141670,83 +141735,157 @@
     [read-index : i64 0]
     [write-index : i64 0]
     (when (= (array-ref sidecar stamp-slot) generation) (return count))
-    (while (< read-index count)
-      (let
-        [name-id : i64 (array-ref sidecar (+ capacity 1 read-index))]
-        [value-slot : i64 (tc_i64_i64_map.get-value-or (& ids) name-id -1)]
-        (if (and (>= value-slot 0) (< value-slot (array-length values)))
-          (let
-            [before : ast.AstType
-              (tc-global-array-element-shared-view values value-slot)]
-            (if (tc-type-needs-resolution-for-context? ctx (& before))
-              (let
-                [binding-ctx : TcContext
-                  (if (tc-name-qualified-id?
-                    (tc-context-structural-session ctx)
-                    name-id)
-                    (let
-                      [module-id : i64 (tc-qualified-name-module-id name-id)]
-                      (if (>= module-id 0)
-                        (tc-context-with-module-id
-                          ctx
-                          (tc-env-key-name-text module-id)
-                          module-id)
-                        ctx))
-                    (tc-context-with-module-id
-                      ctx
-                      ""
-                      cbi.compiler-builtin-id-fix-empty))]
-                ;; Nearly every candidate is still waiting for a later
-                ;; import or splice: each of its names fails the lookup
-                ;; again, so resolving it would rebuild the type it already
-                ;; is. Ask that cheaper question first; such an entry stays a
-                ;; candidate exactly as an unchanged re-resolution keeps it.
-                (if (tc-type-resolves-to-itself? binding-ctx before)
-                  (begin
-                    (cfg
-                      compile-profile
-                      (compiler-tc-macro-profile-metric-add!
-                        (tc-context-macro-state ctx)
-                        tc-profile-splice-env-reresolve-candidates
-                        1))
-                    (set!
-                      (array-ref sidecar (+ capacity 1 write-index))
+    (when
+      (= count 0)
+      (set! (array-ref sidecar stamp-slot) generation)
+      (return 0))
+    ;; Names and offsets compact toward opposite ends of the candidate
+    ;; space. The leaf lists between them stay put. Each starts with its
+    ;; exclusive end so a changed signature can reuse its own space.
+    (let
+      [revision-slot : i64 (- stamp-slot 1)]
+      [last-offset : i64 (- revision-slot 1)]
+      [limit : i64 (- revision-slot count)]
+      [cursor : i64 (+ capacity 1 count)]
+      [owner : TcTypeResolutionCacheState
+        (tc-type-env-type-resolution-cache-state (deref env))]
+      [state : TcTypeResolutionCacheState
+        (tc-job-state-type-resolution-cache (tc-context-job-state ctx))]
+      [pools : ast.AstNodePoolContext (tc-context-type-resolution-pools ctx)]
+      [revision : i64 (ast.ast-node-pool-context-type-live-revision (& pools))]
+      ;; Only the shape survives a splice. A pool switch or truncation
+      ;; changes its process-unique revision. Derive the binding module on
+      ;; every scan and use the full leaf key for every resolution decision.
+      [enabled : bool
+        (and
+          (< cursor limit)
+          (= state.address owner.address)
+          (> revision 0)
+          (= revision (ast.ast-node-pool-reader-type-live-revision))
+          (=
+            (ast.ast-node-pool-context-type-segment-bases pools)
+            ast.ty-node-pool-segment-bases))]
+      [replay : bool
+        (and enabled (= (array-ref sidecar revision-slot) revision))]
+      ;; Replay skips the recursive predicate that normally binds the job's
+      ;; cache. The next layer classifies new signatures using that binding.
+      (when
+        replay
+        (tc-type-resolution-cache-bind!
+          state
+          revision
+          ast.ty-node-pool-segment-bases))
+      (while (< read-index count)
+        (let
+          [name-id : i64 (array-ref sidecar (+ capacity 1 read-index))]
+          [plan : i64
+            (if replay
+              (array-ref sidecar (- last-offset read-index))
+              0)]
+          [value-slot : i64 (tc_i64_i64_map.get-value-or (& ids) name-id -1)]
+          (if (and (>= value-slot 0) (< value-slot (array-length values)))
+            (let
+              [before : ast.AstType
+                (tc-global-array-element-shared-view values value-slot)]
+              (if (or
+                (> plan 0)
+                (tc-type-needs-resolution-for-context? ctx (& before)))
+                (let
+                  [binding-ctx : TcContext
+                    (if (tc-name-qualified-id?
+                      (tc-context-structural-session ctx)
                       name-id)
-                    (set! write-index (+ write-index 1)))
-                  (let
-                    [after : ast.AstType
-                      (tc-resolve-type-ref binding-ctx (& before))]
-                    (begin
-                      (cfg
-                        compile-profile
-                        (compiler-tc-macro-profile-metric-add!
-                          (tc-context-macro-state ctx)
-                          tc-profile-splice-env-reresolve-candidates
-                          1))
-                      (if (ast.ast-type-eq? before after)
-                        unit
-                        (begin
+                      (let
+                        [module-id : i64 (tc-qualified-name-module-id name-id)]
+                        (if (>= module-id 0)
+                          (tc-context-with-module-id
+                            ctx
+                            (tc-env-key-name-text module-id)
+                            module-id)
+                          ctx))
+                      (tc-context-with-module-id
+                        ctx
+                        ""
+                        cbi.compiler-builtin-id-fix-empty))]
+                  ;; Probe in order and rebuild at the first changed leaf.
+                  [same : bool
+                    (if (> plan 0)
+                      (tc-top-env-leaves-unchanged?
+                        binding-ctx
+                        (& sidecar)
+                        plan)
+                      (tc-type-resolves-to-itself? binding-ctx before))]
+                  [keep : bool
+                    (or
+                      same
+                      (let
+                        [after : ast.AstType
+                          (tc-resolve-type-ref binding-ctx (& before))]
+                        (unless
+                          (ast.ast-type-eq? before after)
                           (set! (array-ref values value-slot) after)
                           (cfg
                             compile-profile
                             (compiler-tc-macro-profile-metric-add!
                               (tc-context-macro-state ctx)
                               tc-profile-splice-env-reresolve-updates
-                              1))))
-                      (when
-                        (tc-type-needs-resolution-for-context? ctx (& after))
-                        (set!
-                          (array-ref sidecar (+ capacity 1 write-index))
-                          name-id)
-                        (set! write-index (+ write-index 1)))))))
-              unit))
-          (io.panic
-            (str_cat.str-cat
-              "typecheck: top-env resolution slot out of bounds: "
-              (string.int->string value-slot)
-              " / "
-              (string.int->string (array-length values)))))
-        (set! read-index (+ read-index 1))))
+                              1)))
+                        (tc-type-needs-resolution-for-context? ctx (& after))))]
+                  (cfg
+                    compile-profile
+                    (compiler-tc-macro-profile-metric-add!
+                      (tc-context-macro-state ctx)
+                      tc-profile-splice-env-reresolve-candidates
+                      1))
+                  (when
+                    keep
+                    (when
+                      enabled
+                      (cond
+                        [(not replay)
+                          (set!
+                            plan
+                            (tc-top-env-record-leaves!
+                              state
+                              (&mut sidecar)
+                              cursor
+                              limit
+                              (array-ref values value-slot)))
+                          (when
+                            (> plan 0)
+                            (set! cursor (array-ref sidecar plan)))]
+                        [(and (not same) (> plan 0))
+                          (let
+                            [end : i64 (array-ref sidecar plan)]
+                            (set!
+                              plan
+                              (tc-top-env-record-leaves!
+                                state
+                                (&mut sidecar)
+                                plan
+                                end
+                                (array-ref values value-slot))))]
+                        [else unit])
+                      (set!
+                        (array-ref sidecar (- last-offset write-index))
+                        plan))
+                    (set!
+                      (array-ref sidecar (+ capacity 1 write-index))
+                      name-id)
+                    (+= write-index 1)))
+                unit))
+            (io.panic
+              (str_cat.str-cat
+                "typecheck: top-env resolution slot out of bounds: "
+                (string.int->string value-slot)
+                " / "
+                (string.int->string (array-length values)))))
+          (set! read-index (+ read-index 1))))
+      (set!
+        (array-ref sidecar revision-slot)
+        (if enabled
+          revision
+          0)))
     (set! (array-ref sidecar capacity) write-index)
     (set! (array-ref sidecar stamp-slot) generation)
     write-index))
@@ -141784,7 +141923,7 @@
               [cache : TcTypeEnvCache
                 (unsafe
                   (ptr-read (ptr-cast cache-ptr : (Ptr TcTypeEnvCache))))]
-              (tc-top-env-reresolve-cache-node! ctx cache-ptr)
+              (tc-top-env-reresolve-cache-node! ctx (& env) cache-ptr)
               (if cache.partial
                 (set! head cache.below)
                 (set! done true)))])))))

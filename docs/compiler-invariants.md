@@ -1242,9 +1242,14 @@ it out, as the parser's literal AST nodes do (`reader.sp-text-copy`).
 Canonical and ReSpan records expose their full logical node IDs and four i32
 coordinates. Physical slots use 16 bytes: both complete i32 IDs occupy one
 word; the other holds the signed start line, two u12 columns and line deltas
-0–254. Other coordinates use tag 255 and an exact logical record in the table's
-owning arena. Accessors decode by value; packed and overflow pointers never
-escape. Logical setters own their input while synchronous private byte writers
+0–254. Other coordinates and rows with intermediate views use tag 255
+and an exact logical record in the table's owning arena. The high bits of
+that escape word count the intermediate spans in a flat, table-owned buffer.
+Only the most recent ReSpan may extend a buffer in place. Earlier views
+read immutable prefixes. Branches and compaction copy the live range into
+independent storage. Rollback retires borrowers before their owner, and
+reusing a slot resets the count and cannot overwrite a borrowed prefix.
+Accessors decode by value. Logical setters own their input while private writers
 consume it. Shared table headers retain the arena owner and recycle overflow
 slots across wide-to-compact rewrites. Segment-zero growth copies physical
 slots without duplicating overflow ownership; snapshots keep the same table
@@ -1257,8 +1262,15 @@ place as its canonical record, an older row without one is copied first because
 it may already be a child elsewhere, and a different view of a row that already
 has one is a raw copy of that row whose sparse ReSpan keeps the row's located
 span (where errors inside it are located) beside the view span its parent
-reads. An expansion frame without provenance of its own shows its child's.
-In-place rewrites keep the row's own slot.
+reads. Applying the currently visible span again is a no-op. Returning to
+an earlier span after a different one retains all three positions. An
+expansion frame without provenance of its own shows its child's views and
+charges no additional steps. In-place rewrites keep the row's own slot.
+
+Surface AST schema 24 stores ascending expression IDs with a positive view
+count and that many spans, innermost first. Decode checks the payload bounds,
+coordinate widths and order, rejects adjacent duplicates, and copies the
+spans into the receiving pool. Native TLCI templates replay the same order.
 
 Macro generation copy-out persists expression payloads in place: all expression
 ids and provenance slots remain unchanged. It shares the row-write and

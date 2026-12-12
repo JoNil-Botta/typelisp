@@ -1,0 +1,8 @@
+# Last accepted and first rejected iteration counts on each side of the
+# deterministic CTFE fuel boundary, plus the original #11538 probes.
+ctfe_views_arm_4999|check-ok|tests/safety/ctfe_views_arm_4999.tl|-|-
+ctfe_views_arm_5000|check-fail|tests/safety/ctfe_views_arm_5000.tl|tests/safety/ctfe_views_arm_5000.tl:2:3|error[E0507]
+ctfe_views_arm_5100|check-fail|tests/safety/ctfe_views_arm_5100.tl|tests/safety/ctfe_views_arm_5100.tl:2:3|error[E0507]
+ctfe_views_cfg_4347|check-ok|tests/safety/ctfe_views_cfg_4347.tl|-|-
+ctfe_views_cfg_4348|check-fail|tests/safety/ctfe_views_cfg_4348.tl|tests/safety/ctfe_views_cfg_4348.tl:2:3|error[E0507]
+ctfe_views_cfg_4500|check-fail|tests/safety/ctfe_views_cfg_4500.tl|tests/safety/ctfe_views_cfg_4500.tl:2:3|error[E0507]

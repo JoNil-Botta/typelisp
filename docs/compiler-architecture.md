@@ -331,13 +331,18 @@ Choose by what is being placed:
 - a child slot as its parent sees it (emitted instructions, a block's end, an
   operand's diagnostic label): the view span.
 
-A row keeps at most these two spans, so a `set!` that is itself an arm body is
-located at its target and not at its form. A pass that rebuilds a node copies
-its views to the new row (`ast-expr-copy-source-views-with-pools`), and only
-the newest row takes a first span in place: an older one may already be a child
-elsewhere and is copied. Compaction copies each row's own provenance to its new
-ID; final macro detachment reads a source slot before reusing it as a forwarding
-entry. See the [AST ownership invariants](compiler-invariants.md#architecture).
+When a `set!` is a match arm body, its views in order are the target, the
+assignment and the pattern. The outermost view enclosing the target gives
+the whole form. The semantic index uses that extent for the arm's scope and
+starts looking for the next binder after it. Nested `cfg` selections also
+retain each view. Budgeted walks charge once per view owned by the row.
+
+Only the newest row takes a first span in place. An older one may already be
+a child elsewhere and is copied. Rebuilding a node copies its views in order
+with `ast-expr-copy-source-views-with-pools`. Compaction copies each row's own
+provenance to its new ID. Final macro detachment reads a source slot before
+reusing it as a forwarding entry. See the
+[AST ownership invariants](compiler-invariants.md#architecture).
 
 Lifetime diagnostics and IR rendering share the validated syntax-name boundary
 with explicit macro-spelling policy; see the [rendering invariants](compiler-invariants.md#architecture).

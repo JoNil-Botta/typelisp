@@ -5134,6 +5134,39 @@
     (producer-test-span-image-ok?)
     (io.panic "template span tlci native producer test failed")))
 
+(test
+  template-middle-views-tlci-native-producer
+  (let
+    [pools : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
+    [literal : i64 (producer-test-push-spanned (& pools) (Literal Unit))]
+    [middle : i64 (producer-test-spanned-node (& pools) literal 42 13)]
+    [outer : i64 (producer-test-spanned-node (& pools) middle 900 7)]
+    [params : ast.AstMacroParamList
+      (ast.AstMacroParamList (__tl_make-array ast.AstMacroParam 0) 0)]
+    [ops : (__tl_dyn-array String)
+      (__tl_make-array String compiler_tlci_native_producer.native-ops-cap)]
+    [count : (__tl_dyn-array i64) (__tl_make-array 0)]
+    [opened : i64
+      (compiler_tlci_native_producer.native-template-spanned-ops
+        (& (producer-test-source-context))
+        (& params)
+        outer
+        (&mut ops)
+        (&mut count))]
+    (unless
+      (and
+        (= opened 4)
+        (= (array-ref count 0) opened)
+        (string.eq (array-ref ops 1) (array-ref ops 3))
+        (string.eq
+          (array-ref ops 2)
+          (compiler_tlci_native_producer.native-op-call
+            (tlci.tlci-host-callback-name expr-span)
+            "42"
+            "13"
+            (string.int->string (+ (shl 42 32) 14)))))
+      (io.panic "native template lost or reordered a source view"))))
+
 (define (main) : i64
   (if (= (io.arg-count) 6)
     (if (producer-test-emitted-bytes-ok?

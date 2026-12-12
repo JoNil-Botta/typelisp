@@ -3071,33 +3071,6 @@
     (expr-offset state expr-id fallback false)
     (expr-offset state expr-id fallback true)))
 
-;; A match arm body is located by its own span, not by the arm's source view.
-(define (arm-body-offset
-  [state : (& state CompilerSemanticWalkState)]
-  [body : i64]
-  [fallback : i64]
-  [end? : bool])
-  (:cold) : i64
-  (match (ast.ast-expr-own-span body)
-    [(Some span) (span-boundary state span end?)]
-    [(No) (expr-offset state body fallback end?)]))
-
-(define (arm-body-region-add!
-  [state : (&mut state CompilerSemanticWalkState)]
-  [parent : CompilerSemanticBindingSnapshot]
-  [child : CompilerSemanticBindingSnapshot]
-  [body : i64])
-  (:cold) : unit
-  (scope-region-add!
-    state
-    parent
-    child
-    (arm-body-offset state body -1 false)
-    (visibility-end-offset
-      state
-      (arm-body-offset state body -1 false)
-      (arm-body-offset state body -1 true))))
-
 (define (visibility-end-offset
   [state : (& state CompilerSemanticWalkState)]
   [start : i64]
@@ -4074,12 +4047,24 @@
         (ast.ast-match-arm-fallback))
         [(Arm pattern body)
           (let
+            ;; A set! body is located at its target and shows the pattern
+            ;; to its parent. Scope and the next binder search need the form.
+            [form : ast.AstMaybeSourceSpan
+              (ast.ast-node-pool-context-expr-form-span
+                (tc.tc-context-pools-ref (& ctx))
+                body)]
             [body-start : i64
-              (arm-body-offset
-                state
-                body
-                (string.string-length state.source)
-                false)]
+              (match form
+                [(Some span) (span-boundary state span false)]
+                [(No) (string.string-length state.source)])]
+            [body-end : i64
+              (match form
+                [(Some span)
+                  (visibility-end-offset
+                    state
+                    body-start
+                    (span-boundary state span true))]
+                [(No) body-start])]
             [saved : tc.TcTypeEnvScopedRuntimeSave
               (tc.tc-type-env-scoped-runtime-save env)]
             [facts-available : bool false]
@@ -4116,7 +4101,7 @@
                 (& scrutinee-ty)
                 cursor
                 body-start)]
-            (arm-body-region-add! state scope bound.scope body)
+            (scope-region-add! state scope bound.scope body-start body-end)
             (walk-node!
               state
               bound.scope
@@ -4125,7 +4110,7 @@
                 bound.env)
               body)
             (tc.tc-type-env-scoped-runtime-restore! saved)
-            (set! cursor (arm-body-offset state body body-start true)))]))))
+            (set! cursor body-end))]))))
 
 (define (walk-with-resources!
   [state : (&mut state CompilerSemanticWalkState)]

@@ -1,0 +1,11 @@
+[
+  {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"rootUri":"${{TMP_URI}}","capabilities":{}}},
+  {"jsonrpc":"2.0","method":"initialized","params":{}},
+  {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"${{TMP_URI}}/scope.tl","languageId":"typelisp","version":1,"text":"(defenum Choice\n  (First i64)\n  (Second i64))\n\n(define (pick [v : Choice]) : i64\n  (let\n    [out : i64 0]\n    (match v\n      [(First item) (set! out (+ item 1))]\n      [(Second item) (set! out (+ item 2))])\n    out))\n\n(define (main) : i64\n  (pick (First 4)))\n"}}},
+  {"jsonrpc":"2.0","id":80,"method":"textDocument/completion","params":{"textDocument":{"uri":"${{TMP_URI}}/scope.tl"},"position":{"line":8,"character":35}}},
+  {"jsonrpc":"2.0","id":81,"method":"textDocument/definition","params":{"textDocument":{"uri":"${{TMP_URI}}/scope.tl"},"position":{"line":8,"character":35}}},
+  {"jsonrpc":"2.0","id":90,"method":"textDocument/completion","params":{"textDocument":{"uri":"${{TMP_URI}}/scope.tl"},"position":{"line":9,"character":36}}},
+  {"jsonrpc":"2.0","id":91,"method":"textDocument/definition","params":{"textDocument":{"uri":"${{TMP_URI}}/scope.tl"},"position":{"line":9,"character":36}}},
+  {"jsonrpc":"2.0","id":2,"method":"shutdown","params":null},
+  {"jsonrpc":"2.0","method":"exit"}
+]

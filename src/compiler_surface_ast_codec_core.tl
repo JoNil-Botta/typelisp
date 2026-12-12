@@ -390,13 +390,22 @@
         0)
       resolved)))
 
+(define (surface-ast-read-coordinate! [reader : (&mut reader SurfaceAstReader)])
+  (:cold) : i32
+  (let
+    [value : i64 (surface-ast-read-i64! reader)]
+    (when
+      (or (< value -2147483648) (> value 2147483647))
+      (surface-ast-reader-fail! reader "surface ast: invalid span coordinate"))
+    (cast value : i32)))
+
 (define (surface-ast-read-span! [reader : (&mut reader SurfaceAstReader)])
   (:cold) : ast.AstSourceSpan
-  (ast.ast-source-span
-    (surface-ast-read-i64! reader)
-    (surface-ast-read-i64! reader)
-    (surface-ast-read-i64! reader)
-    (surface-ast-read-i64! reader)))
+  (ast.AstSourceSpan
+    (surface-ast-read-coordinate! reader)
+    (surface-ast-read-coordinate! reader)
+    (surface-ast-read-coordinate! reader)
+    (surface-ast-read-coordinate! reader)))
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)

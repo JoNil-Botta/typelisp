@@ -2857,6 +2857,22 @@
             (compiler-ast-reserve-view-line? (& out-pools) (& out) 0 2)
             (compiler-ast-reserve-view-line? (& out-pools) (& out) 1 1)
             (compiler-ast-reserve-view-line? (& out-pools) (& out) 2 1)
+            ;; The first and last views coincide. Neither subsumes the
+            ;; intervening span when forwarding or copying this row.
+            (let
+              [id : i64 (ast.ast-expr-list-get (& out) 1 -1)]
+              (and
+                (=
+                  (ast.ast-node-pool-context-expr-span-view-count
+                    (& out-pools)
+                    id)
+                  3)
+                (ast.ast-source-span-eq?
+                  (ast.ast-node-pool-context-expr-span-view-at
+                    (& out-pools)
+                    id
+                    1)
+                  (ast.ast-source-span 2 1 2 2))))
             (compiler-ast-maybe-span-start-line?
               (ast.ast-node-pool-context-expr-located-span
                 (& out-pools)

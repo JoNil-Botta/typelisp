@@ -1305,10 +1305,20 @@
           source-pools
           sum-inner
           (ast.ast-source-span 4 2 4 9))]
-      [sum-outer : i64
+      [sum-form : i64
         (ast.ast-expr-source-view-with-pools
           source-pools
           sum
+          (ast.ast-source-span 4 1 4 10))]
+      [sum-selection : i64
+        (ast.ast-expr-source-view-with-pools
+          source-pools
+          sum-form
+          (ast.ast-source-span 3 1 5 70000))]
+      [sum-outer : i64
+        (ast.ast-expr-source-view-with-pools
+          source-pools
+          sum-selection
           (ast.ast-source-span 40 1 40 8))]
       [borrow-lifetime-id : i64 (ci.intern "borrow-region")]
       [view-param-id : i64 (ci.intern "view")]
@@ -1577,8 +1587,8 @@
                           [(or (Err _) (Limit _)) false]
                           [(Ok hydration)
                             (and
-                              ;; The sum takes its first source view in place;
-                              ;; only its outer view is a copy row.
+                              ;; Only the sum and its outer copy are reachable.
+                              ;; Its middle positions travel with the copy.
                               (=
                                 (ast.ast-node-pool-context-expr-len
                                   hydration.pools)
@@ -1727,6 +1737,25 @@
                                       (ast.ast-macro-param-list-len
                                         (& hydrated-params))
                                       1)
+                                    (=
+                                      (ast.ast-node-pool-context-expr-span-view-count
+                                        hydration.pools
+                                        hydrated-macro-body)
+                                      4)
+                                    (ast.ast-source-span-eq?
+                                      (ast.ast-node-pool-context-expr-span-view-at
+                                        hydration.pools
+                                        hydrated-macro-body
+                                        1)
+                                      (ast.ast-source-span 4 1 4 10))
+                                    (match (ast.ast-node-pool-context-expr-form-span
+                                      hydration.pools
+                                      hydrated-macro-body)
+                                      [(Some form)
+                                        (ast.ast-source-span-eq?
+                                          form
+                                          (ast.ast-source-span 3 1 5 70000))]
+                                      [(No) false])
                                     (match (ast.ast-node-pool-context-expr-located-span
                                       hydration.pools
                                       hydrated-macro-body)
@@ -2319,8 +2348,32 @@
 
 (cfg
   compiler-surface-selftest
+  (define (surface-invalid-views-rejected? [count : i64] [last-line : i64]) : bool
+    (let
+      [out : byte_buf_core.ByteBufBuilder (byte_buf_core.byte-buf-builder-new)]
+      (codec.surface-ast-write-i64! (&mut out) count)
+      (codec.surface-ast-write-span! (&mut out) (ast.ast-source-span 1 1 1 2))
+      (codec.surface-ast-write-span! (&mut out) (ast.ast-source-span 2 1 2 2))
+      (codec.surface-ast-write-i64! (&mut out) last-line)
+      (codec.surface-ast-write-i64! (&mut out) 1)
+      (codec.surface-ast-write-i64! (&mut out) 2)
+      (codec.surface-ast-write-i64! (&mut out) 2)
+      (let
+        [reader : codec.SurfaceAstReader
+          (surface-ast-reader-test-new
+            (byte_buf_core.byte-buf-builder-finish-array (& out)))]
+        (surface_ast.surface-ast-read-expr-provenance! (&mut reader))
+        (not (codec.surface-ast-reader-valid? (& reader)))))))
+
+(cfg
+  compiler-surface-selftest
   (define (surface-reader-truncation-tests-ok?) : bool
     (and
+      (surface-invalid-views-rejected? 0 3)
+      (surface-invalid-views-rejected? 4 3)
+      (surface-invalid-views-rejected? 9223372036854775807 3)
+      (surface-invalid-views-rejected? 3 2)
+      (surface-invalid-views-rejected? 3 2147483648)
       (surface-identity-reader-truncation-ok?)
       (surface-facts-reader-truncation-ok?)
       (surface-ast-reader-truncation-ok?))))

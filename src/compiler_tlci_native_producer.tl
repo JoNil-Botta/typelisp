@@ -1367,13 +1367,9 @@
   (native-template-spanned-ops context params node ops ops-count))
 
 ;; `ctfe-quote-expr` gives every template node it reconstructs the template
-;; node's own source views (its located span, then its view span when they
-;; differ). A native expansion that dropped them handed lowering a differently
-;; spanned tree than the interpreted one -- same instructions, different
-;; located runtime-abort sites -- so apply each view here in the same order and
-;; leave the node kinds themselves to `native-template-ops-inner`. A
-;; MacroExpansion wrapper stays transparent, as the reconstruction has always
-;; treated it.
+;; node's own source views, innermost first. A native expansion must apply
+;; them in the same order for lowering to locate runtime aborts at the same
+;; sites. A MacroExpansion marker remains transparent.
 (define (native-template-spanned-ops
   [context : (& context TlciNativeSourceContext)]
   [params : (& params ast.AstMacroParamList)]
@@ -1387,25 +1383,24 @@
         [(MacroExpansion inner _ _)
           (native-template-spanned-ops context params inner ops ops-count)]
         [_ (native-template-ops-inner context params node ops ops-count)])]
-    (match (ast.ast-node-pool-context-expr-own-span context.pools node)
-      [(No) opened]
-      [(Some located)
-        (if (< opened 0)
-          -1
-          (let
-            [view : ast.AstSourceSpan
-              (match (ast.ast-node-pool-context-expr-view-span
+    (when (< opened 0) (return -1))
+    (let
+      [count : i64
+        (ast.ast-node-pool-context-expr-span-view-count context.pools node)]
+      (when
+        (> count 0)
+        (let
+          [unquoted? : bool (native-unquote-template-node? context node)]
+          (for [at (iterator.range 0 count)]
+            (native-template-span-op!
+              ops
+              ops-count
+              unquoted?
+              (ast.ast-node-pool-context-expr-span-view-at
                 context.pools
-                node)
-                [(Some span) span]
-                [(No) located])]
-            [unquoted? : bool (native-unquote-template-node? context node)]
-            (native-template-span-op! ops ops-count unquoted? located)
-            (if (ast.ast-source-span-eq? located view)
-              (+ opened 1)
-              (begin
-                (native-template-span-op! ops ops-count unquoted? view)
-                (+ opened 2)))))])))
+                node
+                at)))))
+      (+ opened count))))
 
 (define (native-template-span-op!
   [ops : (&mut ops (__tl_dyn-array String))]

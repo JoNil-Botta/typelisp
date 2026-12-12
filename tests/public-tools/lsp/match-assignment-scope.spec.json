@@ -1,0 +1,10 @@
+{
+  "exit": 0,
+  "stderr_exact": "",
+  "message_checks": [
+    {"jsonpath_id":80,"raw_contains":"\"label\":\"item\"","json_contains":"\"detail\":\"i64\""},
+    {"jsonpath_id":81,"json_contains":"\"range\":{\"start\":{\"line\":8,\"character\":14},\"end\":{\"line\":8,\"character\":18}}"},
+    {"jsonpath_id":90,"raw_contains":"\"label\":\"item\"","json_contains":"\"detail\":\"i64\""},
+    {"jsonpath_id":91,"json_contains":"\"range\":{\"start\":{\"line\":9,\"character\":15},\"end\":{\"line\":9,\"character\":19}}"}
+  ]
+}

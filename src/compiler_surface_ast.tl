@@ -9,6 +9,7 @@
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (import stdlib.byte_le))
 (import stdlib.iterator)
+(import stdlib.byte_reader)
 (import compiler_ast_types as ast)
 (import compiler_owned_view as owned_view)
 
@@ -76,8 +77,8 @@
 (define surface-ast-schema-version : i64
   ;; 24: AstExpr tag 0 (the removed `Spanned` source-span wrapper) is rejected.
   ;; Expression source provenance travels in a table ahead of the expression
-  ;; pool instead: ascending ids, each with its own span (tag 1) or, for a copy
-  ;; made to show another source view, its located span and that view (tag 2).
+  ;; pool instead: ascending ids, each with a positive count followed by its
+  ;; own spans from innermost to outermost.
   ;;
   ;; 23: identity references use surface-identity schema 3, which adds
   ;; validated RuntimePrivateIntrinsic macro-global role code 2 (3*N^2 lane).
@@ -1783,10 +1784,8 @@
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
-  ;; The expressions' own source provenance, ascending by id, ahead of the
-  ;; pool: tag 1 is the row's own span, tag 2 a copy showing another source
-  ;; view (its located span, then the view span). Expansion frames derive
-  ;; theirs when decoded.
+  ;; Ascending ids, each followed by its own views in application order.
+  ;; Expansion frames derive a child's views when pushed.
   (define (surface-ast-write-expr-provenance!
     [out : (&mut out byte_buf_core.ByteBufBuilder)]
     [pools : ast.AstNodePoolContext]
@@ -1795,22 +1794,65 @@
     (let
       [count : i64 0]
       (for [index (iterator.range 0 expr-count)]
-        (match (ast.ast-node-pool-context-expr-own-provenance (& pools) index)
-          [(Derived) unit]
-          [_ (+= count 1)]))
+        (when
+          (> (ast.ast-node-pool-context-expr-span-view-count (& pools) index) 0)
+          (+= count 1)))
       (codec.surface-ast-write-i64! out count)
       (for [index (iterator.range 0 expr-count)]
-        (match (ast.ast-node-pool-context-expr-own-provenance (& pools) index)
-          [(Derived) unit]
-          [(Own span)
+        (let
+          [views : i64
+            (ast.ast-node-pool-context-expr-span-view-count (& pools) index)]
+          (when
+            (> views 0)
             (codec.surface-ast-write-i64! out index)
-            (codec.surface-ast-write-i64! out 1)
-            (codec.surface-ast-write-span! out span)]
-          [(View located span)
-            (codec.surface-ast-write-i64! out index)
-            (codec.surface-ast-write-i64! out 2)
-            (codec.surface-ast-write-span! out located)
-            (codec.surface-ast-write-span! out span)])))))
+            (codec.surface-ast-write-i64! out views)
+            (for [at (iterator.range 0 views)]
+              (codec.surface-ast-write-span!
+                out
+                (ast.ast-node-pool-context-expr-span-view-at (& pools) index at)))))))))
+
+(define (surface-ast-read-expr-provenance!
+  [reader : (&mut reader codec.SurfaceAstReader)])
+  (:cold) : ast.AstExprOwnProvenance
+  (let
+    [count : i64 (codec.surface-ast-read-count! reader)]
+    (when
+      (or
+        (= count 0)
+        (not (byte_reader.available? (& reader.cursor) (* count 32))))
+      (codec.surface-ast-reader-fail!
+        reader
+        "surface ast: invalid source view count")
+      (return (Own (ast.ast-source-span 0 0 0 0))))
+    (let
+      [located : ast.AstSourceSpan (codec.surface-ast-read-span! reader)]
+      (cond
+        [(= count 1) (Own located)]
+        [(= count 2)
+          (let
+            [view : ast.AstSourceSpan (codec.surface-ast-read-span! reader)]
+            (when
+              (ast.ast-source-span-eq? located view)
+              (codec.surface-ast-reader-fail!
+                reader
+                "surface ast: repeated source view"))
+            (View located view))]
+        [else
+          (let
+            [spans : (__tl_dyn-array ast.AstSourceSpan)
+              (__tl_make-array ast.AstSourceSpan count)]
+            (set! (array-ref spans 0) located)
+            (for [at (iterator.range 1 count)]
+              (let
+                [span : ast.AstSourceSpan (codec.surface-ast-read-span! reader)]
+                (when
+                  (ast.ast-source-span-eq? (array-ref spans (- at 1)) span)
+                  (codec.surface-ast-reader-fail!
+                    reader
+                    "surface ast: repeated source view")
+                  (return (Own located)))
+                (set! (array-ref spans at) span)))
+            (Many spans))]))))
 
 (define (surface-ast-decode-pools!
   [reader : (&mut reader codec.SurfaceAstReader)]
@@ -1833,6 +1875,16 @@
           "surface ast: non-canonical serialized type pool"))))
   (let
     [provenance-count : i64 (codec.surface-ast-read-count! reader)]
+    [_bound : unit
+      (when
+        (or
+          (> provenance-count expr-count)
+          (not
+            (byte_reader.available? (& reader.cursor) (* provenance-count 48))))
+        (codec.surface-ast-reader-fail!
+          reader
+          "surface ast: invalid provenance count")
+        (return unit))]
     [provenance-ids : (__tl_dyn-array i64)
       (__tl_make-array i64 provenance-count)]
     [provenance : (__tl_dyn-array ast.AstExprOwnProvenance)
@@ -1841,31 +1893,17 @@
     (for [entry (iterator.range 0 provenance-count)]
       (let
         [id : i64 (codec.surface-ast-read-i64! reader)]
-        [tag : i64 (codec.surface-ast-read-i64! reader)]
-        (set! (array-ref provenance-ids entry) id)
-        (set!
-          (array-ref provenance entry)
-          (cond
-            [(= tag 1)
-              (ast.AstExprOwnProvenance.Own
-                (codec.surface-ast-read-span! reader))]
-            [(= tag 2)
-              (let
-                [located : ast.AstSourceSpan
-                  (codec.surface-ast-read-span! reader)]
-                (ast.AstExprOwnProvenance.View
-                  located
-                  (codec.surface-ast-read-span! reader)))]
-            [else
-              (codec.surface-ast-reader-fail!
-                reader
-                "surface ast: invalid expression provenance tag")
-              (ast.AstExprOwnProvenance.Derived)]))
         (when
           (or (<= id previous) (>= id expr-count))
           (codec.surface-ast-reader-fail!
             reader
-            "surface ast: non-canonical expression provenance"))
+            "surface ast: non-canonical expression provenance")
+          (return unit))
+        (set! (array-ref provenance-ids entry) id)
+        (set!
+          (array-ref provenance entry)
+          (surface-ast-read-expr-provenance! reader))
+        (unless (codec.surface-ast-reader-valid? reader) (return unit))
         (set! previous id)))
     (let
       [next : i64 0]

@@ -5755,7 +5755,7 @@
         (tc_core.tc-env-with-cache-prefix-layer
           (tc_core.tc-bind-id prefix-wins-tail layer-id (Unit))
           1
-          true
+          (tc_core.TcEnvCacheKind.LocalWindow)
           prefix-wins-tail)]
       [exact-wins-tail : tc_core.TcTypeEnv
         (tc_core.tc-env-with-cache
@@ -5767,7 +5767,7 @@
         (tc_core.tc-env-with-cache-prefix-layer
           (tc_core.tc-bind-id exact-wins-tail layer-id (Unit))
           1
-          true
+          (tc_core.TcEnvCacheKind.LocalWindow)
           exact-wins-tail)]
       [structural-exact-only : tc_core.TcTypeEnv
         (tc_core.tc-env-with-cache
@@ -7244,6 +7244,40 @@
   (if (tc-source-leading-segment-raw-ordering-smoke?)
     unit
     (io.panic "typecheck: raw dotted-local ordering smoke failed")))
+
+(test
+  tc-macro-helper-cache-isolation
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [outer (ci.intern "transformer-outer")]
+    [helper (ci.intern "string-length")]
+    [base
+      (tc_core.tc-env-with-cache
+        (tc_core.tc-bind-unsafe-id (tc_core.tc-empty-env) outer (I64)))]
+    [index (tc_core.tc-chain-state-address base.store)]
+    (unless (> index 0) (io.panic "typecheck: missing base index"))
+    (let
+      [before (tc_core.tc-chain-state-read index).next-seq]
+      [first (tc_core.tc-macro-helper-env base)]
+      [second (tc_core.tc-macro-helper-env base)]
+      [local (tc_core.tc-bind-id second helper (Bool))]
+      (unless
+        (and
+          (= before (tc_core.tc-chain-state-read index).next-seq)
+          (tc-env-cache-explicit-head? first)
+          (tc-type-env-cache-partial-head? first)
+          (not (tc_core.tc-name-lexically-bound-id? first helper))
+          (tc_core.tc-name-lexically-bound-id? local helper)
+          (match (tc_core.tc-lookup-id first helper)
+            [(Ok (Func _ _)) true]
+            [_ false])
+          (match (tc_core.tc-lookup-id local helper)
+            [(Ok (Bool)) true]
+            [_ false])
+          (match (tc_core.tc-lookup-unsafe-id second outer)
+            [(Ok (I64) unsafe) unsafe]
+            [_ false]))
+        (io.panic "typecheck: transformer helper layer escaped its scope")))))
 
 (test
   tc-type-env-explicit-cache-layering

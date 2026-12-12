@@ -111,7 +111,7 @@
 ;; The four chain fields lead the record so the structural top-env index can
 ;; read them with fixed word offsets (0..3) without materializing the whole
 ;; cache. `chain-depth` is -1 for every node that is not an indexed explicit
-;; top-env layer (local compaction caches, and any explicit layer that failed
+;; top-env layer (local windows, transformer leaves or a layer that failed
 ;; an encoding guard); such nodes keep the plain `below` walk.
 (defstruct TcTypeEnvCache
   (chain-depth i64)
@@ -34969,7 +34969,7 @@
               (tc-env-with-cache-prefix-layer
                 env
                 count
-                true
+                (LocalWindow)
                 (tc-env-partial-local-base layers)))
             (tc-env-with-local-cache env)))
         env))))
@@ -38270,15 +38270,24 @@
                         rest))]))
               (tc-chain-state-write! state-addr state))))))))
 
+(defenum TcEnvCacheKind
+  (LocalWindow)
+  (IndexedLayer)
+  (ExplicitLeaf))
+
 (define (tc-env-with-cache-core
   [env : TcTypeEnv]
   [count : i64]
-  [scan-through : bool]
+  [kind : TcEnvCacheKind]
   [partial : bool]
   [below-head : i64]) : TcTypeEnv
   (begin
     (cfg compile-profile (counters.bump! tc-profile-env-cache-builds))
     (let
+      [scan-through : bool
+        (match kind
+          [(LocalWindow) true]
+          [_ false])]
       [capacity : i64
         (if (< count 5)
           16
@@ -38330,8 +38339,10 @@
             [index : i64 (tc-type-env-store-push-cache! (&mut store) cache)]
             (tc-type-env-store-write! store-handle store)
             (TcTypeEnv store-handle (- 0 index) env.abi-pad)))]
-      (if scan-through
-        unit
+      (when
+        (match kind
+          [(IndexedLayer) true]
+          [_ false])
         (tc-chain-attach-layer!
           env.store
           node.head
@@ -38344,22 +38355,14 @@
           (not partial)))
       node)))
 
-(define (tc-env-with-cache-mode [env : TcTypeEnv] [scan-through : bool]) : TcTypeEnv
-  (tc-env-with-cache-core
-    env
-    (tc-env-cache-count env)
-    scan-through
-    false
-    env.head))
-
 (define (tc-env-with-cache-prefix-layer
   [env : TcTypeEnv]
   [count : i64]
-  [scan-through : bool]
+  [kind : TcEnvCacheKind]
   [below : TcTypeEnv]) : TcTypeEnv
-  (tc-env-with-cache-core env count scan-through true below.head))
+  (tc-env-with-cache-core env count kind true below.head))
 
-(define (tc-env-with-cache-layer-over-explicit [env : TcTypeEnv]) : TcTypeEnv
+(define (tc-env-with-explicit-layer [env : TcTypeEnv] [kind : TcEnvCacheKind]) : TcTypeEnv
   (let
     [prefix-count : i64 (tc-env-uncached-prefix-to-explicit-cache-count env)]
     (cond
@@ -38368,13 +38371,27 @@
         (tc-env-with-cache-prefix-layer
           env
           prefix-count
-          false
+          kind
           (tc-env-after-cache-expanded-prefix env prefix-count))]
-      [else (tc-env-with-cache-mode env false)])))
+      [else
+        (tc-env-with-cache-core
+          env
+          (tc-env-cache-count env)
+          kind
+          false
+          env.head)])))
+
+(define (tc-env-with-cache-layer-over-explicit [env : TcTypeEnv]) : TcTypeEnv
+  (tc-env-with-explicit-layer env (IndexedLayer)))
 
 ;; Explicit top-env/module caches: marker scans terminate here.
 (define (tc-env-with-cache [env : TcTypeEnv]) : TcTypeEnv
-  (tc-env-with-cache-mode env false))
+  (tc-env-with-cache-core
+    env
+    (tc-env-cache-count env)
+    (IndexedLayer)
+    false
+    env.head))
 
 ;; Threshold-compaction caches inside function-body spines: partial lookup
 ;; cache for the newest bind window; marker scans keep scanning the full spine.
@@ -38382,7 +38399,7 @@
   (tc-env-with-cache-prefix-layer
     env
     (tc-env-cache-count-prefix env (tc-local-cache-threshold))
-    true
+    (LocalWindow)
     (tc-env-after-prefix env (tc-local-cache-threshold))))
 
 (define (tc-bind-alias-id-if-free
@@ -43349,7 +43366,9 @@
         (set! pos (+ end 1))))
     ;; Transformer helpers are implicit declarations. Only parameters and
     ;; lexical bindings above this layer shadow a builtin in the macro body.
-    (tc-env-with-cache-layer-over-explicit out)))
+    ;; Each transformer sees its own helper bindings. Publishing these siblings
+    ;; would make other scopes walk every version of the same helper names.
+    (tc-env-with-explicit-layer out (ExplicitLeaf))))
 
 (defstruct TcMacroHelperStateData
   (ready bool)

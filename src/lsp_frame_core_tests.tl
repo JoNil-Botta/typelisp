@@ -4290,3 +4290,145 @@
                   (io.panic "invalid maxErrors must be ignored with a warning"))]
               [(Err _) (io.panic "invalid maxErrors must never return Err")])]
           [(ErrJson _) (io.panic "invalid maxErrors fixture json failed")])))))
+
+(test
+  lsp-uncached-check-and-get-type-enforce-error-budget
+  (compiler_load.compiler-load-session-cache-disable-for-test!)
+  (lsp.lsp-frame-session-cache-enable!)
+  (let
+    [root : String "target/lsp_uncached_check_budget"]
+    [file-path : String "target/lsp_uncached_check_budget/main.tl"]
+    [transport : arena.Arena (arena.make)]
+    [job : tc.TcJobState (tc.tc-job-state-new)]
+    [_setup : unit
+      (begin
+        (match (fs.try-mkdir-if-missing (& root))
+          [(OkIoUnit) unit]
+          [(ErrIoUnit _) unit])
+        (io.write-file
+          (& file-path)
+          (byte_buf.str-as-bytes
+            "(define (f0) : i64 missing_0)\n(define (f1) : i64 missing_1)\n(define (f2) : i64 missing_2)\n(define (f3) : i64 missing_3)\n(define (f4) : i64 missing_4)\n")))]
+    [uri : String
+      (lsp.lsp-resolved-path-to-file-uri
+        (lsp.lsp-normalized-absolute-path (& file-path)))]
+    [state : lvf.LspServerState (lsp.lsp-server-state-new)]
+    (set! state.workspace.options.paths.max-errors 2)
+    (set!
+      state
+      (lsp-test-deliver
+        state
+        (lsp.lsp-json-obj
+          "jsonrpc"
+          (JsonString "2.0")
+          "id"
+          (lsp.lsp-json-number 1)
+          "method"
+          (JsonString "tl/check")
+          "params"
+          (lsp.lsp-json-obj "uri" (JsonString (string.copy (& uri)))))
+        transport
+        job))
+    (let
+      [response : String (lsp.lsp-frame-memory-copy-stdout)]
+      [unchecked : i64
+        (cdiag.compiler-error-budget-unchecked
+          (tc.tc-job-state-error-budget (tc.tc-serial-job-state)))]
+      (unless
+        (and
+          (string.contains (& response) "\"success\":false")
+          (string.contains (& response) "missing_0"))
+        (io.panic "uncached tl/check must report the first error"))
+      (unless
+        (= unchecked 3)
+        (io.panic
+          "uncached tl/check must trip max-errors budget with 3 unchecked declarations")))
+    (set!
+      state
+      (lsp-test-deliver
+        state
+        (lsp-test-document-event
+          "textDocument/didOpen"
+          (& uri)
+          "(define (f0) : i64 missing_0)\n(define (f1) : i64 missing_1)\n(define (f2) : i64 missing_2)\n(define (f3) : i64 missing_3)\n(define (f4) : i64 missing_4)\n"
+          1)
+        transport
+        job))
+    (cdiag.compiler-error-budget-begin! (tc.tc-job-state-error-budget job) -1)
+    (set!
+      state
+      (lsp-test-deliver
+        state
+        (lsp.lsp-json-obj
+          "jsonrpc"
+          (JsonString "2.0")
+          "id"
+          (lsp.lsp-json-number 2)
+          "method"
+          (JsonString "tl/getType")
+          "params"
+          (lsp.lsp-json-obj
+            "textDocument"
+            (lsp.lsp-json-obj "uri" (JsonString (string.copy (& uri))))
+            "position"
+            (lsp.lsp-json-obj
+              "line"
+              (lsp.lsp-json-number 0)
+              "character"
+              (lsp.lsp-json-number 0))))
+        transport
+        job))
+    (let
+      [unchecked : i64
+        (cdiag.compiler-error-budget-unchecked
+          (tc.tc-job-state-error-budget job))]
+      (unless
+        (= unchecked 3)
+        (io.panic
+          "tl/getType must trip max-errors budget with 3 unchecked declarations")))
+    (cdiag.compiler-error-budget-begin! (tc.tc-job-state-error-budget job) -1)
+    (set!
+      state
+      (lsp-test-deliver
+        state
+        (lsp.lsp-json-obj
+          "jsonrpc"
+          (JsonString "2.0")
+          "id"
+          (lsp.lsp-json-number 3)
+          "method"
+          (JsonString "textDocument/inlayHint")
+          "params"
+          (lsp.lsp-json-obj
+            "textDocument"
+            (lsp.lsp-json-obj "uri" (JsonString (string.copy (& uri))))
+            "range"
+            (lsp.lsp-json-obj
+              "start"
+              (lsp.lsp-json-obj
+                "line"
+                (lsp.lsp-json-number 0)
+                "character"
+                (lsp.lsp-json-number 0))
+              "end"
+              (lsp.lsp-json-obj
+                "line"
+                (lsp.lsp-json-number 5)
+                "character"
+                (lsp.lsp-json-number 0)))))
+        transport
+        job))
+    (let
+      [unchecked : i64
+        (cdiag.compiler-error-budget-unchecked
+          (tc.tc-job-state-error-budget job))]
+      (unless
+        (= unchecked 3)
+        (io.panic
+          "textDocument/inlayHint must trip max-errors budget with 3 unchecked declarations")))
+    (fs.try-remove-file-if-exists (& file-path))
+    (lsp.lsp-server-state-destroy! state)
+    (tc.tc-job-state-retire-owned-storage! job)
+    (lsp.lsp-frame-memory-reset!)
+    (arena.destroy-safe! transport)
+    (lsp.lsp-frame-fresh-session-reset!)))

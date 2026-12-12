@@ -3902,7 +3902,8 @@
   [stdlib-roots : lsp_svec.Vec]
   [acc : json.JsonSeq]
   [cfgs : sym_i64_env.SymI64Env]
-  [project : (& compiler_check_core.CompilerCheckSourceProject)])
+  [project : (& compiler_check_core.CompilerCheckSourceProject)]
+  [error-limit : i64])
   (:cold) : json.JsonSeq
   (match (compiler_check_core.compiler-check-source-in-project
     (string.copy (& path))
@@ -3910,7 +3911,8 @@
     stdlib-roots
     cfgs
     project
-    (tc.tc-serial-job-state))
+    (tc.tc-serial-job-state)
+    error-limit)
     [(Ok _ _) acc]
     [(Err diagnostic-box _)
       (lsp-code-action-compiler-diagnostics
@@ -4063,7 +4065,8 @@
   [stdlib-roots : lsp_svec.Vec]
   [cfgs : sym_i64_env.SymI64Env]
   [project : (& compiler_check_core.CompilerCheckSourceProject)]
-  [lint-input : (& LspLint)])
+  [lint-input : (& LspLint)]
+  [error-limit : i64])
   (:cold) : unit
   (match (json.object-get-value-owned-ref (& params) "textDocument")
     [(JsonMissing) (lsp-write-response id (lsp-json-array (json.list-empty)))]
@@ -4131,7 +4134,8 @@
                                   stdlib-roots
                                   (json.list-empty)
                                   cfgs
-                                  project)
+                                  project
+                                  error-limit)
                                 (json.list-empty))]
                             [actions : json.JsonSeq
                               (match (& doc.lint)
@@ -4166,9 +4170,18 @@
   [stdlib-roots : lsp_svec.Vec]
   [cfgs : sym_i64_env.SymI64Env]
   [project : (& compiler_check_core.CompilerCheckSourceProject)]
-  [lint-input : (& LspLint)])
+  [lint-input : (& LspLint)]
+  [error-limit : i64])
   (:cold) : unit
-  (lsp-code-action-respond id params docs stdlib-roots cfgs project lint-input))
+  (lsp-code-action-respond
+    id
+    params
+    docs
+    stdlib-roots
+    cfgs
+    project
+    lint-input
+    error-limit))
 
 ;; --------------------------------------------------------------------------
 ;; Go-to-definition (textDocument/definition).
@@ -7039,7 +7052,8 @@
   [stdlib-roots : lsp_svec.Vec]
   [job-state : tc.TcJobState]
   [cfgs : sym_i64_env.SymI64Env]
-  [project : (& compiler_check_core.CompilerCheckSourceProject)])
+  [project : (& compiler_check_core.CompilerCheckSourceProject)]
+  [error-limit : i64])
   (:cold) : unit
   (match (lsp-documents-lookup docs uri)
     [(Found path text _)
@@ -7068,7 +7082,8 @@
           stdlib-roots
           cfgs
           project
-          job-state)
+          job-state
+          error-limit)
           [(or (Ok _ _) (Err _ _)) unit])
         (let
           [hints : json.JsonSeq
@@ -7088,7 +7103,8 @@
   [stdlib-roots : lsp_svec.Vec]
   [job-state : tc.TcJobState]
   [cfgs : sym_i64_env.SymI64Env]
-  [project : (& compiler_check_core.CompilerCheckSourceProject)])
+  [project : (& compiler_check_core.CompilerCheckSourceProject)]
+  [error-limit : i64])
   (:cold) : unit
   (match (json.object-get-value-owned-ref (& params) "textDocument")
     [(JsonFound document)
@@ -7104,7 +7120,8 @@
                 stdlib-roots
                 job-state
                 cfgs
-                project)]
+                project
+                error-limit)]
             [(JsonMissing)
               (lsp-write-response id (lsp-json-array (json.list-empty)))])]
         [(Missing) (lsp-write-response id (lsp-json-array (json.list-empty)))])]
@@ -13044,16 +13061,14 @@
     [(Valid)
       (match (lsp-in-compiler-session
         session
-        (cdiag.compiler-error-budget-set-limit!
-          (tc.tc-job-state-error-budget (tc.tc-serial-job-state))
-          error-limit)
         (compiler_check_core.compiler-check-source-in-project
           (string.copy (& path))
           text
           stdlib-roots
           cfgs
           project
-          (tc.tc-serial-job-state)))
+          (tc.tc-serial-job-state)
+          error-limit))
         [(Ok _ _) LspCheckCacheOk]
         [(Err diag _)
           (let
@@ -13246,6 +13261,7 @@
   [job-state : tc.TcJobState]
   [cfgs : sym_i64_env.SymI64Env]
   [project : (& compiler_check_core.CompilerCheckSourceProject)]
+  [error-limit : i64]
   [session : i64])
   (:cold) : LspDocumentHandleResult
   (match (lsp-get-document-ref params (&mut docs))
@@ -13273,7 +13289,8 @@
                 stdlib-roots
                 cfgs
                 project
-                job-state)
+                job-state
+                error-limit)
                 [(or (Ok _ _) (Err _ _)) unit]))
             (let
               [found-idx : i64
@@ -14053,7 +14070,8 @@
   [job-state : tc.TcJobState]
   [cfgs : sym_i64_env.SymI64Env]
   [project : (& compiler_check_core.CompilerCheckSourceProject)]
-  [lint-input : (& LspLint)])
+  [lint-input : (& LspLint)]
+  [error-limit : i64])
   (:cold) : unit
   (cond
     [(string.eq method "textDocument/codeAction")
@@ -14064,7 +14082,8 @@
         stdlib-roots
         cfgs
         project
-        lint-input)]
+        lint-input
+        error-limit)]
     [(string.eq method "textDocument/definition")
       (lsp-handle-definition id params docs stdlib-roots)]
     [(string.eq method "textDocument/documentHighlight")
@@ -14072,7 +14091,15 @@
     [(string.eq method "textDocument/signatureHelp")
       (lsp-signature-help-respond id params docs)]
     [(string.eq method "textDocument/inlayHint")
-      (lsp-handle-inlay id params docs stdlib-roots job-state cfgs project)]
+      (lsp-handle-inlay
+        id
+        params
+        docs
+        stdlib-roots
+        job-state
+        cfgs
+        project
+        error-limit)]
     [(string.eq method "textDocument/formatting")
       (lsp-handle-formatting id params docs)]
     [(string.eq method "textDocument/hover") (lsp-handle-hover id params docs)]
@@ -14091,12 +14118,6 @@
   [error-limit : i64]
   [session : i64])
   (:cold) : LspDocumentHandleResult
-  (cdiag.compiler-error-budget-set-limit!
-    (tc.tc-job-state-error-budget job-state)
-    error-limit)
-  (cdiag.compiler-error-budget-set-limit!
-    (tc.tc-job-state-error-budget (tc.tc-serial-job-state))
-    error-limit)
   (match (lsp-json-string-field message "method")
     [(Ok method)
       (cond
@@ -14118,7 +14139,8 @@
                     job-state
                     cfgs
                     project
-                    lint-input)]
+                    lint-input
+                    error-limit)]
                 [(JsonMissing)
                   (lsp-write-response
                     id
@@ -15455,6 +15477,7 @@
         job-state
         cfgs
         project
+        error-limit
         session)]
     [(string.eq method "tl/appendFunction")
       (lsp-handle-tl-append-function id params docs)]

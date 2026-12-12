@@ -43316,6 +43316,262 @@ exit:
     42
     "the unrolled group falls out into a check that leaves for the exit when no trip remains, with the exit's reads merged"))
 
+(define (opt-unroll-test-trip-group
+  [seed : String]
+  [bound : String]
+  [step : String]
+  [expected : i64]) : unit
+  (let
+    [input
+      (irt.func
+        (str_cat.str-cat
+          "function @increment(n=%0:i64, data=%1:i64) -> i64 vars 8 {
+entry:
+  jump body
+body:
+  %2 = phi ["
+          seed
+          ", entry], [%6, body] : i64
+  %3 = gep %1, %2 : u8
+  %4 = load %3 : u8
+  %5 = add %4, 1 : u8
+  store_ptr %3, %5 : u8
+  %6 = add %2, "
+          step
+          " : i64
+  %7 = lt %6, "
+          bound
+          " : i64
+  branch %7, body, exit
+exit:
+  return %6
+}"))]
+    [out
+      (opt.opt-unroll-function
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (& input))]
+    [blocks (opt.opt-function-blocks out)]
+    (test.assert-true
+      (opt.opt-verify-ok? (& (opt.opt-verify-function (& out))))
+      "valid load/store loop after unroll")
+    (test.assert-i64-eq
+      (opt-unroll-test-count-store-ptr-in-block
+        blocks
+        (ir.compiler-ir-label "body__unroll_body"))
+      expected
+      "one store per copy, or no clone")
+    (test.assert-i64-eq
+      (opt-unroll-done-test-offset (& blocks))
+      (if (< expected 0)
+        -1
+        (- expected 1))
+      "guard admits a complete group with a zero-trip exit")))
+
+(define (opt-unroll-test-store-source [source : String] [copies : i64]) : unit
+  (let
+    [copy
+      (irt.func
+        (str_cat.str-cat
+          "function @copy(src=%0:i64, dst=%1:i64, x=%2:u8) -> i64 vars 11 {
+entry:
+  jump body
+body:
+  %3 = phi [0, entry], [%9, body] : i64
+  %4 = gep %0, %3 : u8
+  %5 = load %4 : u8
+  %6 = mov %5 : u8
+  %7 = "
+          source
+          " : u8
+  %8 = gep %1, %3 : u8
+  store_ptr %8, %7 : u8
+  %9 = add %3, 1 : i64
+  %10 = lt %9, 16 : i64
+  branch %10, body, exit
+exit:
+  return %9
+}"))]
+    [out
+      (opt.opt-unroll-function
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (& copy))]
+    [blocks (opt.opt-function-blocks out)]
+    (test.assert-i64-eq
+      (opt-unroll-test-count-store-ptr-in-block
+        blocks
+        (ir.compiler-ir-label "body__unroll_body"))
+      copies
+      "only arithmetic on the loaded value warrants more copies")))
+
+(test
+  unroll-load-store-plain-copy
+  (opt-unroll-test-store-source "mov %5" 2)
+  (opt-unroll-test-store-source "mov %6" 2)
+  (opt-unroll-test-store-source "mov 7" 2)
+  (opt-unroll-test-store-source "add %2, 1" 2)
+  (opt-unroll-test-store-source "add %2, %6" 8))
+
+(test
+  unroll-counted-previous-counter
+  (let
+    [input
+      (irt.func
+        "function @update() -> i64 vars 15 {
+entry:
+  %0 = alloc (Array u8 8)
+  %1 = addr_of %0
+  %2 = entry_argc
+  jump body
+body:
+  %3 = phi [0, entry], [%4, body] : i64
+  %4 = phi [0, entry], [%10, body] : i64
+  %5 = gep %1, %4 : u8
+  %6 = load %5 : u8
+  %7 = shr %3, 1 : i64
+  %8 = cast %7 : i64 to u8
+  %9 = add %6, %8 : u8
+  store_ptr %5, %9 : u8
+  %10 = add %4, 1 : i64
+  %11 = lt %10, 8 : i64
+  branch %11, body, exit
+exit:
+  %12 = gep %1, %2 : u8
+  %13 = load %12 : u8
+  %14 = cast %13 : u8 to i64
+  return %14
+}")]
+    [out
+      (opt.opt-unroll-function
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (& input))]
+    [expected : (Array i64 8) (array 0 0 0 1 1 2 2 3)]
+    (test.assert-i64-eq
+      (opt-unroll-test-count-store-ptr-in-block
+        (& (opt.opt-function-blocks out))
+        (ir.compiler-ir-label "body__unroll_body"))
+      4
+      "two groups of four updates")
+    (for [i (iterator.range 0 8)]
+      (test.assert-i64-eq
+        (opt-promote-eval (& out) i)
+        (array-ref expected i)
+        "each update adds half the previous iteration's counter"))))
+
+;; Sum the previous counter and alternating 1, 2. The two rotating phis
+;; must also read the same snapshot as the previous-counter phi.
+(define (opt-unroll-test-rotation [bound : String] [exact? : bool]) : unit
+  (let
+    [input
+      (irt.func
+        (str_cat.str-cat
+          "function @carry() -> i64 vars 13 {
+entry:
+  %0 = alloc (Array u8 32)
+  %1 = addr_of %0
+  jump body
+body:
+  %2 = phi [0, entry], [%3, body] : i64
+  %3 = phi [0, entry], [%11, body] : i64
+  %4 = phi [1, entry], [%5, body] : i64
+  %5 = phi [2, entry], [%4, body] : i64
+  %6 = phi [0, entry], [%10, body] : i64
+  %7 = gep %1, %3 : u8
+  %8 = load %7 : u8
+  %9 = add %2, %4 : i64
+  %10 = add %6, %9 : i64
+  %11 = add %3, 1 : i64
+  %12 = lt %11, "
+          bound
+          " : i64
+  branch %12, body, exit
+exit:
+  return %10
+}"))]
+    [out
+      (opt.opt-unroll-function
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (& input))]
+    [blocks (opt.opt-function-blocks out)]
+    (test.assert-true
+      (opt.opt-verify-ok? (& (opt.opt-verify-function (& out))))
+      "counter and rotation remain valid SSA")
+    (if exact?
+      (test.assert-i64-eq
+        (opt-unroll-test-count-load-in-block
+          blocks
+          (ir.compiler-ir-label "body"))
+        8
+        "all eight exact copies, including the last with original destinations")
+      (test.assert-i64-eq
+        (opt-unroll-test-count-load-in-block
+          blocks
+          (ir.compiler-ir-label "body__unroll_body2"))
+        4
+        "sixteen copies, a four-copy cascade and one scalar trip"))
+    (test.assert-i64-eq
+      (opt-promote-eval (& out) 0)
+      (if exact?
+        (+ 21 12)
+        (+ 190 31))
+      "the final sum includes every carried value exactly once")))
+
+(test unroll-exact-previous-counter (opt-unroll-test-rotation "8" true))
+
+(test unroll-cascade-previous-counter (opt-unroll-test-rotation "21" false))
+
+(test
+  unroll-load-store-trip-groups
+  (let
+    [two-loads
+      (irt.func
+        "function @merge(a=%0:i64, b=%1:i64) -> i64 vars 10 {
+entry:
+  jump body
+body:
+  %2 = phi [0, entry], [%8, body] : i64
+  %3 = gep %0, %2 : u32
+  %4 = load %3 : u32
+  %5 = gep %1, %2 : u32
+  %6 = load %5 : u32
+  %7 = add %4, %6 : u32
+  store_ptr %3, %7 : u32
+  %8 = add %2, 1 : i64
+  %9 = lt %8, 16 : i64
+  branch %9, body, exit
+exit:
+  return %8
+}")]
+    [merge
+      (opt.opt-unroll-function
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (& two-loads))]
+    (test.assert-i64-eq
+      (opt-unroll-done-test-offset (& (opt.opt-function-blocks merge)))
+      1
+      "a second load keeps the two-copy group even at sixteen trips")
+    (opt-unroll-test-trip-group "0" "8" "1" 4)
+    (opt-unroll-test-trip-group "3" "15" "1" 6)
+    (opt-unroll-test-trip-group
+      "9223372036854775791"
+      "9223372036854775807"
+      "1"
+      8)
+    (opt-unroll-test-trip-group "0" "7" "1" 2)
+    (opt-unroll-test-trip-group "0" "17" "1" 2)
+    (opt-unroll-test-trip-group "0" "%0" "1" 2)
+    (opt-unroll-test-trip-group "-8" "8" "1" 2)
+    ;; Subtracting these endpoints without checking order would yield 16.
+    (opt-unroll-test-trip-group
+      "9223372036854775807"
+      "-9223372036854775793"
+      "1"
+      2)
+    (opt-unroll-test-trip-group "0" "2" "1" -1)
+    (opt-unroll-test-trip-group "0" "16" "2" -1)
+    (opt.opt-unroll-set-icache-scale! 4)
+    (opt-unroll-test-trip-group "0" "16" "1" 4)
+    (opt.opt-unroll-set-icache-scale! 0)))
+
 (define (opt-unroll-descending-test-body [mode : i64]) : ir.CompilerIrInstrSeq
   (opt-test-instrs
     (irt.instr "%3 = phi [%2, entry], [%9, body] : i64")
@@ -97615,6 +97871,10 @@ i0.cont:
   (match value
     [(Var id) (array-ref vars id)]
     [(I64 literal) literal]
+    [(Bool b)
+      (if b
+        1
+        0)]
     [_ -1]))
 
 (define (opt-promote-elem-size [ty : (& ty ast.AstType)]) : i64
@@ -97625,6 +97885,7 @@ i0.cont:
 
 (define (opt-promote-mask [ty : (& ty ast.AstType)] [value : i64]) : i64
   (match ty
+    [(U8) (bit-and value 255)]
     [(U32) (bit-and value 4294967295)]
     [_ value]))
 
@@ -97688,7 +97949,7 @@ i0.cont:
                             (opt-promote-mask
                               ty
                               (opt-promote-value (& vars) value)))]
-                        [(Mov dst value ty)
+                        [(or (Mov dst value ty) (Cast dst value _ ty))
                           (set!
                             (array-ref vars dst)
                             (opt-promote-mask
@@ -97704,8 +97965,14 @@ i0.cont:
                                 ty
                                 (match op
                                   [(Add) (+ a b)]
+                                  [(Sub) (- a b)]
                                   [(Mul) (* a b)]
+                                  [(ShrI64) (shr a b)]
                                   [(BitAnd) (bit-and a b)]
+                                  [(Gt)
+                                    (if (> a b)
+                                      1
+                                      0)]
                                   [(Lt)
                                     (if (< a b)
                                       1

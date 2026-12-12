@@ -1,0 +1,13 @@
+# Each iteration costs 17 steps, including the string literal's source view.
+# The first failing iteration and the first failing operand are observable.
+ctfe_string_fuel_ok|check-ok|tests/safety/ctfe_string_fuel_ok.tl|-|-
+ctfe_string_fuel_reject|check-fail|tests/safety/ctfe_string_fuel_reject.tl|tests/safety/ctfe_string_fuel_reject.tl:2:3|error[E0507]: compile-time evaluation limit exceeded
+ctfe_string_operand|check-fail|tests/safety/ctfe_string_operand.tl|tests/safety/ctfe_string_operand.tl:4:37|error[E0506]: string-slice range out of bounds
+ctfe_syntax_name_operand|check-fail|tests/safety/ctfe_syntax_name_operand.tl|tests/safety/ctfe_syntax_name_operand.tl:5:5|error[E0506]: string-slice range out of bounds
+ctfe_expr_operands|check-fail|tests/safety/ctfe_expr_operands.tl|tests/safety/ctfe_expr_operands.tl:6:5|error[E0505]: then operand
+ctfe_unquote_operand|check-fail|tests/safety/ctfe_unquote_operand.tl|tests/safety/ctfe_unquote_operand.tl:4:10|error[E0505]: bad unquote
+ctfe_splice_operand|check-fail|tests/safety/ctfe_splice_operand.tl|tests/safety/ctfe_splice_operand.tl:6:7|error[E0505]: bad splice
+ctfe_specialization_operand|check-fail|tests/safety/ctfe_specialization_operand.tl|tests/safety/ctfe_specialization_operand.tl:5:8|error[E0506]: division by zero in comptime
+ctfe_identity_operand|check-fail|tests/safety/ctfe_identity_operand.tl|tests/safety/ctfe_identity_operand.tl:5:7|error[E0506]: division by zero in comptime
+ctfe_nested_transformer|check-fail|tests/safety/ctfe_nested_transformer.tl|tests/safety/ctfe_nested_transformer.tl:7:3|error[E0505]: nested failure
+ctfe_offset_operand|check-fail|tests/safety/ctfe_offset_operand.tl|tests/safety/ctfe_offset_operand.tl:4:33|error[E0506]: offset-of requires struct layout type

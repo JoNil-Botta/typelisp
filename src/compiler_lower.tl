@@ -32312,13 +32312,12 @@
     [(Continue) (lower-loop-control-form scope state origin "continue")]
     [(Comptime inner-box)
       (let
-        [inner : ast.AstExpr (tc_core.tc-context-expr-get scope.ctx inner-box)]
         [ctfe-env : ctfe.CtfeEnv
           (tc_core.tc-ctfe-env-for-comptime
             scope.ctx
-            (lower-global-shared-view inner))]
-        (match (ctfe.compiler-ctfe-eval-at-type
-          (& inner)
+            (tc_core.tc-context-expr-get scope.ctx inner-box))]
+        (match (ctfe.compiler-ctfe-eval-id-at-type
+          inner-box
           ctfe-env
           (ctfe.ctfe-fuel-limit)
           (& expr-ty))

@@ -2017,6 +2017,50 @@
 (cfg
   test
   (test
+    specialize-generated-key-source-fuel
+    (let
+      [pools : ast.AstNodePoolContext
+        (ast.ast-node-pool-context-new-with-capacities 8 8)]
+      [text : i64 (spec_ci.intern "part")]
+      [intern : spec_ci.InternCompatState
+        (spec_ci.intern-compat-state-capture-active)]
+      [owner : spec.SpecOwnerContext (spec.spec-owner-context-new pools intern)]
+      [env : ctfe.CtfeEnv
+        (spec.spec-owner-ctfe-env owner (& (ctfe.ctfe-reflect-info-list-empty)))]
+      [operand : i64
+        (ast.ast-expr-push-with-source-span
+          pools
+          (Literal (String text))
+          (ast.ast-source-span 7 9 7 15))]
+      [args : ast.AstExprList
+        (ast.ast-expr-cons operand (& (ast.ast-expr-list-new)))]
+      (test.assert-true
+        (match (spec.gen-key-exprs-with-owner owner args env 2)
+          [(Ok key 0)
+            (string.eq
+              key
+              (str_cat.str-cat (spec.spec-string-key "part") "_none"))]
+          [_ false])
+        "a generated key charges its source view and literal exactly once")
+      (test.assert-true
+        (match (spec.gen-key-exprs-with-owner owner args env 1)
+          [(Err diag)
+            (let
+              [span
+                (cdiag.compiler-diagnostic-primary-span (__tl-box-place diag))]
+              (and
+                (string.eq
+                  (cdiag.compiler-diagnostic-code-or-empty
+                    (__tl-box-place diag))
+                  "E0507")
+                (= span.start-line 7)
+                (= span.start-col 9)))]
+          [_ false])
+        "an exhausted key operand reports its own origin"))))
+
+(cfg
+  test
+  (test
     specialize-generated-aggregate-markers
     (begin
       (cbi.compiler-builtin-initialize-for-parse!)

@@ -3482,7 +3482,6 @@
           [generated-hook-id : i64 (ci.intern-generated-name "hook")]
           [retained : tc_core.MacroMaybeDecl
             (tc_core.macro-surface-call-decl-in-module
-              (ast.ast-node-pool-active-expr-segment-bases)
               macro-state
               provider-id
               hook-id)]
@@ -3504,7 +3503,6 @@
                   provider-id
                   (ci.intern "wide")))
               (match (tc_core.macro-surface-call-decl-in-module
-                (ast.ast-node-pool-active-expr-segment-bases)
                 macro-state
                 provider-id
                 (ci.intern "wide"))
@@ -3529,14 +3527,12 @@
               (not
                 (tc_core.macro-surface-module-has-macro? generated-provider-id))
               (match (tc_core.macro-surface-call-decl-in-module
-                (ast.ast-node-pool-active-expr-segment-bases)
                 macro-state
                 provider-id
                 hook-id)
                 [(Some _ _ _ _ _ _) true]
                 [(No) false])
               (match (tc_core.macro-surface-call-decl-in-module
-                (ast.ast-node-pool-active-expr-segment-bases)
                 macro-state
                 generated-provider-id
                 generated-hook-id)
@@ -3577,7 +3573,6 @@
             (not (tc_core.macro-surface-macro-in-module? provider-id hook-id))
             (not (tc_core.macro-surface-module-has-macro? provider-id))
             (match (tc_core.macro-surface-call-decl-in-module
-              (ast.ast-node-pool-active-expr-segment-bases)
               macro-state
               provider-id
               hook-id)

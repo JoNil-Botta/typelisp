@@ -465,10 +465,7 @@
   [expr : i64]
   [env : (& env ctfe.CtfeEnv)]
   [want : i64]) : bool
-  (match (ctfe.compiler-ctfe-eval
-    (& (ctfe.ctfe-ast-get env expr))
-    env
-    (ctfe.ctfe-fuel-limit))
+  (match (ctfe.compiler-ctfe-eval-id expr env (ctfe.ctfe-fuel-limit))
     [(Ok value _)
       (match value
         [(I64 actual) (= actual want)]
@@ -479,10 +476,7 @@
   [expr : i64]
   [env : (& env ctfe.CtfeEnv)]
   [want : f64]) : bool
-  (match (ctfe.compiler-ctfe-eval
-    (& (ctfe.ctfe-ast-get env expr))
-    env
-    (ctfe.ctfe-fuel-limit))
+  (match (ctfe.compiler-ctfe-eval-id expr env (ctfe.ctfe-fuel-limit))
     [(Ok value _)
       (match value
         [(F64 actual) (= actual want)]
@@ -493,10 +487,7 @@
   [expr : i64]
   [env : (& env ctfe.CtfeEnv)]
   [want : f64]) : bool
-  (match (ctfe.compiler-ctfe-eval
-    (& (ctfe.ctfe-ast-get env expr))
-    env
-    (ctfe.ctfe-fuel-limit))
+  (match (ctfe.compiler-ctfe-eval-id expr env (ctfe.ctfe-fuel-limit))
     [(Ok value _)
       (match value
         [(F32 actual) (= actual want)]
@@ -507,10 +498,7 @@
   [expr : i64]
   [env : (& env ctfe.CtfeEnv)]
   [want : bool]) : bool
-  (match (ctfe.compiler-ctfe-eval
-    (& (ctfe.ctfe-ast-get env expr))
-    env
-    (ctfe.ctfe-fuel-limit))
+  (match (ctfe.compiler-ctfe-eval-id expr env (ctfe.ctfe-fuel-limit))
     [(Ok value _)
       (match value
         [(Bool actual)
@@ -524,10 +512,7 @@
   [expr : i64]
   [env : (& env ctfe.CtfeEnv)]
   [want : String]) : bool
-  (match (ctfe.compiler-ctfe-eval
-    (& (ctfe.ctfe-ast-get env expr))
-    env
-    (ctfe.ctfe-fuel-limit))
+  (match (ctfe.compiler-ctfe-eval-id expr env (ctfe.ctfe-fuel-limit))
     [(Ok value _)
       (match value
         [(String actual _) (string.eq actual want)]
@@ -539,10 +524,7 @@
   [expr : i64]
   [env : (& env ctfe.CtfeEnv)]
   [want : ast.AstType]) : bool
-  (match (ctfe.compiler-ctfe-eval
-    (& (ctfe.ctfe-ast-get env expr))
-    env
-    (ctfe.ctfe-fuel-limit))
+  (match (ctfe.compiler-ctfe-eval-id expr env (ctfe.ctfe-fuel-limit))
     [(Ok value _)
       (match value
         [(Type actual) (ctfe.ctfe-type-eq (& actual) (& want))]
@@ -553,10 +535,7 @@
   [expr : i64]
   [env : (& env ctfe.CtfeEnv)]
   [want : String]) : bool
-  (match (ctfe.compiler-ctfe-eval
-    (& (ctfe.ctfe-ast-get env expr))
-    env
-    (ctfe.ctfe-fuel-limit))
+  (match (ctfe.compiler-ctfe-eval-id expr env (ctfe.ctfe-fuel-limit))
     [(Err diag)
       (string.eq (cdiag.compiler-diagnostic-message (__tl-box-place diag)) want)]
     [(Ok _ _) false]))
@@ -1211,15 +1190,15 @@
         env
         "binary operation in comptime requires matching operand types")
       ;; A comptime body evaluated in its f32 context.
-      (match (ctfe.compiler-ctfe-eval-at-type
-        (& (ctfe.ctfe-ast-get env near-one-diff))
+      (match (ctfe.compiler-ctfe-eval-id-at-type
+        near-one-diff
         env
         (ctfe.ctfe-fuel-limit)
         (& (F32)))
         [(Ok (F32 actual) _) (= actual 0.0)]
         [_ false])
-      (match (ctfe.compiler-ctfe-eval-at-type
-        (& (ctfe.ctfe-ast-get env huge))
+      (match (ctfe.compiler-ctfe-eval-id-at-type
+        huge
         env
         (ctfe.ctfe-fuel-limit)
         (& (F32)))
@@ -2165,8 +2144,7 @@
     [arg : i64 (ast.ast-expr-type-literal-with-pools pools (& ty))]
     [call : i64
       (compiler-ctfe-call1-in-env env (ctfe.ctfe-builtin "type-expr") arg)]
-    [origin : ast.AstExpr (ctfe.ctfe-ast-get env call)]
-    (match (ctfe.compiler-ctfe-eval (& origin) env (ctfe.ctfe-fuel-limit))
+    (match (ctfe.compiler-ctfe-eval-id call env (ctfe.ctfe-fuel-limit))
       [(Ok value _)
         (match value
           [(Expr node produced)
@@ -2235,8 +2213,8 @@
       (compiler-ctfe-call1-in-env env (ctfe.ctfe-builtin "type-expr") nth-call)]
     (and
       (not (ctfe.ctfe-node-pools-share-storage? base-pools foreign-pools))
-      (match (ctfe.compiler-ctfe-eval
-        (& (ctfe.ctfe-ast-get env type-expr-call))
+      (match (ctfe.compiler-ctfe-eval-id
+        type-expr-call
         env
         (ctfe.ctfe-fuel-limit))
         [(Ok value _)
@@ -2684,8 +2662,8 @@
             (ast.ast-match-arm-cons
               (& fallback-arm)
               (& (ast.ast-match-arm-list-new))))))]
-    (match (ctfe.compiler-ctfe-eval
-      (& (ctfe.ctfe-ast-get match-env match-expr))
+    (match (ctfe.compiler-ctfe-eval-id
+      match-expr
       match-env
       (ctfe.ctfe-fuel-limit))
       [(Ok value _)
@@ -2820,14 +2798,8 @@
         (TypeLiteral
           (ctfe.ctfe-ty-push env (& (Var cbi.compiler-builtin-id-fix-Status)))))]
     [ok : bool true]
-    (match (ctfe.compiler-ctfe-eval
-      (&
-        (ctfe.ctfe-ast-get
-          env
-          (compiler-ctfe-call1-in-env
-            env
-            (ctfe.ctfe-builtin "type-info")
-            i64-ty)))
+    (match (ctfe.compiler-ctfe-eval-id
+      (compiler-ctfe-call1-in-env env (ctfe.ctfe-builtin "type-info") i64-ty)
       env
       (ctfe.ctfe-fuel-limit))
       [(Ok value _)
@@ -2838,14 +2810,8 @@
               (set! ok false))]
           [_ (set! ok false)])]
       [(Err _) (set! ok false)])
-    (match (ctfe.compiler-ctfe-eval
-      (&
-        (ctfe.ctfe-ast-get
-          env
-          (compiler-ctfe-call1-in-env
-            env
-            (ctfe.ctfe-builtin "type-info")
-            array-ty)))
+    (match (ctfe.compiler-ctfe-eval-id
+      (compiler-ctfe-call1-in-env env (ctfe.ctfe-builtin "type-info") array-ty)
       env
       (ctfe.ctfe-fuel-limit))
       [(Ok value _)
@@ -2878,14 +2844,11 @@
               [(No) (set! ok false)])]
           [_ (set! ok false)])]
       [(Err _) (set! ok false)])
-    (match (ctfe.compiler-ctfe-eval
-      (&
-        (ctfe.ctfe-ast-get
-          env
-          (compiler-ctfe-call1-in-env
-            env
-            (ctfe.ctfe-builtin "type-info")
-            dyn-array-ty)))
+    (match (ctfe.compiler-ctfe-eval-id
+      (compiler-ctfe-call1-in-env
+        env
+        (ctfe.ctfe-builtin "type-info")
+        dyn-array-ty)
       env
       (ctfe.ctfe-fuel-limit))
       [(Ok value _)
@@ -2909,14 +2872,8 @@
               [(No) (set! ok false)])]
           [_ (set! ok false)])]
       [(Err _) (set! ok false)])
-    (match (ctfe.compiler-ctfe-eval
-      (&
-        (ctfe.ctfe-ast-get
-          env
-          (compiler-ctfe-call1-in-env
-            env
-            (ctfe.ctfe-builtin "type-info")
-            slice-ty)))
+    (match (ctfe.compiler-ctfe-eval-id
+      (compiler-ctfe-call1-in-env env (ctfe.ctfe-builtin "type-info") slice-ty)
       env
       (ctfe.ctfe-fuel-limit))
       [(Ok value _)
@@ -2940,14 +2897,8 @@
               [(No) (set! ok false)])]
           [_ (set! ok false)])]
       [(Err _) (set! ok false)])
-    (match (ctfe.compiler-ctfe-eval
-      (&
-        (ctfe.ctfe-ast-get
-          env
-          (compiler-ctfe-call1-in-env
-            env
-            (ctfe.ctfe-builtin "type-kind")
-            slice-ty)))
+    (match (ctfe.compiler-ctfe-eval-id
+      (compiler-ctfe-call1-in-env env (ctfe.ctfe-builtin "type-kind") slice-ty)
       env
       (ctfe.ctfe-fuel-limit))
       [(Ok value _)
@@ -2958,14 +2909,8 @@
               (set! ok false))]
           [_ (set! ok false)])]
       [(Err _) (set! ok false)])
-    (match (ctfe.compiler-ctfe-eval
-      (&
-        (ctfe.ctfe-ast-get
-          env
-          (compiler-ctfe-call1-in-env
-            env
-            (ctfe.ctfe-builtin "type-key")
-            slice-ty)))
+    (match (ctfe.compiler-ctfe-eval-id
+      (compiler-ctfe-call1-in-env env (ctfe.ctfe-builtin "type-key") slice-ty)
       env
       (ctfe.ctfe-fuel-limit))
       [(Ok value _)
@@ -2976,14 +2921,11 @@
               (set! ok false))]
           [_ (set! ok false)])]
       [(Err _) (set! ok false)])
-    (match (ctfe.compiler-ctfe-eval
-      (&
-        (ctfe.ctfe-ast-get
-          env
-          (compiler-ctfe-call1-in-env
-            env
-            (ctfe.ctfe-builtin "array-element-type")
-            slice-ty)))
+    (match (ctfe.compiler-ctfe-eval-id
+      (compiler-ctfe-call1-in-env
+        env
+        (ctfe.ctfe-builtin "array-element-type")
+        slice-ty)
       env
       (ctfe.ctfe-fuel-limit))
       [(Ok value _)
@@ -2994,14 +2936,8 @@
               [_ (set! ok false)])]
           [_ (set! ok false)])]
       [(Err _) (set! ok false)])
-    (match (ctfe.compiler-ctfe-eval
-      (&
-        (ctfe.ctfe-ast-get
-          env
-          (compiler-ctfe-call1-in-env
-            env
-            (ctfe.ctfe-builtin "type-info")
-            tuple-ty)))
+    (match (ctfe.compiler-ctfe-eval-id
+      (compiler-ctfe-call1-in-env env (ctfe.ctfe-builtin "type-info") tuple-ty)
       env
       (ctfe.ctfe-fuel-limit))
       [(Ok value _)
@@ -3026,11 +2962,8 @@
               [(No) (set! ok false)])]
           [_ (set! ok false)])]
       [(Err _) (set! ok false)])
-    (match (ctfe.compiler-ctfe-eval
-      (&
-        (ctfe.ctfe-ast-get
-          env
-          (compiler-ctfe-call1-in-env env (ctfe.ctfe-builtin "type-info") fn-ty)))
+    (match (ctfe.compiler-ctfe-eval-id
+      (compiler-ctfe-call1-in-env env (ctfe.ctfe-builtin "type-info") fn-ty)
       env
       (ctfe.ctfe-fuel-limit))
       [(Ok value _)
@@ -3063,14 +2996,8 @@
               [(No) (set! ok false)])]
           [_ (set! ok false)])]
       [(Err _) (set! ok false)])
-    (match (ctfe.compiler-ctfe-eval
-      (&
-        (ctfe.ctfe-ast-get
-          env
-          (compiler-ctfe-call1-in-env
-            env
-            (ctfe.ctfe-builtin "type-info")
-            record-ty)))
+    (match (ctfe.compiler-ctfe-eval-id
+      (compiler-ctfe-call1-in-env env (ctfe.ctfe-builtin "type-info") record-ty)
       env
       (ctfe.ctfe-fuel-limit))
       [(Ok value _)
@@ -3104,14 +3031,8 @@
               [(No) (set! ok false)])]
           [_ (set! ok false)])]
       [(Err _) (set! ok false)])
-    (match (ctfe.compiler-ctfe-eval
-      (&
-        (ctfe.ctfe-ast-get
-          env
-          (compiler-ctfe-call1-in-env
-            env
-            (ctfe.ctfe-builtin "type-info")
-            status-ty)))
+    (match (ctfe.compiler-ctfe-eval-id
+      (compiler-ctfe-call1-in-env env (ctfe.ctfe-builtin "type-info") status-ty)
       env
       (ctfe.ctfe-fuel-limit))
       [(Ok value _)
@@ -3287,10 +3208,7 @@
         prefix
         huge-count)]
     (and
-      (match (ctfe.compiler-ctfe-eval
-        (& (ctfe.ctfe-ast-get env call))
-        env
-        (ctfe.ctfe-fuel-limit))
+      (match (ctfe.compiler-ctfe-eval-id call env (ctfe.ctfe-fuel-limit))
         [(Ok value _)
           (match value
             [(PatternList patterns)
@@ -3504,10 +3422,7 @@
           expected-mut-borrow
           (& (ast.ast-expr-cons true-lit (& (ast.ast-expr-list-new))))))]
     (and
-      (match (ctfe.compiler-ctfe-eval
-        (& (ctfe.ctfe-ast-get env if-expr))
-        env
-        (ctfe.ctfe-fuel-limit))
+      (match (ctfe.compiler-ctfe-eval-id if-expr env (ctfe.ctfe-fuel-limit))
         [(Ok value _)
           (match value
             [(Expr node checked-ty)
@@ -3516,10 +3431,7 @@
                 (ctfe-test-expr-eq-in-env env node expected))]
             [_ false])]
         [(Err _) false])
-      (match (ctfe.compiler-ctfe-eval
-        (& (ctfe.ctfe-ast-get env name-expr))
-        env
-        (ctfe.ctfe-fuel-limit))
+      (match (ctfe.compiler-ctfe-eval-id name-expr env (ctfe.ctfe-fuel-limit))
         [(Ok value _)
           (match value
             [(Expr node checked-ty)
@@ -3528,10 +3440,7 @@
                 (ctfe-test-expr-eq-in-env env node expected-name))]
             [_ false])]
         [(Err _) false])
-      (match (ctfe.compiler-ctfe-eval
-        (& (ctfe.ctfe-ast-get env binary-expr))
-        env
-        (ctfe.ctfe-fuel-limit))
+      (match (ctfe.compiler-ctfe-eval-id binary-expr env (ctfe.ctfe-fuel-limit))
         [(Ok value _)
           (match value
             [(Expr node checked-ty)
@@ -3545,10 +3454,7 @@
                 (ctfe-test-expr-eq-in-env env node expected-binary))]
             [_ false])]
         [(Err _) false])
-      (match (ctfe.compiler-ctfe-eval
-        (& (ctfe.ctfe-ast-get env field-expr))
-        env
-        (ctfe.ctfe-fuel-limit))
+      (match (ctfe.compiler-ctfe-eval-id field-expr env (ctfe.ctfe-fuel-limit))
         [(Ok value _)
           (match value
             [(Expr node checked-ty)
@@ -3557,8 +3463,8 @@
                 (ctfe-test-expr-eq-in-env env node expected-field))]
             [_ false])]
         [(Err _) false])
-      (match (ctfe.compiler-ctfe-eval
-        (& (ctfe.ctfe-ast-get env tuple-ref-expr))
+      (match (ctfe.compiler-ctfe-eval-id
+        tuple-ref-expr
         env
         (ctfe.ctfe-fuel-limit))
         [(Ok value _)
@@ -3569,8 +3475,8 @@
                 (ctfe-test-expr-eq-in-env env node expected-tuple-ref))]
             [_ false])]
         [(Err _) false])
-      (match (ctfe.compiler-ctfe-eval
-        (& (ctfe.ctfe-ast-get env field-set-expr))
+      (match (ctfe.compiler-ctfe-eval-id
+        field-set-expr
         env
         (ctfe.ctfe-fuel-limit))
         [(Ok value _)
@@ -3581,8 +3487,8 @@
                 (ctfe-test-expr-eq-in-env env node expected-field-set))]
             [_ false])]
         [(Err _) false])
-      (match (ctfe.compiler-ctfe-eval
-        (& (ctfe.ctfe-ast-get env mut-borrow-expr))
+      (match (ctfe.compiler-ctfe-eval-id
+        mut-borrow-expr
         env
         (ctfe.ctfe-fuel-limit))
         [(Ok value _)
@@ -3593,10 +3499,7 @@
                 (ctfe-test-expr-eq-in-env env node expected-mut-borrow))]
             [_ false])]
         [(Err _) false])
-      (match (ctfe.compiler-ctfe-eval
-        (& (ctfe.ctfe-ast-get env built-call))
-        env
-        (ctfe.ctfe-fuel-limit))
+      (match (ctfe.compiler-ctfe-eval-id built-call env (ctfe.ctfe-fuel-limit))
         [(Ok value _)
           (match value
             [(Expr node checked-ty)
@@ -3694,10 +3597,7 @@
       (compiler-ctfe-eval-bool-ok? bool-value env false)
       (compiler-ctfe-eval-bool-ok? bool-value-fallback env false)
       (compiler-ctfe-eval-bool-ok? non-expr-string-predicate env false)
-      (match (ctfe.compiler-ctfe-eval
-        (& (ctfe.ctfe-ast-get env cond-expr))
-        env
-        (ctfe.ctfe-fuel-limit))
+      (match (ctfe.compiler-ctfe-eval-id cond-expr env (ctfe.ctfe-fuel-limit))
         [(Ok value _)
           (match value
             [(Expr node checked-ty)
@@ -3706,10 +3606,7 @@
                 (ctfe-test-expr-eq-in-env env node true-lit))]
             [_ false])]
         [(Err _) false])
-      (match (ctfe.compiler-ctfe-eval
-        (& (ctfe.ctfe-ast-get env then-expr))
-        env
-        (ctfe.ctfe-fuel-limit))
+      (match (ctfe.compiler-ctfe-eval-id then-expr env (ctfe.ctfe-fuel-limit))
         [(Ok value _)
           (match value
             [(Expr node checked-ty)
@@ -3718,8 +3615,17 @@
                 (ctfe-test-expr-eq-in-env env node false-lit))]
             [_ false])]
         [(Err _) false])
-      (match (ctfe.compiler-ctfe-eval
-        (& (ctfe.ctfe-ast-get env else-expr))
+      (match (ctfe.compiler-ctfe-eval-id else-expr env (ctfe.ctfe-fuel-limit))
+        [(Ok value _)
+          (match value
+            [(Expr node checked-ty)
+              (and
+                (ctfe.ctfe-type-eq (& checked-ty) (& (Bool)))
+                (ctfe-test-expr-eq-in-env env node true-lit))]
+            [_ false])]
+        [(Err _) false])
+      (match (ctfe.compiler-ctfe-eval-id
+        fallback-cond-expr
         env
         (ctfe.ctfe-fuel-limit))
         [(Ok value _)
@@ -3730,20 +3636,8 @@
                 (ctfe-test-expr-eq-in-env env node true-lit))]
             [_ false])]
         [(Err _) false])
-      (match (ctfe.compiler-ctfe-eval
-        (& (ctfe.ctfe-ast-get env fallback-cond-expr))
-        env
-        (ctfe.ctfe-fuel-limit))
-        [(Ok value _)
-          (match value
-            [(Expr node checked-ty)
-              (and
-                (ctfe.ctfe-type-eq (& checked-ty) (& (Bool)))
-                (ctfe-test-expr-eq-in-env env node true-lit))]
-            [_ false])]
-        [(Err _) false])
-      (match (ctfe.compiler-ctfe-eval
-        (& (ctfe.ctfe-ast-get clause-env clause-first))
+      (match (ctfe.compiler-ctfe-eval-id
+        clause-first
         clause-env
         (ctfe.ctfe-fuel-limit))
         [(Ok value _)
@@ -3751,8 +3645,8 @@
             [(Expr node _) (ctfe-test-expr-eq-in-env clause-env node true-lit)]
             [_ false])]
         [(Err _) false])
-      (match (ctfe.compiler-ctfe-eval
-        (& (ctfe.ctfe-ast-get clause-env clause-second))
+      (match (ctfe.compiler-ctfe-eval-id
+        clause-second
         clause-env
         (ctfe.ctfe-fuel-limit))
         [(Ok value _)
@@ -3874,10 +3768,7 @@
         cbi.compiler-builtin-id-fix-field
         true-lit)]
     (and
-      (match (ctfe.compiler-ctfe-eval
-        (& (ctfe.ctfe-ast-get env quoted-bool))
-        env
-        (ctfe.ctfe-fuel-limit))
+      (match (ctfe.compiler-ctfe-eval-id quoted-bool env (ctfe.ctfe-fuel-limit))
         [(Ok value _)
           (match value
             [(Expr node ty)
@@ -3886,10 +3777,7 @@
                 (ctfe-test-expr-eq-in-env env node true-lit))]
             [_ false])]
         [(Err _) false])
-      (match (ctfe.compiler-ctfe-eval
-        (& (ctfe.ctfe-ast-get env qq-if))
-        env
-        (ctfe.ctfe-fuel-limit))
+      (match (ctfe.compiler-ctfe-eval-id qq-if env (ctfe.ctfe-fuel-limit))
         [(Ok value _)
           (match value
             [(Expr node ty)
@@ -3898,19 +3786,13 @@
                 (ctfe-test-expr-eq-in-env env node expected-if))]
             [_ false])]
         [(Err _) false])
-      (match (ctfe.compiler-ctfe-eval
-        (& (ctfe.ctfe-ast-get env qq-splice))
-        env
-        (ctfe.ctfe-fuel-limit))
+      (match (ctfe.compiler-ctfe-eval-id qq-splice env (ctfe.ctfe-fuel-limit))
         [(Ok value _)
           (match value
             [(Expr node _) (ctfe-test-expr-eq-in-env env node expected-begin)]
             [_ false])]
         [(Err _) false])
-      (match (ctfe.compiler-ctfe-eval
-        (& (ctfe.ctfe-ast-get set-env qq-set))
-        set-env
-        (ctfe.ctfe-fuel-limit))
+      (match (ctfe.compiler-ctfe-eval-id qq-set set-env (ctfe.ctfe-fuel-limit))
         [(Ok value _)
           (match value
             [(Expr node _) (ctfe-test-expr-eq-in-env set-env node expected-set)]
@@ -3966,10 +3848,7 @@
         (Some type-unquote)
         body)]
     [quasiquoted : i64 (ast.ast-expr-quasiquote-with-pools pools lambda-node)]
-    (match (ctfe.compiler-ctfe-eval
-      (& (ctfe.ctfe-ast-get env quasiquoted))
-      env
-      (ctfe.ctfe-fuel-limit))
+    (match (ctfe.compiler-ctfe-eval-id quasiquoted env (ctfe.ctfe-fuel-limit))
       [(Ok value _)
         (match value
           [(Expr node (Expr))
@@ -4113,10 +3992,7 @@
         body)]
     [unit-expr : i64 (ctfe.ctfe-ast-push env (Literal (Unit)))]
     [status : i64 0]
-    (match (ctfe.compiler-ctfe-eval
-      (& (ctfe.ctfe-ast-get env lambda-call))
-      env
-      (ctfe.ctfe-fuel-limit))
+    (match (ctfe.compiler-ctfe-eval-id lambda-call env (ctfe.ctfe-fuel-limit))
       [(Ok value _)
         (match value
           [(Expr node produced)
@@ -4193,8 +4069,8 @@
           (& (CapturedExpr value-node (Bool) pools)))
         list-name
         (& (CapturedExprList values pools)))]
-    [expr-var : ast.AstExpr (Var expr-name)]
-    [list-var : ast.AstExpr (Var list-name)]
+    [expr-var : i64 (ctfe.ctfe-ast-push env (Var expr-name))]
+    [list-var : i64 (ctfe.ctfe-ast-push env (Var list-name))]
     [foreign-pools : ast.AstNodePoolContext
       (ast.ast-node-pool-context-new
         (& (ast.ast-expr-node-pool-state-create 2))
@@ -4205,15 +4081,15 @@
       (ctfe.ctfe-node-pools-share-storage? pools pools)
       (not (ctfe.ctfe-node-pools-share-storage? pools foreign-pools))
       (match (ctfe.ctfe-eval-unquote-expr
-        (& expr-var)
-        (& expr-var)
+        expr-var
+        (& (ctfe.ctfe-ast-get env expr-var))
         env
         (ctfe.ctfe-fuel-limit))
         [(Ok node ty _)
           (and (= node value-node) (ctfe.ctfe-type-eq (& ty) (& (Bool))))]
         [(Err _) false])
       (match (ctfe.ctfe-eval-unquote-splice
-        (& list-var)
+        list-var
         -1
         env
         (ctfe.ctfe-fuel-limit))
@@ -4320,10 +4196,7 @@
         flag
         false-lit
         true-lit)]
-    (match (ctfe.compiler-ctfe-eval
-      (& (ctfe.ctfe-ast-get env match-expr))
-      env
-      (ctfe.ctfe-fuel-limit))
+    (match (ctfe.compiler-ctfe-eval-id match-expr env (ctfe.ctfe-fuel-limit))
       [(Ok value _)
         (match value
           [(Expr node ty)
@@ -4365,10 +4238,7 @@
         (ctfe.ctfe-env-pools env)
         scrutinee
         (ast.ast-match-arm-cons (& clause-arm) (& (ast.ast-match-arm-list-new))))]
-    (match (ctfe.compiler-ctfe-eval
-      (& (ctfe.ctfe-ast-get env match-expr))
-      env
-      (ctfe.ctfe-fuel-limit))
+    (match (ctfe.compiler-ctfe-eval-id match-expr env (ctfe.ctfe-fuel-limit))
       [(Ok value _)
         (match value
           [(Expr node _) (ctfe-test-expr-eq-in-env env node false-lit)]
@@ -4432,10 +4302,7 @@
         immutable-set
         immutable-env
         "comptime set! requires a local let binding")
-      (match (ctfe.compiler-ctfe-eval
-        (& (ctfe.ctfe-ast-get env infinite-loop))
-        env
-        3)
+      (match (ctfe.compiler-ctfe-eval-id infinite-loop env 3)
         [(Err diag)
           (string.eq
             (cdiag.compiler-diagnostic-message (__tl-box-place diag))
@@ -5096,8 +4963,8 @@
               env
               "expr-call expects callee and arguments from the same syntax pool"))
           (and
-            (match (ctfe.compiler-ctfe-eval
-              (& (ctfe.ctfe-ast-get env cons-call))
+            (match (ctfe.compiler-ctfe-eval-id
+              cons-call
               env
               (ctfe.ctfe-fuel-limit))
               [(Ok (CapturedExprList actual captured) _)
@@ -5121,8 +4988,8 @@
                         (set! good false)))
                     good))]
               [_ false])
-            (match (ctfe.compiler-ctfe-eval
-              (& (ctfe.ctfe-ast-get env call-call))
+            (match (ctfe.compiler-ctfe-eval-id
+              call-call
               env
               (ctfe.ctfe-fuel-limit))
               [(Ok (CapturedExpr node _ captured) _)
@@ -5279,8 +5146,8 @@
           (ast.ast-node-pool-context-install! caller-pools)))
       (let
         [cons-ok? : bool
-          (match (ctfe.compiler-ctfe-eval
-            (& (ctfe.ctfe-ast-get env cons-call))
+          (match (ctfe.compiler-ctfe-eval-id
+            cons-call
             env
             (ctfe.ctfe-fuel-limit))
             [(Ok (CapturedExprList actual owner) _)
@@ -5291,8 +5158,8 @@
                 (ctfe.ctfe-node-pools-share-storage? owner caller-pools))]
             [_ false])]
         [call-ok? : bool
-          (match (ctfe.compiler-ctfe-eval
-            (& (ctfe.ctfe-ast-get env call-call))
+          (match (ctfe.compiler-ctfe-eval-id
+            call-call
             env
             (ctfe.ctfe-fuel-limit))
             [(Ok (CapturedExpr result _ owner) _)
@@ -5437,16 +5304,13 @@
               (ctfe.ctfe-builtin "expr-int")
               (ctfe.ctfe-ast-push env (Literal (ast.ast-lit-int 7))))]
           [else -1])]
-      (match (ctfe.compiler-ctfe-eval
-        (& (ctfe.ctfe-ast-get env first))
-        env
-        (ctfe.ctfe-fuel-limit))
+      (match (ctfe.compiler-ctfe-eval-id first env (ctfe.ctfe-fuel-limit))
         [(Ok built _)
           (and
             (or
               (< next 0)
-              (match (ctfe.compiler-ctfe-eval
-                (& (ctfe.ctfe-ast-get env next))
+              (match (ctfe.compiler-ctfe-eval-id
+                next
                 env
                 (ctfe.ctfe-fuel-limit))
                 [(Ok _ _) true]
@@ -5558,8 +5422,8 @@
           (ast.ast-node-pool-context-install! caller-pools)))
       (let
         [ok? : bool
-          (match (ctfe.compiler-ctfe-eval
-            (& (ctfe.ctfe-ast-get env borrow-call))
+          (match (ctfe.compiler-ctfe-eval-id
+            borrow-call
             env
             (ctfe.ctfe-fuel-limit))
             [(Ok (CapturedExpr result _ owner) _)
@@ -5865,9 +5729,21 @@
         (ast.ast-node-push (Literal (Float "1.00006103515625")))
         (& (F32)))]
     [neg-one32 : i64 (ast.ast-expr-cast neg-one (& (F32)))]
+    [pools : ast.AstNodePoolContext (ctfe.ctfe-env-pools env)]
     [call32-cancel : i64
       (ast.ast-node-push
-        (Call fma-fn (compiler-ctfe-expr-list3 x32 x32 neg-one32)))]
+        (Call
+          fma-fn
+          (compiler-ctfe-expr-list3
+            x32
+            (ast.ast-expr-source-view-with-pools
+              pools
+              x32
+              (ast.ast-source-span 3 2 3 7))
+            (ast.ast-expr-source-view-with-pools
+              pools
+              neg-one32
+              (ast.ast-source-span 4 2 4 8)))))]
     [call-overflow : i64
       (ast.ast-node-push
         (Call
@@ -5880,56 +5756,56 @@
       (ast.ast-node-push
         (Call fma-fn (compiler-ctfe-expr-list3 x64 x32 neg-one)))]
     [ok-f64-cancel : bool
-      (match (ctfe.compiler-ctfe-eval
-        (& (ctfe.ctfe-ast-get (& env) call64-cancel))
+      (match (ctfe.compiler-ctfe-eval-id
+        call64-cancel
         (& env)
         (ctfe.ctfe-fuel-limit))
         [(Ok (F64 actual) _)
           (= (cfloat.compiler-float-f64-bits actual) 0x3e20000000200000)]
         [_ false])]
     [ok-f64-dec : bool
-      (match (ctfe.compiler-ctfe-eval
-        (& (ctfe.ctfe-ast-get (& env) call64-dec))
+      (match (ctfe.compiler-ctfe-eval-id
+        call64-dec
         (& env)
         (ctfe.ctfe-fuel-limit))
         [(Ok (F64 actual) _)
           (= (cfloat.compiler-float-f64-bits actual) 0x3c90000000000000)]
         [_ false])]
     [ok-f64-neg0 : bool
-      (match (ctfe.compiler-ctfe-eval
-        (& (ctfe.ctfe-ast-get (& env) call64-neg0))
+      (match (ctfe.compiler-ctfe-eval-id
+        call64-neg0
         (& env)
         (ctfe.ctfe-fuel-limit))
         [(Ok (F64 actual) _)
           (= (cfloat.compiler-float-f64-bits actual) 0x8000000000000000)]
         [_ false])]
-    [ok-f32-cancel : bool
-      (match (ctfe.compiler-ctfe-eval
-        (& (ctfe.ctfe-ast-get (& env) call32-cancel))
-        (& env)
-        (ctfe.ctfe-fuel-limit))
-        [(Ok (F32 actual) _)
+    [ok-f32-cancel
+      : bool
+      ;; The call, three casts and their literals, plus the two source views
+      ;; on the operands that receive the first argument's f32 context.
+      (match (ctfe.compiler-ctfe-eval-id call32-cancel (& env) 9)
+        [(Ok (F32 actual) 0)
           (=
             (cfloat.compiler-float-f32-bits-from-f64 actual)
             (cast 0x39000100 : u32))]
         [_ false])]
     [ok-overflow : bool
-      (match (ctfe.compiler-ctfe-eval
-        (& (ctfe.ctfe-ast-get (& env) call-overflow))
+      (match (ctfe.compiler-ctfe-eval-id
+        call-overflow
         (& env)
         (ctfe.ctfe-fuel-limit))
         [(Err _) true]
         [(Ok _ _) false])]
     [ok-mismatch : bool
-      (match (ctfe.compiler-ctfe-eval
-        (& (ctfe.ctfe-ast-get (& env) call-mismatch))
+      (match (ctfe.compiler-ctfe-eval-id
+        call-mismatch
         (& env)
         (ctfe.ctfe-fuel-limit))
         [(Err _) true]
         [(Ok _ _) false])]
     [ok-unadmitted-reject : bool
-      (match (ctfe.compiler-ctfe-eval
-        (& (ctfe.ctfe-ast-get (& unadmitted) call64-cancel))
+      (match (ctfe.compiler-ctfe-eval-id
+        call64-cancel
         (& unadmitted)
         (ctfe.ctfe-fuel-limit))
         [(Err _) true]

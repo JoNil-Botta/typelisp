@@ -881,7 +881,7 @@
 
 (define (spec-ctfe-eval
   [state : (& state SpecState)]
-  [expr : (& ast.AstExpr)]
+  [expr-id : i64]
   [module : i64]
   [fuel : i64]) : ctfe.ResultCtfe
   (let
@@ -894,7 +894,7 @@
           (ctfe.ctfe-reflect-info-list-in-scope
             (ctfe.ctfe-env-reflections (& ctfe-env))
             module)))]
-    (ctfe.compiler-ctfe-eval expr scoped fuel)))
+    (ctfe.compiler-ctfe-eval-id expr-id scoped fuel)))
 
 (define (spec-type-kind? [ty : (& ast.AstType)]) : bool
   (cbi.compiler-builtin-refresh!)
@@ -3019,23 +3019,10 @@
     (Ok "none" fuel)
     (let
       [head-id : i64 (ast.ast-expr-list-get exprs index 0)]
-      [head-expr : ast.AstExpr (spec-owner-expr-get owner head-id)]
-      (match (ctfe.compiler-ctfe-eval (& head-expr) env fuel)
+      (match (ctfe.compiler-ctfe-eval-id head-id env fuel)
         [(Ok value head-fuel)
           (match value
-            [(String text _)
-              (match (gen-key-exprs-at-with-owner
-                owner
-                exprs
-                (+ index 1)
-                env
-                head-fuel)
-                [(Ok tail tail-fuel)
-                  (Ok
-                    (str_cat.str-cat (spec-string-key (& text)) "_" tail)
-                    tail-fuel)]
-                [(Err diag) (Err diag)])]
-            [(Name text _)
+            [(or (String text _) (Name text _))
               (match (gen-key-exprs-at-with-owner
                 owner
                 exprs
@@ -4361,13 +4348,12 @@
     [else
       (let
         [arg-id : i64 (ast.ast-expr-list-get args index 0)]
-        [arg : ast.AstExpr (spec-state-expr-get state arg-id)]
         (match (ast.ast-param-list-get params index (ast.ast-param-fallback))
           [(Param param-name param-ty is-comptime)
             (if is-comptime
               (match (spec-ctfe-eval
                 state
-                (& arg)
+                arg-id
                 arg-module
                 (ctfe.ctfe-fuel-limit))
                 [(Ok value _)

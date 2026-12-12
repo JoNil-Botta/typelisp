@@ -102362,8 +102362,8 @@
               (& params)
               0)]
           [definition-result : ctfe_support.ResultCtfe
-            (ctfe_support.compiler-ctfe-eval
-              (& body)
+            (ctfe_support.compiler-ctfe-eval-id
+              body-id
               definition-env
               (ctfe_support.ctfe-fuel-limit))]
           ;; This probe runs the body on placeholder
@@ -113018,9 +113018,10 @@
 ;; so obvious operand type errors are reported at the macro call site.
 (defenum MacroMaybeDecl
   (No)
-  ;; Parsed name, definition module, and dense symbol declaration ID.
+  ;; The declaration and its body have distinct IDs. The body stays in the
+  ;; expression pool through lookup, expansion and interpreted evaluation.
   ;; Lazy surface-only macros use -1 because they have no symbol-table entry.
-  (Some i64 i64 i64 ast.AstMacroParamList ast.AstType ast.AstExpr))
+  (Some i64 i64 i64 ast.AstMacroParamList ast.AstType i64))
 
 (defstruct MacroHygieneContext
   (macro-name-id i64)
@@ -117813,47 +117814,46 @@
     head))
 
 (define (macro-identity-key-string-expr
-  [expr : (& ast.AstExpr)]
+  [expr-id : i64]
   [env : ctfe_support.CtfeEnv]
   [fuel : i64]) : spec.ResultGenKey
-  (match (ctfe_support.compiler-ctfe-eval expr env fuel)
+  (match (ctfe_support.compiler-ctfe-eval-id expr-id env fuel)
     [(Ok value next-fuel)
       (match value
-        [(String text _) (Ok (spec.spec-string-key (& text)) next-fuel)]
-        [(Name text _) (Ok (spec.spec-string-key (& text)) next-fuel)]
+        [(or (String text _) (Name text _))
+          (Ok (spec.spec-string-key (& text)) next-fuel)]
         [(I64 n) (Ok (str_cat.str-cat "i64:" (string.int->string n)) next-fuel)]
         [_
           (Err
-            (macro-use-diag-box
-              (& expr)
-              "typecheck: Module macro identity key expression must evaluate to String or i64"))])]
+            (box
+              (ctfe_support.ctfe-diagnostic-at-expr-id
+                (MacroUse)
+                (& (ctfe_support.ctfe-env-pools env))
+                expr-id
+                "typecheck: Module macro identity key expression must evaluate to String or i64")))])]
     [(Err diag) (Err diag)]))
 
 (define (macro-identity-key-string-exprs-at
-  [expr-bases : i64]
   [exprs : (& exprs ast.AstExprList)]
   [index : i64]
   [env : ctfe_support.CtfeEnv]
   [fuel : i64]) : spec.ResultGenKey
   (if (>= index exprs.len)
     (Ok "" fuel)
-    (let
-      [head-expr : ast.AstExpr
-        (ast.ast-expr-segment-bases-get
-          expr-bases
-          (ast.ast-expr-list-get exprs index 0))]
-      (match (macro-identity-key-string-expr head-expr env fuel)
-        [(Ok head-key head-fuel)
-          (match (macro-identity-key-string-exprs-at
-            expr-bases
-            exprs
-            (+ index 1)
-            env
-            head-fuel)
-            [(Ok tail tail-fuel)
-              (Ok (macro-identity-key-join head-key tail) tail-fuel)]
-            [(Err diag) (Err diag)])]
-        [(Err diag) (Err diag)]))))
+    (match (macro-identity-key-string-expr
+      (ast.ast-expr-list-get exprs index 0)
+      env
+      fuel)
+      [(Ok head-key head-fuel)
+        (match (macro-identity-key-string-exprs-at
+          exprs
+          (+ index 1)
+          env
+          head-fuel)
+          [(Ok tail tail-fuel)
+            (Ok (macro-identity-key-join head-key tail) tail-fuel)]
+          [(Err diag) (Err diag)])]
+      [(Err diag) (Err diag)])))
 
 ;; A cons cell's key is `cons:<n>:`, its head's key (n bytes) and then its
 ;; tail's key. The head's length prefix makes the encoding injective without
@@ -117958,7 +117958,7 @@
   [fallback-module : (& str)]
   [fallback-module-id : i64]
   [ty : ast.AstType]
-  [expr : ast.AstExpr]
+  [expr-id : i64]
   [env : ctfe_support.CtfeEnv]
   [fuel : i64]
   [call-expr : ast.AstExpr]) : spec.ResultGenKey
@@ -117967,7 +117967,7 @@
     fallback-module
     fallback-module-id
     ty)
-    (match (macro-identity-key-string-expr expr env fuel)
+    (match (macro-identity-key-string-expr expr-id env fuel)
       [(Ok key next-fuel) (Ok key next-fuel)]
       [(Err _)
         (let
@@ -117975,8 +117975,12 @@
             (macro-sexpr-owner-with-pools
               (tc-context-pools ctx)
               (tc-context-structural-session ctx))]
-          (macro-identity-key-syntax-expr (& sexpr-owner) expr call-expr fuel))])
-    (macro-identity-key-string-expr expr env fuel)))
+          (macro-identity-key-syntax-expr
+            (& sexpr-owner)
+            (tc-context-expr-get ctx expr-id)
+            call-expr
+            fuel))])
+    (macro-identity-key-string-expr expr-id env fuel)))
 
 (define (macro-identity-key-param-exprs-at
   [ctx : TcContext]
@@ -117991,34 +117995,31 @@
   [call-expr : ast.AstExpr]) : spec.ResultGenKey
   (if (>= index end)
     (Ok "" fuel)
-    (let
-      [head-expr : ast.AstExpr
-        (tc-context-expr-get ctx (ast.ast-expr-list-get exprs index 0))]
-      (match (macro-identity-key-param-expr
-        ctx
-        fallback-module
-        fallback-module-id
-        ty
-        head-expr
-        env
-        fuel
-        (tc-global-shared-view call-expr))
-        [(Ok head-key head-fuel)
-          (match (macro-identity-key-param-exprs-at
-            ctx
-            fallback-module
-            fallback-module-id
-            ty
-            exprs
-            (+ index 1)
-            end
-            env
-            head-fuel
-            call-expr)
-            [(Ok tail tail-fuel)
-              (Ok (macro-identity-key-join head-key tail) tail-fuel)]
-            [(Err diag) (Err diag)])]
-        [(Err diag) (Err diag)]))))
+    (match (macro-identity-key-param-expr
+      ctx
+      fallback-module
+      fallback-module-id
+      ty
+      (ast.ast-expr-list-get exprs index 0)
+      env
+      fuel
+      (tc-global-shared-view call-expr))
+      [(Ok head-key head-fuel)
+        (match (macro-identity-key-param-exprs-at
+          ctx
+          fallback-module
+          fallback-module-id
+          ty
+          exprs
+          (+ index 1)
+          end
+          env
+          head-fuel
+          call-expr)
+          [(Ok tail tail-fuel)
+            (Ok (macro-identity-key-join head-key tail) tail-fuel)]
+          [(Err diag) (Err diag)])]
+      [(Err diag) (Err diag)])))
 
 ;; ARG-ID is ARG-EXPR's id, or -1 when it was read by value; a diagnostic
 ;; left unlocated is located at it.
@@ -118098,7 +118099,6 @@
   [ty : ast.AstType]
   [type-kinds : ast.AstMacroTypeKindList]
   [head-id : i64]
-  [head-expr : ast.AstExpr]
   [env : ctfe_support.CtfeEnv]
   [fuel : i64]
   [call-expr : ast.AstExpr]) : spec.ResultGenKey
@@ -118116,7 +118116,7 @@
               param-name
               (& type-kinds)
               head-id
-              head-expr))]
+              (tc-context-expr-get ctx head-id)))]
         (Ok
           (str_cat.str-cat
             "type_"
@@ -118131,7 +118131,7 @@
         ctx
         fallback-module
         fallback-module-id
-        head-expr)
+        (tc-context-expr-get ctx head-id))
         [(Ok module _)
           (Ok
             (str_cat.str-cat "module_" (spec.spec-string-key (& module)))
@@ -118143,7 +118143,7 @@
         (& fallback-module)
         fallback-module-id
         ty
-        head-expr
+        head-id
         env
         fuel
         call-expr)]))
@@ -118229,12 +118229,7 @@
                       env
                       cur-fuel
                       call-expr)
-                    (macro-identity-key-string-exprs-at
-                      (tc-context-expr-bases ctx)
-                      args
-                      ai
-                      env
-                      cur-fuel))
+                    (macro-identity-key-string-exprs-at args ai env cur-fuel))
                     [(Ok part next-fuel)
                       (return
                         (Ok
@@ -118292,35 +118287,31 @@
                   (macro-use-diag-box
                     (& call-expr)
                     "macro call has too few arguments")))
-              (let
-                [head-expr : ast.AstExpr
-                  (tc-context-expr-get ctx (ast.ast-expr-list-get args ai 0))]
-                (match (macro-identity-key-fixed-param
-                  ctx
-                  (tc-global-shared-view decls)
-                  (tc-global-shared-view fallback-module)
-                  fallback-module-id
-                  (tc-global-shared-view macro-name)
-                  param-name
-                  ty
-                  type-kinds
-                  (ast.ast-expr-list-get args ai 0)
-                  head-expr
-                  env
-                  cur-fuel
-                  (tc-global-shared-view call-expr))
-                  [(Ok head-key head-fuel)
-                    (set!
+              (match (macro-identity-key-fixed-param
+                ctx
+                (tc-global-shared-view decls)
+                (tc-global-shared-view fallback-module)
+                fallback-module-id
+                (tc-global-shared-view macro-name)
+                param-name
+                ty
+                type-kinds
+                (ast.ast-expr-list-get args ai 0)
+                env
+                cur-fuel
+                (tc-global-shared-view call-expr))
+                [(Ok head-key head-fuel)
+                  (set!
+                    acc
+                    (macro-identity-key-append
                       acc
-                      (macro-identity-key-append
-                        acc
-                        (&mut has-any)
-                        (&mut pending-empty)
-                        head-key))
-                    (set! cur-fuel head-fuel)
-                    (set! ai (+ ai 1))
-                    (set! pi (+ pi 1))]
-                  [(Err diag) (return (Err diag))]))))]))
+                      (&mut has-any)
+                      (&mut pending-empty)
+                      head-key))
+                  (set! cur-fuel head-fuel)
+                  (set! ai (+ ai 1))
+                  (set! pi (+ pi 1))]
+                [(Err diag) (return (Err diag))])))]))
     (if (>= ai args.len)
       (Ok acc cur-fuel)
       (Err
@@ -122217,7 +122208,6 @@
                     (set! steps (+ steps 1))))))))))))
 
 (define (macro-surface-decl-call-decl-in-module
-  [expr-bases : i64]
   [state : TcMacroState]
   [decl : (& decl cload.CompilerLoadSurfaceDecl)]
   [target-module-id : i64]
@@ -122237,7 +122227,7 @@
           -1
           (tc-clone-ast-macro-param-list params)
           (deref (& ret))
-          (ast.ast-expr-segment-bases-get expr-bases body-box))]
+          body-box)]
       [_ (No)])
     (No)))
 
@@ -122430,7 +122420,6 @@
             (set! (deref cache).index-reset-generation reset-generation)))))))
 
 (define (macro-surface-summaries-call-decl-in-module
-  [expr-bases : i64]
   [state : TcMacroState]
   [summaries : cload.CompilerLoadSurfaceSummaryList]
   [target-module-id : i64]
@@ -122475,7 +122464,6 @@
             (- (- count physical) 1))]
         [decls : cload.CompilerLoadSurfaceDeclList summary.decls]
         (macro-surface-decl-call-decl-in-module
-          expr-bases
           state
           (cload.compiler-load-surface-decl-list-borrow-at (& decls) decl-index)
           target-module-id
@@ -122560,21 +122548,16 @@
       (cload.compiler-load-provider-unknown))))
 
 (define (macro-surface-call-decl-fill-in-module
-  [expr-bases : i64]
   [state : TcMacroState]
   [target-module-id : i64]
   [base-id : i64]) : MacroMaybeDecl
   (let
     [result : MacroMaybeDecl
-      (match (macro-surface-summaries-call-decl-in-module
-        expr-bases
+      (macro-surface-summaries-call-decl-in-module
         state
         (cload.compiler-load-surface-summaries)
         target-module-id
-        base-id)
-        [(Some macro-name def-module declaration-id params ret body)
-          (Some macro-name def-module declaration-id params ret body)]
-        [(No) (No)])]
+        base-id)]
     (macro-surface-call-decl-cache-put!
       state
       target-module-id
@@ -122600,11 +122583,10 @@
 ;; macro-expansion scratch arena, whose lifetime is exactly this cache's --
 ;; `macro-expand-scratch-clear-owned-caches!` runs the reset immediately before
 ;; that arena is destroyed. The payloads the entry points at (`params`, `ret`,
-;; `body`, the name strings) are owned by the load surface summaries and are
+;; the name strings) are owned by the load surface summaries and are
 ;; untouched; only the enum cell moves. Redirected only while a generation is
 ;; live, so every non-generational caller keeps its existing owner.
 (define (macro-surface-call-decl-in-module
-  [expr-bases : i64]
   [state : TcMacroState]
   [target-module-id : i64]
   [base-id : i64]) : MacroMaybeDecl
@@ -122613,16 +122595,11 @@
     [(Hit cached) cached]
     [(Miss)
       (if (not (macro-generation-any-live? state))
-        (macro-surface-call-decl-fill-in-module
-          expr-bases
-          state
-          target-module-id
-          base-id)
+        (macro-surface-call-decl-fill-in-module state target-module-id base-id)
         (in-arena
           (unsafe
             (arena.from-raw-handle (macro-expand-scratch-arena-get state)))
           (macro-surface-call-decl-fill-in-module
-            expr-bases
             state
             target-module-id
             base-id)))]))
@@ -126713,34 +126690,28 @@
       (ast.ast-expr-copy-source-views-with-pools (& env.pools) expr-id rebuilt))))
 
 (define (macro-decl-from-decl
-  [expr-bases : i64]
   [decl : ast.AstDecl]
   [module-id : i64]
   [declaration-id : i64]) : MacroMaybeDecl
   (match decl
     [(DefMacro decl-meta name params ret body-box)
-      (let
-        [body : ast.AstExpr
-          (ast.ast-expr-segment-bases-get expr-bases body-box)]
-        (Some name module-id declaration-id params ret body))]
+      (Some name module-id declaration-id params ret body-box)]
     [(Unsafe inner-box)
       (let
         [inner : ast.AstDecl (ast.ast-decl-box-shared-view inner-box)]
-        (macro-decl-from-decl expr-bases inner module-id declaration-id))]
+        (macro-decl-from-decl inner module-id declaration-id))]
     [_ (No)]))
 
 ;; Imported macro aliases can be looked up from the importing module. In that
 ;; path, use the indexed owner module so the transformer still runs as its
 ;; original definition module. The dense declaration ID is carried with it.
 (define (macro-decl-at-index-with-owner-module
-  [_ctx : TcContext]
   [symbols : (& symbols csym.CompilerSymbols)]
   [target : i64]
   [module-id : i64]) : MacroMaybeDecl
   (match (csym.compiler-symbols-decl-at-index symbols target)
     [(Ok decl)
       (macro-decl-from-decl
-        (tc-context-expr-bases _ctx)
         decl
         (let
           [fallback-id : i64 module-id]
@@ -128240,7 +128211,6 @@
 ;; precedence over the prelude. Returns MacroMaybeDecl.No (an ordinary call, not an
 ;; error) when the name is not a prelude macro, leaving plain calls unaffected.
 (define (macro-prelude-resolve-module
-  [ctx : TcContext]
   [symbols : (& symbols csym.CompilerSymbols)]
   [module-id : i64]
   [lookup-id : i64]) : ResultMacroCallDecl
@@ -128255,25 +128225,20 @@
         lookup-id
         (csym.compiler-symbols-missing-handle))]
     (if (csym.compiler-symbols-handle-found? handle)
-      (match (macro-decl-at-index-with-owner-module
-        ctx
-        symbols
-        (csym.compiler-symbol-handle-index handle)
-        module-id)
-        [(Some macro-name def-module declaration-id params ret body)
-          (Ok (Some macro-name def-module declaration-id params ret body))]
-        [(No) (Ok (No))])
+      (Ok
+        (macro-decl-at-index-with-owner-module
+          symbols
+          (csym.compiler-symbol-handle-index handle)
+          module-id))
       (Ok (No)))))
 
 (define (macro-prelude-resolve
-  [ctx : TcContext]
   [symbols : (& symbols csym.CompilerSymbols)]
   [lookup-id : i64]) : ResultMacroCallDecl
   (let
     [maybe-decl : MacroMaybeDecl
       (try
         (macro-prelude-resolve-module
-          ctx
           symbols
           cbi.compiler-builtin-id-core-macros-module
           lookup-id))]
@@ -128282,7 +128247,6 @@
         ;; Compatibility fallback for sources loaded with the old module
         ;; identity before the core_macros spelling migration.
         (macro-prelude-resolve-module
-          ctx
           symbols
           cbi.compiler-builtin-id-core-macros-legacy-module
           lookup-id)]
@@ -128337,16 +128301,12 @@
     ;; Resolve an imported macro that exists in the target module directly from
     ;; the symbol table.
     (if (csym.compiler-symbols-handle-found? handle)
-      (match (macro-decl-at-index-with-owner-module
-        ctx
-        (tc-context-symbols ctx)
-        (csym.compiler-symbol-handle-index handle)
-        target-module-id)
-        [(Some macro-name def-module declaration-id params ret body)
-          (Ok (Some macro-name def-module declaration-id params ret body))]
-        [(No) (Ok (No))])
+      (Ok
+        (macro-decl-at-index-with-owner-module
+          (tc-context-symbols ctx)
+          (csym.compiler-symbol-handle-index handle)
+          target-module-id))
       (match (macro-surface-call-decl-in-module
-        (tc-context-expr-bases ctx)
         (tc-context-macro-state ctx)
         target-module-id
         lookup-name-id)
@@ -128375,16 +128335,14 @@
                       "stdlib"
                       (parser.compiler-cfg-empty)
                       (tc-context-pools ctx))
-                    ;; The surface parser pushes through the explicit context. The retry below
-                    ;; reads the retained body through ast-node-get, so publish that updated
-                    ;; context before materializing the macro declaration.
+                    ;; Publish the parser's updated pools before using the
+                    ;; retained body ID.
                     (tc-context-install-pools! ctx)
                     (macro-surface-call-decl-cache-reset!
                       (tc-context-macro-state ctx))]
                   [(CompilerLoadNoSurfaceSummary) unit])
                 unit)))
           (match (macro-surface-call-decl-in-module
-            (tc-context-expr-bases ctx)
             (tc-context-macro-state ctx)
             target-module-id
             lookup-name-id)
@@ -128498,16 +128456,12 @@
         lookup-name-id
         (csym.compiler-symbols-missing-handle))]
     (if (csym.compiler-symbols-handle-found? handle)
-      (match (macro-decl-at-index-with-owner-module
-        ctx
-        (tc-context-symbols ctx)
-        (csym.compiler-symbol-handle-index handle)
-        module-id)
-        [(Some macro-name def-module declaration-id params ret body)
-          (Ok (Some macro-name def-module declaration-id params ret body))]
-        [(No) (Ok (No))])
+      (Ok
+        (macro-decl-at-index-with-owner-module
+          (tc-context-symbols ctx)
+          (csym.compiler-symbol-handle-index handle)
+          module-id))
       (match (macro-surface-call-decl-in-module
-        (tc-context-expr-bases ctx)
         (tc-context-macro-state ctx)
         module-id
         lookup-name-id)
@@ -128531,7 +128485,6 @@
                   [_decls : ast.AstDeclList decls]
                   [_call-expr : ast.AstExpr call-expr]
                   (macro-prelude-resolve
-                    ctx
                     (tc-context-symbols ctx)
                     lookup-name-id))]
               [_ (Ok imported-decl)]))]))))
@@ -128585,7 +128538,6 @@
             ;; symbol table.
             (if (csym.compiler-symbols-handle-found? macro-handle)
               (match (macro-decl-at-index-with-owner-module
-                ctx
                 (tc-context-symbols ctx)
                 (csym.compiler-symbol-handle-index macro-handle)
                 target-module-id)
@@ -128599,7 +128551,6 @@
                       (& call-expr)
                       (str_cat.str-cat "typecheck: missing macro " name)))])
               (match (macro-surface-call-decl-in-module
-                (tc-context-expr-bases ctx)
                 (tc-context-macro-state ctx)
                 target-module-id
                 base-id)
@@ -132493,11 +132444,9 @@
   [ctx : TcContext]
   [module-id : i64]
   [body-id : i64]
-  [body : (& ast.AstExpr)]
   [env : ctfe_support.CtfeEnv]) : ctfe_support.CtfeEnv
-  (if (if (< body-id 0)
-    (macro-expr-qualified-type-literal? ctx (ast.ast-expr-clone-node body))
-    ;; Each body is read once: expansions of one macro reuse the answer.
+  (if
+  ;; Each body is read once: expansions of one macro reuse the answer.
     (let
       [state : TcMacroState (tc-context-macro-state ctx)]
       [bases : i64 (tc-context-expr-bases ctx)]
@@ -132515,7 +132464,7 @@
             [qualified : bool
               (macro-expr-qualified-type-literal?
                 ctx
-                (ast.ast-expr-clone-node body))]
+                (tc-context-expr-get ctx body-id))]
             (when
               (tc_i64_i64_map.needs-grow? (&mut bodies))
               (in-arena
@@ -132529,7 +132478,7 @@
                 1
                 0))
             (tc-macro-walk-set! state macro-type-literal-bodies bodies)
-            qualified)))))
+            qualified))))
     (let
       [module-ctx : TcContext
         (cond
@@ -132547,7 +132496,7 @@
       (tc-ctfe-type-literal-resolutions-into
         module-ctx
         (&mut resolutions)
-        (ast.ast-expr-clone-node body))
+        (tc-context-expr-get ctx body-id))
       (if (ast.ast-type-list-empty? (& resolutions.written))
         env
         (ctfe_support.ctfe-env-with-type-literals env resolutions)))
@@ -132665,8 +132614,8 @@
   (:must-use)
   ;; Not a hydrated macro: evaluate the declaration's own body.
   (Own)
-  ;; A hydrated macro's body, re-read from its source, and its id.
-  (Source ast.AstExpr i64)
+  ;; The ID of a hydrated macro's body re-read from its source.
+  (Source i64)
   (Unavailable String))
 
 ;; Cache hydrated `defmacro` bodies belonging to `target-module-id` discovered
@@ -133063,10 +133012,7 @@
                 pool-bases))
             (when
               (and (>= cached-body-id 0) (< cached-body-id pool-len))
-              (return
-                (Source
-                  (ast.ast-node-pool-context-expr-get pools cached-body-id)
-                  cached-body-id)))
+              (return (Source cached-body-id)))
             (tli_hydrate.tli-hydrated-facts-macro-source (& facts) slot)))]
       [provenance-id : i64
         (csym.compiler-symbols-provenance-id-at-index-or
@@ -133180,9 +133126,7 @@
                                     (& (ast.ast-decl-list-new))))
                                 entry.module-id
                                 entry.module-id))
-                            (Source
-                              (ast.ast-node-pool-context-expr-get pools body-id)
-                              body-id))
+                            (Source body-id))
                           (Unavailable unavailable)))])]))])))))
 
 ;; Expand executable transformer code with the definition module's macro
@@ -133214,7 +133158,7 @@
   ;; lint-allow: unused-variable -- used by compile-profile builds.
   [macro-name : String]
   [params : (& ast.AstMacroParamList)]
-  [body : ast.AstExpr]
+  [declared-body-id : i64]
   [depth : i64]
   [captured-body? : bool]
   ;; lint-allow: unused-variable -- used by compile-profile builds.
@@ -133224,14 +133168,14 @@
   (begin
     (cfg compile-profile (compiler-tc-macro-profile-start))
     (let
-      [fallback : MacroTliFallbackBody
-        (macro-resolve-tli-hydrated-fallback-body
+      [body-id : i64
+        (match (macro-resolve-tli-hydrated-fallback-body
           ctx
           fallback-module-id
           declaration-id
-          macro-name-id)]
-      [_available : unit
-        (match (& fallback)
+          macro-name-id)
+          [(Own) declared-body-id]
+          [(Source id) id]
           [(Unavailable message)
             (cfg
               compile-profile
@@ -133243,35 +133187,16 @@
             (return
               (Err
                 (box
-                  (ctfe_support.ctfe-diagnostic-at-expr
+                  (ctfe_support.ctfe-diagnostic-at-expr-id
                     (MacroUse)
-                    (& body)
-                    (string.copy message)))))]
-          [_ unit])]
-      [body-id : i64
-        (match (& fallback)
-          [(Source _ source-id) source-id]
-          [_
-            (match (csym.compiler-symbols-decl-at-index
-              (tc-context-symbols ctx)
-              declaration-id)
-              [(Ok decl) (macro-defmacro-body-id (& decl))]
-              [(Err _) -1])])]
-      [source-body : ast.AstExpr
-        (match fallback
-          [(Source source-body _) source-body]
-          [_ body])]
+                    (tc-context-pools-ref (& ctx))
+                    declared-body-id
+                    message))))])]
       [literal-env : ctfe_support.CtfeEnv
-        (macro-transformer-type-literal-env
-          ctx
-          fallback-module-id
-          body-id
-          (& source-body)
-          env)]
-      [eval-id : i64 body-id]
-      [eval-body : ast.AstExpr
+        (macro-transformer-type-literal-env ctx fallback-module-id body-id env)]
+      [eval-id : i64
         (if (or
-          (< body-id 0)
+          (< declaration-id 0)
           (macro-body-might-fire?
             (tc-context-macro-state ctx)
             (tc-context-expr-bases ctx)
@@ -133288,7 +133213,7 @@
                   def-ctx
                   (tc-context-expr-bases def-ctx)
                   (deref decls)
-                  (& source-body)
+                  (& (tc-context-expr-get ctx body-id))
                   true)
                   (let
                     [def-env : TcTypeEnv
@@ -133301,9 +133226,10 @@
                           (return
                             (Err
                               (box
-                                (ctfe_support.ctfe-diagnostic-at-expr
+                                (ctfe_support.ctfe-diagnostic-at-expr-id
                                   (MacroUse)
-                                  (& source-body)
+                                  (tc-context-pools-ref (& ctx))
+                                  body-id
                                   message))))])]
                     [id : i64
                       (try
@@ -133314,16 +133240,15 @@
                               def-env
                               (& (deref definition-decls))
                               params
-                              (ast.ast-node-push source-body)
+                              body-id
                               (+ depth 1))]))]
                     (tc-context-capture-active-pools! ctx)
                     (ctfe_support.ctfe-env-adopt-active-pools! (& literal-env))
                     (ctfe_support.ctfe-env-publish-owning-pools!
                       (& literal-env))
-                    (set! eval-id id)
-                    (tc-context-expr-get ctx id))
-                  source-body)]))
-          source-body)]
+                    id)
+                  body-id)]))
+          body-id)]
       (ctfe_support.ctfe-begin-macro-expansion!
         (tc-context-ctfe-macro-state ctx)
         (tc-context-module-id ctx))
@@ -133334,34 +133259,22 @@
       (macro-hygiene-produced-eval-start-with-pools!
         (tc-context-macro-state ctx)
         (tc-context-pools ctx))
-      ;; The body's own source views cost one step each and locate its errors.
-      (match (match (ctfe_support.ctfe-eval-node
-        (& eval-body)
-        (ctfe_support.ctfe-env-with-private-intrinsic-provider
-          (ctfe_support.ctfe-env-extend-id
-            literal-env
-            (ctfe_support.ctfe-hygiene-enabled-id)
-            (& (Bool true)))
-          (macro-hygiene-definition-provider-id
-            ctx
-            declaration-id
-            fallback-module-id
-            macro-name-id))
-        (-
-          (ctfe_support.ctfe-fuel-limit)
-          (ast.ast-node-pool-context-expr-span-view-count
-            (tc-context-pools-ref (& ctx))
-            eval-id)))
-        [(ctfe_support.ResultCtfe.Err diag)
-          (ctfe_support.ResultCtfe.Err
-            (if (>= eval-id 0)
-              (ctfe_support.ctfe-diagnostic-fill-expr-id-span
-                diag
-                (tc-context-pools-ref (& ctx))
-                eval-id)
-              diag))]
-        [(ctfe_support.ResultCtfe.Ok value next-fuel)
-          (ctfe_support.ResultCtfe.Ok value next-fuel)])
+      ;; Entering the transformer itself is free. Credit that one step so
+      ;; eval-id charges the body's views and all evaluated descendants.
+      (match (ctfe_support.compiler-ctfe-eval-id
+        eval-id
+        (&
+          (ctfe_support.ctfe-env-with-private-intrinsic-provider
+            (ctfe_support.ctfe-env-extend-id
+              literal-env
+              (ctfe_support.ctfe-hygiene-enabled-id)
+              (& (Bool true)))
+            (macro-hygiene-definition-provider-id
+              ctx
+              declaration-id
+              fallback-module-id
+              macro-name-id)))
+        (+ 1 (ctfe_support.ctfe-fuel-limit)))
         [(Ok value _)
           (begin
             (macro-adopt-transformer-env-pools! ctx env)
@@ -133531,7 +133444,7 @@
   [macro-name-id : i64]
   [macro-name : String]
   [params : ast.AstMacroParamList]
-  [body : ast.AstExpr]
+  [body-id : i64]
   [depth : i64]
   [expanded-args : ast.AstExprList]
   [env : ctfe_support.CtfeEnv]
@@ -133549,7 +133462,7 @@
         macro-name-id
         macro-name
         (& params)
-        body
+        body-id
         depth
         (macro-binding-prefix-transformer?
           ctx
@@ -133585,7 +133498,7 @@
   [macro-name : String]
   [params : ast.AstMacroParamList]
   [ret : ast.AstType]
-  [body : ast.AstExpr]
+  [body-id : i64]
   [depth : i64]
   [expanded-args : ast.AstExprList]
   [call-id : i64]
@@ -133682,7 +133595,7 @@
                   macro-name-id
                   macro-name
                   params
-                  body
+                  body-id
                   depth
                   expanded-args
                   env
@@ -133701,7 +133614,7 @@
             macro-name-id
             macro-name
             (& params)
-            body
+            body-id
             depth
             (macro-binding-prefix-transformer?
               ctx
@@ -133725,7 +133638,7 @@
   [macro-name : String]
   [params : ast.AstMacroParamList]
   [ret : ast.AstType]
-  [body : ast.AstExpr]
+  [body-id : i64]
   [depth : i64]
   [expanded-args : ast.AstExprList]
   [call-id : i64]
@@ -133758,7 +133671,7 @@
         macro-name
         params
         ret
-        body
+        body-id
         depth
         expanded-args
         call-id
@@ -133774,7 +133687,7 @@
   [macro-name-id : i64]
   [macro-name : String]
   [params : (& ast.AstMacroParamList)]
-  [body : ast.AstExpr]
+  [body-id : i64]
   [depth : i64]
   [expanded-args : ast.AstExprList]
   [env : ctfe_support.CtfeEnv]
@@ -133786,7 +133699,7 @@
     macro-name-id
     macro-name
     params
-    body
+    body-id
     depth
     (macro-binding-prefix-transformer?
       ctx
@@ -133810,7 +133723,7 @@
   [macro-name : String]
   [params : ast.AstMacroParamList]
   [ret : ast.AstType]
-  [body : ast.AstExpr]
+  [body-id : i64]
   [depth : i64]
   [expanded-args : ast.AstExprList]
   [call-id : i64]
@@ -133868,7 +133781,7 @@
                   macro-name-id
                   macro-name
                   params
-                  body
+                  body-id
                   depth
                   expanded-args
                   env
@@ -133884,7 +133797,7 @@
         macro-name-id
         macro-name
         (& params)
-        body
+        body-id
         depth
         expanded-args
         env
@@ -133915,7 +133828,7 @@
           macro-name-id
           macro-name
           (& params)
-          body
+          body-id
           depth
           expanded-args
           env
@@ -133932,7 +133845,7 @@
         macro-name
         params
         ret
-        body
+        body-id
         depth
         expanded-args
         call-id
@@ -134169,7 +134082,7 @@
   [macro-name : String]
   [params : ast.AstMacroParamList]
   [ret : ast.AstType]
-  [body : ast.AstExpr]
+  [body-id : i64]
   [args : ast.AstExprList]
   [depth : i64]
   [call-id : i64]
@@ -134221,7 +134134,7 @@
         macro-name
         params
         ret
-        body
+        body-id
         depth
         expanded-args
         call-id
@@ -134916,7 +134829,7 @@
   [definition-module-id : i64]
   [params : ast.AstMacroParamList]
   [ret : ast.AstType]
-  [body : ast.AstExpr]
+  [body-id : i64]
   [args : ast.AstExprList]
   [depth : i64]
   [call-id : i64]
@@ -134969,7 +134882,7 @@
             macro-name
             params
             ret
-            body
+            body-id
             args
             depth
             call-id
@@ -135045,7 +134958,7 @@
   [definition-module-id : i64]
   [params : ast.AstMacroParamList]
   [ret : ast.AstType]
-  [body : ast.AstExpr]
+  [body-id : i64]
   [args : ast.AstExprList]
   [depth : i64]
   [call-id : i64]
@@ -135068,7 +134981,7 @@
         definition-module-id
         params
         ret
-        body
+        body-id
         args
         depth
         call-id
@@ -137945,7 +137858,7 @@
                   declaration-id
                   params
                   ret
-                  body)
+                  body-id)
                   (tc-macro-call-site-note!
                     ctx
                     func-box
@@ -137964,7 +137877,7 @@
                       definition-module
                       params
                       ret
-                      body
+                      body-id
                       args
                       depth
                       expr-id
@@ -139957,7 +139870,7 @@
                     declaration-id
                     params
                     ret
-                    body)
+                    body-id)
                     (unless
                       replaying
                       (tc-macro-call-site-note!
@@ -140080,7 +139993,7 @@
                                 (tc-global-shared-view macro-display)
                                 (tc-global-shared-view params)
                                 ret
-                                body
+                                body-id
                                 0
                                 expanded-args
                                 call-id

@@ -114,13 +114,13 @@
         (& params)
         builtin-index
         arity)]
-    (match (compiler_ctfe.compiler-ctfe-eval
-      (& (compiler_ctfe.ctfe-ast-get (& env) body))
+    (match (compiler_ctfe.compiler-ctfe-eval-id
+      body
       (& env)
       (compiler_ctfe.ctfe-fuel-limit))
       [(Ok source-value _)
-        (match (compiler_ctfe.compiler-ctfe-eval
-          (& (compiler_ctfe.ctfe-ast-get (& env) direct-call))
+        (match (compiler_ctfe.compiler-ctfe-eval-id
+          direct-call
           (& env)
           (compiler_ctfe.ctfe-fuel-limit))
           [(Ok direct-value _)
@@ -130,8 +130,8 @@
               (& env))]
           [(Err _) false])]
       [(Err source-diag)
-        (match (compiler_ctfe.compiler-ctfe-eval
-          (& (compiler_ctfe.ctfe-ast-get (& env) direct-call))
+        (match (compiler_ctfe.compiler-ctfe-eval-id
+          direct-call
           (& env)
           (compiler_ctfe.ctfe-fuel-limit))
           [(Err direct-diag)
@@ -216,8 +216,8 @@
         (compiler_ctfe.ctfe-env-empty)
         (& params)
         0)]
-    (match (compiler_ctfe.compiler-ctfe-eval
-      (& (compiler_ctfe.ctfe-ast-get env body))
+    (match (compiler_ctfe.compiler-ctfe-eval-id
+      body
       env
       (compiler_ctfe.ctfe-fuel-limit))
       [(Err diag)

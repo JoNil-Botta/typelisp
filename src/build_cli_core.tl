@@ -1625,10 +1625,10 @@
                 CacheIntegrity
                 (string.copy root)
                 (package_source_core.package-source-fetched-boundary-message
-                  (string.copy name)
+                  name
                   (string.copy field)
                   path
-                  (string.copy root)))))))))
+                  root))))))))
   (Ok ""))
 
 (define (build-package-native-library-name? [name : (& str)])
@@ -5689,11 +5689,11 @@
         (package_source_core.package-source-binding-hash-u64
           hash-a0
           first-count)
-        (owned_view.compiler-owned-shared-view first))]
+        (& first))]
     [hash-a : i64
       (package_source_core.package-source-binding-hash-bytes
         (package_source_core.package-source-binding-hash-u64 hash-a1 last-count)
-        (owned_view.compiler-owned-shared-view last))]
+        (& last))]
     [hash-b0 : i64
       (package_source_core.package-source-binding-hash-u64 97 size)]
     [hash-b1 : i64
@@ -5701,11 +5701,11 @@
         (package_source_core.package-source-binding-hash-u64
           hash-b0
           first-count)
-        first)]
+        (& first))]
     [hash-b : i64
       (package_source_core.package-source-binding-hash-bytes
         (package_source_core.package-source-binding-hash-u64 hash-b1 last-count)
-        last)]
+        (& last))]
     (str_cat.str-cat
       (string.int->string size)
       ":"

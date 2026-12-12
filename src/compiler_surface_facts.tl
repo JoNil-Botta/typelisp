@@ -7,9 +7,6 @@
 (import compiler_intern_state as cis)
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
-  (import stdlib.arena))
-(cfg
-  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (import stdlib.byte_buf_core))
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
@@ -81,46 +78,6 @@
   (define (surface-clone-observation-seq-empty)
     (:cold) : SurfaceCloneObservationSeq
     (SurfaceCloneObservationSeq (__tl_make-array SurfaceCloneObservation 0) 0)))
-
-(cfg
-  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
-  (define (surface-clone-observation-copy-range!
-    [dst : (&mut dst (__tl_dyn-array SurfaceCloneObservation))]
-    [src : (& src (__tl_dyn-array SurfaceCloneObservation))]
-    [count : i64])
-    (:cold) : unit
-    (for [index (iterator.range 0 count)]
-      (set! (array-ref dst index) (array-ref src index)))))
-
-(cfg
-  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
-  (define (surface-clone-observation-seq-grow!
-    [seq : (&mut seq SurfaceCloneObservationSeq)])
-    (:cold) : unit
-    (let
-      [count : i64 seq.len]
-      [bigger : (__tl_dyn-array SurfaceCloneObservation)
-        (__tl_make-array
-          SurfaceCloneObservation
-          (if (< count 1)
-            16
-            (* count 2)))]
-      (surface-clone-observation-copy-range! (&mut bigger) (& seq.slots) count)
-      (set! seq.slots bigger))))
-
-(cfg
-  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
-  (define (surface-clone-observation-seq-push!
-    [seq : (&mut seq SurfaceCloneObservationSeq)]
-    [observation : SurfaceCloneObservation])
-    (:cold) : unit
-    (if (< seq.len (array-length seq.slots))
-      unit
-      (surface-clone-observation-seq-grow! seq))
-    (let
-      [index : i64 seq.len]
-      (set! (array-ref seq.slots index) observation)
-      (set! seq.len (+ index 1)))))
 
 (define surface-typecheck-facts-magic : i64
   6073461667468337970)
@@ -198,21 +155,6 @@
     (surface-clone-i64-array (& facts.clone-root-keys))
     (surface-clone-i64-array (& facts.clone-call-indices))))
 
-(define (clone-surface-typecheck-facts-builder
-  [builder : (& SurfaceTypecheckFactsBuilder)])
-  (:cold) : SurfaceTypecheckFactsBuilder
-  (SurfaceTypecheckFactsBuilder
-    builder.fragment-count
-    builder.macro-prefix-decl-count
-    builder.prefix-decl-count
-    builder.summary-values
-    builder.summary-functions
-    builder.summary-externs
-    (surface-clone-i64-array (& builder.clone-decl-keys))
-    (surface-clone-i64-array (& builder.clone-root-keys))
-    (surface-clone-i64-array (& builder.clone-call-indices))
-    builder.next-clone-call-index))
-
 ;; Transfer the installed publication into the caller's current arena before
 ;; its source frontend is retired. Keep both activation and composite status;
 ;; prefix rebasing still belongs to macro expansion/typechecking. The caller
@@ -279,45 +221,6 @@
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
-  (define (surface-typecheck-facts-recording-select-decl! [decl-key : i64])
-    (:cold) : unit
-    (if surface-typecheck-facts-recording-active
-      (set! surface-typecheck-facts-recording-decl-key decl-key)
-      unit)))
-
-(cfg
-  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
-  (define (surface-typecheck-facts-recording-start-clone-call!)
-    (:cold) : unit
-    (when
-      surface-typecheck-facts-recording-active
-      (set!
-        surface-typecheck-facts-recording-current-call
-        surface-typecheck-facts-recording-next-call)
-      (+= surface-typecheck-facts-recording-next-call 1))))
-
-(cfg
-  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
-  (define (surface-typecheck-facts-recording-note-clone-root! [root-key : i64])
-    (:cold) : unit
-    (if (and
-      surface-typecheck-facts-recording-active
-      (>= surface-typecheck-facts-recording-decl-key 0)
-      (>= surface-typecheck-facts-recording-current-call 0)
-      (>= root-key 0))
-      (in-arena
-        (unsafe
-          (arena.from-raw-handle surface-typecheck-facts-recording-arena))
-        (surface-clone-observation-seq-push!
-          (&mut surface-typecheck-facts-recording-observations)
-          (SurfaceCloneObservation
-            surface-typecheck-facts-recording-decl-key
-            root-key
-            surface-typecheck-facts-recording-current-call)))
-      unit)))
-
-(cfg
-  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (define (surface-typecheck-facts-recording-finish
     [macro-prefix-decl-count : i64]
     [prefix-decl-count : i64]
@@ -368,12 +271,6 @@
       (surface-clone-observation-seq-empty))
     (set! surface-typecheck-facts-recording-next-call 0)
     (set! surface-typecheck-facts-recording-current-call -1)))
-
-(cfg
-  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
-  (define (surface-typecheck-facts-recording?)
-    (:cold) : bool
-    surface-typecheck-facts-recording-active))
 
 (define (surface-typecheck-facts-count-valid? [count : i64])
   (:cold) : bool

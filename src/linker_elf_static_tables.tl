@@ -115,19 +115,14 @@
           (if (> range.alignment 0)
             range.alignment
             1)]
-        [nobits? : bool (or (= i input.bss) (= i input.tbss))]
-        [offset : i64
-          (if nobits?
-            (layout.align (array-ref p.ranges input.data).end a)
-            range.start)]
         [name : i64 (intern! (&mut t.names) (& (array-ref names i)))]
         (elf.compiler-object-elf-push-section-header!
           (&mut t.headers)
           name
-          (layout.section-type i)
+          (layout.section-type p i)
           (array-ref flags i)
           (+ layout.image-base range.start)
-          offset
+          (layout.section-offset p i a)
           (- range.end range.start)
           0
           0
@@ -151,7 +146,7 @@
         build_id.note-alignment
         0)
       (let
-        [cursor (array-ref p.ranges input.data).end]
+        [cursor (layout.file-end p)]
         (for [i (iterator.range 0 (array-length p.debug))]
           (let
             [part : (& p layout.DebugSection) (& (array-ref p.debug i))]
@@ -208,7 +203,7 @@
   [t : (& Tables)]
   [p : (& p layout.Plan)]) : unit
   (let
-    [cursor (array-ref p.ranges input.data).end]
+    [cursor (layout.file-end p)]
     (for [i (iterator.range 0 (array-length p.debug))]
       (let
         [part : (& p layout.DebugSection) (& (array-ref p.debug i))]

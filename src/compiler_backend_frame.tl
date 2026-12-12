@@ -40,6 +40,7 @@
   (watermark i64)
   (stores stores.Vec)
   (reads reads.Vec)
+  (addresses offsets.Vec)
   ;; Additional displacements from a multi-reference instruction. Its width
   ;; becomes known only after the producer has seen every operand.
   (extra offsets.Vec))
@@ -64,6 +65,7 @@
     0
     (stores.new)
     (reads.new)
+    (offsets.new)
     (offsets.new)))
 
 ;; One bit per byte, including unaligned and wide reads. Above this limit
@@ -115,6 +117,7 @@
   (unless f.active (return unit))
   (set! f.stores.len 0)
   (set! f.reads.len 0)
+  (set! f.addresses.len 0)
   (set! f.extra.len 0)
   (set! f.watermark 4611686018427387904)
   ;; Both windows bound slot starts. The last slot occupies eight bytes.
@@ -188,36 +191,41 @@
       (mark! f c (+ c width))
       (reads.push-ref! (&mut f.reads) (Read c (+ c width))))))
 
-;; Protect every recorded object containing the address, including when a
-;; field supplied the address. An unknown address protects the whole suffix.
+;; Capture the current stack depth even before the first eligible store.
+;; A rejected or candidate-free frame never needs to search its extents.
 (define (address! [f : (&mut Facts)] [raw : i64]) : unit
   (let
     [c (- raw f.delta)]
-    (unless
-      f.bitmap
-      (when (< c f.watermark) (set! f.watermark c))
-      (return unit))
-    (unsafe
-      (let
-        [data
-          (be_state.compiler-backend-stream-state-view
-            (be_state.CompilerBackendStreamState f.stream-address))]
-        [idx (- f.cursor 1)]
-        [found false]
-        (when
-          (> (array-length (deref data).sweep-addr-len-arr) 0)
-          (let
-            [start (array-ref (deref data).sweep-addr-start-arr idx)]
-            [len (array-ref (deref data).sweep-addr-len-arr idx)]
-            (for [j (iterator.range start (+ start len))]
-              (let
-                [lo (+ (+ f.hi 8) (array-ref (deref data).sweep-addr-rbp j))]
-                [hi (+ lo (array-ref (deref data).sweep-addr-ext j))]
-                (when
-                  (and (<= lo c) (< c hi))
-                  (set! found true)
-                  (mark! f lo hi))))))
-        (unless found (mark! f c f.whi))))))
+    (if f.bitmap
+      (offsets.push-ref! (&mut f.addresses) c)
+      (when (< c f.watermark) (set! f.watermark c)))))
+
+;; Protect every recorded object containing the address, including when a
+;; field supplied the address. An unknown address protects the whole suffix.
+(define (resolve-addresses! [f : (&mut Facts)]) : unit
+  (unsafe
+    (let
+      [data
+        (be_state.compiler-backend-stream-state-view
+          (be_state.CompilerBackendStreamState f.stream-address))]
+      [start : i64 0]
+      [end : i64 0]
+      (when
+        (> (array-length (deref data).sweep-addr-len-arr) 0)
+        (let
+          [idx (- f.cursor 1)]
+          (set! start (array-ref (deref data).sweep-addr-start-arr idx))
+          (set! end (+ start (array-ref (deref data).sweep-addr-len-arr idx)))))
+      (for [i (iterator.range 0 f.addresses.len)]
+        (let
+          [c (array-ref f.addresses.slots i)]
+          [found false]
+          (for [j (iterator.range start end)]
+            (let
+              [lo (+ (+ f.hi 8) (array-ref (deref data).sweep-addr-rbp j))]
+              [hi (+ lo (array-ref (deref data).sweep-addr-ext j))]
+              (when (and (<= lo c) (< c hi)) (set! found true) (mark! f lo hi))))
+          (unless found (mark! f c f.whi)))))))
 
 (define (slot? [c : i64] [lo : i64] [hi : i64]) : bool
   (and (>= c lo) (<= c hi) (= (bit-and (- c lo) 7) 0)))
@@ -254,7 +262,8 @@
   [live : (&mut (__tl_dyn-array i64))]
   [_backend-state : be_state.CompilerBackendState]) : unit
   (when
-    f.active
+    (and f.active (> f.stores.len 0))
+    (when (> f.addresses.len 0) (resolve-addresses! f))
     (let
       [swept : i64 0]
       (for [i (iterator.range 0 f.stores.len)]

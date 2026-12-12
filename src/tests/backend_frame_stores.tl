@@ -203,6 +203,80 @@ last:
           (string.contains (& output) "$8,"))
         "push reads before the adjustment, pop after, and both wide spans protect their last word"))))
 
+;; The first address precedes all stores and is inside three objects. The
+;; second is at 48 only while the stack is lowered. In the next function
+;; that same offset has no recorded object and protects the whole suffix.
+(test
+  backend-frame-stores-addresses-at-each-stack-depth
+  (builtins.compiler-builtin-initialize-for-parse!)
+  (let
+    [session (fixtures.compiler-backend-peephole-test-session-new)]
+    [bs session.backend-state]
+    [stream session.stream]
+    [body
+      ".globl objects
+objects:
+    leaq 20(%rsp), %rcx
+    movq $11, 8(%rsp)
+    movq $12, 24(%rsp)
+    movq $13, 32(%rsp)
+    movq $14, 40(%rsp)
+    movq $15, 56(%rsp)
+    subq $16, %rsp
+    leaq 64(%rsp), %rdx
+    addq $16, %rsp
+    ret
+.globl unknown
+unknown:
+    leaq 48(%rsp), %rdx
+    movq $21, 8(%rsp)
+    movq $22, 40(%rsp)
+    movq $23, 56(%rsp)
+    ret
+"]
+    ;; RBP is at 64. The spans are [16,24), [8,24), [16,32) and [40,56).
+    (backend.compiler-backend-sweep-addr-record! bs -48 8)
+    (backend.compiler-backend-sweep-addr-record! bs -56 16)
+    (backend.compiler-backend-sweep-addr-record! bs -48 16)
+    (backend.compiler-backend-sweep-addr-record! bs -24 16)
+    (backend.compiler-backend-sweep-record!
+      bs
+      stream
+      "objects"
+      8
+      56
+      0
+      8
+      0
+      false)
+    (backend.compiler-backend-sweep-record!
+      bs
+      stream
+      "unknown"
+      8
+      56
+      0
+      8
+      0
+      false)
+    (let
+      [output
+        (fixtures.compiler-backend-peephole-test-session-asm session body)]
+      (test.assert-true
+        (and
+          (string.contains (& output) "$11,")
+          (string.contains (& output) "$12,")
+          (not (string.contains (& output) "$13,"))
+          (string.contains (& output) "$14,")
+          (not (string.contains (& output) "$15,")))
+        "each address protects every containing object at its original depth")
+      (test.assert-true
+        (and
+          (not (string.contains (& output) "$21,"))
+          (not (string.contains (& output) "$22,"))
+          (string.contains (& output) "$23,"))
+        "neither addresses nor extents leak across a function boundary"))))
+
 ;; A Win64 frame beyond the bitmap limit uses exact read intervals. The
 ;; unaligned loads touch just one byte of each last protected slot.
 (test
@@ -225,8 +299,10 @@ last:
     movq $12, 112(%rsp)
     movq $13, 144(%rsp)
     movq $14, 152(%rsp)
+    movq $15, 168(%rsp)
     vmovdqu64 41(%rsp), %zmm0
     movdqu 129(%rsp), %xmm1
+    leaq 160(%rsp), %rax
     leave
     ret
 ")]
@@ -235,8 +311,9 @@ last:
         (string.contains (& output) "$11,")
         (not (string.contains (& output) "$12,"))
         (string.contains (& output) "$13,")
-        (not (string.contains (& output) "$14,")))
-      "only the overlapping slots survive the Win64 interval fallback")))
+        (not (string.contains (& output) "$14,"))
+        (string.contains (& output) "$15,"))
+      "the Win64 fallback keeps overlapping slots and the address suffix")))
 
 (test
   backend-frame-stores-cursor-survives-batch-rewind
@@ -252,11 +329,13 @@ last:
       ".globl invalid
 invalid:
     movq $11, 24(%rsp)
+    leaq 8(%rsp), %rcx
     leaq 0(%rsp), %rsp
     movq %rax, %rcx
     ret
 .globl empty
 empty:
+    leaq 8(%rsp), %rcx
     ret
 ")
     (backend.compiler-backend-assembly-stream-flush-batch! bs stream)

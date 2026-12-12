@@ -15730,6 +15730,7 @@
         (ci.intern-compat-state-intern (&mut interns-a) "identity-a")]
       [identity-b : i64
         (ci.intern-compat-state-intern (&mut interns-b) "identity-b")]
+      [lane-a : i64 (ci.intern-compat-state-intern (&mut interns-a) "lane-a")]
       [registered-a : lower.LowerSpmdPackageSymbolRegistration
         (lower.lower-spmd-package-symbol-register
           owner-a
@@ -15756,7 +15757,7 @@
         true)
       (lower.compiler-lower-function-state-scalar-call-context-set!
         function-a
-        (Some "lane-a"))
+        (Some lane-a))
       (let
         [temp-a-0 : i64
           (lower.compiler-lower-function-state-fresh-local-id!
@@ -15875,7 +15876,7 @@
                     function-b))
                 (match (lower.compiler-lower-function-state-scalar-call-context
                   function-a)
-                  [(Some lane) (string.eq lane "lane-a")]
+                  [(Some lane) (= lane lane-a)]
                   [_ false])
                 (match (lower.compiler-lower-function-state-scalar-call-context
                   function-b)

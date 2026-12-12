@@ -1,0 +1,38 @@
+# A hydrated function-valued global is external storage. Both spellings
+# must load it and call through it, even when its result has a Green tag.
+do none
+target -
+opt 0
+
+case binding-cell-imported-enum
+file provider/typelisp.pkg
+(package (name "provider") (version "1.0.0") (kind "staticlib"))
+end-file
+file provider/src/colors.tl
+(module src.colors)
+(defenum Color (Red) (Green))
+(define (score [v : Color]) : i64 (match v [Red 1] [Green 2]))
+end-file
+file provider/src/lib.tl
+(module provider.src.lib)
+(import src.colors as c)
+(define (red) : c.Color c.Red)
+(define Green : (-> c.Color) red)
+(define (read [v : c.Color]) : i64 (c.score v))
+end-file
+file app/typelisp.pkg
+(package (name "app") (version "1.0.0") (kind "bin")
+  (dependencies (provider "../provider")))
+end-file
+file app/src/main.tl
+(import provider.src.lib as d)
+(import provider.src.lib.Green as selected)
+(define (main) : i64
+  (+ (* 10 (d.read (d.Green))) (d.read (selected))))
+end-file
+run build --manifest-path "{{dir}}/app/typelisp.pkg" --opt-level {{opt}}
+in file {{dir}}/app/target/dev/app.s
+match ^[.]extern .*Green$
+count = 2 ^[[:space:]]+movq .*Green\(%rip\),
+exec "{{dir}}/app/target/dev/app{{exe}}"
+exit 11

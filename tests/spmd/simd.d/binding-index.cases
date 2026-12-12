@@ -1,0 +1,29 @@
+# Only an index can use the masked index-remainder instruction sequence.
+# A shadowing let must follow the same path as an unrelated local.
+target -
+opt 0
+
+file shadow_index.tl
+(define (fill [out : (&mut out (__tl_dyn-array i64))]) : unit
+  (foreach ([i : i64 0 8])
+    (if (< i 5)
+      (set! (array-ref out i) (let [i : i64 42] (% i 4)))
+      (set! (array-ref out i) 0))))
+(define (main) : i64
+  (let [out : (__tl_dyn-array i64) (__tl_make-array i64 8)]
+    (fill (&mut out))
+    (array-ref out 3)))
+end-file
+
+case masked-shadow-index-remainder
+source {{work}}/shadow_index.tl
+mode scalar sse2 avx2 avx512
+exit scalar=0 sse2=0 avx2=1 avx512=1
+if-mode avx2
+in stderr
+contains error[E0711]: lower: SPMD masked if does not support this binary operator
+end-if
+if-mode avx512
+in stderr
+contains error[E0711]: lower: SPMD masked if does not support this binary operator
+end-if

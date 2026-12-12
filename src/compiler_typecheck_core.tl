@@ -70406,25 +70406,28 @@
     (ast.ast-extern-abi-c-varargs-typed? (& abi))))
 
 (define (tc-call-extern-abi-for-name-id [ctx : TcContext] [name-id : i64]) : TcMaybeExternAbi
-  (let
-    [handle : i64 (tc-selected-value-symbol-handle ctx name-id)]
-    (if (and
-      (csym.compiler-symbols-handle-found? handle)
-      (=
-        (csym.compiler-symbol-handle-kind handle)
-        (csym.compiler-symbol-kind-extern)))
-      (match (csym.compiler-symbols-decl-at-index
-        (tc-context-symbols ctx)
-        (csym.compiler-symbol-handle-index handle))
-        [(Ok (Extern decl-meta _ kind metadata _))
-          (match kind
-            [(Function)
-              (Some
-                (ast.ast-extern-metadata-abi
-                  (ast.ast-extern-metadata-box-shared-view metadata)))]
-            [(Value) (No)])]
-        [_ (No)])
-      (No))))
+  (tc-call-extern-abi-for-handle
+    ctx
+    (tc-selected-value-symbol-handle ctx name-id)))
+
+(define (tc-call-extern-abi-for-handle [ctx : TcContext] [handle : i64]) : TcMaybeExternAbi
+  (if (and
+    (csym.compiler-symbols-handle-found? handle)
+    (=
+      (csym.compiler-symbol-handle-kind handle)
+      (csym.compiler-symbol-kind-extern)))
+    (match (csym.compiler-symbols-decl-at-index
+      (tc-context-symbols ctx)
+      (csym.compiler-symbol-handle-index handle))
+      [(Ok (Extern decl-meta _ kind metadata _))
+        (match kind
+          [(Function)
+            (Some
+              (ast.ast-extern-metadata-abi
+                (ast.ast-extern-metadata-box-shared-view metadata)))]
+          [(Value) (No)])]
+      [_ (No)])
+    (No)))
 
 ;; One resolved target classifier serves type admission and handle lowering.
 ;; The access mode is distinct from the allocation brand: a borrow of an arena
@@ -78836,6 +78839,21 @@
           (tc-call-builtin-name ctx env raw-name arg-count)]
         (= builtin.arm 23)))))
 
+;; Resolve an otherwise unbound bare helper in its own module. Both the
+;; helper proof and an inlined reference use the wrapper's canonical key.
+(define (tc-spmd-string-wrapper-id
+  [ctx : TcContext]
+  [name : i64]
+  [text : (& str)]) : i64
+  (let
+    [symbols (tc-context-symbols ctx)]
+    [handle (tc-stdlib-string-wrapper-handle symbols name)]
+    (if (tc-stdlib-string-helper-declaration-wrapper? ctx symbols handle text)
+      (tc-tli-hydrated-decl-canonical-id
+        ctx
+        (csym.compiler-symbol-handle-index handle))
+      -1)))
+
 ;; A structural name already identifies its definition. A plain name can
 ;; still require dotted resolution in the module containing the call.
 (define (tc-spmd-helper-name
@@ -78860,20 +78878,8 @@
           (csym.compiler-symbols-handle-found?
             (tc-selected-value-symbol-handle ctx raw-name))))
       (let
-        [symbols (tc-context-symbols ctx)]
-        [handle (tc-stdlib-string-wrapper-handle symbols raw-name)]
-        (when
-          (tc-stdlib-string-helper-declaration-wrapper?
-            ctx
-            symbols
-            handle
-            (& text))
-          (return
-            (Ok
-              text
-              (tc-tli-hydrated-decl-canonical-id
-                ctx
-                (csym.compiler-symbol-handle-index handle)))))))
+        [wrapper (tc-spmd-string-wrapper-id ctx raw-name (& text))]
+        (when (>= wrapper 0) (return (Ok text wrapper)))))
     (tc-source-name-lookup-key-with-field-check-lookup
       ctx
       env
@@ -92459,8 +92465,8 @@
     [(or (Enum _) (EnumArgs _ _)) true]
     [_ false]))
 
-;; Only a bare template fallback participates in contextual selection.
-;; A qualified reference or an explicit declaration keeps its owner.
+;; Only bare template references participate in contextual selection.
+;; Explicitly qualified references retain their declaration.
 (define (tc-contextual-variant-spelling [ctx : TcContext] [name : i64]) : i64
   (if (< name (ci.intern-structural-key-base))
     name
@@ -92516,6 +92522,28 @@
           (csym.compiler-symbols-missing-handle)))]
     (cond
       [(not (csym.compiler-symbols-handle-found? handle)) (Ok written)]
+      ;; The variant index is current after the declared-name gate above.
+      ;; An imported template can select among the defining owner's enums,
+      ;; but a caller's enum cannot take over a bound variant. A truly free
+      ;; operand has no such entry and is supplied by its expected type.
+      [(and
+          (!= written name-id)
+          (let
+            [owner
+              (macro-hygiene-global-module-id
+                (tc-context-structural-session ctx)
+                written)]
+            (and
+              (not (tc-module-ids-same? owner (tc-context-module-id ctx)))
+              (!= (tc-bare-variant-module-entry owner name-id) -1)
+              (not
+                (tc-module-ids-same?
+                  owner
+                  (csym.compiler-symbols-owner-module-id-at-index-or
+                    (tc-context-symbols ctx)
+                    (csym.compiler-registry-handle-owner-index handle)
+                    (csym.compiler-symbol-root-module-id)))))))
+        (Ok written)]
       ;; A template fallback has already passed definition-site lookup.
       ;; Caller bindings cannot shadow it, including a same-spelled local.
       [(and
@@ -98829,6 +98857,94 @@
     [(ResultTcBinding.Fault error) (ResultTcBinding.Fault error)]
     [(ResultTcBinding.Err message) (ResultTcBinding.Err message)]))
 
+(define (tc-lookup-legacy-global
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [name : String]
+  [id : i64]
+  [direct-call-target : bool]) : ResultTcType
+  (let
+    [unsafe? (tc-hygiene-global-binding-unsafe-scan env env id)]
+    [ty (try (tc-lookup-hygiene-global-visible-id ctx env id))]
+    (if unsafe?
+      (tc-unsafe-callable-use ctx env name ty direct-call-target)
+      (Ok ty))))
+
+;; Decode the structural identity once. Only a bare template name that still
+;; lacks an expected enum can be ambiguous in the definition module.
+(define (tc-lookup-template-global
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [name : i64]
+  [text : String]
+  [direct-call-target : bool]) : ResultTcType
+  (let
+    [session (tc-context-structural-session ctx)]
+    (match (cis.intern-structural-session-macro-global-record-for-raw
+      session
+      name)
+      [(Some record)
+        (let
+          [module-id record.definition-module-id]
+          [id record.source-name-id]
+          (match record.role
+            [(Legacy)
+              (return
+                (tc-lookup-legacy-global
+                  ctx
+                  env
+                  (ci.intern-str id)
+                  id
+                  direct-call-target))]
+            [(Contextual)
+              (when
+                (and
+                  (tc-bare-variant-declared-name? ctx id)
+                  (= (tc-bare-variant-module-entry module-id id) -2))
+                (return
+                  (Err
+                    (tc-bare-variant-ambiguous-message
+                      (macro-hygiene-definition-context ctx module-id)
+                      id))))]
+            [_ unit])
+          (tc-lookup-hygiene-context-global-visible-id-mode
+            ctx
+            env
+            (macro-decl-module-display module-id)
+            module-id
+            id
+            direct-call-target))]
+      [(No)
+        (let
+          [id (macro-hygiene-global-source-name-id-or session name -1)]
+          (when
+            (< id 0)
+            (return
+              (Err
+                (str_cat.str-cat
+                  "typecheck: macro hygiene source id unavailable: "
+                  text))))
+          (match (tc-hygiene-global-decode text)
+            [(TcHygieneGlobalName.Legacy global-name)
+              (tc-lookup-legacy-global
+                ctx
+                env
+                global-name
+                id
+                direct-call-target)]
+            [(TcHygieneGlobalName.Context module _)
+              (tc-lookup-hygiene-context-global-visible-id-mode
+                ctx
+                env
+                module
+                (let
+                  [module-id (ci.intern-qualified-module-id name)]
+                  (if (< module-id 0)
+                    cbi.compiler-builtin-id-fix-empty
+                    module-id))
+                id
+                direct-call-target)]))])))
+
 (define (tc-var-binding-lookup-mode
   [ctx : TcContext]
   [env : TcTypeEnv]
@@ -98849,83 +98965,7 @@
                 (= kind (tc-arena-safe-call-kind-destroy)))
               (return (ResultTcBinding.Err (tc-arena-end-value-message kind))))))
         (tc-binding-unrepresented
-          (let
-            [global-id : i64
-              (macro-hygiene-global-source-name-id-or
-                (tc-context-structural-session ctx)
-                name
-                -1)]
-            (if (< global-id 0)
-              (ResultTcType.Err
-                (str_cat.str-cat
-                  "typecheck: macro hygiene source id unavailable: "
-                  name-text))
-              (if (macro-hygiene-global-id?
-                (tc-context-structural-session ctx)
-                name)
-                (let
-                  [module-id : i64
-                    (macro-hygiene-global-module-id
-                      (tc-context-structural-session ctx)
-                      name)]
-                  (if (macro-hygiene-global-legacy-id?
-                    (tc-context-structural-session ctx)
-                    name)
-                    (if (tc-hygiene-global-binding-unsafe-scan
-                      env
-                      env
-                      global-id)
-                      (match (tc-lookup-hygiene-global-visible-id
-                        ctx
-                        env
-                        global-id)
-                        [(ResultTcType.Ok ty)
-                          (tc-unsafe-callable-use
-                            ctx
-                            env
-                            (ci.intern-str global-id)
-                            ty
-                            direct-call-target)]
-                        [(ResultTcType.Err message) (ResultTcType.Err message)])
-                      (tc-lookup-hygiene-global-visible-id ctx env global-id))
-                    (tc-lookup-hygiene-context-global-visible-id-mode
-                      ctx
-                      env
-                      (macro-decl-module-display module-id)
-                      module-id
-                      global-id
-                      direct-call-target)))
-                (match (tc-hygiene-global-decode name-text)
-                  [(TcHygieneGlobalName.Legacy global-name)
-                    (if (tc-hygiene-global-binding-unsafe-scan
-                      env
-                      env
-                      global-id)
-                      (match (tc-lookup-hygiene-global-visible-id
-                        ctx
-                        env
-                        global-id)
-                        [(ResultTcType.Ok ty)
-                          (tc-unsafe-callable-use
-                            ctx
-                            env
-                            global-name
-                            ty
-                            direct-call-target)]
-                        [(ResultTcType.Err message) (ResultTcType.Err message)])
-                      (tc-lookup-hygiene-global-visible-id ctx env global-id))]
-                  [(TcHygieneGlobalName.Context module _)
-                    (tc-lookup-hygiene-context-global-visible-id-mode
-                      ctx
-                      env
-                      module
-                      (let
-                        [module-id : i64 (ci.intern-qualified-module-id name)]
-                        (if (< module-id 0)
-                          cbi.compiler-builtin-id-fix-empty
-                          module-id))
-                      global-id
-                      direct-call-target)]))))))
+          (tc-lookup-template-global ctx env name name-text direct-call-target)))
       (match (tc-source-name-lookup-key-with-field-check-lookup
         ctx
         env
@@ -122140,6 +122180,17 @@
       module-id
       source-name-id)))
 
+(define (macro-hygiene-contextual-id
+  [session : cis.InternStructuralSessionHandle]
+  [module-id : i64]
+  [source-id : i64]) : i64
+  (cis.intern-macro-global-identity-raw
+    (cis.intern-structural-session-macro-global-identity
+      session
+      Contextual
+      module-id
+      source-id)))
+
 (define (macro-hygiene-runtime-private-intrinsic-id
   [session : cis.InternStructuralSessionHandle]
   [source-name-id : i64]) : i64
@@ -123108,54 +123159,77 @@
   [module-id : i64]
   [source-name-id : i64]
   [fallback : i64]) : i64
-  (let
-    [declaration-id : i64
-      (macro-hygiene-binding-declaration-index
-        (macro-hygiene-symbols hygiene)
-        module-id
-        source-name-id)]
-    (if (< declaration-id 0)
-      fallback
-      (let
-        [owner-module-id : i64
-          (csym.compiler-symbols-owner-module-id-at-index-or
-            (macro-hygiene-symbols hygiene)
-            declaration-id
-            fallback)]
-        ;; A prior expansion can add a flat unqualified alias after a root
-        ;; macro declaration. It is output scope, not a definition-site capture.
-        (if (and
-          (csym.compiler-symbol-root-module-id? module-id)
-          (>= hygiene.declaration-id 0)
-          (> declaration-id hygiene.declaration-id)
-          (ci.intern-generated-id-active? owner-module-id))
-          fallback
-          owner-module-id)))))
+  (macro-hygiene-handle-owner-or
+    hygiene
+    module-id
+    (macro-hygiene-binding-handle
+      (macro-hygiene-symbols hygiene)
+      module-id
+      source-name-id)
+    fallback))
+
+(define (macro-hygiene-handle-owner-or
+  [hygiene : MacroHygieneContext]
+  [module-id : i64]
+  [handle : i64]
+  [fallback : i64]) : i64
+  (if (not (csym.compiler-symbols-handle-found? handle))
+    fallback
+    (let
+      [declaration-id (csym.compiler-symbols-handle-decl-index handle)]
+      [owner-module-id : i64
+        (csym.compiler-symbols-owner-module-id-at-index-or
+          (macro-hygiene-symbols hygiene)
+          declaration-id
+          fallback)]
+      ;; A prior expansion can add a flat unqualified alias after a root
+      ;; macro declaration. That alias belongs to the output scope.
+      (if (and
+        (csym.compiler-symbol-root-module-id? module-id)
+        (>= hygiene.declaration-id 0)
+        (> declaration-id hygiene.declaration-id)
+        (ci.intern-generated-id-active? owner-module-id))
+        fallback
+        owner-module-id))))
 
 ;; A selected import `(import m.item as alias)` binds `alias` to the declaration
 ;; of `item` in `m`. A global identity names that declaration in its owner
 ;; module, so it carries the declared name rather than the alias spelling.
 (define (macro-hygiene-binding-item-name-id
   [hygiene : MacroHygieneContext]
-  [module-id : i64]
+  [handle : i64]
   [source-name-id : i64]
   [owner-module-id : i64]) : i64
   (let
     [symbols (macro-hygiene-symbols hygiene)]
-    [handle : i64
-      (macro-hygiene-binding-handle symbols module-id source-name-id)]
     [item-name-id : i64
-      (if (and
-        (csym.compiler-symbols-handle-found? handle)
-        (!=
-          (csym.compiler-symbol-handle-kind handle)
-          (csym.compiler-symbol-kind-enum-variant)))
-        (csym.compiler-symbols-decl-name-id-at-index
-          symbols
-          (csym.compiler-symbol-handle-index handle))
-        -1)]
-    ;; Only a name that reaches the same handle in the owner module: a member
-    ;; handle's index is not a declaration index.
+      (cond
+        [(not (csym.compiler-symbols-handle-found? handle)) -1]
+        [(=
+            (csym.compiler-symbol-handle-kind handle)
+            (csym.compiler-symbol-kind-enum-variant))
+          ;; A renamed selection denotes the member itself. A bare variant
+          ;; in its own module can still denote several constructors.
+          (if (or
+            (tc-module-ids-same? owner-module-id hygiene.definition-module-id)
+            (=
+              (csym.compiler-symbols-lookup-value-in-module-id-or
+                symbols
+                owner-module-id
+                source-name-id
+                -1)
+              handle))
+            source-name-id
+            (match (csym.compiler-registries-variant-name-id-indexed
+              symbols
+              handle)
+              [(Some member) member]
+              [(None) -1]))]
+        [else
+          (csym.compiler-symbols-decl-name-id-at-index
+            symbols
+            (csym.compiler-symbol-handle-index handle))])]
+    ;; Only use a name that reaches the same handle in the owner module.
     (if (and
       (>= item-name-id 0)
       (!= item-name-id source-name-id)
@@ -123233,12 +123307,13 @@
         source-name-id)]
     (if (< first-dot 0)
       (let
-        [binding-owner-module-id : i64
-          (macro-hygiene-binding-owner-module-id-or
-            hygiene
+        [handle
+          (macro-hygiene-binding-handle
+            (macro-hygiene-symbols hygiene)
             definition-module-id
-            source-name-id
-            -2)]
+            source-name-id)]
+        [binding-owner-module-id
+          (macro-hygiene-handle-owner-or hygiene definition-module-id handle -2)]
         (cond
           [legacy?
             (macro-hygiene-global-id
@@ -123246,26 +123321,34 @@
               definition-module-id
               source-name-id
               true)]
-          ;; An enum's flat alias can stand for several constructors. In
-          ;; the same scope let the expected type select the actual enum.
-          [(and
-              (>= binding-owner-module-id -1)
-              (not (macro-hygiene-cross-module? hygiene.use-context hygiene))
-              (tc-selected-symbol-kind?
-                hygiene.use-context
-                source-name-id
-                (csym.compiler-symbol-kind-enum-variant)))
-            source-name-id]
           [(>= binding-owner-module-id -1)
-            (macro-hygiene-global-id
-              (tc-macro-state-structural-session state)
-              binding-owner-module-id
-              (macro-hygiene-binding-item-name-id
-                hygiene
-                definition-module-id
-                source-name-id
-                binding-owner-module-id)
-              false)]
+            (let
+              [session (tc-macro-state-structural-session state)]
+              [item
+                (macro-hygiene-binding-item-name-id
+                  hygiene
+                  handle
+                  source-name-id
+                  binding-owner-module-id)]
+              (cond
+                [(or
+                    (!= item source-name-id)
+                    (!=
+                      (csym.compiler-symbol-handle-kind handle)
+                      (csym.compiler-symbol-kind-enum-variant)))
+                  (macro-hygiene-global-id
+                    session
+                    binding-owner-module-id
+                    item
+                    false)]
+                ;; One flat alias represents every enum of this owner declaring
+                ;; the variant. Preserve the owner until an expected type is known.
+                [(macro-hygiene-cross-module? hygiene.use-context hygiene)
+                  (macro-hygiene-contextual-id
+                    session
+                    binding-owner-module-id
+                    item)]
+                [else source-name-id]))]
           [else source-name-id]))
       (let
         [alias-id : i64 (ci.intern-leading-dot-id source-name-id)]
@@ -123282,11 +123365,16 @@
             [(Some target-module-id)
               (if (< (tc-name-first-dot-id session tail-id) 0)
                 (let
-                  [resolved-owner-module-id : i64
-                    (macro-hygiene-binding-owner-module-id-or
+                  [handle
+                    (macro-hygiene-binding-handle
+                      (macro-hygiene-symbols hygiene)
+                      target-module-id
+                      tail-id)]
+                  [resolved-owner-module-id
+                    (macro-hygiene-handle-owner-or
                       hygiene
                       target-module-id
-                      tail-id
+                      handle
                       -2)]
                   (cond
                     [(>= resolved-owner-module-id -1)
@@ -123295,7 +123383,7 @@
                         resolved-owner-module-id
                         (macro-hygiene-binding-item-name-id
                           hygiene
-                          target-module-id
+                          handle
                           tail-id
                           resolved-owner-module-id)
                         false)]
@@ -123927,6 +124015,20 @@
       [cursor (tc_i64_i64_map.get-value-or (& heads) path -1)]
       [symbols (tc-context-symbols ctx)]
       [owner : i64 -1]
+      ;; The flat alias of a visible variant still needs its expected type.
+      ;; Only consult the indexed definition scope for a possible fallback.
+      (when
+        (and
+          (>= cursor 0)
+          (tc-bare-variant-name-gate? ctx name)
+          (!=
+            (tc-bare-variant-visible-handle
+              (macro-hygiene-definition-context
+                ctx
+                hygiene.definition-module-id)
+              name)
+            -1))
+        (return -1))
       (while (>= cursor 0)
         (let
           [row
@@ -124031,14 +124133,12 @@
                 (and
                   (or captured? (macro-hygiene-cross-module? ctx macro-name))
                   (tc-bare-variant-declared-name? ctx source-id)))
-              (cis.intern-macro-global-identity-raw
-                (cis.intern-structural-session-macro-global-identity
-                  session
-                  Contextual
-                  (if (>= lazy-owner 0)
-                    lazy-owner
-                    macro-name.definition-module-id)
-                  source-id))]
+              (macro-hygiene-contextual-id
+                session
+                (if (>= lazy-owner 0)
+                  lazy-owner
+                  macro-name.definition-module-id)
+                source-id)]
             [(or
                 captured?
                 (and
@@ -135827,7 +135927,10 @@
   (match (ast.ast-expr-unspan-with-segment-bases
     (tc-context-expr-bases ctx)
     (& (tc-context-expr-get ctx func-id)))
-    [(Var name-id) (tc-bare-variant-declared-name? ctx name-id)]
+    [(Var name-id)
+      (tc-bare-variant-declared-name?
+        ctx
+        (tc-contextual-variant-spelling ctx name-id))]
     [_ false]))
 
 (define (macro-call-retry-needs-outer-expected?
@@ -135849,7 +135952,9 @@
               (& (tc-context-expr-get ctx func-id)))
               [(Var name-id)
                 (and
-                  (tc-bare-variant-declared-name? ctx name-id)
+                  (tc-bare-variant-declared-name?
+                    ctx
+                    (tc-contextual-variant-spelling ctx name-id))
                   (not (tc-name-lexically-bound-id? env name-id)))]
               [_ false]))
           (tc-variant-constructor-shaped-type? ctx fn-ty))])))

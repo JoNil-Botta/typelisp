@@ -1,0 +1,3 @@
+binding_wrapper_caller|all|0,1,2|tests/integration/binding_owner/wrapper_caller.tl|42|-|-|wrapper.tl|-
+binding_variant_scope|all|0,1,2|tests/integration/binding_owner/variant_scope.tl|42|-|-|decoy.tl variants.tl|-
+binding_cell_caller|all|0,1,2|tests/integration/binding_owner/cell_caller.tl|42|-|-|colors.tl cell.tl|-

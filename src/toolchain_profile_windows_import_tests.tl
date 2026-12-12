@@ -151,7 +151,7 @@
 (define (outcome [req : (& r t.WindowsImportRequest)]) : t.WindowsImportOutcome
   (let
     [bound : t.WindowsImportBinding (binding req "C:/sdk/")]
-    (wi.import-request req (& bound))))
+    (wi.import-request req (& bound) false)))
 
 (define (reason-of [result : (& r t.WindowsImportOutcome)]) : String
   (match result
@@ -250,13 +250,58 @@
             [_ (test.assert-true false "every declared mode is supported")]))])))
 
 (test
+  windows-stored-profile-seals-selected-tools
+  (let
+    [req (request true)]
+    [bound (binding (& req) "C:/sdk/")]
+    [before (wi.import-request (& req) (& bound) true)]
+    [plain (wi.import-request (& req) (& bound) false)]
+    (match (& before)
+      [(t.OkWindowsImport result)
+        (match (& (array-ref result.profiles 0).status)
+          [(t.WindowsProfile profile _ _)
+            (test.assert-true
+              (and
+                (= (array-length (& profile.roots)) 4)
+                (= (array-length (& profile.tools)) 4)
+                (match (array-ref profile.tools 0).role
+                  [(n.DriverRole) true]
+                  [_ false])
+                (match (array-ref profile.tools 1).role
+                  [(n.LinkerRole) true]
+                  [_ false])
+                (match (array-ref profile.tools 2).role
+                  [(n.ArchiverRole) true]
+                  [_ false])
+                (match (array-ref profile.tools 3).role
+                  [(n.AssemblerRole) true]
+                  [_ false]))
+              "selected tools keep their roles and share one logical tool root")]
+          [_ (test.assert-true false "missing profile")])]
+      [_ (test.assert-true false (reason-of (& before)))])
+    ;; Same linker name, root and length, different bytes.
+    (set! (array-ref bound.observations 13).content (content 100))
+    (let
+      [after (wi.import-request (& req) (& bound) true)]
+      [plain-after (wi.import-request (& req) (& bound) false)]
+      (test.assert-true
+        (not
+          (same-bytes? (& (frame-of (& before) 0)) (& (frame-of (& after) 0))))
+        "the stored profile changes with its linker")
+      (test.assert-true
+        (same-bytes?
+          (& (frame-of (& plain) 0))
+          (& (frame-of (& plain-after) 0)))
+        "non-store imports keep separate tool identities"))))
+
+(test
   windows-import-bytes-are-root-spelling-independent
   (let
     [req : t.WindowsImportRequest (request true)]
     [c-drive : t.WindowsImportBinding (binding (& req) "C:/Program Files/")]
     [d-drive : t.WindowsImportBinding (binding (& req) "D:/xwin/")]
-    [a : t.WindowsImportOutcome (wi.import-request (& req) (& c-drive))]
-    [b : t.WindowsImportOutcome (wi.import-request (& req) (& d-drive))]
+    [a : t.WindowsImportOutcome (wi.import-request (& req) (& c-drive) false)]
+    [b : t.WindowsImportOutcome (wi.import-request (& req) (& d-drive) false)]
     (test.assert-true
       (same-bytes? (& (frame-of (& a) 0)) (& (frame-of (& b) 0)))
       "drive spelling is operational only")
@@ -265,7 +310,7 @@
       "console and GUI profiles differ")
     (set! (array-ref d-drive.observations 0).content (content 99))
     (let
-      [c : t.WindowsImportOutcome (wi.import-request (& req) (& d-drive))]
+      [c : t.WindowsImportOutcome (wi.import-request (& req) (& d-drive) false)]
       (test.assert-true
         (not (same-bytes? (& (frame-of (& a) 0)) (& (frame-of (& c) 0))))
         "changed library bytes change the profile"))))
@@ -348,7 +393,7 @@
     [bound : t.WindowsImportBinding (binding (& req) "C:/")]
     (set! (array-ref bound.observations 3).relative "other.lib")
     (test.assert-true
-      (match (wi.import-request (& req) (& bound))
+      (match (wi.import-request (& req) (& bound) false)
         [(t.ErrWindowsImport error)
           (t.eq-windows-import-reason
             (& error.reason)
@@ -363,7 +408,7 @@
       (string.copy (& (array-ref req.files 2).relative)))
     (set! (array-ref bound.observations 3).content (content 77))
     (test.assert-true
-      (match (wi.import-request (& req) (& bound))
+      (match (wi.import-request (& req) (& bound) false)
         [(t.ErrWindowsImport error)
           (t.eq-windows-import-reason (& error.reason) (& (t.ContentMutation)))]
         [_ false])
@@ -373,7 +418,7 @@
     [bound : t.WindowsImportBinding (binding (& req) "C:/")]
     (set! (array-ref bound.observations 0).regular false)
     (test.assert-true
-      (match (wi.import-request (& req) (& bound))
+      (match (wi.import-request (& req) (& bound) false)
         [(t.ErrWindowsImport error)
           (t.eq-windows-import-reason
             (& error.reason)
@@ -385,7 +430,7 @@
     [bound : t.WindowsImportBinding (binding (& req) "C:/")]
     (set! (array-ref bound.roots 3).root-id "vc")
     (test.assert-true
-      (match (wi.import-request (& req) (& bound))
+      (match (wi.import-request (& req) (& bound) false)
         [(t.ErrWindowsImport error)
           (t.eq-windows-import-reason (& error.reason) (& (t.UnboundRoot)))]
         [_ false])

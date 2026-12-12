@@ -247,9 +247,9 @@
     (string.substring
       path
       0
-      (if (> cut 1)
-        (- cut 1)
-        cut))))
+      (if (or (<= cut 1) (and (= cut 3) (= (string.string-ref path 1) ':')))
+        cut
+        (- cut 1)))))
 
 (define tool-keys : (Array String 4)
   (array "compiler" "linker" "archiver" "assembler"))
@@ -284,6 +284,7 @@
   [evidence : (__tl_dyn-array t.WindowsDirectiveEvidence)]
   [probed : (& p probe.ImageFacts)]
   [profile-id : (& str)]
+  [seal-tools? : bool]
   [hardening : (__tl_dyn-array n.HardeningRow)]) : ResultImport
   (let
     [dirs : (Array String 3)
@@ -491,7 +492,7 @@
         [binding : t.WindowsImportBinding
           (t.WindowsImportBinding selected-bindings observations)]
         [outcome : t.WindowsImportOutcome
-          (wi.import-request (& request) (& binding))]
+          (wi.import-request (& request) (& binding) seal-tools?)]
         (for [i (iterator.range 0 file-count)]
           (let
             [pin (& (array-ref pins i))]
@@ -993,10 +994,9 @@
           (let
             [row (& (array-ref result.profiles i))]
             [key : String
-              (str_cat.str-cat
-                (wi.mode-key (wi.mode-index (& row.mode)))
-                "."
-                (wi.output-key (- i (* 5 (/ i 5)))))]
+              (wi.profile-mode
+                (wi.mode-index (& row.mode))
+                (% i wi.output-count))]
             (text_buf.append!
               out
               (match (& row.status)

@@ -12,11 +12,15 @@
 ;# configuration root, keyed by profile id and mode; `show` lists the stored
 ;# profiles by logical identity with local roots redacted unless `--local`.
 (import native_link_manifest_types as n)
+(import native_link_manifest_core as core)
+(import native_link_manifest_wire as wire)
 (import native_link_manifest_profiles as profiles)
+(import toolchain_profile_host as host)
 (import toolchain_profile_probe as probe)
 (import toolchain_profile_linux_discovery as discovery)
 (import toolchain_profile_linux_discovery_types as d)
 (import toolchain_profile_linux_discovery_import as discovery_import)
+(import toolchain_profile_linux_discovery_parse as parse)
 (import toolchain_profile_linux_import_core as import_core)
 (import toolchain_profile_linux_import_types as t)
 (import toolchain_profile_windows_import_types as wt)
@@ -26,7 +30,7 @@
 (import toolchain_profile_store as store)
 (import stdlib.json)
 (import stdlib.crypto_sha256 as sha)
-(import stdlib.sort)
+(import stdlib.text_buf)
 (import compiler_allocation_profile as allocation)
 (import stdlib.arena)
 (import stdlib.clone)
@@ -601,6 +605,7 @@
             evidence
             (& probed)
             (& profile-id)
+            options.store?
             (clone.deep
               (profiles.freestanding-profile (n.WindowsX86_64)).hardening))
             [(ErrImport message) (fail-windows message)]
@@ -637,21 +642,15 @@
                       (& dir)
                       profile
                       (&
-                        (str_cat.str-cat
-                          (wi.mode-key (wi.mode-index (& row.mode)))
-                          "."
-                          (wi.output-key (- i (* 5 (/ i 5))))))
+                        (wi.profile-mode
+                          (wi.mode-index (& row.mode))
+                          (% i wi.output-count)))
                       frame
                       (& bindings)))
                   (return false))]
               [_ unit])))]
       [_ unit])
     true))
-
-;: One stored import for `show`: its output mode and record.
-(defstruct Shown
-  (mode String)
-  (stored store.StoredProfile))
 
 (define (runtime-name [family : (& n.RuntimeFamily)]) : String
   (match family
@@ -703,23 +702,20 @@
 
 (define (joined [machine? : bool] [rows : (& svec.Vec)]) : String
   (let
-    [out : String ""]
+    [out (text_buf.empty)]
+    (when machine? (text_buf.append! out "["))
     (for [i (iterator.range 0 (svec.len rows))]
-      (set!
-        out
-        (str_cat.str-cat
-          out
-          (if (and machine? (> i 0))
-            ","
-            "")
-          (svec.get rows i ""))))
-    (if machine?
-      (str_cat.str-cat "[" out "]")
-      out)))
+      (when (and machine? (> i 0)) (text_buf.append! out ","))
+      (text_buf.append! out (svec.get rows i "")))
+    (when machine? (text_buf.append! out "]"))
+    (text_buf.render out)))
 
-(define (shown-text [shown : (& s Shown)] [machine? : bool] [local? : bool]) : String
+(define (shown-text
+  [stored : (& s store.StoredProfile)]
+  [mode : (& str)]
+  [machine? : bool]
+  [local? : bool]) : String
   (let
-    [stored : (& s store.StoredProfile) (& shown.stored)]
     [profile : (& s n.NativeToolchainProfile) (& stored.profile)]
     [files : svec.Vec (svec.new)]
     [tools : svec.Vec (svec.new)]
@@ -783,7 +779,7 @@
         "{\"id\":"
         (quoted (& profile.id))
         ",\"mode\":"
-        (quoted (& shown.mode))
+        (quoted mode)
         ",\"schema\":"
         (string.int->string (cast profile.schema-version : i64))
         ",\"target\":"
@@ -805,7 +801,7 @@
         "profile "
         (string.copy (& profile.id))
         " mode "
-        (string.copy (& shown.mode))
+        (string.copy mode)
         " schema "
         (string.int->string (cast profile.schema-version : i64))
         " target "
@@ -820,11 +816,88 @@
         (joined false (& search))
         (joined false (& roots))))))
 
-(define (shown-order [shown : (& Shown)]) : String
-  (str_cat.str-cat
-    (string.copy (& shown.stored.profile.id))
-    " "
-    (string.copy (& shown.mode))))
+(define (mode-suffix? [id : (& str)] [mode : (& str)]) : bool
+  (let
+    [start (- (string.string-length id) (string.string-length mode))]
+    (and
+      (> start 1)
+      (= (string.string-ref id (- start 1)) '.')
+      (string.is-string-prefix-at id mode start))))
+
+;; Recover only modes the importers can emit. The key and file name are
+;; checked against this identity, never used to supply it.
+(define (import-mode [profile : (& p n.NativeToolchainProfile)]) : String
+  (unless
+    (and (core.id? (& profile.id)) (= (array-length (& profile.outputs)) 1))
+    (return ""))
+  (let
+    [output (core.output-index (& (array-ref profile.outputs 0)))]
+    (match profile.target
+      [(n.LinuxX86_64)
+        (for [i (iterator.range 0 import_core.mode-count)]
+          (when
+            (= output (core.output-index (& (import_core.mode-output i))))
+            (let
+              [mode (import_core.mode-key i)]
+              (when (mode-suffix? (& profile.id) (& mode)) (return mode)))))]
+      [(n.WindowsX86_64)
+        (match (& profile.entry)
+          [(n.RuntimeEntry name)
+            (for [i (iterator.range 0 wi.output-count)]
+              (when
+                (and
+                  (= output (core.output-index (& (wi.native-output i))))
+                  (string.eq name (& (wi.output-entry i))))
+                (for [crt (iterator.range 0 4)]
+                  (let
+                    [mode (wi.profile-mode crt i)]
+                    (when (mode-suffix? (& profile.id) (& mode)) (return mode))))))]
+          [_ unit])])
+    ""))
+
+(defenum ShowRow
+  (ShowProfile String String)
+  (ShowError String))
+
+(define (show-record
+  [dir : (& str)]
+  [path : (& str)]
+  [machine? : bool]
+  [local? : bool]) : ShowRow
+  (match (store.load-any path)
+    [(Stale why) (ShowError why)]
+    [(Loaded stored)
+      (let
+        [id (& stored.profile.id)]
+        [mode (import-mode (& stored.profile))]
+        (cond
+          [(string.eq (& mode) "") (ShowError "unknown profile mode")]
+          [(not (string.eq (& stored.key) (& (store.import-key id (& mode)))))
+            (ShowError "import key differs")]
+          [(not (string.eq path (& (store.entry-path dir id (& mode)))))
+            (ShowError "entry name differs")]
+          [else
+            (let
+              [text (shown-text (& stored) (& mode) machine? local?)]
+              ;; The checked key has a fixed prefix, then id and mode
+              ;; separated by spaces (forbidden in ids).
+              (ShowProfile stored.key text))]))]))
+
+;; The high-level IoNotFound also covers ENOTDIR. Follow directory links,
+;; but only accept a missing component, including a missing Windows parent.
+(define (store-kind [dir : (& str)]) : i64
+  (let
+    [kind (fs.file-kind-status dir)]
+    (when
+      (= kind io.io-status-not-directory)
+      (let
+        [parent (fs.dirname dir)]
+        (when
+          (and
+            (not (string.eq (& parent) dir))
+            (= (store-kind (& parent)) io.io-status-not-found))
+          (return io.io-status-not-found))))
+    kind))
 
 ;: `toolchain show [--machine] [--local]`: every stored import, ordered by
 ;: profile id and mode. A record that does not load is reported and makes
@@ -853,96 +926,69 @@
       (return 1))
     (let
       [dir : String (store.config-dir false)]
-      [names : svec.Vec
+      [kind
         (if (string.eq (& dir) "")
-          (svec.new)
-          (match (fs.try-read-dir (& dir))
-            [(OkIoStringVector entries) entries.items]
-            [(ErrIoStringVector (IoNotFound _)) (svec.new)]
-            [(ErrIoStringVector why)
-              (return
-                (fail
+          io.io-status-not-found
+          (store-kind (& dir)))]
+      [names : svec.Vec
+        (cond
+          [(= kind io.io-status-not-found) (svec.new)]
+          [(or
+              (= kind io.io-status-not-directory)
+              (= kind fs.fs-file-kind-regular-code)
+              (= kind fs.fs-file-kind-other-code))
+            (return
+              (fail
+                (&
+                  (str_cat.str-cat
+                    "cannot list the stored profiles: not a directory: "
+                    dir))))]
+          [else
+            (match (fs.try-read-dir (& dir))
+              [(OkIoStringVector entries) entries.items]
+              [(ErrIoStringVector why)
+                (return
+                  (fail
+                    (&
+                      (str_cat.str-cat
+                        "cannot list the stored profiles: "
+                        (io.error-message why)))))])])]
+      [entries (host.to-array (& names))]
+      [by-name (wire.key-order (& entries))]
+      [keys (svec.new)]
+      [rows (svec.new)]
+      ;; Emit diagnostics in file name order even when directory order varies.
+      (for [index (& by-name)]
+        (let
+          [name (& (array-ref entries (deref index)))]
+          (when
+            (parse.has-suffix? name ".profile")
+            (match (show-record
+              (& dir)
+              (& (fs.path-join (& dir) name))
+              machine?
+              local?)
+              [(ShowProfile key text)
+                (svec.push-ref! (&mut keys) key)
+                (svec.push-ref! (&mut rows) text)]
+              [(ShowError problem)
+                (report
                   (&
                     (str_cat.str-cat
-                      "cannot list the stored profiles: "
-                      (io.error-message why)))))]))]
-      [shown : (__tl_dyn-array Shown)
-        (__tl_make-array Shown (svec.len (& names)))]
-      [found : i64 0]
-      (for [i (iterator.range 0 (svec.len (& names)))]
-        (let
-          [name : String (svec.get (& names) i "")]
-          (when
-            (and
-              (> (string.string-length (& name)) 8)
-              (string.is-string-prefix-at
-                (& name)
-                ".profile"
-                (- (string.string-length (& name)) 8)))
-            (match (store.load-any (& (fs.path-join (& dir) (& name))))
-              [(Stale why)
-                (report
-                  (& (str_cat.str-cat "unreadable record " name ": " why)))
-                (set! status 1)]
-              [(Loaded stored)
-                (let
-                  [prefix : String (store.import-key (& stored.profile.id) "")]
-                  (if (string.is-string-prefix-at (& stored.key) (& prefix) 0)
-                    (begin
-                      (set!
-                        (array-ref shown found)
-                        (Shown
-                          (string.substring
-                            (& stored.key)
-                            (string.string-length (& prefix))
-                            (-
-                              (string.string-length (& stored.key))
-                              (string.string-length (& prefix))))
-                          stored))
-                      (+= found 1))
-                    (begin
-                      (report
-                        (&
-                          (str_cat.str-cat
-                            "record "
-                            name
-                            " is not an imported profile")))
-                      (set! status 1))))]))))
-      ;; Insertion sort of the record order by id, then mode.
+                      "unreadable record "
+                      (string.copy name)
+                      ": "
+                      problem)))
+                (set! status 1)]))))
       (let
-        [order : (__tl_dyn-array i64) (__tl_make-array i64 found)]
-        [out : String
-          (if machine?
-            "{\"version\":1,\"profiles\":["
-            "")]
-        (for [i (iterator.range 0 found)]
-          (set! (array-ref order i) i)
-          (let
-            [j : i64 i]
-            (while (and
-              (> j 0)
-              (sort.string-less?
-                (shown-order (& (array-ref shown (array-ref order j))))
-                (shown-order (& (array-ref shown (array-ref order (- j 1)))))))
-              (let
-                [held : i64 (array-ref order j)]
-                (set! (array-ref order j) (array-ref order (- j 1)))
-                (set! (array-ref order (- j 1)) held))
-              (-= j 1))))
-        (for [i (iterator.range 0 found)]
-          (set!
-            out
-            (str_cat.str-cat
-              out
-              (if (and machine? (> i 0))
-                ","
-                "")
-              (shown-text
-                (& (array-ref shown (array-ref order i)))
-                machine?
-                local?))))
-        (when machine? (set! out (str_cat.str-cat out "]}\n")))
-        (io.stdout-write (byte_buf.str-as-bytes (& out))))
+        [order (wire.key-order (& (host.to-array (& keys))))]
+        [out (text_buf.empty)]
+        (when machine? (text_buf.append! out "{\"version\":1,\"profiles\":["))
+        (for [i (iterator.range 0 (array-length order))]
+          (when (and machine? (> i 0)) (text_buf.append! out ","))
+          (text_buf.append! out (svec.get (& rows) (array-ref order i) "")))
+        (when machine? (text_buf.append! out "]}\n"))
+        (say (text_buf.render out)))
       status)))
 
 ;: Run `typelisp toolchain <subcommand>` from argv index `start`.

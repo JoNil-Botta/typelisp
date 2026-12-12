@@ -165,8 +165,16 @@
           true)]
       [_ false])))
 
-;: Decode `data` as a record under any key. The frame must decode as a
-;: profile whose canonical re-encoding is byte-identical.
+;; Check the operational half of the record without opening any sealed file.
+(define (binding-error
+  [profile : (& n.NativeToolchainProfile)]
+  [bindings : (& rv.ToolchainRootBindings)]) : String
+  (match (rv.validate bindings (& (rv.profile-seals profile)))
+    [(InventoryRejected why) (rv.reason-name (& why.reason))]
+    [(InventoryAdmitted _) ""]))
+
+;: Decode `data` as a record under any key. The frame must re-encode
+;: byte-identically and the bindings must cover every seal.
 (define (decode-record [data : (__tl_dyn-array u8)]) : LoadResult
   (let
     [length : i64 (array-length data)]
@@ -206,12 +214,12 @@
           (match (profile_codec.decode-profile-record (& frame) (& limits.wire))
             [(NativeProfileFailed _) (Stale "profile frame is not canonical")]
             [(NativeProfile profile)
-              (Loaded
-                (StoredProfile
-                  key
-                  profile
-                  frame
-                  (rv.ToolchainRootBindings rv.bindings-version roots)))]))))))
+              (let
+                [bindings (rv.ToolchainRootBindings rv.bindings-version roots)]
+                [why (binding-error (& profile) (& bindings))]
+                (if (string.eq (& why) "")
+                  (Loaded (StoredProfile key profile frame bindings))
+                  (Stale why)))]))))))
 
 ;; Entries on disk.
 ;: Load the record at `path` under any key.
@@ -340,34 +348,38 @@
   [bindings : (& rv.ToolchainRootBindings)]) : SaveResult
   (let
     [limits : core.NativeLinkLimits (core.default-limits)]
-    [record : byte_buf.ByteBuf (encode-record key frame bindings)]
     [why : String "cannot stage the record"]
     (match (profile_codec.decode-profile-record frame (& limits.wire))
       [(NativeProfileFailed _)
         (return (SaveFailed "profile frame is not canonical"))]
-      [(NativeProfile _) unit])
-    (when
-      (byte_buf.empty? (& record))
-      (return (SaveFailed "cannot encode the record")))
-    (when (holds? path (& record)) (return (Unchanged)))
-    (remove-stale-stages! path)
-    (for [attempt (iterator.range 0 8)]
-      (let
-        [stage : String (stage-path path attempt)]
-        (set! why (write-stage (& stage) (byte_buf.as-bytes (& record))))
-        (when
-          (string.eq (& why) "")
-          (return
-            (match (fs.try-atomic-replace (& stage) path)
-              [(OkIoUnit) (Saved)]
-              [(ErrIoUnit replace-why)
-                (let
-                  [_ (fs.try-remove-file-if-exists (& stage))]
-                  (SaveFailed (io.error-message replace-why)))])))
+      [(NativeProfile profile)
         (let
-          [_ (fs.try-remove-file-if-exists (& stage))]
-          unit)))
-    (SaveFailed why)))
+          [problem (binding-error (& profile) bindings)]
+          (unless (string.eq (& problem) "") (return (SaveFailed problem))))])
+    (let
+      [record : byte_buf.ByteBuf (encode-record key frame bindings)]
+      (when
+        (byte_buf.empty? (& record))
+        (return (SaveFailed "cannot encode the record")))
+      (when (holds? path (& record)) (return (Unchanged)))
+      (remove-stale-stages! path)
+      (for [attempt (iterator.range 0 8)]
+        (let
+          [stage : String (stage-path path attempt)]
+          (set! why (write-stage (& stage) (byte_buf.as-bytes (& record))))
+          (when
+            (string.eq (& why) "")
+            (return
+              (match (fs.try-atomic-replace (& stage) path)
+                [(OkIoUnit) (Saved)]
+                [(ErrIoUnit replace-why)
+                  (let
+                    [_ (fs.try-remove-file-if-exists (& stage))]
+                    (SaveFailed (io.error-message replace-why)))])))
+          (let
+            [_ (fs.try-remove-file-if-exists (& stage))]
+            unit)))
+      (SaveFailed why))))
 
 ;: Create `dir` and each missing ancestor; false when it is not a directory
 ;: afterwards. A symbolic link to a directory, as a relocated `~/.cache` is,

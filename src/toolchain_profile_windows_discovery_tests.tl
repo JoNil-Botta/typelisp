@@ -367,6 +367,13 @@
       [(ErrIoUnit _) false])
     "remove fixture root"))
 
+(test
+  windows-tool-parent-keeps-the-drive-root
+  (expect (discovery.parent-of "C:\\cl.exe") "C:\\")
+  (expect (discovery.parent-of "D:/link.exe") "D:/")
+  (expect (discovery.parent-of "C:\\bin\\cl.exe") "C:\\bin")
+  (expect (discovery.parent-of "/lld-link") "/"))
+
 (define (import-with [root : (& str)] [probed : (& p probe.ImageFacts)]) : String
   (match (discovery.import-layout
     (&
@@ -382,6 +389,7 @@
     (__tl_make-array t.WindowsDirectiveEvidence 0)
     probed
     "pin"
+    false
     (clone.deep (profiles.freestanding-profile (n.WindowsX86_64)).hardening))
     [(ErrImport message) message]
     [(OkImport _) "imported"]))

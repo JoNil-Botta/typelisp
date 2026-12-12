@@ -213,6 +213,24 @@
                 (wire.prepend-value (wire.Null) (wire.sequence-empty)))
               "serialize: enum payload length mismatch")))])))
 
+;; Bypass save! to exercise a correctly checksummed but unusable record.
+(define (bad-bindings
+  [path : (& str)]
+  [canonical : (& (__tl_dyn-array u8))]
+  [roots : rv.ToolchainRootBindings]
+  [expected : String]) : i64
+  (let
+    [record (profile_store.encode-record "key one" canonical (& roots))]
+    [write-result (profile_store.save! path "key one" canonical (& roots))]
+    [read-result (profile_store.decode-record (byte_buf.to-array record))]
+    (+
+      (check
+        (string.eq (& (saved write-result)) (& expected))
+        (str_cat.str-cat "save must reject " (string.copy (& expected))))
+      (check
+        (string.eq (& (stale-why read-result)) (& expected))
+        (str_cat.str-cat "decode must reject " expected)))))
+
 (define (cases [dir : (& str)]) : i64
   (let
     [failures : i64 0]
@@ -224,6 +242,38 @@
     [roots : rv.ToolchainRootBindings (bindings (& sys))]
     (+= failures (check (> (array-length canonical) 0) "profile frame encodes"))
     (+= failures (schema-cases (& canonical)))
+    (+=
+      failures
+      (bad-bindings
+        (& entry)
+        (& canonical)
+        (bindings "relative")
+        "invalid-binding"))
+    (+=
+      failures
+      (bad-bindings
+        (& entry)
+        (& canonical)
+        (rv.ToolchainRootBindings
+          rv.bindings-version
+          (__tl_make-array n.NativeRootBinding 0))
+        "missing-binding"))
+    (+=
+      failures
+      (bad-bindings
+        (& entry)
+        (& canonical)
+        (rv.ToolchainRootBindings
+          rv.bindings-version
+          (__tl_make-array
+            (n.NativeRootBinding "sysroot" (string.copy (& sys)))
+            (n.NativeRootBinding "sysroot" (string.copy (& sys)))))
+        "duplicate-binding"))
+    (+=
+      failures
+      (check
+        (not (io.file-exists? (string.copy (& entry))))
+        "rejected saves publish nothing"))
     (+=
       failures
       (check

@@ -707,9 +707,7 @@
   (atomic.atomic-i64-store! (& relay-control) 0 0)
   (match (thread_i64.spawn
     (lambda () : i64
-      ;; Refs #11168: the spawned-task global check falsely reports a write to p256-order-modulus under the prebuilt sysroot; remove when fixed
-      (unsafe
-        (truncating-relay port 1 false))))
+      (truncating-relay port 1 false)))
     [(thread_i64.I64SpawnErr _) (fail 127 "relay spawn")]
     [(thread_i64.I64SpawnOk worker)
       (let
@@ -921,9 +919,7 @@
   (atomic.atomic-i64-store! (& relay-control) 0 0)
   (match (thread_i64.spawn
     (lambda () : i64
-      ;; Refs #11168: the spawned-task global check falsely reports a write to p256-order-modulus under the prebuilt sysroot; remove when fixed
-      (unsafe
-        (truncating-relay port 2 forward-alert?))))
+      (truncating-relay port 2 forward-alert?)))
     [(thread_i64.I64SpawnErr _) (fail 145 "relay spawn")]
     [(thread_i64.I64SpawnOk worker)
       (let

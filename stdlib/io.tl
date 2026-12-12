@@ -49,7 +49,6 @@
 (import stdlib.format)
 (import stdlib.format_writer_core)
 (import stdlib.io_core)
-(import stdlib.math)
 (import stdlib.str_cat)
 (import stdlib.string)
 (cfg test (import stdlib.test))
@@ -1889,38 +1888,6 @@
       [scaled-den : BigNum (stdlib.io.bn-shl-bits den (- 0 shift))]
       (stdlib.io.float-round-div-u64 num scaled-den))))
 
-;: Reinterpret IEEE-754 binary64 bits as f64.
-(define (float-f64-from-bits [bits : u64]) : f64
-  (math.f64-from-bits bits))
-
-;: Reinterpret an f64 as IEEE-754 binary64 bits.
-(define (float-f64-bits [value : f64]) : u64
-  (math.f64-to-bits value))
-
-;: Reinterpret IEEE-754 binary32 bits as f32.
-(define (float-f32-from-bits [bits : u32]) : f32
-  (math.f32-from-bits bits))
-
-;: Reinterpret an f32 as IEEE-754 binary32 bits.
-(define (float-f32-bits [value : f32]) : u32
-  (math.f32-to-bits value))
-
-;: Return true when an f64 is neither NaN nor infinity.
-(define (float-f64-finite? [value : f64]) : bool
-  (math.f64-finite? value))
-
-;: Return true when an f32 is neither NaN nor infinity.
-(define (float-f32-finite? [value : f32]) : bool
-  (math.f32-finite? value))
-
-;: Return true when the f64 magnitude bits are zero.
-(define (float-f64-zero-magnitude? [value : f64]) : bool
-  (math.f64-signed-zero? value))
-
-;: Return true when the f32 magnitude bits are zero.
-(define (float-f32-zero-magnitude? [value : f32]) : bool
-  (math.f32-signed-zero? value))
-
 ;: 10^k for 0 <= k <= 22: every such power is an exact binary64 value, and
 ;: so is each partial product on the way to it.
 (define (float-exact-pow10 [k : i64]) : f64
@@ -1948,7 +1915,7 @@
     [num : BigNum significand]
     [den : BigNum (stdlib.io.bn-from-u64 (cast 1 : u64))]
     (if (= num.len 0)
-      (IoFloatSomeF64 (stdlib.io.float-f64-from-bits sign-bit))
+      (IoFloatSomeF64 (__tl_float_from_bits sign-bit))
       (begin
         (if (>= decimal-exp 0)
           (set! num (stdlib.io.bn-mul-pow10 num decimal-exp))
@@ -1973,7 +1940,7 @@
                   (if (> exp 1023)
                     (IoFloatNoF64)
                     (IoFloatSomeF64
-                      (stdlib.io.float-f64-from-bits
+                      (__tl_float_from_bits
                         (bit-or
                           sign-bit
                           (bit-or
@@ -1982,13 +1949,12 @@
               (let
                 [m : u64 (stdlib.io.float-round-scaled-u64 num den 1074)]
                 (if (= m (cast 0 : u64))
-                  (IoFloatSomeF64 (stdlib.io.float-f64-from-bits sign-bit))
+                  (IoFloatSomeF64 (__tl_float_from_bits sign-bit))
                   (if (>= m two52)
                     (IoFloatSomeF64
-                      (stdlib.io.float-f64-from-bits
+                      (__tl_float_from_bits
                         (bit-or sign-bit (shl (cast 1 : u64) 52))))
-                    (IoFloatSomeF64
-                      (stdlib.io.float-f64-from-bits (bit-or sign-bit m)))))))))))))
+                    (IoFloatSomeF64 (__tl_float_from_bits (bit-or sign-bit m)))))))))))))
 
 ;: Convert exact decimal components to an IEEE-754 binary64 value.
 ;: Clinger's fast path first: a significand below 2^53 and 10^|e| for
@@ -2012,12 +1978,12 @@
         [else two53])]
     (if (and (< value two53) (<= decimal-exp 22) (>= decimal-exp -22))
       (IoFloatSomeF64
-        (stdlib.io.float-f64-from-bits
+        (__tl_float_from_bits
           (bit-or
             (if negative
               (shl (cast 1 : u64) 63)
               (cast 0 : u64))
-            (stdlib.io.float-f64-bits
+            (__tl_float_to_bits
               (if (>= decimal-exp 0)
                 (* (cast value : f64) (stdlib.io.float-exact-pow10 decimal-exp))
                 (/

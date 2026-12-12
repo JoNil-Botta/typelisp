@@ -115,7 +115,7 @@
   (:cold) : i64
   (cast (string.string-ref text idx) : i64))
 
-(define (package-source-string-less? [left : String] [right : String])
+(define (package-source-string-less? [left : (& str)] [right : (& str)])
   (:cold) : bool
   (let
     [left-len : i64 (string.string-length left)]
@@ -142,18 +142,17 @@
 
 (define (package-source-vec-insert-slot-from
   [items : (& items svec.Vec)]
-  [value : String]
+  [value : (& str)]
   [index : i64])
   (:cold) : i64
   (if (>= index (svec.len (& items)))
     index
     (let
-      [head : String (svec.get (& items) index "")]
+      [entries (svec.view (& items))]
+      [head (& (array-ref entries index))]
       (if (string.eq head value)
         -1
-        (if (package-source-string-less?
-          (owned_view.compiler-owned-shared-view value)
-          head)
+        (if (package-source-string-less? value head)
           index
           (package-source-vec-insert-slot-from items value (+ index 1)))))))
 
@@ -186,11 +185,7 @@
 (define (package-source-vec-insert [items : svec.Vec] [value : String])
   (:cold) : svec.Vec
   (let
-    [slot : i64
-      (package-source-vec-insert-slot-from
-        items
-        (owned_view.compiler-owned-shared-view value)
-        0)]
+    [slot : i64 (package-source-vec-insert-slot-from (& items) (& value) 0)]
     (if (< slot 0)
       items
       (package-source-vec-insert-at items value slot))))
@@ -219,7 +214,7 @@
             (svec.new)))])))
 
 (define (package-source-resolve-manifest
-  [command : String]
+  [command : (& str)]
   [manifest-path : String]
   [has-manifest : bool])
   (:cold) : ResultPackageSourceSetDiagnostic
@@ -258,10 +253,10 @@
       (string.copy relative))))
 
 (define (package-source-fetched-boundary-message
-  [package-name : String]
+  [package-name : (& str)]
   [field : String]
   [requested : String]
-  [checkout-root : String])
+  [checkout-root : (& str)])
   (:cold) : String
   (str_cat.str-cat
     "build: fetched package `"
@@ -392,7 +387,7 @@
     (File)))
 
 (define (package-source-fetched-checkout-audit-error
-  [package-name : String]
+  [package-name : (& str)]
   [checkout-root : String]
   [relative : (& str)])
   (:cold) : ResultPackageSourceConfinedPath
@@ -434,7 +429,7 @@
       [_ false])))
 
 (define (package-source-fetched-checkout-audit-entry
-  [package-name : String]
+  [package-name : (& str)]
   [checkout-root : String]
   [relative : (& relative str)]
   [name : String])
@@ -476,7 +471,7 @@
                   checkout-root))))]))))
 
 (define (package-source-fetched-checkout-audit-entries-from
-  [package-name : String]
+  [package-name : (& str)]
   [checkout-root : String]
   [relative : (& relative str)]
   [entries : svec.Vec])
@@ -486,7 +481,7 @@
       [_
         (try
           (package-source-fetched-checkout-audit-entry
-            (owned_view.compiler-owned-shared-view package-name)
+            package-name
             (owned_view.compiler-owned-shared-view checkout-root)
             relative
             (svec.get (& entries) index "")))]
@@ -494,7 +489,7 @@
   (Ok checkout-root))
 
 (define (package-source-fetched-checkout-audit-dir
-  [package-name : String]
+  [package-name : (& str)]
   [checkout-root : String]
   [relative : String])
   (:cold) : ResultPackageSourceConfinedPath
@@ -606,7 +601,7 @@
   (and (fs.file-kind-regular? kind) (package-source-tl-file? path)))
 
 (define (package-source-entry-error
-  [command : String]
+  [command : (& str)]
   [path : String]
   [error : io.IoError])
   (:cold) : ResultPackageSourceList
@@ -619,7 +614,7 @@
       (io.error-message error))))
 
 (define (package-source-read-dir-error
-  [command : String]
+  [command : (& str)]
   [path : String]
   [error : io.IoError])
   (:cold) : ResultPackageSourceList
@@ -642,7 +637,7 @@
     items))
 
 (define (package-source-scan-dir
-  [command : String]
+  [command : (& str)]
   [root : (& root str)]
   [relative : String]
   [acc : svec.Vec])
@@ -728,7 +723,7 @@
 ;; other inspection failure stays fatal. A source file that vanishes after it
 ;; was selected still fails when it is read.
 (define (package-source-scan-kind
-  [command : String]
+  [command : (& str)]
   [root : (& root str)]
   [child-relative : String]
   [child-path : String]
@@ -755,7 +750,7 @@
 ;; Names are classified before any inspection: skipped directories and lock
 ;; stage siblings (at any depth, whatever their kind) are never inspected.
 (define (package-source-scan-one
-  [command : String]
+  [command : (& str)]
   [root : (& root str)]
   [relative : (& relative str)]
   [name : String]
@@ -782,7 +777,7 @@
         acc))))
 
 (define (package-source-scan-entries-from
-  [command : String]
+  [command : (& str)]
   [root : (& root str)]
   [relative : (& relative str)]
   [entries : svec.Vec]
@@ -795,7 +790,7 @@
       [next
         (try
           (package-source-scan-one
-            (owned_view.compiler-owned-shared-view command)
+            command
             root
             relative
             (svec.get (& entries) index "")
@@ -809,7 +804,7 @@
         next))))
 
 (define (package-source-scan-entries
-  [command : String]
+  [command : (& str)]
   [root : (& root str)]
   [relative : String]
   [entries : svec.Vec]
@@ -1025,10 +1020,7 @@
   (let
     [base
       (try
-        (package-source-resolve-manifest
-          (owned_view.compiler-owned-shared-view command)
-          manifest-path
-          has-manifest))]
+        (package-source-resolve-manifest (& command) manifest-path has-manifest))]
     [sources
       (match (package-source-scan-manifest-for
         command
@@ -1086,7 +1078,7 @@
         (package-source-binding-hash-byte next (shr value (* index 8)))))
     next))
 
-(define (package-source-binding-hash-string [hash : i64] [text : String])
+(define (package-source-binding-hash-string [hash : i64] [text : (& str)])
   (:cold) : i64
   (let
     [next : i64 hash]
@@ -1101,7 +1093,7 @@
 
 (define (package-source-binding-hash-bytes
   [hash : i64]
-  [bytes : (__tl_dyn-array u8)])
+  [bytes : (& (__tl_dyn-array u8))])
   (:cold) : i64
   (let
     [next : i64 hash]
@@ -1173,7 +1165,7 @@
 ;; explicit in one place.
 (define (package-source-binding-hash-source
   [hash : i64]
-  [relative : String]
+  [relative : (& str)]
   [bytes : (__tl_dyn-array u8)])
   (:cold) : i64
   (let
@@ -1183,7 +1175,7 @@
       (package-source-binding-hash-string with-path-len relative)]
     [with-file-len : i64
       (package-source-binding-hash-u64 with-path (array-length bytes))]
-    (package-source-binding-hash-bytes with-file-len bytes)))
+    (package-source-binding-hash-bytes with-file-len (& bytes))))
 
 (define (package-source-set-digest [source-set : PackageSourceSet])
   (:cold) : ResultPackageSourceDigest
@@ -1212,7 +1204,7 @@
             (package-source-binding-hash-u64
               1
               (string.string-length package-source-binding-domain))
-            (string.copy (& package-source-binding-domain)))
+            (& package-source-binding-domain))
           package-source-binding-schema-version)
         count)]
     [index : i64 0]
@@ -1240,9 +1232,7 @@
           [(if (= (string.string-length previous-relative) 0)
               false
               (not
-                (package-source-string-less?
-                  (owned_view.compiler-owned-shared-view previous-relative)
-                  (owned_view.compiler-owned-shared-view relative))))
+                (package-source-string-less? (& previous-relative) (& relative))))
             (return
               (Err
                 (InvalidSourceSet
@@ -1296,7 +1286,7 @@
                           hash
                           (package-source-binding-hash-source
                             hash
-                            (owned_view.compiler-owned-shared-view relative)
+                            (& relative)
                             bytes))
                         (set! previous-relative relative))]))])])
         (+= index 1)))

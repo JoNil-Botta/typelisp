@@ -4,6 +4,7 @@
 (import compiler_linux_asm_layout as asm)
 (import compiler_linux_asm_symbols as sym)
 (import compiler_linux_asm_resolve as resolve)
+(import compiler_asm_abort_rows as rows)
 (import compiler_object_elf as elf)
 (import compiler_object_archive as archive)
 (import compiler_object_layout as layout)
@@ -169,7 +170,8 @@
     (and archive? (> image.table.entries.len archive.max-symbols))
     (return (Err "archive assembly exceeds symbol row limit")))
   (for [i (iterator.range 0 image.items.len)]
-    (try (asm.relax! (&mut (array-ref image.items.slots i)) i (& image.table))))
+    (try (asm.relax! (&mut (array-ref image.items.slots i)) i (& image.table)))
+    (when (= i 0) (rows.after-text! image archive?)))
   (let
     [values (try (resolve.resolve-all image))]
     (try (dbg.generate! debug image (&mut values)))

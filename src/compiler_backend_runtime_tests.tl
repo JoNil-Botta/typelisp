@@ -68,7 +68,7 @@
     [features : runtime_common.CompilerBackendRuntimeFeatures
       (compiler-backend-runtime-test-full-features)]
     [linux : String
-      (runtime_linux.compiler-backend-runtime-data (& features) false)]
+      (runtime_linux.compiler-backend-runtime-data (& features) false false)]
     [windows : String
       (runtime_windows.compiler-backend-runtime-data (& features) false)]
     [header : String
@@ -132,11 +132,11 @@
     [full : runtime_common.CompilerBackendRuntimeFeatures
       (compiler-backend-runtime-test-full-features)]
     [linux-min-data : String
-      (runtime_linux.compiler-backend-runtime-data (& minimal) false)]
+      (runtime_linux.compiler-backend-runtime-data (& minimal) false false)]
     [windows-min-data : String
       (runtime_windows.compiler-backend-runtime-data (& minimal) false)]
     [linux-full-data : String
-      (runtime_linux.compiler-backend-runtime-data (& full) false)]
+      (runtime_linux.compiler-backend-runtime-data (& full) false false)]
     [windows-full-data : String
       (runtime_windows.compiler-backend-runtime-data (& full) false)]
     [linux-min-functions : String
@@ -506,10 +506,10 @@
           (= (hash.string-key (& linux-ordinary-alloc)) 2024673371)
           (= (string.string-length (& linux-profile-ordinary-alloc)) 13653)
           (= (hash.string-key (& linux-profile-ordinary-alloc)) 1263184419)
-          (= (string.string-length (& windows-ordinary-alloc)) 13900)
-          (= (hash.string-key (& windows-ordinary-alloc)) 1070032323)
-          (= (string.string-length (& windows-profile-ordinary-alloc)) 20573)
-          (= (hash.string-key (& windows-profile-ordinary-alloc)) 1677209187))
+          (= (string.string-length (& windows-ordinary-alloc)) 13874)
+          (= (hash.string-key (& windows-ordinary-alloc)) 1137779280)
+          (= (string.string-length (& windows-profile-ordinary-alloc)) 20547)
+          (= (hash.string-key (& windows-profile-ordinary-alloc)) 2137171928))
         "ordinary tl_alloc assembly matches the reviewed base/profile payloads")
       (test.assert-true
         (and

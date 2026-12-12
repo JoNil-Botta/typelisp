@@ -511,9 +511,6 @@
 (define (compiler-reg-call-evict-kind-save) : i64
   0)
 
-(define (compiler-reg-call-evict-kind-restore) : i64
-  1)
-
 (define (compiler-reg-call-evict-kind-restore-after) : i64
   2)
 
@@ -1585,14 +1582,6 @@
     func
     representations
     (compiler-reg-profile-metrics-new)))
-
-(define (compiler-reg-function-var-types-with-metrics
-  [func : (& ir.CompilerIrFunction)]
-  [metrics : profile_state.CompilerProfileMetrics]) : CompilerRegVarTypes
-  (compiler-reg-function-var-types-with-representations-and-metrics
-    func
-    (& (ir.compiler-ir-representation-index-empty))
-    metrics))
 
 (define (compiler-reg-function-var-types
   [func : (& func ir.CompilerIrFunction)]) : CompilerRegVarTypes
@@ -9412,29 +9401,6 @@
           (&mut parents))
         parents)]))
 
-(define (compiler-reg-same-value-eligible-vars
-  [interval-index : (& interval-index CompilerRegIntervalIndex)]
-  [clobber-points : (& clobber-points live.CompilerLiveI64Set)]) : (__tl_dyn-array
-    i64)
-  (let
-    [starts : (__tl_dyn-array i64) interval-index.starts]
-    [ends : (__tl_dyn-array i64) interval-index.ends]
-    [eligible : (__tl_dyn-array i64)
-      (__tl_make-array i64 (array-length starts))]
-    [var : i64 0]
-    (while (< var (array-length starts))
-      (if (and
-        (>= (array-ref starts var) 0)
-        (not
-          (compiler-reg-call-set-in-range?
-            clobber-points
-            (array-ref starts var)
-            (array-ref ends var))))
-        (set! (array-ref eligible var) 1)
-        unit)
-      (set! var (+ var 1)))
-    eligible))
-
 (define (compiler-reg-same-value-eligible-vars-excluding
   [interval-index : (& interval-index CompilerRegIntervalIndex)]
   [clobber-points : (& clobber-points live.CompilerLiveI64Set)]
@@ -9752,7 +9718,7 @@
 ;;
 ;; The hull (not the segments) is the right granularity here because the hull is
 ;; what the clobber-span exclusion itself tests
-;; (compiler-reg-same-value-eligible-vars): nesting on hulls means the class's
+;; (compiler-reg-same-value-eligible-vars-excluding): nesting on hulls means the class's
 ;; answer to that exact question is unchanged.
 (define (compiler-reg-sv-hull-nested?
   [ctx : (& ctx CompilerRegSvMultiCtx)]
@@ -9972,20 +9938,6 @@
                 int-ok)]
             (compiler-reg-sv-multi-blocks! blocks (& ctx) (&mut copy-vars))
             (CompilerRegSvParentsResult ctx.parents copy-vars))))]))
-
-(define (compiler-reg-function-same-value-parents-multi
-  [func : (& ir.CompilerIrFunction)]
-  [eligible : (__tl_dyn-array i64)]
-  [hull-eligible : (__tl_dyn-array i64)]
-  [type-info : CompilerRegVarTypes]
-  [interval-index : CompilerRegIntervalIndex]) : (__tl_dyn-array i64)
-  (compiler-reg-function-same-value-parents-multi-with-copy-vars
-    func
-    eligible
-    hull-eligible
-    type-info
-    interval-index
-    false).parents)
 
 (define (compiler-reg-same-value-class?
   [parents : (&mut parents (__tl_dyn-array i64))]
@@ -13237,21 +13189,6 @@
       (&mut spans))
     spans))
 
-;; The span low of the loop headed by `h`, or -1 when `h` heads no loop.
-(define (compiler-reg-loop-span-lo
-  [spans : (& spans (__tl_dyn-array i64))]
-  [h : i64]) : i64
-  (if (or (< h 0) (>= (+ (* 2 h) 1) (array-length spans)))
-    (- 0 1)
-    (array-ref spans (* 2 h))))
-
-(define (compiler-reg-loop-span-hi
-  [spans : (& spans (__tl_dyn-array i64))]
-  [h : i64]) : i64
-  (if (or (< h 0) (>= (+ (* 2 h) 1) (array-length spans)))
-    (- 0 1)
-    (array-ref spans (+ (* 2 h) 1))))
-
 ;; The first consumer of the producer above: one level for every loop a block
 ;; is in. The level saturates, so the order the headers arrive in cannot move
 ;; the answer -- a block lands on min(cap, how many loops contain it) whichever
@@ -15248,15 +15185,6 @@
       in-loop
       raw-info.has-loop?)))
 
-(define (compiler-reg-function-spill-weights-combined
-  [func : (& ir.CompilerIrFunction)]
-  [coalesce : (& coalesce CompilerRegCoalesceMap)]
-  [vars : i64]) : CompilerRegSpillWeights
-  (let
-    [raw-info : CompilerRegSpillWeightsRaw
-      (compiler-reg-function-spill-weights-raw func)]
-    (compiler-reg-spill-weights-from-raw (& raw-info) coalesce vars)))
-
 (define (compiler-reg-interval-index-var-has-segments?
   [index : (& index CompilerRegIntervalIndex)]
   [var : i64]) : bool
@@ -15481,7 +15409,7 @@
 ;; purely static (refs minus boundary movs) and the loop depth scales the whole
 ;; net equally.
 ;;
-;; kind = compiler-reg-call-region-kind-loop (1): a whole natural loop
+;; kind = 1: a whole natural loop
 ;; occupying the span [s..e] its members reach, anchored at the LAST
 ;; instruction of the layout predecessor s-1 (its preheader). The entry reload runs ONCE per loop entry
 ;; while every use runs once per iteration, so the two sides sit at different
@@ -15493,9 +15421,6 @@
 
 (define (compiler-reg-call-region-kind-block) : i64
   0)
-
-(define (compiler-reg-call-region-kind-loop) : i64
-  1)
 
 ;; Candidate grades; see compiler-reg-call-region-mark-candidates.
 (define (compiler-reg-call-region-cand-full) : i64
@@ -18131,28 +18056,6 @@
           (+= total (array-ref refs v))))
       total)))
 
-(define (compiler-reg-call-hole-plan-cost
-  [tsb : i64]
-  [target-abi : cabi.CompilerRegTargetAbi]
-  [params : (& ir.CompilerIrParamSeq)]
-  [reprs : (& ir.CompilerIrRepresentationIndex)]
-  [seq : (& ir.CompilerIrBlockSeq)]
-  [weights : (& (__tl_dyn-array i64))]
-  [vars : i64]
-  [plan : (& CompilerRegPlan)]) : i64
-  (let
-    [refs : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
-    (compiler-reg-call-hole-ref-weights! (&mut refs) seq weights)
-    (compiler-reg-call-hole-plan-cost-from-refs
-      tsb
-      target-abi
-      params
-      reprs
-      (& refs)
-      (compiler-reg-call-hole-entry-weight weights)
-      vars
-      plan)))
-
 (define (compiler-reg-call-hole-entry-weight
   [weights : (& weights (__tl_dyn-array i64))]) : i64
   (if (< (array-length weights) 1)
@@ -19866,35 +19769,6 @@
             false
             (compiler-reg-greedy-occupancy-empty))))]))
 
-(define (compiler-reg-call-hole-split-occupancy!
-  [tsb : i64]
-  [abi : cabi.CompilerRegTargetAbi]
-  [func : (& ir.CompilerIrFunction)]
-  [ti : CompilerRegVarTypes]
-  [plan : (& CompilerRegPlan)]
-  [temp-start : i64]
-  [lv : (& lv live.CompilerFunctionLiveness)]
-  [b : (& b CompilerRegScalarBase)]
-  [parents : (& (__tl_dyn-array i64))]
-  [def-p? : bool]
-  [def-a : CompilerRegAssignmentTable]
-  [deff : (&mut deff CompilerRegIntervalIndex)]
-  [no-ev : (&mut (__tl_dyn-array bool))]) : CompilerRegCallEvictSeq
-  (compiler-reg-call-hole-split-occupancy-with-occ!
-    tsb
-    abi
-    func
-    ti
-    plan
-    temp-start
-    lv
-    b
-    parents
-    def-p?
-    def-a
-    deff
-    no-ev).evicts)
-
 ;; ---------------------------------------------------------------------------
 ;; P3c -- loop-boundary parking: a region split for the values a hot loop never
 ;; touches.
@@ -19966,7 +19840,7 @@
 ;; L-resident. Through values are parked coldest-first against the loop's
 ;; hottest spilled residents, one register per resident.
 ;;
-;; The rewrite is KEPT when `compiler-reg-call-hole-plan-cost` -- the same
+;; The rewrite is KEPT when `compiler-reg-call-hole-plan-cost-from-refs` -- the same
 ;; block-weighted count of the references a plan leaves in memory, measured the
 ;; same way on both sides -- comes out strictly lower on the replanned function.
 ;; The parking movs pay for themselves inside that estimate without a separate
@@ -23679,17 +23553,28 @@
                                           (+= loop-picks 1)
                                           (set! placed? true))))))))))
                         (unless placed? (set! (array-ref st.chosen v) true))))))
-                (reg-lr-clear-chosen! st resident-count)))
-            ;; --- (b) Through-park (absorbs P3c + P11b Phase 3, #11334 guard) ---
-            ;; Sub-pass 0: zero-shadow rescues (whole-promote, 1-hop, single-block);
-            ;; Sub-pass 1: single-var loop shadow ranked by individual `v-save`.
+                (reg-lr-clear-chosen! st resident-count))))
+          ;; Through-park tries zero-shadow rescues first, then ranks individual
+          ;; shadows. S3 considers a shadow only after both promotions fail on
+          ;; the same victim, and never tries a one-hop rehome.
+          (when
+            (or (= phase-mode 0) (and (= phase-mode 1) (not has-call?)))
             (let
+              [s3? : bool (= phase-mode 1)]
+              [b-mult : i64
+                (if (> factor 2)
+                  3
+                  1)]
               [tried : (__tl_dyn-array i64) (__tl_make-array i64 32)]
-              (for [sh-pass (iterator.range 0 2)]
+              (for [sh-pass
+                (iterator.range
+                  0
+                  (if s3?
+                    1
+                    2))]
                 (let
-                  [done-b : bool false]
+                  [shadow-only? : bool (= sh-pass 1)]
                   (while (and
-                    (not done-b)
                     (< loop-picks max-per-loop)
                     (< st.edit.slot-count max-parked))
                     (let
@@ -23698,21 +23583,36 @@
                           st
                           resident-count
                           gen
-                          (= sh-pass 1))]
-                      (if (< v 0)
-                        (set! done-b true)
-                        (let
-                          [v-save : i64 (array-ref st.resident-save v)]
-                          [v-crefs : i64
-                            (if (= sh-pass 1)
-                              v-save
-                              (reg-lr-class-refs st v gen))]
-                          [tried-n : i64 0]
-                          [placed? : bool false]
-                          [v-ment : i64 -1]
-                          (while (and (not placed?) (< tried-n 32))
-                            (let
-                              [t : i64
+                          shadow-only?)]
+                      (when (< v 0) (break))
+                      (let
+                        [v-save : i64 (array-ref st.resident-save v)]
+                        [v-crefs : i64
+                          (if shadow-only?
+                            v-save
+                            (reg-lr-class-refs st v gen))]
+                        [tried-n : i64 0]
+                        [placed? : bool false]
+                        [v-ment : i64 -1]
+                        (while (and
+                          (not placed?)
+                          (< tried-n 32)
+                          (or (not s3?) (> v-crefs 0)))
+                          (let
+                            [victim : i64
+                              (if s3?
+                                (reg-lr-cheapest-s3-resident
+                                  st
+                                  occ
+                                  seq
+                                  lv
+                                  (& header-live-in)
+                                  resident-count
+                                  site-count
+                                  pre-weight
+                                  header-weight
+                                  b-mult
+                                  v-crefs)
                                 (reg-lr-coldest-through
                                   st
                                   seq
@@ -23721,945 +23621,436 @@
                                   site-count
                                   pre-weight
                                   header-weight
-                                  gen)]
-                              (if (< t 0)
-                                (set! tried-n 32)
-                                (begin
-                                  (set! (array-ref st.picked t) true)
-                                  (set! (array-ref tried tried-n) t)
-                                  (+= tried-n 1)
-                                  (let
-                                    [rt : i64 (array-ref st.c-root t)]
-                                    [ridx : i64
-                                      (reg-lr-pool-reg-index st occ t)]
-                                    [t-res? : bool
-                                      (= (array-ref st.resident-stamp t) gen)]
-                                    [t-kind : i64
-                                      (if t-res?
-                                        (compiler-reg-loop-slot-split-victim)
-                                        (compiler-reg-loop-slot-park))]
-                                    [v-cost : i64
-                                      (compiler-reg-loop-park-var-cost
+                                  gen))]
+                            ;; S3 returns the winning mask and full cost in tmp.
+                            ;; Save both before shadow pricing reuses tmp.
+                            [victim-mask : i64
+                              (if s3?
+                                (array-ref st.tmp 0)
+                                0)]
+                            [victim-cost : i64
+                              (if s3?
+                                (array-ref st.tmp 1)
+                                0)]
+                            (when (< victim 0) (set! tried-n 32) (break))
+                            (set! (array-ref st.picked victim) true)
+                            (set! (array-ref tried tried-n) victim)
+                            (+= tried-n 1)
+                            (let
+                              [root : i64 (array-ref st.c-root victim)]
+                              [ridx : i64 (reg-lr-pool-reg-index st occ victim)]
+                              [resident? : bool
+                                (or
+                                  s3?
+                                  (= (array-ref st.resident-stamp victim) gen))]
+                              (unless
+                                s3?
+                                (set!
+                                  victim-cost
+                                  (compiler-reg-loop-park-var-cost
+                                    seq
+                                    lv
+                                    (& st.lsite-from)
+                                    (& st.lsite-to)
+                                    (& st.lsite-kind)
+                                    (& st.lsite-weight)
+                                    site-count
+                                    pre-weight
+                                    victim
+                                    (&mut st.tmp)))
+                                (set! victim-mask (array-ref st.tmp 0)))
+                              (when (< ridx 0) (continue))
+                              ;; Only through-park charges the #11334 factor here
+                              ;; and rejects overlap with an earlier root slot.
+                              (when
+                                (and
+                                  (not s3?)
+                                  (<= v-crefs (* factor victim-cost)))
+                                (continue))
+                              (when
+                                resident?
+                                ;; S3 may split a definition. A through resident
+                                ;; must be read-only. Neither may split a phi.
+                                (when
+                                  (or
+                                    (!=
+                                      (bit-and
+                                        (compiler-reg-loop-split-mentions
+                                          seq
+                                          nest
+                                          header
+                                          total
+                                          pre-label
+                                          victim)
+                                        (if s3?
+                                          2
+                                          3))
+                                      0)
+                                    (reg-lr-header-phi-uses? seq header victim))
+                                  (continue)))
+                              (when
+                                (and
+                                  (not s3?)
+                                  (reg-lr-slot-overlaps-loop?
+                                    st
+                                    nest
+                                    header
+                                    pre
+                                    gen
+                                    root
+                                    victim
+                                    true))
+                                (continue))
+                              (when
+                                (reg-lr-victim-class-blocked?
+                                  st
+                                  interval-index
+                                  victim
+                                  root
+                                  gen
+                                  (& l-segs)
+                                  pre-lo
+                                  pre-end)
+                                (continue))
+                              (let
+                                [store-at : i64
+                                  (reg-lr-store-position seq pre victim)]
+                                [after-store : i64
+                                  (+ (+ pre-lo (* 2 store-at)) 1)]
+                                [punch-segs : CompilerRegIntervalSeq
+                                  (reg-lr-merge-seg
+                                    (& l-segs)
+                                    after-store
+                                    pre-end)]
+                                [occ-v : i64
+                                  (if st.occ-per-var?
+                                    victim
+                                    root)]
+                                [old-segs : CompilerRegIntervalSeq
+                                  (compiler-reg-live-union-var-segments
+                                    occ
+                                    occ-v)]
+                                (unless
+                                  (compiler-reg-live-union-punch-range!
+                                    occ
+                                    ridx
+                                    occ-v
+                                    (& punch-segs))
+                                  (continue))
+                                ;; Reserve only for a legal placement. A failed
+                                ;; reservation still permits the next fallback.
+                                (let
+                                  [whole? : bool
+                                    (and
+                                      (not shadow-only?)
+                                      (reg-lr-can-whole-promote?
+                                        st
+                                        occ
                                         seq
                                         lv
-                                        (& st.lsite-from)
-                                        (& st.lsite-to)
-                                        (& st.lsite-kind)
-                                        (& st.lsite-weight)
+                                        prepared
+                                        interval-index
+                                        v
+                                        ridx
                                         site-count
-                                        pre-weight
-                                        t
-                                        (&mut st.tmp))]
-                                    [t-mask : i64 (array-ref st.tmp 0)]
-                                    (when
-                                      (and
-                                        (>= ridx 0)
-                                        (> v-crefs (* factor v-cost))
-                                        (or
-                                          (not t-res?)
-                                          (and
-                                            (=
-                                              (bit-and
-                                                (compiler-reg-loop-split-mentions
-                                                  seq
-                                                  nest
-                                                  header
-                                                  total
-                                                  pre-label
-                                                  t)
-                                                3)
-                                              0)
-                                            (not
-                                              (reg-lr-header-phi-uses?
-                                                seq
-                                                header
-                                                t))))
-                                        (not
-                                          (reg-lr-slot-overlaps-loop?
-                                            st
-                                            nest
-                                            header
-                                            pre
-                                            gen
-                                            rt
-                                            t
-                                            true))
-                                        (not
-                                          (reg-lr-victim-class-blocked?
-                                            st
-                                            interval-index
-                                            t
-                                            rt
-                                            gen
-                                            (& l-segs)
-                                            pre-lo
-                                            pre-end)))
-                                      (let
-                                        [store-at : i64
-                                          (reg-lr-store-position seq pre t)]
-                                        [p-store : i64
-                                          (+ pre-lo (* 2 store-at))]
-                                        [punch-segs : CompilerRegIntervalSeq
-                                          (reg-lr-merge-seg
-                                            (& l-segs)
-                                            (+ p-store 1)
-                                            pre-end)]
-                                        [occ-v : i64
-                                          (if st.occ-per-var?
-                                            t
-                                            rt)]
-                                        [old-segs : CompilerRegIntervalSeq
-                                          (compiler-reg-live-union-var-segments
-                                            occ
-                                            occ-v)]
-                                        (when
-                                          (compiler-reg-live-union-punch-range!
-                                            occ
-                                            ridx
-                                            occ-v
-                                            (& punch-segs))
-                                          (if (= sh-pass 0)
-                                            ;; First: whole-class promotion check
-                                            (if (and
-                                              (reg-lr-can-whole-promote?
-                                                st
-                                                occ
-                                                seq
-                                                lv
-                                                prepared
-                                                interval-index
-                                                v
-                                                ridx
-                                                site-count
-                                                t-mask
-                                                false)
-                                              (reg-lr-reserve-sites!
-                                                st
-                                                seq
-                                                lv
-                                                site-count
-                                                t-mask))
-                                              (begin
-                                                (reg-lr-commit-slot!
-                                                  st
-                                                  nest
-                                                  header
-                                                  total
-                                                  pre
-                                                  t
-                                                  t-kind
-                                                  -1
-                                                  store-at
-                                                  site-count
-                                                  t-mask
-                                                  t-res?)
-                                                (if t-res?
-                                                  (reg-lr-mark-class-taken!
-                                                    st
-                                                    no-ev
-                                                    rt)
-                                                  (reg-lr-mark-class-parked!
-                                                    st
-                                                    no-ev
-                                                    rt))
-                                                (reg-lr-commit-whole-promote!
-                                                  st
-                                                  occ
-                                                  no-ev
-                                                  v
-                                                  ridx)
-                                                (reg-lr-pack-freed-reg!
-                                                  st
-                                                  occ
-                                                  seq
-                                                  nest
-                                                  lv
-                                                  prepared
-                                                  interval-index
-                                                  blk-points
-                                                  header
-                                                  total
-                                                  no-ev
-                                                  resident-count
-                                                  ridx
-                                                  site-count
-                                                  t-mask
-                                                  gen)
-                                                (+= loop-picks 1)
-                                                (set! placed? true))
-                                              ;; Second: 1-hop rehome (U: r_U -> r_T, V -> r_U)
-                                              (let
-                                                [rehomed-ru : i64
-                                                  (reg-lr-try-1hop-rehome!
-                                                    st
-                                                    occ
-                                                    seq
-                                                    lv
-                                                    prepared
-                                                    interval-index
-                                                    no-ev
-                                                    v
-                                                    ridx
-                                                    site-count
-                                                    t-mask
-                                                    gen
-                                                    (-
-                                                      v-crefs
-                                                      (* factor v-cost)))]
-                                                (if (>= rehomed-ru 0)
-                                                  (begin
-                                                    (reg-lr-commit-slot!
-                                                      st
-                                                      nest
-                                                      header
-                                                      total
-                                                      pre
-                                                      t
-                                                      t-kind
-                                                      -1
-                                                      store-at
-                                                      site-count
-                                                      t-mask
-                                                      t-res?)
-                                                    (if t-res?
-                                                      (reg-lr-mark-class-taken!
-                                                        st
-                                                        no-ev
-                                                        rt)
-                                                      (reg-lr-mark-class-parked!
-                                                        st
-                                                        no-ev
-                                                        rt))
-                                                    (reg-lr-pack-freed-reg!
-                                                      st
-                                                      occ
-                                                      seq
-                                                      nest
-                                                      lv
-                                                      prepared
-                                                      interval-index
-                                                      blk-points
-                                                      header
-                                                      total
-                                                      no-ev
-                                                      resident-count
-                                                      ridx
-                                                      site-count
-                                                      t-mask
-                                                      gen)
-                                                    (reg-lr-pack-freed-reg!
-                                                      st
-                                                      occ
-                                                      seq
-                                                      nest
-                                                      lv
-                                                      prepared
-                                                      interval-index
-                                                      blk-points
-                                                      header
-                                                      total
-                                                      no-ev
-                                                      resident-count
-                                                      rehomed-ru
-                                                      site-count
-                                                      0
-                                                      gen)
-                                                    (+= loop-picks 1)
-                                                    (set! placed? true))
-                                                  ;; Third: per-var promotion (0 shadow slots)
-                                                  (when
-                                                    (and
-                                                      (>
-                                                        v-save
-                                                        (* factor v-cost))
-                                                      (reg-lr-can-var-promote?
-                                                        st
-                                                        occ
-                                                        seq
-                                                        nest
-                                                        lv
-                                                        prepared
-                                                        interval-index
-                                                        blk-points
-                                                        header
-                                                        total
-                                                        v
-                                                        ridx
-                                                        site-count
-                                                        t-mask)
-                                                      (reg-lr-reserve-sites!
-                                                        st
-                                                        seq
-                                                        lv
-                                                        site-count
-                                                        t-mask))
-                                                    (reg-lr-commit-slot!
-                                                      st
-                                                      nest
-                                                      header
-                                                      total
-                                                      pre
-                                                      t
-                                                      t-kind
-                                                      -1
-                                                      store-at
-                                                      site-count
-                                                      t-mask
-                                                      t-res?)
-                                                    (if t-res?
-                                                      (reg-lr-mark-class-taken!
-                                                        st
-                                                        no-ev
-                                                        rt)
-                                                      (reg-lr-mark-class-parked!
-                                                        st
-                                                        no-ev
-                                                        rt))
-                                                    (reg-lr-commit-var-promote!
-                                                      st
-                                                      occ
-                                                      interval-index
-                                                      no-ev
-                                                      v
-                                                      ridx)
-                                                    (reg-lr-pack-freed-reg!
-                                                      st
-                                                      occ
-                                                      seq
-                                                      nest
-                                                      lv
-                                                      prepared
-                                                      interval-index
-                                                      blk-points
-                                                      header
-                                                      total
-                                                      no-ev
-                                                      resident-count
-                                                      ridx
-                                                      site-count
-                                                      t-mask
-                                                      gen)
-                                                    (+= loop-picks 1)
-                                                    (set! placed? true)))))
-                                            ;; Sub-pass 1: loop shadow V_L in r
-                                            (let
-                                              [reg : i64
-                                                (array-ref st.regs ridx)]
-                                              (when
-                                                (and
-                                                  (<=
-                                                    (+ st.edit.slot-count 2)
-                                                    max-parked)
-                                                  (=
-                                                    (bit-and
-                                                      l-fmask
-                                                      (shl 1 reg))
-                                                    0)
-                                                  (not
-                                                    (reg-lr-slot-overlaps-loop?
-                                                      st
-                                                      nest
-                                                      header
-                                                      pre
-                                                      gen
-                                                      (array-ref st.c-root v)
-                                                      v
-                                                      false)))
-                                                (when
-                                                  (< v-ment 0)
-                                                  (set!
-                                                    v-ment
-                                                    (compiler-reg-loop-split-mentions
-                                                      seq
-                                                      nest
-                                                      header
-                                                      total
-                                                      pre-label
-                                                      v)))
-                                                (when
-                                                  (= (bit-and v-ment 2) 0)
-                                                  (let
-                                                    [v-live-in? : bool
-                                                      (live.compiler-live-set-contains?
-                                                        (& header-live-in)
-                                                        v)]
-                                                    [v-def? : bool
-                                                      (!= (bit-and v-ment 1) 0)]
-                                                    [v-exit-cost : i64
-                                                      (if v-def?
-                                                        (-
-                                                          (compiler-reg-loop-park-var-cost
-                                                            seq
-                                                            lv
-                                                            (& st.lsite-from)
-                                                            (& st.lsite-to)
-                                                            (& st.lsite-kind)
-                                                            (& st.lsite-weight)
-                                                            site-count
-                                                            pre-weight
-                                                            v
-                                                            (&mut st.tmp))
-                                                          pre-weight)
-                                                        0)]
-                                                    [v-exit-mask : i64
-                                                      (if v-def?
-                                                        (array-ref st.tmp 0)
-                                                        0)]
-                                                    [sh-cost : i64
-                                                      (+
-                                                        (if v-live-in?
-                                                          pre-weight
-                                                          0)
-                                                        v-exit-cost)]
-                                                    [sh-segs : CompilerRegIntervalSeq
-                                                      (reg-lr-build-shadow-segs
-                                                        (& l-segs)
-                                                        v-live-in?
-                                                        pre-term-pt
-                                                        pre-end
-                                                        (+ p-store 1))]
-                                                    (when
-                                                      (and
-                                                        (or
-                                                          (not v-def?)
-                                                          (>
-                                                            v-save
-                                                            header-weight))
-                                                        (>
-                                                          v-save
-                                                          (*
-                                                            factor
-                                                            (+ v-cost sh-cost)))
-                                                        (not
-                                                          (compiler-reg-live-union-interferes?
-                                                            occ
-                                                            ridx
-                                                            (& sh-segs)))
-                                                        (reg-lr-reserve-sites!
-                                                          st
-                                                          seq
-                                                          lv
-                                                          site-count
-                                                          (bit-or
-                                                            t-mask
-                                                            v-exit-mask)))
-                                                      (reg-lr-commit-slot!
-                                                        st
-                                                        nest
-                                                        header
-                                                        total
-                                                        pre
-                                                        t
-                                                        t-kind
-                                                        -1
-                                                        store-at
-                                                        site-count
-                                                        t-mask
-                                                        t-res?)
-                                                      (reg-lr-commit-slot!
-                                                        st
-                                                        nest
-                                                        header
-                                                        total
-                                                        pre
-                                                        v
-                                                        (compiler-reg-loop-slot-shadow)
-                                                        reg
-                                                        (if v-live-in?
-                                                          (- pre-len 1)
-                                                          -1)
-                                                        site-count
-                                                        v-exit-mask
-                                                        true)
-                                                      (if t-res?
-                                                        (reg-lr-mark-class-taken!
-                                                          st
-                                                          no-ev
-                                                          rt)
-                                                        (reg-lr-mark-class-parked!
-                                                          st
-                                                          no-ev
-                                                          rt))
-                                                      (reg-lr-commit-shadow-occ!
-                                                        st
-                                                        occ
-                                                        interval-index
-                                                        ridx
-                                                        v
-                                                        (& l-segs)
-                                                        v-live-in?
-                                                        v-exit-mask
-                                                        pre-term-pt
-                                                        pre-end)
-                                                      (set!
-                                                        (array-ref
-                                                          st.shadowed
-                                                          v)
-                                                        true)
-                                                      (set!
-                                                        (array-ref st.chosen v)
-                                                        true)
-                                                      (when
-                                                        (<
-                                                          v
-                                                          (array-length no-ev))
-                                                        (set!
-                                                          (array-ref no-ev v)
-                                                          true))
-                                                      (reg-lr-pack-freed-reg!
-                                                        st
-                                                        occ
-                                                        seq
-                                                        nest
-                                                        lv
-                                                        prepared
-                                                        interval-index
-                                                        blk-points
-                                                        header
-                                                        total
-                                                        no-ev
-                                                        resident-count
-                                                        ridx
-                                                        site-count
-                                                        t-mask
-                                                        gen)
-                                                      (+= loop-picks 1)
-                                                      (set! placed? true)))))))
-                                          (unless
-                                            placed?
-                                            (compiler-reg-live-union-restore-var!
-                                              occ
-                                              ridx
-                                              occ-v
-                                              old-segs))))))))))
-                          (for [ti (iterator.range 0 tried-n)]
-                            (let
-                              [tv : i64 (array-ref tried ti)]
-                              (when
-                                (< tv st.vars)
-                                (set! (array-ref st.picked tv) false))))
-                          (unless placed? (set! (array-ref st.chosen v) true))))))
-                  (reg-lr-clear-chosen! st resident-count)))))
-          ;; --- Pass 2 (`phase-mode == 1`): (c) Sprawling split (S3, call-free L) ---
-          (when
-            (and (= phase-mode 1) (not has-call?))
-            (let
-              [done-c : bool false]
-              [b-mult : i64
-                (if (> factor 2)
-                  3
-                  1)]
-              [tried : (__tl_dyn-array i64) (__tl_make-array i64 32)]
-              (while (and
-                (not done-c)
-                (< loop-picks max-per-loop)
-                (< st.edit.slot-count max-parked))
-                (let
-                  [v : i64
-                    (reg-lr-hottest-spilled-by st resident-count gen false)]
-                  (if (< v 0)
-                    (set! done-c true)
-                    (let
-                      [v-save : i64 (array-ref st.resident-save v)]
-                      [v-crefs : i64 (reg-lr-class-refs st v gen)]
-                      [limit : i64 v-crefs]
-                      [tried-n : i64 0]
-                      [placed? : bool false]
-                      [v-ment : i64 -1]
-                      (when
-                        (> limit 0)
-                        (while (and (not placed?) (< tried-n 32))
-                          (let
-                            [w : i64
-                              (reg-lr-cheapest-s3-resident
-                                st
-                                occ
-                                seq
-                                lv
-                                (& header-live-in)
-                                resident-count
-                                site-count
-                                pre-weight
-                                header-weight
-                                b-mult
-                                limit)]
-                            [w-mask : i64 (array-ref st.tmp 0)]
-                            [w-cost : i64 (array-ref st.tmp 1)]
-                            (if (< w 0)
-                              (set! tried-n 32)
-                              (begin
-                                (set! (array-ref st.picked w) true)
-                                (set! (array-ref tried tried-n) w)
-                                (+= tried-n 1)
-                                (let
-                                  [rw : i64 (array-ref st.c-root w)]
-                                  [ridx : i64 (reg-lr-pool-reg-index st occ w)]
+                                        victim-mask
+                                        false)
+                                      (reg-lr-reserve-sites!
+                                        st
+                                        seq
+                                        lv
+                                        site-count
+                                        victim-mask))]
+                                  [rehomed-ru : i64
+                                    (if (and
+                                      (not s3?)
+                                      (not shadow-only?)
+                                      (not whole?))
+                                      (reg-lr-try-1hop-rehome!
+                                        st
+                                        occ
+                                        seq
+                                        lv
+                                        prepared
+                                        interval-index
+                                        no-ev
+                                        v
+                                        ridx
+                                        site-count
+                                        victim-mask
+                                        gen
+                                        (- v-crefs (* factor victim-cost)))
+                                      -1)]
+                                  [single? : bool
+                                    (and
+                                      (not shadow-only?)
+                                      (not whole?)
+                                      (< rehomed-ru 0)
+                                      (if s3?
+                                        (< victim-cost v-save)
+                                        (> v-save (* factor victim-cost)))
+                                      (reg-lr-can-var-promote?
+                                        st
+                                        occ
+                                        seq
+                                        nest
+                                        lv
+                                        prepared
+                                        interval-index
+                                        blk-points
+                                        header
+                                        total
+                                        v
+                                        ridx
+                                        site-count
+                                        victim-mask)
+                                      (reg-lr-reserve-sites!
+                                        st
+                                        seq
+                                        lv
+                                        site-count
+                                        victim-mask))]
+                                  [shadow? : bool false]
+                                  [v-live-in? : bool false]
+                                  [v-exit-mask : i64 0]
                                   (when
                                     (and
-                                      (>= ridx 0)
-                                      (=
-                                        (bit-and
-                                          (compiler-reg-loop-split-mentions
-                                            seq
-                                            nest
-                                            header
-                                            total
-                                            pre-label
-                                            w)
-                                          2)
-                                        0)
-                                      (not
-                                        (reg-lr-header-phi-uses? seq header w))
-                                      (not
-                                        (reg-lr-victim-class-blocked?
-                                          st
-                                          interval-index
-                                          w
-                                          rw
-                                          gen
-                                          (& l-segs)
-                                          pre-lo
-                                          pre-end)))
+                                      (or shadow-only? s3?)
+                                      (not whole?)
+                                      (not single?))
                                     (let
-                                      [store-at : i64
-                                        (reg-lr-store-position seq pre w)]
-                                      [p-store : i64 (+ pre-lo (* 2 store-at))]
-                                      [punch-segs : CompilerRegIntervalSeq
-                                        (reg-lr-merge-seg
-                                          (& l-segs)
-                                          (+ p-store 1)
-                                          pre-end)]
-                                      [occ-v : i64
-                                        (if st.occ-per-var?
-                                          w
-                                          rw)]
-                                      [old-segs : CompilerRegIntervalSeq
-                                        (compiler-reg-live-union-var-segments
-                                          occ
-                                          occ-v)]
+                                      [reg : i64 (array-ref st.regs ridx)]
                                       (when
-                                        (compiler-reg-live-union-punch-range!
-                                          occ
-                                          ridx
-                                          occ-v
-                                          (& punch-segs))
-                                        (if (and
-                                          (reg-lr-can-whole-promote?
-                                            st
-                                            occ
-                                            seq
-                                            lv
-                                            prepared
-                                            interval-index
-                                            v
-                                            ridx
-                                            site-count
-                                            w-mask
-                                            false)
-                                          (reg-lr-reserve-sites!
-                                            st
-                                            seq
-                                            lv
-                                            site-count
-                                            w-mask))
-                                          (begin
-                                            (reg-lr-commit-slot!
+                                        (and
+                                          (<=
+                                            (+ st.edit.slot-count 2)
+                                            max-parked)
+                                          (= (bit-and l-fmask (shl 1 reg)) 0)
+                                          (not
+                                            (reg-lr-slot-overlaps-loop?
                                               st
                                               nest
                                               header
-                                              total
                                               pre
-                                              w
-                                              (compiler-reg-loop-slot-split-victim)
-                                              -1
-                                              store-at
-                                              site-count
-                                              w-mask
-                                              true)
-                                            (reg-lr-mark-class-taken!
-                                              st
-                                              no-ev
-                                              rw)
-                                            (reg-lr-commit-whole-promote!
-                                              st
-                                              occ
-                                              no-ev
+                                              gen
+                                              (array-ref st.c-root v)
                                               v
-                                              ridx)
-                                            (reg-lr-pack-freed-reg!
-                                              st
-                                              occ
+                                              false)))
+                                        (when
+                                          (< v-ment 0)
+                                          (set!
+                                            v-ment
+                                            (compiler-reg-loop-split-mentions
                                               seq
                                               nest
-                                              lv
-                                              prepared
-                                              interval-index
-                                              blk-points
                                               header
                                               total
-                                              no-ev
-                                              resident-count
-                                              ridx
-                                              site-count
-                                              w-mask
-                                              gen)
-                                            (+= loop-picks 1)
-                                            (set! placed? true))
-                                          (if (and
-                                            (< w-cost v-save)
-                                            (reg-lr-can-var-promote?
-                                              st
-                                              occ
-                                              seq
-                                              nest
-                                              lv
-                                              prepared
-                                              interval-index
-                                              blk-points
-                                              header
-                                              total
-                                              v
-                                              ridx
-                                              site-count
-                                              w-mask)
-                                            (reg-lr-reserve-sites!
-                                              st
-                                              seq
-                                              lv
-                                              site-count
-                                              w-mask))
-                                            (begin
-                                              (reg-lr-commit-slot!
-                                                st
-                                                nest
-                                                header
-                                                total
-                                                pre
-                                                w
-                                                (compiler-reg-loop-slot-split-victim)
-                                                -1
-                                                store-at
-                                                site-count
-                                                w-mask
-                                                true)
-                                              (reg-lr-mark-class-taken!
-                                                st
-                                                no-ev
-                                                rw)
-                                              (reg-lr-commit-var-promote!
-                                                st
-                                                occ
-                                                interval-index
-                                                no-ev
-                                                v
-                                                ridx)
-                                              (reg-lr-pack-freed-reg!
-                                                st
-                                                occ
-                                                seq
-                                                nest
-                                                lv
-                                                prepared
-                                                interval-index
-                                                blk-points
-                                                header
-                                                total
-                                                no-ev
-                                                resident-count
-                                                ridx
-                                                site-count
-                                                w-mask
-                                                gen)
-                                              (+= loop-picks 1)
-                                              (set! placed? true))
-                                            (let
-                                              [reg : i64
-                                                (array-ref st.regs ridx)]
+                                              pre-label
+                                              v)))
+                                        (when
+                                          (= (bit-and v-ment 2) 0)
+                                          (set!
+                                            v-live-in?
+                                            (live.compiler-live-set-contains?
+                                              (& header-live-in)
+                                              v))
+                                          (let
+                                            [v-def? : bool
+                                              (!= (bit-and v-ment 1) 0)]
+                                            [v-exit-cost : i64
+                                              (if v-def?
+                                                (-
+                                                  (compiler-reg-loop-park-var-cost
+                                                    seq
+                                                    lv
+                                                    (& st.lsite-from)
+                                                    (& st.lsite-to)
+                                                    (& st.lsite-kind)
+                                                    (& st.lsite-weight)
+                                                    site-count
+                                                    pre-weight
+                                                    v
+                                                    (&mut st.tmp))
+                                                  pre-weight)
+                                                0)]
+                                            [_mask : unit
                                               (when
-                                                (and
-                                                  (<=
-                                                    (+ st.edit.slot-count 2)
-                                                    max-parked)
-                                                  (=
-                                                    (bit-and
-                                                      l-fmask
-                                                      (shl 1 reg))
-                                                    0)
-                                                  (not
-                                                    (reg-lr-slot-overlaps-loop?
-                                                      st
-                                                      nest
-                                                      header
-                                                      pre
-                                                      gen
-                                                      (array-ref st.c-root v)
-                                                      v
-                                                      false)))
-                                                (when
-                                                  (< v-ment 0)
-                                                  (set!
-                                                    v-ment
-                                                    (compiler-reg-loop-split-mentions
-                                                      seq
-                                                      nest
-                                                      header
-                                                      total
-                                                      pre-label
-                                                      v)))
-                                                (when
-                                                  (= (bit-and v-ment 2) 0)
-                                                  (let
-                                                    [v-live-in? : bool
-                                                      (live.compiler-live-set-contains?
-                                                        (& header-live-in)
-                                                        v)]
-                                                    [v-def? : bool
-                                                      (!= (bit-and v-ment 1) 0)]
-                                                    [v-exit-cost : i64
-                                                      (if v-def?
-                                                        (-
-                                                          (compiler-reg-loop-park-var-cost
-                                                            seq
-                                                            lv
-                                                            (& st.lsite-from)
-                                                            (& st.lsite-to)
-                                                            (& st.lsite-kind)
-                                                            (& st.lsite-weight)
-                                                            site-count
-                                                            pre-weight
-                                                            v
-                                                            (&mut st.tmp))
-                                                          pre-weight)
-                                                        0)]
-                                                    [v-exit-mask : i64
-                                                      (if v-def?
-                                                        (array-ref st.tmp 0)
-                                                        0)]
-                                                    [sh-cost : i64
-                                                      (+
-                                                        (if v-live-in?
-                                                          pre-weight
-                                                          0)
-                                                        v-exit-cost)]
-                                                    [sh-segs : CompilerRegIntervalSeq
-                                                      (reg-lr-build-shadow-segs
-                                                        (& l-segs)
-                                                        v-live-in?
-                                                        pre-term-pt
-                                                        pre-end
-                                                        (+ p-store 1))]
-                                                    (when
-                                                      (and
-                                                        (<
-                                                          (+
-                                                            w-cost
-                                                            (* b-mult sh-cost))
-                                                          v-save)
-                                                        (not
-                                                          (compiler-reg-live-union-interferes?
-                                                            occ
-                                                            ridx
-                                                            (& sh-segs)))
-                                                        (reg-lr-reserve-sites!
-                                                          st
-                                                          seq
-                                                          lv
-                                                          site-count
-                                                          (bit-or
-                                                            w-mask
-                                                            v-exit-mask)))
-                                                      (reg-lr-commit-slot!
-                                                        st
-                                                        nest
-                                                        header
-                                                        total
-                                                        pre
-                                                        w
-                                                        (compiler-reg-loop-slot-split-victim)
-                                                        -1
-                                                        store-at
-                                                        site-count
-                                                        w-mask
-                                                        true)
-                                                      (reg-lr-commit-slot!
-                                                        st
-                                                        nest
-                                                        header
-                                                        total
-                                                        pre
-                                                        v
-                                                        (compiler-reg-loop-slot-shadow)
-                                                        reg
-                                                        (if v-live-in?
-                                                          (- pre-len 1)
-                                                          -1)
-                                                        site-count
-                                                        v-exit-mask
-                                                        true)
-                                                      (reg-lr-mark-class-taken!
-                                                        st
-                                                        no-ev
-                                                        rw)
-                                                      (reg-lr-commit-shadow-occ!
-                                                        st
-                                                        occ
-                                                        interval-index
-                                                        ridx
-                                                        v
-                                                        (& l-segs)
-                                                        v-live-in?
-                                                        v-exit-mask
-                                                        pre-term-pt
-                                                        pre-end)
-                                                      (set!
-                                                        (array-ref
-                                                          st.shadowed
-                                                          v)
-                                                        true)
-                                                      (set!
-                                                        (array-ref st.chosen v)
-                                                        true)
-                                                      (when
-                                                        (<
-                                                          v
-                                                          (array-length no-ev))
-                                                        (set!
-                                                          (array-ref no-ev v)
-                                                          true))
-                                                      (reg-lr-pack-freed-reg!
-                                                        st
-                                                        occ
-                                                        seq
-                                                        nest
-                                                        lv
-                                                        prepared
-                                                        interval-index
-                                                        blk-points
-                                                        header
-                                                        total
-                                                        no-ev
-                                                        resident-count
-                                                        ridx
-                                                        site-count
-                                                        w-mask
-                                                        gen)
-                                                      (+= loop-picks 1)
-                                                      (set! placed? true)))))
-                                              (unless
-                                                placed?
-                                                (compiler-reg-live-union-restore-var!
-                                                  occ
-                                                  ridx
-                                                  occ-v
-                                                  old-segs))))))))))))))
-                      (for [ti (iterator.range 0 tried-n)]
-                        (let
-                          [wv : i64 (array-ref tried ti)]
-                          (when
-                            (< wv st.vars)
-                            (set! (array-ref st.picked wv) false))))
-                      (unless placed? (set! (array-ref st.chosen v) true))))))
-              (reg-lr-clear-chosen! st resident-count))))))))
+                                                v-def?
+                                                (set!
+                                                  v-exit-mask
+                                                  (array-ref st.tmp 0)))]
+                                            [sh-cost : i64
+                                              (+
+                                                (if v-live-in?
+                                                  pre-weight
+                                                  0)
+                                                v-exit-cost)]
+                                            [sh-segs : CompilerRegIntervalSeq
+                                              (reg-lr-build-shadow-segs
+                                                (& l-segs)
+                                                v-live-in?
+                                                pre-term-pt
+                                                pre-end
+                                                after-store)]
+                                            (set!
+                                              shadow?
+                                              (and
+                                                (if s3?
+                                                  (<
+                                                    (+
+                                                      victim-cost
+                                                      (* b-mult sh-cost))
+                                                    v-save)
+                                                  (and
+                                                    (or
+                                                      (not v-def?)
+                                                      (> v-save header-weight))
+                                                    (>
+                                                      v-save
+                                                      (*
+                                                        factor
+                                                        (+ victim-cost sh-cost)))))
+                                                (not
+                                                  (compiler-reg-live-union-interferes?
+                                                    occ
+                                                    ridx
+                                                    (& sh-segs)))
+                                                (reg-lr-reserve-sites!
+                                                  st
+                                                  seq
+                                                  lv
+                                                  site-count
+                                                  (bit-or
+                                                    victim-mask
+                                                    v-exit-mask)))))))))
+                                  (unless
+                                    (or
+                                      whole?
+                                      (>= rehomed-ru 0)
+                                      single?
+                                      shadow?)
+                                    (compiler-reg-live-union-restore-var!
+                                      occ
+                                      ridx
+                                      occ-v
+                                      old-segs)
+                                    (continue))
+                                  (reg-lr-commit-slot!
+                                    st
+                                    nest
+                                    header
+                                    total
+                                    pre
+                                    victim
+                                    (if resident?
+                                      (compiler-reg-loop-slot-split-victim)
+                                      (compiler-reg-loop-slot-park))
+                                    -1
+                                    store-at
+                                    site-count
+                                    victim-mask
+                                    resident?)
+                                  (when
+                                    shadow?
+                                    (reg-lr-commit-slot!
+                                      st
+                                      nest
+                                      header
+                                      total
+                                      pre
+                                      v
+                                      (compiler-reg-loop-slot-shadow)
+                                      (array-ref st.regs ridx)
+                                      (if v-live-in?
+                                        (- pre-len 1)
+                                        -1)
+                                      site-count
+                                      v-exit-mask
+                                      true))
+                                  (if resident?
+                                    (reg-lr-mark-class-taken! st no-ev root)
+                                    (reg-lr-mark-class-parked! st no-ev root))
+                                  ;; A successful one-hop has already promoted v.
+                                  (cond
+                                    [whole?
+                                      (reg-lr-commit-whole-promote!
+                                        st
+                                        occ
+                                        no-ev
+                                        v
+                                        ridx)]
+                                    [single?
+                                      (reg-lr-commit-var-promote!
+                                        st
+                                        occ
+                                        interval-index
+                                        no-ev
+                                        v
+                                        ridx)]
+                                    [shadow?
+                                      (reg-lr-commit-shadow-occ!
+                                        st
+                                        occ
+                                        interval-index
+                                        ridx
+                                        v
+                                        (& l-segs)
+                                        v-live-in?
+                                        v-exit-mask
+                                        pre-term-pt
+                                        pre-end)
+                                      (set! (array-ref st.shadowed v) true)
+                                      (set! (array-ref st.chosen v) true)
+                                      (when
+                                        (< v (array-length no-ev))
+                                        (set! (array-ref no-ev v) true))]
+                                    [else unit])
+                                  (reg-lr-pack-freed-reg!
+                                    st
+                                    occ
+                                    seq
+                                    nest
+                                    lv
+                                    prepared
+                                    interval-index
+                                    blk-points
+                                    header
+                                    total
+                                    no-ev
+                                    resident-count
+                                    ridx
+                                    site-count
+                                    victim-mask
+                                    gen)
+                                  (when
+                                    (>= rehomed-ru 0)
+                                    (reg-lr-pack-freed-reg!
+                                      st
+                                      occ
+                                      seq
+                                      nest
+                                      lv
+                                      prepared
+                                      interval-index
+                                      blk-points
+                                      header
+                                      total
+                                      no-ev
+                                      resident-count
+                                      rehomed-ru
+                                      site-count
+                                      0
+                                      gen))
+                                  (+= loop-picks 1)
+                                  (set! placed? true))))))
+                        (for [ti (iterator.range 0 tried-n)]
+                          (let
+                            [tv : i64 (array-ref tried ti)]
+                            (when
+                              (< tv st.vars)
+                              (set! (array-ref st.picked tv) false))))
+                        (unless placed? (set! (array-ref st.chosen v) true)))))
+                  (reg-lr-clear-chosen! st resident-count))))))))))
 
 (define (compiler-reg-loop-region-pass-occupancy!
   [tsb : i64]
@@ -30642,6 +30033,9 @@
                 record?
                 log)])))]))
 
+;; Build the per-root physical-register preference array: each outgoing call-arg
+;; var biased toward the ABI register it is marshalled into. Indexed by coalesce
+;; root (like copy hints); -1 = no preference.
 (define (compiler-reg-function-arg-prefs-cached
   [target-abi : cabi.CompilerRegTargetAbi]
   [type-segment-bases : i64]
@@ -30697,27 +30091,6 @@
               (&mut lazy.arg-pref-pairs))])
         (set! lazy.arg-prefs-ready? true)))
     prefs))
-
-;; Build the per-root physical-register preference array: each outgoing call-arg
-;; var biased toward the ABI register it is marshalled into. Indexed by coalesce
-;; root (like copy hints); -1 = no preference.
-(define (compiler-reg-function-arg-prefs
-  [target-abi : cabi.CompilerRegTargetAbi]
-  [type-segment-bases : i64]
-  [types : CompilerRegVarTypes]
-  [func : (& ir.CompilerIrFunction)]
-  [coalesce : (& coalesce CompilerRegCoalesceMap)]
-  [n : i64]) : (__tl_dyn-array i64)
-  (let
-    [lazy : CompilerRegPlanLazyCache (compiler-reg-plan-lazy-cache-empty)]
-    (compiler-reg-function-arg-prefs-cached
-      target-abi
-      type-segment-bases
-      types
-      func
-      coalesce
-      n
-      (&mut lazy))))
 
 ;; Float call arguments use independent XMM ordinals on SysV and shared argument
 ;; positions on Win64. Record only preferences that exist in the allocator's XMM
@@ -40654,38 +40027,6 @@
       has-ep-live?
       cached-ep-live)))
 
-(define (compiler-reg-color-stack-slots-with-stack-only
-  [type-segment-bases : i64]
-  [plan : (& CompilerRegPlan)]
-  [group-vars : (& live.CompilerLiveI64Set)]
-  [params : (& ir.CompilerIrParamSeq)]
-  [blocks : (& ir.CompilerIrBlockList)]
-  [vars : i64]
-  [slot-candidate-vars : i64]
-  [identity-pinned : (& live.CompilerLiveI64Set)]
-  [direct-stack-params : (& (__tl_dyn-array i64))]
-  [expanded-params? : bool]
-  [stack-only? : bool]
-  [share-slots? : bool]) : CompilerRegColoring
-  (let
-    [empty-live : live.CompilerFunctionLiveness
-      (live.compiler-live-function-empty)]
-    (compiler-reg-color-stack-slots-with-stack-only-with-ep-live
-      type-segment-bases
-      plan
-      group-vars
-      params
-      blocks
-      vars
-      slot-candidate-vars
-      identity-pinned
-      direct-stack-params
-      expanded-params?
-      stack-only?
-      share-slots?
-      false
-      (& empty-live))))
-
 ;; Allocate contiguous 16-byte pairs ONLY for addressable group vars, extending
 ;; each addressable group's lifetime through all derived pointers (AddrOf/Gep/
 ;; Mov/Cast/Phi) and pinning escaping or parameter addressable groups to private
@@ -42083,11 +41424,6 @@
   (hi i64)
   (var i64))
 
-(define (compiler-reg-scratch-var-register-homed?
-  [assignments : CompilerRegAssignmentTable]
-  [var : i64]) : bool
-  (compiler-reg-assignment-table-has-reg-home? assignments var))
-
 (define (compiler-reg-scratch-compare-op? [op : (& ir.CompilerIrBinOp)]) : bool
   (ir.compiler-ir-binop-compare? op))
 
@@ -42761,23 +42097,6 @@
   range
   color-start-var)
 
-;; ---------------------------------------------------------------------------
-;; What the backend BORROWS, priced. An instruction that must stage a spilled
-;; operand -- a memory operation whose address or value the plan left in a frame
-;; slot -- asks the scavenger (compiler-backend-scavenge-reg) for a register free
-;; over the window [point, point + 16]: one no register-homed value's interval
-;; covers, and a callee-saved one only when the plan already saves it. When
-;; nothing is free the backend takes one anyway and brackets the group with a
-;; save and a restore (compiler-backend-emergency-wrap): two instructions per
-;; staged operand, per execution, priced here at the block's loop weight like
-;; every other term the replan rounds compare. The occupancy is read off the
-;; plan's own hull intervals, which is what the backend builds its masks from
-;; (compiler-backend-scavenge-occupancy-build; it also respects the greedy's
-;; segment holes, so this reading can only over-count).
-;; ---------------------------------------------------------------------------
-(define (compiler-reg-scratch-borrow-window) : i64
-  16)
-
 (define (compiler-reg-scratch-reg-bit [reg : i64]) : i64
   (if (and (>= reg 0) (< reg 62))
     (shl 1 reg)
@@ -42824,143 +42143,6 @@
               (compiler-reg-scratch-reg-bit cabi.compiler-reg-id-r15)
               (compiler-reg-scratch-reg-bit cabi.compiler-reg-id-rbx)))))]
     base))
-
-(define (compiler-reg-scratch-location-mask
-  [location : (& CompilerRegLocation)]) : i64
-  (match location
-    [(Register reg) (compiler-reg-scratch-reg-bit reg)]
-    [(RegisterPair first second)
-      (bit-or
-        (compiler-reg-scratch-reg-bit first)
-        (compiler-reg-scratch-reg-bit second))]
-    [_ 0]))
-
-;; A value the plan homed in a frame slot. An absent assignment is a forwarded
-;; address (a gep folded into its consumer), which stages nothing of its own.
-(define (compiler-reg-scratch-value-spilled?
-  [assignments : CompilerRegAssignmentTable]
-  [value : (& ir.CompilerIrValue)]) : bool
-  (match value
-    [(Var var)
-      (let
-        [k : i64 (compiler-reg-assignment-table-kind assignments var)]
-        (or (= k 2) (= k 3)))]
-    [_ false]))
-
-(define (compiler-reg-scratch-var-spilled?
-  [assignments : CompilerRegAssignmentTable]
-  [var : i64]) : bool
-  (compiler-reg-scratch-value-spilled? assignments (& (Var var))))
-
-;; How many registers the backend stages for `instr`: one per spilled operand a
-;; memory operation reads through or writes from. A gep with a register home
-;; stages through that home, so it asks for one fewer.
-(define (compiler-reg-scratch-borrow-demand
-  [assignments : CompilerRegAssignmentTable]
-  [instr : (& ir.CompilerIrInstr)]) : i64
-  (match instr
-    [(Gep dst base offset _)
-      (let
-        [operands : i64
-          (+
-            (if (compiler-reg-scratch-value-spilled? assignments (& base))
-              1
-              0)
-            (if (compiler-reg-scratch-value-spilled? assignments (& offset))
-              1
-              0))]
-        (if (compiler-reg-scratch-var-register-homed? assignments dst)
-          (if (> operands 0)
-            (- operands 1)
-            0)
-          operands))]
-    [(Load dst src _)
-      (+
-        (if (compiler-reg-scratch-value-spilled? assignments (& src))
-          1
-          0)
-        (if (compiler-reg-scratch-var-spilled? assignments dst)
-          1
-          0))]
-    [(or (StorePtr address value _) (StoreOwned address value _))
-      (+
-        (if (compiler-reg-scratch-value-spilled? assignments (& address))
-          1
-          0)
-        (if (compiler-reg-scratch-value-spilled? assignments (& value))
-          1
-          0))]
-    [(Store _ value _)
-      (if (compiler-reg-scratch-value-spilled? assignments (& value))
-        1
-        0)]
-    [(Mov dst src _)
-      (if (and
-        (compiler-reg-scratch-var-spilled? assignments dst)
-        (compiler-reg-scratch-value-spilled? assignments (& src)))
-        1
-        0)]
-    [_ 0]))
-
-;; The registers some register-homed value occupies anywhere in the instruction
-;; window [lo, hi] (instruction indices, inclusive), read off hull intervals.
-(define (compiler-reg-scratch-occupied-mask
-  [assignments : CompilerRegAssignmentTable]
-  [index : (& index CompilerRegIntervalIndex)]
-  [vars : i64]
-  [lo : i64]
-  [hi : i64]) : i64
-  (let
-    [present : (__tl_dyn-array i64)
-      (compiler-reg-assignment-table-present assignments)]
-    [items : (__tl_dyn-array CompilerRegLocation)
-      (compiler-reg-assignment-table-items assignments)]
-    [starts : (__tl_dyn-array i64) index.starts]
-    [ends : (__tl_dyn-array i64) index.ends]
-    [limit : i64
-      (if (< (array-length present) vars)
-        (array-length present)
-        vars)]
-    [mask : i64 0]
-    (for [var (iterator.range 0 limit)]
-      (if (and
-        (not (= (array-ref present var) 0))
-        (< var (array-length starts))
-        (>= (array-ref starts var) 0)
-        (<= (/ (array-ref starts var) 2) hi)
-        (>= (/ (array-ref ends var) 2) lo))
-        (set!
-          mask
-          (bit-or
-            mask
-            (compiler-reg-scratch-location-mask (& (array-ref items var)))))
-        unit))
-    mask))
-
-;; Every register the plan homes anything in: the callee-saved members of this
-;; mask are the ones the prologue saves, so the scavenger may use them.
-(define (compiler-reg-scratch-plan-home-mask
-  [assignments : CompilerRegAssignmentTable]
-  [vars : i64]) : i64
-  (let
-    [present : (__tl_dyn-array i64)
-      (compiler-reg-assignment-table-present assignments)]
-    [items : (__tl_dyn-array CompilerRegLocation)
-      (compiler-reg-assignment-table-items assignments)]
-    [limit : i64
-      (if (< (array-length present) vars)
-        (array-length present)
-        vars)]
-    [mask : i64 0]
-    (for [var (iterator.range 0 limit)]
-      (if (= (array-ref present var) 0)
-        unit
-        (set!
-          mask
-          (bit-or
-            mask
-            (compiler-reg-scratch-location-mask (& (array-ref items var)))))))
-    mask))
 
 (define (compiler-reg-caller-save-remap-fill!
   [remap : (&mut remap (__tl_dyn-array i64))]

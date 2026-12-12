@@ -139,51 +139,6 @@
             (+ end 1)))))
     false))
 
-(define (archive-token? [line : (& line str)]) : bool
-  (let
-    [prefixes : (Array String 9)
-      (array
-        "tl_oom_abort"
-        "tl_region_abort"
-        "tl_windows_allocation_abort"
-        "tl_oob_abort"
-        "tl_oob_abort_at"
-        "tl_c_fn_null_abort"
-        "tl_panic_at"
-        "_tl_stdlib_"
-        "_tl___tl_mod_init_stdlib_")]
-    [length : i64 (string.string-length line)]
-    [offset : i64 0]
-    (while (< offset length)
-      (let
-        [first : char (string.string-ref line offset)]
-        (when
-          (or (= first 't') (= first '_'))
-          (let
-            [index : i64 0]
-            (while (< index 9)
-              (when
-                (string.is-string-prefix-at
-                  line
-                  (& (array-ref prefixes index))
-                  offset)
-                (return true))
-              (set! index (+ index 1))))))
-      ;; The shell checks the start of each line or a whitespace-delimited token.
-      (let
-        [next : i64 (+ offset 1)]
-        (while (and
-          (< next length)
-          (let
-            [prev : char (string.string-ref line (- next 1))]
-            (not
-              (or
-                (= prev ' ')
-                (and (>= (cast prev : i64) 9) (<= (cast prev : i64) 13))))))
-          (set! next (+ next 1)))
-        (set! offset next)))
-    false))
-
 (define (assembly [path : (& path str)] [have-archive : bool]) : Assembly
   (match (io.try-read-file path)
     [(io.ErrIoBytes error)
@@ -203,8 +158,8 @@
           entry
           (and
             have-archive
-            (not (contains-line? (& text) "tl_oom_abort:"))
-            (archive-token? (& text)))))]))
+            (string.contains (& text) " tl_oom_abort\n")
+            (not (contains-line? (& text) "tl_oom_abort:")))))]))
 
 (cfg
   (not windows)

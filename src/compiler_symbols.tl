@@ -18,25 +18,6 @@
 (import stdlib.option)
 (import (option.option i64) as option_i64)
 
-(defstruct CompilerSymbolsProgramRef
-  (:lifetimes program)
-  (value (& program ast.AstProgram)))
-
-(defmacro (compiler-symbols-decl-shared-view [decl : Expr]) : Expr
-  `(unsafe
-    (ptr-read (ptr-addr-of ,decl))))
-
-(define (compiler-symbols-program-shared-view
-  [program : (& program ast.AstProgram)]) : ast.AstProgram
-  (let
-    [cell : (CompilerSymbolsProgramRef program)
-      (CompilerSymbolsProgramRef program)]
-    [address : u64
-      (unsafe
-        (ptr-read (ptr-cast (ptr-addr-of cell) : (Ptr u64))))]
-    (unsafe
-      (ptr-read (int->ptr address : (Ptr ast.AstProgram))))))
-
 ;; Top-level and registry symbol keys are non-negative intern/composite ids.
 ;; Store key+1 so a zero-filled scalar key array is immediately a valid empty
 ;; table; -1 is the deletion tombstone. Parallel i64 arrays avoid the general
@@ -1677,7 +1658,7 @@
   [module-id : i64]
   [decl : (& ast.AstDecl)]
   [index : i64]) : ResultCompilerSymbols
-  (match (owned_view.compiler-owned-reference-shared-view decl)
+  (match decl
     [(Def decl-meta name _ _)
       (compiler-symbols-add-value-in-module-id
         (& symbols)
@@ -1726,7 +1707,7 @@
               next
               module-id
               name
-              (& variants)
+              variants
               index
               0))]
         (compiler-symbols-add-enum-cleanup-in-module-id
@@ -1763,22 +1744,16 @@
     [(or (IncludeStr _ _) (IncludeStrComptime _ _) (IncludeStrLzss _ _)
          (IncludeBin _ _) (Import _ _) (Module _) (Test _ _ _ _))
       (Ok symbols)]
-    [(ModuleBody name body-box)
-      (let
-        [body : ast.AstDeclList (deref body-box)]
-        (build-compiler-symbol-list-in-module
-          (& body)
-          (& body)
-          (& (ast.ast-decl-path-list-new))
-          0
-          symbols
-          index
-          name
-          cbi.compiler-builtin-id-fix-empty))]
-    [(Unsafe inner-box)
-      (let
-        [inner : ast.AstDecl (deref inner-box)]
-        (compiler-symbols-add-decl-in-module symbols module-id (& inner) index))]))
+    [(ModuleBody name body)
+      (build-compiler-symbol-list-in-module
+        body
+        (& (ast.ast-decl-path-list-new))
+        symbols
+        index
+        name
+        cbi.compiler-builtin-id-fix-empty)]
+    [(Unsafe inner)
+      (compiler-symbols-add-decl-in-module symbols module-id inner index)]))
 
 (define (compiler-symbols-add-decl-in-module
   [symbols : CompilerSymbols]
@@ -1872,7 +1847,7 @@
   [alias-id : i64]
   [decl : (& ast.AstDecl)]
   [index : i64]) : CompilerSymbols
-  (match (owned_view.compiler-owned-reference-shared-view decl)
+  (match decl
     [(Def decl-meta name _ _)
       (compiler-symbols-add-value-alias-key-id
         (& symbols)
@@ -1910,7 +1885,7 @@
             (compiler-symbol-make-handle (compiler-symbol-kind-defenum) index))
           alias-id
           name
-          (& variants)
+          variants
           index
           0)
         alias-id
@@ -1932,14 +1907,8 @@
         alias-id
         cleanup
         index)]
-    [(Unsafe inner-box)
-      (let
-        [inner : ast.AstDecl (deref inner-box)]
-        (compiler-symbols-add-decl-alias-in-module
-          symbols
-          alias-id
-          (& inner)
-          index))]
+    [(Unsafe inner)
+      (compiler-symbols-add-decl-alias-in-module symbols alias-id inner index)]
     [(ModuleBody _ _) symbols]
     [_ symbols]))
 
@@ -1963,17 +1932,15 @@
   [modules : sym_i64_env.SymI64Env]
   [module-id : i64]
   [decl : (& ast.AstDecl)]) : sym_i64_env.SymI64Env
-  (match (owned_view.compiler-owned-reference-shared-view decl)
+  (match decl
     [(DefMacro decl-meta _ _ _ _)
       (if (sym_i64_env.sym-i64-contains-id modules module-id)
         modules
         (sym_i64_env.sym-i64-bind-id modules module-id 1))]
-    [(Unsafe inner-box)
-      (let
-        [inner : ast.AstDecl (deref inner-box)]
-        (compiler-symbols-macro-module-set-add-decl modules module-id (& inner)))]
-    [(ModuleBody name body-box)
-      (compiler-symbols-macro-module-set-list (& (deref body-box)) name modules)]
+    [(Unsafe inner)
+      (compiler-symbols-macro-module-set-add-decl modules module-id inner)]
+    [(ModuleBody name body)
+      (compiler-symbols-macro-module-set-list body name modules)]
     [_ modules]))
 
 (define (compiler-symbols-macro-module-set-list
@@ -1984,12 +1951,9 @@
     [cur-modules : sym_i64_env.SymI64Env modules]
     [cur-module : i64 module-id]
     [decl-count : i64 (ast.ast-decl-list-len decls)]
-    [decl-offset : i64 decls.offset]
     (for [index (iterator.range 0 decl-count)]
       (let
-        [decl : ast.AstDecl
-          (ast.ast-array-shared-view decls.slots (+ decl-offset index))]
-        [decl-for-add : ast.AstDecl (compiler-symbols-decl-shared-view decl)]
+        [decl (ast.ast-decl-list-ref-borrowed decls index)]
         (match decl
           [(Module next-module) (set! cur-module next-module)]
           [(or (Import _ _) (IncludeStr _ _) (IncludeStrComptime _ _)
@@ -2001,7 +1965,7 @@
               (compiler-symbols-macro-module-set-add-decl
                 cur-modules
                 cur-module
-                (& decl-for-add)))])))
+                decl))])))
     cur-modules))
 
 (define (compiler-symbols-macro-module-set [decls : (& ast.AstDeclList)]) : sym_i64_env.SymI64Env
@@ -2077,12 +2041,9 @@
     [dotted-modules : sym_i64_env.SymI64Env sets.dotted-modules]
     [cur-module : i64 module-id]
     [decl-count : i64 (ast.ast-decl-list-len decls)]
-    [decl-offset : i64 decls.offset]
     (for [index (iterator.range 0 decl-count)]
       (let
-        [decl : ast.AstDecl
-          (ast.ast-array-shared-view decls.slots (+ decl-offset index))]
-        [decl-for-add : ast.AstDecl (compiler-symbols-decl-shared-view decl)]
+        [decl (ast.ast-decl-list-ref-borrowed decls index)]
         (match decl
           [(Module next-module) (set! cur-module next-module)]
           [(Import decl-meta (Spec _ _ (Some target-module) _ _))
@@ -2098,7 +2059,7 @@
             (let
               [nested : CompilerSymbolsModuleSets
                 (compiler-symbols-module-sets-list
-                  (& (deref body-box))
+                  body-box
                   name
                   (CompilerSymbolsModuleSets macro-modules dotted-modules))]
               (set! macro-modules nested.macro-modules)
@@ -2109,7 +2070,7 @@
               (compiler-symbols-macro-module-set-add-decl
                 macro-modules
                 cur-module
-                (& decl-for-add)))])))
+                decl))])))
     (CompilerSymbolsModuleSets macro-modules dotted-modules)))
 
 (define (compiler-symbols-module-sets [decls : (& ast.AstDeclList)]) : CompilerSymbolsModuleSets
@@ -2389,34 +2350,6 @@
     importer-module
     alias))
 
-;; Publish an unaliased import of an already-present module (a generated-import
-;; marker) the way a whole-program alias rebuild would: every declaration the
-;; target owns gains its alias under the importer's key (#10634).
-(define (compiler-symbols-replay-module-import
-  [symbols : CompilerSymbols]
-  [target-module-id : i64]
-  [importer-module-id : i64]) : CompilerSymbols
-  (let
-    [decls : (__tl_dyn-array ast.AstDecl) (compiler-symbols-decls (& symbols))]
-    [count : i64 (compiler-symbols-decl-count (& symbols))]
-    [cur-symbols : CompilerSymbols symbols]
-    (for [index (iterator.range 0 count)]
-      (when
-        (=
-          (compiler-symbols-owner-module-id-at-index-or
-            (& cur-symbols)
-            index
-            -1)
-          target-module-id)
-        (set!
-          cur-symbols
-          (compiler-symbols-add-decl-alias-in-module
-            cur-symbols
-            importer-module-id
-            (& (array-ref decls index))
-            index))))
-    cur-symbols))
-
 ;; Replay a retained module import over just the appended handles. Bare
 ;; cleanup is handle-specific, so it cannot erase a different provider's
 ;; selected binding. Wildcard aliases are installed after bare cleanup.
@@ -2525,17 +2458,18 @@
     [has-selected-item : bool false]
     (for [index (iterator.range 0 decl-count)]
       (let
-        [decl : ast.AstDecl
-          (ast.ast-array-shared-view decls.slots (+ decl-offset index))]
-        [decl-for-module : ast.AstDecl (compiler-symbols-decl-shared-view decl)]
         [next-symbols : CompilerSymbols
-          (match decl
+          (match (& (array-ref decls.slots (+ decl-offset index)))
+            [(Module next-module)
+              (set! cur-module-id next-module)
+              cur-symbols]
             [(Import _ (Spec (ModuleItem _) _ (Some _) (Some _) _))
               (set! has-selected-item true)
               cur-symbols]
-            [(Import decl-meta (Spec _ _ (Some target-module) (Some alias) _))
+            [(Import
+                decl-meta
+                (Spec _ _ (Some target-module-id) (Some alias) _))
               (let
-                [target-module-id : i64 target-module]
                 [target-has-macros : bool
                   (or
                     (sym_i64_env.sym-i64-contains-id
@@ -2561,10 +2495,7 @@
                     handle-index-offset)
                   without-bare-macros))]
             [_ cur-symbols])]
-        (set! cur-symbols next-symbols)
-        (match decl-for-module
-          [(Module next-module) (set! cur-module-id next-module)]
-          [_ unit])))
+        (set! cur-symbols next-symbols)))
     ;; Apply selected-item imports after aliased module imports so a later
     ;; `(import M as alias)` cannot erase an earlier `(import M.item)`.
     (when
@@ -2607,9 +2538,7 @@
   [index : i64]) : ResultCompilerSymbols
   (build-compiler-symbol-list-in-module
     decls
-    decls
     (& (ast.ast-decl-path-list-new))
-    0
     symbols
     index
     (compiler-symbol-root-module-id)
@@ -2649,72 +2578,48 @@
         provenance-id))
     out))
 
-(define (compiler-symbol-path-at-index-head
-  [decl : ast.AstDecl]
-  [rest : (& ast.AstDeclList)]
-  [decl-path : String]
-  [rest-paths : (& ast.AstDeclPathList)]
-  [owner-id : i64]
-  [target : i64]
-  [index : i64]) : String
-  (let
-    [decl-for-count : ast.AstDecl (compiler-symbols-decl-shared-view decl)]
-    (match decl
-      [(ModuleBody _ body-box)
-        (let
-          [body : ast.AstDeclList (deref body-box)]
-          [body-count : i64 (compiler-decl-list-index-count body)]
-          (if (< target (+ index body-count))
-            (compiler-symbol-path-at-index
-              (& body)
-              (& (compiler-symbol-path-list-repeat body (& decl-path) owner-id))
-              target
-              index)
-            (compiler-symbol-path-at-index
-              rest
-              rest-paths
-              target
-              (+ index body-count))))]
-      [_
-        (if (compiler-symbol-decl-counts-for-index? (& decl-for-count))
-          (if (= target index)
-            decl-path
-            (compiler-symbol-path-at-index rest rest-paths target (+ index 1)))
-          (compiler-symbol-path-at-index rest rest-paths target index))])))
-
 (define (compiler-symbol-path-at-index
   [decls : (& ast.AstDeclList)]
   [paths : (& ast.AstDeclPathList)]
   [target : i64]
   [index : i64]) : String
   (let
-    [owner-id : i64
-      (ast.ast-decl-path-list-owner-id
-        paths
-        0
-        cbi.compiler-builtin-id-fix-empty)]
-    (match (ast.ast-decl-list-step decls)
-      [(Nil) ""]
-      [(Cons decl rest)
-        (match (ast.ast-decl-path-list-step paths)
-          [(Cons path path-rest)
-            (compiler-symbol-path-at-index-head
-              decl
-              (& rest)
-              path
-              (& path-rest)
-              owner-id
-              target
-              index)]
-          [(Nil)
-            (compiler-symbol-path-at-index-head
-              decl
-              (& rest)
-              ""
-              (& (ast.ast-decl-path-list-new))
-              owner-id
-              target
-              index)])])))
+    [cur-index : i64 index]
+    (for [position (iterator.range 0 (ast.ast-decl-list-len decls))]
+      (let
+        [decl (ast.ast-decl-list-ref-borrowed decls position)]
+        (match decl
+          [(ModuleBody _ body)
+            (let
+              [body-count : i64 (compiler-decl-list-index-count body)]
+              (when
+                (< target (+ cur-index body-count))
+                (let
+                  [path : String (ast.ast-decl-path-list-get paths position "")]
+                  [owner-id : i64
+                    (ast.ast-decl-path-list-owner-id
+                      paths
+                      position
+                      cbi.compiler-builtin-id-fix-empty)]
+                  (return
+                    (compiler-symbol-path-at-index
+                      body
+                      (&
+                        (compiler-symbol-path-list-repeat
+                          body
+                          (& path)
+                          owner-id))
+                      target
+                      cur-index))))
+              (+= cur-index body-count))]
+          [_
+            (when
+              (compiler-symbol-decl-counts-for-index? decl)
+              (when
+                (= target cur-index)
+                (return (ast.ast-decl-path-list-get paths position "")))
+              (+= cur-index 1))])))
+    ""))
 
 (define (compiler-symbols-duplicate-location-suffix
   [first-path : String]
@@ -2771,7 +2676,7 @@
   [decl : (& ast.AstDecl)]
   [index : i64]
   [decl-path : (& str)]) : CompilerMaybeString
-  (match (owned_view.compiler-owned-reference-shared-view decl)
+  (match decl
     [(or (Def _ name _ _) (DefFn _ name _ _ _ _) (Extern _ name _ _ _)
          (DefDispatch _ name _))
       (compiler-symbols-duplicate-value-message-with-paths
@@ -2782,28 +2687,16 @@
         name
         index
         decl-path)]
-    [(Unsafe inner-box)
-      (let
-        [inner : ast.AstDecl (deref inner-box)]
-        (compiler-symbols-duplicate-value-message-for-decl-with-paths-id
-          symbols
-          all-decls
-          all-paths
-          module-id
-          (& inner)
-          index
-          decl-path))]
+    [(Unsafe inner)
+      (compiler-symbols-duplicate-value-message-for-decl-with-paths-id
+        symbols
+        all-decls
+        all-paths
+        module-id
+        inner
+        index
+        decl-path)]
     [_ CompilerNoString]))
-
-(define (compiler-symbol-indexed-decl [decl : ast.AstDecl]) : ast.AstDecl
-  (let
-    [fallback : ast.AstDecl (compiler-symbols-decl-shared-view decl)]
-    (match decl
-      [(Unsafe inner-box)
-        (let
-          [inner : ast.AstDecl (deref inner-box)]
-          inner)]
-      [_ fallback])))
 
 ;; The declared name of a declaration that owns a nominal module/name key.
 ;; `compiler-symbol-owner-id-for-decl` matches the same declaration kinds.
@@ -2843,15 +2736,18 @@
   (match symbols
     [(CompilerSymbols values types macros decls owner-module-ids decl-count)
       (let
-        [indexed : ast.AstDecl
-          (compiler-symbol-indexed-decl
-            (owned_view.compiler-owned-reference-shared-view decl))]
+        [source
+          (match decl
+            [(Unsafe inner) inner]
+            [_ decl])]
         (+= compiler-symbols-revision 1)
         (compiler-symbol-map-mutated! (&mut types))
         (when
-          (compiler-symbols-defmacro-decl? (& indexed))
+          (compiler-symbols-defmacro-decl? source)
           (compiler-symbols-note-macro-owner! module-id))
-        (set! (array-ref decls index) indexed)
+        (set!
+          (array-ref decls index)
+          (owned_view.compiler-owned-reference-shared-view source))
         (set! (array-ref owner-module-ids index) module-id)
         (set!
           (array-ref owner-module-ids (+ (array-length decls) index))
@@ -2972,287 +2868,207 @@
         [(None) Unresolved]))))
 
 (define (build-compiler-symbol-list-in-module
-  [all-decls : (& ast.AstDeclList)]
   [decls : (& ast.AstDeclList)]
   [paths : (& ast.AstDeclPathList)]
-  [path-index : i64]
   [symbols : CompilerSymbols]
   [index : i64]
   [module-id : i64]
   [fallback-provenance-id : i64]) : ResultCompilerSymbols
-  (match (ast.ast-decl-list-step decls)
-    [(Nil) (Ok symbols)]
-    [(Cons decl rest)
+  (let
+    [cur-symbols : CompilerSymbols symbols]
+    [cur-index : i64 index]
+    [cur-module-id : i64 module-id]
+    (for [position (iterator.range 0 (ast.ast-decl-list-len decls))]
       (let
-        [rest : ast.AstDeclList rest]
-        [decl-for-index : ast.AstDecl (compiler-symbols-decl-shared-view decl)]
-        [decl-for-add : ast.AstDecl (compiler-symbols-decl-shared-view decl)]
+        [decl (ast.ast-decl-list-ref-borrowed decls position)]
         [provenance-id : i64
           (ast.ast-decl-path-list-provenance-id
             paths
-            path-index
+            position
             fallback-provenance-id)]
         (match decl
           [(or (Import _ _) (IncludeStr _ _) (IncludeStrComptime _ _)
                (IncludeStrLzss _ _) (IncludeBin _ _) (Test _ _ _ _))
-            (build-compiler-symbol-list-in-module
-              all-decls
-              (& rest)
-              paths
-              (+ path-index 1)
-              symbols
-              index
-              module-id
-              fallback-provenance-id)]
-          [(Module next-module)
-            (build-compiler-symbol-list-in-module
-              all-decls
-              (& rest)
-              paths
-              (+ path-index 1)
-              symbols
-              index
-              next-module
-              fallback-provenance-id)]
-          [(ModuleBody name body-box)
+            unit]
+          [(Module next-module) (set! cur-module-id next-module)]
+          [(ModuleBody name body)
             (let
-              [body : ast.AstDeclList (deref body-box)]
               [body-count : i64 (compiler-decl-list-index-count body)]
-              [body-symbols
+              (set!
+                cur-symbols
                 (try
                   (build-compiler-symbol-list-in-module
-                    all-decls
-                    (& body)
+                    body
                     (& (ast.ast-decl-path-list-new))
-                    0
-                    symbols
-                    index
+                    cur-symbols
+                    cur-index
                     name
-                    provenance-id))]
-              (build-compiler-symbol-list-in-module
-                all-decls
-                (& rest)
-                paths
-                (+ path-index 1)
-                body-symbols
-                (+ index body-count)
-                module-id
-                fallback-provenance-id))]
+                    provenance-id)))
+              (+= cur-index body-count))]
           [_
             (set!
-              symbols
+              cur-symbols
               (compiler-symbols-index-decl
-                symbols
-                (& decl-for-index)
-                index
-                module-id
+                cur-symbols
+                decl
+                cur-index
+                cur-module-id
                 provenance-id))
-            (let
-              [next-symbols
-                (try
-                  (compiler-symbols-add-decl-in-module
-                    symbols
-                    module-id
-                    (& decl-for-add)
-                    index))]
-              (build-compiler-symbol-list-in-module
-                all-decls
-                (& rest)
-                paths
-                (+ path-index 1)
-                next-symbols
-                (+ index 1)
-                module-id
-                fallback-provenance-id))]))]))
+            (set!
+              cur-symbols
+              (try
+                (compiler-symbols-add-decl-in-module
+                  cur-symbols
+                  cur-module-id
+                  decl
+                  cur-index)))
+            (+= cur-index 1)])))
+    (Ok cur-symbols)))
 
 (define (build-compiler-symbol-list-with-paths-in-module
   [all-decls : (& ast.AstDeclList)]
   [all-paths : (& ast.AstDeclPathList)]
-  [decls : ast.AstDeclList]
-  [paths : ast.AstDeclPathList]
+  [decls : (& ast.AstDeclList)]
+  [paths : (& ast.AstDeclPathList)]
   [symbols : CompilerSymbols]
   [dotted-modules : sym_i64_env.SymI64Env]
   [index : i64]
   [module-id : i64]) : ResultCompilerSymbols
   (let
-    ;; The list-step match moves the cursor before its arm runs. Preserve the
-    ;; original storage identity and track the source slot independently so a
-    ;; declaration failure can still recover that declaration's cold origin.
-    [decl-origin-key : i64
-      (parser.compiler-parse-decl-list-storage-key (& decls))]
-    [decl-origin-offset : i64 decls.offset]
-    [cur-decls : ast.AstDeclList decls]
-    [cur-paths : ast.AstDeclPathList paths]
+    ;; Declaration origins use physical source slots. Symbol handles count
+    ;; only indexed declarations and include members of nested modules.
+    [decl-origin-key : i64 (parser.compiler-parse-decl-list-storage-key decls)]
     [cur-symbols : CompilerSymbols symbols]
     [cur-dotted-modules : sym_i64_env.SymI64Env dotted-modules]
     [cur-index : i64 index]
-    [cur-position : i64 0]
     [cur-module-id : i64 module-id]
-    [result : ResultCompilerSymbols (Err "symbols: internal decls walk")]
-    [done : bool false]
-    (while (not done)
-      (match (ast.ast-decl-list-step cur-decls)
-        [(Nil) (return (Ok cur-symbols))]
-        [(Cons decl rest)
-          (let
-            [rest : ast.AstDeclList rest]
-            [decl-master : ast.AstDecl (compiler-symbols-decl-shared-view decl)]
-            [decl-path : String (ast.ast-decl-path-list-get (& cur-paths) 0 "")]
-            [path-owner-id : i64
-              (ast.ast-decl-path-list-owner-id
-                (& cur-paths)
-                0
-                cbi.compiler-builtin-id-fix-empty)]
-            [path-provenance-id : i64
-              (ast.ast-decl-path-list-provenance-id
-                (& cur-paths)
-                0
-                cbi.compiler-builtin-id-fix-empty)]
-            [rest-paths : ast.AstDeclPathList
-              (ast.ast-decl-path-list-tail
-                (ast.ast-place-shared-view cur-paths))]
-            (match decl
-              [(or (Import _ _) (IncludeStr _ _) (IncludeStrComptime _ _)
-                   (IncludeStrLzss _ _) (IncludeBin _ _) (Test _ _ _ _))
-                (set! cur-decls rest)
-                (set! cur-paths rest-paths)
-                (+= cur-position 1)]
-              [(Module next-module)
-                (set! cur-decls rest)
-                (set! cur-paths rest-paths)
-                (+= cur-position 1)
-                (set! cur-module-id next-module)]
-              [(ModuleBody name body-box)
-                (let
-                  [body : ast.AstDeclList (deref body-box)]
-                  [body-count : i64 (compiler-decl-list-index-count body)]
-                  [body-paths : ast.AstDeclPathList
-                    (compiler-symbol-path-list-repeat-with-provenance
-                      body
-                      (& decl-path)
-                      (ast.ast-decl-path-list-owner-id
-                        (& cur-paths)
-                        0
-                        cbi.compiler-builtin-id-fix-empty)
-                      path-provenance-id)]
-                  (match (build-compiler-symbol-list-with-paths-in-module
+    (for [position (iterator.range 0 (ast.ast-decl-list-len decls))]
+      (let
+        [decl (ast.ast-decl-list-ref-borrowed decls position)]
+        [decl-path : String (ast.ast-decl-path-list-get paths position "")]
+        [path-owner-id : i64
+          (ast.ast-decl-path-list-owner-id
+            paths
+            position
+            cbi.compiler-builtin-id-fix-empty)]
+        [path-provenance-id : i64
+          (ast.ast-decl-path-list-provenance-id
+            paths
+            position
+            cbi.compiler-builtin-id-fix-empty)]
+        (match decl
+          [(or (Import _ _) (IncludeStr _ _) (IncludeStrComptime _ _)
+               (IncludeStrLzss _ _) (IncludeBin _ _) (Test _ _ _ _))
+            unit]
+          [(Module next-module) (set! cur-module-id next-module)]
+          [(ModuleBody name body)
+            (let
+              [body-count : i64 (compiler-decl-list-index-count body)]
+              [body-paths : ast.AstDeclPathList
+                (compiler-symbol-path-list-repeat-with-provenance
+                  body
+                  (& decl-path)
+                  path-owner-id
+                  path-provenance-id)]
+              (set!
+                cur-symbols
+                (try
+                  (build-compiler-symbol-list-with-paths-in-module
                     all-decls
                     all-paths
                     body
-                    body-paths
-                    (compiler-symbols-shared-view cur-symbols)
+                    (& body-paths)
+                    cur-symbols
                     cur-dotted-modules
                     cur-index
-                    name)
-                    [(Ok next-symbols)
-                      (set! cur-decls rest)
-                      (set! cur-paths rest-paths)
-                      (+= cur-position 1)
-                      (set! cur-symbols next-symbols)
-                      (+= cur-index body-count)]
-                    [(Err message)
-                      (set! result (Err message))
-                      (set! done true)]))]
-              [_
-                (match (compiler-symbols-duplicate-value-message-for-decl-with-paths-id
-                  (& cur-symbols)
-                  all-decls
-                  all-paths
-                  cur-module-id
-                  (& (compiler-symbols-decl-shared-view decl-master))
-                  cur-index
-                  (& decl-path))
-                  [(CompilerSomeString message)
-                    (compiler-symbols-note-last-error!
-                      decl-origin-key
-                      (+ decl-origin-offset cur-position)
-                      (& decl-master)
-                      (string.copy (& decl-path)))
-                    (set! result (Err message))
-                    (set! done true)]
-                  [CompilerNoString
-                    ;; Keep the cheap expression/member fallback current for
-                    ;; later registry diagnostics. Cold declaration-origin
-                    ;; lookup is deferred until this add actually fails.
-                    ;; The path moves into the side channel, which holds it
-                    ;; unchanged until this declaration's add returns.
-                    (compiler-symbols-note-last-error-fallback!
-                      (& (compiler-symbols-decl-shared-view decl-master))
-                      decl-path)
-                    (set!
-                      cur-symbols
-                      (compiler-symbols-index-decl
-                        cur-symbols
-                        (& (compiler-symbols-decl-shared-view decl-master))
-                        cur-index
-                        (if (and
-                          ;; Source nominal declarations loaded through a
-                          ;; legacy path retain their flat lookup aliases but
-                          ;; share the dotted import's canonical owner.
-                          (not (ast.ast-decl-comptime-only? decl-master))
-                          (match (compiler-symbols-decl-shared-view decl-master)
-                            [(or (DefEnum _ _ _ _) (DefEnumLifetimes _ _ _ _ _))
-                              true]
-                            [_ false]))
-                          (let
-                            [resolved-owner : i64
-                              (compiler-symbols-dotted-path-owner-module-id
-                                cur-dotted-modules
-                                path-owner-id)]
-                            (if (>= resolved-owner 0)
-                              (begin
-                                (set!
-                                  cur-dotted-modules
-                                  (sym_i64_env.sym-i64-bind-id
-                                    cur-dotted-modules
-                                    path-owner-id
-                                    resolved-owner))
-                                resolved-owner)
-                              cur-module-id))
-                          cur-module-id)
-                        path-provenance-id))
-                    (match (compiler-symbols-add-decl-in-module
-                      cur-symbols
-                      cur-module-id
-                      (& (compiler-symbols-decl-shared-view decl-master))
-                      cur-index)
-                      [(Ok next-symbols)
-                        (set! cur-decls rest)
-                        (set! cur-paths rest-paths)
-                        (+= cur-position 1)
-                        (set! cur-symbols next-symbols)
-                        (+= cur-index 1)]
-                      [(Err message)
-                        (if (compiler-symbols-last-error-at-member?
-                          (& decl-master))
-                          unit
-                          (compiler-symbols-note-last-error!
-                            decl-origin-key
-                            (+ decl-origin-offset cur-position)
-                            (& decl-master)
-                            (string.copy (& compiler-symbols-last-error-path))))
-                        ;; The symbols moved into the failed step.
-                        (return (Err message))])])]))]))
-    result))
+                    name)))
+              (+= cur-index body-count))]
+          [_
+            (match (compiler-symbols-duplicate-value-message-for-decl-with-paths-id
+              (& cur-symbols)
+              all-decls
+              all-paths
+              cur-module-id
+              decl
+              cur-index
+              (& decl-path))
+              [(CompilerSomeString message)
+                (compiler-symbols-note-last-error!
+                  decl-origin-key
+                  (+ decls.offset position)
+                  decl
+                  decl-path)
+                (return (Err message))]
+              [CompilerNoString unit])
+            ;; Keep the cheap expression/member fallback current for later
+            ;; registry diagnostics. Look up cold origins only on failure.
+            (compiler-symbols-note-last-error-fallback! decl decl-path)
+            (set!
+              cur-symbols
+              (compiler-symbols-index-decl
+                cur-symbols
+                decl
+                cur-index
+                (if (and
+                  ;; Source nominal declarations loaded through a legacy path
+                  ;; retain flat aliases and the dotted import's canonical owner.
+                  (not (ast.ast-decl-comptime-only? decl))
+                  (match decl
+                    [(or (DefEnum _ _ _ _) (DefEnumLifetimes _ _ _ _ _)) true]
+                    [_ false]))
+                  (let
+                    [resolved-owner : i64
+                      (compiler-symbols-dotted-path-owner-module-id
+                        cur-dotted-modules
+                        path-owner-id)]
+                    (if (>= resolved-owner 0)
+                      (begin
+                        (set!
+                          cur-dotted-modules
+                          (sym_i64_env.sym-i64-bind-id
+                            cur-dotted-modules
+                            path-owner-id
+                            resolved-owner))
+                        resolved-owner)
+                      cur-module-id))
+                  cur-module-id)
+                path-provenance-id))
+            (match (compiler-symbols-add-decl-in-module
+              cur-symbols
+              cur-module-id
+              decl
+              cur-index)
+              [(Ok next-symbols)
+                (set! cur-symbols next-symbols)
+                (+= cur-index 1)]
+              [(Err message)
+                (unless
+                  (compiler-symbols-last-error-at-member? decl)
+                  (compiler-symbols-note-last-error!
+                    decl-origin-key
+                    (+ decls.offset position)
+                    decl
+                    (string.copy (& compiler-symbols-last-error-path))))
+                (return (Err message))])])))
+    (Ok cur-symbols)))
 
 (define (build-compiler-symbols [program : (& program ast.AstProgram)]) : ResultCompilerSymbols
-  (match (compiler-symbols-program-shared-view program)
-    [(Program decls-box)
+  (match program
+    [(Program decls)
       (let
-        [decls : ast.AstDeclList (deref decls-box)]
         [symbols
           (try
             (build-compiler-symbol-list
-              (& decls)
+              decls
               (compiler-symbols-empty-with-decls
                 (compiler-decl-list-index-count decls))
               0))]
         [macro-modules : sym_i64_env.SymI64Env
-          (compiler-symbols-macro-module-set (& decls))]
+          (compiler-symbols-macro-module-set decls)]
         [aliased : CompilerSymbols
           (build-compiler-symbol-aliases-list
-            (& decls)
-            (& decls)
+            decls
+            decls
             (& symbols)
             (compiler-symbol-root-module-id)
             macro-modules)]
@@ -3262,20 +3078,19 @@
   [program : (& program ast.AstProgram)]
   [paths : (& ast.AstDeclPathList)]
   [requested-capacity : i64]) : ResultCompilerSymbols
-  (match (compiler-symbols-program-shared-view program)
-    [(Program decls-box)
+  (match program
+    [(Program decls)
       (let
-        [decls : ast.AstDeclList (deref decls-box)]
         [module-sets : CompilerSymbolsModuleSets
-          (compiler-symbols-module-sets (& decls))]
+          (compiler-symbols-module-sets decls)]
         [decl-count : i64 (compiler-decl-list-index-count decls)]
         [symbols
           (try
             (build-compiler-symbol-list-with-paths-in-module
-              (& decls)
+              decls
               paths
-              (ast.ast-place-shared-view decls)
-              (owned_view.compiler-owned-reference-shared-view paths)
+              decls
+              paths
               (compiler-symbols-empty-with-decls-and-capacity
                 decl-count
                 (if (> requested-capacity decl-count)
@@ -3286,8 +3101,8 @@
               (compiler-symbol-root-module-id)))]
         [aliased : CompilerSymbols
           (build-compiler-symbol-aliases-list
-            (& decls)
-            (& decls)
+            decls
+            decls
             (& symbols)
             (compiler-symbol-root-module-id)
             module-sets.macro-modules)]
@@ -3400,9 +3215,7 @@
       (try
         (build-compiler-symbol-list-in-module
           decls
-          decls
           paths
-          0
           grown
           old-count
           module-id
@@ -3757,12 +3570,11 @@
         [decl-offset : i64 decls.offset]
         (for [index (iterator.range 0 decl-count)]
           (let
-            [decl : ast.AstDecl
-              (ast.ast-array-shared-view decls.slots (+ decl-offset index))]
-            [decl-for-module : ast.AstDecl
-              (compiler-symbols-decl-shared-view decl)]
             [next-registries : CompilerRegistries
-              (match decl
+              (match (& (array-ref decls.slots (+ decl-offset index)))
+                [(Module next-module)
+                  (set! cur-module-id next-module)
+                  cur-registries]
                 [(Import
                     decl-meta
                     (Spec _ _ (Some target-module) (Some alias) _))
@@ -3776,10 +3588,7 @@
                       handle-index-offset)
                     cur-registries)]
                 [_ cur-registries])]
-            (set! cur-registries next-registries)
-            (match decl-for-module
-              [(Module next-module) (set! cur-module-id next-module)]
-              [_ unit])))
+            (set! cur-registries next-registries)))
         cur-registries)]
     (arena.destroy-safe! index-arena)
     result))

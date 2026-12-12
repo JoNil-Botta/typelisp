@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/cli/public-lsp-max-errors.cases	stage2-public-tool-cli-transcripts-4	-	CLI contract for typelisp lsp --max-errors, option precedence, and invalid flag exits.

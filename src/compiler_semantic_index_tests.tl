@@ -4578,6 +4578,163 @@
       (= name.utf16-start-col 3)
       (= name.utf16-end-col 4))))
 
+(define (compiler-check-semantic-index-error-budget-ok?) : bool
+  (let
+    [cfgs : sym_i64_env.SymI64Env (check_core.compiler-check-language-cfgs)]
+    [prefix-path : String "budget_prefix.tl"]
+    [prefix-source : String
+      "(define ok_before : i64 7)
+(define (bad0) : i64 missing_0)
+(define (bad1) : i64 missing_1)
+(define ok_after : i64 9)
+"]
+    [prefix-parsed
+      (sem.compiler-check-source-index-parse
+        (& prefix-path)
+        (& prefix-source)
+        cfgs
+        2)]
+    [prefix-ok : bool
+      (match (sem.compiler-check-source-index-in-project
+        (string.copy (& prefix-path))
+        prefix-source
+        prefix-parsed
+        (svec.new)
+        cfgs
+        (& (check_core.CompilerCheckSourceProject.File))
+        check_core.CompilerCheckObserver.Unobserved
+        false
+        2)
+        [(sem.ResultCompilerCheckWithSemanticIndex.Partial diag-box index)
+          (let
+            [diags : cdiag.CompilerDiagnosticList (deref diag-box)]
+            [count : i64 (cdiag.compiler-diagnostic-list-count diags)]
+            [ok : bool
+              (if (= count 3)
+                (let
+                  [summary : cdiag.CompilerDiagnostic
+                    (cdiag.compiler-diagnostic-list-get diags 2)]
+                  [summary-msg : String
+                    (cdiag.compiler-diagnostic-message (& summary))]
+                  (and
+                    (cdiag.compiler-diagnostic-budget-summary? (& summary))
+                    (string.contains
+                      (& summary-msg)
+                      "aborting after 2 errors; 1 later declarations were not checked")
+                    (>=
+                      (compiler-semantic-source-index-find-definition
+                        (& index)
+                        prefix-path
+                        "ok_before")
+                      0)
+                    (<
+                      (compiler-semantic-source-index-find-definition
+                        (& index)
+                        prefix-path
+                        "ok_after")
+                      0)))
+                false)]
+            (sem.compiler-semantic-source-index-release! (&mut index))
+            ok)]
+        [_ false])]
+    [reader-path : String "budget_reader.tl"]
+    [reader-source : String "\"unterminated"]
+    [reader-parsed
+      (sem.compiler-check-source-index-parse
+        (& reader-path)
+        (& reader-source)
+        cfgs
+        1)]
+    [reader-ok : bool
+      (match (sem.compiler-check-source-index-in-project
+        (string.copy (& reader-path))
+        reader-source
+        reader-parsed
+        (svec.new)
+        cfgs
+        (& (check_core.CompilerCheckSourceProject.File))
+        check_core.CompilerCheckObserver.Unobserved
+        false
+        1)
+        [(sem.ResultCompilerCheckWithSemanticIndex.Err failure)
+          (not failure.parser-budget-exhausted)]
+        [_ false])]
+    [parse-stop-path : String "budget_parse_stop.tl"]
+    [parse-stop-source : String "(define)\n(define)\n"]
+    [parse-stop-parsed
+      (sem.compiler-check-source-index-parse
+        (& parse-stop-path)
+        (& parse-stop-source)
+        cfgs
+        1)]
+    [parse-stop-ok : bool
+      (match (sem.compiler-check-source-index-in-project
+        (string.copy (& parse-stop-path))
+        parse-stop-source
+        parse-stop-parsed
+        (svec.new)
+        cfgs
+        (& (check_core.CompilerCheckSourceProject.File))
+        check_core.CompilerCheckObserver.Unobserved
+        false
+        1)
+        [(sem.ResultCompilerCheckWithSemanticIndex.Err failure)
+          failure.parser-budget-exhausted]
+        [_ false])]
+    [mixed-path : String "budget_mixed.tl"]
+    [mixed-source : String
+      "(define (bad0) : i64 missing_0)
+(define)
+(define (bad1) : i64 missing_1)
+"]
+    [mixed-parsed
+      (sem.compiler-check-source-index-parse
+        (& mixed-path)
+        (& mixed-source)
+        cfgs
+        2)]
+    [mixed-ok : bool
+      (match (sem.compiler-check-source-index-in-project
+        (string.copy (& mixed-path))
+        mixed-source
+        mixed-parsed
+        (svec.new)
+        cfgs
+        (& (check_core.CompilerCheckSourceProject.File))
+        check_core.CompilerCheckObserver.Unobserved
+        false
+        2)
+        [(sem.ResultCompilerCheckWithSemanticIndex.Partial diag-box index)
+          (let
+            [diags : cdiag.CompilerDiagnosticList (deref diag-box)]
+            [count : i64 (cdiag.compiler-diagnostic-list-count diags)]
+            [ok : bool
+              (if (= count 3)
+                (let
+                  [d0 : cdiag.CompilerDiagnostic
+                    (cdiag.compiler-diagnostic-list-get diags 0)]
+                  [d1 : cdiag.CompilerDiagnostic
+                    (cdiag.compiler-diagnostic-list-get diags 1)]
+                  [d2 : cdiag.CompilerDiagnostic
+                    (cdiag.compiler-diagnostic-list-get diags 2)]
+                  [d2-msg : String (cdiag.compiler-diagnostic-message (& d2))]
+                  (and
+                    (string.eq
+                      (cdiag.compiler-diagnostic-code-or-empty (& d0))
+                      "E0201")
+                    (string.eq
+                      (cdiag.compiler-diagnostic-code-or-empty (& d1))
+                      "E0103")
+                    (cdiag.compiler-diagnostic-budget-summary? (& d2))
+                    (string.contains
+                      (& d2-msg)
+                      "aborting after 2 errors; 1 later declarations were not checked")))
+                false)]
+            (sem.compiler-semantic-source-index-release! (&mut index))
+            ok)]
+        [_ false])]
+    (and prefix-ok reader-ok parse-stop-ok mixed-ok)))
+
 (define (compiler-check-semantic-index-ok?) : bool
   (let
     [base-start : i64 (compiler-semantic-index-smoke-timing-start)]
@@ -4641,7 +4798,10 @@
           0
           1))]
     [partial-start : i64 (compiler-semantic-index-smoke-timing-start)]
-    [partial-ok : bool (compiler-check-semantic-index-partial-ok?)]
+    [partial-ok : bool
+      (and
+        (compiler-check-semantic-index-partial-ok?)
+        (compiler-check-semantic-index-error-budget-ok?))]
     [partial-timing-ok : bool
       (compiler-semantic-index-smoke-timing-record
         "semantic-partial"

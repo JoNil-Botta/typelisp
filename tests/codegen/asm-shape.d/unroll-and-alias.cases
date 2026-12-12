@@ -130,6 +130,7 @@ contains subq $1,
 # copies use the byte tier; the helper has a scalar and a wide arm.
 case copy-call-word
 source tests/integration/copy_call_word.tl
+args --stdlib-root {{root}}/stdlib --stdlib-root {{root}}/src --no-prebuilt-stdlib
 in fn _tl_copy_call_word_copy_words
 count-fixed = 1 call tl_mem_copy8_fwd
 count = 1 ^[[:space:]]+movq %r[a-z0-9]+, -?[0-9]*\(%r[a-z0-9]+,%r[a-z0-9]+,8\)$

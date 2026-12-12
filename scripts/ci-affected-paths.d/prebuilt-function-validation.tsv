@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/cli/public-prebuilt-function-validation.cases	stage2-public-tool-cli-transcripts-4	@corpus	Executable prebuilt projection checks for late SPMD dependencies, symbol collisions and spelling ties.

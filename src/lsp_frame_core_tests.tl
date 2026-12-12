@@ -32,6 +32,7 @@
 (cfg test (import stdlib.byte_buf))
 (cfg test (import compiler_typecheck_api as tc_api))
 (cfg test (import lint_baseline_core as lint_baseline))
+(import cli_option_core as cli_option)
 
 (cfg
   test
@@ -92,11 +93,12 @@
   (lsp.lsp-diagnostic-uris-add (lsp.lsp-diagnostic-uris-empty) uri))
 
 (define (lsp-documents-smoke-add [docs : lsp_document_vec.Vec] [uri : String]) : lsp_document_vec.Vec
-  (lsp.lsp-documents-set
+  (lsp.lsp-documents-set-versioned
     docs
     (owned_view.compiler-owned-shared-view uri)
     (owned_view.compiler-owned-shared-view uri)
     uri
+    -1
     (lsp.lsp-diagnostic-uris-empty)))
 
 (define (lsp-documents-smoke-missing?
@@ -145,30 +147,33 @@
   (let
     [uri : String "file:///cached.tl"]
     [docs : lsp_document_vec.Vec
-      (lsp.lsp-documents-set
+      (lsp.lsp-documents-set-versioned
         (lsp_document_vec.new)
         (owned_view.compiler-owned-shared-view uri)
         "cached.tl"
         "same"
+        -1
         (lsp.lsp-diagnostic-uris-empty))]
     (lsp.lsp-documents-set-check-cache! (&mut docs) uri LspCheckCacheOk)
     (let
       [preserved-docs : lsp_document_vec.Vec
-        (lsp.lsp-documents-set
+        (lsp.lsp-documents-set-versioned
           docs
           (owned_view.compiler-owned-shared-view uri)
           "cached.tl"
           "same"
+          -1
           (lsp.lsp-diagnostic-uris-empty))]
       (if (not (lsp-documents-smoke-check-cache-ok? preserved-docs uri))
         false
         (let
           [invalidated-docs : lsp_document_vec.Vec
-            (lsp.lsp-documents-set
+            (lsp.lsp-documents-set-versioned
               preserved-docs
               (owned_view.compiler-owned-shared-view uri)
               "cached.tl"
               "changed"
+              -1
               (lsp.lsp-diagnostic-uris-empty))]
           (lsp-documents-smoke-check-cache-invalid? invalidated-docs uri))))))
 
@@ -197,11 +202,12 @@
     (set! docs (lsp-documents-smoke-add docs "file:///doc15.tl"))
     (set!
       docs
-      (lsp.lsp-documents-set
+      (lsp.lsp-documents-set-versioned
         docs
         "file:///doc10.tl"
         "doc10.tl"
         "updated"
+        -1
         (lsp-diagnostic-uris-single "diag10")))
     (set! docs (lsp-documents-smoke-add docs "file:///doc16.tl"))
     (and
@@ -3449,7 +3455,8 @@
           (match (sem.compiler-check-source-index-parse
             "lsp-lint-policy.tl"
             source
-            (lsp-test-default-cfgs))
+            (lsp-test-default-cfgs)
+            sem.compiler-semantic-index-parse-error-limit)
             [(Parsed program _)
               (lsp.lsp-lint-syntax
                 "lsp-lint-policy.tl"
@@ -4210,6 +4217,221 @@
           (not (string.contains (& published) "\"code\":\"lint-config\"")))
         (io.panic "a baseline watch did not refresh the lint result")))
     (fs.try-remove-file-if-exists (& baseline-path))
+    (lsp.lsp-server-state-destroy! state)
+    (tc.tc-job-state-retire-owned-storage! job)
+    (lsp.lsp-frame-memory-reset!)
+    (arena.destroy-safe! transport)
+    (lsp.lsp-frame-fresh-session-reset!)))
+
+(test
+  lsp-max-errors-options-and-context-key
+  (let
+    [defaults : cli_option.CliCompileOptions (lsp.lsp-default-compiler-options)]
+    (unless
+      (= defaults.paths.max-errors 100)
+      (io.panic "lsp default max-errors should be 100"))
+    (match (json.parse "{\"maxErrors\":10}")
+      [(OkJson direct-json)
+        (match (lsp.lsp-read-typelisp-options direct-json (& defaults))
+          [(Ok direct-opts warning)
+            (unless
+              (and
+                (= direct-opts.paths.max-errors 10)
+                (string.eq (& warning) "")
+                (not
+                  (lsp.lsp-compiler-options-equal? (& defaults) (& direct-opts))))
+              (io.panic "direct maxErrors: 10 should update options cleanly"))
+            (let
+              [ws-a : lvf.LspWorkspaceIndex
+                (lvf.LspWorkspaceIndex
+                  (lsp.lsp-workspace-roots-new)
+                  (lsp.lsp-workspace-sources-new)
+                  (cli_option.clone-cli-compile-options (& defaults)))]
+              [ws-b : lvf.LspWorkspaceIndex
+                (lvf.LspWorkspaceIndex
+                  (lsp.lsp-workspace-roots-new)
+                  (lsp.lsp-workspace-sources-new)
+                  (cli_option.clone-cli-compile-options (& direct-opts)))]
+              [roots : lsp_svec.Vec (lsp_svec.new)]
+              (when
+                (string.eq
+                  (lsp.lsp-workspace-semantic-context-key (& ws-a) (& roots))
+                  (lsp.lsp-workspace-semantic-context-key (& ws-b) (& roots)))
+                (io.panic
+                  "workspace semantic context key must distinguish max-errors")))]
+          [(Err _) (io.panic "valid maxErrors must not fail")])]
+      [(ErrJson _) (io.panic "valid json failed to parse")])
+    (match (json.parse "{\"typelisp\":{\"maxErrors\":25}}")
+      [(OkJson nested-json)
+        (match (lsp.lsp-read-typelisp-options nested-json (& defaults))
+          [(Ok nested-opts warning)
+            (unless
+              (and
+                (= nested-opts.paths.max-errors 25)
+                (string.eq (& warning) ""))
+              (io.panic "nested typelisp.maxErrors should update options"))]
+          [(Err _) (io.panic "valid nested maxErrors must not fail")])]
+      [(ErrJson _) (io.panic "valid nested json failed to parse")])
+    (let
+      [invalid-inputs : (Array String 7)
+        (array
+          "{\"maxErrors\":0}"
+          "{\"maxErrors\":-5}"
+          "{\"maxErrors\":1000001}"
+          "{\"maxErrors\":1.5}"
+          "{\"maxErrors\":\"10\"}"
+          "{\"maxErrors\":true}"
+          "{\"maxErrors\":null}")]
+      (for [index (iterator.range 0 7)]
+        (match (json.parse (& (array-ref invalid-inputs index)))
+          [(OkJson bad-json)
+            (match (lsp.lsp-read-typelisp-options bad-json (& defaults))
+              [(Ok kept warning)
+                (unless
+                  (and
+                    (= kept.paths.max-errors 100)
+                    (not (string.eq (& warning) ""))
+                    (lsp.lsp-compiler-options-equal? (& defaults) (& kept)))
+                  (io.panic "invalid maxErrors must be ignored with a warning"))]
+              [(Err _) (io.panic "invalid maxErrors must never return Err")])]
+          [(ErrJson _) (io.panic "invalid maxErrors fixture json failed")])))))
+
+(test
+  lsp-uncached-check-and-get-type-enforce-error-budget
+  (compiler_load.compiler-load-session-cache-disable-for-test!)
+  (lsp.lsp-frame-session-cache-enable!)
+  (let
+    [root : String "target/lsp_uncached_check_budget"]
+    [file-path : String "target/lsp_uncached_check_budget/main.tl"]
+    [transport : arena.Arena (arena.make)]
+    [job : tc.TcJobState (tc.tc-job-state-new)]
+    [_setup : unit
+      (begin
+        (match (fs.try-mkdir-if-missing (& root))
+          [(OkIoUnit) unit]
+          [(ErrIoUnit _) unit])
+        (io.write-file
+          (& file-path)
+          (byte_buf.str-as-bytes
+            "(define (f0) : i64 missing_0)\n(define (f1) : i64 missing_1)\n(define (f2) : i64 missing_2)\n(define (f3) : i64 missing_3)\n(define (f4) : i64 missing_4)\n")))]
+    [uri : String
+      (lsp.lsp-resolved-path-to-file-uri
+        (lsp.lsp-normalized-absolute-path (& file-path)))]
+    [state : lvf.LspServerState (lsp.lsp-server-state-new)]
+    (set! state.workspace.options.paths.max-errors 2)
+    (set!
+      state
+      (lsp-test-deliver
+        state
+        (lsp.lsp-json-obj
+          "jsonrpc"
+          (JsonString "2.0")
+          "id"
+          (lsp.lsp-json-number 1)
+          "method"
+          (JsonString "tl/check")
+          "params"
+          (lsp.lsp-json-obj "uri" (JsonString (string.copy (& uri)))))
+        transport
+        job))
+    (let
+      [response : String (lsp.lsp-frame-memory-copy-stdout)]
+      [unchecked : i64
+        (cdiag.compiler-error-budget-unchecked
+          (tc.tc-job-state-error-budget (tc.tc-serial-job-state)))]
+      (unless
+        (and
+          (string.contains (& response) "\"success\":false")
+          (string.contains (& response) "missing_0"))
+        (io.panic "uncached tl/check must report the first error"))
+      (unless
+        (= unchecked 3)
+        (io.panic
+          "uncached tl/check must trip max-errors budget with 3 unchecked declarations")))
+    (set!
+      state
+      (lsp-test-deliver
+        state
+        (lsp-test-document-event
+          "textDocument/didOpen"
+          (& uri)
+          "(define (f0) : i64 missing_0)\n(define (f1) : i64 missing_1)\n(define (f2) : i64 missing_2)\n(define (f3) : i64 missing_3)\n(define (f4) : i64 missing_4)\n"
+          1)
+        transport
+        job))
+    (cdiag.compiler-error-budget-begin! (tc.tc-job-state-error-budget job) -1)
+    (set!
+      state
+      (lsp-test-deliver
+        state
+        (lsp.lsp-json-obj
+          "jsonrpc"
+          (JsonString "2.0")
+          "id"
+          (lsp.lsp-json-number 2)
+          "method"
+          (JsonString "tl/getType")
+          "params"
+          (lsp.lsp-json-obj
+            "textDocument"
+            (lsp.lsp-json-obj "uri" (JsonString (string.copy (& uri))))
+            "position"
+            (lsp.lsp-json-obj
+              "line"
+              (lsp.lsp-json-number 0)
+              "character"
+              (lsp.lsp-json-number 0))))
+        transport
+        job))
+    (let
+      [unchecked : i64
+        (cdiag.compiler-error-budget-unchecked
+          (tc.tc-job-state-error-budget job))]
+      (unless
+        (= unchecked 3)
+        (io.panic
+          "tl/getType must trip max-errors budget with 3 unchecked declarations")))
+    (cdiag.compiler-error-budget-begin! (tc.tc-job-state-error-budget job) -1)
+    (set!
+      state
+      (lsp-test-deliver
+        state
+        (lsp.lsp-json-obj
+          "jsonrpc"
+          (JsonString "2.0")
+          "id"
+          (lsp.lsp-json-number 3)
+          "method"
+          (JsonString "textDocument/inlayHint")
+          "params"
+          (lsp.lsp-json-obj
+            "textDocument"
+            (lsp.lsp-json-obj "uri" (JsonString (string.copy (& uri))))
+            "range"
+            (lsp.lsp-json-obj
+              "start"
+              (lsp.lsp-json-obj
+                "line"
+                (lsp.lsp-json-number 0)
+                "character"
+                (lsp.lsp-json-number 0))
+              "end"
+              (lsp.lsp-json-obj
+                "line"
+                (lsp.lsp-json-number 5)
+                "character"
+                (lsp.lsp-json-number 0)))))
+        transport
+        job))
+    (let
+      [unchecked : i64
+        (cdiag.compiler-error-budget-unchecked
+          (tc.tc-job-state-error-budget job))]
+      (unless
+        (= unchecked 3)
+        (io.panic
+          "textDocument/inlayHint must trip max-errors budget with 3 unchecked declarations")))
+    (fs.try-remove-file-if-exists (& file-path))
     (lsp.lsp-server-state-destroy! state)
     (tc.tc-job-state-retire-owned-storage! job)
     (lsp.lsp-frame-memory-reset!)

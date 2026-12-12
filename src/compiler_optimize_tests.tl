@@ -19534,6 +19534,179 @@
     (compiler-optimize-inline-literal-dense-scan-self-test)
     "dense literal scans preserve all definition/literal counters, order, and retained inputs across linked, dense, and mixed block storage"))
 
+(test
+  inline-short-length-guard
+  (let
+    [base : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    [params (irt.params "count=%0:i64, text=%1:(& a str)")]
+    [guard
+      (irt.instrs
+        "%2 = gep %1, 1 : i64
+                        %3 = load %2 : i64
+                        %4 = mov %3 : i64
+                        %5 = eq %4, %0 : i64
+                        %6 = not %5 : bool
+                        branch %6, miss, scan")]
+    [short : ir.CompilerIrValue (StrDesc (ir.compiler-ir-payload "å🙂x"))]
+    [long : ir.CompilerIrValue (StrDesc (ir.compiler-ir-payload "🙂🙂"))]
+    (opt.opt-inline-checked-record-literals!
+      (& (ir.compiler-ir-call-args-two (I64 7) short)))
+    (test.assert-true
+      (opt.opt-inline-short-length-guard? base (& params) (& guard))
+      "the copied length is tested through a negated comparison")
+    (test.assert-true
+      (not
+        (opt.opt-inline-short-length-guard?
+          base
+          (& params)
+          (&
+            (irt.instrs
+              "%2 = gep %1, 1 : i64
+                        %3 = load %2 : i64
+                        %4 = eq %3, 0 : i64
+                        %5 = ne %0, 0 : i64
+                        branch %5, scan, miss"))))
+      "a dead length comparison earns no credit")
+    (test.assert-true
+      (not
+        (opt.opt-inline-short-length-guard?
+          base
+          (& params)
+          (&
+            (irt.instrs
+              "%2 = gep %1, 0 : i64
+                        %3 = load %2 : i64
+                        %4 = eq %3, 0 : i64
+                        branch %4, scan, miss"))))
+      "descriptor data is not the length")
+    (for [signature
+      (array
+        "n=%0:i64, t=%1:(&mut a str)"
+        "n=%0:i64, t=%1:(& a bytes)"
+        "n=%0:i64, t=%9:(& a str)"
+        "n=%0:i64")]
+      (test.assert-true
+        (not
+          (opt.opt-inline-short-length-guard?
+            base
+            (& (irt.params signature))
+            (& guard)))
+        "only a resolved shared str parameter in the same slot qualifies"))
+    (opt.opt-inline-checked-record-literals!
+      (& (ir.compiler-ir-call-args-two short long)))
+    (test.assert-true
+      (not (opt.opt-inline-short-length-guard? base (& params) (& guard)))
+      "an unrelated short literal cannot qualify a full word of UTF-8 bytes")
+    (opt.opt-inline-checked-record-literals!
+      (&
+        (ir.compiler-ir-call-args-two
+          (I64 7)
+          (String (ir.compiler-ir-payload "x")))))
+    (test.assert-true
+      (not (opt.opt-inline-short-length-guard? base (& params) (& guard)))
+      "literal data alone provides no descriptor length")
+    (opt.opt-inline-checked-record-literals! (& (ir.CompilerIrCallArgs.Nil)))))
+
+(test
+  inline-short-predicate-copy-budget
+  (let
+    [refs : opt.OptInlineRefs (opt.OptInlineRefs 0 0 0 0 0)]
+    [blocks : i64 (opt.opt-inline-cost-block-fuel)]
+    [cap : i64 (/ (opt.opt-inline-static-max-caller-blocks true) blocks)]
+    (for [i (iterator.range 0 (+ cap 2))]
+      (opt.opt-inline-census-note-ref! (&mut refs) 0 0))
+    (opt.opt-inline-census-note-ref! (&mut refs) 1 0)
+    (test.assert-i64-eq refs.total (+ cap 3) "the full census is preserved")
+    (test.assert-i64-eq refs.peak (+ cap 2) "the largest caller group survives")
+    (test.assert-i64-eq
+      (opt.opt-inline-predicate-copies (& refs) blocks)
+      (+ cap 1)
+      "only the busiest caller's excess is discounted")))
+
+(test
+  inline-short-predicate-high-fanout
+  ;; A cheaper second group would move ahead of the entire first group
+  ;; during ranking, before the per-caller selection limits take effect.
+  (let
+    [refs : opt.OptInlineRefs (opt.OptInlineRefs 4096 4096 0 4096 4096)]
+    [sizes : (Array i64 2) (array 48 32)]
+    (for [instrs sizes]
+      (let
+        [summary (opt-inline-large-test-summary 0 instrs 8 0 false)]
+        [credit (opt.opt-inline-literal-credit-limit instrs)]
+        [copies
+          (opt.opt-inline-predicate-copies (& refs) (+ summary.block-count 1))]
+        (test.assert-true
+          (not
+            (opt.opt-inline-static-site-budget-ok?
+              (& summary)
+              copies
+              0
+              64
+              credit
+              (- instrs credit)))
+          "a high-fanout predicate must fail the copy budget before ranking")
+        (test.assert-i64-eq copies refs.total "charge every reference")))))
+
+(test
+  inline-short-predicate-caller-budget
+  (let
+    [base (ast.ast-node-pool-reader-type-segment-bases)]
+    [callee
+      (irt.func
+        "function @fits(text=%0:(& a str), n=%1:i64) -> bool vars 8 {
+         entry:
+           %2 = gep %0, 1 : i64
+           %3 = load %2 : i64
+           %4 = eq %3, %1 : i64
+           branch %4, scan, miss
+         scan:
+           %5 = phi [%1, entry], [%6, scan] : i64
+           %6 = sub %5, 1 : i64
+           %7 = gt %6, 0 : i64
+           branch %7, scan, done
+         miss:
+           return false
+         done:
+           return true
+         }")]
+    [summary (opt.opt-inline-callee-summary-compute (& callee) false 0)]
+    [small (irt.blocks "entry:\n%1 = call fits(%0, 3) : bool\nreturn %1")]
+    [buf (byte_buf.append-string (byte_buf.new) "entry:\n")]
+    (opt.opt-inline-checked-record-literals!
+      (&
+        (ir.compiler-ir-call-args-two
+          (StrDesc (ir.compiler-ir-payload "tag"))
+          (I64 3))))
+    (opt-inline-pos-install! (& small))
+    (test.assert-true
+      (opt.opt-inline-short-predicate? base (& callee) (& summary))
+      "a small caller can specialize a length-guarded loop")
+    ;; Each group fits separately. Together they exceed the ranking bound.
+    (for [i (iterator.range 0 (+ (opt.opt-inline-checked-max-body) 1))]
+      (let
+        [id (string.int->string (+ i 1))]
+        (set!
+          buf
+          (byte_buf.append-string
+            buf
+            (str_cat.str-cat
+              "%"
+              (string.copy (& id))
+              " = call group"
+              id
+              "(%0, 3) : bool\n")))))
+    (let
+      [large
+        (irt.blocks
+          (byte_buf.to-string (byte_buf.append-string buf "return %1")))]
+      (opt-inline-pos-install! (& large))
+      (test.assert-true
+        (not (opt.opt-inline-short-predicate? base (& callee) (& summary)))
+        "many small groups cannot flood candidate ranking")
+      (opt.opt-inline-caller-walk-unpublish!))
+    (opt.opt-inline-checked-record-literals! (& (ir.CompilerIrCallArgs.Nil)))))
+
 ;; --- INL-18: literal-argument specialization --------------------------------
 ;;
 ;; A FORWARDER: a body whose every exit is a direct tail call and which carries
@@ -70183,24 +70356,33 @@ done:
       (set! index (+ index 1)))
     found))
 
-(define (opt-sl-test-unpublish) : i64
-  ;; A later scan can overwrite a String flag without overwriting its text.
-  (opt.opt-inline-checked-literal-string-set! 0 "old")
-  (opt.opt-inline-checked-literal-string-set! 1 "integer")
-  (opt.opt-inline-checked-literal-set! 1 7)
-  (opt.opt-inline-checked-literal-string-set! 31 "last")
-  (opt.opt-inline-checked-literal-scan-set! 0 0 0)
-  (opt.opt-inline-checked-literal-scan-blocks! (& (opt-sl-test-blocks)) 23)
-  (opt.opt-inline-checked-unpublish-strings!)
-  (if (and
-    (string.eq (array-ref opt.opt-inline-checked-current-literal-strings 0) "")
-    (string.eq (array-ref opt.opt-inline-checked-current-literal-strings 1) "")
-    (string.eq (array-ref opt.opt-inline-checked-current-literal-strings 31) "")
-    (string.eq (array-ref opt.opt-inline-checked-literal-scan-string 0) "")
-    (= (array-ref opt.opt-inline-checked-current-literals 62) 0)
-    (= (array-ref opt.opt-inline-checked-current-literals 2) 1))
-    42
-    160))
+(define (opt-sl-test-literal-reset) : i64
+  ;; Only scalar tags survive a scan. Cover the last slot and an integer
+  ;; overwriting a short descriptor, then record a shorter argument list.
+  (let
+    [short : ir.CompilerIrValue (StrDesc (ir.compiler-ir-payload "å🙂"))]
+    [slots : (__tl_dyn-array ir.CompilerIrValue)
+      (__tl_make-array ir.CompilerIrValue 32)]
+    (for [i (iterator.range 0 32)]
+      (set! (array-ref slots i) short))
+    (opt.opt-inline-checked-record-literals!
+      (& (ir.CompilerIrCallArgs.Array slots)))
+    (unless
+      (and
+        (= (opt.opt-inline-checked-literal-count-now) 32)
+        (= (array-ref opt.opt-inline-checked-current-literals 31) 3))
+      (return 160))
+    (opt.opt-inline-checked-literal-scan-set! 0 0 0)
+    (opt.opt-inline-checked-literal-scan-blocks! (& (opt-sl-test-blocks)) 23)
+    (opt.opt-inline-checked-record-literals!
+      (& (ir.compiler-ir-call-args-two (Bool true) (I64 7))))
+    (if (and
+      (= (array-ref opt.opt-inline-checked-literal-scan 1) 2)
+      (= (array-ref opt.opt-inline-checked-current-literals 0) 0)
+      (= (array-ref opt.opt-inline-checked-current-literals 1) 1)
+      (= (array-ref opt.opt-inline-checked-current-literals 31) 0))
+      42
+      161)))
 
 (define (compiler-optimize-string-literal-length-self-test) : i64
   (let
@@ -70230,7 +70412,7 @@ done:
       [(not (= (opt-sl-test-folded (& rewritten) 31) -1)) 130]
       [(not (= (opt-sl-test-folded (& rewritten) 34) -1)) 140]
       [(not (= (opt-sl-test-folded (& rewritten) 37) -1)) 150]
-      [else (opt-sl-test-unpublish)])))
+      [else (opt-sl-test-literal-reset)])))
 
 (defstruct OptSlDataCase
   (label String)

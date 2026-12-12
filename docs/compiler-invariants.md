@@ -1966,12 +1966,15 @@ has no input arena and reads the tiny-leaf stage's arena in place.
 The checked inliner's literal-argument scan borrows dense block storage directly.
 It visits blocks and instructions in forward order without building
 copies. Its result includes every matching definition and the last integer
-or string literal, even after a duplicate makes specialization ineligible. String
-literal flags select parallel text lanes; adopting a site copies its text, and
-unpublishing a caller clears those lanes before its scratch phase is rewound.
-Keep traversal
-separate from that admission decision; stopping the scan early changes its
-recorded result. This read-only path does not change block ownership.
+or string literal kind, even after a duplicate makes specialization ineligible.
+Each site records scalar tags only. A static string descriptor shorter than one
+word has a distinct tag used to price a length comparison in a predicate's
+entry branch. No literal text or payload handle escapes the scan. This price
+applies only when the current caller fits the checked body limit, which bounds
+the number of sites across all callees before ranking. If the busiest caller
+exceeds the site limit for a predicate, every reference counts toward its copy
+budget. The caller still pays the raw block and variable charges for the full
+body. Only the ordinary optimizer can remove comparisons or loads after inlining.
 
 Level 2 can rematerialize a single-definition, unescaped global capture within
 its block while the global still has the captured value. A direct store,

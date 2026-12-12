@@ -1,8 +1,6 @@
 ;# Certificate authentication for the full TLS 1.3 client.
-(import stdlib.asn1_der as der)
 (import stdlib.byte_buf as buf)
-(import stdlib.crypto_p256 as p256)
-(import stdlib.crypto_p256_ecdsa as ecdsa)
+(import stdlib.crypto_ecdsa as ecdsa)
 (import stdlib.crypto_rsa_core as rsa)
 (import stdlib.crypto_rsa_verify as rsa_verify)
 (import stdlib.net.tls_transcript as transcript)
@@ -20,7 +18,7 @@
 ;: Public signing key selected by the authenticated SPKI.
 (defenum PublicKey
   (RsaEncryption rsa.RsaPublicKey)
-  (Secp256r1 p256.P256PublicPoint))
+  (Ecdsa ecdsa.PublicKey))
 
 ;: Only this verifier may bind a signing key to a validated reference.
 (defstruct VerifiedLeaf
@@ -30,11 +28,14 @@
 
 ;: Why a chain was rejected, without certificate or key bytes. Validity
 ;: windows, signatures and policy failures keep the path error category.
+;: `UnsupportedAlgorithm` is a chain signature this client cannot check, and
+;: `UnsupportedKey` a leaf key it cannot: neither says the peer is untrusted.
 (defenum Rejection
   (NoRejection)
   (MalformedChain)
   (UntrustedChain)
   (PathRejected path.Category)
+  (UnsupportedAlgorithm)
   (IdentityMismatch)
   (UnsupportedKey)
   (InvalidPolicy))
@@ -89,10 +90,12 @@
     [(path.UnsupportedAlgorithm) wire.alert-unsupported-certificate]
     [_ wire.alert-bad-certificate]))
 
-;: Report path failures as an untrusted chain or by error category.
+;: Report path failures as an untrusted chain, an algorithm this client does
+;: not implement, or by error category.
 (define (path-rejection [error : (& path.Error)]) : Rejection
   (match (& error.reason)
     [(path.NoTrustedIssuer) (UntrustedChain)]
+    [(path.UnsupportedAlgorithm) (UnsupportedAlgorithm)]
     [_ (PathRejected (path.category (& error.reason)))]))
 
 ;: The server Certificate must have an empty request context. This client
@@ -164,12 +167,16 @@
           [(x509.ServiceIdentityErr _)
             (Rejected wire.alert-bad-certificate (IdentityMismatch))]
           [(x509.ServiceIdentityMatch reference-index san-index)
-            (let
-              [input : (& items bytes) (path.der-bytes leaf)]
-              [algorithm : x509.Algorithm leaf.public-key-algorithm]
-              [oid (der.Range algorithm.oid.start algorithm.oid.length)]
-              (cond
-                [(x509.oid-is? input oid (path.rsa-encryption-oid))
+            (match (path.ec-key leaf)
+              [(path.EcKeyOk key)
+                (Verified (VerifiedLeaf (Ecdsa key) reference-index san-index))]
+              [(path.EcKeyInvalid)
+                (Rejected wire.alert-bad-certificate (MalformedChain))]
+              [(path.EcKeyUnsupportedCurve)
+                (Rejected wire.alert-unsupported-certificate (UnsupportedKey))]
+              [(path.EcKeyOtherAlgorithm)
+                (if (not (path.rsa-encryption-key? leaf))
+                  (Rejected wire.alert-unsupported-certificate (UnsupportedKey))
                   (match (path.rsa-key leaf)
                     [(rsa.OkRsaPublicKey key)
                       (Verified
@@ -177,25 +184,47 @@
                           (RsaEncryption key)
                           reference-index
                           san-index))]
-                    [_ (Rejected wire.alert-bad-certificate (MalformedChain))])]
-                [(and
-                    (x509.oid-is? input oid (path.ec-public-key-oid))
-                    (x509.oid-is?
-                      input
-                      (der.Range
-                        algorithm.parameters.start
-                        algorithm.parameters.length)
-                      "06082a8648ce3d030107"))
-                  (match (p256.public-point-parse
-                    (x509.view
-                      leaf
-                      (der.Range leaf.public-key.start leaf.public-key.length)))
-                    [(p256.OkP256PublicPoint key)
-                      (Verified
-                        (VerifiedLeaf (Secp256r1 key) reference-index san-index))]
-                    [_ (Rejected wire.alert-bad-certificate (MalformedChain))])]
-                [else
-                  (Rejected wire.alert-unsupported-certificate (UnsupportedKey))]))])))))
+                    [_ (Rejected wire.alert-bad-certificate (MalformedChain))]))])])))))
+
+;: Verify `signature` under the TLS 1.3 scheme `algorithm`, which must be one
+;: the ClientHello offers for this key: a TLS 1.3 ECDSA scheme fixes the curve
+;: together with the hash. Return zero or the fatal alert description.
+(define (signature-alert
+  [key : (& PublicKey)]
+  [algorithm : i64]
+  [message : (& bytes)]
+  [signature : (& bytes)]) : i64
+  (let
+    [valid? : bool
+      (match key
+        [(RsaEncryption public)
+          (let
+            [hash
+              (cond
+                [(= algorithm wire.rsa-pss-rsae-sha256) (rsa_verify.RsaSha256)]
+                [(= algorithm wire.rsa-pss-rsae-sha384) (rsa_verify.RsaSha384)]
+                [else (return wire.alert-illegal-parameter)])]
+            (match (rsa_verify.verify-pss (& hash) public message signature)
+              [(rsa_verify.RsaVerifyOk) true]
+              [_ false]))]
+        [(Ecdsa public)
+          (let
+            [hash
+              (match (ecdsa.key-curve public)
+                [(ecdsa.Secp256r1)
+                  (if (= algorithm wire.ecdsa-secp256r1-sha256)
+                    (ecdsa.EcdsaSha256)
+                    (return wire.alert-illegal-parameter))]
+                [(ecdsa.Secp384r1)
+                  (if (= algorithm wire.ecdsa-secp384r1-sha384)
+                    (ecdsa.EcdsaSha384)
+                    (return wire.alert-illegal-parameter))])]
+            (match (ecdsa.verify public hash message signature)
+              [(ecdsa.EcdsaValid) true]
+              [_ false]))])]
+    (if valid?
+      0
+      wire.alert-decrypt-error)))
 
 ;: Verify the server signature over the RFC 9846 role-specific transcript.
 ;: Return zero on success or the fatal alert description.
@@ -229,22 +258,8 @@
             (set!
               message
               (buf.append-bytes message (__tl_bytes-view digest.octets 0 32)))
-            (match (& leaf.key)
-              [(RsaEncryption key)
-                (if (= cv.algorithm 0x0804)
-                  (match (rsa_verify.verify-pss-sha256
-                    key
-                    (buf.as-bytes (& message))
-                    (buf.as-bytes (& cv.signature)))
-                    [(rsa_verify.RsaVerifyOk) 0]
-                    [_ wire.alert-decrypt-error])
-                  wire.alert-illegal-parameter)]
-              [(Secp256r1 point)
-                (if (= cv.algorithm 0x0403)
-                  (match (ecdsa.verify-sha256
-                    point
-                    (buf.as-bytes (& message))
-                    (buf.as-bytes (& cv.signature)))
-                    [(ecdsa.P256EcdsaValid) 0]
-                    [_ wire.alert-decrypt-error])
-                  wire.alert-illegal-parameter)]))])]))
+            (signature-alert
+              (& leaf.key)
+              cv.algorithm
+              (buf.as-bytes (& message))
+              (buf.as-bytes (& cv.signature))))])]))

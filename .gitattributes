@@ -95,6 +95,8 @@ scripts/typelisp-source-lint-baseline.d/** text eol=lf
 stdlib/tests/fixtures/x509_path/** text eol=lf
 # X.509 hex fixtures are decoded in byte pairs from include-str data.
 stdlib/tests/fixtures/x509/*.hex.in text eol=lf
+# CAVP SigVer rows end with a hex field delimited by LF.
+stdlib/tests/fixtures/ecdsa/cavp-sigver.in text eol=lf
 # COFF object and library fixtures are exact byte oracles; their golden
 # linker_coff_object_reader_test_dump projections are compared byte for byte.
 src/tests/fixtures/coff_object_amd64/*.bin binary

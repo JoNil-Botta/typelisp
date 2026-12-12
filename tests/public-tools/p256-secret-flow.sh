@@ -11,7 +11,7 @@ case $target in
     *) exit 2 ;;
 esac
 kernel=_tl_stdlib_crypto_p256_secret_stdlib_crypto_p256_secret_
-public=_tl_stdlib_crypto_p256_stdlib_crypto_p256_p256_
+public=_tl_stdlib_crypto_p256_stdlib_crypto_p256_
 secret=_tl_stdlib_crypto_secret_stdlib_crypto_secret_
 probe=$dir/p256-flow
 # Keep direct instructions, local labels and group-entry argument marshalling.
@@ -19,15 +19,13 @@ probe=$dir/p256-flow
 awk -v k="$kernel" -v p="$public" -v s="$secret" '
     /^\.globl / {
         n=$2
-        data=(index(n,p)==1 && substr(n,length(p)+1) ~ /^(field_one|b|gx|gy)_limbs$/)
         code=(index(n,k)==1 && substr(n,length(k)+1) ~ /^(canonical_question|(reduce|add|sub|mul|exchange|ladder|complete_add|complete_double|invert_z|multiply)_bang)$/ ||
+              index(n,p)==1 && substr(n,length(p)+1) ~ /^(point_generator|order_modulus|(field|field_one|b|gx|gy)_limbs)$/ ||
               index(n,s)==1 && substr(n,length(s)+1) ~ /^(nonzero_mask|mask|select)_u64$/)
-        if (data) print ".data"
         if (code) print ".text"
         next
     }
-    /^\.section |^\.L_tl_seh_end_/ { data=code=0 }
-    data { print; next }
+    /^\.section |^\.L_tl_seh_end_/ { code=0 }
     code && /^    \./ && !/^    \.local / { next }
     code && /^    call tl_abort_thunk\./ {print "    ud2"; next}
     code {print}
@@ -35,10 +33,6 @@ awk -v k="$kernel" -v p="$public" -v s="$secret" '
 cat >> "$probe.s" <<EOF_ASM
 .data
 .balign 8
-${public}field_modulus:
-    .long 0xffffffff,0xffffffff,0xffffffff,0,0,0,1,0xffffffff
-${public}order_modulus:
-    .long 0xfc632551,0xf3b9cac2,0xa7179e84,0xbce6faad,0xffffffff,0xffffffff,0,0xffffffff
 scalar: .zero 31
         .byte 1
 # Valgrind memcheck.h MAKE_MEM_UNDEFINED and MAKE_MEM_DEFINED requests.
@@ -85,13 +79,8 @@ answer: .zero 1
 .globl _start
 _start:
     subq \$32,%rsp
-    leaq point(%rip),%rdi
-    movq ${public}gx_limbs(%rip),%rsi
-    movl \$8,%ecx
-    rep movsl
-    movq ${public}gy_limbs(%rip),%rsi
-    movl \$8,%ecx
-    rep movsl
+    leaq point(%rip),$first
+    call ${public}point_generator
     request mark
     leaq scalar(%rip),$first
     call ${kernel}canonical_question

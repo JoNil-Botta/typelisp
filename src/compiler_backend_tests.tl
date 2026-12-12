@@ -56547,10 +56547,61 @@ entry:
           fn-ty))
       (ir.CompilerIrReturnStorageAuthority.None))))
 
+(define (compiler-backend-test-shared-non-export-archive-program) : ir.CompilerIrProgram
+  (let
+    [fn-ty : ast.AstType (compiler-backend-test-i64-fn-type)]
+    (Program
+      (ir.compiler-ir-global-seq-empty)
+      (ir.compiler-ir-function-seq1 (& (compiler-backend-test-main-function)))
+      (ir.compiler-ir-extern-seq2
+        (compiler-backend-test-extern-row
+          "stdlib.crypto_secret/close-fixed"
+          (ast.AstExternAbi.TypeLisp)
+          "_tl_stdlib_crypto_secret_stdlib_crypto_secret_close_fixed"
+          false
+          fn-ty)
+        (compiler-backend-test-extern-row
+          "stdlib.crypto_secret/close-fixed-cleanup"
+          (ast.AstExternAbi.TypeLisp)
+          "_tl_stdlib_crypto_secret_stdlib_crypto_secret_close_fixed"
+          false
+          fn-ty))
+      (ir.CompilerIrReturnStorageAuthority.None))))
+
+(define (compiler-backend-test-c-abi-alias-ok-program) : ir.CompilerIrProgram
+  (let
+    [fn-ty : ast.AstType (compiler-backend-test-i64-fn-type)]
+    (Program
+      (ir.compiler-ir-global-seq-empty)
+      (ir.compiler-ir-function-seq1 (& (compiler-backend-test-main-function)))
+      (ir.compiler-ir-extern-seq2
+        (compiler-backend-test-extern-row
+          "c_alias_a"
+          (ast.AstExternAbi.C)
+          "shared_c_extern"
+          false
+          fn-ty)
+        (compiler-backend-test-extern-row
+          "c_alias_b"
+          (ast.AstExternAbi.C)
+          "shared_c_extern"
+          false
+          fn-ty))
+      (ir.CompilerIrReturnStorageAuthority.None))))
+
 (test
   compiler-backend-archive-extern-symbol-ownership
   (cbi.compiler-builtin-reset!)
   (cbi.compiler-builtin-initialize-for-parse!)
+  (test.assert-true
+    (and
+      (cabi.compiler-abi-c-export-body-symbol? "tl_oob_abort$typelisp")
+      (not (cabi.compiler-abi-c-export-body-symbol? "$typelisp"))
+      (not
+        (cabi.compiler-abi-c-export-body-symbol?
+          "_tl_stdlib_crypto_secret_stdlib_crypto_secret_close_fixed"))
+      (not (cabi.compiler-abi-c-export-body-symbol? "entry$typelisp_more")))
+    "compiler-abi-c-export-body-symbol? matches non-empty $typelisp export body symbols only")
   (test.assert-true
     (compiler-backend-test-native-symbol-error-contains?
       (backend.compiler-backend-emit-program-for-target
@@ -56571,14 +56622,28 @@ entry:
         (compiler-backend-test-dup-archive-program)
         (be_state.CompilerBackendTarget.Linux))
       "backend: duplicate extern symbol dup_pkg_sym")
-    "Linux rejects distinct TypeLisp-ABI archive externs sharing a resolved link symbol")
+    "Linux rejects distinct TypeLisp-ABI archive externs sharing a resolved $typelisp link symbol")
   (test.assert-true
     (compiler-backend-test-native-symbol-error-contains?
       (backend.compiler-backend-emit-program-for-target
         (compiler-backend-test-dup-archive-program)
         (be_state.CompilerBackendTarget.Windows))
       "backend: duplicate extern symbol dup_pkg_sym$typelisp")
-    "Windows rejects distinct TypeLisp-ABI archive externs sharing a resolved link symbol")
+    "Windows rejects distinct TypeLisp-ABI archive externs sharing a resolved $typelisp link symbol")
+  (test.assert-true
+    (match (backend.compiler-backend-emit-program-for-target
+      (compiler-backend-test-shared-non-export-archive-program)
+      (be_state.CompilerBackendTarget.Linux))
+      [(Ok _) true]
+      [(Err _) false])
+    "Linux allows distinct TypeLisp-ABI externs sharing a non-$typelisp module-qualified archive symbol")
+  (test.assert-true
+    (match (backend.compiler-backend-emit-program-for-target
+      (compiler-backend-test-shared-non-export-archive-program)
+      (be_state.CompilerBackendTarget.Windows))
+      [(Ok _) true]
+      [(Err _) false])
+    "Windows allows distinct TypeLisp-ABI externs sharing a non-$typelisp module-qualified archive symbol")
   (test.assert-true
     (match (backend.compiler-backend-emit-program-for-target
       (compiler-backend-test-same-archive-program)
@@ -56607,6 +56672,20 @@ entry:
       [(Ok _) true]
       [(Err _) false])
     "Windows preserves C-ABI externs and data-extern C-export address takes")
+  (test.assert-true
+    (match (backend.compiler-backend-emit-program-for-target
+      (compiler-backend-test-c-abi-alias-ok-program)
+      (be_state.CompilerBackendTarget.Linux))
+      [(Ok _) true]
+      [(Err _) false])
+    "Linux preserves distinct C-ABI extern aliases sharing a link symbol")
+  (test.assert-true
+    (match (backend.compiler-backend-emit-program-for-target
+      (compiler-backend-test-c-abi-alias-ok-program)
+      (be_state.CompilerBackendTarget.Windows))
+      [(Ok _) true]
+      [(Err _) false])
+    "Windows preserves distinct C-ABI extern aliases sharing a link symbol")
   (test.assert-true
     (compiler-backend-export-symbol-fixed-fault-ok?)
     "standalone fixed-fault export-symbol test stays valid")

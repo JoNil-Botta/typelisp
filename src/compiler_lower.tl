@@ -76855,18 +76855,23 @@
             [(LowerDeferredHydratedKind.Extern)
               (when
                 (>= item.symbol-id 0)
-                (if (< first-mod 0)
-                  (set! first-mod item.module-id)
+                (let
+                  [sym-text : String
+                    (ir.compiler-ir-symbol-text item.symbol-id)]
                   (when
-                    (!= item.module-id first-mod)
-                    (set! multi-mod? true)
-                    (break))))]
+                    (cabi.compiler-abi-c-export-body-symbol? (& sym-text))
+                    (if (< first-mod 0)
+                      (set! first-mod item.module-id)
+                      (when
+                        (!= item.module-id first-mod)
+                        (set! multi-mod? true)
+                        (break))))))]
             [_ unit])))
       (when
         multi-mod?
         (let
           [extern-owners : lower_i64_i64_map.Map
-            (lower_i64_i64_map.with-capacity deferred-len)]
+            (lower_i64_i64_map.with-capacity 32)]
           (for [di (iterator.range 0 deferred-len)]
             (let
               [item : LowerDeferredHydratedExtern (array-ref deferred.slots di)]
@@ -76875,19 +76880,27 @@
                   (when
                     (>= item.symbol-id 0)
                     (let
-                      [sym-key : i64 (ir.compiler-ir-symbol-id item.symbol-id)]
-                      (match (lower_i64_i64_map.get (& extern-owners) sym-key)
-                        [(LookupMissing)
-                          (lower_i64_i64_map.insert-ref!
-                            (&mut extern-owners)
-                            sym-key
-                            item.module-id)]
-                        [(LookupFound prev-mod)
-                          (when
-                            (!= prev-mod item.module-id)
-                            (lower-collect-needed-sym!
-                              needed-syms
-                              item.symbol-id))])))]
+                      [sym-text : String
+                        (ir.compiler-ir-symbol-text item.symbol-id)]
+                      (when
+                        (cabi.compiler-abi-c-export-body-symbol? (& sym-text))
+                        (let
+                          [sym-key : i64
+                            (ir.compiler-ir-symbol-id item.symbol-id)]
+                          (match (lower_i64_i64_map.get
+                            (& extern-owners)
+                            sym-key)
+                            [(LookupMissing)
+                              (lower_i64_i64_map.insert-ref!
+                                (&mut extern-owners)
+                                sym-key
+                                item.module-id)]
+                            [(LookupFound prev-mod)
+                              (when
+                                (!= prev-mod item.module-id)
+                                (lower-collect-needed-sym!
+                                  needed-syms
+                                  item.symbol-id))])))))]
                 [_ unit]))))))))
 
 (define (lower-flush-deferred-hydrated-externs!

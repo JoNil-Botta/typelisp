@@ -1952,6 +1952,16 @@
                   provided
                   plan))
               (let
+                [export-body? : bool
+                  (and
+                    (not c-abi?)
+                    (let
+                      [raw-link : String
+                        (be_state.compiler-backend-symbol-text-state
+                          backend-state
+                          link-symbol-id)]
+                      (compiler_abi.compiler-abi-c-export-body-symbol?
+                        (& raw-link))))]
                 [symbol : String
                   (be_operand.compiler-backend-link-symbol-id
                     link-symbol-id
@@ -1961,7 +1971,7 @@
                 (match (backend_string_i64_map.get-borrowed (& out) (& symbol))
                   [(LookupMissing)
                     (when
-                      (not c-abi?)
+                      export-body?
                       (backend_string_i64_map.insert-ref!
                         (&mut out)
                         symbol
@@ -1970,7 +1980,7 @@
                     (if (< kind 0)
                       (when
                         (and
-                          (not c-abi?)
+                          export-body?
                           (!=
                             (- -1 kind)
                             (compiler_ir_types.compiler-ir-symbol-id name-id)))

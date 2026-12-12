@@ -124200,13 +124200,7 @@
                           (cond
                             [(or
                                 (< reference-depth 0)
-                                (and
-                                  (not (= global-id source-name-id))
-                                  (or
-                                    (not (and env.generated? bare?))
-                                    (macro-hygiene-definition-binds-bare?
-                                      macro-name
-                                      source-name-id))))
+                                (!= global-id source-name-id))
                               global-id]
                             [env.output?
                               (let
@@ -124372,130 +124366,6 @@
       (ctfe_support.ctfe-result-may-contain-macro-note-for-state!
         (tc-macro-ctfe-state env.state)))
     result))
-
-;; An import row binds `name` bare: a selected item, or a flat import whose
-;; target declares it. A qualified import binds only its alias.
-(define (macro-hygiene-import-row-binds?
-  [symbols : (& symbols csym.CompilerSymbols)]
-  [decl : (& ast.AstDecl)]
-  [name : i64]) : bool
-  (match (ast.ast-decl-unwrapped decl)
-    [(Import _ (Spec kind _ (Some target) alias _))
-      (match kind
-        [(ModuleItem item)
-          (=
-            (match alias
-              [(Some bound) bound]
-              [(No) item])
-            name)]
-        [_
-          (match alias
-            [(Some bound)
-              (and
-                (= bound cbi.compiler-builtin-id-fix-empty)
-                (>=
-                  (macro-hygiene-module-declaration-index symbols target name)
-                  0))]
-            [(No) false])])]
-    [_ false]))
-
-;; The root's own import rows bind `name` bare. Its macro keys also hold every
-;; module's bare macro aliases, so the symbol table cannot answer this.
-(define (macro-hygiene-root-import-binds? [ctx : TcContext] [name : i64]) : bool
-  (let
-    [symbols : (& ctx csym.CompilerSymbols) (tc-context-symbols ctx)]
-    [state : TcJobState (tc-context-job-state ctx)]
-    [module-id : i64 cbi.compiler-builtin-id-fix-empty]
-    (if (macro-segmented-program-active? state)
-      (let
-        [iter : MacroSegmentedProgramIter (macro-segmented-program-iter state)]
-        (while iter.has-current
-          (let
-            ;; Borrowed: the iterator advances below.
-            [decls : (& iter ast.AstDeclList) (& iter.decls)]
-            [index : i64 iter.index]
-            (match (ast.ast-decl-list-ref-borrowed decls index)
-              [(Module _)
-                (set!
-                  module-id
-                  (ast.ast-decl-list-module-id-at
-                    decls
-                    index
-                    cbi.compiler-builtin-id-fix-empty))]
-              [_
-                (when
-                  (and
-                    (= module-id cbi.compiler-builtin-id-fix-empty)
-                    (macro-hygiene-import-row-binds?
-                      symbols
-                      (ast.ast-decl-list-ref-borrowed decls index)
-                      name))
-                  (return true))])
-            (macro-segmented-program-iter-advance! (&mut iter))))
-        false)
-      (match (tc-context-program ctx)
-        [(Program decls-box)
-          (let
-            [decls : (& decls-box ast.AstDeclList) (& (deref decls-box))]
-            (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
-              (match (ast.ast-decl-list-ref-borrowed decls index)
-                [(Module _)
-                  (set!
-                    module-id
-                    (ast.ast-decl-list-module-id-at
-                      decls
-                      index
-                      cbi.compiler-builtin-id-fix-empty))]
-                [_
-                  (when
-                    (and
-                      (= module-id cbi.compiler-builtin-id-fix-empty)
-                      (macro-hygiene-import-row-binds?
-                        symbols
-                        (ast.ast-decl-list-ref-borrowed decls index)
-                        name))
-                    (return true))]))
-            false)]))))
-
-;; A definition-site binding of a bare output name wins only when the definition
-;; module binds it bare. Outside the root that is every binding its symbol keys
-;; hold; at the root, whose keys also alias every module's values, a value must
-;; be its own or one its imports bind.
-(define (macro-hygiene-definition-binds-bare?
-  [hygiene : MacroHygieneContext]
-  [name : i64]) : bool
-  (let
-    [ctx : TcContext hygiene.use-context]
-    [module-id : i64 hygiene.definition-module-id]
-    [symbols : (& ctx csym.CompilerSymbols) (tc-context-symbols ctx)]
-    (or
-      (not
-        (= (macro-source-module-id module-id) cbi.compiler-builtin-id-fix-empty))
-      (not
-        (csym.compiler-symbols-handle-found?
-          (csym.compiler-symbols-lookup-value-in-module-id-or
-            symbols
-            cbi.compiler-builtin-id-fix-empty
-            name
-            (csym.compiler-symbols-missing-handle))))
-      (>= (macro-hygiene-module-declaration-index symbols module-id name) 0)
-      (let
-        [lookup-module-id : i64 (macro-source-module-id module-id)]
-        [symbols : (& ctx csym.CompilerSymbols) (tc-context-symbols ctx)]
-        [index : i64
-          (macro-hygiene-binding-declaration-index symbols module-id name)]
-        (and
-          (>= index 0)
-          (!=
-            (macro-source-module-id
-              (csym.compiler-symbols-owner-module-id-at-index-or
-                symbols
-                index
-                -2))
-            lookup-module-id)
-          (or
-            (!= lookup-module-id cbi.compiler-builtin-id-fix-empty)
-            (macro-hygiene-root-import-binds? ctx name)))))))
 
 ;; A spelling the compiler itself reads: `else` in a `cond`, a declaration-macro
 ;; result kind or a comptime syntax type.
@@ -124777,6 +124647,50 @@
             source-id]
           [else -1])))))
 
+;; A free name in an entry-file expression template can name a value from a
+;; lazy import in that file, even inside a nested module. Keep that lookup
+;; local to the template. Two different owners never pick a winner by order.
+(define (macro-hygiene-entry-import-owner
+  [state : TcJobState]
+  [hygiene : (& hygiene MacroHygieneContext)]
+  [name : i64]) : i64
+  (let
+    [symbols (macro-hygiene-symbols hygiene)]
+    [file : i64
+      (csym.compiler-symbols-provenance-id-at-index-or
+        symbols
+        hygiene.declaration-id
+        -1)]
+    [owner : i64 -1]
+    (when
+      (or (< file 0) (not (macro-segmented-program-active? state)))
+      (return -1))
+    (let
+      [iter : MacroSegmentedProgramIter (macro-segmented-program-iter state)]
+      (while iter.has-current
+        (match (ast.ast-decl-list-ref-borrowed (& iter.decls) iter.index)
+          [(Import _ (Spec (Module) _ (Some target) (Some alias) _))
+            (when
+              (and
+                (!= alias cbi.compiler-builtin-id-fix-empty)
+                (=
+                  file
+                  (ast.ast-decl-path-list-provenance-id
+                    (& iter.paths)
+                    iter.index
+                    -1))
+                (csym.compiler-symbols-handle-found?
+                  (csym.compiler-symbols-lookup-value-in-module-id-or
+                    symbols
+                    target
+                    name
+                    (csym.compiler-symbols-missing-handle))))
+              (when (and (>= owner 0) (!= owner target)) (return -1))
+              (set! owner target))]
+          [_ unit])
+        (macro-segmented-program-iter-advance! (&mut iter))))
+    owner))
+
 ;; Resolve the fallback independently of any binder a receiving macro may
 ;; introduce. A name in that scope can still select the binder by its origin.
 (define (macro-hygiene-free-reference-id
@@ -124853,6 +124767,23 @@
                                   definition-module))]
                             [_ false]))]
                       [(No) false])))))]
+          (when
+            (and
+              (not env.generated?)
+              (csym.compiler-symbol-root-module-id?
+                macro-name.definition-module-id)
+              (not
+                (cbi.compiler-builtin-typecheck-stdlib-string-bare-helper-id?
+                  source-id)))
+            (let
+              [owner : i64
+                (macro-hygiene-entry-import-owner
+                  (tc-context-job-state ctx)
+                  (& macro-name)
+                  source-id)]
+              (when
+                (>= owner 0)
+                (return (macro-hygiene-global-id session owner source-id false)))))
           (cond
             [(and
                 (or captured? (macro-hygiene-cross-module? ctx macro-name))

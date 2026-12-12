@@ -2,6 +2,9 @@
 (import shadow_funs.*)
 (import shadow_globals)
 
+(defmacro (from-template) : i64
+  `(call-it directory))
+
 (define (fill [out : (&mut out (__tl_dyn-array i64))]) : unit
   (foreach ([i : i64 0 8]) (set! (array-ref out i) (lane i))))
 
@@ -15,4 +18,8 @@
       [(!= (call-it handler) 42) 3]
       [(!= (handler 41) 42) 4]
       [(!= (array-ref out 1) 42) 5]
+      [(let
+          [directory : i64 42]
+          (!= (from-template) directory))
+        6]
       [else 42])))

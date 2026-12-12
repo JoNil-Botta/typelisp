@@ -13764,35 +13764,26 @@
   [ctx : TcContext]
   [env : TcTypeEnv]
   [types : i64]
-  [subst : TcLifetimeSubst]
   [seen : (& seen TcNameIdList)]
   [depth : i64]
   [out : TcNameIdList]) : TcNameIdList
   (let
     [acc : TcNameIdList out]
-    [index : i64 0]
     [bases : i64 (tc-context-type-bases ctx)]
     [len : i64 (ast.ast-type-list-store-len bases types)]
-    (while (< index len)
-      (let
-        [raw : ast.AstType
-          (ast.ast-type-segment-bases-get
-            bases
-            (ast.ast-type-list-store-get bases types index))]
-        [inst : ast.AstType
-          (match subst
-            [(Nil) raw]
-            [_ (tc-lifetime-subst-type subst (tc-resolve-type-ref ctx (& raw)))])]
-        (set!
-          acc
-          (tc-func-return-thread-user-atomic-owners-at
-            ctx
-            env
-            (& inst)
-            (tc-clone-name-id-list seen)
-            depth
-            acc)))
-      (set! index (+ index 1)))
+    (for [index (iterator.range 0 len)]
+      (set!
+        acc
+        (tc-func-return-thread-user-atomic-owners-at
+          ctx
+          env
+          (&
+            (ast.ast-type-segment-bases-get
+              bases
+              (ast.ast-type-list-store-get bases types index)))
+          (tc-clone-name-id-list seen)
+          depth
+          acc)))
     acc))
 
 (define (tc-struct-func-return-thread-user-atomic-owners-at
@@ -13870,16 +13861,28 @@
             (while (< vindex variants.len)
               (match (& (array-ref variants.slots vindex))
                 [(ast.AstVariantDef.Def _ payloads _)
-                  (set!
-                    acc
-                    (tc-type-list-func-return-thread-user-atomic-owners-at
-                      field-ctx
-                      env
-                      (ast.ty-node-list-intern (& payloads.slots) payloads.len)
-                      subst
-                      (& next-seen)
-                      (+ depth 1)
-                      acc))])
+                  (for [index (iterator.range 0 payloads.len)]
+                    (let
+                      [raw : ast.AstType
+                        (tc-context-type-get
+                          field-ctx
+                          (array-ref payloads.slots index))]
+                      [inst : ast.AstType
+                        (match subst
+                          [(Nil) raw]
+                          [_
+                            (tc-lifetime-subst-type
+                              subst
+                              (tc-resolve-type-ref field-ctx (& raw)))])]
+                      (set!
+                        acc
+                        (tc-func-return-thread-user-atomic-owners-at
+                          field-ctx
+                          env
+                          (& inst)
+                          (tc-clone-name-id-list (& next-seen))
+                          (+ depth 1)
+                          acc))))])
               (set! vindex (+ vindex 1)))
             acc)]
         [(ResultTcEnumDecl.Err _) out]))))
@@ -13929,7 +13932,6 @@
             ctx
             env
             elems-box
-            TcLifetimeSubst.Nil
             (& seen)
             (+ depth 1)
             out)]
@@ -14014,7 +14016,6 @@
           ctx
           env
           g-types
-          TcLifetimeSubst.Nil
           (& TcNameIdList.Nil)
           depth
           out)))

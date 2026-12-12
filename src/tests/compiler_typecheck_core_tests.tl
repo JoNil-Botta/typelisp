@@ -1281,8 +1281,16 @@
   [pools : ast.AstNodePoolContext]
   [job : tc_core.TcJobState]
   [source : (& str)]) : tc_core.TcContext
+  (tc-nominal-test-program-context
+    pools
+    job
+    (ast.ast-program (tc-module-carry-test-decls pools source))))
+
+(define (tc-nominal-test-program-context
+  [pools : ast.AstNodePoolContext]
+  [job : tc_core.TcJobState]
+  [program : ast.AstProgram]) : tc_core.TcContext
   (let
-    [program (ast.ast-program (tc-module-carry-test-decls pools source))]
     [symbols
       (match (csym.build-compiler-symbols (& program))
         [(Ok value) value]
@@ -1302,6 +1310,84 @@
       pools
       (ci.intern-source-name-session-capture-active-handle)
       job)))
+
+(define (tc-test-thread-callback [pool : ast.AstNodePoolContext] [owner : i64]) : i64
+  (let
+    [handle (ast.AstType.Struct (ci.intern "ThreadString"))]
+    [ret (ast.ast-ty-region-with-pools pool owner (& handle))]
+    (ast.ast-node-pool-context-type-push
+      pool
+      (ast.ast-ty-func-with-pools pool (ast.ast-type-list-new) (& ret)))))
+
+;; Keep the return nodes identical, but give the payload list's installed
+;; offset to a scalar-only list in the declaration pool.
+(test
+  enum-function-return-atomic-owner-pool-isolation
+  (let
+    [saved (ast.ast-pool-selection-save)]
+    [fields (ast.ast-node-pool-context-new-with-capacities 8 8)]
+    [installed (ast.ast-node-pool-context-new-with-capacities 8 8)]
+    [owner (ci.intern "atomic-owner")]
+    [name (ci.intern "Deferred")]
+    [callback (tc-test-thread-callback fields owner)]
+    [scalar (ast.ast-node-pool-context-type-push fields (I64))]
+    [payloads (ast.ast-type-list-new)]
+    [decoy (ast.ast-type-list-new)]
+    [variants (ast.ast-variant-def-list-new)]
+    [decls (ast.ast-decl-list-new)]
+    (unless
+      (and
+        (= callback (tc-test-thread-callback installed owner))
+        (= scalar (ast.ast-node-pool-context-type-push installed (I64))))
+      (io.panic "enum payload fixture needs matching type IDs"))
+    (ast.ast-type-list-push (&mut payloads) scalar)
+    (ast.ast-type-list-push (&mut payloads) callback)
+    (ast.ast-type-list-push (&mut decoy) scalar)
+    (unless
+      (=
+        (ast.ast-id-list-intern-with-pools (& fields) (& decoy.slots) decoy.len)
+        (ast.ast-id-list-intern-with-pools
+          (& installed)
+          (& payloads.slots)
+          payloads.len))
+      (io.panic "enum payload fixture needs conflicting list offsets"))
+    (ast.ast-variant-def-list-push
+      (&mut variants)
+      (ast.ast-variant-def-id
+        (ci.intern "Make")
+        payloads
+        (ast.ast-variant-payload-cleanup-list-new)))
+    (ast.ast-decl-list-push
+      (&mut decls)
+      (ast.ast-decl-def-enum-id name (No) variants))
+    (let
+      [ctx
+        (tc-nominal-test-program-context
+          fields
+          (tc_core.tc-job-state-new)
+          (ast.ast-program decls))]
+      [env
+        (tc_core.tc-bind-id
+          (tc_core.tc-bind-atomic-arena-owner (tc_core.tc-empty-env) owner)
+          owner
+          (I64))]
+      (unsafe
+        (ast.ast-node-pool-context-install! installed))
+      (let
+        [owners
+          (tc_core.tc-func-return-thread-user-atomic-owners
+            ctx
+            env
+            (& (ast.AstType.Enum name)))]
+        (unsafe
+          (ast.ast-pool-selection-restore! saved))
+        (unless
+          (and
+            (= (tc_core.tc-name-id-list-len owners) 1)
+            (= (tc_core.tc-name-id-list-head owners) owner))
+          (io.panic "enum function return lost its active atomic arena owner"))))
+    (ast.ast-node-pool-context-destroy-storage! installed)
+    (ast.ast-node-pool-context-destroy-storage! fields)))
 
 (test
   inline-constructor-keeps-both-field-regions

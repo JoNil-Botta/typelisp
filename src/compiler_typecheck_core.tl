@@ -79279,9 +79279,16 @@
     [session (tc-context-structural-session ctx)]
     [text : String (tc-hygiene-name-text-id-for-session session raw-name)]
     (when
+      (or
+        (tc-hygiene-global-name-id? session raw-name)
+        (tc-name-qualified-id? session raw-name))
+      (return (Ok text raw-name)))
+    ;; Parameters and enclosing lets become Outer on entry to foreach.
+    ;; Their function values cannot inherit a same-named helper's proof.
+    (when (tc-name-lexically-bound-id? env raw-name) (return (Err "")))
+    (when
       (and
         (cbi.compiler-builtin-typecheck-stdlib-string-bare-helper-id? raw-name)
-        (not (tc-name-lexically-bound-id? env raw-name))
         (not
           (csym.compiler-symbols-handle-found?
             (tc-selected-value-symbol-handle ctx raw-name))))
@@ -79300,16 +79307,12 @@
               (tc-tli-hydrated-decl-canonical-id
                 ctx
                 (csym.compiler-symbol-handle-index handle)))))))
-    (if (or
-      (tc-hygiene-global-name-id? session raw-name)
-      (tc-name-qualified-id? session raw-name))
-      (Ok text raw-name)
-      (tc-source-name-lookup-key-with-field-check-lookup
-        ctx
-        env
-        text
-        raw-name
-        true))))
+    (tc-source-name-lookup-key-with-field-check-lookup
+      ctx
+      env
+      text
+      raw-name
+      true)))
 
 (define (tc-spmd-inline-helper-resolve-name
   [ctx : TcContext]

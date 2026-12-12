@@ -1,6 +1,7 @@
 ;; A parameter or local that shadows a sqrt helper's name is an ordinary call
-;; inside `foreach`, never a packed sqrt (#7009). Each map must equal calling
-;; the bound function; `main` returns the bit mask of the maps that differ.
+;; inside `foreach`, never a packed sqrt (#7009). The indirect argument is
+;; uniform. At xs[0] = 0, inc1 adds 1 to each lane, while sqrt adds 0.
+;; `main` returns the bit mask of the maps that differ.
 ;; import-shadow-map shadows stdlib `f32-sqrt` with a let-local of that name.
 (import stdlib.math)
 
@@ -29,7 +30,9 @@
   [xs : (& xs (__tl_dyn-array f32))]
   [out : (&mut out (__tl_dyn-array f32))]
   [n : i64]) : unit
-  (foreach ([i : i64 0 n]) (set! (array-ref out i) (my-sqrt (array-ref xs i)))))
+  (foreach
+    ([i : i64 0 n])
+    (set! (array-ref out i) (+ (array-ref xs i) (my-sqrt (array-ref xs 0))))))
 
 (define (local-shadow-map
   [xs : (& xs (__tl_dyn-array f32))]
@@ -39,7 +42,7 @@
     [my-sqrt : (-> f32 f32) inc1]
     (foreach
       ([i : i64 0 n])
-      (set! (array-ref out i) (my-sqrt (array-ref xs i))))))
+      (set! (array-ref out i) (+ (array-ref xs i) (my-sqrt (array-ref xs 0)))))))
 
 (define (import-shadow-map
   [xs : (& xs (__tl_dyn-array f32))]
@@ -49,7 +52,7 @@
     [f32-sqrt : (-> f32 f32) inc1]
     (foreach
       ([i : i64 0 n])
-      (set! (array-ref out i) (f32-sqrt (array-ref xs i))))))
+      (set! (array-ref out i) (+ (array-ref xs i) (f32-sqrt (array-ref xs 0)))))))
 
 (define (main) : i64
   (let

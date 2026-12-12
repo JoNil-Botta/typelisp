@@ -1,0 +1,3 @@
+spmd_sqrt_param_shadow_reject|check-fail|tests/safety/spmd_sqrt_param_shadow_reject.tl|-|error[E0214]: typecheck: foreach calls with varying arguments are not supported
+spmd_sqrt_local_shadow_reject|check-fail|tests/safety/spmd_sqrt_local_shadow_reject.tl|-|error[E0214]: typecheck: foreach calls with varying arguments are not supported
+spmd_sqrt_import_shadow_reject|check-fail|tests/safety/spmd_sqrt_import_shadow_reject.tl|-|error[E0214]: typecheck: foreach calls with varying arguments are not supported

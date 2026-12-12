@@ -8842,10 +8842,10 @@
         [(ast.AstType.Enum name) name]
         [(ast.AstType.EnumArgs name _) name]
         [_ -1])]
-    [lifetimes : ast.AstLifetimeList
+    [lifetimes : i64
       (match stripped
-        [(ast.AstType.EnumArgs _ list) (ast.ty-node-lifetimes list)]
-        [_ (ast.ast-lifetime-list-new)])]
+        [(ast.AstType.EnumArgs _ list) list]
+        [_ 0])]
     [children : (__tl_dyn-array typed.TypedOccurrenceId)
       (match (tc-selected-position-children! store lease (& position) source)
         [(TcSelectedPatternChildren.Ok list) list]
@@ -8985,7 +8985,7 @@
                   ctx
                   ty
                   struct-name
-                  (ast.ast-lifetime-list-new)
+                  0
                   -1
                   (& positional)
                   (& position)
@@ -9001,7 +9001,7 @@
                   ctx
                   ty
                   struct-name
-                  (ast.ty-node-lifetimes list)
+                  list
                   -1
                   (& positional)
                   (& position)
@@ -9103,7 +9103,7 @@
                     ctx
                     ty
                     struct-name
-                    (ast.ast-lifetime-list-new)
+                    0
                     name
                     (& args)
                     (& position)
@@ -9120,7 +9120,7 @@
                     ctx
                     ty
                     struct-name
-                    (ast.ty-node-lifetimes list)
+                    list
                     name
                     (& args)
                     (& position)
@@ -9419,7 +9419,7 @@
   [ctx : TcContext]
   [ty : ast.AstType]
   [struct-name : i64]
-  [lifetimes : ast.AstLifetimeList]
+  [lifetimes : i64]
   [pattern-name : i64]
   [args : (& args ast.AstPatternList)]
   [position : (& position TcSelectedMaybePlace)]
@@ -9465,7 +9465,7 @@
             ctx
             struct-name
             true
-            (& lifetimes)
+            lifetimes
             field-id)
             [(ResultTcField.Ok field) field]
             [(ResultTcField.Err _) (return TcSelectedPatternResult.Unsupported)])]
@@ -13693,144 +13693,42 @@
 (define (tc-nominal-lifetime-subst-or-nil
   [ctx : TcContext]
   [name : i64]
-  [args : (& args ast.AstLifetimeList)]) : TcLifetimeSubst
+  [args : i64]) : TcLifetimeSubst
   (match (tc-lifetime-subst-from-nominal-args-id ctx name args)
     [(Ok subst) subst]
     [(Err _) TcLifetimeSubst.Nil]))
 
-;; Advance `items` by `count` entries (or to `Nil`).
-(define (tc-name-id-list-skip [items : TcNameIdList] [count : i64]) : TcNameIdList
-  (let
-    [cur : TcNameIdList items]
-    [rem : i64 count]
-    (while (and (> rem 0) (not (tc-name-id-list-empty? cur)))
-      (set! cur (tc-name-id-list-rest cur))
-      (set! rem (- rem 1)))
-    cur))
-
-;; Push `args` onto `items` in reverse order so `args[0]` sits at the head.
-(define (tc-name-id-list-push-lifetimes
-  [items : TcNameIdList]
-  [args : (& args ast.AstLifetimeList)]) : TcNameIdList
-  (let
-    [acc : TcNameIdList items]
-    [index : i64 (- (ast.ast-lifetime-list-len args) 1)]
-    (while (>= index 0)
-      (set!
-        acc
-        (tc-name-id-list-cons
-          acc
-          (ast.ast-lifetime-list-get args index (ast.ast-lifetime-fallback))))
-      (set! index (- index 1)))
-    acc))
-
-;; Whether the leading `(ast-lifetime-list-len args)` entries of `items` equal
-;; `args` in order.
-(define (tc-name-id-list-matches-lifetimes?
-  [items : TcNameIdList]
-  [args : (& args ast.AstLifetimeList)]) : bool
-  (let
-    [cur : TcNameIdList items]
-    [index : i64 0]
-    [len : i64 (ast.ast-lifetime-list-len args)]
-    (while (< index len)
-      (when (tc-name-id-list-empty? cur) (return false))
-      (when
-        (!=
-          (tc-name-id-list-head cur)
-          (ast.ast-lifetime-list-get args index (ast.ast-lifetime-fallback)))
-        (return false))
-      (set! cur (tc-name-id-list-rest cur))
-      (set! index (+ index 1)))
-    true))
-
-;; Encode visited nominal instantiation `(name, args)` in `seen` as length-framed
-;; entries `[args-len, name, arg_0, ..., arg_{len-1}]` so lifetime-permuting
-;; recursive nominals are not short-circuited on `name` alone.
-(define (tc-nominal-inst-seen-push
-  [seen : TcNameIdList]
-  [name : i64]
-  [args : (& args ast.AstLifetimeList)]) : TcNameIdList
-  (let
-    [len : i64 (ast.ast-lifetime-list-len args)]
-    [with-args : TcNameIdList (tc-name-id-list-push-lifetimes seen args)]
-    [with-name : TcNameIdList (tc-name-id-list-cons with-args name)]
-    (tc-name-id-list-cons with-name len)))
-
-(define (tc-nominal-inst-seen-contains?
-  [seen : TcNameIdList]
-  [name : i64]
-  [args : (& args ast.AstLifetimeList)]) : bool
-  (let
-    [cur : TcNameIdList seen]
-    [want-len : i64 (ast.ast-lifetime-list-len args)]
-    (while (not (tc-name-id-list-empty? cur))
-      (let
-        [entry-len : i64 (tc-name-id-list-head cur)]
-        [after-len : TcNameIdList (tc-name-id-list-rest cur)]
-        [entry-name : i64 (tc-name-id-list-head after-len)]
-        [entry-args : TcNameIdList (tc-name-id-list-rest after-len)]
-        (when
-          (and
-            (= entry-name name)
-            (= entry-len want-len)
-            (tc-name-id-list-matches-lifetimes?
-              (tc-clone-name-id-list (& entry-args))
-              args))
-          (return true))
-        (set! cur (tc-name-id-list-skip entry-args entry-len))))
-    false))
-
-;; Encode visited nominal instantiation pair `(name, g-args, w-args)` in `seen`
-;; as `[g-len, w-len, name, g_0.., w_0..]`.
+;; Within one walk the type pool interns equal ordered lifetime lists to
+;; the same id. Keep triples (name, got, want) on the recursion stack so
+;; permutations of the arguments remain distinct. The single-type walk
+;; always uses the empty list for want.
 (define (tc-nominal-pair-seen-push
   [seen : TcNameIdList]
   [name : i64]
-  [g-args : (& g-args ast.AstLifetimeList)]
-  [w-args : (& w-args ast.AstLifetimeList)]) : TcNameIdList
-  (let
-    [g-len : i64 (ast.ast-lifetime-list-len g-args)]
-    [w-len : i64 (ast.ast-lifetime-list-len w-args)]
-    [with-w : TcNameIdList (tc-name-id-list-push-lifetimes seen w-args)]
-    [with-g : TcNameIdList (tc-name-id-list-push-lifetimes with-w g-args)]
-    [with-name : TcNameIdList (tc-name-id-list-cons with-g name)]
-    [with-w-len : TcNameIdList (tc-name-id-list-cons with-name w-len)]
-    (tc-name-id-list-cons with-w-len g-len)))
+  [g-args : i64]
+  [w-args : i64]) : TcNameIdList
+  (tc-name-id-list-cons
+    (tc-name-id-list-cons (tc-name-id-list-cons seen w-args) g-args)
+    name))
 
 (define (tc-nominal-pair-seen-contains?
   [seen : TcNameIdList]
   [name : i64]
-  [g-args : (& g-args ast.AstLifetimeList)]
-  [w-args : (& w-args ast.AstLifetimeList)]) : bool
+  [g-args : i64]
+  [w-args : i64]) : bool
   (let
     [cur : TcNameIdList seen]
-    [want-g-len : i64 (ast.ast-lifetime-list-len g-args)]
-    [want-w-len : i64 (ast.ast-lifetime-list-len w-args)]
     (while (not (tc-name-id-list-empty? cur))
       (let
-        [entry-g-len : i64 (tc-name-id-list-head cur)]
-        [after-g-len : TcNameIdList (tc-name-id-list-rest cur)]
-        [entry-w-len : i64 (tc-name-id-list-head after-g-len)]
-        [after-w-len : TcNameIdList (tc-name-id-list-rest after-g-len)]
-        [entry-name : i64 (tc-name-id-list-head after-w-len)]
-        [entry-g-args : TcNameIdList (tc-name-id-list-rest after-w-len)]
-        [entry-w-args : TcNameIdList
-          (tc-name-id-list-skip
-            (tc-clone-name-id-list (& entry-g-args))
-            entry-g-len)]
+        [got : TcNameIdList (tc-name-id-list-rest cur)]
+        [want : TcNameIdList (tc-name-id-list-rest got)]
         (when
           (and
-            (= entry-name name)
-            (= entry-g-len want-g-len)
-            (= entry-w-len want-w-len)
-            (tc-name-id-list-matches-lifetimes?
-              (tc-clone-name-id-list (& entry-g-args))
-              g-args)
-            (tc-name-id-list-matches-lifetimes?
-              (tc-clone-name-id-list (& entry-w-args))
-              w-args))
+            (= (tc-name-id-list-head cur) name)
+            (= (tc-name-id-list-head got) g-args)
+            (= (tc-name-id-list-head want) w-args))
           (return true))
-        (set! cur (tc-name-id-list-skip entry-w-args entry-w-len))))
+        (set! cur (tc-name-id-list-rest want))))
     false))
 
 ;; Collect all active atomic arena owners referenced anywhere in `ty` (including
@@ -13873,11 +13771,14 @@
   (let
     [acc : TcNameIdList out]
     [index : i64 0]
-    [len : i64 (ast.ty-node-list-len types)]
+    [bases : i64 (tc-context-type-bases ctx)]
+    [len : i64 (ast.ast-type-list-store-len bases types)]
     (while (< index len)
       (let
         [raw : ast.AstType
-          (tc-context-type-get ctx (ast.ty-node-list-get types index))]
+          (ast.ast-type-segment-bases-get
+            bases
+            (ast.ast-type-list-store-get bases types index))]
         [inst : ast.AstType
           (match subst
             [(Nil) raw]
@@ -13898,19 +13799,20 @@
   [ctx : TcContext]
   [env : TcTypeEnv]
   [name : i64]
-  [args : (& args ast.AstLifetimeList)]
+  [args : i64]
   [subst : TcLifetimeSubst]
   [seen : TcNameIdList]
   [depth : i64]
   [out : TcNameIdList]) : TcNameIdList
-  (if (tc-nominal-inst-seen-contains?
+  (if (tc-nominal-pair-seen-contains?
     (tc-clone-name-id-list (& seen))
     name
-    args)
+    args
+    0)
     out
     (let
       [next-seen : TcNameIdList
-        (tc-nominal-inst-seen-push (tc-clone-name-id-list (& seen)) name args)]
+        (tc-nominal-pair-seen-push (tc-clone-name-id-list (& seen)) name args 0)]
       [field-ctx : TcContext (tc-nominal-field-context ctx name)]
       (match (tc-struct-decl-id field-ctx name)
         [(ResultTcStructDecl.Ok (TcStructDecl _ _ fields))
@@ -13945,19 +13847,20 @@
   [ctx : TcContext]
   [env : TcTypeEnv]
   [name : i64]
-  [args : (& args ast.AstLifetimeList)]
+  [args : i64]
   [subst : TcLifetimeSubst]
   [seen : TcNameIdList]
   [depth : i64]
   [out : TcNameIdList]) : TcNameIdList
-  (if (tc-nominal-inst-seen-contains?
+  (if (tc-nominal-pair-seen-contains?
     (tc-clone-name-id-list (& seen))
     name
-    args)
+    args
+    0)
     out
     (let
       [next-seen : TcNameIdList
-        (tc-nominal-inst-seen-push (tc-clone-name-id-list (& seen)) name args)]
+        (tc-nominal-pair-seen-push (tc-clone-name-id-list (& seen)) name args 0)]
       [field-ctx : TcContext (tc-nominal-field-context ctx name)]
       (match (tc-enum-decl-id field-ctx name)
         [(ResultTcEnumDecl.Ok (TcEnumDecl _ variants))
@@ -14031,52 +13934,42 @@
             (+ depth 1)
             out)]
         [(ast.AstType.Struct name)
-          (let
-            [no-args : ast.AstLifetimeList (ast.ast-lifetime-list-new)]
-            (tc-struct-func-return-thread-user-atomic-owners-at
-              ctx
-              env
-              name
-              (& no-args)
-              TcLifetimeSubst.Nil
-              seen
-              depth
-              out))]
+          (tc-struct-func-return-thread-user-atomic-owners-at
+            ctx
+            env
+            name
+            0
+            TcLifetimeSubst.Nil
+            seen
+            depth
+            out)]
         [(ast.AstType.StructArgs name args-box)
           (tc-struct-func-return-thread-user-atomic-owners-at
             ctx
             env
             name
-            (& (ast.ty-node-lifetimes args-box))
-            (tc-nominal-lifetime-subst-or-nil
-              ctx
-              name
-              (& (ast.ty-node-lifetimes args-box)))
+            args-box
+            (tc-nominal-lifetime-subst-or-nil ctx name args-box)
             seen
             depth
             out)]
         [(ast.AstType.Enum name)
-          (let
-            [no-args : ast.AstLifetimeList (ast.ast-lifetime-list-new)]
-            (tc-enum-func-return-thread-user-atomic-owners-at
-              ctx
-              env
-              name
-              (& no-args)
-              TcLifetimeSubst.Nil
-              seen
-              depth
-              out))]
+          (tc-enum-func-return-thread-user-atomic-owners-at
+            ctx
+            env
+            name
+            0
+            TcLifetimeSubst.Nil
+            seen
+            depth
+            out)]
         [(ast.AstType.EnumArgs name args-box)
           (tc-enum-func-return-thread-user-atomic-owners-at
             ctx
             env
             name
-            (& (ast.ty-node-lifetimes args-box))
-            (tc-nominal-lifetime-subst-or-nil
-              ctx
-              name
-              (& (ast.ty-node-lifetimes args-box)))
+            args-box
+            (tc-nominal-lifetime-subst-or-nil ctx name args-box)
             seen
             depth
             out)]
@@ -14105,74 +13998,52 @@
 (define (tc-type-list-erased-func-thread-user-atomic-owners-at
   [ctx : TcContext]
   [env : TcTypeEnv]
-  [g-types : (& g-types ast.AstTypeList)]
-  [g-subst : TcLifetimeSubst]
-  [w-types : (& w-types ast.AstTypeList)]
-  [w-subst : TcLifetimeSubst]
+  [g-types : i64]
+  [w-types : i64]
   [seen : (& seen TcNameIdList)]
   [depth : i64]
   [out : TcNameIdList]) : TcNameIdList
   (let
-    [g-len : i64 (ast.ast-type-list-len g-types)]
-    [w-len : i64 (ast.ast-type-list-len w-types)]
-    (if (!= g-len w-len)
-      (let
-        [empty-seen : TcNameIdList Nil]
+    [bases : i64 (tc-context-type-bases ctx)]
+    [len : i64 (ast.ast-type-list-store-len bases g-types)]
+    [acc : TcNameIdList out]
+    (unless
+      (= len (ast.ast-type-list-store-len bases w-types))
+      (return
         (tc-type-list-func-return-thread-user-atomic-owners-at
           ctx
           env
-          (ast.ty-node-list-intern (& g-types.slots) g-types.len)
-          g-subst
-          (& empty-seen)
+          g-types
+          TcLifetimeSubst.Nil
+          (& TcNameIdList.Nil)
           depth
-          out))
-      (let
-        [acc : TcNameIdList out]
-        [index : i64 0]
-        (while (< index g-len)
-          (let
-            [g-raw : ast.AstType
-              (tc-context-type-get
-                ctx
-                (ast.ast-type-list-get g-types index (ast.ast-type-id-fallback)))]
-            [w-raw : ast.AstType
-              (tc-context-type-get
-                ctx
-                (ast.ast-type-list-get w-types index (ast.ast-type-id-fallback)))]
-            [g-inst : ast.AstType
-              (match g-subst
-                [(Nil) g-raw]
-                [_
-                  (tc-lifetime-subst-type
-                    g-subst
-                    (tc-resolve-type-ref ctx (& g-raw)))])]
-            [w-inst : ast.AstType
-              (match w-subst
-                [(Nil) w-raw]
-                [_
-                  (tc-lifetime-subst-type
-                    w-subst
-                    (tc-resolve-type-ref ctx (& w-raw)))])]
-            (set!
-              acc
-              (tc-erased-func-thread-user-atomic-owners-at
-                ctx
-                env
-                (& g-inst)
-                (& w-inst)
-                (tc-clone-name-id-list seen)
-                depth
-                acc)))
-          (set! index (+ index 1)))
-        acc))))
+          out)))
+    (for [index (iterator.range 0 len)]
+      (set!
+        acc
+        (tc-erased-func-thread-user-atomic-owners-at
+          ctx
+          env
+          (&
+            (ast.ast-type-segment-bases-get
+              bases
+              (ast.ast-type-list-store-get bases g-types index)))
+          (&
+            (ast.ast-type-segment-bases-get
+              bases
+              (ast.ast-type-list-store-get bases w-types index)))
+          (tc-clone-name-id-list seen)
+          depth
+          acc)))
+    acc))
 
 (define (tc-struct-erased-func-thread-user-atomic-owners-at
   [ctx : TcContext]
   [env : TcTypeEnv]
   [name : i64]
-  [g-args : (& g-args ast.AstLifetimeList)]
+  [g-args : i64]
   [g-subst : TcLifetimeSubst]
-  [w-args : (& w-args ast.AstLifetimeList)]
+  [w-args : i64]
   [w-subst : TcLifetimeSubst]
   [seen : TcNameIdList]
   [depth : i64]
@@ -14232,9 +14103,9 @@
   [ctx : TcContext]
   [env : TcTypeEnv]
   [name : i64]
-  [g-args : (& g-args ast.AstLifetimeList)]
+  [g-args : i64]
   [g-subst : TcLifetimeSubst]
-  [w-args : (& w-args ast.AstLifetimeList)]
+  [w-args : i64]
   [w-subst : TcLifetimeSubst]
   [seen : TcNameIdList]
   [depth : i64]
@@ -14261,18 +14132,36 @@
             (while (< vindex variants.len)
               (match (& (array-ref variants.slots vindex))
                 [(ast.AstVariantDef.Def _ payloads _)
-                  (set!
-                    acc
-                    (tc-type-list-erased-func-thread-user-atomic-owners-at
-                      field-ctx
-                      env
-                      payloads
-                      g-subst
-                      payloads
-                      w-subst
-                      (& next-seen)
-                      (+ depth 1)
-                      acc))])
+                  (for [index (iterator.range 0 payloads.len)]
+                    (let
+                      [raw : ast.AstType
+                        (tc-context-type-get
+                          field-ctx
+                          (array-ref payloads.slots index))]
+                      [g-inst : ast.AstType
+                        (match g-subst
+                          [(Nil) raw]
+                          [_
+                            (tc-lifetime-subst-type
+                              g-subst
+                              (tc-resolve-type-ref field-ctx (& raw)))])]
+                      [w-inst : ast.AstType
+                        (match w-subst
+                          [(Nil) raw]
+                          [_
+                            (tc-lifetime-subst-type
+                              w-subst
+                              (tc-resolve-type-ref field-ctx (& raw)))])]
+                      (set!
+                        acc
+                        (tc-erased-func-thread-user-atomic-owners-at
+                          field-ctx
+                          env
+                          (& g-inst)
+                          (& w-inst)
+                          (tc-clone-name-id-list (& next-seen))
+                          (+ depth 1)
+                          acc))))])
               (set! vindex (+ vindex 1)))
             acc)]
         [(ResultTcEnumDecl.Err _) out]))))
@@ -14328,10 +14217,8 @@
               (tc-type-list-erased-func-thread-user-atomic-owners-at
                 ctx
                 env
-                (& (ast.ty-node-type-list g-elems))
-                TcLifetimeSubst.Nil
-                (& (ast.ty-node-type-list w-elems))
-                TcLifetimeSubst.Nil
+                g-elems
+                w-elems
                 (& seen)
                 (+ depth 1)
                 out)]
@@ -14412,60 +14299,17 @@
           (match (& w-res)
             [(ast.AstType.Struct w-name)
               (if (= g-name w-name)
-                (let
-                  [no-args : ast.AstLifetimeList (ast.ast-lifetime-list-new)]
-                  (tc-struct-erased-func-thread-user-atomic-owners-at
-                    ctx
-                    env
-                    g-name
-                    (& no-args)
-                    TcLifetimeSubst.Nil
-                    (& no-args)
-                    TcLifetimeSubst.Nil
-                    seen
-                    depth
-                    out))
-                (tc-erased-func-fail-closed ctx env (& g-res) out))]
-            [(ast.AstType.StructArgs w-name w-args)
-              (if (= g-name w-name)
-                (let
-                  [no-args : ast.AstLifetimeList (ast.ast-lifetime-list-new)]
-                  (tc-struct-erased-func-thread-user-atomic-owners-at
-                    ctx
-                    env
-                    g-name
-                    (& no-args)
-                    TcLifetimeSubst.Nil
-                    (& (ast.ty-node-lifetimes w-args))
-                    (tc-nominal-lifetime-subst-or-nil
-                      ctx
-                      w-name
-                      (& (ast.ty-node-lifetimes w-args)))
-                    seen
-                    depth
-                    out))
-                (tc-erased-func-fail-closed ctx env (& g-res) out))]
-            [_ (tc-erased-func-fail-closed ctx env (& g-res) out)])]
-        [(ast.AstType.StructArgs g-name g-args)
-          (match (& w-res)
-            [(ast.AstType.Struct w-name)
-              (if (= g-name w-name)
-                (let
-                  [no-args : ast.AstLifetimeList (ast.ast-lifetime-list-new)]
-                  (tc-struct-erased-func-thread-user-atomic-owners-at
-                    ctx
-                    env
-                    g-name
-                    (& (ast.ty-node-lifetimes g-args))
-                    (tc-nominal-lifetime-subst-or-nil
-                      ctx
-                      g-name
-                      (& (ast.ty-node-lifetimes g-args)))
-                    (& no-args)
-                    TcLifetimeSubst.Nil
-                    seen
-                    depth
-                    out))
+                (tc-struct-erased-func-thread-user-atomic-owners-at
+                  ctx
+                  env
+                  g-name
+                  0
+                  TcLifetimeSubst.Nil
+                  0
+                  TcLifetimeSubst.Nil
+                  seen
+                  depth
+                  out)
                 (tc-erased-func-fail-closed ctx env (& g-res) out))]
             [(ast.AstType.StructArgs w-name w-args)
               (if (= g-name w-name)
@@ -14473,16 +14317,41 @@
                   ctx
                   env
                   g-name
-                  (& (ast.ty-node-lifetimes g-args))
-                  (tc-nominal-lifetime-subst-or-nil
-                    ctx
-                    g-name
-                    (& (ast.ty-node-lifetimes g-args)))
-                  (& (ast.ty-node-lifetimes w-args))
-                  (tc-nominal-lifetime-subst-or-nil
-                    ctx
-                    w-name
-                    (& (ast.ty-node-lifetimes w-args)))
+                  0
+                  TcLifetimeSubst.Nil
+                  w-args
+                  (tc-nominal-lifetime-subst-or-nil ctx w-name w-args)
+                  seen
+                  depth
+                  out)
+                (tc-erased-func-fail-closed ctx env (& g-res) out))]
+            [_ (tc-erased-func-fail-closed ctx env (& g-res) out)])]
+        [(ast.AstType.StructArgs g-name g-args)
+          (match (& w-res)
+            [(ast.AstType.Struct w-name)
+              (if (= g-name w-name)
+                (tc-struct-erased-func-thread-user-atomic-owners-at
+                  ctx
+                  env
+                  g-name
+                  g-args
+                  (tc-nominal-lifetime-subst-or-nil ctx g-name g-args)
+                  0
+                  TcLifetimeSubst.Nil
+                  seen
+                  depth
+                  out)
+                (tc-erased-func-fail-closed ctx env (& g-res) out))]
+            [(ast.AstType.StructArgs w-name w-args)
+              (if (= g-name w-name)
+                (tc-struct-erased-func-thread-user-atomic-owners-at
+                  ctx
+                  env
+                  g-name
+                  g-args
+                  (tc-nominal-lifetime-subst-or-nil ctx g-name g-args)
+                  w-args
+                  (tc-nominal-lifetime-subst-or-nil ctx w-name w-args)
                   seen
                   depth
                   out)
@@ -14492,60 +14361,17 @@
           (match (& w-res)
             [(ast.AstType.Enum w-name)
               (if (= g-name w-name)
-                (let
-                  [no-args : ast.AstLifetimeList (ast.ast-lifetime-list-new)]
-                  (tc-enum-erased-func-thread-user-atomic-owners-at
-                    ctx
-                    env
-                    g-name
-                    (& no-args)
-                    TcLifetimeSubst.Nil
-                    (& no-args)
-                    TcLifetimeSubst.Nil
-                    seen
-                    depth
-                    out))
-                (tc-erased-func-fail-closed ctx env (& g-res) out))]
-            [(ast.AstType.EnumArgs w-name w-args)
-              (if (= g-name w-name)
-                (let
-                  [no-args : ast.AstLifetimeList (ast.ast-lifetime-list-new)]
-                  (tc-enum-erased-func-thread-user-atomic-owners-at
-                    ctx
-                    env
-                    g-name
-                    (& no-args)
-                    TcLifetimeSubst.Nil
-                    (& (ast.ty-node-lifetimes w-args))
-                    (tc-nominal-lifetime-subst-or-nil
-                      ctx
-                      w-name
-                      (& (ast.ty-node-lifetimes w-args)))
-                    seen
-                    depth
-                    out))
-                (tc-erased-func-fail-closed ctx env (& g-res) out))]
-            [_ (tc-erased-func-fail-closed ctx env (& g-res) out)])]
-        [(ast.AstType.EnumArgs g-name g-args)
-          (match (& w-res)
-            [(ast.AstType.Enum w-name)
-              (if (= g-name w-name)
-                (let
-                  [no-args : ast.AstLifetimeList (ast.ast-lifetime-list-new)]
-                  (tc-enum-erased-func-thread-user-atomic-owners-at
-                    ctx
-                    env
-                    g-name
-                    (& (ast.ty-node-lifetimes g-args))
-                    (tc-nominal-lifetime-subst-or-nil
-                      ctx
-                      g-name
-                      (& (ast.ty-node-lifetimes g-args)))
-                    (& no-args)
-                    TcLifetimeSubst.Nil
-                    seen
-                    depth
-                    out))
+                (tc-enum-erased-func-thread-user-atomic-owners-at
+                  ctx
+                  env
+                  g-name
+                  0
+                  TcLifetimeSubst.Nil
+                  0
+                  TcLifetimeSubst.Nil
+                  seen
+                  depth
+                  out)
                 (tc-erased-func-fail-closed ctx env (& g-res) out))]
             [(ast.AstType.EnumArgs w-name w-args)
               (if (= g-name w-name)
@@ -14553,16 +14379,41 @@
                   ctx
                   env
                   g-name
-                  (& (ast.ty-node-lifetimes g-args))
-                  (tc-nominal-lifetime-subst-or-nil
-                    ctx
-                    g-name
-                    (& (ast.ty-node-lifetimes g-args)))
-                  (& (ast.ty-node-lifetimes w-args))
-                  (tc-nominal-lifetime-subst-or-nil
-                    ctx
-                    w-name
-                    (& (ast.ty-node-lifetimes w-args)))
+                  0
+                  TcLifetimeSubst.Nil
+                  w-args
+                  (tc-nominal-lifetime-subst-or-nil ctx w-name w-args)
+                  seen
+                  depth
+                  out)
+                (tc-erased-func-fail-closed ctx env (& g-res) out))]
+            [_ (tc-erased-func-fail-closed ctx env (& g-res) out)])]
+        [(ast.AstType.EnumArgs g-name g-args)
+          (match (& w-res)
+            [(ast.AstType.Enum w-name)
+              (if (= g-name w-name)
+                (tc-enum-erased-func-thread-user-atomic-owners-at
+                  ctx
+                  env
+                  g-name
+                  g-args
+                  (tc-nominal-lifetime-subst-or-nil ctx g-name g-args)
+                  0
+                  TcLifetimeSubst.Nil
+                  seen
+                  depth
+                  out)
+                (tc-erased-func-fail-closed ctx env (& g-res) out))]
+            [(ast.AstType.EnumArgs w-name w-args)
+              (if (= g-name w-name)
+                (tc-enum-erased-func-thread-user-atomic-owners-at
+                  ctx
+                  env
+                  g-name
+                  g-args
+                  (tc-nominal-lifetime-subst-or-nil ctx g-name g-args)
+                  w-args
+                  (tc-nominal-lifetime-subst-or-nil ctx w-name w-args)
                   seen
                   depth
                   out)
@@ -26187,7 +26038,7 @@
 (define (tc-tuple-ref-result-type [type : (& type ast.AstType)] [index : i64]) : ResultTcType
   (match (tc-type-strip-region-ref type)
     [(ast.AstType.Tuple types)
-      (match (tc-type-list-ref (ast.ty-node-type-list types) index)
+      (match (tc-type-list-ref types index)
         [(ResultTcType.Ok element)
           (ResultTcType.Ok
             (tc-project-from-region-container (deref type) element))]
@@ -42277,18 +42128,15 @@
           ""
           (str_cat.str-cat " " (tc-type-list-render-at types (+ index 1))))))))
 
-(define (tc-lifetime-list-render-at
-  [lifetimes : (& lifetimes ast.AstLifetimeList)]
-  [index : i64])
+(define (tc-lifetime-list-render-at [lifetimes : i64] [index : i64])
   (:cold) : String
-  (if (>= index (ast.ast-lifetime-list-len lifetimes))
+  (if (>= index (ast.ty-node-list-len lifetimes))
     ""
     (let
-      [head : i64
-        (ast.ast-lifetime-list-get lifetimes index (ast.ast-lifetime-fallback))]
+      [head : i64 (ast.ty-node-list-get lifetimes index)]
       (str_cat.str-cat
         (tc-lifetime-name-render head)
-        (if (>= (+ index 1) (ast.ast-lifetime-list-len lifetimes))
+        (if (>= (+ index 1) (ast.ty-node-list-len lifetimes))
           ""
           (str_cat.str-cat
             " "
@@ -42404,7 +42252,7 @@
         "("
         (tc-nominal-name-id-display name)
         " "
-        (tc-lifetime-list-render-at (& (ast.ty-node-lifetimes lifetimes)) 0)
+        (tc-lifetime-list-render-at lifetimes 0)
         ")")]))
 
 (define (tc-type-render [ty : ast.AstType])
@@ -47276,18 +47124,32 @@
   (if (tc-type-contains-region-tag-ref? ty)
     (match ty
       [(Func args ret)
-        (ast.ast-ty-func
-          (if (tc-type-list-contains-region-tag-ref? args)
-            (tc-type-list-without-regions-ref args)
-            (tc-type-list-copy-ref (& (ast.ty-node-type-list args))))
-          (&
-            (tc-walk-fan
-              tc-walk-visits-1
-              tc-walk-serial-1
-              1
-              0
-              (tc-type-without-regions (ast.ty-node-get ret))
-              (tc-type-without-regions-id ret))))]
+        (let
+          [strip-args? : bool (tc-type-list-contains-region-tag-ref? args)]
+          [next-args : i64
+            (if (and
+              (not strip-args?)
+              (=
+                (ast.ast-node-pool-reader-type-segment-bases)
+                ast.ty-node-pool-segment-bases))
+              args
+              (let
+                [items : ast.AstTypeList
+                  (if strip-args?
+                    (tc-type-list-without-regions-ref args)
+                    (ast.ty-node-type-list args))]
+                (ast.ast-id-list-intern (& items.slots) items.len)))]
+          (Func
+            next-args
+            (ast.ast-node-pool-reader-type-push
+              (&
+                (tc-walk-fan
+                  tc-walk-visits-1
+                  tc-walk-serial-1
+                  1
+                  0
+                  (tc-type-without-regions (ast.ty-node-get ret))
+                  (tc-type-without-regions-id ret))))))]
       [(Tuple elems)
         (ast.ast-ty-tuple (tc-type-list-without-regions-ref elems))]
       [(Region _ inner) (tc-type-without-regions (ast.ty-node-get inner))]
@@ -49899,39 +49761,31 @@
 (define (tc-context-is-stdlib-string? [ctx : TcContext]) : bool
   (tc-stdlib-string-module-name? (tc-context-module ctx)))
 
-(define (tc-type-list-ty-node-get
-  [types : (& types ast.AstTypeList)]
-  [index : i64]) : ast.AstType
-  (ast.ty-node-get
-    (ast.ast-type-list-get types index (ast.ast-type-id-fallback))))
-
 (define (tc-stdlib-string-wrapper-type? [ty : ast.AstType] [kind : i64]) : bool
   (match (tc-type-strip-region ty)
     [(Func args ret)
-      (let
-        [args : ast.AstTypeList (ast.ty-node-type-list args)]
-        (if (= (ast.ast-type-list-len (& args)) 2)
-          (let
-            [a0 : ast.AstType (tc-type-list-ty-node-get (& args) 0)]
-            [a1 : ast.AstType (tc-type-list-ty-node-get (& args) 1)]
-            [r : ast.AstType (ast.ty-node-get ret)]
-            (cond
-              [(= kind 0)
-                (and
-                  (tc-str-ref-type? (& a0))
-                  (tc-type-eq a1 (I64))
-                  (tc-type-eq r (Char)))]
-              [(= kind 1)
-                (and
-                  (tc-string-handle-type? (& a0))
-                  (tc-string-handle-type? (& a1))
-                  (tc-type-eq r (Bool)))]
-              [else
-                (and
-                  (tc-str-ref-type? (& a0))
-                  (tc-str-ref-type? (& a1))
-                  (tc-type-eq r (String)))]))
-          false))]
+      (if (= (ast.ty-node-list-len args) 2)
+        (let
+          [a0 : ast.AstType (ast.ty-node-get (ast.ty-node-list-get args 0))]
+          [a1 : ast.AstType (ast.ty-node-get (ast.ty-node-list-get args 1))]
+          [r : ast.AstType (ast.ty-node-get ret)]
+          (cond
+            [(= kind 0)
+              (and
+                (tc-str-ref-type? (& a0))
+                (tc-type-eq a1 (I64))
+                (tc-type-eq r (Char)))]
+            [(= kind 1)
+              (and
+                (tc-string-handle-type? (& a0))
+                (tc-string-handle-type? (& a1))
+                (tc-type-eq r (Bool)))]
+            [else
+              (and
+                (tc-str-ref-type? (& a0))
+                (tc-str-ref-type? (& a1))
+                (tc-type-eq r (String)))]))
+        false)]
     [_ false]))
 
 (define (tc-stdlib-string-ref-wrapper-type? [ty : ast.AstType]) : bool
@@ -49950,13 +49804,12 @@
     [(string.eq base "string-length")
       (match (tc-type-strip-region ty)
         [(Func args ret)
-          (let
-            [args : ast.AstTypeList (ast.ty-node-type-list args)]
-            (if (= (ast.ast-type-list-len (& args)) 1)
-              (and
-                (tc-str-ref-type? (& (tc-type-list-ty-node-get (& args) 0)))
-                (tc-type-eq (ast.ty-node-get ret) (I64)))
-              false))]
+          (if (= (ast.ty-node-list-len args) 1)
+            (and
+              (tc-str-ref-type?
+                (& (ast.ty-node-get (ast.ty-node-list-get args 0))))
+              (tc-type-eq (ast.ty-node-get ret) (I64)))
+            false)]
         [_ false])]
     [(string.eq base "string-ref") (tc-stdlib-string-ref-wrapper-type? ty)]
     [(string.eq base "char-at") (tc-stdlib-string-ref-wrapper-type? ty)]
@@ -49968,14 +49821,12 @@
     [(string.eq base ">int")
       (match (tc-type-strip-region ty)
         [(Func args ret)
-          (let
-            [args : ast.AstTypeList (ast.ty-node-type-list args)]
-            (if (= (ast.ast-type-list-len (& args)) 1)
-              (and
-                (tc-string-handle-type?
-                  (& (tc-type-list-ty-node-get (& args) 0)))
-                (tc-type-eq (ast.ty-node-get ret) (I64)))
-              false))]
+          (if (= (ast.ty-node-list-len args) 1)
+            (and
+              (tc-string-handle-type?
+                (& (ast.ty-node-get (ast.ty-node-list-get args 0))))
+              (tc-type-eq (ast.ty-node-get ret) (I64)))
+            false)]
         [_ false])]
     [else false]))
 
@@ -54241,49 +54092,33 @@
             [(No) unit])]))
     out))
 
-(define (tc-type-list-invalidate-lifetimes [types : (& types ast.AstTypeList)]) : TcNameIdList
+(define (tc-type-list-invalidate-lifetimes [types : i64]) : TcNameIdList
   (unless (tc-invalidate-types-present?) (return Nil))
   (let
     [out : TcNameIdList Nil]
-    (for [index (iterator.range 0 (ast.ast-type-list-len types))]
+    (for [index (iterator.range 0 (ast.ty-node-list-len types))]
       (match (tc-type-invalidate-lifetime
-        (&
-          (ast.ty-node-get
-            (ast.ast-type-list-get types index (ast.ast-type-id-fallback)))))
+        (& (ast.ty-node-get (ast.ty-node-list-get types index))))
         [(Some lifetime) (set! out (tc-name-id-list-cons out lifetime))]
         [(No) unit]))
     out))
 
-(define (tc-source-type-list-policy-ok-mode
+(define (tc-source-type-list-policy-ok
   [ctx : TcContext]
-  [types : (& types ast.AstTypeList)]
+  [types : i64]
   [param? : bool]) : ResultTcUnit
   (let
-    [count : i64 (ast.ast-type-list-len types)]
+    [count : i64 (ast.ty-node-list-len types)]
     [index : i64 0]
     (while (< index count)
       (let
-        [ty : ast.AstType
-          (ast.ty-node-get
-            (ast.ast-type-list-get types index (ast.ast-type-id-fallback)))]
+        [ty : ast.AstType (ast.ty-node-get (ast.ty-node-list-get types index))]
         (try
           (if param?
             (tc-source-param-type-policy-ok ctx (& ty) false)
             (tc-source-type-policy-ok ctx (& ty)))))
       (+= index 1))
     Ok))
-
-(define (tc-source-param-type-list-policy-ok-at
-  [ctx : TcContext]
-  [types : (& types ast.AstTypeList)]
-  [_index : i64]) : ResultTcUnit
-  (tc-source-type-list-policy-ok-mode ctx types true))
-
-(define (tc-source-type-list-policy-ok-at
-  [ctx : TcContext]
-  [types : (& types ast.AstTypeList)]
-  [_index : i64]) : ResultTcUnit
-  (tc-source-type-list-policy-ok-mode ctx types false))
 
 (define (tc-source-elided-reference-policy-message) : String
   (tc-kind-message
@@ -54300,15 +54135,14 @@
     (match normalized.ty
       [(Func normalized-args normalized-ret)
         (let
-          [arg-types : ast.AstTypeList (ast.ty-node-type-list normalized-args)]
-          [_ (try (tc-source-param-type-list-policy-ok-at ctx (& arg-types) 0))]
+          [_ (try (tc-source-type-list-policy-ok ctx normalized-args true))]
           [_
             (try
               (tc-source-type-policy-ok
                 ctx
                 (& (ast.ty-node-get normalized-ret))))]
           (tc-source-invalidate-lifetimes-policy-ok
-            (tc-type-list-invalidate-lifetimes (& arg-types))
+            (tc-type-list-invalidate-lifetimes normalized-args)
             (ast.ty-node-get normalized-ret)))]
       [_
         (tc-err-unit
@@ -54426,11 +54260,7 @@
             (tc-source-type-policy-ok ctx (& shape)))]
         [(Func args ret)
           (tc-source-function-type-policy-ok ctx args (ast.ty-node-get ret))]
-        [(Tuple elems)
-          (tc-source-type-list-policy-ok-at
-            ctx
-            (& (ast.ty-node-type-list elems))
-            0)]
+        [(Tuple elems) (tc-source-type-list-policy-ok ctx elems false)]
         [(or (Array elem _) (DynArray elem) (Box elem) (Region _ elem))
           (tc-source-type-policy-ok ctx (& (ast.ty-node-get elem)))]
         [(Slice _)
@@ -54484,34 +54314,25 @@
         [(or (EnumArgs name lifetimes) (StructArgs name lifetimes))
           (let
             [_ (try (tc-source-opaque-value-policy-ok ctx name referent?))]
-            [inlined-result : ResultTcUnit
-              (let
-                [name-id : i64 name]
-                [lifetimes : ast.AstLifetimeList
-                  (ast.ty-node-lifetimes lifetimes)]
-                (match (tc-nominal-lifetimes-id ctx name-id)
-                  [(Ok params)
-                    (if (or
-                      (=
-                        (tc-lifetime-list-count params)
-                        (tc-lifetime-list-count lifetimes))
-                      (and
-                        (tc-arena-nominal-name-id? name-id)
-                        (= (tc-lifetime-list-count lifetimes) 1)))
-                      Ok
-                      (Err
-                        (tc-kind-message
-                          (ArityMismatch)
-                          "typecheck: nominal lifetime argument arity mismatch")))]
-                  [(Err message)
-                    (Err
-                      (str_cat.str-cat
-                        message
-                        ": "
-                        (tc-nominal-name-id-display name-id)
-                        "#"
-                        (string.int->string name-id)))]))]
-            inlined-result)]
+            [count : i64 (tc-context-type-list-len ctx lifetimes)]
+            (match (tc-nominal-lifetimes-id ctx name)
+              [(Ok params)
+                (if (or
+                  (= (tc-lifetime-list-count params) count)
+                  (and (tc-arena-nominal-name-id? name) (= count 1)))
+                  Ok
+                  (Err
+                    (tc-kind-message
+                      (ArityMismatch)
+                      "typecheck: nominal lifetime argument arity mismatch")))]
+              [(Err message)
+                (Err
+                  (str_cat.str-cat
+                    message
+                    ": "
+                    (tc-nominal-name-id-display name)
+                    "#"
+                    (string.int->string name)))]))]
         [(VarArgs name _)
           (Err
             (tc-source-type-policy-message
@@ -54649,9 +54470,12 @@
       index
       (ast.ast-variant-def-fallback))
       [(Def _ fields _)
-        (let
-          [_ (try (tc-source-type-list-policy-ok-at ctx (& fields) 0))]
-          (tc-source-variant-list-policy-ok-at ctx variants (+ index 1)))])))
+        (for [at (iterator.range 0 fields.len)]
+          (try
+            (tc-source-type-policy-ok
+              ctx
+              (& (tc-context-type-get ctx (array-ref fields.slots at))))))
+        (tc-source-variant-list-policy-ok-at ctx variants (+ index 1))])))
 
 (define (tc-source-type-decl-lifetimes-ok
   [ctx : TcContext]
@@ -56680,16 +56504,15 @@
 (define (tc-nominal-args-lifetime-variance-at
   [ctx : TcContext]
   [name-id : i64]
-  [lifetimes : (& lifetimes ast.AstLifetimeList)]
+  [lifetimes : i64]
   [lifetime-id : i64]
   [table : (&mut table TcVarianceTable)]
   [position : TcVariance]
   [index : i64]) : TcVariance
-  (if (>= index (ast.ast-lifetime-list-len lifetimes))
+  (if (>= index (ast.ty-node-list-len lifetimes))
     (TcVarianceBivariant)
     (let
-      [argument : i64
-        (ast.ast-lifetime-list-get lifetimes index (ast.ast-lifetime-fallback))]
+      [argument : i64 (ast.ty-node-list-get lifetimes index)]
       [head : TcVariance
         (if (= argument lifetime-id)
           ;; Arena's brand is a capability identity, not a borrowed view. Its
@@ -56827,7 +56650,7 @@
         (tc-nominal-args-lifetime-variance-at
           ctx
           name
-          (& (ast.ty-node-lifetimes lifetimes))
+          lifetimes
           lifetime-id
           table
           position
@@ -56865,17 +56688,17 @@
   [ctx : TcContext]
   [env : TcTypeEnv]
   [name-id : i64]
-  [expected : (& expected ast.AstLifetimeList)]
-  [actual : (& actual ast.AstLifetimeList)]
+  [expected : i64]
+  [actual : i64]
   [index : i64]) : bool
-  (if (>= index (ast.ast-lifetime-list-len expected))
+  (if (>= index (ast.ty-node-list-len expected))
     true
     (and
       (tc-lifetime-coercible-for-variance?
         env
         (tc-nominal-lifetime-coercion-variance-at ctx name-id index)
-        (ast.ast-lifetime-list-get expected index (ast.ast-lifetime-fallback))
-        (ast.ast-lifetime-list-get actual index (ast.ast-lifetime-fallback)))
+        (ast.ty-node-list-get expected index)
+        (ast.ty-node-list-get actual index))
       (tc-nominal-lifetime-args-coercible-at?
         ctx
         env
@@ -56888,10 +56711,10 @@
   [ctx : TcContext]
   [env : TcTypeEnv]
   [name-id : i64]
-  [expected : (& expected ast.AstLifetimeList)]
-  [actual : (& actual ast.AstLifetimeList)]) : bool
+  [expected : i64]
+  [actual : i64]) : bool
   (and
-    (= (ast.ast-lifetime-list-len expected) (ast.ast-lifetime-list-len actual))
+    (= (ast.ty-node-list-len expected) (ast.ty-node-list-len actual))
     (tc-nominal-lifetime-args-coercible-at? ctx env name-id expected actual 0)))
 
 (define (tc-type-list-coercible-at?
@@ -57263,15 +57086,15 @@
                   ctx
                   env
                   expected-name
-                  (& (ast.ty-node-lifetimes expected-lifetimes))
-                  (& (ast.ty-node-lifetimes actual-lifetimes)))
+                  expected-lifetimes
+                  actual-lifetimes)
                 (not
                   (tc-nominal-mut-region-into-arena?
                     ctx
                     env
                     expected-name
-                    (& (ast.ty-node-lifetimes expected-lifetimes))
-                    (& (ast.ty-node-lifetimes actual-lifetimes))
+                    expected-lifetimes
+                    actual-lifetimes
                     0)))]
             [_ false])
           false)]
@@ -57441,17 +57264,18 @@
   [ctx : TcContext]
   [env : TcTypeEnv]
   [name-id : i64]
-  [expected : (& expected ast.AstLifetimeList)]
-  [actual : (& actual ast.AstLifetimeList)]
+  [expected : i64]
+  [actual : i64]
   [index : i64])
   (:cold) : String
-  (if (>= index (ast.ast-lifetime-list-len expected))
+  (if (>= index (ast.ty-node-list-len expected))
     ""
     (let
-      [required : i64
-        (ast.ast-lifetime-list-get expected index (ast.ast-lifetime-fallback))]
+      [required : i64 (ast.ty-node-list-get expected index)]
       [source : i64
-        (ast.ast-lifetime-list-get actual index (ast.ast-lifetime-fallback))]
+        (if (< index (ast.ty-node-list-len actual))
+          (ast.ty-node-list-get actual index)
+          (ast.ast-lifetime-fallback))]
       [variance : TcVariance
         (tc-nominal-lifetime-coercion-variance-at ctx name-id index)]
       (if (= required source)
@@ -57602,52 +57426,30 @@
         (match got
           [(Func got-params got-ret)
             (let
-              [want-fn : ast.AstType (Func want-params want-ret)]
-              [got-fn : ast.AstType (Func got-params got-ret)]
-              (if (let
-                [want : ast.AstType want-fn]
-                [got : ast.AstType got-fn]
-                (match want
-                  [(Func want-params _)
-                    (match got
-                      [(Func got-params _)
-                        (let
-                          [a : ast.AstTypeList
-                            (ast.ty-node-type-list want-params)]
-                          [b : ast.AstTypeList
-                            (ast.ty-node-type-list got-params)]
-                          [index : i64 0]
-                          [differ : bool false]
-                          (while (and
-                            (not differ)
-                            (< index (ast.ast-type-list-len (& a)))
-                            (< index (ast.ast-type-list-len (& b))))
-                            (if (=
-                              (tc-type-invalidate-param?
-                                (&
-                                  (ast.ty-node-get
-                                    (ast.ast-type-list-get
-                                      (& a)
-                                      index
-                                      (ast.ast-type-id-fallback)))))
-                              (tc-type-invalidate-param?
-                                (&
-                                  (ast.ty-node-get
-                                    (ast.ast-type-list-get
-                                      (& b)
-                                      index
-                                      (ast.ast-type-id-fallback))))))
-                              unit
-                              (set! differ true))
-                            (+= index 1))
-                          differ)]
-                      [_ false])]
-                  [_ false]))
-                "; the function types differ in a parameter's :invalidate effect"
-                (tc-lifetime-coercion-variance-detail
-                  "function parameter/result variance"
-                  want-fn
-                  got-fn)))]
+              [want-len : i64 (ast.ty-node-list-len want-params)]
+              [got-len : i64 (ast.ty-node-list-len got-params)]
+              (for [index
+                (iterator.range
+                  0
+                  (if (< want-len got-len)
+                    want-len
+                    got-len))]
+                (unless
+                  (=
+                    (tc-type-invalidate-param?
+                      (&
+                        (ast.ty-node-get
+                          (ast.ty-node-list-get want-params index))))
+                    (tc-type-invalidate-param?
+                      (&
+                        (ast.ty-node-get
+                          (ast.ty-node-list-get got-params index)))))
+                  (return
+                    "; the function types differ in a parameter's :invalidate effect")))
+              (tc-lifetime-coercion-variance-detail
+                "function parameter/result variance"
+                (Func want-params want-ret)
+                (Func got-params got-ret)))]
           [_ ""])]
       [(or (EnumArgs want-name want-lifetimes)
            (StructArgs want-name want-lifetimes))
@@ -57660,8 +57462,8 @@
                   ctx
                   env
                   want-name
-                  (& (ast.ty-node-lifetimes want-lifetimes))
-                  (& (ast.ty-node-lifetimes got-lifetimes))
+                  want-lifetimes
+                  got-lifetimes
                   0)
                 "")]
             [_ ""])
@@ -57819,8 +57621,8 @@
                 [(VarArgs _ _) true]
                 [_ false])
               a-name
-              (& (ast.ty-node-lifetimes a-lifetimes))
-              (& (ast.ty-node-lifetimes b-lifetimes))
+              a-lifetimes
+              b-lifetimes
               0)]
           [_ false])]
       [_ false])))
@@ -57859,19 +57661,19 @@
   [ctx : TcContext]
   [env : TcTypeEnv]
   [name-id : i64]
-  [expected : (& expected ast.AstLifetimeList)]
-  [actual : (& actual ast.AstLifetimeList)]
+  [expected : i64]
+  [actual : i64]
   [index : i64]) : bool
   (cond
     [(or
-        (>= index (ast.ast-lifetime-list-len expected))
-        (>= index (ast.ast-lifetime-list-len actual)))
+        (>= index (ast.ty-node-list-len expected))
+        (>= index (ast.ty-node-list-len actual)))
       false]
     [(and
         (tc-mut-region-into-arena?
           env
-          (ast.ast-lifetime-list-get expected index (ast.ast-lifetime-fallback))
-          (ast.ast-lifetime-list-get actual index (ast.ast-lifetime-fallback)))
+          (ast.ty-node-list-get expected index)
+          (ast.ty-node-list-get actual index))
         (tc-nominal-lifetime-mut-region-at? ctx name-id index Nil))
       true]
     [else
@@ -57910,19 +57712,19 @@
   [env : TcTypeEnv]
   [type-var? : bool]
   [name-id : i64]
-  [a : (& a ast.AstLifetimeList)]
-  [b : (& b ast.AstLifetimeList)]
+  [a : i64]
+  [b : i64]
   [index : i64]) : bool
   (cond
     [(or
-        (>= index (ast.ast-lifetime-list-len a))
-        (>= index (ast.ast-lifetime-list-len b)))
+        (>= index (ast.ty-node-list-len a))
+        (>= index (ast.ty-node-list-len b)))
       false]
     [(and
         (tc-mut-region-join-disagrees?
           env
-          (ast.ast-lifetime-list-get a index (ast.ast-lifetime-fallback))
-          (ast.ast-lifetime-list-get b index (ast.ast-lifetime-fallback)))
+          (ast.ty-node-list-get a index)
+          (ast.ty-node-list-get b index))
         (or
           type-var?
           (tc-nominal-lifetime-mut-region-at? ctx name-id index Nil)))
@@ -58081,17 +57883,11 @@
         stack)]
     [(or (EnumArgs name lifetimes) (StructArgs name lifetimes))
       (let
-        [list : ast.AstLifetimeList (ast.ty-node-lifetimes lifetimes)]
         [found : bool false]
-        (for [at (iterator.range 0 (ast.ast-lifetime-list-len (& list)))]
+        (for [at (iterator.range 0 (ast.ty-node-list-len lifetimes))]
           (when
             (and
-              (=
-                (ast.ast-lifetime-list-get
-                  (& list)
-                  at
-                  (ast.ast-lifetime-fallback))
-                lifetime-id)
+              (= (ast.ty-node-list-get lifetimes at) lifetime-id)
               (tc-nominal-lifetime-mut-region-at? ctx name at stack))
             (set! found true)))
         found)]
@@ -58341,22 +58137,21 @@
   [ctx : TcContext]
   [kind : i64]
   [name : i64]
-  [lifetimes : (& lifetimes ast.AstLifetimeList)]) : i64
+  [lifetimes : i64]) : i64
   (let
     [session : cis.InternStructuralSessionHandle
       (tc-context-structural-session ctx)]
+    [bases : i64 (tc-context-type-bases ctx)]
     [arguments : i64 -1]
-    (for [index (iterator.range 0 (ast.ast-lifetime-list-len lifetimes))]
+    (for [index
+      (iterator.range 0 (ast.ast-type-list-store-len bases lifetimes))]
       (set!
         arguments
         (cis.intern-structural-key-raw
           (cis.intern-structural-session-composite-pair-key
             session
             arguments
-            (ast.ast-lifetime-list-get
-              lifetimes
-              index
-              (ast.ast-lifetime-fallback))))))
+            (ast.ast-type-list-store-get bases lifetimes index)))))
     (cis.intern-structural-key-raw
       (cis.intern-structural-session-composite-triple-key
         session
@@ -58393,30 +58188,12 @@
   [completed : (&mut completed TcNameIdList)]) : i64
   (if (tc-nominal-completion-ready! completed)
     (match ty
-      [(Enum name)
-        (tc-nominal-completion-key-at
-          ctx
-          0
-          name
-          (& (ast.ast-lifetime-list-new)))]
-      [(Struct name)
-        (tc-nominal-completion-key-at
-          ctx
-          1
-          name
-          (& (ast.ast-lifetime-list-new)))]
+      [(Enum name) (tc-nominal-completion-key-at ctx 0 name 0)]
+      [(Struct name) (tc-nominal-completion-key-at ctx 1 name 0)]
       [(EnumArgs name lifetimes)
-        (tc-nominal-completion-key-at
-          ctx
-          2
-          name
-          (& (ast.ty-node-lifetimes lifetimes)))]
+        (tc-nominal-completion-key-at ctx 2 name lifetimes)]
       [(StructArgs name lifetimes)
-        (tc-nominal-completion-key-at
-          ctx
-          3
-          name
-          (& (ast.ty-node-lifetimes lifetimes)))]
+        (tc-nominal-completion-key-at ctx 3 name lifetimes)]
       [_ -1])
     -1))
 
@@ -58476,7 +58253,7 @@
 (define (tc-type-move-kind-copyable-nominal-types?
   [ctx : TcContext]
   [nominal-id : i64]
-  [lifetimes : (& lifetimes ast.AstLifetimeList)]
+  [lifetimes : i64]
   [types : ast.AstTypeList]
   [stack : TcNameIdList]
   [completed : (&mut completed TcNameIdList)]) : bool
@@ -58498,7 +58275,7 @@
 (define (tc-type-move-kind-copyable-enum-variants-at
   [ctx : TcContext]
   [nominal-id : i64]
-  [lifetimes : (& lifetimes ast.AstLifetimeList)]
+  [lifetimes : i64]
   [variants : (& variants ast.AstVariantDefList)]
   [stack : TcNameIdList]
   [completed : (&mut completed TcNameIdList)]
@@ -58537,7 +58314,7 @@
 (define (tc-type-move-kind-nominal-with-stack
   [ctx : TcContext]
   [name-id : i64]
-  [lifetimes : (& lifetimes ast.AstLifetimeList)]
+  [lifetimes : i64]
   [stack : TcNameIdList]
   [type-id : i64]
   [completed : (&mut completed TcNameIdList)]) : TcMoveKind
@@ -58550,7 +58327,7 @@
         (tc-context-symbols-ref (& ctx))
         name-id
         tc-type-handle-lookup-caller-move-kind)]
-    [declaration-level : bool (= (tc-lifetime-list-count lifetimes) 0)]
+    [declaration-level : bool (= lifetimes 0)]
     (if (not (csym.compiler-symbols-handle-found? handle))
       (MoveOnly)
       (let
@@ -58722,7 +58499,7 @@
         (tc-type-move-kind-nominal-with-stack
           ctx
           name
-          (& (ast.ast-lifetime-list-new))
+          0
           stack
           (tc-nominal-completion-key ctx (& resolved) completed)
           completed)]
@@ -58730,7 +58507,7 @@
         (tc-type-move-kind-nominal-with-stack
           ctx
           name
-          (& (ast.ty-node-lifetimes lifetimes))
+          lifetimes
           stack
           (tc-nominal-completion-key ctx (& resolved) completed)
           completed)]
@@ -58740,7 +58517,7 @@
           (tc-type-move-kind-nominal-with-stack
             ctx
             name
-            (& (ast.ty-node-lifetimes lifetimes))
+            lifetimes
             stack
             (tc-nominal-completion-key ctx (& resolved) completed)
             completed))]
@@ -59806,12 +59583,10 @@
     (tc-macro-param-type-list-into ctx (& params) 0 (&mut out))
     out))
 
-(define (tc-type-list-ref [types : ast.AstTypeList] [index : i64]) : ResultTcType
-  (if (or (< index 0) (>= index (ast.ast-type-list-len (& types))))
+(define (tc-type-list-ref [types : i64] [index : i64]) : ResultTcType
+  (if (or (< index 0) (>= index (ast.ty-node-list-len types)))
     (Err "typecheck: tuple index out of bounds")
-    (Ok
-      (ast.ty-node-get
-        (ast.ast-type-list-get (& types) index (ast.ast-type-id-fallback))))))
+    (Ok (ast.ty-node-get (ast.ty-node-list-get types index)))))
 
 (define (tc-expr-list-len [exprs : ast.AstExprList]) : i64
   exprs.len)
@@ -60267,40 +60042,31 @@
       (tc-bind-runtime-marker-id env (tc-invalidate-marker-id) marker Other)]
     [(No) env]))
 
-;; The parameter of LIFETIME's pair in PAIRS, or -2 when PAIRS do not name it.
-(define (tc-invalidate-pairs-param
-  [pairs : (& pairs ast.AstLifetimeList)]
-  [lifetime : i64]) : i64
-  (let
-    [index : i64 0]
-    (while (< index (ast.ast-lifetime-list-len pairs))
-      (when
-        (=
-          (ast.ast-lifetime-list-get pairs index (ast.ast-lifetime-fallback))
-          lifetime)
-        (return
-          (ast.ast-lifetime-list-get
-            pairs
-            (+ index 1)
-            (ast.ast-lifetime-fallback))))
-      (+= index 2))
-    -2))
-
 ;; Whether the enclosing body declares `(:invalidate lifetime)` on a parameter,
 ;; which lets it destroy the owner of that brand.
 (define (tc-invalidate-lifetime-declared? [env : TcTypeEnv] [lifetime : i64]) : bool
-  (let
-    [pairs : ast.AstLifetimeList
-      (if (= tc-invalidate-param-bind-count 0)
-        (ast.ast-lifetime-list-new)
-        (match (if (tc-type-env-scoped-runtime-active? env)
-          (tc-type-env-scoped-carrier-marker-type
-            (& (tc-type-env-scoped-runtime-current env))
-            (tc-invalidate-marker-id))
-          (tc-env-marker-type env (tc-invalidate-marker-id)))
-          [(Some (VarArgs _ pairs)) (ast.ty-node-lifetimes pairs)]
-          [_ (ast.ast-lifetime-list-new)]))]
-    (>= (tc-invalidate-pairs-param (& pairs) lifetime) 0)))
+  (when (= tc-invalidate-param-bind-count 0) (return false))
+  (match (if (tc-type-env-scoped-runtime-active? env)
+    (tc-type-env-scoped-carrier-marker-type
+      (& (tc-type-env-scoped-runtime-current env))
+      (tc-invalidate-marker-id))
+    (tc-env-marker-type env (tc-invalidate-marker-id)))
+    [(Some (VarArgs _ pairs))
+      (let
+        [index : i64 0]
+        [len : i64 (ast.ty-node-list-len pairs)]
+        (while (< index len)
+          (when
+            (= (ast.ty-node-list-get pairs index) lifetime)
+            (return
+              (>=
+                (if (< (+ index 1) len)
+                  (ast.ty-node-list-get pairs (+ index 1))
+                  (ast.ast-lifetime-fallback))
+                0)))
+          (+= index 2))
+        false)]
+    [_ false]))
 
 (defenum ResultTcScopedCarrier
   (Ok TcTypeEnvScopedCarrier)
@@ -65192,15 +64958,13 @@
   [ctx : TcContext]
   [env : TcTypeEnv]
   [exprs : (& exprs ast.AstExprList)]
-  [types : (& types ast.AstTypeList)]
+  [types : i64]
   [index : i64]
   [out : (&mut out ast.AstTypeList)]) : ResultTcUnit
   (if (>= index exprs.len)
     ResultTcUnit.Ok
     (let
-      [want : ast.AstType
-        (ast.ty-node-get
-          (ast.ast-type-list-get types index (ast.ast-type-id-fallback)))]
+      [want : ast.AstType (ast.ty-node-get (ast.ty-node-list-get types index))]
       [got
         (try
           (tc-expr-with-expected-or-actual-id
@@ -65240,21 +65004,18 @@
       [(ast.AstMaybeType.Some want)
         (match (tc-type-strip-region want)
           [(ast.AstType.Tuple elems)
-            (let
-              [slots : ast.AstTypeList (ast.ty-node-type-list elems)]
-              (when
-                (= slots.len items.len)
-                (match (tc-tuple-contextual-elements
-                  ctx
-                  env
-                  items
-                  (& slots)
-                  0
-                  (&mut out))
-                  [(ResultTcUnit.Err message)
-                    (return (ResultTcType.Err message))]
-                  [(ResultTcUnit.Ok)
-                    (return (ResultTcType.Ok (ast.ast-ty-tuple out)))])))]
+            (when
+              (= (ast.ty-node-list-len elems) items.len)
+              (match (tc-tuple-contextual-elements
+                ctx
+                env
+                items
+                elems
+                0
+                (&mut out))
+                [(ResultTcUnit.Err message) (return (ResultTcType.Err message))]
+                [(ResultTcUnit.Ok)
+                  (return (ResultTcType.Ok (ast.ast-ty-tuple out)))]))]
           [_ unit])]
       [_ unit])
     (match (tc-expr-list-types-into-at ctx env items 0 (&mut out))
@@ -67872,7 +67633,7 @@
           ctx
           env
           (& ret)
-          (& (ast.ty-node-lifetimes lifetimes))
+          lifetimes
           0
           Nil)
         ret)]
@@ -67884,14 +67645,13 @@
   [ctx : TcContext]
   [env : TcTypeEnv]
   [ret : (& ast.AstType)]
-  [lifetimes : (& lifetimes ast.AstLifetimeList)]
+  [lifetimes : i64]
   [index : i64]
   [subst : TcLifetimeSubst]) : TcLifetimeSubst
-  (if (>= index (ast.ast-lifetime-list-len lifetimes))
+  (if (>= index (ast.ty-node-list-len lifetimes))
     subst
     (let
-      [formal : i64
-        (ast.ast-lifetime-list-get lifetimes index (ast.ast-lifetime-fallback))]
+      [formal : i64 (ast.ty-node-list-get lifetimes index)]
       (tc-constructor-unconstrained-formal-subst
         ctx
         env
@@ -67914,30 +67674,12 @@
   [subst : TcLifetimeSubst]
   [types : ast.AstTypeList]) : ast.AstTypeList
   (match subst
-    [(Nil) (return types)]
-    [_ unit])
-  (let
-    [out : ast.AstTypeList
-      (ast.ast-type-list-with-capacity (ast.ast-type-list-len (& types)))]
-    (tc-lifetime-subst-type-list-into subst (& types) (&mut out) 0)
-    out))
+    [(Nil) types]
+    [_ (ast.ast-type-id-list-map types tc-lifetime-subst-type-id subst)]))
 
-(define (tc-lifetime-subst-type-list-into
-  [subst : TcLifetimeSubst]
-  [types : (& types ast.AstTypeList)]
-  [out : (&mut out ast.AstTypeList)]
-  [index : i64]) : unit
-  (unless
-    (>= index (ast.ast-type-list-len types))
-    (ast.ast-type-list-push
-      out
-      (ast.ast-node-pool-reader-type-push
-        (&
-          (tc-lifetime-subst-type
-            subst
-            (ast.ty-node-get
-              (ast.ast-type-list-get types index (ast.ast-type-id-fallback)))))))
-    (tc-lifetime-subst-type-list-into subst types out (+ index 1))))
+(define (tc-lifetime-subst-type-id [subst : TcLifetimeSubst] [id : i64]) : i64
+  (ast.ast-node-pool-reader-type-push
+    (& (tc-lifetime-subst-type subst (ast.ty-node-get id)))))
 
 (define (tc-lifetime-subst-type [subst : TcLifetimeSubst] [ty : ast.AstType]) : ast.AstType
   ;; An empty substitution renames nothing, so the input is already the result.
@@ -67946,27 +67688,22 @@
     [_ unit])
   (match (& ty)
     [(Func args ret)
-      (let
-        [out : ast.AstTypeList
-          (ast.ast-type-list-with-capacity (ast.ty-node-list-len args))]
-        (tc-lifetime-subst-type-list-into
-          subst
-          (& (ast.ty-node-type-list args))
-          (&mut out)
-          0)
-        (ast.ast-ty-func
-          out
-          (& (tc-lifetime-subst-type subst (ast.ty-node-get ret)))))]
+      (Func
+        (ast.ast-type-store-list-map
+          ast.ty-node-pool-segment-bases
+          (ast.ast-node-pool-reader-type-cursor)
+          args
+          tc-lifetime-subst-type-id
+          subst)
+        (tc-lifetime-subst-type-id subst ret))]
     [(Tuple elems)
-      (let
-        [out : ast.AstTypeList
-          (ast.ast-type-list-with-capacity (ast.ty-node-list-len elems))]
-        (tc-lifetime-subst-type-list-into
-          subst
-          (& (ast.ty-node-type-list elems))
-          (&mut out)
-          0)
-        (ast.ast-ty-tuple out))]
+      (Tuple
+        (ast.ast-type-store-list-map
+          ast.ty-node-pool-segment-bases
+          (ast.ast-node-pool-reader-type-cursor)
+          elems
+          tc-lifetime-subst-type-id
+          subst))]
     [(or (Array elem _) (DynArray elem) (Slice elem) (Box elem) (Ptr elem)
          (MutPtr elem))
       (tc-type-rebuild-1
@@ -67978,27 +67715,20 @@
         (& ty)
         (tc-lifetime-subst-apply subst life)
         (tc-lifetime-subst-type subst (ast.ty-node-get inner)))]
-    [(EnumArgs name lifetimes)
-      (ast.ast-ty-enum-args
-        name
-        (tc-lifetime-subst-list-at
-          subst
-          (& (ast.ty-node-lifetimes lifetimes))
-          0))]
-    [(StructArgs name lifetimes)
-      (ast.ast-ty-struct-args
-        name
-        (tc-lifetime-subst-list-at
-          subst
-          (& (ast.ty-node-lifetimes lifetimes))
-          0))]
-    [(VarArgs name lifetimes)
-      (ast.ast-ty-var-args
-        name
-        (tc-lifetime-subst-list-at
-          subst
-          (& (ast.ty-node-lifetimes lifetimes))
-          0))]
+    [(or (EnumArgs name lifetimes) (StructArgs name lifetimes)
+         (VarArgs name lifetimes))
+      (let
+        [renamed : i64
+          (ast.ast-type-store-list-map
+            ast.ty-node-pool-segment-bases
+            (ast.ast-node-pool-reader-type-cursor)
+            lifetimes
+            tc-lifetime-subst-apply
+            subst)]
+        (match (& ty)
+          [(EnumArgs _ _) (EnumArgs name renamed)]
+          [(StructArgs _ _) (StructArgs name renamed)]
+          [_ (VarArgs name renamed)]))]
     [_ ty]))
 
 ;; Expansions and new nodes of `tc-lifetime-subst-type-id-shared` (bound tests).
@@ -68542,11 +68272,11 @@
   [params : (& params ast.AstLifetimeList)]
   [subst : TcLifetimeSubst]
   [name-id : i64]
-  [formal : (& formal ast.AstLifetimeList)]
-  [actual : (& actual ast.AstLifetimeList)]
+  [formal : i64]
+  [actual : i64]
   [position : TcVariance]
   [index : i64]) : ResultTcLifetimeSubst
-  (if (>= index (ast.ast-lifetime-list-len formal))
+  (if (>= index (ast.ty-node-list-len formal))
     (Ok subst)
     (let
       [next-subst
@@ -68555,8 +68285,8 @@
             env
             params
             subst
-            (ast.ast-lifetime-list-get formal index (ast.ast-lifetime-fallback))
-            (ast.ast-lifetime-list-get actual index (ast.ast-lifetime-fallback))
+            (ast.ty-node-list-get formal index)
+            (ast.ty-node-list-get actual index)
             (tc-variance-compose
               position
               (tc-nominal-lifetime-variance-at ctx name-id index Nil))))]
@@ -68573,11 +68303,12 @@
 
 (define (tc-ordered-lifetime-subst
   [formal : (& formal ast.AstLifetimeList)]
-  [actual : (& actual ast.AstLifetimeList)]) : ResultTcLifetimeSubst
+  [bases : i64]
+  [actual : i64]) : ResultTcLifetimeSubst
   (let
     [count : i64 (ast.ast-lifetime-list-len formal)]
     (unless
-      (= count (ast.ast-lifetime-list-len actual))
+      (= count (ast.ast-type-list-store-len bases actual))
       (return (Err (tc-call-lifetime-subst-mismatch-message))))
     (when (= count 0) (return (Ok Nil)))
     (when
@@ -68586,7 +68317,7 @@
         (tc-lifetime-subst-bind
           Nil
           (ast.ast-lifetime-list-get formal 0 (ast.ast-lifetime-fallback))
-          (ast.ast-lifetime-list-get actual 0 (ast.ast-lifetime-fallback)))))
+          (ast.ast-type-list-store-get bases actual 0))))
     (let
       [slots : tc_i64_i64_map.Map (tc_i64_i64_map.with-capacity count)]
       [to : (__tl_dyn-array i64) (__tl_make-array i64 count)]
@@ -68595,8 +68326,7 @@
         (let
           [name : i64
             (ast.ast-lifetime-list-get formal index (ast.ast-lifetime-fallback))]
-          [value : i64
-            (ast.ast-lifetime-list-get actual index (ast.ast-lifetime-fallback))]
+          [value : i64 (ast.ast-type-list-store-get bases actual index)]
           (match (tc_i64_i64_map.entry-or-insert-ref! (&mut slots) name index)
             [(EntryOrInsertFound slot)
               (unless
@@ -68790,27 +68520,21 @@
           (match got
             [(or (EnumArgs actual-name actual-lifetimes)
                  (StructArgs actual-name actual-lifetimes))
-              (if (tc-nominal-name-id-eq? formal-name actual-name)
-                (let
-                  [name-id : i64 formal-name]
-                  [formal : ast.AstLifetimeList
-                    (ast.ty-node-lifetimes formal-lifetimes)]
-                  [actual : ast.AstLifetimeList
-                    (ast.ty-node-lifetimes actual-lifetimes)]
-                  (if (=
-                    (ast.ast-lifetime-list-len (& formal))
-                    (ast.ast-lifetime-list-len (& actual)))
-                    (tc-infer-call-nominal-lifetime-list-at
-                      ctx
-                      env
-                      params
-                      subst
-                      name-id
-                      (& formal)
-                      (& actual)
-                      position
-                      0)
-                    (Err (tc-call-lifetime-subst-mismatch-message))))
+              (if (and
+                (tc-nominal-name-id-eq? formal-name actual-name)
+                (=
+                  (ast.ty-node-list-len formal-lifetimes)
+                  (ast.ty-node-list-len actual-lifetimes)))
+                (tc-infer-call-nominal-lifetime-list-at
+                  ctx
+                  env
+                  params
+                  subst
+                  formal-name
+                  formal-lifetimes
+                  actual-lifetimes
+                  position
+                  0)
                 (Err (tc-call-lifetime-subst-mismatch-message)))]
             [_ (Err (tc-call-lifetime-subst-mismatch-message))])
           (Err (tc-call-lifetime-subst-mismatch-message)))]
@@ -68829,8 +68553,8 @@
                     env
                     params
                     subst
-                    (ast.ty-node-type-list formal-params)
-                    (ast.ty-node-type-list actual-params)
+                    formal-params
+                    actual-params
                     (tc-variance-flip position))
                     [(Ok next-subst)
                       (tc-infer-lifetime-subst-from-type
@@ -68853,8 +68577,8 @@
               env
               params
               subst
-              (ast.ty-node-type-list formal-elems)
-              (ast.ty-node-type-list actual-elems)
+              formal-elems
+              actual-elems
               position)]
           [_ (Err (tc-call-lifetime-subst-mismatch-message))])]
       [(Array formal-elem formal-len)
@@ -68899,13 +68623,13 @@
   [env : TcTypeEnv]
   [params : (& params ast.AstLifetimeList)]
   [subst : TcLifetimeSubst]
-  [formal : ast.AstTypeList]
-  [actual : ast.AstTypeList]
+  [formal : i64]
+  [actual : i64]
   [position : TcVariance]) : ResultTcLifetimeSubst
   (let
-    [count : i64 (ast.ast-type-list-len (& formal))]
+    [count : i64 (ast.ty-node-list-len formal)]
     (when
-      (!= count (ast.ast-type-list-len (& actual)))
+      (!= count (ast.ty-node-list-len actual))
       (return (Err (tc-call-lifetime-subst-mismatch-message))))
     (let
       [cur : TcLifetimeSubst subst]
@@ -68919,18 +68643,8 @@
               env
               params
               cur
-              (&
-                (ast.ty-node-get
-                  (ast.ast-type-list-get
-                    (& formal)
-                    index
-                    (ast.ast-type-id-fallback))))
-              (&
-                (ast.ty-node-get
-                  (ast.ast-type-list-get
-                    (& actual)
-                    index
-                    (ast.ast-type-id-fallback))))
+              (& (ast.ty-node-get (ast.ty-node-list-get formal index)))
+              (& (ast.ty-node-get (ast.ty-node-list-get actual index)))
               position)))
         (+= index 1))
       (Ok cur))))
@@ -69395,7 +69109,8 @@
                 (tc-nominal-name-id-eq? formal name)
                 (match (tc-ordered-lifetime-subst
                   lifetimes
-                  (& (ast.ty-node-lifetimes actual)))
+                  (tc-context-type-bases ctx)
+                  actual)
                   [(Ok subst) (return subst)]
                   [_ unit]))]
             [_ unit])]
@@ -70525,17 +70240,13 @@
 
 (define (tc-collect-active-arena-owner-regions-into
   [env : TcTypeEnv]
-  [lifetimes : (& lifetimes ast.AstLifetimeList)]
+  [lifetimes : i64]
   [out : TcNameIdList]) : TcNameIdList
   (let
     [acc : TcNameIdList out]
-    (for [index (iterator.range 0 (tc-lifetime-list-count lifetimes))]
+    (for [index (iterator.range 0 (ast.ty-node-list-len lifetimes))]
       (let
-        [region : i64
-          (ast.ast-lifetime-list-get
-            lifetimes
-            index
-            (ast.ast-lifetime-fallback))]
+        [region : i64 (ast.ty-node-list-get lifetimes index)]
         (when
           (and
             (or
@@ -70566,17 +70277,11 @@
               (tc-name-id-list-add out region)))
           out)
         (if (tc-nominal-arena-handle? ctx name Nil true)
-          (tc-collect-active-arena-owner-regions-into
-            env
-            (& (ast.ty-node-lifetimes lifetimes))
-            out)
+          (tc-collect-active-arena-owner-regions-into env lifetimes out)
           out))]
     [(EnumArgs name lifetimes)
       (if (tc-nominal-arena-handle? ctx name Nil true)
-        (tc-collect-active-arena-owner-regions-into
-          env
-          (& (ast.ty-node-lifetimes lifetimes))
-          out)
+        (tc-collect-active-arena-owner-regions-into env lifetimes out)
         out)]
     [(or (Ref _ inner) (MutRef _ inner) (Invalidate _ inner) (Array inner _)
          (DynArray inner) (Slice inner) (Box inner))
@@ -70888,19 +70593,16 @@
         (TcArenaTarget.Target access name (TcMaybeNameId.No))
         (TcArenaTarget.No))]
     [(ast.AstType.StructArgs name lifetimes)
-      (let
-        [args : ast.AstLifetimeList (ast.ty-node-lifetimes lifetimes)]
-        (if (and
-          (tc-arena-nominal-name-id? name)
-          (= (tc-lifetime-list-count args) 1))
-          (let
-            [brand : i64
-              (ast.ast-lifetime-list-get (& args) 0 (ast.ast-lifetime-fallback))]
-            (when
-              (tc-generated-atomic-arena-brand-id? brand)
-              (set! tc-atomic-arena-owner-seen? true))
-            (TcArenaTarget.Target access name (TcMaybeNameId.Some brand)))
-          (TcArenaTarget.No)))]
+      (if (and
+        (tc-arena-nominal-name-id? name)
+        (= (ast.ty-node-list-len lifetimes) 1))
+        (let
+          [brand : i64 (ast.ty-node-list-get lifetimes 0)]
+          (when
+            (tc-generated-atomic-arena-brand-id? brand)
+            (set! tc-atomic-arena-owner-seen? true))
+          (TcArenaTarget.Target access name (TcMaybeNameId.Some brand)))
+        (TcArenaTarget.No))]
     [_ (TcArenaTarget.No)]))
 
 (define (tc-arena-target [ctx : TcContext] [ty : (& ty ast.AstType)]) : TcArenaTarget
@@ -71308,30 +71010,24 @@
     [brand-env : TcTypeEnv
       (match (tc-type-strip-region (tc-resolve-type-ref ctx ty))
         [(StructArgs arena-name lifetimes)
-          (let
-            [args : ast.AstLifetimeList (ast.ty-node-lifetimes lifetimes)]
-            (if (and
-              (tc-arena-nominal-name-id? arena-name)
-              (= (tc-lifetime-list-count args) 1))
-              (let
-                [brand : i64
-                  (ast.ast-lifetime-list-get
-                    (& args)
-                    0
-                    (ast.ast-lifetime-fallback))]
-                [brand-kind : i64
-                  (if (tc-generated-atomic-arena-brand-id? brand)
-                    (tc-arena-owner-kind-atomic)
-                    (if (tc-generated-ordinary-arena-brand-id? brand)
-                      (tc-arena-owner-kind-ordinary)
-                      kind))]
-                (tc-bind-id
-                  (if (= brand-kind (tc-arena-owner-kind-atomic))
-                    (tc-bind-atomic-arena-owner env brand)
-                    (tc-bind-ordinary-arena-owner env brand))
-                  brand
-                  (Var brand)))
-              env))]
+          (if (and
+            (tc-arena-nominal-name-id? arena-name)
+            (= (ast.ty-node-list-len lifetimes) 1))
+            (let
+              [brand : i64 (ast.ty-node-list-get lifetimes 0)]
+              [brand-kind : i64
+                (if (tc-generated-atomic-arena-brand-id? brand)
+                  (tc-arena-owner-kind-atomic)
+                  (if (tc-generated-ordinary-arena-brand-id? brand)
+                    (tc-arena-owner-kind-ordinary)
+                    kind))]
+              (tc-bind-id
+                (if (= brand-kind (tc-arena-owner-kind-atomic))
+                  (tc-bind-atomic-arena-owner env brand)
+                  (tc-bind-ordinary-arena-owner env brand))
+                brand
+                (Var brand)))
+            env)]
         [_ env])]
     (cond
       [(= kind (tc-arena-owner-kind-atomic))
@@ -72078,9 +71774,8 @@
           (match (tc-type-strip-region (tc-resolve-type ctx ty))
             [(Func task-params task-ret-box)
               (let
-                [task-param-list : ast.AstTypeList
-                  (ast.ty-node-type-list task-params)]
-                (if (ast.ast-type-list-empty? (& task-param-list))
+                [task-arity : i64 (ast.ty-node-list-len task-params)]
+                (if (= task-arity 0)
                   (let
                     [ty : ast.AstType (ast.ty-node-get task-ret-box)]
                     (match generated-module
@@ -78947,12 +78642,10 @@
       [(Func args ret)
         (let
           [ret-ty : ast.AstType (ast.ty-node-get ret)]
-          [args : ast.AstTypeList (ast.ty-node-type-list args)]
-          (if (= (ast.ast-type-list-len (& args)) 1)
+          (if (= (ast.ty-node-list-len args) 1)
             (let
               [arg-ty : ast.AstType
-                (ast.ty-node-get
-                  (ast.ast-type-list-get (& args) 0 (ast.ast-type-id-fallback)))]
+                (ast.ty-node-get (ast.ty-node-list-get args 0))]
               (if (tc-type-eq ret-ty (Unit))
                 (Ok arg-ty)
                 (tc-err-type
@@ -88465,7 +88158,7 @@
   [ctx : TcContext]
   [struct-name-id : i64]
   [has-args : bool]
-  [lifetimes : (& lifetimes ast.AstLifetimeList)]
+  [lifetimes : i64]
   [field-id : i64]) : ResultTcField
   (let
     [handle : i64
@@ -88517,12 +88210,7 @@
   [ctx : TcContext]
   [struct-name-id : i64]
   [field-id : i64]) : ResultTcField
-  (tc-struct-field-selected-core-id
-    ctx
-    struct-name-id
-    false
-    (& (ast.ast-lifetime-list-new))
-    field-id))
+  (tc-struct-field-selected-core-id ctx struct-name-id false 0 field-id))
 
 (define (tc-field-access-ok
   [ctx : TcContext]
@@ -88556,21 +88244,21 @@
 (define (tc-lifetime-subst-from-nominal-args-id
   [ctx : TcContext]
   [name-id : i64]
-  [args : (& ast.AstLifetimeList)]) : ResultTcLifetimeSubst
+  [args : i64]) : ResultTcLifetimeSubst
   (if (and
     (tc-arena-nominal-name-id? name-id)
-    (= (tc-lifetime-list-count args) 1))
+    (= (tc-context-type-list-len ctx args) 1))
     ;; Arena's single checker-only brand is phantom: its one-word runtime
     ;; declaration intentionally has no lifetime parameter or field to rewrite.
     (Ok Nil)
     (let
       [params : ast.AstLifetimeList (try (tc-nominal-lifetimes-id ctx name-id))]
-      (tc-ordered-lifetime-subst (& params) args))))
+      (tc-ordered-lifetime-subst (& params) (tc-context-type-bases ctx) args))))
 
 (define (tc-struct-field-type-with-args-id
   [ctx : TcContext]
   [struct-name-id : i64]
-  [lifetimes : ast.AstLifetimeList]
+  [lifetimes : i64]
   [field-id : i64]) : ResultTcType
   (tc-field-type-only
     (tc-field-access-ok
@@ -88580,7 +88268,7 @@
         ctx
         struct-name-id
         true
-        (& lifetimes)
+        lifetimes
         field-id))))
 
 (define (tc-comptime-unknown-field-id [owner : String] [field-id : i64])
@@ -88647,7 +88335,7 @@
           ctx
           struct-name
           true
-          (& (ast.ty-node-lifetimes lifetimes))
+          lifetimes
           field-id))
         [(ResultTcField.Ok field)
           (ResultTcField.Ok
@@ -88928,7 +88616,7 @@
                   (tc-struct-field-type-with-args-id
                     ctx
                     struct-name
-                    (ast.ty-node-lifetimes lifetimes)
+                    lifetimes
                     field-id))]
               (Ok
                 (tc-borrow-place-projected-type
@@ -88951,8 +88639,7 @@
       (match (tc-type-strip-region (tc-resolve-type ctx tuple-ty))
         [(Tuple elems)
           (let
-            [elem-ty : ast.AstType
-              (try (tc-type-list-ref (ast.ty-node-type-list elems) index))]
+            [elem-ty : ast.AstType (try (tc-type-list-ref elems index))]
             (Ok
               (tc-borrow-place-projected-type
                 lifetime
@@ -91325,13 +91012,13 @@
   [ctx : TcContext]
   [enum-name-id : i64]
   [owner-index : i64]
-  [enum-lifetimes : (& ast.AstLifetimeList)]
+  [enum-lifetimes : i64]
   [fields : ast.AstTypeList]) : ResultTcVariantPayloadTypes
   (let
     [field-ctx : TcContext
       (tc-context-with-nominal-owner-index-module ctx owner-index)]
     [resolved-fields : ast.AstTypeList (tc-resolve-type-list field-ctx fields)]
-    (if (ast.ast-lifetime-list-empty? enum-lifetimes)
+    (if (= enum-lifetimes 0)
       (Ok resolved-fields)
       (let
         [subst : TcLifetimeSubst
@@ -91348,7 +91035,7 @@
   [ctx : TcContext]
   [enum-name-id : i64]
   [variant-name-id : i64]
-  [enum-lifetimes : (& ast.AstLifetimeList)]) : ResultTcVariantPayloadTypes
+  [enum-lifetimes : i64]) : ResultTcVariantPayloadTypes
   (let
     [handle : i64
       (tc-source-variant-handle-for-enum-id-or
@@ -91398,7 +91085,7 @@
   [mode : TcPatternListMode]
   [enum-name-id : i64]
   [variant-name-id : i64]
-  [enum-lifetimes : ast.AstLifetimeList]
+  [enum-lifetimes : i64]
   [args : ast.AstPatternList]
   [payload-regions : TcNameIdList]) : ResultTcEnv
   (let
@@ -91411,7 +91098,7 @@
           ctx
           enum-name-id
           variant-name-id
-          (& enum-lifetimes)))]
+          enum-lifetimes))]
     (tc-bind-pattern-list ctx env mode payload-regions args payload-fields)))
 
 (define (tc-bind-variant-pattern
@@ -91419,7 +91106,7 @@
   [env : TcTypeEnv]
   [enum-name-id : i64]
   [variant-name-id : i64]
-  [enum-lifetimes : ast.AstLifetimeList]
+  [enum-lifetimes : i64]
   [args : ast.AstPatternList]
   [payload-regions : TcNameIdList]) : ResultTcEnv
   (tc-bind-variant-pattern-with-mode
@@ -91631,7 +91318,7 @@
               (tc-lifetime-subst-from-nominal-args-id
                 ctx
                 struct-name-id
-                (& (ast.ty-node-lifetimes lifetimes))))]
+                lifetimes))]
           (Ok
             (tc-project-type-list-from-region-container-at
               scrut-ty
@@ -91778,7 +91465,7 @@
                 env
                 enum-name
                 name
-                (ast.ast-lifetime-list-new)
+                0
                 args
                 (tc-type-outer-regions (& ty)))]
             [(EnumArgs enum-name lifetimes)
@@ -91787,7 +91474,7 @@
                 env
                 enum-name
                 name
-                (ast.ty-node-lifetimes lifetimes)
+                lifetimes
                 args
                 (tc-type-outer-regions (& ty)))]
             [(or (Struct struct-name) (StructArgs struct-name _))
@@ -91891,7 +91578,7 @@
   [lifetime : i64]
   [enum-name-id : i64]
   [variant-name-id : i64]
-  [enum-lifetimes : ast.AstLifetimeList]
+  [enum-lifetimes : i64]
   [args : ast.AstPatternList]) : ResultTcEnv
   (tc-bind-variant-pattern-with-mode
     ctx
@@ -91964,7 +91651,7 @@
                 lifetime
                 enum-name
                 name
-                (ast.ast-lifetime-list-new)
+                0
                 args)]
             [(ast.AstType.EnumArgs enum-name lifetimes)
               (tc-bind-borrowed-variant-pattern
@@ -91973,7 +91660,7 @@
                 lifetime
                 enum-name
                 name
-                (ast.ty-node-lifetimes lifetimes)
+                lifetimes
                 args)]
             [(ast.AstType.Box _)
               (if (tc-box-pattern-name? name)
@@ -92028,7 +91715,7 @@
   [env : TcTypeEnv]
   [lifetime : i64]
   [enum-name-id : i64]
-  [enum-lifetimes : ast.AstLifetimeList]
+  [enum-lifetimes : i64]
   [pattern : ast.AstPattern]) : ResultTcEnv
   (match pattern
     [(Wildcard) (Ok env)]
@@ -92114,7 +91801,7 @@
               env
               lifetime
               enum-name
-              (ast.ast-lifetime-list-new)
+              0
               pattern)]
           [(EnumArgs enum-name lifetimes)
             (tc-bind-borrowed-enum-match-pattern
@@ -92122,7 +91809,7 @@
               env
               lifetime
               enum-name
-              (ast.ty-node-lifetimes lifetimes)
+              lifetimes
               pattern)]
           [(Tuple _)
             (match pattern
@@ -92226,7 +91913,7 @@
             env
             enum-name
             variant-name
-            (ast.ast-lifetime-list-new)
+            0
             (ast.ast-pattern-list-new)
             (tc-type-outer-regions (& scrut-ty)))]
         [(Variant variant-name args-box)
@@ -92238,7 +91925,7 @@
               env
               enum-name
               variant-name
-              (ast.ast-lifetime-list-new)
+              0
               args
               (tc-type-outer-regions (& scrut-ty))))]
         [_ (Err "typecheck: unsupported enum match pattern")])]
@@ -92251,7 +91938,7 @@
             env
             enum-name
             variant-name
-            (ast.ty-node-lifetimes lifetimes)
+            lifetimes
             (ast.ast-pattern-list-new)
             (tc-type-outer-regions (& scrut-ty)))]
         [(Variant variant-name args-box)
@@ -92263,7 +91950,7 @@
               env
               enum-name
               variant-name
-              (ast.ty-node-lifetimes lifetimes)
+              lifetimes
               args
               (tc-type-outer-regions (& scrut-ty))))]
         [_ (Err "typecheck: unsupported enum match pattern")])]
@@ -93829,7 +93516,7 @@
   [ctx : TcContext]
   [enum-id : i64]
   [variant-id : i64]
-  [enum-lifetimes : (& ast.AstLifetimeList)]) : ResultTcVariantPayloadTypes
+  [enum-lifetimes : i64]) : ResultTcVariantPayloadTypes
   (let
     [handle : i64
       (tc-source-variant-handle-for-enum-id-or
@@ -93863,7 +93550,7 @@
   [ctx : TcContext]
   [enum-id : i64]
   [variant-id : i64]
-  [enum-lifetimes : (& ast.AstLifetimeList)]
+  [enum-lifetimes : i64]
   [args : ast.AstPatternList]) : bool
   (match (tc-variant-coverage-types ctx enum-id variant-id enum-lifetimes)
     [(Ok payload-fields) (tc-pattern-list-irrefutable? ctx args payload-fields)]
@@ -93985,7 +93672,7 @@
                       ctx
                       enum-name
                       variant-id
-                      (& (ast.ast-lifetime-list-new))
+                      0
                       args)]
                   [(No) false])]
               [(Err _) false])]
@@ -94005,7 +93692,7 @@
                       ctx
                       enum-name
                       variant-id
-                      (& (ast.ty-node-lifetimes lifetimes))
+                      lifetimes
                       args)]
                   [(No) false])]
               [(Err _) false])]
@@ -94146,7 +93833,7 @@
   [variant-id : i64]
   [variant-handle : i64]
   [variant-member : i64]
-  [enum-lifetimes : (& enum-lifetimes ast.AstLifetimeList)]
+  [enum-lifetimes : i64]
   [index : i64]) : bool
   (if (>= index arms.len)
     false
@@ -94520,7 +94207,7 @@
   [types : (& types ast.AstTypeList)]
   [ty-id : i64]
   [enum-id : i64]
-  [lifetimes : (& ast.AstLifetimeList)]
+  [lifetimes : i64]
   [proofs : (&mut TcPayloadProofs)]) : bool
   (match (tc-context-enum-variants-id
     ctx
@@ -94594,14 +94281,7 @@
               (return true))))
         (match resolved
           [(ast.AstType.Enum enum-id)
-            (tc-payload-coverage-enum?
-              ctx
-              rows
-              types
-              ty-id
-              enum-id
-              (& (ast.ast-lifetime-list-new))
-              proofs)]
+            (tc-payload-coverage-enum? ctx rows types ty-id enum-id 0 proofs)]
           [(ast.AstType.EnumArgs enum-id lifetimes)
             (tc-payload-coverage-enum?
               ctx
@@ -94609,7 +94289,7 @@
               types
               ty-id
               enum-id
-              (& (ast.ty-node-lifetimes lifetimes))
+              lifetimes
               proofs)]
           [(ast.AstType.Bool)
             (and
@@ -94636,7 +94316,7 @@
   [arms : (& arms ast.AstMatchArmList)]
   [enum-id : i64]
   [variant-id : i64]
-  [lifetimes : (& ast.AstLifetimeList)]) : bool
+  [lifetimes : i64]) : bool
   (let
     [rows : TcPayloadRows (tc-payload-rows-with-capacity arms.len)]
     (for [index (iterator.range 0 arms.len)]
@@ -94698,7 +94378,7 @@
 (define (tc-enum-variants-exhaustive-ok
   [ctx : TcContext]
   [enum-id : i64]
-  [enum-lifetimes : ast.AstLifetimeList]
+  [enum-lifetimes : i64]
   [variants : ast.AstVariantDefList]
   [arms : ast.AstMatchArmList]) : ResultTcUnit
   (let
@@ -94723,14 +94403,14 @@
                 (tc-variant-member-name-id
                   (tc-context-structural-session ctx)
                   name)
-                (& enum-lifetimes)
+                enum-lifetimes
                 0)
               (tc-match-arms-cover-variant-payloads?
                 ctx
                 (& arms)
                 enum-id
                 name
-                (& enum-lifetimes)))
+                enum-lifetimes))
             (if (tc-match-arms-mention-variant-at? ctx (& arms) enum-id name 0)
               (return
                 (tc-err-unit
@@ -95427,12 +95107,7 @@
         [enum-name-str : String (tc-nominal-name-id-display enum-name)]
         (match (tc-context-enum-variants-id ctx enum-name enum-name-str)
           [(Ok variants)
-            (tc-enum-variants-exhaustive-ok
-              ctx
-              enum-name
-              (ast.ast-lifetime-list-new)
-              variants
-              arms)]
+            (tc-enum-variants-exhaustive-ok ctx enum-name 0 variants arms)]
           [(Err _)
             (tc-err-unit (NonExhaustiveMatch) "typecheck: non-exhaustive match")]))]
     [(EnumArgs enum-name lifetimes)
@@ -95443,7 +95118,7 @@
             (tc-enum-variants-exhaustive-ok
               ctx
               enum-name
-              (ast.ty-node-lifetimes lifetimes)
+              lifetimes
               variants
               arms)]
           [(Err _)
@@ -96494,7 +96169,7 @@
         (match (tc-lifetime-subst-from-nominal-args-id
           ctx
           struct-name-id
-          (& (ast.ty-node-lifetimes lifetimes)))
+          lifetimes)
           [(Ok subst) (tc-lifetime-subst-type-list subst field-types)]
           [(Err _) field-types])]
       [_ field-types])))
@@ -96511,7 +96186,7 @@
         (match (tc-lifetime-subst-from-nominal-args-id
           ctx
           enum-name-id
-          (& (ast.ty-node-lifetimes lifetimes)))
+          lifetimes)
           [(Ok subst) (tc-lifetime-subst-type-list subst field-types)]
           [(Err _) field-types])]
       [_ field-types])))
@@ -97184,7 +96859,7 @@
 (define (tc-clone-out-copy-value-nominal-types?
   [ctx : TcContext]
   [nominal-id : i64]
-  [lifetimes : (& lifetimes ast.AstLifetimeList)]
+  [lifetimes : i64]
   [types : ast.AstTypeList]
   [stack : TcNameIdList]) : bool
   (match (tc-lifetime-subst-from-nominal-args-id ctx nominal-id lifetimes)
@@ -97202,7 +96877,7 @@
 (define (tc-clone-out-copy-value-enum-variants?
   [ctx : TcContext]
   [nominal-id : i64]
-  [lifetimes : (& lifetimes ast.AstLifetimeList)]
+  [lifetimes : i64]
   [variants : (& variants ast.AstVariantDefList)]
   [stack : TcNameIdList]
   [index : i64]) : bool
@@ -97267,12 +96942,12 @@
 (define (tc-clone-out-copy-value-nominal?
   [ctx : TcContext]
   [name-id : i64]
-  [lifetimes : (& lifetimes ast.AstLifetimeList)]
+  [lifetimes : i64]
   [stack : TcNameIdList]) : bool
   (let
     [nominal-state : TcNominalCacheState
       (tc-job-state-nominal-cache (tc-context-job-state ctx))]
-    [cacheable? : bool (ast.ast-lifetime-list-empty? lifetimes)]
+    [cacheable? : bool (= lifetimes 0)]
     [cached : i64
       (if cacheable?
         (tc-type-handle-cache-bits
@@ -97379,30 +97054,17 @@
           (tc-context-type-get ctx inner)
           stack)]
       [(Tuple elems) (tc-clone-out-copy-value-type-list? ctx elems stack 0)]
-      [(Enum name)
-        (let
-          [empty : ast.AstLifetimeList (ast.ast-lifetime-list-new)]
-          (tc-clone-out-copy-value-nominal? ctx name (& empty) stack))]
+      [(Enum name) (tc-clone-out-copy-value-nominal? ctx name 0 stack)]
       [(Struct name)
         (if (tc-arena-nominal-name-id? name)
           false
-          (let
-            [empty : ast.AstLifetimeList (ast.ast-lifetime-list-new)]
-            (tc-clone-out-copy-value-nominal? ctx name (& empty) stack)))]
+          (tc-clone-out-copy-value-nominal? ctx name 0 stack))]
       [(EnumArgs name lifetimes)
-        (tc-clone-out-copy-value-nominal?
-          ctx
-          name
-          (& (ast.ty-node-lifetimes lifetimes))
-          stack)]
+        (tc-clone-out-copy-value-nominal? ctx name lifetimes stack)]
       [(StructArgs name lifetimes)
         (if (tc-arena-nominal-name-id? name)
           false
-          (tc-clone-out-copy-value-nominal?
-            ctx
-            name
-            (& (ast.ty-node-lifetimes lifetimes))
-            stack))]
+          (tc-clone-out-copy-value-nominal? ctx name lifetimes stack))]
       [(or (Func _ _) (CFunc _ _) (Ptr _) (MutPtr _) (Ref _ _) (MutRef _ _)
            (Invalidate _ _) (Expr) (ExprList) (String) (Str) (Bytes)
            (DynArray _) (Slice _) (Box _) (Var _) (VarArgs _ _))
@@ -99136,7 +98798,7 @@
   (match (tc-type-strip-region (tc-resolve-type-ref ctx (& receiver-ty)))
     [(Tuple elems)
       (let
-        [elem-ty (try (tc-type-list-ref (ast.ty-node-type-list elems) index))]
+        [elem-ty (try (tc-type-list-ref elems index))]
         (Ok (tc-project-from-region-container receiver-ty elem-ty)))]
     [(MutRef _ referent-ty)
       (let
@@ -100237,18 +99899,16 @@
 
 (define (tc-check-extern-native-signature-args-at
   [ctx : TcContext]
-  [args : (& args ast.AstTypeList)]
+  [args : i64]
   [index : i64]) : ResultTcUnit
-  (if (>= index (ast.ast-type-list-len args))
+  (if (>= index (tc-context-type-list-len ctx args))
     Ok
     (let
       [_
         (try
           (tc-check-extern-native-value-type
             ctx
-            (tc-context-type-get
-              ctx
-              (ast.ast-type-list-get args index (ast.ast-type-id-fallback)))))]
+            (tc-context-type-get ctx (tc-context-type-list-get ctx args index))))]
       (tc-check-extern-native-signature-args-at ctx args (+ index 1)))))
 
 (define (tc-raw-c-function-pointer-type-message) : String
@@ -100272,12 +99932,7 @@
   (match (tc-type-strip-region (tc-resolve-type-ref ctx ty))
     [(Func args ret)
       (let
-        [_
-          (try
-            (tc-check-extern-native-signature-args-at
-              ctx
-              (& (ast.ty-node-type-list args))
-              0))]
+        [_ (try (tc-check-extern-native-signature-args-at ctx args 0))]
         (tc-check-extern-native-result-type ctx (tc-context-type-get ctx ret)))]
     [_ Ok]))
 
@@ -106750,7 +106405,7 @@
   [collector : (&mut collector TcGlobalEffectCollector)]
   [pattern : (& pattern ast.AstPattern)]
   [enum-name : i64]
-  [lifetimes : (& ast.AstLifetimeList)]) : unit
+  [lifetimes : i64]) : unit
   (unless
     (and
       collector.arena
@@ -107167,7 +106822,7 @@
                       collector.bindings.len)
                     (No))]
                 [enum-name : i64 -1]
-                [lifetimes : ast.AstLifetimeList (ast.ast-lifetime-list-new)]
+                [lifetimes : i64 0]
                 ;; Whether a scrutinee that nullary patterns need is unresolved.
                 [uncertain : bool needs-type]
                 [entry : i64 collector.bindings.len]
@@ -107180,7 +106835,7 @@
                         (set! uncertain false)]
                       [(ast.AstType.EnumArgs name list)
                         (set! enum-name name)
-                        (set! lifetimes (ast.ty-node-lifetimes list))
+                        (set! lifetimes list)
                         (set! uncertain false)]
                       [(or (ast.AstType.Var _) (ast.AstType.VarArgs _ _)) unit]
                       [_ (set! uncertain false)])]
@@ -107201,7 +106856,7 @@
                         collector
                         (& pattern)
                         enum-name
-                        (& lifetimes))
+                        lifetimes)
                       (tc-global-effect-scan! ctx collector node body false)
                       (tc-global-effect-unbind-to! collector entry)
                       ;; An unresolved scrutinee may be an enum. Visit both
@@ -111234,29 +110889,24 @@
                   (and function? (< callee indirect))
                   (match (tc-type-strip-region-ref (& ty))
                     [(Func arg-params _)
-                      (let
-                        [param-list : ast.AstTypeList
-                          (ast.ty-node-type-list arg-params)]
-                        (when
-                          (>= function 0)
-                          (tc-arena-store-record!
+                      (when
+                        (>= function 0)
+                        (tc-arena-store-record!
+                          ctx
+                          2
+                          callee
+                          head
+                          function
+                          index
+                          (tc-types-reach-writable-storage?
                             ctx
-                            2
-                            callee
-                            head
-                            function
-                            index
-                            (tc-types-reach-writable-storage?
-                              ctx
-                              (ast.ty-node-list-intern
-                                (& param-list.slots)
-                                param-list.len)
-                              -1
-                              false
-                              true
-                              Nil)
-                            exempt
-                            primary)))]
+                            arg-params
+                            -1
+                            false
+                            true
+                            Nil)
+                          exempt
+                          primary))]
                     [_ unit])))]))))))
 
 ;; The effect node of function value argument `at` of function type `ty`: its
@@ -146235,10 +145885,11 @@
       (tc-type-reaches-cleanup? ctx (tc-context-type-get ctx elem))]
     [(Tuple elems)
       (let
-        [types : ast.AstTypeList (ast.ty-node-type-list elems)]
+        [bases : i64 (tc-context-type-bases ctx)]
+        [len : i64 (ast.ast-type-list-store-len bases elems)]
         [index : i64 0]
         [found : bool false]
-        (while (and (not found) (< index (ast.ast-type-list-len (& types))))
+        (while (and (not found) (< index len))
           (if (tc-walk-fan
             tc-walk-visits-6
             tc-walk-serial-6
@@ -146248,16 +145899,9 @@
               ctx
               (tc-context-type-get
                 ctx
-                (ast.ast-type-list-get
-                  (& types)
-                  index
-                  (ast.ast-type-id-fallback))))
+                (ast.ast-type-list-store-get bases elems index)))
             (let
-              [id : i64
-                (ast.ast-type-list-get
-                  (& types)
-                  index
-                  (ast.ast-type-id-fallback))]
+              [id : i64 (ast.ast-type-list-store-get bases elems index)]
               [code : i64
                 (if (> tc-walk-serial-6 0)
                   (tc-walk-probe-table! 6 tc-walk-serial-6 id)
@@ -149329,7 +148973,7 @@
   [container : (& container ast.AstType)]
   [view? : bool]
   [name : i64]
-  [lifetimes : ast.AstLifetimeList]
+  [lifetimes : i64]
   [declaration : i64]) : ownership_normalize.OwnershipNormalizeProduct
   (let
     [empty : ownership_normalize.OwnershipNormalizeProduct
@@ -149339,7 +148983,7 @@
         false)]
     ;; A struct without lifetime parameters named without arguments has no
     ;; lifetimes to substitute in its field types.
-    [has-args : bool (> (ast.ast-lifetime-list-len (& lifetimes)) 0)]
+    [has-args : bool (!= lifetimes 0)]
     [defs : ast.AstFieldDefList
       (match (csym.compiler-symbols-decl-at-index
         (tc-context-symbols ctx)
@@ -149369,7 +149013,7 @@
             ctx
             name
             has-args
-            (& lifetimes)
+            lifetimes
             field-id)
             [(ResultTcField.Ok field) field]
             [(ResultTcField.Err _) (return empty)])]
@@ -149417,7 +149061,7 @@
   [lease : (& lease (typed.TypedBodyLease intern))]
   [table : (& table TcSelectedTypeTable)]
   [name : i64]
-  [lifetimes : ast.AstLifetimeList]
+  [lifetimes : i64]
   [declaration : i64]) : ownership_normalize.OwnershipNormalizeProduct
   (let
     [empty : ownership_normalize.OwnershipNormalizeProduct
@@ -149551,7 +149195,7 @@
           (& ty)
           view?
           name
-          (ast.ast-lifetime-list-new)
+          0
           declaration)]
       [(ast.AstType.StructArgs name lifetimes)
         (tc-selected-struct-product!
@@ -149562,7 +149206,7 @@
           (& ty)
           view?
           name
-          (ast.ty-node-lifetimes lifetimes)
+          lifetimes
           declaration)]
       [(ast.AstType.Tuple elements)
         (tc-selected-tuple-product!
@@ -149588,14 +149232,7 @@
                 (set! ordinal (+ ordinal 1)))))
           (ownership_normalize.OwnershipNormalizeProduct fields names false))]
       [(ast.AstType.Enum name)
-        (tc-selected-enum-product!
-          ctx
-          store
-          lease
-          table
-          name
-          (ast.ast-lifetime-list-new)
-          declaration)]
+        (tc-selected-enum-product! ctx store lease table name 0 declaration)]
       [(ast.AstType.EnumArgs name lifetimes)
         (tc-selected-enum-product!
           ctx
@@ -149603,7 +149240,7 @@
           lease
           table
           name
-          (ast.ty-node-lifetimes lifetimes)
+          lifetimes
           declaration)]
       [_
         (ownership_normalize.OwnershipNormalizeProduct

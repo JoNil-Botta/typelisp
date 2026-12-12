@@ -74,16 +74,28 @@
   (let
     [formal : ast.AstLifetimeList (ast.ast-lifetime-list-new)]
     [actual : ast.AstLifetimeList (ast.ast-lifetime-list-new)]
+    [pools : ast.AstNodePoolContext
+      (ast.ast-node-pool-context-new-with-capacities 8 8)]
+    [bases : i64 (ast.ast-node-pool-context-type-segment-bases (& pools))]
     [visits : i64 tc_core.tc-lifetime-subst-lookup-visits]
+    (match (tc_core.tc-ordered-lifetime-subst (& formal) bases 0)
+      [(Ok (Nil)) unit]
+      [_ (io.panic "empty ordered lifetime substitution")])
     (for [index (iterator.range 0 128)]
       (ast.ast-lifetime-list-push (&mut formal) index)
       (ast.ast-lifetime-list-push (&mut actual) (- 127 index)))
     (ast.ast-lifetime-list-push (&mut formal) 0)
-    (match (tc_core.tc-ordered-lifetime-subst (& formal) (& actual))
+    (match (tc_core.tc-ordered-lifetime-subst
+      (& formal)
+      bases
+      (ast.ast-id-list-intern-with-pools (& pools) (& actual.slots) actual.len))
       [(Err _) unit]
       [_ (io.panic "ordered lifetime arity")])
     (ast.ast-lifetime-list-push (&mut actual) 127)
-    (match (tc_core.tc-ordered-lifetime-subst (& formal) (& actual))
+    (match (tc_core.tc-ordered-lifetime-subst
+      (& formal)
+      bases
+      (ast.ast-id-list-intern-with-pools (& pools) (& actual.slots) actual.len))
       [(Ok subst)
         (for [index (iterator.range 0 128)]
           (unless
@@ -95,9 +107,61 @@
       (io.panic "ordered lifetime lookup bound"))
     (ast.ast-lifetime-list-push (&mut formal) 0)
     (ast.ast-lifetime-list-push (&mut actual) 0)
-    (match (tc_core.tc-ordered-lifetime-subst (& formal) (& actual))
+    (match (tc_core.tc-ordered-lifetime-subst
+      (& formal)
+      bases
+      (ast.ast-id-list-intern-with-pools (& pools) (& actual.slots) actual.len))
       [(Err _) unit]
-      [_ (io.panic "conflicting repeated lifetime")])))
+      [_ (io.panic "conflicting repeated lifetime")])
+    (ast.ast-node-pool-context-destroy-storage! pools)))
+
+(test
+  lifetime-subst-reads-installed-lists-and-writes-reader
+  (let
+    [explicit? : bool ast.ast-node-pool-reader-explicit?]
+    [reader : ast.AstNodePoolContext (ast.ast-node-pool-reader-context-current)]
+    [dest : ast.AstNodePoolContext
+      (ast.ast-node-pool-context-new-with-capacities 8 8)]
+    [bases : i64 (ast.ast-node-pool-context-type-segment-bases (& dest))]
+    [names : ast.AstLifetimeList (ast.ast-lifetime-list-new)]
+    [params : ast.AstTypeList (ast.ast-type-list-new)]
+    (ast.ast-lifetime-list-push (&mut names) 7)
+    (ast.ast-lifetime-list-push (&mut names) 8)
+    (let
+      [args : i64 (ast.ty-node-list-intern (& names.slots) names.len)]
+      [param : i64 (ast.ty-node-push (& (ast.AstType.StructArgs 1 args)))]
+      [ret : i64 (ast.ty-node-push (& (ast.AstType.EnumArgs 2 0)))]
+      [_ (ast.ast-type-list-push (&mut params) param)]
+      [ids : i64 (ast.ty-node-list-intern (& params.slots) params.len)]
+      [_ (ast.ast-node-pool-reader-use! dest)]
+      [result : ast.AstType
+        (tc_core.tc-lifetime-subst-type
+          (tc-lifetime-subst-must-bind Nil 7 17)
+          (ast.AstType.Func ids ret))]
+      (if explicit?
+        (ast.ast-node-pool-reader-use! reader)
+        (ast.ast-node-pool-reader-clear!))
+      (unless
+        (match result
+          [(Func inputs output)
+            (and
+              (= (ast.ty-node-list-get args 0) 7)
+              (= (ast.ast-type-list-store-len bases inputs) 1)
+              (match (ast.ast-type-segment-bases-get
+                bases
+                (ast.ast-type-list-store-get bases inputs 0))
+                [(StructArgs 1 mapped)
+                  (and
+                    (= (ast.ast-type-list-store-len bases mapped) 2)
+                    (= (ast.ast-type-list-store-get bases mapped 0) 17)
+                    (= (ast.ast-type-list-store-get bases mapped 1) 8))]
+                [_ false])
+              (match (ast.ast-type-segment-bases-get bases output)
+                [(EnumArgs 2 0) true]
+                [_ false]))]
+          [_ false])
+        (io.panic "substitution crossed list owners")))
+    (ast.ast-node-pool-context-destroy-storage! dest)))
 
 (define (tc-lifetime-subst-list-ok?) : bool
   (let

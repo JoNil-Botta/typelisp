@@ -18836,25 +18836,25 @@
       (lower-supported-reference-struct-args-with-stack?
         ctx
         name
-        (ast.ast-lifetime-list-new)
+        0
         (& (lower-id-set-empty)))]
     [(StructArgs name lifetimes)
       (lower-supported-reference-struct-args-with-stack?
         ctx
         name
-        (ast.ty-node-lifetimes lifetimes)
+        lifetimes
         (& (lower-id-set-empty)))]
     [(Enum name)
       (lower-supported-reference-enum-args-with-stack?
         ctx
         name
-        (ast.ast-lifetime-list-new)
+        0
         (& (lower-id-set-empty)))]
     [(EnumArgs name lifetimes)
       (lower-supported-reference-enum-args-with-stack?
         ctx
         name
-        (ast.ty-node-lifetimes lifetimes)
+        lifetimes
         (& (lower-id-set-empty)))]
     [_ false]))
 
@@ -18990,7 +18990,7 @@
 (define (lower-supported-reference-struct-args-with-stack?
   [ctx : tc_core.TcContext]
   [name : i64]
-  [lifetimes : ast.AstLifetimeList]
+  [lifetimes : i64]
   [stack : (& LowerIdSet)]) : bool
   (if (lower-id-set-contains? stack name)
     true
@@ -19011,7 +19011,7 @@
 (define (lower-supported-reference-enum-args-with-stack?
   [ctx : tc_core.TcContext]
   [name : i64]
-  [lifetimes : ast.AstLifetimeList]
+  [lifetimes : i64]
   [stack : (& LowerIdSet)]) : bool
   (if (lower-id-set-contains? stack name)
     true
@@ -19072,25 +19072,21 @@
               (lower-supported-reference-struct-args-with-stack?
                 ctx
                 name
-                (ast.ast-lifetime-list-new)
+                0
                 stack)]
             [(StructArgs name lifetimes)
               (lower-supported-reference-struct-args-with-stack?
                 ctx
                 name
-                (ast.ty-node-lifetimes lifetimes)
+                lifetimes
                 stack)]
             [(Enum name)
-              (lower-supported-reference-enum-args-with-stack?
-                ctx
-                name
-                (ast.ast-lifetime-list-new)
-                stack)]
+              (lower-supported-reference-enum-args-with-stack? ctx name 0 stack)]
             [(EnumArgs name lifetimes)
               (lower-supported-reference-enum-args-with-stack?
                 ctx
                 name
-                (ast.ty-node-lifetimes lifetimes)
+                lifetimes
                 stack)]
             [_ false]))])))
 
@@ -28708,7 +28704,7 @@
       (match (tc_core.tc-lifetime-subst-from-nominal-args-id
         ctx
         enum-id
-        (& (ast.ty-node-lifetimes lifetimes)))
+        lifetimes)
         [(Ok subst) (tc_core.tc-lifetime-subst-type-list subst fields)]
         [(Err _) fields])]
     [_ fields]))
@@ -28896,7 +28892,7 @@
         (match (tc_core.tc-lifetime-subst-from-nominal-args-id
           ctx
           struct-id
-          (& (ast.ty-node-lifetimes lifetimes)))
+          lifetimes)
           [(Ok subst) (tc_core.tc-lifetime-subst-type-list subst field-types)]
           [(Err _) field-types])]
       [_ field-types])))

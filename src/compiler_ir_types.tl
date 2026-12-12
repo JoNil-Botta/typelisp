@@ -8807,37 +8807,41 @@
 
 (define (compiler-ir-lifetime-list-render-at
   [structural-session : cis.InternStructuralSessionHandle]
-  [lifetimes : (& lifetimes ast.AstLifetimeList)]
+  [type-segment-bases : i64]
+  [lifetimes : i64]
   [index : i64]) : String
-  (if (>= index (ast.ast-lifetime-list-len lifetimes))
+  (if (>= index (ast.ast-type-list-store-len type-segment-bases lifetimes))
     ""
     (str_cat.str-cat
       (compiler-ir-syntax-name-render
         structural-session
-        (ast.ast-lifetime-list-get lifetimes index (ast.ast-lifetime-fallback)))
-      (if (>= (+ index 1) (ast.ast-lifetime-list-len lifetimes))
+        (ast.ast-type-list-store-get type-segment-bases lifetimes index))
+      (if (>=
+        (+ index 1)
+        (ast.ast-type-list-store-len type-segment-bases lifetimes))
         ""
         (str_cat.str-cat
           " "
           (compiler-ir-lifetime-list-render-at
             structural-session
+            type-segment-bases
             lifetimes
             (+ index 1)))))))
-
-(define (compiler-ir-lifetime-list-render
-  [structural-session : cis.InternStructuralSessionHandle]
-  [lifetimes : (& ast.AstLifetimeList)]) : String
-  (compiler-ir-lifetime-list-render-at structural-session lifetimes 0))
 
 (define (compiler-ir-nominal-lifetime-render
   [structural-session : cis.InternStructuralSessionHandle]
   [name : String]
-  [lifetimes : (& ast.AstLifetimeList)]) : String
+  [type-segment-bases : i64]
+  [lifetimes : i64]) : String
   (str_cat.str-cat
     "("
     name
     " "
-    (compiler-ir-lifetime-list-render structural-session lifetimes)
+    (compiler-ir-lifetime-list-render-at
+      structural-session
+      type-segment-bases
+      lifetimes
+      0)
     ")"))
 
 (define (compiler-ir-syntax-name-render
@@ -9005,13 +9009,15 @@
       (compiler-ir-nominal-lifetime-render
         structural-session
         (ast.ast-nominal-name-id-display name)
-        (& (ast.ast-lifetime-list-from-store type-segment-bases lifetimes)))]
+        type-segment-bases
+        lifetimes)]
     [(Var name) (compiler-ir-syntax-name-render structural-session name)]
     [(VarArgs name lifetimes)
       (compiler-ir-nominal-lifetime-render
         structural-session
         (compiler-ir-syntax-name-render structural-session name)
-        (& (ast.ast-lifetime-list-from-store type-segment-bases lifetimes)))]
+        type-segment-bases
+        lifetimes)]
     [(Ptr elem)
       (str_cat.str-cat
         "(Ptr "
@@ -12182,9 +12188,9 @@
 
 (define (compiler-ir-type-list-name-at
   [type-segment-bases : i64]
-  [types : (& types ast.AstTypeList)]
+  [types : i64]
   [index : i64]) : String
-  (if (>= index (ast.ast-type-list-len types))
+  (if (>= index (ast.ast-type-list-store-len type-segment-bases types))
     ""
     (str_cat.str-cat
       " "
@@ -12193,12 +12199,10 @@
         (&
           (ast.ast-type-segment-bases-get
             type-segment-bases
-            (ast.ast-type-list-get types index (ast.ast-type-id-fallback)))))
+            (ast.ast-type-list-store-get type-segment-bases types index))))
       (compiler-ir-type-list-name-at type-segment-bases types (+ index 1)))))
 
-(define (compiler-ir-type-list-name
-  [type-segment-bases : i64]
-  [types : (& ast.AstTypeList)]) : String
+(define (compiler-ir-type-list-name [type-segment-bases : i64] [types : i64]) : String
   (compiler-ir-type-list-name-at type-segment-bases types 0))
 
 (define (compiler-ir-type-name
@@ -12227,9 +12231,7 @@
     [(Func args ret)
       (str_cat.str-cat
         "(->"
-        (compiler-ir-type-list-name
-          type-segment-bases
-          (& (ast.ast-type-list-from-store type-segment-bases args)))
+        (compiler-ir-type-list-name type-segment-bases args)
         " "
         (compiler-ir-type-name
           type-segment-bases
@@ -12247,9 +12249,7 @@
     [(Tuple elems)
       (str_cat.str-cat
         "(Tuple"
-        (compiler-ir-type-list-name
-          type-segment-bases
-          (& (ast.ast-type-list-from-store type-segment-bases elems)))
+        (compiler-ir-type-list-name type-segment-bases elems)
         ")")]
     [(Array elem count)
       (str_cat.str-cat
@@ -12330,7 +12330,8 @@
       (compiler-ir-nominal-lifetime-render
         (cis.InternStructuralSessionHandle 0)
         (ast.ast-nominal-name-id-display name)
-        (& (ast.ast-lifetime-list-from-store type-segment-bases lifetimes)))]
+        type-segment-bases
+        lifetimes)]
     [(Var name)
       (str_cat.str-cat
         "'"
@@ -12344,7 +12345,8 @@
         (compiler-ir-syntax-name-render
           (cis.InternStructuralSessionHandle 0)
           name)
-        (& (ast.ast-lifetime-list-from-store type-segment-bases lifetimes)))]
+        type-segment-bases
+        lifetimes)]
     [(Ptr elem)
       (str_cat.str-cat
         "(Ptr "
@@ -12738,8 +12740,9 @@
   [type-segment-bases : i64]
   [require-layout : bool]
   [index : (&mut index CompilerIrRepresentationIndex)]
-  [types : (& ast.AstTypeList)]) : unit
-  (for [position (iterator.range 0 types.len)]
+  [types : i64]) : unit
+  (for [position
+    (iterator.range 0 (ast.ast-type-list-store-len type-segment-bases types))]
     (compiler-ir-representation-collect-one-type!
       type-segment-bases
       require-layout
@@ -12747,7 +12750,7 @@
       (&
         (ast.ast-type-segment-bases-get
           type-segment-bases
-          (array-ref types.slots position))))))
+          (ast.ast-type-list-store-get type-segment-bases types position))))))
 
 ;; Collecting is idempotent: a second walk of the same type under the same
 ;; require-layout merges nothing new, and a tuple's own walk is its items'
@@ -12764,13 +12767,21 @@
   [visits : (&mut visits i64)]
   [require-layout : bool]
   [index : (&mut index CompilerIrRepresentationIndex)]
-  [types : (& ast.AstTypeList)]) : unit
-  (for [position (iterator.range 0 types.len)]
+  [types : i64]) : unit
+  (for [position
+    (iterator.range 0 (ast.ast-type-list-store-len type-segment-bases types))]
     (let
-      [id : i64 (array-ref types.slots position)]
+      [id : i64 (ast.ast-type-list-store-get type-segment-bases types position)]
       (unless
         (or
-          (and (> position 0) (= id (array-ref types.slots (- position 1))))
+          (and
+            (> position 0)
+            (=
+              id
+              (ast.ast-type-list-store-get
+                type-segment-bases
+                types
+                (- position 1))))
           (ir_i64_i64_map.contains? (& walked) id))
         (match (ast.ast-type-segment-bases-get type-segment-bases id)
           [(Tuple items)
@@ -12783,7 +12794,7 @@
               visits
               require-layout
               index
-              (& (ast.ast-type-list-from-store type-segment-bases items)))]
+              items)]
           [_
             (compiler-ir-representation-collect-one-type!
               type-segment-bases
@@ -12815,7 +12826,7 @@
         type-segment-bases
         require-layout
         index
-        (& (ast.ast-type-list-from-store type-segment-bases args)))
+        args)
       (compiler-ir-representation-collect-one-type!
         type-segment-bases
         require-layout
@@ -12831,7 +12842,7 @@
           (&mut visits)
           require-layout
           index
-          (& (ast.ast-type-list-from-store type-segment-bases items))))]
+          items))]
     [(or (Region _ elem) (Invalidate _ elem))
       (compiler-ir-representation-collect-one-type!
         type-segment-bases
